@@ -108,7 +108,7 @@ config = json.loads(after("MCP config (Claude Code"))["mcpServers"]["oneiron"]
 hook1, hook2 = after("hook line 1"), after("hook line 2")
 ask = json.loads(lines[-1])["args"]
 def hook(line, **words):
-    p = subprocess.run(["bash", "-c", export + " && " + line], cwd=cwd, env={"PATH": "/usr/bin:/bin", **words}, capture_output=True, text=True, timeout=120)
+    p = subprocess.run(["bash", "-c", export + " && " + line], cwd=cwd, env={"PATH": "/usr/bin:/bin", "ONEIRON_REPLY_VIEW": "whole", **words}, capture_output=True, text=True, timeout=120)
     if p.returncode or "oneiron hook:" in p.stderr:
         raise Red(f"the kit's {line.split()[1:3]} gave exit {p.returncode}: {p.stderr[:240]}")
     return p.stdout
@@ -116,7 +116,7 @@ note = lambda kind, title, text: {"kind": kind, "title": title, "text": text, "t
     "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}
 flat = lambda s: " ".join(s.split())
 def session():
-    s = Session(["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in config.get("env", {}).items()] + [config["command"]] + config["args"], 60)
+    s = Session(["env", "-i", "PATH=/usr/bin:/bin", "ONEIRON_REPLY_VIEW=whole"] + [f"{k}={v}" for k, v in config.get("env", {}).items()] + [config["command"]] + config["args"], 60)
     mcp_client.opened(s, "A")
     return s
 out = {"ok": True}

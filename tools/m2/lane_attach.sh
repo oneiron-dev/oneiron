@@ -124,7 +124,7 @@ note = lambda kind, title, text: {"kind": kind, "title": title, "text": text, "t
     "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}
 try:
     hook(["start", "--query", task])
-    s = Session(["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in config.get("env", {}).items()] + [program] + config["args"], 60)
+    s = Session(["env", "-i", "PATH=/usr/bin:/bin", "ONEIRON_REPLY_VIEW=whole"] + [f"{k}={v}" for k, v in config.get("env", {}).items()] + [program] + config["args"], 60)
     try:
         mcp_client.opened(s, "A")
         plan = s.done("notes_create", note("plan", f"The plan of builder {n}", f"builder {n} reads the row, builds the piece, runs its done command"), None, None)["note"]

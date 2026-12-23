@@ -85,6 +85,9 @@ while i < len(a) and a[i].startswith("-"):
 host, cmd = (a[i] if i < len(a) else ""), " ".join(a[i + 1:])
 with open(LOG, "a") as f:
     f.write(host + "\t" + ("agent " if agent else "") + " ".join(cmd.split()[-2:]) + "\n")
+view = os.environ.get("ONEIRON_REPLY_VIEW")
+if view:  # ssh hands no variable on: the view this check asks for by name goes in the far command
+    cmd = f"export ONEIRON_REPLY_VIEW={view}; {cmd}"; a[i + 1:] = [cmd]
 if REAL:
     os.execv(REAL, [REAL] + (["-F", CONF] if agent else []) + a)
 if agent and subprocess.run(["ssh-add", "-l"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode not in (0, 1):
@@ -123,7 +126,7 @@ try:
     else:
         base = {"PATH": os.environ["PATH"]}
         if home: base["HOME"] = home
-    os.environ.clear(); os.environ.update(base, **env)
+    os.environ.clear(); os.environ.update({**base, "ONEIRON_REPLY_VIEW": "whole", **env})
     s = Session([e["command"]] + list(e.get("args") or []), 90)
     r = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "move-in-ssh-form", "version": "1"}})
     if "tools" not in ((r.get("result") or {}).get("capabilities") or {}): raise Red(f"initialize: {json.dumps(r)[:300]}")

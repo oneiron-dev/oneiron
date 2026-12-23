@@ -1,12 +1,17 @@
 //! The model's view of a tool's reply, which a session has with nothing set: it shows the vault's short numbers, and the
 //! session's own note of what it wrote keeps the full id. Full ids are for a session or a call that asks for them. The
-//! door is a stand-in that gives the model's output beside the full one to a call that asks for it.
+//! door is a stand-in that gives the model's output beside the full one to a call that asks for it; in the last test it is
+//! a real vault's, which gives its short numbers itself.
 
 use host_mcp::Server;
+use host_node::door::{ask, door_in, new_world_place};
 use host_node::forms::Forms;
+use proofs_host::Machine;
 use proofs_host::native::{StandInDoor, any_challenge};
-use proofs_host::program::fed;
+use proofs_host::program::{fed, wait_for};
 use serde_json::{Value, json};
+use std::os::unix::net::UnixStream;
+use std::panic::{catch_unwind, resume_unwind};
 use std::process::Command;
 
 const VIEW: &str = "notes.brief.view";
@@ -247,4 +252,61 @@ fn a_write_shown_short_is_noted_whole_as_its_sessions() {
         .map(|file| std::fs::read_to_string(file.path()).unwrap())
         .collect();
     assert_eq!(noted.trim(), whole("notes.create")["note"]);
+}
+
+/// Design §1a: a short id of the model's view names the very row its whole id names. The room just made is answered
+/// short; the whole view shows that same room by its 66 hex digits; and the roster asked for by the short id, given back
+/// as it was shown, is the whole one's.
+#[test]
+fn a_short_id_names_the_same_row_as_its_whole_id() {
+    let machine = Machine::new();
+    let door = door_in(&machine.keys());
+    let one_row = || {
+        wait_for("the door", || UnixStream::connect(&door).ok());
+        let server = Server {
+            door: door.clone(),
+            key: None,
+            folder: None,
+            place: Some(new_world_place()),
+            forms: Forms::walked(&[]),
+        };
+        let output = |verb: &str, args: Value, view: &str| {
+            let request = call(verb, json!({"args": args, "view": view})).to_string();
+            let mut reply: Value = serde_json::from_str(&server.answer(&request).unwrap()).unwrap();
+            let done = &mut reply["result"]["structuredContent"];
+            assert_eq!(done["answer"], "done", "{verb}: {done}");
+            done["output"].take()
+        };
+        let made = output("scope.make_room", Value::Null, "model");
+        let [handle, full] = ["model", "whole"]
+            .map(|view| output("scope.read_rooms", Value::Null, view)[0]["room"].take());
+        assert_eq!(made, handle);
+        let digits = full.as_str().unwrap();
+        assert!(
+            digits.len() == 66 && digits.bytes().all(|digit| digit.is_ascii_hexdigit()),
+            "{full}"
+        );
+        assert_ne!(handle, full);
+
+        let roster = |room: &Value| {
+            let asked =
+                json!({"of": room, "within": {"from": null, "until": null}, "labels": true});
+            output("scope.read_roster", asked, "whole")
+        };
+        let by_handle = roster(&handle);
+        assert_eq!(by_handle["of"], full);
+        assert_eq!(by_handle, roster(&full));
+    };
+    std::thread::scope(|scope| {
+        let caller = scope.spawn(|| {
+            let held = catch_unwind(one_row);
+            ask(&door, "stop", &json!({})).unwrap();
+            held
+        });
+        machine.open().serve(&door).unwrap();
+        caller
+            .join()
+            .unwrap()
+            .unwrap_or_else(|why| resume_unwind(why));
+    });
 }

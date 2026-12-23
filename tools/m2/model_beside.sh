@@ -51,7 +51,7 @@ M2_NOTE=${M1_NOTE/UserStated/Observed}
 BUILDER=""; KA=""; KB=""; ROOM=""
 # as_a <args...>: the program, in a session that holds only the seat's key folder and the path of the seats' side
 # of the door, where a call is proved by the caller's own key alone (tools/m2/seat.sh)
-as_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.seat" timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" --as "$KA" "$@" ); }
+as_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR="$T/a.seat" timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" --as "$KA" "$@" ); }
 # actor <file>: the id of the person the printed answer's receipt names as its actor
 actor() { python3 -I -c '
 import json, sys

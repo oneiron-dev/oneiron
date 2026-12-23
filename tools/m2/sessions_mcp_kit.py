@@ -32,7 +32,7 @@ def main():
     o = ap.parse_args()
     c = json.loads(o.config)["mcpServers"]["oneiron"]
     # exactly how a harness starts a server from this config: a clean env and the config's own env, nothing else
-    cmd = ["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in (c.get("env") or {}).items()] + [c["command"]] + c["args"]
+    cmd = ["env", "-i", "PATH=/usr/bin:/bin", "ONEIRON_REPLY_VIEW=whole"] + [f"{k}={v}" for k, v in (c.get("env") or {}).items()] + [c["command"]] + c["args"]
     try:
         s = Session(cmd, 120)
         try:

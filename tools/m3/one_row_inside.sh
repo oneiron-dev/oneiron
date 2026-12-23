@@ -120,7 +120,7 @@ named=$(unwrap < "$T/roster" | python3 -I -c 'import json, sys; print(next((n["t
 for t in "$TG" "$TR"; do
   o assign tasks.assign "$TABLE" "{\"task\":\"$t\",\"to\":\"$named\"}" && isdone assign || red "the dispatcher's tasks.assign of $t to b1: $(first "$T/assign.err" "$T/assign")"
 done
-as_builder b1 hook start --query "what is given to me to build" --place "$(rec b1 place)" --room "$(rec b1 room)" --table "$TABLE" > "$T/start" 2> "$T/start.err" \
+ONEIRON_REPLY_VIEW=whole as_builder b1 hook start --query "what is given to me to build" --place "$(rec b1 place)" --room "$(rec b1 room)" --table "$TABLE" > "$T/start" 2> "$T/start.err" \
   || red "b1's hook start failed: $(first "$T/start.err")"
 grep -qF -- "- task $TG given to you by name at the table, assigned: m3-inside" "$T/start" \
   && grep -qF -- "- task $TR given to you by name at the table, assigned: m3-inside-red" "$T/start" \

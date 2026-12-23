@@ -94,7 +94,7 @@ TASK="what is given to me to build"
 from_kit() {
   local k=$FA/attach-$1.txt
   rm -rf "${T:?}/$2"; mkdir -p "$T/$2"
-  ( cd "$T/$2" && timeout 120 env -i PATH=/usr/bin:/bin bash -c "$(four_of "$k"); ${3:-:}; TASK=$(printf '%q' "$TASK"); $(h1_of "$k") ${4:-}" ) > "$T/$2.out" 2> "$T/$2.err"
+  ( cd "$T/$2" && timeout 120 env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole bash -c "$(four_of "$k"); ${3:-:}; TASK=$(printf '%q' "$TASK"); $(h1_of "$k") ${4:-}" ) > "$T/$2.out" 2> "$T/$2.err"
 }
 LINE="- task $TG given to you by name at the table, assigned: m3-given"
 from_kit b1 start1 || red "b1's hook line 1 from its kit gave exit $?: $(first "$T/start1.err")"

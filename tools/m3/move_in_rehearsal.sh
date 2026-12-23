@@ -419,7 +419,7 @@ config = json.loads(after("MCP config (Claude Code"))["mcpServers"]["oneiron"]
 hook1, hook2 = after("hook line 1"), after("hook line 2")
 ask = json.loads(lines[-1])["args"]
 def hook(line, **words):
-    p = subprocess.run(["bash", "-c", export + " && " + line], cwd=cwd, env={"PATH": "/usr/bin:/bin", **words}, capture_output=True, text=True, timeout=120)
+    p = subprocess.run(["bash", "-c", export + " && " + line], cwd=cwd, env={"PATH": "/usr/bin:/bin", "ONEIRON_REPLY_VIEW": "whole", **words}, capture_output=True, text=True, timeout=120)
     if p.returncode or "oneiron hook:" in p.stderr:
         raise Red(f"the kit's {line.split()[1:3]} gave exit {p.returncode}: {p.stderr[:240]}")
     return p.stdout
@@ -436,7 +436,7 @@ try:
         mine = [l for l in recall.splitlines() if handover in l]
         if not mine or "your newest plan" not in mine[0] or flat(words)[:40] not in flat(mine[0]):
             raise Red(f"hook start does not show the carried handover {handover[:12]} as the newest plan with its words: {flat(recall)[:240]}")
-        s = Session(["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in config.get("env", {}).items()] + [config["command"]] + config["args"], 60)
+        s = Session(["env", "-i", "PATH=/usr/bin:/bin", "ONEIRON_REPLY_VIEW=whole"] + [f"{k}={v}" for k, v in config.get("env", {}).items()] + [config["command"]] + config["args"], 60)
         try:
             mcp_client.opened(s, "A")
             page = s.done("talk_read_room", {"room": room, "after": None, "rows": None}, None, lead)

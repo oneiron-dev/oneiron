@@ -100,7 +100,7 @@ ast.parse(open(sys.argv[2]).read())' "$ws/.$k/config.toml" "$ws/.$k/oneiron-seat
   echo "mcp ($k): green (initialize and tools/list, $(jget "$T/mcp.$k" tools) tools; people_read answered as $n ${P:0:12}, not $o)"
   # start and end: the wrapper around a stand-in harness that prints what it is handed
   ask="the $k seat builds its row $RANDOM"
-  ( cd "$ws" && printf '%s' "$ask" | env -i PATH=/usr/bin:/bin HOME="$T/home-$k" "$ws/.$k/oneiron-seat" \
+  ( cd "$ws" && printf '%s' "$ask" | env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole HOME="$T/home-$k" "$ws/.$k/oneiron-seat" \
       python3 -I -c 'import sys; d = sys.stdin.read(); sys.stdout.write("stand-in " + sys.argv[1] + " was handed:\n" + d + "\n")' "$k" ) \
     > "$T/run.$k" 2> "$T/run.$k.err" || red "$k: the wrapper around the stand-in exited non-zero: $(first "$T/run.$k.err" "$T/run.$k")"
   grep -qF -- "- task ${TASK[$k]} given to you by name at the table, assigned: s-$k" "$T/run.$k" \

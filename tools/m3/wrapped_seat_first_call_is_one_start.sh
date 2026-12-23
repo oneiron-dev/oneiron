@@ -265,7 +265,7 @@ GOT=""; tries=0
 while [ "$tries" -lt 3 ] && [ -z "$GOT" ]; do
   tries=$((tries + 1)); S=wrapped-$tries-$RANDOM$RANDOM
   watch_start "$T/watch.$tries"; t0=$(date +%s)
-  ( cd "$WS" && printf '%s' "$TASK_LINE" | env -u ONEIRON_TABLE -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY PATH="$(dirname "$SOL"):$PATH" ONEIRON_SESSION="$S" timeout 900 "$W" python3 -I "$T/recorder.py" "$T/prompt.$tries" "$SOL" -t low --tools --small ) > "$T/real.$tries" 2> "$T/real.$tries.err"; rc=$?
+  ( cd "$WS" && printf '%s' "$TASK_LINE" | env -u ONEIRON_TABLE -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY PATH="$(dirname "$SOL"):$PATH" ONEIRON_REPLY_VIEW=whole ONEIRON_SESSION="$S" timeout 900 "$W" python3 -I "$T/recorder.py" "$T/prompt.$tries" "$SOL" -t low --tools --small ) > "$T/real.$tries" 2> "$T/real.$tries.err"; rc=$?
   secs=$(( $(date +%s) - t0 )); watch_stop
   python3 -I "$T/tree.py" "$T/watch.$tries" "$W" > "$T/tree.$tries"
   python3 -I "$T/room.py" "$PA" "$SEAT_A" "$KA" "$place" "$room" "$S" > "$T/room.$tries" 2> "$T/room.$tries.err" || red "$(jget "$T/room.$tries" why 2>/dev/null || first "$T/room.$tries.err")"

@@ -19,7 +19,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mcp_client  # noqa: E402
-from mcp_client import Red, Session  # noqa: E402
+from mcp_client import Red, Session, whole_view  # noqa: E402
 
 mcp_client.NEEDED = ["talk_turn_post", "talk_read_room"]
 
@@ -33,7 +33,7 @@ def main():
     ap.add_argument("command", nargs=argparse.REMAINDER)
     o = ap.parse_args()
     command = o.command[1:] if o.command[:1] == ["--"] else o.command
-    s = Session(command, 60)
+    s = Session(whole_view(command), 60)
     place = json.loads(o.place) if o.place else None
     passed = []
     try:

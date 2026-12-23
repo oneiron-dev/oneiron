@@ -64,7 +64,7 @@ def main():
         did = {"seat": i + 1, "person": me, "rounds": []}
         s = None
         try:
-            s = Session(["env", "-i"] + [f"{k}={v}" for k, v in env_of(seat, False).items()] + [program, "--as", seat["key"], "mcp"], secs)
+            s = Session(["env", "-i"] + [f"{k}={v}" for k, v in env_of(seat, False).items()] + [program, "--as", seat["key"], "mcp", "--reply-view", "whole"], secs)
             opened(s, f"seat {i + 1}'s MCP server")
             for r, rows in enumerate(rounds, 1):
                 barrier.wait(timeout=secs * 4)

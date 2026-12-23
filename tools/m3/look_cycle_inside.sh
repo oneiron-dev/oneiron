@@ -207,7 +207,7 @@ b look dirread memory.read_document_at "{\"document\":{\"entity\":\"$DN\",\"fork
 ACTS="$ACTS direction $(date -u -d "@$(( $(out direction 'r["at"]') / 1000 ))" +%H:%M:%S)Z;"
 # every seat's next hook start shows it in full
 for s in b1 b2; do
-  as_builder "$s" hook start --query "go on" --place "$(rec "$s" place)" --room "$(rec "$s" room)" --table "$TABLE" > "$T/start.$s" 2> "$T/start.$s.err" || red "$s's hook start failed: $(first "$T/start.$s.err")"
+  ONEIRON_REPLY_VIEW=whole as_builder "$s" hook start --query "go on" --place "$(rec "$s" place)" --room "$(rec "$s" room)" --table "$TABLE" > "$T/start.$s" 2> "$T/start.$s.err" || red "$s's hook start failed: $(first "$T/start.$s.err")"
   grep -qF -- "- the direction at the table, note $DN " "$T/start.$s" || red "$s's hook start does not name the direction note: $(first "$T/start.$s" "$T/start.$s.err")"
   grep -qF -- "rewritten last by $PL " "$T/start.$s" || red "$s's hook start does not name look as the direction's last writer: $(grep -F 'the direction at the table' "$T/start.$s")"
   missing=""; while IFS= read -r line; do grep -qxF -- "  | $line" "$T/start.$s" || missing="$missing [$line]"; done <<< "$DIR1"

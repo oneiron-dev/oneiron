@@ -47,7 +47,7 @@ note_args() { python3 -I -c 'import json, sys; print(json.dumps({"kind": "plan",
 cat > "$T/no_session.py" <<'PY'
 import json, os, shlex, subprocess, sys
 sys.path.insert(0, sys.argv[1])
-from mcp_client import Red, Session, whole
+from mcp_client import Red, Session, whole, whole_view
 case, kit, cwd, program, lead = sys.argv[2:7]
 DOOR, WORD, OPENED, WROTE = "THE START AT THE DOOR", "--start-at-door", "turn started with the vault's recall", "wrote: "
 GIVEN = "the start of this session was given at the door"
@@ -131,7 +131,7 @@ try:
         hook(hook1, TASK=task)
         recall = open(os.path.join(cwd, "recall.txt"), encoding="utf-8").read()
         if not recall.strip() or DOOR in recall or GIVEN in recall: red(f"hook line 1 gave no start of its own: {recall[:300]!r}")
-        s = Session(entry(case == "hook-word"), 120)
+        s = Session(whole_view(entry(case == "hook-word")), 120)
         chars = initialize(s)
         if chars: red(f"the initialize reply after the hook's start holds {chars} characters of a second start")
         first = listed(s, 1)

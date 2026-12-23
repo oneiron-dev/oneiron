@@ -4,15 +4,17 @@ from contextlib import ExitStack
 root,program,table=pathlib.Path(sys.argv[1]),sys.argv[2],json.loads(sys.argv[3]); people=[json.loads(l) for l in (root/'seats.jsonl').read_text().splitlines()]; assert len(people)==8
 step_goals=[int(v) for v in os.environ.get('TEAM_STEPS','5,25,100,250').split(',')]
 clock=time.perf_counter
+# a client whose answers are held to whole ids; one that is timed or measured reads as a seat does
+WHOLE=('--reply-view','whole')
 
 def failword(text):
     return next(iter(re.findall(r'(?:gate|talk|pack|tasks|notes|host|model|program)\.[a-z_]+',text)), 'no refusal word')
 class Kit:
-    def __init__(self,owner=None,budget="0"):
+    def __init__(self,owner=None,budget="0",view=()):
         self.o=owner;self.head=None;self.pos=0;self.notes=0;self.receipts=0
         self.env=dict(PATH='/usr/bin:/bin',HOME=str(root),ONEIRON_REPLY_BUDGET=budget,ONEIRON_DOOR=str(root/('a.seat' if owner else 'a.keys/door')))
         self.place=json.loads(owner['place']) if owner else table;self.key= ['--as',owner['key']] if owner else []
-        self.p=subprocess.Popen([program,*self.key,'mcp','--place',json.dumps(self.place)],env=self.env,cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True);self.id=0
+        self.p=subprocess.Popen([program,*self.key,'mcp','--place',json.dumps(self.place),*view],env=self.env,cwd=root,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True);self.id=0
     def close(self):
         self.p.stdin.close();self.p.wait(timeout=10)
     def call(self,verb,args,place=None,allow=False):
@@ -54,7 +56,7 @@ def read_full_page(k,ready):
     return dict(ready_default_rows=n,ready_default_parts=len(parts),ready_default_bytes=len(data.encode()),ready_default_ms=round((clock()-begin)*1000,2))
 
 with ExitStack() as stack,cf.ThreadPoolExecutor(max_workers=8) as pool:
-    admin=Kit();stack.callback(admin.close); kits=[Kit(p) for p in people]
+    admin=Kit(view=WHOLE);stack.callback(admin.close); kits=[Kit(p) for p in people]
     for k in kits:stack.callback(k.close)
     pager=Kit(people[0],budget='12000') if os.environ.get('TEAM_MEASURE_PAGE')=='1' else None
     if pager:stack.callback(pager.close)

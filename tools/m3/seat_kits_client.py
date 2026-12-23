@@ -12,7 +12,7 @@ import sys
 import tomllib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "m2"))
-from mcp_client import Red, Session, whole  # noqa: E402
+from mcp_client import Red, Session, whole, whole_view  # noqa: E402
 
 
 def main():
@@ -29,7 +29,7 @@ def main():
         env = {"PATH": "/usr/bin:/bin", **{k: str(v) for k, v in (entry.get("env") or {}).items()}}
         os.environ.clear()
         os.environ.update(env)
-        s = Session(command, 60)
+        s = Session(whole_view(command), 60)
         r = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "seat-kits", "version": "1"}})
         if "tools" not in ((r.get("result") or {}).get("capabilities") or {}):
             raise Red(f"initialize was not answered with the tools capability: {json.dumps(r)[:300]}")

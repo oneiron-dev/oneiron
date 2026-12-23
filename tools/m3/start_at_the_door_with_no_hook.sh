@@ -112,7 +112,7 @@ def hook_start(session):
 hooked = None
 if case == "hook":
     hooked = hook_start("stub-harness-hook")
-s = Session(["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}", f"ONEIRON_ROOM={room}", program, "--as", key, "mcp", "--start-at-door"], 120)
+s = Session(["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}", f"ONEIRON_ROOM={room}", program, "--as", key, "mcp", "--start-at-door", "--reply-view", "whole"], 120)
 try:
     r = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub-harness", "version": "1"}})
     words = (r.get("result") or {}).get("instructions")

@@ -83,7 +83,7 @@ make_person() {
 }
 
 # as_lead <args...>: the program A runs now, in a session that holds only the seat's key folder and the seats' side
-as_lead() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.seat" timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" --as "$KA" "$@" ); }
+as_lead() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR="$T/a.seat" timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" --as "$KA" "$@" ); }
 # hook <start|end> <tag> [stdin]: the seat's hook in the room; $T/<tag>.out, $T/<tag>.err, RC
 RC=0
 hook() {

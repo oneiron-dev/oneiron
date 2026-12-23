@@ -85,7 +85,7 @@ cd "$T/ws" || exit 1
 while [ "$stops" -lt 2 ] && [ "$SECONDS" -lt 900 ] && kill -0 "$CHECK" 2> /dev/null; do
   [ -e "$T/agy.next" ] || { sleep 0.1; continue; }
   event=$(cat "$T/agy.next"); rm -f "$T/agy.next"
-  env -i PATH=/usr/bin:/bin sh -c "$(cat "$T/agy.line")" < "$T/agy.payload" > "$T/$event.out" 2> "$T/$event.err"
+  env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole sh -c "$(cat "$T/agy.line")" < "$T/agy.payload" > "$T/$event.out" 2> "$T/$event.err"
   echo "$?" > "$T/$event.rc"
   [ "$event" != Stop ] || ((++stops))
 done
@@ -118,7 +118,7 @@ import mcp_client
 from mcp_client import Red, Session
 mcp_client.NEEDED = ["notes_list", "notes_brief_view", "notes_create", "talk_read_room", "talk_turn_post", "talk_read_thread"]
 c = json.load(open(config))["mcpServers"]["oneiron"]
-s = Session(["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in c.get("env", {}).items()] + [c["command"]] + c["args"], 60)
+s = Session(["env", "-i", "PATH=/usr/bin:/bin", "ONEIRON_REPLY_VIEW=whole"] + [f"{k}={v}" for k, v in c.get("env", {}).items()] + [c["command"]] + c["args"], 60)
 try:
     got = mcp_client.opened(s, "A")
     got["result"] = s.done("notes_create", {"kind": "result", "title": "Result: the first forty receipts", "text": result_text, "tags": [], "about": [],

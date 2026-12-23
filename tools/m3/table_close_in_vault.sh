@@ -253,7 +253,7 @@ PY
 echo "list: green (the Owner's tasks.list at the table: $(cat "$T/list.say"), each Done by a result with no try, by ${OWN:0:12}, its reason the result's text)"
 
 # start: each holder's hook start says closed, by whom and why
-hs() { as_builder "$1" hook start --query "what is given to me to build" --place "$(rec "$1" place)" --room "$(rec "$1" room)" --table "$TABLE" > "$T/start.$1" 2> "$T/start.$1.err"; }
+hs() { ONEIRON_REPLY_VIEW=whole as_builder "$1" hook start --query "what is given to me to build" --place "$(rec "$1" place)" --room "$(rec "$1" room)" --table "$TABLE" > "$T/start.$1" 2> "$T/start.$1.err"; }
 for pair in b1:c-taken b2:c-handed; do
   who=${pair%%:*}; r=${pair#*:}
   hs "$who" || red "$who's hook start failed: $(first "$T/start.$who.err")"

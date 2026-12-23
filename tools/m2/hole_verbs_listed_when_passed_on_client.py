@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mcp_client  # noqa: E402
-from mcp_client import Red, Session, whole  # noqa: E402
+from mcp_client import Red, Session, whole, whole_view  # noqa: E402
 
 mcp_client.NEEDED = ["talk_read_room", "notes_create", "reply_more"]
 SAYS = "NOT AVAILABLE HERE YET: the pack talk is in force under another declaration"
@@ -53,7 +53,7 @@ def main():
     p.add_argument("command", nargs=argparse.REMAINDER)
     a = p.parse_args()
     command = a.command[1:] if a.command[:1] == ["--"] else a.command
-    s = Session(command, 60)
+    s = Session(whole_view(command), 60)
     args = {"room": a.room, "after": None, "rows": None}
     try:
         mcp_client.opened(s, "A")

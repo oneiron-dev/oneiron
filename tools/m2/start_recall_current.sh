@@ -30,7 +30,8 @@ if [ -z "$M1_PROGRAM" ]; then
 fi
 [ -x "$M1_PROGRAM" ] || red "no program at $M1_PROGRAM"
 # both checks find the program as <CARGO_TARGET_DIR>/debug/oneiron
-mkdir -p "$T/target/debug" && ln -s "$M1_PROGRAM" "$T/target/debug/oneiron"
+# both checks hold a start's lines to whole ids, so the program they run is asked for the whole view
+mkdir -p "$T/target/debug" && printf '#!/bin/bash\nONEIRON_REPLY_VIEW=whole exec %q "$@"\n' "$M1_PROGRAM" > "$T/target/debug/oneiron" && chmod 755 "$T/target/debug/oneiron"
 check() { # check <name> <file> <test>: one unittest, its last lines kept
   ( cd "$ROOT" && CARGO_TARGET_DIR="$T/target" timeout 600 python3 -IB "$2" "$3" ) > "$T/$1.log" 2>&1 \
     || red "$1: $( (grep -m1 -E '^[A-Za-z.]*(Error|Exception|Timeout)' "$T/$1.log" || tail -n 1 "$T/$1.log") | cut -c1-400)"

@@ -84,7 +84,7 @@ with socketserver.ThreadingUnixStreamServer(prox, Meter) as srv:
         # PHASE 2: walnut stands at about byte 2000 of the newest turn's last message, inside the 4096 cut
         nbytes.clear(); ends.clear()
         r2 = subprocess.run([p, "--as", k, "hook", "start", "--session", "meter2", "--place", place, "--room", room,
-                             "--query", walnut], cwd=d, env=dict(env, ONEIRON_DOOR=prox),
+                             "--query", walnut], cwd=d, env=dict(env, ONEIRON_DOOR=prox, ONEIRON_REPLY_VIEW="whole"),
                             capture_output=True, timeout=180)
         assert r2.returncode == 0 and not r2.stderr, r2.stderr[:300]
         newest = turns[-1]

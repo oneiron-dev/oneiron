@@ -114,7 +114,8 @@ def beat_age(path):
 class Session:
     """A harness's MCP server as the kit's SSH form starts it at the far end: the entry's variables alone."""
     def __init__(self, budget):
-        env = dict(FAR, PATH="/usr/bin:/bin", HOME=os.environ.get("HOME", "/tmp"), ONEIRON_DOOR=door, ONEIRON_PLACE=place, ONEIRON_ROOM=room, ONEIRON_REPLY_BUDGET=str(budget))
+        env = dict(FAR, PATH="/usr/bin:/bin", HOME=os.environ.get("HOME", "/tmp"), ONEIRON_DOOR=door, ONEIRON_PLACE=place, ONEIRON_ROOM=room, ONEIRON_REPLY_BUDGET=str(budget),
+                   ONEIRON_REPLY_VIEW="whole")  # the start with whole ids: (ii) holds it to be longer than one reply part
         self.p = subprocess.Popen(["env", "-i"] + [f"{k}={v}" for k, v in env.items()] + [program, "--as", key, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.n = 0
 

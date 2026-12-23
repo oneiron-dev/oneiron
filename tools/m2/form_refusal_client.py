@@ -19,6 +19,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from mcp_client import whole_view  # noqa: E402
 from tool_fields_client import Red, Session, opened, text_of, tool_of  # noqa: E402
 
 MARK = "may be left out): "
@@ -74,7 +75,7 @@ def main():
     ap.add_argument("command", nargs=argparse.REMAINDER)
     o = ap.parse_args()
     command = o.command[1:] if o.command[:1] == ["--"] else o.command
-    s = Session(command)
+    s = Session(whole_view(command))
     try:
         place = json.loads(o.place) if o.place else None
         base = json.loads(o.base)

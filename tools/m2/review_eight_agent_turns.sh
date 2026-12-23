@@ -80,7 +80,7 @@ def work(job):
     call(['hook','start','--query',ask]);duration=time.monotonic()-now
     args=dict(kind='observation',title=f'Sample {i}',text=said+' and recorded the confidence of the scanned total',tags=[],about=[],overrides={'extraction':None,'level':None,'retention':None,'archive_after_days':None},source='Observed',written_from=[],origin=None)
     rpc=dict(jsonrpc='2.0',id=i,method='tools/call',params={'name':'notes_create','arguments':{'args':args}})
-    result=json.loads(call(['mcp'],json.dumps(rpc)+'\n'))['result'];assert not result.get('isError'), 'seat write refused';result=result['structuredContent'];assert result['answer']=='done' and result['receipt']['actor']['id']==person
+    result=json.loads(call(['mcp','--reply-view','whole'],json.dumps(rpc)+'\n'))['result'];assert not result.get('isError'), 'seat write refused';result=result['structuredContent'];assert result['answer']=='done' and result['receipt']['actor']['id']==person
     note=result['output']['note']; end=call(['hook','end'],json.dumps(dict(asked=ask,said=said)))
     read=json.loads(call(['call','talk.read.room','--place',place,json.dumps(dict(room=room,after=None,rows=2))]));assert read['receipt']['actor']['id']==person
     turns=read['output']['turns']

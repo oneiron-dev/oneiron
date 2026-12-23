@@ -153,7 +153,7 @@ seat() {
   hstart() {  # the turn's hook start, timed; $1 the session, $2 the file
     local t0 t1
     t0=$(date +%s%3N)
-    as_builder "$s" hook start --session "$1" --query "go on with my row of the table" --place "$(rec "$s" place)" --room "$(rec "$s" room)" --table "$TABLE" > "$T/$2" 2> "$T/$2.err" \
+    ONEIRON_REPLY_VIEW=whole as_builder "$s" hook start --session "$1" --query "go on with my row of the table" --place "$(rec "$s" place)" --room "$(rec "$s" room)" --table "$TABLE" > "$T/$2" 2> "$T/$2.err" \
       || fail "hook start: $(first "$T/$2.err")"
     t1=$(date +%s%3N); echo "$s $((t1 - t0))" >> "$TOP/hooks"
   }

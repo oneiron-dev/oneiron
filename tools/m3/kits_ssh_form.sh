@@ -95,6 +95,9 @@ while i < len(a) and a[i].startswith("-"):
 host, cmd = (a[i] if i < len(a) else ""), " ".join(a[i + 1:])
 with open(LOG, "a") as f:
     f.write(host + "\t" + " ".join(cmd.split()[-2:]) + "\n")
+view = os.environ.get("ONEIRON_REPLY_VIEW")
+if view:  # ssh hands no variable on: the view this check asks for by name goes in the far command
+    cmd = f"export ONEIRON_REPLY_VIEW={view}; {cmd}"; a[i + 1:] = [cmd]
 if REAL:
     os.execv(REAL, [REAL] + a)
 if host != VAULT:
@@ -125,7 +128,7 @@ try:
         e = json.load(open(path))["mcpServers"]["oneiron"]; env = {k: os.environ.get(v["env"], "") for k, v in (e.get("env") or {}).items()}
     base = {"PATH": os.environ["PATH"]}
     if home: base["HOME"] = home
-    os.environ.clear(); os.environ.update(base, **env)
+    os.environ.clear(); os.environ.update({**base, "ONEIRON_REPLY_VIEW": "whole", **env})
     s = Session([e["command"]] + list(e.get("args") or []), 90)
     r = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "kits-ssh-form", "version": "1"}})
     if "tools" not in ((r.get("result") or {}).get("capabilities") or {}): raise Red(f"initialize: {json.dumps(r)[:300]}")
@@ -172,7 +175,7 @@ files() { # <kind> <kit> <workspace>: prints the entry's path
 standin() {
   local w=$1 ask=$2 out=$3 h=${4:-$T/home} hold=${5:-} sess=${6:-}
   mkdir -p "$T/home"
-  ( cd "$(dirname "$(dirname "$w")")" && printf '%s' "$ask" | env -i PATH="$SPATH" HOME="$h" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} ${sess:+ONEIRON_SESSION="$sess"} "$w" \
+  ( cd "$(dirname "$(dirname "$w")")" && printf '%s' "$ask" | env -i PATH="$SPATH" ONEIRON_REPLY_VIEW=whole HOME="$h" ${SSH_AUTH_SOCK:+SSH_AUTH_SOCK="$SSH_AUTH_SOCK"} ${sess:+ONEIRON_SESSION="$sess"} "$w" \
       python3 -I -c '
 import os, sys, time
 d, hold = sys.stdin.read(), sys.argv[1]

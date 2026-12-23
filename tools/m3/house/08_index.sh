@@ -66,7 +66,7 @@ people = {None: owner}
 
 
 def run(who, *args, text='', refused=None):
-    env = dict(os.environ, ONEIRON_DOOR=str(home / 'a.keys/door'))
+    env = dict(os.environ, ONEIRON_DOOR=str(home / 'a.keys/door'), ONEIRON_REPLY_VIEW='whole')
     if who:
         env.update(ONEIRON_DOOR=str(home / 'a.seat'), ONEIRON_AS=str(home / who),
                    ONEIRON_PLACE=seats[who]['place'], ONEIRON_ROOM=seats[who]['room'])

@@ -81,12 +81,13 @@ id). With no `call`, each call is its own (tools/m2/write_retry_once.sh). Claude
     {"mcpServers": {"oneiron": {"command": "<path of oneiron>", "args": ["--as", "<key folder>", "mcp"],
       "env": {"ONEIRON_DOOR": "<seat door>", "ONEIRON_PLACE": "<place JSON>", "ONEIRON_REPLY_BUDGET": "8000"}}}}
 
-THE MODEL VIEW: with `--reply-view model` on the server's command line, or `ONEIRON_REPLY_VIEW=model` in its `env`, a
-tool's reply shows the short IDs the door gives (`pr12`) where it would hold full ones: in its text, its structured copy
-and its pages alike. The flag wins over the variable. With neither, or with `whole`, a reply holds full IDs. One call
-names its own view beside its `args`: `{"args": ..., "view": "model"}`, or `"view": "whole"`. The text a program of
-`execute` returns is given as it is, and the task board's updates keep full IDs. A door that gives no short IDs answers
-with full ones.
+THE MODEL VIEW is the default: with nothing set, a tool's reply of `oneiron mcp` shows the short IDs the door gives
+(`pr12`) where full ones would stand, in its text, its structured copy and its pages alike, and so does the start that
+`oneiron hook start` prints. THE WHOLE VIEW, with full IDs, is asked for by name: `--reply-view whole` on the server's
+command line, or `ONEIRON_REPLY_VIEW=whole` in its `env`; the flag wins over the variable. A hook start takes no flag
+and reads the variable. One call names its own view beside its `args`: `{"args": ..., "view": "whole"}`, or
+`"view": "model"`. The text a program of `execute` returns is given as it is, and the task board's updates keep full
+IDs. A door that gives no short IDs answers with full ones.
 
 THE TASK BOARD: When the Owner has installed `board` and `tasks`, give the server the reader's key
 and `--place` or `ONEIRON_PLACE`. The server uses that key and place for the whole connection, even

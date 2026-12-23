@@ -110,7 +110,7 @@ AT=$(out answer 'r["at"]'); [ -n "$AT" ] || red "look's answer has no time on it
 echo "answer: green (look answered b1's question; its receipt is look's, at $(date -u -d "@$((AT / 1000))" +%H:%M:%S)Z; the question settled)"
 
 # start: b1's next hook start shows the question and the answer in full, once
-start() { as_builder b1 hook start --query "go on with m3-one" --place "$(rec b1 place)" --room "$(rec b1 room)" --table "$TABLE" > "$T/$1" 2> "$T/$1.err" || red "b1's hook start ($1) failed: $(first "$T/$1.err")"; }
+start() { ONEIRON_REPLY_VIEW=whole as_builder b1 hook start --query "go on with m3-one" --place "$(rec b1 place)" --room "$(rec b1 room)" --table "$TABLE" > "$T/$1" 2> "$T/$1.err" || red "b1's hook start ($1) failed: $(first "$T/$1.err")"; }
 start start.1
 grep -qxF -- "- your question $Q on the row $T1 (m3-one) is answered by $PL at $AT:" "$T/start.1" \
   || red "b1's hook start does not name its answered question, who answered and when: $(first "$T/start.1" "$T/start.1.err")"

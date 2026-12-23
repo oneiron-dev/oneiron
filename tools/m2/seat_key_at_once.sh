@@ -108,7 +108,7 @@ def ran(what, args, stdin=""):
     return p.stdout
 
 def server(what):
-    s = Session(base + ["mcp"], secs)
+    s = Session(base + ["mcp", "--reply-view", "whole"], secs)
     try:
         opened(s, what)
     except Red as e:

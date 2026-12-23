@@ -218,7 +218,7 @@ class Seat:
         if "ONEIRON_HARNESS" in variables:
             expected.update(ONEIRON_HARNESS="claude-code", ONEIRON_MODEL="unknown")
         assert variables == expected
-        self.env = dict(os.environ, **variables, ONEIRON_SESSION=f"{name}-{step}")
+        self.env = dict(os.environ, **variables, ONEIRON_REPLY_VIEW="whole", ONEIRON_SESSION=f"{name}-{step}")
 
     def run(self, *args, data=b""):
         try:

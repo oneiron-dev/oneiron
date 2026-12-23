@@ -60,7 +60,7 @@ def main():
     env = dict(c.get("env") or {})
     if o.session:
         env["ONEIRON_SESSION"] = o.session
-    cmd = ["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in env.items()] + [c["command"]] + c["args"]
+    cmd = ["env", "-i", "PATH=/usr/bin:/bin", "ONEIRON_REPLY_VIEW=whole"] + [f"{k}={v}" for k, v in env.items()] + [c["command"]] + c["args"]
     m = o.mark
     titles = {"plan": f"The plan of {m}", "named": f"The named write of {m}", "result": f"The result of {m}"}
     try:

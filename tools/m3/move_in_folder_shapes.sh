@@ -33,7 +33,7 @@ need_a && need_pack notes && need_pack talk && need_b || red "$WHY"
 PA=$M1_PROGRAM; DOOR_A=$T/a.keys/door; PB=$TB/o; DOOR_B=$TB/b.keys/door; FA=$T; SEAT_A=$T/a.seat; SEAT_B=$TB/b.seat
 rec() { sed -n "s/^$2=//p" "$FA/lead-$1.made" | head -1; }
 move() { move_company_in "$1" "$T/co-$1" > "$T/move.$1" 2>&1 || red "$1 did not move in: $WHY $(first "$T/move.$1")"; }
-as_lead() { local c=$1; shift; ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-$c" ONEIRON_PLACE="$(rec "$c" place)" ONEIRON_ROOM="$(rec "$c" room)" timeout 60 "$PA" "$@" ); }
+as_lead() { local c=$1; shift; ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-$c" ONEIRON_PLACE="$(rec "$c" place)" ONEIRON_ROOM="$(rec "$c" room)" timeout 60 "$PA" "$@" ); }
 start() { as_lead "$1" hook start --query "$2" > "$T/start.$1" 2> "$T/start.$1.err" || red "$1's first hook start: $(first "$T/start.$1.err")"; }
 notes() { oa call notes.list --place "$(rec "$1" place)" '{"kind":null,"tag":null,"about":null,"count":null}' > "$T/notes.$1" 2> "$T/notes.$1.err" || red "the Owner's notes.list of $1: $(first "$T/notes.$1.err")"; }
 room() { oa call talk.read.room --place "$(rec "$1" place)" "{\"room\":\"$(rec "$1" room)\",\"after\":null,\"rows\":null}" > "$T/room.$1" 2> "$T/room.$1.err" || red "the Owner's read of $1's room: $(first "$T/room.$1.err")"; }

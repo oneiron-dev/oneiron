@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mcp_client import Red, whole  # noqa: E402  the joining reader: a long reply's parts joined before the parse
+from mcp_client import Red, whole, whole_view  # noqa: E402  the joining reader: a long reply's parts joined before the parse
 
 
 class Session:
@@ -255,7 +255,7 @@ def main():
     ap.add_argument("command", nargs=argparse.REMAINDER)
     o = ap.parse_args()
     command = o.command[1:] if o.command[:1] == ["--"] else o.command
-    s = Session(command, o.secs)
+    s = Session(whole_view(command), o.secs)
     try:
         got = as_owner(s, o) if o.owner_side else as_seat(s, o)
         print(json.dumps({"ok": True, **got}))

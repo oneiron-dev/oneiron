@@ -22,9 +22,13 @@ Exit 0 or 1.
 """
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from mcp_client import whole_view  # noqa: E402
 
 
 class Red(Exception):
@@ -288,7 +292,7 @@ def main():
     ap.add_argument("command", nargs=argparse.REMAINDER)
     o = ap.parse_args()
     command = o.command[1:] if o.command[:1] == ["--"] else o.command
-    s = Session(command)
+    s = Session(whole_view(command))
     try:
         calls = json.loads(o.calls)
         place = json.loads(o.place) if o.place else None

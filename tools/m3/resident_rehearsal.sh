@@ -227,7 +227,7 @@ from mcp_client import Red, Session, whole
 form, cfg, place = sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
 plan = json.load(open(sys.argv[5]))
 entry = json.load(open(cfg))["mcpServers"]["oneiron"] if form == "json" else tomllib.load(open(cfg, "rb"))["mcp_servers"]["oneiron"]
-env = {"PATH": "/usr/bin:/bin", **{k: str(v) for k, v in (entry.get("env") or {}).items()}}
+env = {"PATH": "/usr/bin:/bin", "ONEIRON_REPLY_VIEW": "whole", **{k: str(v) for k, v in (entry.get("env") or {}).items()}}
 if os.environ.get("ONEIRON_SESSION"): env["ONEIRON_SESSION"] = os.environ["ONEIRON_SESSION"]
 os.environ.clear(); os.environ.update(env)
 out = {"tools": [], "results": []}
@@ -291,7 +291,7 @@ PY
 }
 drive1() { ( cd "$N" && env -i PATH=/usr/bin:/bin ONEIRON_SESSION="$2" python3 -I "$T/drive.py" "$m2" json "$N/.mcp.json" "$PLACE_R" "$1" ); }
 hook1() {  # hook1 <session> start <task> | end <asked> <said>
-  if [ "$2" = start ]; then ( cd "$T" && env -i PATH=/usr/bin:/bin TASK="$3" bash -c "$START --session $1" )
+  if [ "$2" = start ]; then ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole TASK="$3" bash -c "$START --session $1" )
   else printf 'asked: %s\ndone and said: %s\n' "$3" "$4" | ( cd "$N" && env -i PATH=/usr/bin:/bin bash -c "$VARS && $(printf %q "$PA") hook end --session $1" ); fi
 }
 # outside_plan <start> <room> <out>: the calls a seat makes on its first start's block of the carried outside turns: the
@@ -438,7 +438,7 @@ read -r ND NR NH <<< "$N1"
 plan "$T/plan2" reads opening find "${W}wren" view "$NH" note result "seat two's result $W" "The second seat read the ${W}wren shelf's handover." post "seat two carries on with the ${W}wren shelf." || red "swap: no plan of the new seat"
 TASK2="carry on where the last session stopped"
 S2=seat2-$W
-( cd "$N" && printf '%s' "$TASK2" | env -i PATH=/usr/bin:/bin HOME="$T/home-codex" ONEIRON_SESSION="$S2" "$N/.codex/oneiron-seat" \
+( cd "$N" && printf '%s' "$TASK2" | env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole HOME="$T/home-codex" ONEIRON_SESSION="$S2" "$N/.codex/oneiron-seat" \
     bash -c 'cat > "$1"; python3 -I "$2" "$3" toml "$4" "$5" "$6" > "$7" 2> "$7.err"; echo "stand-in codex ($8) read its brief of $(grep -c . "$1") lines and made its calls"' _ \
     "$T/handed.codex" "$T/drive.py" "$m2" "$N/.codex/config.toml" "$PLACE_R" "$T/plan2" "$T/s2.mcp" "$MODEL_B" ) > "$T/run.codex" 2> "$T/run.codex.err" \
   || red "swap: the codex wrapper around the stand-in exited non-zero: $(first "$T/run.codex.err" "$T/run.codex")"

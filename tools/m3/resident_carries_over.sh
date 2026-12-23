@@ -54,7 +54,7 @@ ACTS="1 attach as ${P:0:12}"
 # as_res <key folder> <session> <args...>: the program as the resident, at the seats' side of A's door, in that session
 as_res() {
   local key=$1 session=$2; shift 2
-  ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$key" ONEIRON_PLACE="$PLACE_R" ONEIRON_ROOM="$ROOM_R" \
+  ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$key" ONEIRON_PLACE="$PLACE_R" ONEIRON_ROOM="$ROOM_R" \
       ONEIRON_SESSION="$session" timeout "${M1_CALL_SECS:-60}" "$PA" --as "$key" "$@" )
 }
 note_json() {  # note_json <kind> <title> <text>: a held note (writer_only)
@@ -152,7 +152,7 @@ printf '%s\n' "$entry" > "$ws/.codex/config.toml"
 python3 -I "$here/seat_kits_client.py" --toml "$ws/.codex/config.toml" --person "$P" --place "$PLACE_R" > "$T/mcp.codex" 2> "$T/mcp.codex.err" \
   || red "4 harness: the codex MCP entry: $(jget "$T/mcp.codex" why 2>/dev/null || first "$T/mcp.codex" "$T/mcp.codex.err")"
 task="${TC[*]}"
-( cd "$ws" && printf '%s' "$task" | env -i PATH=/usr/bin:/bin HOME="$T/home-codex" "$ws/.codex/oneiron-seat" \
+( cd "$ws" && printf '%s' "$task" | env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole HOME="$T/home-codex" "$ws/.codex/oneiron-seat" \
     python3 -I -c 'import sys; d = sys.stdin.read(); open(sys.argv[1], "w").write(d); print("stand-in codex read its brief of %d lines" % len(d.splitlines()))' "$T/handed.codex" ) \
   > "$T/run.codex" 2> "$T/run.codex.err" || red "4 harness: the wrapper around the stand-in exited non-zero: $(first "$T/run.codex.err" "$T/run.codex")"
 # the stand-in keeps what it was handed in a file and says one short line: its turn holds no copy of the recall's words
@@ -172,7 +172,7 @@ ACTS="$ACTS; 4 codex kit the Owner issued (its own key folder) as ${P:0:12}, the
 attach "$OTHER" > "$T/attach.other" 2>&1 || red "5 other: the seat $OTHER was not attached: $WHY"
 O=$LEAD; PLACE_O=$COMPANY; ROOM_O=$ROOM; KO=$KA
 [ "$O" != "$P" ] && [ "$PLACE_O" != "$PLACE_R" ] && [ "$ROOM_O" != "$ROOM_R" ] || red "5 other: $OTHER has no person, place and room of its own"
-as_o() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$KO" ONEIRON_PLACE="$PLACE_O" ONEIRON_ROOM="$ROOM_O" \
+as_o() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$KO" ONEIRON_PLACE="$PLACE_O" ONEIRON_ROOM="$ROOM_O" \
   ONEIRON_SESSION="other-$W" timeout "${M1_CALL_SECS:-60}" "$PA" --as "$KO" "$@" ); }
 words="lighthouses ledger night watches morning $W plan decision ${TA[*]}"
 as_o hook start --session "other-$W" --query "$words" > "$T/o.start" 2> "$T/o.start.err" || red "5 other: hook start exited non-zero: $(first "$T/o.start.err")"

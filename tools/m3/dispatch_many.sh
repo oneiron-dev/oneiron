@@ -88,7 +88,7 @@ done
 echo "dispatch: green (look, not the Owner, gave m3-one and m3-two to b1 and m3-three to b2 in one call of tasks.dispatch, one receipt $(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["receipt"]["id"][:12])' "$T/dispatch" 2>/dev/null): each reads Assigned to its builder)"
 
 # start: each builder's hook start shows exactly its own
-hs() { as_builder "$1" hook start --query "what is given to me to build" --place "$(rec "$1" place)" --room "$(rec "$1" room)" --table "$TABLE" > "$T/start.$1" 2> "$T/start.$1.err"; }
+hs() { ONEIRON_REPLY_VIEW=whole as_builder "$1" hook start --query "what is given to me to build" --place "$(rec "$1" place)" --room "$(rec "$1" room)" --table "$TABLE" > "$T/start.$1" 2> "$T/start.$1.err"; }
 given() { grep -F -- "given to you by name at the table" "$T/start.$1" | sed -n 's/^- task \([^ ]*\) given to you by name at the table, \([a-z]*\): \(.*\)$/\1 \2 \3/p' | sort | tr '\n' ';'; }
 hs b1 || red "b1's hook start failed: $(first "$T/start.b1.err")"
 hs b2 || red "b2's hook start failed: $(first "$T/start.b2.err")"

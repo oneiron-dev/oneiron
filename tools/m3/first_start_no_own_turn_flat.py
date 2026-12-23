@@ -47,10 +47,10 @@ class Kit:
             raise Red(f"{self.c['name']}'s kit's {line.split()[1:3]} gave exit {p.returncode} after {secs:.2f} s: {flat(p.stderr)[:240]}")
         return p.stdout, secs
 
-    def first_start(self, tag):
+    def first_start(self, tag, **view):
         """A session's FIRST hook start, a session of its own; no end. Its recall's lines (recall.txt) and its text."""
         c = self.c
-        self.hook(self.hook1, TASK=f"run {tag}: where does the {c['word']} ledger stand", ONEIRON_SESSION=f"fs-{c['name']}-{tag}")
+        self.hook(self.hook1, TASK=f"run {tag}: where does the {c['word']} ledger stand", ONEIRON_SESSION=f"fs-{c['name']}-{tag}", **view)
         out = open(os.path.join(c["folder"], "recall.txt"), encoding="utf-8", errors="replace").read()
         return sum(1 for l in out.splitlines() if l.strip()), out
 
@@ -193,7 +193,7 @@ def main():
     got = asks(old, old["door"], "answer", co["place"], co["room"], ask_id, "the old scale, as on page 12")
     behind = old["filled"]["p1"]
     fill(old, "p1", behind + BEHIND)
-    lines, out = old["kit"]["p1"].first_start("answer")
+    lines, out = old["kit"]["p1"].first_start("answer", ONEIRON_REPLY_VIEW="whole")
     shown = f"the answer to your ask {ask_id}" in out
     print(f"answer: p1's lead asked (turn {ask_id[:12]}), the Owner answered ({flat(got)[:80]}), {BEHIND} turns of the Owner's followed; "
           f"the lead's next first start {'shows' if shown else 'does NOT show'} the answer ({lines} lines)", flush=True)

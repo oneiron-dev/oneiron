@@ -84,11 +84,11 @@ ACTS="1 attach as ${P:0:12}"
 who() {
   local side=$1 key=$2 place=$3 room=$4 session=$5; shift 5
   if [ "$side" = a ]; then
-    ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$key" ONEIRON_PLACE="$place" ONEIRON_ROOM="$room" \
+    ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$key" ONEIRON_PLACE="$place" ONEIRON_ROOM="$room" \
         ONEIRON_SESSION="$session" timeout "${M1_CALL_SECS:-60}" "$PA" --as "$key" "$@" )
   else
     local q; q=$(printf '%q ' "$@")
-    on_b "cd $TB && env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$SEAT_B ONEIRON_AS=$key ONEIRON_PLACE=$(printf '%q' "$place") ONEIRON_ROOM=$room ONEIRON_SESSION=$session timeout ${M1_CALL_SECS:-60} $PB --as $key $q"
+    on_b "cd $TB && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR=$SEAT_B ONEIRON_AS=$key ONEIRON_PLACE=$(printf '%q' "$place") ONEIRON_ROOM=$room ONEIRON_SESSION=$session timeout ${M1_CALL_SECS:-60} $PB --as $key $q"
   fi
 }
 res() { local side=$1 session=$2; shift 2; local k=$K1; [ "$side" = a ] || k=$K1B; who "$side" "$k" "$PLACE_R" "$ROOM_R" "$session" "$@"; }

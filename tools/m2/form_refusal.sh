@@ -45,6 +45,8 @@ M2_ACCEPT='{"invitation":"@INVITATION@"}'
 M2_GIVE='{"holder":{"kind":"Person","id":"@PERSON@"},"role":null,"powers":@POWERS@,"reach":"Vault","kind":"Ordinary","line_maxima":{},"widens":null}'
 M2_NAME_AGENT='{"agent":"@PERSON@","machine":"@MACHINE@","moved_from":null}'
 M2_ROOM_ADD='{"room":"@ROOM@","who":"@PERSON@","history":"Full","role":null}'
+# an agent's note is what it observed: "only a human states" (ARCH-0040, memory.source_not_the_writers)
+M2_NOTE=${M1_NOTE/UserStated/Observed}
 SEAT=""; KA=""; POWERS=""; POWER_WORDS=""; ROOM=""
 strip() { local s=${1#\"}; printf '%s' "${s%\"}"; }
 
@@ -122,7 +124,7 @@ form_refusal() {
   make_seat || return 1
   local -a SRV
   server_on seat
-  python3 -I "$HERE/form_refusal_client.py" --place "$PLACE" --person "$SEAT" --base "$(fill "$M1_NOTE" TITLE "The pear store" TEXT "the late pears keep in the cold room")" \
+  python3 -I "$HERE/form_refusal_client.py" --place "$PLACE" --person "$SEAT" --base "$(fill "$M2_NOTE" TITLE "The pear store" TEXT "the late pears keep in the cold room")" \
     -- "${SRV[@]}" > "$T/mcp.seat" 2> "$T/mcp.seat.err"
   answered seat "the seat" || return 1
   passed "over MCP on A as the seat: $(told seat)"

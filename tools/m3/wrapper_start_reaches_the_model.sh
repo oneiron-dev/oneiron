@@ -110,6 +110,9 @@ with open(LOG, "a") as f:
     f.write(host + "\t" + " ".join(cmd.split()[-2:]) + "\n")
 if host != VAULT:
     time.sleep(int(opts.get("connecttimeout") or 0)); sys.stderr.write(f"ssh: connect to host {host} port 22: Connection timed out\n"); sys.exit(255)
+view = os.environ.get("ONEIRON_REPLY_VIEW")
+if view:  # ssh hands no variable on: the view this check asks for by name goes in the far command
+    cmd = f"export ONEIRON_REPLY_VIEW={view}; {cmd}"
 os.execve("/bin/sh", ["sh", "-c", cmd], {"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/"), "USER": os.environ.get("USER", ""),
                                          "SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22"})
 PY
@@ -238,7 +241,7 @@ for c in "${CASES[@]}"; do
   w=$(wrapper_of "$k" "$ws"); mkdir -p "$T/rec.$k.$f"
   ask="Name the ledger you fold first, then fold it ($k, $form, $RANDOM$RANDOM)."
   before=$(grep -c . "$T/ssh.log")
-  ( cd "$ws" && printf '%s' "$ask" | env -i PATH="$SPATH" HOME="$T/home" "$w" python3 -I "$T/harness.py" "$k" "$entry" "$T/rec.$k.$f" ) > "$T/run.$k.$f" 2> "$T/run.$k.$f.err" \
+  ( cd "$ws" && printf '%s' "$ask" | env -i PATH="$SPATH" ONEIRON_REPLY_VIEW=whole HOME="$T/home" "$w" python3 -I "$T/harness.py" "$k" "$entry" "$T/rec.$k.$f" ) > "$T/run.$k.$f" 2> "$T/run.$k.$f.err" \
     || red "$k ($form): the wrapper around the stub harness exited non-zero: $(first "$T/run.$k.$f" "$T/run.$k.$f.err")"
   if [ "$f" = s ]; then
     [ "$(tail -n +$((before + 1)) "$T/ssh.log" | grep -c "hook start")" -ge 1 ] && [ "$(tail -n +$((before + 1)) "$T/ssh.log" | grep -c "mcp")" -ge 1 ] \

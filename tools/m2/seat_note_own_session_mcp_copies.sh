@@ -149,7 +149,7 @@ mcp_client.NEEDED = ["notes_create"]
 note = {"kind": "observation", "title": title, "text": text, "tags": [], "about": [],
         "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None},
         "source": "Observed", "written_from": [], "origin": None}
-cmd = ["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}",
+cmd = ["env", "-i", "PATH=/usr/bin:/bin", "ONEIRON_REPLY_VIEW=whole", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}",
        f"ONEIRON_SESSION={session}", program, "--as", key, "mcp"]
 s = mcp_client.Session(cmd, 120)
 try:

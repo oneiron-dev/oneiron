@@ -94,7 +94,7 @@ PY
 cat > "$T/agent.py" <<PY
 import json, os, subprocess, sys, tomllib
 sys.path.insert(0, "$m2")
-from mcp_client import Red, Session
+from mcp_client import Red, Session, whole_view
 mode = sys.argv[1]
 def answer(d):
     sys.stdout.write(json.dumps(d) + "\n"); sys.stdout.flush()
@@ -112,7 +112,7 @@ for line in sys.stdin:
     c = json.loads(line)
     try:
         if c["op"] == "open":
-            s = Session([e["command"]] + list(e.get("args") or []), 120)
+            s = Session(whole_view([e["command"]] + list(e.get("args") or [])), 120)
             init = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub-door", "version": "1"}})
             s.send("notifications/initialized", notify=True)
             answer({"pid": s.p.pid, "instructions": "THE START AT THE DOOR" in json.dumps(init)})

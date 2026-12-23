@@ -76,7 +76,7 @@ PY
 
 as_builder() {
   local b=$1; shift
-  ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" timeout "${M1_CALL_SECS:-60}" "$PA" --as "$FA/lead-$b" "$@" )
+  ( cd "$T" && env -i PATH=/usr/bin:/bin ${ONEIRON_REPLY_VIEW:+ONEIRON_REPLY_VIEW="$ONEIRON_REPLY_VIEW"} ONEIRON_DOOR="$SEAT_A" timeout "${M1_CALL_SECS:-60}" "$PA" --as "$FA/lead-$b" "$@" )
 }
 person_of() { sed -n 's/^person=//p' "$FA/lead-$1.made" | head -1; }
 task_of() { sed -n "s/^row $1 \([^ ]*\) .*/\1/p" "$FA/imported" | tail -1; }

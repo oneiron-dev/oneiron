@@ -41,7 +41,7 @@ printf '#!/bin/sh\nexec %q --as %q "$@"\n' "$PB" "$TB/ann" > "$T/owner-on-b" && 
 asks_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$PA" ONEIRON_DOOR="$DOOR_A" timeout 300 bash "$here/company_asks.sh" "$@" ); }
 asks_b() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$T/owner-on-b" ONEIRON_DOOR="$DOOR_B" timeout 300 bash "$here/company_asks.sh" "$@" ); }
 lead_asks() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$PA" ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$KEYS" timeout 300 bash "$here/company_asks.sh" "$@" ); }
-start_of() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$KEYS" ONEIRON_PLACE="$P" ONEIRON_ROOM="$ROOM" ${SESSION:+ONEIRON_SESSION="$SESSION"} timeout 120 "$PA" hook start --query "$1" ); }
+start_of() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$KEYS" ONEIRON_PLACE="$P" ONEIRON_ROOM="$ROOM" ${SESSION:+ONEIRON_SESSION="$SESSION"} timeout 120 "$PA" hook start --query "$1" ); }
 end_of() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$KEYS" ONEIRON_PLACE="$P" ONEIRON_ROOM="$ROOM" timeout 120 "$PA" hook end ); }
 WORDS="quillwort tamarisk"
 HEAD="the answers to your asks and requests ("

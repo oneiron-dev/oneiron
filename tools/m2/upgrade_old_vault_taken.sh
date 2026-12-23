@@ -93,7 +93,7 @@ last_of() { grep -E '^trial vault (green|red)' "$1" | tail -1 | cut -c1-400; }
 line_after() { grep -A1 -F -- "$1" "$T/kit" | sed -n 2p; }
 line_with() { grep -F -- "$1" "$T/kit" | grep -v -F -- "ssh -o BatchMode" | head -1; }
 # plain <text>: bash with nothing in its environment, as a harness that was given only the kit's lines
-plain() { ( cd "$T/turn" && env -i PATH=/usr/bin:/bin bash -c "$1" ); }
+plain() { ( cd "$T/turn" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole bash -c "$1" ); }
 
 # session <when> <out> [<turn kept before>]: an MCP session of the lead, its server started from the printed config:
 # tools/list holds talk's verbs (their names in <out>.talk), talk_read_room gives the room's turns (and that turn), a result
@@ -107,7 +107,7 @@ import mcp_client
 from mcp_client import Red, Session
 mcp_client.NEEDED = ["notes_list", "notes_create", "talk_read_room", "talk_turn_post", "talk_read_thread"]
 c = json.loads(config)["mcpServers"]["oneiron"]
-s = Session(["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in c.get("env", {}).items()] + [c["command"]] + c["args"], 60)
+s = Session(["env", "-i", "PATH=/usr/bin:/bin", "ONEIRON_REPLY_VIEW=whole"] + [f"{k}={v}" for k, v in c.get("env", {}).items()] + [c["command"]] + c["args"], 60)
 try:
     got = mcp_client.opened(s, "A")
     listed = s.send("tools/list")["result"]["tools"]

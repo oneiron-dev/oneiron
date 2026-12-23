@@ -41,7 +41,7 @@ PA=$M1_PROGRAM; DOOR_A=$T/a.keys/door; PB=$TB/o; DOOR_B=$TB/b.keys/door; FA=$T; 
 CO=co-cut; F=$T/folder-$CO
 rec() { sed -n "s/^$2=//p" "$FA/lead-$1.made" | head -1; }
 move() { mkdir -p "$2"; move_company_in "$1" "$2" > "$T/move.$1" 2>&1 || red "$1 did not move in: $WHY $(first "$T/move.$1")"; }
-as_lead() { local c=$1; shift; ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-$c" ONEIRON_PLACE="$(rec "$c" place)" ONEIRON_ROOM="$(rec "$c" room)" timeout 60 "$PA" "$@" ); }
+as_lead() { local c=$1; shift; ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-$c" ONEIRON_PLACE="$(rec "$c" place)" ONEIRON_ROOM="$(rec "$c" room)" timeout 60 "$PA" "$@" ); }
 note_args() { python3 -I -c 'import json, sys; print(json.dumps({"kind": "plan", "title": sys.argv[1], "text": sys.argv[2], "tags": sys.argv[3:], "about": [],
   "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}))' "$@"; }
 start() { as_lead "$1" hook start ${3:+--query "$3"} > "$2" 2> "$2.err" || red "$1's hook start: $(first "$2.err")"; ! grep -q 'oneiron hook:' "$2.err" || red "$1's hook start said: $(first "$2.err")"; }
@@ -147,7 +147,7 @@ def many(keyed=True):
     if not map_call.startswith(DOOR_READ): red(f"{where}: the shortened head names {map_call[:120]!r}, not ONE read at the vault's door")
     MAP_CALL_AT[0] = map_call
     as_key = ["--as", key] if keyed else []
-    s = Session(["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}", program, *as_key, "mcp"], 120)
+    s = Session(["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}", program, *as_key, "mcp", "--reply-view", "whole"], 120)
     try:
         r = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub-harness", "version": "1"}})
         s.send("notifications/initialized", notify=True)
@@ -219,7 +219,7 @@ charter_part(parts, "uncut")
 print(f"uncut ({len(charter)}): green (the head ends at character {head_end}; {total} characters in {len(parts)} parts: {'; '.join(lengths)}; the end mark last)")
 
 # the kit: the lead's MCP server as its harness starts it
-s = Session(["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}", program, "--as", key, "mcp"], 120)
+s = Session(["env", "-i", "PATH=/usr/bin:/bin", f"ONEIRON_DOOR={door}", f"ONEIRON_PLACE={place}", program, "--as", key, "mcp", "--reply-view", "whole"], 120)
 try:
     r = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub-harness", "version": "1"}})
     if "tools" not in ((r.get("result") or {}).get("capabilities") or {}): red(f"the kit's initialize: {json.dumps(r)[:200]}")

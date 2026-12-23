@@ -59,6 +59,16 @@ def whole(s, r, what):
         text = r["content"][0]["text"]
 
 
+def whole_view(command):
+    """The server's command, asking for THE WHOLE VIEW by name (docs/ops/attach.md, THE MODEL VIEW). A server shows short
+    ids (`pr12`) when nothing is asked, as a model reads them; a grade of the record holds a reply to whole ids. The words
+    go after the command's own, or into its last word when that is the line a shell or ssh runs."""
+    asks = ["--reply-view", "whole"]
+    if "mcp" in command:
+        return command + asks
+    return command[:-1] + [" ".join([command[-1], *asks])]
+
+
 class Session:
     def __init__(self, command, secs):
         self.p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
@@ -206,7 +216,7 @@ def main():
     ap.add_argument("command", nargs=argparse.REMAINDER)
     o = ap.parse_args()
     command = o.command[1:] if o.command[:1] == ["--"] else o.command
-    s = Session(command, o.secs)
+    s = Session(whole_view(command), o.secs)
     try:
         got = side_a(s, o) if o.side == "a" else side_b(s, o)
         print(json.dumps({"ok": True, **got}))

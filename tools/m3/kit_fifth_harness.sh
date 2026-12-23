@@ -116,7 +116,7 @@ cat > "$T/bin/sol.in" <<'PY'
 # (command, args, env values taken from the caller's variables), and ONE tool call through it.
 import json, os, sys
 sys.path.insert(0, @M2@)
-from mcp_client import Red, Session, whole
+from mcp_client import Red, Session, whole, whole_view
 args, cwd, words, i = sys.argv[1:], os.getcwd(), [], 0
 while i < len(args):
     a = args[i]
@@ -135,7 +135,7 @@ try:
         if not (isinstance(v, dict) and set(v) == {"env"}): raise Red(f"the env value {k} is not taken by prime-agent")
         env[k] = os.environ.get(v["env"], "")
     os.environ.clear(); os.environ.update(env)
-    s = Session([e["command"]] + list(e.get("args") or []), 60)
+    s = Session(whole_view([e["command"]] + list(e.get("args") or [])), 60)
     try:
         r = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub-sol", "version": "1"}})
         if "tools" not in ((r.get("result") or {}).get("capabilities") or {}): raise Red(f"initialize: {json.dumps(r)[:200]}")
@@ -156,7 +156,7 @@ PY
 python3 -I -c 'import json, sys; open(sys.argv[3], "w").write(open(sys.argv[1]).read().replace("@M2@", json.dumps(sys.argv[2])))' "$T/bin/sol.in" "$m2" "$T/bin/sol" \
   && rm -f "$T/bin/sol.in" && chmod 755 "$T/bin/sol" || red "the stub of sol was not written"
 ask="the sol seat builds its row $RANDOM"
-( cd "$WS" && printf '%s' "$ask" | env -i PATH="$T/bin:/usr/bin:/bin" HOME="$H" "$WS/.prime/oneiron-seat" ) > "$T/run" 2> "$T/run.err" \
+( cd "$WS" && printf '%s' "$ask" | env -i PATH="$T/bin:/usr/bin:/bin" ONEIRON_REPLY_VIEW=whole HOME="$H" "$WS/.prime/oneiron-seat" ) > "$T/run" 2> "$T/run.err" \
   || red "the wrapper around the stub of sol exited non-zero: $(grep -m1 '^stub sol: red' "$T/run" || first "$T/run.err" "$T/run")"
 grep -qF -- "- task $TASK given to you by name at the table, assigned: s-sol" "$T/run" \
   || red "the start path did not hand sol the row given to sol1 by name: $(first "$T/run" "$T/run.err")"

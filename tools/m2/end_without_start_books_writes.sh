@@ -62,7 +62,7 @@ cat > "$T/books.py" <<'PY'
 import json, os, re, secrets, subprocess, sys, time
 program, kit, key, place, room, T, m2 = sys.argv[1:8]
 sys.path.insert(0, m2)
-from mcp_client import whole, Red as ClientRed
+from mcp_client import whole, whole_view, Red as ClientRed
 DOOR, OPENED, WROTE = "THE START AT THE DOOR", "turn started with the vault's recall", "wrote: "
 PATH = f"{T}/sshbin:/usr/bin:/bin"
 case = "setup"
@@ -124,7 +124,7 @@ def marks():
 class Session:
     """A harness's MCP server as the kit's ssh form starts it: the entry's command and args, its variables alone."""
     def __init__(self, entry, session):
-        self.p = subprocess.Popen([entry["command"]] + list(entry.get("args") or []), env=env_of(session, **(entry.get("env") or {})), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, cwd=f"{T}/ws")
+        self.p = subprocess.Popen(whole_view([entry["command"]] + list(entry.get("args") or [])), env=env_of(session, **(entry.get("env") or {})), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, cwd=f"{T}/ws")
         self.n = 0
 
     def send(self, method, params=None, notify=False):

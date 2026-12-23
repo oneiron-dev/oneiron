@@ -6,7 +6,7 @@ def git(cwd,*args):
     z=subprocess.run(['/usr/bin/git','-c','commit.gpgsign=false','-c','user.name=Fixture','-c','user.email=fixture@invalid',*args],cwd=cwd,capture_output=True,text=True); assert not z.returncode, z.stderr[:160]; return z.stdout.strip()
 git(repo,'init','-q','-b','main');git(repo,'commit','--allow-empty','-qm','base')
 with ExitStack() as stack,cf.ThreadPoolExecutor(max_workers=8) as pool:
-    admin=Kit();stack.callback(admin.close); kits=[Kit(person) for person in people]
+    admin=Kit(view=WHOLE);stack.callback(admin.close); kits=[Kit(person,view=WHOLE) for person in people]
     for k in kits:stack.callback(k.close)
     ready=dict(asked=None,origin=None,role=None,live_only=True,count=8,after=None,ready_only=True)
     tasks=[row for _,row in admin.call('tasks.list',ready,table)['tasks']];assert len(tasks)==8

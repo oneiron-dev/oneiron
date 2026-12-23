@@ -117,7 +117,7 @@ def settled(most=600, still=5.0):
 def kit_session():
     lines = open(f"{F}/.oneiron/kit.txt").read().splitlines()
     cfg = json.loads(lines[next(i for i, l in enumerate(lines) if l.startswith("MCP config (Claude Code")) + 1])["mcpServers"]["oneiron"]
-    s = Session(["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in cfg.get("env", {}).items()] + [cfg["command"]] + cfg["args"], 60)
+    s = Session(["env", "-i", "PATH=/usr/bin:/bin", "ONEIRON_REPLY_VIEW=whole"] + [f"{k}={v}" for k, v in cfg.get("env", {}).items()] + [cfg["command"]] + cfg["args"], 60)
     mcp_client.opened(s, "A")
     return s
 

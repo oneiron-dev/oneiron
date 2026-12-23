@@ -20,6 +20,10 @@ def companies():
     return [json.loads(l) for l in open(f"{T}/companies.jsonl")]
 
 
+# a start or a server that is held to whole ids is asked for the whole view; one that is measured is as a lead has it
+WHOLE = {"ONEIRON_REPLY_VIEW": "whole"}
+
+
 class Kit:
     """What the company was handed: its kit's lines, read from <folder>/.oneiron/kit.txt."""
     def __init__(self, c):
@@ -43,8 +47,8 @@ class Kit:
             raise Red(f"{self.c['name']}'s kit's {line.split()[1:3]} gave exit {p.returncode} after {secs:.2f} s: {flat(p.stderr)[:240]}")
         return p.stdout, secs
 
-    def start(self, task):
-        _, secs = self.hook(self.hook1, TASK=task)
+    def start(self, task, **view):
+        _, secs = self.hook(self.hook1, TASK=task, **view)
         return open(f"{self.c['folder']}/recall.txt", encoding="utf-8").read(), secs
 
     def end(self, task, result):
@@ -54,9 +58,9 @@ class Kit:
             raise Red(f"{self.c['name']}'s hook line 2 kept no turn in its room {self.c['room'][:12]}: {flat(out)[:240]}")
         return kept[0][2], secs
 
-    def session(self):
+    def session(self, **view):
         cfg = self.config
-        s = Session(["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in cfg.get("env", {}).items()] + [cfg["command"]] + cfg["args"], 60)
+        s = Session(["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in {**cfg.get("env", {}), **view}.items()] + [cfg["command"]] + cfg["args"], 60)
         mcp_client.opened(s, "A")
         return s
 
@@ -86,10 +90,10 @@ def turns(name):
     times = []
     # turn 1: a decision and a result
     task = f"{n} turn 1: read the handover and fold the {w} ledger"
-    recall, st = kit.start(task)
+    recall, st = kit.start(task, **WHOLE)
     if c["handover"] not in recall or "your newest plan" not in recall:
         raise Red(f"turn 1's hook start does not show the handover {c['handover'][:12]} as the newest plan: {flat(recall)[:240]}")
-    s = kit.session()
+    s = kit.session(**WHOLE)
     try:
         rec["decision"] = s.done("notes_create", note("decision", f"{n}: fold the {w} ledger first", f"decided by {n}: the {w} ledger is folded before the margin notes"), None, c["person"])["note"]
         rec["result"] = s.done("notes_create", note("result", f"{n}: the {w} ledger folded", f"result of {n}: the {w} ledger folded, 14 pages, 3 margin notes measured"), None, c["person"])["note"]
@@ -100,8 +104,8 @@ def turns(name):
     print(f"turn 1 {n}: green (hook start {st:.2f} s showed the handover as the newest plan; a decision and a result through the kit's MCP server; hook end {et:.2f} s kept the turn)")
     # turn 2: one held note and one post to the Owner
     task = f"{n} turn 2: keep the {w} vault code and ask the Owner"
-    recall, st = kit.start(task)
-    s = kit.session()
+    recall, st = kit.start(task, **WHOLE)
+    s = kit.session(**WHOLE)
     try:
         rec["held"] = s.done("notes_create", note("decision", f"{n}: the {w} vault code, held", f"held by {n}: the {w} vault code is {w}-secret-{n}", held=True), None, c["person"])["note"]
         rec["post"] = s.done("talk_turn_post", post_args(kit, c["room"], head_of(s, c), f"the {w} ledger is folded: may we publish the margin notes"), None, c["person"])["turn"]
@@ -112,7 +116,7 @@ def turns(name):
     print(f"turn 2 {n}: green (hook start {st:.2f} s; one held note (writer_only) and one post to the Owner through the kit's MCP server; hook end {et:.2f} s)")
     # turn 3: the recall holds the handover and the notes
     task = f"{n} turn 3: where does the {w} ledger stand"
-    recall, st = kit.start(task)
+    recall, st = kit.start(task, **WHOLE)
     miss = [k for k in ("handover", "result") if (c if k == "handover" else rec)[k] not in recall]
     if rec["held"] not in recall and rec["decision"] not in recall:
         miss.append("a decision")
@@ -336,7 +340,7 @@ def after():
     for c in cs:
         kit, n = Kit(c), c["name"]
         task = f"{n}, the last turn: the ledger and the margin notes, {every}"
-        recall, st = kit.start(task)
+        recall, st = kit.start(task, **WHOLE)
         own = mark[n]
         if not recall.startswith(f"the vault recalls for {c['person']} ") and f"the vault recalls for {c['person']} " not in recall:
             raise Red(f"{n}'s hook start is not for its own lead: {flat(recall)[:200]}")
@@ -367,7 +371,7 @@ def after():
     doc = lambda nid: {"document": {"entity": nid, "fork": None}, "at": None, "offset": 0, "count": 200000}
     for c in cs:
         kit, n = Kit(c), c["name"]
-        s = kit.session()
+        s = kit.session(**WHOLE)
         tools = [t["name"] for t in s.send("tools/list")["result"]["tools"]]
         try:
             # the control: each read of its own company is answered (so a refusal below is the Grant's, not the form's)

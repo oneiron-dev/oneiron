@@ -134,7 +134,7 @@ tries tries4 && [ "$(count_tries "$T/tries4")" = 2 ] && [ "$(try_field "$T/tries
 echo "take2: green (B took m3-carry: try 2 ${A2:0:12}, held by B; two tries counted)"
 
 # start: B's hook start shows A's state in full, with the branch and its newest commit
-as_builder b2 hook start --query "go on with the row I took" --place "$(rec b2 place)" --room "$(rec b2 room)" --table "$TABLE" > "$T/start.b2" 2> "$T/start.b2.err" \
+ONEIRON_REPLY_VIEW=whole as_builder b2 hook start --query "go on with the row I took" --place "$(rec b2 place)" --room "$(rec b2 room)" --table "$TABLE" > "$T/start.b2" 2> "$T/start.b2.err" \
   || red "B's hook start failed: $(first "$T/start.b2.err")"
 grep -qF -- "- task $TK given to you by name at the table, taken: m3-carry" "$T/start.b2" || red "B's hook start does not show m3-carry taken: $(first "$T/start.b2" "$T/start.b2.err")"
 grep -qF -- "the state its try 1 left (given back by $P1)" "$T/start.b2" || red "B's hook start does not name the state try 1 left, given back by A: $(first "$T/start.b2" "$T/start.b2.err")"

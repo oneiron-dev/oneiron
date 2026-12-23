@@ -46,7 +46,7 @@ PB_=$(rec co-b place) ROOMB=$(rec co-b room)
 # the carrier (the Owner's door) and a lead (its seat and key), each by the one command
 asks() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$PA" ONEIRON_DOOR="$DOOR_A" timeout 300 bash "$here/company_asks.sh" "$@" ); }
 lead_asks() { local c=$1; shift; ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_PROGRAM="$PA" ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-$c" timeout 300 bash "$here/company_asks.sh" "$@" ); }
-start_of() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-$1" ONEIRON_PLACE="$(rec "$1" place)" ONEIRON_ROOM="$(rec "$1" room)" timeout 120 "$PA" hook start --query "$2" ); }
+start_of() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-$1" ONEIRON_PLACE="$(rec "$1" place)" ONEIRON_ROOM="$(rec "$1" room)" timeout 120 "$PA" hook start --query "$2" ); }
 end_of() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-$1" ONEIRON_PLACE="$(rec "$1" place)" ONEIRON_ROOM="$(rec "$1" room)" timeout 120 "$PA" hook end ); }
 WORDS="quillwort tamarisk"
 HEAD="the answers to your asks and requests ("

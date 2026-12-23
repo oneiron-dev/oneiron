@@ -31,7 +31,7 @@ mcp_client.NEEDED = ["notes_create", "notes_list"]
 
 def server(c):
     env = dict(c.get("env") or {})
-    return Session(["env", "-i", "PATH=/usr/bin:/bin"] + [f"{k}={v}" for k, v in env.items()] + [c["command"]] + c["args"], 60)
+    return Session(["env", "-i", "PATH=/usr/bin:/bin", "ONEIRON_REPLY_VIEW=whole"] + [f"{k}={v}" for k, v in env.items()] + [c["command"]] + c["args"], 60)
 
 
 def note_args(title, text):

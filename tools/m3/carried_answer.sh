@@ -117,7 +117,7 @@ grep -q "^$REQ" "$T/open" && red "the request $REQ is still open after its carri
 echo "carried: green (carrier A's key carried the Owner's answer on the lead's ask and its request by talk.turn.carry_answer: turn ${T1:0:12} reads back marked Carried, written by the carrier, 'carried, not signed by the Owner'; both open no more)"
 
 # start
-( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-co-a" ONEIRON_PLACE="$PA_" ONEIRON_ROOM="$RA" timeout 120 "$PA" hook start --query "the kestrel ledger" ) > "$T/start" 2> "$T/start.err" || red "the lead's hook start: $(first "$T/start.err" "$T/start")"
+( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-co-a" ONEIRON_PLACE="$PA_" ONEIRON_ROOM="$RA" timeout 120 "$PA" hook start --query "the kestrel ledger" ) > "$T/start" 2> "$T/start.err" || red "the lead's hook start: $(first "$T/start.err" "$T/start")"
 grep -q "the answer to your ask $ASKED: turn $T1 .*(carried, not signed by the Owner)" "$T/start" || red "the lead's hook start does not show the carried answer as carried: $(grep -m1 'the answer to your' "$T/start")"
 echo "start: green (the lead's hook start shows the answer to its ask by turn ${T1:0:12} as carried, not signed by the Owner)"
 

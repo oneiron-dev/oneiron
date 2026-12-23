@@ -130,7 +130,7 @@ echo "1 move: green (newcomer is the person ${P:0:12}, its own place $(echo "$PL
 
 # ---- 2 recall: the first hook start by the printed start line
 words="${W}harbour"
-( cd "$T" && env -i PATH=/usr/bin:/bin TASK="$words" ONEIRON_SESSION=newcomer-s1 bash -c "$START --session newcomer-s1" ) > "$T/n.start" 2> "$T/n.start.err" \
+( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole TASK="$words" ONEIRON_SESSION=newcomer-s1 bash -c "$START --session newcomer-s1" ) > "$T/n.start" 2> "$T/n.start.err" \
   || red "2 recall: the start line exited non-zero: $(first "$T/n.start.err" "$T/n.start")"
 recalls() {  # recalls <recall file> <what>: for newcomer, the handover as its plan with its text, and the five memory notes
   local f=$1 rel
@@ -159,7 +159,7 @@ leaks=""
 looks() {
   local r=$1 o=$2 w=$3 at pl; shift 3
   # with no room: the look opens no turn, so keeper's room reads the same after it
-  ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-$r" ONEIRON_PLACE="$(rec "$r" place)" timeout "${M1_CALL_SECS:-60}" "$PA" hook start --query "$w" ) \
+  ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-$r" ONEIRON_PLACE="$(rec "$r" place)" timeout "${M1_CALL_SECS:-60}" "$PA" hook start --query "$w" ) \
     > "$T/look.$r" 2> "$T/look.$r.err" || red "3 held: $r's hook start: $(first "$T/look.$r.err")"
   for at in "$r" "$o"; do
     pl=$(rec "$at" place)
@@ -191,7 +191,7 @@ vars=$(grep -m1 '^export ONEIRON_DOOR=' "$F/.oneiron/kit.txt") || red "5 same: t
 ( cd "$F" && env -i PATH=/usr/bin:/bin bash -c "$vars && ONEIRON_SESSION=newcomer-s2 $(printf %q "$PA") call people.read --place \"\$ONEIRON_PLACE\" null" ) > "$T/s2.people" 2> "$T/s2.people.err" \
   || red "5 same: people.read with the kit: $(first "$T/s2.people.err")"
 [ "$(actor "$T/s2.people")" = "$P" ] || red "5 same: the new session speaks as $(actor "$T/s2.people"), not newcomer ${P:0:12}"
-( cd "$F" && env -i PATH=/usr/bin:/bin bash -c "$vars && $(printf %q "$PA") hook start --session newcomer-s2 --query $(printf %q "$words")" ) > "$T/s2.start" 2> "$T/s2.start.err" \
+( cd "$F" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole bash -c "$vars && $(printf %q "$PA") hook start --session newcomer-s2 --query $(printf %q "$words")" ) > "$T/s2.start" 2> "$T/s2.start.err" \
   || red "5 same: hook start with the kit: $(first "$T/s2.start.err")"
 recalls "$T/s2.start" "5 same" || red "$WHY"
 printf 'asked: %s\ndone and said: the second session\n' "$words" | ( cd "$F" && env -i PATH=/usr/bin:/bin bash -c "$vars && $(printf %q "$PA") hook end --session newcomer-s2" ) > /dev/null 2>&1

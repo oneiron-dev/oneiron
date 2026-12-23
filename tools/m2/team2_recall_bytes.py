@@ -23,7 +23,7 @@ with socketserver.ThreadingUnixStreamServer(prox,Meter) as srv:
         for total in (0,8,64):
             for _ in range(total-old):
                 placing['head']=call('talk.turn.post',dict(placing=placing,parts=[dict(text=first,quote=None),dict(text=last,quote=None)],end='Complete'))['turn']
-            nbytes.clear();ends.clear();start=time.monotonic();r=subprocess.run([p,'--as',k,'hook','start','--session','meter','--place',place,'--room',room,'--query','kilnday'],cwd=d,env=dict(env,ONEIRON_DOOR=prox),capture_output=True,timeout=120)
+            nbytes.clear();ends.clear();start=time.monotonic();r=subprocess.run([p,'--as',k,'hook','start','--session','meter','--place',place,'--room',room,'--query','kilnday'],cwd=d,env=dict(env,ONEIRON_DOOR=prox,ONEIRON_REPLY_VIEW='whole'),capture_output=True,timeout=120)
             elapsed=(time.monotonic()-start)*1000;assert r.returncode==0 and not r.stderr, r.stderr[:200];assert note.encode() in r.stdout and marker.encode() not in r.stdout and b'- turn ' not in r.stdout
             print(f'seeded_complete_turns={total}, bytes_per_seed=70000, old_tail_markers_on_wire={sum(ends)}, reply_bytes={sum(nbytes)}, shown={len(r.stdout)}, start_ms={elapsed:.1f}',flush=True)
             observations.append(sum(ends));old=total;placing['head']=call('talk.read.room',dict(room=room,after=None,rows=1,order='NewestFirst',limit=0))['head']

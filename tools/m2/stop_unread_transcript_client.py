@@ -56,7 +56,7 @@ def main(d):
         for pack in ("notes", "talk"):
             cli("install", pack)
         room = call("scope.make_room", None)
-        hook_env = dict(env, ONEIRON_ROOM=room, ONEIRON_PLACE=place)
+        hook_env = dict(env, ONEIRON_ROOM=room, ONEIRON_PLACE=place, ONEIRON_REPLY_VIEW="whole")
         adapter = subprocess.run(["bash", "-c", '. "$1"; printf %s "$M2_ANTIGRAVITY_HOOK"', "fixture", ATTACH], env=hook_env, capture_output=True, text=True, check=True).stdout
         need(adapter.strip(), "attach.sh prints no M2_ANTIGRAVITY_HOOK")
 

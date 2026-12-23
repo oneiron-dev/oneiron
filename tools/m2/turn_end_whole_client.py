@@ -24,7 +24,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mcp_client  # noqa: E402
-from mcp_client import Red, Session, opened  # noqa: E402
+from mcp_client import Red, Session, opened, whole_view  # noqa: E402
 
 mcp_client.NEEDED = ["talk_read_room", "talk_read_turn", "reply_more"]
 WROTE = "wrote: "
@@ -155,7 +155,7 @@ def main():
     o = ap.parse_args()
     command = o.command[1:] if o.command[:1] == ["--"] else o.command
     expect = json.load(open(o.expect))
-    s = Session(command, o.secs)
+    s = Session(whole_view(command), o.secs)
     try:
         opened(s, o.side.upper())
         reader = Reader(s, json.loads(o.place), o.person, o.budget)

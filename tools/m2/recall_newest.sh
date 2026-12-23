@@ -70,7 +70,7 @@ as_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.seat" timeout
 hooks() {
   local four=(ONEIRON_DOOR="$T/a.seat" ONEIRON_AS="$KA" ONEIRON_PLACE="$PLACE" ONEIRON_ROOM="$ROOM")
   if [ "$1" = start ]; then
-    ( cd "$T" && env -i PATH=/usr/bin:/bin "${four[@]}" timeout "${M1_CALL_SECS:-120}" "$M1_PROGRAM" hook start --query "$2" )
+    ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole "${four[@]}" timeout "${M1_CALL_SECS:-120}" "$M1_PROGRAM" hook start --query "$2" )
   else
     printf 'asked: %s\ndone and said: %s\n' "$2" "${3:-}" | ( cd "$T" && env -i PATH=/usr/bin:/bin "${four[@]}" timeout "${M1_CALL_SECS:-120}" "$M1_PROGRAM" hook end )
   fi
@@ -80,7 +80,7 @@ hooks() {
 MS=0
 start_b_hook() {
   local q; q=$(printf '%q' "$QUERY")
-  on_b "cd $TB && t0=\$(date +%s%N); env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$TB/b.seat ONEIRON_AS=$KB ONEIRON_PLACE=$(printf '%q' "$PLACE") ONEIRON_ROOM=$ROOM timeout ${M1_CALL_SECS:-120} $TB/o hook start --query $q > $TB/start.out 2> $TB/start.err; echo \$(( (\$(date +%s%N) - t0) / 1000000 )) > $TB/start.ms"
+  on_b "cd $TB && t0=\$(date +%s%N); env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole ONEIRON_DOOR=$TB/b.seat ONEIRON_AS=$KB ONEIRON_PLACE=$(printf '%q' "$PLACE") ONEIRON_ROOM=$ROOM timeout ${M1_CALL_SECS:-120} $TB/o hook start --query $q > $TB/start.out 2> $TB/start.err; echo \$(( (\$(date +%s%N) - t0) / 1000000 )) > $TB/start.ms"
   on_b "cat $TB/start.out" > "$1"; on_b "cat $TB/start.err" > "$1.err"; MS=$(on_b "cat $TB/start.ms")
 }
 # out <file> <field>: a field of a done call's output (a string bare, anything else as JSON); nothing when not done

@@ -70,7 +70,7 @@ o get1 tasks.get "$TABLE" "{\"task\":\"$TG\"}" || red "tasks.get of m3-given: $(
 echo "dispatch: green (the dispatcher named b1, read its person ${P1:0:12} from the roster at the table and gave it m3-given ${TG:0:12}: Assigned)"
 
 # start: b1's hook start shows the task given to it; b2's does not
-hs() { as_builder "$1" hook start --query "what is given to me to build" --place "$(rec "$1" place)" --room "$(rec "$1" room)" --table "$TABLE" > "$T/start.$1" 2> "$T/start.$1.err"; }
+hs() { ONEIRON_REPLY_VIEW=whole as_builder "$1" hook start --query "what is given to me to build" --place "$(rec "$1" place)" --room "$(rec "$1" room)" --table "$TABLE" > "$T/start.$1" 2> "$T/start.$1.err"; }
 hs b1 || red "b1's hook start failed: $(first "$T/start.b1.err")"
 grep -qF -- "- task $TG given to you by name at the table, assigned: m3-given" "$T/start.b1" \
   || red "b1's hook start does not show the task given to it: $(first "$T/start.b1" "$T/start.b1.err")"

@@ -171,7 +171,7 @@ s = None
 try:
     e = json.load(open(entry))["mcpServers"]["oneiron"]
     base = {k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG", "TERM") if k in os.environ}
-    os.environ.clear(); os.environ.update(base)
+    os.environ.clear(); os.environ.update(base, ONEIRON_REPLY_VIEW="whole")
     s = Session([e["command"]] + list(e.get("args") or []), 120)
     s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "stub-harness", "version": "1"}})
     s.send("notifications/initialized", notify=True)
