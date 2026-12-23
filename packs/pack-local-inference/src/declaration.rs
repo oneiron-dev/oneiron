@@ -14,7 +14,7 @@ use core_pack_api::body::EFFECT_A_MODEL_ANSWERS;
 use core_pack_api::{BodyForm, FileDecl, PortDecl, PortOperation, Reach, ContentHash, Declaration, EffectDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// The text for models that says what the pack is for. The core stores and hashes it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");

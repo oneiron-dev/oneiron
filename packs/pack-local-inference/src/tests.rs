@@ -130,7 +130,7 @@ fn the_word_no_verb_ended_in_is_not_declared_and_the_unserved_words_are() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 f07d1725342c573a8a5eadbb10840673a8917a2d5064f6cb53f14fc6fae03eb4");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 479219aef21717775ef2e327e1b32162f2f62fa5a7007ed479067ec6a29c789c");
 }
 
 #[path = "../../declaration_pin.rs"]

@@ -13,7 +13,7 @@ use core_pack_api::{PortDecl, PortOperation, Reach};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 9, 0);
+pub const VERSION: Version = Version::new(0, 10, 0);
 
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
