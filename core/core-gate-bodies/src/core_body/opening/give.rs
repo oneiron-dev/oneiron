@@ -110,6 +110,12 @@ pub(super) fn preflight(
         None,
         &target_place,
     )?;
+    if power_judged.is_proposal_grant() {
+        return Err(Refusal::new(
+            core_grant::words::MISSING_POWER,
+            "a proposal-only grant.give grant cannot authorize ApproveAlways",
+        ));
+    }
 
     match &target.beneficiary {
         GrantBeneficiary::Person(person) => {
@@ -153,7 +159,7 @@ pub(super) fn preflight(
                 ));
             }
             // Role-targeted durable Grant requires actual role-assignment authority too.
-            judge::judge_power_under(
+            let assign_judged = judge::judge_power_under(
                 read,
                 &give_verb.decl,
                 &powers::ASSIGN_ROLE,
@@ -162,6 +168,12 @@ pub(super) fn preflight(
                 None,
                 &target_place,
             )?;
+            if assign_judged.is_proposal_grant() {
+                return Err(Refusal::new(
+                    core_grant::words::MISSING_POWER,
+                    "a proposal-only grant.assign_role grant cannot authorize role-targeted ApproveAlways",
+                ));
+            }
         }
     }
 
@@ -174,7 +186,7 @@ pub(super) fn preflight(
         }
     } else {
         // Non-Owner holder answering a non-risky missing power must hold the power itself to pass on.
-        judge::judge_power_under(
+        let target_power_judged = judge::judge_power_under(
             read,
             &give_verb.decl,
             &power,
@@ -183,6 +195,12 @@ pub(super) fn preflight(
             None,
             &target_place,
         )?;
+        if target_power_judged.is_proposal_grant() {
+            return Err(Refusal::new(
+                core_grant::words::MISSING_POWER,
+                "a proposal-only grant cannot pass on authority in ApproveAlways",
+            ));
+        }
     }
     if facts.folded.rooted {
         verify_rooted_signer(read, facts, giver, actor)?;

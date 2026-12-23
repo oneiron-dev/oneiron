@@ -533,7 +533,7 @@ fn verify_answerer_and_step_up(
                 "checkin.answer verb missing",
             )
         })?;
-    judge::judge_power_under(
+    let power = judge::judge_power_under(
         read,
         &answer_verb.decl,
         power_name,
@@ -542,6 +542,12 @@ fn verify_answerer_and_step_up(
         None,
         place,
     )?;
+    if power.is_proposal_grant() {
+        return Err(Refusal::new(
+            core_grant::words::MISSING_POWER,
+            "a proposal-only grant cannot authorize a missing-power ask",
+        ));
+    }
     let mut live_authorizers = live_owners_map(read);
     live_authorizers.insert(by, live_kind);
     Ok(VerifiedAnswerer {
@@ -667,7 +673,14 @@ fn verify_live_answer_reach(
                 "checkin.answer verb missing",
             )
         })?;
-    judge::judge_power_under(read, &answer_verb.decl, &ANSWER, reach, actor, None, place)?;
+    let answer_power =
+        judge::judge_power_under(read, &answer_verb.decl, &ANSWER, reach, actor, None, place)?;
+    if answer_power.is_proposal_grant() {
+        return Err(Refusal::new(
+            core_grant::words::MISSING_POWER,
+            "a proposal-only checkin.answer grant cannot settle a missing-power ask",
+        ));
+    }
     Ok(())
 }
 

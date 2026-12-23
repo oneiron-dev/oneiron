@@ -122,7 +122,22 @@ fn answerer(
         &chain,
         read.times.authority,
     );
-    matches!(verdict, Verdict::Yes(_)).then_some(p.person)
+    holds_non_proposal(read, &verdict).then_some(p.person)
+}
+
+fn holds_non_proposal(read: &ReadState, verdict: &Verdict) -> bool {
+    matches!(
+        verdict,
+        Verdict::Yes(allowed)
+            if allowed.under.iter().all(|u| match u.basis {
+                core_grant::Basis::Grant(id) => read
+                    .folded
+                    .grant
+                    .grant(&id)
+                    .is_some_and(|(g, _)| !g.kind.is_proposal()),
+                _ => true,
+            })
+    )
 }
 
 fn matching_held(read: &ReadState, ask: &AskRow, open: &OpenAsk) -> Option<HeldAct> {
@@ -291,19 +306,17 @@ fn holder_can_give(read: &ReadState, person: PersonId, ask: &AskRow) -> bool {
     let Ok(role_table) = crate::judge::role_table_in_force(read, &chain) else {
         return false;
     };
-    matches!(
-        core_grant::judge(
-            &Holder::person(person),
-            &powers::GIVE,
-            &normalize_reach(ask.act.reach),
-            &read.folded.grant,
-            &role_table,
-            &read.folded.people,
-            &chain,
-            read.times.authority,
-        ),
-        Verdict::Yes(_)
-    )
+    let verdict = core_grant::judge(
+        &Holder::person(person),
+        &powers::GIVE,
+        &normalize_reach(ask.act.reach),
+        &read.folded.grant,
+        &role_table,
+        &read.folded.people,
+        &chain,
+        read.times.authority,
+    );
+    holds_non_proposal(read, &verdict)
 }
 
 pub(super) fn seen(

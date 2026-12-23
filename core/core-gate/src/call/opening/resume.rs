@@ -629,6 +629,9 @@ fn resume_key_only(
         Ok(j) => j,
         Err(r) => return refuse(gate, &flight, None, r, Stage::Write, times),
     };
+    if !bound_rows_stand(read, &flight, row, &judged) {
+        return drop_changed_bound_rows(gate, row, times);
+    }
     let effect = judge::effect_of(
         flight.call,
         &judged.verb.name,
@@ -762,6 +765,9 @@ fn resume_attached(
         Ok(j) => j,
         Err(r) => return refuse(gate, &flight, None, r, Stage::Write, times),
     };
+    if !bound_rows_stand(read, &flight, row, &judged) {
+        return drop_changed_bound_rows(gate, row, times);
+    }
     if judged.input.place != row.place
         || normalize_reach(judged.power.reach) != normalize_reach(slot.reach)
     {
@@ -867,6 +873,30 @@ fn resume_attached(
         return unstored(r);
     }
     go_on(gate, flight, times, asked)
+}
+
+fn bound_rows_stand(read: &ReadState, flight: &Flight, row: &HeldAct, judged: &Judged) -> bool {
+    if !row.origin.rows_stand(&read.snapshot) {
+        return false;
+    }
+    let active_cut = run_cut::cut_for(read, flight).ok().flatten();
+    let caller_view = run_cut::apply_sight(
+        judged.callers_view(read, flight.from_outer.by_pack.as_ref()),
+        active_cut.as_ref(),
+    );
+    let callee_view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
+    row.origin.named_rows_stand(&caller_view, &callee_view)
+}
+
+fn drop_changed_bound_rows(gate: &mut Gate, row: &HeldAct, times: Times) -> CallAnswer {
+    let refusal = nested::bound_row_changed();
+    match crate::call::drop_held_clearing(gate, row.id, refusal.word.clone(), Vec::new(), times) {
+        Ok(receipt) => CallAnswer::Refused {
+            refusal,
+            receipt: Some(receipt),
+        },
+        Err(r) => unstored(r),
+    }
 }
 
 #[allow(dead_code)]

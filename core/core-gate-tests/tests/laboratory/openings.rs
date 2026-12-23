@@ -4,14 +4,17 @@
 use super::{Device, Lab, Pack, Rooting, declared, encode, pack_of, table, writes};
 use core_base::register::{Name, Refusal};
 use core_checkin::{ProofKind, Reply};
+use core_decls::grant::{EndChoice, GrantId, GrantKind, Holder, Reach};
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_gate::call::{deny_opening, resume_held};
+use core_gate::call::{deny_opening, hold_call_for_power, resume_held};
 use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
+use core_gate::core_body::part_b::grant::GIVE;
 use core_gate::open::vault_place;
 use core_gate::{CallAnswer, CallReq, HeldId};
 use core_gate_read::opening::{
     OpeningChoice, OpeningPreview, OpeningRequest, OpeningTarget, REQUEST_OPENING,
 };
+use core_grant::fold::Give;
 use core_pack_api::{ActInput, Answer};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, RowKey};
@@ -272,3 +275,102 @@ impl Lab {
 
 /// The reason every request for an opening gives.
 pub const REASON: &str = "a private reason, for report 42";
+
+pub const SHELF: Name = Name::new("shelf");
+/// Non-risky pack writes (no `owner_open` key, unguarded effect) for direct `hold_for_power` tests.
+pub const SHELF_WRITE: Name = Name::new("shelf.write");
+pub const SHELF_DELETE: Name = Name::new("shelf.delete");
+pub const SHELF_NOTE: Name = Name::new("shelf.note");
+
+pub fn shelf_row_key(tag: &str) -> RowKey {
+    RowKey::new(SHELF_NOTE, tag.as_bytes().to_vec())
+}
+
+pub fn shelf_declaration() -> core_pack_api::Declaration {
+    let mut d = declared(SHELF, &[]);
+    d.kinds = vec![table(&SHELF_NOTE)];
+    d.named_by_callers.push(SHELF_NOTE);
+    d.verbs
+        .extend([writes(&SHELF, &SHELF_WRITE), writes(&SHELF, &SHELF_DELETE)]);
+    d
+}
+
+pub fn shelf() -> Pack {
+    pack_of(shelf_declaration(), |run| {
+        if *run.verb == SHELF_DELETE {
+            let tag: String = run.args();
+            return Ok(Answer {
+                output: encode(&tag),
+                batch: Batch::new().delete(shelf_row_key(&tag)),
+                ..Answer::default()
+            });
+        }
+        let input: ActInput = super::decode(run.input);
+        for bound in &input.binds {
+            let _ = run.view.get(bound);
+        }
+        let (tag, body): (String, String) = run.args();
+        let row = Draft::of(shelf_row_key(&tag), SHELF_NOTE, run.cx.place, &body);
+        Ok(Answer {
+            output: encode(&body),
+            batch: Batch::new().put(row),
+            ..Answer::default()
+        })
+    })
+}
+
+impl Lab {
+    /// A vault of this start with the non-risky [`shelf`] pack installed.
+    pub fn with_shelf(start: Rooting) -> Lab {
+        Lab::open(start, vec![shelf()])
+    }
+
+    /// The body written to `shelf.note` at `tag`, if present.
+    pub fn shelf_note(&self, tag: &str) -> Option<String> {
+        core_rows::store::View::get(&self.rows(), &shelf_row_key(tag))?.read()
+    }
+
+    /// A `shelf.write` call request carrying optional `ActInput::binds` named rows.
+    pub fn shelf_write_request(
+        &mut self,
+        tag: &str,
+        body: &str,
+        binds: Vec<RowKey>,
+        place: Place,
+    ) -> CallReq {
+        let input = ActInput {
+            args: encode(&(tag.to_string(), body.to_string())),
+            binds,
+            ..ActInput::default()
+        };
+        self.request(SHELF_WRITE, input.encode(), place)
+    }
+
+    /// Parks one direct missing-power call through `hold_call_for_power`.
+    pub fn hold_for_power<'a>(
+        &mut self,
+        who: impl Into<Option<&'a Device>>,
+        req: &CallReq,
+    ) -> CallAnswer {
+        let who = who.into();
+        let t = self.next();
+        let mut req = req.clone();
+        req.presented = self.proof(who, req.call, t);
+        hold_call_for_power(&mut self.gate, req, Some(REASON.into()), t)
+    }
+
+    /// The Owner's proposal-only Grant (`GrantKind::Proposal`) of these powers over the whole vault.
+    pub fn give_proposal(&mut self, holder: Holder, powers: &[Name]) -> GrantId {
+        let give = Give::new(
+            holder,
+            None,
+            powers.iter().cloned().collect(),
+            Reach::Vault,
+            GrantKind::Proposal {
+                end: EndChoice::Never,
+            },
+        );
+        let receipt = self.owner(GIVE, &give);
+        super::granted(&receipt)
+    }
+}

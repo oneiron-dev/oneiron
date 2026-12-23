@@ -627,12 +627,22 @@ impl AskRow {
         Ok(())
     }
 
-    /// The people on the rungs reached so far: all rungs once the ladder is used up, and all rungs
-    /// of an Owner's own proof (the actor to confirm, the other Owners told at once). The payer's own
-    /// rung counts only while the ask stands on it: the payer's yes there was for the line, and for
-    /// the act the payer answers only from another rung it stands on.
+    /// True when every rung of the ask is reached at once: once the ladder is used up (`Held`), on
+    /// an Owner's own proof, or on an untimed missing-power ask (where no rung carries a wait, so
+    /// Owners on a later rung are never stranded behind an untimed `Holders` rung).
+    fn all_rungs_reached(&self) -> bool {
+        self.state == AskState::Held
+            || matches!(self.to, AskTo::OwnProof(_))
+            || (self.is_power_ask() && self.rungs.iter().all(|r| r.waits_ms.is_none()))
+    }
+
+    /// The people on the rungs reached so far: all rungs once the ladder is used up, all rungs of
+    /// an Owner's own proof (the actor to confirm, the other Owners told at once), and all rungs
+    /// of an untimed missing-power ask. The payer's own rung counts only while the ask stands on
+    /// it: the payer's yes there was for the line, and for the act the payer answers only from
+    /// another rung it stands on.
     pub fn reached(&self) -> Vec<PersonId> {
-        let all = self.state == AskState::Held || matches!(self.to, AskTo::OwnProof(_));
+        let all = self.all_rungs_reached();
         let upto = if all {
             self.rungs.len()
         } else {
@@ -2368,7 +2378,7 @@ pub fn notice(view: &dyn View, id: AskId) -> Option<Notice> {
         return None;
     }
     let held = ask.state == AskState::Held;
-    let everyone = held || matches!(ask.to, AskTo::OwnProof(_));
+    let everyone = ask.all_rungs_reached();
     let to = if everyone {
         ask.reached()
     } else {
@@ -3261,5 +3271,154 @@ mod power_ask_unified_tests {
             .word,
             words::ALREADY_SPENT
         );
+    }
+
+    #[test]
+    fn untimed_missing_power_ask_reaches_owners_beside_holders() {
+        let (store, mut writer) = Store::open_in_memory();
+        let holder = person("holder");
+        let owner = person("owner");
+        let requester = person("requester");
+        let act = Act {
+            held_act: tid("held-untimed"),
+            effect: tid("eff-untimed"),
+            class: classes::REVERSIBLE_WORK,
+            reaches: BTreeSet::new(),
+            undo: Undo::Undoable,
+            reach: Reach::At(place()),
+            place: place(),
+            reads_only: false,
+            own_data: None,
+            owner_own: None,
+            statutory_request: false,
+        };
+        let asker = Asker {
+            person: requester,
+            kind: PersonKind::Human,
+            lineage: BTreeSet::new(),
+            run: None,
+            fork: None,
+            pack: None,
+            slot: None,
+            longer_wait_ms: None,
+            cutoff: None,
+        };
+        let plan = AskPlan {
+            to: AskTo::Ladder,
+            proof: ProofWanted {
+                answer: Some([ProofKind::ConfirmByHand, ProofKind::HolderKey].into()),
+                quorum: None,
+                window_ms: None,
+            },
+            silence: Silence::Hold,
+            mode: Mode::AlwaysAsk,
+            bypassed_by: Vec::new(),
+        };
+        let ladder = Ladder {
+            rungs: vec![
+                Rung {
+                    kind: RungKind::Holders,
+                    people: vec![holder],
+                    waits_ms: None,
+                },
+                Rung {
+                    kind: RungKind::Owners,
+                    people: vec![owner],
+                    waits_ms: None,
+                },
+            ],
+            skipped: Vec::new(),
+        };
+        let power = PowerAsk {
+            power: Name::new("shelf.write"),
+            cause: RiskCause::MissingPower,
+            attached: true,
+            program: false,
+        };
+        let (row, batch) = open_for_power(
+            &store.snapshot(),
+            &plan,
+            &act,
+            &asker,
+            ladder,
+            power.clone(),
+            &here("machine-1", 10),
+        )
+        .expect("untimed non-risky power ask opens");
+        assert_eq!(row.rung, 0);
+        assert!(row.rung_ends.is_none());
+        assert_eq!(row.reached(), vec![holder, owner]);
+        apply(&mut writer, batch, 10);
+
+        assert_eq!(open_asks(&store.snapshot(), holder).len(), 1);
+        assert_eq!(open_asks(&store.snapshot(), owner).len(), 1);
+        assert_eq!(
+            notice(&store.snapshot(), row.id).expect("notice").to,
+            vec![holder, owner]
+        );
+
+        let now_vals = AnswererNow {
+            may_answer: true,
+            live_holders: [holder, owner].into_iter().collect(),
+        };
+        let ev = PowerEvidence {
+            verified: Some(owner),
+            live_authorizers: [(owner, PersonKind::Human)].into_iter().collect(),
+            frozen_write: true,
+            grant_decision: true,
+            requires_owner: false,
+        };
+        let always = AnswerGiven {
+            ask: row.id,
+            by: owner,
+            reply: Reply::ApproveAlways,
+            proof: ProofKind::HolderKey,
+            strength: Strength::Key,
+            effect: act.effect,
+        };
+        let outcome = answer_with(
+            &store.snapshot(),
+            &always,
+            &now_vals,
+            Some(&ev),
+            &here("machine-1", 20),
+        )
+        .expect("Owner on rung 1 settles untimed power ask immediately");
+        apply(&mut writer, outcome.batch, 20);
+        let (settled, _) = read_ask(&store.snapshot(), row.id).expect("settled ask");
+        assert_eq!(receipt_of(&settled).answered_on, vec![RungKind::Owners]);
+
+        // A timed power ask still reaches only its active rung until the wait climbs.
+        let timed_act = Act {
+            held_act: tid("held-timed"),
+            effect: tid("eff-timed"),
+            ..act
+        };
+        let timed_ladder = Ladder {
+            rungs: vec![
+                Rung {
+                    kind: RungKind::Holders,
+                    people: vec![holder],
+                    waits_ms: Some(1_000),
+                },
+                Rung {
+                    kind: RungKind::Owners,
+                    people: vec![owner],
+                    waits_ms: None,
+                },
+            ],
+            skipped: Vec::new(),
+        };
+        let (timed_row, _) = open_for_power(
+            &store.snapshot(),
+            &plan,
+            &timed_act,
+            &asker,
+            timed_ladder,
+            power,
+            &here("machine-1", 30),
+        )
+        .expect("timed power ask opens");
+        assert_eq!(timed_row.reached(), vec![holder]);
     }
 }

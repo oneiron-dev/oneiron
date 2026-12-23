@@ -4445,6 +4445,61 @@ pub fn call_across_change(
     write(gate, &f, &judged, out, Vec::new(), times)
 }
 
+/// Parks one direct missing-power call through `held::power::hold_for_power` using the registered
+/// target's exact power and risk cause (for `core-gate-tests` regression proofs).
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub fn hold_call_for_power(
+    gate: &mut Gate,
+    req: CallReq,
+    reason: Option<String>,
+    times: Times,
+) -> CallAnswer {
+    let f = match admit(gate, req, Origin::Host, FirstProof::default(), times) {
+        Ok(f) => f,
+        Err(turned) => return turned.answer,
+    };
+    let read = gate.read_state(times);
+    let ProvedActor::Person(proved) = &f.actor else {
+        return refuse(
+            gate,
+            &f,
+            None,
+            Refusal::new(
+                core_checkin::words::OTHER_ACT,
+                "hold_call_for_power requires a proved person caller",
+            ),
+            Stage::Judging,
+            times,
+        );
+    };
+    let target = match held::target_power(&read, &f.row.entry.decl) {
+        Ok(t) => t,
+        Err(r) => return refuse(gate, &f, None, r, Stage::Judging, times),
+    };
+    let hold = held::PowerHold {
+        requester: proved.person,
+        power: target.power,
+        cause: target.cause,
+        legacy_key: target.legacy_key,
+        effective_place: f.place,
+        reach: core_gate_read::opening::normalize_reach(core_decls::grant::Reach::At(f.place)),
+        reaches: f.row.entry.decl.effects.iter().cloned().collect(),
+        reason,
+        source: core_gate_read::opening::OpeningSource::Direct,
+        program_meta: None,
+        attached: true,
+        independent_wait: false,
+        wrap_opening_outcome: false,
+        under: Vec::new(),
+        seq: read.snapshot.seq(),
+        plan_and_ladder: None,
+        caller_view: None,
+        callee_view: None,
+    };
+    held::hold_for_power(gate, &read, &f, &hold, times)
+}
+
 /// After the body: the checks, the judgement again on the newest state, the plan, one commit.
 fn write(
     gate: &mut Gate,
@@ -5853,6 +5908,11 @@ pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> b
     }) else {
         return true;
     };
+    let resumed = if held::power::is_direct_once_power_resume(read, row) {
+        read_held(&read.snapshot, &row.id).map(|(_, version)| (row.clone(), version))
+    } else {
+        None
+    };
     let flight = Flight {
         call: row.call,
         row: verb.clone(),
@@ -5862,7 +5922,7 @@ pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> b
         input: row.input.clone(),
         place: row.place,
         for_whom: row.for_whom,
-        resumed: None,
+        resumed,
         hold: None,
         clear: Vec::new(),
         waited: None,
