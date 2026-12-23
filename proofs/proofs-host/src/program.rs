@@ -378,26 +378,33 @@ impl Home {
     pub fn supplied() -> Home {
         let mut home = Home::unmade(&[]);
         home.make();
-        let listeners = [&home.door, &home.seats].map(|at| {
+        home.open_supplied();
+        home
+    }
+
+    /// Serves the vault at both doors as [`Home::supplied`] says, on new listeners: once more after a stop.
+    pub fn open_supplied(&mut self) {
+        let listeners = [&self.door, &self.seats].map(|at| {
+            // A program leaves the sockets it was handed at their paths.
+            let _ = std::fs::remove_file(at);
             let listener = UnixListener::bind(at).expect("a door's socket");
             let private = std::fs::Permissions::from_mode(0o600);
             std::fs::set_permissions(at, private).expect("the socket is private");
             listener
         });
-        home.status = crate::while_none_opens(|| {
-            let host = door::inherited::spawn(home.serving(), &listeners);
-            let host = home.host.insert(host.expect("the program starts"));
+        self.status = crate::while_none_opens(|| {
+            let host = door::inherited::spawn(self.serving(), &listeners);
+            let host = self.host.insert(host.expect("the program starts"));
             drop(listeners);
             // The sockets take a connection before the program does: only its answer says that it serves.
             wait_for("the doors", || {
                 let ended = host.try_wait().expect("the host's state");
                 assert!(ended.is_none(), "the host ended early");
                 let wait = Duration::from_secs(5);
-                door::ask_waiting(&home.door, "status", &json!({}), wait).ok()
+                door::ask_waiting(&self.door, "status", &json!({}), wait).ok()
             })
         })["result"]
             .take();
-        home
     }
 
     fn serve(mut self) -> Home {

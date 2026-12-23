@@ -5,6 +5,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::{BodyForm, Declaration, Version};
 use host_node::door::{self, SILENT_AFTER, inherited};
 use host_node::program::{self, Linked};
+use proofs_host::program as lab;
 use serde_json::{Value, json};
 use std::fs::{self, Permissions};
 use std::io::{BufRead, BufReader, Write};
@@ -383,4 +384,54 @@ fn update_a_call_proved_to_a_is_answered_by_the_restored_a() {
     });
     assert!(!finish(press).status.success());
     home.stop();
+}
+
+/// A challenge nobody told the call for holds no stop up once its window ended, however long `machine.door_stop_wait_ms`
+/// lets a started engine wait for a proof. That engine refuses such a proof, and so does the next.
+#[test]
+fn update_swap_expired_challenge_never_holds_started_door_stop_open() {
+    const STOP_WAIT: &str = "machine.door_stop_wait_ms";
+    lab::program_is(NODE);
+    let mut home = lab::Home::supplied();
+    let lead = home.seat("lead");
+    home.member(&lead);
+    let key = lead.key();
+    // Three challenges as the next engine finds them: made this many minutes ago, each with its caller's proof over that
+    // moment. A challenge waits ten minutes, so the first is still good: it shows that the engine read what was left to
+    // it, and that the other two are refused for their age alone.
+    let mut left = Vec::new();
+    let [in_time, told_late, never_told] = [5, 11, 11].map(|minutes| {
+        let call = door::fresh_name();
+        let mut asked = ask(&home.seats, "challenge", json!({"call": call}));
+        let at = asked["challenge"]["at"].as_u64().unwrap() - minutes * 60 * 1000;
+        asked["challenge"]["at"] = json!(at);
+        left.push(json!([asked["call"], at, at]));
+        let proof = key.prove(&asked["challenge"]).unwrap();
+        json!({
+            "verb": "setting.read", "args": STOP_WAIT, "place": home.place,
+            "call": call, "as": proof,
+        })
+    });
+    home.stop();
+    let waiting = home.machine.keys().join("challenges-waiting");
+    fs::write(waiting, json!(left).to_string()).unwrap();
+    let seats = home.seats.clone();
+    let told = |call: &Value| door::ask_waiting(&seats, "call", call, WAIT).unwrap();
+
+    home.open_supplied();
+    let started_as = home.ask("started_as", json!({}));
+    assert!(started_as["result"]["pid"].is_u64(), "{started_as}");
+    home.set_machine(STOP_WAIT, json!({"Int": 10_000}));
+    let read = lab::output(told(&in_time));
+    assert_eq!(read["value"], json!({"Int": 10_000}));
+    assert_eq!(lab::word(&told(&told_late)), "people.bad_proof");
+    let began = Instant::now();
+    let stopped = door::ask_waiting(&home.door, "stop", &json!({}), WAIT).unwrap();
+    let held = began.elapsed();
+    assert_eq!(stopped["result"]["stopping"], true, "{stopped}");
+    assert!(held < Duration::from_millis(2_000), "held for {held:?}");
+    home.ended();
+
+    home.open_supplied();
+    assert_eq!(lab::word(&told(&never_told)), "people.bad_proof");
 }

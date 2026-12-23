@@ -69,7 +69,7 @@ impl Challenges {
     /// The challenge of `call` is handed out, made for `now`. Those nobody told a call for in time
     /// are let go.
     pub fn insert(&mut self, call: CallId, now: Times) {
-        self.run_out(now);
+        self.run_out();
         self.asked.insert(call, now);
     }
 
@@ -89,7 +89,7 @@ impl Challenges {
 
     /// Leaves those that wait to the next host that opens these keys, in place of any left before.
     pub fn leave(&mut self) -> io::Result<()> {
-        self.run_out(self.clock.now());
+        self.run_out();
         if self.asked.is_empty() {
             return match std::fs::remove_file(&self.file) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -104,7 +104,10 @@ impl Challenges {
         std::fs::write(&self.file, serde_json::to_vec(&left)?)
     }
 
-    fn run_out(&mut self, now: Times) {
+    /// Lets go of those whose window ended: [`Challenges::remove`] gives none of them, so nothing
+    /// need wait for their calls.
+    pub fn run_out(&mut self) {
+        let now = self.clock.now();
         self.asked.retain(|_, at| in_time(at, now));
     }
 }

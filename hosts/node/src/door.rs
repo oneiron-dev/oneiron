@@ -880,8 +880,10 @@ impl Host {
     /// `machine.door_stop_wait_ms` is set. When it is not, a challenge that was out at the stop
     /// lapses [`TALK_QUIET`] behind it, and one handed out since as long behind its hand-out
     /// ([`proof_may_come`]). That is measured at the last look and not now: a proof that came in
-    /// time, while a slow line was answered, is still taken.
+    /// time, while a slow line was answered, is still taken. One whose window ended is let go first
+    /// and never waited for: its proof is refused whenever it comes.
     fn awaits_proof(&mut self, began: Instant, looked: Instant, grace: Option<Duration>) -> bool {
+        self.asked.run_out();
         let Some(handed_out) = &mut self.asked_behind_stop else {
             return false;
         };
