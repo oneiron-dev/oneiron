@@ -784,6 +784,14 @@ fn land_with_outcomes(
         &ops,
         stamped_start,
     );
+    let proved_catalogue_ops = commit_proved_catalogue_ops(
+        &before,
+        folded.as_ref().unwrap_or(&gate.folded),
+        &plan.header.verb,
+        plan.end,
+        &stamp,
+        &ops[stamped_start..],
+    );
 
     // d. The receipt: the keys the change puts or deletes and the acts appended, never a row's content. It is
     // stored as a head and lines (card T21): the head at the act's place, each line at its row's place.
@@ -878,6 +886,7 @@ fn land_with_outcomes(
     );
     ops.extend(run_measure_ops);
     ops.extend(text_witness_ops);
+    ops.extend(proved_catalogue_ops);
     // The step profile: the write path carries the handle of the host's call this commit is for.
     let steps = gate.steps_of(&plan.header.call);
     let landed = if leaves_nothing {
@@ -1560,6 +1569,78 @@ fn commit_proves_text_witness(
     }
 
     false
+}
+
+/// Keeps Gate-local (`TABLE_LOCAL`) `proved_catalogue/<pack>` synchronized with local mutations
+/// to `pack.catalogue` in a rooted vault: removes it once `pack.catalogue` becomes directly
+/// Owner-proved again (e.g. `pack.accept_upgrade`), or updates it by projecting replicated
+/// mutations (`switch_off`, `switch_on`, `remove`, proved `upgrade`/`record_verdict`) onto the
+/// Owner-proved base row with the commit's final stamp (preserving PK-7).
+fn commit_proved_catalogue_ops(
+    before: &dyn View,
+    folded: &crate::folded::Folded,
+    verb: &Name,
+    end: ReceiptEnd,
+    stamp: &Stamp,
+    stamped_ops: &[Op],
+) -> Vec<Op> {
+    if !folded.rooted || end == ReceiptEnd::Received || *verb == crate::open::VERB_PACK_AUTO_LANDED
+    {
+        return Vec::new();
+    }
+    let mut touched: std::collections::BTreeMap<RowKey, Option<&core_rows::store::Row>> =
+        std::collections::BTreeMap::new();
+    for op in stamped_ops {
+        match op {
+            Op::Put { key, row } if key.table == core_pack::TABLE_CATALOGUE => {
+                touched.insert(key.clone(), Some(row));
+            }
+            Op::Delete { key } if key.table == core_pack::TABLE_CATALOGUE => {
+                touched.insert(key.clone(), None);
+            }
+            _ => {}
+        }
+    }
+    if touched.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (key, final_op) in touched {
+        let Some(pack) = std::str::from_utf8(&key.key)
+            .ok()
+            .and_then(|s| Name::parse(s).ok())
+        else {
+            continue;
+        };
+        let proved_key = crate::open::proved_catalogue_key(&pack);
+        let Some(row) = final_op else {
+            if before.get(&proved_key).is_some() {
+                out.push(Op::Delete { key: proved_key });
+            }
+            continue;
+        };
+        let Some(pins) = folded.pins.get(&pack) else {
+            continue;
+        };
+        if core_pack::proved_by_installs(&key, row, pins) {
+            if before.get(&proved_key).is_some() {
+                out.push(Op::Delete { key: proved_key });
+            }
+            continue;
+        }
+        let Some(saved) = crate::open::read_proved_catalogue(before, &pack) else {
+            continue;
+        };
+        if let Some(projected) = core_pack::project_auto_landed_to_proved(&key, row, &saved, pins) {
+            let draft = crate::open::proved_catalogue_draft(&pack, &projected);
+            let local_row = core_rows::store::Row::new(draft.kind, draft.place, *stamp, draft.body);
+            out.push(Op::Put {
+                key: proved_key,
+                row: local_row,
+            });
+        }
+    }
+    out
 }
 
 /// Builds Gate-local (`TABLE_LOCAL`) durable exact-revision witness puts/deletes to apply

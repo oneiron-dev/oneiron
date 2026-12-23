@@ -217,7 +217,7 @@ fn proved_catalogue_unit(gate: &Gate, snapshot: &Snapshot, unit: Unit) -> Option
         return Some(Unit::Catalogue(c));
     }
     let kept = crate::open::read_proved_catalogue(snapshot, &pack)?;
-    core_pack::proved_by_installs(&c.key, &kept, pins)
+    core_pack::is_non_widening_over_proved(&c.key, &c.row, &kept, pins)
         .then(|| Unit::Catalogue(core_replica::CatalogueUnit::new(c.key, kept)))
 }
 

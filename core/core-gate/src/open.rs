@@ -434,10 +434,30 @@ fn machine_key_row() -> RowKey {
 /// Local-only key in `gate.local` holding the last Owner-proved `pack.catalogue` row of `pack`
 /// before a local non-widening auto-land overwrote it, so outgoing sync continues to send only
 /// PK-7-proved catalogue units to peers.
-fn proved_catalogue_key(pack: &Name) -> RowKey {
+pub(crate) fn proved_catalogue_key(pack: &Name) -> RowKey {
     let mut key = b"proved_catalogue/".to_vec();
     key.extend_from_slice(pack.as_str().as_bytes());
     RowKey::new(crate::kinds::TABLE_LOCAL, key)
+}
+
+/// Builds the local-only `gate.local` draft storing `proved` in `Row`'s canonical stored form
+/// (`Row::to_stored`, which preserves `readers: None`; positional `Draft::of` would drop it).
+pub(crate) fn proved_catalogue_draft(pack: &Name, proved: &core_rows::store::Row) -> Draft {
+    Draft::new(
+        proved_catalogue_key(pack),
+        crate::kinds::KIND_LOCAL,
+        vault_place(),
+        proved.to_stored(),
+    )
+}
+
+/// Decodes a `gate.local` `proved_catalogue/<pack>` entry back to its stored `Row`.
+pub(crate) fn decode_proved_catalogue(
+    entry: &core_rows::store::Row,
+) -> Option<core_rows::store::Row> {
+    core_rows::store::Row::from_stored(&entry.body)
+        .ok()
+        .or_else(|| entry.read())
 }
 
 /// Reads the saved Owner-proved `pack.catalogue` row of `pack` kept on this machine, if any.
@@ -445,7 +465,7 @@ pub(crate) fn read_proved_catalogue(
     view: &dyn View,
     pack: &Name,
 ) -> Option<core_rows::store::Row> {
-    view.get(&proved_catalogue_key(pack))?.read()
+    decode_proved_catalogue(&view.get(&proved_catalogue_key(pack))?)
 }
 
 /// The public half of the signing key this machine made before its first commit (card T26): the one key that
@@ -852,6 +872,7 @@ enum AutoLandStep {
 /// Returns the linked declaration eligible to auto-land over `row`, or `None`.
 fn auto_land_candidate<'a>(
     gate: &'a Gate,
+    view: &dyn View,
     row: &core_pack::CatalogueRow,
 ) -> Option<&'a core_pack_api::Declaration> {
     if row.state != core_pack::PackState::Active
@@ -869,7 +890,20 @@ fn auto_land_candidate<'a>(
         return None;
     }
     let old = row.declaration(&pin.hash).ok()?;
-    (old.pin() == pin && core_pack::can_auto_land(&old, linked)).then_some(linked)
+    if old.pin() != pin || !core_pack::can_auto_land(&old, linked) {
+        return None;
+    }
+    if gate.folded.rooted
+        && let Some(saved) = read_proved_catalogue(view, row.name())
+    {
+        let saved_body = core_pack::read_body(&saved.body)?;
+        let base_decl = saved_body.declaration(&saved_body.choice.pin.hash).ok()?;
+        if base_decl.pin() != saved_body.choice.pin || !core_pack::can_auto_land(&base_decl, linked)
+        {
+            return None;
+        }
+    }
+    Some(linked)
 }
 
 /// Builds the local-only save of the last Owner-proved `pack.catalogue` row so outgoing sync stays
@@ -900,8 +934,8 @@ fn save_proved_catalogue_batch(
         .get(&key)
         .map_or(Expected::Absent, |r| Expected::Version(r.version()));
     Batch::new()
-        .expect(key.clone(), expected)
-        .put(Draft::of(key, crate::kinds::KIND_LOCAL, vault_place(), &found_row))
+        .expect(key, expected)
+        .put(proved_catalogue_draft(pack, &found_row))
 }
 
 /// Evaluates one catalogue row for auto-landing against `over`.
@@ -911,7 +945,7 @@ fn auto_land_one(
     over: &mut overlay::Overlay<'_>,
     row: &core_pack::CatalogueRow,
 ) -> AutoLandStep {
-    let Some(linked) = auto_land_candidate(gate, row) else {
+    let Some(linked) = auto_land_candidate(gate, view, row) else {
         return AutoLandStep::Skip;
     };
     let asked_by = |pack: &Name| {
@@ -1006,7 +1040,7 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
         Some(_) => {}
     }
     let keys = &gate.tables.keys;
-    let mut batch = match core_setting::keys_new_in_build(&view, keys) {
+    let new_keys = match core_setting::keys_new_in_build(&view, keys) {
         Ok(b) => b,
         // Setting's notes: with the accepted list lost the vault still opens and nothing is written again.
         Err(r) if r.word == core_setting::words::ACCEPTED_LIST_LOST => Batch::new(),
@@ -1015,20 +1049,30 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     // Setting's rows as the fold gives them under this build's keys, in the same commit as the defaults of the keys
     // new in it: a signed value of a key the build learned gets its row; a stored row no signed act backs stays
     // where its removal would loosen, and is removed with its entry in the list of changes where it would not.
-    batch = batch.and(core_setting::projection_at_open(&view, &gate.folded.setting, keys, gate.folded.rooted));
-    // The values an older build kept for a key its pack has retired since: each becomes the edit of the pack's preset
-    // at its place.
-    batch = batch.and(core_setting::moved_at_open(
+    let projection = core_setting::projection_at_open(
         &view,
         &gate.folded.setting,
         keys,
         gate.folded.rooted,
-    ));
+    );
+    // The values an older build kept for a key its pack has retired since: each becomes the edit of the pack's preset
+    // at its place.
+    let moved = core_setting::moved_at_open(
+        &view,
+        &gate.folded.setting,
+        keys,
+        gate.folded.rooted,
+    );
+    let mut over = overlay::Overlay::new(&view);
+    let mut batch = over.take_in(new_keys);
+    batch = batch.and(over.take_in(projection));
+    batch = batch.and(over.take_in(moved));
     let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
-    let in_force = in_force_at_vault(&view, keys, &jobs)?;
+    let in_force = in_force_at_vault(&over, keys, &jobs)?;
     let home = arms_as_home(gate);
     let arming = core_schedule::Arming { now: times.recording, place: vault_place(), this_copy: gate.copy.storage, armed_by: None };
-    batch = batch.and(core_schedule::arm_jobs_in_force(&view, &jobs, &in_force, &arming, home)?);
+    let armed = core_schedule::arm_jobs_in_force(&over, &jobs, &in_force, &arming, home)?;
+    batch = batch.and(over.take_in(armed));
     // Memory's rows beside its erase marks, and the row that says they are all there: written once (a vault of
     // before those rows, a place landed from an image, a vault with delete marks alone), so that a put reads
     // the marks at the keys it hangs on and no longer scans every mark. Over a vault that has them: nothing.

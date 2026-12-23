@@ -6,18 +6,22 @@ use core_base::register::Name;
 use core_checkin::Reply;
 use core_decls::grant::{pack_holder, powers};
 use core_decls::pack::keys::ASK_ON_EVERY_UPGRADE;
-use core_decls::setting::Value;
+use core_decls::schedule::{JobDecl, LapseAfter, When};
+use core_decls::setting::{CompareRule, KeyDecl, Value};
 use core_gate::core_body::part_a::pack::{
-    CatalogueAnswer, CatalogueEntry, CatalogueListing, LIST_CATALOGUE, Nothing,
+    CatalogueAnswer, CatalogueEntry, CatalogueListing, LIST_CATALOGUE, Nothing, RECORD_VERDICT,
+    VerdictArgs,
 };
-use core_gate::words::NOT_AVAILABLE_HERE;
+use core_gate::words::{NO_SUCH_VERB, NOT_AVAILABLE_HERE};
 use core_gate::{CallAnswer, CallReq};
 use core_grant::Giver;
-use core_pack::verbs::ACCEPT_UPGRADE;
+use core_pack::verbs::{ACCEPT_UPGRADE, REMOVE, SWITCH_OFF, SWITCH_ON, UPGRADE};
 use core_pack::words::{DECLARATION_UNREADABLE, UPGRADE_WAITS, VERSION_NOT_NEWER};
-use core_pack::{AutoLanded, Verdict, WORK_TEST_RUN, grant_counts, read_row};
+use core_pack::{AutoLanded, PackState, Verdict, WORK_TEST_RUN, grant_counts, read_row};
 use core_pack_api::{ActInput, Version};
 use core_rows::store::View;
+use core_schedule::{DueKey, DueRow, Trigger};
+use core_setting::{DefaultRead, read_default};
 use laboratory::*;
 
 const LANTERN: Name = Name::new("lantern");
@@ -379,5 +383,255 @@ fn strict_pack_setting_holds_non_widening_upgrade_until_accept() {
             from: Version::new(1, 2, 0),
             to: Version::new(1, 3, 0),
         }]
+    );
+}
+
+fn assert_lit_stopped(lab: &mut Lab, who: &Device) {
+    assert_eq!(refused(lab.call(who, LIT, &())).word, NO_SUCH_VERB);
+}
+
+fn upgrade_req(lab: &mut Lab, version: &Pack) -> CallReq {
+    let frame = ActInput {
+        args: version.0.encode(),
+        ..ActInput::default()
+    };
+    lab.request(UPGRADE, frame.encode(), core_gate::open::vault_place())
+}
+
+/// Defect 1 (fix-hold): after Machine A auto-lands `v2` in a rooted vault, two-step `pack.upgrade`,
+/// `pack.record_verdict`, `pack.switch_off`, `pack.switch_on`, and `pack.remove` all replicate
+/// cleanly to peers on both `v1` and `v2`, without reverting peers to stale `PackState::Active`.
+#[test]
+fn switch_off_and_remove_after_auto_land_replicate_to_peer() {
+    let mut first = Lab::with_packs(vec![lantern(1, &[])]);
+    let mina = first.let_in("Mina", &[LIT, powers::READ]);
+    let mut peer_v1 = first.pair_in_folder();
+    let mut peer_v2 = first.pair_in_folder();
+    assert_eq!(lit(&mut first, &mina), Some(1));
+    assert_eq!(lit(&mut peer_v1, &mina), Some(1));
+    assert_eq!(lit(&mut peer_v2, &mina), Some(1));
+
+    let v2 = lantern(2, &[]);
+    let mut first = first.reopen_with(vec![v2.clone()]);
+    assert_eq!(lit(&mut first, &mina), Some(2));
+
+    // Two-step `pack.upgrade(v3)` + `pack.record_verdict(v3)` after auto-land replicate to peers.
+    let v3 = lantern(3, &[powers::WORK]);
+    let req = upgrade_req(&mut first, &v3);
+    let answer = first.tell(OWNER, &req);
+    first.settled(answer);
+    first.owner(
+        RECORD_VERDICT,
+        &VerdictArgs {
+            pack: LANTERN,
+            hash: v3.0.content_hash(),
+            passed: true,
+        },
+    );
+
+    // Switch off on Machine A BEFORE `peer_v2` opens `v2` (so `peer_v2`'s local auto-land has a
+    // strictly later timestamp than Machine A's `switch_off`).
+    first.owner(SWITCH_OFF, &LANTERN);
+    assert_lit_stopped(&mut first, &mina);
+    assert_eq!(lantern_entry(&mut first, OWNER).state, PackState::Off);
+
+    peer_v2.clock = first.clock + 5_000;
+    let mut peer_v2 = peer_v2.reopen_with(vec![v2.clone()]);
+    assert_eq!(lit(&mut peer_v2, &mina), Some(2));
+
+    // Sync with both the `v1` peer and the `v2` peer: both observe `Off`, stopped verbs, and the
+    // staged `v3` upgrade with its recorded verdict.
+    first.exchange(&mut peer_v1.gate);
+    first.exchange(&mut peer_v2.gate);
+    for peer in [&mut peer_v1, &mut peer_v2] {
+        assert_eq!(lantern_entry(peer, Some(&mina)).state, PackState::Off);
+        assert_lit_stopped(peer, &mina);
+        let (_, row) = read_row(&peer.gate.store.snapshot(), &LANTERN)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, PackState::Off);
+        assert_eq!(row.upgrade.as_ref().map(|u| &u.pin), Some(&v3.0.pin()));
+        assert_eq!(
+            row.upgrade.as_ref().and_then(|u| u.verdict),
+            Some(Verdict {
+                hash: v3.0.content_hash(),
+                passed: true,
+            })
+        );
+    }
+    assert_eq!(
+        lantern_entry(&mut peer_v2, Some(&mina)).pin_in_force,
+        Some(v2.0.pin()),
+        "v2 peer keeps its auto-landed pin while observing Off"
+    );
+
+    // Switching back on replicates cleanly and resumes the right version on each peer.
+    first.owner(SWITCH_ON, &LANTERN);
+    first.exchange(&mut peer_v1.gate);
+    first.exchange(&mut peer_v2.gate);
+    assert_eq!(
+        lantern_entry(&mut peer_v1, Some(&mina)).state,
+        PackState::Active
+    );
+    assert_eq!(
+        lantern_entry(&mut peer_v2, Some(&mina)).state,
+        PackState::Active
+    );
+    assert_eq!(lit(&mut peer_v1, &mina), Some(1));
+    assert_eq!(lit(&mut peer_v2, &mina), Some(2));
+
+    // Switch off again and remove on Machine A -> both peers observe `Removed`, never stale `Active`.
+    first.owner(SWITCH_OFF, &LANTERN);
+    first.exchange(&mut peer_v1.gate);
+    first.exchange(&mut peer_v2.gate);
+    assert_lit_stopped(&mut peer_v1, &mina);
+    assert_lit_stopped(&mut peer_v2, &mina);
+
+    first.owner(REMOVE, &LANTERN);
+    assert_eq!(lantern_entry(&mut first, OWNER).state, PackState::Removed);
+    first.exchange(&mut peer_v1.gate);
+    first.exchange(&mut peer_v2.gate);
+    for peer in [&mut peer_v1, &mut peer_v2] {
+        assert_eq!(lantern_entry(peer, Some(&mina)).state, PackState::Removed);
+        assert_lit_stopped(peer, &mina);
+        let (_, row) = read_row(&peer.gate.store.snapshot(), &LANTERN)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, PackState::Removed);
+    }
+}
+
+/// Defect 1 (fix-hold): when Machine A auto-lands `v2` and peer Machine B runs an Owner-accepted
+/// `pack.accept_upgrade(v3)` (with `ACT_INSTALL(v3)`), syncing A and B converges Machine A cleanly
+/// to `v3` (`apart.is_none()` and `pin_in_force() == Some(v3)`), never split-pinning or regressing
+/// to `v1`, regardless of timestamp order.
+#[test]
+fn owner_accepted_v3_on_peer_converges_without_split_pin_after_auto_land() {
+    let mut first = Lab::with_packs(vec![lantern(1, &[])]);
+    let mina = first.let_in("Mina", &[LIT, powers::READ]);
+    let owner_dev = first.next_owner_device();
+    let peer_b = first.pair_in_folder();
+    let mut peer_c = first.pair_in_folder();
+
+    let v2 = lantern(2, &[]);
+    let v3 = lantern(3, &[powers::WORK]);
+
+    // Machine A auto-lands `v2` (locally `{ pin: v2, saw: {v1} }`).
+    let mut first = first.reopen_with(vec![v2.clone()]);
+    assert_eq!(lit(&mut first, &mina), Some(2));
+
+    // Peer B (still at pin `v1` in catalogue) reopens with widening `v3` and runs Owner-accepted
+    // `pack.accept_upgrade(v3)`, producing `{ pin: v3, saw: {v1} }` without `v2` in `saw`.
+    let mut peer_b = peer_b.reopen_with(vec![v3.clone()]);
+    assert_eq!(lit(&mut peer_b, &mina), None);
+    let req = accept(&mut peer_b, &v3);
+    accepted(peer_b.tell(&owner_dev, &req));
+    assert_eq!(lit(&mut peer_b, &mina), Some(3));
+    let (_, b_row) = read_row(&peer_b.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    assert!(!b_row.choice.saw.contains(&v2.0.pin()));
+
+    // Syncing A and B converges both cleanly to `v3` with no split-pin.
+    first.exchange(&mut peer_b.gate);
+    for side in [&first, &peer_b] {
+        let (_, row) = read_row(&side.gate.store.snapshot(), &LANTERN)
+            .unwrap()
+            .unwrap();
+        assert!(row.apart.is_none(), "must not enter split-pin");
+        assert_eq!(row.pin_in_force(), Some(v3.0.pin()));
+    }
+    let mut first = first.reopen_with(vec![v3.clone()]);
+    assert!(first.gate.changed_packs().is_empty());
+    assert_eq!(lit(&mut first, &mina), Some(3));
+
+    // Reverse clock order: Peer C auto-lands `v2` at a strictly LATER timestamp than Peer B's
+    // `accept_upgrade(v3)` and then syncs with Peer B -> Peer C still converges cleanly to `v3`.
+    peer_c.clock = peer_b.clock + 5_000;
+    let mut peer_c = peer_c.reopen_with(vec![v2.clone()]);
+    assert_eq!(lit(&mut peer_c, &mina), Some(2));
+    peer_b.exchange(&mut peer_c.gate);
+    let (_, c_row) = read_row(&peer_c.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    assert!(c_row.apart.is_none(), "late auto-land must not split-pin");
+    assert_eq!(c_row.pin_in_force(), Some(v3.0.pin()));
+}
+
+/// Defect 2 (fix-hold): a non-widening compiled pack upgrade that adds a new `KeyDecl` and a new
+/// `JobDecl` (`When::Setting` and `Late::Lapse(LapseAfter::Setting)`) referencing those keys
+/// auto-lands cleanly at `Gate::open`, commits defaults, arms the job, and reopens cleanly.
+#[test]
+fn auto_land_with_new_setting_key_and_job_opens_cleanly() {
+    const LANTERN_CADENCE: Name = Name::new("lantern.cadence");
+    const LANTERN_LAPSE: Name = Name::new("lantern.lapse");
+    const LANTERN_SWEEP: Name = Name::new("lantern.sweep");
+
+    let mut lab = Lab::with_packs(vec![lantern(1, &[])]);
+    let mina = lab.let_in("Mina", &[LIT]);
+    assert_eq!(lit(&mut lab, &mina), Some(1));
+
+    let cadence_key = KeyDecl::new(
+        LANTERN_CADENCE,
+        Value::Int(60_000),
+        Value::Int(0),
+        CompareRule::SmallerIsStricter,
+    );
+    let lapse_key = KeyDecl::new(
+        LANTERN_LAPSE,
+        Value::Int(30_000),
+        Value::Int(-1),
+        CompareRule::SmallerIsStricter,
+    );
+    let mut d2 = lantern(2, &[]).0;
+    d2.keys.push(cadence_key.clone());
+    d2.keys.push(lapse_key.clone());
+    d2.jobs.push(
+        JobDecl::new(LANTERN_SWEEP, When::Setting(LANTERN_CADENCE))
+            .lapse_after(LapseAfter::Setting(LANTERN_LAPSE)),
+    );
+    let v2 = pack_of(d2, |_| Ok(says(&2u32)));
+    assert!(
+        core_pack::can_auto_land(&lantern(1, &[]).0, &v2.0),
+        "adding a Setting key and Job is non-widening"
+    );
+
+    let mut lab = lab.reopen_with(vec![v2.clone()]);
+    assert!(lab.gate.changed_packs().is_empty());
+    assert_eq!(lit(&mut lab, &mina), Some(2));
+    {
+        let snap = lab.gate.store.snapshot();
+        assert_eq!(
+            read_default(&snap, &cadence_key),
+            DefaultRead::Accepted(Value::Int(60_000))
+        );
+        assert_eq!(
+            read_default(&snap, &lapse_key),
+            DefaultRead::Accepted(Value::Int(30_000))
+        );
+        let due_key = DueKey::new(LANTERN_SWEEP, None).row_key();
+        let stored_due = snap.get(&due_key).expect("new job must be armed at open");
+        let due = DueRow::from_row(&stored_due).expect("due row decodes");
+        assert_eq!(
+            *due.trigger(),
+            Trigger::Every {
+                period_ms: 60_000,
+                first: None,
+            }
+        );
+    }
+
+    // A second reopen succeeds cleanly with the defaults and armed job intact.
+    let mut lab = lab.reopen();
+    assert!(lab.gate.changed_packs().is_empty());
+    assert_eq!(lit(&mut lab, &mina), Some(2));
+    let snap = lab.gate.store.snapshot();
+    assert_eq!(
+        read_default(&snap, &cadence_key),
+        DefaultRead::Accepted(Value::Int(60_000))
+    );
+    assert!(
+        snap.get(&DueKey::new(LANTERN_SWEEP, None).row_key())
+            .is_some()
     );
 }

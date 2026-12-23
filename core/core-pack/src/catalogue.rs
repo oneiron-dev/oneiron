@@ -12,7 +12,7 @@ use core_pack_api::AgentBrought;
 use core_rows::scope::Place;
 use core_decls::secret::RequestShape;
 use core_decls::setting::Loss;
-use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View, Want};
+use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Stamp, View, Want};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1352,6 +1352,230 @@ pub fn proved_by_installs(key: &RowKey, row: &Row, pins: &BTreeSet<[u8; 32]>) ->
     let Some(c) = read_body(&row.body).filter(|c| row_key(c.name()) == *key) else { return false };
     let named = |pin: &Pin| pins.contains(&pin.hash.0);
     named(&c.choice.pin) && check_proof(&c, &InstallAct { pin: c.choice.pin.clone() }).is_ok() && c.upgrade.as_ref().map_or(true, |u| named(&u.pin))
+}
+
+/// True when `current` is a local non-widening auto-land over the Owner-proved catalogue row
+/// `saved_proved` under `pins` (PK-7): `saved_proved` is proved by `pins`, `current` has no split
+/// pin, `current` saw `saved_proved`'s pin, and [`can_auto_land`] holds between the two
+/// hash-verified declarations. An unproved widening upgrade always returns `false`.
+pub fn is_non_widening_over_proved(
+    key: &RowKey,
+    current: &Row,
+    saved_proved: &Row,
+    pins: &BTreeSet<[u8; 32]>,
+) -> bool {
+    if !proved_by_installs(key, saved_proved, pins) {
+        return false;
+    }
+    let Some(saved_body) = read_body(&saved_proved.body).filter(|c| row_key(c.name()) == *key) else {
+        return false;
+    };
+    let Some(curr_body) = read_body(&current.body).filter(|c| c.name() == saved_body.name()) else {
+        return false;
+    };
+    if curr_body.apart.is_some() || !curr_body.choice.saw.contains(&saved_body.choice.pin) {
+        return false;
+    }
+    let Ok(base_decl) = saved_body.declaration(&saved_body.choice.pin.hash) else {
+        return false;
+    };
+    let Ok(curr_decl) = curr_body.declaration(&curr_body.choice.pin.hash) else {
+        return false;
+    };
+    base_decl.pin() == saved_body.choice.pin
+        && curr_decl.pin() == curr_body.choice.pin
+        && can_auto_land(&base_decl, &curr_decl)
+}
+
+/// Projects replicated catalogue mutations on a locally auto-landed row `current` (such as
+/// `switch_off`, `switch_on`, `remove`, two-step `upgrade`, `drop_upgrade`, or `record_verdict` on
+/// a proved upgrade candidate) back onto the Owner-proved base row `saved_proved`, keeping
+/// `current.stamp` so peers converge without ever leaking an unproved pin (PK-7).
+///
+/// Returns `None` when `current` is not a valid non-widening auto-land over `saved_proved`, when
+/// `current` carries an unproved upgrade candidate, or when no replicated field changed relative to
+/// `saved_proved` (for example, a local test verdict recorded only for the auto-landed pin).
+pub fn project_auto_landed_to_proved(
+    key: &RowKey,
+    current: &Row,
+    saved_proved: &Row,
+    pins: &BTreeSet<[u8; 32]>,
+) -> Option<Row> {
+    if !is_non_widening_over_proved(key, current, saved_proved, pins) {
+        return None;
+    }
+    let saved_body = read_body(&saved_proved.body)?;
+    let curr_body = read_body(&current.body)?;
+    if let Some(up) = &curr_body.upgrade {
+        if !pins.contains(&up.pin.hash.0)
+            || !curr_body
+                .declaration(&up.pin.hash)
+                .is_ok_and(|d| d.pin() == up.pin)
+        {
+            return None;
+        }
+    }
+    let base_hash = saved_body.choice.pin.hash;
+    let curr_hash = curr_body.choice.pin.hash;
+    let verdict = if curr_body.verdict.is_some_and(|v| v.hash == base_hash) {
+        curr_body.verdict
+    } else {
+        saved_body.verdict
+    };
+    let mut held = BTreeMap::new();
+    for (hash, bytes) in &curr_body.held {
+        if *hash == base_hash || pins.contains(&hash.0) || saved_body.held.contains_key(hash) {
+            held.insert(*hash, bytes.clone());
+        }
+    }
+    if let Some(bytes) = saved_body.held.get(&base_hash) {
+        held.entry(base_hash).or_insert_with(|| bytes.clone());
+    }
+    let gives: BTreeMap<ContentHash, CarriedGive> = curr_body
+        .gives
+        .iter()
+        .filter(|(hash, _)| held.contains_key(hash))
+        .map(|(hash, give)| (*hash, give.clone()))
+        .collect();
+    let came_with: BTreeMap<Id, ContentHash> = curr_body
+        .came_with
+        .iter()
+        .map(|(id, hash)| (*id, if *hash == curr_hash { base_hash } else { *hash }))
+        .collect();
+    let replicated_changed = curr_body.state != saved_body.state
+        || curr_body.upgrade != saved_body.upgrade
+        || verdict != saved_body.verdict
+        || held != saved_body.held
+        || gives != saved_body.gives
+        || came_with != saved_body.came_with;
+    if !replicated_changed {
+        return None;
+    }
+    let fills_since = if curr_body.state == S::Removed {
+        BTreeMap::new()
+    } else {
+        saved_body
+            .fills_since
+            .iter()
+            .map(|(port, since)| {
+                let resolved = match *since {
+                    FillsSince::ThisWrite => FillsSince::At {
+                        when: saved_proved.stamp.when,
+                        machine: saved_proved.stamp.machine,
+                    },
+                    other => other,
+                };
+                (port.clone(), resolved)
+            })
+            .collect()
+    };
+    let projected = CatalogueRow {
+        choice: saved_body.choice,
+        apart: None,
+        held,
+        state: curr_body.state,
+        verdict,
+        upgrade: curr_body.upgrade,
+        gives,
+        came_with,
+        in_force: saved_body.in_force,
+        fills_since,
+    };
+    let body = postcard::to_allocvec(&projected).ok()?;
+    let row = Row::new(current.kind.clone(), current.place, current.stamp, body)
+        .with_readers(current.readers.clone());
+    proved_by_installs(key, &row, pins).then_some(row)
+}
+
+/// Applies an arriving Owner-proved catalogue update (`arriving`, at the same Owner-proved pin as
+/// `previous_proved`, with no split pin) onto a machine's locally auto-landed row `local`, keeping
+/// `local`'s auto-landed pin while adopting `arriving`'s replicated state, upgrade candidate, gives
+/// and PK-6 Grant mapping.
+pub fn apply_proved_to_auto_landed(
+    local: &CatalogueRow,
+    local_stamp: Stamp,
+    arriving: &CatalogueRow,
+    previous_proved: &CatalogueRow,
+) -> Option<CatalogueRow> {
+    if local.name() != arriving.name()
+        || local.name() != previous_proved.name()
+        || arriving.apart.is_some()
+        || arriving.choice.pin != previous_proved.choice.pin
+    {
+        return None;
+    }
+    let local_hash = local.choice.pin.hash;
+    let base_hash = arriving.choice.pin.hash;
+    let local_pin_bytes = local.held.get(&local_hash)?.clone();
+    let mut saw = local.choice.saw.clone();
+    saw.extend(arriving.choice.saw.iter().cloned());
+    saw.remove(&local.choice.pin);
+    let choice = PinChoice {
+        pin: local.choice.pin.clone(),
+        saw,
+    };
+    let mut held = arriving.held.clone();
+    held.insert(local_hash, local_pin_bytes);
+    for hash in local
+        .in_force
+        .iter()
+        .copied()
+        .chain(local.choice.saw.iter().map(|p| p.hash))
+    {
+        if let Some(bytes) = local.held.get(&hash) {
+            held.entry(hash).or_insert_with(|| bytes.clone());
+        }
+    }
+    let mut gives = arriving.gives.clone();
+    gives.remove(&local_hash);
+    gives.remove(&base_hash);
+    let came_with: BTreeMap<Id, ContentHash> = arriving
+        .came_with
+        .iter()
+        .map(|(id, hash)| (*id, if *hash == base_hash { local_hash } else { *hash }))
+        .collect();
+    let mut in_force = local.in_force.clone();
+    if arriving.state == S::Active {
+        in_force.retain(|h| *h != local_hash);
+        in_force.push(local_hash);
+    }
+    let mut fills_since = if arriving.state == S::Removed {
+        BTreeMap::new()
+    } else {
+        local
+            .fills_since
+            .iter()
+            .map(|(port, since)| {
+                let resolved = match *since {
+                    FillsSince::ThisWrite => FillsSince::At {
+                        when: local_stamp.when,
+                        machine: local_stamp.machine,
+                    },
+                    other => other,
+                };
+                (port.clone(), resolved)
+            })
+            .collect()
+    };
+    if arriving.state == S::Active
+        && let Ok(decl) = local.declaration(&local_hash)
+    {
+        for port in decl.ports_filled {
+            fills_since.entry(port).or_insert(FillsSince::ThisWrite);
+        }
+    }
+    Some(CatalogueRow {
+        choice,
+        apart: None,
+        held,
+        state: arriving.state,
+        verdict: local.verdict,
+        upgrade: arriving.upgrade.clone(),
+        gives,
+        came_with,
+        in_force,
+        fills_since,
+    })
 }
 
 #[cfg(test)]

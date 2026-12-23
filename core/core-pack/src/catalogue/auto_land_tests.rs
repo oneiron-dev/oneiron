@@ -2,9 +2,11 @@
 //! invariants of `auto_land_upgrade`.
 
 use super::{
-    AutoLanded, PackState, PinChoice, Verdict, WORK_TEST_RUN, auto_land_upgrade, can_auto_land,
-    grant_came_with, grant_counts, install_given, read_auto_landed, read_row, record_verdict,
-    remove, row_key, switch_off,
+    AutoLanded, PackState, PinChoice, Verdict, WORK_TEST_RUN, apply_proved_to_auto_landed,
+    auto_land_upgrade, can_auto_land, drop_upgrade, grant_came_with, grant_counts, install_given,
+    is_non_widening_over_proved, project_auto_landed_to_proved, proved_by_installs,
+    read_auto_landed, read_body, read_row, record_verdict, remove, row_key, switch_off, switch_on,
+    upgrade,
 };
 use crate::declaration::{BodyForm, Declaration, FileDecl, Version};
 use crate::tests::{apply, mail, place, refused_with, store_with_core};
@@ -13,7 +15,9 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_pack_api::shipped_texts;
 use core_rows::store::{Batch, Draft, Expected, KindDecl, ReaderRule, Shape, Want};
+use core_rows::store::{Row, View};
 use proptest::prelude::*;
+use std::collections::BTreeSet;
 
 fn decl_with(major: u32, minor: u32, patch: u32, powers: u8, rule: ReaderRule) -> Declaration {
     let mut d = mail(Version::new(major, minor, patch));
@@ -260,5 +264,255 @@ fn auto_land_refuses_widening_owner_only_text_and_non_active_states() {
     refused_with(
         auto_land_upgrade(&store.snapshot(), &v2, place()),
         words::UPGRADE_WAITS,
+    );
+}
+
+fn table_reader_rule_strategy() -> impl Strategy<Value = ReaderRule> {
+    prop_oneof![
+        Just(ReaderRule::Undeclared),
+        Just(ReaderRule::AnyoneInThePlace),
+        Just(ReaderRule::ReadersOfSources),
+    ]
+}
+
+proptest! {
+    /// PK-7 projection law: an unproved widening pin is never projected or accepted as non-widening
+    /// over a proved base, while a genuine non-widening auto-landed row's state mutations always
+    /// project to a `proved_by_installs` row that applies cleanly to another auto-landed peer.
+    #[test]
+    fn project_auto_landed_preserves_pk7_and_blocks_widening(
+        p1 in 0u8..8,
+        p2 in 0u8..8,
+        r1 in table_reader_rule_strategy(),
+        r2 in table_reader_rule_strategy(),
+    ) {
+        let v1 = decl_with(1, 0, 0, p1, r1);
+        let v2 = decl_with(1, 1, 0, p2, r2);
+        let (store, mut w) = store_with_core();
+        let (_, b) = install_given(&store.snapshot(), &v1, false, place()).unwrap();
+        apply(&mut w, b);
+        let key = row_key(&v1.name);
+        let saved_proved = store.snapshot().get(&key).unwrap();
+        let pins = BTreeSet::from([v1.content_hash().0]);
+
+        if can_auto_land(&v1, &v2) {
+            let (_, auto_b) = auto_land_upgrade(&store.snapshot(), &v2, place()).unwrap();
+            apply(&mut w, auto_b);
+            let peer_v2 = read_row(&store.snapshot(), &v1.name).unwrap().unwrap();
+            // Right after auto-land, no replicated field changed relative to `saved_proved`.
+            prop_assert!(is_non_widening_over_proved(&key, &peer_v2.0, &saved_proved, &pins));
+            prop_assert_eq!(
+                project_auto_landed_to_proved(&key, &peer_v2.0, &saved_proved, &pins),
+                None
+            );
+
+            apply(&mut w, switch_off(&store.snapshot(), &v1.name, place()).unwrap());
+            let off_row = store.snapshot().get(&key).unwrap();
+            let projected = project_auto_landed_to_proved(&key, &off_row, &saved_proved, &pins)
+                .expect("switch_off after non-widening auto-land must project");
+            prop_assert!(proved_by_installs(&key, &projected, &pins));
+            let proj_body = read_body(&projected.body).unwrap();
+            prop_assert_eq!(&proj_body.choice.pin, &v1.pin());
+            prop_assert_eq!(proj_body.state, PackState::Off);
+
+            let saved_body = read_body(&saved_proved.body).unwrap();
+            let applied =
+                apply_proved_to_auto_landed(&peer_v2.1, peer_v2.0.stamp, &proj_body, &saved_body)
+                    .expect("projected Off applies to auto-landed peer");
+            prop_assert_eq!(applied.choice.pin, v2.pin());
+            prop_assert_eq!(applied.state, PackState::Off);
+        } else {
+            // Craft an unproved widening row at `v2`: projection must refuse it (PK-7).
+            let mut tampered = read_body(&saved_proved.body).unwrap();
+            tampered.held.insert(v2.content_hash(), v2.encode());
+            tampered.choice = tampered.choice.then(v2.pin());
+            tampered.state = PackState::Off;
+            let tampered_row = Row::new(
+                saved_proved.kind.clone(),
+                saved_proved.place,
+                saved_proved.stamp,
+                postcard::to_allocvec(&tampered).unwrap(),
+            );
+            prop_assert!(!is_non_widening_over_proved(&key, &tampered_row, &saved_proved, &pins));
+            prop_assert_eq!(
+                project_auto_landed_to_proved(&key, &tampered_row, &saved_proved, &pins),
+                None
+            );
+        }
+    }
+}
+
+#[test]
+fn project_and_apply_replicate_state_upgrade_and_verdict_without_leaking_unproved_pin() {
+    let grant = Id::of(Purpose::new("test.pack.auto_land"), &[b"g-proj"]);
+    let (store, mut w) = store_with_core();
+    let v1 = mail(Version::new(1, 0, 0));
+    let (_, b) = install_given(&store.snapshot(), &v1, false, place()).unwrap();
+    apply(
+        &mut w,
+        grant_came_with(b, &v1.name, v1.content_hash(), grant),
+    );
+    apply(
+        &mut w,
+        record_verdict(
+            &store.snapshot(),
+            &v1.name,
+            Verdict {
+                hash: v1.content_hash(),
+                passed: true,
+            },
+            place(),
+        )
+        .unwrap(),
+    );
+    let key = row_key(&v1.name);
+    let mut saved_proved = store.snapshot().get(&key).unwrap();
+    let mut pins = BTreeSet::from([v1.content_hash().0]);
+
+    let v2 = mail(Version::new(1, 1, 0));
+    let (_, b) = auto_land_upgrade(&store.snapshot(), &v2, place()).unwrap();
+    apply(&mut w, b);
+    let peer_initial = read_row(&store.snapshot(), &v1.name).unwrap().unwrap();
+
+    // Local verdict for auto-landed `v2` does not bump or alter `saved_proved`.
+    apply(
+        &mut w,
+        record_verdict(
+            &store.snapshot(),
+            &v1.name,
+            Verdict {
+                hash: v2.content_hash(),
+                passed: true,
+            },
+            place(),
+        )
+        .unwrap(),
+    );
+    let after_v2_verdict = store.snapshot().get(&key).unwrap();
+    assert_eq!(
+        project_auto_landed_to_proved(&key, &after_v2_verdict, &saved_proved, &pins),
+        None
+    );
+
+    // Two-step `upgrade(v3)` + `record_verdict(v3)` replicate once `ACT_INSTALL(v3)` is in `pins`.
+    let mut v3 = mail(Version::new(1, 2, 0));
+    v3.grant_asked.powers.insert(Name::new("mail.message.send"));
+    let (_, b) = upgrade(&store.snapshot(), &v3, place()).unwrap();
+    apply(&mut w, b);
+    let after_upgrade = store.snapshot().get(&key).unwrap();
+    // Without `v3` in `pins`, projection refuses (PK-7).
+    assert_eq!(
+        project_auto_landed_to_proved(&key, &after_upgrade, &saved_proved, &pins),
+        None
+    );
+    pins.insert(v3.content_hash().0);
+    saved_proved = project_auto_landed_to_proved(&key, &after_upgrade, &saved_proved, &pins)
+        .expect("proved v3 upgrade projects");
+    assert!(proved_by_installs(&key, &saved_proved, &pins));
+    let up_body = read_body(&saved_proved.body).unwrap();
+    assert_eq!(up_body.choice.pin, v1.pin());
+    assert_eq!(up_body.upgrade.as_ref().map(|u| &u.pin), Some(&v3.pin()));
+    assert!(up_body.held.contains_key(&v3.content_hash()));
+    assert!(!up_body.held.contains_key(&v2.content_hash()));
+
+    apply(
+        &mut w,
+        record_verdict(
+            &store.snapshot(),
+            &v1.name,
+            Verdict {
+                hash: v3.content_hash(),
+                passed: true,
+            },
+            place(),
+        )
+        .unwrap(),
+    );
+    let after_v3_verdict = store.snapshot().get(&key).unwrap();
+    let prev_saved_body = read_body(&saved_proved.body).unwrap();
+    saved_proved = project_auto_landed_to_proved(&key, &after_v3_verdict, &saved_proved, &pins)
+        .expect("v3 verdict projects");
+    let v3_verd_body = read_body(&saved_proved.body).unwrap();
+    assert_eq!(
+        v3_verd_body.upgrade.as_ref().and_then(|u| u.verdict),
+        Some(Verdict {
+            hash: v3.content_hash(),
+            passed: true,
+        })
+    );
+    let applied_peer = apply_proved_to_auto_landed(
+        &peer_initial.1,
+        peer_initial.0.stamp,
+        &v3_verd_body,
+        &prev_saved_body,
+    )
+    .expect("peer auto-land row adopts v3 upgrade + verdict");
+    assert_eq!(applied_peer.choice.pin, v2.pin());
+    assert!(grant_counts(&applied_peer, grant));
+    assert_eq!(
+        applied_peer.upgrade.as_ref().and_then(|u| u.verdict),
+        Some(Verdict {
+            hash: v3.content_hash(),
+            passed: true,
+        })
+    );
+
+    // `drop_upgrade`, `switch_off`, `switch_on`, and `remove` all project cleanly.
+    apply(
+        &mut w,
+        drop_upgrade(&store.snapshot(), &v1.name, place()).unwrap(),
+    );
+    saved_proved = project_auto_landed_to_proved(
+        &key,
+        &store.snapshot().get(&key).unwrap(),
+        &saved_proved,
+        &pins,
+    )
+    .expect("drop_upgrade projects");
+    assert!(read_body(&saved_proved.body).unwrap().upgrade.is_none());
+
+    apply(
+        &mut w,
+        switch_off(&store.snapshot(), &v1.name, place()).unwrap(),
+    );
+    saved_proved = project_auto_landed_to_proved(
+        &key,
+        &store.snapshot().get(&key).unwrap(),
+        &saved_proved,
+        &pins,
+    )
+    .expect("switch_off projects");
+    assert_eq!(read_body(&saved_proved.body).unwrap().state, PackState::Off);
+
+    apply(
+        &mut w,
+        switch_on(&store.snapshot(), &v1.name, place()).unwrap(),
+    );
+    saved_proved = project_auto_landed_to_proved(
+        &key,
+        &store.snapshot().get(&key).unwrap(),
+        &saved_proved,
+        &pins,
+    )
+    .expect("switch_on projects");
+    assert_eq!(
+        read_body(&saved_proved.body).unwrap().state,
+        PackState::Active
+    );
+
+    apply(
+        &mut w,
+        remove(&store.snapshot(), &v1.name, place()).unwrap(),
+    );
+    saved_proved = project_auto_landed_to_proved(
+        &key,
+        &store.snapshot().get(&key).unwrap(),
+        &saved_proved,
+        &pins,
+    )
+    .expect("remove projects");
+    assert_eq!(
+        read_body(&saved_proved.body).unwrap().state,
+        PackState::Removed
     );
 }
