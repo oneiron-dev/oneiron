@@ -20,7 +20,10 @@ use core_gate::effect::{
     IntentKey, IntentOutcome, LookUp, OutsidePort, RequestFrame, SendOutcome, WireRequest,
     rows::read_intent,
 };
-use core_gate::host::named::{End as NamedEnd, Event as NamedEvent, Job as NamedJob};
+use core_gate::host::named::{
+    End as NamedEnd, Event as NamedEvent, Facts as NamedFacts, Issuer as NamedIssuer,
+    IssuerFacts as NamedIssuerFacts, Job as NamedJob, Line as NamedLine, Verified as NamedVerified,
+};
 use core_gate::meter::{
     EgressDecision, EgressOutcome, Mode as MeterMode, Quote as MeterQuote, Reading,
     Stage as MeterStage, egress_decision_key,
@@ -34,7 +37,10 @@ use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{Holder, pack_holder, powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
-use core_pack_api::outside::named::{Endpoint, Frame as NamedFrame};
+use core_pack_api::outside::named::{
+    Endpoint, Frame as NamedFrame, Quote as NamedQuote, Reported as NamedReported,
+    Transport as NamedTransport,
+};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::View;
@@ -358,6 +364,7 @@ struct RecordingPortState {
     provider_lines: BTreeMap<String, LineId>,
     person_parents: BTreeMap<Id, Vec<Id>>,
     amount: u64,
+    fail_quote: bool,
     meter_named: bool,
     meter_legacy_send: bool,
     meter_fix_op: bool,
@@ -381,6 +388,7 @@ impl RecordingPort {
                 provider_lines: BTreeMap::new(),
                 person_parents: BTreeMap::new(),
                 amount,
+                fail_quote: false,
                 meter_named: true,
                 meter_legacy_send: false,
                 meter_fix_op: true,
@@ -410,6 +418,14 @@ impl RecordingPort {
 
     fn set_meter_legacy_send(&self, enabled: bool) {
         self.state.lock().unwrap().meter_legacy_send = enabled;
+    }
+
+    fn set_amount(&self, amount: u64) {
+        self.state.lock().unwrap().amount = amount;
+    }
+
+    fn set_fail_quote(&self, fail: bool) {
+        self.state.lock().unwrap().fail_quote = fail;
     }
 
     fn push_reply(&self, reply: ScriptedReply) {
@@ -496,6 +512,12 @@ impl OutsidePort for RecordingPort {
         let mut guard = self.state.lock().unwrap();
         let key = IntentKey { call, number: 0 };
         guard.quoted_keys.push(key);
+        if guard.fail_quote {
+            return Err(Refusal::new(
+                Name::new("gate.meter_unavailable"),
+                "scripted meter_quote failure",
+            ));
+        }
         let (provider, account) = if let Ok(frame) = NamedFrame::read(bytes) {
             let acct = frame
                 .request
@@ -3255,4 +3277,649 @@ fn denial_exact_approval_echoed_error_sealed_decisions_and_last_hop_secret() {
         let bytes = fs::read(&file).unwrap();
         assert_no_secret_bytes(&format!("vault disk file {}", file.display()), &bytes);
     }
+}
+
+// ===========================================================================
+// TEST 6: Exit #2 non-named awaited metered send (`WireBody::send` via
+//         `meter_awaited_send`) re-verifies `budget.limits`, `line.cap`, and
+//         `port.meter_quote` at dispatch time before a single byte leaves.
+// ===========================================================================
+#[test]
+fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
+    let wire = Wire::Chat;
+    let port = RecordingPort::new(wire, None, TAKE);
+    port.set_meter_legacy_send(true);
+    let mut v = open_egress_vault(wire, &port, vec![], None);
+    let place = world_place("garden-exit2-dispatch");
+    let owner = v.owner_person();
+
+    let credit_line = v.open_line(owner, Unit::new(UnitClass::Credit, CREDIT_UNIT), place);
+    let cash_line = v.open_line(owner, Unit::new(UnitClass::Cash, CASH_UNIT), place);
+    let host_credit = "own-exit2-credit.invalid";
+    let host_cash = "own-exit2-cash.invalid";
+    port.set_provider_line(host_credit, credit_line);
+    port.set_provider_line(host_cash, cash_line);
+
+    let p_tight = provider_row(wire, "legacy-tight", host_credit, None);
+    let p_pause = provider_row(wire, "legacy-pause", host_credit, None);
+    let p_cap = provider_row(wire, "legacy-cap", host_credit, None);
+    let p_quote = provider_row(wire, "legacy-quote", host_credit, None);
+    let p_qerr = provider_row(wire, "legacy-qerr", host_credit, None);
+    let p_cash_rev = provider_row(wire, "legacy-cash-rev", host_cash, None);
+    let p_cash_ok = provider_row(wire, "legacy-cash-ok", host_cash, None);
+    set_vault(
+        &mut v,
+        wire_keys::CHAT_OWN_SERVER,
+        Value::Text(host_credit.into()),
+    );
+    put_model_and_offers(
+        &mut v,
+        place,
+        Prices::default(),
+        &[
+            ("tight", &p_tight, PaidBy::Free),
+            ("pause", &p_pause, PaidBy::Free),
+            ("cap", &p_cap, PaidBy::Free),
+            ("quote", &p_quote, PaidBy::Free),
+            ("qerr", &p_qerr, PaidBy::Free),
+            ("cash-rev", &p_cash_rev, PaidBy::Free),
+            ("cash-ok", &p_cash_ok, PaidBy::Free),
+        ],
+    );
+
+    let queue_legacy = |v: &mut Vault, tag: &str, role: &str, line: LineId| {
+        let call_id = CallId(id(tag));
+        let frame = ActInput {
+            args: postcard::to_allocvec(&chat_call(Bind::Role(role.into()), tag)).unwrap(),
+            ..Default::default()
+        };
+        let asks_before = v.open_asks().len();
+        let ans = v.call_with_id(None, call_id, model_verbs::GENERATE, frame.clone(), place);
+        assert!(
+            matches!(ans, CallAnswer::Held { .. }),
+            "{tag}: expected awaited hold at call time: {ans:?}"
+        );
+        assert_eq!(
+            v.open_asks().len(),
+            asks_before,
+            "{tag}: admitted awaited send must not open a policy ask"
+        );
+        let key = port.last_quoted().expect("quoted awaited send");
+        let intent = read_intent(&v.host().gate().store_snapshot(), &key)
+            .unwrap()
+            .expect("intent written");
+        assert_eq!(
+            intent.operation,
+            Some(wire.name("provider.send")),
+            "{tag}: must take Exit #2 non-named WireBody::send path"
+        );
+        assert_eq!(
+            read_meter(v, key.sent_under()).unwrap().stage,
+            MeterStage::Intended
+        );
+        assert_eq!(line_seen(v, line).held, TAKE);
+        (call_id, frame, key)
+    };
+
+    let finish_blocked = |v: &mut Vault,
+                          tag: &str,
+                          call_id: CallId,
+                          frame: ActInput,
+                          key: IntentKey,
+                          line: LineId| {
+        v.ticks_and_refusals(6);
+        assert_eq!(
+            port.total_bytes(),
+            0,
+            "{tag}: zero bytes must leave when blocked at dispatch"
+        );
+        assert_eq!(port.send_count(), 0, "{tag}: zero sends recorded");
+        assert_eq!(
+            (line_seen(v, line).held, line_seen(v, line).spent),
+            (0, 0),
+            "{tag}: unsent hold must be returned cleanly"
+        );
+        assert_eq!(
+            read_meter(v, key.sent_under()).unwrap().stage,
+            MeterStage::Returned,
+            "{tag}: meter must transition to Returned"
+        );
+        let intent = read_intent(&v.host().gate().store_snapshot(), &key)
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(
+                intent.outcome,
+                Some(IntentOutcome::Failed {
+                    before_send: true,
+                    ..
+                })
+            ),
+            "{tag}: intent must end Failed(before_send: true): {:?}",
+            intent.outcome
+        );
+        let final_ans = v.call_with_id(None, call_id, model_verbs::GENERATE, frame, place);
+        assert_eq!(refused(final_ans).word, FailureClass::NotSent.word());
+        assert_eq!(port.total_bytes(), 0, "{tag}: still zero bytes after final");
+        open_decisions(v, key.sent_under())
+    };
+
+    // ---- 1. budget.limits tightened below the hold between call and tick ----
+    let rev1 = post_limits(
+        &mut v,
+        "exit2-credit",
+        place,
+        None,
+        vec![credit_limit(
+            host_credit,
+            owner.0,
+            place,
+            30,
+            None,
+            None,
+            None,
+        )],
+    );
+    let (c1, f1, k1) = queue_legacy(&mut v, "exit2-tight", "tight", credit_line);
+    let rev2 = post_limits(
+        &mut v,
+        "exit2-credit",
+        place,
+        Some(&rev1),
+        vec![credit_limit(
+            host_credit,
+            owner.0,
+            place,
+            4,
+            None,
+            None,
+            None,
+        )],
+    );
+    let decs1 = finish_blocked(&mut v, "tightened-budget", c1, f1, k1, credit_line);
+    assert_eq!(decs1.len(), 2, "Admitted(v1) then Denied(v2): {decs1:?}");
+    assert_eq!(decs1[0].outcome, EgressOutcome::Admitted);
+    assert_eq!(decs1[0].policy_version, 1);
+    assert_eq!(decs1[1].outcome, EgressOutcome::Denied);
+    assert_eq!(decs1[1].policy_version, 2);
+    assert_ne!(decs1[1].policy_digest, decs1[0].policy_digest);
+    assert_eq!(decs1[1].room, Some(4));
+    assert_eq!(decs1[1].shortfall, Some(3));
+    assert_eq!(decs1[1].word, Some(core_line::words::OVER_CAP));
+
+    // ---- 2. budget.limits paused (Kind::Pause) between call and tick ----
+    let rev3 = post_limits(
+        &mut v,
+        "exit2-credit",
+        place,
+        Some(&rev2),
+        vec![credit_limit(
+            host_credit,
+            owner.0,
+            place,
+            30,
+            None,
+            None,
+            None,
+        )],
+    );
+    let (c2, f2, k2) = queue_legacy(&mut v, "exit2-pause", "pause", credit_line);
+    let mut pause_lim = credit_limit(host_credit, owner.0, place, 30, None, None, None);
+    pause_lim.kind = Kind::Pause;
+    let rev4 = post_limits(
+        &mut v,
+        "exit2-credit",
+        place,
+        Some(&rev3),
+        vec![
+            credit_limit(host_credit, owner.0, place, 30, None, None, None),
+            pause_lim,
+        ],
+    );
+    let decs2 = finish_blocked(&mut v, "paused-budget", c2, f2, k2, credit_line);
+    assert_eq!(decs2.len(), 2, "Admitted(v3) then Denied(v4): {decs2:?}");
+    assert_eq!(decs2[1].outcome, EgressOutcome::Denied);
+    assert_eq!(decs2[1].policy_version, 4);
+    assert_eq!(decs2[1].room, Some(0));
+    assert_eq!(decs2[1].shortfall, Some(TAKE));
+    assert_eq!(decs2[1].word, Some(core_line::words::OVER_CAP));
+
+    // ---- 3. line.cap tightened below the hold between call and tick ----
+    let _rev5 = post_limits(
+        &mut v,
+        "exit2-credit",
+        place,
+        Some(&rev4),
+        vec![credit_limit(
+            host_credit,
+            owner.0,
+            place,
+            30,
+            None,
+            None,
+            None,
+        )],
+    );
+    set_item_cap(&mut v, credit_line, 100);
+    let (c3, f3, k3) = queue_legacy(&mut v, "exit2-line-cap", "cap", credit_line);
+    set_item_cap(&mut v, credit_line, 5);
+    let decs3 = finish_blocked(&mut v, "tightened-line-cap", c3, f3, k3, credit_line);
+    assert_eq!(decs3.len(), 2, "Admitted then Denied: {decs3:?}");
+    assert_eq!(decs3[1].outcome, EgressOutcome::Denied);
+    assert_ne!(decs3[1].policy_digest, decs3[0].policy_digest);
+    assert_eq!(decs3[1].room, Some(5));
+    assert_eq!(decs3[1].shortfall, Some(2));
+
+    // ---- 4. port.meter_quote changes price/amount between call and tick ----
+    set_item_cap(&mut v, credit_line, 100);
+    let (c4, f4, k4) = queue_legacy(&mut v, "exit2-quote-amt", "quote", credit_line);
+    port.set_amount(TAKE * 2);
+    let decs4 = finish_blocked(&mut v, "changed-meter-quote", c4, f4, k4, credit_line);
+    assert_eq!(decs4.len(), 2, "Admitted then Denied: {decs4:?}");
+    assert_eq!(decs4[1].outcome, EgressOutcome::Denied);
+    assert_eq!(decs4[1].word, Some(Name::new("gate.meter_unavailable")));
+    assert_eq!(decs4[1].quote_amount, Some(TAKE * 2));
+    port.set_amount(TAKE);
+
+    // ---- 5. port.meter_quote fails between call and tick ----
+    let (c5, f5, k5) = queue_legacy(&mut v, "exit2-quote-err", "qerr", credit_line);
+    port.set_fail_quote(true);
+    let decs5 = finish_blocked(&mut v, "failing-meter-quote", c5, f5, k5, credit_line);
+    assert_eq!(decs5.len(), 2, "Admitted then Denied: {decs5:?}");
+    assert_eq!(decs5[1].outcome, EgressOutcome::Denied);
+    assert_eq!(decs5[1].word, Some(Name::new("gate.meter_unavailable")));
+    port.set_fail_quote(false);
+
+    // ---- 6. budget.limits Cash Authority revoked between call and tick ----
+    set_vault(
+        &mut v,
+        wire_keys::CHAT_OWN_SERVER,
+        Value::Text(host_cash.into()),
+    );
+    let cash_auth = Limit {
+        scope: PolicyScope {
+            line: LineKey {
+                provider: host_cash.into(),
+                payer: owner.0,
+                class: Class::Cash,
+                unit: CASH_UNIT,
+            },
+            place,
+            account: None,
+            person: None,
+            tree: None,
+            project: None,
+            purpose: None,
+        },
+        aliases: vec![],
+        owner: owner.0,
+        kind: Kind::Authority,
+        from: Moment(1),
+        until: Moment(1_000_000_000),
+        zone: "UTC".into(),
+        windows: vec![],
+        cap: 50,
+        max_price: None,
+        slots: None,
+        permission: id("cash-auth"),
+    };
+    let cash_rev1 = post_limits(&mut v, "exit2-cash", place, None, vec![cash_auth.clone()]);
+    let (c6, f6, k6) = queue_legacy(&mut v, "exit2-cash-revoke", "cash-rev", cash_line);
+    // Revoke the Cash Authority by replacing the policy document with an empty limit list.
+    let cash_rev2 = post_limits(&mut v, "exit2-cash", place, Some(&cash_rev1), vec![]);
+    let decs6 = finish_blocked(&mut v, "revoked-cash-authority", c6, f6, k6, cash_line);
+    assert_eq!(decs6.len(), 2, "Admitted then Denied: {decs6:?}");
+    assert_eq!(decs6[1].outcome, EgressOutcome::Denied);
+    assert_ne!(decs6[1].policy_digest, decs6[0].policy_digest);
+    assert_eq!(decs6[1].room, Some(0));
+    assert_eq!(decs6[1].shortfall, Some(TAKE));
+    assert_eq!(decs6[1].word, Some(core_line::words::OVER_CAP));
+
+    // ---- 7. Positive control: standing Cash Authority unchanged at dispatch leaves ONCE ----
+    let _cash_rev3 = post_limits(
+        &mut v,
+        "exit2-cash",
+        place,
+        Some(&cash_rev2),
+        vec![cash_auth],
+    );
+    port.push_reply(ScriptedReply::ChatJson {
+        text: "cash-admitted".into(),
+    });
+    let ok_ans = drive_generate(
+        &mut v,
+        None,
+        CallId(id("exit2-cash-ok")),
+        "cash-ok",
+        "ok cash",
+        place,
+    );
+    let (ok_bytes, _) = done(ok_ans, &model_verbs::GENERATE);
+    let ok_out: CallAnswered = decode(&ok_bytes);
+    assert_eq!(ok_out.parts, [text_part("cash-admitted")]);
+    assert_eq!(port.send_count(), 1, "unchanged Cash Authority leaves once");
+    assert_eq!(
+        (
+            line_seen(&mut v, cash_line).held,
+            line_seen(&mut v, cash_line).spent
+        ),
+        (0, TAKE)
+    );
+}
+
+// ===========================================================================
+// TEST 7: Sealed ARCH-0047 `EgressDecision` `room` and `shortfall` accuracy for
+//         active `Kind::Pause`, `UnitClass::Cash` with `Kind::Ceiling`-only,
+//         and `project`/`purpose`-scoped limits.
+// ===========================================================================
+#[test]
+fn sealed_egress_decision_room_and_shortfall_cover_pause_cash_ceiling_and_project_purpose() {
+    let wire = Wire::Chat;
+    let port = RecordingPort::new(wire, None, TAKE);
+    port.set_meter_legacy_send(true);
+    let mut v = open_egress_vault(wire, &port, vec![], None);
+    let place = world_place("garden-decision-room");
+    let owner = v.owner_person();
+
+    let credit_line = v.open_line(owner, Unit::new(UnitClass::Credit, CREDIT_UNIT), place);
+    let legacy_credit_line = v.open_line(owner, Unit::new(UnitClass::Credit, CREDIT_UNIT), place);
+    let cash_line = v.open_line(owner, Unit::new(UnitClass::Cash, CASH_UNIT), place);
+    let named_prov = provider_row(wire, "room-named", "127.0.0.1:18201", None);
+    let legacy_credit_host = "own-room-credit.invalid";
+    let legacy_cash_host = "own-room-cash.invalid";
+    let legacy_credit_prov = provider_row(wire, "room-legacy-credit", legacy_credit_host, None);
+    let legacy_cash_prov = provider_row(wire, "room-legacy-cash", legacy_cash_host, None);
+
+    port.set_provider_line("room-named", credit_line);
+    port.set_provider_line(legacy_credit_host, legacy_credit_line);
+    port.set_provider_line(legacy_cash_host, cash_line);
+    put_servers(&mut v, wire, &[&named_prov]);
+    set_vault(
+        &mut v,
+        wire_keys::CHAT_OWN_SERVER,
+        Value::Text(legacy_credit_host.into()),
+    );
+    put_model_and_offers(
+        &mut v,
+        place,
+        Prices::default(),
+        &[
+            ("named", &named_prov, PaidBy::Plan),
+            ("leg-credit", &legacy_credit_prov, PaidBy::Free),
+            ("leg-cash", &legacy_cash_prov, PaidBy::Free),
+        ],
+    );
+
+    // ---- 1. Active Kind::Pause -> room == Some(0), shortfall == Some(TAKE) ----
+    let make_pause = |provider: &str| {
+        let mut lim = credit_limit(provider, owner.0, place, 100, None, None, None);
+        lim.kind = Kind::Pause;
+        lim
+    };
+    let p_rev1 = post_limits(
+        &mut v,
+        "room-policy",
+        place,
+        None,
+        vec![
+            credit_limit("room-named", owner.0, place, 100, None, None, None),
+            make_pause("room-named"),
+            credit_limit(legacy_credit_host, owner.0, place, 100, None, None, None),
+            make_pause(legacy_credit_host),
+        ],
+    );
+    set_item_cap(&mut v, credit_line, 200);
+    set_item_cap(&mut v, legacy_credit_line, 200);
+
+    for (tag, role) in [("pause-named", "named"), ("pause-legacy", "leg-credit")] {
+        let held = drive_generate(&mut v, None, CallId(id(tag)), role, tag, place);
+        assert!(
+            matches!(held, CallAnswer::Held { .. }),
+            "{tag}: active Kind::Pause must hold: {held:?}"
+        );
+        let key = port.last_quoted().expect("quoted pause attempt");
+        let decs = open_decisions(&mut v, key.sent_under());
+        assert_eq!(decs.len(), 1, "{tag}: expected 1 Held decision: {decs:?}");
+        assert_eq!(decs[0].outcome, EgressOutcome::Held);
+        assert_eq!(decs[0].quote_amount, Some(TAKE));
+        assert_eq!(decs[0].room, Some(0));
+        assert_eq!(decs[0].shortfall, Some(TAKE));
+
+        // Even confirming the open ask while paused re-refuses with room=0, shortfall=TAKE, 0 bytes.
+        v.confirm_every_open_ask();
+        let decs_after = open_decisions(&mut v, key.sent_under());
+        assert_eq!(
+            decs_after.len(),
+            2,
+            "{tag}: Held then Denied: {decs_after:?}"
+        );
+        assert_eq!(decs_after[1].outcome, EgressOutcome::Denied);
+        assert_eq!(decs_after[1].room, Some(0));
+        assert_eq!(decs_after[1].shortfall, Some(TAKE));
+    }
+    assert_eq!(port.total_bytes(), 0, "paused sends emitted zero bytes");
+
+    // ---- 2. UnitClass::Cash with Kind::Ceiling ONLY (no Kind::Authority) ----
+    set_vault(
+        &mut v,
+        wire_keys::CHAT_OWN_SERVER,
+        Value::Text(legacy_cash_host.into()),
+    );
+    let cash_ceiling_only = Limit {
+        scope: PolicyScope {
+            line: LineKey {
+                provider: legacy_cash_host.into(),
+                payer: owner.0,
+                class: Class::Cash,
+                unit: CASH_UNIT,
+            },
+            place,
+            account: None,
+            person: None,
+            tree: None,
+            project: None,
+            purpose: None,
+        },
+        aliases: vec![],
+        owner: owner.0,
+        kind: Kind::Ceiling,
+        from: Moment(1),
+        until: Moment(1_000_000_000),
+        zone: "UTC".into(),
+        windows: vec![],
+        cap: 100,
+        max_price: None,
+        slots: None,
+        permission: id("cash-ceiling-only"),
+    };
+    post_limits(
+        &mut v,
+        "cash-ceiling-policy",
+        place,
+        None,
+        vec![cash_ceiling_only],
+    );
+    set_item_cap(&mut v, cash_line, 200);
+    let cash_held = drive_generate(
+        &mut v,
+        None,
+        CallId(id("cash-ceiling-only-call")),
+        "leg-cash",
+        "cash ceiling only",
+        place,
+    );
+    assert!(
+        matches!(cash_held, CallAnswer::Held { .. }),
+        "Cash with Ceiling only (no Authority) must hold: {cash_held:?}"
+    );
+    let cash_key = port.last_quoted().expect("quoted cash ceiling attempt");
+    let cash_decs = open_decisions(&mut v, cash_key.sent_under());
+    assert_eq!(cash_decs.len(), 1, "Held decision: {cash_decs:?}");
+    assert_eq!(cash_decs[0].outcome, EgressOutcome::Held);
+    assert_eq!(cash_decs[0].quote_amount, Some(TAKE));
+    assert_eq!(cash_decs[0].room, Some(0));
+    assert_eq!(cash_decs[0].shortfall, Some(TAKE));
+    v.confirm_every_open_ask();
+    let cash_decs_after = open_decisions(&mut v, cash_key.sent_under());
+    assert_eq!(cash_decs_after.len(), 2);
+    assert_eq!(cash_decs_after[1].outcome, EgressOutcome::Denied);
+    assert_eq!(cash_decs_after[1].room, Some(0));
+    assert_eq!(cash_decs_after[1].shortfall, Some(TAKE));
+    assert_eq!(
+        port.total_bytes(),
+        0,
+        "Cash ceiling-only emitted zero bytes"
+    );
+
+    // ---- 3. project-scoped & purpose-scoped limits NOT falsely reducing room for None ----
+    set_vault(
+        &mut v,
+        wire_keys::CHAT_OWN_SERVER,
+        Value::Text(legacy_credit_host.into()),
+    );
+    let scoped_limits = |provider: &str, unscoped_cap: u64| {
+        let mut by_proj = credit_limit(provider, owner.0, place, 1, None, None, None);
+        by_proj.scope.project = Some("tight-project".into());
+        let mut by_purp = credit_limit(provider, owner.0, place, 1, None, None, None);
+        by_purp.scope.purpose = Some("tight-purpose".into());
+        let mut pause_proj = credit_limit(provider, owner.0, place, 0, None, None, None);
+        pause_proj.kind = Kind::Pause;
+        pause_proj.scope.project = Some("paused-project".into());
+        let mut pause_purp = credit_limit(provider, owner.0, place, 0, None, None, None);
+        pause_purp.kind = Kind::Pause;
+        pause_purp.scope.purpose = Some("paused-purpose".into());
+        vec![
+            credit_limit(provider, owner.0, place, unscoped_cap, None, None, None),
+            by_proj,
+            by_purp,
+            pause_proj,
+            pause_purp,
+        ]
+    };
+    let mut rev2_limits = scoped_limits("room-named", 4);
+    rev2_limits.extend(scoped_limits(legacy_credit_host, 4));
+    let p_rev2 = post_limits(&mut v, "room-policy", place, Some(&p_rev1), rev2_limits);
+
+    for (tag, role) in [
+        ("scoped-hold-named", "named"),
+        ("scoped-hold-legacy", "leg-credit"),
+    ] {
+        let held = drive_generate(&mut v, None, CallId(id(tag)), role, tag, place);
+        assert!(
+            matches!(held, CallAnswer::Held { .. }),
+            "{tag}: cap=4 < TAKE=7 must hold: {held:?}"
+        );
+        let key = port.last_quoted().expect("quoted scoped hold");
+        let decs = open_decisions(&mut v, key.sent_under());
+        assert_eq!(decs.len(), 1, "{tag}: {decs:?}");
+        assert_eq!(decs[0].outcome, EgressOutcome::Held);
+        assert_eq!(
+            decs[0].room,
+            Some(4),
+            "{tag}: project/purpose-scoped cap=1 and pauses must NOT reduce room below 4"
+        );
+        assert_eq!(decs[0].shortfall, Some(3));
+        v.confirm_every_open_ask();
+    }
+    assert_eq!(port.total_bytes(), 0);
+
+    // Raise unscoped cap to 30 while keeping project/purpose cap=1 and pauses active:
+    // unscoped requests (`project: None, purpose: None`) succeed with true room=30 (then 23).
+    let mut rev3_limits = scoped_limits("room-named", 30);
+    rev3_limits.extend(scoped_limits(legacy_credit_host, 30));
+    let _p_rev3 = post_limits(&mut v, "room-policy", place, Some(&p_rev2), rev3_limits);
+
+    port.push_reply(ScriptedReply::ChatSse {
+        text: "unscoped-named-ok".into(),
+    });
+    let ans_named = drive_generate(
+        &mut v,
+        None,
+        CallId(id("scoped-admit-named")),
+        "named",
+        "admit named",
+        place,
+    );
+    done(ans_named, &model_verbs::GENERATE);
+    let k_named = port.last_quoted().unwrap();
+    let d_named = open_decisions(&mut v, k_named.sent_under());
+    assert_eq!(d_named[0].outcome, EgressOutcome::Admitted);
+    assert_eq!(d_named[0].room, Some(30));
+    assert_eq!(d_named[0].shortfall, Some(0));
+
+    port.push_reply(ScriptedReply::ChatJson {
+        text: "unscoped-legacy-ok".into(),
+    });
+    let ans_legacy = drive_generate(
+        &mut v,
+        None,
+        CallId(id("scoped-admit-legacy")),
+        "leg-credit",
+        "admit legacy",
+        place,
+    );
+    done(ans_legacy, &model_verbs::GENERATE);
+    let k_legacy = port.last_quoted().unwrap();
+    let d_legacy = open_decisions(&mut v, k_legacy.sent_under());
+    assert_eq!(d_legacy[0].outcome, EgressOutcome::Admitted);
+    assert_eq!(d_legacy[0].room, Some(30));
+    assert_eq!(d_legacy[0].shortfall, Some(0));
+    assert_eq!(port.send_count(), 2);
+
+    // Verify directly against the vault's live `budget.limits.read` snapshot that
+    // project/purpose-scoped limits and pauses DO apply when matched and do NOT apply otherwise.
+    let snap: Snapshot = v.owner(pack_budget_presets::verbs::LIMITS_READ, &(), log_place());
+    let verified = NamedVerified {
+        read: pack_budget_presets::verbs::LIMITS_READ,
+        bytes: postcard::to_allocvec(&snap).unwrap(),
+    };
+    let facts = NamedFacts {
+        sent_under: id("scoped-direct"),
+        key: wire.provider_port(),
+        name: "room-named".into(),
+        digest: id("scoped-digest"),
+        transport: NamedTransport::Json,
+        quote: NamedQuote::default(),
+        reported: NamedReported::default(),
+    };
+    let check_scope = |project: Option<&str>, purpose: Option<&str>| {
+        let ctx = NamedIssuerFacts {
+            line: NamedLine {
+                provider: "room-named".into(),
+                payer: owner.0,
+                class: UnitClass::Credit,
+                unit: CREDIT_UNIT,
+                cap: Some(200),
+            },
+            place,
+            account: Some("local".into()),
+            person: Some(owner.0),
+            tree: Some(owner.0),
+            project: project.map(str::to_owned),
+            purpose: purpose.map(str::to_owned),
+            ancestors: vec![],
+            at: Moment(v.now()),
+            active_uses: vec![],
+            amount: TAKE,
+        };
+        inference::InferenceIssuer.issue(&verified, &facts, &ctx)
+    };
+    assert!(check_scope(None, None).is_ok());
+    assert!(check_scope(Some("other-project"), Some("other-purpose")).is_ok());
+    assert_eq!(
+        check_scope(Some("tight-project"), None).unwrap_err().word,
+        core_line::words::OVER_CAP
+    );
+    assert_eq!(
+        check_scope(None, Some("tight-purpose")).unwrap_err().word,
+        core_line::words::OVER_CAP
+    );
+    assert_eq!(
+        check_scope(Some("paused-project"), None).unwrap_err().word,
+        core_line::words::OVER_CAP
+    );
+    assert_eq!(
+        check_scope(None, Some("paused-purpose")).unwrap_err().word,
+        core_line::words::OVER_CAP
+    );
 }

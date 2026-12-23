@@ -20,25 +20,29 @@ pub(crate) use named::verified_limits;
 
 use super::broker;
 use super::rows::{
-    AskRef, IntentKey, IntentOutcome, IntentRow, IntentState, KIND_SEND_WORK, PURPOSE_ASKED_EFFECT, PURPOSE_SENDER, intent_draft,
-    intents_of_act, marker_of, read_intent,
+    AskRef, IntentKey, IntentOutcome, IntentRow, IntentState, KIND_SEND_WORK, PURPOSE_ASKED_EFFECT,
+    PURPOSE_SENDER, intent_draft, intents_of_act, marker_of, read_intent,
 };
 use super::{Beside, EffectReport, LookUp, OutsidePort, SendOutcome, words};
 use crate::Gate;
 use crate::commit;
 use crate::life::{ActMove as M, ActState as S, GATE_LIFE};
 use crate::types::{ActHeader, CallId, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
-use core_checkin::{
-    Act, AskPlan, AskRow, AskState, AskTo, Asker, Ladder, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence, classes,
-};
 use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use core_checkin::{
+    Act, AskPlan, AskRow, AskState, AskTo, Asker, Ladder, Mode, ProofKind, ProofWanted, Rung,
+    RungKind, Silence, classes,
+};
 use core_grant::Reach;
 use core_line::{HoldId, NotHappened, ThisMachine};
 use core_machine::MachineId;
 use core_people::{PersonId, PersonKind};
-use core_base::register::{Name, Refusal};
-use core_run::{Asker as TryAsker, EndHow, ExecutorState, Here as RunHere, Holder as RunHolder, Started, TryId, TryRef, TryState, WorkOutcome};
 use core_rows::store::{Batch, Expected, Marker, View};
+use core_run::{
+    Asker as TryAsker, EndHow, ExecutorState, Here as RunHere, Holder as RunHolder, Started, TryId,
+    TryRef, TryState, WorkOutcome,
+};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -75,20 +79,35 @@ fn now(gate: &Gate, times: Times) -> Times {
 }
 
 fn run_here(gate: &Gate, times: Times) -> RunHere {
-    RunHere { machine: MachineId(gate.machine), copy: gate.copy, now: times.recording }
+    RunHere {
+        machine: MachineId(gate.machine),
+        copy: gate.copy,
+        now: times.recording,
+    }
 }
 
 fn checkin_here(gate: &Gate, times: Times) -> core_checkin::Here {
-    core_checkin::Here { machine: gate.machine, copy: gate.copy.storage, now: times.recording }
+    core_checkin::Here {
+        machine: gate.machine,
+        copy: gate.copy.storage,
+        now: times.recording,
+    }
 }
 
 pub(crate) fn this_machine(gate: &Gate) -> ThisMachine<'_> {
-    ThisMachine { machine: MachineId(gate.machine), machines: &gate.folded.machine }
+    ThisMachine {
+        machine: MachineId(gate.machine),
+        machines: &gate.folded.machine,
+    }
 }
 
 /// The worker of this machine and this process that holds the tries of sends.
 fn sender(gate: &Gate) -> RunHolder {
-    RunHolder::worker(MachineId(gate.machine), Id::of(PURPOSE_SENDER, &[b"gate.effect"]), gate.boot)
+    RunHolder::worker(
+        MachineId(gate.machine),
+        Id::of(PURPOSE_SENDER, &[b"gate.effect"]),
+        gate.boot,
+    )
 }
 
 fn declared_idempotent(gate: &Gate, verb: &Name) -> bool {
@@ -99,15 +118,23 @@ fn declared_idempotent(gate: &Gate, verb: &Name) -> bool {
 /// says now. `None`: the verb hears no outcome, or its pack is not in the table (off, removed).
 fn told_now(gate: &Gate, verb: &Name) -> Option<super::rows::ToldTo> {
     let row = gate.verbs.get(verb)?;
-    Some(super::rows::ToldTo { pack: row.owner.clone(), entry: row.entry.decl.on_outcome.clone()? })
+    Some(super::rows::ToldTo {
+        pack: row.owner.clone(),
+        entry: row.entry.decl.on_outcome.clone()?,
+    })
 }
 
 fn answer_kept(gate: &Gate, verb: &Name) -> bool {
-    !gate.tables.verbs.get(verb).is_some_and(|e| e.decl.answer_not_kept)
+    !gate
+        .tables
+        .verbs
+        .get(verb)
+        .is_some_and(|e| e.decl.answer_not_kept)
 }
 
 fn idempotent(gate: &Gate, row: &IntentRow) -> bool {
-    row.idempotent_outside.unwrap_or_else(|| declared_idempotent(gate, &row.verb))
+    row.idempotent_outside
+        .unwrap_or_else(|| declared_idempotent(gate, &row.verb))
 }
 
 fn header_of(row: &IntentRow) -> ActHeader {
@@ -119,7 +146,16 @@ fn header_of(row: &IntentRow) -> ActHeader {
         place: row.place,
         under: row.under.clone(),
         origin: match row.outer {
-            Some(outer) => Origin::Nested { outer, chain: Vec::new(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new(), read: Vec::new(), carried: None },
+            Some(outer) => Origin::Nested {
+                outer,
+                chain: Vec::new(),
+                fills: None,
+                in_fill: 0,
+                audience: Vec::new(),
+                bound: Vec::new(),
+                read: Vec::new(),
+                carried: None,
+            },
             None => Origin::Host,
         },
         proved: None,
@@ -129,8 +165,14 @@ fn header_of(row: &IntentRow) -> ActHeader {
 /// The intent written again, expecting the row exactly as the newest moment holds it.
 pub(super) fn put_intent(gate: &Gate, row: &IntentRow) -> Result<Batch, Refusal> {
     let key = row.key.row_key();
-    let stored = gate.store.snapshot().get(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "the intent is not stored"))?;
-    Ok(Batch::new().expect(key, Expected::Version(stored.version())).put(intent_draft(row)))
+    let stored = gate
+        .store
+        .snapshot()
+        .get(&key)
+        .ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "the intent is not stored"))?;
+    Ok(Batch::new()
+        .expect(key, Expected::Version(stored.version()))
+        .put(intent_draft(row)))
 }
 
 /// One commit of the act's effect. `keep`: the request digest of the act's kept call, and the
@@ -168,12 +210,15 @@ pub(super) fn land(
         is_money_hold: false,
         is_wait_call: false,
         has_prior_stage: true,
-        producer: row.sent_by.as_ref().map(|pin| commit::run_measure::ProducerWitness {
-            pack: pin.name.clone(),
-            version: pin.version,
-            pin_hash: pin.hash,
-            verb: row.verb.clone(),
-        }),
+        producer: row
+            .sent_by
+            .as_ref()
+            .map(|pin| commit::run_measure::ProducerWitness {
+                pack: pin.name.clone(),
+                version: pin.version,
+                pin_hash: pin.hash,
+                verb: row.verb.clone(),
+            }),
         agent_id: None,
         work_of_try: Some(row.work),
         served,
@@ -181,7 +226,10 @@ pub(super) fn land(
         outer_read: Vec::new(),
         run_facts: Vec::new(),
         held_id: None,
-        ask_id: row.ask.map(|a| a.ask).or_else(|| row.answer_bound.map(|a| a.ask)),
+        ask_id: row
+            .ask
+            .map(|a| a.ask)
+            .or_else(|| row.answer_bound.map(|a| a.ask)),
         outcome_of_call: None,
     };
     let plan = CommitPlan {
@@ -194,14 +242,8 @@ pub(super) fn land(
         clear,
         keep_answer,
     };
-    let done = commit::commit_measured_at(
-        gate,
-        plan,
-        times,
-        request,
-        commit::Said::default(),
-        ctx,
-    )?;
+    let done =
+        commit::commit_measured_at(gate, plan, times, request, commit::Said::default(), ctx)?;
     Ok(done.receipt)
 }
 
@@ -215,13 +257,24 @@ fn close_try(view: &dyn View, here: &RunHere, at: TryAt, how: EndHow) -> Result<
 
 /// The try of the intent's work that is open now, as the commit that ends it must name it.
 fn current_try(gate: &Gate, view: &dyn View, row: &IntentRow) -> TryAt {
-    let Some(work) = core_run::read_work(view, row.work) else { return TryAt::None };
-    let Some(open) = work.open_try() else { return TryAt::None };
-    let Some(tr) = core_run::read_try(view, open) else { return TryAt::None };
+    let Some(work) = core_run::read_work(view, row.work) else {
+        return TryAt::None;
+    };
+    let Some(open) = work.open_try() else {
+        return TryAt::None;
+    };
+    let Some(tr) = core_run::read_try(view, open) else {
+        return TryAt::None;
+    };
     match (tr.state(), tr.holder()) {
         (TryState::Unconfirmed, _) => TryAt::Unconfirmed(open),
-        (TryState::Running, Some(holder)) if holder.boot == gate.boot && holder.machine == MachineId(gate.machine) => {
-            TryAt::Running { at: tr.reference(), holder }
+        (TryState::Running, Some(holder))
+            if holder.boot == gate.boot && holder.machine == MachineId(gate.machine) =>
+        {
+            TryAt::Running {
+                at: tr.reference(),
+                holder,
+            }
         }
         _ => TryAt::None,
     }
@@ -231,19 +284,26 @@ fn current_try(gate: &Gate, view: &dyn View, row: &IntentRow) -> TryAt {
 // One intent in one tick
 // ---------------------------------------------------------------------------------------------
 
-pub(super) fn step(gate: &mut Gate, key: IntentKey, times: Times, report: &mut EffectReport) -> Result<(), Refusal> {
+pub(super) fn step(
+    gate: &mut Gate,
+    key: IntentKey,
+    times: Times,
+    report: &mut EffectReport,
+) -> Result<(), Refusal> {
     let mut sent_now = false;
     for _ in 0..MOVES_PER_INTENT {
         let t = now(gate, times);
         let view = gate.store.snapshot();
-        let row = read_intent(&view, &key)?.ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "an open marker names no intent"))?;
+        let row = read_intent(&view, &key)?
+            .ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "an open marker names no intent"))?;
         if row.state != IntentState::Closed {
             let is_duplex = core_pack_api::outside::duplex::Frame::has_tag(&row.request);
             let is_named =
                 !is_duplex && core_pack_api::outside::named::Frame::read(&row.request).is_ok();
             if is_duplex || is_named {
                 if row.state == IntentState::IntentWritten
-                    && let Err(refusal) = crate::switch::dispatches(gate, &view, row.hold, t.authority)
+                    && let Err(refusal) =
+                        crate::switch::dispatches(gate, &view, row.hold, t.authority)
                 {
                     kept_back(&row, refusal, report);
                     return Ok(());
@@ -258,7 +318,9 @@ pub(super) fn step(gate: &mut Gate, key: IntentKey, times: Times, report: &mut E
             IntentState::IntentWritten => match written(gate, row, t, &mut sent_now, report) {
                 // GA-2 and RN-10: every commit before the send looks the act's Grants up again; a
                 // Grant taken back since the call ends the intent before anything is sent.
-                Err(refusal) if refusal.word == crate::words::POWER_ENDED => return power_ended(gate, key, refusal, t, report),
+                Err(refusal) if refusal.word == crate::words::POWER_ENDED => {
+                    return power_ended(gate, key, refusal, t, report);
+                }
                 other => other?,
             },
             IntentState::Unknown => unknown(gate, row, t, report)?,
@@ -277,26 +339,41 @@ pub(super) fn step(gate: &mut Gate, key: IntentKey, times: Times, report: &mut E
 /// know is the judgement's to have found).
 fn grants_stand(gate: &Gate, under: &[Id]) -> bool {
     let part = &gate.folded.grant;
-    under.iter().map(|id| core_grant::GrantId(*id)).all(|grant| {
-        let state = part.grant(&grant).map(|(_, s)| s).or_else(|| part.own_data_grant(&grant).map(|(_, s)| s));
-        state != Some(core_grant::GrantState::Ended)
-    })
+    under
+        .iter()
+        .map(|id| core_grant::GrantId(*id))
+        .all(|grant| {
+            let state = part
+                .grant(&grant)
+                .map(|(_, s)| s)
+                .or_else(|| part.own_data_grant(&grant).map(|(_, s)| s));
+            state != Some(core_grant::GrantState::Ended)
+        })
 }
 
 /// The act's power ended before its send started: the open try is closed as Run says (a ready
 /// try cancelled, a claimed one revoked at its start) and the intent is refused before the send.
-fn power_ended(gate: &mut Gate, key: IntentKey, refusal: Refusal, times: Times, report: &mut EffectReport) -> Result<(), Refusal> {
+fn power_ended(
+    gate: &mut Gate,
+    key: IntentKey,
+    refusal: Refusal,
+    times: Times,
+    report: &mut EffectReport,
+) -> Result<(), Refusal> {
     let view = gate.store.snapshot();
     let here = run_here(gate, times);
-    let row = read_intent(&view, &key)?.ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "no intent under this key"))?;
+    let row = read_intent(&view, &key)?
+        .ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "no intent under this key"))?;
     let open = core_run::open_try_of(&view, row.work);
     let batch = match open {
         Some(tr) if tr.state() == TryState::Ready => core_run::cancel(&view, &here, row.work)?,
         Some(tr) if tr.state() == TryState::Claimed => match tr.holder() {
-            Some(holder) => match core_run::start(&view, &here, tr.reference(), &holder, false, None)? {
-                Started::Revoked(batch) => batch,
-                Started::Running(_) => Batch::new(),
-            },
+            Some(holder) => {
+                match core_run::start(&view, &here, tr.reference(), &holder, false, None)? {
+                    Started::Revoked(batch) => batch,
+                    Started::Running(_) => Batch::new(),
+                }
+            }
             None => Batch::new(),
         },
         _ => Batch::new(),
@@ -313,8 +390,16 @@ fn kept_back(row: &IntentRow, refusal: Refusal, report: &mut EffectReport) -> Ne
 }
 
 /// "Intent written": make, claim and start a try of the work, then send.
-fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut bool, report: &mut EffectReport) -> Result<Next, Refusal> {
-    let Some(port) = gate.ports.outside.get(&row.port).cloned() else { return not_here(gate, row, times, report) };
+fn written(
+    gate: &mut Gate,
+    mut row: IntentRow,
+    times: Times,
+    sent_now: &mut bool,
+    report: &mut EffectReport,
+) -> Result<Next, Refusal> {
+    let Some(port) = gate.ports.outside.get(&row.port).cloned() else {
+        return not_here(gate, row, times, report);
+    };
     let view = gate.store.snapshot();
     let here = run_here(gate, times);
     // A line whose one book is switched sends nothing on a hold it already has. What was sent is still asked about
@@ -349,16 +434,41 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
         // The work, its first try claimed and "started", and the intent, in one commit (Run's
         // `enqueue_and_start`, g7-15); the commit door's look-up of the Grants is the GA-2 check.
         let hold = row.hold.and_then(|h| core_line::read_hold(&view, &h));
-        let (open, batch) = core_run::enqueue_and_start(&view, &here, new_work(gate, &row), sender(gate), crate::tick::lease_ms(gate)?, true, hold.as_ref())?;
+        let (open, batch) = core_run::enqueue_and_start(
+            &view,
+            &here,
+            new_work(gate, &row),
+            sender(gate),
+            crate::tick::lease_ms(gate)?,
+            true,
+            hold.as_ref(),
+        )?;
         drop(view);
         row.tries += 1;
         let batch = batch.and(put_intent(gate, &row)?);
-        match land(gate, &row, ReceiptEnd::IntentWritten, None, batch, Vec::new(), None, times) {
+        match land(
+            gate,
+            &row,
+            ReceiptEnd::IntentWritten,
+            None,
+            batch,
+            Vec::new(),
+            None,
+            times,
+        ) {
             Ok(receipt) => report.receipts.push(receipt),
             Err(refusal) if refusal.word == crate::words::POWER_ENDED => {
                 // Nothing landed: no work, no try; the intent is refused before any send.
                 row.tries -= 1;
-                return refused_before_send(gate, row, TryAt::None, Batch::new(), refusal, times, report);
+                return refused_before_send(
+                    gate,
+                    row,
+                    TryAt::None,
+                    Batch::new(),
+                    refusal,
+                    times,
+                    report,
+                );
             }
             Err(refusal) => return Err(refusal),
         }
@@ -384,23 +494,49 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
             return Ok(Next::Stop);
         }
         if let Some(outcome @ (WorkOutcome::Cancelled | WorkOutcome::Done)) = work.outcome() {
-            report.refused.push(Refusal::new(words::WORK_OVER, format!("the send's work ended as {outcome:?}; nothing is sent")));
+            report.refused.push(Refusal::new(
+                words::WORK_OVER,
+                format!("the send's work ended as {outcome:?}; nothing is sent"),
+            ));
             return Ok(Next::Stop);
         }
         if let Err(refusal) = broker::preflight(gate, &view, &broker::Leaving::of(&row)) {
             // A try before this one was sent, and only a look-up's "not there" says that nothing arrived.
-            let not_there = core_run::ClosedAs::Ended(EndHow::Failed { cause: words::SEND_NOT_THERE });
-            let surely_not_sent = work.latest().and_then(|t| core_run::read_try(&view, t.id)).is_some_and(|t| t.closed_as() == Some(&not_there));
+            let not_there = core_run::ClosedAs::Ended(EndHow::Failed {
+                cause: words::SEND_NOT_THERE,
+            });
+            let surely_not_sent = work
+                .latest()
+                .and_then(|t| core_run::read_try(&view, t.id))
+                .is_some_and(|t| t.closed_as() == Some(&not_there));
             if row.tries > 0 && !surely_not_sent {
                 return refused_after_a_send(gate, row, refusal, times, report);
             }
-            return refused_before_send(gate, row, TryAt::None, Batch::new(), refusal, times, report);
+            return refused_before_send(
+                gate,
+                row,
+                TryAt::None,
+                Batch::new(),
+                refusal,
+                times,
+                report,
+            );
         }
         if core_run::executor_state(&work, here.now) == ExecutorState::Free {
             // The executor's own lease ran out while the intent waited (an ask): take it again
             // under the next fence number first.
-            let (_, batch) = core_run::take_again(&view, &here, row.work, crate::tick::lease_ms(gate)?)?;
-            report.receipts.push(land(gate, &row, ReceiptEnd::IntentWritten, None, batch, Vec::new(), None, times)?);
+            let (_, batch) =
+                core_run::take_again(&view, &here, row.work, crate::tick::lease_ms(gate)?)?;
+            report.receipts.push(land(
+                gate,
+                &row,
+                ReceiptEnd::IntentWritten,
+                None,
+                batch,
+                Vec::new(),
+                None,
+                times,
+            )?);
             return Ok(Next::Again);
         }
         // TRIAL[gate-g7-1]: Run makes a next try of a kind that may not be taken again only for a person (RN-5); the Gate's own "may be sent" (not there; idempotent) names the act's starter.
@@ -408,12 +544,28 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
         let (_, batch) = core_run::next_try(&view, &here, row.work, TryAsker::Person(asker))?;
         row.again_by = None;
         let batch = batch.and(put_intent(gate, &row)?);
-        report.receipts.push(land(gate, &row, ReceiptEnd::IntentWritten, None, batch, Vec::new(), None, times)?);
+        report.receipts.push(land(
+            gate,
+            &row,
+            ReceiptEnd::IntentWritten,
+            None,
+            batch,
+            Vec::new(),
+            None,
+            times,
+        )?);
         return Ok(Next::Again);
     };
 
-    let tr = core_run::read_try(&view, open).ok_or_else(|| Refusal::new(core_run::words::NO_SUCH_TRY, "the work's open try is not here"))?;
-    let ours = tr.holder().is_some_and(|h| h.boot == gate.boot && h.machine == here.machine);
+    let tr = core_run::read_try(&view, open).ok_or_else(|| {
+        Refusal::new(
+            core_run::words::NO_SUCH_TRY,
+            "the work's open try is not here",
+        )
+    })?;
+    let ours = tr
+        .holder()
+        .is_some_and(|h| h.boot == gate.boot && h.machine == here.machine);
     match tr.state() {
         TryState::Ready => {
             if *sent_now {
@@ -427,9 +579,32 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
             // claim Run refuses for a Grant that is gone leaves the try ready and ends the intent
             // as a power that ended does (`power_ended`), before anything is sent.
             let stands = grants_stand(gate, &row.under);
-            let batch = core_run::claim_under_grant(&view, &here, open, sender(gate), crate::tick::lease_ms(gate)?, stands, hold.as_ref())
-                .map_err(|r| if r.word == core_run::words::GRANT_GONE { Refusal::new(crate::words::POWER_ENDED, r.why) } else { r })?;
-            report.receipts.push(land(gate, &row, ReceiptEnd::IntentWritten, None, batch, Vec::new(), None, times)?);
+            let batch = core_run::claim_under_grant(
+                &view,
+                &here,
+                open,
+                sender(gate),
+                crate::tick::lease_ms(gate)?,
+                stands,
+                hold.as_ref(),
+            )
+            .map_err(|r| {
+                if r.word == core_run::words::GRANT_GONE {
+                    Refusal::new(crate::words::POWER_ENDED, r.why)
+                } else {
+                    r
+                }
+            })?;
+            report.receipts.push(land(
+                gate,
+                &row,
+                ReceiptEnd::IntentWritten,
+                None,
+                batch,
+                Vec::new(),
+                None,
+                times,
+            )?);
             Ok(Next::Again)
         }
         TryState::Claimed if ours => match muted {
@@ -443,8 +618,22 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
                 .into_iter()
                 .find(|(id, _)| *id == open)
                 .map(|(_, r)| r)
-                .unwrap_or_else(|| Err(Refusal::new(core_run::words::NO_SUCH_TRY, "the try of an earlier boot was not found")))?;
-            report.receipts.push(land(gate, &row, ReceiptEnd::IntentWritten, None, batch, Vec::new(), None, times)?);
+                .unwrap_or_else(|| {
+                    Err(Refusal::new(
+                        core_run::words::NO_SUCH_TRY,
+                        "the try of an earlier boot was not found",
+                    ))
+                })?;
+            report.receipts.push(land(
+                gate,
+                &row,
+                ReceiptEnd::IntentWritten,
+                None,
+                batch,
+                Vec::new(),
+                None,
+                times,
+            )?);
             Ok(Next::Again)
         }
         // This process's send that its port runs beside the loop: while the far side has not answered the try is
@@ -453,13 +642,24 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
             report.waiting.push(row.key);
             Ok(Next::Stop)
         }
-        TryState::Running if port.beside(row.key.sent_under()) == Beside::Answered => send_on_started(gate, row, open, port, times, sent_now, report, true),
+        TryState::Running if port.beside(row.key.sent_under()) == Beside::Answered => {
+            send_on_started(gate, row, open, port, times, sent_now, report, true)
+        }
         TryState::Running => {
             // This process's send whose outcome was not recorded (its outcome commit was refused).
             // A live try is left alone; once its lease is over Run marks it unconfirmed.
             if tr.lease_end().is_some_and(|end| end <= here.now) {
                 let (_, batch) = core_run::lease_over(&view, &here, open)?;
-                report.receipts.push(land(gate, &row, ReceiptEnd::IntentWritten, None, batch, Vec::new(), None, times)?);
+                report.receipts.push(land(
+                    gate,
+                    &row,
+                    ReceiptEnd::IntentWritten,
+                    None,
+                    batch,
+                    Vec::new(),
+                    None,
+                    times,
+                )?);
                 Ok(Next::Again)
             } else {
                 report.waiting.push(row.key);
@@ -474,7 +674,10 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
             look_up(gate, row, TryAt::Unconfirmed(open), port, times, report)
         }
         other => {
-            report.refused.push(Refusal::new(words::TRY_NOT_SENDABLE, format!("the send's try is {other:?}; nothing is sent")));
+            report.refused.push(Refusal::new(
+                words::TRY_NOT_SENDABLE,
+                format!("the send's try is {other:?}; nothing is sent"),
+            ));
             Ok(Next::Stop)
         }
     }
@@ -484,7 +687,9 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
 fn new_work(gate: &Gate, row: &IntentRow) -> core_run::NewWork {
     // A fill's sender works under the paying act (or try), not a new bill for the fill.
     let view = gate.store.snapshot();
-    let act = row.hold.filter(|h| crate::meter::metered_hold(&view, h))
+    let act = row
+        .hold
+        .filter(|h| crate::meter::metered_hold(&view, h))
         .and_then(|h| core_line::read_hold(&view, &h))
         .map_or(row.key.call.0, |h| h.held_for);
     core_run::NewWork {
@@ -496,35 +701,66 @@ fn new_work(gate: &Gate, row: &IntentRow) -> core_run::NewWork {
         paid: row.hold.is_some(),
         named: [MachineId(gate.machine)].into_iter().collect(),
         root: None,
-        started_under: core_run::StartedUnder { act, grant: row.under.first().copied() },
+        started_under: core_run::StartedUnder {
+            act,
+            grant: row.under.first().copied(),
+        },
         parent: None,
     }
 }
 
 /// The start (its own commit: "started" before the work exists), the fence check, the send.
-fn start_and_send(gate: &mut Gate, mut row: IntentRow, open: TryId, port: Port, times: Times, sent_now: &mut bool, report: &mut EffectReport) -> Result<Next, Refusal> {
+fn start_and_send(
+    gate: &mut Gate,
+    mut row: IntentRow,
+    open: TryId,
+    port: Port,
+    times: Times,
+    sent_now: &mut bool,
+    report: &mut EffectReport,
+) -> Result<Next, Refusal> {
     let view = gate.store.snapshot();
     let here = run_here(gate, times);
-    let tr = core_run::read_try(&view, open).ok_or_else(|| Refusal::new(core_run::words::NO_SUCH_TRY, "the claimed try is not here"))?;
-    let holder = tr.holder().ok_or_else(|| Refusal::new(core_run::words::NOT_THE_HOLDER, "a claimed try names no holder"))?;
+    let tr = core_run::read_try(&view, open)
+        .ok_or_else(|| Refusal::new(core_run::words::NO_SUCH_TRY, "the claimed try is not here"))?;
+    let holder = tr.holder().ok_or_else(|| {
+        Refusal::new(
+            core_run::words::NOT_THE_HOLDER,
+            "a claimed try names no holder",
+        )
+    })?;
     let hold = row.hold.and_then(|h| core_line::read_hold(&view, &h));
     let batch = match core_run::start(&view, &here, tr.reference(), &holder, true, hold.as_ref())? {
         Started::Running(batch) => batch,
         Started::Revoked(batch) => {
-            let refusal = Refusal::new(core_run::words::GRANT_GONE, "the Grant the act ran under is gone");
+            let refusal = Refusal::new(
+                core_run::words::GRANT_GONE,
+                "the Grant the act ran under is gone",
+            );
             return refused_before_send(gate, row, TryAt::None, batch, refusal, times, report);
         }
     };
     row.tries += 1;
     let batch = batch.and(put_intent(gate, &row)?);
-    match land(gate, &row, ReceiptEnd::IntentWritten, None, batch, Vec::new(), None, times) {
+    match land(
+        gate,
+        &row,
+        ReceiptEnd::IntentWritten,
+        None,
+        batch,
+        Vec::new(),
+        None,
+        times,
+    ) {
         Ok(receipt) => report.receipts.push(receipt),
         Err(refusal) if refusal.word == crate::words::POWER_ENDED => {
             // GA-2 and RN-10 at the start: the Grant was taken back since the call. The try is
             // closed as revoked and nothing is sent.
             row.tries -= 1;
             let view = gate.store.snapshot();
-            let Started::Revoked(batch) = core_run::start(&view, &here, tr.reference(), &holder, false, hold.as_ref())? else {
+            let Started::Revoked(batch) =
+                core_run::start(&view, &here, tr.reference(), &holder, false, hold.as_ref())?
+            else {
                 return Err(refusal);
             };
             return refused_before_send(gate, row, TryAt::None, batch, refusal, times, report);
@@ -540,55 +776,103 @@ fn start_and_send(gate: &mut Gate, mut row: IntentRow, open: TryId, port: Port, 
 /// try stays running, and this is called again with `left` once the port says the answer is here. Then nothing
 /// leaves: the checks before a send are not made again, and the answer is recorded as the send's.
 #[allow(clippy::too_many_arguments)]
-fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, times: Times, sent_now: &mut bool, report: &mut EffectReport, left: bool) -> Result<Next, Refusal> {
+fn send_on_started(
+    gate: &mut Gate,
+    row: IntentRow,
+    open: TryId,
+    port: Port,
+    times: Times,
+    sent_now: &mut bool,
+    report: &mut EffectReport,
+    left: bool,
+) -> Result<Next, Refusal> {
     // RN-13: right before the send, on this machine's newest copy of the rows and its clock.
     // CHOICE[C50]: one machine executes the work; the fence of the try is checked before every effect outside the vault.
     let times = now(gate, times);
     let view = gate.store.snapshot();
-    let tr = core_run::read_try(&view, open).ok_or_else(|| Refusal::new(core_run::words::NO_SUCH_TRY, "the started try is not here"))?;
-    let holder = tr.holder().ok_or_else(|| Refusal::new(core_run::words::NOT_THE_HOLDER, "a started try names no holder"))?;
+    let tr = core_run::read_try(&view, open)
+        .ok_or_else(|| Refusal::new(core_run::words::NO_SUCH_TRY, "the started try is not here"))?;
+    let holder = tr.holder().ok_or_else(|| {
+        Refusal::new(
+            core_run::words::NOT_THE_HOLDER,
+            "a started try names no holder",
+        )
+    })?;
     let mut row = row;
-    if !left && let Err(refusal) = core_run::fence_check(&view, &run_here(gate, times), tr.reference()) {
+    if !left
+        && let Err(refusal) = core_run::fence_check(&view, &run_here(gate, times), tr.reference())
+    {
         report.fenced.push(row.key);
         report.refused.push(refusal);
         return Ok(Next::Stop);
     }
-    let at = TryAt::Running { at: tr.reference(), holder };
+    let at = TryAt::Running {
+        at: tr.reference(),
+        holder,
+    };
     // The envelope a send to people was admitted with is compared again here, right before the request leaves:
     // a send whose outgoing row another act wrote since, or whose account differs, is not sent under the earlier approval. Its intent ends
     // failed with the word of its own, and that outcome is told to the pack like every final outcome.
-    if !left && let Some(Err(refusal)) = row.bound.as_ref().map(|bound| bound.still_holds(&view, &row.request, &row.key.call)) {
+    if !left
+        && let Some(Err(refusal)) = row
+            .bound
+            .as_ref()
+            .map(|bound| bound.still_holds(&view, &row.request, &row.key.call))
+    {
         return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
     }
     // The design's rule "an erase leaves nothing" (chapter 3, 1.5): a request made from a row erased or redacted
     // since it was served does not leave, whatever family carries the intent; it ends as the erase's sweep ends it.
-    if !left && row.read.iter().any(|(key, served)| !crate::call::read_stands(&view, key, served)) {
-        let refusal = Refusal::new(words::ENVELOPE_CHANGED, "a row the request was made from was erased or redacted since it was served; nothing is sent");
+    if !left
+        && row
+            .read
+            .iter()
+            .any(|(key, served)| !crate::call::read_stands(&view, key, served))
+    {
+        let refusal = Refusal::new(
+            words::ENVELOPE_CHANGED,
+            "a row the request was made from was erased or redacted since it was served; nothing is sent",
+        );
         return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
     }
     // MW-1: an awaited send has one wait, from the commit that journalled it (`gate.awaited_send_wait_ms`): none
     // starts at or past its end, and the port is handed the time left to give a request in flight up at it.
     // Need MW-16: a send whose caller stated a later deadline (`PortCall::until`) is waited for to that deadline,
     // so the Setting's wait does not give up a pass that is still inside the deadline it was told with.
-    if !left && let Err(refusal) = crate::meter::before_send(gate, &view, &row, times) {
-        let extra = egress_decision_batch(
-            gate,
-            &view,
-            &row,
-            crate::meter::EgressOutcome::Denied,
-            Some(refusal.word.clone()),
-            times,
-        )?;
+    if !left
+        && let Err((refusal, decision)) =
+            crate::meter::before_send_checked(gate, &view, &row, times)
+    {
+        let extra = match decision {
+            Some(dec) => {
+                let read = gate.read_state(times);
+                crate::meter::decision::record_batch(gate, &read, dec)?
+            }
+            None => egress_decision_batch(
+                gate,
+                &view,
+                &row,
+                crate::meter::EgressOutcome::Denied,
+                Some(refusal.word.clone()),
+                times,
+            )?,
+        };
         return refused_before_send(gate, row, at, extra, refusal, times, report);
     }
     let awaited = awaited_since(&view, &row.key);
     let mut within_ms = None;
     if let Some(since) = awaited {
-        let end = since.saturating_add(crate::tables::awaited_send_wait_ms(&view, &gate.tables.keys));
+        let end = since.saturating_add(crate::tables::awaited_send_wait_ms(
+            &view,
+            &gate.tables.keys,
+        ));
         let end = row.until.map_or(end, |until| end.max(until.0));
         let now = times.authority.0.max(times.recording.0);
         if now >= end && !left {
-            let refusal = Refusal::new(words::SEND_PAST_DEADLINE, "the awaited send's wait ran out before it left; nothing is sent");
+            let refusal = Refusal::new(
+                words::SEND_PAST_DEADLINE,
+                "the awaited send's wait ran out before it left; nothing is sent",
+            );
             return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
         }
         within_ms = Some(end.saturating_sub(now));
@@ -639,7 +923,13 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     // An answer Secret withheld: the effect is recorded by the far side's status alone, and the refusal is told.
     report.refused.extend(sent.withheld);
     // MW-1: the far side's whole answer, of any status, is the outcome of an awaited send: its asker reads it.
-    let outcome = if awaited.is_some() && matches!(&sent.outcome, SendOutcome::Sent { answer } if core_pack_api::FarAnswer::read(answer).is_some()) { sent.outcome } else { far_sides_word(sent.outcome) };
+    let outcome = if awaited.is_some()
+        && matches!(&sent.outcome, SendOutcome::Sent { answer } if core_pack_api::FarAnswer::read(answer).is_some())
+    {
+        sent.outcome
+    } else {
+        far_sides_word(sent.outcome)
+    };
     match outcome {
         SendOutcome::Sent { answer } => {
             GATE_LIFE.go(S::IntentWritten, M::Send, S::Sent)?;
@@ -669,7 +959,11 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
                 Some(words::SEND_FAILED),
                 times,
             )?;
-            let outcome = IntentOutcome::Failed { word: words::SEND_FAILED, why, before_send: false };
+            let outcome = IntentOutcome::Failed {
+                word: words::SEND_FAILED,
+                why,
+                before_send: false,
+            };
             let receipt = record(gate, row, at, outcome, extra, Vec::new(), times, report)?;
             report.receipts.push(receipt);
             Ok(Next::Stop)
@@ -685,7 +979,8 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
 /// MW-1: when an act is kept waiting on the intent `key` as its awaited send, the moment the commit that journalled
 /// it landed (the waiting row's stamp), in ms.
 fn awaited_since(view: &dyn View, key: &IntentKey) -> Option<u64> {
-    view.get(&crate::call::waiting_key(&key.awaited())).map(|row| row.stamp.when.0)
+    view.get(&crate::call::waiting_key(&key.awaited()))
+        .map(|row| row.stamp.when.0)
 }
 
 // CHOICE[far-answer-status]: for an effect, the far side's status says whether it took the request; the port only carries the answer.
@@ -695,32 +990,50 @@ fn awaited_since(view: &dyn View, key: &IntentKey) -> Option<u64> {
 /// the request left and nobody can read what the far side said, so it is unknown.
 /// A read outside is not read this way: its body gets the answer whatever the status.
 fn far_sides_word(outcome: SendOutcome) -> SendOutcome {
-    let SendOutcome::Sent { answer } = outcome else { return outcome };
+    let SendOutcome::Sent { answer } = outcome else {
+        return outcome;
+    };
     match core_pack_api::FarAnswer::read(&answer).map(|far| far.status) {
         Some(200..=299) => SendOutcome::Sent { answer },
         // An answer that is not the contract's form says nothing the Gate can read: it is no success. The request
         // left, so it is not failed either: unknown.
         None => SendOutcome::Unknown,
-        Some(status @ 400..=499) => SendOutcome::Failed { why: format!("the far side answered with status {status}") },
+        Some(status @ 400..=499) => SendOutcome::Failed {
+            why: format!("the far side answered with status {status}"),
+        },
         Some(_) => SendOutcome::Unknown,
     }
 }
 
 /// "Unknown" as stored: an ask about it is open, or a look-up is still owed.
-fn unknown(gate: &mut Gate, row: IntentRow, times: Times, report: &mut EffectReport) -> Result<Next, Refusal> {
+fn unknown(
+    gate: &mut Gate,
+    row: IntentRow,
+    times: Times,
+    report: &mut EffectReport,
+) -> Result<Next, Refusal> {
     if row.ask.is_some() {
         // GA-5: asked once; the intent waits for the answer and the hold stays held (LN-5).
         report.waiting.push(row.key);
         return Ok(Next::Stop);
     }
-    let Some(port) = gate.ports.outside.get(&row.port).cloned() else { return not_here(gate, row, times, report) };
+    let Some(port) = gate.ports.outside.get(&row.port).cloned() else {
+        return not_here(gate, row, times, report);
+    };
     let view = gate.store.snapshot();
     let at = current_try(gate, &view, &row);
     look_up(gate, row, at, port, times, report)
 }
 
 /// "Unknown, and the effect is a send: look it up", then "cannot tell: send again; or ask".
-fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Times, report: &mut EffectReport) -> Result<Next, Refusal> {
+fn look_up(
+    gate: &mut Gate,
+    mut row: IntentRow,
+    at: TryAt,
+    port: Port,
+    times: Times,
+    report: &mut EffectReport,
+) -> Result<Next, Refusal> {
     if let Some(hold) = &row.hold {
         // Line's row "held, the outcome is not known: (nothing)": the hold stays (LN-5).
         let view = gate.store.snapshot();
@@ -750,7 +1063,11 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
                 report.refused.extend(looked.withheld);
                 match looked.found {
                     // As for a send: bytes that are not the contract's form say nothing the Gate can read.
-                    LookUp::Sent { answer } if core_pack_api::FarAnswer::read(&answer).is_none() => LookUp::CannotTell,
+                    LookUp::Sent { answer }
+                        if core_pack_api::FarAnswer::read(&answer).is_none() =>
+                    {
+                        LookUp::CannotTell
+                    }
                     LookUp::Answered { answer } => read_by_the_sender(gate, &row, &answer),
                     found => found,
                 }
@@ -768,17 +1085,42 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
         LookUp::Sent { answer } => {
             GATE_LIFE.go(S::Unknown, M::LookUp, S::Sent)?;
             GATE_LIFE.go(S::Sent, M::RecordOutcome, S::Closed)?;
-            let receipt = record(gate, row, at, IntentOutcome::Sent { answer }, Batch::new(), Vec::new(), times, report)?;
+            let receipt = record(
+                gate,
+                row,
+                at,
+                IntentOutcome::Sent { answer },
+                Batch::new(),
+                Vec::new(),
+                times,
+                report,
+            )?;
             report.receipts.push(receipt);
             Ok(Next::Stop)
         }
         LookUp::NotThere => {
             GATE_LIFE.go(S::Unknown, M::LookUp, S::IntentWritten)?;
             let view = gate.store.snapshot();
-            let batch = close_try(&view, &run_here(gate, times), at, EndHow::Failed { cause: words::SEND_NOT_THERE })?;
+            let batch = close_try(
+                &view,
+                &run_here(gate, times),
+                at,
+                EndHow::Failed {
+                    cause: words::SEND_NOT_THERE,
+                },
+            )?;
             row.state = IntentState::IntentWritten;
             let batch = batch.and(put_intent(gate, &row)?);
-            report.receipts.push(land(gate, &row, ReceiptEnd::IntentWritten, Some(words::SEND_NOT_THERE), batch, Vec::new(), None, times)?);
+            report.receipts.push(land(
+                gate,
+                &row,
+                ReceiptEnd::IntentWritten,
+                Some(words::SEND_NOT_THERE),
+                batch,
+                Vec::new(),
+                None,
+                times,
+            )?);
             Ok(Next::Again)
         }
         // An answer nobody read (it was read above, by the sender's body) says nothing.
@@ -792,10 +1134,26 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
             if row.never_sent_again {
                 GATE_LIFE.go(S::Unknown, M::RecordOutcome, S::Closed)?;
                 let close = match at {
-                    TryAt::Running { .. } => close_try(&view, &here, at, EndHow::Failed { cause: words::SEND_OUTCOME_UNKNOWN })?,
+                    TryAt::Running { .. } => close_try(
+                        &view,
+                        &here,
+                        at,
+                        EndHow::Failed {
+                            cause: words::SEND_OUTCOME_UNKNOWN,
+                        },
+                    )?,
                     _ => Batch::new(),
                 };
-                let receipt = record(gate, row, TryAt::None, IntentOutcome::NotConfirmed, close, Vec::new(), times, report)?;
+                let receipt = record(
+                    gate,
+                    row,
+                    TryAt::None,
+                    IntentOutcome::NotConfirmed,
+                    close,
+                    Vec::new(),
+                    times,
+                    report,
+                )?;
                 report.receipts.push(receipt);
                 return Ok(Next::Stop);
             }
@@ -804,10 +1162,26 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
                 // "A verb declared idempotent is sent again", under the same id.
                 GATE_LIFE.go(S::Unknown, M::SendAgainOrAsk, S::IntentWritten)?;
                 // TRIAL[gate-g7-2]: RN-4 blocks a next try after an unconfirmed one until a receipt or an Owner's write-off; GA-5 sends an idempotent verb again, so the look-up's "cannot tell" closes the try as Run's "check".
-                let batch = close_try(&view, &here, at, EndHow::Failed { cause: words::SEND_OUTCOME_UNKNOWN })?;
+                let batch = close_try(
+                    &view,
+                    &here,
+                    at,
+                    EndHow::Failed {
+                        cause: words::SEND_OUTCOME_UNKNOWN,
+                    },
+                )?;
                 row.state = IntentState::IntentWritten;
                 let batch = batch.and(put_intent(gate, &row)?);
-                report.receipts.push(land(gate, &row, ReceiptEnd::IntentWritten, Some(words::SEND_OUTCOME_UNKNOWN), batch, Vec::new(), None, times)?);
+                report.receipts.push(land(
+                    gate,
+                    &row,
+                    ReceiptEnd::IntentWritten,
+                    Some(words::SEND_OUTCOME_UNKNOWN),
+                    batch,
+                    Vec::new(),
+                    None,
+                    times,
+                )?);
                 return Ok(Next::Again);
             }
             // "For any other, the Gate opens a Check-in to the owner, once: send again, or leave it."
@@ -816,13 +1190,29 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
             // A try of this process ends now, its outcome unknown; an unconfirmed one stays so (RN-4).
             // TRIAL[gate-g7-16]: Run's `WorkOutcome` has no "unknown"; the try ends as failed with the cause `gate.send_outcome_unknown`, and that row travels.
             let close = match at {
-                TryAt::Running { .. } => close_try(&view, &here, at, EndHow::Failed { cause: words::SEND_OUTCOME_UNKNOWN })?,
+                TryAt::Running { .. } => close_try(
+                    &view,
+                    &here,
+                    at,
+                    EndHow::Failed {
+                        cause: words::SEND_OUTCOME_UNKNOWN,
+                    },
+                )?,
                 _ => Batch::new(),
             };
             row.state = IntentState::Unknown;
             row.ask = Some(ask);
             let batch = batch.and(close).and(put_intent(gate, &row)?);
-            report.receipts.push(land(gate, &row, ReceiptEnd::Held, Some(words::SEND_OUTCOME_UNKNOWN), batch, Vec::new(), None, times)?);
+            report.receipts.push(land(
+                gate,
+                &row,
+                ReceiptEnd::Held,
+                Some(words::SEND_OUTCOME_UNKNOWN),
+                batch,
+                Vec::new(),
+                None,
+                times,
+            )?);
             Ok(Next::Stop)
         }
     }
@@ -834,19 +1224,38 @@ fn look_up(gate: &mut Gate, mut row: IntentRow, at: TryAt, port: Port, times: Ti
 /// that pin here, or with bytes that are not the contract's form, nobody can tell. The same holds for a port that
 /// says `Answered` of a request that carries no look-up frame: the pack shaped no question, so it reads no answer.
 fn read_by_the_sender(gate: &Gate, row: &IntentRow, answer: &[u8]) -> LookUp {
-    let shaped = core_pack_api::RequestFrame::read(&row.request).is_some_and(|frame| frame.look_up.is_some());
-    let body = row.sent_by.as_ref().filter(|pin| shaped && gate.verbs.runs_here(&pin.name)).and_then(|pin| gate.bodies.iter().find(|body| body.pin() == *pin));
-    let (Some(body), Some(operation), Some(far)) = (body, &row.operation, core_pack_api::FarAnswer::read(answer)) else { return LookUp::CannotTell };
+    let shaped = core_pack_api::RequestFrame::read(&row.request)
+        .is_some_and(|frame| frame.look_up.is_some());
+    let body = row
+        .sent_by
+        .as_ref()
+        .filter(|pin| shaped && gate.verbs.runs_here(&pin.name))
+        .and_then(|pin| gate.bodies.iter().find(|body| body.pin() == *pin));
+    let (Some(body), Some(operation), Some(far)) =
+        (body, &row.operation, core_pack_api::FarAnswer::read(answer))
+    else {
+        return LookUp::CannotTell;
+    };
     match body.read_look_up(operation, &far) {
-        core_pack_api::LookUpVerdict::Taken(stands) => LookUp::Sent { answer: stands.encode() },
+        core_pack_api::LookUpVerdict::Taken(stands) => LookUp::Sent {
+            answer: stands.encode(),
+        },
         core_pack_api::LookUpVerdict::NotThere => LookUp::NotThere,
         core_pack_api::LookUpVerdict::CannotTell => LookUp::CannotTell,
     }
 }
 
 /// The ask about one unknown send: to the Owners, by hand, no wait that runs out, held on silence.
-fn open_ask(gate: &Gate, view: &dyn View, row: &IntentRow, times: Times) -> Result<(AskRef, Batch), Refusal> {
-    let effect = Id::of(PURPOSE_ASKED_EFFECT, &[&row.request_digest.to_stored(), &row.tries.to_be_bytes()]);
+fn open_ask(
+    gate: &Gate,
+    view: &dyn View,
+    row: &IntentRow,
+    times: Times,
+) -> Result<(AskRef, Batch), Refusal> {
+    let effect = Id::of(
+        PURPOSE_ASKED_EFFECT,
+        &[&row.request_digest.to_stored(), &row.tries.to_be_bytes()],
+    );
     let act = Act {
         held_act: row.key.id(),
         effect,
@@ -862,7 +1271,11 @@ fn open_ask(gate: &Gate, view: &dyn View, row: &IntentRow, times: Times) -> Resu
     };
     let plan = AskPlan {
         to: AskTo::Ladder,
-        proof: ProofWanted { answer: Some([ProofKind::ConfirmByHand].into_iter().collect()), quorum: None, window_ms: None },
+        proof: ProofWanted {
+            answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
+            quorum: None,
+            window_ms: None,
+        },
         silence: Silence::Hold,
         mode: Mode::AlwaysAsk,
         bypassed_by: Vec::new(),
@@ -882,28 +1295,79 @@ fn open_ask(gate: &Gate, view: &dyn View, row: &IntentRow, times: Times) -> Resu
     // TRIAL[gate-g7-19]: no wait runs out on the Owners' rung, so an ask nobody answers keeps the intent unknown, its hold held and its marker read at every tick, for ever.
     let owners: Vec<PersonId> = gate.folded.owners().to_vec();
     // With no Owner to ask the ladder is used up at once and the ask holds (Check-in's own rule).
-    let rungs = if owners.is_empty() { Vec::new() } else { vec![Rung { kind: RungKind::Owners, people: owners, waits_ms: None }] };
-    let (ask, batch) = core_checkin::open(view, &plan, &act, &asker, Ladder { rungs, skipped: Vec::new() }, &checkin_here(gate, times))?;
-    Ok((AskRef { ask: ask.id, act: act.held_act, effect }, batch))
+    let rungs = if owners.is_empty() {
+        Vec::new()
+    } else {
+        vec![Rung {
+            kind: RungKind::Owners,
+            people: owners,
+            waits_ms: None,
+        }]
+    };
+    let (ask, batch) = core_checkin::open(
+        view,
+        &plan,
+        &act,
+        &asker,
+        Ladder {
+            rungs,
+            skipped: Vec::new(),
+        },
+        &checkin_here(gate, times),
+    )?;
+    Ok((
+        AskRef {
+            ask: ask.id,
+            act: act.held_act,
+            effect,
+        },
+        batch,
+    ))
 }
 
 /// The port is not filled on this machine: the intent is left as it is, reported once.
-fn not_here(gate: &mut Gate, mut row: IntentRow, times: Times, report: &mut EffectReport) -> Result<Next, Refusal> {
+fn not_here(
+    gate: &mut Gate,
+    mut row: IntentRow,
+    times: Times,
+    report: &mut EffectReport,
+) -> Result<Next, Refusal> {
     report.not_here.push(row.key);
     if row.not_here_reported {
         return Ok(Next::Stop);
     }
     row.not_here_reported = true;
     let batch = put_intent(gate, &row)?;
-    report.receipts.push(land(gate, &row, ReceiptEnd::IntentWritten, Some(crate::words::NOT_AVAILABLE_HERE), batch, Vec::new(), None, times)?);
+    report.receipts.push(land(
+        gate,
+        &row,
+        ReceiptEnd::IntentWritten,
+        Some(crate::words::NOT_AVAILABLE_HERE),
+        batch,
+        Vec::new(),
+        None,
+        times,
+    )?);
     Ok(Next::Stop)
 }
 
 /// Refused before it was sent (the route, the secret, the Grant at the start): nothing left.
-pub(super) fn refused_before_send(gate: &mut Gate, row: IntentRow, at: TryAt, extra: Batch, refusal: Refusal, times: Times, report: &mut EffectReport) -> Result<Next, Refusal> {
+pub(super) fn refused_before_send(
+    gate: &mut Gate,
+    row: IntentRow,
+    at: TryAt,
+    extra: Batch,
+    refusal: Refusal,
+    times: Times,
+    report: &mut EffectReport,
+) -> Result<Next, Refusal> {
     GATE_LIFE.go(S::IntentWritten, M::Send, S::Failed)?;
     GATE_LIFE.go(S::Failed, M::RecordOutcome, S::Closed)?;
-    let outcome = IntentOutcome::Failed { word: refusal.word.clone(), why: refusal.why.clone(), before_send: true };
+    let outcome = IntentOutcome::Failed {
+        word: refusal.word.clone(),
+        why: refusal.why.clone(),
+        before_send: true,
+    };
     report.refused.push(refusal);
     let receipt = record(gate, row, at, outcome, extra, Vec::new(), times, report)?;
     report.receipts.push(receipt);
@@ -913,9 +1377,24 @@ pub(super) fn refused_before_send(gate: &mut Gate, row: IntentRow, at: TryAt, ex
 /// Refused at a later try, when a try before it was sent and nobody could tell how it ended (the verb is sent
 /// again by its declaration, or the Owner said "send again"): the refusal is reported, and the intent is closed as
 /// NOT CONFIRMED, never as "nothing left". Its hold stays held (LN-5), and its pack is told "not confirmed".
-fn refused_after_a_send(gate: &mut Gate, row: IntentRow, refusal: Refusal, times: Times, report: &mut EffectReport) -> Result<Next, Refusal> {
+fn refused_after_a_send(
+    gate: &mut Gate,
+    row: IntentRow,
+    refusal: Refusal,
+    times: Times,
+    report: &mut EffectReport,
+) -> Result<Next, Refusal> {
     report.refused.push(refusal);
-    let receipt = record(gate, row, TryAt::None, IntentOutcome::NotConfirmed, Batch::new(), Vec::new(), times, report)?;
+    let receipt = record(
+        gate,
+        row,
+        TryAt::None,
+        IntentOutcome::NotConfirmed,
+        Batch::new(),
+        Vec::new(),
+        times,
+        report,
+    )?;
     report.receipts.push(receipt);
     Ok(Next::Stop)
 }
@@ -943,7 +1422,9 @@ pub(super) fn record(
     let here = run_here(gate, times);
     let how = match &outcome {
         IntentOutcome::Sent { .. } => Some(EndHow::Done),
-        IntentOutcome::Failed { word, .. } => Some(EndHow::Failed { cause: word.clone() }),
+        IntentOutcome::Failed { word, .. } => Some(EndHow::Failed {
+            cause: word.clone(),
+        }),
         IntentOutcome::NotConfirmed => None,
     };
     let mut batch = extra;
@@ -951,7 +1432,9 @@ pub(super) fn record(
     let proof = if proof_is_named {
         batch = batch.and(named::release_call(&view, &row)?);
         named::handover(gate, &view, row.key, &mut batch)?
-    } else { None };
+    } else {
+        None
+    };
     if let Some(how) = how {
         batch = batch.and(close_try(&view, &here, at, how)?);
     }
@@ -980,11 +1463,16 @@ pub(super) fn record(
             place: row.place,
             named: BTreeSet::new(),
             // TRIAL[join-T12-pack-grant]: Run's record of the owed work names no Grant: the entry is an act of the pack's own and `call` judges the pack's own Grant as it runs, so a Grant taken back refuses the telling there; the tick's recheck of open tries does not end an owed outcome.
-            started_under: core_run::StartedUnder { act: row.key.call.0, grant: None },
+            started_under: core_run::StartedUnder {
+                act: row.key.call.0,
+                grant: None,
+            },
         };
         // The record of an outcome never waits (GA-1), also not for its own mark: where Run
         // refuses the owed work the outcome is recorded without it, and the report says why.
-        match crate::tick::lease_ms(gate).and_then(|lease_ms| core_run::owe_outcome(&view, &here, owed, lease_ms)) {
+        match crate::tick::lease_ms(gate)
+            .and_then(|lease_ms| core_run::owe_outcome(&view, &here, owed, lease_ms))
+        {
             Ok((_, owing)) => {
                 batch = batch.and(owing);
                 mark_open = true;
@@ -994,10 +1482,13 @@ pub(super) fn record(
     }
     // MW-1 run 2: an act kept waiting on this, its awaited send, is owed its next run in this same commit, and is
     // handed the far side's answer (or the word the send ended with) there, before the intent drops its content.
-    let (handed_over, awaited) = crate::call::send_decided(&view, &row.key, &outcome, &row.read, proof, Batch::new());
+    let (handed_over, awaited) =
+        crate::call::send_decided(&view, &row.key, &outcome, &row.read, proof, Batch::new());
     batch = batch.and(handed_over);
     row.outcome = Some(outcome);
-    if (proof_is_named && !answer_kept(gate, &row.verb)) || (!mark_open && !super::keeps_what_was_sent(gate)) {
+    if (proof_is_named && !answer_kept(gate, &row.verb))
+        || (!mark_open && !super::keeps_what_was_sent(gate))
+    {
         row = row.without_content();
     }
     batch = batch.and(put_intent(gate, &row)?);
@@ -1005,7 +1496,9 @@ pub(super) fn record(
     clear.extend(marker_of(&view, &row.key));
 
     let act = intents_of_act(&view, &row.key.call)?;
-    let last = act.iter().all(|o| o.key == row.key || o.state == IntentState::Closed);
+    let last = act
+        .iter()
+        .all(|o| o.key == row.key || o.state == IntentState::Closed);
     let mut keep = None;
     if last {
         let outcomes: Vec<(u16, IntentOutcome)> = act
@@ -1036,7 +1529,13 @@ pub(super) fn record(
             }
         }
         if let Some(bound) = &row.answer_bound {
-            match core_checkin::spend(&view, bound.ask, bound.act, bound.effect, &checkin_here(gate, times)) {
+            match core_checkin::spend(
+                &view,
+                bound.ask,
+                bound.act,
+                bound.effect,
+                &checkin_here(gate, times),
+            ) {
                 Ok(b) => batch = batch.and(b),
                 Err(refusal) => report.refused.push(refusal),
             }
@@ -1051,12 +1550,23 @@ pub(super) fn record(
             // the outcomes as its answer for a repeat.
             let answer = match row.outer {
                 Some(_) => kept.answer.clone(),
-                None => answer_kept(gate, &row.verb).then(|| postcard::to_allocvec(&outcomes).expect("outcomes encode: plain data")),
+                None => answer_kept(gate, &row.verb).then(|| {
+                    postcard::to_allocvec(&outcomes).expect("outcomes encode: plain data")
+                }),
             };
             keep = Some((kept.request, answer));
         }
     }
-    land(gate, &row, ReceiptEnd::OutcomeRecorded, word, batch, clear, keep, times)
+    land(
+        gate,
+        &row,
+        ReceiptEnd::OutcomeRecorded,
+        word,
+        batch,
+        clear,
+        keep,
+        times,
+    )
 }
 
 /// The act's one hold once every intent of the act has an outcome: any request sent settles it
@@ -1076,10 +1586,16 @@ pub(super) fn hold_move(
         return Ok(Batch::new());
     }
     let here = this_machine(gate);
-    if outcomes.iter().any(|(_, o)| matches!(o, IntentOutcome::Sent { .. })) {
+    if outcomes
+        .iter()
+        .any(|(_, o)| matches!(o, IntentOutcome::Sent { .. }))
+    {
         return core_line::settle(view, &here, hold, None);
     }
-    if outcomes.iter().any(|(_, o)| matches!(o, IntentOutcome::NotConfirmed)) {
+    if outcomes
+        .iter()
+        .any(|(_, o)| matches!(o, IntentOutcome::NotConfirmed))
+    {
         // TRIAL[gate-g7-18]: the owner's "leave it" closes the send, not the money: Line's write-off needs the pack's bound, which no declaration carries, so the hold stays held.
         core_line::on_unknown_outcome(view, hold)?;
         return Ok(Batch::new());
@@ -1087,8 +1603,20 @@ pub(super) fn hold_move(
     if super::may_have_paid(view, call) {
         return core_line::settle(view, &here, hold, paid_charge);
     }
-    let before = outcomes.iter().all(|(_, o)| matches!(o, IntentOutcome::Failed { before_send: true, .. }));
-    let why = if before { NotHappened::RefusedBeforeSent } else { NotHappened::SurelyNotSent };
+    let before = outcomes.iter().all(|(_, o)| {
+        matches!(
+            o,
+            IntentOutcome::Failed {
+                before_send: true,
+                ..
+            }
+        )
+    });
+    let why = if before {
+        NotHappened::RefusedBeforeSent
+    } else {
+        NotHappened::SurelyNotSent
+    };
     core_line::give_back(view, &here, hold, why)
 }
 
@@ -1107,32 +1635,68 @@ pub(super) fn holds_go(ask: &AskRow) -> bool {
 
 /// The owner's answer to the ask about an unknown send: "send again" (a go, spent here) or "leave
 /// it" (closed as not confirmed; the hold stays held, LN-5).
-pub(super) fn settle_unknown(gate: &mut Gate, key: IntentKey, send_again: bool, times: Times) -> Result<Receipt, Refusal> {
+pub(super) fn settle_unknown(
+    gate: &mut Gate,
+    key: IntentKey,
+    send_again: bool,
+    times: Times,
+) -> Result<Receipt, Refusal> {
     let times = now(gate, times);
     let view = gate.store.snapshot();
-    let mut row = read_intent(&view, &key)?.ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "no intent under this key"))?;
+    let mut row = read_intent(&view, &key)?
+        .ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "no intent under this key"))?;
     let asked = match (row.state, row.ask) {
         (IntentState::Unknown, Some(asked)) => asked,
-        _ => return Err(Refusal::new(words::NOT_WAITING_FOR_AN_ASK, "the intent waits for no ask")),
+        _ => {
+            return Err(Refusal::new(
+                words::NOT_WAITING_FOR_AN_ASK,
+                "the intent waits for no ask",
+            ));
+        }
     };
     let (ask, _) = core_checkin::read_ask(&view, asked.ask)?;
     if ask.state.is_waiting() {
-        return Err(Refusal::new(words::ASK_NOT_SETTLED, "the ask about this send is not settled yet"));
+        return Err(Refusal::new(
+            words::ASK_NOT_SETTLED,
+            "the ask about this send is not settled yet",
+        ));
     }
     let go = holds_go(&ask);
     if go != send_again {
-        return Err(Refusal::new(words::ASK_SETTLED_OTHERWISE, "the ask's settlement says the other answer"));
+        return Err(Refusal::new(
+            words::ASK_SETTLED_OTHERWISE,
+            "the ask's settlement says the other answer",
+        ));
     }
     // The answering person, when a person answered (a deny or a go by hand).
-    let by: Option<Id> = ask.settlement.as_ref().and_then(|s| s.by.first()).map(|p| p.0);
-    let settled: Vec<Marker> = view.markers(&core_checkin::WORK_SETTLED).into_iter().filter(|m| m.key == asked.ask.0.to_stored()).collect();
+    let by: Option<Id> = ask
+        .settlement
+        .as_ref()
+        .and_then(|s| s.by.first())
+        .map(|p| p.0);
+    let settled: Vec<Marker> = view
+        .markers(&core_checkin::WORK_SETTLED)
+        .into_iter()
+        .filter(|m| m.key == asked.ask.0.to_stored())
+        .collect();
     let here = run_here(gate, times);
     let at = current_try(gate, &view, &row);
     let mut report = EffectReport::default();
     if send_again {
         GATE_LIFE.go(S::Unknown, M::SendAgainOrAsk, S::IntentWritten)?;
-        let mut batch = core_checkin::spend(&view, asked.ask, asked.act, asked.effect, &checkin_here(gate, times))?;
-        let owner = by.ok_or_else(|| Refusal::new(words::ASK_SETTLED_OTHERWISE, "a go about an unknown send names nobody who answered"))?;
+        let mut batch = core_checkin::spend(
+            &view,
+            asked.ask,
+            asked.act,
+            asked.effect,
+            &checkin_here(gate, times),
+        )?;
+        let owner = by.ok_or_else(|| {
+            Refusal::new(
+                words::ASK_SETTLED_OTHERWISE,
+                "a go about an unknown send names nobody who answered",
+            )
+        })?;
         // RN-4: an unconfirmed try blocks the next try until a receipt or an Owner's write-off;
         // the owner's "send again" is that write-off.
         if let TryAt::Unconfirmed(id) = at {
@@ -1142,7 +1706,16 @@ pub(super) fn settle_unknown(gate: &mut Gate, key: IntentKey, send_again: bool, 
         row.ask = None;
         row.again_by = Some(owner);
         let batch = batch.and(put_intent(gate, &row)?);
-        return land(gate, &row, ReceiptEnd::IntentWritten, None, batch, settled, None, times);
+        return land(
+            gate,
+            &row,
+            ReceiptEnd::IntentWritten,
+            None,
+            batch,
+            settled,
+            None,
+            times,
+        );
     }
     GATE_LIFE.go(S::Unknown, M::RecordOutcome, S::Closed)?;
     // "Leave it": an Owner who said so writes the unconfirmed try off ("nothing is started again
@@ -1152,7 +1725,16 @@ pub(super) fn settle_unknown(gate: &mut Gate, key: IntentKey, send_again: bool, 
         _ => Batch::new(),
     };
     row.ask = None;
-    record(gate, row, TryAt::None, IntentOutcome::NotConfirmed, extra, settled, times, &mut report)
+    record(
+        gate,
+        row,
+        TryAt::None,
+        IntentOutcome::NotConfirmed,
+        extra,
+        settled,
+        times,
+        &mut report,
+    )
 }
 
 /// The intent an ask is about, when it is one of the Gate's asks about an unknown send.
@@ -1165,7 +1747,10 @@ pub(super) fn intent_of_ask(view: &dyn View, ask: &core_checkin::AskId) -> Optio
 }
 
 /// Whether a settled ask is a go, for `tick` to hand [`settle_unknown`] its `send_again`.
-pub(super) fn settled_go(view: &dyn View, ask: &core_checkin::AskId) -> Result<Option<bool>, Refusal> {
+pub(super) fn settled_go(
+    view: &dyn View,
+    ask: &core_checkin::AskId,
+) -> Result<Option<bool>, Refusal> {
     let (row, _) = core_checkin::read_ask(view, *ask)?;
     if row.state.is_waiting() {
         return Ok(None);
@@ -1185,19 +1770,14 @@ fn egress_decision_batch(
         return Ok(Batch::new());
     }
     let read = gate.read_state(times);
-    let decision = crate::meter::decision_for_intent(
-        gate,
-        &read.snapshot,
-        row,
-        outcome,
-        word,
-        times,
-    );
+    let decision =
+        crate::meter::decision_for_intent(gate, &read.snapshot, row, outcome, word, times);
     crate::meter::decision::record_batch(gate, &read, decision)
 }
 
 fn is_metered(gate: &Gate, row: &IntentRow) -> bool {
-    row.hold.is_some_and(|h| crate::meter::metered_hold(&gate.store.snapshot(), &h))
+    row.hold
+        .is_some_and(|h| crate::meter::metered_hold(&gate.store.snapshot(), &h))
 }
 
 // A lookup miss cannot prove that the first send did not reach the biller.
@@ -1260,5 +1840,14 @@ pub(crate) fn proved_unsent(
         why: "issuer proved non-send".into(),
         before_send: true,
     };
-    record(gate, row, at, outcome, batch, Vec::new(), times, &mut EffectReport::default())
+    record(
+        gate,
+        row,
+        at,
+        outcome,
+        batch,
+        Vec::new(),
+        times,
+        &mut EffectReport::default(),
+    )
 }

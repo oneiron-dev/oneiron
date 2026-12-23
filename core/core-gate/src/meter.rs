@@ -18,7 +18,8 @@ use crate::effect::{IntentOutcome, IntentRow};
 use crate::{ActHeader, CallAnswer, CallReq, Gate, Receipt, ReceiptId, Times};
 use crate::{CallId, CommitPlan, Origin, ReceiptEnd, call, commit, effect, judge};
 pub(crate) use binding::{
-    at_entry, attach, before_send, continuation, is_egress_guarded, metered_hold, transition,
+    at_entry, attach, before_send_checked, continuation, is_egress_guarded, metered_hold,
+    transition,
 };
 pub(crate) use checkin::{
     ActiveQuote, QuoteHold, block_quoted_shortfall, check_quote_reply, check_quote_room,
@@ -1500,11 +1501,15 @@ pub(crate) fn meter_awaited_send(
             ));
         }
     };
-    let mut room_seen: Option<u64> = None;
-    let mut shortfall_seen: Option<u64> = None;
-    if let Some(issuer) = gate.ports.named_issuer.as_ref().cloned()
-        && read.verbs.get(&issuer.reads()).is_some()
-    {
+    let line_room = line_cap.and_then(|cap| {
+        core_line::read_line_count(view, &line.line)
+            .ok()
+            .map(|c| cap.saturating_sub(c.held.saturating_add(c.spent)))
+    });
+    let mut room_seen: Option<u64> = line_room;
+    let mut shortfall_seen: Option<u64> =
+        room_seen.map(|rm| quote.request.hold.amount.saturating_sub(rm));
+    if let Some(issuer) = gate.ports.named_issuer.as_ref().cloned() {
         let verified = match effect::verified_limits(
             read,
             header.actor,
@@ -1520,8 +1525,8 @@ pub(crate) fn meter_awaited_send(
                         EgressOutcome::Held,
                         Some(r.word),
                         None,
-                        None,
-                        None,
+                        room_seen,
+                        shortfall_seen,
                     )),
                 ));
             }
@@ -1535,13 +1540,13 @@ pub(crate) fn meter_awaited_send(
                         EgressOutcome::Held,
                         Some(r.word),
                         None,
-                        None,
-                        None,
+                        room_seen,
+                        shortfall_seen,
                     )),
                 ));
             }
         };
-        let (r_val, sf_val) = decision::room_and_shortfall(
+        let (r_val, _) = decision::room_and_shortfall(
             &verified.bytes,
             &quote,
             header.place,
@@ -1549,9 +1554,14 @@ pub(crate) fn meter_awaited_send(
             times.authority,
             line_cap,
             &active_uses,
+            None,
+            None,
         );
-        room_seen = r_val;
-        shortfall_seen = sf_val;
+        room_seen = match (r_val, line_room) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        shortfall_seen = room_seen.map(|rm| quote.request.hold.amount.saturating_sub(rm));
         let facts = crate::host::named::Facts {
             sent_under: effect_id,
             key: req.port.clone(),

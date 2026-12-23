@@ -395,6 +395,8 @@ fn issue_with_decision(
         read.times.authority,
         cap,
         &uses,
+        None,
+        None,
     );
     let context = IssuerFacts {
         line: line_of(quote, line.payer, cap),

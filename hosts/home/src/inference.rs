@@ -46,6 +46,27 @@ impl Issuer for InferenceIssuer {
         };
         let shown =
             policy::show_amount(&snapshot, &query, issuer.amount).map_err(policy_refusal)?;
+        let active_limits = || shown.effective.iter().flat_map(|e| &e.change.limits);
+        if active_limits().any(|l| l.kind == policy::Kind::Pause) {
+            return Err(Refusal::new(
+                core_line::words::OVER_CAP,
+                format!(
+                    "signed inference limits pause this scope: quote {} exceeds room 0 (shortfall {})",
+                    shown.quote, shown.quote
+                ),
+            ));
+        }
+        if scope.line.class == Class::Cash
+            && !active_limits().any(|l| l.kind == policy::Kind::Authority)
+        {
+            return Err(Refusal::new(
+                core_line::words::OVER_CAP,
+                format!(
+                    "signed inference limits grant no Cash authority for this scope: quote {} exceeds room 0 (shortfall {})",
+                    shown.quote, shown.quote
+                ),
+            ));
+        }
         if !shown.allowed {
             let why = if let Some(room) = shown.room
                 && shown.quote > room

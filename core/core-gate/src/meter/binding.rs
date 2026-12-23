@@ -94,59 +94,76 @@ pub(crate) fn is_egress_guarded(gate: &Gate, view: &dyn View, row: &IntentRow) -
         || effect::broker::is_paid_intent(gate, view, row)
 }
 
+#[cfg(test)]
 pub(crate) fn before_send(
     gate: &Gate,
     view: &dyn View,
     row: &IntentRow,
     times: Times,
 ) -> Result<(), Refusal> {
-    limits::still_authorized(gate, &row.under, times.authority)?;
+    before_send_checked(gate, view, row, times).map_err(|(r, _)| r)
+}
+
+pub(crate) fn before_send_checked(
+    gate: &Gate,
+    view: &dyn View,
+    row: &IntentRow,
+    times: Times,
+) -> Result<(), (Refusal, Option<EgressDecision>)> {
+    limits::still_authorized(gate, &row.under, times.authority).map_err(|r| (r, None))?;
     let priced = verb_priced(gate, &row.verb);
     let metered = port_metered(gate, row);
     let paid_frame = effect::broker::is_paid_intent(gate, view, row);
     let Some(hold) = row.hold else {
         if paid_frame {
-            return Err(Refusal::new(
-                core_secret::words::PAID_WITHOUT_HOLD,
-                "a paid use needs a hold on its line (LN-4)",
+            return Err((
+                Refusal::new(
+                    core_secret::words::PAID_WITHOUT_HOLD,
+                    "a paid use needs a hold on its line (LN-4)",
+                ),
+                None,
             ));
         }
         if priced || metered {
-            return Err(unavailable());
+            return Err((unavailable(), None));
         }
         return Ok(());
     };
-    crate::switch::dispatches(gate, view, Some(hold), times.authority)?;
-    if let Some(effect) = pointer(view, &key(b'h', hold.0))? {
-        let (m, _) = load(view, effect)?;
+    crate::switch::dispatches(gate, view, Some(hold), times.authority).map_err(|r| (r, None))?;
+    if let Some(effect) = pointer(view, &key(b'h', hold.0)).map_err(|r| (r, None))? {
+        let (m, _) = load(view, effect).map_err(|r| (r, None))?;
         if named::exists(view, effect)
             || m.admission.lease.hold != hold
             || m.intent != Some(row.key)
             || row.tries != 1
             || row.place != m.place
             || row.for_whom.person_id() != Some(m.quote.person)
+            || (m.auto_settle && (effect != row.key.sent_under() || m.quote.effect != effect))
         {
-            return Err(conflict());
+            return Err((conflict(), None));
         }
-        return m.live(gate, view, times.authority);
+        if m.auto_settle {
+            return verify_awaited_dispatch(gate, row, &m, times);
+        }
+        return m.live(gate, view, times.authority).map_err(|r| (r, None));
     }
     if metered {
-        return Err(unavailable());
+        return Err((unavailable(), None));
     }
-    let hold_row = core_line::read_hold_row(view, &hold).ok_or_else(unavailable)?;
+    let hold_row = core_line::read_hold_row(view, &hold).ok_or_else(|| (unavailable(), None))?;
     if hold_row.stage != HoldStage::Held || hold_row.amount == 0 {
-        return Err(conflict());
+        return Err((conflict(), None));
     }
     let matches_act = match hold_row.held_for {
         HeldFor::Act(act) => act == row.key.call.0,
         HeldFor::Try { work, .. } => work == row.work.0,
     };
     if !matches_act {
-        return Err(conflict());
+        return Err((conflict(), None));
     }
-    let line = core_line::read_line(view, &hold_row.line).ok_or_else(unavailable)?;
+    let line = core_line::read_line(view, &hold_row.line).ok_or_else(|| (unavailable(), None))?;
     if line.generation != hold_row.generation || line.payer != hold_row.payer {
-        return Err(unavailable());
+        return Err((unavailable(), None));
     }
     if let Some(money) = gate
         .tables
@@ -160,7 +177,7 @@ pub(crate) fn before_send(
             }
         };
         if declared_unit.as_str() != "line.unit_of_payer" && line.unit.name != *declared_unit {
-            return Err(conflict());
+            return Err((conflict(), None));
         }
     }
     if line.issuer == MachineId(gate.machine) {
@@ -169,14 +186,252 @@ pub(crate) fn before_send(
             &line.line,
             line.generation,
             &effect::this_machine(gate),
-        )?;
+        )
+        .map_err(|r| (r, None))?;
         if gate.tables.keys.get(&core_line::KEY_CAP).is_some() {
-            let cap = budget::limit_in(gate, view, &line)?;
-            let room = budget::Room::on_line(view, &line, cap, 0).map_err(limits::hold_error)?;
+            let cap = budget::limit_in(gate, view, &line).map_err(|r| (r, None))?;
+            let room = budget::Room::on_line(view, &line, cap, 0)
+                .map_err(|r| (limits::hold_error(r), None))?;
             if room.short() {
-                return Err(no_room());
+                return Err((no_room(), None));
             }
         }
+    }
+    Ok(())
+}
+
+/// Re-verifies all three halves at dispatch time for a non-named awaited metered send
+/// (`meter_awaited_send`, `m.auto_settle == true`) before a single byte leaves:
+/// 1. Live hold, line consistency, and `line.cap` room;
+/// 2. Current `port.meter_quote` matching the reserved quote;
+/// 3. Live `gate.ports.named_issuer` against current `budget.limits`.
+fn verify_awaited_dispatch(
+    gate: &Gate,
+    row: &IntentRow,
+    m: &Meter,
+    times: Times,
+) -> Result<(), (Refusal, Option<EgressDecision>)> {
+    let read = gate.read_state(times);
+    let view = &read.snapshot;
+    let effect = row.key.sent_under();
+    let line_id = m.admission.lease.line;
+    let amount = m.quote.request.hold.amount;
+    let (policy_version, policy_digest) = decision::policy_stamp(gate, view, Some(line_id));
+    let mk_decision =
+        |word: Name, quote_amount: u64, room: Option<u64>, shortfall: Option<u64>| EgressDecision {
+            effect,
+            call: row.key.call,
+            verb: row.verb.clone(),
+            place: row.place,
+            person: Some(m.quote.person),
+            provider: Some(m.quote.provider.clone()),
+            account: Some(m.quote.account.clone()),
+            line: Some(line_id),
+            hold: row.hold,
+            quote_amount: Some(quote_amount),
+            room,
+            shortfall,
+            policy_version,
+            policy_digest,
+            outcome: EgressOutcome::Denied,
+            word: Some(word),
+            at: times.authority,
+        };
+
+    if let Err(r) = m.current(view) {
+        return Err((r.clone(), Some(mk_decision(r.word, amount, None, None))));
+    }
+    let line = match m.quote.line(gate, view) {
+        Ok(line) if line.payer == m.payer => line,
+        Ok(_) => {
+            let r = unavailable();
+            return Err((r.clone(), Some(mk_decision(r.word, amount, None, None))));
+        }
+        Err(r) => return Err((r.clone(), Some(mk_decision(r.word, amount, None, None)))),
+    };
+    let line_cap_val = if gate.tables.keys.get(&core_line::KEY_CAP).is_some() {
+        match budget::limit_in(gate, view, &line) {
+            Ok(cap) => Some(cap),
+            Err(r) => return Err((r.clone(), Some(mk_decision(r.word, amount, None, None)))),
+        }
+    } else {
+        None
+    };
+    let line_cap = match line_cap_val {
+        Some(core_line::Cap::AtMost(n)) => Some(n),
+        _ => None,
+    };
+    let line_room = line_cap.and_then(|cap| {
+        core_line::read_line_count(view, &line.line).ok().map(|c| {
+            let other_held = c.held.saturating_sub(amount);
+            let other_used = other_held.saturating_add(c.spent);
+            cap.saturating_sub(other_used)
+        })
+    });
+    let mut room_seen = line_room;
+    let mut shortfall_seen = room_seen.map(|rm| amount.saturating_sub(rm));
+
+    // Re-run `port.meter_quote` at dispatch time and require exact match with the reserved quote.
+    let port = match gate.ports.outside.get(&row.port) {
+        Some(port) if port.meters_operation(row.operation.as_ref()) => port.clone(),
+        _ => {
+            let r = unavailable();
+            return Err((
+                r.clone(),
+                Some(mk_decision(r.word, amount, room_seen, shortfall_seen)),
+            ));
+        }
+    };
+    let mut fresh_quote = match port.meter_quote(
+        &read,
+        row.key.call,
+        m.quote.person,
+        row.place,
+        row.operation.as_ref(),
+        &row.request,
+        times.authority,
+    ) {
+        Ok(q) => q,
+        Err(r) => {
+            return Err((
+                r.clone(),
+                Some(mk_decision(r.word, amount, room_seen, shortfall_seen)),
+            ));
+        }
+    };
+    fresh_quote.person = m.quote.person;
+    if fresh_quote != m.quote {
+        let r = unavailable();
+        let fresh_amt = fresh_quote.request.hold.amount;
+        let fresh_sf = room_seen.map(|rm| fresh_amt.saturating_sub(rm));
+        return Err((
+            r.clone(),
+            Some(mk_decision(r.word, fresh_amt, room_seen, fresh_sf)),
+        ));
+    }
+
+    // Re-verify live `budget.limits` through `gate.ports.named_issuer`.
+    if let Some(issuer) = gate.ports.named_issuer.as_ref().cloned() {
+        let verified =
+            match effect::verified_limits(&read, row.actor, row.for_whom, effect, issuer.reads()) {
+                Ok(v) => v,
+                Err(r) => {
+                    return Err((
+                        r.clone(),
+                        Some(mk_decision(r.word, amount, room_seen, shortfall_seen)),
+                    ));
+                }
+            };
+        let active_uses = match active_uses_for_issuer(gate, &read, effect) {
+            Ok(u) => u,
+            Err(r) => {
+                return Err((
+                    r.clone(),
+                    Some(mk_decision(r.word, amount, room_seen, shortfall_seen)),
+                ));
+            }
+        };
+        let (policy_room, _) = decision::room_and_shortfall(
+            &verified.bytes,
+            &fresh_quote,
+            row.place,
+            line.payer,
+            times.authority,
+            line_cap,
+            &active_uses,
+            None,
+            None,
+        );
+        room_seen = match (policy_room, line_room) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        shortfall_seen = room_seen.map(|rm| amount.saturating_sub(rm));
+        let facts = crate::host::named::Facts {
+            sent_under: effect,
+            key: row.port.clone(),
+            name: fresh_quote.provider.clone(),
+            digest: row.request_digest,
+            transport: core_pack_api::outside::named::Transport::Json,
+            quote: core_pack_api::outside::named::Quote::default(),
+            reported: core_pack_api::outside::named::Reported::default(),
+        };
+        let context = crate::host::named::IssuerFacts {
+            line: crate::host::named::Line {
+                provider: fresh_quote.provider.clone(),
+                payer: line.payer,
+                class: line.unit.class,
+                unit: line.unit.name.clone(),
+                cap: line_cap,
+            },
+            place: row.place,
+            account: Some(fresh_quote.account.clone()),
+            person: Some(fresh_quote.person),
+            tree: Some(fresh_quote.person),
+            project: None,
+            purpose: None,
+            ancestors: fresh_quote.parents.clone(),
+            at: times.authority,
+            active_uses,
+            amount,
+        };
+        match issuer.issue(&verified, &facts, &context) {
+            Ok(issued) => {
+                if issued.scope != row.place
+                    || issued.unit != line.unit
+                    || issued.amount != amount
+                    || (line.unit.class == UnitClass::Cash && issued.amount == 0)
+                {
+                    let r = conflict();
+                    return Err((
+                        r.clone(),
+                        Some(mk_decision(r.word, amount, room_seen, shortfall_seen)),
+                    ));
+                }
+            }
+            Err(r) => {
+                return Err((
+                    r.clone(),
+                    Some(mk_decision(r.word, amount, room_seen, shortfall_seen)),
+                ));
+            }
+        }
+    } else if line.unit.class == UnitClass::Cash
+        && fresh_quote.restrictions.is_empty()
+        && line_cap.is_none()
+    {
+        let r = unavailable();
+        return Err((
+            r.clone(),
+            Some(mk_decision(r.word, amount, Some(0), Some(amount))),
+        ));
+    }
+
+    // Re-check live `line.cap` across all holds (metered + non-metered) and full `Meter::live`.
+    if let Some(cap) = line_cap_val {
+        let room = budget::Room::on_line(view, &line, cap, 0).map_err(limits::hold_error);
+        match room {
+            Ok(r) if r.short() => {
+                let err = no_room();
+                return Err((
+                    err.clone(),
+                    Some(mk_decision(err.word, amount, room_seen, shortfall_seen)),
+                ));
+            }
+            Err(err) => {
+                return Err((
+                    err.clone(),
+                    Some(mk_decision(err.word, amount, room_seen, shortfall_seen)),
+                ));
+            }
+            Ok(_) => {}
+        }
+    }
+    if let Err(err) = m.live(gate, view, times.authority) {
+        return Err((
+            err.clone(),
+            Some(mk_decision(err.word, amount, room_seen, shortfall_seen)),
+        ));
     }
     Ok(())
 }

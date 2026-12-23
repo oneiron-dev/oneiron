@@ -231,6 +231,7 @@ pub(crate) fn record_batch(
 }
 
 /// Evaluates room and shortfall against `budget.limits` and `line_cap` for sealed decision facts.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn room_and_shortfall(
     snapshot_bytes: &[u8],
     quote: &Quote,
@@ -239,6 +240,8 @@ pub(crate) fn room_and_shortfall(
     at: Moment,
     line_cap: Option<u64>,
     active_uses: &[crate::host::named::ActiveUse],
+    project: Option<&str>,
+    purpose: Option<&str>,
 ) -> (Option<u64>, Option<u64>) {
     period::policy_room_and_shortfall(
         snapshot_bytes,
@@ -248,6 +251,8 @@ pub(crate) fn room_and_shortfall(
         at,
         line_cap,
         active_uses,
+        project,
+        purpose,
     )
 }
 
