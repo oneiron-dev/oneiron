@@ -202,6 +202,9 @@ pub(super) struct Run<'a> {
     cuts: Vec<Cut>,
     past_budget: BTreeSet<RowKey>,
     pub(super) why: Vec<Why>,
+    /// The ceilings the legs met, each with the round and the name of the leg that met it, in the order they were met:
+    /// `why` says them once the reply is made (`tell_ceilings`).
+    ceilings: Vec<(u32, String, Why)>,
     pub(super) reads: Vec<ReadMade>,
 }
 
@@ -261,6 +264,7 @@ impl<'a> Run<'a> {
             cuts: Vec::new(),
             past_budget: BTreeSet::new(),
             why: Vec::new(),
+            ceilings: Vec::new(),
             reads: Vec::new(),
         }
     }
@@ -357,13 +361,6 @@ impl<'a> Run<'a> {
         self.rows = self.deeper();
         self.read_wanted = self.rows.saturating_add(self.asked.passed_over.len());
         let legs = std::mem::take(&mut self.stopped);
-        // A read made again says anew what stopped it. A window is not read again.
-        let again = |of: Read| {
-            let mut reads = legs.iter().filter_map(|leg| Own::of(&leg.read)?.read());
-            of != Read::Time && reads.any(|read| read == of)
-        };
-        self.why
-            .retain(|why| !matches!(why, Why::ReadCeiling { read, .. } if again(*read)));
         // The set stays whole: the rows a step passes over are of it.
         self.narrowed = false;
         self.go_again();
@@ -458,6 +455,7 @@ impl<'a> Run<'a> {
                 leg.name()
             };
             let own_kinds = (!leg.kinds.is_empty()).then(|| kinds_asked(&leg.kinds));
+            let told = self.why.len();
             let found = match self.make(leg, own_kinds.as_ref(), &best)? {
                 Made::Found(found) => found,
                 Made::Nothing => continue,
@@ -467,6 +465,7 @@ impl<'a> Run<'a> {
                     continue;
                 }
             };
+            self.keep_ceilings(round, leg, told);
             // From more of the best rows a leg may find more, too. One that says its own number of rows is done.
             let from_as_many = from_best && unseeded(leg) && best.len() >= self.rows;
             let says_rows = leg.rows.is_some_and(|rows| rows != 0);
@@ -494,6 +493,31 @@ impl<'a> Run<'a> {
             self.join(leg, turns_only, found);
         }
         Ok(!std::mem::take(&mut self.late))
+    }
+
+    /// Keeps the ceilings a leg met, those `why` holds from `told` on, as that leg's own. Made again, a leg says anew what
+    /// stopped it, and nothing of what stopped another. The ceiling of a window stands: a window is not read again.
+    fn keep_ceilings(&mut self, round: u32, leg: &Leg, told: usize) {
+        self.ceilings.retain(|(n, name, why)| {
+            let of_another = (*n, name.as_str()) != (round, leg.name());
+            of_another || matches!(why, Why::ReadCeiling { read, .. } if *read == Read::Time)
+        });
+        let met = self
+            .why
+            .extract_if(told.., |why| matches!(why, Why::ReadCeiling { .. }));
+        self.ceilings
+            .extend(met.map(|why| (round, leg.name().into(), why)));
+    }
+
+    /// Says in `why` the ceilings the legs met, before the rest and each once.
+    fn tell_ceilings(&mut self) {
+        let met = std::mem::take(&mut self.ceilings).into_iter();
+        let rest = std::mem::take(&mut self.why);
+        for why in met.map(|(.., why)| why).chain(rest) {
+            if !self.why.contains(&why) {
+                self.why.push(why);
+            }
+        }
     }
 
     /// Joins the rows a leg found to the set, under the list of its name.
@@ -572,6 +596,7 @@ impl<'a> Run<'a> {
     /// The reply over the set as it stands.
     fn finish(mut self, rounds: usize) -> Result<Answered, Refusal> {
         self.serve();
+        self.tell_ceilings();
         // The last look: a read cut on its way ends past the deadline, and so does this reply.
         self.too_late();
         let mut placed = self.placed.take().unwrap_or_default();
@@ -634,6 +659,7 @@ impl<'a> Run<'a> {
     /// cut nobody knows that they hold no evidence: that reply is `partial`. That deadline, or a ceiling a read met, is
     /// named after the reason of the mark.
     fn abstained(mut self) -> Answered {
+        self.tell_ceilings();
         let late = self.too_late();
         let (mark, reason) = match late {
             true => (Mark::Partial, None),

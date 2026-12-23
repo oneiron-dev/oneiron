@@ -16,6 +16,7 @@ use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
 use core_pack_api::{ActInput, ViewRead};
+use serde_json::json;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -396,6 +397,157 @@ fn messages_of_one_turn_do_not_fill_the_word_read() {
     let reply = ask(&cx(), &NoRows, &core, &light("heron"), None).expect("answered");
     assert_eq!(*core.searches.borrow(), vec![80, 160], "asked again: 80 hits held one result");
     assert!(reply.rows.iter().any(|row| row.key == record.0), "the later row is read and served: {:?}", reply.rows.iter().map(|row| &row.key).collect::<Vec<_>>());
+}
+
+/// The ceiling of a read of the words that stopped at so many rows.
+fn words_stopped_at(at_most: u32) -> Why {
+    let read = Read::Words;
+    Why::ReadCeiling { read, at_most }
+}
+
+/// A round of these legs that does nothing with what they find and goes where `next` says.
+fn round(legs: serde_json::Value, next: serde_json::Value) -> serde_json::Value {
+    let fixed = json!({ "operations": [], "next": next });
+    json!({ "gather": legs, "process": { "Fixed": fixed } })
+}
+
+/// The reply to an ask by the plan of these rounds that says no number of rows, over 330 rows any words find, each read a
+/// millisecond of the act. The first three rows alone hold a `speaker`: a leg that asks for those meets its ceiling, at
+/// 320 rows, when it is first made, and made again deeper it reads past the last row and meets none.
+fn by_rounds(rounds: serde_json::Value, deadline_ms: Option<u64>) -> crate::forms::Reply {
+    let heron = |n: u32| {
+        let speaker = [("speaker", "user".to_owned())];
+        let fields = if n < 3 { &speaker[..] } else { &[] };
+        let key = RowKey::new(TABLE_ENTITY, id(&n.to_be_bytes()).to_stored().to_vec());
+        (key, entity("memory.entity", "a heron", fields))
+    };
+    let rows: Vec<(RowKey, Row)> = (0..330).map(heron).collect();
+    let core = Records {
+        spent: Some(0),
+        a_read_takes: 1_000,
+        ..Records::handing(rows.iter().cloned().collect(), rows)
+    };
+    let plan = json!({ "Written": { "name": "mine", "rounds": rounds } });
+    let asked = AskArgs {
+        deadline_ms,
+        plan: Some(serde_json::from_value(plan).expect("a plan reads")),
+        ..light("heron")
+    };
+    ask(&cx(), &NoRows, &core, &asked, None).expect("answered")
+}
+
+/// How many rows each leg found, each time it was made.
+fn finds(reply: &crate::forms::Reply) -> Vec<(&str, u32)> {
+    let ran = reply.plan.as_ref().expect("the plan handed in");
+    let finds = ran.legs.iter().map(|made| (made.leg.as_str(), made.hits));
+    finds.collect()
+}
+
+/// A leg that says its own number of rows is not made again: the ceiling it met stays named, though the leg beside it that
+/// reads the words too is made again and meets none.
+#[test]
+fn a_ceiling_stays_named_when_another_leg_of_its_round_goes_deeper() {
+    let legs = json!([
+        { "read": "recall.arm.words", "named": "a", "rows": 5, "fields": { "speaker": "user" } },
+        { "read": "recall.arm.words", "named": "b" }
+    ]);
+    let reply = by_rounds(json!([round(legs, json!("Return"))]), None);
+    assert_eq!(finds(&reply), [("a", 3), ("b", 80), ("b", 320), ("b", 330)]);
+    assert_eq!(
+        (reply.mark, reply.why),
+        (Mark::Degraded, vec![words_stopped_at(320)])
+    );
+}
+
+/// So does the ceiling a leg of the round before met, though the leg that is made again has its very name.
+#[test]
+fn a_ceiling_of_the_round_before_stays_named_when_a_leg_of_the_next_goes_deeper() {
+    let words = "recall.arm.words";
+    let of_the_user = json!([{ "read": words, "fields": { "speaker": "user" } }]);
+    let rounds = json!([
+        round(of_the_user, json!({ "Again": {} })),
+        round(json!([{ "read": words }]), json!("Return"))
+    ]);
+    let reply = by_rounds(rounds, None);
+    assert_eq!(
+        finds(&reply),
+        [(words, 3), (words, 80), (words, 320), (words, 330)]
+    );
+    assert_eq!(
+        (reply.mark, reply.why),
+        (Mark::Degraded, vec![words_stopped_at(320)])
+    );
+}
+
+/// So does the ceiling a ranked leg's own search met, where that leg stopped at no limit and is not made again.
+#[test]
+fn a_ceiling_met_inside_a_ranked_leg_stays_named_when_the_words_beside_it_go_deeper() {
+    let (ranked, words) = ("recall.arm.ranked", "recall.arm.words");
+    let legs = json!([
+        { "read": ranked, "fields": { "speaker": "user" } },
+        { "read": words }
+    ]);
+    let reply = by_rounds(json!([round(legs, json!("Return"))]), None);
+    assert_eq!(
+        finds(&reply),
+        [(ranked, 3), (words, 80), (words, 320), (words, 330)]
+    );
+    assert_eq!(
+        (reply.mark, reply.why),
+        (Mark::Degraded, vec![words_stopped_at(320)])
+    );
+}
+
+/// A leg that is made again says its own ceiling anew, and past it names none: a read of the words, and a ranked search,
+/// which stops here because a budget of one token has room for no row.
+#[test]
+fn a_leg_made_again_past_its_ceiling_names_it_no_more() {
+    let user = json!({ "speaker": "user" });
+    for leg in [
+        json!({ "read": "recall.arm.words", "fields": user }),
+        json!({ "read": "recall.arm.ranked", "fields": user, "with": { "tokens": "1" } }),
+    ] {
+        let reply = by_rounds(json!([round(json!([leg]), json!("Return"))]), None);
+        assert!(finds(&reply).len() > 1, "it is made again: {leg}");
+        assert_eq!((reply.mark, reply.why), (Mark::Full, vec![]), "{leg}");
+    }
+}
+
+/// A leg that the deadline keeps from being made again met its ceiling all the same: the reply names both.
+#[test]
+fn a_leg_the_deadline_keeps_from_being_made_again_keeps_its_ceiling() {
+    let legs = json!([
+        { "read": "recall.arm.words", "named": "a" },
+        { "read": "recall.arm.words", "named": "b", "fields": { "speaker": "user" } }
+    ]);
+    // Made once, the two legs take four reads. The fifth is the first leg's, made again.
+    let reply = by_rounds(json!([round(legs, json!("Return"))]), Some(5));
+    assert_eq!(finds(&reply), [("a", 80), ("b", 3), ("a", 320)]);
+    let why = vec![words_stopped_at(320), Why::Deadline { deadline_ms: 5 }];
+    assert_eq!((reply.mark, reply.why), (Mark::Partial, why));
+}
+
+/// The ceilings are named in the order the legs met them, each once, and by a reply that abstains too.
+#[test]
+fn ceilings_are_named_once_in_their_order_and_where_the_reply_abstains_too() {
+    let leg = |named: &str, rows: u32| {
+        let fields = json!({ "speaker": "user" });
+        json!({ "read": "recall.arm.words", "named": named, "rows": rows, "fields": fields })
+    };
+    let legs = json!([leg("c", 81), leg("a", 5), leg("b", 5)]);
+    let (first, second) = (words_stopped_at(324), words_stopped_at(320));
+    let named = vec![first.clone(), second.clone()];
+    for (next, mark, why) in [
+        ("Return", Mark::Degraded, named),
+        (
+            "Nothing",
+            Mark::Abstained,
+            vec![Why::NoEvidence, first, second],
+        ),
+    ] {
+        let reply = by_rounds(json!([round(legs.clone(), json!(next))]), None);
+        assert_eq!((reply.mark, reply.why), (mark, why));
+    }
 }
 
 /// A Continue with kinds asked reads on until it holds the rows it passes over AND the rows asked: a first read that
