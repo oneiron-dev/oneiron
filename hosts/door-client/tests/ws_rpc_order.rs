@@ -85,20 +85,20 @@ fn send(peer: &mut Socket, kind: &str, id: u64, seq: u64, last: Option<bool>, pa
 #[test]
 fn interleaved_answers_finish_in_wire_order_without_subscription_data() {
     let (mut client, mut peer) = open(&[1, 2, 3]);
-    send(&mut peer, "rpc.answer", 1, 0, Some(false), &[0xff, 0]);
-    send(&mut peer, "rpc.answer", 2, 0, Some(false), &[0x80]);
+    send(&mut peer, "rpc.response", 1, 0, Some(false), &[0xff, 0]);
+    send(&mut peer, "rpc.response", 2, 0, Some(false), &[0x80]);
     send(&mut peer, "sub.data", 1, 1, Some(true), b"not an answer");
     for _ in 0..3 {
         assert_eq!(client.receive().unwrap(), None);
     }
 
-    send(&mut peer, "rpc.answer", 2, 1, Some(true), &[0, 0xfe]);
+    send(&mut peer, "rpc.response", 2, 1, Some(true), &[0, 0xfe]);
     assert_eq!(client.receive().unwrap(), Some((2, vec![0x80, 0, 0xfe])));
-    send(&mut peer, "rpc.answer", 1, 1, Some(false), &[1]);
+    send(&mut peer, "rpc.response", 1, 1, Some(false), &[1]);
     assert_eq!(client.receive().unwrap(), None);
-    send(&mut peer, "rpc.answer", 1, 2, Some(true), &[2]);
+    send(&mut peer, "rpc.response", 1, 2, Some(true), &[2]);
     assert_eq!(client.receive().unwrap(), Some((1, vec![0xff, 0, 1, 2])));
-    send(&mut peer, "rpc.answer", 3, 0, Some(true), &[]);
+    send(&mut peer, "rpc.response", 3, 0, Some(true), &[]);
     assert_eq!(client.receive().unwrap(), Some((3, vec![])));
     assert!(client.inbox.closed().is_empty());
 }
@@ -106,12 +106,21 @@ fn interleaved_answers_finish_in_wire_order_without_subscription_data() {
 #[test]
 fn an_unmarked_first_chunk_needs_an_explicit_final_even_after_its_neighbor_finishes() {
     let (mut client, mut peer) = open(&[1, 2]);
-    send(&mut peer, "rpc.answer", 1, 0, None, b"a");
+    send(&mut peer, "rpc.response", 1, 0, None, b"a");
     assert_eq!(client.receive().unwrap(), None);
-    send(&mut peer, "rpc.answer", 2, 0, Some(true), b"b");
+    send(&mut peer, "rpc.response", 2, 0, Some(true), b"b");
     assert_eq!(client.receive().unwrap(), Some((2, vec![b'b'])));
-    send(&mut peer, "rpc.answer", 1, 1, Some(true), b"c");
+    send(&mut peer, "rpc.response", 1, 1, Some(true), b"c");
     assert_eq!(client.receive().unwrap(), Some((1, b"ac".to_vec())));
+}
+
+#[test]
+fn an_unmarked_later_chunk_is_an_error() {
+    let (mut client, mut peer) = open(&[1]);
+    send(&mut peer, "rpc.response", 1, 0, Some(false), b"first");
+    assert_eq!(client.receive().unwrap(), None);
+    send(&mut peer, "rpc.response", 1, 1, None, b"unmarked");
+    assert!(client.receive().is_err());
 }
 
 #[test]
@@ -119,10 +128,10 @@ fn gaps_duplicates_and_nonzero_starts_are_errors() {
     for (prefix, seq) in [(true, 2), (true, 0), (false, 1)] {
         let (mut client, mut peer) = open(&[1]);
         if prefix {
-            send(&mut peer, "rpc.answer", 1, 0, Some(false), b"first");
+            send(&mut peer, "rpc.response", 1, 0, Some(false), b"first");
             assert_eq!(client.receive().unwrap(), None);
         }
-        send(&mut peer, "rpc.answer", 1, seq, Some(true), b"wrong");
+        send(&mut peer, "rpc.response", 1, seq, Some(true), b"wrong");
         assert!(client.receive().is_err());
     }
 }
@@ -131,10 +140,10 @@ fn gaps_duplicates_and_nonzero_starts_are_errors() {
 fn only_registered_ids_can_finish_and_only_once() {
     let (mut client, mut peer) = open(&[1]);
     assert!(client.inbox.begin(1).is_err());
-    send(&mut peer, "rpc.answer", 2, 0, Some(true), b"unknown");
+    send(&mut peer, "rpc.response", 2, 0, Some(true), b"unknown");
     assert!(client.receive().is_err());
-    send(&mut peer, "rpc.answer", 1, 0, Some(true), b"ok");
+    send(&mut peer, "rpc.response", 1, 0, Some(true), b"ok");
     assert_eq!(client.receive().unwrap(), Some((1, b"ok".to_vec())));
-    send(&mut peer, "rpc.answer", 1, 0, Some(true), b"late");
+    send(&mut peer, "rpc.response", 1, 0, Some(true), b"late");
     assert!(client.receive().is_err());
 }

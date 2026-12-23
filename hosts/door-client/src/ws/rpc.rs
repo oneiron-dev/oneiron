@@ -50,7 +50,8 @@ impl Inbox {
             .pending
             .get_mut(&id)
             .ok_or_else(|| invalid("unexpected RPC answer"))?;
-        if frame.seq != pending.next || frame.last.is_none() {
+        // Only the first part of an answer may leave `last` out.
+        if frame.seq != pending.next || (frame.last.is_none() && frame.seq != 0) {
             return Err(invalid("out of sequence RPC answer"));
         }
         // A succession of short parts must not bypass the connection's decoded limit.
