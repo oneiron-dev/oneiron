@@ -1356,6 +1356,7 @@ mod responsible {
     use core_base::register::Name;
     use core_pack_api::ContentHash;
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
 
     fn test_budget() -> ChildBudget {
         ChildBudget {
@@ -1639,6 +1640,11 @@ int main(void) {
         fn pid(&self) -> i32 {
             self.0.id() as i32
         }
+
+        /// `Some` once the process has ended, also while it is still an unreaped zombie.
+        fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+            self.0.try_wait()
+        }
     }
 
     impl Drop for UnrelatedSleep {
@@ -1745,7 +1751,7 @@ int main(void) {
             args: Vec::new(),
         };
 
-        let unrelated = UnrelatedSleep::spawn();
+        let mut unrelated = UnrelatedSleep::spawn();
         let unrelated_pid = unrelated.pid();
 
         // Verify idle case (0 leftovers) + RLIMIT_CORE=0 + disclaimed responsible PID.
@@ -1816,6 +1822,11 @@ int main(void) {
 
         drop(spinners);
 
+        // A killed sibling is a zombie until it is reaped, and `pid_alive` still finds a zombie.
+        assert!(
+            unrelated.try_wait().expect("try_wait unrelated").is_none(),
+            "unrelated sibling process must NOT have exited or been killed"
+        );
         assert!(
             pid_alive(unrelated_pid),
             "unrelated sibling process must NEVER be killed"
@@ -2032,6 +2043,29 @@ int main(void) {
             real_symbol_test.join().expect("join real-symbol test"),
             "the override must be cleared before its lock is released"
         );
+    }
+
+    /// `try_wait` shows a sibling killed from outside before its drop, which `point_b` relies on.
+    #[test]
+    fn unrelated_sleep_try_wait_detects_killed_zombie() {
+        let mut unrelated = UnrelatedSleep::spawn();
+        assert!(
+            unrelated.try_wait().expect("try_wait running").is_none(),
+            "a running sibling must have no exit status"
+        );
+        #[allow(unsafe_code)]
+        // SAFETY: `kill` takes no pointers; the pid is our own child, not reaped yet.
+        let sent = unsafe { libc::kill(unrelated.pid() as libc::pid_t, libc::SIGKILL) };
+        assert_eq!(sent, 0, "SIGKILL must reach the sibling");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut status = unrelated.try_wait().expect("try_wait killed");
+        while status.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+            status = unrelated.try_wait().expect("try_wait killed");
+        }
+        let status = status.expect("try_wait must catch the killed sibling before its drop");
+        assert_eq!(status.signal(), Some(libc::SIGKILL), "status={status:?}");
     }
 
     /// An assertion that fails while the unrelated process and the spinners run leaves neither.

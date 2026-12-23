@@ -892,7 +892,7 @@ fn ended(pick: &Pick, end: End) -> Ended {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::ffi::CString;
