@@ -7,7 +7,7 @@ use crate::{CORE, words};
 use core_base::register::{Name, Refusal};
 use core_pack_api::room_binding::{EventShape, words as relay_words};
 use core_rows::store::Shape;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How a verb participates in the Gate's room-seat guard, derived from `Declaration::room_bindings`
 /// and `Declaration::bound_verbs` and stored on [`crate::VerbEntry`].
@@ -123,6 +123,7 @@ pub(crate) fn check(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refus
         }
     }
 
+    let mut bound_by_verb: BTreeMap<&Name, &Name> = BTreeMap::new();
     for bv in &decl.bound_verbs {
         if !under_own(&prefixes, &bv.verb) {
             return not_own("bound verb", &bv.verb);
@@ -185,6 +186,61 @@ pub(crate) fn check(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refus
                     "the bound verb {} names {}, which {pack} does not declare in room_bindings",
                     bv.verb, bv.binding_kind
                 ),
+            ));
+        }
+        bound_by_verb.insert(&bv.verb, &bv.binding_kind);
+    }
+
+    check_bound_powers(decl, &bound_by_verb)
+}
+
+/// Ensures every bound verb declares a non-reserved power and that no bound verb's power is shared
+/// with an unbound verb (including a bind verb) or a verb bound to a different `binding_kind`.
+fn check_bound_powers(
+    decl: &Declaration,
+    bound_by_verb: &BTreeMap<&Name, &Name>,
+) -> Result<(), Refusal> {
+    if bound_by_verb.is_empty() {
+        return Ok(());
+    }
+    let pack = &decl.name;
+    let bad = |why: String| {
+        Err(Refusal::new(
+            words::ROOM_BINDING,
+            format!("the pack {pack}: {why}"),
+        ))
+    };
+    let mut bound_powers: BTreeMap<&Name, (&Name, &Name)> = BTreeMap::new();
+    for (&verb_name, &binding_kind) in bound_by_verb {
+        let verb = decl
+            .verbs
+            .iter()
+            .find(|v| &v.name == verb_name)
+            .expect("bound verb checked above");
+        if is_reserved(&verb.power) {
+            return bad(format!(
+                "the bound verb {verb_name} declares the reserved power {}, which cannot be admitted onto a room-seat grant",
+                verb.power
+            ));
+        }
+        let (first_verb, first_kind) = *bound_powers
+            .entry(&verb.power)
+            .or_insert((verb_name, binding_kind));
+        if first_kind != binding_kind {
+            return bad(format!(
+                "the power {} is shared by bound verb {first_verb} (under {first_kind}) and bound verb {verb_name} (under {binding_kind})",
+                verb.power
+            ));
+        }
+    }
+    for verb in &decl.verbs {
+        let Some(&(bound_verb, binding_kind)) = bound_powers.get(&verb.power) else {
+            continue;
+        };
+        if bound_by_verb.get(&verb.name).copied() != Some(binding_kind) {
+            return bad(format!(
+                "the power {} is shared by bound verb {bound_verb} (under {binding_kind}) and unbound verb {}",
+                verb.power, verb.name
             ));
         }
     }
@@ -433,6 +489,103 @@ mod tests {
         assert_eq!(
             validate(&receipt).unwrap_err().word,
             words::NOT_UNDER_OWN_NAME
+        );
+    }
+
+    #[test]
+    fn bound_verb_powers_refuse_reserved_and_cross_boundary_sharing_and_allow_same_binding_sharing()
+    {
+        use core_decls::setting::{CompareRule, KeyDecl, Value};
+
+        // 1. A bound verb declaring `power = setting.key.<own_risky_key>` is refused by `validate`
+        //    (even though an unbound verb declaring the same own risky setting key is valid).
+        let risky_key = KeyDecl::new(
+            n("porch.risky"),
+            Value::Bool(false),
+            Value::Bool(false),
+            CompareRule::NotComparable,
+        )
+        .risky();
+        let risky_power = n("setting.key.porch.risky");
+
+        let mut unbound_risky = porch();
+        unbound_risky.keys.push(risky_key.clone());
+        let mut plain_risky = write("porch.tweak", "porch.rows");
+        plain_risky.power = risky_power.clone();
+        unbound_risky.verbs.push(plain_risky);
+        assert!(
+            validate(&unbound_risky).is_ok(),
+            "control: unbound verb with own risky setting key power still validates"
+        );
+
+        let mut bound_risky = porch();
+        bound_risky.keys.push(risky_key);
+        bound_risky
+            .verbs
+            .iter_mut()
+            .find(|v| v.name == n("porch.say"))
+            .unwrap()
+            .power = risky_power;
+        assert_eq!(
+            validate(&bound_risky).unwrap_err().word,
+            words::ROOM_BINDING
+        );
+
+        // 2. Sharing one power between a bound verb and an unbound verb (or a bind verb) is refused.
+        let mut shared_unbound = porch();
+        let mut extra = read("porch.other");
+        extra.power = n("porch.read");
+        shared_unbound.verbs.push(extra);
+        assert_eq!(
+            validate(&shared_unbound).unwrap_err().word,
+            words::ROOM_BINDING
+        );
+
+        let mut shared_with_bind = porch();
+        shared_with_bind
+            .verbs
+            .iter_mut()
+            .find(|v| v.name == n("porch.bind"))
+            .unwrap()
+            .power = n("porch.say");
+        assert_eq!(
+            validate(&shared_with_bind).unwrap_err().word,
+            words::ROOM_BINDING
+        );
+
+        // 3. Sharing one power between verbs bound to two different `binding_kind`s is refused.
+        let mut shared_cross_binding = porch();
+        shared_cross_binding
+            .verbs
+            .iter_mut()
+            .find(|v| v.name == n("porch.press"))
+            .unwrap()
+            .power = n("porch.say");
+        assert_eq!(
+            validate(&shared_cross_binding).unwrap_err().word,
+            words::ROOM_BINDING
+        );
+
+        // 4. Two verbs bound to the SAME `binding_kind` sharing one non-reserved pack power still
+        //    validate and build cleanly.
+        let mut shared_same_binding = porch();
+        let shared = n("porch.read");
+        shared_same_binding
+            .verbs
+            .iter_mut()
+            .find(|v| v.name == n("porch.say"))
+            .unwrap()
+            .power = shared.clone();
+        assert!(validate(&shared_same_binding).is_ok());
+        let tables =
+            put_together(&core(), &[shared_same_binding]).expect("same-binding sharing builds");
+        assert_eq!(
+            tables.verbs.get(&n("porch.read")).unwrap().decl.power,
+            shared
+        );
+        assert_eq!(
+            tables.verbs.get(&n("porch.say")).unwrap().decl.power,
+            shared
         );
     }
 }

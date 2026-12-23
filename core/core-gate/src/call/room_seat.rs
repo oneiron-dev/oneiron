@@ -477,17 +477,34 @@ fn check_seat(
     })
 }
 
+fn is_bound_to(room_seat: &Option<RoomSeatVerb>, binding_kind: &Name) -> bool {
+    matches!(
+        room_seat,
+        Some(RoomSeatVerb::Bound { binding_kind: kind, .. }) if kind == binding_kind
+    )
+}
+
+fn power_used_outside_binding(read: &ReadState, binding_kind: &Name, power: &Name) -> bool {
+    read.verbs.iter().any(|row| {
+        &row.entry.decl.power == power && !is_bound_to(&row.entry.room_seat, binding_kind)
+    }) || read
+        .tables
+        .verbs
+        .iter()
+        .any(|d| &d.what.decl.power == power && !is_bound_to(&d.what.room_seat, binding_kind))
+}
+
 fn bound_powers(read: &ReadState, binding_kind: &Name) -> BTreeSet<Name> {
-    read.verbs
+    let mut candidates: BTreeSet<&Name> = read
+        .verbs
         .iter()
         .filter(|row| {
-            matches!(
-                &row.entry.room_seat,
-                Some(RoomSeatVerb::Bound { binding_kind: kind, .. }) if kind == binding_kind
-            )
+            !is_reserved(&row.entry.decl.power) && is_bound_to(&row.entry.room_seat, binding_kind)
         })
-        .map(|row| row.entry.decl.power.clone())
-        .collect()
+        .map(|row| &row.entry.decl.power)
+        .collect();
+    candidates.retain(|power| !power_used_outside_binding(read, binding_kind, power));
+    candidates.into_iter().cloned().collect()
 }
 
 fn power_declared_in_tables(read: &ReadState, power: &Name) -> bool {
@@ -502,19 +519,81 @@ fn power_declared_for_binding_in_tables(
     binding_kind: &Name,
     power: &Name,
 ) -> bool {
-    read.tables.verbs.iter().any(|d| {
-        &d.what.decl.power == power
-            && matches!(
-                &d.what.room_seat,
-                Some(RoomSeatVerb::Bound { binding_kind: kind, .. }) if kind == binding_kind
-            )
-    })
+    if is_reserved(power) {
+        return false;
+    }
+    let mut found_bound = false;
+    for d in read.tables.verbs.iter() {
+        if &d.what.decl.power != power {
+            continue;
+        }
+        if !is_bound_to(&d.what.room_seat, binding_kind) {
+            return false;
+        }
+        found_bound = true;
+    }
+    found_bound
+        && !read.verbs.iter().any(|row| {
+            &row.entry.decl.power == power && !is_bound_to(&row.entry.room_seat, binding_kind)
+        })
+}
+
+fn power_was_bound_in_decl(
+    decl: &core_pack::Declaration,
+    binding_kind: &Name,
+    power: &Name,
+) -> bool {
+    if is_reserved(power) {
+        return false;
+    }
+    let mut found_bound = false;
+    for verb in &decl.verbs {
+        if &verb.power != power {
+            continue;
+        }
+        let bound_to_kind = decl
+            .bound_verbs
+            .iter()
+            .any(|bv| bv.verb == verb.name && &bv.binding_kind == binding_kind);
+        if !bound_to_kind {
+            return false;
+        }
+        found_bound = true;
+    }
+    found_bound
+}
+
+fn power_was_bound_for_removed_pack(
+    read: &ReadState,
+    pack: &Name,
+    binding_kind: &Name,
+    power: &Name,
+) -> bool {
+    if power_declared_for_binding_in_tables(read, binding_kind, power) {
+        return true;
+    }
+    if power_declared_in_tables(read, power)
+        || power_used_outside_binding(read, binding_kind, power)
+    {
+        return false;
+    }
+    let Ok(Some((_, row))) = core_pack::read_row(&read.snapshot, pack) else {
+        return false;
+    };
+    let Some(pin) = row.pin_in_force() else {
+        return false;
+    };
+    let Ok(decl) = row.declaration(&pin.hash) else {
+        return false;
+    };
+    power_was_bound_in_decl(&decl, binding_kind, power)
 }
 
 fn check_grant_powers(
     read: &ReadState,
     binding_kind: &Name,
     grant: &core_grant::Grant,
+    for_bind: bool,
 ) -> Result<BTreeSet<Name>, Refusal> {
     if grant.powers.is_empty() {
         return Err(denied());
@@ -522,26 +601,27 @@ fn check_grant_powers(
     let allowed = bound_powers(read, binding_kind);
     let mut has_live = false;
     for power in &grant.powers {
+        if is_reserved(power) {
+            return Err(denied());
+        }
         if allowed.contains(power) {
             has_live = true;
             continue;
         }
-        if is_reserved(power) {
+        if for_bind {
             return Err(denied());
         }
         match read.verbs.owner_here(power) {
-            // A power under a pack no longer in the vault counts for nothing and does not end the
-            // seat; any power under the core or a pack in the vault not bound here is refused.
-            None | Some((_, Here::Removed)) => {
-                if power_declared_in_tables(read, power)
-                    && !power_declared_for_binding_in_tables(read, binding_kind, power)
-                {
-                    return Err(denied());
-                }
-            }
+            // A power of a pack removed or switched off after the seat was bound counts for nothing
+            // without ending the seat for its remaining live bound powers, provided the power was
+            // exclusively bound to this binding kind. Any unknown, uninstalled, or non-bound power
+            // is refused.
+            Some((pack, Here::Removed))
+                if power_was_bound_for_removed_pack(read, pack, binding_kind, power) => {}
             Some((_, Here::Off))
                 if power_declared_for_binding_in_tables(read, binding_kind, power) => {}
-            Some(_) => return Err(denied()),
+            None if power_declared_for_binding_in_tables(read, binding_kind, power) => {}
+            _ => return Err(denied()),
         }
     }
     if !has_live {
@@ -602,7 +682,7 @@ fn validate_grant(
     if !parent_ok {
         return Err(denied());
     }
-    let allowed_powers = check_grant_powers(read, binding_kind, grant)?;
+    let allowed_powers = check_grant_powers(read, binding_kind, grant, required_power.is_none())?;
     let chain = judge::parent_chain_of(read, &place).map_err(|_| denied())?;
     let pause_after = pause_after_in_force(read, &chain);
     core_grant::access::paused(
@@ -637,7 +717,7 @@ fn judge_grant_power(
 ) -> Result<Allowed, Refusal> {
     let reach = Reach::At(place);
     if let Some(power) = required_power {
-        if !grant.powers.contains(power) {
+        if !grant.powers.contains(power) || !allowed_powers.contains(power) {
             return Err(denied());
         }
         return match judge_under(
@@ -790,4 +870,346 @@ fn check_unique_live_binding(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::folded::Folded;
+    use crate::tables::build_tables;
+    use crate::tables::tests::{
+        apply, core, core_verbs, install_active, n, place, store_with_core,
+    };
+    use crate::verbs::build_verb_table;
+    use core_base::fingerprint::Purpose;
+    use core_base::register::RegisterBuilder;
+    use core_decls::grant::GrantKind;
+    use core_pack_api::room_binding::{BoundVerbDecl, RoomBindingDecl};
+    use core_pack_api::{BodyForm, Declaration, EffectDecl, Undo, VerbDecl, Version};
+    use core_rows::replica::CopyState;
+    use core_rows::scope::Moment;
+    use core_rows::store::{KindDecl, Shape};
+    use std::sync::Arc;
+
+    fn test_id(label: &[u8]) -> Id {
+        Id::of(Purpose::new("room_seat.unit"), &[label])
+    }
+
+    fn write_verb(name: &'static str, effect: &'static str) -> VerbDecl {
+        VerbDecl::write(
+            n(name),
+            n(name),
+            n(name),
+            core_decls::checkin::classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[n(effect)],
+        )
+    }
+
+    fn read_verb(name: &'static str) -> VerbDecl {
+        VerbDecl::read(n(name), n(name), n(name))
+    }
+
+    fn porch_decl() -> Declaration {
+        let mut d = Declaration::new(n("porch"), Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![
+            KindDecl::new(n("porch.binding"), n("porch.binding"), Shape::Table),
+            KindDecl::new(n("porch.side"), n("porch.side"), Shape::Table),
+        ];
+        d.effects = vec![EffectDecl {
+            name: n("porch.rows"),
+            guarded: false,
+        }];
+        d.verbs = vec![
+            write_verb("porch.bind", "porch.rows"),
+            write_verb("porch.side_bind", "porch.rows"),
+            read_verb("porch.read"),
+            write_verb("porch.say", "porch.rows"),
+            write_verb("porch.press", "porch.rows"),
+            read_verb("porch.plain"),
+        ];
+        d.room_bindings = vec![
+            RoomBindingDecl {
+                kind: n("porch.binding"),
+                bind_verb: n("porch.bind"),
+                conversation_purpose: n("porch.conversation"),
+            },
+            RoomBindingDecl {
+                kind: n("porch.side"),
+                bind_verb: n("porch.side_bind"),
+                conversation_purpose: n("porch.conversation"),
+            },
+        ];
+        d.bound_verbs = vec![
+            BoundVerbDecl {
+                verb: n("porch.read"),
+                binding_kind: n("porch.binding"),
+                event: None,
+            },
+            BoundVerbDecl {
+                verb: n("porch.say"),
+                binding_kind: n("porch.binding"),
+                event: Some(EventShape::Text),
+            },
+            BoundVerbDecl {
+                verb: n("porch.press"),
+                binding_kind: n("porch.side"),
+                event: Some(EventShape::Bare),
+            },
+        ];
+        d.words.error_words = words::ALL.to_vec();
+        d
+    }
+
+    fn bell_decl() -> Declaration {
+        let mut d = Declaration::new(n("bell"), Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl {
+            name: n("bell.rows"),
+            guarded: false,
+        }];
+        d.verbs = vec![
+            write_verb("bell.stop", "bell.rows"),
+            read_verb("bell.other"),
+        ];
+        d.bound_verbs = vec![BoundVerbDecl {
+            verb: n("bell.stop"),
+            binding_kind: n("porch.binding"),
+            event: Some(EventShape::Bare),
+        }];
+        d.words.error_words = vec![words::RELAY_DENIED];
+        d
+    }
+
+    fn grant_with(powers: &[&'static str]) -> core_grant::Grant {
+        core_grant::Grant::new(
+            GrantId(test_id(b"grant")),
+            Holder::person(PersonId(test_id(b"relay"))),
+            None,
+            powers.iter().map(|p| n(p)).collect(),
+            Reach::At(place()),
+            Giver::Person(PersonId(test_id(b"owner"))),
+            Some(GrantId(test_id(b"owner-grant"))),
+            GrantKind::Delegate {
+                ends: Moment(10_000),
+            },
+        )
+    }
+
+    fn read_state_of(store: &core_store::Store, tables: core_pack::Tables) -> ReadState {
+        let snap = store.snapshot();
+        let verbs = build_verb_table(&tables, &core_verbs(), &[], &snap).expect("verb table");
+        ReadState {
+            snapshot: snap,
+            folded: Folded::empty(),
+            tables: Arc::new(tables),
+            verbs: Arc::new(verbs),
+            copy: CopyState {
+                storage: test_id(b"copy"),
+                joined: true,
+            },
+            machine: test_id(b"machine"),
+            times: Times {
+                recording: Moment(1_000),
+                authority: Moment(1_000),
+            },
+        }
+    }
+
+    fn mutate_verbs(
+        tables: &core_pack::Tables,
+        mut edit: impl FnMut(&Name, &mut core_pack::VerbEntry),
+    ) -> core_pack::Tables {
+        let mut next = tables.clone();
+        let mut reg = RegisterBuilder::new(tables.verbs.list());
+        for d in tables.verbs.iter() {
+            let mut entry = d.what.clone();
+            edit(&d.name, &mut entry);
+            reg.declare(&d.owner, d.name.clone(), entry)
+                .expect("redeclare verb");
+        }
+        next.verbs = reg.close();
+        next
+    }
+
+    #[test]
+    fn bound_powers_and_check_grant_powers_enforce_exclusive_binding_and_removed_pack_rules() {
+        let (store, mut w) = store_with_core();
+        let porch = porch_decl();
+        let bell = bell_decl();
+        install_active(&store, &mut w, &porch);
+        let binding_kind = n("porch.binding");
+
+        // 1. Defense in depth when `Tables` bypasses `core-pack::validate`:
+        //    - a bound verb with reserved power `setting.key.porch.risky` is excluded and refused;
+        //    - a power shared between a bound verb and an unbound verb (or `Bind` verb, or a verb
+        //      bound to another `binding_kind`) is excluded and refused.
+        let base_tables =
+            build_tables(&core(), &[porch.clone(), bell.clone()], &store.snapshot()).unwrap();
+
+        let reserved_tables = mutate_verbs(&base_tables, |name, entry| {
+            if *name == n("porch.say") {
+                entry.decl.power = n("setting.key.porch.risky");
+            }
+        });
+        let read_reserved = read_state_of(&store, reserved_tables);
+        assert!(
+            !bound_powers(&read_reserved, &binding_kind).contains(&n("setting.key.porch.risky"))
+        );
+        assert!(!power_declared_for_binding_in_tables(
+            &read_reserved,
+            &binding_kind,
+            &n("setting.key.porch.risky"),
+        ));
+        let reserved_grant = grant_with(&["porch.read", "setting.key.porch.risky"]);
+        assert_eq!(
+            check_grant_powers(&read_reserved, &binding_kind, &reserved_grant, true)
+                .unwrap_err()
+                .word,
+            words::RELAY_DENIED
+        );
+        assert_eq!(
+            check_grant_powers(&read_reserved, &binding_kind, &reserved_grant, false)
+                .unwrap_err()
+                .word,
+            words::RELAY_DENIED
+        );
+
+        // Shared with unbound verb (`porch.plain` shares `porch.read`).
+        let shared_unbound_tables = mutate_verbs(&base_tables, |name, entry| {
+            if *name == n("porch.plain") {
+                entry.decl.power = n("porch.read");
+            }
+        });
+        let read_unbound = read_state_of(&store, shared_unbound_tables);
+        assert!(!bound_powers(&read_unbound, &binding_kind).contains(&n("porch.read")));
+        assert!(!power_declared_for_binding_in_tables(
+            &read_unbound,
+            &binding_kind,
+            &n("porch.read"),
+        ));
+        assert_eq!(
+            check_grant_powers(
+                &read_unbound,
+                &binding_kind,
+                &grant_with(&["porch.read"]),
+                false
+            )
+            .unwrap_err()
+            .word,
+            words::RELAY_DENIED
+        );
+
+        // Shared with a `Bind` verb (`porch.bind` shares `porch.say`).
+        let shared_bind_tables = mutate_verbs(&base_tables, |name, entry| {
+            if *name == n("porch.bind") {
+                entry.decl.power = n("porch.say");
+            }
+        });
+        let read_bind_share = read_state_of(&store, shared_bind_tables);
+        assert!(!bound_powers(&read_bind_share, &binding_kind).contains(&n("porch.say")));
+        assert!(!power_declared_for_binding_in_tables(
+            &read_bind_share,
+            &binding_kind,
+            &n("porch.say"),
+        ));
+
+        // Shared with a verb bound to a different `binding_kind` (`porch.press` under `porch.side`).
+        let shared_cross_tables = mutate_verbs(&base_tables, |name, entry| {
+            if *name == n("porch.press") {
+                entry.decl.power = n("porch.say");
+            }
+        });
+        let read_cross = read_state_of(&store, shared_cross_tables);
+        assert!(!bound_powers(&read_cross, &binding_kind).contains(&n("porch.say")));
+        assert!(!power_declared_for_binding_in_tables(
+            &read_cross,
+            &binding_kind,
+            &n("porch.say"),
+        ));
+
+        // 2. Uninstalled compiled pack (`bell` is compiled in `tables` but NOT installed in vault):
+        //    bind time MUST refuse `[porch.read, bell.stop]`; unknown `[porch.read, wallet.spend]`
+        //    is refused at BOTH bind time and call time.
+        let read_bell_uninstalled = read_state_of(&store, base_tables.clone());
+        assert_eq!(
+            check_grant_powers(
+                &read_bell_uninstalled,
+                &binding_kind,
+                &grant_with(&["porch.read", "bell.stop"]),
+                true,
+            )
+            .unwrap_err()
+            .word,
+            words::RELAY_DENIED
+        );
+        for for_bind in [true, false] {
+            assert_eq!(
+                check_grant_powers(
+                    &read_bell_uninstalled,
+                    &binding_kind,
+                    &grant_with(&["porch.read", "wallet.spend"]),
+                    for_bind,
+                )
+                .unwrap_err()
+                .word,
+                words::RELAY_DENIED
+            );
+        }
+
+        // 3. Non-compiled pack `bell` installed then removed (`Here::Removed`, not in `tables`):
+        //    - existing seat call (`for_bind == false`) survives for `[porch.read, bell.stop]`,
+        //      because `bell.stop` was exclusively bound to `porch.binding` in `bell`'s catalogue row;
+        //    - bind time (`for_bind == true`) refuses `[porch.read, bell.stop]`;
+        //    - unbound `bell.other` and fabricated `bell.ghost` are refused at BOTH bind and call time.
+        install_active(&store, &mut w, &bell);
+        apply(
+            &mut w,
+            core_pack::remove(&store.snapshot(), &n("bell"), place()).unwrap(),
+        );
+        let porch_only_tables =
+            build_tables(&core(), std::slice::from_ref(&porch), &store.snapshot()).unwrap();
+        let read_bell_removed = read_state_of(&store, porch_only_tables);
+        assert_eq!(
+            read_bell_removed.verbs.here_of(&n("bell")),
+            Some(Here::Removed)
+        );
+        assert!(
+            check_grant_powers(
+                &read_bell_removed,
+                &binding_kind,
+                &grant_with(&["porch.read", "bell.stop"]),
+                false,
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            check_grant_powers(
+                &read_bell_removed,
+                &binding_kind,
+                &grant_with(&["porch.read", "bell.stop"]),
+                true,
+            )
+            .unwrap_err()
+            .word,
+            words::RELAY_DENIED
+        );
+        for bad_extra in ["bell.other", "bell.ghost", "wallet.spend"] {
+            for for_bind in [true, false] {
+                assert_eq!(
+                    check_grant_powers(
+                        &read_bell_removed,
+                        &binding_kind,
+                        &grant_with(&["porch.read", bad_extra]),
+                        for_bind,
+                    )
+                    .unwrap_err()
+                    .word,
+                    words::RELAY_DENIED,
+                    "extra={bad_extra} for_bind={for_bind}"
+                );
+            }
+        }
+    }
 }
