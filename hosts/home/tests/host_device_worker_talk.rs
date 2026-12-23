@@ -14,6 +14,7 @@ use host_node::local_models::{
     DeviceHandle, InputEncoding, LocalInferenceBody, LocalModelRuntime, PoolSettings,
     VerifiedRuntime,
 };
+use pack_local_inference::device_talk::CallReceipt;
 use pack_local_inference::leans_on::CODEC_LOCAL;
 use pack_local_inference::organ_entry::TextFinish;
 use pack_local_inference::slot_failure::{DEADLINE, DONE_WITHOUT_MESSAGE, STREAM_OP, STREAM_SEQ};
@@ -35,8 +36,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
-/// The build the wire was recorded from.
+/// The build the wire was recorded from. The live tests run it where `NEON_RELEASE` names no other.
 const LOCKED_SHA256: &str = "f2f1174d3c3cc8cba8bef2d6a0f0617c6bb0c02d97e4e41ba8d70db27757276d";
 const LOCKED_BYTES: u64 = 2_000_312;
 
@@ -369,8 +371,53 @@ fn a_stream_that_is_not_exact_or_ends_without_its_message_is_a_named_failure() {
     }
 }
 
-/// The locked build itself, on a machine that has it (`NEON_DEVICE_WORKER`): its bytes are the ones the wire was
-/// recorded from, and with the specimen (`KEEPSAKE_GGUF`) it loads the model by the recorded request and answers
+/// The build a live test holds the program to, by its SHA-256 and length, and the `pins` of a recorded load made that
+/// build's: the one of the release record at `NEON_RELEASE`, or without it the one the wire was recorded from. A record
+/// speaks for the build alone: the model, its library and the features stay as recorded, and the record's specimen is
+/// none of the wire's models. The worker compares `runtime` whole, with the library of the model it loads in it. The
+/// record's names a keepsake's library, so the load's own is put in its place.
+fn released(pins: &mut Value) -> (String, u64) {
+    let Some(record) = path_in("NEON_RELEASE") else {
+        return (LOCKED_SHA256.into(), LOCKED_BYTES);
+    };
+    let record = fs::read(record).expect("the release record");
+    let record: Value = serde_json::from_slice(&record).expect("the release record is JSON");
+    let word = |key: &str| {
+        let word = record[key].as_str();
+        word.unwrap_or_else(|| panic!("the release record has no {key}"))
+            .to_string()
+    };
+    let library = pins["library_version"].as_str().expect("its library");
+    let runtime = word("runtime").replace(&word("library_version"), library);
+    pins["runtime"] = runtime.into();
+    pins["kernel_sha256"] = word("kernel_sha256").into();
+    let bytes = record["bytes"].as_u64().expect("the release's length");
+    (word("sha256"), bytes)
+}
+
+/// Asks one live call, and prints what a proof reports of it (`-- --show-output`): how long its caller waited (for a
+/// worker's first call its start and the load are in it), the tokens, and the identity that the receipt gives.
+fn observed(
+    vault: &mut Vault,
+    runtime: &LocalModelRuntime,
+    call: &CallAsked,
+) -> (CallAnswered, CallReceipt) {
+    let asked = Instant::now();
+    let answered: CallAnswered = vault.owner(verbs::GENERATE, call, place());
+    let wall = asked.elapsed();
+    let receipt = runtime.stats().device.last_receipt.expect("its receipt");
+    let seen = json!({
+        "wall_ms": wall.as_secs_f64() * 1000.0,
+        "prompt_tokens": receipt.prompt_tokens,
+        "completion_tokens": receipt.completion_tokens,
+        "identity": receipt.worker["identity"],
+    });
+    println!("{seen}");
+    (answered, receipt)
+}
+
+/// The locked build itself, on a machine that has it (`NEON_DEVICE_WORKER`): its bytes are the ones of its release
+/// ([`released`]), and with the specimen (`KEEPSAKE_GGUF`) it loads the model by the recorded request and answers
 /// file 05's input. Where they are not set there is nothing to check.
 #[test]
 fn the_locked_build_itself_answers_about_a_model_it_loaded() {
@@ -380,11 +427,12 @@ fn the_locked_build_itself_answers_about_a_model_it_loaded() {
     let wire = path_in("WIRE_DIR").expect("WIRE_DIR has the recorded load");
     let loads = fs::read(wire.join("wire_04_load_two_handles_and_list.json")).unwrap();
     let loads: Value = serde_json::from_slice(&loads).unwrap();
-    let load = Exchange::of(&loads["load_keepsake_moon"]).request["body"].clone();
+    let mut load = Exchange::of(&loads["load_keepsake_moon"]).request["body"].clone();
+    let (hash, bytes) = released(&mut load["pins"]);
     let pins = load["pins"].clone();
     let mut release = pins.clone();
-    release["sha256"] = json!(LOCKED_SHA256);
-    release["bytes"] = json!(LOCKED_BYTES);
+    release["sha256"] = json!(hash);
+    release["bytes"] = json!(bytes);
     let folder = tempfile::tempdir().unwrap();
     let record = folder.path().join("release.json");
     fs::write(&record, release.to_string()).unwrap();
@@ -403,9 +451,8 @@ fn the_locked_build_itself_answers_about_a_model_it_loaded() {
         }),
     ));
     let mut vault = home(&runtime, &[&talk]);
-    let answered: CallAnswered = vault.owner(verbs::GENERATE, &ask(&talk), place());
+    let (answered, receipt) = observed(&mut vault, &runtime, &ask(&talk));
     assert!(matches!(&answered.parts[..], [Part::Text { .. }]));
-    let receipt = runtime.stats().device.last_receipt.expect("its receipt");
     assert_eq!(receipt.prompt_tokens, 5);
     let identity = &receipt.worker["identity"];
     assert_eq!(identity["kernel_sha256"], pins["kernel_sha256"]);
@@ -413,12 +460,13 @@ fn the_locked_build_itself_answers_about_a_model_it_loaded() {
 }
 
 /// The locked build itself with the model at the path in `file`, loaded by the recorded request that `load` finds in the
-/// wire's folder, and that folder. None on a machine that has not both.
+/// wire's folder, by the pins of its release ([`released`]), and that folder. None on a machine that has not both.
 fn locked_build(file: &str, load: fn(&Path) -> Exchange) -> Option<(LiveWorker, PathBuf)> {
     let (program, model) = path_in("NEON_DEVICE_WORKER").zip(path_in(file))?;
     let wire = path_in("WIRE_DIR").expect("WIRE_DIR has the recorded load");
-    let load = load(&wire);
-    let worker = LiveWorker::new(&program, LOCKED_SHA256, LOCKED_BYTES, &load, &model);
+    let mut load = load(&wire);
+    let (hash, bytes) = released(&mut load.request["body"]["pins"]);
+    let worker = LiveWorker::new(&program, &hash, bytes, &load, &model);
     Some((worker, wire))
 }
 
@@ -435,13 +483,11 @@ fn answers_as_recorded(vault: &mut Vault, worker: &LiveWorker, talk: &Exchange) 
     let mut call = ask(talk);
     let stream = talk.request["body"]["stream"].to_string();
     call.params.insert("stream".into(), stream);
-    let answered: CallAnswered = vault.owner(verbs::GENERATE, &call, place());
+    let (answered, receipt) = observed(vault, &worker.runtime, &call);
     let last: Value = serde_json::from_str(talk.said.last().unwrap()).unwrap();
     let (message, usage) = (&last["body"]["message"], &last["body"]["usage"]);
     let text = message["content"].as_str().expect("its answer");
     assert_eq!(answered.parts, [said(text)]);
-    let receipt = worker.runtime.stats().device.last_receipt;
-    let receipt = receipt.expect("its receipt");
     let counts = json!([receipt.prompt_tokens, receipt.completion_tokens]);
     let recorded = json!([usage["prompt_tokens"], usage["completion_tokens"]]);
     assert_eq!(counts, recorded);
