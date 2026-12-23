@@ -277,7 +277,10 @@ impl<'a> Run<'a> {
             let Next::Again { gather } = &decision.next else {
                 break;
             };
-            instead = (gather.clone(), round.process.is_program());
+            instead = (
+                gather.clone(),
+                gather.is_some() && round.process.is_program(),
+            );
             self.go_again();
         }
         self.finish(at).map(Some)

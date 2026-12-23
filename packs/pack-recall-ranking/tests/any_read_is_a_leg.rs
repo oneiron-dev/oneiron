@@ -696,6 +696,47 @@ fn a_program_that_decides_nothing_leaves_the_question_to_the_efforts_own_plan() 
     }
 }
 
+/// A program that goes on and names no legs leaves the next round to those the caller wrote, and the reply calls each by
+/// the name the caller gave it: two legs of one read stay apart, and one of a read that no pack here has is itself what
+/// was not run, not the program. The plan answers to its end: the effort's own would serve the barn too, as a row nearest
+/// now.
+#[test]
+fn a_callers_legs_keep_their_names_in_the_round_after_a_program() {
+    let (mut vault, _) = opened_with_programs();
+    let weir = record(&mut vault, "r1", "a heron by the weir");
+    let road = record(&mut vault, "r2", "a heron on the road");
+    let mill = record(&mut vault, "r3", "the old mill");
+    record(&mut vault, "r4", "the old barn");
+    let goes_on = r#"finish('{"operations": [], "next": {"Again": {}}}')"#;
+    let by_words = |named: &str, question: &str| {
+        let read = "recall.arm.words";
+        json!({ "read": read, "named": named, "question": question })
+    };
+    let legs = json!([
+        by_words("first_words", "heron"),
+        by_words("second_words", "mill"),
+        { "read": "missing.find", "named": "missing_leg" }
+    ]);
+    let rounds = json!([
+        { "process": { "Program": { "code": goes_on } } },
+        { "gather": legs, "process": { "Fixed": { "operations": [], "next": "Return" } } }
+    ]);
+    let args = AskArgs {
+        rows: Some(10),
+        ..by("heron", rounds)
+    };
+    let reply = ask(&mut vault, &args);
+    let legs = [made(2, "first_words", 2), made(2, "second_words", 1)];
+    assert_eq!(ran(&reply).legs, legs);
+    let missing = NotRun {
+        round: 2,
+        ..not_run("missing_leg", words::STEP_NOT_RUN)
+    };
+    assert_eq!(ran(&reply).not_run, [missing]);
+    let found: BTreeSet<&RowKey> = served(&reply).into_iter().collect();
+    assert_eq!(found, BTreeSet::from([&weir, &road, &mill]), "{reply:?}");
+}
+
 /// A program asks by itself the reads its step names, here how many rows speak of a mill before it asks for them. Of the
 /// leg it asks for the reply says the read, and not the name it gave, which held what it had read.
 #[test]
