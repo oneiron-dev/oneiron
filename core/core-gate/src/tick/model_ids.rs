@@ -1,23 +1,28 @@
-//! The short numbers a model writes in place of full ids, given at tick (row home-issues-vault-ids-at-tick).
+//! The short numbers a model writes in place of full ids: who gives them, and when (rows home-issues-vault-ids-at-tick
+//! and short-numbers-given-in-the-commit-that-owes-them).
 //!
 //! One machine gives them: the one that made the vault, until it hands its home over ([`Issuers`]). There a commit
-//! owes a marker for each row it puts that names something with no number yet ([`owed`]), and one pass goes over the
-//! rows that stood before. Any other machine owes nothing and waits for nothing: it writes the full id until the
-//! number arrives, and the pass begins there on the day the home is handed to it.
+//! that puts a row naming something with no number gives the number itself ([`given_or_owed`]): the row and its number
+//! land together or not at all, so a refused commit takes none, and no second commit follows. Any other machine gives
+//! nothing, owes nothing and waits for nothing: it writes the full id until the number arrives, and the pass over the
+//! rows that stood begins there on the day the home is handed to it.
 //!
-//! Numbers are upkeep ([`give`]): they come after what is due, out of what that left of the budget, and a line at the
-//! door goes first; the tick's report says `more` while some are left, and no other tick is asked for. Each is one
-//! commit, planned on the store as the commit before it left it. That commit clears the marker, or keeps the place the
-//! pass came to.
+//! The tick gives what no commit could ([`give`]): to a row a commit left a marker for, and, in one pass, to the rows
+//! that stood before. That is upkeep: it comes after what is due, out of what that left of the budget, and a line at
+//! the door goes first; the tick's report says `more` while some are left, and no other tick is asked for. Each number
+//! is one commit, planned on the store as the commit before it left it. That commit clears the marker, or keeps the
+//! place the pass came to.
 //!
 //! What is owed is given or found to be nothing, and is never dropped ([`Next`]). While the numbers of a hand-over come
 //! in, the next one of a prefix may be one that cannot be told yet: a token is here and its high water is not. The
-//! marker then stands, and the pass owes one for the row it goes past. That holds no other row up and asks for no other
-//! tick; the first tick after the missing rows came gives the number.
+//! commit then leaves a marker, a marker that stands stays, and the pass owes one for the row it goes past. That holds
+//! no other row up and asks for no other tick; the first tick after the missing rows came gives the number.
 
 use super::{CoreCommit, PURPOSE_TICK, Pass, land};
 use crate::Gate;
 use crate::kinds::{self, WORK_MODEL_IDS, model_numbers};
+use crate::open::overlay::Overlay;
+use crate::types::ReceiptEnd;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_machine::{MachineId, MachinePart};
@@ -30,7 +35,7 @@ use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Marker, Op, Row, RowKey, Stamp, View, Want};
 use core_store::Snapshot;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The machines that gave this vault's numbers, in turn, by the fold and by the records of the hand-overs, each of
 /// them proved by the signed words of both machines before it stands here.
@@ -98,7 +103,7 @@ impl Issuers {
     }
 }
 
-/// The term in which this copy gives the numbers, when it does now.
+/// The term in which this copy gives the numbers, when it does by the hand-overs in `view`.
 fn term_here(gate: &Gate, view: &dyn View) -> Option<Id> {
     let (here, machines) = (MachineId(gate.machine), &gate.folded.machine);
     let issuers = Issuers::of(view, machines)?;
@@ -132,25 +137,83 @@ fn unnumbered(gate: &Gate, view: &dyn View, kind: &Name, key: &RowKey, place: Pl
         .collect()
 }
 
-/// What a commit owes the numbers, on the machine that gives them: a marker for each row it puts, made here or
-/// arrived, that names something with none.
-pub(crate) fn owed(gate: &Gate, before: &Snapshot, batch: &Batch, arrived: &[Op]) -> Batch {
+/// What a commit on `before` adds for the numbers, on the machine that gives them: the numbers of what the rows it puts
+/// name, those of `arrived` and those of `batch`. The numbers are planned on the rows as the commit leaves them: what
+/// two of them name is numbered once, and a pair stands where the row does and is read by those who read it.
+///
+/// Which machine gives them is told by the vault as it stood before the commit. So the one that roots it gives none and
+/// owes none, and the pass over the older rows meets what it put.
+///
+/// A row waits for the tick, and the commit owes it a marker, where
+/// - the commit is an arrival's. Its receipt stays on this machine and is never signed, so no other copy could be shown
+///   that a number given in it counts (`receive::model_ids`).
+/// - the commit is a refusal's or a drop's, which gives no number.
+/// - the commit offers the home to another machine: the numbers go with the home.
+/// - its next number cannot be told yet ([`Next::Deferred`]).
+pub(crate) fn given_or_owed(
+    gate: &Gate,
+    before: &Snapshot,
+    batch: &Batch,
+    arrived: &[Op],
+    end: ReceiptEnd,
+) -> Batch {
     if term_here(gate, before).is_none() {
         return Batch::new();
     }
-    let made = batch.wants.iter().filter_map(|want| match want {
-        Want::Put(d) => Some((&d.kind, &d.key, d.place)),
-        _ => None,
-    });
+    let lacks = |kind: &Name, key: &RowKey, place: Place| {
+        !unnumbered(gate, before, kind, key, place).is_empty()
+    };
     let came = arrived.iter().filter_map(|op| match op {
-        Op::Put { key, row } => Some((&row.kind, key, row.place)),
+        Op::Put { key, row } if lacks(&row.kind, key, row.place) => Some(key),
         _ => None,
     });
-    made.chain(came)
-        .filter(|(kind, key, place)| !unnumbered(gate, before, kind, key, *place).is_empty())
-        .fold(Batch::new(), |owed, (_, key, _)| {
-            owed.owe(WORK_MODEL_IDS, encode_row_key(key))
-        })
+    let made = batch.wants.iter().filter_map(|want| match want {
+        Want::Put(d) if lacks(&d.kind, &d.key, d.place) => Some(&d.key),
+        _ => None,
+    });
+    let rows: Vec<&RowKey> = came.chain(made).collect();
+    let owe = |owed: Batch, key: &RowKey| owed.owe(WORK_MODEL_IDS, encode_row_key(key));
+    let waits = matches!(
+        end,
+        ReceiptEnd::Received | ReceiptEnd::Refused | ReceiptEnd::Dropped
+    );
+    if rows.is_empty() || waits {
+        return rows.into_iter().fold(Batch::new(), owe);
+    }
+    let mut after = Overlay::keeping(model_numbers::LONG_BY_NAMED, before);
+    after.lay(arrived);
+    after.take_in(batch.clone());
+    if term_here(gate, &after).is_none() {
+        return rows.into_iter().fold(Batch::new(), owe);
+    }
+    let mut numbers = Batch::new();
+    // Each key once, as the last number given leaves it: a high water rises with every one of its prefix.
+    let mut puts = BTreeMap::new();
+    for key in rows {
+        let Some(row) = after.get(key) else {
+            continue;
+        };
+        loop {
+            let (batch, last) = match next(gate, &after, key, &row) {
+                Next::Planned { batch, last } => (batch, last),
+                Next::Deferred => {
+                    numbers = owe(numbers, key);
+                    break;
+                }
+                Next::Done => break,
+            };
+            let batch = after.take_in(batch);
+            numbers.expects.extend(batch.expects);
+            puts.extend(batch.wants.into_iter().filter_map(|want| match want {
+                Want::Put(d) => Some((d.key.clone(), d)),
+                _ => None,
+            }));
+            if last {
+                break;
+            }
+        }
+    }
+    puts.into_values().fold(numbers, Batch::put)
 }
 
 /// Where the pair of a thing stands and who reads it: as the thing's own row does.
@@ -253,7 +316,7 @@ pub(super) fn drop_owed(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
 }
 
-/// Step 7, on the machine that gives the numbers: the rows its commits owe, then the rows that stood before.
+/// Step 7, on the machine that gives the numbers: the rows its commits left owed, then the rows that stood before.
 pub(super) fn give(gate: &mut Gate, pass: &mut Pass<'_>) {
     let Some(term) = term_here(gate, &gate.store.snapshot()) else {
         return;
@@ -302,6 +365,12 @@ struct Older {
 
 fn older_key() -> RowKey {
     RowKey::new(kinds::TABLE_LOCAL, b"numbers_of_older_rows")
+}
+
+/// True for a row this module alone writes: of the numbers, or of how far the pass over the older rows came. Such a row
+/// tells a reader of the feed nothing, whichever commit put it.
+pub(super) fn keeps_numbers(key: &RowKey) -> bool {
+    model_numbers::tables().contains(&key.table) || *key == older_key()
 }
 
 fn older(view: &dyn View, term: Id) -> Older {

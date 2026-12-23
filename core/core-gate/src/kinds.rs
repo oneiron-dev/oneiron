@@ -130,9 +130,10 @@ pub const WORK_INNER_DECIDED: Name = Name::new("gate.inner_decided");
 /// for each redacted row that a held, waiting or measured act names, keyed by the row: the sweep reads every held
 /// and waiting act, and takes what the Gate kept of the acts that are done and had read that row.
 pub const WORK_REDACTION_SWEEP: Name = Name::new("gate.redaction_sweep");
-/// A stored row names something that has no short number yet: the marker's key is the row's (Memory's
-/// `encode_row_key`), one marker for a row however often it is put. Owed only on the one machine that gives the
-/// numbers; `tick` gives them in its upkeep (`tick/model_ids.rs`).
+/// A stored row names something that has no short number yet, and the commit that put it could not give one (an
+/// arrival, most of all): the marker's key is the row's (Memory's `encode_row_key`), one marker for a row however often
+/// it is put. Owed only on the one machine that gives the numbers; `tick` gives them in its upkeep
+/// (`tick/model_ids.rs`).
 pub const WORK_MODEL_IDS: Name = Name::new("gate.model_ids");
 /// Standing access records of the Owner's reads, or receipt lines that name one, left the store, and the log that
 /// still carries them is not compacted yet (`tick::standing_access`): owed in the first commit that takes a page of

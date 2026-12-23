@@ -4,7 +4,8 @@
 //!
 //! The ONLY module that names `WriteHandle`. One commit holds, in this order of its ops: the clears
 //! of the markers the plan took (ST-3), the rows that arrived already stamped (Replica's
-//! `Taken::carried`), then everything stamped with this act: the log rows and views of the plan's
+//! `Taken::carried`), the short numbers of what the rows put here name, where this machine gives
+//! them (`tick::model_ids`), then everything stamped with this act: the log rows and views of the plan's
 //! signed acts (folded as ONE run with `fold::fold_run`, each act on the state the ones before it
 //! leave), the plan's batch, what a changed Setting key's hook owes, the key of the call (GA-3),
 //! and the receipt (GA-1). It is applied with ONE `apply_proved`; only after it landed does the
@@ -671,9 +672,12 @@ fn land_with_outcomes(
     // Scrub local opening requester_reason whenever a person is erased/removed or an opening ask closes.
     let scrubbed = scrub_opening_reservations(&before, &plan.acts, &batch, &plan.arrived);
     batch = batch.and(scrubbed);
-    // The short numbers of what the rows put here name, made here or arrived: owed where they are given, at tick.
-    let unnumbered = crate::tick::model_ids::owed(gate, &before, &batch, &plan.arrived);
-    batch = batch.and(unnumbered);
+    // The short numbers of what the rows put here name: given in this commit, or owed to the tick where it cannot give
+    // them. They are the Gate's own upkeep and no part of the act's batch: under the machine's name, and with no say in
+    // the stamp's moment below, for every numbering writes the high water again, and which row of the numbers stands is
+    // told by no later stamp (`receive::model_ids`).
+    let numbers =
+        crate::tick::model_ids::given_or_owed(gate, &before, &batch, &plan.arrived, plan.end);
 
     // e. The key of the call.
     if let Some(request) = request {
@@ -734,10 +738,16 @@ fn land_with_outcomes(
         when: stamp_when,
         ..stamp
     };
+    // The moment and the basis of the numbers are the receipt's: by them another copy proves them. They lie before the
+    // act's own rows, for from `stamped_start` on is what the act wrote: its measure is taken over that alone.
+    let who = gate.machine;
+    let numbered = Change::from_batch(numbers, &Stamp { who, ..stamp });
+    ops.extend(numbered.ops);
     let stamped = Change::from_batch(batch, &stamp);
     let stamped_start = ops.len();
     ops.extend(stamped.ops);
     let mut expects = stamped.expects;
+    expects.extend(numbered.expects);
     let text_witness_ops = commit_text_witness_ops(
         &before,
         &gate.tables.kinds,

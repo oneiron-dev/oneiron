@@ -23,10 +23,11 @@ use core_machine::{MachineClass, MachineId, ResidenceLevel};
 use core_memory::index::decode_row_key;
 use core_memory::shapes::KIND_RECORD;
 use core_pack_api::{ActInput, PlaceFrom};
+use core_people::proof::{PURPOSE_CALLER_PROOF, Presented};
 use core_replica::Unit;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Row, RowKey, View};
-use core_secret::Keystore;
+use core_secret::{Keystore, PurposeSigner};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -97,9 +98,30 @@ fn copy_folder(from: &Path, to: &Path) {
     }
 }
 
-/// The Owner calls `verb` on `gate`, and it is done.
-fn call(gate: &mut Gate, verb: Name, args: &impl Serialize, place: Place, ms: u64) -> Vec<u8> {
+/// The Owner's key, which the home keeps, lent to prove him on either machine.
+fn owners_key(home: &Gate) -> PurposeSigner {
+    let key = home.signing_key.unwrap();
+    let lent = home.keystore.signer_for(&key, PURPOSE_CALLER_PROOF);
+    lent.unwrap()
+}
+
+/// The Owner calls `verb` on the home, and it is done.
+fn call(home: &mut Gate, verb: Name, args: &impl Serialize, place: Place, ms: u64) -> Vec<u8> {
+    let owner = owners_key(home);
+    call_by(&owner, home, verb, args, place, ms)
+}
+
+/// The same on either machine, by his key.
+fn call_by(
+    owner: &PurposeSigner,
+    gate: &mut Gate,
+    verb: Name,
+    args: &impl Serialize,
+    place: Place,
+    ms: u64,
+) -> Vec<u8> {
     let call = CallId::of(&[verb.as_str().as_bytes(), &ms.to_le_bytes()]);
+    let challenge = gate.challenge_for(call, at(ms)).message();
     let from = gate.tables.verbs.get(&verb).unwrap().decl.place;
     let input = ActInput {
         place: (from == PlaceFrom::Input).then_some(place),
@@ -110,7 +132,10 @@ fn call(gate: &mut Gate, verb: Name, args: &impl Serialize, place: Place, ms: u6
         call,
         verb,
         input: input.encode(),
-        presented: gate.present_signing_key(call, at(ms)).unwrap(),
+        presented: Presented::Key {
+            key: owner.public(),
+            signature: owner.sign(&challenge),
+        },
         for_whom: None,
         place,
     };
@@ -157,8 +182,14 @@ fn record_of(ms: u64) -> (Vec<u8>, RowKey) {
     (origin, core_rows::memory::record_key(id))
 }
 
-/// A record the Owner keeps at `place`.
+/// A record the Owner keeps at `place` on the home.
 fn keep(home: &mut Gate, place: Place, ms: u64) -> RowKey {
+    let owner = owners_key(home);
+    keep_by(&owner, home, place, ms)
+}
+
+/// The same on either machine, by his key.
+fn keep_by(owner: &PurposeSigner, gate: &mut Gate, place: Place, ms: u64) -> RowKey {
     let (origin, key) = record_of(ms);
     let input = PutRecordInput {
         kind: KIND_RECORD,
@@ -169,7 +200,8 @@ fn keep(home: &mut Gate, place: Place, ms: u64) -> RowKey {
         written_from: Vec::new(),
         origin,
     };
-    call(home, Name::new("memory.put_record"), &input, place, ms);
+    let verb = Name::new("memory.put_record");
+    call_by(owner, gate, verb, &input, place, ms);
     key
 }
 
@@ -266,6 +298,8 @@ struct PutBack {
 /// Records kept, the `n`th at `place(n)`.
 const KEPT: u64 = 8;
 
+/// The records are kept on the peer and handed to the home. A row the home puts itself has its numbers from the commit
+/// that puts it; one that arrives is owed them, and the ticks give them one at a time.
 fn put_back(known: Known, place: fn(u64) -> Place) -> PutBack {
     let folders = Folders(TempDir::new().unwrap());
     let mut home = folders.open(Start::OwnersKey, 1_000);
@@ -276,9 +310,12 @@ fn put_back(known: Known, place: fn(u64) -> Place) -> PutBack {
     if known == Known::ByMarkers {
         rest(&mut home, 1_210, 256);
     }
+    in_step(&mut home, &mut peer, 1_650);
+    let owner = owners_key(&home);
     let kept = (0..KEPT)
-        .map(|n| keep(&mut home, place(n), 1_700 + n))
+        .map(|n| keep_by(&owner, &mut peer, place(n), 1_700 + n))
         .collect();
+    in_step(&mut home, &mut peer, 1_750);
     if known == Known::ByThePass {
         let markers = home.store.markers(&OWED).into_iter();
         let none = CoreCommit::new(&home, OWED, b"an old vault");

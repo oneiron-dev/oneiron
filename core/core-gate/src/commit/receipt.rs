@@ -10,7 +10,7 @@
 
 use crate::kinds::{
     KIND_RECEIPT, KIND_RECEIPT_LINE, KIND_RECEIPT_LINE_HERE, KIND_RECEIPT_OF_ARRIVAL, TABLE_RECEIPT, TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE,
-    TABLE_RECEIPT_OF_ARRIVAL, is_receipt_kind,
+    TABLE_RECEIPT_OF_ARRIVAL, is_receipt_kind, model_numbers,
 };
 use crate::types::{CallId, Receipt, ReceiptEnd, ReceiptId};
 use crate::view::Reader;
@@ -396,6 +396,10 @@ pub fn read_receipt(view: &dyn View, id: &ReceiptId) -> Option<Receipt> {
 /// out by this commit, or not yet arrived), to the act's own actor, the one it acted for and the vault's Owner, and
 /// to no one else. `view` is the Gate's own view of the store; the reader is handed in as a value. A line the reader
 /// is not shown is neither named nor counted.
+///
+/// A commit names the short numbers it gave as it names its other rows (`tick::model_ids`). The two rows of a pair
+/// name the thing, so their lines go to those alone whom the rows' own readers admit. The high water names a prefix
+/// alone and stands at the vault's own place, where few read: its line goes with the line of a token given from it.
 pub fn receipt_as_seen(view: &dyn View, id: &ReceiptId, reader: &Reader) -> Option<Receipt> {
     let mut seen = head(view, id)?;
     let all: Vec<(Row, ReceiptLine)> = lines(view, id).collect();
@@ -413,9 +417,22 @@ pub fn receipt_as_seen(view: &dyn View, id: &ReceiptId, reader: &Reader) -> Opti
             true if view.get(&about).is_some() => core_memory::shown_ignoring_archive(view, &value, &about),
             true => its_own || core_scope::reader::owner_access(&value, &row.place, row.stamp.when),
         };
-        value.admits(&row.place, row.stamp.when, line.read_class.unwrap_or(0)) && held_shown
+        let is_number = model_numbers::tables().contains(&line.key.table);
+        let number_shown = || {
+            let number = view.get(&line.key);
+            number.is_some_and(|row| core_memory::readers_field_admits(view, &value, &row))
+        };
+        value.admits(&row.place, row.stamp.when, line.read_class.unwrap_or(0))
+            && held_shown
+            && (!is_number || number_shown())
     };
-    seen.changed = all.into_iter().filter(|(row, line)| admitted(row, line)).map(|(_, line)| line.key).collect();
+    let (shown, hidden): (Vec<_>, Vec<_>) =
+        all.into_iter().partition(|(row, line)| admitted(row, line));
+    seen.changed = shown.into_iter().map(|(_, line)| line.key).collect();
+    let told = seen.changed.iter().filter_map(model_numbers::high_water_of);
+    let told: BTreeSet<RowKey> = told.collect();
+    let hidden = hidden.into_iter().map(|(_, line)| line.key);
+    seen.changed.extend(hidden.filter(|key| told.contains(key)));
     seen.changed.sort();
     Some(seen)
 }

@@ -580,7 +580,7 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
     for _ in 0..2 {
         let r = run.get_or_insert_with(|| RowRun::start(gate, cx));
         // A short number that is not of the one machine that gives them, or that stands here already.
-        if !model_ids::counts(gate, r, unit, cx.from) {
+        if !model_ids::counts(gate, r, &r.judged, unit, cx.from) {
             report.known += 1;
             return;
         }

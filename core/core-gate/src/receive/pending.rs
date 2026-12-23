@@ -9,6 +9,7 @@
 //! later unit's batch.
 
 use super::handed::HandedValues;
+use super::model_ids::Judged;
 use super::Receiving;
 use crate::Gate;
 use core_base::fingerprint::{Id, Purpose};
@@ -34,6 +35,8 @@ pub(crate) struct RowRun {
     pub(crate) handed: HandedValues,
     /// The large bytes staged for the run's commit, to take back if it does not land.
     pub(crate) staged: Vec<BlobHash>,
+    /// What the run has judged of the receipts that prove the short numbers.
+    pub(super) judged: Judged,
 }
 
 impl RowRun {
@@ -52,6 +55,7 @@ impl RowRun {
             units: Vec::new(),
             handed,
             staged: Vec::new(),
+            judged: Judged::default(),
         }
     }
 

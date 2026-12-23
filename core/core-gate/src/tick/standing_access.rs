@@ -82,10 +82,16 @@ impl Default for Left {
 }
 
 /// True for a change of the feed that is the Gate's own and tells a reader nothing: a row of a
-/// receipt, or an access record that left.
+/// receipt, a row of the short numbers, or an access record that left. (A tick numbers the older rows
+/// after its readers of the feed have read, so with those rows counted as news the next tick would
+/// commit once more, with nothing due.)
 pub(super) fn is_own(change: &FeedEntry) -> bool {
     let record_left = change.deleted && change.key.table == TABLE_OWNER_ACCESS;
-    record_left || is_receipt_kind(&change.kind) || crate::kinds::is_run_measure_kind(&change.kind)
+    let of_the_numbers = super::model_ids::keeps_numbers(&change.key);
+    record_left
+        || of_the_numbers
+        || is_receipt_kind(&change.kind)
+        || crate::kinds::is_run_measure_kind(&change.kind)
 }
 
 /// The moves of the cursors to where their readers looked, for a commit that lands now.

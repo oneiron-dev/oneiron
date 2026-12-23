@@ -11,7 +11,7 @@
 //! erase leaves them as they are and its number stays taken.
 //!
 //! A token is no power: what it resolves to is read under the reader's own scope, as a full id is. The planners
-//! propose a batch and land nothing; the tick lands it and judges who wrote it.
+//! propose a batch and land nothing; `tick::model_ids` says when a machine gives a number, and in which commit.
 
 use crate::Gate;
 use core_base::fingerprint::canonical_bytes;
@@ -230,6 +230,14 @@ pub(crate) fn written_with(key: &RowKey, row: &Row) -> Option<Vec<RowKey>> {
     Some(vec![key.clone(), RowKey::new(LONG, word)])
 }
 
+/// The high water a token was given from, where `key` is that of a row of `gate.model_long`. It names the prefix alone,
+/// so whoever is shown the token knows of it.
+pub(crate) fn high_water_of(key: &RowKey) -> Option<RowKey> {
+    let word = std::str::from_utf8(&key.key).ok()?;
+    let token = Token::read(word).filter(|_| key.table == LONG)?;
+    Some(RowKey::new(NUMBER, token.prefix))
+}
+
 /// True where `row` stands over `held`, both of one key and each written by a machine whose turn it was: the higher
 /// high water, and of two equal ones, as of two pairs, the one that was given first. So a number that was given twice,
 /// by a store that was put back in between, names on every copy what it named first.
@@ -242,8 +250,9 @@ pub(crate) fn outranks(row: &Row, held: &Row) -> bool {
 /// The numbers of one vault, read from the view handed in and from nothing else.
 impl Gate {
     /// The batch that gives the thing `id` the next number of `prefix` (`no`, `tn`), its rows at `place`, the thing's
-    /// own. Empty where it has its number; `None` where the rows in `v` allow none. It is a commit of the tick's own:
-    /// the write that made the thing never expects the high water, which every other write shares.
+    /// own. Empty where it has its number; `None` where the rows in `v` allow none. It expects the high water, which
+    /// every other write shares: so it is the Gate's own, planned on the very rows its commit lands on, and never a part
+    /// of a body's batch, which was made on older ones.
     pub fn number_subject(v: &dyn View, prefix: &str, id: Id, place: Place) -> Option<Batch> {
         plan(v, prefix, Named::Thing(id), place)
     }
