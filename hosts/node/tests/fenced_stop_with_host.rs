@@ -437,6 +437,30 @@ fn setsid_spawn_snippet(heart_name: &str, ready_name: &str) -> String {
     )
 }
 
+fn double_fork_cleared_env_daemon_snippet(heart_name: &str, ready_name: &str) -> String {
+    let body = format!(
+        "trap '' TERM; echo ok > {ready_name}; i=0; while [ \\$i -lt 400 ]; do echo tick >> {heart_name}; sleep 0.05; i=\\$((i + 1)); done"
+    );
+    format!(
+        concat!(
+            "if command -v setsid >/dev/null 2>&1; then ",
+            "( setsid env -i PATH=/usr/local/bin:/usr/bin:/bin /bin/sh -c \"{body}\" </dev/null >{ready_name}.log 2>&1 & exit 0 ); ",
+            "else ",
+            "perl -MPOSIX=setsid -e '",
+            "my $p = fork(); exit 0 if $p; die unless defined $p; ",
+            "setsid(); ",
+            "my $g = fork(); exit 0 if $g; die unless defined $g; ",
+            "open STDIN, \"<\", \"/dev/null\" or close STDIN; ",
+            "open STDOUT, \">\", $ARGV[0]; open STDERR, \">&STDOUT\"; ",
+            "exec \"/usr/bin/env\", \"-i\", \"PATH=/usr/local/bin:/usr/bin:/bin\", \"/bin/sh\", \"-c\", $ARGV[1];",
+            "' {ready_name}.log \"{body}\"; ",
+            "fi",
+        ),
+        body = body,
+        ready_name = ready_name,
+    )
+}
+
 fn job_control_spawn_snippet(heart_name: &str) -> String {
     format!(
         "set -m; (trap '' TERM; i=0; while [ $i -lt 400 ]; do echo tick >> {heart_name}; sleep 0.05; i=$((i + 1)); done) </dev/null >/dev/null 2>&1 &"
@@ -885,4 +909,259 @@ fn sandbox_run_host_fd_eof_kills_guest_and_descendants_without_closing_guest_std
             "oneiron-build-* dirs leaked after --host-fd EOF: {leaked:?}"
         );
     }
+}
+
+#[test]
+fn fenced_double_fork_cleared_env_daemon_is_killed_on_normal_exit_host_kill_and_revoke() {
+    let daemon_and_exit_zero = format!(
+        "{}; while [ ! -f ready ] || [ ! -s heart ]; do sleep 0.02; done; exit 0",
+        double_fork_cleared_env_daemon_snippet("heart", "ready")
+    );
+    let daemon_and_exit_fail = format!(
+        "{}; while [ ! -f ready ] || [ ! -s heart ]; do sleep 0.02; done; exit 7",
+        double_fork_cleared_env_daemon_snippet("heart", "ready")
+    );
+    let daemon_and_sleep = format!(
+        "{}; while [ ! -f ready ]; do sleep 0.02; done; sleep 60",
+        double_fork_cleared_env_daemon_snippet("heart", "ready")
+    );
+
+    if std::env::var_os(ISOLATED_NATIVE_STOP_ENV).is_none() {
+        // 1. Normal exit (`exit 0`): double-fork cleared-env daemon must NOT outlive normal end.
+        {
+            let dir = tempfile::tempdir().expect("workspace tempdir");
+            let scratch = tempfile::tempdir().expect("scratch tempdir");
+            let run_tmp = tempfile::tempdir().expect("isolated temp dir");
+            let heart = dir.path().join("heart");
+            let admit = format!("tmp:{}", scratch.path().display());
+
+            let out = Command::new(HOST_NODE_BIN)
+                .args(["sandbox-run", "--sh", "--admit", &admit])
+                .arg(dir.path())
+                .arg(&daemon_and_exit_zero)
+                .env("TMPDIR", run_tmp.path())
+                .stdin(Stdio::null())
+                .output()
+                .expect("run sandbox-run normal exit");
+            assert!(
+                out.status.success(),
+                "sandbox-run must succeed for exit 0: status={:?} stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let receipt: Value = serde_json::from_slice(&out.stdout).expect("JSON receipt");
+            assert_eq!(receipt["exit"], json!(0), "receipt={receipt}");
+            assert!(
+                heart_len(&heart) > 0,
+                "double-fork daemon must have started before normal exit 0"
+            );
+            assert_heart_stops_growing(&heart, STOP_WITHIN);
+        }
+
+        // 2. Failed exit (`exit 7`): double-fork cleared-env daemon must NOT outlive failed end.
+        {
+            let dir = tempfile::tempdir().expect("workspace tempdir");
+            let scratch = tempfile::tempdir().expect("scratch tempdir");
+            let run_tmp = tempfile::tempdir().expect("isolated temp dir");
+            let heart = dir.path().join("heart");
+            let admit = format!("tmp:{}", scratch.path().display());
+
+            let out = Command::new(HOST_NODE_BIN)
+                .args(["sandbox-run", "--sh", "--admit", &admit])
+                .arg(dir.path())
+                .arg(&daemon_and_exit_fail)
+                .env("TMPDIR", run_tmp.path())
+                .stdin(Stdio::null())
+                .output()
+                .expect("run sandbox-run failed exit");
+            assert!(
+                out.status.success(),
+                "sandbox-run must return JSON receipt for exit 7: status={:?} stderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let receipt: Value = serde_json::from_slice(&out.stdout).expect("JSON receipt");
+            assert_eq!(receipt["exit"], json!(7), "receipt={receipt}");
+            assert!(
+                heart_len(&heart) > 0,
+                "double-fork daemon must have started before failed exit 7"
+            );
+            assert_heart_stops_growing(&heart, STOP_WITHIN);
+        }
+
+        // 3. Stdin-close / killed `sandbox-run` (`SIGKILL` closes fenced `sandbox-guest` stdin):
+        // double-fork cleared-env daemon must be killed promptly.
+        {
+            let dir = tempfile::tempdir().expect("workspace tempdir");
+            let scratch = tempfile::tempdir().expect("scratch tempdir");
+            let run_tmp = tempfile::tempdir().expect("isolated temp dir");
+            let heart = dir.path().join("heart");
+            let admit = format!("tmp:{}", scratch.path().display());
+
+            let child = Command::new(HOST_NODE_BIN)
+                .args(["sandbox-run", "--sh", "--admit", &admit])
+                .arg(dir.path())
+                .arg(&daemon_and_sleep)
+                .env("TMPDIR", run_tmp.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0)
+                .spawn()
+                .expect("spawn sandbox-run for SIGKILL");
+            let mut guard = ChildGroupGuard::new(child);
+
+            wait_heart_grows(&heart);
+            signal_pid(guard.id(), libc::SIGKILL);
+
+            let status = guard
+                .wait_within(STOP_WITHIN)
+                .expect("sandbox-run must reap after SIGKILL");
+            assert!(!status.success(), "SIGKILLed sandbox-run must not succeed");
+            assert_heart_stops_growing(&heart, STOP_WITHIN);
+        }
+
+        // 4. Host-kill (`--host-fd` EOF): double-fork cleared-env daemon must be killed promptly.
+        {
+            const HOST_WATCH_FD: libc::c_int = 42;
+            let dir = tempfile::tempdir().expect("workspace tempdir");
+            let scratch = tempfile::tempdir().expect("scratch tempdir");
+            let run_tmp = tempfile::tempdir().expect("isolated temp dir");
+            let heart = dir.path().join("heart");
+            let admit = format!("tmp:{}", scratch.path().display());
+            let (host_rd, host_wr) = make_cloexec_pipe();
+
+            let mut command = Command::new(HOST_NODE_BIN);
+            command
+                .args([
+                    "sandbox-run",
+                    "--sh",
+                    "--admit",
+                    &admit,
+                    "--host-fd",
+                    &HOST_WATCH_FD.to_string(),
+                ])
+                .arg(dir.path())
+                .arg(&daemon_and_sleep)
+                .env("TMPDIR", run_tmp.path())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .process_group(0);
+            attach_inherited_fd(&mut command, host_rd.as_raw_fd(), HOST_WATCH_FD);
+            let child = command.spawn().expect("spawn sandbox-run with --host-fd");
+            drop(host_rd);
+            let mut guard = ChildGroupGuard::new(child);
+
+            wait_heart_grows(&heart);
+            drop(host_wr);
+
+            let status = guard
+                .wait_within(STOP_WITHIN)
+                .expect("sandbox-run must exit promptly on --host-fd EOF");
+            assert!(
+                !status.success(),
+                "sandbox-run must not exit 0 after --host-fd EOF: {status:?}"
+            );
+            assert_heart_stops_growing(&heart, STOP_WITHIN);
+            let leaked = build_copy_dirs(run_tmp.path());
+            assert!(
+                leaked.is_empty(),
+                "oneiron-build-* dirs leaked after --host-fd EOF: {leaked:?}"
+            );
+        }
+    }
+
+    // 5. Revoked stop (`ProcessPort::with_native_stop`): double-fork cleared-env daemon must be
+    // killed promptly when the grant is revoked.
+    if std::env::var_os("ONEIRON_PROGRAM").as_deref() != Some(OsStr::new(HOST_NODE_BIN))
+        || std::env::var_os(ISOLATED_NATIVE_STOP_ENV).is_none()
+    {
+        let run_tmp = tempfile::tempdir().expect("isolated temp dir for native_stop");
+        let module = module_path!()
+            .split_once("::")
+            .map_or(String::new(), |(_, path)| format!("{path}::"));
+        let out = Command::new(std::env::current_exe().expect("current test exe"))
+            .args([
+                "--exact",
+                &format!(
+                    "{module}fenced_double_fork_cleared_env_daemon_is_killed_on_normal_exit_host_kill_and_revoke"
+                ),
+                "--nocapture",
+            ])
+            .env("ONEIRON_PROGRAM", HOST_NODE_BIN)
+            .env("TMPDIR", run_tmp.path())
+            .env(ISOLATED_NATIVE_STOP_ENV, "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("re-exec test with ONEIRON_PROGRAM");
+        assert!(
+            out.status.success(),
+            "native_stop double-fork daemon revoke failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("workspace tempdir");
+    let heart = dir.path().join("heart");
+    let act = Id::of(
+        Purpose::new("test.fenced_stop_with_host.double_fork_native_stop"),
+        &[b"act"],
+    );
+    let payload = json!({
+        "worktree": dir.path(),
+        "command": daemon_and_sleep,
+        "env": [],
+        "keep": 20,
+        "tree": false,
+        "owners": false,
+        "fenced": true,
+    });
+    let wire = WireRequest {
+        act,
+        number: 0,
+        destination: "@this-machine".into(),
+        method: "POST".into(),
+        path: "/program/run".into(),
+        query: vec![],
+        headers: vec![],
+        header: None,
+        payload: payload.to_string().into_bytes(),
+        is_look_up: false,
+        within_ms: None,
+    };
+    let bytes = postcard::to_allocvec(&wire).expect("encode wire request");
+
+    let revoked = Arc::new(AtomicBool::new(false));
+    let revoked_read = Arc::clone(&revoked);
+    let far = Instant::now() + Duration::from_secs(30);
+    let port = ProcessPort::default().with_native_stop(act, &bytes, far, move || {
+        (!revoked_read.load(Ordering::SeqCst)).then_some(far)
+    });
+
+    thread::scope(|scope| {
+        let run = scope.spawn(|| port.send(act, &bytes));
+        wait_heart_grows(&heart);
+        let revoked_at = Instant::now();
+        revoked.store(true, Ordering::SeqCst);
+        let outcome = run.join().expect("native_stop send thread");
+        let took = revoked_at.elapsed();
+        assert!(
+            took < Duration::from_secs(5),
+            "native_stop revoke took too long: {took:?} ({outcome:?})"
+        );
+        if let SendOutcome::Sent { answer } = &outcome {
+            let far_answer = FarAnswer::read(answer).expect("decode FarAnswer");
+            let body: Value = serde_json::from_slice(&far_answer.body).expect("JSON body");
+            assert_ne!(
+                body["exit"],
+                json!(0),
+                "revoked fenced run must not succeed: {body}"
+            );
+        }
+    });
+
+    assert_heart_stops_growing(&heart, STOP_WITHIN);
 }

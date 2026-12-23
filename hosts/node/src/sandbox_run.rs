@@ -77,7 +77,15 @@ const FRAME_BYTES: u32 = 1 << 16;
 /// The bounds of the run: ten minutes for the command, a receipt of 64 KiB, 4 GiB of address space in each process
 /// and 64 processes and threads at once.
 fn budget() -> ChildBudget {
-    ChildBudget { step: Duration::from_secs(600), answer_bytes: 1 << 16, frame_bytes: FRAME_BYTES, memory_bytes: 4 << 30, processes: 64, descriptors: 256, setting: RUN_BUDGET }
+    ChildBudget {
+        step: Duration::from_secs(600),
+        answer_bytes: 1 << 16,
+        frame_bytes: FRAME_BYTES,
+        memory_bytes: 4 << 30,
+        processes: 64,
+        descriptors: 256,
+        setting: RUN_BUDGET,
+    }
 }
 
 /// The system's readable folders, each once (a link such as `/lib` to `/usr/lib` is no folder of its own).
@@ -95,7 +103,9 @@ pub(crate) fn readable() -> Vec<PathBuf> {
     const FOLDERS: &[&str] = &READABLE;
     let mut roots: Vec<PathBuf> = Vec::new();
     for folder in FOLDERS {
-        let Ok(real) = std::fs::canonicalize(folder) else { continue };
+        let Ok(real) = std::fs::canonicalize(folder) else {
+            continue;
+        };
         if !roots.iter().any(|root| real.starts_with(root)) {
             roots.push(real);
         }
@@ -104,7 +114,10 @@ pub(crate) fn readable() -> Vec<PathBuf> {
 }
 
 fn refused(refusal: &Refusal) -> ExitCode {
-    println!("{}", json!({"refused": refusal.word.as_str(), "why": refusal.why}));
+    println!(
+        "{}",
+        json!({"refused": refusal.word.as_str(), "why": refusal.why})
+    );
     eprintln!("{}: {}", refusal.word, refusal.why);
     ExitCode::from(3)
 }
@@ -112,7 +125,11 @@ fn refused(refusal: &Refusal) -> ExitCode {
 /// The bounds of a command line of the shell mode: the run's own, with no deadline of its own (a done command takes
 /// what it takes; a day is the bound of the step) and room for its kept lines.
 fn shell_budget() -> ChildBudget {
-    ChildBudget { step: Duration::from_secs(24 * 3600), answer_bytes: 1 << 20, ..budget() }
+    ChildBudget {
+        step: Duration::from_secs(24 * 3600),
+        answer_bytes: 1 << 20,
+        ..budget()
+    }
 }
 
 /// The longest kept line of the shell mode, in characters.
@@ -155,7 +172,9 @@ impl Carriage {
                 Some(("door", at)) if at.starts_with('/') => carry.doors.push(PathBuf::from(at)),
                 Some(("key", at)) if at.starts_with('/') => carry.keys.push(PathBuf::from(at)),
                 Some(("tool", at)) if at.starts_with('/') => carry.tools.push(PathBuf::from(at)),
-                Some(("tmp", at)) if at.starts_with('/') && carry.scratch.is_none() => carry.scratch = Some(PathBuf::from(at)),
+                Some(("tmp", at)) if at.starts_with('/') && carry.scratch.is_none() => {
+                    carry.scratch = Some(PathBuf::from(at))
+                }
                 _ => return None,
             }
         }
@@ -163,7 +182,11 @@ impl Carriage {
     }
 
     pub fn is_empty(&self) -> bool {
-        !self.git && self.doors.is_empty() && self.keys.is_empty() && self.tools.is_empty() && self.scratch.is_none()
+        !self.git
+            && self.doors.is_empty()
+            && self.keys.is_empty()
+            && self.tools.is_empty()
+            && self.scratch.is_none()
     }
 }
 
@@ -171,7 +194,12 @@ impl Carriage {
 /// written, its name for the receipt); none when the run's folder is no git tree or its git folder lies inside it.
 fn git_folder(run: &Path) -> Option<(PathBuf, Vec<PathBuf>, String)> {
     let output = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])
+        .args([
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-dir",
+            "--git-common-dir",
+        ])
         .current_dir(run)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -188,7 +216,12 @@ fn git_folder(run: &Path) -> Option<(PathBuf, Vec<PathBuf>, String)> {
     // its hooks) is read alone. A tree whose own entry is the git folder itself (a repository's own tree) writes it.
     let mut writes = vec![own.clone()];
     if own != common {
-        writes.extend(["objects", "refs", "logs"].iter().map(|part| common.join(part)).filter(|p| p.is_dir()));
+        writes.extend(
+            ["objects", "refs", "logs"]
+                .iter()
+                .map(|part| common.join(part))
+                .filter(|p| p.is_dir()),
+        );
     }
     let name = format!("git:{}", common.display());
     Some((common, writes, name))
@@ -212,10 +245,16 @@ impl Admitted {
         let mut set = Admitted::default();
         for word in text.split_whitespace() {
             match word.split_once(':') {
-                Some(("read", folder)) if folder.starts_with('/') => set.reads.push(PathBuf::from(folder)),
-                Some(("write", folder)) if folder.starts_with('/') => set.writes.push(PathBuf::from(folder)),
+                Some(("read", folder)) if folder.starts_with('/') => {
+                    set.reads.push(PathBuf::from(folder))
+                }
+                Some(("write", folder)) if folder.starts_with('/') => {
+                    set.writes.push(PathBuf::from(folder))
+                }
                 Some(("sockets", "local")) => set.sockets = true,
-                Some(("tmp", folder)) if folder.starts_with('/') && set.tmp.is_none() => set.tmp = Some(PathBuf::from(folder)),
+                Some(("tmp", folder)) if folder.starts_with('/') && set.tmp.is_none() => {
+                    set.tmp = Some(PathBuf::from(folder))
+                }
                 _ => return None,
             }
         }
@@ -231,13 +270,23 @@ impl Admitted {
         let reads = self.reads.iter().map(|f| format!("read:{}", f.display()));
         let writes = self.writes.iter().map(|f| format!("write:{}", f.display()));
         let tmp = self.tmp.iter().map(|f| format!("tmp:{}", f.display()));
-        reads.chain(writes).chain(tmp).chain(self.sockets.then(|| "sockets:local".to_string())).collect::<Vec<_>>().join(" ")
+        reads
+            .chain(writes)
+            .chain(tmp)
+            .chain(self.sockets.then(|| "sockets:local".to_string()))
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
 /// The budget of a run the Owner widened: a build's (a compiler's threads, its address space and its files).
 fn admitted_budget() -> ChildBudget {
-    ChildBudget { memory_bytes: 64 << 30, processes: 1024, descriptors: 4096, ..shell_budget() }
+    ChildBudget {
+        memory_bytes: 64 << 30,
+        processes: 1024,
+        descriptors: 4096,
+        ..shell_budget()
+    }
 }
 
 fn parse_host_fd_arg(value: &str) -> Option<libc::c_int> {
@@ -286,7 +335,13 @@ fn shell_args<'a>(rest: &'a [&'a str], initial_host_fd: Option<libc::c_int>) -> 
                 shell.run = run;
                 shell.line = line;
                 shell.pairs = pairs;
-                return pairs.iter().all(|p| p.split_once('=').is_some_and(|(name, _)| !name.is_empty() && !name.contains('\0'))).then_some(shell);
+                return pairs
+                    .iter()
+                    .all(|p| {
+                        p.split_once('=')
+                            .is_some_and(|(name, _)| !name.is_empty() && !name.contains('\0'))
+                    })
+                    .then_some(shell);
             }
             _ => return None,
         }
@@ -314,7 +369,13 @@ pub struct ShellReceipt {
 /// Runs one command line with `sh -c` behind the Landlock fence with `run` as the run's folder, in the pairs given;
 /// refused [`crate::child::FENCE_NOT_PROVED`] where the fence is not proved here: never run bare.
 /// With an admitted set ([`Admitted`]), the fence is widened by it, as the Owner set it.
-pub fn fenced_shell(run: &Path, line: &str, pairs: &[&str], keep: usize, admit: &Admitted) -> Result<ShellReceipt, Refusal> {
+pub fn fenced_shell(
+    run: &Path,
+    line: &str,
+    pairs: &[&str],
+    keep: usize,
+    admit: &Admitted,
+) -> Result<ShellReceipt, Refusal> {
     fenced_shell_carrying(run, line, pairs, keep, admit, &Carriage::default())
 }
 
@@ -458,7 +519,35 @@ mod kill_guard {
         pgid: i32,
     }
 
-    /// Pure tracked descendant set (PIDs with recorded start times, plus external descendant PGIDs).
+    /// Proof that a process observation came from an explicit verified discovery path rather than
+    /// a blind re-check of a previously tracked PID or stale PGID.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum VerifiedDiscovery {
+        /// Direct child of `boundary.self_pid` (`info.ppid == self_pid`).
+        DirectChildOfSelf,
+        /// Direct child of a currently verified live tracked parent (`info.ppid == parent_pid`).
+        ChildOfVerifiedParent,
+        /// Member of a process group backed by at least one currently verified live tracked member.
+        MemberOfVerifiedLivePgid,
+        /// Live peer inside a confirmed `EPERM`-isolated Seatbelt sandbox (`kill(getppid(), 0)`
+        /// failed with `EPERM`, `kill(pid, 0) == 0`, and `uid == my_euid`).
+        #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+        SameSandboxPeer,
+        /// Live process carrying this run's 128-bit random `ONEIRON_SANDBOX_RUN_TOKEN` env var.
+        #[cfg(target_os = "macos")]
+        RunToken,
+    }
+
+    /// Result of re-verifying every tracked PID against live process state and pruning dead or
+    /// reused PIDs and unbacked PGIDs.
+    #[derive(Debug)]
+    pub(crate) struct VerifiedTrackedSnapshot {
+        pub live_pids: Vec<i32>,
+        pub live_pgids: BTreeSet<i32>,
+        pub dropped_pids: BTreeSet<i32>,
+    }
+
+    /// Pure tracked descendant set (PIDs with recorded start times, plus verified live descendant PGIDs).
     #[derive(Debug)]
     pub(crate) struct DescendantState {
         boundary: KillBoundary,
@@ -479,18 +568,60 @@ mod kill_guard {
             self.boundary
         }
 
-        /// Records a discovered descendant if allowed by [`KillBoundary`] and `start >= run_start`.
-        /// Returns `true` if this PID incarnation was newly recorded.
+        /// Records a newly discovered descendant if allowed by [`KillBoundary`] and
+        /// `start >= run_start`.
+        ///
+        /// NEVER silently overwrites an existing tracked PID with a DIFFERENT `start` time (which
+        /// would adopt an unrelated owner process that reused an exited descendant's PID). Only
+        /// [`Self::observe_verified`] may record a new incarnation for a PID that was previously
+        /// tracked.
+        #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
         pub(crate) fn observe(&mut self, info: ObservedProc) -> bool {
             if !self.boundary.is_pid_allowed(info.pid) || info.start < self.boundary.run_start {
                 return false;
             }
-            if self.boundary.is_pgid_allowed(info.pgid) {
-                self.pgids.insert(info.pgid);
+            match self.tracked.get_mut(&info.pid) {
+                Some(existing) if existing.start == info.start => {
+                    existing.pgid = info.pgid;
+                    if !info.zombie && self.boundary.is_pgid_allowed(info.pgid) {
+                        self.pgids.insert(info.pgid);
+                    }
+                    false
+                }
+                Some(_) => false,
+                None => {
+                    self.tracked.insert(
+                        info.pid,
+                        TrackedEntry {
+                            start: info.start,
+                            pgid: info.pgid,
+                        },
+                    );
+                    if !info.zombie && self.boundary.is_pgid_allowed(info.pgid) {
+                        self.pgids.insert(info.pgid);
+                    }
+                    true
+                }
+            }
+        }
+
+        /// Records a descendant from an explicit [`VerifiedDiscovery`] path (e.g., child of a
+        /// verified live parent or `kill(pid, 0) == 0` peer under confirmed `EPERM` isolation).
+        /// Returns `true` if this PID incarnation was newly recorded.
+        pub(crate) fn observe_verified(
+            &mut self,
+            info: ObservedProc,
+            _proof: VerifiedDiscovery,
+        ) -> bool {
+            if !self.boundary.is_pid_allowed(info.pid) || info.start < self.boundary.run_start {
+                return false;
             }
             match self.tracked.get_mut(&info.pid) {
                 Some(existing) if existing.start == info.start => {
                     existing.pgid = info.pgid;
+                    if !info.zombie && self.boundary.is_pgid_allowed(info.pgid) {
+                        self.pgids.insert(info.pgid);
+                    }
                     false
                 }
                 _ => {
@@ -501,27 +632,73 @@ mod kill_guard {
                             pgid: info.pgid,
                         },
                     );
+                    if !info.zombie && self.boundary.is_pgid_allowed(info.pgid) {
+                        self.pgids.insert(info.pgid);
+                    }
                     true
                 }
             }
         }
 
-        #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-        pub(crate) fn observe_pgid(&mut self, pgid: i32) {
-            if self.boundary.is_pgid_allowed(pgid) {
-                self.pgids.insert(pgid);
+        /// Re-checks every currently tracked PID against `query_proc`:
+        /// - If the process is gone (`None`), has a different `start` time (PID reuse), or has
+        ///   `start < run_start`, drops it from `self.tracked` and records it in `dropped_pids`.
+        /// - Updates `pgid` for verified entries and prunes `self.pgids` to ONLY those PGIDs that
+        ///   currently have at least one verified live (`!zombie`) tracked member.
+        pub(crate) fn prune_and_verify_tracked(
+            &mut self,
+            query_proc: &impl Fn(i32) -> Option<ObservedProc>,
+        ) -> VerifiedTrackedSnapshot {
+            let mut live_pids = Vec::new();
+            let mut live_pgids = BTreeSet::new();
+            let mut dropped_pids = BTreeSet::new();
+            let mut to_remove = Vec::new();
+
+            for (&pid, entry) in &mut self.tracked {
+                match query_proc(pid) {
+                    Some(info)
+                        if info.start == entry.start && info.start >= self.boundary.run_start =>
+                    {
+                        entry.pgid = info.pgid;
+                        if !info.zombie {
+                            live_pids.push(pid);
+                            if self.boundary.is_pgid_allowed(info.pgid) {
+                                live_pgids.insert(info.pgid);
+                            }
+                        }
+                    }
+                    _ => {
+                        to_remove.push(pid);
+                        dropped_pids.insert(pid);
+                    }
+                }
+            }
+            for pid in to_remove {
+                self.tracked.remove(&pid);
+            }
+            self.pgids = live_pgids.clone();
+            VerifiedTrackedSnapshot {
+                live_pids,
+                live_pgids,
+                dropped_pids,
             }
         }
 
-        #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
         pub(crate) fn contains_pid(&self, pid: i32) -> bool {
             self.tracked.contains_key(&pid)
+        }
+
+        pub(crate) fn matches_tracked(&self, pid: i32, start: ProcStartTime) -> bool {
+            self.tracked
+                .get(&pid)
+                .is_some_and(|entry| entry.start == start)
         }
 
         pub(crate) fn tracked_pids(&self) -> Vec<i32> {
             self.tracked.keys().copied().collect()
         }
 
+        #[cfg_attr(not(test), allow(dead_code))]
         pub(crate) fn tracked_pgids(&self) -> Vec<i32> {
             self.pgids.iter().copied().collect()
         }
@@ -530,7 +707,8 @@ mod kill_guard {
         /// deduplicated, ordered list of [`SafeKillTarget`]s (PGIDs first, then individual PIDs).
         ///
         /// Guards against PID reuse (`live.start != entry.start` or `live.start < run_start`) and
-        /// PGID reuse (never signals `-pgid` if any member is protected or older than `run_start`).
+        /// PGID reuse (only retains/inspects PGIDs with at least one verified live tracked member,
+        /// and never signals `-pgid` if any member is protected, reused, or older than `run_start`).
         pub(crate) fn plan_targets(
             &mut self,
             query_proc: impl Fn(i32) -> Option<ObservedProc>,
@@ -540,7 +718,6 @@ mod kill_guard {
             let mut live_pgids_from_pids = BTreeSet::new();
             let mut dead_or_reused = Vec::new();
             let mut reused_pids = BTreeSet::new();
-            let mut newly_seen_pgids = Vec::new();
 
             for (&pid, entry) in &mut self.tracked {
                 let Some(live) = query_proc(pid) else {
@@ -553,9 +730,6 @@ mod kill_guard {
                     continue;
                 }
                 entry.pgid = live.pgid;
-                if self.boundary.is_pgid_allowed(live.pgid) {
-                    newly_seen_pgids.push(live.pgid);
-                }
                 if !live.zombie {
                     if self.boundary.is_pgid_allowed(live.pgid) {
                         live_pgids_from_pids.insert(live.pgid);
@@ -568,9 +742,9 @@ mod kill_guard {
             for pid in dead_or_reused {
                 self.tracked.remove(&pid);
             }
-            for pgid in newly_seen_pgids {
-                self.pgids.insert(pgid);
-            }
+            // Drop any PGID with no currently verified live tracked member so a reused PGID is
+            // never inspected, adopted, or targeted.
+            self.pgids = live_pgids_from_pids;
 
             let mut drop_pgids = Vec::new();
             let mut discovered_members = Vec::new();
@@ -587,9 +761,14 @@ mod kill_guard {
                 match query_pgrp_members(pgid) {
                     Some(members) => {
                         if members.is_empty() {
-                            if !live_pgids_from_pids.contains(&pgid) {
-                                drop_pgids.push(pgid);
-                            }
+                            drop_pgids.push(pgid);
+                            continue;
+                        }
+                        let has_verified_live_member = members.iter().any(|m| {
+                            !m.zombie && m.pgid == pgid && self.matches_tracked(m.pid, m.start)
+                        });
+                        if !has_verified_live_member {
+                            drop_pgids.push(pgid);
                             continue;
                         }
                         let all_safe = members.iter().all(|m| {
@@ -616,9 +795,7 @@ mod kill_guard {
                         }
                     }
                     None => {
-                        if live_pgids_from_pids.contains(&pgid) {
-                            targets.insert(pgid_target);
-                        }
+                        targets.insert(pgid_target);
                     }
                 }
             }
@@ -626,7 +803,7 @@ mod kill_guard {
                 self.pgids.remove(&pgid);
             }
             for member in discovered_members {
-                let _ = self.observe(member);
+                let _ = self.observe_verified(member, VerifiedDiscovery::MemberOfVerifiedLivePgid);
             }
 
             targets.into_iter().collect()
@@ -634,6 +811,7 @@ mod kill_guard {
     }
 }
 
+use kill_guard::VerifiedDiscovery;
 pub(crate) use kill_guard::{
     DescendantState, KillBoundary, ObservedProc, ProcStartTime, SafeKillTarget, send_safe_target,
 };
@@ -860,59 +1038,255 @@ pub(crate) fn macos_query_pgrp_members(pgid: i32) -> Option<Vec<ObservedProc>> {
     Some(members)
 }
 
-/// Walks the macOS descendant tree from `roots`, all currently-tracked PIDs, and all tracked
-/// PGIDs, recording newly discovered descendants and returning their PIDs.
-#[cfg(target_os = "macos")]
-pub(crate) fn macos_walk_descendants(roots: &[i32], state: &mut DescendantState) -> Vec<i32> {
-    let mut queue: Vec<i32> = roots.iter().copied().filter(|&p| p > 1).collect();
-    queue.extend(state.tracked_pids());
-    for pgid in state.tracked_pgids() {
-        if let Some(members) = macos_list_pgrp_pids(pgid) {
-            for pid in members {
-                if let Some(info) = query_proc_macos(pid) {
-                    if state.observe(info) {
-                        queue.push(pid);
-                    }
-                }
-            }
-        }
-    }
-    let mut visited = BTreeSet::new();
-    let mut newly_found = Vec::new();
-    while let Some(pid) = queue.pop() {
-        if !visited.insert(pid) {
+fn seed_verified_roots(
+    roots: &[i32],
+    state: &mut DescendantState,
+    dropped_pids: &BTreeSet<i32>,
+    query_proc: &impl Fn(i32) -> Option<ObservedProc>,
+    queue: &mut Vec<i32>,
+    mut pgid_queue: Option<&mut Vec<i32>>,
+    newly_found: &mut Vec<i32>,
+) {
+    let boundary = state.boundary();
+    for &root in roots {
+        if root <= 0 {
             continue;
         }
-        if let Some(info) = query_proc_macos(pid) {
-            if state.observe(info) {
-                newly_found.push(pid);
-            }
+        if root == boundary.self_pid {
+            queue.push(root);
+            continue;
         }
-        if let Some(children) = macos_list_child_pids(pid) {
-            for child in children {
-                if let Some(info) = query_proc_macos(child) {
-                    if state.observe(info) {
-                        newly_found.push(child);
-                    }
-                    queue.push(child);
-                }
+        if root == 1 || dropped_pids.contains(&root) || state.contains_pid(root) {
+            continue;
+        }
+        let Some(info) = query_proc(root) else {
+            continue;
+        };
+        if info.pid != root
+            || info.ppid != boundary.self_pid
+            || info.zombie
+            || !boundary.is_pid_allowed(root)
+            || info.start < boundary.run_start
+        {
+            continue;
+        }
+        if state.observe_verified(info, VerifiedDiscovery::DirectChildOfSelf) {
+            newly_found.push(root);
+        }
+        if let Some(pgids) = pgid_queue.as_deref_mut()
+            && boundary.is_pgid_allowed(info.pgid)
+        {
+            pgids.push(info.pgid);
+        }
+        queue.push(root);
+    }
+}
+
+fn expand_verified_children(
+    pid: i32,
+    children: Vec<i32>,
+    state: &mut DescendantState,
+    query_proc: &impl Fn(i32) -> Option<ObservedProc>,
+    queue: &mut Vec<i32>,
+    mut pgid_queue: Option<&mut Vec<i32>>,
+    newly_found: &mut Vec<i32>,
+) {
+    let boundary = state.boundary();
+    for child in children {
+        if !boundary.is_pid_allowed(child) {
+            continue;
+        }
+        let Some(info) = query_proc(child) else {
+            continue;
+        };
+        if info.pid != child || info.ppid != pid || info.start < boundary.run_start {
+            continue;
+        }
+        if state.observe_verified(info, VerifiedDiscovery::ChildOfVerifiedParent) {
+            newly_found.push(child);
+        }
+        if !info.zombie {
+            if let Some(pgids) = pgid_queue.as_deref_mut()
+                && boundary.is_pgid_allowed(info.pgid)
+            {
+                pgids.push(info.pgid);
             }
+            queue.push(child);
         }
     }
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn expand_verified_pgid(
+    pgid: i32,
+    members: Vec<i32>,
+    state: &mut DescendantState,
+    query_proc: &impl Fn(i32) -> Option<ObservedProc>,
+    queue: &mut Vec<i32>,
+    newly_found: &mut Vec<i32>,
+) {
+    let boundary = state.boundary();
+    let mut queried = Vec::with_capacity(members.len());
+    let mut has_verified_live_member = false;
+    for member_pid in members {
+        if !boundary.is_pid_allowed(member_pid) {
+            continue;
+        }
+        let Some(info) = query_proc(member_pid) else {
+            continue;
+        };
+        if info.pid != member_pid || info.pgid != pgid || info.start < boundary.run_start {
+            continue;
+        }
+        if !info.zombie && state.matches_tracked(info.pid, info.start) {
+            has_verified_live_member = true;
+        }
+        queried.push(info);
+    }
+    if !has_verified_live_member {
+        return;
+    }
+    for info in queried {
+        if state.observe_verified(info, VerifiedDiscovery::MemberOfVerifiedLivePgid) {
+            newly_found.push(info.pid);
+        }
+        if !info.zombie {
+            queue.push(info.pid);
+        }
+    }
+}
+
+/// Pure, mock-testable descendant tree walk shared between macOS production walks and unit tests.
+///
+/// 1. Re-verifies every previously tracked PID against its recorded `start` time: any exited or
+///    reused PID is dropped immediately without calling `observe` or walking its children.
+/// 2. Prunes tracked PGIDs to ONLY those backed by at least one currently verified live tracked
+///    member so a reused PGID is never inspected, adopted, or targeted.
+/// 3. Walks children of verified live processes (`info.ppid == parent_pid`) and members of verified
+///    live PGIDs (`info.pgid == pgid`), recording newly discovered descendants via
+///    [`DescendantState::observe_verified`].
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn walk_descendants_with(
+    roots: &[i32],
+    state: &mut DescendantState,
+    query_proc: impl Fn(i32) -> Option<ObservedProc>,
+    list_children: impl Fn(i32) -> Option<Vec<i32>>,
+    list_pgrp_pids: impl Fn(i32) -> Option<Vec<i32>>,
+) -> Vec<i32> {
+    let boundary = state.boundary();
+    let snapshot = state.prune_and_verify_tracked(&query_proc);
+    let mut queue: Vec<i32> = snapshot.live_pids;
+    let mut pgid_queue: Vec<i32> = snapshot.live_pgids.into_iter().collect();
+    let mut newly_found = Vec::new();
+    seed_verified_roots(
+        roots,
+        state,
+        &snapshot.dropped_pids,
+        &query_proc,
+        &mut queue,
+        Some(&mut pgid_queue),
+        &mut newly_found,
+    );
+
+    let mut visited_pids = BTreeSet::new();
+    let mut visited_pgids = BTreeSet::new();
+    loop {
+        if let Some(pid) = queue.pop() {
+            if visited_pids.insert(pid)
+                && let Some(children) = list_children(pid)
+            {
+                expand_verified_children(
+                    pid,
+                    children,
+                    state,
+                    &query_proc,
+                    &mut queue,
+                    Some(&mut pgid_queue),
+                    &mut newly_found,
+                );
+            }
+        } else if let Some(pgid) = pgid_queue.pop() {
+            if visited_pgids.insert(pgid)
+                && boundary.is_pgid_allowed(pgid)
+                && let Some(members) = list_pgrp_pids(pgid)
+            {
+                expand_verified_pgid(
+                    pgid,
+                    members,
+                    state,
+                    &query_proc,
+                    &mut queue,
+                    &mut newly_found,
+                );
+            }
+        } else {
+            break;
+        }
+    }
+
     newly_found
 }
 
+/// Walks the macOS descendant tree from `roots`, all verified live tracked PIDs, and all verified
+/// live tracked PGIDs, dropping dead/reused entries first and returning newly discovered PIDs.
 #[cfg(target_os = "macos")]
-fn macos_probe_same_sandbox_isolated(self_pid: i32) -> bool {
-    #[allow(unsafe_code)]
-    // SAFETY: `getppid` takes no pointers.
-    let ppid = unsafe { libc::getppid() };
-    ppid > 1 && query_proc_macos(ppid).is_none() && query_proc_macos(self_pid).is_some()
+pub(crate) fn macos_walk_descendants(roots: &[i32], state: &mut DescendantState) -> Vec<i32> {
+    walk_descendants_with(
+        roots,
+        state,
+        query_proc_macos,
+        macos_list_child_pids,
+        macos_list_pgrp_pids,
+    )
+}
+
+/// Returns `true` ONLY when `ppid > 1` and `kill(ppid, 0)` failed specifically with `EPERM`,
+/// proving the Seatbelt `(allow signal (target same-sandbox))` boundary blocks signaling our
+/// outside parent while permitting signal-0 probes to same-sandbox peers.
+///
+/// NEVER returns `true` for `0` (signalable parent outside a fence) or `ESRCH` (parent exited).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn is_signal_zero_eperm_isolated(ppid: i32, kill_rc: libc::c_int, errno: Option<i32>) -> bool {
+    ppid > 1 && kill_rc == -1 && errno == Some(libc::EPERM)
 }
 
 #[cfg(target_os = "macos")]
-fn macos_scan_same_sandbox(state: &mut DescendantState, my_euid: libc::uid_t) -> Vec<i32> {
-    let Some(all) = macos_list_all_pids() else {
+fn macos_probe_same_sandbox_isolated() -> bool {
+    #[allow(unsafe_code)]
+    // SAFETY: `getppid` takes no pointers; `kill(ppid, 0)` probes signal permission without
+    // delivering a signal.
+    let (ppid, rc, err) = unsafe {
+        let ppid = libc::getppid();
+        if ppid <= 1 {
+            return false;
+        }
+        let rc = libc::kill(ppid as libc::pid_t, 0);
+        let err = (rc == -1)
+            .then(|| std::io::Error::last_os_error().raw_os_error())
+            .flatten();
+        (ppid, rc, err)
+    };
+    is_signal_zero_eperm_isolated(ppid, rc, err)
+}
+
+/// Scans for live peers inside a confirmed `EPERM`-isolated Seatbelt sandbox.
+///
+/// Requires `same_sandbox_isolated == true`, boundary allowance, `can_signal_zero(pid) == true`
+/// (strictly `kill(pid, 0) == 0`, NEVER `EPERM` or `ESRCH`), `uid == my_euid`, `!info.zombie`, and
+/// `info.start >= run_start`.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn scan_same_sandbox_with(
+    state: &mut DescendantState,
+    same_sandbox_isolated: bool,
+    my_euid: u32,
+    list_all_pids: impl Fn() -> Option<Vec<i32>>,
+    query_proc_with_uid: impl Fn(i32) -> Option<(ObservedProc, u32)>,
+    can_signal_zero: impl Fn(i32) -> bool,
+) -> Vec<i32> {
+    if !same_sandbox_isolated {
+        return Vec::new();
+    }
+    let Some(all) = list_all_pids() else {
         return Vec::new();
     };
     let mut newly_found = Vec::new();
@@ -920,13 +1294,46 @@ fn macos_scan_same_sandbox(state: &mut DescendantState, my_euid: libc::uid_t) ->
         if !state.boundary().is_pid_allowed(pid) {
             continue;
         }
-        if let Some((info, uid)) = query_proc_macos_with_uid(pid) {
-            if uid == my_euid && state.observe(info) {
+        if !can_signal_zero(pid) {
+            continue;
+        }
+        if let Some((info, uid)) = query_proc_with_uid(pid) {
+            if uid == my_euid
+                && !info.zombie
+                && info.start >= state.boundary().run_start
+                && can_signal_zero(pid)
+                && state.observe_verified(info, VerifiedDiscovery::SameSandboxPeer)
+            {
                 newly_found.push(pid);
             }
         }
     }
     newly_found
+}
+
+#[cfg(target_os = "macos")]
+fn macos_can_signal_zero(pid: i32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    #[allow(unsafe_code)]
+    // SAFETY: `kill(pid, 0)` probes signal permission without delivering a signal; only `== 0`
+    // is accepted (NEVER `EPERM` or `ESRCH`).
+    unsafe {
+        libc::kill(pid as libc::pid_t, 0) == 0
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_scan_same_sandbox(state: &mut DescendantState, my_euid: libc::uid_t) -> Vec<i32> {
+    scan_same_sandbox_with(
+        state,
+        true,
+        my_euid,
+        macos_list_all_pids,
+        query_proc_macos_with_uid,
+        macos_can_signal_zero,
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -990,7 +1397,7 @@ fn macos_scan_run_token(
                 && !info.zombie
                 && info.start >= state.boundary().run_start
                 && macos_proc_has_env(pid, expected_env)
-                && state.observe(info)
+                && state.observe_verified(info, VerifiedDiscovery::RunToken)
             {
                 newly_found.push(pid);
             }
@@ -1056,54 +1463,82 @@ fn linux_scan_proc_all() -> Option<Vec<ObservedProc>> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn linux_walk_descendants(roots: &[i32], state: &mut DescendantState) -> Option<Vec<ObservedProc>> {
-    let mut queue: Vec<i32> = roots.iter().copied().filter(|&p| p > 0).collect();
-    queue.extend(state.tracked_pids());
-    let mut visited = BTreeSet::new();
-    while let Some(pid) = queue.pop() {
-        if !visited.insert(pid) {
-            continue;
-        }
-        if pid > 1
-            && let Some(info) = query_proc_linux(pid)
-        {
-            let _ = state.observe(info);
-        }
-        for child in linux_direct_children(pid) {
-            if let Some(info) = query_proc_linux(child) {
-                let _ = state.observe(info);
-                queue.push(child);
-            }
-        }
+fn expand_linux_snapshot(snapshot: &[ObservedProc], state: &mut DescendantState) {
+    let boundary = state.boundary();
+    let mut family: BTreeSet<i32> = state.tracked_pids().into_iter().collect();
+    if boundary.self_pid > 0 {
+        family.insert(boundary.self_pid);
     }
-    let snapshot = linux_scan_proc_all()?;
-    let mut family: BTreeSet<i32> = roots.iter().copied().filter(|&p| p > 0).collect();
-    family.extend(state.tracked_pids());
-    let mut pgids: BTreeSet<i32> = state.tracked_pgids().into_iter().collect();
+    let mut pgids: BTreeSet<i32> = snapshot
+        .iter()
+        .filter(|p| {
+            !p.zombie && boundary.is_pgid_allowed(p.pgid) && state.matches_tracked(p.pid, p.start)
+        })
+        .map(|p| p.pgid)
+        .collect();
     loop {
         let mut progressed = false;
-        for &proc_info in &snapshot {
-            if family.contains(&proc_info.pid) {
+        for &proc_info in snapshot {
+            if proc_info.zombie || family.contains(&proc_info.pid) {
                 continue;
             }
             let by_parent = family.contains(&proc_info.ppid);
             let by_pgid = pgids.contains(&proc_info.pgid);
-            if (by_parent || by_pgid)
-                && proc_info.start >= state.boundary().run_start
-                && state.boundary().is_pid_allowed(proc_info.pid)
+            if !(by_parent || by_pgid)
+                || proc_info.start < boundary.run_start
+                || !boundary.is_pid_allowed(proc_info.pid)
             {
-                let _ = state.observe(proc_info);
-                family.insert(proc_info.pid);
-                if state.boundary().is_pgid_allowed(proc_info.pgid) {
-                    pgids.insert(proc_info.pgid);
-                }
-                progressed = true;
+                continue;
             }
+            let proof = if by_parent {
+                VerifiedDiscovery::ChildOfVerifiedParent
+            } else {
+                VerifiedDiscovery::MemberOfVerifiedLivePgid
+            };
+            let _ = state.observe_verified(proc_info, proof);
+            family.insert(proc_info.pid);
+            if boundary.is_pgid_allowed(proc_info.pgid) {
+                pgids.insert(proc_info.pgid);
+            }
+            progressed = true;
         }
         if !progressed {
             break;
         }
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn linux_walk_descendants(roots: &[i32], state: &mut DescendantState) -> Option<Vec<ObservedProc>> {
+    let verified = state.prune_and_verify_tracked(&query_proc_linux);
+    let mut queue: Vec<i32> = verified.live_pids;
+    let mut newly_found = Vec::new();
+    seed_verified_roots(
+        roots,
+        state,
+        &verified.dropped_pids,
+        &query_proc_linux,
+        &mut queue,
+        None,
+        &mut newly_found,
+    );
+    let mut visited = BTreeSet::new();
+    while let Some(pid) = queue.pop() {
+        if visited.insert(pid) {
+            let children = linux_direct_children(pid);
+            expand_verified_children(
+                pid,
+                children,
+                state,
+                &query_proc_linux,
+                &mut queue,
+                None,
+                &mut newly_found,
+            );
+        }
+    }
+    let snapshot = linux_scan_proc_all()?;
+    expand_linux_snapshot(&snapshot, state);
     Some(snapshot)
 }
 
@@ -1241,10 +1676,7 @@ fn take_host_death_fd(raw_fd: libc::c_int) -> std::io::Result<OwnedFd> {
 }
 
 fn revoke_bound_target(target: &Arc<Mutex<Option<SignalTarget>>>) {
-    let active = target
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
+    let active = target.lock().unwrap_or_else(PoisonError::into_inner).take();
     if let Some(SignalTarget {
         supervisor,
         grant,
@@ -1256,7 +1688,7 @@ fn revoke_bound_target(target: &Arc<Mutex<Option<SignalTarget>>>) {
             // SAFETY: `guest_pid` is our live unreaped supervised guest process (`> 1`).
             let rc = unsafe { libc::kill(guest_pid as libc::pid_t, libc::SIGUSR2) };
             if rc == 0 {
-                let deadline = Instant::now() + Duration::from_millis(100);
+                let deadline = Instant::now() + Duration::from_millis(400);
                 while Instant::now() < deadline && !is_pid_gone_or_zombie(guest_pid) {
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -1326,17 +1758,15 @@ fn watch_signals_and_host_poll(
             if (revents & libc::POLLIN) != 0 {
                 #[allow(unsafe_code)]
                 // SAFETY: `sig_rd` is an owned open pipe descriptor and `buf` is valid memory.
-                let n = unsafe {
-                    libc::read(sig_rd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len())
-                };
+                let n =
+                    unsafe { libc::read(sig_rd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
                 if n > 0 {
                     if CAUGHT_SIGNAL.load(Ordering::SeqCst) != 0 {
                         revoke_bound_target(&target);
                     }
                 } else if n == 0 {
                     return;
-                } else if std::io::Error::last_os_error().kind()
-                    != std::io::ErrorKind::Interrupted
+                } else if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
                 {
                     return;
                 }
@@ -1433,9 +1863,8 @@ fn watch_signals_and_host_macos(
             if ident == sig_rd.as_raw_fd() {
                 #[allow(unsafe_code)]
                 // SAFETY: `sig_rd` is an owned open descriptor and `buf` is valid memory.
-                let r = unsafe {
-                    libc::read(sig_rd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len())
-                };
+                let r =
+                    unsafe { libc::read(sig_rd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
                 if r > 0 {
                     if CAUGHT_SIGNAL.load(Ordering::SeqCst) != 0 {
                         revoke_bound_target(&target);
@@ -1620,7 +2049,14 @@ enum ShellRunError {
 
 /// [`fenced_shell`] for a seat's run with its carriage (row seat-sandbox-green-behind-fence): the fence also carries
 /// the git folder its worktree commits into, the seats' side of the door with this program, and the seat's key folder.
-pub fn fenced_shell_carrying(run: &Path, line: &str, pairs: &[&str], keep: usize, admit: &Admitted, carry: &Carriage) -> Result<ShellReceipt, Refusal> {
+pub fn fenced_shell_carrying(
+    run: &Path,
+    line: &str,
+    pairs: &[&str],
+    keep: usize,
+    admit: &Admitted,
+    carry: &Carriage,
+) -> Result<ShellReceipt, Refusal> {
     match fenced_shell_carrying_inner(run, line, pairs, keep, admit, carry, None) {
         Ok(receipt) => Ok(receipt),
         Err(ShellRunError::Refused(refusal)) => Err(refusal),
@@ -1641,7 +2077,15 @@ fn fenced_shell_carrying_inner(
         return Err(ShellRunError::Stopped(reason));
     }
     let runner = match std::env::current_exe().and_then(|exe| Ok((std::fs::read(&exe)?, exe))) {
-        Ok((bytes, program)) => PinnedBuild { hash: ContentHash::of(&bytes), program, args: vec!["sandbox-guest".into(), run.display().to_string(), "--sh".into()] },
+        Ok((bytes, program)) => PinnedBuild {
+            hash: ContentHash::of(&bytes),
+            program,
+            args: vec![
+                "sandbox-guest".into(),
+                run.display().to_string(),
+                "--sh".into(),
+            ],
+        },
         Err(e) => {
             return Err(ShellRunError::Refused(Refusal::new(
                 crate::child::FENCE_NOT_PROVED,
@@ -1688,7 +2132,11 @@ fn fenced_shell_carrying_inner(
     }
     // the toolchain the run is given (row fence-runs-toolchain-and-seat-scratch): each part read and run, a folder
     // beneath it, a file alone; and the seat's own scratch, written and its /tmp (the Owner's admitted one goes first)
-    for tool in carry.tools.iter().filter_map(|t| std::fs::canonicalize(t).ok()) {
+    for tool in carry
+        .tools
+        .iter()
+        .filter_map(|t| std::fs::canonicalize(t).ok())
+    {
         if tool.is_dir() {
             reads.push(tool.clone());
         } else if tool.is_file() {
@@ -1698,7 +2146,14 @@ fn fenced_shell_carrying_inner(
         }
         named.push(format!("tool:{}", tool.display()));
     }
-    if let (None, Some(scratch)) = (&tmp, carry.scratch.as_ref().and_then(|s| std::fs::canonicalize(s).ok()).filter(|s| s.is_dir())) {
+    if let (None, Some(scratch)) = (
+        &tmp,
+        carry
+            .scratch
+            .as_ref()
+            .and_then(|s| std::fs::canonicalize(s).ok())
+            .filter(|s| s.is_dir()),
+    ) {
         named.push(format!("tmp:{}", scratch.display()));
         tmp = Some(scratch);
     }
@@ -1767,7 +2222,10 @@ fn fenced_shell_carrying_inner(
             admitted_budget(),
         )
     };
-    let supervisor = Arc::new(Supervisor::new(vec![runner.clone()], fence.into_iter().collect()));
+    let supervisor = Arc::new(Supervisor::new(
+        vec![runner.clone()],
+        fence.into_iter().collect(),
+    ));
     let grant = Id::of(
         Purpose::new("host.sandbox_run"),
         &[run.as_os_str().as_encoded_bytes()],
@@ -1827,7 +2285,11 @@ fn fenced_shell_carrying_inner(
     let lines = |key: &str| {
         receipt[key]
             .as_array()
-            .map(|all| all.iter().filter_map(|l| l.as_str().map(str::to_string)).collect())
+            .map(|all| {
+                all.iter()
+                    .filter_map(|l| l.as_str().map(str::to_string))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     Ok(ShellReceipt {
@@ -1845,7 +2307,10 @@ fn fenced_shell_carrying_inner(
 
 fn shell_main(shell: &Shell, signals: &CliSignalGuard) -> ExitCode {
     let Ok(run) = std::fs::canonicalize(shell.run) else {
-        eprintln!("the run's folder {} is no folder of this machine", shell.run);
+        eprintln!(
+            "the run's folder {} is no folder of this machine",
+            shell.run
+        );
         return ExitCode::from(2);
     };
     match fenced_shell_carrying_inner(
@@ -1993,10 +2458,17 @@ fn program_main(
         return ExitCode::from(2);
     };
     if !plain(command) {
-        return refused(&Refusal::new(COMMAND_NOT_IN_RUN, format!("{command} is not a file of the run's folder, named plainly")));
+        return refused(&Refusal::new(
+            COMMAND_NOT_IN_RUN,
+            format!("{command} is not a file of the run's folder, named plainly"),
+        ));
     }
     let runner = match std::env::current_exe().and_then(|exe| Ok((std::fs::read(&exe)?, exe))) {
-        Ok((bytes, program)) => PinnedBuild { hash: ContentHash::of(&bytes), program, args: vec!["sandbox-guest".into(), run.display().to_string()] },
+        Ok((bytes, program)) => PinnedBuild {
+            hash: ContentHash::of(&bytes),
+            program,
+            args: vec!["sandbox-guest".into(), run.display().to_string()],
+        },
         Err(e) => {
             eprintln!("this program's own build was not read: {e}");
             return ExitCode::from(1);
@@ -2025,7 +2497,10 @@ fn program_main(
             )
         }
     };
-    let supervisor = Arc::new(Supervisor::new(vec![runner.clone()], fence.into_iter().collect()));
+    let supervisor = Arc::new(Supervisor::new(
+        vec![runner.clone()],
+        fence.into_iter().collect(),
+    ));
     let grant = Id::of(
         Purpose::new("host.sandbox_run"),
         &[run.as_os_str().as_encoded_bytes()],
@@ -2190,7 +2665,7 @@ impl GuestWatch {
             #[allow(unsafe_code)]
             // SAFETY: POSIX `geteuid` takes no pointers.
             let my_euid = unsafe { libc::geteuid() };
-            let isolated = macos_probe_same_sandbox_isolated(self_pid);
+            let isolated = macos_probe_same_sandbox_isolated();
             let token = if shell && !isolated {
                 let mut rand = [0u8; 16];
                 if getrandom::getrandom(&mut rand).is_ok() {
@@ -2309,6 +2784,10 @@ impl GuestWatch {
         [self_pid, child]
     }
 
+    /// Light child-tree maintenance during normal execution on macOS.
+    ///
+    /// NEVER calls `macos_list_all_pids()`; full same-sandbox / run-token sweeps run only at
+    /// teardown/stop in [`Self::scan_and_plan_targets`].
     #[cfg(target_os = "macos")]
     fn scan_descendants(&self) -> Vec<i32> {
         let roots = self.root_pids();
@@ -2316,23 +2795,15 @@ impl GuestWatch {
             .descendants
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut newly = macos_walk_descendants(&roots, &mut state);
-        if self.same_sandbox_isolated {
-            let extra = macos_scan_same_sandbox(&mut state, self.my_euid);
-            if !extra.is_empty() {
-                let more = macos_walk_descendants(&extra, &mut state);
-                newly.extend(extra);
-                newly.extend(more);
-            }
-        } else if let Some(ref env_entry) = self.run_token_env {
-            let extra = macos_scan_run_token(&mut state, self.my_euid, env_entry.as_bytes());
-            if !extra.is_empty() {
-                let more = macos_walk_descendants(&extra, &mut state);
-                newly.extend(extra);
-                newly.extend(more);
-            }
-        }
-        newly
+        macos_walk_descendants(&roots, &mut state)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn tracked_pids(&self) -> Vec<i32> {
+        self.descendants
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .tracked_pids()
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -2385,7 +2856,7 @@ impl GuestWatch {
     /// `set -m`, background children) at normal command completion BEFORE `sandbox-guest` returns
     /// its receipt (without killing `sandbox-guest` itself).
     fn kill_surviving_descendants(&self) {
-        let deadline = Instant::now() + Duration::from_millis(300);
+        let deadline = Instant::now() + TEARDOWN_SWEEP_DEADLINE;
         loop {
             #[cfg(not(target_os = "macos"))]
             linux_reap_any_children();
@@ -2441,11 +2912,15 @@ fn guest_group_target() -> Option<libc::pid_t> {
     }
 }
 
+const TEARDOWN_SWEEP_DEADLINE: Duration = Duration::from_millis(350);
+
 /// Tears down EVERY tracked external descendant PGID and descendant PID first, then signals our
 /// own guest process group (`PGID_2`) with `SIGKILL` and exits immediately. Never returns.
 fn kill_guest_group_and_exit(watch: &GuestWatch) -> ! {
-    let deadline = Instant::now() + Duration::from_millis(150);
+    let deadline = Instant::now() + TEARDOWN_SWEEP_DEADLINE;
     loop {
+        #[cfg(not(target_os = "macos"))]
+        linux_reap_any_children();
         let targets = watch.scan_and_plan_targets();
         if targets.is_empty() {
             break;
@@ -2606,25 +3081,34 @@ fn run_guest_watchdog_macos(watch: &GuestWatch, usr2_rd: Option<OwnedFd>) {
     }
 
     let mut attached = BTreeSet::new();
+    let mut initial_child_attached = false;
     #[allow(unsafe_code)]
     // SAFETY: `kevent` is a plain C struct safe to zero-initialize.
     let mut events: [libc::kevent; 16] = unsafe { std::mem::zeroed() };
-    let timeout = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 25_000_000,
-    };
     let mut buf = [0u8; 64];
     loop {
         if watch.state.load(Ordering::SeqCst) == GUEST_DONE {
             return;
         }
         let child = watch.child_pid.load(Ordering::SeqCst) as i32;
-        if child > 1 {
+        if child > 1 && !initial_child_attached {
             attach_kqueue_proc(kq.as_raw_fd(), child, &mut attached);
-            for pid in watch.scan_descendants() {
+            let _ = watch.scan_descendants();
+            for pid in watch.tracked_pids() {
                 attach_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
             }
+            initial_child_attached = true;
         }
+        let timeout = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: if child <= 1 {
+                10_000_000
+            } else if watch.same_sandbox_isolated {
+                500_000_000
+            } else {
+                250_000_000
+            },
+        };
         #[allow(unsafe_code)]
         // SAFETY: `events` and `timeout` are valid stack values for `kevent`.
         let n = unsafe {
@@ -2649,7 +3133,8 @@ fn run_guest_watchdog_macos(watch: &GuestWatch, usr2_rd: Option<OwnedFd>) {
             let ident = ev.ident as libc::c_int;
             let flags = ev.flags;
             let fflags = ev.fflags;
-            if filter == libc::EVFILT_READ && usr2_rd.as_ref().is_some_and(|u| u.as_raw_fd() == ident)
+            if filter == libc::EVFILT_READ
+                && usr2_rd.as_ref().is_some_and(|u| u.as_raw_fd() == ident)
             {
                 if watch.mark_immediate_kill() {
                     kill_guest_group_and_exit(watch);
@@ -2658,9 +3143,8 @@ fn run_guest_watchdog_macos(watch: &GuestWatch, usr2_rd: Option<OwnedFd>) {
             } else if filter == libc::EVFILT_READ && ident == libc::STDIN_FILENO {
                 #[allow(unsafe_code)]
                 // SAFETY: `STDIN_FILENO` stays open for `sandbox-guest` and `buf` is valid memory.
-                let r = unsafe {
-                    libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len())
-                };
+                let r =
+                    unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len()) };
                 if r == 0
                     || (r < 0
                         && std::io::Error::last_os_error().kind()
@@ -2679,7 +3163,8 @@ fn run_guest_watchdog_macos(watch: &GuestWatch, usr2_rd: Option<OwnedFd>) {
                 }
             }
         }
-        if saw_proc_event {
+        let child_now = watch.child_pid.load(Ordering::SeqCst) as i32;
+        if child_now > 1 && (saw_proc_event || !watch.same_sandbox_isolated) {
             for pid in watch.scan_descendants() {
                 attach_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
             }
@@ -2692,12 +3177,23 @@ fn run_guest_watchdog_macos(watch: &GuestWatch, usr2_rd: Option<OwnedFd>) {
 
 fn run_guest_watchdog_poll(watch: &GuestWatch, usr2_rd: Option<OwnedFd>) {
     let mut buf = [0u8; 64];
+    #[cfg(target_os = "macos")]
+    let mut initial_scanned = false;
     loop {
         if watch.state.load(Ordering::SeqCst) == GUEST_DONE {
             return;
         }
-        if watch.child_pid.load(Ordering::SeqCst) > 1 {
-            let _ = watch.scan_descendants();
+        let child = watch.child_pid.load(Ordering::SeqCst);
+        if child > 1 {
+            #[cfg(target_os = "macos")]
+            {
+                if !watch.same_sandbox_isolated || !initial_scanned {
+                    let _ = watch.scan_descendants();
+                    initial_scanned = true;
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            watch.scan_descendants();
         }
         let mut pfds = [
             libc::pollfd {
@@ -2712,9 +3208,19 @@ fn run_guest_watchdog_poll(watch: &GuestWatch, usr2_rd: Option<OwnedFd>) {
             },
         ];
         let nfds: libc::nfds_t = if usr2_rd.is_some() { 2 } else { 1 };
+        #[cfg(target_os = "macos")]
+        let poll_ms: libc::c_int = if child <= 1 {
+            10
+        } else if watch.same_sandbox_isolated {
+            500
+        } else {
+            250
+        };
+        #[cfg(not(target_os = "macos"))]
+        let poll_ms: libc::c_int = 25;
         #[allow(unsafe_code)]
         // SAFETY: `pfds` holds `nfds` valid `pollfd` entries.
-        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, 25) };
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, poll_ms) };
         if rc < 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                 continue;
@@ -2735,9 +3241,8 @@ fn run_guest_watchdog_poll(watch: &GuestWatch, usr2_rd: Option<OwnedFd>) {
             let eof = if (revents & libc::POLLIN) != 0 {
                 #[allow(unsafe_code)]
                 // SAFETY: `STDIN_FILENO` stays open for `sandbox-guest` and `buf` is valid memory.
-                let n = unsafe {
-                    libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len())
-                };
+                let n =
+                    unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr().cast(), buf.len()) };
                 n == 0
                     || (n < 0
                         && std::io::Error::last_os_error().kind()
@@ -2832,7 +3337,10 @@ pub fn guest(run: &str, shell: bool) -> ExitCode {
     let watch = Arc::new(watch);
     start_guest_stdin_watchdog(Arc::clone(&watch), usr2_rd);
     let (tag, message) = request.split_at(16);
-    let words: Vec<String> = message.split(|b| *b == 0).map(|w| String::from_utf8_lossy(w).into_owned()).collect();
+    let words: Vec<String> = message
+        .split(|b| *b == 0)
+        .map(|w| String::from_utf8_lossy(w).into_owned())
+        .collect();
     let receipt = if shell {
         run_shell(Path::new(run), &words, &watch)
     } else {
@@ -2842,8 +3350,17 @@ pub fn guest(run: &str, shell: bool) -> ExitCode {
         kill_guest_group_and_exit(&watch);
     }
     let mut out = std::io::stdout().lock();
-    let sent = out.write_all(&frames(&[tag, receipt.to_string().as_bytes()].concat(), FRAME_BYTES)).and_then(|()| out.flush());
-    if sent.is_ok() { ExitCode::SUCCESS } else { ExitCode::from(1) }
+    let sent = out
+        .write_all(&frames(
+            &[tag, receipt.to_string().as_bytes()].concat(),
+            FRAME_BYTES,
+        ))
+        .and_then(|()| out.flush());
+    if sent.is_ok() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
 }
 
 /// The shell mode's run: the words are how many lines to keep, the command line and its `NAME=value` pairs; the
@@ -2856,13 +3373,22 @@ fn run_shell(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Va
     let sh = std::fs::canonicalize("/bin/sh").unwrap_or_else(|_| PathBuf::from("/bin/sh"));
     let piped = std::process::Stdio::piped;
     let mut command = std::process::Command::new(sh);
-    command.arg("-c").arg(line).env_clear().current_dir(run).stdin(piped()).stdout(piped()).stderr(piped());
+    command
+        .arg("-c")
+        .arg(line)
+        .env_clear()
+        .current_dir(run)
+        .stdin(piped())
+        .stdout(piped())
+        .stderr(piped());
     if !pairs.iter().any(|p| p.starts_with("PATH=")) {
         command.env("PATH", "/usr/local/bin:/usr/bin:/bin");
     }
     #[cfg(target_os = "macos")]
     if let Some(token) = watch.run_token()
-        && !pairs.iter().any(|p| p.starts_with("ONEIRON_SANDBOX_RUN_TOKEN="))
+        && !pairs
+            .iter()
+            .any(|p| p.starts_with("ONEIRON_SANDBOX_RUN_TOKEN="))
     {
         command.env("ONEIRON_SANDBOX_RUN_TOKEN", token);
     }
@@ -2874,23 +3400,41 @@ fn run_shell(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Va
     let output = spawn_watched(&mut command, watch);
     let kept = |bytes: &[u8]| {
         let text = String::from_utf8_lossy(bytes);
-        let lines: Vec<String> = text.lines().map(|l| l.chars().take(LINE_CHARS).collect()).collect();
+        let lines: Vec<String> = text
+            .lines()
+            .map(|l| l.chars().take(LINE_CHARS).collect())
+            .collect();
         lines[lines.len().saturating_sub(keep)..].to_vec()
     };
     match output {
         Ok(output) => {
-            let last = |bytes: &[u8]| String::from_utf8_lossy(bytes).lines().rev().find(|l| !l.trim().is_empty()).map(|l| l.chars().take(LINE_CHARS).collect::<String>());
-            let mut line = last(&output.stdout).or_else(|| last(&output.stderr)).unwrap_or_default();
-            let exit = output.status.code().map_or_else(|| json!(format!("signal: {}", output.status)), |c| json!(c));
+            let last = |bytes: &[u8]| {
+                String::from_utf8_lossy(bytes)
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| l.chars().take(LINE_CHARS).collect::<String>())
+            };
+            let mut line = last(&output.stdout)
+                .or_else(|| last(&output.stderr))
+                .unwrap_or_default();
+            let exit = output
+                .status
+                .code()
+                .map_or_else(|| json!(format!("signal: {}", output.status)), |c| json!(c));
             let mut out = kept(&output.stdout);
             // a command that failed after the fence refused an access: its receipt names the first one, last
-            if let Some(refused) = first_refused(&output.stderr).filter(|_| output.status.code() != Some(0)) {
+            if let Some(refused) =
+                first_refused(&output.stderr).filter(|_| output.status.code() != Some(0))
+            {
                 line = format!("{FENCE_REFUSED}: {refused}");
                 out.push(line.clone());
             }
             json!({"exit": exit, "last": line, "out": out, "err": kept(&output.stderr)})
         }
-        Err(e) => json!({"exit": null, "last": format!("sh was not started: {e}"), "out": [], "err": [format!("sh was not started: {e}")]}),
+        Err(e) => {
+            json!({"exit": null, "last": format!("sh was not started: {e}"), "out": [], "err": [format!("sh was not started: {e}")]})
+        }
     }
 }
 
@@ -2900,12 +3444,20 @@ pub const FENCE_REFUSED: &str = "host.fence.refused";
 
 /// What a refused access reads as in an error output: Landlock's refusal, the system-call filter's, and a write to a
 /// folder that is only read.
-const REFUSALS: [&str; 4] = ["Permission denied", "Operation not permitted", "Function not implemented", "Read-only file system"];
+const REFUSALS: [&str; 4] = [
+    "Permission denied",
+    "Operation not permitted",
+    "Function not implemented",
+    "Read-only file system",
+];
 
 /// The first line of an error output that tells of a refused access (the path and the access, as the program said
 /// it); none when no line does.
 pub(crate) fn first_refused(err: &[u8]) -> Option<String> {
-    String::from_utf8_lossy(err).lines().find(|l| REFUSALS.iter().any(|r| l.contains(r))).map(|l| l.chars().take(LINE_CHARS).collect())
+    String::from_utf8_lossy(err)
+        .lines()
+        .find(|l| REFUSALS.iter().any(|r| l.contains(r)))
+        .map(|l| l.chars().take(LINE_CHARS).collect())
 }
 
 fn run_one(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Value {
@@ -2915,13 +3467,29 @@ fn run_one(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Valu
     // Its input is a pipe closed at once: behind the fence there is no `/dev/null` to open.
     let piped = std::process::Stdio::piped;
     let mut cmd = std::process::Command::new(run.join(command));
-    cmd.args(args).env_clear().current_dir(run).stdin(piped()).stdout(piped()).stderr(piped());
+    cmd.args(args)
+        .env_clear()
+        .current_dir(run)
+        .stdin(piped())
+        .stdout(piped())
+        .stderr(piped());
     let output = spawn_watched(&mut cmd, watch);
     match output {
         Ok(output) => {
-            let last = |bytes: &[u8]| String::from_utf8_lossy(bytes).lines().rev().find(|l| !l.trim().is_empty()).map(str::to_string);
-            let line = last(&output.stdout).or_else(|| last(&output.stderr)).unwrap_or_default();
-            let exit = output.status.code().map_or_else(|| json!(format!("signal: {}", output.status)), |c| json!(c));
+            let last = |bytes: &[u8]| {
+                String::from_utf8_lossy(bytes)
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .map(str::to_string)
+            };
+            let line = last(&output.stdout)
+                .or_else(|| last(&output.stderr))
+                .unwrap_or_default();
+            let exit = output
+                .status
+                .code()
+                .map_or_else(|| json!(format!("signal: {}", output.status)), |c| json!(c));
             json!({"exit": exit, "last": line})
         }
         Err(e) => json!({"exit": null, "last": format!("{command} was not started: {e}")}),
@@ -2945,10 +3513,7 @@ mod tests {
         // exit prematurely when `target` is still `None`, and subsequent `bind` must report it.
         let guard = CliSignalGuard::install(None);
         let supervisor = Arc::new(Supervisor::new(vec![], vec![]));
-        let grant = Id::of(
-            Purpose::new("test.sandbox_run.signal_before_bind"),
-            &[b"1"],
-        );
+        let grant = Id::of(Purpose::new("test.sandbox_run.signal_before_bind"), &[b"1"]);
 
         handle_termination_signal(libc::SIGTERM);
         std::thread::sleep(Duration::from_millis(20));
@@ -2977,10 +3542,7 @@ mod tests {
             vec![runner.clone()],
             vec![Fence::process()],
         ));
-        let grant = Id::of(
-            Purpose::new("test.sandbox_run.signal_after_bind"),
-            &[b"2"],
-        );
+        let grant = Id::of(Purpose::new("test.sandbox_run.signal_after_bind"), &[b"2"]);
         let guard = CliSignalGuard::install(None);
         assert_eq!(guard.bind(Arc::clone(&supervisor), grant, 0), None);
         handle_termination_signal(libc::SIGTERM);
@@ -3055,10 +3617,7 @@ mod tests {
             vec![runner.clone()],
             vec![Fence::process()],
         ));
-        let grant = Id::of(
-            Purpose::new("test.sandbox_run.host_fd_after_bind"),
-            &[b"2"],
-        );
+        let grant = Id::of(Purpose::new("test.sandbox_run.host_fd_after_bind"), &[b"2"]);
         let (rd, wr) = make_host_death_pipe().expect("host death pipe");
         let guard = CliSignalGuard::install(Some(rd));
         assert_eq!(guard.bind(Arc::clone(&supervisor), grant, 0), None);
@@ -3136,12 +3695,48 @@ mod tests {
 
         // Protected / invalid / stale entries must be rejected immediately on observe.
         for bad in [
-            ObservedProc { pid: -1, ppid: 0, pgid: -1, start: newer, zombie: false },
-            ObservedProc { pid: 0, ppid: 0, pgid: 0, start: newer, zombie: false },
-            ObservedProc { pid: 1, ppid: 0, pgid: 1, start: newer, zombie: false },
-            ObservedProc { pid: 200, ppid: 100, pgid: 200, start: newer, zombie: false },
-            ObservedProc { pid: 100, ppid: 1, pgid: 100, start: newer, zombie: false },
-            ObservedProc { pid: 300, ppid: 200, pgid: 300, start: older, zombie: false },
+            ObservedProc {
+                pid: -1,
+                ppid: 0,
+                pgid: -1,
+                start: newer,
+                zombie: false,
+            },
+            ObservedProc {
+                pid: 0,
+                ppid: 0,
+                pgid: 0,
+                start: newer,
+                zombie: false,
+            },
+            ObservedProc {
+                pid: 1,
+                ppid: 0,
+                pgid: 1,
+                start: newer,
+                zombie: false,
+            },
+            ObservedProc {
+                pid: 200,
+                ppid: 100,
+                pgid: 200,
+                start: newer,
+                zombie: false,
+            },
+            ObservedProc {
+                pid: 100,
+                ppid: 1,
+                pgid: 100,
+                start: newer,
+                zombie: false,
+            },
+            ObservedProc {
+                pid: 300,
+                ppid: 200,
+                pgid: 300,
+                start: older,
+                zombie: false,
+            },
         ] {
             assert!(!state.observe(bad), "must reject {bad:?}");
         }
@@ -3270,8 +3865,630 @@ mod tests {
             !kern_procargs2_has_env(&buf, b"ONEIRON_SANDBOX_RUN_TOKEN=decoy"),
             "argv entry must never match as an environment variable"
         );
-        assert!(!kern_procargs2_has_env(&buf, b"ONEIRON_SANDBOX_RUN_TOKEN=real123"));
+        assert!(!kern_procargs2_has_env(
+            &buf,
+            b"ONEIRON_SANDBOX_RUN_TOKEN=real123"
+        ));
         assert!(!kern_procargs2_has_env(&buf[..3], b"PATH=/usr/bin:/bin"));
+    }
+
+    #[test]
+    fn walk_drops_reused_pid_and_stale_pgid_without_targeting_unrelated_processes() {
+        let t0 = ProcStartTime {
+            sec: 1_700_000_000,
+            usec: 500_000,
+        };
+        let t1 = ProcStartTime {
+            sec: 1_700_000_000,
+            usec: 600_000,
+        };
+        let t2 = ProcStartTime {
+            sec: 1_700_000_001,
+            usec: 100_000,
+        };
+        let boundary = KillBoundary {
+            self_pid: 200,
+            self_pgid: 200,
+            host_pid: Some(100),
+            host_pgid: Some(100),
+            run_start: t0,
+        };
+        let mk = |pid, ppid, pgid, start| ObservedProc {
+            pid,
+            ppid,
+            pgid,
+            start,
+            zombie: false,
+        };
+
+        // 1. Exact `run4-reused-pid.log` sequence: track `(pid=404, start=T1, pgid=404)`, then
+        // simulate `404` exiting and an unrelated owner process reusing `(pid=404, start=T2 > T1,
+        // pgid=404, ppid=1)` (with its own child `409`).
+        {
+            let mut state = DescendantState::new(boundary);
+            assert!(state.observe(mk(404, 200, 404, t1)));
+
+            let stranger_404 = mk(404, 1, 404, t2);
+            let stranger_child = mk(409, 404, 404, t2);
+
+            // Unverified `observe` must NEVER silently overwrite an existing entry with a
+            // different start time.
+            assert!(
+                !state.observe(stranger_404),
+                "observe must refuse to overwrite tracked PID 404 with different start time"
+            );
+
+            let table: BTreeMap<i32, ObservedProc> = [(404, stranger_404), (409, stranger_child)]
+                .into_iter()
+                .collect();
+            let newly = walk_descendants_with(
+                &[200, 404],
+                &mut state,
+                |pid| table.get(&pid).copied(),
+                |ppid| {
+                    Some(
+                        table
+                            .values()
+                            .filter(|p| p.ppid == ppid)
+                            .map(|p| p.pid)
+                            .collect(),
+                    )
+                },
+                |pgid| {
+                    Some(
+                        table
+                            .values()
+                            .filter(|p| p.pgid == pgid)
+                            .map(|p| p.pid)
+                            .collect(),
+                    )
+                },
+            );
+            assert!(
+                newly.is_empty(),
+                "walk must not adopt reused PID or its child: {newly:?}"
+            );
+            assert!(
+                !state.contains_pid(404),
+                "reused PID 404 must be dropped from tracked"
+            );
+            assert!(
+                !state.contains_pid(409),
+                "child of reused PID 404 must never be walked"
+            );
+            assert!(
+                state.tracked_pgids().is_empty(),
+                "stale PGID 404 must be dropped: {:?}",
+                state.tracked_pgids()
+            );
+
+            let targets = state.plan_targets(
+                |pid| table.get(&pid).copied(),
+                |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
+            );
+            assert!(
+                targets.is_empty(),
+                "plan_targets must return EMPTY after PID 404 reuse, never [-404, 404]: {targets:?}"
+            );
+
+            // A second walk passing stale root `404` again must still refuse to adopt it.
+            let newly_again = walk_descendants_with(
+                &[200, 404],
+                &mut state,
+                |pid| table.get(&pid).copied(),
+                |ppid| {
+                    Some(
+                        table
+                            .values()
+                            .filter(|p| p.ppid == ppid)
+                            .map(|p| p.pid)
+                            .collect(),
+                    )
+                },
+                |pgid| {
+                    Some(
+                        table
+                            .values()
+                            .filter(|p| p.pgid == pgid)
+                            .map(|p| p.pid)
+                            .collect(),
+                    )
+                },
+            );
+            assert!(newly_again.is_empty());
+            assert!(state.tracked_pids().is_empty());
+        }
+
+        // 2. Symmetric reused-PGID case: original tracked member `(pid=505, pgid=505)` exits,
+        // and an unrelated process `(pid=777, pgid=505, ppid=1)` starts in `pgid=505`.
+        {
+            let stranger_in_505 = mk(777, 1, 505, t2);
+            let table: BTreeMap<i32, ObservedProc> = [(777, stranger_in_505)].into_iter().collect();
+
+            // 2a. Through walk + plan_targets:
+            let mut state = DescendantState::new(boundary);
+            assert!(state.observe(mk(505, 200, 505, t1)));
+            let newly = walk_descendants_with(
+                &[200],
+                &mut state,
+                |pid| table.get(&pid).copied(),
+                |ppid| {
+                    Some(
+                        table
+                            .values()
+                            .filter(|p| p.ppid == ppid)
+                            .map(|p| p.pid)
+                            .collect(),
+                    )
+                },
+                |pgid| {
+                    Some(
+                        table
+                            .values()
+                            .filter(|p| p.pgid == pgid)
+                            .map(|p| p.pid)
+                            .collect(),
+                    )
+                },
+            );
+            assert!(
+                newly.is_empty(),
+                "walk must not adopt reused PGID 505: {newly:?}"
+            );
+            assert!(!state.contains_pid(505));
+            assert!(!state.contains_pid(777));
+            assert!(state.tracked_pgids().is_empty());
+            let targets = state.plan_targets(
+                |pid| table.get(&pid).copied(),
+                |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
+            );
+            assert!(
+                targets.is_empty(),
+                "plan_targets must return EMPTY after PGID 505 reuse: {targets:?}"
+            );
+
+            // 2b. Direct plan_targets (without prior walk):
+            let mut direct_state = DescendantState::new(boundary);
+            assert!(direct_state.observe(mk(505, 200, 505, t1)));
+            let direct_targets = direct_state.plan_targets(
+                |pid| table.get(&pid).copied(),
+                |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
+            );
+            assert!(
+                direct_targets.is_empty(),
+                "direct plan_targets must drop unbacked PGID 505 and return EMPTY: {direct_targets:?}"
+            );
+            assert!(!direct_state.contains_pid(777));
+
+            // 2c. TOCTOU race: tracked member 505 is live during the initial query_proc check,
+            // then vanishes and stranger 777 reuses PGID 505 before the PGID member query runs.
+            let orig_505 = mk(505, 200, 505, t1);
+            let mut race_walk_state = DescendantState::new(boundary);
+            assert!(race_walk_state.observe(orig_505));
+            let race_newly = walk_descendants_with(
+                &[200],
+                &mut race_walk_state,
+                |pid| match pid {
+                    505 => Some(orig_505),
+                    777 => Some(stranger_in_505),
+                    _ => None,
+                },
+                |_| Some(Vec::new()),
+                |pgid| (pgid == 505).then(|| vec![777]),
+            );
+            assert!(
+                race_newly.is_empty(),
+                "TOCTOU PGID reuse during walk must not adopt stranger 777: {race_newly:?}"
+            );
+            assert!(!race_walk_state.contains_pid(777));
+
+            let mut race_plan_state = DescendantState::new(boundary);
+            assert!(race_plan_state.observe(orig_505));
+            let race_targets = race_plan_state.plan_targets(
+                |pid| (pid == 505).then_some(orig_505),
+                |pgid| (pgid == 505).then(|| vec![stranger_in_505]),
+            );
+            let race_args: Vec<libc::pid_t> =
+                race_targets.iter().map(|t| t.raw_kill_arg()).collect();
+            assert!(
+                !race_args.contains(&-505) && !race_args.contains(&777),
+                "TOCTOU PGID reuse during plan_targets must never signal -505 or 777: {race_args:?}"
+            );
+            assert!(!race_plan_state.contains_pid(777));
+        }
+
+        // 3. Positive control: a PGID backed by a verified live tracked member (`601`) stays
+        // tracked even after leader `600` exits, discovers sibling `602`, and records a genuine
+        // new child of verified live parent `601` even when it reuses old dead PID `404`.
+        {
+            let mut state = DescendantState::new(boundary);
+            assert!(state.observe(mk(404, 200, 404, t1)));
+            assert!(state.observe(mk(600, 200, 600, t1)));
+            assert!(state.observe(mk(601, 600, 600, t1)));
+
+            let live_601 = mk(601, 1, 600, t1);
+            let sibling_602 = mk(602, 601, 600, t2);
+            let genuine_child_reusing_404 = mk(404, 601, 600, t2);
+            let table: BTreeMap<i32, ObservedProc> = [
+                (601, live_601),
+                (602, sibling_602),
+                (404, genuine_child_reusing_404),
+            ]
+            .into_iter()
+            .collect();
+
+            let newly = walk_descendants_with(
+                &[200],
+                &mut state,
+                |pid| table.get(&pid).copied(),
+                |ppid| {
+                    Some(
+                        table
+                            .values()
+                            .filter(|p| p.ppid == ppid)
+                            .map(|p| p.pid)
+                            .collect(),
+                    )
+                },
+                |pgid| {
+                    Some(
+                        table
+                            .values()
+                            .filter(|p| p.pgid == pgid)
+                            .map(|p| p.pid)
+                            .collect(),
+                    )
+                },
+            );
+            assert!(
+                newly.contains(&602) && newly.contains(&404),
+                "newly={newly:?}"
+            );
+            let raw_args: Vec<libc::pid_t> = state
+                .plan_targets(
+                    |pid| table.get(&pid).copied(),
+                    |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
+                )
+                .into_iter()
+                .map(SafeKillTarget::raw_kill_arg)
+                .collect();
+            for expected in [-600, 404, 601, 602] {
+                assert!(
+                    raw_args.contains(&expected),
+                    "missing verified target {expected} in {raw_args:?}"
+                );
+            }
+            assert!(!raw_args.contains(&-404) && !raw_args.contains(&600));
+        }
+    }
+
+    #[test]
+    fn signal_zero_eperm_isolation_probe_and_same_sandbox_sweep() {
+        // 1. Exact EPERM isolation predicate: ONLY `ppid > 1 && kill_rc == -1 && errno == EPERM`.
+        assert!(is_signal_zero_eperm_isolated(100, -1, Some(libc::EPERM)));
+        assert!(
+            !is_signal_zero_eperm_isolated(100, -1, Some(libc::ESRCH)),
+            "ESRCH (parent exited) must NEVER be treated as sandbox isolation"
+        );
+        assert!(
+            !is_signal_zero_eperm_isolated(100, 0, None),
+            "kill(ppid, 0) == 0 means parent is signalable (not isolated)"
+        );
+        assert!(
+            !is_signal_zero_eperm_isolated(100, 0, Some(libc::EPERM)),
+            "stale EPERM errno with kill_rc == 0 must return false"
+        );
+        assert!(!is_signal_zero_eperm_isolated(100, -1, Some(libc::EINVAL)));
+        assert!(!is_signal_zero_eperm_isolated(100, -1, None));
+        assert!(
+            !is_signal_zero_eperm_isolated(1, -1, Some(libc::EPERM)),
+            "ppid == 1 (reparented to init/launchd) must return false"
+        );
+        assert!(!is_signal_zero_eperm_isolated(0, -1, Some(libc::EPERM)));
+        assert!(!is_signal_zero_eperm_isolated(-1, -1, Some(libc::EPERM)));
+
+        // 2. Same-sandbox sweep strictly requires `same_sandbox_isolated == true`,
+        // `uid == my_euid`, AND `kill(pid, 0) == 0` (NEVER `EPERM`/`ESRCH`).
+        let t0 = ProcStartTime {
+            sec: 1_700_000_000,
+            usec: 500_000,
+        };
+        let t1 = ProcStartTime {
+            sec: 1_700_000_000,
+            usec: 600_000,
+        };
+        let t2 = ProcStartTime {
+            sec: 1_700_000_001,
+            usec: 100_000,
+        };
+        let boundary = KillBoundary {
+            self_pid: 200,
+            self_pgid: 200,
+            host_pid: Some(100),
+            host_pgid: Some(100),
+            run_start: t0,
+        };
+        let my_euid = 501u32;
+        let entries: BTreeMap<i32, (ObservedProc, u32, bool)> = [
+            // Protected boundary PIDs:
+            (
+                100,
+                (
+                    ObservedProc {
+                        pid: 100,
+                        ppid: 1,
+                        pgid: 100,
+                        start: t2,
+                        zombie: false,
+                    },
+                    my_euid,
+                    false,
+                ),
+            ),
+            (
+                200,
+                (
+                    ObservedProc {
+                        pid: 200,
+                        ppid: 100,
+                        pgid: 200,
+                        start: t0,
+                        zombie: false,
+                    },
+                    my_euid,
+                    true,
+                ),
+            ),
+            // Outside process with same UID (`kill(pid, 0)` returns EPERM -> false):
+            (
+                801,
+                (
+                    ObservedProc {
+                        pid: 801,
+                        ppid: 1,
+                        pgid: 801,
+                        start: t2,
+                        zombie: false,
+                    },
+                    my_euid,
+                    false,
+                ),
+            ),
+            // Different UID:
+            (
+                802,
+                (
+                    ObservedProc {
+                        pid: 802,
+                        ppid: 1,
+                        pgid: 802,
+                        start: t2,
+                        zombie: false,
+                    },
+                    my_euid + 1,
+                    true,
+                ),
+            ),
+            // Zombie peer inside sandbox:
+            (
+                803,
+                (
+                    ObservedProc {
+                        pid: 803,
+                        ppid: 1,
+                        pgid: 803,
+                        start: t2,
+                        zombie: true,
+                    },
+                    my_euid,
+                    true,
+                ),
+            ),
+            // Double-fork cleared-env daemon inside sandbox (`ppid=1`, own `pgid`, `kill==0`):
+            (
+                804,
+                (
+                    ObservedProc {
+                        pid: 804,
+                        ppid: 1,
+                        pgid: 804,
+                        start: t2,
+                        zombie: false,
+                    },
+                    my_euid,
+                    true,
+                ),
+            ),
+            // Same-sandbox peer that reused a previously tracked dead PID 404:
+            (
+                404,
+                (
+                    ObservedProc {
+                        pid: 404,
+                        ppid: 1,
+                        pgid: 404,
+                        start: t2,
+                        zombie: false,
+                    },
+                    my_euid,
+                    true,
+                ),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let all_pids: Vec<i32> = entries.keys().copied().collect();
+
+        // When NOT isolated (`same_sandbox_isolated == false`), sweep MUST do nothing.
+        let mut unisolated = DescendantState::new(boundary);
+        let found_unisolated = scan_same_sandbox_with(
+            &mut unisolated,
+            false,
+            my_euid,
+            || Some(all_pids.clone()),
+            |pid| entries.get(&pid).map(|&(info, uid, _)| (info, uid)),
+            |pid| entries.get(&pid).is_some_and(|&(_, _, sig0)| sig0),
+        );
+        assert!(found_unisolated.is_empty());
+        assert!(unisolated.tracked_pids().is_empty());
+
+        // When isolated (`same_sandbox_isolated == true`), sweep catches ONLY live same-UID
+        // peers with `kill(pid, 0) == 0` (including double-fork daemon 804 and verified peer 404),
+        // never same-UID outside process 801, other-UID 802, zombie 803, or boundary PIDs.
+        let mut isolated = DescendantState::new(boundary);
+        assert!(isolated.observe(ObservedProc {
+            pid: 404,
+            ppid: 200,
+            pgid: 404,
+            start: t1,
+            zombie: false,
+        }));
+        let found = scan_same_sandbox_with(
+            &mut isolated,
+            true,
+            my_euid,
+            || Some(all_pids.clone()),
+            |pid| entries.get(&pid).map(|&(info, uid, _)| (info, uid)),
+            |pid| entries.get(&pid).is_some_and(|&(_, _, sig0)| sig0),
+        );
+        assert!(
+            found.contains(&804) && found.contains(&404),
+            "found={found:?}"
+        );
+        for forbidden in [100, 200, 801, 802, 803] {
+            assert!(
+                !found.contains(&forbidden),
+                "forbidden PID {forbidden} adopted"
+            );
+            assert!(
+                !isolated.contains_pid(forbidden),
+                "forbidden PID {forbidden} tracked"
+            );
+        }
+        let raw_args: Vec<libc::pid_t> = isolated
+            .plan_targets(
+                |pid| entries.get(&pid).map(|&(info, _, _)| info),
+                |pgid| {
+                    Some(
+                        entries
+                            .values()
+                            .filter(|(info, _, _)| info.pgid == pgid)
+                            .map(|&(info, _, _)| info)
+                            .collect(),
+                    )
+                },
+            )
+            .into_iter()
+            .map(SafeKillTarget::raw_kill_arg)
+            .collect();
+        for expected in [-804, 804, -404, 404] {
+            assert!(
+                raw_args.contains(&expected),
+                "missing {expected} in {raw_args:?}"
+            );
+        }
+        for forbidden in [-801, 801, -802, 802, -803, 803, -200, 200, -100, 100] {
+            assert!(
+                !raw_args.contains(&forbidden),
+                "forbidden {forbidden} in {raw_args:?}"
+            );
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn walk_and_plan_never_adopt_unrelated_reused_pid_or_pgid(
+            orig_specs in prop::collection::vec((300i32..600, 300i32..600, any::<bool>()), 1..12),
+            reused_pgid_stranger_pid in 700i32..900,
+        ) {
+            let t0 = ProcStartTime { sec: 1_700_000_000, usec: 100_000 };
+            let t1 = ProcStartTime { sec: 1_700_000_000, usec: 200_000 };
+            let t2 = ProcStartTime { sec: 1_700_000_001, usec: 300_000 };
+            let boundary = KillBoundary {
+                self_pid: 200,
+                self_pgid: 200,
+                host_pid: Some(100),
+                host_pgid: Some(100),
+                run_start: t0,
+            };
+            let mut state = DescendantState::new(boundary);
+            let mut table: BTreeMap<i32, ObservedProc> = BTreeMap::new();
+            let mut reused_strangers: BTreeSet<i32> = BTreeSet::new();
+            let mut live_pgids: BTreeSet<i32> = BTreeSet::new();
+            let mut tracked_orig_pgids: BTreeSet<i32> = BTreeSet::new();
+
+            for (pid, pgid, exits_and_reused) in orig_specs {
+                if table.contains_key(&pid) || state.contains_pid(pid) {
+                    continue;
+                }
+                let orig = ObservedProc { pid, ppid: 200, pgid, start: t1, zombie: false };
+                let _ = state.observe(orig);
+                tracked_orig_pgids.insert(pgid);
+                if exits_and_reused {
+                    // Simulate PID exiting and an unrelated process (`ppid=1, start=T2`) reusing it.
+                    let stranger = ObservedProc { pid, ppid: 1, pgid, start: t2, zombie: false };
+                    table.insert(pid, stranger);
+                    reused_strangers.insert(pid);
+                } else {
+                    table.insert(pid, orig);
+                    live_pgids.insert(pgid);
+                }
+            }
+
+            // For every tracked PGID whose original members ALL exited, spawn an unrelated
+            // stranger in that reused PGID.
+            let mut next_stranger_pid = reused_pgid_stranger_pid;
+            for pgid in tracked_orig_pgids {
+                if !live_pgids.contains(&pgid) {
+                    while table.contains_key(&next_stranger_pid) {
+                        next_stranger_pid += 1;
+                    }
+                    let stranger = ObservedProc {
+                        pid: next_stranger_pid,
+                        ppid: 1,
+                        pgid,
+                        start: t2,
+                        zombie: false,
+                    };
+                    table.insert(next_stranger_pid, stranger);
+                    reused_strangers.insert(next_stranger_pid);
+                    next_stranger_pid += 1;
+                }
+            }
+
+            let _ = walk_descendants_with(
+                &[200],
+                &mut state,
+                |pid| table.get(&pid).copied(),
+                |ppid| Some(table.values().filter(|p| p.ppid == ppid).map(|p| p.pid).collect()),
+                |pgid| Some(table.values().filter(|p| p.pgid == pgid).map(|p| p.pid).collect()),
+            );
+
+            for &stranger_pid in &reused_strangers {
+                let stranger_pgid = table[&stranger_pid].pgid;
+                if !live_pgids.contains(&stranger_pgid) {
+                    prop_assert!(!state.contains_pid(stranger_pid));
+                }
+            }
+
+            let targets = state.plan_targets(
+                |pid| table.get(&pid).copied(),
+                |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
+            );
+            for target in targets {
+                let arg = target.raw_kill_arg();
+                if arg > 1 {
+                    if let Some(info) = table.get(&arg) {
+                        if !live_pgids.contains(&info.pgid) {
+                            prop_assert!(!reused_strangers.contains(&arg));
+                        }
+                    }
+                } else {
+                    let pgid = -arg;
+                    prop_assert!(live_pgids.contains(&pgid));
+                }
+            }
+        }
     }
 
     proptest! {

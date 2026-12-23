@@ -514,7 +514,6 @@ impl MacDescendantTracker {
         if let Some(info) = query_proc_macos(root_pid) {
             let _ = initial_state.observe(info);
         }
-        initial_state.observe_pgid(root_pid);
         let _ = macos_walk_descendants(&[root_pid], &mut initial_state);
         let initial_pids = initial_state.tracked_pids();
 
@@ -596,7 +595,7 @@ impl MacDescendantTracker {
         let mut events: [libc::kevent; 16] = unsafe { std::mem::zeroed() };
         let timeout = libc::timespec {
             tv_sec: 0,
-            tv_nsec: 25_000_000,
+            tv_nsec: 250_000_000,
         };
         while !self.stop.load(Ordering::SeqCst) {
             #[allow(unsafe_code)]
@@ -640,7 +639,7 @@ impl MacDescendantTracker {
             }
             let newly_found = {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                macos_walk_descendants(&[self.root_pid], &mut state)
+                macos_walk_descendants(&[], &mut state)
             };
             for pid in newly_found {
                 register_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
@@ -652,16 +651,16 @@ impl MacDescendantTracker {
         while !self.stop.load(Ordering::SeqCst) {
             {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                let _ = macos_walk_descendants(&[self.root_pid], &mut state);
+                let _ = macos_walk_descendants(&[], &mut state);
             }
-            std::thread::sleep(Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(250));
         }
     }
 
     fn scan_and_signal(&self, sig: libc::c_int) -> usize {
         let targets = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let _ = macos_walk_descendants(&[self.root_pid], &mut state);
+            let _ = macos_walk_descendants(&[], &mut state);
             state.plan_targets(query_proc_macos, macos_query_pgrp_members)
         };
         let count = targets.len();
@@ -723,7 +722,6 @@ pub(super) fn signal_group(group: u32, signal: usize) {
         if let Some(info) = query_proc_macos(root_pid) {
             let _ = state.observe(info);
         }
-        state.observe_pgid(root_pid);
         let _ = macos_walk_descendants(&[root_pid], &mut state);
         for target in state.plan_targets(query_proc_macos, macos_query_pgrp_members) {
             send_safe_target(target, sig);
