@@ -326,8 +326,8 @@ impl House {
         });
     }
 
-    /// The clock's journal of this house, its rows of `kind`.
-    pub fn events(&self, kind: &str) -> Vec<Value> {
+    /// The clock's journal of this house, its oldest row first.
+    pub fn journal(&self) -> Vec<Value> {
         let world = self.p.place["world"].as_str().expect("a world");
         let journal = self
             .home
@@ -336,9 +336,13 @@ impl House {
             .join(world)
             .join("events.jsonl");
         json_lines(&journal)
-            .into_iter()
-            .filter(|event| event["kind"] == kind)
-            .collect()
+    }
+
+    /// Its rows of `kind`.
+    pub fn events(&self, kind: &str) -> Vec<Value> {
+        let mut rows = self.journal();
+        rows.retain(|row| row["kind"] == kind);
+        rows
     }
 
     /// Waits for the end of the `n`-th attempt and gives its row.

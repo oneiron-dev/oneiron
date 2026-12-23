@@ -39,12 +39,28 @@ pub(crate) struct Time {
     pub(crate) boot_id: String,
 }
 
+/// Whose list a start chose from; `Legacy` is the old command, which has none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Source {
+    Definition,
+    Profile,
+    #[default]
+    Legacy,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub(crate) struct StartEntry {
     pub(crate) requested: Option<String>,
     pub(crate) entry: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) default_reason: Option<String>,
+    /// A start written before lists had a source reads as `Legacy`, with or without an entry.
+    #[serde(default)]
+    pub(crate) source: Source,
+    /// The bound definition and the version its list was read in, also when that list was empty.
+    pub(crate) definition: Option<String>,
+    pub(crate) definition_version: Option<u32>,
 }
 
 /// An input whose last attempt was refused for capacity: its one take is spent and nothing of it was worked on, so it
@@ -571,6 +587,9 @@ impl Store {
                 .as_deref()
                 .is_none_or(|r| matches!(r, "entry-not-listed" | "invalid-entry")),
         )?;
+        require((choice.source == Source::Legacy) == choice.entry.is_none())?;
+        require(choice.source != Source::Definition || choice.definition.is_some())?;
+        require(choice.definition.is_some() == choice.definition_version.is_some())?;
         // A retry took nothing: it is its own admission.
         let intent = match self.last() {
             retry if retry["kind"] == "retry" => retry,
@@ -587,6 +606,9 @@ impl Store {
         start["entry"] = json!(choice.entry);
         start["model"] = json!(choice.model);
         start["default_reason"] = json!(choice.default_reason);
+        start["source"] = json!(choice.source);
+        start["definition"] = json!(choice.definition);
+        start["definition_version"] = json!(choice.definition_version);
         self.append(start, Phase::Started)
     }
 

@@ -193,6 +193,10 @@ struct DefinitionSeen {
     saved_at: Moment,
     saved_by: Id,
     fields: Definition,
+    /// The bytes behind the old form: the labels of the version's models. The Gate reads none of them; the digest
+    /// its agent was admitted by covers them.
+    #[serde(skip)]
+    labels: Vec<u8>,
 }
 
 /// Immutable Gate-recorded spawn terms stored on a dispatch child's `RunCutRecord`
@@ -365,9 +369,10 @@ pub(crate) fn child_id(asker: Id, id_or_act: Id) -> Id {
     )
 }
 
-fn expected_admitted_agent(definition: &Id, fields: &Definition) -> Option<PersonId> {
+fn expected_admitted_agent(definition: &Id, seen: &DefinitionSeen) -> Option<PersonId> {
     let agent_name = format!("agentdef.def_{}", definition.to_hex());
-    let encoded = postcard::to_allocvec(fields).ok()?;
+    let mut encoded = postcard::to_allocvec(&seen.fields).ok()?;
+    encoded.extend_from_slice(&seen.labels);
     let digest = ContentHash::of(&encoded);
     Some(PersonId::of(&[
         b"agentdef",
@@ -889,7 +894,9 @@ fn verify_get_capture(
         if req.definition != args.definition || req.version != args.version {
             continue;
         }
-        let seen: DefinitionSeen = decode_exact(&cap.output).ok_or_else(run_narrowed)?;
+        let (mut seen, labels) =
+            postcard::take_from_bytes::<DefinitionSeen>(&cap.output).map_err(|_| run_narrowed())?;
+        seen.labels = labels.to_vec();
         matched = Some(seen);
     }
     let seen = matched.ok_or_else(run_narrowed)?;
@@ -939,8 +946,7 @@ fn verify_made_from_capture(
         matched = Some(rows);
     }
     let rows = matched.ok_or_else(run_narrowed)?;
-    let expected =
-        expected_admitted_agent(&args.definition, &seen.fields).ok_or_else(run_narrowed)?;
+    let expected = expected_admitted_agent(&args.definition, seen).ok_or_else(run_narrowed)?;
     let residents: Vec<&MadeSeen> = rows
         .iter()
         .filter(|m| m.from == seen.made && m.made_as == MadeAs::Resident)

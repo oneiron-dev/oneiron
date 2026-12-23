@@ -4,7 +4,7 @@
 //! The agent is named by its definition, its digest is the version's: each version is admitted once.
 
 use super::{AgentDefinitionsBody, encoded, form_key, state_key, state_to_write, version_key};
-use crate::forms::{AdmitArgs, Admitted, Definition, MadeAs, MadeSeen, VersionRef};
+use crate::forms::{AdmitArgs, Admitted, DefinitionWithEntries, MadeAs, MadeSeen, VersionRef};
 use crate::{PACK, kinds, receipt_words, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -57,10 +57,11 @@ impl AgentDefinitionsBody {
 }
 
 /// What the core is asked to admit: the agent named by its definition under the pack's name, the digest of the whole
-/// saved version, the version's name as its label, and the bound's verbs as its Grant. The core gives that Grant at
+/// saved version (the labels of its models in it; a list of ids alone keeps the digest it always had), the version's
+/// name as its label, and the bound's verbs as its Grant. The core gives that Grant at
 /// the whole vault: a bound that names places, or that keeps writes as proposals, is narrower than what the core can
 /// give, so it is refused rather than widened (needs ADEF-NEW-7 and G31).
-pub(crate) fn admission_of(from: &VersionRef, definition: &Definition) -> Result<AdmitOfActArgs, Refusal> {
+pub(crate) fn admission_of(from: &VersionRef, definition: &DefinitionWithEntries) -> Result<AdmitOfActArgs, Refusal> {
     if !definition.bound.places.is_empty() || definition.bound.propose_only {
         return Err(Refusal::new(
             words::NOT_BUILT,

@@ -205,7 +205,11 @@ fn challenges(asked: &Value, n: usize) -> io::Result<&[Value]> {
 }
 
 /// How many acts the Gate may ask this key to sign for one call: it asks one a round.
-const ROUNDS: usize = 8;
+pub const ROUNDS: usize = 8;
+
+fn invalid(e: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, e)
+}
 
 /// One call through the door at `door`, proved by the caller's own `key`. `params` are the call's
 /// params as JSON text (`verb`, `args`, `place`, ...; `call`, its name, is drawn when absent). The
@@ -214,7 +218,6 @@ const ROUNDS: usize = 8;
 /// SAME call told again. Signs nothing the Gate did not ask of this key. Gives the last answer as
 /// it came, and the number of acts signed.
 pub fn call_as(door: &Path, key: &OwnKey, params: &str) -> io::Result<(Value, usize)> {
-    let invalid = |e: String| io::Error::new(io::ErrorKind::InvalidInput, e);
     let read: Value = serde_json::from_str(params)
         .map_err(|e| invalid(format!("the params are no JSON: {e}")))?;
     let (name, rest) = match read.get("call").and_then(Value::as_str) {
@@ -232,39 +235,48 @@ pub fn call_as(door: &Path, key: &OwnKey, params: &str) -> io::Result<(Value, us
         if answer.pointer("/error/data/word").and_then(Value::as_str) != Some(SIGN_THIS_FIRST) {
             return Ok((answer, signed));
         }
-        // The frames are read as this key's own: proved over a fresh challenge of the same call.
-        let asked = ask(door, "challenge", &json!({"call": name}))?;
-        let proof = key.prove(&asked["result"]["challenge"]).map_err(invalid)?;
-        let asked = ask(door, "acts_to_sign", &json!({"call": name, "as": proof}))?;
-        let frames: Vec<String> = asked
-            .pointer("/result/acts_raw")
-            .and_then(|raw| serde_json::from_value(raw.clone()).ok())
-            .unwrap_or_default();
-        if frames.is_empty() {
-            return Ok((answer, signed));
+        match sign_asked(door, key, &name)? {
+            0 => return Ok((answer, signed)),
+            more => signed += more,
         }
-        let mut acts = Vec::new();
-        for frame in frames {
-            let body: ActBody = core_base::hex::decode_vec_any_case(&frame)
-                .and_then(|bytes| postcard::from_bytes(&bytes).ok())
-                .ok_or_else(|| invalid(format!("an act to sign does not read: {frame}")))?;
-            let Some(act) = key.sign_act(body).map_err(invalid)? else {
-                return Ok((answer, signed));
-            };
-            acts.push(core_base::hex::encode(
-                &postcard::to_allocvec(&act).expect("a signed act encodes"),
-            ));
-        }
-        signed += acts.len();
+    }
+    Err(io::Error::other(format!(
+        "the Gate asked this key to sign more than {ROUNDS} acts for one call"
+    )))
+}
+
+/// Signs what the Gate asks of this key before the call `name` (it answered `gate.sign_this_first`),
+/// each act as it stands, and hands them in: how many. None are signed or handed in when it asks
+/// this key for none; the call is told again only after some were.
+pub fn sign_asked(door: &Path, key: &OwnKey, name: &str) -> io::Result<usize> {
+    // The frames are read as this key's own: proved over a fresh challenge of the same call.
+    let asked = ask(door, "challenge", &json!({"call": name}))?;
+    let proof = key.prove(&asked["result"]["challenge"]).map_err(invalid)?;
+    let asked = ask(door, "acts_to_sign", &json!({"call": name, "as": proof}))?;
+    let frames: Vec<String> = asked
+        .pointer("/result/acts_raw")
+        .and_then(|raw| serde_json::from_value(raw.clone()).ok())
+        .unwrap_or_default();
+    let mut acts = Vec::new();
+    for frame in frames {
+        let body: ActBody = core_base::hex::decode_vec_any_case(&frame)
+            .and_then(|bytes| postcard::from_bytes(&bytes).ok())
+            .ok_or_else(|| invalid(format!("an act to sign does not read: {frame}")))?;
+        let Some(act) = key.sign_act(body).map_err(invalid)? else {
+            return Ok(0);
+        };
+        acts.push(core_base::hex::encode(
+            &postcard::to_allocvec(&act).expect("a signed act encodes"),
+        ));
+    }
+    if !acts.is_empty() {
         ask(
             door,
             "hand_signed_acts",
             &json!({"call": name, "acts_raw": acts}),
         )?;
     }
-    Err(io::Error::other(format!(
-        "the Gate asked this key to sign more than {ROUNDS} acts for one call"
-    )))
+    Ok(acts.len())
 }
 
 /// The proofs of `key` for the calls of `names`, in their order: their challenges are asked in ONE

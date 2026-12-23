@@ -674,20 +674,14 @@ pub(super) fn run_within(
     release_budget: Duration,
 ) -> ClockResult<()> {
     valid(p.native.is_some())?;
-    let entries = p.entries.as_deref().ok_or(InvalidProfile)?;
-    valid(!entries.is_empty())?;
+    valid(p.entries.as_deref().is_some_and(|list| !list.is_empty()))?;
     let entry = resolved.start.entry.clone().ok_or(InvalidProfile)?;
     let model = resolved.start.model.clone().ok_or(InvalidProfile)?;
-    let when_lines = entries
-        .iter()
-        .map(|item| format!("Wake entry {}: {}", item.name, item.when))
-        .collect();
-    let default_notice = match (
-        resolved.start.default_reason.as_deref(),
-        resolved.start.requested.as_deref(),
-    ) {
-        (Some(_), Some(req_name)) => Some(super::default_notice(req_name, Some(&entry))),
-        _ => None,
+    // The lines of the list that was chosen from, then the notice when the choice was a default.
+    let mut when_lines = resolved.opening_lines.clone();
+    let default_notice = match resolved.start.default_reason {
+        Some(_) => when_lines.pop(),
+        None => None,
     };
     let deadline = Duration::from_secs(c.deadline_s);
     let host_stop = host.stop.clone();

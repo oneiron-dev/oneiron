@@ -4,6 +4,7 @@
 use super::{AgentDefinitionsBody, FormRow, StateRow, encoded, entity_fields, form_key, no_such_definition, own_row, state_key, stored, version_id, version_key};
 use crate::declaration::DEFAULT_SEAT;
 use crate::forms::{Definition, DefinitionListed, DefinitionSeen, GetArgs, ListArgs, MadeFromArgs, MadeSeen, SeatOf, SeatOfArgs, VersionRef};
+use crate::forms::{DefinitionWithEntries, EntryLabel};
 use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -102,7 +103,7 @@ impl AgentDefinitionsBody {
     /// One version, whole, given only when the view gives the version's entity itself: its label, fields and
     /// document (Memory's `read_document`, the only copy of the instructions), and its form row of references,
     /// which the version's own sight decides (ADEF-NEW-4).
-    pub(super) fn version_of(&self, view: &dyn View, cx: &ActContext, memory: &dyn MemoryCalls, made: &VersionRef) -> Result<(Definition, FormRow), Refusal> {
+    pub(super) fn version_of(&self, view: &dyn View, cx: &ActContext, memory: &dyn MemoryCalls, made: &VersionRef) -> Result<(DefinitionWithEntries, FormRow), Refusal> {
         let missing = || no_such_definition(&made.definition);
         let id = version_id(made);
         let (_, entity) = read_entity(view, &id).filter(|(row, _)| row.place.is_inside(&cx.place)).ok_or_else(missing)?;
@@ -123,6 +124,25 @@ impl AgentDefinitionsBody {
             bound: r.bound,
             dials: r.dials,
         };
+        // Every model of a version has its label or none has one: a version with some of them does not read, so no
+        // part of a list is answered as the whole.
+        let part = |at: usize, part| field(&format!("{}{at}.{part}", entity_fields::MODEL_ENTRIES));
+        let label = |at| {
+            Some(EntryLabel {
+                name: part(at, "name")?,
+                when: part(at, "when")?,
+            })
+        };
+        let labels: Vec<_> = (1..=fields.models.len()).filter_map(label).collect();
+        if labels.is_empty() {
+            return Ok((fields.into(), form));
+        }
+        let fields = DefinitionWithEntries::labelled(fields, labels).ok_or_else(|| {
+            Refusal::new(
+                words::STORED_UNREADABLE,
+                "a version names some of its models and not all",
+            )
+        })?;
         Ok((fields, form))
     }
 }

@@ -12,8 +12,8 @@ use core_pack_api::rows::scope::{Place, Relation};
 use core_pack_api::{AdmitOfActArgs, ContentHash, GrantAsked};
 use host_node::door::{self, OwnKey};
 use pack_agent_definitions::forms::{
-    Definition, DefinitionSeen, GetArgs, MadeAs, MadeFromArgs, MadeSeen, SeatOf, SeatOfArgs,
-    VersionRef,
+    DefinitionSeen, DefinitionWithEntries, GetArgs, MadeAs, MadeFromArgs, MadeSeen, SeatOf,
+    SeatOfArgs, VersionRef,
 };
 use pack_agent_definitions::{
     DEFAULT_SEAT, admitted_agent_id, agent_name, powers as adef_powers, verbs, version_key,
@@ -88,7 +88,7 @@ pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved,
         definition: reference.definition,
         version: Some(reference.version),
     };
-    let seen: DefinitionSeen = proved_read(
+    let seen: DefinitionSeen<DefinitionWithEntries> = proved_read(
         door,
         key,
         reference,
@@ -124,10 +124,11 @@ pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved,
     )?;
     check_live_grants(&shown, reference, &used_grants)?;
 
+    let (fields, _) = seen.fields.into_parts();
     Ok(Proved {
         person: me,
-        instructions: seen.fields.instructions,
-        models: seen.fields.models,
+        instructions: fields.instructions,
+        models: fields.models,
     })
 }
 
@@ -286,7 +287,10 @@ fn check_seat(seat: &SeatOf, reference: &Reference) -> Result<(), String> {
     Ok(())
 }
 
-fn check_definition(seen: &DefinitionSeen, reference: &Reference) -> Result<(), String> {
+fn check_definition(
+    seen: &DefinitionSeen<DefinitionWithEntries>,
+    reference: &Reference,
+) -> Result<(), String> {
     let expected_ref = VersionRef {
         definition: reference.definition,
         version: reference.version,
@@ -314,7 +318,10 @@ fn check_definition(seen: &DefinitionSeen, reference: &Reference) -> Result<(), 
     check_digest_and_capabilities(&seen.fields, reference)
 }
 
-fn check_digest_and_capabilities(fields: &Definition, reference: &Reference) -> Result<(), String> {
+fn check_digest_and_capabilities(
+    fields: &DefinitionWithEntries,
+    reference: &Reference,
+) -> Result<(), String> {
     let encoded = postcard::to_allocvec(fields)
         .map_err(|e| format!("definition fields failed to encode: {e}"))?;
     if ContentHash::of(&encoded) != reference.digest {

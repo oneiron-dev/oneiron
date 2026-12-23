@@ -20,8 +20,8 @@ use core_pack_api::decls::people::PersonId;
 use core_pack_api::rows::scope::Place;
 use host_node::door;
 use pack_agent_definitions::forms::{
-    AdmitArgs, Admitted, DefinitionSeen, GetArgs, MadeAs, MadeFromArgs, MadeSeen, SeatOf,
-    SeatOfArgs, VersionRef,
+    AdmitArgs, Admitted, DefinitionSeen, DefinitionWithEntries, GetArgs, MadeAs, MadeFromArgs,
+    MadeSeen, SeatOf, SeatOfArgs, VersionRef,
 };
 use pack_agent_definitions::verbs as adef_verbs;
 use serde_json::{Map, Value, json};
@@ -764,7 +764,7 @@ fn read_resident_profile(
     })
     .map_err(|e| CommandError::failed(format!("resident.encode: {e}")))?;
     let get_reply = call_door(door_path, adef_verbs::GET.as_str(), get_args, place)?;
-    let seen: DefinitionSeen = decode_result(
+    let seen: DefinitionSeen<DefinitionWithEntries> = decode_result(
         &get_reply,
         adef_verbs::GET.as_str(),
         |b| postcard::take_from_bytes(b),
@@ -801,14 +801,15 @@ fn read_resident_profile(
     }
 
     let max_powers: BTreeSet<Name> = seen.fields.bound.verbs.iter().cloned().collect();
+    let (fields, _) = seen.fields.into_parts();
     Ok(ResidentProfile {
         agent: person,
         place: seen.place,
         definition: seat_of.definition,
         version: seat_of.version,
-        name: seen.fields.name,
+        name: fields.name,
         seat: seat_of.seat,
-        models: seen.fields.models,
+        models: fields.models,
         on: seat_of.on,
         retired: seat_of.retired,
         max_powers,

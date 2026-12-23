@@ -1,7 +1,8 @@
 //! The pack's input and output forms: the arguments inside the core's frame (`core_pack_api::ActInput::args`) and the
 //! output bytes of each verb, encoded with postcard (fields in the order written here). The core never reads them;
 //! their names in the declaration are [`names`]. `DefinitionSeen` is what `agent-dispatch`, `agent-loop` and
-//! `work-planning` read through `agentdef.get`: it stays as it is from the names commit on.
+//! `work-planning` read through `agentdef.get`: it stays as it is from the names commit on. What a save and a get say
+//! of a version's models beyond their ids stands behind its last byte ([`DefinitionWithEntries`]).
 //!
 //! Ids. A definition's id is `Id::of(purposes::DEFINITION, &[act])`, `act` the stored bytes of the act that first
 //! saved it (or forked it, or took it in). A version is numbered from 1; its id is Memory's entity id of the kind
@@ -12,6 +13,7 @@ use core_pack_api::ContentHash;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
+use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -88,6 +90,270 @@ pub struct DialValue {
     pub value: Value,
 }
 
+/// One choice of a version's ordered model list, as `fields.model_entries` holds it: the name a wake asks for, the
+/// one model id it runs, and the line that says when to pick it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModelEntry {
+    pub name: String,
+    pub model: String,
+    pub when: String,
+}
+
+/// Read from its object alone: a derived reader takes a bare list of three texts for it as well.
+impl<'de> Deserialize<'de> for ModelEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        from.deserialize_struct("ModelEntry", &["name", "model", "when"], EntryObject)
+    }
+}
+
+struct EntryObject;
+
+impl<'de> serde::de::Visitor<'de> for EntryObject {
+    type Value = ModelEntry;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an object of name, model and when")
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<ModelEntry, A::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            name: String,
+            model: String,
+            when: String,
+        }
+        let f = Fields::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+        Ok(ModelEntry {
+            name: f.name,
+            model: f.model,
+            when: f.when,
+        })
+    }
+}
+
+/// The name and the guidance beside one id of [`Definition::models`]. The id itself is written in that list alone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryLabel {
+    pub name: String,
+    pub when: String,
+}
+
+impl EntryLabel {
+    /// What stands beside the id at `at` (from 0) of a list that was saved as ids alone.
+    fn legacy(at: usize) -> EntryLabel {
+        let when = "Legacy entry; no guidance saved.".into();
+        EntryLabel {
+            name: format!("legacy-{}", at + 1),
+            when,
+        }
+    }
+}
+
+/// The fields as `agentdef.save` reads them and `agentdef.get` answers them: the old [`Definition`] and one
+/// [`EntryLabel`] for each of its models, or none at all for a list of ids alone.
+///
+/// In postcard a list of ids alone is byte for byte the old form, and the labels are one field behind its last byte:
+/// an old reader still reads its prefix. In JSON `model_entries` stands beside the old fields and is always answered;
+/// `models` is its ids in the same order, so a caller leaves it out or writes exactly that.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct DefinitionWithEntries {
+    definition: Definition,
+    labels: Vec<EntryLabel>,
+}
+
+impl DefinitionWithEntries {
+    /// The fields with their labels; `None` unless there is one for each model. Labels a reader would give the ids
+    /// anyway are not kept, so an old version read, edited and saved again keeps its old bytes.
+    pub fn labelled(
+        definition: Definition,
+        labels: Vec<EntryLabel>,
+    ) -> Option<DefinitionWithEntries> {
+        if labels.len() != definition.models.len() {
+            return None;
+        }
+        let given = labels
+            .iter()
+            .enumerate()
+            .any(|(at, l)| *l != EntryLabel::legacy(at));
+        Some(DefinitionWithEntries {
+            definition,
+            labels: if given { labels } else { Vec::new() },
+        })
+    }
+
+    /// One label for each model, or none for a list of ids alone.
+    pub fn labels(&self) -> &[EntryLabel] {
+        &self.labels
+    }
+
+    /// The ordered list a wake chooses from.
+    pub fn model_entries(&self) -> Vec<ModelEntry> {
+        let entry = |(at, model): (usize, &String)| {
+            let label = self
+                .labels
+                .get(at)
+                .cloned()
+                .unwrap_or_else(|| EntryLabel::legacy(at));
+            ModelEntry {
+                name: label.name,
+                model: model.clone(),
+                when: label.when,
+            }
+        };
+        self.definition
+            .models
+            .iter()
+            .enumerate()
+            .map(entry)
+            .collect()
+    }
+
+    pub fn into_parts(self) -> (Definition, Vec<EntryLabel>) {
+        (self.definition, self.labels)
+    }
+
+    pub fn renamed(mut self, name: String) -> DefinitionWithEntries {
+        self.definition.name = name;
+        self
+    }
+}
+
+impl From<Definition> for DefinitionWithEntries {
+    fn from(definition: Definition) -> Self {
+        DefinitionWithEntries {
+            definition,
+            labels: Vec::new(),
+        }
+    }
+}
+
+/// The old fields are read as before. They are not written through this: a changed `models` would leave its labels.
+impl std::ops::Deref for DefinitionWithEntries {
+    type Target = Definition;
+    fn deref(&self) -> &Definition {
+        &self.definition
+    }
+}
+
+impl Serialize for DefinitionWithEntries {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Text<'a> {
+            #[serde(flatten)]
+            definition: &'a Definition,
+            model_entries: Vec<ModelEntry>,
+        }
+        if to.is_human_readable() {
+            let model_entries = self.model_entries();
+            Text {
+                definition: &self.definition,
+                model_entries,
+            }
+            .serialize(to)
+        } else if self.labels.is_empty() {
+            self.definition.serialize(to)
+        } else {
+            (&self.definition, &self.labels).serialize(to)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DefinitionWithEntries {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if !from.is_human_readable() {
+            return from.deserialize_tuple(2, OldThenLabels);
+        }
+        // The old fields again, by name, for the door's schema walker.
+        #[derive(Deserialize)]
+        struct Fields {
+            name: String,
+            description: String,
+            instructions: String,
+            skills: Vec<SkillRef>,
+            connectors: Vec<String>,
+            models: Option<Vec<String>>,
+            model_entries: Option<Vec<ModelEntry>>,
+            voice: Option<String>,
+            persona_hole: Option<String>,
+            seat: Option<Name>,
+            bound: Bound,
+            dials: Vec<DialValue>,
+        }
+        let f = Fields::deserialize(from)?;
+        let (models, labels) = match (f.models, f.model_entries) {
+            (None, None) => {
+                return Err(D::Error::custom(
+                    "neither model_entries nor models is given",
+                ));
+            }
+            (Some(models), None) => (models, None),
+            (given, Some(entries)) => {
+                let (models, labels): (Vec<_>, Vec<_>) = entries
+                    .into_iter()
+                    .map(|e| {
+                        (
+                            e.model,
+                            EntryLabel {
+                                name: e.name,
+                                when: e.when,
+                            },
+                        )
+                    })
+                    .unzip();
+                if given.is_some_and(|given| given != models) {
+                    let why = "models is not the ids of model_entries in the same order";
+                    return Err(D::Error::custom(why));
+                }
+                (models, Some(labels))
+            }
+        };
+        let definition = Definition {
+            name: f.name,
+            description: f.description,
+            instructions: f.instructions,
+            skills: f.skills,
+            connectors: f.connectors,
+            models,
+            voice: f.voice,
+            persona_hole: f.persona_hole,
+            seat: f.seat,
+            bound: f.bound,
+            dials: f.dials,
+        };
+        match labels {
+            None => Ok(definition.into()),
+            Some(labels) => {
+                Self::labelled(definition, labels).ok_or_else(|| D::Error::custom(ONE_EACH))
+            }
+        }
+    }
+}
+
+const ONE_EACH: &str = "expected one label for each model";
+
+/// The old form and, unless the bytes end exactly there, the labels whole.
+struct OldThenLabels;
+
+impl<'de> serde::de::Visitor<'de> for OldThenLabels {
+    type Value = DefinitionWithEntries;
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a definition, then one label for each of its models")
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let old: Option<Definition> = seq.next_element()?;
+        let definition = old.ok_or_else(|| A::Error::invalid_length(0, &self))?;
+        // Postcard's slice reader gives no hint when fewer bytes are left than fields: for this one field, none at
+        // all. A single byte there has to read as the whole field.
+        if seq.size_hint().is_none() {
+            return Ok(definition.into());
+        }
+        let labels = seq
+            .next_element()?
+            .ok_or_else(|| A::Error::invalid_length(1, &self))?;
+        DefinitionWithEntries::labelled(definition, labels)
+            .ok_or_else(|| A::Error::custom(ONE_EACH))
+    }
+}
+
 /// One version of one definition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct VersionRef {
@@ -96,12 +362,13 @@ pub struct VersionRef {
 }
 
 /// `agentdef.save`: a new definition (`definition: None`) or a new version of one. `after` is the newest version
-/// the caller read; a save after another save is refused `agentdef.not_the_newest`.
+/// the caller read; a save after another save is refused `agentdef.not_the_newest`. The verb reads the fields as
+/// [`DefinitionWithEntries`], whose old bytes are a [`Definition`]'s.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SaveArgs {
+pub struct SaveArgs<F = Definition> {
     pub definition: Option<Id>,
     pub after: Option<u32>,
-    pub fields: Definition,
+    pub fields: F,
 }
 
 /// What `save`, `fork` and the taker answer: the version made, and whether it widened or tightened the bound.
@@ -182,9 +449,10 @@ pub struct GetArgs {
     pub version: Option<u32>,
 }
 
-/// What `agentdef.get` answers. Field order is the encoding's order; it does not change.
+/// What `agentdef.get` answers. Field order is the encoding's order; it does not change. The verb answers the fields
+/// as [`DefinitionWithEntries`]: a reader of the old form reads the prefix.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DefinitionSeen {
+pub struct DefinitionSeen<F = Definition> {
     pub made: VersionRef,
     pub version_id: Id,
     /// The newest version of the definition.
@@ -197,7 +465,7 @@ pub struct DefinitionSeen {
     pub saved_at: Moment,
     pub saved_by: Id,
     /// The version's fields as saved: `seat` is `None` when it names none (the seat in force is `agentdef.seat_of`'s).
-    pub fields: Definition,
+    pub fields: F,
 }
 
 /// `agentdef.list`: the definitions at the call's place, newest version each; `words` searches their names.

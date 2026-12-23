@@ -7,10 +7,10 @@ use super::{
     no_such_definition, source_of, state_key, state_to_write, version_key, writer,
 };
 use crate::forms::{
-    Definition, FETCHED_KIND, Fetched, ForkArgs, SaveArgs, Saved, SwitchArgs, Switched,
-    TAKEN_STATE_OFF, Taken, VersionRef, version_origin,
+    Definition, DefinitionWithEntries, FETCHED_KIND, Fetched, ForkArgs, SaveArgs, Saved,
+    SwitchArgs, Switched, TAKEN_STATE_OFF, Taken, VersionRef, version_origin,
 };
-use crate::rules::{Change, check_fields, compare};
+use crate::rules::{Change, check_version, compare};
 use crate::{kinds, purposes, receipt_words, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -25,10 +25,10 @@ impl AgentDefinitionsBody {
         cx: &ActContext,
         view: &dyn View,
         core: &dyn CoreCalls,
-        args: SaveArgs,
+        args: SaveArgs<DefinitionWithEntries>,
     ) -> Result<Answer, Refusal> {
         let memory = core.memory();
-        check_fields(&args.fields)?;
+        check_version(&args.fields)?;
         let Some(definition) = args.definition else {
             // Old `agent_def/doors.rs` (the agent-authored create, FIX 4472 "a grant lends no model choice"): an
             // agent's new definition that names a model list, or reaches past its author's slice, is a proposal no
@@ -87,7 +87,7 @@ impl AgentDefinitionsBody {
         let prior = self.newest_shown(view, cx, &state);
         let mut change = match prior {
             Some(prior) => compare(
-                Some(&self.version_of(view, cx, memory, &prior)?.0),
+                Some(&*self.version_of(view, cx, memory, &prior)?.0),
                 &args.fields,
             ),
             None => Change::default(),
@@ -140,9 +140,11 @@ impl AgentDefinitionsBody {
                 .newest_shown(view, cx, &state)
                 .ok_or_else(|| no_such_definition(&args.from))?,
         };
-        let mut fields = self.version_of(view, cx, memory, &from)?.0;
-        fields.name = args.name;
-        check_fields(&fields)?;
+        let fields = self
+            .version_of(view, cx, memory, &from)?
+            .0
+            .renamed(args.name);
+        check_version(&fields)?;
         let definition = Id::of(purposes::DEFINITION, &[&cx.act.to_stored()]);
         // A fork starts off when its origin is off: a copy does not switch anything on.
         let next = StateRow {
@@ -251,7 +253,7 @@ impl AgentDefinitionsBody {
             ));
         }
         let fields = crate::portable::read_portable(&args.bytes)?;
-        check_fields(&fields)?;
+        check_version(&fields)?;
         let definition = Id::of(purposes::DEFINITION, &[&cx.act.to_stored()]);
         let state = StateRow {
             definition,
@@ -283,9 +285,9 @@ impl AgentDefinitionsBody {
         .ending_in(receipt_words::OFF))
     }
 
-    /// One new version: its entity (the name as its label, the description, voice and persona hole as its fields,
-    /// the instructions as its document; the version before, or the fork's origin, as its source, so an erase of
-    /// the earlier words reaches the later ones), its form row of references, and the state row.
+    /// One new version: its entity (the name as its label, the description, voice, persona hole and the labels of its
+    /// models as its fields, the instructions as its document; the version before, or the fork's origin, as its
+    /// source, so an erase of the earlier words reaches the later ones), its form row of references, and the state row.
     #[allow(clippy::too_many_arguments)]
     fn put_version(
         &self,
@@ -295,7 +297,7 @@ impl AgentDefinitionsBody {
         state: StateRow,
         source: Option<VersionRef>,
         change: Change,
-        fields: Definition,
+        fields: DefinitionWithEntries,
         expected: Expected,
         origin: Option<Source>,
     ) -> Result<Answer, Refusal> {
@@ -305,6 +307,11 @@ impl AgentDefinitionsBody {
             version: state.newest,
         };
         let who = writer(cx, memory);
+        let (fields, labels) = fields.into_parts();
+        let labels = labels.into_iter().zip(1..).flat_map(|(label, at)| {
+            let key = |part| format!("{}{at}.{part}", entity_fields::MODEL_ENTRIES);
+            [(key("name"), label.name), (key("when"), label.when)]
+        });
         let Definition {
             name,
             description,
@@ -330,6 +337,7 @@ impl AgentDefinitionsBody {
             fields: content
                 .into_iter()
                 .filter_map(|(k, v)| v.filter(|v| !v.is_empty()).map(|v| (k.to_string(), v)))
+                .chain(labels)
                 .collect(),
             level: level::PRIVATE,
             document: Some(instructions),

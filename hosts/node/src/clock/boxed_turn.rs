@@ -17,9 +17,9 @@ mod company;
 use super::guard::{self, Cause};
 use super::record::{Decision, Held, Request, Store};
 use super::{
-    ClockResult, Control, HarnessProtocol, InvalidProfile, Profile, ResolvedEntry, SECOND, Wake,
+    ClockResult, Control, HarnessProtocol, InvalidProfile, ModelEntry, Profile, SECOND, Wake,
 };
-use super::{fresh_name, handoff, place, resolve_entry, stopping, time, turn, valid};
+use super::{definition, fresh_name, handoff, place, stopping, time, turn, valid};
 use company::{BoxTurn, Run};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -54,8 +54,13 @@ pub(super) fn validate(p: &Profile) -> ClockResult<()> {
 /// The lead's own attachment (its door, place, room, key and program), for every model the profile can choose. The
 /// clock asks before it admits, and again before it takes.
 pub(super) fn installed(p: &Profile) -> ClockResult<()> {
+    attached(p, p.entries.as_deref().ok_or(InvalidProfile)?)
+}
+
+/// The same for every model of `list`: a bound definition names its own.
+pub(super) fn attached(p: &Profile, list: &[ModelEntry]) -> ClockResult<()> {
     let turn = p.turn(&fresh_name(), "installed");
-    for entry in p.entries.as_deref().ok_or(InvalidProfile)? {
+    for entry in list {
         let kit = kit(&turn, &entry.args[1], &[]).ok_or(InvalidProfile)?;
         kit.validate_attachment().map_err(|_| InvalidProfile)?;
     }
@@ -224,8 +229,8 @@ pub(super) fn finish(
 
 impl Profile {
     /// The held input's next attempt, at the clock's first tick from its reset on: there is no other timer. The stop, the
-    /// limits, the lead's key and its kit are asked as before any launch. Nothing is taken: the refused attempt's take
-    /// was this input's one take.
+    /// limits, the lead's key, its bound definition and its kit are asked as before any launch. Nothing is taken: the
+    /// refused attempt's take was this input's one take.
     pub(super) fn retry(
         &self,
         profile_arg: &Path,
@@ -252,21 +257,25 @@ impl Profile {
             return Ok(());
         };
         let req = self.request_again(held, c, fresh.takes);
-        if store.would_admit(&req, &time()?)? {
-            match self.prove_lead_within(SECOND) {
-                Ok(true) => {}
-                Ok(false) | Err(InvalidProfile) => return Ok(()),
-                Err(e) => return Err(e),
-            }
-            if stopping() || after_read.elapsed() >= SECOND || self.installed().is_err() {
-                return Ok(());
-            }
-        }
         let control = (c.stop_revision.as_str(), c.deadline_s);
+        let now = time()?;
+        if !store.would_admit(&req, &now)? {
+            store.retry(held, &req, now, control)?;
+            return Ok(());
+        }
+        let own = match self.lead_within(SECOND, Profile::lead_ready) {
+            Ok(Some(own)) => own,
+            Ok(None) | Err(InvalidProfile) => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        if stopping() || after_read.elapsed() >= SECOND || self.installed().is_err() {
+            return Ok(());
+        }
         if store.retry(held, &req, time()?, control)? != Decision::Admit {
             return Ok(());
         }
-        let mut resolved = self.entry_again(held);
+        let mut resolved =
+            definition::resolve_again(own.as_ref(), self.entries.as_deref(), &held.choice);
         resolved.opening_lines.extend(self.carried(store)?);
         self.run(profile_arg, store, &req, c, &held.reason, &resolved)
     }
@@ -284,17 +293,6 @@ impl Profile {
             per_hour: c.per_hour,
             busy: false,
         }
-    }
-
-    /// The entry the input was first run with. If the profile's list changed since and the same request now chooses
-    /// another, the first one stays while it is still listed.
-    fn entry_again(&self, held: &Held) -> ResolvedEntry {
-        let entries = self.entries.as_deref();
-        let resolved = resolve_entry(entries, held.choice.requested.clone());
-        if resolved.start.entry == held.choice.entry {
-            return resolved;
-        }
-        resolve_entry(entries, held.choice.entry.clone())
     }
 }
 

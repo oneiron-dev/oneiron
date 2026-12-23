@@ -60,6 +60,9 @@ pub mod entity_fields {
     pub const DESCRIPTION: &str = "description";
     pub const VOICE: &str = "voice";
     pub const PERSONA_HOLE: &str = "persona_hole";
+    /// Before the number (from 1) of a model in the version's references, then `.name` and `.when`: the label of
+    /// that model. Every model of a version has both, or none has either (a list of ids alone).
+    pub const MODEL_ENTRIES: &str = "model_entries.";
 }
 
 /// The key of a definition's state row.
@@ -110,7 +113,14 @@ impl AgentDefinitionsBody {
     fn args_of<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
         let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
         let frame = read_input(decl, &cx.place, input)?;
-        postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
+        match postcard::take_from_bytes(&frame.args) {
+            // A save's fields end in an optional part: what stands behind it is a broken one, not a later field.
+            Ok((args, rest)) if rest.is_empty() || verb != &verbs::SAVE => Ok(args),
+            _ => Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                format!("the arguments of {verb} do not read as its input form"),
+            )),
+        }
     }
 }
 

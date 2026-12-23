@@ -10,7 +10,7 @@ pub mod connection;
 pub mod keys;
 pub mod ws;
 
-pub use answers::{call_as, fresh_proofs_as, proofs_as};
+pub use answers::{ROUNDS, call_as, fresh_proofs_as, proofs_as, sign_asked};
 pub use arrivals::{arrived, calls_with_arrivals};
 pub use connection::{
     BEAT, DOOR_VAR, Deadline, PATH_SILENT, SIGN_THIS_FIRST, SILENT_AFTER, ask, ask_calls,

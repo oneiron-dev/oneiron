@@ -5,7 +5,8 @@
 //!
 //! What it declares (every name is a constant below; the forms are in [`forms`]):
 //! - kinds: [`kinds::DEFINITION`], one version of a definition, an entity of Memory's: its name the label, its
-//!   description, voice and persona hole the entity's fields, its instructions the text document (the only copy);
+//!   description, voice, persona hole and the labels of its models the entity's fields, its instructions the text
+//!   document (the only copy);
 //!   [`kinds::FORM`], the version's references (skills, connectors, models, seat, bound, dials), a row that goes with
 //!   the version's erase;
 //!   [`kinds::STATE`], one row per definition (on or off, retired, the newest version: ids and states only);
@@ -198,7 +199,7 @@ pub fn body() -> AgentDefinitionsBody {
 pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
     use forms::names as n;
     use forms::*;
-    w.form::<SaveArgs>(n::SAVE_ARGS);
+    w.form::<SaveArgs<DefinitionWithEntries>>(n::SAVE_ARGS);
     w.form::<Saved>(n::SAVED);
     w.form::<ForkArgs>(n::FORK_ARGS);
     w.form::<SwitchArgs>(n::SWITCH_ARGS);
@@ -207,7 +208,7 @@ pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Admitted>(n::ADMITTED);
     w.form::<BindArgs>(n::BIND_ARGS);
     w.form::<GetArgs>(n::GET_ARGS);
-    w.form::<DefinitionSeen>(n::DEFINITION_SEEN);
+    w.form::<DefinitionSeen<DefinitionWithEntries>>(n::DEFINITION_SEEN);
     w.form::<ListArgs>(n::LIST_ARGS);
     w.form::<Vec<DefinitionListed>>(n::LISTED);
     w.form::<MadeFromArgs>(n::MADE_FROM_ARGS);

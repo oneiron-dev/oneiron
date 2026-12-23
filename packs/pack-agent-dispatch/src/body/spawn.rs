@@ -105,6 +105,10 @@ struct DefinitionSeen {
     saved_at: Moment,
     saved_by: Id,
     fields: Definition,
+    /// The bytes behind the old form: the labels of the version's models. No child needs them; the digest its
+    /// agent was admitted by covers them.
+    #[serde(skip)]
+    labels: Vec<u8>,
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<SpawnInput, Refusal> {
@@ -224,13 +228,21 @@ fn call_read<Req: Serialize, Res: serde::de::DeserializeOwned>(
     req: &Req,
     what: &str,
 ) -> Result<Res, Refusal> {
+    decode_exact(&read_bytes(core, verb, req)?, what)
+}
+
+fn read_bytes<Req: Serialize>(
+    core: &dyn CoreCalls,
+    verb: &Name,
+    req: &Req,
+) -> Result<Vec<u8>, Refusal> {
     let input = ActInput {
         args: encode(req),
         ..ActInput::default()
     }
     .encode();
     match core.call_verb(verb, &input) {
-        InnerCall::Done(bytes) => decode_exact(&bytes, what),
+        InnerCall::Done(bytes) => Ok(bytes),
         InnerCall::Refused(refusal) => Err(refusal),
         InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => Err(Refusal::new(
             words::UNREADABLE,
@@ -244,15 +256,19 @@ fn read_definition(
     definition: Id,
     version: Option<u32>,
 ) -> Result<DefinitionSeen, Refusal> {
-    let seen: DefinitionSeen = call_read(
-        core,
-        &outside::AGENTDEF_GET,
-        &GetArgs {
-            definition,
-            version,
-        },
-        "the answer of agentdef.get",
-    )?;
+    let asked = GetArgs {
+        definition,
+        version,
+    };
+    let answer = read_bytes(core, &outside::AGENTDEF_GET, &asked)?;
+    let (mut seen, labels) =
+        postcard::take_from_bytes::<DefinitionSeen>(&answer).map_err(|_| {
+            Refusal::new(
+                words::UNREADABLE,
+                "the answer of agentdef.get does not decode as its form",
+            )
+        })?;
+    seen.labels = labels.to_vec();
     let version_ok = match version {
         Some(v) => seen.made.version == v,
         None => seen.made.version == seen.newest,
@@ -297,7 +313,7 @@ fn resolve_admitted_agent(
         },
         "the answer of agentdef.made_from",
     )?;
-    let expected = expected_admitted_agent(&args.definition, &seen.fields);
+    let expected = expected_admitted_agent(&args.definition, seen);
     let matches: Vec<&MadeSeen> = made
         .iter()
         .filter(|m| m.from == seen.made && m.made_as == MadeAs::Resident)
@@ -347,8 +363,8 @@ fn resolve_seat(
     Ok(out.seat)
 }
 
-fn expected_admitted_agent(definition: &Id, fields: &Definition) -> PersonId {
+fn expected_admitted_agent(definition: &Id, seen: &DefinitionSeen) -> PersonId {
     let agent_name = format!("agentdef.def_{}", definition.to_hex());
-    let digest = ContentHash::of(&encode(fields));
+    let digest = ContentHash::of(&[encode(&seen.fields), seen.labels.clone()].concat());
     PersonId::of(&[b"agentdef", agent_name.as_bytes(), &digest.0])
 }

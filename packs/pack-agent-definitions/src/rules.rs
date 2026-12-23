@@ -3,7 +3,7 @@
 
 pub mod tree;
 
-use crate::forms::Definition;
+use crate::forms::{Definition, DefinitionWithEntries};
 use crate::words;
 use core_pack_api::base::register::{Name, Refusal};
 use std::collections::BTreeSet;
@@ -12,7 +12,8 @@ use std::collections::BTreeSet;
 /// and are no policy; set high above the old record's numbers, which asked past a bound and kept any length).
 pub mod ceilings {
     /// Bytes of a definition's name, of one reference (a skill, a connector, a model, the voice, the persona hole,
-    /// the seat, a verb of the bound, a dial's key) and of a skill's least version.
+    /// the seat, a verb of the bound, a dial's key), of a skill's least version, and of a model entry's name and of
+    /// its line of guidance.
     pub const NAME_BYTES: usize = 4096;
     /// Bytes of its description.
     pub const DESCRIPTION_BYTES: usize = 65_536;
@@ -64,6 +65,55 @@ pub fn check_fields(fields: &Definition) -> Result<(), Refusal> {
         bytes("a reference", reference, ceilings::NAME_BYTES, "NAME_BYTES")?;
     }
     Ok(())
+}
+
+/// [`check_fields`], and for models saved with labels that a wake can choose each: a name of its own in the letters
+/// of a wake's tag, one line of guidance, and an id that is one word and no option. A list of ids alone is held to
+/// the old fields' rules only. The refusal gives the entry's place in the list, none of its text.
+pub fn check_version(fields: &DefinitionWithEntries) -> Result<(), Refusal> {
+    check_fields(fields)?;
+    let mut names = BTreeSet::new();
+    for (at, (label, model)) in fields.labels().iter().zip(&fields.models).enumerate() {
+        if label.name.len().max(label.when.len()) > ceilings::NAME_BYTES {
+            let named = format!(
+                "the ceiling NAME_BYTES ({}) of the pack's code",
+                ceilings::NAME_BYTES
+            );
+            let why = format!("the name or the guidance of model_entries[{at}] is over {named}");
+            return Err(Refusal::new(words::OVER_CEILING, why));
+        }
+        let what = if !is_entry_name(&label.name) {
+            "name is not a letter or a digit followed by letters, digits, `.`, `_` or `-`"
+        } else if !names.insert(&label.name) {
+            "name is taken by an entry before it"
+        } else if label.when.trim().is_empty() || !is_one_line(&label.when) {
+            "when is not one line of text"
+        } else if model.is_empty() || model.starts_with('-') || !is_one_word(model) {
+            "model is not one model id"
+        } else {
+            continue;
+        };
+        let why = format!("model_entries[{at}]: {what}");
+        return Err(Refusal::new(words::INPUT_UNREADABLE, why));
+    }
+    Ok(())
+}
+
+fn is_entry_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn is_one_line(text: &str) -> bool {
+    !text
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+}
+
+fn is_one_word(text: &str) -> bool {
+    !text.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 /// What a save changes against the version before it.

@@ -20,8 +20,20 @@
 //! it holds may run again. Until then nothing more is taken. Retry then admits
 //! that input under a new session and names the refused one in `of`: no second
 //! take, so no second won. Gap and cap do not count the refused start.
+//!
+//! `definition` in the profile binds the lead to one saved definition, by its
+//! full id and for as long as the clock is armed. Before arming, the Owner
+//! installs `agentdef` in the vault and lets the lead read it at this place.
+//! A take then runs from the list of the version that is newest at that take, and
+//! a retry from the list of the one that is newest when it is admitted. For one
+//! that is off, retired or not shown nothing is taken and no retry is admitted.
+//! Start says where the list came from (`source`): the definition's own, the
+//! profile's `entries` when none is bound or its list is empty, or `legacy`, the
+//! command with no list. It names the definition and version read, also of an
+//! empty list.
 
 mod boxed_turn;
+mod definition;
 mod guard;
 mod record;
 mod turn;
@@ -91,6 +103,12 @@ fn deserialize_entries<'de, D: serde::Deserializer<'de>>(
     Vec::<ModelEntry>::deserialize(d).map(Some)
 }
 
+fn deserialize_definition<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(deny_unknown_fields)]
@@ -121,6 +139,13 @@ pub struct Profile {
         deserialize_with = "deserialize_entries"
     )]
     pub entries: Option<Vec<ModelEntry>>,
+    /// The lead's own definition, by its full id. Its list, when it names any model, stands before `entries`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_definition"
+    )]
+    pub definition: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -157,6 +182,10 @@ fn check_refusal_actor(reply: &Value, person: &str) -> ClockResult<()> {
         valid(*actor == json!({"kind":"Person","id":person}))?;
     }
     Ok(())
+}
+
+fn open_key(key: &Path) -> ClockResult<OwnKey> {
+    OwnKey::open(key).map_err(|_| InvalidProfile)
 }
 
 fn id(s: &str) -> bool {
@@ -366,6 +395,7 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
     valid(
         [&p.vault, &p.room, &p.lead, &p.carrier]
             .into_iter()
+            .chain(&p.definition)
             .all(|s| id(s)),
     )?;
     valid(p.lead != p.carrier)?;
@@ -534,7 +564,7 @@ impl Profile {
 
     fn call(&self, key: &Path, verb: &str, args: Value, name: &str) -> ClockResult<Value> {
         let params = json!({"place":self.place,"verb":verb,"args":args,"call":name});
-        let key = OwnKey::open(key).map_err(|_| InvalidProfile)?;
+        let key = open_key(key)?;
         let (reply, _) = call_as(&self.seats, &key, &params.to_string())?;
         Ok(reply)
     }
@@ -653,12 +683,16 @@ impl Profile {
     fn wake(&self, verb: &str, name: &str, expect_entry: Option<&str>) -> ClockResult<Reply> {
         let args = self.wake_args(expect_entry);
         let reply = self.call(&self.carrier_key, verb, args, name)?;
+        self.wake_reply(verb, name, &reply)
+    }
+
+    fn wake_reply(&self, verb: &str, name: &str, reply: &Value) -> ClockResult<Reply> {
         let result = &reply["result"];
         if reply.get("error").is_some() && reply.get("result").is_some() {
             return Ok(Reply::Uncertain);
         }
         if reply["error"]["data"]["word"].is_string() {
-            check_refusal_actor(&reply, &self.carrier)?;
+            check_refusal_actor(reply, &self.carrier)?;
             return Ok(Reply::Refused);
         }
         if result["answer"] != "done" {
@@ -706,15 +740,25 @@ impl Profile {
     }
 
     fn prove_lead_within(&self, timeout: Duration) -> ClockResult<bool> {
+        let proven = self.lead_within(timeout, Profile::prove_lead)?;
+        Ok(proven == Some(true))
+    }
+
+    // `None`: the door gave no answer, or a late one.
+    fn lead_within<T: Send + 'static>(
+        &self,
+        timeout: Duration,
+        check: fn(&Profile) -> ClockResult<T>,
+    ) -> ClockResult<Option<T>> {
         let p = self.clone();
         let (tx, rx) = mpsc::channel();
         thread::Builder::new().spawn(move || {
-            let _ = tx.send(p.prove_lead());
+            let _ = tx.send(check(&p));
         })?;
         match rx.recv_timeout(timeout) {
             Ok(Err(InvalidProfile)) => Err(InvalidProfile),
-            Ok(Ok(ok)) => Ok(ok),
-            _ => Ok(false),
+            Ok(Ok(said)) => Ok(Some(said)),
+            _ => Ok(None),
         }
     }
 
@@ -857,9 +901,9 @@ impl Profile {
             store.admit_with(&req, now, sample)?;
             return Ok(());
         }
-        match self.prove_lead_within(SECOND) {
-            Ok(true) => {}
-            Ok(false) | Err(InvalidProfile) => return Ok(()),
+        match self.lead_within(SECOND, Profile::lead_ready) {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(InvalidProfile) => return Ok(()),
             Err(e) => return Err(e),
         }
         if stopping() || after_read.elapsed() >= SECOND || self.installed().is_err() {
@@ -911,15 +955,21 @@ impl Profile {
         if stopping() || before.elapsed() >= SECOND || self.installed().is_err() {
             return lost(store);
         }
-        match self.wake(TAKE, &req.call, expected_entry) {
-            Ok(Reply::Refused) => lost(store),
-            Ok(Reply::Done(w, _)) if !w.taken && w.takes >= req.prior_takes => lost(store),
-            Ok(Reply::Done(w, receipt))
+        let told = match &self.definition {
+            Some(own) => self.take_with_definition(own, &req.call, expected_entry),
+            None => self
+                .wake(TAKE, &req.call, expected_entry)
+                .map(|reply| (reply, None)),
+        };
+        match told {
+            Ok((Reply::Refused, _)) => lost(store),
+            Ok((Reply::Done(w, _), _)) if !w.taken && w.takes >= req.prior_takes => lost(store),
+            Ok((Reply::Done(w, receipt), sampled))
                 if w.taken
                     && w.takes == req.prior_takes + 1
                     && w.entry.as_deref() == expected_entry =>
             {
-                self.winner_with(profile_arg, store, req, c, w, receipt, host)
+                self.winner_with(profile_arg, store, req, c, w, receipt, sampled, host)
             }
             _ => store.recover(None).map(drop).map_err(Into::into),
         }
@@ -934,6 +984,7 @@ impl Profile {
         c: &Control,
         w: Wake,
         receipt: String,
+        sampled: Option<definition::Sampled>,
         host: Option<&mut native::NativeHost<'_>>,
     ) -> ClockResult<()> {
         let Some(reason) = w
@@ -948,14 +999,17 @@ impl Profile {
         // A room answer can supersede a timer between read and take. The take
         // alone says which reason actually won; the original stop still vetoes it.
         store.won(&req.session, w.takes, &receipt, &reason)?;
+        // The take is spent either way. A line that took and could not read the
+        // bound definition leaves no list to run from: lost authority, no default.
         if stopping()
+            || self.definition.is_some() != sampled.is_some()
             || w.live()
                 .is_none_or(|now| now.stop_revision != c.stop_revision)
         {
             store.close(&req.session, "stopped-before-run", None, None, None)?;
             return Ok(());
         }
-        let mut resolved = resolve_entry(self.entries.as_deref(), w.entry);
+        let mut resolved = definition::resolve(sampled.as_ref(), self.entries.as_deref(), w.entry);
         let carried_holds = self.carried(store)?;
         if let Some(host) = host {
             return native::run(
@@ -1218,6 +1272,7 @@ fn resolve_entry(entries: Option<&[ModelEntry]>, requested: Option<String>) -> R
             entry,
             model,
             default_reason: default_reason.map(str::to_owned),
+            ..StartEntry::default()
         },
         opening_lines,
     }
