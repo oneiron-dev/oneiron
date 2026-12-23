@@ -259,24 +259,27 @@ fn standing_beside_the_openings() {
     let (_, receipt) = done(r.add_to_thread(&admin, id("two"), History::Full));
     assert!(receipt.under.contains(&opening.0));
 
+    // An Owner by role on a non-owner-grade key in a Rooted vault does not receive direct Owner
+    // access on Scope act-power verbs (`READ_ROOMS` stays masked, writes hold for missing power),
+    // while a second Owner proved at owner grade sees the room.
     let mina = r.lab.let_in("Mina", &[]);
     r.lab.make_owner(&mina);
     let rooms: Vec<ScopeRoom> = r.lab.read(&mina, READ_ROOMS, &Nothing);
-    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms.len(), 0);
     r.lab.open_to_all(&ADD_TO_ROOM, true);
     r.lab.open_to_all(&GIVE_CONTACT_SCOPE, true);
-    assert_eq!(
-        refused(r.add(&mina, id("three"), FROM_NOW)).word,
-        NOT_A_MEMBER
-    );
+    let held_add = r.add(&mina, id("three"), FROM_NOW);
+    r.lab.assert_held_for_power(held_add, &ADD_TO_ROOM);
     let sights = ContactSights {
         contact: id("contact"),
         sights: vec![],
     };
-    assert_eq!(
-        refused(r.lab.call(&mina, GIVE_CONTACT_SCOPE, &sights)).word,
-        NOT_THE_OWNER
-    );
+    let held_contact = r.lab.call(&mina, GIVE_CONTACT_SCOPE, &sights);
+    r.lab
+        .assert_held_for_power(held_contact, &GIVE_CONTACT_SCOPE);
+    let sora = r.lab.second_owner("Sora");
+    let sora_rooms: Vec<ScopeRoom> = r.lab.read(&sora, READ_ROOMS, &Nothing);
+    assert_eq!(sora_rooms.len(), 1);
 }
 
 /// Who left a room, was put out of the vault and let back in is added again to a room and a thread like anybody else: by who is in

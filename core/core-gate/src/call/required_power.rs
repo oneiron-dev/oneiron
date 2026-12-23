@@ -395,14 +395,18 @@ fn eval_act_power(
                 && for_whom == actor_holder
                 && holders == [actor_holder] =>
         {
+            let direct_owner_eligible = matches!(
+                &f.actor,
+                ProvedActor::Person(p) if judge::live_owner_grade(read, p)
+            );
             (
                 ActPowerRoute::Direct {
-                    direct_owner_eligible: true,
+                    direct_owner_eligible,
                     machine_reach,
                     run_grants,
                 },
                 ActPowerJudgedRoute::Direct {
-                    direct_owner_eligible: true,
+                    direct_owner_eligible,
                 },
             )
         }
@@ -594,7 +598,8 @@ fn direct_owner_basis(read: &ReadState, f: &Flight, holders: &[Holder]) -> Grant
         return GrantBasis::None;
     };
     let holder = Holder::person(proved.person);
-    if f.for_whom.is_some_and(|w| w != holder)
+    if !judge::live_owner_grade(read, proved)
+        || f.for_whom.is_some_and(|w| w != holder)
         || holders != [holder]
         || !person_stands(read, proved)
     {
@@ -646,8 +651,12 @@ fn resumed_waiting_outer_basis(
                 && for_whom == holder
                 && holders == [holder] =>
         {
+            let direct_owner_eligible = matches!(
+                &actor,
+                ProvedActor::Person(p) if judge::live_owner_grade(read, p)
+            );
             ActPowerRoute::Direct {
-                direct_owner_eligible: true,
+                direct_owner_eligible,
                 machine_reach,
                 run_grants: run_grants_owned.as_ref(),
             }
@@ -1681,4 +1690,213 @@ fn make_selector_view(
         view
     };
     run_cut::apply_sight(view, active_cut)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::call::FromOuter;
+    use crate::call::held::{FrozenActor, FrozenOrigin, HeldAct};
+    use crate::call::waiting::{WaitingAct, waiting_key};
+    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+    use crate::types::{CallId, HeldId, Ports};
+    use core_base::fingerprint::Purpose;
+    use core_checkin::AskId;
+    use core_people::{KeyClass, Proved, Strength};
+    use core_rows::scope::Moment;
+    use core_rows::store::{Change, Draft, Stamp};
+    use core_secret::Keystore;
+
+    fn flight_for(gate: &Gate, verb: &Name, actor: ProvedActor) -> Flight {
+        let row = gate.verbs.get(verb).expect("verb registered").clone();
+        Flight {
+            call: CallId::of(&[verb.as_str().as_bytes()]),
+            row,
+            origin: Origin::Host,
+            actor,
+            request: Id::of(Purpose::new("test.required_power"), &[b"req"]),
+            input: ActInput::default().encode(),
+            place: vault_place(),
+            for_whom: None,
+            resumed: None,
+            hold: None,
+            clear: Vec::new(),
+            waited: None,
+            notes: Vec::new(),
+            from_outer: FromOuter::default(),
+            heard: None,
+            hooks_floor: None,
+        }
+    }
+
+    #[test]
+    fn direct_owner_paths_enforce_owner_grade() {
+        let t0 = Times {
+            recording: Moment(1_000),
+            authority: Moment(1_000),
+        };
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: t0,
+        })
+        .expect("rooted gate opens");
+        let owner = gate.first_person().expect("first owner");
+        let owner_key = gate.folded.people.keys_of(&owner)[0];
+        let owner_holder = Holder::person(owner);
+
+        // Build two Proved values for the same Owner: one at owner grade, one not.
+        let at_grade = ProvedActor::Person(Proved {
+            person: owner,
+            kind: ProofKind::Key {
+                key: owner_key,
+                class: KeyClass::Device,
+            },
+            strength: Strength::Key,
+            owner_grade: true,
+        });
+        let non_grade = ProvedActor::Person(Proved {
+            person: owner,
+            kind: ProofKind::Key {
+                key: owner_key,
+                class: KeyClass::Device,
+            },
+            strength: Strength::Key,
+            owner_grade: false,
+        });
+
+        let read = gate.read_state(t0);
+        let receipts_verb = crate::core_body::part_b::vault::RECEIPTS;
+        let who_may_verb = crate::core_body::part_b::act_switch::WHO_MAY;
+        let place = vault_place();
+        let reach = Reach::At(place);
+        let chain = judge::parent_chain_of(&read, &place).expect("chain");
+        let role_table = judge::role_table_in_force(&read, &chain).expect("role table");
+        let desc = read
+            .folded
+            .act_power_descriptor(&read.tables, &receipts_verb)
+            .expect("vault.receipts has act power");
+
+        // 1. direct_owner_basis requires owner_grade.
+        let f_ok = flight_for(&gate, &who_may_verb, at_grade.clone());
+        let f_no = flight_for(&gate, &who_may_verb, non_grade.clone());
+        assert!(direct_owner_basis(&read, &f_ok, &[owner_holder]).is_direct_owner());
+        assert_eq!(
+            direct_owner_basis(&read, &f_no, &[owner_holder]),
+            GrantBasis::None
+        );
+
+        // 2. eval_act_power requires owner_grade.
+        let f_act_ok = flight_for(&gate, &receipts_verb, at_grade.clone());
+        let f_act_no = flight_for(&gate, &receipts_verb, non_grade.clone());
+        let p_ok = eval_act_power(
+            &read,
+            &f_act_ok,
+            &desc,
+            &[owner_holder],
+            &place,
+            &reach,
+            &chain,
+            &role_table,
+            None,
+            Vec::new(),
+        )
+        .expect("owner-grade key gets act power");
+        assert!(p_ok.grant_basis.is_direct_owner());
+        assert_eq!(
+            p_ok.act_power_route,
+            Some(ActPowerJudgedRoute::Direct {
+                direct_owner_eligible: true
+            })
+        );
+        let err = eval_act_power(
+            &read,
+            &f_act_no,
+            &desc,
+            &[owner_holder],
+            &place,
+            &reach,
+            &chain,
+            &role_table,
+            None,
+            Vec::new(),
+        )
+        .expect_err("non-owner-grade key must not receive direct Owner act power");
+        assert_eq!(err.word, core_grant::words::MISSING_POWER);
+
+        // 3. resumed_waiting_outer_basis requires owner_grade.
+        let inner_decl = gate.verbs.get(&who_may_verb).unwrap().entry.decl.clone();
+        let input_read = InputRead {
+            place,
+            audience: Vec::new(),
+            money: None,
+            args: Vec::new(),
+            recipients: Vec::new(),
+        };
+        for (tag, actor, expect_owner) in [
+            (b"wait-ok".as_slice(), at_grade, true),
+            (b"wait-no".as_slice(), non_grade, false),
+        ] {
+            let inner_id = HeldId(Id::of(Purpose::new("test.required_power"), &[tag]));
+            let waiting = WaitingAct {
+                call: CallId::of(&[tag]),
+                verb: receipts_verb.clone(),
+                input: ActInput::default().encode(),
+                place,
+                at: place,
+                actor: FrozenActor::freeze(&actor),
+                for_whom: None,
+                origin: FrozenOrigin::Host,
+                request: Id::of(Purpose::new("test.required_power"), &[b"wreq", tag]),
+                inner: inner_id,
+                inner_dropped: None,
+                handed: None,
+                random: None,
+            };
+            let draft = Draft::of(
+                waiting_key(&inner_id),
+                crate::kinds::KIND_WAITING,
+                place,
+                &waiting,
+            );
+            let stamp = Stamp {
+                who: owner.0,
+                when: t0.recording,
+                basis: Id::of(Purpose::new("test.required_power"), &[b"stamp", tag]),
+                machine: gate.machine,
+            };
+            gate.writer
+                .handle
+                .apply(Change::from_batch(Batch::new().put(draft), &stamp))
+                .expect("waiting row written");
+            let read_w = gate.read_state(t0);
+            let held = HeldAct {
+                id: inner_id,
+                call: CallId::of(&[b"inner", tag]),
+                verb: who_may_verb.clone(),
+                input: ActInput::default().encode(),
+                place,
+                actor: FrozenActor::freeze(&actor),
+                for_whom: None,
+                origin: FrozenOrigin::Host,
+                request: Id::of(Purpose::new("test.required_power"), &[b"ireq", tag]),
+                effect: Id::of(Purpose::new("test.required_power"), &[b"eff", tag]),
+                ask: AskId(Id::of(Purpose::new("test.required_power"), &[b"ask", tag])),
+                under: Vec::new(),
+                reaches: Vec::new(),
+                seq: read_w.snapshot.seq(),
+            };
+            let mut f_resumed = flight_for(&gate, &who_may_verb, actor);
+            f_resumed.resumed = Some((held, inner_id.0));
+            let (basis, _) =
+                resumed_waiting_outer_basis(&read_w, &f_resumed, &inner_decl, &input_read, None)
+                    .expect("waiting outer evaluated");
+            assert_eq!(basis.is_direct_owner(), expect_owner);
+        }
+    }
 }

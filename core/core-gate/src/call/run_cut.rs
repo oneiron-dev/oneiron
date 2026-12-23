@@ -1449,6 +1449,12 @@ fn check_frozen_and_live(
             continue;
         }
         let gid = core_grant::GrantId(cell.base_grant);
+        let direct_owner_eligible = matches!(
+            power.act_power_route,
+            Some(judge::ActPowerJudgedRoute::Direct {
+                direct_owner_eligible: true,
+            })
+        );
         if !ceiling::live_grant_covers(
             read,
             gid,
@@ -1460,6 +1466,7 @@ fn check_frozen_and_live(
             live_table.as_ref(),
             &pause_live,
             require_non_proposal,
+            direct_owner_eligible,
         ) {
             continue;
         }

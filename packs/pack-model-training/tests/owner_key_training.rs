@@ -414,19 +414,36 @@ fn held_mark_discarding_succeeds_for_starter_owner_and_delegates_across_reopen()
     let grant = v.grant(holder, None, &opening, Reach::Vault);
     waits(&mut v, &runs, delegate, &discard, run);
     assert_eq!(all_said_yes(&mut v, run), None);
-    // the opening is taken back under the wait of one who became an Owner meanwhile
+    // Under PE-3, a non-owner-grade key enrolled before `make_owner` never becomes owner-grade, so
+    // taking back its explicit opening mid-wait refuses on resume; an owner-grade second Owner's
+    // wait still succeeds when its explicit opening is taken back mid-wait.
     let run = runs.prepared(&mut v);
     waits(&mut v, &runs, delegate, &discard, run);
     make_owner(&mut v, delegate);
     v.take_back(grant);
+    let (_, refusals) = v.confirm_every_open_ask();
+    assert!(
+        refusals
+            .iter()
+            .any(|r| r.word == core_grant::words::MISSING_POWER || r.word == words::NO_SUCH_RUN),
+        "{refusals:?}"
+    );
+    assert_eq!(state(&mut v, run), Some(RunState::Prepared));
+
+    let owner = v.let_in_owner("Alder");
+    v.always_ask_for_reversible_work_of(owner.person);
+    let owner_grant = v.grant(Holder::person(owner.person), None, &opening, Reach::Vault);
+    let run = runs.prepared(&mut v);
+    waits(&mut v, &runs, owner, &discard, run);
+    v.take_back(owner_grant);
     assert_eq!(all_said_yes(&mut v, run), None);
 }
 
 /// A start reads the parts of the set, which are sealed from everyone but the starter and the Owners.
 #[test]
 fn held_pin_dispatch_succeeds_for_owner_delegates_and_child_process_restart() {
-    let (mut v, runs, owner) = asking();
-    make_owner(&mut v, owner);
+    let (mut v, runs, _) = asking();
+    let owner = v.let_in_owner("Alder");
     v.always_ask_for_reversible_work_of(owner.person);
     for who in [runs.starter, owner] {
         let run = runs.prepared(&mut v);

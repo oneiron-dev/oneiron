@@ -487,6 +487,12 @@ impl LaunchCeiling {
                 // post-launch Grant sorted before this launch-time Grant, prove this launch-time
                 // Grant ALSO still stands, is unpaused, and covers `(check_power, check_reach)` live!
                 let gid = core_grant::GrantId(cell.base_grant);
+                let direct_owner_eligible = matches!(
+                    power.act_power_route,
+                    Some(crate::judge::ActPowerJudgedRoute::Direct {
+                        direct_owner_eligible: true,
+                    })
+                );
                 let live_ok = live_grant_covers(
                     read,
                     gid,
@@ -498,6 +504,7 @@ impl LaunchCeiling {
                     live_table.as_ref(),
                     &pause_live,
                     require_non_proposal,
+                    direct_owner_eligible,
                 );
                 if !live_ok {
                     continue;
@@ -558,6 +565,7 @@ pub(super) fn live_grant_covers(
     live_table: Result<&RoleTable, &Refusal>,
     pause_live: &Value,
     require_non_proposal: bool,
+    direct_owner_eligible: bool,
 ) -> bool {
     if let Some(desc) = act_desc {
         let single = BTreeSet::from([gid]);
@@ -567,7 +575,7 @@ pub(super) fn live_grant_covers(
             reach: check_reach,
             chain,
             route: core_grant::ActPowerRoute::Direct {
-                direct_owner_eligible: true,
+                direct_owner_eligible,
                 machine_reach: core_grant::AgentReach::Acts,
                 run_grants: Some(&single),
             },
@@ -1593,7 +1601,7 @@ mod tests {
                     from_default: true,
                 },
                 judge::ActPowerJudgedRoute::Direct {
-                    direct_owner_eligible: true,
+                    direct_owner_eligible: false,
                 },
                 Vec::new(),
             );

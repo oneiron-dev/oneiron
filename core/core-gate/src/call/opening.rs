@@ -149,7 +149,7 @@ pub(crate) fn request_opening(
     f: Flight,
     times: Times,
 ) -> CallAnswer {
-    let requester = match direct_self_person(read, &f) {
+    let (requester, direct_owner_eligible) = match direct_self_person(read, &f) {
         Ok(person) => person,
         Err(r) => return refuse(gate, &f, None, r, Stage::Judging, times),
     };
@@ -195,6 +195,7 @@ pub(crate) fn request_opening(
             f,
             outer_judged,
             requester,
+            direct_owner_eligible,
             request.key,
             request.requester_reason,
             outer_place,
@@ -206,6 +207,7 @@ pub(crate) fn request_opening(
             f,
             outer_judged,
             requester,
+            direct_owner_eligible,
             request.key,
             request.requester_reason,
             target,
@@ -222,6 +224,7 @@ fn request_key_only(
     f: Flight,
     outer_judged: Judged,
     requester: PersonId,
+    direct_owner_eligible: bool,
     key: Name,
     requester_reason: String,
     place: core_rows::scope::Place,
@@ -232,7 +235,7 @@ fn request_key_only(
         Ok(tp) => tp,
         Err(r) => return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times),
     };
-    if owner_access::is_already_open(read, requester, &key, &place, &reach) {
+    if owner_access::is_already_open(read, requester, direct_owner_eligible, &key, &place, &reach) {
         let r = Refusal::new(
             req_words::OPENING_ALREADY_OPEN,
             format!("{key} is already open for this caller at this reach"),
@@ -301,6 +304,7 @@ fn request_attached(
     f: Flight,
     outer_judged: Judged,
     requester: PersonId,
+    direct_owner_eligible: bool,
     key: Name,
     requester_reason: String,
     target: core_gate_read::opening::OpeningTarget,
@@ -382,7 +386,14 @@ fn request_attached(
         return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
     }
     let pre_reach = normalize_reach(Reach::At(pre_input.place));
-    if owner_access::is_already_open(read, requester, &key, &pre_input.place, &pre_reach) {
+    if owner_access::is_already_open(
+        read,
+        requester,
+        direct_owner_eligible,
+        &key,
+        &pre_input.place,
+        &pre_reach,
+    ) {
         let r = Refusal::new(
             req_words::OPENING_ALREADY_OPEN,
             format!("{key} is already open for this caller at this reach"),
@@ -463,7 +474,14 @@ fn request_attached(
             }
             let eff_place = target_judged.input.place;
             let eff_reach = normalize_reach(Reach::At(eff_place));
-            if owner_access::is_already_open(read, requester, &key, &eff_place, &eff_reach) {
+            if owner_access::is_already_open(
+                read,
+                requester,
+                direct_owner_eligible,
+                &key,
+                &eff_place,
+                &eff_reach,
+            ) {
                 let r = Refusal::new(
                     req_words::OPENING_ALREADY_OPEN,
                     format!("{key} is already open for this caller at this reach"),
@@ -514,7 +532,14 @@ fn request_attached(
             }
             let eff_place = sf.effective_place;
             let eff_reach = normalize_reach(sf.reach);
-            if owner_access::is_already_open(read, requester, &key, &eff_place, &eff_reach) {
+            if owner_access::is_already_open(
+                read,
+                requester,
+                direct_owner_eligible,
+                &key,
+                &eff_place,
+                &eff_reach,
+            ) {
                 let r = Refusal::new(
                     req_words::OPENING_ALREADY_OPEN,
                     format!("{key} is already open for this caller at this reach"),
@@ -634,7 +659,7 @@ pub(crate) fn independent_wait_of(
     judge::does_it_wait_paying(read, &facts, &judged.power, answer.as_ref(), None)
 }
 
-fn direct_self_person(read: &ReadState, f: &Flight) -> Result<PersonId, Refusal> {
+fn direct_self_person(read: &ReadState, f: &Flight) -> Result<(PersonId, bool), Refusal> {
     let denied = || {
         Refusal::new(
             req_words::OPENING_CALLER_INELIGIBLE,
@@ -665,7 +690,7 @@ fn direct_self_person(read: &ReadState, f: &Flight) -> Result<PersonId, Refusal>
     if f.for_whom.is_some_and(|who| who != holder) {
         return Err(denied());
     }
-    Ok(proved.person)
+    Ok((proved.person, judge::live_owner_grade(read, proved)))
 }
 
 pub(crate) fn decode_canonical_act_input(bytes: &[u8]) -> Result<ActInput, Refusal> {

@@ -41,12 +41,159 @@ impl Vault {
         self.let_in_of_kind(PersonKind::Agent, label, member_at)
     }
 
-    /// [`Vault::let_in`] for a second Owner.
+    /// [`Vault::let_in`] for a second Owner: gives them the Owner role, sets their recovery
+    /// root, and enrols an owner-grade device key vouched by that kit (PE-3).
     pub fn let_in_owner(&mut self, label: &str) -> LetIn {
-        let second = self.let_in(label, None);
-        let made = self.owner_answer(MAKE_OWNER, &Holder::person(second.person), core_vault::log::log_place());
+        let joined = self.let_in(label, None);
+        let place = core_vault::log::log_place();
+        let made = self.owner_answer(MAKE_OWNER, &Holder::person(joined.person), place);
         self.done_or_confirmed(made, &MAKE_OWNER);
-        second
+        let who = joined.person;
+        let vault = self
+            .host()
+            .gate()
+            .open_report()
+            .expect("the vault reports how it stands")
+            .vault;
+        let (owner_key, owner_pub, root_key, root_pub, anchor_key, anchor_pub, of_root, of_dev) = {
+            let mut device = self.device.lock().expect("the device");
+            let owner_key = device.generate();
+            let root_key = device.generate();
+            let anchor_key = device.generate();
+            let owner_pub = device.public(&owner_key).expect("owner key public");
+            let root_pub = device.public(&root_key).expect("root key public");
+            let anchor_pub = device.public(&anchor_key).expect("anchor key public");
+            let root_msg = possession_message(vault, who, root_pub, KeyClass::RecoveryRoot);
+            let of_root = device
+                .sign(&root_key, PURPOSE_KEY_POSSESSION, &root_msg)
+                .expect("root possession");
+            let dev_msg = possession_message(vault, who, owner_pub, KeyClass::Device);
+            let of_dev = device
+                .sign(&owner_key, PURPOSE_KEY_POSSESSION, &dev_msg)
+                .expect("device possession");
+            (owner_key, owner_pub, root_key, root_pub, anchor_key, anchor_pub, of_root, of_dev)
+        };
+        let mut delivery = host_node::outside::SharedPath::new(
+            core_replica::path::MemoryPort::new(),
+        );
+        let prev_path = std::mem::replace(&mut self.path, delivery.clone());
+        self.reopen();
+        let kit_draft = {
+            let people = &self.host().gate().folded.people;
+            core_people::keys::set_recovery_root_keys(
+                people,
+                who,
+                root_pub,
+                Some(anchor_pub),
+                Some(of_root),
+            )
+            .expect("set recovery root draft")
+        };
+        let kit_body = self.device_act_body(&joined.key, kit_draft.kind, kit_draft.payload);
+        let kit_act = {
+            let device = self.device.lock().expect("the device");
+            core_vault::SignedAct::sign(kit_body, &device, &joined.key)
+                .expect("device signs recovery root")
+        };
+        self.deliver_device_act(&mut delivery, kit_act);
+        let enrol_draft = {
+            let people = &self.host().gate().folded.people;
+            core_people::keys::enrol_key(people, who, owner_pub, KeyClass::Device, Some(of_dev))
+                .expect("enrol owner device draft")
+        };
+        let mut enrol_body = self.device_act_body(
+            &root_key,
+            enrol_draft.kind,
+            enrol_draft.payload,
+        );
+        let enrol_act = {
+            let device = self.device.lock().expect("the device");
+            let msg = core_people::acts::kit_message(&enrol_body, &enrol_body.payload);
+            let second = device
+                .sign(&anchor_key, core_people::acts::PURPOSE_KIT_SECOND, &msg)
+                .expect("kit second signature");
+            core_people::acts::kit_add_second(&mut enrol_body, &second);
+            core_vault::SignedAct::sign(enrol_body, &device, &root_key)
+                .expect("root signs owner device enrolment")
+        };
+        self.deliver_device_act(&mut delivery, enrol_act);
+        self.path = prev_path;
+        self.reopen();
+        let stands = self
+            .host()
+            .gate()
+            .folded
+            .people
+            .key_record(&owner_pub)
+            .is_some_and(|r| r.owner_grade);
+        assert!(stands, "let_in_owner enrolled an owner-grade device key");
+        LetIn {
+            person: who,
+            key: owner_key,
+        }
+    }
+
+    fn device_act_body(
+        &mut self,
+        signer: &KeyHandle,
+        kind: core_pack_api::base::register::Name,
+        payload: Vec<u8>,
+    ) -> core_vault::ActBody {
+        self.machine.later(10);
+        let at = core_pack_api::rows::scope::Moment(self.now());
+        let public = self
+            .device
+            .lock()
+            .expect("the device")
+            .public(signer)
+            .expect("device signer public");
+        let snapshot = self.host().gate().store_snapshot();
+        let own_last = core_vault::log::signer_seq(&snapshot, &public);
+        let mut parents = core_vault::log::heads(&snapshot);
+        parents.sort();
+        parents.dedup();
+        let vault = self.host().gate().folded.vault.vault();
+        core_vault::ActBody {
+            vault,
+            kind,
+            payload,
+            signer: public,
+            seq: own_last.map_or(1, |s| s.last + 1),
+            parents,
+            at,
+            actor: None,
+        }
+    }
+
+    fn deliver_device_act(
+        &mut self,
+        delivery: &mut host_node::outside::SharedPath,
+        act: core_vault::SignedAct,
+    ) {
+        use core_replica::Port as _;
+        self.machine.later(10);
+        let act_id = act.id();
+        let to = core_machine::MachineId(self.host().gate().machine());
+        let from = core_machine::MachineId(Id::of(
+            Purpose::new("proofs.let_in_owner"),
+            &[b"peer"],
+        ));
+        let unit = core_replica::encode(&core_replica::Unit::Act(act));
+        // Frame as host_node::frame::UNIT (0) so Host::receive hands it straight to Gate::receive.
+        let framed = [&[0u8][..], &unit].concat();
+        delivery
+            .send(from, to, vec![framed])
+            .expect("memory port accepts act");
+        let reports = self.host().receive();
+        let refused: Vec<_> = reports.iter().flat_map(|(_, r)| &r.refused).collect();
+        assert!(refused.is_empty(), "device act refused: {refused:?}");
+        let snapshot = self.host().gate().store_snapshot();
+        let verdict = core_vault::log::verdict(&snapshot, &act_id);
+        assert_eq!(
+            verdict,
+            Some(core_vault::log::Verdict::Counted),
+            "device act counted in log"
+        );
     }
 
     fn let_in_of_kind(&mut self, kind: PersonKind, label: &str, member_at: Option<Place>) -> LetIn {

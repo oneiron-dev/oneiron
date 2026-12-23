@@ -23,11 +23,12 @@ use core_rows::store::View;
 pub(crate) fn is_already_open(
     read: &ReadState,
     person: PersonId,
+    direct_owner_eligible: bool,
     key: &Name,
     place: &Place,
     reach: &Reach,
 ) -> bool {
-    if is_owner(person, &read.folded.grant, &read.folded.people) {
+    if direct_owner_eligible && is_owner(person, &read.folded.grant, &read.folded.people) {
         return true;
     }
     let Some(desc) = crate::judge::resolve_requested_act_power(read, key) else {
@@ -45,7 +46,7 @@ pub(crate) fn is_already_open(
         reach,
         chain: &chain,
         route: ActPowerRoute::Direct {
-            direct_owner_eligible: true,
+            direct_owner_eligible,
             machine_reach: AgentReach::Acts,
             run_grants: None,
         },

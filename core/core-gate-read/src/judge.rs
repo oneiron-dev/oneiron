@@ -1384,17 +1384,24 @@ impl PowersAt<'_> {
             return invitation_power(read, verb, invitation, actor.holder()).is_ok();
         }
         let reach = Reach::At(self.place);
-        let judged = core_grant::judge_all_with(
-            &self.holders,
-            &verb.power,
-            &reach,
-            &read.folded.grant,
-            s.table.as_ref(),
-            &read.folded.people,
-            &s.chain,
-            read.times.authority,
-        )
-        .into_result();
+        let desc = read.folded.act_power_descriptor(&read.tables, &verb.name);
+        let non_owner_grade_person =
+            matches!(actor, ProvedActor::Person(p) if !live_owner_grade(read, p));
+        let judged = if desc.is_some() && non_owner_grade_person && self.holders.len() == 1 {
+            non_owner_ordinary_allowed(read, &self.holders[0], &verb.power, &reach, s)
+        } else {
+            core_grant::judge_all_with(
+                &self.holders,
+                &verb.power,
+                &reach,
+                &read.folded.grant,
+                s.table.as_ref(),
+                &read.folded.people,
+                &s.chain,
+                read.times.authority,
+            )
+            .into_result()
+        };
         if let Ok(allowed) = judged.and_then(|allowed| {
             packs_grants_count(
                 read,
@@ -1413,16 +1420,16 @@ impl PowersAt<'_> {
         {
             return true;
         }
-        let Some(desc) = read.folded.act_power_descriptor(&read.tables, &verb.name) else {
+        let Some(desc) = desc else {
             return false;
         };
         let Ok(after) = s.pause_after.as_ref() else {
             return false;
         };
         let route = match actor {
-            ProvedActor::Person(_) if self.holders.len() == 1 => {
+            ProvedActor::Person(p) if self.holders.len() == 1 => {
                 core_grant::ActPowerRoute::Direct {
-                    direct_owner_eligible: true,
+                    direct_owner_eligible: live_owner_grade(read, p),
                     machine_reach: core_grant::AgentReach::Acts,
                     run_grants: None,
                 }
@@ -1449,6 +1456,55 @@ impl PowersAt<'_> {
         };
         read.folded.act_power_at(&query).is_allowed()
     }
+}
+
+/// Ordinary-power judgement for a single standing holder ignoring structural Owner grants: used by
+/// [`PowersAt::gives`] on verbs with a declared act power when the caller is an Owner by role
+/// acting on a non-owner-grade key, so they still see ordinary granted powers as any other
+/// standing person without receiving structural Owner privilege via `Basis::Owner`.
+fn non_owner_ordinary_allowed(
+    read: &ReadState,
+    holder: &Holder,
+    power: &Name,
+    reach: &Reach,
+    s: &Standing,
+) -> Result<Allowed, Refusal> {
+    if let Some(p) = holder.as_person()
+        && !read.folded.people.is_in(&p)
+    {
+        return Err(Refusal::new(
+            core_grant::words::NOT_STANDING,
+            "the actor is not in the vault",
+        ));
+    }
+    let mut proposal: Option<Allowed> = None;
+    for g in read.folded.grant.standing_of(holder) {
+        if core_grant::judge::is_owner_grant(g) {
+            continue;
+        }
+        if let Verdict::Yes(allowed) = core_grant::judge::judge_under(
+            g.id,
+            holder,
+            power,
+            reach,
+            &read.folded.grant,
+            s.table.as_ref(),
+            &read.folded.people,
+            &s.chain,
+            read.times.authority,
+        ) {
+            if !g.kind.is_proposal() {
+                return Ok(allowed);
+            }
+            proposal.get_or_insert(allowed);
+        }
+    }
+    proposal.ok_or_else(|| {
+        Refusal::new(
+            core_grant::words::MISSING_POWER,
+            format!("no non-Owner standing Grant gives {power} here"),
+        )
+    })
 }
 
 /// What [`powers_at`] reads once for a list and [`judge_power`] once a verb, counted in this crate's tests only (row
@@ -2403,6 +2459,36 @@ pub fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
         return false;
     };
     proved.owner_grade && is_owner(proved.person, &read.folded.grant, &read.folded.people)
+}
+
+/// True when `proved` stands at owner grade on `read` (matching [`proved_owner`] semantics and
+/// re-verifying live key / sign-in / unrooted standing across waits and commits).
+pub fn live_owner_grade(read: &ReadState, proved: &Proved) -> bool {
+    if !proved.owner_grade {
+        return false;
+    }
+    let people = &read.folded.people;
+    if !people.is_in(&proved.person) {
+        return false;
+    }
+    match proved.kind {
+        core_people::ProofKind::Key { key, .. } => {
+            people.person_of_key(&key) == Some(proved.person)
+                && people.key_record(&key).is_none_or(|r| {
+                    r.person == proved.person
+                        && r.state == core_people::acts::KeyState::With
+                        && r.owner_grade
+                })
+        }
+        core_people::ProofKind::SignIn => {
+            matches!(read.folded.rooting(), Rooting::Hosted { .. })
+                && people.first_person() == Some(proved.person)
+                && !people.owner_key_required()
+        }
+        core_people::ProofKind::OneMachine => {
+            !read.folded.rooted && read.folded.rooting() == Rooting::None
+        }
+    }
 }
 
 /// Who may change the Setting `key`, judged at the door BEFORE the wait (the owner's ruling of 1 Dec 2026: "a risky
@@ -4205,7 +4291,8 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
             ActPowerJudgedRoute::Direct {
                 direct_owner_eligible,
             } => core_grant::ActPowerRoute::Direct {
-                direct_owner_eligible: *direct_owner_eligible,
+                direct_owner_eligible: *direct_owner_eligible
+                    && matches!(&judged.actor, ProvedActor::Person(p) if live_owner_grade(read, p)),
                 machine_reach,
                 run_grants: None,
             },
@@ -5905,6 +5992,104 @@ mod tests {
             does_it_wait(&read, &r_facts, &r_j.power, None),
             Ok(Waits::Go(GoBasis::Read))
         ));
+    }
+
+    #[test]
+    fn powers_at_enforces_owner_grade_on_act_power_verbs() {
+        let mut core = core_declaration();
+        core.act_powers = vec![core_pack_api::ActPowerDecl::shut(
+            core_pack::verbs::ACCEPT_UPGRADE,
+            core_decls::setting::Loss::SecretLeaving,
+        )];
+        let tables = put_together(&core, &[notes(), mail()]).expect("the test build puts together");
+        let v = vault();
+        let mut p = People::new(&["ann", "bea"], &[]);
+        let bea_holder = p.holder("bea");
+        let make_owner = Give {
+            holder: bea_holder,
+            role: Some(core_decls::grant::roles::OWNER),
+            powers: BTreeSet::new(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        p.fold("ann", act_kinds::GIVE, payload(&make_owner))
+            .expect("ann gives bea the Owner role");
+        let mut read = read_state(&v, &p, MachinePart::default(), true);
+        read.tables = tables.into();
+        read.folded.rooted = true;
+        assert!(
+            read.folded
+                .act_power_descriptor(&read.tables, &core_pack::verbs::ACCEPT_UPGRADE)
+                .is_some(),
+            "core act power descriptor must be active"
+        );
+        let accept_decl = read
+            .tables
+            .verbs
+            .declared(&core_pack::verbs::ACCEPT_UPGRADE)
+            .expect("pack.accept_upgrade declared")
+            .what
+            .decl
+            .clone();
+        let list_decl = read
+            .tables
+            .verbs
+            .declared(&n("notes.list"))
+            .expect("notes.list declared")
+            .what
+            .decl
+            .clone();
+
+        let ann_j = judged(
+            &read,
+            &request(&p, "ann", "notes.list", ActInput::default()),
+        )
+        .expect("ann judged");
+        let ProvedActor::Person(ann_proved) = ann_j.actor else {
+            panic!("ann proved as person");
+        };
+        let bea_j = judged(
+            &read,
+            &request(&p, "bea", "notes.list", ActInput::default()),
+        )
+        .expect("bea judged");
+        let ProvedActor::Person(bea_proved) = bea_j.actor else {
+            panic!("bea proved as person");
+        };
+
+        let ann_owner = ProvedActor::Person(Proved {
+            owner_grade: true,
+            ..ann_proved
+        });
+        let bea_non_owner_grade = ProvedActor::Person(Proved {
+            owner_grade: false,
+            ..bea_proved
+        });
+        let bea_owner_grade = ProvedActor::Person(Proved {
+            owner_grade: true,
+            ..bea_proved
+        });
+
+        let place = world("a");
+        assert!(powers_at(&read, &ann_owner, &place).gives(&accept_decl));
+        assert!(powers_at(&read, &bea_owner_grade, &place).gives(&accept_decl));
+        assert!(
+            !powers_at(&read, &bea_non_owner_grade, &place).gives(&accept_decl),
+            "Owner-by-role on a non-owner-grade key must not get direct Owner eligibility on act-power verbs"
+        );
+        assert!(
+            powers_at(&read, &bea_non_owner_grade, &place).gives(&list_decl),
+            "Owner-by-role on a non-owner-grade key keeps ordinary verbs without an act power"
+        );
+
+        // An explicit non-Owner grant of the act power still works for bea as a normal standing person.
+        let act_power =
+            core_pack_api::act_power_name(core_pack::verbs::ACCEPT_UPGRADE.as_str()).unwrap();
+        p.give(bea_holder, &[act_power], Reach::At(place));
+        read.folded.grant = p.grants.clone().into();
+        assert!(powers_at(&read, &bea_non_owner_grade, &place).gives(&accept_decl));
     }
 
     #[test]

@@ -1141,6 +1141,7 @@ fn verify_direct_once_basis(
             meta.reach,
             &f.input,
             ask.asker,
+            matches!(&f.actor, ProvedActor::Person(p) if judge::live_owner_grade(read, p)),
             &meta.source,
             meta.legacy_key.is_some()
                 || read

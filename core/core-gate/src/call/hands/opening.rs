@@ -293,6 +293,7 @@ pub(crate) fn core_write_once_countable(
     reach: core_decls::grant::Reach,
     frame_bytes: &[u8],
     requester: PersonId,
+    direct_owner_eligible: bool,
     source: &core_gate_read::opening::OpeningSource,
     is_act_power: bool,
     batch_once: BatchOnceCheck<'_>,
@@ -324,6 +325,7 @@ pub(crate) fn core_write_once_countable(
             norm_reach,
             frame_bytes,
             requester,
+            direct_owner_eligible,
             is_act_power,
             batch_once,
         )
@@ -417,6 +419,7 @@ fn owner_open_core_write_countable(
     norm_reach: core_decls::grant::Reach,
     frame_bytes: &[u8],
     requester: PersonId,
+    direct_owner_eligible: bool,
     is_act_power: bool,
     batch_once: BatchOnceCheck<'_>,
 ) -> bool {
@@ -431,6 +434,7 @@ fn owner_open_core_write_countable(
                     crate::call::owner_access::is_already_open(
                         read,
                         requester,
+                        direct_owner_eligible,
                         desc.branch_power(),
                         &place,
                         &norm_reach,
@@ -508,6 +512,7 @@ fn owner_open_core_write_countable(
             crate::call::owner_access::is_already_open(
                 read,
                 requester,
+                direct_owner_eligible,
                 desc.branch_power(),
                 &place,
                 &norm_reach,
@@ -703,6 +708,12 @@ pub(crate) fn local_write(
             (matches_desc, matches_desc)
         }
     };
+    let direct_owner_eligible = held.is_some_and(|h| {
+        matches!(
+            h.actor.thaw(),
+            ProvedActor::Person(p) if crate::judge::live_owner_grade(read, &p)
+        )
+    });
     row.entry.decl.is_write()
         && !matches!(row.body, crate::verbs::VerbBody::NotHere)
         && power_matches
@@ -714,6 +725,7 @@ pub(crate) fn local_write(
             binding.reach,
             &target.frame,
             binding.requester,
+            direct_owner_eligible,
             &binding.source,
             is_act_power,
             batch_once,
