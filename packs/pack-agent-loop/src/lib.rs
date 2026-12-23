@@ -158,6 +158,9 @@ pub mod outside {
     /// narrows them, so the seat's pack holds their powers too (model-routing's names, section 2: "a member's role
     /// holds its power, because it runs inside the member's call").
     pub const MODEL_BIND: Name = Name::new("model.bind");
+    /// model-routing's read of the offers a call would be tried at, with the context room of each. This pack asks for no
+    /// power over it: where a holder on the way has none, the window of the model is not known.
+    pub const MODEL_OFFERS: Name = Name::new("model.offers");
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     /// No paid attempt is among them (`model.attempt.paid`, `.unkept`): until a request is journalled before its send
     /// (the core's c-sendmark-1), this seat asks no route paid by use (the chief's order B1).

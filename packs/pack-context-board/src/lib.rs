@@ -11,6 +11,7 @@ mod fork_layout;
 pub mod forms;
 pub mod frame;
 pub mod layout;
+pub mod presets;
 
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,22 @@ pub mod kinds {
     pub const ROOM_PIN: Name = Name::new("board.room_pin");
     /// A room's restriction on who can change shared pins.
     pub const ROOM_PIN_POLICY: Name = Name::new("board.room_pin_policy");
+    /// A view of a turn: the blocks an agent sees before a model call, a definition of its author's own.
+    pub const TURN_VIEW: Name = Name::new("board.turn");
+    /// A view of a start: what is asked when work starts, and how much of the answers it carries.
+    pub const START_VIEW: Name = Name::new("board.start");
+}
+
+/// The reads of the board's own that a query block names. Every other name is a verb that reads.
+pub mod reads {
+    use core_pack_api::base::register::Name;
+    /// The reader's pins.
+    pub const PINS: Name = Name::new("board.pins");
+    /// The worlds the reader's scope reaches.
+    pub const WORLDS: Name = Name::new("board.worlds");
+    /// The section of another pack, through the port of this name: of the pack the block's one argument
+    /// names, or, with none, of the one the call names.
+    pub const SECTION: Name = super::port::SECTION;
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -71,9 +88,12 @@ pub mod port {
     pub const FILL: Name = Name::new("board.section.fill");
 }
 
-/// Its Setting keys.
+/// Its Setting keys. Those that shaped the board are read from its views now (`presets`): their names still
+/// reach the same values through the verbs of Setting (`Declaration::retired_keys`).
 pub mod keys {
     use core_pack_api::base::register::Name;
+    /// The most tokens a view may take, and any block of it. Unset: there is no such limit.
+    pub const CONTEXT_CEILING: Name = Name::new("board.context.ceiling");
     pub const RECALL_PUSH_FLOOR: Name = Name::new("board.recall.push_floor");
     pub const START_COUNT: Name = Name::new("board.start.count");
     pub const START_BYTES: Name = Name::new("board.start.bytes");

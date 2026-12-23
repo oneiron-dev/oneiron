@@ -1025,6 +1025,15 @@ pub struct Declaration {
     /// declaration does not list; make a definition, or give anybody a read or a write of one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub definitions: Vec<crate::definition::DefinitionDecl>,
+    /// The keys this pack keeps no longer as Settings: each choice is a field of a preset it ships, which it reads there
+    /// ([`crate::CoreCalls::setting_decided`]). The name stays a route to that field, with the places and the type it
+    /// had and under the same authority: `setting.read`, `setting.set` and `setting.clear` of it read, make and take back
+    /// an edit of the preset at a place, and the values an old vault holds become such edits when it opens. A name is
+    /// here or in `keys`, never in both. A declaration that names none keeps the bytes and the pin it had before this
+    /// item existed.
+    /// It can NOT: take a name a declaration still uses as a Setting, have its values meet, or put a default in a vault.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retired_keys: Vec<KeyDecl>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -1098,6 +1107,7 @@ impl Declaration {
             plain_reads: Vec::new(),
             forms: Vec::new(),
             definitions: Vec::new(),
+            retired_keys: Vec::new(),
         }
     }
 
@@ -1149,7 +1159,8 @@ impl Declaration {
         d.runs_caller_program.sort();
         d.plain_reads.sort();
         d.keys.sort_by(|a, b| a.name.cmp(&b.name));
-        for k in &mut d.keys {
+        d.retired_keys.sort_by(|a, b| a.name.cmp(&b.name));
+        for k in d.keys.iter_mut().chain(&mut d.retired_keys) {
             k.places.sort();
             k.on_change.jobs_armed_again.sort();
             k.on_change.waits_cleared.sort();

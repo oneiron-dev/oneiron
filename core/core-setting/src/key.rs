@@ -152,15 +152,24 @@ impl KeyTable {
     pub fn owner_of(&self, key: &Name) -> Option<&Name> {
         self.keys.owner_of(key)
     }
-    /// The declarations, sorted by name.
+    /// The declarations of the Settings in use, sorted by name. A retired key is none of them: it is found by its name
+    /// alone ([`KeyTable::get`]).
     pub fn iter(&self) -> impl Iterator<Item = &KeyDecl> {
+        self.all().filter(|key| !key.retired)
+    }
+    /// The keys that are only a route to a field of a preset ([`KeyDecl::retired`]), sorted by name.
+    pub fn retired(&self) -> impl Iterator<Item = &KeyDecl> {
+        self.all().filter(|key| key.retired)
+    }
+    /// Every declaration, in use and retired.
+    pub fn all(&self) -> impl Iterator<Item = &KeyDecl> {
         self.keys.iter().map(|d| &d.what)
     }
     pub fn len(&self) -> usize {
-        self.keys.len()
+        self.iter().count()
     }
     pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
+        self.len() == 0
     }
 }
 

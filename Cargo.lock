@@ -2321,6 +2321,7 @@ dependencies = [
  "core-gate",
  "core-line",
  "core-memory",
+ "core-pack",
  "core-pack-api",
  "host-job-unit",
  "host-mcp",

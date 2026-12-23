@@ -153,3 +153,21 @@ macro_rules! slot_setting_origin {
     };
 }
 pub(super) use slot_setting_origin;
+
+macro_rules! slot_setting_decided {
+    () => {
+        // The value with every place that decided it and the signed acts at each ([`bound_place`]).
+        fn setting_decided(&self, key: &Name) -> Result<core_pack_api::SettingDecided, Refusal> {
+            let (view, at) = self.setting_reader(&self.place)?;
+            let gate = self.gate.try_borrow().map_err(|_| {
+                Refusal::new(
+                    super::words::NESTED_TOO_DEEP,
+                    "the Gate is already lent to a call of this body",
+                )
+            })?;
+            let (whole, keys) = (view.whole(), &view.tables().keys);
+            bound_place::decided(&whole, &gate.folded, keys, &self.pack, key, &at)
+        }
+    };
+}
+pub(super) use slot_setting_decided;

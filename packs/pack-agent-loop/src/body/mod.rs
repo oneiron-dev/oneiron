@@ -133,7 +133,7 @@ impl CompiledBody for AgentLoop {
             let asked: WindowAsked = decode(&args, "the input of loop.window")?;
             let kept = crate::steps::kept_steps(view, &asked.run.id);
             let tools = self.local_tools.as_deref();
-            let built = window::build(cx, view, core, tools, &asked.run, &kept);
+            let built = window::build(cx, view, core, tools, &asked.run, &kept, None);
             let built = built.map_err(|word| Refusal::new(word, WINDOW_NOT_SHOWN))?;
             encode(&built.window)
         } else if name == &verbs::STEPS {

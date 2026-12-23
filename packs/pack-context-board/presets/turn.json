@@ -1,0 +1,12 @@
+[
+  {"id": "", "kind": null, "zone": "", "fields": [{"Placement": "Tail"}, {"Total": {"Tokens": 1200}}]},
+  {"id": "pins", "kind": "query", "zone": "", "fields": [{"Read": "board.pins"}]},
+  {"id": "worlds", "kind": "query", "zone": "", "fields": [{"Read": "board.worlds"}]},
+  {"id": "section", "kind": "query", "zone": "", "fields": [{"Read": "board.section"}]},
+  {"id": "budget.section", "kind": null, "zone": "", "fields": [{"Value": {"Map": {}}}]},
+  {"id": "rows.section", "kind": null, "zone": "", "fields": [{"Value": {"Map": {"inbox": {"Int": 16}, "tasks": {"Int": 100}, "worlds": {"Int": 16}}}}]},
+  {"id": "collapse_order", "kind": null, "zone": "", "fields": [{"Value": {"List": [{"Text": "other_packs"}, {"Text": "hints"}, {"Text": "memory_snippets"}, {"Text": "tasks"}, {"Text": "worlds"}]}}]},
+  {"id": "layout.default", "kind": null, "zone": "", "fields": [{"Value": {"Map": {}}}]},
+  {"id": "layout.override", "kind": null, "zone": "", "fields": [{"Value": {"Map": {}}}]},
+  {"id": "fold.attention_rows", "kind": null, "zone": "", "fields": [{"Value": {"Int": 3}}]}
+]

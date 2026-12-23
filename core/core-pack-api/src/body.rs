@@ -10,7 +10,9 @@
 //! from a frame around the input ([`ActInput`]), as the verb's declaration says; the arguments
 //! inside the frame are the pack's and the core never reads them.
 
-pub use calls_agent::{AgentRun, BOARD_LAYOUT, ChildLayout, LayoutSeed, board_layout_key};
+pub use calls_agent::{
+    AgentRun, AppliedView, BOARD_LAYOUT, ChildLayout, LayoutSeed, NextLayout, board_layout_key,
+};
 pub use calls_view::{ServedLink, ViewRead};
 
 use crate::declaration::{

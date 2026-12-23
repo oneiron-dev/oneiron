@@ -19,8 +19,9 @@ use crate::key::KeyTable;
 use crate::read::read_mark;
 use crate::row::{
     DefaultRead, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, default_after_open, expect_as_seen, read_accepted, read_default,
-    row_place_id, slot_of_row_key, stored_value, value_draft, value_row_key,
+    row_place_id, slot_of_row_key, slot_row_key, stored_value, value_draft, value_row_key,
 };
+use crate::shape::TABLE_SHAPE;
 use crate::{TABLE_VALUE, Value, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Life, Name, Refusal, Row};
@@ -596,8 +597,8 @@ impl SettingPart {
     /// is a slot with one head that counts in full, named by the act its row was written by.
     pub fn from_rows(view: &dyn View) -> SettingPart {
         let mut part = SettingPart::default();
-        for (key, row) in view.scan(&TABLE_VALUE, b"") {
-            let Some(slot) = slot_of_row_key(&RowKey::new(TABLE_VALUE, key)) else { continue };
+        for (row_key, row) in stored_rows(view) {
+            let Some(slot) = slot_of_row_key(&row_key) else { continue };
             // The same check as the read: a row whose standing says it cannot be read is imported as unreadable, never
             // as its bytes (SG-2); whether the value fits its key is judged when the slot is read.
             let value = match row.read::<ValueRow>().and_then(|b| stored_value(b, &slot.key, &slot.place, None)) {
@@ -1196,12 +1197,25 @@ pub fn rooting_row_writes(view: &dyn View, keys: &KeyTable, standing: &[(Name, R
     rooting_writes(view, keys).filter_map(named).collect()
 }
 
-/// The stored rows of `setting.value` of the keys of this build that travel: each with its slot, its key and what it
-/// reads as, by the same check as the read (a row that cannot be read, its standing included, reads unreadable).
+/// Every stored value: the rows of `setting.value`, and of `setting.shape` for the keys that are retired.
+fn stored_rows(view: &dyn View) -> impl Iterator<Item = (RowKey, core_rows::store::Row)> {
+    let of = |table: Name| {
+        view.scan(&table, b"")
+            .into_iter()
+            .map(move |(key, row)| (RowKey::new(table.clone(), key), row))
+    };
+    of(TABLE_VALUE).chain(of(TABLE_SHAPE))
+}
+
+/// The stored values of the keys of this build that travel: each with its slot, its key and what it reads as, by the
+/// same check as the read (a row that cannot be read, its standing included, reads unreadable). A row of a retired key
+/// that still stands in `setting.value` is not one: the open moves it ([`crate::moved_at_open`]).
 fn stored_values<'a>(view: &'a dyn View, keys: &'a KeyTable) -> impl Iterator<Item = (SlotId, &'a KeyDecl, SlotRead)> + 'a {
-    view.scan(&TABLE_VALUE, b"").into_iter().filter_map(move |(key, row)| {
-        let slot = slot_of_row_key(&RowKey::new(TABLE_VALUE, key))?;
-        let decl = keys.get(&slot.key).filter(|d| d.sync != Sync::Install)?;
+    stored_rows(view).filter_map(move |(row_key, row)| {
+        let slot = slot_of_row_key(&row_key)?;
+        let decl = keys
+            .get(&slot.key)
+            .filter(|d| d.sync != Sync::Install && slot_row_key(d, &slot.place) == row_key)?;
         let value = row.read::<ValueRow>().and_then(|b| stored_value(b, &slot.key, &slot.place, Some(decl)));
         Some((slot, decl, value.map_or(SlotRead::Unreadable, SlotRead::Value)))
     })
@@ -1248,7 +1262,11 @@ pub fn projection_at_open(view: &dyn View, part: &SettingPart, keys: &KeyTable, 
         Ok(entry) => expect_as_seen(view, &row, batch).and(entry).delete(row),
         Err(_) => batch,
     };
-    for (slot, decl, stored) in stored_values(view, keys).filter(|(slot, ..)| slot.place.row().is_none() && !part.slots.contains_key(slot)) {
+    // An edit of a preset bounds nothing: with no signed act behind it, it stays as it stands.
+    let unbacked = |(slot, decl, _): &(SlotId, &KeyDecl, SlotRead)| {
+        !decl.retired && slot.place.row().is_none() && !part.slots.contains_key(slot)
+    };
+    for (slot, decl, stored) in stored_values(view, keys).filter(unbacked) {
         let of = change_of(decl, keys.supplied(&slot.key), slot.place, &stored, None, &default_of(decl));
         let stays = match &of {
             ChangeOf::Value { direction: Direction::Loosens | Direction::CannotCompare, .. } => true,
@@ -1299,7 +1317,7 @@ fn projection_over(view: &dyn View, part: &SettingPart, keys: &KeyTable, default
                 standing: SlotStanding::Unreadable,
             }),
         };
-        let rk = value_row_key(&slot_id.key, &slot_id.place);
+        let rk = slot_row_key(decl, &slot_id.place);
         let now = view.get(&rk);
         let now_body = now.as_ref().and_then(|r| r.read::<ValueRow>());
         match (&want, now.is_some()) {

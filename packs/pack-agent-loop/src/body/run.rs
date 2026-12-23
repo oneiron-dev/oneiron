@@ -15,7 +15,7 @@
 //! The step is closed `NotCarried` and the run fails with `loop.program_not_carried`.
 
 use super::talk::{self, ResolvedBranch};
-use super::window::{self, Built, LocalToolSource};
+use super::window::{self, Built, LocalToolSource, Rode};
 use super::{decode, encode};
 use crate::forms::*;
 use crate::reply_heal::heal_reply;
@@ -26,6 +26,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
 use core_pack_api::rows::memory::{EntityBody, EntityId, RecordBody, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 
@@ -248,8 +249,42 @@ struct Try<'a> {
 
 impl Try<'_> {
     /// The window of the next model call: the one builder, for the try that opens a step and the try that sends it.
-    fn window(&self, kept: &[KeptStep]) -> Result<Built, Name> {
-        window::build(self.cx, self.view, self.core, self.tools, &self.run, kept)
+    /// `opened`: when the turn was, for the try that sends it.
+    fn window(&self, kept: &[KeptStep], opened: Option<Moment>) -> Result<Built, Name> {
+        let Try { cx, view, core, .. } = self;
+        window::build(cx, *view, *core, self.tools, &self.run, kept, opened)
+    }
+
+    /// When this run, which is one turn, opened its first step. An edit of the board made after it waits for the next.
+    fn turn_opened(&self) -> Option<Moment> {
+        let first = step_key(&self.run.id, 0, Half::Opened);
+        self.view.get(&first).map(|row| row.stamp.when)
+    }
+
+    /// `batch`, and beside the reply in it why the board the step was sent was as it was. It is written from every row
+    /// the board was made from, so nobody is shown it who is not shown them all; where this act is not shown one of them
+    /// itself, nothing is kept.
+    fn with_board(
+        &self,
+        batch: Batch,
+        step: u64,
+        board: Option<Rode>,
+        sources: &[RowKey],
+    ) -> Result<Batch, Refusal> {
+        let Some(board) = board else {
+            return Ok(batch);
+        };
+        if board.sources.iter().any(|row| self.view.get(row).is_none()) {
+            return Ok(batch);
+        }
+        let mut from = sources.to_vec();
+        for row in board.sources {
+            if !from.contains(&row) {
+                from.push(row);
+            }
+        }
+        let part = StepPart::Board(board.record);
+        Ok(batch.and(self.put(step, Half::Board, part, &from)?))
     }
 
     /// One part of one step, written once FROM all rows the step's words depend on (a part that stands refuses).
@@ -327,7 +362,7 @@ impl Try<'_> {
 
     /// A try with no step open commits the next step's opened part, sends nothing, and answers: go on.
     fn open(&self, step: u64, kept: &[KeptStep]) -> Result<Answer, Refusal> {
-        let (request, context, sources) = match self.window(kept) {
+        let (request, context, sources) = match self.window(kept, None) {
             Ok(Built { made, context, sources, .. }) => (made, context, sources),
             Err(word) => return Ok(ended(SeatEnd::Failed { word })),
         };
@@ -360,8 +395,8 @@ impl Try<'_> {
             .unwrap_or_else(|| vec![self.source.clone()]);
             return self.close_failed(step, StepEnd::NotConfirmed, &fallback);
         }
-        let (call, made, sources) = match self.window(kept) {
-            Ok(Built { call, made, sources, .. }) => (call, made, sources),
+        let (call, made, sources, board) = match self.window(kept, self.turn_opened()) {
+            Ok(Built { call, made, sources, board, .. }) => (call, made, sources, board),
             Err(word) => return self.close_failed_unshown(step, StepEnd::Failed { word }),
         };
         if made.digest != opened.request.digest {
@@ -450,6 +485,7 @@ impl Try<'_> {
         let closed = closed_after(replied);
         let end = closed.end.clone();
         let batch = self.put(step, Half::Closed, StepPart::Closed(closed), &sources)?;
+        let batch = self.with_board(batch, step, board, &sources)?;
         Ok(match end {
             // The refusal goes back to the model: that is the next step, after the wait of `loop.retry_waits`.
             StepEnd::Unreadable => self.parked(batch, words::STEP_CLOSED),

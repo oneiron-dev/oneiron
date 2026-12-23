@@ -57,6 +57,17 @@ macro_rules! methods {
             "this core reads no origin of a Setting",
         ))
     }
+    /// The value in force of one of the calling pack's OWN keys for this act, with every place whose own value decided
+    /// it and the signed acts behind each. It is the one read of a key the pack retired
+    /// (`Declaration::retired_keys`), whose values are edits of a preset and stand in no `ActContext::settings`.
+    /// It can NOT read a key another pack declared (`setting.unknown_key`), nor name a place this act was not judged
+    /// to read.
+    fn setting_decided(&self, _key: &Name) -> Result<crate::SettingDecided, Refusal> {
+        Err(Refusal::new(
+            words::NO_SETTING_AT_ROW,
+            "this core does not say where a Setting was set",
+        ))
+    }
     /// The value in force and signing origin of one of the calling pack's OWN machine-admitting keys
     /// for a named `machine` of the vault (reading `SettingPlace::Machine(machine)`, falling back to
     /// vault/place/default by Setting's normal precedence).

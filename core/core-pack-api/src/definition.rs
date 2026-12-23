@@ -22,16 +22,17 @@ pub mod resolve;
 
 pub use document::{
     Change, Changed, Comparison, Cut, Definition, DefinitionError, DefinitionReader,
-    DefinitionWriter, Edit, Frontiers, Spot, compare,
+    DefinitionWriter, Edit, Frontiers, Spot, compare, edited,
 };
 pub use resolve::{
     Allotment, BlockSource, Bound, BoundCut, Bounded, DefinitionDigest, Layer, Layers, LeftOut,
-    Made, Origin, Placed, PlannedBlock, PlannedZone, Reason, ReferenceRead, RenderedDigest, Room,
-    SaidAt, Sparse, ViewPlan, WhyLeftOut, resolve,
+    Made, Origin, Placed, PlannedBlock, PlannedValue, PlannedZone, Reason, ReferenceRead,
+    RenderedDigest, Room, SaidAt, Sparse, ViewPlan, WhyLeftOut, resolve,
 };
 
 use core_base::register::Name;
 use core_decls::schedule::ArgSource;
+use core_decls::setting::Value;
 use core_rows::document::{DocumentId, TextCursor};
 use core_rows::memory::RecordId;
 use serde::{Deserialize, Serialize};
@@ -214,11 +215,12 @@ pub enum Field {
     Sort,
     Text,
     Total,
+    Value,
     When,
 }
 
 impl Field {
-    pub const ALL: [Field; 13] = [
+    pub const ALL: [Field; 14] = [
         Field::Args,
         Field::Filter,
         Field::Folded,
@@ -231,6 +233,7 @@ impl Field {
         Field::Sort,
         Field::Text,
         Field::Total,
+        Field::Value,
         Field::When,
     ];
 
@@ -249,14 +252,17 @@ impl Field {
             Field::Sort => "sort",
             Field::Text => "text",
             Field::Total => "total",
+            Field::Value => "value",
             Field::When => "when",
         }
     }
 
     /// True where a block of `kind` (`None`: a zone) has this field. How a block is shown is said
-    /// of any block; a total, of what holds others; the rest, of the one kind it is the source of.
+    /// of any block; a total, of what holds others; a value, of a zone; the rest, of the one kind it
+    /// is the source of.
     pub fn is_of(self, kind: Option<BlockKind>) -> bool {
         match self {
+            Field::Value => kind.is_none(),
             Field::Folded | Field::Placement | Field::Size | Field::When => true,
             Field::Total => matches!(kind, None | Some(BlockKind::Reference)),
             Field::Program => kind == Some(BlockKind::Program),
@@ -294,6 +300,9 @@ pub enum FieldValue {
     Text(String),
     /// The room of everything in a zone, a reference or the definition together.
     Total(Size),
+    /// What a zone holds beside blocks: a typed value its pack reads there by the zone's id (a count, a
+    /// table of shares). The layer that says it says it whole.
+    Value(Value),
     When(When),
 }
 
@@ -312,6 +321,7 @@ impl FieldValue {
             FieldValue::Sort(_) => Field::Sort,
             FieldValue::Text(_) => Field::Text,
             FieldValue::Total(_) => Field::Total,
+            FieldValue::Value(_) => Field::Value,
             FieldValue::When(_) => Field::When,
         }
     }

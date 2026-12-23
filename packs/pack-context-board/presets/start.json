@@ -1,0 +1,9 @@
+[
+  {"id": "asks", "kind": "query", "zone": "", "fields": [{"Read": "checkin.open_asks"}]},
+  {"id": "charter", "kind": "query", "zone": "", "fields": [{"Args": [{"Literal": [0]}, {"Literal": [1, 7, 99, 104, 97, 114, 116, 101, 114]}, {"Literal": [0]}, {"Literal": [0]}, {"Literal": [0]}, {"Literal": [0]}]}, {"Read": "notes.list"}]},
+  {"id": "count", "kind": null, "zone": "", "fields": [{"Value": {"Int": 3}}]},
+  {"id": "bytes", "kind": null, "zone": "", "fields": [{"Value": {"Int": 327680}}]},
+  {"id": "fit", "kind": null, "zone": "", "fields": [{"Value": {"Map": {}}}]},
+  {"id": "ranking", "kind": null, "zone": "", "fields": [{"Value": {"Map": {"anomalous_repeat_run": {"Int": 32}, "recall.fusion.list_depth": {"Int": 80}, "recall.decay.half_life": {"Map": {"default": {"Int": 28}, "memory.claim": {"Int": 28}, "memory.contact": {"Int": 365}, "talk.message": {"Int": 28}, "talk.turn": {"Int": 28}}}, "recall.blend.w": {"Map": {"confidence": {"Int": 100}, "gravity": {"Int": 75}, "recency": {"Int": 175}, "relevance": {"Int": 500}, "salience": {"Int": 150}}}}}}]},
+  {"id": "labels_min", "kind": null, "zone": "", "fields": [{"Value": {"Int": 100}}]}
+]

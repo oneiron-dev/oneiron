@@ -168,7 +168,7 @@ pub(crate) fn resolve(
         (SlotRead::NoRow, DefaultRead::Unreadable) => (strictest(), Source::Unreadable(None), SlotStanding::Unreadable),
     };
 
-    if mark == SetBy::Risky && decl.rule.has_meet() {
+    if mark == SetBy::Risky && decl.values_meet() {
         let rows_below = below.iter().filter_map(|(_, _, read, _)| as_value(read));
         let value = meet_many(decl, std::iter::once(start.clone()).chain(rows_below), &strictest())
             .unwrap_or_else(strictest);
@@ -207,6 +207,41 @@ pub(crate) fn resolve(
         return InForce { value: strictest(), source: Source::Conflict, standing: SlotStanding::Conflict };
     }
     InForce { value: as_value(read).unwrap_or_else(strictest), source: Source::Row(place), standing }
+}
+
+/// The places whose own value gives `in_force`, the narrowest first and the vault last: where the strictest wins, every
+/// place that gives it; else those of the rank that decided. Where no single place gives
+/// it (two sets that meet in a third), every place with a value. Empty where no stored value decided.
+pub(crate) fn places_that_decide(view: &dyn View, decl: &KeyDecl, at: &ReadAt, in_force: &InForce) -> Vec<SettingPlace> {
+    let decided = match in_force.source {
+        Source::Row(place) | Source::Unreadable(Some(place)) => place,
+        _ => return Vec::new(),
+    };
+    let vault = decl.admits(PlaceKind::Vault).then_some((Rank::MAX, SettingPlace::Vault));
+    let along: Vec<(Rank, SettingPlace, SlotRead)> =
+        places_along(decl, at)
+            .into_iter()
+            .chain(vault)
+            .map(|(rank, place)| (rank, place, read_slot(view, decl, &place).0))
+            .filter(|(_, _, read)| *read != SlotRead::NoRow)
+            .collect();
+    let rank = along.iter().find(|(_, place, _)| *place == decided).map(|(rank, _, _)| *rank);
+    let gives = |read: &SlotRead| {
+        read.as_value(decl).is_some_and(|value| {
+            crate::compare::direction_under(decl, None, &value, &in_force.value)
+                == crate::Direction::Same
+        })
+    };
+    let strictest_wins = read_mark(view, decl) == SetBy::Risky && decl.values_meet();
+    let deciding = along.iter().filter(|(own, _, read)| {
+        if strictest_wins {
+            gives(read)
+        } else {
+            Some(*own) == rank
+        }
+    });
+    let deciding: Vec<SettingPlace> = deciding.map(|(_, place, _)| *place).collect();
+    if deciding.is_empty() { along.into_iter().map(|(_, place, _)| place).collect() } else { deciding }
 }
 
 /// The mark in force of a key: the Owner's last move, else the declared mark. A row that cannot be read reads

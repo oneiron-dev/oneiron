@@ -15,6 +15,7 @@ mod list_of_changes;
 mod member;
 mod projection_at_open;
 mod rooting_batch;
+mod shape;
 mod row_act;
 mod row_making;
 mod row_place;

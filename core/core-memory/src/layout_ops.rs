@@ -21,7 +21,7 @@ mod line;
 mod undo;
 
 pub(crate) use block_text::head_words;
-pub use cut::{edit_cut, fork_cut, freeze, import_cut, layout_now};
+pub use cut::{edit_cut, fork_cut, freeze, import_cut, laid_out_at_birth, layout_now};
 pub use undo::take_back;
 
 use crate::belief::source_fits_writer;

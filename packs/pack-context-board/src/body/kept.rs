@@ -6,8 +6,11 @@
 //! word, and two children of one agent may name one run.
 
 use super::layout_rows::{self, LayoutRow};
-use super::{Call, unreadable};
-use crate::forms::{Cut, Dropped, ExpandArgs, Expanded, FoldArgs, Folded, Frame, FrameRef, Part};
+use super::{Call, explain, unreadable};
+use crate::forms::{
+    Cut, Dropped, ExpandArgs, Expanded, Explain, FoldArgs, Folded, Frame, FrameAnswer, FrameMore,
+    FrameReadCall, FrameRef, Part,
+};
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
@@ -45,6 +48,27 @@ pub(crate) struct KeptFrame {
     /// drop of the frame puts back. `None`: the build applied no edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_before: Option<LayoutRow>,
+}
+
+/// [`KeptFrame`] as its row holds it: with what was said of the view it was drawn from, the record of why it is as it
+/// is above all. A frame kept before views has none, and neither has a folded one.
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<RowKey>,
+    folded: bool,
+    served: Vec<RowKey>,
+    frame: Frame,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout_before: Option<LayoutRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    view: Option<FrameMore>,
+}
+
+/// A frame row as it reads: the frame, and what was said of its view.
+fn stored(row: &Row) -> Option<(KeptFrame, Option<FrameMore>)> {
+    let Stored { turn, folded, served, frame, layout_before, view } = row.read_in_form().ok()?;
+    Some((KeptFrame { turn, folded, served, frame, layout_before }, view))
 }
 
 impl KeptFrame {
@@ -110,7 +134,7 @@ fn turn_and_child(key: &[u8]) -> (&[u8], Option<Id>) {
     (turn, tail.strip_prefix(&[KEY_PART]).and_then(Id::from_stored))
 }
 
-fn gone() -> Refusal {
+pub(crate) fn gone() -> Refusal {
     Refusal::new(words::FRAME_GONE, "no kept frame of that id is here")
 }
 
@@ -120,19 +144,27 @@ pub(crate) fn beyond_fold() -> Refusal {
 
 /// The reader's own kept frame of that run and id at the call's place, as today's view gives it. An act of a
 /// dispatch child finds the frames of that child alone.
-pub(crate) fn find(call: &Call<'_>, run: Id, frame: Id) -> Option<(Row, KeptFrame)> {
-    found(call, run, frame).map(|(_, row, kept)| (row, kept))
+pub(crate) fn find(call: &Call<'_>, run: Id, frame: Id) -> Option<(KeptFrame, Option<FrameMore>)> {
+    found(call, run, frame).map(|found| (found.kept, found.view))
+}
+
+/// A frame row found: its whole key, the row, and what it holds.
+struct Found {
+    key: Vec<u8>,
+    row: Row,
+    kept: KeptFrame,
+    view: Option<FrameMore>,
 }
 
 /// [`find`], with the frame row's whole key.
-fn found(call: &Call<'_>, run: Id, frame: Id) -> Option<(Vec<u8>, Row, KeptFrame)> {
+fn found(call: &Call<'_>, run: Id, frame: Id) -> Option<Found> {
     let own = call.child_run();
     let rows = call.own_rows(&kinds::FRAME, &key_to_frame(call, run, frame));
     let (key, row) = rows
         .into_iter()
         .find(|(key, _)| own.is_none() || turn_and_child(key).1 == own)?;
-    let kept = row.read_in_form::<KeptFrame>().ok()?;
-    Some((key, row, kept))
+    let (kept, view) = stored(&row)?;
+    Some(Found { key, row, kept, view })
 }
 
 /// The rows a frame shows: one per line that has an address.
@@ -148,33 +180,44 @@ fn sources(built: &KeptFrame) -> Vec<RowKey> {
 
 /// The batch that puts the frame row `kept` at `key`, written from `sources`, with its lineage, by Memory's move.
 /// A put again replaces the row's sources: every put names all of them.
-fn put_at(call: &Call<'_>, key: RowKey, kept: &KeptFrame, sources: &[RowKey], place: Place) -> Result<Batch, Refusal> {
-    let draft = Draft::in_form(key, kinds::FRAME, place, kept).map_err(|_| unreadable("the frame row"))?;
+fn put_at(call: &Call<'_>, key: RowKey, kept: KeptFrame, view: Option<FrameMore>, sources: &[RowKey], place: Place) -> Result<Batch, Refusal> {
+    let KeptFrame { turn, folded, served, frame, layout_before } = kept;
+    let stored = Stored { turn, folded, served, frame, layout_before, view };
+    let draft = Draft::in_form(key, kinds::FRAME, place, &stored)
+        .map_err(|_| unreadable("the frame row"))?;
     call.core.memory().put_table_row(call.view, call.kind(&kinds::FRAME), &call.writer(), draft, sources)
 }
 
 /// The batch that keeps the frame a build made for `run`, at the call's place.
-pub(crate) fn put(call: &Call<'_>, run: Id, frame: Id, kept: &KeptFrame) -> Result<Batch, Refusal> {
-    put_at(call, key(call, run, frame, kept.turn.as_ref()), kept, &sources(kept), call.cx.place)
+pub(crate) fn put(call: &Call<'_>, run: Id, frame: Id, kept: KeptFrame, view: FrameMore) -> Result<Batch, Refusal> {
+    let (key, sources) = (key(call, run, frame, kept.turn.as_ref()), sources(&kept));
+    put_at(call, key, kept, Some(view), &sources, call.cx.place)
 }
 
-/// `board.frame.read`: the kept frame at the served versions, whole or not at all.
-pub(crate) fn read(call: &Call<'_>, asked: FrameRef) -> Result<Frame, Refusal> {
-    let (_, kept) = find(call, asked.run, asked.frame).ok_or_else(gone)?;
+/// `board.frame.read`: the kept frame at the served versions, whole or not at all; asked why, with the record made
+/// with it, to a reader of every row the frame was made from, shown or not.
+pub(crate) fn read(call: &Call<'_>, asked: FrameReadCall) -> Result<FrameAnswer, Refusal> {
+    let (asked, why) = (asked.plain, asked.explain);
+    if let Some(Explain::Step(step)) = why {
+        return explain::of_step(call, asked.run, step);
+    }
+    let (kept, view) = find(call, asked.run, asked.frame).ok_or_else(gone)?;
     if kept.folded {
         return Err(beyond_fold());
     }
-    if shown(&kept.frame).iter().any(|source| call.view.get(source).is_none()) {
+    let made_from = if why.is_some() { kept.served } else { shown(&kept.frame) };
+    if made_from.iter().any(|source| call.view.get(source).is_none()) {
         return Err(Refusal::new(words::SOURCE_HIDDEN, "a row this frame showed is gone or hidden from today's reader"));
     }
-    Ok(kept.frame)
+    let view = why.map(|_| view.unwrap_or_default());
+    Ok(FrameAnswer { plain: kept.frame, view })
 }
 
 /// `board.frame.drop`, the undo of a build: the frame row goes, and the layout edits its build made the layout in
 /// force wait again. A frame that is not here is dropped already; a folded frame is the step's record and is not
 /// dropped (its build is not made again).
 pub(crate) fn drop(call: &Call<'_>, asked: FrameRef) -> Result<(Dropped, Batch), Refusal> {
-    let Some((key, row, kept)) = found(call, asked.run, asked.frame) else {
+    let Some(Found { key, row, kept, .. }) = found(call, asked.run, asked.frame) else {
         return Ok((Dropped { frame: asked.frame, was_there: false }, Batch::new()));
     };
     if kept.folded {
@@ -204,14 +247,21 @@ pub(crate) fn fold(call: &Call<'_>, asked: FoldArgs) -> Result<(Folded, Batch), 
         if !named.contains(turn_and_child(&key).0) {
             continue;
         }
-        let Ok(kept) = row.read_in_form::<KeptFrame>() else { continue };
+        let Some((kept, _)) = stored(&row) else { continue };
         if kept.folded {
             continue;
         }
         // The folded row stays at the place its frame was built at, which is the call's place or inside it, and is
         // written from the rows the frame was: its hash and token counts are made from their words.
         let written_from = sources(&kept);
-        batch = batch.and(put_at(call, RowKey::new(kinds::FRAME, key), &kept.folded(), &written_from, row.place)?);
+        batch = batch.and(put_at(
+            call,
+            RowKey::new(kinds::FRAME, key),
+            kept.folded(),
+            None,
+            &written_from,
+            row.place,
+        )?);
         frames += 1;
     }
     Ok((Folded { frames }, batch))
@@ -219,7 +269,7 @@ pub(crate) fn fold(call: &Call<'_>, asked: FoldArgs) -> Result<(Folded, Batch), 
 
 /// `board.expand`: one line of the reader's last frame of a run; of a dispatch child's, that child's last frame.
 pub(crate) fn expand(call: &Call<'_>, asked: ExpandArgs) -> Result<Expanded, Refusal> {
-    let (key, row, kept) = found(call, asked.run, asked.frame).ok_or_else(gone)?;
+    let Found { key, row, kept, .. } = found(call, asked.run, asked.frame).ok_or_else(gone)?;
     if kept.folded {
         return Err(beyond_fold());
     }
@@ -244,7 +294,7 @@ pub(crate) fn last_turn(call: &Call<'_>) -> Option<RowKey> {
         .into_iter()
         .filter(|(key, _)| turn_and_child(key).1 == own)
         .max_by_key(|(_, row)| row.stamp.when)?;
-    last.read_in_form::<KeptFrame>().ok()?.turn
+    stored(&last)?.0.turn
 }
 
 #[cfg(test)]

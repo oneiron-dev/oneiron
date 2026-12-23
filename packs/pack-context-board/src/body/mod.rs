@@ -2,13 +2,17 @@
 //! with a batch; it judges no permission and starts nothing.
 
 mod assembly;
+mod explain;
 mod kept;
 mod layout_rows;
+pub(crate) mod legacy_shape;
 mod pins;
+mod start;
+mod view;
 
 use crate::forms::{
-    BuildArgs, ExpandArgs, FoldArgs, FrameRef, LayoutEdits, PinArgs, PinRef, RoomPinDropArgs,
-    RoomPinPolicyReadArgs, RoomPinPolicySetArgs, RoomPinPutArgs, RoomPinReadArgs,
+    BuildCall, ExpandArgs, FoldArgs, FrameReadCall, FrameRef, LayoutCall, PinArgs, PinRef,
+    RoomPinDropArgs, RoomPinPolicyReadArgs, RoomPinPolicySetArgs, RoomPinPutArgs, RoomPinReadArgs,
 };
 use crate::{declaration, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -91,11 +95,11 @@ impl CompiledBody for BoardBody {
         let child = core.child_layout()?;
         let call = Call { decl: &self.0, cx, view, core, child };
         if name == &verbs::FRAME_BUILD {
-            assembly::build(&call, args::<BuildArgs>(&bytes, "the build's arguments")?, true)
+            assembly::build(&call, args::<BuildCall>(&bytes, "the build's arguments")?, true)
         } else if name == &verbs::FRAME_PEEK {
-            assembly::build(&call, args::<BuildArgs>(&bytes, "the peek's arguments")?, false)
+            assembly::build(&call, args::<BuildCall>(&bytes, "the peek's arguments")?, false)
         } else if name == &verbs::FRAME_READ {
-            done(&kept::read(&call, args::<FrameRef>(&bytes, "the frame asked for")?)?, Batch::new())
+            done(&kept::read(&call, args::<FrameReadCall>(&bytes, "the frame asked for")?)?, Batch::new())
         } else if name == &verbs::FRAME_FOLD {
             let (folded, batch) = kept::fold(&call, args::<FoldArgs>(&bytes, "the turns to fold")?)?;
             done(&folded, batch)
@@ -105,7 +109,8 @@ impl CompiledBody for BoardBody {
         } else if name == &verbs::EXPAND {
             done(&kept::expand(&call, args::<ExpandArgs>(&bytes, "the line asked for")?)?, Batch::new())
         } else if name == &verbs::LAYOUT_SET {
-            let (staged, batch) = layout_rows::stage(&call, args::<LayoutEdits>(&bytes, "the layout's edits")?)?;
+            let (staged, batch) =
+                layout_rows::stage(&call, args::<LayoutCall>(&bytes, "the layout's edits")?)?;
             done(&staged, batch)
         } else {
             pin_call(&call, name, &bytes)

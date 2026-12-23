@@ -8,6 +8,14 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
+mod view;
+
+pub use view::{
+    BlockSeen, BlockState, BuildCall, Ceiling, Derivation, Explain, FrameAnswer, FrameMore,
+    FrameReadCall, LayoutCall, RenderSeen, RoomSeen, ScopedEdit, Select, SizedBy, StartPlan,
+    StartSlot, ViewAsked, ViewEdits, WhyOmitted, Window,
+};
+
 /// The names of the forms, as the declaration gives them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -460,15 +468,15 @@ pub struct RoomPinPolicy {
 /// Walks every form the declaration names, once each, with its Rust type.
 /// An input is the args inside the core's frame; an output is the answer.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
-    w.form::<BuildArgs>(names::BUILD_ARGS);
-    w.form::<Frame>(names::FRAME);
-    w.form::<FrameRef>(names::FRAME_REF);
+    w.form::<BuildCall>(names::BUILD_ARGS);
+    w.form::<FrameAnswer>(names::FRAME);
+    w.form::<FrameReadCall>(names::FRAME_REF);
     w.form::<FoldArgs>(names::FOLD_ARGS);
     w.form::<Folded>(names::FOLDED);
     w.form::<Dropped>(names::DROPPED);
     w.form::<ExpandArgs>(names::EXPAND_ARGS);
     w.form::<Expanded>(names::EXPANDED);
-    w.form::<LayoutEdits>(names::LAYOUT_EDITS);
+    w.form::<LayoutCall>(names::LAYOUT_EDITS);
     w.form::<LayoutStaged>(names::LAYOUT_STAGED);
     w.form::<PinArgs>(names::PIN_ARGS);
     w.form::<PinRef>(names::PIN_REF);

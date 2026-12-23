@@ -5,8 +5,8 @@
 //! Gate hands values (the pack, the judged place, the proved actor, a chain of parents); Setting decides.
 
 use crate::key::KeyTable;
-use crate::read::{InForce, ReadAt, Source, read_mark, value_in_force};
-use crate::row::SlotId;
+use crate::read::{InForce, ReadAt, Source, places_that_decide, read_mark, value_in_force};
+use crate::row::{SettingPlace, SlotId};
 use crate::slot::SettingPart;
 use crate::words;
 use core_base::fingerprint::Id;
@@ -90,4 +90,27 @@ pub fn value_with_origin(view: &dyn View, part: &SettingPart, keys: &KeyTable, o
     };
     let mark = if rooted { part.mark(key).unwrap_or(decl.set_by) } else { read_mark(view, decl) };
     Ok(Origin { in_force, mark, acts })
+}
+
+/// [`value_with_origin`], with every place whose own value decided it, the narrowest first, and the heads of the signed
+/// acts at each (none where the vault has no root or the key is one machine's own). What `at` does not reach is not
+/// named: the chain is the one the Gate judged for the act.
+pub fn value_with_contributors(view: &dyn View, part: &SettingPart, keys: &KeyTable, owner: &Name, key: &Name, at: &ReadAt, rooted: bool) -> Result<(Origin, Vec<(SettingPlace, Vec<Id>)>), Refusal> {
+    let decl = own_key(keys, owner, key)?;
+    let origin = value_with_origin(view, part, keys, owner, key, at, rooted)?;
+    let acts = |place: SettingPlace| {
+        if rooted {
+            part.heads(&SlotId {
+                key: key.clone(),
+                place,
+            })
+        } else {
+            Vec::new()
+        }
+    };
+    let by = places_that_decide(view, decl, at, &origin.in_force)
+        .into_iter()
+        .map(|place| (place, acts(place)))
+        .collect();
+    Ok((origin, by))
 }

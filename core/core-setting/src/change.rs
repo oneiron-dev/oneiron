@@ -11,7 +11,9 @@ use crate::compare::{Direction, direction_under};
 use core_decls::setting::{ChangeSigner, KeyDecl, SuppliedRule};
 use crate::key::KeyTable;
 use crate::mark::mark_row_key;
-use crate::row::{DefaultRead, SettingPlace, SlotRead, read_default, read_slot, store_place, value_row_key};
+use crate::row::{
+    DefaultRead, SettingPlace, SlotRead, read_default, read_slot, slot_row_key, store_place,
+};
 use crate::slot::SlotStanding;
 use crate::{KIND_CHANGE, TABLE_CHANGE, Value, words};
 use core_base::fingerprint::{Id, Purpose};
@@ -203,9 +205,9 @@ pub(crate) const PURPOSE_CHANGE: Purpose = Purpose::new("setting.change");
 /// named from, and a second one to the same value (set, cleared, set again) would take the name of the first: an
 /// entry takes the first name of its change that is free in the view, so it replaces none.
 pub fn record_change(view: &dyn View, keys: &KeyTable, batch: Batch, key: &Name, of: ChangeOf, under: Option<Id>) -> Result<Batch, Refusal> {
-    keys.require(key)?;
+    let decl = keys.require(key)?;
     let (row_key, to) = match &of {
-        ChangeOf::Value { place, to, .. } => (value_row_key(key, place), encode(to)),
+        ChangeOf::Value { place, to, .. } => (slot_row_key(decl, place), encode(to)),
         ChangeOf::Mark { to, .. } => (mark_row_key(key), encode(to)),
     };
     let to = to.map_err(|e| Refusal::new(words::DECLARATION_INVALID, e.to_string()))?;

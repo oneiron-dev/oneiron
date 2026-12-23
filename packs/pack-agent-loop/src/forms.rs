@@ -74,6 +74,9 @@ pub enum StepPart {
         opened: StepOpened,
         context: ContextMade,
     },
+    /// Why the board this step was sent was as it was: the record the context board made with it, as it answered it. It
+    /// is written with the closed part, from every row the board was made from.
+    Board(#[serde(with = "core_pack_api::rows::form::bytes")] Vec<u8>),
 }
 
 /// What a run's recorded context (`agentdef.resolve`, asked for the run) gave one request: evidence of what was sent,
@@ -226,6 +229,8 @@ pub enum Projection {
     CountOnly,
     ConsolesOnly,
     ActsOnly,
+    /// What was recorded of each step's board ([`StepPart::Board`]), and nothing else of the step.
+    BoardsOnly,
 }
 
 /// The answer of `loop.steps`.
@@ -252,6 +257,11 @@ pub enum StepShown {
         opened: Option<StepOpened>,
         closed: Option<StepClosed>,
         context: ContextMade,
+    },
+    Board {
+        step: u64,
+        #[serde(with = "core_pack_api::rows::form::bytes")]
+        board: Vec<u8>,
     },
 }
 

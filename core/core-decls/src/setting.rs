@@ -377,6 +377,11 @@ pub struct KeyDecl {
     /// bytes when empty, so a declaration written before it keeps its bytes and its pin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_kinds: Vec<Name>,
+    /// Its pack keeps the choice no longer as a Setting but as a field of a preset it ships
+    /// (`core_pack_api::Declaration::retired_keys`): the name is a route to that field for the callers that still use
+    /// it. The table of keys sets it, from the list the key was declared in; it is no part of a declaration's bytes.
+    #[serde(skip)]
+    pub retired: bool,
 }
 
 /// The end of a key's order where its absent value stands (card T30; old
@@ -408,6 +413,7 @@ impl KeyDecl {
             absent: None,
             supplied_rule: None,
             row_kinds: Vec::new(),
+            retired: false,
         }
     }
     pub fn at(mut self, places: &[PlaceKind]) -> KeyDecl {
@@ -461,6 +467,12 @@ impl KeyDecl {
 
     pub fn admits(&self, kind: PlaceKind) -> bool {
         self.places.contains(&kind)
+    }
+
+    /// True when the values along a chain of places meet at the strictest. A retired key's never do: its values are
+    /// edits of a preset, and the narrowest edit is the field.
+    pub fn values_meet(&self) -> bool {
+        self.rule.has_meet() && !self.retired
     }
 }
 

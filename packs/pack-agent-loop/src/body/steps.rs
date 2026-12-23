@@ -54,6 +54,13 @@ pub(super) fn steps(cx: &ActContext, view: &dyn View, args: &[u8]) -> Result<Vec
             })
             .collect(),
         Projection::ConsolesOnly => page.iter().map(|step| StepShown::Console { step: step.step, console: step.closed.as_ref().map(|closed| cut_to(&closed.console, console_most)) }).collect(),
+        Projection::BoardsOnly => page
+            .iter()
+            .filter_map(|kept| {
+                let (step, board) = (kept.step, kept.board.clone()?);
+                Some(StepShown::Board { step, board })
+            })
+            .collect(),
         Projection::ActsOnly => page
             .iter()
             .map(|step| StepShown::Acts { step: step.step, acts: step.closed.as_ref().map(|closed| closed.acts.clone()).unwrap_or_default(), turn: step.closed.as_ref().and_then(|closed| closed.turn) })

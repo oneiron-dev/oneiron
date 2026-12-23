@@ -22,6 +22,7 @@
 //! with all temporary reads, outputs, batches, drafts, and tracker state so the original path
 //! proceeds untouched.
 
+use super::nested::bound_place;
 use super::{Flight, closed_write, hands, owner_access, run_cut, sign};
 use crate::Gate;
 use crate::judge::{Judged, Waits};
@@ -38,7 +39,7 @@ use core_pack_api::outside::named;
 use core_pack_api::run_evidence::{EvidenceRef, ProducerFact, RunPage, RunWindow};
 use core_pack_api::{
     ActContext, ActRun, BoundEnvelope, CarrySessionId, ChildPick, CompiledBody, CoreCalls,
-    InnerCall, ModelOfAct, Narrowing, PortAnswer, PortCall, SettingOrigin, SigningAct,
+    InnerCall, ModelOfAct, Narrowing, PortAnswer, PortCall, SettingOrigin,
 };
 use core_rows::act::MadeWith;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, TextCursor, Version};
@@ -595,6 +596,17 @@ impl MemoryCalls for ReadOnlyMemory<'_> {
         self.poison()
     }
 
+    fn put_entity_laid_out(
+        &self,
+        _view: &dyn View,
+        _kind: &KindDecl,
+        _cx: &WriteContext,
+        _new: NewEntity,
+        _laid: &dyn Fn(core_rows::layout::ContainerId) -> Vec<LayoutChange>,
+    ) -> Result<(EntityId, DocumentCut, Batch), Refusal> {
+        self.poison()
+    }
+
     fn layout_now(
         &self,
         view: &dyn View,
@@ -1003,26 +1015,25 @@ impl CoreCalls for PackProbeCalls<'_> {
             &at,
             self.read.folded.rooted,
         )?;
-        let named = |act: &Id| {
-            let signed = core_vault::log::act(&whole, &core_vault::ActId(*act))?;
-            let who = signed.body.actor.or_else(|| {
-                self.read
-                    .folded
-                    .people
-                    .person_of_key(&signed.body.signer)
-                    .map(Into::into)
-            })?;
-            Some(SigningAct {
-                act: *act,
-                at: signed.body.at,
-                who: Holder::person(who),
-            })
-        };
+        let named = |act: &Id| bound_place::signing_act(&whole, &self.read.folded, act);
         Ok(SettingOrigin {
             value: origin.in_force.value,
             mark: origin.mark,
             acts: origin.acts.iter().filter_map(named).collect(),
         })
+    }
+
+    fn setting_decided(&self, key: &Name) -> Result<core_pack_api::SettingDecided, Refusal> {
+        let at = self.setting_read_at(&self.judged.input.place);
+        let (whole, keys) = (self.view.whole(), &self.view.tables().keys);
+        bound_place::decided(
+            &whole,
+            &self.read.folded,
+            keys,
+            &self.judged.owner,
+            key,
+            &at,
+        )
     }
 
     fn setting_at_row(

@@ -8,9 +8,11 @@
 //! comes the board's state. The opener rides only on the opening turn. Parts waiting on another
 //! pack or on the core have a marked place below, never a stand-in.
 
+mod board_view;
 mod fork;
 mod offered;
 
+pub(crate) use board_view::Rode;
 pub use offered::{LocalTool, LocalToolSource};
 
 use super::run::{WIRE_TEACHING, shown_cause, source_of};
@@ -24,13 +26,12 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, ActInput, CoreCalls, InnerCall};
 use std::collections::BTreeMap;
 
 const REQUEST_DIGEST: Purpose = Purpose::new("loop.request.digest");
-/// The id of the step a board frame is peeked for: the run and the step's number.
-const BOARD_STEP: Purpose = Purpose::new("loop.board.step");
 
 /// The grammar of the opener, said once in the stable prefix (old `context_board/turn_opener.rs`
 /// `TURN_WAKE_GRAMMAR`, FIX 15011), without the clock: the window holds no date (the design, section b, part 7). It
@@ -46,6 +47,8 @@ pub struct Built {
     pub context: Option<ContextMade>,
     pub window: Window,
     pub(crate) sources: Vec<RowKey>,
+    /// Why the board it carries is as it is, for the try that sends it; None: no board rode.
+    pub(crate) board: Option<Rode>,
     #[allow(dead_code)]
     pub(crate) talk: Option<ResolvedBranch>,
 }
@@ -102,31 +105,6 @@ fn log(run: &SeatRun, kept: &[KeptStep]) -> (Vec<PastStep>, Vec<RowKey>) {
     (steps, rows)
 }
 
-/// Part 4, the board, STATE ONLY (pins, worlds, tasks, marks; never a summary): `board.frame.peek`, the read twin of
-/// `board.frame.build` that keeps no frame (the window is a read and writes nothing), for the step this window is
-/// built for, at the call's place and for the reader the act is for. Its rendered state part rides with the keys of
-/// the rows its lines name. A board with nothing to read (`none`), or a refused peek, adds no part.
-fn board(core: &dyn CoreCalls, run: &SeatRun, kept: &[KeptStep], source: &RowKey) -> (Option<String>, Vec<RowKey>) {
-    let step = match kept.last() {
-        Some(last) if last.closed.is_none() => last.step,
-        Some(last) => last.step + 1,
-        None => 0,
-    };
-    let asked = BoardAsked { run: run.id, step: Id::of(BOARD_STEP, &[&run.id.to_stored(), &step.to_be_bytes()]), turn: Some(source.clone()), part: BoardPart::State, message: None, budget_tokens: None, base: None, filler: None };
-    // The board acts at the call's place (its verbs refuse a place named in the frame).
-    let InnerCall::Done(bytes) = core.call_verb(&outside::BOARD_FRAME_PEEK, &ActInput { args: encode(&asked), ..ActInput::default() }.encode()) else {
-        return (None, Vec::new());
-    };
-    let Ok((frame, _)) = postcard::take_from_bytes::<BoardFrameHead>(&bytes) else {
-        return (None, Vec::new());
-    };
-    if frame.none || frame.state_text.trim().is_empty() {
-        return (None, Vec::new());
-    }
-    let rows = frame.sections.into_iter().filter(|section| section.part == BoardPart::State).flat_map(|section| section.lines).filter_map(|line| line.row).collect();
-    (Some(frame.state_text), rows)
-}
-
 /// Part 6, MEMORIES: what `recall.ask` serves for the new turn's words at the act's place, through the act's own view (every holder on
 /// the way narrows it), the row the step is written from left out. Only the rows SERVED reach the message, by their
 /// words: no key, no score, no count of rows a floor withheld and no key of a row cut (the reply's fields after its
@@ -171,6 +149,8 @@ fn instructions(core: &dyn CoreCalls, child: &ChildStart) -> Result<(String, Row
 /// The window of the next model call of `run`, from the rows the act's view gives. Err with the pack's word: the
 /// view shows no text of the row the step is written from (the new turn), or no version of a child's definition,
 /// and no model is called. `tools`: what a host installed beside the body, offered to a run whose context chose it.
+/// `opened`: when the turn was opened, named by the try that sends the window and by no other: the board shows it the
+/// edits that were made before, which a preview leaves waiting.
 pub fn build(
     cx: &ActContext,
     view: &dyn View,
@@ -178,6 +158,7 @@ pub fn build(
     tools: Option<&dyn LocalToolSource>,
     run: &SeatRun,
     kept: &[KeptStep],
+    opened: Option<Moment>,
 ) -> Result<Built, Name> {
     let source = source_of(run).ok_or(words::NO_SOURCE)?;
     // Part 5, read first: with no new turn shown there is no window.
@@ -221,16 +202,20 @@ pub fn build(
     // A context whose kind is given no ambient part is not read one either: no pin and no memory is asked for.
     let ambient = context.as_ref().is_none_or(|context| model_request::has_ambient(context.kind()));
     // Part 4, state only. List the board's rows after the steps, just as in the request.
-    let (board_state, board_rows) = if ambient {
-        board(core, run, kept, &cause_primary)
+    let bind = match &context {
+        Some(context) => context.bind(),
+        None => Bind::Role(outside::MODEL_ROLE.to_owned()),
+    };
+    let board = if ambient {
+        board_view::peek(core, run, kept, &cause_primary, &bind, opened)
     } else {
         Default::default()
     };
-    let board_rode = board_state.is_some();
+    let board_rode = board.rode();
     if board_rode {
         parts.push(WindowPart {
             part: WindowPartName::Board,
-            rows: board_rows,
+            rows: board.rows,
         });
     }
     // Part 6, MEMORIES.
@@ -259,7 +244,7 @@ pub fn build(
         past_steps,
         trailing_fold_tail: Vec::new(),
         bindings_brief: None,
-        board_state,
+        board_state: board.state,
         memory_note,
         continuation: None,
         turn_interrupts: None,
@@ -277,10 +262,8 @@ pub fn build(
         encode(&(&source, &task, &system, &opener, &kept_closed))
     };
     let made = context.as_ref().map(|context| context.made(&system));
-    let (bind, specs) = match &context {
-        Some(context) => (context.bind(), context.specs()),
-        None => (Bind::Role(outside::MODEL_ROLE.to_owned()), Vec::new()),
-    };
+    let specs = context.as_ref().map(|context| context.specs());
+    let specs = specs.unwrap_or_default();
     // With a recorded context the request is about its choices too: what the opened part keeps of them is what the
     // sending try sends, or nothing is sent. With none the digest is of the bytes it always was.
     let digest = match &made {
@@ -291,7 +274,7 @@ pub fn build(
     let action = if earlier == EarlierLines::Cold { RequestAction::First } else { RequestAction::Continue };
     // `assemble_request` puts the board after the steps and bindings brief, before MEMORIES and
     // the turn instruction. Keep that order so changing the board preserves the cached prefix.
-    let messages: Vec<Message> = assembled
+    let mut messages: Vec<Message> = assembled
         .messages
         .into_iter()
         .map(|message| Message {
@@ -303,6 +286,14 @@ pub fn build(
             parts: message.parts.into_iter().map(|text| Part::Text { text, signature: None }).collect(),
         })
         .collect();
+    // The board's prefix is of what stays as it is from turn to turn: it follows the system text, before the talk.
+    if let Some(text) = board.prefix {
+        let signature = None;
+        let parts = vec![Part::Text { text, signature }];
+        let system = messages.iter().take_while(|message| matches!(message.role, Role::System));
+        let after = system.count();
+        messages.insert(after, Message { role: Role::User, parts });
+    }
     // The request names the role it is bound to; model-routing chooses the offer and names its route in its answer.
     // This pack judges no route and no level of what leaves.
     let call = CallAsked {
@@ -324,6 +315,7 @@ pub fn build(
         context: made,
         window,
         sources: cause_sources,
+        board: board.record,
         talk: talk_branch,
     })
 }

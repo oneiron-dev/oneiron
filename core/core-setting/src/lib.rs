@@ -51,9 +51,13 @@ mod pack_default;
 mod read;
 mod row;
 mod rules;
+mod shape;
 mod slot;
 
-pub use body_read::{Origin, PersonReader, value_at_place, value_of_person, value_with_origin};
+pub use body_read::{
+    Origin, PersonReader, value_at_place, value_of_person, value_with_contributors,
+    value_with_origin,
+};
 pub use change::{
     Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, check_change, classify_change, classify_default,
     classify_default_change, classify_move, record_change, relation, value_change,
@@ -77,8 +81,9 @@ pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relax
 pub use row::{
     AcceptedKeys, ActAt, DefaultRead, DefaultRow, RowLeaves, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
     accepted_key_row_key, accepted_row_key, check_pack_install, clear, clear_as, default_row_key, end_values_at_row, first_commit, keys_new_in_build, read_default,
-    row_place, row_place_id, set, set_as, slot_at_row, slot_fits, slot_of_row_key, store_place, value_row_key, values_at_row,
+    row_place, row_place_id, set, set_as, slot_at_row, slot_fits, slot_of_row_key, slot_row_key, store_place, value_row_key, values_at_row,
 };
+pub use shape::{KIND_SHAPE, TABLE_SHAPE, moved_at_open};
 pub use rules::{AcrossKeysRules, values_under_rules};
 pub use slot::{
     ACT_BATCH, ACT_KINDS, ACT_SET, ACT_SET_AT_ROW, ActProofs, CountsFor, Doubt, RowWrite, SLOT_LIFE, SettingActPayload,
@@ -156,6 +161,7 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_CHANGE, TABLE_CHANGE, Shape::Table) },
         KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_FIT, TABLE_FIT, Shape::Table) }
             .stays_on_one_machine("a cache: each machine fits a value from the runs it holds"),
+        KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_SHAPE, TABLE_SHAPE, Shape::Table) }.stays_on_one_machine(VALUE_ROWS_STAY),
     ]
 }
 

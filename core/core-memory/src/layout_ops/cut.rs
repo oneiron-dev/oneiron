@@ -409,6 +409,44 @@ pub fn edit_cut(
     Ok((answer, batch))
 }
 
+/// The layout of an entity that `put`, the batch of its own put, makes (see `MemoryCalls::put_entity_laid_out`): `put`
+/// with the operations of `changes` on the empty layout beside its rows, under the lineage of `written_from`, and the
+/// version of both bodies the document then stands at. No block of a new layout holds a text of its own, so the index
+/// entry `put` made stays right.
+#[allow(clippy::too_many_arguments)]
+pub fn laid_out_at_birth(
+    view: &dyn View,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    entity: EntityId,
+    put: Batch,
+    changes: Vec<LayoutChange>,
+    source: Source,
+    written_from: &[RowKey],
+) -> Result<(DocumentCut, Batch), Refusal> {
+    source_fits_writer(cx.writer.class, source)?;
+    let layout = declared(kind)?;
+    let after = Written::over(view, &put, entity);
+    let (row, _) = document_entity(&after, kind, entity)?;
+    let document = DocumentId::head(entity);
+    let lines = Lines::of(&after, entity, layout)?;
+    let empty = Version::default();
+    let start = lines.start(document, &empty).ok_or_else(missing)?;
+    let mut making = Making::new(&lines, cx, source, document, start);
+    making.changes(changes, &|| None)?;
+    let (version, made) = making.finish(&empty);
+    let text = Loaded::of(&after, entity).line_now(&after, document);
+    let rows = made.layout.iter();
+    let rows = rows.map(|(id, op)| (layout_op_key(entity, *id), op));
+    let lineage = lineage_for(view, written_from)?;
+    let batch = with_op_rows(put, &KIND_LAYOUT_OP, row.place, rows, &lineage);
+    let at = DocumentCut {
+        text: text.ok_or_else(no_such_row)?,
+        layout: Some(version),
+    };
+    Ok((at, batch))
+}
+
 /// A fork of `document` opened at the cut `at` of both bodies with `edits` made on it (see `MemoryCalls::fork_at_cut`),
 /// in one batch. The fork's text opens as `crate::moves::fork_document` opens it; its layout opens by one step that names
 /// the exact version taken, the empty one too, as its cause. Of a line that has no layout (a kind without one, a fork

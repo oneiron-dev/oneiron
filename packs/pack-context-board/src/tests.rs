@@ -3,10 +3,12 @@
 
 use crate::{body, declaration, keys, kinds, port, verbs, words};
 use core_pack_api::decls::grant::roles;
+use core_pack_api::decls::setting::{CompareRule, PlaceKind, Value};
+use core_pack_api::definition::Edit;
 use core_pack_api::rows::store::ReaderRule;
 use core_pack_api::{CompiledBody, Declaration, Reach, Undo};
 use crate::delta::{Base, FrameKind, Snapshot, StreamFrame};
-use crate::forms::LayoutEdit;
+use crate::forms::{LayoutCall, LayoutEdit, LayoutEdits, Select, ViewEdits};
 use crate::frame::{CollapseRank, RenderRules, Section, SectionPolicy, one_line};
 use crate::layout::{self, FoldBaseline, FoldCounts, FoldSummary, Layout, LayoutError, SectionFilter, SectionFold, SectionLayout};
 use core_pack_api::rows::store::RowKey;
@@ -45,8 +47,40 @@ fn a_frame_and_a_pin_are_shown_to_readers_of_their_sources_and_the_one_risky_key
     let decl = declaration();
     let rule = |kind| decl.kinds.iter().find(|declared| declared.name == kind).map(|declared| declared.readers);
     assert_eq!((rule(kinds::FRAME), rule(kinds::PIN), rule(kinds::LAYOUT)), (Some(ReaderRule::ReadersOfSources), Some(ReaderRule::ReadersOfSources), Some(ReaderRule::Undeclared)));
-    let risky: Vec<_> = decl.keys.iter().filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
+    let every = decl.keys.iter().chain(&decl.retired_keys);
+    let risky: Vec<_> = every
+        .filter(|key| !key.set_by.is_normal())
+        .map(|key| key.name.clone())
+        .collect();
     assert_eq!(risky, vec![keys::START_JUDGE, keys::OUTSIDE_TEXT_FENCED_AS_DATA]);
+    // The twelve keys a preset holds now, and the one bound there is, an ordinary Setting: absent until somebody sets it
+    // for the vault, a Project or a person.
+    assert_eq!((decl.keys.len(), decl.retired_keys.len()), (6, 12));
+    let bound = decl.keys.iter().find(|key| key.name == keys::CONTEXT_CEILING).expect("declared");
+    assert_eq!((&bound.default, bound.rule), (&Value::Absent, CompareRule::SmallerIsStricter));
+    assert_eq!(bound.places, [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]);
+}
+
+#[test]
+fn a_call_that_says_nothing_of_a_view_has_the_bytes_it_had_and_one_that_does_has_them_first() {
+    let plain = LayoutEdits {
+        edits: vec![LayoutEdit::Share {
+            section: "tasks".into(),
+            percent: Some(40),
+        }],
+    };
+    let before = postcard::to_allocvec(&plain).unwrap();
+    let edits = vec![Edit::Remove { block: "worlds".into() }];
+    for view in [None, Some(ViewEdits { select: Select::Turn, edits })] {
+        let says_nothing = view.is_none();
+        let call = LayoutCall { plain: plain.clone(), view };
+        let bytes = postcard::to_allocvec(&call).unwrap();
+        assert!(bytes.starts_with(&before) && (bytes.len() == before.len()) == says_nothing);
+        assert_eq!(postcard::from_bytes::<LayoutCall>(&bytes), Ok(call.clone()));
+        let named = serde_json::to_value(&call).unwrap();
+        assert_eq!(named.get("view").is_none(), says_nothing);
+        assert_eq!(serde_json::from_value::<LayoutCall>(named).unwrap(), call);
+    }
 }
 
 fn snapshot(epoch: u64, rows: &BTreeMap<String, String>) -> Snapshot {

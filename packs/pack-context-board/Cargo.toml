@@ -13,6 +13,7 @@ layer = "pack"
 core-pack-api = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+serde_json = { workspace = true }
 
 # The pack's tests: the pure parts (`src/tests.rs`) and the pack in a real, rooted vault through the base host
 # (`tests/board/`, ONE binary), with the set-up of `proofs-host`. The notes pack gives the tests rows to show. The
@@ -30,7 +31,6 @@ proofs-host = { workspace = true }
 proptest = { workspace = true }
 # The forms test opens a vault through the base host and calls one verb.
 host-node = { workspace = true }
-serde_json = { workspace = true }
 
 [[test]]
 name = "board"

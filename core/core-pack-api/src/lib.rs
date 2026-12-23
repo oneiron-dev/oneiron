@@ -85,7 +85,7 @@ pub use runner::{
     GuestStep, ImportAnswer, InProgramFence, InProgramGuest, RunnerDrop, RunnerInstance,
     RunnerResume, RunnerStart, RunnerStep,
 };
-pub use setting_read::{SettingOrigin, SigningAct};
+pub use setting_read::{DecidedAt, SettingDecided, SettingOrigin, SigningAct};
 
 #[cfg(test)]
 mod filler_tests;

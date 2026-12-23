@@ -4,20 +4,21 @@
 //! The Gate keeps the seed in a row of its own, keyed by the child run, and never writes it again:
 //! what the parent changes later reaches no child. It reads the parent's layout row as the board
 //! would in the spawning act (that act's readers, inside the parent's cut) and copies the applied
-//! layout alone: no waiting edit, no frame, no pin, no count made from the parent's rows. Nothing
-//! here refuses: with no board, or no layout that can be read, the child opens all the same.
+//! layout and the applied views alone: no waiting edit, no frame, no pin, no count made from the
+//! parent's rows. An edit made before the run that spawns was opened waits no more: that run was shown
+//! it. Nothing here refuses: with no board, or no layout that can be read, the child opens all the same.
 
 use super::{ActiveCut, apply_sight, spawn};
-use crate::judge::{self, Judged};
+use crate::judge::Judged;
 use crate::kinds::{KIND_RUN_LAYOUT, TABLE_RUN_LAYOUT};
 use crate::types::ReadState;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::setting::Value;
-use core_pack_api::body::{ChildLayout, LayoutSeed, board_layout_key};
+use core_pack_api::body::{AppliedView, ChildLayout, LayoutSeed, NextLayout, board_layout_key};
 use core_rows::form;
 use core_rows::memory::TABLE_ENTITY;
-use core_rows::scope::Place;
+use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,11 +38,14 @@ struct RunLayout {
     /// Everyone whose own layout the seed was made from, the parents of the parent included.
     made_from: BTreeSet<Id>,
     seed: LayoutSeed,
+    /// The applied views, as the parent's row held them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    views: Vec<AppliedView>,
 }
 
 // The stored form of a `board.layout` row (read-only Gate decoder, no dependency on the pack's
 // crate). The strict reader takes no row with a part it does not know, so every part stands here;
-// only `applied` is used. `packs/pack-context-board/tests/fork_layout.rs` holds the two forms equal.
+// only what is applied is used. `packs/pack-context-board/tests/fork_layout.rs` holds the two forms equal.
 #[derive(Serialize, Deserialize)]
 struct LayoutRow {
     applied: Layout,
@@ -51,6 +55,37 @@ struct LayoutRow {
     staged_during: Option<RowKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     applied_by: Option<Id>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    views: Vec<AppliedView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next: Option<NextLayout<Layout>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<NextLayout<Layout>>,
+}
+
+impl LayoutRow {
+    /// The layout and the views a run opened at `opened` is shown, by the board's own rule (`LayoutRow::shown_to` in
+    /// its pack): the last state made before it; what was made since, or in the run itself, waits. An act in no run
+    /// finds the one in force.
+    fn in_force(self, opened: Option<Moment>) -> (Layout, Vec<AppliedView>) {
+        let now = (self.applied, self.views);
+        let Some(opened) = opened else { return now };
+        let made_before = |state: &NextLayout<Layout>| state.at < opened;
+        // Nothing waits, and the last edit was made before: what it made is in force.
+        if self.next.is_none() && self.earlier.last().is_none_or(made_before) {
+            return now;
+        }
+        let first = (!self.earlier.is_empty()).then_some(0);
+        let mut states = self.earlier;
+        states.extend(self.next);
+        match states.iter().rposition(made_before).or(first) {
+            Some(at) => {
+                let state = states.swap_remove(at);
+                (state.layout, state.views)
+            }
+            None => now,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -188,12 +223,17 @@ pub(crate) fn bind(
     let own = view
         .get(&board_layout_key(reader, &place, run))
         .and_then(|row| row.read_in_form::<LayoutRow>().ok())
-        .and_then(|row| row.applied.seed());
+        .map(|row| row.in_force(parent.map(|cut| cut.record.opened_at)));
+    let (own, views) = own.map_or((None, Vec::new()), |(layout, views)| (layout.seed(), views));
     let handed = fork.and_then(|cut| bound(&read.snapshot, cut, &place));
     let mut made_from = handed
         .as_ref()
         .map(|handed| handed.made_from.clone())
         .unwrap_or_default();
+    let views = match &handed {
+        Some(handed) if own.is_none() => handed.views.clone(),
+        _ => views,
+    };
     if own.is_some() {
         made_from.insert(reader);
     }
@@ -210,6 +250,7 @@ pub(crate) fn bind(
         place,
         made_from,
         seed,
+        views,
     };
     match Draft::in_form(key.clone(), KIND_RUN_LAYOUT, place, &row) {
         Ok(draft) => Batch::new().expect(key, Expected::Absent).put(draft),
@@ -217,21 +258,32 @@ pub(crate) fn bind(
     }
 }
 
-/// The Owner's default layout at the act's place, as a call of the board by `agent` would have it.
+/// The Owner's default layout at the act's place, as a call of the board by `agent` would have it: a
+/// field of the board's preset with the edits of it at the places around, under the name it had as a
+/// Setting.
 fn default_in_force(read: &ReadState, judged: &Judged, agent: Id) -> Option<Value> {
-    judge::settings_in_force(read, &BOARD_PACK, &judged.power.chain, Some(agent))
-        .ok()?
-        .remove(&KEY_LAYOUT_DEFAULT)
+    let at = core_setting::ReadAt {
+        chain: judged.power.chain.clone(),
+        person: Some(agent),
+        machine: Some(read.machine),
+        ..core_setting::ReadAt::vault()
+    };
+    let keys = &read.tables.keys;
+    let decided = core_setting::value_in_force(&read.snapshot, keys, &KEY_LAYOUT_DEFAULT, &at);
+    Some(decided.ok()?.value)
 }
 
 /// What the board is told for an act made at `place` in the run of `cut`: the child, its agent, and
 /// the seed bound there. `None`: that run is no dispatch child.
 pub(crate) fn told(view: &dyn View, cut: &ActiveCut, place: &Place) -> Option<ChildLayout> {
     cut.record.spawn.as_ref()?;
+    let bound = bound(view, cut, place);
+    let (seed, views) = bound.map_or((None, Vec::new()), |bound| (Some(bound.seed), bound.views));
     Some(ChildLayout {
         child: cut.record.run_id,
         agent: cut.record.agent,
-        seed: bound(view, cut, place).map(|bound| bound.seed),
+        seed,
+        views,
     })
 }
 
@@ -257,4 +309,48 @@ pub(crate) fn erased_with(view: &dyn View, erased: &[RowKey]) -> Batch {
         .fold(Batch::new(), |batch, (key, _)| {
             batch.delete(RowKey::new(TABLE_RUN_LAYOUT, key))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_has_the_layout_the_run_that_spawns_it_was_shown() {
+        let layout = |share: u8| {
+            let section = SectionLayout {
+                share_pct: Some(share),
+                fold: None,
+                filter: None,
+            };
+            Layout {
+                sections: BTreeMap::from([("tasks".to_owned(), section)]),
+            }
+        };
+        let made = |at: u8| NextLayout {
+            at: Moment(u64::from(at)),
+            run: None,
+            layout: layout(at),
+            views: Vec::new(),
+        };
+        let share_for = |opened: Option<u64>, waits: bool| {
+            let row = LayoutRow {
+                applied: layout(99),
+                staged: Vec::new(),
+                staged_during: None,
+                applied_by: None,
+                views: Vec::new(),
+                next: waits.then(|| made(30)),
+                earlier: vec![made(1), made(10), made(20)],
+            };
+            let (shown, _) = row.in_force(opened.map(Moment));
+            shown.sections["tasks"].share_pct
+        };
+        // In no run, one opened before every edit that is still known, two between, and one after them all.
+        let opened = [None, Some(1), Some(15), Some(25), Some(35)];
+        let waiting = opened.map(|opened| share_for(opened, true));
+        assert_eq!(waiting, [Some(99), Some(1), Some(10), Some(20), Some(30)]);
+        let applied = opened.map(|opened| share_for(opened, false));
+        assert_eq!(applied, [Some(99), Some(1), Some(10), Some(99), Some(99)]);
+    }
 }

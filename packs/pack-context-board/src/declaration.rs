@@ -1,25 +1,34 @@
 //! The declaration of the context board: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, effects, keys, kinds, port, verbs, words};
+use crate::body::legacy_shape::shipped_value;
+use crate::{PACK, effects, keys, kinds, port, presets, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version};
-use std::collections::BTreeMap;
+use core_pack_api::decls::setting::{
+    AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType,
+};
+use core_pack_api::layout::DocumentLayout;
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
+use core_pack_api::{
+    BlockKind, BodyForm, Declaration, DefinitionDecl, EffectDecl, FileDecl, PortDecl,
+    PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version,
+};
 
 pub const VERSION: Version = Version::new(0, 7, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// Today's total cap of a frame, in tokens.
-pub const BUDGET_TOTAL_TOKENS: i64 = 1200;
-
-/// Today's number of rows a fold line names beside one count.
-pub const FOLD_ATTENTION_ROWS: i64 = 3;
+/// The kinds of block a view of the board is made of: all there are.
+pub(crate) const VIEW_BLOCKS: [BlockKind; 4] = [
+    BlockKind::Program,
+    BlockKind::Query,
+    BlockKind::Reference,
+    BlockKind::Text,
+];
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
@@ -37,11 +46,26 @@ pub fn declaration() -> Declaration {
         shown_to_readers_of_sources(kinds::ROOM_PIN).goes_with(&[Name::new("scope.room_roster")]),
         KindDecl::new(kinds::ROOM_PIN_POLICY, kinds::ROOM_PIN_POLICY, Shape::Table)
             .goes_with(&[Name::new("scope.room_roster")]),
+        view_kind(kinds::TURN_VIEW),
+        view_kind(kinds::START_VIEW),
     ];
+    d.definitions = [
+        (kinds::TURN_VIEW, presets::TURN_PATH),
+        (kinds::START_VIEW, presets::START_PATH),
+    ]
+    .into_iter()
+    .map(|(kind, preset)| DefinitionDecl {
+        presets: vec![preset.to_owned()],
+        ..DefinitionDecl::new(kind, &VIEW_BLOCKS)
+    })
+    .collect();
     d.effects = [effects::FRAME_ROWS, effects::LAYOUT_ROWS, effects::PIN_ROWS].into_iter().map(|name| EffectDecl { name, guarded: false }).collect();
     d.ports_offered = vec![PortDecl::new(port::SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).with(PortOperation::new(port::FILL, Reach::Inside, form::SECTION_REQUEST, form::SECTION_ANSWER))];
     d.verbs = declared_verbs();
+    // A view may hold a program: these three read it, and a read of a frame reads what a step recorded.
+    d.runs_caller_program = vec![verbs::FRAME_BUILD, verbs::FRAME_PEEK, verbs::FRAME_READ];
     d.keys = declared_keys();
+    d.retired_keys = retired_keys();
     d.words.receipt_words = vec![words::NONE];
     d.words.error_words = words::ERRORS.to_vec();
     // A member holds every verb but the fold, which only the pack that folds the log calls under its own Grant.
@@ -49,8 +73,20 @@ pub fn declaration() -> Declaration {
     // The Grant it asks for itself: the core's read power. A filler's entry reads under the stricter of every
     // holder on the way, and the board is one of them: without this its fillers are shown no row of Memory's.
     d.grant_asked.powers = [core_pack_api::decls::grant::powers::READ].into_iter().collect();
-    d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
+    d.files = vec![
+        FileDecl::of("PACK.md", PACK_TEXT),
+        FileDecl::of(presets::TURN_PATH, presets::TURN),
+        FileDecl::of(presets::START_PATH, presets::START),
+    ];
     d
+}
+
+/// A view: a text entity whose blocks stand in a tree beside its words.
+fn view_kind(kind: Name) -> KindDecl {
+    let shape = Shape::Entity {
+        document: Some(DocumentForm::Text),
+    };
+    KindDecl::new(kind, TABLE_ENTITY, shape).laid_out_as(DocumentLayout::Tree)
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -116,46 +152,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
+const PEOPLE_PLACES: [PlaceKind; 3] = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
+
+fn smaller(name: Name, default: Value, strictest: i64) -> KeyDecl {
+    let rule = CompareRule::SmallerIsStricter;
+    KeyDecl::new(name, default, Value::Int(strictest), rule).at(&PEOPLE_PLACES)
+}
+
 fn declared_keys() -> Vec<KeyDecl> {
-    let people_places = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
-    let map = |pairs: &[(&str, i64)]| Value::Map(pairs.iter().map(|(key, value)| ((*key).to_owned(), Value::Int(*value))).collect::<BTreeMap<_, _>>());
-    // The words-only profile when Recall is not installed. Values have the same
-    // units as Recall's list depth, half-lives (days) and weights (thousandths).
-    let ranking = Value::Map(BTreeMap::from([
-        ("anomalous_repeat_run".into(), Value::Int(32)),
-        ("recall.fusion.list_depth".into(), Value::Int(80)),
-        (
-            "recall.decay.half_life".into(),
-            map(&[
-                ("default", 28),
-                ("memory.claim", 28),
-                ("memory.contact", 365),
-                ("talk.turn", 28),
-                ("talk.message", 28),
-            ]),
-        ),
-        (
-            "recall.blend.w".into(),
-            map(&[
-                ("relevance", 500),
-                ("recency", 175),
-                ("salience", 150),
-                ("confidence", 100),
-                ("gravity", 75),
-            ]),
-        ),
-    ]));
-    let smaller = |name, default, strictest| {
-        KeyDecl::new(
-            name,
-            Value::Int(default),
-            Value::Int(strictest),
-            CompareRule::SmallerIsStricter,
-        )
-        .at(&people_places)
-    };
-    let none = || Value::Map(BTreeMap::new());
-    let order = Value::List(crate::frame::COLLAPSE_ORDER.iter().map(|rank| Value::Text(rank.as_str().to_owned())).collect());
     vec![
         KeyDecl::new(
             keys::RECALL_PUSH_FLOOR,
@@ -163,11 +167,9 @@ fn declared_keys() -> Vec<KeyDecl> {
             Value::Int(1000),
             CompareRule::LargerIsStricter,
         )
-        .at(&people_places),
-        smaller(keys::START_COUNT, 3, 0),
-        smaller(keys::START_BYTES, 327680, 1),
-        smaller(keys::START_DEADLINE_MS, 10000, 1),
-        smaller(keys::START_RANK_MS, 250, 1),
+        .at(&PEOPLE_PLACES),
+        smaller(keys::START_DEADLINE_MS, Value::Int(10000), 1),
+        smaller(keys::START_RANK_MS, Value::Int(250), 1),
         KeyDecl::new(
             keys::START_JUDGE,
             Value::Text("off".into()),
@@ -175,29 +177,45 @@ fn declared_keys() -> Vec<KeyDecl> {
             CompareRule::NotComparable,
         )
         .risky(),
-        KeyDecl::new(keys::START_FIT, none(), none(), CompareRule::NotComparable).at(&people_places),
+        // RISKY: outside text steering an agent. True is the stricter value.
+        KeyDecl::new(
+            keys::OUTSIDE_TEXT_FENCED_AS_DATA,
+            Value::Bool(true),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        )
+        .risky(),
+        // The one limit on what a view may take. Nobody has set it: then nothing is cut for it.
+        smaller(keys::CONTEXT_CEILING, Value::Absent, 0).absent(AbsentEnd::Loosest, ValueType::Int),
+    ]
+}
+
+/// The keys that shaped the board before its views did, as they were declared: who may set one, and what a value
+/// of it is, are judged as ever. Their defaults are what the presets say.
+fn retired_keys() -> Vec<KeyDecl> {
+    let one_of_its_own = |name: Name| {
+        let shipped = shipped_value(&name);
+        KeyDecl::new(name, shipped.clone(), shipped, CompareRule::NotComparable)
+    };
+    let shipped = |name: Name, strictest| smaller(name.clone(), shipped_value(&name), strictest);
+    vec![
+        shipped(keys::START_COUNT, 0),
+        shipped(keys::START_BYTES, 1),
+        one_of_its_own(keys::START_FIT).at(&PEOPLE_PLACES),
         KeyDecl::new(
             keys::START_LABELS_MIN,
-            Value::Int(100),
+            shipped_value(&keys::START_LABELS_MIN),
             Value::Int(i64::MAX),
             CompareRule::LargerIsStricter,
         )
-        .at(&people_places),
-        KeyDecl::new(
-            keys::START_RANKING,
-            ranking.clone(),
-            ranking,
-            CompareRule::NotComparable,
-        )
-        .at(&people_places),
-        KeyDecl::new(keys::BUDGET_TOTAL, Value::Int(BUDGET_TOTAL_TOKENS), Value::Int(BUDGET_TOTAL_TOKENS), CompareRule::SmallerIsStricter).at(&people_places),
-        KeyDecl::new(keys::BUDGET_SECTION, none(), none(), CompareRule::NotComparable).at(&people_places),
-        KeyDecl::new(keys::ROWS_SECTION, map(&[("worlds", 16), ("inbox", 16), ("tasks", 100)]), map(&[("worlds", 16), ("inbox", 16), ("tasks", 100)]), CompareRule::NotComparable).at(&people_places),
-        KeyDecl::new(keys::COLLAPSE_ORDER, order.clone(), order, CompareRule::NotComparable),
-        KeyDecl::new(keys::LAYOUT_DEFAULT, none(), none(), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
-        KeyDecl::new(keys::LAYOUT_OVERRIDE, none(), none(), CompareRule::NotComparable).at(&people_places),
-        KeyDecl::new(keys::FOLD_ATTENTION_ROWS, Value::Int(FOLD_ATTENTION_ROWS), Value::Int(FOLD_ATTENTION_ROWS), CompareRule::NotComparable),
-        // RISKY: outside text steering an agent. True is the stricter value.
-        KeyDecl::new(keys::OUTSIDE_TEXT_FENCED_AS_DATA, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+        .at(&PEOPLE_PLACES),
+        one_of_its_own(keys::START_RANKING).at(&PEOPLE_PLACES),
+        shipped(keys::BUDGET_TOTAL, 1200),
+        one_of_its_own(keys::BUDGET_SECTION).at(&PEOPLE_PLACES),
+        one_of_its_own(keys::ROWS_SECTION).at(&PEOPLE_PLACES),
+        one_of_its_own(keys::COLLAPSE_ORDER),
+        one_of_its_own(keys::LAYOUT_DEFAULT).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        one_of_its_own(keys::LAYOUT_OVERRIDE).at(&PEOPLE_PLACES),
+        one_of_its_own(keys::FOLD_ATTENTION_ROWS),
     ]
 }

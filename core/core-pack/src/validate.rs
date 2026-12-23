@@ -181,6 +181,14 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         // CHOICE[C21]: a default that refuses work names its carrier (DESIGN.md 3.8 and part 5; Setting's own check).
         key.check()?;
     }
+    // A retired key is held to the same rules: its name still takes a value at a place.
+    for key in &decl.retired_keys {
+        if !under_own(&prefixes, &key.name) {
+            return not_own("retired setting key", &key.name);
+        }
+        seen.once("setting key", &key.name)?;
+        key.check()?;
+    }
     for value in &decl.values {
         if !under_own(&prefixes, &value.key) {
             return not_own("value for the key", &value.key);

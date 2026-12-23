@@ -15,6 +15,7 @@ use super::{
     Placement, Program, Query, Reference, Size, When,
 };
 use core_base::register::Name;
+use core_decls::setting::Value;
 use core_rows::document::DocumentId;
 use core_rows::form;
 use core_rows::scope::Location;
@@ -269,6 +270,8 @@ pub struct ViewPlan {
     /// The room of what holds blocks, wherever somebody says or bounds it. Of the whole view: the
     /// one of the empty path.
     pub zones: Vec<PlannedZone>,
+    /// The typed values of the zones, each where it stands.
+    pub values: Vec<PlannedValue>,
     /// The definitions that were read for a reference, each where it stands.
     pub references: Vec<ReferenceRead>,
     /// What was said and could not be followed: named here, never dropped in silence.
@@ -310,6 +313,14 @@ pub struct Allotment {
 pub struct PlannedZone {
     pub path: Vec<BlockId>,
     pub total: Allotment,
+    pub reason: Reason,
+}
+
+/// The typed value of a zone ([`FieldValue::Value`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedValue {
+    pub path: Vec<BlockId>,
+    pub value: Value,
     pub reason: Reason,
 }
 
@@ -410,6 +421,9 @@ struct Trace<'t> {
     references: &'t [ReferenceRead],
     blocks: &'t [PlannedBlock],
     zones: &'t [PlannedZone],
+    /// Left out where there is none, so that a plan of before they were keeps its digest.
+    #[serde(skip_serializing_if = "<[PlannedValue]>::is_empty")]
+    values: &'t [PlannedValue],
     left_out: &'t [LeftOut],
 }
 
@@ -426,6 +440,7 @@ pub fn resolve(
         room,
         blocks: Vec::new(),
         zones: Vec::new(),
+        values: Vec::new(),
         references: Vec::new(),
         left_out: Vec::new(),
     };
@@ -472,6 +487,8 @@ pub fn resolve(
         Vec::new(),
         laid.field(&BlockId::WHOLE, Field::Total, &[], &nothing),
     );
+    let whole = laid.field(&BlockId::WHOLE, Field::Value, &[], &nothing);
+    plan.value(Vec::new(), whole);
     let around = laid.around(&BlockId::WHOLE, &[], &nothing);
     let mut open = opened(
         &Rc::new(laid),
@@ -492,6 +509,7 @@ pub fn resolve(
         match laid.kinds.get(&id).copied().flatten() {
             None => {
                 plan.zone(path.clone(), laid.field(&id, Field::Total, &path, &around));
+                plan.value(path.clone(), laid.field(&id, Field::Value, &path, &around));
                 let around = laid.around(&id, &path, &around);
                 open.extend(opened(&laid, &id, path, around, chain));
             }
@@ -565,11 +583,13 @@ pub fn resolve(
         references: &plan.references,
         blocks: &plan.blocks,
         zones: &plan.zones,
+        values: &plan.values,
         left_out: &plan.left_out,
     })?]);
     let Planning {
         blocks,
         zones,
+        values,
         references,
         left_out,
         ..
@@ -577,6 +597,7 @@ pub fn resolve(
     Ok(ViewPlan {
         blocks,
         zones,
+        values,
         references,
         left_out,
         digest,
@@ -777,6 +798,7 @@ struct Planning<'r> {
     room: &'r Room,
     blocks: Vec<PlannedBlock>,
     zones: Vec<PlannedZone>,
+    values: Vec<PlannedValue>,
     references: Vec<ReferenceRead>,
     left_out: Vec<LeftOut>,
 }
@@ -825,6 +847,18 @@ impl Planning<'_> {
         }
     }
 
+    /// Lists the value of the zone at `path`, where somebody says one.
+    fn value(&mut self, path: Vec<BlockId>, (value, from): (Option<FieldValue>, Origin)) {
+        if let Some(FieldValue::Value(value)) = value {
+            let reason = Reason { from, bound: None };
+            self.values.push(PlannedValue {
+                path,
+                value,
+                reason,
+            });
+        }
+    }
+
     /// Plans a block that shows something of its own.
     fn block(
         &mut self,
@@ -857,7 +891,8 @@ impl Planning<'_> {
                 Some(FieldValue::Sort(said)) => sort = said,
                 Some(FieldValue::Text(said)) => text = Some(said),
                 Some(FieldValue::When(said)) => when = said,
-                Some(FieldValue::Reference(_) | FieldValue::Total(_)) | None => {}
+                Some(FieldValue::Reference(_) | FieldValue::Total(_) | FieldValue::Value(_))
+                | None => {}
             }
         }
         let (tokens, size_cut) = self.room.cut(Bounded::Size, self.room.tokens(asked));

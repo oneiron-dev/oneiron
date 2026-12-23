@@ -12,6 +12,7 @@ use crate::{CORE, CORE_PREFIXES, words};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_decls::schedule::JobDecl;
 use core_decls::secret::RequestTable;
+use core_decls::setting::KeyDecl;
 use core_setting::KeyTable;
 use core_rows::store::KindDecl;
 use std::collections::{BTreeMap, BTreeSet};
@@ -428,7 +429,7 @@ fn reserved(name: &Name) -> Refusal {
 struct TablesBuilder {
     owners: Vec<Name>,
     kinds: BTreeMap<Name, (Name, KindDecl)>,
-    keys: BTreeMap<Name, (Name, core_decls::setting::KeyDecl)>,
+    keys: BTreeMap<Name, (Name, KeyDecl)>,
     jobs: BTreeMap<Name, (Name, JobDecl)>,
     verbs: BTreeMap<Name, (Name, VerbEntry)>,
     effects: BTreeMap<Name, (Name, EffectDecl)>,
@@ -536,7 +537,7 @@ impl TablesBuilder {
         TablesBuilder {
             owners: t.pins.iter().map(|p| p.name.clone()).filter(|n| n != without).collect(),
             kinds: keep(&t.kinds, without),
-            keys: t.keys.iter().map(|k| (k.name.clone(), (t.keys.owner_of(&k.name).cloned().unwrap_or(CORE), k.clone()))).collect(),
+            keys: t.keys.all().map(|k| (k.name.clone(), (t.keys.owner_of(&k.name).cloned().unwrap_or(CORE), k.clone()))).collect(),
             jobs: keep(&t.jobs, without),
             verbs: keep(&t.verbs, without),
             effects: keep(&t.effects, without),
@@ -603,7 +604,19 @@ impl TablesBuilder {
         stage(&self.kinds, "kind", owner, decl.kinds.iter().map(|k| (k.name.clone(), k.clone())).collect(), &mut kinds)?;
         let mut keys = Vec::new();
         if with_keys {
-            stage(&self.keys, "setting key", owner, decl.keys.iter().map(|k| (k.name.clone(), k.clone())).collect(), &mut keys)?;
+            let retired = decl.retired_keys.iter().map(|k| KeyDecl { retired: true, ..k.clone() });
+            stage(
+                &self.keys,
+                "setting key",
+                owner,
+                decl.keys
+                    .iter()
+                    .cloned()
+                    .chain(retired)
+                    .map(|k| (k.name.clone(), k))
+                    .collect(),
+                &mut keys,
+            )?;
         }
         let mut jobs = Vec::new();
         stage(&self.jobs, "job", owner, decl.jobs.iter().map(|j| (j.name.clone(), j.clone())).collect(), &mut jobs)?;

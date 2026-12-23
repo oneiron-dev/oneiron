@@ -5,7 +5,7 @@
 
 use core_base::fingerprint::Id;
 use core_decls::grant::Holder;
-use core_decls::setting::{SetBy, Value};
+use core_decls::setting::{SetBy, SettingPlace, Value};
 use core_rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
@@ -32,4 +32,24 @@ pub struct SigningAct {
     pub at: Moment,
     /// Who signed it.
     pub who: Holder,
+}
+
+/// A value in force with where it was set ([`crate::CoreCalls::setting_decided`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingDecided {
+    /// The value in force for the act.
+    pub value: Value,
+    /// The key's mark in force.
+    pub mark: SetBy,
+    /// Every place whose own value is the one in force, the narrowest first and the vault last. Empty: no stored value
+    /// decided (the default is in force).
+    pub by: Vec<DecidedAt>,
+}
+
+/// A place whose own value decided one in force.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecidedAt {
+    pub place: SettingPlace,
+    /// The signed acts that set the value there, as [`SettingOrigin::acts`] says them.
+    pub acts: Vec<SigningAct>,
 }

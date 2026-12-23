@@ -22,6 +22,9 @@
 //! mark is believed only from the Owner's signed move. A change that counts adds its entry to the vault's list of changes
 //! (`core_setting::record_change`) in its own commit.
 
+#[path = "setting/shape_alias.rs"]
+mod shape_alias;
+
 use core_grant::HolderPerson;
 use super::{answer, args, encode, read_answer, words};
 use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
@@ -754,7 +757,7 @@ fn read_slot(
             heads: Vec::new(),
         }));
     }
-    let rk = core_setting::value_row_key(&a.key, &a.place);
+    let rk = shape_alias::row_of(decl, &a.place);
     let row = view.get(&rk);
     let slot = SlotId { key: a.key.clone(), place: a.place };
     if facts.folded.rooted && decl.sync == Sync::Vault {

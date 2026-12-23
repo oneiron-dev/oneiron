@@ -19,6 +19,8 @@ struct Delivered {
     frame: Option<String>,
     tasks: BTreeSet<String>,
     none: bool,
+    /// The blocks of the reader's view that stand before the talk, as they were last handed over.
+    prefix: String,
 }
 
 pub(super) struct Update {
@@ -128,6 +130,13 @@ struct Frame {
     sections: Vec<Value>,
     delta: Option<Value>,
     cut: Value,
+    view: Option<View>,
+}
+
+/// What a board that knows its views answers beside the frame.
+#[derive(Deserialize)]
+struct View {
+    prefix_text: String,
 }
 
 impl Stream {
@@ -148,7 +157,10 @@ impl Stream {
         };
         let instructions = result["instructions"].as_str().unwrap_or_default();
         let text = board["keyframe"].as_str().unwrap_or_default();
-        result["instructions"] = Value::String(format!("{instructions}\n\n{text}"));
+        // What stays as it is from turn to turn comes first.
+        let prefix = board["prefix"].as_str();
+        let prefix = prefix.map_or_else(String::new, |prefix| format!("\n\n{prefix}"));
+        result["instructions"] = Value::String(format!("{instructions}{prefix}\n\n{text}"));
         result["board"] = board;
         self.delivered = next;
     }
@@ -159,7 +171,9 @@ impl Stream {
         let base = self.delivered.frame.as_ref().filter(|_| same_context);
         let args = json!({
             "run": self.run, "step": fresh_id(), "turn": null, "part": "State",
-            "message": null, "budget_tokens": null, "base": base, "filler": "tasks"
+            "message": null, "budget_tokens": null, "base": base, "filler": "tasks",
+            // The window of the harness's model is not told here, so a share of it is no amount.
+            "view": {"select": "Turn"}
         });
         let reply = ask(server, "board.frame.build", args)?;
         let frame: Frame = serde_json::from_value(output(reply)?).ok()?;
@@ -169,19 +183,25 @@ impl Stream {
         {
             return None;
         }
+        let prefix = frame.view.map(|view| view.prefix_text);
         let next = Delivered {
             epoch,
             tasks: shown(&frame.sections),
             frame: frame.frame,
             none: frame.none,
+            prefix: prefix.unwrap_or_default(),
         };
         let mut board = json!({"run": self.run, "frame": next.frame});
+        let prefix_moved = !same_context || next.prefix != self.delivered.prefix;
+        if prefix_moved && !(next.prefix.is_empty() && self.delivered.prefix.is_empty()) {
+            board["prefix"] = Value::String(next.prefix.clone());
+        }
         // Board gives no delta across an epoch change, fold, missing base or removed line.
         if let Some(delta) = frame.delta
             && same_context
             && self.delivered.matches(&delta, &next)
         {
-            if delta["lines"].as_array()?.is_empty() {
+            if delta["lines"].as_array()?.is_empty() && board.get("prefix").is_none() {
                 return None;
             }
             board["delta"] = delta;

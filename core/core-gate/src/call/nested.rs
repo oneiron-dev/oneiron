@@ -45,6 +45,7 @@ use core_scope::route::Route;
 use std::cell::{Cell, RefCell};
 
 mod board_seed;
+pub(crate) mod bound_place;
 mod calls_act;
 mod calls_agent;
 mod calls_blobs;
@@ -1204,34 +1205,7 @@ impl<'g> GateCalls<'g> {
             gate.folded.rooted,
         )?;
         let named = |act: &core_base::fingerprint::Id| {
-            let signed = core_vault::log::act(&view.whole(), &core_vault::ActId(*act))?;
-            let who = signed
-                .body
-                .actor
-                .or_else(|| {
-                    gate.folded
-                        .people
-                        .person_of_key(&signed.body.signer)
-                        .map(Into::into)
-                })
-                .map(Holder::person)
-                .or_else(|| {
-                    let m = gate.folded.machine.machine_of_key(&signed.body.signer)?;
-                    gate.folded
-                        .machine
-                        .stood_for(
-                            &m,
-                            &signed.id(),
-                            &signed.body.parents,
-                            gate.folded.ancestry(),
-                        )
-                        .then_some(Holder::machine(m.0))
-                })?;
-            Some(core_pack_api::SigningAct {
-                act: *act,
-                at: signed.body.at,
-                who,
-            })
+            bound_place::signing_act(&view.whole(), &gate.folded, act)
         };
         Ok(core_pack_api::SettingOrigin {
             value: origin.in_force.value,
@@ -1644,6 +1618,8 @@ impl CoreCalls for GateCalls<'_> {
     calls_settings::slot_setting_of_person!();
 
     calls_settings::slot_setting_origin!();
+
+    calls_settings::slot_setting_decided!();
 
     calls_ports::slot_fill_outcome!();
 

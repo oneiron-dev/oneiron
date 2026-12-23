@@ -6,7 +6,9 @@
 //! those rules only through [`MemoryCalls`], which the Gate hands it and Memory implements.
 
 use crate::document::{DocumentId, DocumentRead, TextChange, Version};
-use crate::layout::{CutWritten, DocumentCut, DocumentEdits, LayoutChange, LayoutRead};
+use crate::layout::{
+    ContainerId, CutWritten, DocumentCut, DocumentEdits, LayoutChange, LayoutRead,
+};
 use crate::scope::{Moment, Place, Window};
 use crate::store::{Batch, Draft, KindDecl, Row, RowKey, View};
 use core_base::fingerprint::Id;
@@ -957,6 +959,14 @@ pub trait MemoryCalls {
     #[allow(clippy::too_many_arguments)]
     fn edit_layout(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &Version, _changes: Vec<LayoutChange>, _source: Source, _written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
         move_not_made("edit_layout")
+    }
+    /// Puts a NEW entity as [`MemoryCalls::put_entity`] does and lays its document out as [`MemoryCalls::edit_layout`]
+    /// does, in ONE batch, so that nobody reads the one without the other: `laid` is asked for the changes, given the
+    /// layout's root, and names what they make by the stand-ins of one call ([`crate::layout::change_of_this_call`]).
+    /// Answers the entity and the version of both bodies it stands at. Refused as the two moves are. It reaches
+    /// nothing the two do not. A Memory that does not make it: `memory.move_not_made`.
+    fn put_entity_laid_out(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewEntity, _laid: &dyn Fn(ContainerId) -> Vec<LayoutChange>) -> Result<(EntityId, DocumentCut, Batch), Refusal> {
+        move_not_made("put_entity_laid_out")
     }
 }
 

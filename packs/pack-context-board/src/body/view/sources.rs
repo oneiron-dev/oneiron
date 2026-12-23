@@ -1,0 +1,322 @@
+//! What the blocks of a view read. Every read is made as the reader of the frame, never under the board's own Grant
+//! (`CoreCalls::read_as_viewer`), so a block shows nobody a row they may not read; a program runs in Code Mode, which
+//! holds every call it makes to the same.
+
+use super::super::Call;
+use super::tasks;
+use crate::forms::{CellValue, TypedRow, WhyOmitted};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::body::ViewRead;
+use core_pack_api::decls::schedule::ArgSource;
+use core_pack_api::definition::{self, CellTest, Program, Query, When};
+use core_pack_api::rows::memory::{RecordBody, record_key};
+use core_pack_api::rows::store::RowKey;
+use core_pack_api::{ActInput, ServedLink};
+use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+
+const CODE_VIEW: Name = Name::new("codemode.view");
+
+/// What the source of a block gave.
+#[derive(Default)]
+pub(crate) struct Read {
+    /// The rows to draw, in order.
+    pub rows: Vec<TypedRow>,
+    /// Lines of text to draw, after them.
+    pub text: Vec<String>,
+    /// How many rows it holds for this reader.
+    pub total: u64,
+    /// Every row the answer was made from that this act is shown.
+    pub behind: Vec<RowKey>,
+    /// The answer itself, in the output form of its read.
+    pub output: Vec<u8>,
+}
+
+fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("plain data")
+}
+
+fn asked(call: &Call<'_>, verb: &Name, args: Vec<u8>) -> Result<ViewRead, WhyOmitted> {
+    let frame = ActInput {
+        args,
+        ..ActInput::default()
+    };
+    let read = call.core.read_as_viewer(verb, &frame.encode());
+    read.map_err(|refusal| WhyOmitted::Refused(refusal.word))
+}
+
+fn shown(call: &Call<'_>, links: Vec<ServedLink>) -> Vec<RowKey> {
+    let rows: BTreeSet<RowKey> = links.into_iter().map(|link| link.row).collect();
+    let mut rows: Vec<RowKey> = rows.into_iter().collect();
+    rows.retain(|row| call.view.get(row).is_some());
+    rows
+}
+
+/// The input of a read, from the source of each of its fields. A Setting, a file and an agent are of a job of a
+/// pack's own, and stand in no view.
+fn input(call: &Call<'_>, sources: &[ArgSource]) -> Result<Vec<u8>, WhyOmitted> {
+    let mut input = Vec::new();
+    for source in sources {
+        match source {
+            ArgSource::Literal(bytes) => input.extend_from_slice(bytes),
+            ArgSource::Subject => input.extend(encoded(&call.cx.for_whom.id)),
+            ArgSource::Place => input.extend(encoded(&call.cx.place)),
+            ArgSource::FilePin(_) | ArgSource::Setting(_) | ArgSource::Agent(_) => {
+                return Err(WhyOmitted::Unreadable);
+            }
+        }
+    }
+    Ok(input)
+}
+
+/// The words of a cell, as a filter names them.
+fn words_of(value: &CellValue) -> String {
+    match value {
+        CellValue::Text(text) => text.clone(),
+        CellValue::Int(number) => number.to_string(),
+        CellValue::Flag(flag) => flag.to_string(),
+        CellValue::At(moment) => moment.0.to_string(),
+        CellValue::Row(row) => format!("{row:?}"),
+        CellValue::Person(person) => person.short(),
+        CellValue::Word(word) => word.as_str().to_owned(),
+    }
+}
+
+fn cell<'r>(row: &'r TypedRow, label: &str) -> Option<&'r CellValue> {
+    let mut cells = row.cells.iter();
+    let found = cells.find(|cell| cell.label == label);
+    found.map(|cell| &cell.value)
+}
+
+fn passes(row: &TypedRow, test: &CellTest) -> bool {
+    cell(row, &test.cell).is_some_and(|value| test.is.contains(&words_of(value)))
+}
+
+/// Two cells in their order: numbers and moments as numbers, the rest by their words. A row without the cell stands as
+/// it was read.
+fn order(a: Option<&CellValue>, b: Option<&CellValue>) -> Ordering {
+    let number = |value: &CellValue| match value {
+        CellValue::Int(number) => Some(*number),
+        CellValue::At(moment) => i64::try_from(moment.0).ok(),
+        _ => None,
+    };
+    match (a, b) {
+        (Some(a), Some(b)) => match (number(a), number(b)) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            _ => words_of(a).cmp(&words_of(b)),
+        },
+        _ => Ordering::Equal,
+    }
+}
+
+/// The answer of a query: its rows, of those the block keeps, in the block's order, as many as it asks. `most`: the
+/// rows of a block that says no number. A list of tasks is drawn cell by cell; of any other read the rows it names are,
+/// each by its handle.
+pub(crate) fn query(call: &Call<'_>, query: &Query, most: usize) -> Result<Read, WhyOmitted> {
+    let most = query
+        .rows
+        .map_or(most, |rows| usize::try_from(rows).unwrap_or(usize::MAX));
+    // A list of tasks whose arguments nobody wrote is asked by what the block itself says.
+    let by_the_block = query.read == tasks::LIST && query.args.is_empty();
+    let args = if by_the_block {
+        tasks::asked(query, most)
+    } else {
+        input(call, &query.args)?
+    };
+    let ViewRead { output, links } = asked(call, &query.read, args)?;
+    let behind = shown(call, links);
+    let mut rows = if query.read == tasks::LIST {
+        tasks::rows(&output).ok_or(WhyOmitted::Unreadable)?
+    } else {
+        let row = |key: &RowKey| TypedRow {
+            key: key.clone(),
+            cells: Vec::new(),
+            verbs: Vec::new(),
+            pinned: false,
+        };
+        behind.iter().map(row).collect()
+    };
+    let answered = |test: &&CellTest| !(by_the_block && test.cell == tasks::LIVE);
+    let tests: Vec<&CellTest> = query.filter.iter().filter(answered).collect();
+    // The row through the act's own view: one it does not give has no line.
+    rows.retain(|row| call.view.get(&row.key).is_some());
+    rows.retain(|row| tests.iter().all(|test| passes(row, test)));
+    for key in query.sort.iter().rev() {
+        rows.sort_by(|a, b| {
+            let by = order(cell(a, &key.cell), cell(b, &key.cell));
+            if key.descending { by.reverse() } else { by }
+        });
+    }
+    let total = rows.len() as u64;
+    rows.truncate(most);
+    Ok(Read {
+        rows,
+        text: Vec::new(),
+        total,
+        behind,
+        output,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Programs: the forms of `codemode.view`, spelled again from its published names
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct CodeAsked {
+    sources: Vec<CodeAskedSource>,
+}
+
+#[derive(Serialize)]
+enum CodeAskedSource {
+    #[allow(dead_code, reason = "the board asks its reads itself")]
+    Question,
+    Code(Code),
+}
+
+#[derive(Serialize)]
+struct Code {
+    handle: String,
+    code: String,
+    input: Vec<u8>,
+    imports: Vec<Name>,
+    source: CodeSource,
+    language: Language,
+}
+
+#[derive(Serialize)]
+enum CodeSource {
+    Vault,
+    #[allow(dead_code, reason = "a block of a view is never code from outside")]
+    Outside,
+    Record {
+        record: Id,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Language {
+    #[allow(dead_code, reason = "a program of a view is JavaScript")]
+    Python,
+    JavaScript,
+}
+
+#[derive(Deserialize)]
+struct CodeViewed {
+    sources: Vec<CodeAnswer>,
+}
+
+#[derive(Deserialize)]
+struct CodeAnswer {
+    #[serde(rename = "handle")]
+    _handle: String,
+    state: CodeState,
+    links: Vec<ServedLink>,
+}
+
+#[derive(Deserialize)]
+enum CodeState {
+    Rows,
+    Ran { state: RunState, output: Vec<u8> },
+    Refused(Refusal),
+}
+
+#[derive(Deserialize)]
+enum RunState {
+    Running,
+    Finished,
+    Failed { word: Name },
+    Cancelled,
+    AwaitingReview,
+    EndedOnHeld { _held: Option<Id> },
+    Expired,
+}
+
+/// The verbs a program awaits: each name of two parts or more that is called just after `await`. They are all it may
+/// call.
+fn awaited(code: &str) -> Vec<Name> {
+    let called = |after: &str| {
+        let ends = |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        let name = after.trim_start().split(ends).next()?;
+        let name = Name::parse(name).ok()?;
+        name.as_str().contains('.').then_some(name)
+    };
+    let names: BTreeSet<Name> = code.split("await").skip(1).filter_map(called).collect();
+    names.into_iter().collect()
+}
+
+/// What a program said, by lines, and the rows it read. It is JavaScript of Code Mode, and ends by `finish(text)`.
+pub(crate) fn program(
+    call: &Call<'_>,
+    handle: &str,
+    program: &Program,
+) -> Result<Read, WhyOmitted> {
+    let (code, imports, source) = match program {
+        Program::Inline(code) => (code.clone(), awaited(code), CodeSource::Vault),
+        Program::Record(record) => {
+            let row = call.core.memory().read_row(call.view, &record_key(*record));
+            let body = row.and_then(|row| row.read::<RecordBody>());
+            let body = body.ok_or(WhyOmitted::Unreadable)?;
+            let source = CodeSource::Record { record: record.0 };
+            (String::new(), awaited(&body.text), source)
+        }
+    };
+    let code = Code {
+        handle: handle.to_owned(),
+        code,
+        input: Vec::new(),
+        imports,
+        source,
+        language: Language::JavaScript,
+    };
+    let sources = vec![CodeAskedSource::Code(code)];
+    let ViewRead { output, mut links } = asked(call, &CODE_VIEW, encoded(&CodeAsked { sources }))?;
+    let viewed: CodeViewed = postcard::from_bytes(&output).map_err(|_| WhyOmitted::Unreadable)?;
+    let mut answers = viewed.sources.into_iter();
+    let answer = answers.next().ok_or(WhyOmitted::Unreadable)?;
+    links.extend(answer.links);
+    let output = match answer.state {
+        CodeState::Ran {
+            state: RunState::Finished,
+            output,
+        } => output,
+        CodeState::Ran {
+            state: RunState::Failed { word },
+            ..
+        } => return Err(WhyOmitted::Refused(word)),
+        CodeState::Refused(refusal) => return Err(WhyOmitted::Refused(refusal.word)),
+        CodeState::Rows
+        | CodeState::Ran {
+            state:
+                RunState::Running
+                | RunState::Cancelled
+                | RunState::AwaitingReview
+                | RunState::EndedOnHeld { .. }
+                | RunState::Expired,
+            ..
+        } => return Err(WhyOmitted::Unreadable),
+    };
+    let text = String::from_utf8_lossy(&output);
+    let text: Vec<String> = text.lines().map(str::to_owned).collect();
+    Ok(Read {
+        rows: Vec::new(),
+        total: text.len() as u64,
+        text,
+        behind: shown(call, links),
+        output,
+    })
+}
+
+/// True where a block that is shown `when` is shown now.
+pub(crate) fn holds(call: &Call<'_>, when: &When, turn: u64, part: definition::Part) -> bool {
+    match when {
+        When::Query(asked) => query(call, asked, 1).is_ok_and(|read| read.total > 0),
+        When::Program(asked) => {
+            program(call, "when", asked).is_ok_and(|read| read.text == ["true"])
+        }
+        When::Always | When::Turn { .. } => when.by_turn(turn, part).unwrap_or(false),
+    }
+}

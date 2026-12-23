@@ -7,6 +7,7 @@
 use crate::compare::value_fits;
 use core_decls::setting::{ChangeSigner, KeyDecl, Restore, Sync};
 use crate::key::KeyTable;
+use crate::shape::{KIND_SHAPE, TABLE_SHAPE};
 use crate::slot::{RowWrite, SettingPart, SlotStanding, SlotWrite};
 use crate::{KIND_ACCEPTED, KIND_DEFAULT, KIND_VALUE, KIND_VALUE_CONTENT, TABLE_ACCEPTED, TABLE_DEFAULT, TABLE_VALUE};
 use crate::{Value, words};
@@ -333,10 +334,17 @@ pub fn value_row_key(key: &Name, place: &SettingPlace) -> RowKey {
     RowKey::new(TABLE_VALUE, k)
 }
 
-/// The slot a row of `setting.value` is for, read from its key: a feed entry names a row by its
+/// The row the value of `decl` at a place is stored in: of `setting.value`, and for a retired key of `setting.shape`,
+/// under the same key.
+pub fn slot_row_key(decl: &KeyDecl, place: &SettingPlace) -> RowKey {
+    let row = value_row_key(&decl.name, place);
+    if decl.retired { RowKey::new(TABLE_SHAPE, row.key) } else { row }
+}
+
+/// The slot a row of `setting.value` or of `setting.shape` is for, read from its key: a feed entry names a row by its
 /// key, so a pack or the Gate learns from it which key changed (DESIGN.md 4.3 item 6).
 pub fn slot_of_row_key(row_key: &RowKey) -> Option<SlotId> {
-    if row_key.table != TABLE_VALUE {
+    if row_key.table != TABLE_VALUE && row_key.table != TABLE_SHAPE {
         return None;
     }
     let zero = row_key.key.iter().position(|b| *b == 0)?;
@@ -377,6 +385,9 @@ pub fn accepted_key_row_key(key: &Name) -> RowKey {
 
 /// The kind of a key's value rows: one kind per restore class, because a kind of row has one.
 pub(crate) fn value_kind(decl: &KeyDecl) -> Name {
+    if decl.retired {
+        return KIND_SHAPE;
+    }
     match decl.restore {
         Restore::Live => KIND_VALUE,
         Restore::Content => KIND_VALUE_CONTENT,
@@ -386,7 +397,7 @@ pub(crate) fn value_kind(decl: &KeyDecl) -> Name {
 /// Reads the row of one slot. A row that does not decode, names another slot or holds a value
 /// that does not fit the key reads `Unreadable`.
 pub(crate) fn read_slot(view: &dyn View, decl: &KeyDecl, place: &SettingPlace) -> (SlotRead, SlotStanding) {
-    let Some(row) = view.get(&value_row_key(&decl.name, place)) else {
+    let Some(row) = view.get(&slot_row_key(decl, place)) else {
         return (SlotRead::NoRow, SlotStanding::Empty);
     };
     match row.read::<ValueRow>() {
@@ -419,9 +430,11 @@ pub(crate) fn stored_value(body: ValueRow, key: &Name, place: &SettingPlace, dec
     }
 }
 
-/// The accepted default of a key as stored: accepted, lost, or not readable.
+/// The accepted default of a key as stored: accepted, lost, or not readable. A retired key's default is the field of the
+/// preset its pack ships: no vault accepts it again, so none is lost; a vault that had accepted one keeps it.
 pub fn read_default(view: &dyn View, decl: &KeyDecl) -> DefaultRead {
     match view.get(&default_row_key(&decl.name)) {
+        None if decl.retired => DefaultRead::Accepted(decl.default.clone()),
         None => DefaultRead::Lost,
         Some(row) => match row.read::<DefaultRow>() {
             Some(d) if d.key == decl.name && value_fits(decl, &d.value) => DefaultRead::Accepted(d.value),
@@ -495,7 +508,7 @@ pub(crate) fn fits(decl: &KeyDecl, value: &Value) -> Result<(), Refusal> {
 }
 
 pub(crate) fn value_draft(decl: &KeyDecl, body: &ValueRow) -> Draft {
-    Draft::of(value_row_key(&body.key, &body.place), value_kind(decl), store_place(&body.place), body)
+    Draft::of(slot_row_key(decl, &body.place), value_kind(decl), store_place(&body.place), body)
 }
 
 /// Sets a key's value at a place: a new row, or a new value in the row there.
@@ -541,7 +554,7 @@ pub fn clear_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlac
     let decl = keys.require(key)?;
     admit(decl, &place)?;
     supplied_check(view, keys, decl, place, None, signer, folded)?;
-    let rk = value_row_key(key, &place);
+    let rk = slot_row_key(decl, &place);
     let present = view.get(&rk).is_some();
     let batch = expect_as_seen(view, &rk, Batch::new());
     Ok(if present { batch.delete(rk) } else { batch })

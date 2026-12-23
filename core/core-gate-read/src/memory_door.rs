@@ -1028,6 +1028,32 @@ impl MemoryCalls for ActMemory<'_> {
             |(_, batch)| batch,
         )
     }
+    /// The entity as [`Self::put_entity`] judges and keeps it, and the layout beside it: one batch, kept whole.
+    fn put_entity_laid_out(
+        &self,
+        handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        new: NewEntity,
+        laid: &dyn Fn(core_rows::layout::ContainerId) -> Vec<core_rows::layout::LayoutChange>,
+    ) -> Result<(EntityId, core_rows::layout::DocumentCut, Batch), Refusal> {
+        let (source, written_from) = (new.source, new.written_from.clone());
+        let (entity, put) = self.put_entity(handed, kind, cx, new)?;
+        let made = core_memory::layout_ops::laid_out_at_birth(
+            self.0,
+            self.own_kind(kind)?,
+            &self.proved(cx),
+            entity,
+            put,
+            laid(core_rows::layout::ContainerId::root(entity)),
+            source,
+            &written_from,
+        );
+        self.kept_keyed(
+            made.map(|(at, batch)| (entity, at, batch)),
+            |(_, _, batch)| batch,
+        )
+    }
     /// Need G37: Memory's `import_document`, judged as [`Self::edit`] is, for two lines of ONE entity: a line of
     /// another entity answers the one word, whoever holds its handle.
     fn import(

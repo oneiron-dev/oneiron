@@ -805,6 +805,14 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     // new in it: a signed value of a key the build learned gets its row; a stored row no signed act backs stays
     // where its removal would loosen, and is removed with its entry in the list of changes where it would not.
     batch = batch.and(core_setting::projection_at_open(&view, &gate.folded.setting, keys, gate.folded.rooted));
+    // The values an older build kept for a key its pack has retired since: each becomes the edit of the pack's preset
+    // at its place.
+    batch = batch.and(core_setting::moved_at_open(
+        &view,
+        &gate.folded.setting,
+        keys,
+        gate.folded.rooted,
+    ));
     let jobs = jobs_for_schedule(&gate.tables, &gate.verbs);
     let in_force = in_force_at_vault(&view, keys, &jobs)?;
     let home = arms_as_home(gate);

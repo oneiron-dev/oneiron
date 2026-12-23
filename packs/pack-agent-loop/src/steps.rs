@@ -9,10 +9,12 @@ use core_pack_api::rows::store::RowKey;
 pub enum Half {
     Opened,
     Closed,
+    /// What was recorded of the board the step was sent, beside its closed part.
+    Board,
 }
 
 /// The key of one part of one step: the run's stored id, `/step/`, the step in 8 big-endian bytes, then `/0`
-/// (opened) or `/1` (closed).
+/// (opened), `/1` (closed) or `/2` (its board).
 /// Keys of one run sort by step, the opened part first.
 pub fn step_key(run: &Id, step: u64, half: Half) -> RowKey {
     let mut key = run_prefix(run);
@@ -20,6 +22,7 @@ pub fn step_key(run: &Id, step: u64, half: Half) -> RowKey {
     key.extend_from_slice(match half {
         Half::Opened => b"/0",
         Half::Closed => b"/1",
+        Half::Board => b"/2",
     });
     RowKey { table: kinds::STEP, key }
 }
@@ -47,6 +50,8 @@ pub struct KeptStep {
     pub closed: Option<crate::forms::StepClosed>,
     /// What the step's request took of the run's recorded context; None: the run has none.
     pub context: Option<crate::forms::ContextMade>,
+    /// What was recorded of the board it was sent.
+    pub board: Option<Vec<u8>>,
 }
 
 /// The steps of `run` the view gives, in order. A row that does not read as its form, or that names another run or
@@ -60,7 +65,13 @@ pub fn kept_steps(view: &dyn core_pack_api::rows::store::View, run: &Id) -> Vec<
             continue;
         }
         if steps.last().is_none_or(|last| last.step != stored.step) {
-            steps.push(KeptStep { step: stored.step, opened: None, closed: None, context: None });
+            steps.push(KeptStep {
+                step: stored.step,
+                opened: None,
+                closed: None,
+                context: None,
+                board: None,
+            });
         }
         let last = steps.last_mut().expect("pushed above");
         match stored.part {
@@ -70,6 +81,7 @@ pub fn kept_steps(view: &dyn core_pack_api::rows::store::View, run: &Id) -> Vec<
                 last.opened = Some(opened);
                 last.context = Some(context);
             }
+            StepPart::Board(board) => last.board = Some(board),
         }
     }
     steps

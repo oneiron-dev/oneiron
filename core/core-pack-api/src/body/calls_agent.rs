@@ -1,4 +1,5 @@
 use super::*;
+use crate::definition::{Block, Cut};
 use core_rows::store::KEY_PART;
 
 /// Gate-proved identity of the active agent run an act belongs to ([`CoreCalls::agent_run`]).
@@ -43,6 +44,38 @@ pub struct ChildLayout {
     /// The layout bound to the child at the act's place when it was opened. `None`: none is (the
     /// child was opened at another place, or with no board, or the seed left with an erase).
     pub seed: Option<LayoutSeed>,
+    /// The views of the one that opened the child, as they were applied then: whole, so that the
+    /// child reads nobody's definition to have them. None where the opener had made none.
+    pub views: Vec<AppliedView>,
+}
+
+/// One view of the context board as it was applied: what a reader made of a preset of the board, at the
+/// exact version it had, and the preset it was made from. The board keeps it in the reader's layout row
+/// and the Gate copies it to a child; neither reads the definition again for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedView {
+    /// The kind of definition it is.
+    pub kind: Name,
+    pub cut: Cut,
+    pub blocks: Vec<Block>,
+    pub made_from: Cut,
+    /// The blocks of the preset it was made from, as they were then.
+    pub preset: Vec<Block>,
+}
+
+/// What of a layout row waits for the reader's next turn: the layout and the views as they will be. The
+/// board writes it beside the edits themselves, so that the Gate, which knows no edit of a layout, can
+/// tell what a later run of the reader was shown.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NextLayout<L> {
+    /// When the last of the edits was made.
+    pub at: Moment,
+    /// The run they were made in ([`CoreCalls::agent_run`]); `None`: in none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Id>,
+    pub layout: L,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<AppliedView>,
 }
 
 /// The layout a dispatch child starts with, as it stood when the child was opened.
