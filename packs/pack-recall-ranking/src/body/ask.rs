@@ -830,9 +830,6 @@ pub(super) fn fold_into_turns(
     fields: &BTreeMap<String, String>,
     gated: &mut BTreeMap<RowKey, Gated>,
 ) {
-    let admits = |key: &RowKey, turn: &Row| {
-        turn.kind.as_str() == TURN && asked.admits(TURN) && holds_fields(key, turn, fields)
-    };
     let mut keys: Vec<RowKey> = found.keys().cloned().collect();
     let mut place: HashMap<RowKey, usize> = keys.iter().cloned().enumerate().map(|(index, key)| (key, index)).collect();
     let mut turns: HashMap<usize, Row> = HashMap::new();
@@ -842,9 +839,10 @@ pub(super) fn fold_into_turns(
         if message.kind.as_str() != MESSAGE {
             continue;
         }
-        let turn = turn_of(&keys[index], message)
-            .and_then(|key| core.memory().read_row(view, &key).map(|turn| (key, turn)))
-            .filter(|(key, turn)| admits(key, turn) && passes_status_gate(key, turn, gated));
+        let turn = turn_of(&keys[index], message).and_then(|key| {
+            let turn = turn_to_fold_into(core, view, &key, asked, fields, gated)?;
+            Some((key, turn))
+        });
         let fold = match turn {
             Some((key, turn)) => {
                 let at = *place.entry(key.clone()).or_insert_with(|| {
@@ -882,6 +880,23 @@ pub(super) fn fold_into_turns(
         }
         found.insert(key, candidate);
     }
+}
+
+/// The row of the turn at `key`, where a message of it folds into it: the reader is given the turn, and the kinds and
+/// the `fields` asked admit it. The one rule of the fold, which a leg asks too before it hands a message on
+/// (`Reading::answers_a_seed` of `arms`).
+pub(super) fn turn_to_fold_into(
+    core: &dyn CoreCalls,
+    view: &dyn View,
+    key: &RowKey,
+    asked: &AskedKinds,
+    fields: &BTreeMap<String, String>,
+    gated: &mut BTreeMap<RowKey, Gated>,
+) -> Option<Row> {
+    let turn = core.memory().read_row(view, key)?;
+    let is_admitted =
+        turn.kind.as_str() == TURN && asked.admits(TURN) && holds_fields(key, &turn, fields);
+    (is_admitted && passes_status_gate(key, &turn, gated)).then_some(turn)
 }
 
 /// The turn of a message: its field `turn`, the turn's key bytes in lowercase hex (NAMES[talk]).

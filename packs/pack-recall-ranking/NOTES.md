@@ -170,6 +170,14 @@ said, and one the Setting holds at a vault, a project or a person, cuts as it di
   fields. No index is read by them: a read stops at the ceilings it always had, and names them.
 - A leg never answers its seeds. Where it names none the ask's count as its own, but for `.words`, `.vector` and the
   nearest rows of `.time`: those look from no row, and an effort's own plan finds a seed by them as it always did.
+- Nor does it hand on a message that would come back as a seed. The fold and a leg ask ONE rule for that
+  (`turn_to_fold_into`; `Reading::answers_a_seed`), the leg before its cut to `rows`: by the kinds and the fields of the
+  ASK, whatever the leg names, and by what the reader is given. Where the message comes back as itself it is a row like
+  any other. An arm of another pack is told the seeds and knows of no fold: what it names that would come back as one
+  takes no place of the rows asked, nor of the fold cap. HOW FAR THAT GOES: `.ranked` passes over its seeds by their
+  keys (`Ask::passed_over`), after its own fold. Where its leg names kinds or fields that the turn is out of, a message
+  of the turn stands as itself in that search and takes one of its rows; the leg does not hand it on, and so hands on
+  fewer.
 - `.time` answers rows of one moment as the vault learned them, `first` and nearest alike. HOW FAR THAT GOES: a write is
   told to the millisecond (`Stamp::when`), and a narrowed view gives no finer order, on purpose (NI-12). So the first
   after a seed of its own millisecond is answered, for the seed is left out; which of two others of one millisecond came

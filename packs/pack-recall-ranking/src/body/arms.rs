@@ -9,7 +9,7 @@
 use super::ask::{
     Gated, Hits, PER_SCAN_CAP_FACTOR, check_ceilings, check_places, first_of_window, holds_enough,
     holds_fields, is_late, is_own, kinds_asked, kinds_read, millis_left, nearest_of_window,
-    passes_status_gate, read_until_enough, rows_of_window, words_of,
+    passes_status_gate, read_until_enough, rows_of_window, turn_of, turn_to_fold_into, words_of,
 };
 use super::run_plan::{Ask, Run};
 use super::walk::{self, Walk};
@@ -19,7 +19,7 @@ use crate::forms::{ArmAsked, ArmFinds, ArmRow, ArmRows, AskArgs, Clock, CutWhy, 
 use crate::forms::{TimeWindow, Why};
 use crate::plan::{self, Leg, Span};
 use crate::time_score::{MAX_SEARCH_LIMIT, fusion_fetch_limit, scoped_word_read_limit};
-use crate::turn_fold::AskedKinds;
+use crate::turn_fold::{AskedKinds, MESSAGE};
 use crate::{arms, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{Filter, Query, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
@@ -209,6 +209,8 @@ pub(super) enum Made {
 pub(super) struct Listed {
     pub(super) rows: Hits,
     pub(super) stopped: bool,
+    /// How many of the keys an arm handed in would have answered a row the leg is asked from.
+    of_seeds: usize,
     /// Of each row the part of its text its arm says it found it by, where that is a part of it.
     pub(super) spans: HashMap<RowKey, Span>,
     /// The arm said of a row a part that is none of its text.
@@ -235,8 +237,8 @@ fn else_the_asks<'x, T>(of_leg: &'x [T], of_ask: &'x [T]) -> &'x [T] {
 }
 
 impl Reading<'_> {
-    /// Whether the leg may hand a row on: it is no row of this pack's own and none of those the leg is asked from, and it
-    /// is of a kind, inside a place and with the fields that the leg and its ask both name.
+    /// Whether the leg may hand a row on: it is no row of this pack's own, it is of a kind, inside a place and with the
+    /// fields that the leg and its ask both name, and it would answer none of those the leg is asked from.
     fn admits(&self, asked: &Ask, key: &RowKey, row: &Row) -> bool {
         let kind = row.kind.as_str();
         let inside = |places: &[Place]| {
@@ -247,9 +249,26 @@ impl Reading<'_> {
             && self.own_kinds.is_none_or(|kinds| kinds.admits(kind))
             && inside(&self.leg.inside)
             && inside(asked.inside)
-            && !self.seeds.contains(key)
             && holds_fields(key, row, &self.leg.fields)
             && holds_fields(key, row, asked.fields)
+            && !self.answers_a_seed(asked, key, row)
+    }
+
+    /// Whether a row handed on would answer one of those the leg is asked from: it is one, or a message the ask folds
+    /// into one (`turn_to_fold_into`). The fold goes by the kinds and the fields of the ask, whatever the leg names.
+    fn answers_a_seed(&self, asked: &Ask, key: &RowKey, row: &Row) -> bool {
+        if self.seeds.contains(key) {
+            return true;
+        }
+        if self.seeds.is_empty() || row.kind.as_str() != MESSAGE {
+            return false;
+        }
+        // The row of its turn is read only where that turn is a seed.
+        let turn = turn_of(key, row).filter(|turn| self.seeds.contains(turn));
+        turn.is_some_and(|turn| {
+            let (core, view, gated) = (asked.core, asked.view, &mut BTreeMap::new());
+            turn_to_fold_into(core, view, &turn, &asked.kinds, asked.fields, gated).is_some()
+        })
     }
 
     fn kinds<'r>(&'r self, asked: &'r Ask) -> &'r AskedKinds {
@@ -537,7 +556,7 @@ impl Run<'_> {
         }
         behind.sort_by(|(_, a), (_, b)| b.total_cmp(a));
         let named = behind.into_iter().map(|(key, score)| (key, score, None));
-        self.read_again(reading, named)
+        self.read_again(reading, usize::MAX, named)
     }
 
     /// A whole ranked search at an effort's own plan, as one list: the rows `recall.ask` would serve for what the leg
@@ -601,14 +620,15 @@ impl Run<'_> {
                 }
             }
         }
-        let rows = found.rows.into_iter();
-        let found = self.read_again(reading, rows.map(|row| (row.key, row.score, None)));
+        let named = found.rows.into_iter().map(|row| (row.key, row.score, None));
+        let found = self.read_again(reading, usize::MAX, named);
         Ok(Listed { stopped, ..found })
     }
 
     /// Another pack's arm, asked as the asker. Where it says it stopped at the rows asked, and too few of those it named
     /// are the asker's to be served, it is asked again for twice as many, up to the fold cap, as an index is
-    /// (`read_until_enough`). `Err`: the word it was refused with.
+    /// (`read_until_enough`). It is told the seeds and knows of no fold: what it names that would answer one takes no
+    /// place of the rows asked, nor of the cap. `Err`: the word it was refused with.
     fn by_another(&mut self, reading: &Reading) -> Result<Listed, Name> {
         let (asked, leg) = (self.asked, reading.leg);
         let vector = self.vector_handed_in(leg);
@@ -636,16 +656,17 @@ impl Run<'_> {
             };
             let spans = handed.spans.into_iter().flatten();
             let spans = spans.chain(std::iter::repeat(None));
-            let named = handed.rows.into_iter().take(most).zip(spans);
+            let named = handed.rows.into_iter().zip(spans);
             let named = named.map(|(row, span)| (row.key, row.score, span));
-            let mut found = self.read_again(reading, named);
+            let mut found = self.read_again(reading, most, named);
             found.stopped = handed.stopped_at_limit;
             let enough = holds_enough(&found.rows, reading.wanted, reading.kinds(asked));
-            if !found.stopped || enough || most >= fold_cap || self.past_deadline() {
+            let at_the_cap = most.saturating_sub(found.of_seeds) >= fold_cap;
+            if !found.stopped || enough || at_the_cap || self.past_deadline() {
                 return Ok(found);
             }
             kept = Some(found);
-            most = most.saturating_mul(2).min(fold_cap);
+            most = most.saturating_mul(2);
         }
     }
 
@@ -658,17 +679,21 @@ impl Run<'_> {
     /// The rows behind the keys an arm hands in, each key once and in its order: read again through the act's own view,
     /// then held to what the leg asks (`Reading::admits`) and to the status gate. A key the view does not give, for
     /// whatever reason, is dropped, and nothing says so: nor of a span said of it, for a span is looked at only once its
-    /// row is one to hand on.
+    /// row is one to hand on. No more than `most` are looked at, past those that would answer a seed.
     fn read_again(
         &mut self,
         reading: &Reading,
+        most: usize,
         named: impl IntoIterator<Item = (RowKey, f32, Option<Span>)>,
     ) -> Listed {
         let asked = self.asked;
         let served = [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM];
         let mut met = HashSet::new();
         let mut found = Listed::default();
-        for (key, score, span) in named {
+        for (at, (key, score, span)) in named.into_iter().enumerate() {
+            if at >= most.saturating_add(found.of_seeds) {
+                break;
+            }
             let is_a_find = score.is_finite() && score > 0.0 && served.contains(&key.table);
             if !is_a_find || !met.insert(key.clone()) {
                 continue;
@@ -679,6 +704,7 @@ impl Run<'_> {
             let handed_on = reading.admits(asked, &key, &row)
                 && passes_status_gate(&key, &row, &mut self.gated);
             if !handed_on {
+                found.of_seeds += usize::from(reading.answers_a_seed(asked, &key, &row));
                 continue;
             }
             if let Some(span) = span {

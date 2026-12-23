@@ -12,13 +12,13 @@ use core_gate::core_body::part_a::memory::{
 };
 use core_memory::contact::KIND_CONTACT;
 use core_memory::shapes::KIND_RECORD;
-use core_pack_api::Answer;
-use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::base::{Id, hex};
 use core_pack_api::decls::grant::Holder;
-use core_pack_api::rows::memory::{EntityId, Source};
+use core_pack_api::rows::memory::{EntityId, Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Place, Window, level};
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::store::{KindDecl, RowKey, Shape};
+use core_pack_api::{Answer, Declaration, Version};
 use host_node::forms::Forms;
 use host_node::program::fenced_runner_with_forms;
 use host_node::shape::schema;
@@ -27,6 +27,7 @@ use pack_recall_ranking::forms::{
     TimeWindow,
 };
 use pack_recall_ranking::plan::{LegMade, NotRun, PlanRan, Span};
+use pack_recall_ranking::turn_fold::{MESSAGE, TURN};
 use pack_recall_ranking::{arms, body, declaration, words};
 use proofs_host::linking_pack::{WALK, linking};
 use proofs_host::openings::at;
@@ -41,6 +42,8 @@ use std::sync::Arc;
 const TODAY: u64 = 1_797_984_000_000;
 const DAY: u64 = 86_400_000;
 const HOUR: u64 = 3_600_000;
+/// When the first turn of a [`conversation`] was learned.
+const SAID: u64 = TODAY - DAY;
 
 /// A vault with recall, Code Mode and its JavaScript guest, and the pack of links, whose read answers as an arm what
 /// [`hands_in`] says next: each installed by the core's verb.
@@ -122,6 +125,64 @@ fn turn(
         origin: origin.into(),
     };
     owner(vault, PUT_RECORD, &new, place)
+}
+
+/// The kinds of a turn and of a message, in a pack with no body: the Owner puts their rows with the core's own verb.
+fn talk() -> Declaration {
+    let kind = |name| {
+        let shape = Shape::Entity { document: None };
+        let mut kind = KindDecl::new(Name::new(name), TABLE_ENTITY, shape);
+        kind.indexed.words = true;
+        kind
+    };
+    let mut talk = Declaration::new(Name::new("talk"), Version::new(0, 1, 0));
+    talk.kinds = vec![kind(TURN), kind(MESSAGE)];
+    talk
+}
+
+/// A vault with recall, the kinds of [`talk`] and the pack of links, whose read answers as an arm.
+fn opened_with_talk() -> (Vault, Steps) {
+    let steps = Steps::default();
+    let (links, their_body) = linking();
+    let build = Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(links.clone(), Steered::new(their_body, steps.clone()))
+        .with_declaration(talk());
+    let mut vault = Vault::open(build);
+    for pack in [declaration(), links, talk()] {
+        vault.install(&pack);
+    }
+    (vault, steps)
+}
+
+/// A message of the turn `of`, else a turn, put by the Owner: its key.
+fn says(vault: &mut Vault, origin: &str, words: &str, of: Option<&RowKey>, place: Place) -> RowKey {
+    let of = of.map(|turn| hex::encode(&turn.key));
+    let new = PutEntityInput {
+        kind: Name::new(if of.is_some() { MESSAGE } else { TURN }),
+        origin: origin.into(),
+        label: words.into(),
+        fields: of.into_iter().map(|turn| ("turn".into(), turn)).collect(),
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+    };
+    owner(vault, PUT_ENTITY, &new, place)
+}
+
+/// A turn at `place`; then at home two messages of it, the next turn, and a message of that. The first message is of the
+/// millisecond of its turn and each row after it 10 ms later. The messages of the first turn say `heron` the most.
+fn conversation(vault: &mut Vault, place: Place) -> [RowKey; 5] {
+    // A call is made 10 ms after the clock is set.
+    vault.machine.at(SAID - 10);
+    let turn = says(vault, "t1", "what came by", None, place);
+    vault.machine.at(SAID - 10);
+    let first = says(vault, "m1", "heron heron heron", Some(&turn), home());
+    let second = says(vault, "m2", "heron heron", Some(&turn), home());
+    let words = "of all days a heron came by on this one too";
+    let next = says(vault, "t2", words, None, home());
+    let of_the_next = says(vault, "m3", "a heron by the weir", Some(&next), home());
+    vault.machine.at(TODAY);
+    [turn, first, second, next, of_the_next]
 }
 
 /// `question` asked at medium by a plan of one round: this leg, then this process.
@@ -561,6 +622,149 @@ fn rows_of_one_moment_stand_as_the_vault_learned_them_and_the_seed_is_none_of_th
         let keys: Vec<RowKey> = found.rows.into_iter().map(|row| row.key).collect();
         assert_eq!(keys, learned, "{with:?}");
     }
+}
+
+/// The first row after a turn is the next turn. The messages of the turn itself would come back as it, and are passed over
+/// before the cut to the one row asked: by a leg, and by the arm asked by itself, whose rows another ask may fold.
+#[test]
+fn the_first_row_after_a_turn_is_the_next_turn_and_no_message_of_the_first() {
+    let (mut vault, _) = opened_with_talk();
+    let [seed, _, _, next, _] = conversation(&mut vault, home());
+    let window = TimeWindow {
+        from_ms: Some(SAID),
+        until_ms: None,
+        clock: Clock::Learned,
+    };
+    for kinds in [vec![], vec![Name::new(TURN)]] {
+        let leg = json!({
+            "read": arms::TIME, "rows": 1, "with": { "take": "first" }, "seeds": [seed],
+            "window": window
+        });
+        let asked = AskArgs {
+            kinds: kinds.clone(),
+            ..by("", leg, fixed(json!([])))
+        };
+        let reply = ask(&mut vault, &asked);
+        assert_eq!(served(&reply), [&next], "{kinds:?}: {reply:?}");
+        assert_eq!(ran(&reply).legs, [made(arms::TIME.as_str(), 1)]);
+
+        let asked = ArmAsked {
+            kinds,
+            seeds: vec![seed.clone()],
+            window: Some(window),
+            rows: Some(1),
+            with: owned(&[("take", "first")]),
+            ..ArmAsked::default()
+        };
+        let found: ArmRows = owner(&mut vault, arms::TIME, &asked, home());
+        let keys: Vec<&RowKey> = found.rows.iter().map(|row| &row.key).collect();
+        assert_eq!(keys, [&next], "{asked:?}");
+    }
+}
+
+/// Every arm finds a message of the turn it is asked from before the next turn, and hands on the next turn: the message
+/// takes no place of the one row asked. A ranked leg that names messages alone finds each as itself, in one of the rows
+/// it is asked for, and hands none of that turn's on.
+#[test]
+fn no_arm_answers_a_turn_it_is_asked_from_through_a_message_of_it() {
+    let (mut vault, steps) = opened_with_talk();
+    let [seed, first, second, next, _] = conversation(&mut vault, home());
+    let id = |row: &RowKey| EntityId(Id::from_stored(&row.key).expect("its key is its id"));
+    for (from, to) in [(&seed, &first), (&first, &next)] {
+        let new = PutEdgeInput {
+            from: id(from),
+            to: id(to),
+            relation: Name::new("tests.leads_to"),
+            weight: None,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+        };
+        owner::<_, RowKey>(&mut vault, PUT_EDGE, &new, home());
+    }
+    let notes = [("n1", &first), ("n2", &first), ("n3", &next)];
+    let [n1, n2, n3] = notes.map(|(origin, of)| derived(&mut vault, origin, "a note", of));
+    let that_second = json!({ "from_ms": SAID, "until_ms": SAID + 1_000, "clock": "Learned" });
+    for mut leg in [
+        json!({ "read": arms::WORDS, "question": "heron" }),
+        json!({ "read": arms::TIME, "window": that_second }),
+        json!({ "read": arms::WALK, "with": { "links": "2" } }),
+        json!({ "read": arms::SOURCES, "seeds": [seed, n1, n2, n3] }),
+        json!({ "read": arms::RANKED, "question": "heron" }),
+        json!({ "read": arms::RANKED, "question": "heron", "kinds": [MESSAGE], "rows": 3 }),
+        json!({ "read": WALK }),
+    ] {
+        let said = leg.as_object_mut().expect("a leg is an object");
+        said.entry("rows").or_insert(json!(1));
+        said.entry("seeds").or_insert(json!([seed]));
+        let read = leg["read"].as_str().expect("a name").to_owned();
+        hands_in(&steps, &[(&first, None), (&second, None), (&next, None)]);
+        let reply = ask(&mut vault, &by("", leg, fixed(json!([]))));
+        assert_eq!(served(&reply), [&next], "{read}: {reply:?}");
+        assert_eq!(ran(&reply).legs, [made(&read, 1)]);
+    }
+}
+
+/// A message comes back as its turn by the kinds of the ask, whatever its leg names, and for a reader who is given that
+/// turn. Where it comes back as itself, a leg asked from the turn answers it like any other row.
+#[test]
+fn a_message_that_comes_back_as_itself_is_answered_by_a_leg_asked_from_its_turn() {
+    let (mut vault, _) = opened_with_talk();
+    let [seed, first, _, next, _] = conversation(&mut vault, elsewhere());
+    let ida = vault.let_in("ida", Some(home()));
+    let messages = || vec![Name::new(MESSAGE)];
+    for (who, of_the_ask, of_the_leg, answered) in [
+        (None, vec![], vec![], &next),
+        (None, vec![], messages(), &next),
+        (None, messages(), vec![], &first),
+        (Some(ida.key), vec![], vec![], &first),
+    ] {
+        let leg = json!({
+            "read": arms::WORDS, "question": "heron", "rows": 1, "seeds": [seed],
+            "kinds": of_the_leg
+        });
+        let asked = AskArgs {
+            kinds: of_the_ask,
+            ..by("", leg, fixed(json!([])))
+        };
+        let reply = ask_by(&mut vault, who, &asked);
+        assert_eq!(served(&reply), [answered], "{asked:?}: {reply:?}");
+    }
+}
+
+/// An arm names no more rows than it is asked for, and twenty messages of the turn it is asked from before the next turn.
+/// It is asked on until it names that one: the others are no part of the most rows a leg takes from an arm, which is four
+/// times those it wants.
+#[test]
+fn an_arm_is_asked_on_past_every_message_of_the_turn_it_is_asked_from() {
+    /// Asked for `most` rows the arm names as many of these; then, as recall asks again, twice as many.
+    fn names(steps: &Steps, rows: Vec<RowKey>, most: usize) {
+        let again = steps.clone();
+        steps.next(WALK, move |_| {
+            let named = rows.iter().take(most).cloned();
+            let found = ArmFinds {
+                rows: named.map(|key| ArmRow { key, score: 1.0 }).collect(),
+                stopped_at_limit: most < rows.len(),
+                spans: None,
+            };
+            names(&again, rows, 2 * most);
+            Ok(Answer {
+                output: postcard::to_allocvec(&found).expect("plain data"),
+                ..Answer::default()
+            })
+        });
+    }
+    let (mut vault, steps) = opened_with_talk();
+    let seed = says(&mut vault, "t1", "what came by", None, home());
+    let of_it = (0..20).map(|n| format!("m{n}"));
+    let of_it = of_it.map(|origin| says(&mut vault, &origin, "a heron", Some(&seed), home()));
+    let mut rows: Vec<RowKey> = of_it.collect();
+    let next = says(&mut vault, "t2", "a heron again", None, home());
+    rows.push(next.clone());
+    names(&steps, rows, 1);
+    let leg = json!({ "read": WALK, "rows": 1, "seeds": [seed] });
+    let reply = ask(&mut vault, &by("", leg, fixed(json!([]))));
+    assert_eq!(served(&reply), [&next], "{reply:?}");
+    assert_eq!(ran(&reply).legs, [made(WALK.as_str(), 1)]);
 }
 
 /// A string of a program counts UTF-16 units and a span counts bytes. The lines PACK.md gives for it, word for word, make
