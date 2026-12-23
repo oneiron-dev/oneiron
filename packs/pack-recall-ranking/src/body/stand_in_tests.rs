@@ -11,6 +11,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::ByClocks;
 use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, SourcesOf, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext};
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
@@ -18,7 +19,7 @@ use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowK
 use core_pack_api::{ActContext, BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
 use core_pack_api::{ActInput, ViewRead};
 use serde_json::json;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 const TEST: Purpose = Purpose::new("recall.stand_in_test");
@@ -60,6 +61,11 @@ pub(super) struct Records {
     a_read_takes: u64,
     searches: RefCell<Vec<usize>>,
     reads: RefCell<Vec<usize>>,
+    /// The rows of the table of records that no question matches, and the limit of each read of it by the clocks.
+    unmatched: Vec<(RowKey, Row)>,
+    by_clocks: RefCell<Vec<usize>>,
+    /// How often a row's sources were asked for, as they are of each row made ready to serve.
+    made_ready: Cell<usize>,
     /// The deadline in the frame of each read asked of another pack, which finds nothing.
     handed_on: RefCell<Vec<Option<u64>>>,
     /// The class of who wrote a row; of any other row this core tells none.
@@ -93,6 +99,9 @@ impl Records {
             a_read_takes: 0,
             searches,
             reads,
+            unmatched: Vec::new(),
+            by_clocks: RefCell::default(),
+            made_ready: Cell::new(0),
             handed_on,
             classes: BTreeMap::new(),
             vectors_read: RefCell::default(),
@@ -124,10 +133,27 @@ impl MemoryCalls for Records {
         self.reads.borrow_mut().push(limit);
         self.first(limit).map(|(_, (key, row))| Seen { key: key.clone(), row: row.clone() }).collect()
     }
+    fn read_by_clocks(
+        &self,
+        view: &dyn View,
+        table: &Name,
+        filter: &Filter,
+        by: &ByClocks,
+        limit: usize,
+    ) -> Vec<Seen> {
+        let mut rows = self.read_rows(view, table, filter, 0);
+        if *table == TABLE_RECORD {
+            self.by_clocks.borrow_mut().push(limit);
+            let seen = |(key, row): (RowKey, Row)| Seen { key, row };
+            rows.extend(self.unmatched.iter().cloned().map(seen));
+        }
+        by.pick(table, rows, limit)
+    }
     fn read_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
         self.document.clone()
     }
     fn sources_of(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesOf> {
+        self.made_ready.set(self.made_ready.get() + 1);
         Some(SourcesOf { shown: self.sources.clone(), not_shown: 0 })
     }
     fn plain_search(&self, _view: &dyn View, query: &Query) -> Vec<Found> {
@@ -275,6 +301,117 @@ fn a_reply_to_no_number_of_rows_names_the_ceiling_only_when_it_served_that_many(
             false
         )
     );
+}
+
+/// So many rows of these words each, their keys told apart by `name`.
+fn rows_of(name: &str, count: u32, words: &str) -> Vec<(RowKey, Row)> {
+    let row = |n: u32| {
+        let key = id(format!("{name} {n}").as_bytes()).to_stored().to_vec();
+        let key = RowKey::new(TABLE_ENTITY, key);
+        (key, entity("memory.entity", words, &[]))
+    };
+    (0..count).map(row).collect()
+}
+
+/// The words of a row shorter than a passage, and their tokens; and an act under which longer ones are served as passages
+/// of 256, its Setting with a reader's budget for so many rows of these words, where one is named.
+fn words_and_act(budget: Option<u64>) -> (String, u64, ActContext) {
+    let words = "a heron ".repeat(50);
+    let cost = tiktoken_rs::o200k_base_singleton().count_ordinary(&words) as u64;
+    let mut act = cx();
+    let settings = &mut act.settings;
+    settings.insert(crate::keys::PASSAGE_TOKENS, Value::Int(256));
+    if let Some(rows) = budget {
+        let tokens = Value::Int((rows * cost) as i64);
+        let budget = Value::Map([("default".to_owned(), tokens)].into());
+        settings.insert(crate::keys::READER_BUDGET, budget);
+    }
+    (words, cost, act)
+}
+
+/// An ask that the reader's budget cuts does not pay for the ceiling, whether nobody says a number of rows or its
+/// caller says 0, and whether the caller names the budget or the Setting: it searches no step past the one that fills
+/// it, and of the rows that step found it makes ready to serve one more than have room.
+#[test]
+fn an_ask_its_budget_cuts_reads_and_packs_no_further_than_fills_it() {
+    for (fit, searches, made_ready) in [(40, vec![80], 41), (100, vec![80, 320], 80 + 101)] {
+        for (rows, by_setting) in [(None, false), (None, true), (Some(0), false), (Some(0), true)] {
+            let (words, cost, act) = words_and_act(by_setting.then_some(fit));
+            let core = Records::handing(BTreeMap::new(), rows_of("a match", 1_500, &words));
+            let asked = AskArgs {
+                rows,
+                reader_tokens: (!by_setting).then_some(fit * cost),
+                ..light("heron")
+            };
+            let reply = ask(&act, &NoRows, &core, &asked, None).expect("answered");
+            let found = (reply.rows.len() as u64, reply.why);
+            assert_eq!(found, (fit, vec![]), "{rows:?} {by_setting}");
+            let paid = (core.searches.into_inner(), core.made_ready.get());
+            assert_eq!(paid, (searches.clone(), made_ready), "{rows:?} {by_setting}");
+        }
+    }
+}
+
+/// With no reader's budget to fill nothing is read twice: an ask that no number of rows cuts, 0 said or none, is read
+/// once, to the ceiling, and names it.
+#[test]
+fn an_ask_with_no_budget_and_no_number_of_rows_is_read_to_the_ceiling_at_once() {
+    for rows in [None, Some(0)] {
+        let core = Records::of(MAX_SEARCH_LIMIT + 500);
+        let asked = AskArgs { rows, reader_tokens: Some(0), ..light("heron") };
+        let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+        assert_eq!(*core.searches.borrow(), [MAX_SEARCH_LIMIT], "{rows:?}");
+        assert_eq!(reply.rows.len(), MAX_SEARCH_LIMIT);
+        let at_most = MAX_SEARCH_LIMIT as u32;
+        assert_eq!(reply.why, [Why::RowsCeiling { at_most }]);
+    }
+}
+
+/// Where 0 is said of a plan of two rounds, a deeper step would make the legs of the last one alone again: each is made
+/// once, for as many rows as the ceiling. What they found is still packed no further than fills the budget.
+#[test]
+fn a_plan_of_two_rounds_asked_for_0_rows_is_read_once_and_packed_no_further_than_fills_its_budget() {
+    let (words, cost, act) = words_and_act(None);
+    let plan = serde_json::json!({ "Written": { "name": "mine", "rounds": [
+        {
+            "gather": [{ "read": "recall.arm.words" }],
+            "process": { "Fixed": { "operations": [], "next": { "Again": {} } } }
+        },
+        { "process": { "Fixed": { "operations": [{ "Blend": {} }], "next": "Return" } } }
+    ] } });
+    let core = Records::handing(BTreeMap::new(), rows_of("a match", 1_500, &words));
+    let asked = AskArgs {
+        rows: Some(0),
+        reader_tokens: Some(40 * cost),
+        plan: Some(serde_json::from_value(plan).expect("a plan reads")),
+        ..light("heron")
+    };
+    let reply = ask(&act, &NoRows, &core, &asked, None).expect("answered");
+    assert_eq!(*core.searches.borrow(), [MAX_SEARCH_LIMIT]);
+    assert_eq!((reply.rows.len(), core.made_ready.get()), (40, 41));
+}
+
+/// The rows nearest now stand below every match, and to find them the core reads its tables to their ends. Matches that
+/// fill the budget are served with no such read. Where they leave it room the read is made for as many rows as the step
+/// deeper is for, and again only for more.
+#[test]
+fn the_rows_nearest_now_are_read_where_the_matches_leave_the_budget_room_and_not_twice_for_as_many() {
+    let long = "a heron ".repeat(200);
+    let far_deeper = vec![320, MAX_SEARCH_LIMIT];
+    for (matches, words, by_clocks, served) in [
+        (17, long.as_str(), vec![], 15),
+        (17, "a heron", far_deeper.clone(), MAX_SEARCH_LIMIT),
+        (3, "a heron", far_deeper, MAX_SEARCH_LIMIT),
+    ] {
+        let (_, _, act) = words_and_act(None);
+        let core = Records {
+            unmatched: rows_of("no match", 1_500, "a mill"),
+            ..Records::handing(BTreeMap::new(), rows_of("a match", matches, words))
+        };
+        let reply = ask(&act, &NoRows, &core, &light("heron"), None).expect("answered");
+        let reads = core.by_clocks.into_inner();
+        assert_eq!((reads, reply.rows.len()), (by_clocks, served), "{matches} {words}");
+    }
 }
 
 pub(super) fn entity(kind: &'static str, label: &str, fields: &[(&str, String)]) -> Row {

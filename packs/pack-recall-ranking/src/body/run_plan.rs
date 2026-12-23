@@ -39,8 +39,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// its own fuel, but a search with no deadline has nothing else that ends a program that always goes again.
 const PROGRAM_ROUNDS_AT_MOST: u32 = 1 << 7;
 
-/// How many rows an ask is read for at first, and makes ready to serve at a time, where the reader's budget alone cuts
-/// them.
+/// How many rows an ask is read for at first, where the reader's budget alone cuts them.
 pub(super) const ROWS_AT_FIRST: usize = 20;
 
 /// What `NotRun` calls the process of a round.
@@ -99,6 +98,49 @@ impl Ask<'_> {
         ran: Option<&mut PlanRan>,
     ) -> Result<Option<Answered>, Refusal> {
         Run::of(self, Some(plan), ran).rounds(plan)
+    }
+
+    /// How many tokens a pack that `said` so many itself cuts the rows to; 0: no cut. The caller's number wins over the
+    /// plan's, which never passes the budget in force.
+    fn tokens(&self, said: Option<u64>) -> u64 {
+        let said = said.filter(|said| *said != 0 && self.args.reader_tokens.is_none());
+        match (said, self.budget) {
+            (Some(said), 0) => said,
+            (Some(said), budget) => said.min(budget),
+            (None, budget) => budget,
+        }
+    }
+
+    /// Whether a decision may be done anew over more rows than it was made for. An order is of those very rows, and so
+    /// is a number it cuts them to, unless the caller says one in its place; 0 is no number.
+    fn holds_for_more(&self, operations: &[Operation]) -> bool {
+        let caller_says = self.args.rows.is_some();
+        let of_these_rows = |operation: &Operation| match operation {
+            Operation::Order { .. } => true,
+            Operation::Cut { rows } => !caller_says && rows.is_some_and(|rows| rows != 0),
+            _ => false,
+        };
+        !operations.iter().any(of_these_rows)
+    }
+
+    /// Whether an ask that no number of rows cuts is read in steps, each deeper, until the reader's budget is full
+    /// (`Run::goes_deeper`), or once, to the ceiling of the code: with no budget to fill, every step before the ceiling
+    /// is read for nothing. One that `says_0` wants each leg made for so many rows: it goes in steps only where its
+    /// caller or the Setting names the budget, and where a deeper step makes all of its legs again. A leg by itself, and
+    /// a plan whose end is not known or holds for no more rows, are read as for the first step, unless 0 is said.
+    fn goes_in_steps(&self, plan: Option<&Plan>, says_0: bool) -> bool {
+        let end = plan.and_then(Plan::end).map(|end| &end.operations);
+        let Some(end) = end.filter(|end| self.holds_for_more(end)) else {
+            return !says_0;
+        };
+        let packs = |operation: &Operation| match operation {
+            Operation::Pack { tokens } => self.tokens(*tokens) != 0,
+            _ => false,
+        };
+        let is_cut = self.budget != 0 || end.iter().any(packs);
+        let named = self.args.reader_tokens.is_some() || self.keys.budget_named;
+        let one_round = plan.is_some_and(|plan| plan.rounds.len() == 1);
+        is_cut && (!says_0 || named && one_round)
     }
 
     /// Over how many stretches of time the caller has the rows spread, where it does.
@@ -193,13 +235,17 @@ pub(super) struct Run<'a> {
     /// reader's budget alone cuts them, how many it is read for so far.
     rows: usize,
     lowered: bool,
-    /// Nobody says how many rows: they are served best first until the reader's budget is full.
+    /// No number cuts the rows: they are served best first until the reader's budget is full.
+    uncut: bool,
+    /// They are read for in steps, too, until it is (`Ask::goes_in_steps`).
     pub(super) by_budget: bool,
     /// The last pack found a row no room in the budget, and none is left for a passage.
     full: bool,
     /// The legs of this round that stopped with more to find, and whether the read of the rows nearest now did.
     stopped: Vec<Leg>,
     more_near: bool,
+    /// For how many rows the rows nearest now were last read; 0: they were not.
+    near_read_for: usize,
     /// What a leg by time left of its window, by the name of the leg: a window is read once.
     pub(super) rest: HashMap<String, Hits>,
     /// How many rows a read is to find.
@@ -254,12 +300,13 @@ impl<'a> Run<'a> {
         ran: Option<&'a mut PlanRan>,
     ) -> Run<'a> {
         // The caller's rows under the ceiling of the code: 0 (no cut) and a number past it serve at most the ceiling,
-        // and a reply that meets it says so. Where nobody says a number the reader's budget cuts them (`goes_deeper`).
+        // and a reply that meets it says so. Where no number cuts them the reader's budget does (`goes_deeper`).
         let said = asked.args.rows.or(plan.and_then(Plan::rows));
         let in_force = said.unwrap_or(asked.keys.rows_default);
-        let by_budget = said.is_none() && in_force == 0;
+        let uncut = in_force == 0;
+        let by_budget = uncut && asked.goes_in_steps(plan, said.is_some());
         let (rows, lowered) = if by_budget {
-            (ROWS_AT_FIRST, false)
+            (ROWS_AT_FIRST, said.is_some())
         } else {
             rows_under_ceiling(in_force, asked.keys.list_depth)
         };
@@ -271,10 +318,12 @@ impl<'a> Run<'a> {
             ran,
             rows,
             lowered,
+            uncut,
             by_budget,
             full: false,
             stopped: Vec::new(),
             more_near: false,
+            near_read_for: 0,
             rest: HashMap::new(),
             // A step's rows already served are read again to be passed over: the read stays under the same ceiling.
             read_wanted: rows.saturating_add(asked.passed_over.len()),
@@ -381,17 +430,14 @@ impl<'a> Run<'a> {
     /// find, to be made again deeper, and their decision done anew over every row found. `None`: the budget is full,
     /// nothing stopped short, or the ceiling of the code is met.
     fn goes_deeper(&mut self, decision: &Decision) -> Option<Vec<Leg>> {
-        // An order, and a number of rows, that a decision says are of the rows it was made for.
-        let of_these_rows = |operation: &Operation| {
-            matches!(
-                operation,
-                Operation::Order { .. } | Operation::Cut { rows: Some(_) }
-            )
-        };
-        if !self.by_budget || decision.operations.iter().any(of_these_rows) {
+        if !self.by_budget || !self.asked.holds_for_more(&decision.operations) {
             return None;
         }
         self.serve();
+        if self.stopped.is_empty() {
+            // No leg goes on, and to read the rows nearest now for as many as before would find the same.
+            self.rows = self.rows.max(self.near_read_for);
+        }
         let more = self.more_near || !self.stopped.is_empty();
         if self.full || !more || self.rows >= MAX_SEARCH_LIMIT || self.past_deadline() {
             return None;

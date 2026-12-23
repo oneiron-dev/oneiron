@@ -12,8 +12,8 @@ use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::RowKey;
 use core_secret::KeyHandle;
 use pack_recall_ranking::forms::{
-    AskArgs, Clock, Cut, CutWhy, Empty, Mark, ReadMade, Reply, Served, ServedText, Step, StepArgs,
-    TimeWindow, Why,
+    AskArgs, Clock, Cut, CutWhy, Empty, Mark, Read, ReadMade, Reply, Served, ServedText, Step,
+    StepArgs, TimeWindow, Why,
 };
 use pack_recall_ranking::{keys, verbs};
 use proofs_host::{Vault, decode};
@@ -292,6 +292,31 @@ fn an_ask_that_says_no_rows_fills_the_readers_budget_and_a_widen_serves_more() {
         let wider = step(&mut vault, first.handle, Step::Widen);
         assert!(wider.rows.len() > first.rows.len(), "{rows:?}: {wider:?}");
     }
+}
+
+/// The budget a vault's own Setting holds cuts an ask that says 0 rows as it cuts one that says none: one reply to the
+/// byte, for which nothing past the rows that fill it was read.
+#[test]
+fn an_ask_that_says_0_rows_is_cut_by_the_vaults_budget_as_one_that_says_none() {
+    let mut vault = opened();
+    vault.machine.at(TODAY - DAY);
+    for n in 0..20 {
+        let words = talk("We met again.", &format!("a heron at post {n}"), 2_000);
+        record(&mut vault, &format!("t{n}"), &words);
+    }
+    // The two asks in one second: recency counts seconds.
+    vault.machine.at(TODAY);
+    let [none, zero] = [None, Some(0)].map(|rows| {
+        let asked = AskArgs {
+            rows,
+            ..light("heron")
+        };
+        output(&mut vault, &asked)
+    });
+    assert_eq!(none, zero);
+    let reply: Reply = decode(&zero);
+    let read: Vec<Read> = reply.reads.iter().map(|made| made.read).collect();
+    assert_eq!((reply.rows.len(), read), (15, vec![Read::Words]));
 }
 
 /// A reply as its callers spelt it before a row could be served as a passage, and the ask and the rows passed over that

@@ -170,15 +170,78 @@ said, and one the Setting holds at a vault, a project or a person, cuts as it di
   itself it would go a link further than its plan says. A leg that says its own number of rows is not made again, and
   nothing is for a decision that orders the rows or cuts them to a number: it was made for the rows it was shown. Past
   the deadline nothing is made again either: the budget has room left and the reply is `partial`.
-- The rows are made ready to serve 20 at a time, until one finds no room and none is left for a passage either: a part
-  said of a row (the next section) may be longer than that. The rest go to `cut` unread (`ReaderBudget`), all but the
-  rows nearest now: the question did not ask for them, and there may be hundreds. So a critical row is offered first
-  among its 20 and not among all, which counts once a row can be critical (RANK-N3). Whole rows
-  (`recall.passage_tokens` 0) are all offered, for a later, shorter one may still fit.
+- As many rows are made ready to serve at a time as passages have room in what is left of the budget, and one more, until
+  one finds no room and none is left for a passage either: a part said of a row ("A leg narrows by fields", below) may be
+  longer than that. The rest go to `cut` unread (`ReaderBudget`), all but the rows nearest now: the question did not ask
+  for them, and there may be hundreds. So a critical row is offered first among those made ready with it and not among
+  all, which counts once a row can be critical (RANK-N3). Whole rows (`recall.passage_tokens` 0) are all offered, for a
+  later, shorter one may still fit.
 - Such a reply names `RowsCeiling` only where it serves 1,000 rows.
 - `Widen` doubles the number of rows in force. Where there is none, or where twice the number brings no more rows because
   the budget cuts them, it doubles the budget. An ask by a plan that is not its effort's own and says no number is
   widened from the rows it was served, 20 at the least: a cut inside a plan gives way only to a number the caller says.
+
+## An ask cut by its budget does not pay for the ceiling (row an-ask-cut-by-budget-does-not-pay-for-the-ceiling)
+An ask that no number of rows cuts, whether nobody says one or 0 is said, reads and packs no further than fills the
+reader's budget. With no budget to fill it is read once.
+- IN STEPS OR ONCE (`Ask::goes_in_steps`). Where some budget cuts the ask it is read in the steps told above. Where none
+  does (`reader_tokens` 0, or a Setting of 0 and no tokens in the plan) it is read once, for 1,000 rows: a step before
+  that would fill nothing. One that says 0 goes in steps only where a deeper one makes all of its legs again: by a plan
+  of one round that ends by no program, no order and no number of its own. By any other plan its legs are made once, for
+  1,000 rows, as they were, and what they find is packed until the budget is full. Where nobody says 0, a plan that ends
+  by a program or an order is read as it was, budget or none: what a program is shown does not grow.
+- WHOSE BUDGET, where 0 is said: one that the caller or the Setting names. The core hands every act a value of
+  `recall.reader_budget` (`Keys::budget_named`), so every ask of a vault has one. An act that holds none, as only a
+  stand-in of the core makes it, is cut to the 4,000 tokens of the code but read to the ceiling at once, as before: the
+  test `the_rows_asked_have_a_ceiling_and_a_reply_that_meets_it_says_so` and the "rows 0" lines of
+  `replies_of_today.tsv` ask for that one read of 1,000.
+- An ask that says 0 names `RowsCeiling` where 1,000 rows were found for it, as before. One whose budget was full at an
+  earlier step met no ceiling and names none.
+- THE ROWS NEAREST NOW cost the most of all reads, for the core goes through its tables to their ends for them. They stand
+  below every match; so where the matches may fill the budget by themselves (at 4,000 tokens, 16 to 19 of them) those are
+  packed first, and this read is made only if they leave room. And no step is made for as many of these rows as the one
+  before had read (320 after 320) when no leg goes on.
+- WHAT IS GIVEN UP: a row after the first that finds no room, so short that it would still fit in what is left (less than a
+  passage). It was served where it stood among the same 20, or anywhere where 0 was said; now it is cut. Over the short
+  turns below that is 0.17 rows of 117 an ask.
+- THE THREE RUNS (23 Dec 2026, `tools/vault_at_size.py --turns 10000 --asks 40 --rounds 3 [--recall-rows N]`, the tool's
+  own turns and questions, one filled vault, effort `call`, 4,000 tokens; 120 asks a run). Both engines are release builds
+  of `eb1d594835`, where this row began, one with its change and one without: what landed beside it is in neither.
+  `N_served` is 15: every ask of every run was served 15 rows. The runs were made in turn, five times over, on a host that
+  was building other things as well (load 6 to 23 on 32 processors). Medians of the five in ms, p50 / p95:
+
+  | `recall.ask` | `rows` 20 | none said, the default | `rows` 15 | none said, the engine before (four times) |
+  |---|---|---|---|---|
+  | round trip | 14.03 / 15.92 | 13.13 / 14.49 | 13.03 / 14.35 | 13.61 / 15.12 |
+  | the least and the most p95 of a run | 14.44, 26.87 | 13.57, 26.06 | 13.48, 46.99 | 14.59, 16.75 |
+  | whole | 13.26 / 14.71 | 12.49 / 13.80 | 12.29 / 13.62 | 12.99 / 14.44 |
+  | parse | 0.15 / 0.19 | 0.14 / 0.17 | 0.14 / 0.17 | 0.14 / 0.17 |
+  | admission | 0.24 / 0.34 | 0.22 / 0.34 | 0.22 / 0.31 | 0.22 / 0.34 |
+  | pack_body | 6.06 / 6.86 | 5.51 / 5.92 | 5.40 / 5.87 | 5.90 / 6.36 |
+  | memory_reads | 3.52 / 4.57 | 3.56 / 4.58 | 3.49 / 4.40 | 3.52 / 4.46 |
+  | of them words | 3.39 / 4.44 | 3.46 / 4.49 | 3.39 / 4.31 | 3.40 / 4.34 |
+  | commit_prepare | 2.42 / 2.68 | 2.31 / 2.56 | 2.21 / 2.59 | 2.33 / 2.57 |
+  | reply | 0.66 / 0.81 | 0.63 / 0.73 | 0.63 / 0.72 | 0.64 / 0.76 |
+  | raw reads, a count | 2,380 | 2,336 | 2,325 | 2,380 |
+
+  Both bars hold. The default's p95 is 14.49 ms, and 26.06 in its worst run, where Objective 50 allows 100. It costs 0.10
+  ms at p50 and 0.14 at p95 more than `rows` 15: one row is made ready past the 15 that fit, where five were. It makes no
+  further step here; one would read the words for 320 rows, 11.53 ms at p50 (one run of `--recall-rows 320`). The first
+  ask after a start takes some 150 ms, before this row too (the tokenizer loads): 3 of the 120, so no p95 above shows it.
+- OTHER ASKS of the same vault and tool, p50 of the round trip in ms, medians of one to five runs:
+
+  | asks | before | after | `rows` said as many as were served |
+  |---|---|---|---|
+  | the same questions, 0 rows said | 190.78 | 13.53 | 13.03 |
+  | 57 of one word that 16 to 19 turns hold | 38.78 | 7.74 | 7.44 |
+  | 114 of one word that 1 to 15 turns hold | 37.86 | 37.87 | 28.30 |
+  | the tool's questions, over a vault of turns of 70 to 130 characters | 31.33 | 31.44 | 13.14 (117 rows) |
+
+  The last two are left as they were, within one further step. Few matches: the rows nearest now are read for 320 rows at
+  once, some 10 ms more than for the few that have room, for where those are short a second read of whole tables would
+  cost some 20 ms here and more in a larger vault. Short turns: the first step reads no more than the ask that says 117,
+  but its 80 rows leave the budget room, and the one step after it reads the words for 320. A step sized by what the rows
+  before it took of the budget would read less. It is not built.
 
 ## A leg narrows by fields and a find names its span (row a-leg-narrows-by-fields-and-a-find-names-its-span)
 - `Leg::fields` is asked where a leg's kinds and places are (`Reading::admits`): by the six own arms before their cut to

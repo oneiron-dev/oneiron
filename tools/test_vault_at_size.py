@@ -54,6 +54,9 @@ class WhatCannotBeMeasuredEndsWithTwo(unittest.TestCase):
                 with self.subTest(option=option, count=count):
                     self.told(f"{option} {count}", option, count)
 
+    def test_a_number_of_rows_below_none(self):
+        self.told("--recall-rows -1", "--recall-rows", "-1")
+
     def test_a_run_before_that_does_not_read(self):
         path = self.folder / "before.json"
         numbers = run_before()["numbers"]

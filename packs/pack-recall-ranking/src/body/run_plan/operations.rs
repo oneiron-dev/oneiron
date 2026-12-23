@@ -1,7 +1,7 @@
 //! What a decision does with the set, one operation after another (`crate::plan::Operation`), and the order the set
 //! stands in between them.
 
-use super::{PROCESS, Placed, ROWS_AT_FIRST, Run};
+use super::{PROCESS, Placed, Run};
 use crate::blend_signals::recency;
 use crate::body::ask::{
     Candidate, TO_ANSWER_MS, as_they_occurred, cut_to_span, decay_of, fold_into_turns, is_late,
@@ -58,7 +58,10 @@ impl Run<'_> {
                         return Ok(true);
                     }
                 }
-                Operation::NearestNow { both_clocks } => self.nearest_now(*both_clocks, last),
+                Operation::NearestNow { both_clocks } => {
+                    let goes_on = last && self.asked.holds_for_more(operations);
+                    self.nearest_now(*both_clocks, last, goes_on);
+                }
                 Operation::Blend { weights } => self.blend(weights)?,
                 Operation::Rerank { .. } => {}
                 Operation::Order { rows } => {
@@ -154,8 +157,9 @@ impl Run<'_> {
     ///
     /// Where the reader's budget alone cuts the rows, the `last` decision reads at once as many as the next deeper read
     /// is for, if it reads them at all: this read goes through the core's tables to their ends however few rows it is to
-    /// find, so making it twice would cost more than the rows.
-    fn nearest_now(&mut self, both_clocks: bool, last: bool) {
+    /// find, so making it twice would cost more than the rows. Where the rows found may fill that budget by themselves
+    /// and the ask `goes_on` to a deeper step if they do not, they are packed first, and this read waits for that step.
+    fn nearest_now(&mut self, both_clocks: bool, last: bool, goes_on: bool) {
         let asked = self.asked;
         // Past the deadline the rows a pass before took in stay.
         if asked.args.window.is_some() || self.is_deeper() && self.out_of_time() {
@@ -166,12 +170,15 @@ impl Run<'_> {
         self.drop_places();
         let more = |key: &RowKey| !asked.passed_over.contains(key);
         let left = self.set.keys().filter(|key| more(key)).count();
-        let rows = if self.by_budget && last && !self.is_deeper() {
-            self.deeper()
-        } else {
-            self.rows
+        let at_first = self.by_budget && last && !self.is_deeper();
+        let rows = if at_first { self.deeper() } else { self.rows };
+        let at_most = (left as u64).saturating_mul(asked.longest as u64);
+        let may_fill = asked.budget != 0 && at_most >= asked.budget;
+        let packed_first = at_first && goes_on && !self.packed && may_fill;
+        let room = match left < self.rows && !packed_first {
+            true => rows - left,
+            false => 0,
         };
-        let room = if left < self.rows { rows - left } else { 0 };
         let lists = &self.lists;
         let mut matches = self.set.iter().filter(|(_, c)| c.matched(lists));
         let worlds: BTreeSet<_> = matches.clone().map(|(_, c)| c.row.place.world).collect();
@@ -203,6 +210,7 @@ impl Run<'_> {
         let (mut near, stopped) = read_near_now(asked, anchor, &places, limit, &mut self.why);
         near.retain(|_, c| asked.kinds.admits(c.row.kind.as_str()));
         self.begun = true;
+        self.near_read_for = rows;
         self.reads.push(ReadMade {
             read: Read::Time,
             hits: near.len() as u32,
@@ -375,11 +383,12 @@ impl Run<'_> {
     pub(super) fn cut(&mut self, said: Option<u32>, last: bool) {
         let said = said.filter(|_| self.asked.args.rows.is_none());
         let depth = self.asked.keys.list_depth;
-        let in_force = if self.by_budget {
-            (MAX_SEARCH_LIMIT, false)
+        let at_most = if self.by_budget {
+            MAX_SEARCH_LIMIT
         } else {
-            (self.rows, self.lowered)
+            self.rows
         };
+        let in_force = (at_most, self.lowered);
         let (rows, lowered) = said.map_or(in_force, |said| rows_under_ceiling(said, depth));
         let mut placed = self.take_placed();
         let near = |placed: &Placed| self.set.get(&placed.key).is_some_and(|c| c.is_near_now());
@@ -442,18 +451,13 @@ impl Run<'_> {
     /// `filter_matched_none` with the ported hint for a budget cut, and names each row in `cut`; the frozen form has no Why
     /// value of its own for it.
     ///
-    /// Where the budget alone cuts the rows, so many at a time are made ready to serve, until one finds no room and no
-    /// passage has any either: a part said of a row may be longer than a passage. The rest are cut unread, and those
-    /// nearest now, which the question did not ask for, are not named: there may be hundreds. Whole rows are all offered,
-    /// for a later, shorter one may still fit.
+    /// Where the budget alone cuts the rows, as many are made ready to serve at a time as passages have room in what is
+    /// left of it, and one more, until one finds no room and no passage has any either: a part said of a row may be
+    /// longer than a passage. The rest are cut unread, and those nearest now, which the question did not ask for, are not
+    /// named: there may be hundreds. Whole rows are all offered, for a later, shorter one may still fit.
     pub(super) fn pack(&mut self, said: Option<u64>, last: bool) {
         let asked = self.asked;
-        let said = said.filter(|said| *said != 0 && asked.args.reader_tokens.is_none());
-        let tokens = match (said, asked.budget) {
-            (Some(said), 0) => said,
-            (Some(said), budget) => said.min(budget),
-            (None, budget) => budget,
-        };
+        let tokens = asked.tokens(said);
         let mut waiting = self.take_placed();
         if last {
             self.pass_over(&mut waiting);
@@ -462,16 +466,18 @@ impl Run<'_> {
         let longest = asked.longest;
         let question = self.words.join(" ");
         let late = || is_late(asked.core, asked.named_deadline, TO_ANSWER_MS);
-        let at_a_time = if self.by_budget && longest != 0 {
-            ROWS_AT_FIRST
-        } else {
-            usize::MAX
+        let uncut = self.uncut;
+        let at_a_time = |left: u64| match left.checked_div(longest as u64) {
+            Some(fit) if uncut => {
+                usize::try_from(fit).map_or(usize::MAX, |fit| fit.saturating_add(1))
+            }
+            _ => usize::MAX,
         };
         let mut left = if tokens == 0 { u64::MAX } else { tokens };
         let mut packed: Vec<Placed> = Vec::new();
         self.full = false;
         while !waiting.is_empty() && !self.full {
-            let rest = waiting.split_off(at_a_time.min(waiting.len()));
+            let rest = waiting.split_off(at_a_time(left).min(waiting.len()));
             let mut placed = std::mem::replace(&mut waiting, rest);
             let parts = self.make_ready(&mut placed);
             let served = placed.iter_mut().filter_map(|placed| placed.served.take());

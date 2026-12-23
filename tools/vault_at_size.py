@@ -8,7 +8,8 @@ It fills a vault with N turns of about 2,100 characters each (`memory.put_record
 --vault again. Then, --rounds times, on a fresh copy of it, with the step profile on (ONEIRON_STEP_PROFILE, hosts/node/src/door.rs): the start,
 --asks times `memory.search` (limit 10) and `recall.ask` (effort call), --writes lines of 100 turns, the memory by part, the stop. It prints one
 table: each of the five by step, p50 and p95 in ms, and the memory by part in MiB. The times are the host's own records (`host.start:`,
-`host.steps:`, `host.stop:`, `host.memory:`); beside each stands what the caller waited (`round trip`).
+`host.steps:`, `host.stop:`, `host.memory:`); beside each stands what the caller waited (`round trip`), and beside the asks how many rows each
+was served. --recall-rows <N> has every `recall.ask` say that number of rows (0: no number cuts them); without it none says one.
 
 --turns-from <folder> names turns.jsonl.gz and questions.jsonl.gz (one JSON object a line: id, speaker, at, text; id, question). Without it the turns
 and the questions are made here from one seed: words of a made-up language by Zipf's law, the same on every machine.
@@ -211,10 +212,12 @@ def fill(a, turns):
 
 
 def round_of(a, place, turns, questions, at):
-    """one start of a fresh copy, the asks, the writes, the memory, the stop: the host's records and the caller's clock"""
+    """one start of a fresh copy, the asks, the writes, the memory, the stop: the host's records and the caller's clock, and beside them how
+    many rows each `recall.ask` was served"""
     folder = tempfile.mkdtemp(prefix="v", dir=a.tmp)
     v = Vault(a.program, folder, a.pin)
     out = {"round_trip": {}, "steps": {}}
+    rows_said, rows_served = {} if a.recall_rows is None else {"rows": a.recall_rows}, []
     try:
         shutil.copytree(a.vault, folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("door", "run.log", "filled.json"))
         out["disk"] = v.disk()
@@ -229,13 +232,15 @@ def round_of(a, place, turns, questions, at):
         asked = [q["question"] for q in questions[at::a.rounds]][: a.asks]
         for name, verb, args in (
             ("search", "memory.search", lambda q: {"words": q, "vector": None, "tables": ["memory.record"], "limit": 10}),
-            ("recall", "recall.ask", lambda q: {"question": q, "kinds": [], "seeds": [], "effort": "call"}),
+            ("recall", "recall.ask", lambda q: {"question": q, "kinds": [], "seeds": [], "effort": "call", **rows_said}),
         ):
             took = []
             for q in asked:
                 began = time.perf_counter()
-                v.call(verb, args(q), place)
+                answer = v.call(verb, args(q), place)
                 took.append((time.perf_counter() - began) * 1000)
+                if name == "recall":
+                    rows_served.append(len(answer["rows"]))
             out["round_trip"][name] = took
         took = []
         for line in range(a.writes):
@@ -258,7 +263,7 @@ def round_of(a, place, turns, questions, at):
     finally:
         v.kill()
         shutil.rmtree(folder, ignore_errors=True)
-    return out
+    return out, rows_served
 
 
 def at_rank(values, share):
@@ -277,7 +282,7 @@ def summary(rounds):
     }
 
 
-def table(a, rounds):
+def table(a, rounds, rows_served):
     print(f"\n{a.turns:,} turns, {len(rounds)} rounds; ms unless a unit stands there")
     print(f"{'':28}{'p50':>12}{'p95':>12}{'share':>8}")
 
@@ -306,6 +311,10 @@ def table(a, rounds):
         for step in sorted({k for x in records for k in x} - {"reads"}, key=list(max(records, key=len)).index):
             row(step, [x.get(step, 0) / 1000 for x in records], whole)
         row("reads (a count)", [x.get("reads", 0) for x in records])
+        if name == "recall":
+            row("rows served (a count)", rows_served)
+            said = "none" if a.recall_rows is None else a.recall_rows
+            print(f"  rows said: {said}; served: from {min(rows_served)} to {max(rows_served)}, {statistics.mean(rows_served):.2f} at the mean")
     print("memory by part, MiB:                   right after the start   after the asks and the writes")
     for part in sorted(rounds[0]["memory"], key=lambda part: -rounds[0]["memory"][part]):
         after = rounds[0]["memory"][part]
@@ -342,6 +351,7 @@ def main():
     ap.add_argument("--turns-from", help="a folder with turns.jsonl.gz and questions.jsonl.gz")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--asks", type=int, default=40, help="searches and recalls a round")
+    ap.add_argument("--recall-rows", type=int, help="the rows every recall.ask says; left out, none says a number and the vault's default holds")
     ap.add_argument("--writes", type=int, default=5, help="lines of 100 turns a round")
     ap.add_argument("--pin", help="the processors the host runs on (a list for taskset)")
     ap.add_argument("--tmp", default=tempfile.gettempdir())
@@ -352,6 +362,8 @@ def main():
     for name in ("rounds", "asks", "writes"):
         if getattr(a, name) < 1:
             raise Broken(f"--{name} {getattr(a, name)}: it takes at least 1 to measure")
+    if a.recall_rows is not None and a.recall_rows < 0:
+        raise Broken(f"--recall-rows {a.recall_rows}: a number of rows is 0 or more")
     if bool(a.against) != bool(a.goal):
         raise Broken("--against and --goal go together")
     # Before anything is measured, and before --out writes: a run before that does not read is told at once.
@@ -362,8 +374,9 @@ def main():
     if not turns or len(questions) < a.rounds:
         raise Broken(f"{len(turns)} turns and {len(questions)} questions: it takes a turn, and a question for each of the {a.rounds} rounds")
     place = fill(a, turns)
-    rounds = [round_of(a, place, turns, questions, at) for at in range(a.rounds)]
-    table(a, rounds)
+    measured = [round_of(a, place, turns, questions, at) for at in range(a.rounds)]
+    rounds = [out for out, _ in measured]
+    table(a, rounds, [n for _, rows_served in measured for n in rows_served])
     now = {"turns": a.turns, "machine": socket.gethostname(), "load": os.getloadavg()[0], "numbers": summary(rounds), "rounds": rounds}
     if a.out:
         with open(a.out, "w") as f:

@@ -158,6 +158,8 @@ pub(crate) struct Keys {
     pub effort_plans: BTreeMap<String, Value>,
     pub rows_default: u32,
     pub reader_budget: BTreeMap<String, Value>,
+    /// Whether the act holds a value of that key, as every act of the core does. Without one the code's budget cuts.
+    pub budget_named: bool,
     /// The longest a row's words are served whole, in tokens; 0: whole rows.
     pub passage_tokens: usize,
     pub list_depth: usize,
@@ -191,6 +193,7 @@ impl Keys {
             effort_plans: map(&keys::EFFORT_PLANS),
             rows_default: u32::try_from(int(&keys::ROWS_DEFAULT, ROWS_DEFAULT)).unwrap_or(u32::MAX),
             reader_budget: map(&keys::READER_BUDGET),
+            budget_named: settings.get(&keys::READER_BUDGET).is_some(),
             // The core hands an act a value of every key its pack declares; one that holds none is served as it was
             // before there was a key, whole rows.
             passage_tokens: settings.get(&keys::PASSAGE_TOKENS).map_or(0, |_| {
