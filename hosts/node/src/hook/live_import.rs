@@ -45,6 +45,9 @@ pub const TRANSCRIPT: &str = "transcript: ";
 /// The first words of the line an end says on the standard output when the vault acknowledged all that a kit carried
 /// to it: the kit then lets go of its own mark. Said to no other caller.
 pub const LOG_KEPT: &str = "session log kept: ";
+/// The first words of the line an end says on the standard output when the vault acknowledged a resumable piece of a
+/// carried log and expects the next byte offset: `session log next: <offset> <snapshot>`.
+pub const LOG_NEXT: &str = "session log next: ";
 
 /// The most bytes of a log that go whole in one call. A byte travels as a number, up to four characters, and the host
 /// reads the line whole on its one loop.
@@ -79,6 +82,35 @@ enum Harness {
     Antigravity,
 }
 
+/// Where a carried piece lies in the file version on the seat's machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CarriedPiece {
+    snapshot: String,
+    offset: usize,
+    total: usize,
+    /// First line (and sessionId line if different) of the file when `offset > 0`, so identity matches piece 0.
+    head: Option<Vec<u8>>,
+}
+
+/// One file (whole or one resumable piece) carried on standard input by a far kit (`tools/m2/session_event.py`).
+#[derive(Clone, Debug)]
+struct CarriedFile {
+    name: PathBuf,
+    bytes: Vec<u8>,
+    piece: Option<CarriedPiece>,
+    helper: bool,
+}
+
+/// What a far kit carried on standard input for this hook call.
+enum Carried {
+    /// Start hook (`session_log: []`): the log lies with the seat; nothing carried now.
+    MarkOnly,
+    /// Long-log turn-first `Stop` (`session_log: {"deferred": true}`): the turn posts now, pieces follow.
+    Deferred,
+    /// One or more whole files (own first, then helpers), or one resumable piece (own or helper).
+    Files(Vec<CarriedFile>),
+}
+
 /// Where a hook's event says the log is.
 #[derive(Default)]
 enum Lies {
@@ -88,9 +120,8 @@ enum Lies {
     Here(PathBuf),
     /// The event names none: where the harness keeps the log of a session it runs in the event's folder.
     Perhaps(PathBuf),
-    /// On the seat's own machine, whose kit carried these files of it here: each under the end of its path that says
-    /// whose it is, the session's own first. None at a start.
-    WithTheSeat(Vec<(PathBuf, Vec<u8>)>),
+    /// On the seat's own machine, whose kit carried files or a deferred marker on stdin.
+    WithTheSeat(Carried),
 }
 
 /// The log of a hook's session: what its event says of it, and, once the end has begun, what is owed.
@@ -103,26 +134,30 @@ pub(super) struct SessionLog {
     lies: Lies,
     /// The event is a kit's hand-over of a log and says nothing else.
     alone: bool,
+    /// A carried `session_log` field was structurally malformed or had invalid base64 / piece bounds.
+    invalid: bool,
     work: RefCell<Option<Work>>,
 }
 
 impl SessionLog {
     /// What `event` says of its session's log. `session_log` is a kit's own word for it: a path on this machine that
-    /// is read for the import alone, or the files a kit carried from the seat's.
+    /// is read for the import alone, or the files / piece / deferred marker a kit carried from the seat's.
     pub(super) fn of(event: &Map<String, Value>) -> Self {
         let text = |key: &str| {
             let text = event.get(key)?.as_str()?;
             (!text.trim().is_empty()).then(|| text.to_owned())
         };
         let session = session_of(event).filter(|s| !s.trim().is_empty());
-        let own = event.get("session_log");
-        let path = own
-            .and_then(Value::as_str)
-            .map(str::to_owned)
+        let own = event.get("session_log").filter(|v| !v.is_null());
+        let (carried_opt, own_path, invalid) = match parse_session_log_field(own) {
+            Ok((carried_opt, own_path)) => (carried_opt, own_path, false),
+            Err(()) => (None, None, true),
+        };
+        let path = own_path
             .or_else(|| text("transcript_path"))
             .or_else(|| text("transcriptPath"));
-        let lies = match (own.and_then(Value::as_array), path) {
-            (Some(files), _) => Lies::WithTheSeat(files.iter().filter_map(carried).collect()),
+        let lies = match (carried_opt, path) {
+            (Some(carried), _) => Lies::WithTheSeat(carried),
             (None, Some(path)) => Lies::Here(std::path::absolute(&path).unwrap_or(path.into())),
             (None, None) => text("hook_event_name")
                 .and(session.as_deref())
@@ -145,18 +180,24 @@ impl SessionLog {
             harness,
             root: text("rootConversationId"),
             lies,
-            alone: own.is_some() && event.keys().all(whose),
+            alone: !invalid && own.is_some() && event.keys().all(whose),
+            invalid,
             work: RefCell::default(),
         }
     }
 
-    /// The text of the session's own log, when a kit carried it here.
+    /// Whether the event's carried `session_log` payload was malformed or incomplete.
+    pub(super) fn invalid(&self) -> bool {
+        self.invalid
+    }
+
+    /// The text of the session's own whole log, when a kit carried it here.
     pub(super) fn carried(&self) -> Option<String> {
-        let Lies::WithTheSeat(files) = &self.lies else {
+        let Lies::WithTheSeat(Carried::Files(files)) = &self.lies else {
             return None;
         };
-        let (_, bytes) = files.first()?;
-        Some(String::from_utf8_lossy(bytes).into_owned())
+        let file = files.first().filter(|f| f.piece.is_none() && !f.helper)?;
+        Some(String::from_utf8_lossy(&file.bytes).into_owned())
     }
 
     /// Whether the event is a kit's hand-over of a log, by which no turn ends.
@@ -181,8 +222,12 @@ impl SessionLog {
         if known.is_none() && matches!(self.lies, Lies::Unsaid) {
             return;
         }
+        let helper_only = matches!(
+            &self.lies,
+            Lies::WithTheSeat(Carried::Files(files)) if files.len() == 1 && files[0].helper
+        );
         let mut mark = known.unwrap_or_default();
-        if !closing {
+        if !closing && !helper_only {
             mark.bind(hook, self, &session, false);
             if let Some(open) = folder.and_then(|f| OpenMark::read(f, &mark.name())) {
                 mark.link(&open);
@@ -194,11 +239,13 @@ impl SessionLog {
             if let Some(folder) = folder {
                 mark.write(folder);
             }
+        } else if !closing && helper_only && mark.session.is_empty() {
+            mark.bind(hook, self, &session, false);
         }
         *self.work.borrow_mut() = Some(Work {
             folder: folder.map(Path::to_owned),
             carried: match std::mem::take(&mut self.lies) {
-                Lies::WithTheSeat(files) => Some(files),
+                Lies::WithTheSeat(carried) => Some(carried),
                 _ => None,
             },
             closing,
@@ -245,10 +292,17 @@ impl SessionLog {
     }
 
     /// The post of this end was told and not answered: whether a turn of its own stands in `room` is to be read there
-    /// before anything is said of it.
-    pub(super) fn unsure(&self, room: &str) {
+    /// before anything is said of it. `digest` is the content-free BLAKE3 hash of the exact posted turn text, so
+    /// reconcile links the turn even when `import.session` also failed before the post (leaving no `transcript:` line).
+    pub(super) fn unsure(&self, room: &str, digest: Option<&str>) {
         if let Some(work) = self.work.borrow_mut().as_mut() {
-            work.mark.unsure = Some(room.to_owned());
+            let entry = UnsureTurn {
+                room: room.to_owned(),
+                digest: digest.map(str::to_owned),
+            };
+            if !work.mark.unsure_turns.contains(&entry) {
+                work.mark.unsure_turns.push(entry);
+            }
             work.keep();
         }
     }
@@ -262,24 +316,150 @@ impl SessionLog {
         // An end that had nothing to ask the room has not begun its time yet.
         let until = work.until.unwrap_or_else(|| Instant::now() + limit(hook));
         let _held = Deadline::enter(until);
-        if !work.told {
-            work.first(hook);
-        }
-        let carried = work.carried.is_some();
-        match work.miss.take().map_or_else(|| work.finish(hook), Err) {
-            Ok(()) if carried => println!("{LOG_KEPT}{}", one_line(&work.mark.session, 400)),
-            Ok(()) => {}
+        let outcome = match work.carried.take() {
+            Some(Carried::Deferred) => {
+                work.keep();
+                Ok(Settled::Deferred)
+            }
+            Some(Carried::MarkOnly) => Err(Miss::NoLog("the seat's kit carried no log".into())),
+            Some(Carried::Files(mut files)) if files.len() == 1 && files[0].piece.is_some() => {
+                let file = files.remove(0);
+                work.land_carried_piece(hook, file)
+            }
+            Some(Carried::Files(mut files)) if files.len() == 1 && files[0].helper => {
+                let file = files.remove(0);
+                work.land_carried_helper(hook, file)
+            }
+            carried => {
+                work.carried = carried;
+                if !work.told {
+                    work.first(hook);
+                }
+                let is_carried = work.carried.is_some();
+                work.miss
+                    .take()
+                    .map_or_else(|| work.finish(hook), Err)
+                    .map(|()| {
+                        if is_carried {
+                            Settled::Kept
+                        } else {
+                            Settled::Local
+                        }
+                    })
+            }
+        };
+        match outcome {
+            Ok(Settled::Kept) => println!("{LOG_KEPT}{}", one_line(&work.mark.session, 400)),
+            Ok(Settled::Next { offset, snapshot }) => println!("{LOG_NEXT}{offset} {snapshot}"),
+            Ok(Settled::Local | Settled::Deferred) => {}
             Err(Miss::NoLog(_)) if !work.mark.named => {}
             Err(miss) => work.missed(&miss),
         }
     }
 }
 
-/// One file of the log a kit carried: `{"name": <the end of its path>, "base64": <its bytes>}`.
-fn carried(file: &Value) -> Option<(PathBuf, Vec<u8>)> {
+/// Content-free BLAKE3 digest of the exact turn text posted by `post_end`, matching `whole_text(turn)` on readback.
+pub(super) fn turn_digest(parts: &[String]) -> String {
+    turn_digest_str(&parts.concat())
+}
+
+fn turn_digest_str(whole: &str) -> String {
+    hex::encode(&file_hash(whole.as_bytes()))
+}
+
+/// What a hook's `settle` produced on standard output.
+enum Settled {
+    Local,
+    Deferred,
+    Kept,
+    Next { offset: usize, snapshot: String },
+}
+
+fn parse_session_log_field(own: Option<&Value>) -> Result<(Option<Carried>, Option<String>), ()> {
+    match own {
+        None => Ok((None, None)),
+        Some(Value::String(s)) => Ok((None, (!s.trim().is_empty()).then(|| s.to_owned()))),
+        Some(Value::Array(files)) if files.is_empty() => Ok((Some(Carried::MarkOnly), None)),
+        Some(Value::Array(files)) => {
+            let parsed: Vec<CarriedFile> =
+                files.iter().map(carried).collect::<Option<_>>().ok_or(())?;
+            if parsed.len() > 1 && parsed.iter().any(|f| f.piece.is_some() || f.helper) {
+                return Err(());
+            }
+            Ok((Some(Carried::Files(parsed)), None))
+        }
+        Some(Value::Object(obj))
+            if obj.len() == 1 && obj.get("deferred") == Some(&Value::Bool(true)) =>
+        {
+            Ok((Some(Carried::Deferred), None))
+        }
+        Some(_) => Err(()),
+    }
+}
+
+/// One file (or resumable piece) of the log a kit carried:
+/// `{"name": <end of path>, "base64": <bytes>, ["helper": true], ["snapshot": ..., "offset": ..., "total": ..., ["head": ...]]}`.
+fn carried(file: &Value) -> Option<CarriedFile> {
     use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(file["base64"].as_str()?);
-    Some((file["name"].as_str()?.into(), bytes.ok()?))
+    let obj = file.as_object()?;
+    let name = obj.get("name")?.as_str().filter(|s| !s.is_empty())?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(obj.get("base64")?.as_str()?)
+        .ok()?;
+    let helper = match obj.get("helper") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return None,
+    };
+    let snap = obj.get("snapshot").filter(|v| !v.is_null());
+    let off = obj.get("offset").filter(|v| !v.is_null());
+    let tot = obj.get("total").filter(|v| !v.is_null());
+    let head = obj.get("head").filter(|v| !v.is_null());
+    let piece = match (snap, off, tot) {
+        (None, None, None) => {
+            if head.is_some() {
+                return None;
+            }
+            None
+        }
+        (Some(snap), Some(off), Some(tot)) => {
+            let snapshot = snap.as_str()?;
+            if snapshot.is_empty()
+                || snapshot.len() > 128
+                || !snapshot
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            {
+                return None;
+            }
+            let offset = usize::try_from(off.as_u64()?).ok()?;
+            let total = usize::try_from(tot.as_u64()?).ok()?;
+            if total == 0 || bytes.is_empty() || offset.checked_add(bytes.len())? > total {
+                return None;
+            }
+            let head = match head {
+                None => None,
+                Some(v) => Some(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(v.as_str()?)
+                        .ok()?,
+                ),
+            };
+            Some(CarriedPiece {
+                snapshot: snapshot.to_owned(),
+                offset,
+                total,
+                head,
+            })
+        }
+        _ => return None,
+    };
+    Some(CarriedFile {
+        name: name.into(),
+        bytes,
+        piece,
+        helper,
+    })
 }
 
 /// Whether the seat is Codex's, by the word its hooks are given.
@@ -460,6 +640,14 @@ struct Link {
     turn: String,
 }
 
+/// An unanswered post in `room`, optionally identified by the content-free BLAKE3 digest of its exact turn text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct UnsureTurn {
+    room: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
+}
+
 /// A file as it stood when it was read: a line written since changes one or the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Stamp {
@@ -509,8 +697,10 @@ struct Mark {
     /// The turns the session does not name yet, and those it named last.
     links: Vec<Link>,
     bound: Vec<Link>,
-    /// A room where a post of this session was told and not answered.
+    /// Legacy single-room field where a post of this session was told and not answered.
     unsure: Option<String>,
+    /// Posts of this session that were told and not answered, with content-free turn digests.
+    unsure_turns: Vec<UnsureTurn>,
     /// The log's own id of the session, the session as the vault names it, and the person it knows the seat as.
     native: Option<String>,
     graph: Option<String>,
@@ -629,8 +819,12 @@ impl Mark {
         }
     }
 
+    fn has_unsure(&self) -> bool {
+        self.unsure.is_some() || !self.unsure_turns.is_empty()
+    }
+
     fn owes(&self) -> bool {
-        self.owed || !self.links.is_empty() || self.unsure.is_some()
+        self.owed || !self.links.is_empty() || self.has_unsure()
     }
 
     /// How long ago a hook of the session wrote the mark, in seconds.
@@ -719,7 +913,7 @@ impl Mark {
         }
         if own {
             // The turn this start has opened, or goes on with, is its own end's.
-            return (self.owed || self.unsure.is_some()).then_some(self);
+            return (self.owed || self.has_unsure()).then_some(self);
         }
         if !self.owes() {
             if !self.gone() {
@@ -762,8 +956,8 @@ fn seconds_since(path: &Path) -> Option<u64> {
 struct Work {
     folder: Option<PathBuf>,
     mark: Mark,
-    /// The files a kit carried, when the log does not lie here.
-    carried: Option<Vec<(PathBuf, Vec<u8>)>>,
+    /// What a kit carried, when the log does not lie here.
+    carried: Option<Carried>,
     /// The session's own log once it is read: what is bound to a turn is what was handed over before it.
     log: Option<Log>,
     closing: bool,
@@ -816,9 +1010,19 @@ impl Work {
     /// The end's one try at the log before the room has its turn.
     fn first(&mut self, hook: &Hook) {
         self.told = true;
-        if !self.closing {
-            self.miss = self.land(hook, None).err();
+        if self.closing {
+            return;
         }
+        match &self.carried {
+            Some(Carried::Deferred | Carried::MarkOnly) => return,
+            Some(Carried::Files(files))
+                if files.len() == 1 && (files[0].piece.is_some() || files[0].helper) =>
+            {
+                return;
+            }
+            _ => {}
+        }
+        self.miss = self.land(hook, None).err();
     }
 
     /// Hands the session's own log over, bound to `link` when there is one, and marks what the vault acknowledged.
@@ -851,11 +1055,11 @@ impl Work {
 
     /// The session's own log, as it stands now.
     fn read(&self) -> Result<Log, Miss> {
-        if let Some(files) = &self.carried {
-            let (name, bytes) = files
+        if let Some(Carried::Files(files)) = &self.carried {
+            let file = files
                 .first()
                 .ok_or_else(|| Miss::NoLog("the seat's kit carried no log".into()))?;
-            return Log::of(&self.mark, name, bytes.clone(), None);
+            return Log::of(&self.mark, &file.name, file.bytes.clone(), None);
         }
         let path = self.mark.path().ok_or_else(|| {
             let named = self.mark.log.as_deref().unwrap_or("that no hook named");
@@ -885,40 +1089,239 @@ impl Work {
 
     /// The log as it stands, the turns the session is to name, and its helpers' logs.
     fn all(&mut self, hook: &Hook) -> Result<(), Miss> {
-        let owed = self.mark.owed || self.mark.unsure.is_some();
+        if self.mark.unsure_turns.iter().any(|u| u.digest.is_some()) {
+            self.reconcile(hook)?;
+        }
+        let owed = self.mark.owed || self.mark.has_unsure();
         if owed && (self.carried.is_some() || !self.mark.stands_as_sent()) {
             let link = self.mark.links.first().cloned();
             self.land(hook, link.as_ref())?;
         }
-        self.reconcile(hook)?;
+        if self.mark.has_unsure() {
+            self.reconcile(hook)?;
+        }
         while let Some(link) = self.mark.links.first().cloned() {
             self.land(hook, Some(&link))?;
         }
         self.helpers(hook)
     }
 
-    /// A post that was not answered may stand: the room's newest page says so, by the session the turn names. It is
-    /// read, and never told again.
+    /// A post that was not answered may stand: the room's newest page says so, by the posted turn's content-free
+    /// digest (which works even when `import.session` also failed before the post) and/or by `transcript: <graph>`.
+    /// An entry without a match key stays pending until `graph` is known; nothing is posted a second time.
     fn reconcile(&mut self, hook: &Hook) -> Result<(), Miss> {
-        let (Some(room), Some(graph)) = (self.mark.unsure.clone(), self.mark.graph.clone()) else {
-            return Ok(());
-        };
-        let args = newest_room_args(&room, &Value::Null, None);
-        let place = self.mark.place.as_deref().or(hook.place.as_deref());
-        let page = tell(hook, place, "talk.read.room", &args)?;
-        let me = page.pointer("/receipt/actor/id");
-        let name = format!("{TRANSCRIPT}{graph}");
-        let turns = page.pointer("/output/turns").and_then(Value::as_array);
-        for turn in turns.into_iter().flatten() {
-            let mine = me.is_none_or(|me| turn["row"]["author"] == *me);
-            if mine && whole_text(turn).lines().any(|line| line == name) {
-                let id = turn["turn"].as_str().unwrap_or_default();
-                self.mark.owe(&room, id);
+        if let Some(room) = self.mark.unsure.take() {
+            let legacy = UnsureTurn { room, digest: None };
+            if !self.mark.unsure_turns.contains(&legacy) {
+                self.mark.unsure_turns.push(legacy);
             }
         }
-        self.mark.unsure = None;
-        self.keep();
+        if self.mark.unsure_turns.is_empty() {
+            return Ok(());
+        }
+        let graph = self.mark.graph.clone();
+        let place = self.mark.place.clone().or_else(|| hook.place.clone());
+        let mut pages: BTreeMap<String, Value> = BTreeMap::new();
+        let entries = self.mark.unsure_turns.clone();
+        let mut pending = Vec::new();
+        let mut checked_any = false;
+        for entry in entries {
+            if entry.digest.is_none() && graph.is_none() {
+                pending.push(entry);
+                continue;
+            }
+            if !pages.contains_key(&entry.room) {
+                let args = newest_room_args(&entry.room, &Value::Null, None);
+                let page = tell(hook, place.as_deref(), "talk.read.room", &args)?;
+                pages.insert(entry.room.clone(), page);
+            }
+            self.match_unsure_page(&entry, &pages[&entry.room], graph.as_deref());
+            checked_any = true;
+        }
+        if checked_any {
+            self.mark.unsure_turns = pending;
+            self.keep();
+        }
         Ok(())
+    }
+
+    fn match_unsure_page(&mut self, entry: &UnsureTurn, page: &Value, graph: Option<&str>) {
+        let me = page.pointer("/receipt/actor/id");
+        let turns = page.pointer("/output/turns").and_then(Value::as_array);
+        let transcript_line = graph.map(|g| format!("{TRANSCRIPT}{g}"));
+        let mut matched_digest = false;
+        for turn in turns.into_iter().flatten() {
+            if !me.is_none_or(|me| turn["row"]["author"] == *me) {
+                continue;
+            }
+            let id = turn["turn"].as_str().unwrap_or_default();
+            let whole = whole_text(turn);
+            if transcript_line
+                .as_deref()
+                .is_some_and(|name| whole.lines().any(|line| line == name))
+            {
+                self.mark.owe(&entry.room, id);
+            }
+            if !matched_digest
+                && entry
+                    .digest
+                    .as_deref()
+                    .is_some_and(|digest| turn_digest_str(&whole) == digest)
+            {
+                let link = Link {
+                    room: entry.room.clone(),
+                    turn: id.to_owned(),
+                };
+                if !self.mark.bound.contains(&link) {
+                    self.mark.owe(&entry.room, id);
+                    matched_digest = true;
+                }
+            }
+        }
+    }
+
+    /// Hands one carried resumable piece over to `import.session`, emitting `Settled::Next` until the snapshot lands
+    /// and every owed room link is bound.
+    fn land_carried_piece(&mut self, hook: &Hook, file: CarriedFile) -> Result<Settled, Miss> {
+        let piece = file.piece.expect("carried piece");
+        let identity = piece.head.as_deref().unwrap_or(&file.bytes);
+        let (harness, native, parent) =
+            whose(&self.mark, &file.name, identity).map_err(Miss::This)?;
+        let is_final = piece.offset + file.bytes.len() >= piece.total;
+        if !file.helper && is_final && self.mark.unsure_turns.iter().any(|u| u.digest.is_some()) {
+            self.reconcile(hook)?;
+        }
+        let link = if !file.helper && is_final {
+            self.mark.links.first().cloned()
+        } else {
+            None
+        };
+        let place = self.mark.place.as_deref().or(hook.place.as_deref());
+        let project = project_of(place);
+        let mut sub = 0_usize;
+        while sub < file.bytes.len() {
+            let end = file.bytes.len().min(sub + PIECE);
+            let sub_offset = piece.offset + sub;
+            let args = Args {
+                harness,
+                native: &native,
+                parent: parent.as_deref(),
+                bytes: &file.bytes[sub..end],
+                piece: Some(Piece {
+                    snapshot: &piece.snapshot,
+                    offset: sub_offset,
+                    total: piece.total,
+                }),
+                link: if sub_offset + (end - sub) >= piece.total {
+                    link.as_ref()
+                } else {
+                    None
+                },
+                project: project.as_deref(),
+                actor: self.mark.actor.as_deref(),
+            };
+            let args = serde_json::to_string(&args).expect("plain data");
+            let done = match tell(hook, place, SESSION_IMPORT, &args) {
+                Ok(done) => done,
+                Err(Miss::This(ref why)) if sub_offset > 0 && why.contains("input_unreadable") => {
+                    // Staged chunks on the door are behind this offset: rewind the kit to byte 0.
+                    return Ok(Settled::Next {
+                        offset: 0,
+                        snapshot: piece.snapshot,
+                    });
+                }
+                Err(miss) => return Err(miss),
+            };
+            if let Some(next) = done["output"]["next"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                && next < piece.total
+            {
+                if next >= piece.offset + file.bytes.len() || next < sub_offset {
+                    if !file.helper {
+                        self.mark.misses = 0;
+                        self.mark.missed = None;
+                        self.keep();
+                    }
+                    return Ok(Settled::Next {
+                        offset: next,
+                        snapshot: piece.snapshot,
+                    });
+                }
+                if next > sub_offset {
+                    sub = next - piece.offset;
+                    continue;
+                }
+                return Err(Miss::This(format!(
+                    "{SESSION_IMPORT}: the door stays at byte {next} of {}",
+                    piece.total
+                )));
+            }
+            let (graph, actor) = landed_session(&done)?;
+            return self.finish_carried_piece(
+                hook,
+                file.helper,
+                harness,
+                native,
+                graph,
+                actor,
+                link.as_ref(),
+                piece.snapshot,
+            );
+        }
+        Err(Miss::This(format!(
+            "{SESSION_IMPORT}: carried piece ended without confirmation"
+        )))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_carried_piece(
+        &mut self,
+        hook: &Hook,
+        helper: bool,
+        harness: Harness,
+        native: String,
+        graph: String,
+        actor: Option<String>,
+        link: Option<&Link>,
+        snapshot: String,
+    ) -> Result<Settled, Miss> {
+        if helper {
+            return Ok(Settled::Kept);
+        }
+        self.mark.native = Some(native);
+        self.mark.harness = Some(harness);
+        self.mark.graph = Some(graph);
+        self.mark.actor = actor.or_else(|| self.mark.actor.take());
+        if let Some(link) = link {
+            self.mark.links.retain(|owed| owed != link);
+            self.mark.bound.push(link.clone());
+            let old = self.mark.bound.len().saturating_sub(BOUND_KEPT);
+            self.mark.bound.drain(..old);
+        }
+        if self.mark.has_unsure() {
+            self.reconcile(hook)?;
+        }
+        let done = self.mark.links.is_empty() && !self.mark.has_unsure();
+        self.mark.owed = !done;
+        self.mark.misses = 0;
+        self.mark.missed = None;
+        self.keep();
+        Ok(if done {
+            Settled::Kept
+        } else {
+            Settled::Next {
+                offset: 0,
+                snapshot,
+            }
+        })
+    }
+
+    /// Hands one carried whole helper log over without altering the main session's mark or room links.
+    fn land_carried_helper(&mut self, hook: &Hook, file: CarriedFile) -> Result<Settled, Miss> {
+        let log = Log::of(&self.mark, &file.name, file.bytes, None)?;
+        hand(hook, &self.mark, &log, None)?;
+        Ok(Settled::Kept)
     }
 
     /// The logs of the session's helpers, which may have no hook of their own, each under its own name with the session
@@ -926,9 +1329,12 @@ impl Work {
     /// go.
     fn helpers(&mut self, hook: &Hook) -> Result<(), Miss> {
         let mark = self.mark.clone();
-        let carried = self.carried.take().unwrap_or_default();
+        let carried = match self.carried.take() {
+            Some(Carried::Files(files)) => files,
+            _ => Vec::new(),
+        };
         let carried = carried.into_iter().skip(1);
-        let carried = carried.map(|(name, bytes)| Log::of(&mark, &name, bytes, None));
+        let carried = carried.map(|file| Log::of(&mark, &file.name, file.bytes, None));
         let here = mark.helpers().into_iter();
         // One log in hand at a time.
         let logs = carried.chain(here.map(|path| Log::read(&mark, &path)));
@@ -1315,6 +1721,10 @@ fn hand(
         let args = serde_json::to_string(&args).expect("plain data");
         tell(hook, place, SESSION_IMPORT, &args)
     })?;
+    landed_session(&done)
+}
+
+fn landed_session(done: &Value) -> Result<(String, Option<String>), Miss> {
     let session = match &done["output"]["session"] {
         Value::Null => String::new(),
         Value::String(id) => one_line(id, 400),
@@ -1324,7 +1734,7 @@ fn hand(
         let why = format!("{SESSION_IMPORT}: the door confirmed no session");
         return Err(Miss::This(why));
     }
-    Ok((session, text(&done, "/receipt/actor/id")))
+    Ok((session, text(done, "/receipt/actor/id")))
 }
 
 /// One call at `place` as the seat: its result when it is done, else why it is not. The door's sentence is left out: it

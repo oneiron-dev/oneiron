@@ -122,6 +122,9 @@ impl Hook {
         session: Option<&str>,
         took: &[String],
     ) -> (ExitCode, bool) {
+        if let Some(why) = handed.rejected {
+            return (said(&format!("{why}: nothing kept")), false);
+        }
         if handed.log.alone() && handed.empty() {
             return (ExitCode::SUCCESS, false);
         }
@@ -207,13 +210,15 @@ impl Hook {
             }
             EndPost::Refused(why) => return self.refused_end(room, &head, open, why, &limit),
             // The post may stand: it is told no second time, and no turn is named kept.
-            EndPost::Unknown if told => {
-                handed.log.unsure(room);
+            EndPost::Unknown(digest) if told => {
+                handed.log.unsure(room, digest.as_deref());
                 let unknown = format!("{POST} not confirmed: read the room before sending again");
                 return (limit.unkept(&unknown, true), false);
             }
             // The deadline had passed before the post: it never left.
-            EndPost::Unknown => return (limit.unkept(&format!("{POST} not sent"), false), false),
+            EndPost::Unknown(_) => {
+                return (limit.unkept(&format!("{POST} not sent"), false), false);
+            }
         };
         // An open turn of another session is left as it is; the end says so by its own session's
         // name. With no open turn at all the end is a turn of its own, as ever, and says nothing.

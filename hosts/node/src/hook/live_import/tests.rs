@@ -235,3 +235,65 @@ fn the_project_is_the_places_own() {
         assert_eq!(project_of(none), None);
     }
 }
+
+/// Carried session logs validate piece metadata, deferred markers, and base64 strictly (fail closed).
+#[test]
+fn carried_session_log_validates_pieces_and_rejects_malformed() {
+    use base64::Engine;
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s.as_bytes());
+    let of = |v: Value| SessionLog::of(v.as_object().unwrap());
+
+    // Valid piece, deferred marker, empty mark-only array, and null (codex no-log).
+    let piece = of(json!({
+        "session_id": "s-1",
+        "session_log": [{
+            "name": "s-1.jsonl",
+            "base64": b64("hello"),
+            "snapshot": "abcdef0123456789",
+            "offset": 5,
+            "total": 10,
+            "head": b64("first"),
+            "helper": false
+        }]
+    }));
+    assert!(!piece.invalid() && piece.alone() && piece.carried().is_none());
+
+    let deferred = of(json!({
+        "hook_event_name": "Stop",
+        "session_id": "s-1",
+        "session_log": {"deferred": true}
+    }));
+    assert!(!deferred.invalid() && !deferred.alone());
+
+    let start_mark = of(json!({"session_id": "s-1", "session_log": []}));
+    assert!(!start_mark.invalid() && start_mark.alone());
+
+    let codex_null = of(json!({"session_id": "s-1", "session_log": null}));
+    assert!(!codex_null.invalid() && !codex_null.alone());
+
+    // Malformed payloads MUST set invalid().
+    for bad in [
+        json!({"session_id": "s-1", "session_log": [{"name": "s-1.jsonl", "base64": "!!!not-b64!!!"}]}),
+        json!({"session_id": "s-1", "session_log": [{"name": "", "base64": b64("x")}]}),
+        json!({"session_id": "s-1", "session_log": [{"name": "s.jsonl", "base64": b64("x"), "offset": 0}]}),
+        json!({"session_id": "s-1", "session_log": [{"name": "s.jsonl", "base64": b64("xx"), "snapshot": "abc", "offset": 9, "total": 10}]}),
+        json!({"session_id": "s-1", "session_log": [{"name": "s.jsonl", "base64": "", "snapshot": "abc", "offset": 0, "total": 10}]}),
+        json!({"session_id": "s-1", "session_log": [{"name": "s.jsonl", "base64": b64("x"), "snapshot": "bad space", "offset": 0, "total": 10}]}),
+        json!({"session_id": "s-1", "session_log": {"deferred": false}}),
+        json!({"session_id": "s-1", "session_log": 42}),
+    ] {
+        assert!(of(bad.clone()).invalid(), "expected invalid: {bad}");
+    }
+}
+
+/// Turn digests match concatenated parts byte-for-byte regardless of how Talk splits messages.
+#[test]
+fn turn_digest_matches_concatenated_parts() {
+    let parts = vec![
+        "[oneiron.exchange/1]\nexternal text 3:ask".to_string(),
+        "\nlead text 4:said\nend 15:\nseat end: c / m".to_string(),
+    ];
+    let joined = parts.concat();
+    assert_eq!(turn_digest(&parts), turn_digest_str(&joined));
+    assert_ne!(turn_digest(&parts), turn_digest_str(&format!("{joined}!")));
+}

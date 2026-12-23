@@ -671,6 +671,10 @@ pub(super) fn closing_sessionless_marks<'a>(
 /// `Handed::event`.
 pub(super) fn handed_from_event(event: serde_json::Map<String, Value>) -> Handed {
     if let Some(reason) = failure_event_reason(&event) {
+        let log = SessionLog::of(&event);
+        if log.invalid() {
+            return Handed::rejected("the carried session log is incomplete or malformed");
+        }
         let explicit = json_str(&event, &["unread"]).map(|why| one_line(why, 600));
         let asked = ["asked", "prompt"]
             .iter()
@@ -681,7 +685,7 @@ pub(super) fn handed_from_event(event: serde_json::Map<String, Value>) -> Handed
             asked,
             session: session_of(&event),
             unread: explicit.or(Some(reason)),
-            log: SessionLog::of(&event),
+            log,
             ..Handed::default()
         };
     }

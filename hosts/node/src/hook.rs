@@ -199,7 +199,7 @@ mod standing;
 pub mod start_blocks;
 pub mod stream;
 pub use late_end::{END_NOT_KEPT, NOT_KEPT_IN_TIME};
-pub use live_import::{LOG_KEPT, SESSION_LOGS, TRANSCRIPT};
+pub use live_import::{LOG_KEPT, LOG_NEXT, SESSION_LOGS, TRANSCRIPT};
 pub use resumed::INTERRUPTED_TURNS;
 
 use crate::code_mode_guide;
@@ -1107,7 +1107,13 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     let env_session = || std::env::var(SESSION_VAR).ok();
     if event == "compact" {
         let id = session
-            .or_else(|| session_of_input(&stdin()))
+            .or_else(|| {
+                let raw = read_stdin().ok()?;
+                match unframe(&raw) {
+                    Unframed::Carried(body) | Unframed::Raw(body) => session_of_input(body),
+                    Unframed::Damaged(_) => None,
+                }
+            })
             .or_else(env_session);
         standing::epoch(folder.as_deref(), id.as_deref(), true);
         return ExitCode::SUCCESS;
@@ -1155,7 +1161,14 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     match event {
         "start" => {
             view::open(std::env::var(REPLY_VIEW_VAR).ok().as_deref());
-            let input = query.is_none().then(stdin).unwrap_or_default();
+            let input = if query.is_none() {
+                match start_stdin() {
+                    Ok(input) => input,
+                    Err(why) => return said(&format!("{why}: nothing read")),
+                }
+            } else {
+                String::new()
+            };
             let words = query.unwrap_or_else(|| words_of_input(&input));
             let id = session
                 .or_else(|| session_of_input(&input))
@@ -1175,7 +1188,14 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             started
         }
         "end" => {
-            let mut handed = Handed::of(&stdin());
+            let raw = match read_stdin() {
+                Ok(raw) => raw,
+                Err(why) => return said(&format!("{why}: nothing kept")),
+            };
+            let mut handed = Handed::of(&raw);
+            if let Some(why) = handed.rejected {
+                return said(&format!("{why}: nothing kept"));
+            }
             let id = session
                 .or_else(|| handed.session.clone())
                 .or_else(env_session);
@@ -2510,7 +2530,11 @@ fn session_named(session: Option<String>) -> Option<String> {
 
 /// The harness's session in a hook's JSON (Claude Code's `session_id`, Antigravity's `conversationId`), if any.
 fn session_of_input(text: &str) -> Option<String> {
-    match serde_json::from_str::<Value>(text.trim()) {
+    let body = match unframe(text) {
+        Unframed::Carried(body) | Unframed::Raw(body) => body.trim(),
+        Unframed::Damaged(_) => return None,
+    };
+    match serde_json::from_str::<Value>(body) {
         Ok(Value::Object(o)) => session_of(&o),
         _ => None,
     }
@@ -2752,21 +2776,115 @@ fn said(line: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn stdin() -> String {
-    let mut text = String::new();
-    let _ = std::io::stdin().read_to_string(&mut text);
-    text
+const CARRIED_FRAME_HEAD: &str = "[oneiron.carried/1 ";
+const CARRIED_FRAME_TAIL: &[u8] = b"\n[/oneiron.carried/1]";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Unframed<'a> {
+    Carried(&'a str),
+    Raw(&'a str),
+    Damaged(&'static str),
+}
+
+/// Unwraps a length- and SHA-256-framed carried event (`tools/m2/session_event.py`).
+/// Anything that begins as a carried envelope (even a truncated prefix of its header) is
+/// verified whole or refused fail-closed, never passed through as plain text.
+fn unframe(input: &str) -> Unframed<'_> {
+    const DAMAGED: &str = "the carried event is incomplete or damaged";
+    if let Some(after_head) = input.strip_prefix(CARRIED_FRAME_HEAD) {
+        let Some((meta, rest)) = after_head.split_once('\n') else {
+            return Unframed::Damaged(DAMAGED);
+        };
+        let Some(meta) = meta.strip_suffix(']') else {
+            return Unframed::Damaged(DAMAGED);
+        };
+        let Some((len_str, sha_hex)) = meta.split_once(' ') else {
+            return Unframed::Damaged(DAMAGED);
+        };
+        if len_str.is_empty()
+            || !len_str.bytes().all(|b| b.is_ascii_digit())
+            || sha_hex.len() != 64
+            || !sha_hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            return Unframed::Damaged(DAMAGED);
+        }
+        let Ok(len) = len_str.parse::<usize>() else {
+            return Unframed::Damaged(DAMAGED);
+        };
+        let rest_bytes = rest.as_bytes();
+        if rest_bytes.len() < len {
+            return Unframed::Damaged(DAMAGED);
+        }
+        let (body_bytes, tail_bytes) = rest_bytes.split_at(len);
+        let tail_ok = tail_bytes == CARRIED_FRAME_TAIL
+            || tail_bytes
+                .strip_prefix(CARRIED_FRAME_TAIL)
+                .is_some_and(|after| after == b"\n");
+        if !tail_ok {
+            return Unframed::Damaged(DAMAGED);
+        }
+        let Ok(body) = std::str::from_utf8(body_bytes) else {
+            return Unframed::Damaged(DAMAGED);
+        };
+        let actual = core_base::hex::encode(
+            ring::digest::digest(&ring::digest::SHA256, body_bytes).as_ref(),
+        );
+        if actual != sha_hex {
+            return Unframed::Damaged(DAMAGED);
+        }
+        return Unframed::Carried(body);
+    }
+    let trimmed = input.trim_start();
+    if trimmed.starts_with("[oneiron.carried")
+        || (!trimmed.is_empty() && CARRIED_FRAME_HEAD.starts_with(trimmed))
+    {
+        return Unframed::Damaged(DAMAGED);
+    }
+    Unframed::Raw(input)
+}
+
+fn read_stdin() -> Result<String, &'static str> {
+    let mut bytes = Vec::new();
+    if std::io::stdin().read_to_end(&mut bytes).is_err() {
+        return Err("the hook's input was cut before its end");
+    }
+    String::from_utf8(bytes).map_err(|_| "the hook's input was cut or is not valid UTF-8")
+}
+
+fn start_stdin() -> Result<String, &'static str> {
+    let raw = read_stdin()?;
+    match unframe(&raw) {
+        Unframed::Carried(body) => match serde_json::from_str::<Value>(body) {
+            Ok(Value::Object(_)) => Ok(body.to_owned()),
+            _ => Err("the carried event is not a valid JSON object"),
+        },
+        Unframed::Raw(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.starts_with('{') && serde_json::from_str::<Value>(trimmed).is_err() {
+                return Err("the hook's JSON event is incomplete or malformed");
+            }
+            Ok(raw.to_owned())
+        }
+        Unframed::Damaged(why) => Err(why),
+    }
 }
 
 /// The words of a start's input: a hook's JSON gives its `prompt` (or `query`); a JSON with neither (a
 /// `SessionStart`) gives none; anything else is the words.
 fn words_of_input(text: &str) -> String {
-    match serde_json::from_str::<Value>(text.trim()) {
+    let body = match unframe(text) {
+        Unframed::Carried(body) | Unframed::Raw(body) => body.trim(),
+        Unframed::Damaged(_) => return String::new(),
+    };
+    match serde_json::from_str::<Value>(body) {
         Ok(Value::Object(o)) => ["prompt", "query", "words"]
             .iter()
             .find_map(|k| o.get(*k).and_then(Value::as_str))
             .unwrap_or("")
             .to_string(),
+        _ if body.starts_with('{') => String::new(),
         _ => text.to_string(),
     }
 }
@@ -6198,29 +6316,53 @@ struct Handed {
     unread: Option<String>,
     /// The log of the whole session, whatever of its last exchange stands above.
     log: live_import::SessionLog,
+    /// Fail-closed reason when the hook received a cut/damaged carried envelope, truncated JSON,
+    /// or malformed carried payload: posts ZERO turns and leaks ZERO bytes.
+    rejected: Option<&'static str>,
 }
 
 impl Handed {
+    pub(super) fn rejected(why: &'static str) -> Self {
+        Self {
+            rejected: Some(why),
+            ..Self::default()
+        }
+    }
+
     /// Claude Code's `Stop` JSON gives what was last asked and what was said after it (from its transcript, or its
     /// `last_assistant_message`); a JSON with `asked` and `said` (or `prompt` and `response`) gives those; plain text
     /// of a company's loop, `asked: ...` then a line `done and said: ...`, gives those; anything else is the turn as
-    /// it is.
+    /// it is. A truncated or damaged carried envelope or JSON event is refused fail-closed, never posted as plain text.
     fn of(input: &str) -> Handed {
-        let plain = input.trim();
-        if let Ok(Value::Object(event)) = serde_json::from_str(plain) {
-            return resumed::handed_from_event(event);
+        match unframe(input) {
+            Unframed::Damaged(why) => return Self::rejected(why),
+            Unframed::Carried(body) => {
+                return match serde_json::from_str::<Value>(body) {
+                    Ok(Value::Object(event)) => resumed::handed_from_event(event),
+                    _ => Self::rejected("the carried event is not a valid JSON object"),
+                };
+            }
+            Unframed::Raw(raw) => {
+                let plain = raw.trim();
+                if plain.starts_with('{') {
+                    return match serde_json::from_str::<Value>(plain) {
+                        Ok(Value::Object(event)) => resumed::handed_from_event(event),
+                        _ => Self::rejected("the hook's JSON event is incomplete or malformed"),
+                    };
+                }
+                let mut end = Self::default();
+                if let Some((asked, said)) = plain
+                    .strip_prefix(ASKED.trim_end())
+                    .and_then(|s| s.split_once(&format!("\n{}", DONE.trim_end())))
+                {
+                    end.asked = Some(asked.trim().to_owned());
+                    end.work.text(said.trim());
+                } else {
+                    end.plain = plain.to_owned();
+                }
+                end
+            }
         }
-        let mut end = Self::default();
-        if let Some((asked, said)) = plain
-            .strip_prefix(ASKED.trim_end())
-            .and_then(|s| s.split_once(&format!("\n{}", DONE.trim_end())))
-        {
-            end.asked = Some(asked.trim().to_owned());
-            end.work.text(said.trim());
-        } else {
-            end.plain = plain.to_owned();
-        }
-        end
     }
 
     /// The readable fallback for a plain turn or unread transcript. UNREAD comes first
@@ -7319,5 +7461,107 @@ mod tests {
             start_shown_from_setting(Some(&json!({"value": "Absent"}))),
             None
         );
+    }
+
+    fn carried_frame(body: &str) -> String {
+        let sha = core_base::hex::encode(
+            ring::digest::digest(&ring::digest::SHA256, body.as_bytes()).as_ref(),
+        );
+        format!(
+            "{CARRIED_FRAME_HEAD}{} {sha}]\n{body}\n[/oneiron.carried/1]\n",
+            body.len()
+        )
+    }
+
+    #[test]
+    fn carried_frame_and_truncated_json_fail_closed() {
+        let payload = json!({
+            "session_id": "s-1",
+            "session_log": [{"name": "s-1.jsonl", "base64": "eyJ0eXBlIjoidXNlciJ9"}]
+        })
+        .to_string();
+        let framed = carried_frame(&payload);
+        assert_eq!(unframe(&framed), Unframed::Carried(payload.as_str()));
+        let intact = Handed::of(&framed);
+        assert!(intact.rejected.is_none() && intact.log.alone() && intact.empty());
+
+        // Every strict prefix of a framed carried event up to the closing bracket is refused fail-closed.
+        let end_bracket = framed.len() - 1;
+        for cut in 1..end_bracket {
+            if !framed.is_char_boundary(cut) {
+                continue;
+            }
+            let prefix = &framed[..cut];
+            assert!(matches!(unframe(prefix), Unframed::Damaged(_)), "cut={cut}");
+            let handed = Handed::of(prefix);
+            assert!(
+                handed.rejected.is_some() && handed.empty() && handed.whole().is_empty(),
+                "cut={cut}"
+            );
+        }
+
+        // Corrupted digest or trailing bytes after the closing marker are refused fail-closed.
+        let bad_sha = framed.replacen(" ", " ", 1);
+        let mut flipped = framed.clone();
+        let at = flipped.find("]\n").unwrap() - 1;
+        let replacement = if &flipped[at..at + 1] == "0" {
+            "1"
+        } else {
+            "0"
+        };
+        flipped.replace_range(at..at + 1, replacement);
+        assert!(Handed::of(&flipped).rejected.is_some(), "{bad_sha}");
+        assert!(Handed::of(&format!("{framed}extra")).rejected.is_some());
+
+        // Every strict non-empty prefix of an unframed JSON event is refused fail-closed, never plain text.
+        for cut in 1..payload.len() {
+            if !payload.is_char_boundary(cut) {
+                continue;
+            }
+            let prefix = &payload[..cut];
+            let handed = Handed::of(prefix);
+            assert!(
+                handed.rejected.is_some() && handed.empty() && handed.whole().is_empty(),
+                "unframed cut={cut}"
+            );
+            assert!(words_of_input(prefix).is_empty(), "words cut={cut}");
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn any_cut_of_any_framed_or_json_carried_event_fails_closed(
+            session in "[a-zA-Z0-9_-]{1,32}",
+            secret in "[a-zA-Z0-9_+/= -]{1,128}",
+            cut_frac in 0_usize..1000,
+        ) {
+            use base64::Engine;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(secret.as_bytes());
+            let body = json!({
+                "session_id": session,
+                "session_log": [{"name": "s.jsonl", "base64": b64}]
+            }).to_string();
+            let framed = carried_frame(&body);
+            // Cut strictly before the closing `]` of `[/oneiron.carried/1]`.
+            let max_cut = framed.len() - 2;
+            let mut cut = 1 + (cut_frac % max_cut);
+            while !framed.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let h = Handed::of(&framed[..cut]);
+            proptest::prop_assert!(h.rejected.is_some());
+            proptest::prop_assert!(h.empty());
+            proptest::prop_assert!(h.whole().is_empty());
+
+            // Same for an unframed JSON cut.
+            let mut jcut = 1 + (cut_frac % (body.len() - 1));
+            while !body.is_char_boundary(jcut) {
+                jcut -= 1;
+            }
+            let jh = Handed::of(&body[..jcut]);
+            proptest::prop_assert!(jh.rejected.is_some());
+            proptest::prop_assert!(jh.empty());
+            proptest::prop_assert!(jh.whole().is_empty());
+        }
     }
 }

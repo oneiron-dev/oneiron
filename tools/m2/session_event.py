@@ -4,17 +4,25 @@ usage: python3 -I -c TEXT RUN... start|end|compact < the hook's event   (RUN: th
 
 TEXT is this file after these lines; the kits carry it whole in their far hook lines (kits/claude/install.py,
 tools/m2/attach.sh), so no checkout is needed when a hook runs. An end hands over every byte of the session's log, and of
-those of its helpers' logs that changed, as `session_log` on the hook's standard input: no path of this machine, and
-nothing of the log in the words of a command. A start marks here where its session's log lies. When the vault's recall is
-given, it hands over by the same line, with `end`, the logs of sessions whose harness is gone, or has left them inside a
-turn for this one, until the vault says that it keeps them (`session log kept: `, hosts/node/src/hook/live_import.rs). A
-mark says where a log lies and which hooks it is for, and holds no word of it. An event that names no log goes on as it
-came.
+those of its helpers' logs that changed, as `session_log` on the hook's standard input inside an explicit length- and
+SHA-256-framed envelope (`[oneiron.carried/1 ...]`), so a cut or dropped transfer never leaks into the room: no path of
+this machine, and nothing of the log in the words of a command. A log longer than one piece goes in resumable pieces
+whose progress is saved after every vault acknowledgment (`session log next: `), so an interrupted transfer resumes where
+it left off instead of restarting from byte 0. A start marks here where its session's log lies. When the vault's recall
+is given, it hands over by the same line, with `end`, the logs of sessions whose harness is gone, or has left them inside
+a turn for this one, until the vault says that it keeps them (`session log kept: `, hosts/node/src/hook/live_import.rs).
+A mark says where a log lies, which hooks it is for and how many bytes of a version the vault has taken, and holds no
+word of the log. An event that names no log goes on as it came.
 """
 import base64, hashlib, json, os, shlex, subprocess, sys, time
 from pathlib import Path
 
 KEPT = b"session log kept: "
+NEXT = b"session log next: "
+FRAME_HEAD = b"[oneiron.carried/1 "
+FRAME_TAIL = b"\n[/oneiron.carried/1]\n"
+PIECE = 512 * 1024  # bytes per carried piece: bounded per ssh call, resumable across starts
+HEAD_LIMIT = 64 * 1024  # first-line cap carried with offset > 0 so identity matches piece 0
 IDS = ("session_id", "conversationId", "session", "rootConversationId")
 PATHS = ("session_log", "transcript_path", "transcriptPath")
 SAID = ("said", "response", "last_assistant_message", "exchange_parts", "unread")
@@ -75,7 +83,8 @@ def left(mark, start):
     has one session at a time, and tells no hook that a turn was interrupted."""
     then, runs = mark["harness"], start["harness"]
     same = then and runs and then[0] == runs[0] and abs(then[1] - runs[1]) <= 2
-    return same and mark["open"] and mark["session"] != start["session"] and "conversationId" not in mark["ids"]
+    owed = mark.get("owed", mark["open"]) or bool(mark.get("progress"))
+    return same and owed and mark["session"] != start["session"] and "conversationId" not in mark["ids"]
 
 
 def place_of_marks():
@@ -118,6 +127,12 @@ def keep(mark):
         note("where the log of session %s lies is not marked: %s" % (mark["session"], e))
 
 
+def keep_if_same(mark):
+    marked = read(file_of(mark["session"]))
+    if not marked or marked["at"] == mark["at"]:
+        keep(mark)
+
+
 def logs(mark):
     """The log of the session where it lies now, then those of its helpers: each with the end of its path, which says
     whose it is."""
@@ -141,20 +156,250 @@ def changed(mark, found):
     return [(path, name) for path, name in found if mark["sent"].get(name) != stamp(path)]
 
 
-def hand(mark, event, line, within=None):
-    """Runs the hook with the logs in its event: how it ended, what it printed, and whether the vault keeps them now."""
-    own, *helpers = logs(mark)
+def frame(payload):
+    """Frames a carried JSON event with exact byte length, SHA-256 and end marker."""
+    body = json.dumps(payload).encode()
+    digest = hashlib.sha256(body).hexdigest().encode()
+    return FRAME_HEAD + str(len(body)).encode() + b" " + digest + b"]\n" + body + FRAME_TAIL
+
+
+def run_framed(payload, line, within=None):
+    done = subprocess.run(line, input=frame(payload), stdout=subprocess.PIPE, timeout=within)
+    said, kept, nxt = [], False, None
+    for out in done.stdout.splitlines(True):
+        if out.startswith(KEPT):
+            kept = True
+        elif out.startswith(NEXT):
+            parts = out[len(NEXT):].strip().split()
+            if len(parts) == 2 and parts[0].isdigit():
+                nxt = (int(parts[0]), parts[1].decode("ascii", "replace"))
+        else:
+            said.append(out)
+    return done.returncode, b"".join(said), kept, nxt
+
+
+def session_id_line(line):
+    if len(line) <= HEAD_LIMIT:
+        return line
+    try:
+        entry = json.loads(line)
+        sid = entry.get("sessionId") if isinstance(entry, dict) else None
+        if isinstance(sid, str) and sid:
+            return json.dumps({"sessionId": sid}).encode()
+    except ValueError:
+        pass
+    return line[:HEAD_LIMIT]
+
+
+def head_of(data):
+    """First non-empty line (and first sessionId line if different), capped so identity matches piece 0."""
+    first, found = b"", b""
+    for line in data.splitlines():
+        if not line.strip():
+            continue
+        if not first:
+            first = line[:HEAD_LIMIT]
+            if b'"sessionId"' in line:
+                if len(line) > HEAD_LIMIT:
+                    found = session_id_line(line)
+                break
+        elif b'"sessionId"' in line:
+            found = session_id_line(line)
+            break
+    return (first + b"\n" + found) if found else first
+
+
+def exchange_tail(data):
+    """Lines from the last user prompt onward, so a long log's Stop keeps the room turn before piecewise upload."""
+    lines = [line for line in data.splitlines(True) if line.strip()]
+    start = 0
+    for i, raw in enumerate(lines):
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            return raw
+        if not isinstance(entry, dict):
+            return raw
+        if entry.get("isMeta") is True:
+            continue
+        msg = entry.get("message")
+        if not isinstance(msg, dict) or entry.get("type") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                continue
+            if any(
+                isinstance(b, dict)
+                and (
+                    (b.get("type") == "text" and (isinstance(b.get("text"), str) or isinstance(b.get("content"), str)))
+                    or b.get("type") in ("image", "image_ref")
+                )
+                for b in content
+            ):
+                start = i
+        elif isinstance(content, str):
+            start = i
+    return b"".join(lines[start:])
+
+
+def send_file_bytes(mark, st, data, name, helper, line, deadline=None):
+    """Hands one file's bytes over (in resumable pieces when > PIECE), saving progress after every ack."""
+    total = len(data)
+    progress = mark.get("progress")
+    if not isinstance(progress, dict):
+        progress = {}
+        mark["progress"] = progress
+    if total <= PIECE:
+        entry = {"name": name, "base64": base64.b64encode(data).decode()}
+        if helper:
+            entry["helper"] = True
+        left = None if deadline is None else max(0.001, deadline - time.monotonic())
+        _, _, kept, _ = run_framed(dict(mark["ids"], session_log=[entry]), line, left)
+        if kept:
+            mark["sent"][name] = st
+            progress.pop(name, None)
+            mark["tries"] = 0
+            keep_if_same(mark)
+        return kept
+
+    snapshot = hashlib.sha256(data).hexdigest()
+    saved = progress.get(name)
+    if (
+        isinstance(saved, dict)
+        and saved.get("snapshot") == snapshot
+        and saved.get("total") == total
+        and isinstance(saved.get("offset"), int)
+        and 0 <= saved["offset"] < total
+    ):
+        offset = saved["offset"]
+    else:
+        offset = 0
+        progress[name] = {"snapshot": snapshot, "total": total, "offset": 0}
+
+    head_b64, rewinds = None, 0
+    while offset < total:
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0:
+            return False
+        chunk = data[offset : min(total, offset + PIECE)]
+        entry = {
+            "name": name,
+            "base64": base64.b64encode(chunk).decode(),
+            "snapshot": snapshot,
+            "offset": offset,
+            "total": total,
+        }
+        if offset > 0:
+            if head_b64 is None:
+                head_b64 = base64.b64encode(head_of(data)).decode()
+            entry["head"] = head_b64
+        if helper:
+            entry["helper"] = True
+        _, _, kept, nxt = run_framed(dict(mark["ids"], session_log=[entry]), line, left)
+        if kept:
+            mark["sent"][name] = st
+            progress.pop(name, None)
+            mark["tries"] = 0
+            keep_if_same(mark)
+            return True
+        if nxt and nxt[1] == snapshot:
+            new_offset = nxt[0]
+            if offset < new_offset < total:
+                offset = new_offset
+                progress[name] = {"snapshot": snapshot, "total": total, "offset": offset}
+                mark["tries"] = 0
+                keep_if_same(mark)
+                continue
+            if new_offset < offset and rewinds < 8:
+                rewinds += 1
+                offset = new_offset
+                progress[name] = {"snapshot": snapshot, "total": total, "offset": offset}
+                keep_if_same(mark)
+                continue
+        return False
+    return False
+
+
+def send_file(mark, path, name, helper, line, deadline=None):
+    st = stamp(path)  # before the bytes: what is written since shows
+    return send_file_bytes(mark, st, path.read_bytes(), name, helper, line, deadline)
+
+
+def hand_whole(mark, event, files_to_send, line, within=None):
+    """Fast single-call framed hand-over when all files fit inside one piece."""
     files, sent = [], {}
-    for path, name in [own] + changed(mark, helpers):
+    for path, name in files_to_send:
         sent[name] = stamp(path)  # before the bytes: what is written since shows
         files.append({"name": name, "base64": base64.b64encode(path.read_bytes()).decode()})
-    event = json.dumps(dict(event, session_log=files)).encode()
-    done = subprocess.run(line, input=event, stdout=subprocess.PIPE, timeout=within)
-    lines = done.stdout.splitlines(True)
-    said = [line for line in lines if not line.startswith(KEPT)]
-    if len(said) < len(lines):
-        mark.update(sent=dict(mark["sent"], **sent), open=False, tries=0)
-    return done.returncode, b"".join(said), len(said) < len(lines)
+    code, said, kept, _ = run_framed(dict(event, session_log=files), line, within)
+    if kept:
+        progress = mark.get("progress")
+        if isinstance(progress, dict):
+            for name in sent:
+                progress.pop(name, None)
+        mark.update(sent=dict(mark["sent"], **sent), open=False, owed=False, tries=0)
+    return code, said, kept
+
+
+def hand_end(mark, event, line):
+    """Handles `hook end`: one framed call for small logs, or turn-first + resumable pieces for long logs."""
+    own, *helpers = logs(mark)
+    own_path, own_name = own
+    changed_helpers = changed(mark, helpers)
+    own_size = own_path.stat().st_size
+    helpers_size = sum(p.stat().st_size for p, _ in changed_helpers)
+    if own_size + helpers_size <= PIECE:
+        return hand_whole(mark, event, [own] + changed_helpers, line)
+    st_own = stamp(own_path)
+    own_data = own_path.read_bytes()
+    turn_event = dict(event, session_log={"deferred": True})
+    if not any(event.get(k) is not None for k in SAID):
+        turn_event["session_exchange"] = base64.b64encode(exchange_tail(own_data)).decode()
+    code, said, _, _ = run_framed(turn_event, line)
+    keep_if_same(mark)
+    kept = False
+    try:
+        if send_file_bytes(mark, st_own, own_data, own_name, False, line):
+            mark["open"] = False
+            keep_if_same(mark)
+            kept = True
+            for h_path, h_name in changed_helpers:
+                if not send_file(mark, h_path, h_name, True, line):
+                    kept = False
+                    break
+            if kept:
+                mark["owed"] = False
+                keep_if_same(mark)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        note("the log of session %s is not handed over yet: %s" % (mark["session"], type(e).__name__))
+    return code, said, kept
+
+
+def hand_recover(mark, line, deadline):
+    """Hands over owed files for `mark` within `deadline`, resuming long logs piece by piece."""
+    own, *helpers = logs(mark)
+    own_path, own_name = own
+    changed_helpers = changed(mark, helpers)
+    own_needed = mark["open"] or mark["sent"].get(own_name) != stamp(own_path)
+    own_size = own_path.stat().st_size if own_needed else 0
+    helpers_size = sum(p.stat().st_size for p, _ in changed_helpers)
+    if own_needed and own_size + helpers_size <= PIECE:
+        left = max(0.001, deadline - time.monotonic())
+        return hand_whole(mark, mark["ids"], [own] + changed_helpers, line, left)[2]
+    if own_needed:
+        if not send_file(mark, own_path, own_name, False, line, deadline):
+            return False
+        mark["open"] = False
+        keep_if_same(mark)
+    for h_path, h_name in changed_helpers:
+        if deadline - time.monotonic() <= 0:
+            return False
+        if not send_file(mark, h_path, h_name, True, line, deadline):
+            return False
+    mark["owed"] = False
+    keep_if_same(mark)
+    return True
 
 
 def recover(due, own):
@@ -170,9 +415,9 @@ def recover(due, own):
                 if now - mark["at"] > WAITED:
                     file.unlink()
                 continue
-            if mark["open"] or changed(mark, logs(mark)):
+            if mark["open"] or mark.get("owed") or mark.get("progress") or changed(mark, logs(mark)):
                 mark.update(tries=mark["tries"] + 1, tried=now)
-                kept = hand(mark, mark["ids"], run[:-1] + ["end"], left)[2]
+                kept = hand_recover(mark, run[:-1] + ["end"], until)
             elif mark["session"] != own:
                 file.unlink()
                 continue
@@ -183,7 +428,7 @@ def recover(due, own):
             if kept and mark["session"] != own:
                 file.unlink()
             else:
-                keep(dict(mark, open=True))
+                keep(dict(mark, open=True, owed=True) if mark["session"] == own else mark)
         if not kept:
             return
 
@@ -200,24 +445,36 @@ def main():
     if not log:
         return subprocess.run(run, input=raw).returncode
     table = processes()
-    fresh = {"sent": {}, "tries": 0, "tried": 0}
+    fresh = {"sent": {}, "progress": {}, "tries": 0, "tried": 0, "owed": True}
     mark = dict(old or fresh, session=session, log=os.path.abspath(log), at=now, harness=harness(table), open=True,
-                ids={k: event[k] for k in IDS if k in event})
+                owed=True, ids={k: event[k] for k in IDS if k in event})
     due = [] if verb == "end" else [read(file) for file in folder.glob("*.json")]
-    due = sorted((m for m in due if m and (gone(m, table) or left(m, mark))), key=lambda m: m["at"])
+    due = sorted(
+        (
+            m
+            for m in due
+            if m
+            and (
+                gone(m, table)
+                or left(m, mark)
+                or (m["session"] == session and (m.get("owed", m["open"]) or bool(m.get("progress"))))
+            )
+        ),
+        key=lambda m: m["at"],
+    )
     keep(mark)
     event = {k: v for k, v in event.items() if k not in PATHS}
     if verb == "start":
-        code = subprocess.run(run, input=json.dumps(dict(event, session_log=[])).encode()).returncode
+        code = subprocess.run(run, input=frame(dict(event, session_log=[]))).returncode
         recover([mark if m["session"] == session else m for m in due], session)
         return code
     try:
-        code, said, _ = hand(mark, event, run)
+        code, said, _ = hand_end(mark, event, run)
     except OSError as e:
         if not any(event.get(k) is not None for k in SAID):
             event["unread"] = "the transcript %s could not be read: %s" % (log, e.strerror)
-        return subprocess.run(run, input=json.dumps(event).encode()).returncode
-    keep(mark)
+        return subprocess.run(run, input=frame(event)).returncode
+    keep_if_same(mark)
     sys.stdout.buffer.write(said)
     return code
 

@@ -167,6 +167,30 @@ impl Work {
 
 impl Handed {
     pub(super) fn event(o: Map<String, Value>) -> Self {
+        use base64::Engine;
+        let log = SessionLog::of(&o);
+        if log.invalid() {
+            return Self::rejected("the carried session log is incomplete or malformed");
+        }
+        let session_exchange = match o.get("session_exchange") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(encoded)) => {
+                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+                    return Self::rejected(
+                        "the carried session exchange is incomplete or malformed",
+                    );
+                };
+                let Ok(text) = String::from_utf8(bytes) else {
+                    return Self::rejected(
+                        "the carried session exchange is incomplete or malformed",
+                    );
+                };
+                Some(text)
+            }
+            Some(_) => {
+                return Self::rejected("the carried session exchange is incomplete or malformed");
+            }
+        };
         let field = |key: &str| o.get(key).and_then(Value::as_str);
         let mut end = Self {
             session: session_of(&o),
@@ -176,7 +200,7 @@ impl Handed {
             unread: field("unread")
                 .map(|why| one_line(why, 600))
                 .filter(|why| !why.is_empty()),
-            log: SessionLog::of(&o),
+            log,
             ..Self::default()
         };
         let said = field("said")
@@ -192,11 +216,12 @@ impl Handed {
             for part in parts {
                 end.work.block(part);
             }
-        } else if said.is_none()
-            && !end.log.alone()
-            && let Some(log) = end.log.carried()
-        {
-            end.lines(&log);
+        } else if said.is_none() && !end.log.alone() {
+            if let Some(exchange) = session_exchange {
+                end.lines(&exchange);
+            } else if let Some(log) = end.log.carried() {
+                end.lines(&log);
+            }
         }
         // The adapter also supplies a joined summary, empty for tool-only work.
         if let Some(s) = said

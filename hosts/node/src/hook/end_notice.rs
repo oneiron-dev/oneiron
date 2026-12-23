@@ -7,7 +7,7 @@
 //! came may stand: it is no refusal, and it is not told again.
 use super::{
     Handed, Hook, NOT_KEPT_WHOLE, POST, RACED, UNREAD, current_seat, late_end::EndLimit,
-    parts_args, said, text_of, whole_text,
+    live_import, parts_args, said, text_of, whole_text,
 };
 use crate::door::PATH_SILENT;
 use serde_json::Value;
@@ -43,15 +43,16 @@ pub(super) enum EndPost {
     Kept(String),
     /// Refused, with a safe diagnostic: nothing of the post is kept.
     Refused(&'static str),
-    /// No answer, or one that is neither: the post may or may not stand.
-    Unknown,
+    /// No answer, or one that is neither: the post may or may not stand. Carries the content-free
+    /// digest of a separate turn's exact text so recovery can link it even without `transcript:`.
+    Unknown(Option<String>),
 }
 
 impl EndPost {
     /// The outcome of a post, from the door's answer as it came (an error: no answer came).
     pub(super) fn from_raw(answer: Result<Value, String>) -> EndPost {
         let Ok(answer) = answer else {
-            return EndPost::Unknown;
+            return EndPost::Unknown(None);
         };
         if let Some(word) = refusal_word(&answer) {
             // Keep only known codes, never free text from an error about the refused work.
@@ -65,11 +66,11 @@ impl EndPost {
         }
         let done = &answer["result"];
         if answer.get("error").is_some() || done["answer"] != "done" {
-            return EndPost::Unknown;
+            return EndPost::Unknown(None);
         }
         match done["output"]["turn"].as_str() {
             Some(turn) if !turn.is_empty() => EndPost::Kept(turn.to_owned()),
-            _ => EndPost::Unknown,
+            _ => EndPost::Unknown(None),
         }
     }
 }
@@ -111,14 +112,20 @@ impl Hook {
         // A turn of its own goes after the head; when another's turn landed since it was read,
         // after the head then.
         let parts = handed.recording(None, wrote, &seat);
-        if room_refused {
+        let digest = live_import::turn_digest(&parts);
+        let posted = if room_refused {
             // No head to follow, and a refused read is never told again.
-            return self.post(room, head, &Value::Null, &parts, end);
+            self.post(room, head, &Value::Null, &parts, end)
+        } else {
+            let args = |head: &Value| parts_args(room, head, &Value::Null, &parts, end);
+            let first = self.call_raw(POST, &args(head));
+            let (answer, _) = self.post_after_head_raw(room, first, args);
+            EndPost::from_raw(answer)
+        };
+        match posted {
+            EndPost::Unknown(_) => EndPost::Unknown(Some(digest)),
+            other => other,
         }
-        let args = |head: &Value| parts_args(room, head, &Value::Null, &parts, end);
-        let first = self.call_raw(POST, &args(head));
-        let (answer, _) = self.post_after_head_raw(room, first, args);
-        EndPost::from_raw(answer)
     }
 
     /// The end that keeps nothing, `why` a fixed diagnostic: [`NOT_KEPT_WHOLE`] alone
@@ -146,7 +153,7 @@ impl Hook {
         let marked = match &posted {
             EndPost::Kept(_) => "its end is marked not kept for the next start",
             EndPost::Refused(_) => "the line that marks its end not kept is refused too",
-            EndPost::Unknown => "the line that marks its end not kept is not confirmed",
+            EndPost::Unknown(_) => "the line that marks its end not kept is not confirmed",
         };
         let turn = text_of(&open["turn"]);
         let line = format!("{NOT_KEPT_WHOLE}: {why}; turn {turn} in room {room}: {marked}");

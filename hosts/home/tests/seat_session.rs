@@ -1400,3 +1400,350 @@ fn every_kit_hands_its_own_harness_log_over() {
     ];
     at_one_vault(&scenarios);
 }
+
+/// A cut or damaged far hand-over (truncated unframed carried JSON, truncated framed envelope,
+/// bad digest, or malformed carried base64) MUST fail closed: ZERO turns posted in the room and
+/// ZERO transcript/base64 bytes leaked.
+#[test]
+fn a_cut_far_hand_over_posts_nothing_in_the_room() {
+    at_one_vault(&[|vault, key| {
+        let seat = vault.seat("cut-far", Some(key));
+        let private = "private-vault-secret sk-ant-api03-".to_string() + &"Zx9".repeat(31) + "AA";
+        let secret_transcript = exchange(A, "keep this private", &private);
+        // Produce the exact JSON and framed envelope that tools/m2/session_event.py sends.
+        let make = Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                r#"import base64, hashlib, json, sys
+b64 = base64.b64encode(sys.argv[2].encode()).decode()
+item = {'name': sys.argv[1] + '.jsonl', 'base64': b64}
+body = json.dumps({'session_id': sys.argv[1], 'session_log': [item]})
+sha = hashlib.sha256(body.encode()).hexdigest()
+head = f'[oneiron.carried/1 {len(body.encode())} {sha}]'
+nl = chr(10)
+framed = head + nl + body + nl + '[/oneiron.carried/1]' + nl
+print(json.dumps({'b64': b64, 'body': body, 'framed': framed}))"#,
+                A,
+                &secret_transcript,
+            ])
+            .output()
+            .unwrap();
+        assert!(make.status.success(), "{}", text(&make.stderr));
+        let built: Value = serde_json::from_slice(&make.stdout).unwrap();
+        let b64 = built["b64"].as_str().unwrap();
+        let body = built["body"].as_str().unwrap();
+        let framed = built["framed"].as_str().unwrap();
+        let b64_prefix = &b64[..b64.len().min(32)];
+
+        // Cut partway through the base64 field in both unframed JSON and framed envelope.
+        let cut_unframed = body[..body.len() - b64.len() / 2].to_string();
+        let cut_framed = framed[..framed.len() - b64.len() / 2].to_string();
+        let mut bad_sha = framed.to_string();
+        let at = bad_sha.find("]\n").unwrap() - 1;
+        bad_sha.replace_range(
+            at..at + 1,
+            if &bad_sha[at..at + 1] == "0" {
+                "1"
+            } else {
+                "0"
+            },
+        );
+        let bad_b64 = json!({
+            "session_id": A,
+            "session_log": [{"name": format!("{A}.jsonl"), "base64": "!!!not-valid-base64!!!"}]
+        })
+        .to_string();
+
+        for (label, input) in [
+            ("cut_unframed", cut_unframed),
+            ("cut_framed", cut_framed),
+            ("bad_sha", bad_sha),
+            ("bad_b64", bad_b64),
+        ] {
+            let ran = seat.run(&seat.words("end"), &input, &[]);
+            assert!(ran.out.is_empty(), "{label}: unexpected stdout {ran:?}");
+            assert!(
+                !ran.err.is_empty()
+                    && !ran.err.contains(b64_prefix)
+                    && !ran.err.contains("private-vault-secret")
+                    && !ran.err.contains("sk-ant-"),
+                "{label}: stderr leaked or empty: {ran:?}"
+            );
+            assert!(
+                seat.turns().is_empty(),
+                "{label}: cut far hand-over posted a turn in the room: {:?}",
+                seat.turns()
+            );
+            assert_eq!(seat.door.posts(), 0, "{label}: posted to room");
+            assert!(seat.door.sent().is_empty(), "{label}: imported cut bytes");
+        }
+    }]);
+}
+
+/// A long far log delivered across multiple interrupted starts makes forward progress without
+/// restarting at byte 0, posts no leaked turns when ssh is cut mid-transfer, lands byte-for-byte
+/// intact, and links the session to its room turn.
+#[test]
+fn a_long_far_log_makes_progress_across_starts() {
+    at_one_vault(&[|vault, key| {
+        let seat = vault.seat("long-far", Some(key));
+        // Stand-in ssh: honors an optional `$HOME/ssh_budget` call counter. Once exhausted, feeds
+        // a truncated prefix of stdin to the far command (simulating ssh killed mid-transfer at
+        // timeout) and exits non-zero.
+        let ssh_bin = seat.home.join("ssh");
+        let stand_in = r#"#!/usr/bin/python3 -I
+import json, os, subprocess, sys
+host = sys.argv.index("vault-host")
+event = sys.stdin.read()
+home = os.environ["HOME"]
+with open(os.path.join(home, "crossed"), "a") as crossed:
+    crossed.write(json.dumps([sys.argv, event[:200]]) + "\n")
+far = {"HOME": "/", "PATH": "/usr/bin:/bin", "SSH_CONNECTION": "10.0.0.7 5 10.0.0.1 22"}
+cmd = ["sh", "-c", " ".join(sys.argv[host + 1:])]
+budget_file = os.path.join(home, "ssh_budget")
+cut = False
+if os.path.exists(budget_file):
+    left = int(open(budget_file).read().strip())
+    if left <= 0:
+        cut = True
+    else:
+        open(budget_file, "w").write(str(left - 1))
+if cut:
+    half = max(1, len(event) // 2)
+    subprocess.run(cmd, input=event[:half], env=far, text=True)
+    sys.exit(255)
+sys.exit(subprocess.run(cmd, input=event, env=far, text=True).returncode)
+"#;
+        fs::write(&ssh_bin, stand_in).unwrap();
+        fs::set_permissions(&ssh_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let (carries, ssh) = (adapter("EVENT"), adapter("SSH"));
+        let far = |event: &str, session: &str, prompt: &str, log: &Path| {
+            let bound = |name: &str, value: &str| format!("{name}={value}");
+            let key = seat.folder.as_ref().unwrap().display().to_string();
+            let mut words = [
+                "python3",
+                "-I",
+                "-c",
+                &carries,
+                "python3",
+                "-I",
+                "-c",
+                &ssh,
+                "vault-host",
+            ]
+            .map(String::from)
+            .to_vec();
+            words.extend([
+                bound("ONEIRON_DOOR", &seat.door.at.display().to_string()),
+                bound(AS_VAR, &key),
+                bound(PLACE_VAR, &seat.place),
+                bound(ROOM_VAR, &seat.room),
+                bound("ONEIRON_MODEL", "a seat's model"),
+                ONEIRON.into(),
+                "hook".into(),
+                event.into(),
+            ]);
+            let name = ["UserPromptSubmit", "Stop"][usize::from(event == "end")];
+            let mut input =
+                json!({"hook_event_name": name, "session_id": session, "transcript_path": log});
+            if event == "start" {
+                input["prompt"] = json!(prompt);
+            }
+            seat.run(&words, &input.to_string(), &[])
+        };
+
+        let folder = seat.home.join(".claude/projects/-long-far");
+        fs::create_dir_all(&folder).unwrap();
+        let log_a = folder.join(format!("{A}.jsonl"));
+        let log_b = folder.join(format!("{B}.jsonl"));
+        let log_c = folder.join(format!("{C}.jsonl"));
+
+        // > 3 * 512 KiB (~1.6 MiB): spans 4 pieces (0, 512 KiB, 1 MiB, 1.5 MiB).
+        const PIECE: usize = 512 * 1024;
+        let filler = exchange(A, "fill the sacks", &"barley ".repeat(2_000));
+        let mut whole = filler.repeat((3 * PIECE) / filler.len() + 1);
+        whole.push_str(&exchange(
+            A,
+            "weigh the heavy sacks",
+            "all sixteen hundred kilos weighed",
+        ));
+        assert!(whole.len() > 3 * PIECE, "len={}", whole.len());
+
+        // Start A normally (no budget limit).
+        let ran = far("start", A, "weigh the heavy sacks", &log_a);
+        assert!(ran.err.is_empty(), "{ran:?}");
+        fs::write(&log_a, &whole).unwrap();
+
+        let marks_dir = seat.home.join(".local/state/oneiron/session-logs");
+        let marks_dir = fs::read_dir(marks_dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let mark_of = |session: &str| {
+            fs::read_dir(&marks_dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter_map(|p| {
+                    let v: Value = serde_json::from_slice(&fs::read(&p).ok()?).ok()?;
+                    (v["session"] == session).then_some(v)
+                })
+                .next()
+        };
+
+        // End A: budget 2 allows (1) deferred turn-first Stop and (2) Piece 0; Piece 1 is cut!
+        let budget = seat.home.join("ssh_budget");
+        fs::write(&budget, "2").unwrap();
+        let ran = far("end", A, "", &log_a);
+        let (turn_a, end_a, text_a) = seat.turn("weigh the heavy sacks");
+        assert_eq!(end_a, "Complete");
+        assert!(
+            text_a.contains("all sixteen hundred kilos weighed"),
+            "{text_a}"
+        );
+        assert_eq!(
+            ran.out,
+            format!("kept turn {turn_a} in room {}\n", seat.room)
+        );
+        assert_eq!(
+            seat.turns().len(),
+            1,
+            "cut piece 1 must not post a leaked turn"
+        );
+        let sent_0 = seat.door.sent();
+        assert_eq!(sent_0.len(), 1, "{sent_0:?}");
+        assert_eq!(sent_0[0].offset, Some(0));
+        assert_eq!(sent_0[0].bytes.len(), PIECE);
+        assert_eq!(sent_0[0].total, Some(whole.len()));
+        let mark_a = mark_of(A).expect("mark A persists after partial transfer");
+        let own_name = format!("{A}.jsonl");
+        assert_eq!(mark_a["progress"][&own_name]["offset"], json!(PIECE));
+
+        // Start B (same harness leaves A): budget 2 allows (1) start B and (2) Piece 1; Piece 2 is cut!
+        fs::write(&budget, "2").unwrap();
+        let ran = far("start", B, "sweep the quay", &log_b);
+        assert!(
+            ran.err
+                .contains("the carried event is incomplete or damaged: nothing kept")
+                && !ran.err.contains("barley"),
+            "{ran:?}"
+        );
+        let sent_1 = seat.door.sent();
+        assert_eq!(
+            sent_1.len(),
+            1,
+            "expected only piece 1, not byte 0: {sent_1:?}"
+        );
+        assert_eq!(
+            sent_1[0].offset,
+            Some(PIECE),
+            "must resume at PIECE instead of restarting from byte 0"
+        );
+        assert_eq!(sent_1[0].snapshot, sent_0[0].snapshot);
+        assert_eq!(
+            seat.turns().len(),
+            2,
+            "cut piece 2 must not post a leaked turn"
+        );
+        let mark_a = mark_of(A).expect("mark A persists after second partial transfer");
+        assert_eq!(mark_a["progress"][&own_name]["offset"], json!(2 * PIECE));
+
+        // Start C (unlimited): resumes at Piece 2 -> Piece 3 (final), lands intact and binds turn_a!
+        fs::remove_file(&budget).unwrap();
+        let ran = far("start", C, "lock the shed", &log_c);
+        assert!(
+            ran.err.is_empty()
+                && !ran.out.contains("session log kept")
+                && !ran.out.contains("session log next"),
+            "{ran:?}"
+        );
+        let sent_2 = seat.door.sent();
+        let offsets: Vec<_> = sent_2.iter().map(|s| s.offset).collect();
+        assert_eq!(
+            offsets,
+            vec![Some(2 * PIECE), Some(3 * PIECE)],
+            "must resume from 2*PIECE and finish without restarting from byte 0"
+        );
+        assert!(sent_2.iter().all(|s| s.snapshot == sent_0[0].snapshot));
+        let kept = seat.door.kept("claude-code", A);
+        assert!(
+            kept.bytes == whole.as_bytes(),
+            "reassembled far log differs from original"
+        );
+        assert_eq!(kept.links, [(seat.room.clone(), turn_a)]);
+        assert!(
+            mark_of(A).is_none(),
+            "completed far mark A should be removed"
+        );
+        assert_eq!(
+            seat.turns().len(),
+            3,
+            "only A, B, and C turns should exist in the room"
+        );
+
+        let crossed = fs::read_to_string(seat.home.join("crossed")).unwrap();
+        let here = seat.home.join(".claude").display().to_string();
+        for line in crossed.lines() {
+            assert!(!line.contains(&here), "local path crossed: {line}");
+            let (words, head): (Vec<String>, String) = serde_json::from_str(line).unwrap();
+            assert!(!words.concat().contains("barley"), "{words:?}");
+            assert!(
+                head.starts_with("[oneiron.carried/1 "),
+                "every far crossing must be framed: {head:?}"
+            );
+        }
+    }]);
+}
+
+/// When BOTH initial `import.session` AND `talk.turn.post` go unanswered (with no open turn, so
+/// the posted turn has no `transcript:` line), recovery on the next start still finds the posted
+/// turn, links session <-> turn, and posts no duplicate turn.
+#[test]
+fn an_unheard_import_and_post_still_links_session_and_turn() {
+    at_one_vault(&[|vault, key| {
+        let seat = vault.seat("unheard-both", Some(key));
+        let log = seat.log(A);
+        fs::write(&log, exchange(A, "cross the ford", "crossed dry")).unwrap();
+
+        // Both import.session and talk.turn.post go unanswered, with no prior open turn.
+        seat.door.does(Import::Silent);
+        seat.door.post_unheard.store(true, Ordering::SeqCst);
+        let ran = seat.stop_in_vain(A, &log);
+        assert!(
+            ran.out.is_empty() && ran.err.contains("not kept in time"),
+            "{ran:?}"
+        );
+        let (turn, _, whole) = seat.turn("cross the ford");
+        assert!(
+            !whole.contains(TRANSCRIPT),
+            "initial import failed so turn has no transcript line: {whole}"
+        );
+        assert!(
+            seat.door.service.lock().unwrap().kept.is_empty(),
+            "import had not landed yet"
+        );
+        let posts = seat.door.posts();
+
+        // Next start recovers the log and links it to the posted turn without duplicating the turn.
+        seat.door.does(Import::Taken);
+        seat.door.post_unheard.store(false, Ordering::SeqCst);
+        seat.start(B, None, "check the bank");
+
+        let kept = seat.door.kept("claude-code", A);
+        assert_eq!(kept.links, [(seat.room.clone(), turn)]);
+        assert_eq!(
+            seat.door.posts(),
+            posts + 1,
+            "recovery must not duplicate the turn; only B's opening is posted"
+        );
+        assert!(seat.mark(A).is_none_or(|m| {
+            m["unsure"].is_null()
+                && m["unsure_turns"]
+                    .as_array()
+                    .is_none_or(|items| items.is_empty())
+        }));
+    }]);
+}

@@ -1,6 +1,7 @@
 """Install native Claude Code capture from attach.sh's saved company kit."""
 
 import argparse
+import hashlib
 from itertools import takewhile
 import json
 import os
@@ -91,6 +92,8 @@ if not isinstance(session, str) or not session.strip():
     sys.exit("StopFailure needs a session_id")
 end = {"session_id": session, "unread": "Claude Code reported StopFailure"}
 sys.exit(subprocess.run(sys.argv[1:], input=json.dumps(end).encode()).returncode)"""
+# Earlier shipped session_event.py texts (by SHA-256) recognized only so reinstall replaces them.
+OLD_EVENTS = ("e191bbe5a148eaebbe0143e3224adaaf9a828fa26f866fabda08d2a1386c5a33",)
 # The adapters that stand before a hook's own words.
 BEFORE = (EVENT, FAILURE, OLD_FAILURE)
 
@@ -222,7 +225,9 @@ def invocation(line):
         if words[0] in ENV:
             bindings, words = split_bindings(words[1:])
             named.extend(bindings)
-        elif words[:3] == ["python3", "-I", "-c"] and words[3:4] and words[3] in BEFORE:
+        elif words[:3] == ["python3", "-I", "-c"] and words[3:4] and (
+            words[3] in BEFORE or hashlib.sha256(words[3].encode()).hexdigest() in OLD_EVENTS
+        ):
             words = words[4:]
         elif words[:3] == ["python3", "-I", "-c"] and len(words) >= 5 and (words[3] in ADAPTERS or _SSH_ADAPTER_RE.fullmatch(words[3])):
             host = words[4]
