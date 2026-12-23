@@ -4,16 +4,21 @@
 //! log each run and print their marker: what is installed is judged by what the installed command
 //! prints, and a release that the updater ran shows in the log.
 
+use proofs_host::program::wait_for;
 use proptest::prelude::*;
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt::Debug;
-use std::fs;
+use std::fs::{self, File};
+use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 const NODE: &str = env!("CARGO_BIN_EXE_host-node");
 /// The installed version: the one that `--pin` holds.
@@ -89,14 +94,34 @@ impl Home {
         ["--offer".into(), path(marker), "--record".into(), record]
     }
 
-    fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> Output {
-        Command::new(NODE)
+    fn update<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
+        let mut command = Command::new(NODE);
+        command
             .args(["host", "update"])
             .args(args)
             .env("HOME", self.dir.path())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> Output {
+        self.update(args).output().unwrap()
+    }
+
+    /// Locks the installation, as a command does that installs or that changes the mode.
+    fn lock(&self) -> File {
+        let installation = File::open(self.dir.path().join(".oneiron")).unwrap();
+        installation.lock().unwrap();
+        installation
+    }
+
+    /// A command that was started while the test has the lock, and that waits for it by now.
+    fn held_up(&self, args: &[&str], lock: &File) -> Child {
+        let mut command = self.update(args);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        until_it_waits(&mut child, lock);
+        child
     }
 
     /// What a command that succeeds prints.
@@ -181,6 +206,28 @@ fn version(marker: &str) -> String {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// Waits until `child` waits for `lock`: the kernel lists who does. Where it does not (macOS), a
+/// second is long enough to get there.
+fn until_it_waits(child: &mut Child, lock: &File) {
+    let inode = format!(":{} ", lock.metadata().unwrap().ino());
+    let listed = |line: &str| line.contains("-> FLOCK") && line.contains(&inode);
+    let start = Instant::now();
+    wait_for("a command to wait for the lock", || {
+        let ended = child.try_wait().unwrap();
+        assert!(ended.is_none(), "it did not wait for the lock: {ended:?}");
+        let waits = match fs::read_to_string("/proc/locks") {
+            Ok(locks) => locks.lines().any(listed),
+            Err(_) => start.elapsed() > Duration::from_secs(1),
+        };
+        waits.then_some(())
+    });
+}
+
+fn finish(mut child: Child) -> Output {
+    wait_for("a command to end", || child.try_wait().unwrap());
+    child.wait_with_output().unwrap()
 }
 
 fn assert_names_the_pin(refused: &str, held: &str) {
@@ -330,6 +377,83 @@ fn a_mode_file_that_cannot_be_read_is_kept_and_a_damaged_one_ends_no_pin() {
     let told = home.ok(&["--unpin"]);
     assert_eq!(told, "update mode unpinned to automatic\n");
     home.assert_status("automatic", Some("B"));
+    assert_eq!(home.installed(), "marker-A");
+}
+
+#[test]
+fn unpin_waits_for_installation_lock_before_installing_waiting() {
+    let home = Home::pinned_with_b_waiting("automatic", "echo marker-B");
+    let (kept, lock) = (home.tree(), home.lock());
+    let unpin = home.held_up(&["--unpin"], &lock);
+    assert_eq!(home.tree(), kept, "it went on without the lock");
+
+    drop(lock);
+    let output = finish(unpin);
+    assert!(output.status.success(), "{output:?}");
+    let told = text(&output.stdout);
+    assert!(told.contains("installed waiting update: 1.0.0-B"), "{told}");
+    home.assert_status("automatic", None);
+    assert_eq!(home.runs(), ["B"], "B has one first run");
+    assert_eq!(home.installed(), "marker-B");
+}
+
+/// The lock is free between the end of a pin and the install of what waited through it. `--unpin`
+/// then goes by the mode it finds, and that may be a new pin.
+#[test]
+fn a_pin_set_before_unpin_installs_what_waited_keeps_it_waiting() {
+    let home = Home::pinned_with_b_waiting("automatic", "echo marker-B");
+    let pinned = fs::read(home.mode_file()).unwrap();
+    // Nothing more goes into this stdout: `--unpin` stands at its first notice, the pin ended.
+    let (unread, mut full) = UnixStream::pair().unwrap();
+    full.set_nonblocking(true).unwrap();
+    io::copy(&mut io::repeat(0), &mut full).unwrap_err();
+    full.set_nonblocking(false).unwrap();
+    let mut command = home.update(&["--unpin"]);
+    command.stdout(OwnedFd::from(full)).stderr(Stdio::piped());
+    let mut unpin = command.spawn().unwrap();
+    wait_for("the end of the pin", || {
+        (fs::read(home.mode_file()).unwrap() != pinned).then_some(())
+    });
+
+    let lock = home.lock();
+    drop(unread);
+    until_it_waits(&mut unpin, &lock);
+    fs::write(home.mode_file(), pinned).unwrap();
+    let kept = home.tree();
+    drop(lock);
+    let output = finish(unpin);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_names_the_pin(&text(&output.stderr), VERSION);
+    assert_eq!(home.tree(), kept, "B was installed through the new pin");
+}
+
+#[test]
+fn now_rechecks_pin_under_installation_lock_and_pin_waits_for_lock() {
+    let home = Home::pinned_with_b_waiting("on-press", "echo marker-B");
+    let pinned = fs::read(home.mode_file()).unwrap();
+    // Both were asked before there was a pin, and wait while it is set: here by the test, which has
+    // the lock. The press installs nothing then, and the `--mode` does not end the pin.
+    for asked in [&["--now"][..], &["--mode", "automatic"]] {
+        home.ok(&["--unpin"]);
+        let lock = home.lock();
+        let late = home.held_up(asked, &lock);
+        fs::write(home.mode_file(), &pinned).unwrap();
+        let kept = home.tree();
+        drop(lock);
+        let output = finish(late);
+        assert_eq!(output.status.code(), Some(1), "{asked:?}: {output:?}");
+        assert_names_the_pin(&text(&output.stderr), VERSION);
+        assert_eq!(home.tree(), kept, "{asked:?} got past the pin");
+    }
+
+    home.ok(&["--unpin"]);
+    let (kept, lock) = (home.tree(), home.lock());
+    let pin = home.held_up(&["--pin"], &lock);
+    assert_eq!(home.tree(), kept, "it went on without the lock");
+    drop(lock);
+    let output = finish(pin);
+    assert!(output.status.success(), "{output:?}");
+    home.assert_status("pinned", Some("B"));
     assert_eq!(home.installed(), "marker-A");
 }
 

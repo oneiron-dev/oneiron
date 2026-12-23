@@ -191,6 +191,7 @@ fn unpin() -> ExitCode {
 /// pin and reports that. Where no pin ended, what waits is left alone.
 fn end_pin(engine: &Path) -> Result<ExitCode, String> {
     let unpinned = policy::unpin(engine)?;
+    // The lock is free again: nobody waits for this notice, and `hand_on_waiting` takes it anew.
     let told = notice::report(notice::Outcome::Unpinned(&unpinned.mode));
     let Some(held) = unpinned.held else {
         return Ok(told);
@@ -239,6 +240,7 @@ fn now() -> ExitCode {
         Ok(engine) => engine,
         Err(message) => return notice::report(notice::Outcome::Failed(&message)),
     };
+    // Refused at once, whoever has the lock; `press` asks again under it.
     if let Err(message) = policy::select(&engine) {
         return notice::report(notice::Outcome::Failed(&message));
     }
@@ -379,7 +381,7 @@ fn leave_waiting(
 /// waits for `--now`. A pin that was set meanwhile refuses it, and so does an engine that is there
 /// but not to be spoken with; the release waits on in both cases, and `--unpin` hands it on
 /// ([`hand_on_waiting`]). The installation is locked only while a look at the engine may change it,
-/// so that `--now` never waits for a run.
+/// so that neither `--now` nor a change of the mode waits for a run.
 fn when_idle(
     engine: &Path,
     mut swap: swap::Swap,
@@ -439,8 +441,10 @@ fn press(engine: &Path) -> io::Result<Option<WaitingMetadata>> {
     if !place::inspect_dir(engine)? {
         return Ok(None);
     }
-    // Read the waiting slot only under the lock, and keep it through any restart.
+    // Ask for the mode and read the waiting slot only under the lock, and keep it through any
+    // restart: a pin that was set while this waited for the lock refuses.
     let _installation = locked(engine)?;
+    policy::select(engine).map_err(io::Error::other)?;
     let dir = engine.join(WAITING_DIR);
     let Some(meta) = read_waiting(&dir)? else {
         return Ok(None);
@@ -469,15 +473,19 @@ fn locked(engine: &Path) -> io::Result<File> {
 
 /// The release that waited through a pin to version `held`, and the mode it now goes by:
 /// `automatic` installs it, as an offer does once the engine that serves is idle ([`when_idle`]),
-/// and `on-press` keeps it waiting for `--now`. Where the installed version is not the one the pin
-/// held, `automatic` refuses it, and it waits on. None too where an automatic offer still waits
-/// with it, which did not hear of the pin: that offer goes on.
+/// and `on-press` keeps it waiting for `--now`. The mode is asked for under the lock that the
+/// install holds: a pin that was set since refuses it. Where the installed version is not the one
+/// the pin held, `automatic` refuses it, and it waits on. None too where an automatic offer still
+/// waits with it, which did not hear of the pin: that offer goes on.
 fn hand_on_waiting(
     engine: &Path,
     held: &str,
 ) -> io::Result<Option<(policy::Selection, WaitingMetadata)>> {
-    let selection = policy::select(engine).map_err(io::Error::other)?;
+    if !place::inspect_dir(engine)? {
+        return Ok(None);
+    }
     let installation = locked(engine)?;
+    let selection = policy::select(engine).map_err(io::Error::other)?;
     let dir = engine.join(WAITING_DIR);
     let Some(meta) = read_waiting(&dir)? else {
         return Ok(None);

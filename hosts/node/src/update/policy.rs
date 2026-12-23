@@ -1,9 +1,11 @@
 //! Update policy: reading, writing, pinning, unpinning, and selecting whether an update may
 //! install immediately, wait for `--now`, or must be refused read-only. A pin holds until
-//! `--unpin`: no other command ends it or moves it to another version.
+//! `--unpin`: no other command ends it or moves it to another version. The mode changes only while
+//! the installation is locked ([`LockedMode`]).
 
-use super::place;
+use super::{locked, place};
 use serde_json::{Map, Value, json};
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -106,13 +108,31 @@ pub(super) fn engine_home() -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join(".oneiron"))
 }
 
-fn mode_path() -> Result<PathBuf, String> {
-    Ok(engine_home()?.join(MODE_FILE))
+/// The mode file, with the installation locked for as long as this is kept. [`write_mode`] takes
+/// nothing else: what a command read there still stands when it writes. What waits is installed
+/// under the same lock, so by the old mode before the change or by the new one after it.
+struct LockedMode {
+    path: PathBuf,
+    _installation: File,
+}
+
+impl LockedMode {
+    /// Waits for the lock of the engine home, which `prepare` makes first.
+    fn open(engine: &Path, prepare: fn(&Path) -> io::Result<()>) -> Result<Self, String> {
+        prepare(engine).map_err(|error| error.to_string())?;
+        let installation = locked(engine)
+            .map_err(|error| place::at(engine, "cannot lock engine home", error).to_string())?;
+        Ok(Self {
+            path: engine.join(MODE_FILE),
+            _installation: installation,
+        })
+    }
 }
 
 /// Checks the stored mode before any install or waiting write (including `--now`).
 /// An absent file means `Automatic`; a pin, damaged bytes, or an unreadable mode file refuse
-/// strictly read-only without mutating anything on disk.
+/// strictly read-only without mutating anything on disk. An answer from before the installation
+/// was locked may be out of date: what waits is installed only by one from under the lock.
 pub(super) fn select(engine: &Path) -> Result<Selection, String> {
     match read_stored(&engine.join(MODE_FILE)) {
         Stored::Absent => Ok(Selection::Automatic),
@@ -169,22 +189,25 @@ pub(super) fn set_mode(value: &str) -> Result<Mode, ModeError> {
         "on-press" => Mode::OnPress,
         _ => return Err(ModeError::BadUsage(format!("unknown update mode: {value}"))),
     };
-    let path = mode_path().map_err(ModeError::Failed)?;
-    match read_stored(&path) {
+    let file = engine_home()
+        .and_then(|engine| LockedMode::open(&engine, ensure_mode_dir))
+        .map_err(ModeError::Failed)?;
+    match read_stored(&file.path) {
         Stored::Valid(Mode::Pinned { version, .. }) => {
             return Err(ModeError::Failed(unpin_first(&version)));
         }
         Stored::ReadError(message) => return Err(ModeError::Failed(message)),
         Stored::Absent | Stored::Valid(_) | Stored::Damaged(_) => {}
     }
-    write_mode(&path, &mode, ensure_mode_dir).map_err(ModeError::Failed)?;
+    write_mode(&file, &mode).map_err(ModeError::Failed)?;
     Ok(mode)
 }
 
-/// Pins the installed version. Refuses to move a pin that holds another one.
+/// Pins the installed version. Refuses to move a pin that holds another one. An install of what
+/// waits that is under way ends first, and none begins while the pin holds.
 pub(super) fn pin() -> Result<String, String> {
-    let path = mode_path()?;
-    let before = match read_stored(&path) {
+    let file = LockedMode::open(&engine_home()?, place::ensure_dir)?;
+    let before = match read_stored(&file.path) {
         Stored::Absent => Prior::Automatic,
         Stored::Valid(Mode::Pinned { version, .. }) if version != INSTALLED_VERSION => {
             return Err(unpin_first(&version));
@@ -197,21 +220,21 @@ pub(super) fn pin() -> Result<String, String> {
         version: version.clone(),
         before,
     };
-    write_mode(&path, &mode, place::ensure_dir)?;
+    write_mode(&file, &mode)?;
     Ok(version)
 }
 
 /// Ends a pin, whatever version it holds: the mode from before it is stored again. Writes any other
-/// mode as it was, and `automatic` over damaged bytes.
+/// mode as it was, and `automatic` over damaged bytes. The lock is free again when this returns.
 pub(super) fn unpin(engine: &Path) -> Result<Unpinned, String> {
-    let path = engine.join(MODE_FILE);
-    let (mode, held) = match read_stored(&path) {
+    let file = LockedMode::open(engine, place::ensure_dir)?;
+    let (mode, held) = match read_stored(&file.path) {
         Stored::Absent | Stored::Damaged(_) => (Mode::Automatic, None),
         Stored::Valid(Mode::Pinned { version, before }) => (before.mode(), Some(version)),
         Stored::Valid(mode) => (mode, None),
         Stored::ReadError(message) => return Err(message),
     };
-    write_mode(&path, &mode, place::ensure_dir)?;
+    write_mode(&file, &mode)?;
     Ok(Unpinned { mode, held })
 }
 
@@ -298,17 +321,10 @@ fn ensure_mode_dir(dir: &Path) -> io::Result<()> {
     place::ensure_dir(dir)
 }
 
-fn write_mode(
-    path: &Path,
-    mode: &Mode,
-    prepare: fn(&Path) -> io::Result<()>,
-) -> Result<(), String> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| "update mode file has no parent folder".to_string())?;
-    prepare(dir).map_err(|error| error.to_string())?;
+fn write_mode(file: &LockedMode, mode: &Mode) -> Result<(), String> {
+    let path = &file.path;
     let temp_name = format!(".update-mode.json.tmp-{}", std::process::id());
-    let temp = dir.join(temp_name);
+    let temp = path.with_file_name(temp_name);
     if let Err(message) = write_temp(&temp, &mode_json(mode)) {
         let _ = std::fs::remove_file(&temp);
         return Err(message);
