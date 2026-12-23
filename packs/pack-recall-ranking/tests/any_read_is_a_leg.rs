@@ -14,25 +14,29 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::{Holder, pack_holder, powers};
 use core_pack_api::decls::setting::Value as Set;
-use core_pack_api::rows::memory::{Filter, RecordBody, Source, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::memory::{
+    Filter, MemoryCalls, RecordBody, Source, TABLE_ENTITY, TABLE_RECORD,
+};
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
+    ActContext, ActInput, Answer, BodyForm, BoundEnvelope, CompiledBody, CoreCalls, Declaration,
+    EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, Undo, VerbDecl,
+    Version, ViewRead,
 };
 use core_secret::KeyHandle;
 use host_node::forms::Forms;
 use host_node::program::fenced_runner_with_forms;
+use pack_recall_ranking::effort_plan::Effort;
 use pack_recall_ranking::forms::{
-    ArmAsked, ArmRow, ArmRows, AskArgs, Clock, Cut, CutWhy, Mark, Part, Reply, Signal, Step,
-    StepArgs, TimeWindow, names,
+    ArmAsked, ArmRow, ArmRows, AskArgs, Clock, Cut, CutWhy, Mark, Part, PlanSaveArgs, PlanSaved,
+    Reply, Signal, Step, StepArgs, TimeWindow, names,
 };
-use pack_recall_ranking::plan::{LegMade, NotRun, PlanRan};
+use pack_recall_ranking::plan::{LegMade, NotRun, Plan, PlanRan, of_effort};
 use pack_recall_ranking::{arms, body, declaration, keys, verbs, words};
 use proofs_host::calling_pack::{self, Called, args_for, calling_any};
 use proofs_host::openings::at;
-use proofs_host::{Build, LetIn, Reach, Vault, decode, done, holds, refused};
+use proofs_host::{Build, LetIn, Reach, Steered, Steps, Vault, decode, done, holds, refused};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -132,6 +136,11 @@ impl CompiledBody for Quotes {
 /// A vault with recall, Code Mode and its JavaScript guest, `quotes`, and a pack that asks `recall.ask` for whoever calls
 /// it: each installed by the core's verb.
 fn opened_with_programs() -> (Vault, Planted) {
+    opened_with_programs_behind(&Steps::default())
+}
+
+/// [`opened_with_programs`] where a step of the test's may answer a call in place of recall's body.
+fn opened_with_programs_behind(steps: &Steps) -> (Vault, Planted) {
     let planted = Planted::default();
     let (caller, calls) = calling_any([verbs::ASK, powers::READ]);
     let packs = [
@@ -141,7 +150,7 @@ fn opened_with_programs() -> (Vault, Planted) {
         caller.clone(),
     ];
     let build = Build::default()
-        .with_pack(declaration(), body())
+        .with_pack(declaration(), Steered::new(body(), steps.clone()))
         .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
         .with_pack(quotes(), Quotes(planted.clone()))
         .with_pack(caller, calls)
@@ -177,11 +186,29 @@ fn asked_by(question: &str, plan: Value) -> AskArgs {
     }
 }
 
-/// The same question at the same effort by the effort's own plan.
+/// The same question at the same effort by no plan the caller names.
 fn medium(question: &str) -> AskArgs {
     AskArgs {
         effort: Some("medium".into()),
         ..light(question)
+    }
+}
+
+/// The same question by the plan shipped under `name`.
+fn by_shipped(name: &str, question: &str) -> AskArgs {
+    asked_by(question, json!({ "Shipped": { "name": name } }))
+}
+
+/// What the effort's own plan answers: the reply of `medium` asked by its name, but for the word on the plan.
+fn by_its_own_plan(vault: &mut Vault, who: Option<KeyHandle>, args: &AskArgs) -> Reply {
+    let plan = by_shipped("medium", "").plan;
+    let args = AskArgs {
+        plan,
+        ..args.clone()
+    };
+    Reply {
+        plan: None,
+        ..ask_by(vault, who, &args)
     }
 }
 
@@ -605,7 +632,7 @@ fn a_program_is_told_the_readers_budget_its_caller_said() {
 
 /// The plan shipped for a string to the letter.
 fn exactly(question: &str) -> AskArgs {
-    asked_by(question, json!({ "Shipped": { "name": "exact" } }))
+    by_shipped("exact", question)
 }
 
 /// Fifty rows hold the words of a path in other orders between the same signs, and one, the oldest, the path itself: that
@@ -642,13 +669,13 @@ fn a_quoted_path_brings_the_row_that_holds_it_before_fifty_of_the_same_words() {
     let reply = ask(&mut vault, &exactly(&quoted));
     assert_eq!(served(&reply)[0], &exact, "{reply:?}");
     assert_eq!((reply.mark, &ran(&reply).not_run), (Mark::Full, &vec![]));
-    let own = ask(&mut vault, &medium(&quoted));
+    let own = by_its_own_plan(&mut vault, None, &medium(&quoted));
     let place = served(&own).iter().position(|key| **key == exact);
     let of = own.rows.len();
     println!("the effort's own plan serves {of} rows, that one at {place:?} from 0");
 
     let nowhere = "where is \"packs/pack-recall-ranking/src/body/legs.rs\"?";
-    let own = ask(&mut vault, &medium(nowhere));
+    let own = by_its_own_plan(&mut vault, None, &medium(nowhere));
     assert!(!own.rows.is_empty(), "{own:?}");
     let reply = ask(&mut vault, &exactly(nowhere));
     let no_hit = [not_run("process", words::NO_EXACT_HIT)];
@@ -695,7 +722,7 @@ fn text_without_spaces_is_found_to_the_letter_and_the_plan_says_which_comes_firs
 fn a_program_that_decides_nothing_leaves_the_question_to_the_efforts_own_plan() {
     let (mut vault, _) = opened_with_programs();
     record(&mut vault, "r1", "a heron by the weir");
-    let own = ask(&mut vault, &medium("heron"));
+    let own = by_its_own_plan(&mut vault, None, &medium("heron"));
     assert_eq!((own.rows.len(), own.mark), (1, Mark::Full));
     let unfit =
         r#"finish('{"operations": [{"Blend": {"weights": {"luck": 1}}}], "next": "Return"}')"#;
@@ -780,4 +807,137 @@ fn a_program_reads_by_its_calls_and_the_reply_repeats_no_word_of_its_own() {
     assert_eq!(served(&reply), [&heron, &mill], "{reply:?}");
     let legs = [1, 2].map(|round| made(round, "recall.arm.words", 1));
     assert_eq!((&ran(&reply).legs[..], reply.mark), (&legs[..], Mark::Full));
+}
+
+/// The vault's own core, but that an embedder is bound at home. It gives no vector.
+struct Bound<'a>(&'a dyn CoreCalls);
+
+impl CoreCalls for Bound<'_> {
+    fn has_embedder(&self) -> bool {
+        true
+    }
+    fn read_as_viewer(&self, verb: &Name, input: &[u8]) -> Result<ViewRead, Refusal> {
+        self.0.read_as_viewer(verb, input)
+    }
+    fn memory(&self) -> &dyn MemoryCalls {
+        self.0.memory()
+    }
+    fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+        self.0.call_verb(verb, input)
+    }
+    fn call_port(&self, call: &PortCall, ask: &[u8], bound: Option<&BoundEnvelope>) -> PortAnswer {
+        self.0.call_port(call, ask, bound)
+    }
+    fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
+        self.0.fill_outcome(call)
+    }
+    fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        self.0.stage_blob(bytes)
+    }
+    fn read_blob(
+        &self,
+        view: &dyn View,
+        row: &RowKey,
+        hash: &BlobHash,
+        range: ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        self.0.read_blob(view, row, hash, range)
+    }
+}
+
+/// An ask at medium that names no plan and can read by no vector runs by the shipped `unicode_v3`, and the reply says so,
+/// whether the caller says medium or nobody says an effort. One that hands in a vector, one in a vault where an embedder is
+/// bound, one of somebody who may run no program and one at another effort are answered to the letter as they were.
+#[test]
+fn an_ask_at_medium_by_no_plan_and_no_vector_runs_by_unicode_v3_and_any_other_as_before() {
+    let steps = Steps::default();
+    let (mut vault, _) = opened_with_programs_behind(&steps);
+    for n in 0..5 {
+        record(
+            &mut vault,
+            &format!("r{n}"),
+            &format!("heron {n} by the weir"),
+        );
+    }
+    let plain = medium("heron 3");
+    let named = ask(&mut vault, &by_shipped("unicode_v3", "heron 3"));
+    assert_eq!((&*ran(&named).name, named.mark), ("unicode_v3", Mark::Full));
+    let unsaid = AskArgs {
+        effort: None,
+        ..plain.clone()
+    };
+    for args in [&plain, &unsaid] {
+        assert_eq!(ask(&mut vault, args), named);
+    }
+
+    let with_a_vector = AskArgs {
+        vector: Some(vec![1.0, 0.0]),
+        ..plain.clone()
+    };
+    let own = by_its_own_plan(&mut vault, None, &with_a_vector);
+    assert_eq!(ask(&mut vault, &with_a_vector), own);
+    let own = by_its_own_plan(&mut vault, None, &plain);
+    steps.next(verbs::ASK, |call| {
+        let core = Bound(call.core);
+        let mut call = call;
+        call.core = &core;
+        call.answer()
+    });
+    assert_eq!(ask(&mut vault, &plain), own, "an embedder is bound");
+    let ida = vault.let_in("ida", None);
+    let may = [verbs::ASK, powers::READ];
+    vault.give(Holder::person(ida.person), None, &may, Reach::At(home()));
+    let own = by_its_own_plan(&mut vault, Some(ida.key), &plain);
+    assert_eq!(ask_by(&mut vault, Some(ida.key), &plain), own);
+    for effort in ["light", "high", "xhigh", "max", "call"] {
+        let other = AskArgs {
+            effort: Some(effort.into()),
+            ..plain.clone()
+        };
+        assert_eq!(ask(&mut vault, &other).plan, None, "{effort}");
+    }
+}
+
+/// The steps after a search that ran by the default stay on it: they go on where it ended, and serve no row twice. The
+/// Setting that names a plan for the effort stands before the default, for a search that starts from then on.
+#[test]
+fn the_steps_after_a_search_by_the_default_stay_on_it_and_the_setting_stands_before_it() {
+    let (mut vault, _) = opened_with_programs();
+    for n in 0..6 {
+        record(
+            &mut vault,
+            &format!("r{n}"),
+            &format!("heron {n} by the weir"),
+        );
+    }
+    let args = AskArgs {
+        rows: Some(2),
+        ..medium("heron")
+    };
+    let first = step(&mut vault, None, Step::Search(args.clone()));
+
+    let plan = Plan {
+        name: "mine".into(),
+        ..of_effort(Effort::Medium).clone()
+    };
+    let save = PlanSaveArgs { id: None, plan };
+    let saved = vault.call_at(None, verbs::PLAN_SAVE, &save, home());
+    let saved: PlanSaved = decode(&done(saved, &verbs::PLAN_SAVE).0);
+    let entry = Set::Text(saved.saved.plan.to_hex());
+    vault.put_setting(
+        keys::EFFORT_PLANS,
+        Set::Map([("medium".into(), entry)].into()),
+    );
+    assert_eq!(ran(&ask(&mut vault, &args)).name, "mine");
+
+    let next = step(&mut vault, first.handle.clone(), Step::Continue);
+    let wider = step(&mut vault, first.handle.clone(), Step::Widen);
+    for (reply, rows) in [(&first, 2), (&next, 2), (&wider, 4)] {
+        assert_eq!((&*ran(reply).name, reply.rows.len()), ("unicode_v3", rows));
+    }
+    let both: BTreeSet<&RowKey> = [served(&first), served(&next)]
+        .concat()
+        .into_iter()
+        .collect();
+    assert_eq!(both.len(), 4, "a Continue serves other rows");
 }

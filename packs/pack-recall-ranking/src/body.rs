@@ -222,7 +222,7 @@ impl Keys {
         floors.map_err(|why| refused(words::INPUT_REFUSED, why))
     }
 
-    /// The entry of `recall.effort.plans` for an effort; `None`: the plan it ships with.
+    /// The entry of `recall.effort.plans` for an effort; `None`: it names none for it.
     pub fn saved_plan(&self, effort: Effort) -> Option<&str> {
         match self.effort_plans.get(effort.name())? {
             Value::Text(entry) => Some(entry),

@@ -18,6 +18,16 @@ macro_rules! slot_question_vector {
 }
 pub(super) use slot_question_vector;
 
+macro_rules! slot_has_embedder {
+    () => {
+        fn has_embedder(&self) -> bool {
+            let gate = self.gate.try_borrow();
+            gate.is_ok_and(|gate| gate.bound_index_space().is_some())
+        }
+    };
+}
+pub(super) use slot_has_embedder;
+
 macro_rules! slot_supersede_own_claim {
     () => {
         fn supersede_own_claim(

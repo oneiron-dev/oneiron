@@ -150,8 +150,10 @@ then {
     /// are in time.
     pub spread_stretches: Option<u32>,
     /// How the question is searched, as data ([`Plan`]): which reads, how far, and what is done with what they
-    /// find. `None`: the plan `recall.effort.plans` names for the effort at the place, else the effort's own. One that
-    /// does not hold together: `recall.plan_unfit`; a saved one the asker is not given: `recall.no_such_plan`.
+    /// find. `None`: the plan `recall.effort.plans` names for the effort at the place, else at medium the shipped
+    /// `unicode_v3`, where no leg can read by a vector (the caller hands in none, and no embedder is bound) and Code Mode is
+    /// there for the asker, else the effort's own. One that does not hold together: `recall.plan_unfit`; a saved one the
+    /// asker is not given: `recall.no_such_plan`.
     pub plan: Option<PlanAsked>,
     /// Only rows inside one of these places. It narrows what the asker is given and never widens it: a row outside is
     /// not served and adds nothing to a count or a score, as if the vault did not hold it, and a place the asker may
@@ -333,9 +335,9 @@ then {
     /// (the tail not written): every text is whole, and the rows are not spread.
     pub served_as: Option<ServedAs>,
     /// The plan that made the reply, and what each leg of it found: the one the caller handed in or named, else the one
-    /// `recall.effort.plans` names. `None`: the effort's own plan made it. That one made it too where a program of the
-    /// plan did not run, or where the Setting names a plan the asker could not be given (`name` is then the entry that
-    /// names it): `PlanRan::not_run` says which, and why.
+    /// `recall.effort.plans` names, else the shipped one that was the default ([`AskArgs::plan`]). `None`: the effort's own
+    /// plan made it. That one made it too where a program of the plan did not run, or where the Setting names a plan the
+    /// asker could not be given (`name` is then the entry that names it): `PlanRan::not_run` says which, and why.
     pub plan: Option<PlanRan>,
     /// The version of the saved plan `plan` tells of, by its id: it names one record of the vault, the same on every
     /// machine. `None`: that plan is no saved one.
@@ -601,7 +603,8 @@ pub struct Leg {
     pub fields: BTreeMap<String, String>,
 }
 
-/// A process is known in advance or is logic. A step that asks a model comes as a value at the end.
+/// A process is known in advance or is logic: a program the plan holds, or a block its publisher ships. A step that asks a
+/// model comes as a value at the end.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Process {
     Fixed(Decision),
@@ -614,6 +617,8 @@ pub enum Process {
         characters: u32,
         program: ProgramStep,
     },
+    /// A block that is shown of each row what such a program is.
+    Block(BlockStep),
 }
 
 /// The two outputs of a process.
@@ -636,6 +641,21 @@ pub struct ProgramStep {
     #[serde(default)]
     pub calls: Vec<Name>,
     /// Numbers, words and places beside the code, so that a change of one is no change of the logic.
+    #[serde(default)]
+    pub values: BTreeMap<String, String>,
+}
+
+/// A block: logic its publisher ships under a name and any plan may call. It is told what a program is told and ends by a
+/// [`Decision`] as one does, but it is no program: it has no code to run, uses no fuel and calls no read. What it goes by
+/// stands in the plan that calls it, so whoever owns the plan changes what the block does there. A plan that names a block
+/// nobody ships, or that does not say its values as the block reads them, is refused before anything is read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockStep {
+    pub name: Name,
+    /// The first so many characters of each row's text are shown to it, beside the row's fields.
+    pub characters: u32,
+    /// The numbers and the words it goes by, by the names the block gives them.
     #[serde(default)]
     pub values: BTreeMap<String, String>,
 }
@@ -902,6 +922,11 @@ impl Process {
     pub fn is_program(&self) -> bool {
         matches!(self, Process::Program(_) | Process::ProgramShown { .. })
     }
+
+    /// Whether logic decides, a program or a block: what it will decide nobody knows before it is told the rows.
+    pub fn is_logic(&self) -> bool {
+        !matches!(self, Process::Fixed(_))
+    }
 }
 
 /// The weights of the blend a plan may say.
@@ -940,16 +965,18 @@ impl Plan {
         Ok(())
     }
 
-    /// The decision a plan ends by, where it is known in advance: the first that does not go again. After a program,
-    /// which may end the plan itself, none is known.
+    /// The decision a plan ends by, where it is known in advance: the first that does not go again. After a program or a
+    /// block, which may end the plan itself, none is known.
     pub fn end(&self) -> Option<&Decision> {
         for round in &self.rounds {
             match &round.process {
-                Process::Program(_) | Process::ProgramShown { .. } => return None,
                 Process::Fixed(decision) if !matches!(decision.next, Next::Again { .. }) => {
                     return Some(decision);
                 }
                 Process::Fixed(_) => {}
+                Process::Program(_) | Process::ProgramShown { .. } | Process::Block(_) => {
+                    return None;
+                }
             }
         }
         None

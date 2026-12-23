@@ -1,22 +1,36 @@
-//! A step of a plan that is LOGIC (`crate::plan::ProgramStep`): a program in JavaScript that Code Mode evaluates and that
+//! A step of a plan that is LOGIC. A program (`crate::plan::ProgramStep`) is JavaScript that Code Mode evaluates and that
 //! only reads. It is asked as the asker (`codemode.view`, through `CoreCalls::read_as_viewer`), and Code Mode holds every
 //! call it makes itself to the same. It is handed the set as the asker is given it and answers a decision, checked before
-//! anything of it is done.
+//! anything of it is done. A block (`crate::blocks`) is told the same and answers the same, and is code of this pack.
 
 use super::arms::asked_as_viewer;
 use super::ask::{fields_of, times_of, words_of};
 use super::plan_of::check_leg;
 use super::run_plan::{PROCESS, Run};
-use crate::plan::{Decision, Found, Next, ProgramAsked, ProgramStep, RowAsked};
-use crate::words;
-use core_pack_api::ServedLink;
+use crate::plan::{BlockStep, Decision, Found, Next, ProgramAsked, ProgramStep, RowAsked};
+use crate::{blocks, words};
 use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::time::GuestPhase;
+use core_pack_api::{ActInput, CoreCalls, ServedLink};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The read of Code Mode a program runs through.
 pub(crate) const CODE_VIEW: Name = Name::new("codemode.view");
+
+/// Whether a program would run for the asker: Code Mode is installed, and they may ask its read. It is asked to evaluate
+/// nothing.
+pub(super) fn may_run_programs(core: &dyn CoreCalls) -> bool {
+    let nothing = CodeAsked {
+        sources: Vec::new(),
+    };
+    let frame = postcard::to_allocvec(&nothing).map(|args| ActInput {
+        args,
+        ..ActInput::default()
+    });
+    frame.is_ok_and(|frame| core.read_as_viewer(&CODE_VIEW, &frame.encode()).is_ok())
+}
 
 impl Run<'_> {
     /// What the program of a round decided over the set as it stands, of each row shown the first `characters` of its
@@ -29,15 +43,7 @@ impl Run<'_> {
         characters: Option<u32>,
     ) -> Result<Decision, Name> {
         let input_span = self.asked.core.guest_span(GuestPhase::PackInput);
-        let budget = self.asked.args.reader_tokens;
-        let input = ProgramAsked {
-            question: self.asked.args.question.trim().to_owned(),
-            round,
-            now_ms: self.asked.cx.at.0,
-            values: step.values.clone(),
-            rows: self.rows_shown(characters),
-            reader_tokens: budget.map(|tokens| u32::try_from(tokens).unwrap_or(u32::MAX)),
-        };
+        let input = self.told(round, step.values.clone(), characters);
         let input = serde_json::to_vec(&input).map_err(|_| words::STEP_NOT_RUN)?;
         let code = Code {
             handle: PROCESS.to_owned(),
@@ -62,6 +68,31 @@ impl Run<'_> {
         };
         let holds = decision.check().is_ok() && legs.iter().all(|leg| check_leg(leg).is_ok());
         holds.then_some(decision).ok_or(words::PLAN_UNFIT)
+    }
+
+    /// What the block of a round decided over the set as it stands. `Err`: the plan does not hold together.
+    pub(super) fn ask_block(&mut self, round: u32, step: &BlockStep) -> Result<Decision, Name> {
+        // The values it goes by it reads of its step.
+        let told = self.told(round, BTreeMap::new(), Some(step.characters));
+        blocks::decide(step, &told).map_err(|_| words::PLAN_UNFIT)
+    }
+
+    /// What the logic of a round is told.
+    fn told(
+        &mut self,
+        round: u32,
+        values: BTreeMap<String, String>,
+        characters: Option<u32>,
+    ) -> ProgramAsked {
+        let budget = self.asked.args.reader_tokens;
+        ProgramAsked {
+            question: self.asked.args.question.trim().to_owned(),
+            round,
+            now_ms: self.asked.cx.at.0,
+            values,
+            rows: self.rows_shown(characters),
+            reader_tokens: budget.map(|tokens| u32::try_from(tokens).unwrap_or(u32::MAX)),
+        }
     }
 
     /// The rows of the set in the order it stands in, as the asker is given them, each with the first `characters` of

@@ -129,7 +129,8 @@ pub enum PlanGetArgs {
     Here,
     /// A saved plan; `version` `None`: its newest.
     Saved { plan: Id, version: Option<Id> },
-    /// The plan an effort ships with, by the effort's name: one to start from.
+    /// The plan an effort ships with, by the effort's name, or one shipped beside them, by its own (`exact`,
+    /// `unicode_v3`): one to start from.
     Effort(String),
 }
 

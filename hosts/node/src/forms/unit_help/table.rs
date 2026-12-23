@@ -1850,6 +1850,7 @@ pub static UNITS: &[FormUnits] = &[
             ("plan.Written.rounds.gather.weight", LEG),
             ("plan.Written.rounds.gather.window.from_ms", UNIX_MS),
             ("plan.Written.rounds.gather.window.until_ms", UNIX_MS),
+            ("plan.Written.rounds.process.Block.characters", CHARACTERS),
             (
                 "plan.Written.rounds.process.Fixed.next.Again.gather.weight",
                 LEG,
@@ -1889,6 +1890,7 @@ pub static UNITS: &[FormUnits] = &[
             ("plan.rounds.gather.weight", LEG),
             ("plan.rounds.gather.window.from_ms", UNIX_MS),
             ("plan.rounds.gather.window.until_ms", UNIX_MS),
+            ("plan.rounds.process.Block.characters", CHARACTERS),
             ("plan.rounds.process.Fixed.next.Again.gather.weight", LEG),
             (
                 "plan.rounds.process.Fixed.next.Again.gather.window.from_ms",
@@ -1914,6 +1916,7 @@ pub static UNITS: &[FormUnits] = &[
             ("plans.plan.rounds.gather.weight", LEG),
             ("plans.plan.rounds.gather.window.from_ms", UNIX_MS),
             ("plans.plan.rounds.gather.window.until_ms", UNIX_MS),
+            ("plans.plan.rounds.process.Block.characters", CHARACTERS),
             (
                 "plans.plan.rounds.process.Fixed.next.Again.gather.weight",
                 LEG,
@@ -1965,6 +1968,10 @@ pub static UNITS: &[FormUnits] = &[
             (
                 "step.Search.plan.Written.rounds.gather.window.until_ms",
                 UNIX_MS,
+            ),
+            (
+                "step.Search.plan.Written.rounds.process.Block.characters",
+                CHARACTERS,
             ),
             (
                 "step.Search.plan.Written.rounds.process.Fixed.next.Again.gather.weight",

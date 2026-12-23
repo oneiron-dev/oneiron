@@ -12,7 +12,7 @@ use super::refused;
 use crate::declaration::plan_kind;
 use crate::effort_plan::Effort;
 use crate::forms::{Kept, PlanGetArgs, PlanSaveArgs, PlanSaved, PlanSeen, Plans, VersionNamed};
-use crate::plan::{Plan, of_effort, price};
+use crate::plan::{Plan, of_effort, price, shipped};
 use crate::reply_presentation::AskedEffort;
 use crate::{PLAN_PURPOSE, PLAN_VERSION_PURPOSE, kinds, words};
 use core_pack_api::base::fingerprint::file_hash;
@@ -199,10 +199,13 @@ pub(super) fn get(
         }
         PlanGetArgs::Saved { plan, version } => vec![seen(of_plan(view, core, *plan, *version)?)],
         PlanGetArgs::Effort(word) => {
-            let plan = of_effort(match asked_effort(word)? {
-                AskedEffort::Level(effort) => effort,
-                AskedEffort::Call => Effort::Light,
-            });
+            let plan = match shipped(word) {
+                Some(plan) => plan,
+                None => of_effort(match asked_effort(word)? {
+                    AskedEffort::Level(effort) => effort,
+                    AskedEffort::Call => Effort::Light,
+                }),
+            };
             vec![PlanSeen {
                 plan: plan.clone(),
                 price: price(plan),

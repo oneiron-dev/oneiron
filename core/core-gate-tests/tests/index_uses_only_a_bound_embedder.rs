@@ -44,6 +44,8 @@ const NOTES: Name = Name::new("notes");
 /// A record with these words, indexed; then the same row with another field and its index as it was.
 const KEEP: Name = Name::new("notes.keep");
 const TOUCH: Name = Name::new("notes.touch");
+/// A read that tells what its body is told of an embedder.
+const BOUND: Name = Name::new("notes.bound");
 const NOTE: Name = Name::new("notes.note");
 
 fn note_kind() -> KindDecl {
@@ -54,10 +56,14 @@ fn note_kind() -> KindDecl {
 }
 
 fn notes() -> Pack {
-    let mut d = declared(NOTES, &[]);
+    let mut d = declared(NOTES, &[BOUND]);
     d.kinds = vec![note_kind()];
-    d.verbs = [KEEP, TOUCH].iter().map(|v| writes(&NOTES, v)).collect();
+    d.verbs
+        .extend([KEEP, TOUCH].iter().map(|v| writes(&NOTES, v)));
     pack_of(d, |run| {
+        if *run.verb == BOUND {
+            return Ok(says(&run.core.has_embedder()));
+        }
         let mut answer = says(&());
         if *run.verb == KEEP {
             let writer = Writer {
@@ -218,6 +224,22 @@ fn index_uses_only_a_bound_embedder() {
     spaced.keep("cobalt compass");
     assert_eq!(spaced.embeds(), ["cobalt compass"]);
     assert!(spaced.found(None, Some(vec![1.0, 0.0])).is_empty());
+}
+
+/// A body is told that an embedder is bound at home, by the binding alone: one that gives no vector is bound, and one
+/// installed and bound to nothing, or bound to a place that is not home, is not.
+#[test]
+fn a_body_is_told_whether_an_embedder_is_bound_at_home() {
+    let mut vault = Indexed::new(unnamed_space());
+    let told = |vault: &mut Indexed| vault.lab.read::<_, bool>(OWNER, BOUND, &());
+    assert!(!told(&mut vault));
+    vault.bind(ChannelKind::External(id("a cloud")));
+    assert!(!told(&mut vault));
+    vault.embedder.vector.lock().unwrap().take();
+    assert!(vault.bind(ChannelKind::Supervised));
+    assert!(told(&mut vault));
+    vault.lab.gate.unbind_index_embedder();
+    assert!(!told(&mut vault));
 }
 
 #[test]

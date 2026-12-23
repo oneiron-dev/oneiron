@@ -14,7 +14,7 @@ use crate::document_ladder::{LadderRef, parse_ladder_ref};
 use crate::empty_reply::empty_reason;
 use crate::forms::{AskArgs, CutWhy, Mark, Read, Reply, Served, Step, StepArgs, Why};
 use crate::forms::{ReadMade, TimeWindow, ends_in_a_tail, read_tail};
-use crate::plan::{Plan, PlanAsked};
+use crate::plan::{Plan, PlanAsked, PlanRan};
 use crate::words;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::base::{Id, hex};
@@ -199,6 +199,13 @@ fn search(
         ChosenBy::Setting if asked.plan.is_none() => OfSetting::told_by(&reply),
         ChosenBy::Setting => None,
     };
+    // A plan that neither the caller nor that Setting names is the one shipped as the default: they stay on it by its name.
+    if asked.plan.is_none() && of_setting.is_none() {
+        let by_name = |ran: &PlanRan| PlanAsked::Shipped {
+            name: ran.name.clone(),
+        };
+        asked.plan = reply.plan.as_ref().map(by_name);
+    }
     reply.handle = Some(encode(&Handle::of(asked, passed_over, of_setting))?);
     Ok(reply)
 }

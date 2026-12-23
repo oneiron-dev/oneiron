@@ -11,6 +11,11 @@ macro_rules! methods {
     fn question_vector(&self, _question: &str, _within_ms: u64) -> Option<(Vec<f32>, Id)> {
         None
     }
+    /// Whether an embedder is bound at home, whether it answers now or not: where none is, no question gets a vector
+    /// from [`CoreCalls::question_vector`]. It asks the embedder nothing.
+    fn has_embedder(&self) -> bool {
+        false
+    }
     /// Who wrote the row at `key` as it stands, by the class the Gate proved at the write and by no word or field of the
     /// row. A record, a claim and an edge hold it in their body; of any other row it is the kind of the person its stamp
     /// names, as the vault's People know them, and `Outside` for one they do not know. `None`: the act's own view does

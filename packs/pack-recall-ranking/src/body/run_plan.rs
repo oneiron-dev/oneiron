@@ -1,6 +1,6 @@
 //! The one runner of a plan (`crate::plan`), an effort's own, one the caller handed in or a saved one. A round makes its
 //! legs in order (`arms`) and joins what they find to the set, folds the messages into their turns, asks its process
-//! (`program_step` where that is a program), does the operations it answers in order, and goes where `next` says.
+//! (`program_step` where that is logic), does the operations it answers in order, and goes where `next` says.
 //!
 //! What no plan has a word for stands here: every read goes through the act's view and the status gate, a row is
 //! served once, a number past a ceiling of the code is lowered to it, and past the deadline no leg starts.
@@ -263,7 +263,7 @@ pub(super) struct Run<'a> {
     pub(super) asks_what_held: bool,
     /// The lists of the blend, one for the legs of one name.
     pub(super) lists: Vec<List>,
-    /// The place of each row in each of them, from 0. Kept only where a program of the plan is told of it.
+    /// The place of each row in each of them, from 0. Kept only where the logic of a step is told of it.
     pub(super) ranks: Option<Vec<HashMap<RowKey, u32>>>,
     pub(super) set: BTreeMap<RowKey, Candidate>,
     /// The order the set was last given; a row found since has no place in it yet.
@@ -312,7 +312,7 @@ impl<'a> Run<'a> {
         };
         let (question, window) = (asked.args.question.trim(), asked.args.window);
         let mut rounds = plan.iter().flat_map(|plan| &plan.rounds);
-        let thinks = rounds.any(|round| round.process.is_program());
+        let thinks = rounds.any(|round| round.process.is_logic());
         Run {
             asked,
             ran,
@@ -385,6 +385,7 @@ impl<'a> Run<'a> {
                     let decided = self.decide(n, program, Some(*characters));
                     Some(decided.map(Cow::Owned))
                 }
+                Process::Block(block) => Some(self.ask_block(n, block).map(Cow::Owned)),
             };
             let decision = match decision.transpose() {
                 Ok(decision) => decision,

@@ -63,8 +63,9 @@ kept first by the reader's budget.
 `src/plan.rs` is the form of a plan and what makes one hold together (`Plan::check`): rounds, each of legs (reads) and a
 process, whose decision is the operations on the set and what comes next. The five efforts are plans too
 (`src/plans/*.json`, read once in the life of the process). `body/plan_of.rs` chooses: the caller's
-(`AskArgs::plan`), else the saved one `recall.effort.plans` names ("A plan is saved and chosen", below), else the
-effort's own. `body/run_plan.rs` is the one runner of every plan, with the operations in
+(`AskArgs::plan`), else the saved one `recall.effort.plans` names ("A plan is saved and chosen", below), else at medium,
+where no leg can read by a vector, the shipped `unicode_v3` (its own section, below), else the effort's own.
+`body/run_plan.rs` is the one runner of every plan, with the operations in
 `body/run_plan/operations.rs`; what follows under "What the body does" is what the legs (steps 3 and 4) and the
 operations (5 to 7) of an effort's plan do, in its order.
 - No part of a plan, and no word in it: the act's view, the status gate, each row once, the ceilings of the code, the
@@ -117,7 +118,7 @@ read them by a row's key.
 what it hands in is read again (`read_again`): through the act's own view, then what the leg asks (`Reading::admits`),
 then the status gate. A key the view does not give, one of a table no search serves and one with no score above zero are
 dropped with no word and no count. `body/program_step.rs` asks a program through `codemode.view` and checks what it ended
-by.
+by; a step may also call a block the pack ships (`unicode_v3`, below).
 - The forms of an arm (`ArmAsked`, `ArmRows`) and their two names stand in the crate `forms-recall-ranking`, which a pack
   that answers one names. Their fields are fixed from here on, as those of the reply are.
 - A row of `.sources`, of `.ranked` or of another pack's arm counts as matched by the question, in the floors as in
@@ -374,40 +375,70 @@ test left a reply with no row though the words had found the right turn.
   and nothing outside the core's tests proposes a new one yet (`propose_default`). Every space of such a vault is judged
   by 30 and 50 until somebody sets `recall.floor`: to the empty map for no floors at all. Read in the code, not tried.
 
-## `unicode_v3` is shipped by name, and medium effort keeps its own plan (row medium-default-plan-unicode-v3)
+## `unicode_v3` answers at medium where no vector is read by (row unicode-v3-meets-speed-bar-and-flips-medium-default)
 `plan::shipped` knows three names: `exact`, `unicode_v3` (`src/plans/unicode_v3.json`) and `medium`, that effort's own
-plan. Asked by its name `medium` answers as the effort does, and the reply says which plan it was.
-- THE PLAN is one round: 80 rows by the words, 20 by time where the ask has a window, and a program that is shown the
-  first 1,200 characters of each. It ranks them by the question's words, in scripts without spaces too, places at most
-  80 (48 where the question holds Japanese or Chinese), and serves of a longer row the 512 characters (256) they stand in.
-- ITS PROGRAM is the tested one to the letter but for the first line, where the budget stood as a number. What a program
-  is told is read only further down, so that line holds an object that gives the number when the decision is written out
-  (`toJSON`). `hosts/home/tests/medium_default_plan_unicode_v3.rs` holds the two side by side: texts, decisions, replies.
-- THE BUDGET. A program is told the reader's budget its caller said (`ProgramAsked::reader_tokens`; 0: no cut). Where the
-  caller said none it is told nothing of one, as before, and `unicode_v3` packs at most 4,000 tokens. It is not told what
-  `recall.reader_budget` says: a larger budget of the Owner's is filled by this plan only where the caller says it.
-- THE FUEL: at most 236 million units over 80 Japanese rows of 1,200 characters and 143 million over English ones, of the
-  2,000 million a step has by default.
-- THE DEFAULT STAYS (`OVER_SPEED_BAR`). `unicode_v3` was to answer an ask at medium that names no plan and for which no
-  vector leg can run, if its p50 is at most 10 ms over that of today's plan. It is 26 ms over. Measured on 24 Dec 2026 on
-  a machine of 32 processors: 240 rows, half of them Japanese, 48 asks of each plan in turn after 8 to warm up, timed at
-  the door. p50 / p95 in ms:
+plan. Asked by its name `medium` answers as its plan written out does, and the reply says which plan it was.
+- THE PLAN is one round: 80 rows by the words, 20 by time where the ask has a window, and a step that is shown the first
+  1,200 characters of each. It ranks them by the question's words, in scripts without spaces too, places at most 80 (48
+  where the question holds Japanese or Chinese), and serves of a longer row the 512 characters (256) they stand in.
+- ITS STEP IS A BLOCK, `recall.block.terms` (`src/blocks.rs`, `Process::Block`): logic the pack ships under a name, which
+  any plan may call in place of a program. It is told what a program is told and ends by a decision as one does. Every
+  number and stop word it goes by stands in the `values` of the plan that calls it, and the code names no plan. So the
+  plan is data as before: `recall.plan.get` reads it by its name (`Effort("unicode_v3")`), and a copy with another value
+  is written out in an ask or saved like any plan. A value the block does not know, or that is not said, refuses the plan
+  with its round before anything is read (`recall.plan_unfit`). A vault without Code Mode runs it too.
+- WHY A BLOCK. The plan shipped first with the tested JavaScript for its step. Of the 46.14 ms it took (p50 in release, the
+  first machine below) 32.96 were the call of Code Mode, and 23.75 of those the program itself. Beside `medium`'s 18.04 ms
+  the bar, 10 ms more, left the program 5.6: it had to run four times as fast in the same guest. With the block all of
+  this pack's own work for such an ask is 3.60 ms (`pack_body`, the second machine).
+- IT DECIDES AS THE TESTED PROGRAM DOES. It counts characters as JavaScript does (UTF-16 units), tells words, names, white
+  space and lower case as the program's expressions do, and adds its numbers up in the same order.
+  `hosts/home/tests/medium_default_plan_unicode_v3.rs` runs both, over the 24 questions of a talk and 150 put together of
+  pieces of many scripts: the same operations, to the last bit of a score, for every budget, and whole replies to the byte.
+- THE BUDGET is the one the caller said (`ProgramAsked::reader_tokens`; 0: no cut), else the value `tokens`, 4,000. The
+  step is not told what `recall.reader_budget` says: a larger budget of the Owner's is filled by this plan only where the
+  caller says it.
+- THE FUEL: none. A block runs in no guest, and its work is bounded by what it is shown.
+- THE DEFAULT. Where nobody names a plan, an ask at medium runs by `unicode_v3`, and its reply names it, if the caller
+  hands in no vector, no embedder is bound at home (`CoreCalls::has_embedder`, which asks the embedder nothing) and Code
+  Mode is there for the asker, whose read is asked once, for no source (`body/plan_of.rs`, `by_default`). Else the
+  effort's own plan answers, to the byte as before, and so at every other effort. The last of the three is the row's
+  word: the plan itself no longer needs Code Mode, but whoever changes it may put a program there.
+  - `recall.effort.plans` stands before the default. An entry `medium` that names a saved copy of `medium`'s own plan
+    brings the old answers back.
+  - The steps after a search that ran by the default stay on the plan by its name (`body/step.rs`).
+  - What it leaves out of such an ask: `unicode_v3` walks no link, from the ask's seeds or from what it found, and serves
+    no row for being nearest now. Whoever wants these asks for `medium` by its name.
+  - `recall.arm.ranked`, a leg that is a whole search, goes by the plan of its effort as before.
+- THE SPEED. An ask by `unicode_v3` was 28 ms slower than one by `medium` and is now 4 ms faster. 240 rows, half of them
+  Japanese, 48 asks of each plan in turn after 8 to warm up, timed at the door by the test named above, on 24 Dec 2026.
+  p50 / p95 in ms:
 
   | | `medium` | `unicode_v3` |
   |---|---|---|
-  | release | 16.94 / 18.93 | 42.79 / 47.58 |
-  | the test profile | 30.29 / 32.27 | 65.41 / 70.54 |
-  | release, the English questions alone | 9.88 / 10.85 | 25.60 / 27.50 |
-  | release, the Japanese ones alone | 16.71 / 17.71 | 43.53 / 46.63 |
-  | release, 2,400 rows | 15.87 / 17.91 | 38.14 / 50.42 |
+  | before, release, 8 cores (Ryzen 7 3800X): the step is the tested program | 18.04 / 20.09 | 46.14 / 52.21 |
+  | after, release, 32 processors (Xeon, 2.80 GHz): the step is the block | 15.57 / 17.01 | 11.27 / 12.71 |
+  | the same run, by the plan with the tested program in it | | 40.04 / 45.79 |
+  | after, the test profile, the same 32 | 31.24 / 33.83 | 29.14 / 31.48 |
 
-  The first two are of the test named above, the others of a script that is not kept (medians of three runs). In release
-  the call of Code Mode takes 29.51 of the 42.79 ms, and the program itself 20.59 of those.
-- WHAT WAITS: the default. That test measures both plans whenever it runs, and fails once `unicode_v3` is within the bar.
-  The plan is then to be taken only where Code Mode is installed, the caller hands in no vector and no embedder is bound,
-  which is asked once. Two tests of `tests/any_read_is_a_leg.rs` ask at medium by no plan and expect the effort's own:
-  `a_quoted_path_brings_the_row_that_holds_it_before_fifty_of_the_same_words` and
-  `a_program_that_decides_nothing_leaves_the_question_to_the_efforts_own_plan`.
+  The builder's place moved between the two runs, so the third line is the one to hold the second against: one machine,
+  one vault, one run. Where the time of that run goes (`host.steps`; what is left out is under 0.05 at the middle):
+
+  | | `medium` | `unicode_v3` |
+  |---|---|---|
+  | whole | 15.09 / 16.53 | 10.81 / 12.26 |
+  | pack_body | 7.38 / 8.24 | 3.60 / 3.82 |
+  | memory_reads | 3.98 / 5.03 | 3.82 / 5.26 |
+  | commit_prepare | 2.35 / 2.52 | 2.33 / 2.46 |
+  | reply | 0.64 / 0.69 | 0.71 / 0.81 |
+  | admission | 0.23 / 0.27 | 0.22 / 0.27 |
+  | parse | 0.12 / 0.13 | 0.12 / 0.14 |
+
+  The block runs in no guest, so there is no `host.guest` of it. That of the tested program: view_call 28.10 / 33.16, in it
+  wasm_run 20.17 / 24.61, runner 1.96 / 2.17, pack_input 1.37 / 1.44, prepare 0.20 / 0.23, surface 0.11 / 0.15, wasm_drop
+  0.10 / 0.15 and wasm_start 0.06 / 0.07.
+- `PACK.md` does not tell of the block and of the default yet: its bytes are part of the pack's pin, which is the
+  landing's to set.
 
 ## What the body does (the design's 3.8, as far as `MemoryCalls` reads today)
 1. Reads the frame (place from the input), the args (ceilings in code: 1 MiB of question, 65,536 dimensions, 1,024

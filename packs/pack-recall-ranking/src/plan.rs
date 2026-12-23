@@ -5,7 +5,8 @@
 //! The five efforts are plans too (`plans/*.json`, [`of_effort`]), and two more are shipped beside them; those two and
 //! `medium` are asked by name ([`shipped`]). A number a plan does not say is the Setting's.
 //! No plan holds or names what its asker may see: the act's view is the core's, and every row a leg names is read again
-//! through it. A step known in advance is data; one that has to think is a small program ([`ProgramStep`]).
+//! through it. A step known in advance is data; one that has to think is a small program ([`ProgramStep`]) or a block the
+//! pack ships ([`crate::blocks`]), which the plan sets by its values.
 
 use crate::effort_plan::Effort;
 use core_pack_api::base::register::Name;
@@ -16,11 +17,11 @@ use std::sync::LazyLock;
 
 /// The plan as an ask hands it in and a reply tells it, written once in the crate `forms-recall-ranking`.
 pub use forms_recall_ranking::{
-    Decision, Leg, LegMade, Next, NotRun, Operation, Plan, PlanAsked, PlanRan, PlanVersion,
-    Process, ProgramStep, Ranked, Round, Span,
+    BlockStep, Decision, Leg, LegMade, Next, NotRun, Operation, Plan, PlanAsked, PlanRan,
+    PlanVersion, Process, ProgramStep, Ranked, Round, Span,
 };
 
-/// The input of a program of a plan ([`ProgramStep`]), as JSON.
+/// The input of a program of a plan ([`ProgramStep`]), as JSON, and what a block is told ([`BlockStep`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProgramAsked {
     pub question: String,
@@ -88,9 +89,10 @@ static EXACT: LazyLock<Plan> = LazyLock::new(|| {
         .expect("a shipped plan reads: a test holds it")
 });
 
-/// The plan whose program ranks the rows the words find by the first 1,200 characters of each, in scripts without spaces
-/// too, and serves of a long one the part the question's words stand in. The program is the one that was tested, to the
-/// letter but for its first line, which reads the budget (`hosts/home/tests/medium_default_plan_unicode_v3.rs`).
+/// The plan that ranks the rows the words find by the first 1,200 characters of each, in scripts without spaces too, and
+/// serves of a long one the part the question's words stand in. It was tested as a program; it calls the block
+/// [`crate::blocks::TERMS`] with the numbers and the words of that one, and decides row by row as it does
+/// (`hosts/home/tests/medium_default_plan_unicode_v3.rs`).
 static UNICODE_V3: LazyLock<Plan> = LazyLock::new(|| {
     serde_json::from_str(include_str!("plans/unicode_v3.json"))
         .expect("a shipped plan reads: a test holds it")
@@ -107,6 +109,12 @@ pub fn of_effort(effort: Effort) -> &'static Plan {
     &OF_EFFORT[effort as usize]
 }
 
+/// The shipped plan that answers an ask at this effort where nobody names one and no leg can read by a vector. `None`: the
+/// effort's own does. The Setting `recall.effort.plans` stands before it.
+pub fn without_vectors(effort: Effort) -> Option<&'static Plan> {
+    (effort == Effort::Medium).then(|| &*UNICODE_V3)
+}
+
 /// What a plan costs as it is written.
 pub fn price(plan: &Plan) -> Price {
     let mut price = Price::default();
@@ -114,6 +122,7 @@ pub fn price(plan: &Plan) -> Price {
         price.reads += round.gather.len() as u32;
         match &round.process {
             Process::Program(_) | Process::ProgramShown { .. } => price.programs += 1,
+            Process::Block(_) => {}
             Process::Fixed(decision) => {
                 let asks = |operation: &&Operation| matches!(operation, Operation::Rerank { .. });
                 price.model_calls += decision.operations.iter().filter(asks).count() as u32;
@@ -218,7 +227,8 @@ mod tests {
         assert_eq!(shipped("light"), None, "an effort is asked by its own word");
     }
 
-    /// `unicode_v3` is one round: these two legs, and a program that is shown 1,200 characters of each row.
+    /// `unicode_v3` is one round: these two legs, and a block that is shown 1,200 characters of each row and is said every
+    /// value it goes by.
     #[test]
     fn unicode_v3_is_shipped_with_the_legs_it_was_tested_with() {
         let plan = shipped("unicode_v3").expect("it is shipped");
@@ -233,10 +243,23 @@ mod tests {
             legs,
             [("w".into(), words, Some(80)), ("t".into(), time, Some(20))]
         );
-        let Process::ProgramShown { characters, .. } = round.process else {
-            panic!("a program that is shown a part of each row: {round:?}")
+        let Process::Block(block) = &round.process else {
+            panic!("a block that is shown a part of each row: {round:?}")
         };
-        assert_eq!(characters, 1_200);
+        assert_eq!(
+            (block.characters, crate::blocks::check(block)),
+            (1_200, Ok(()))
+        );
+    }
+
+    /// Where no vector can be read by, medium alone is answered by another plan than its own.
+    #[test]
+    fn without_vectors_medium_alone_is_answered_by_unicode_v3() {
+        for effort in Effort::ALL {
+            let plan = without_vectors(effort).map(|plan| plan.name.as_str());
+            let named = (effort == Effort::Medium).then_some("unicode_v3");
+            assert_eq!(plan, named, "{effort:?}");
+        }
     }
 
     /// The plan of `medium` is asked by name, and it is the effort's own; no other effort's is.

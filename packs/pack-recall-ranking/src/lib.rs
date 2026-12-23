@@ -12,6 +12,7 @@ pub mod forms;
 
 pub mod affect_scores;
 pub mod blend_signals;
+pub mod blocks;
 pub mod budget_cut;
 pub mod capability_budget;
 pub mod claim_decay;

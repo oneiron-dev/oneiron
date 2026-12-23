@@ -17,7 +17,7 @@ use core_pack_api::{ActInput, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, P
 use pack_recall_ranking::forms::{
     AskArgs, Cut, CutWhy, Mark, Reply, ServedText, Signal, Step, StepArgs, Why,
 };
-use pack_recall_ranking::plan::{LegMade, NotRun, PlanRan};
+use pack_recall_ranking::plan::{LegMade, NotRun, PlanAsked, PlanRan};
 use pack_recall_ranking::{
     FLOOR_STRONG, FLOOR_WEAK, body, declaration, floor_pair, keys, verbs, words,
 };
@@ -830,4 +830,75 @@ fn a_row_served_by_an_earlier_step_is_not_named_in_cut() {
         "the third row alone is left out"
     );
     assert_eq!((next.rows.len(), &next.cut), (1, &vec![]), "{next:?}");
+}
+
+/// A block is logic that any plan may call, in a vault without Code Mode too, and it goes by the values of that plan. One
+/// that counts a row's place in a leg of its own puts the newer row first, one that counts the terms alone the row that
+/// says the word more often; and one that says a part serves so much of a row, around the word. A value the block does not
+/// know is refused with its round, and nothing is read.
+#[test]
+fn a_block_goes_by_the_values_of_the_plan_that_calls_it() {
+    let mut vault = opened();
+    vault.machine.at(TODAY - 30 * DAY);
+    let often = record(&mut vault, "r1", "a heron, a heron and a heron");
+    vault.machine.at(TODAY - 10 * DAY);
+    let newer = record(&mut vault, "r2", "by the weir stands a heron");
+    vault.machine.at(TODAY);
+    let window = json!({ "from_ms": TODAY - 40 * DAY, "until_ms": null, "clock": "Learned" });
+    let newest = json!({ "read": "recall.arm.time", "named": "newest", "window": window });
+    let shipped: Value =
+        serde_json::from_str(include_str!("../src/plans/unicode_v3.json")).expect("the plan reads");
+    let with = |changed: &[(&str, &str)]| {
+        let mut block = shipped["rounds"][0]["process"]["Block"].clone();
+        for signal in ["coverage", "names", "pairs", "ranks", "terms", "trigrams"] {
+            block["values"][format!("weight_{signal}")] = json!("0");
+        }
+        for (name, value) in changed {
+            block["values"][name] = json!(value);
+        }
+        let gather = json!([{ "read": "recall.arm.words" }, newest]);
+        by(
+            "heron",
+            json!([{ "gather": gather, "process": { "Block": block } }]),
+        )
+    };
+    let by_place = with(&[("weight_ranks", "1"), ("ranks", "newest=1")]);
+    let by_place = ask(&mut vault, &by_place);
+    assert_eq!(served(&by_place), [&newer, &often], "{by_place:?}");
+    assert_eq!((&*ran(&by_place).name, by_place.mark), ("mine", Mark::Full));
+    let by_terms = with(&[("weight_terms", "1"), ("part", "10"), ("part_before", "5")]);
+    let by_terms = ask(&mut vault, &by_terms);
+    assert_eq!(served(&by_terms), [&often, &newer], "{by_terms:?}");
+    let texts: Vec<&str> = by_terms.rows.iter().map(|row| &*row.text).collect();
+    assert_eq!(texts, ["a heron, a", "ds a heron"]);
+
+    let unknown = with(&[("luck", "1")]);
+    let refusal = refused(ask_answer(&mut vault, None, &unknown, home()));
+    assert_eq!(refusal.word, words::PLAN_UNFIT);
+    let why = "round 1: the block recall.block.terms knows no value \"luck\"";
+    assert!(refusal.why.contains(why), "{refusal:?}");
+}
+
+/// Without Code Mode an ask at medium that names no plan is answered by the effort's own, and no word is said of a plan.
+#[test]
+fn without_code_mode_an_ask_at_medium_is_answered_by_the_efforts_own_plan() {
+    let mut vault = opened();
+    record(&mut vault, "r1", "a heron by the weir");
+    let of_medium = PlanAsked::Shipped {
+        name: "medium".into(),
+    };
+    let named = AskArgs {
+        plan: Some(of_medium),
+        ..by("heron", json!([]))
+    };
+    let own = Reply {
+        plan: None,
+        ..ask(&mut vault, &named)
+    };
+    assert_eq!((own.rows.len(), own.mark), (1, Mark::Full));
+    let no_plan = AskArgs {
+        plan: None,
+        ..named
+    };
+    assert_eq!(ask(&mut vault, &no_plan), own);
 }

@@ -3,7 +3,9 @@
 use super::arms::own_words_hold;
 use super::ask::{check_named, check_places};
 use super::plan_versions::{Found, find, of_entry};
+use super::program_step::may_run_programs;
 use super::{Keys, refused};
+use crate::blocks;
 use crate::effort_plan::Effort;
 use crate::forms::{AskArgs, Reply, VersionNamed};
 use crate::plan::{
@@ -36,13 +38,13 @@ pub(super) enum OfSetting {
 }
 
 impl OfSetting {
-    /// As the reply of that search tells it.
+    /// As the reply of that search tells it. `None`: that Setting names no plan for the effort.
     pub(super) fn told_by(reply: &Reply) -> Option<OfSetting> {
         if let Some(version) = reply.plan_version {
             return Some(OfSetting::Ran(version));
         }
         let told = reply.plan.as_ref()?;
-        let why = told.not_run.first()?;
+        let why = told.not_run.iter().find(|not_run| not_run.round == 0)?;
         Some(OfSetting::NotGiven(told.name.clone(), why.word.clone()))
     }
 }
@@ -59,9 +61,10 @@ pub(super) fn plan_handed_in(args: &AskArgs) -> Option<&Plan> {
 /// A plan to run, and what the reply is to say of it. No plan: the effort's own answers.
 type Chosen<'a> = (Option<Cow<'a, Plan>>, Option<PlanRan>);
 
-/// The plan an ask runs by: the one its caller hands in or names, else the one `chosen_by` says, else the effort's own, of
-/// which the reply says nothing. What a caller names and is not given is refused. A Setting stops nobody: where the asker
-/// is not given the plan it names, the effort's own answers and the reply says which entry it was, and why.
+/// The plan an ask runs by: the one its caller hands in or names, else the one `chosen_by` says, else the one shipped for
+/// an ask that reads by no vector ([`by_default`]), else the effort's own, of which the reply says nothing. What a caller
+/// names and is not given is refused. A Setting stops nobody: where the asker is not given the plan it names, the effort's
+/// own answers and the reply says which entry it was, and why.
 pub(super) fn plan_of<'a>(
     view: &dyn View,
     core: &dyn CoreCalls,
@@ -90,7 +93,10 @@ pub(super) fn plan_of<'a>(
         }
         (None, ChosenBy::Setting) => match keys.saved_plan(effort) {
             Some(entry) => (entry.to_owned(), of_entry(view, core, entry)),
-            None => return Ok((None, None)),
+            None => {
+                let plan = by_default(core, args, effort).map(Cow::Borrowed);
+                return plan.map_or(Ok((None, None)), |plan| to_run(plan, None));
+            }
         },
         (None, ChosenBy::Search(Some(OfSetting::Ran(version)))) => {
             (version.to_hex(), find(view, core, *version))
@@ -102,6 +108,15 @@ pub(super) fn plan_of<'a>(
     };
     let not_given = |refusal: Refusal| (None, Some(not_given(entry, refusal.word)));
     Ok(found.and_then(saved).unwrap_or_else(not_given))
+}
+
+/// The shipped plan that is the default of an ask ([`plan::without_vectors`]): where the caller hands in no vector and no
+/// embedder is bound that could make one, and Code Mode is there for the asker, so that they could be given a plan with a
+/// program in this one's place. `None`: the effort's own plan answers as ever.
+fn by_default(core: &dyn CoreCalls, args: &AskArgs, effort: Effort) -> Option<&'static Plan> {
+    let plan = plan::without_vectors(effort)?;
+    let reads_by_a_vector = args.vector.is_some() || core.has_embedder();
+    (!reads_by_a_vector && may_run_programs(core)).then_some(plan)
 }
 
 /// A saved plan, held to what one handed in with the call is held to.
@@ -160,6 +175,9 @@ pub(super) fn check_plan(plan: &Plan) -> Result<(), Refusal> {
     };
     plan.check().map_err(unfit)?;
     for (n, round) in (1..).zip(&plan.rounds) {
+        if let Process::Block(block) = &round.process {
+            blocks::check(block).map_err(|why| unfit(format!("round {n}: {why}")))?;
+        }
         for leg in legs_of(round) {
             check_leg(leg).map_err(|refusal| {
                 if refusal.word != words::PLAN_UNFIT {

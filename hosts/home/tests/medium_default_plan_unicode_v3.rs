@@ -1,12 +1,14 @@
-//! The plan `unicode_v3`, shipped by name, in a vault the program serves under this machine's default Settings: it is the
-//! plan that was tested, but for where its program reads the reader's budget; it answers over long Japanese turns within
-//! the fuel of a step; `medium` asked by name answers as that effort does; and which of the two an ask at medium that
-//! names no plan runs by is what the speed measured here says.
+//! The shipped plan `unicode_v3`, in a vault the program serves under this machine's default Settings. It was tested as a
+//! program in JavaScript and is shipped as a plan that calls a block with the numbers and the words of that program: it
+//! decides and answers as the program does, and whoever owns the vault reads it, changes it and keeps it changed. An ask at
+//! medium that names no plan and reads by no vector runs by it, within the fuel and the time such an ask may take; one that
+//! reads by a vector runs by the effort's own plan.
 
+use pack_recall_ranking::blocks;
 use pack_recall_ranking::effort_plan::Effort;
-use pack_recall_ranking::plan::{self, Found, Plan, Process, ProgramAsked, RowAsked};
+use pack_recall_ranking::plan::{self, Decision, Found, Plan, Process, ProgramAsked, RowAsked};
 use proofs_host::kit::sha256;
-use proofs_host::program::{Home, output, read, text, wait_for};
+use proofs_host::program::{Home, output, read, text, wait_for, with};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -31,9 +33,29 @@ const FILES: [(u32, &str, &str); 2] = [
     ),
 ];
 
+/// What an ask says of its reader's budget, and the budget of the tested program that answers as `unicode_v3` does then.
+const BUDGETS: [(Option<u32>, u32); 4] = [
+    (None, 4_000),
+    (Some(0), 4_000),
+    (Some(4_000), 4_000),
+    (Some(8_192), 8_192),
+];
+
 const V3: &str = "unicode_v3";
-/// How much longer than one by today's plan the middle ask by `unicode_v3` may take for that to be the default.
+/// How much longer than one by the effort's own plan the middle ask by `unicode_v3` may take in release.
 const BAR_MS: f64 = 10.0;
+
+/// What questions and rows are put together of, a space between two pieces: of ASCII letters, of others that set words
+/// apart, and of what needs no spaces. Words, stop words, names and numbers, and signs that a word, a case, a space or the
+/// edge of a part is told by.
+const PIECES: [&str; 3] = [
+    "heron Heron weir the What is no and Mr Kyoto USB-C X-ray Elena's O'Brien a_b Foo-bar-- Ab- -dash \
+     'quoted' _ 50% 12.5% 3.14abc v2.0 2024 7 3. .5 % . , ? - ' \n \t",
+    "café École Ñandú STRAẞE straße Čapek für para Привет мир была ΔΗΜΟΣ δήμος İstanbul ǅ \u{212a}elvin \
+     한국어 나라 हिन्दी مرحبا שלום e\u{301} \u{a0} \u{85} \u{feff} \u{2028} 🦆 👩\u{200d}👧",
+    "水 車 水車 京都の旅館 東京都庁舎前駅 \u{f9dc} カ サーバー サー いつ について ひらがな ですか お茶 \
+     。 、 \u{3000} ・ Ａ ｶﾞ",
+];
 
 /// What a person talked about over some months, eight subjects in English and eight others in Japanese, a paragraph each,
 /// and what is asked of it later, in the two languages by turns.
@@ -145,22 +167,30 @@ impl Filled {
         })
     }
 
-    /// What each of these programs decides when it is told this, run as a step of a plan is run.
-    fn decided<const N: usize>(&self, programs: [&str; N], told: &ProgramAsked) -> [Value; N] {
-        let input = serde_json::to_vec(told).expect("plain data");
-        let sources = programs.map(|code| {
+    /// What the tested program of each of these budgets decides of what it is told, run as a step of a plan is run.
+    fn decided(&self, asked: &[(u32, &ProgramAsked)]) -> Vec<Decision> {
+        let source = |(budget, told): &(u32, &ProgramAsked)| {
+            let input = serde_json::to_vec(told).expect("plain data");
             json!({"Code": {
-                "handle": "process", "code": code, "input": input, "imports": [],
+                "handle": "process", "code": tested(*budget), "input": input, "imports": [],
                 "source": "Vault", "language": "javascript"
             }})
+        };
+        let ran = asked.chunks(4).flat_map(|some| {
+            let sources: Vec<Value> = some.iter().map(source).collect();
+            let viewed = self
+                .home
+                .owner("codemode.view", json!({ "sources": sources }));
+            let answers = viewed["sources"].as_array().expect("an answer for each");
+            assert_eq!(answers.len(), some.len());
+            answers.clone()
         });
-        let asked = json!({ "sources": sources.to_vec() });
-        let viewed = self.home.owner("codemode.view", asked);
-        std::array::from_fn(|n| {
-            let ran = &viewed["sources"][n]["state"]["Ran"];
-            assert_eq!(ran["state"], "Finished", "{ran}");
+        let decision = |answer: Value| {
+            let ran = &answer["state"]["Ran"];
+            assert_eq!(ran["state"], "Finished", "{answer}");
             serde_json::from_str(text(&ran["output"])).expect("a decision")
-        })
+        };
+        ran.map(decision).collect()
     }
 }
 
@@ -191,10 +221,45 @@ fn tested_plan(code: &str) -> Plan {
     serde_json::from_value(plan).expect("the plan reads")
 }
 
-/// The shipped plan is the tested one, and its program the tested one but for the first line, which reads the budget. So
-/// told a budget both decide the same, row by row, and the whole reply is the same; told none, or 0, it is 4,000.
+/// A row as a step is told of it: found by the words, and by the reader's own vector where `v` says a score.
+fn row(n: usize, place: &Value, text: String, w: f32, v: Option<f32>) -> RowAsked {
+    let n = u32::try_from(n).expect("a few rows");
+    let found = |score| Found {
+        rank: n,
+        score,
+        span: None,
+    };
+    let legs = [("w", Some(w)), ("v", v)].into_iter();
+    let legs = legs.filter_map(|(leg, score)| Some((leg.to_owned(), found(score?))));
+    RowAsked {
+        n,
+        kind: read(&json!("memory.record")),
+        place: read(place),
+        text,
+        fields: BTreeMap::new(),
+        occurred: None,
+        learned: 1_790_000_000_000,
+        legs: legs.collect(),
+    }
+}
+
+/// The question a step is told, and the rows.
+fn told(question: String, rows: Vec<RowAsked>) -> ProgramAsked {
+    ProgramAsked {
+        question,
+        round: 1,
+        now_ms: 1_790_000_000_000,
+        values: BTreeMap::new(),
+        rows,
+        reader_tokens: None,
+    }
+}
+
+/// `unicode_v3` has the legs that were tested, and its block does what the tested program does, in the same order and to
+/// the last bit of a score, whatever budget it is told: of the talk's own questions, and of questions and rows put
+/// together at random of pieces of many scripts. The whole reply is the same, too.
 #[test]
-fn the_shipped_program_is_the_tested_one_and_reads_the_budget_it_is_told() {
+fn unicode_v3_decides_and_answers_as_the_program_that_was_tested() {
     for (budget, sum, file) in FILES {
         assert_eq!(sha256(tested(budget).as_bytes()), sum, "{budget}");
         // A variable may name a file that is not on this machine: the sum above stands without it.
@@ -204,62 +269,66 @@ fn the_shipped_program_is_the_tested_one_and_reads_the_budget_it_is_told() {
         }
     }
     let plan = plan::shipped(V3).expect("it is shipped");
-    let Process::ProgramShown { program, .. } = &plan.rounds[0].process else {
-        panic!("a program that is shown a part of each row: {plan:?}")
+    let program = tested_plan(TESTED);
+    assert_eq!(plan.rounds.len(), 1);
+    assert_eq!(plan.rounds[0].gather, program.rounds[0].gather);
+    let Process::Block(block) = &plan.rounds[0].process else {
+        panic!("a block that is shown a part of each row: {plan:?}")
     };
-    assert_eq!(*plan, tested_plan(&program.code));
-    let (first, rest) = program.code.split_once('\n').expect("many lines");
-    assert_eq!(TESTED.split_once('\n'), Some((FIRST_LINE, rest)));
-    assert!(first.contains("inp.reader_tokens"), "{first}");
 
     let filled = Filled::with(&[]);
-    let row = |(n, text): (u32, String)| {
-        let found = Found {
-            rank: n,
-            score: 30.0 - n as f32 / 8.0,
-            span: None,
+    let place = &filled.home.place;
+    let shown = |text: String| -> String { text.chars().take(1_200).collect() };
+    let of_the_talk = |question: &String| {
+        let rows = turns().into_iter().take(60).enumerate();
+        let rows = rows.map(|(n, text)| row(n, place, shown(text), 30.0 - n as f32 / 8.0, None));
+        told(question.clone(), rows.collect())
+    };
+    let mut asked_of: Vec<ProgramAsked> = TALK.questions.iter().map(of_the_talk).collect();
+    let mut seed = 7_u64;
+    let mut any = |sorts: usize, pieces: usize| -> String {
+        let among = PIECES[..=sorts].join(" ");
+        let among: Vec<&str> = among.split(' ').collect();
+        let piece = |_| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let drawn = (seed >> 33) as usize;
+            let space = [" ", ""][drawn % 2];
+            [among[drawn / 2 % among.len()], space].concat()
         };
-        RowAsked {
-            n,
-            kind: read(&json!("memory.record")),
-            place: read(&filled.home.place),
-            text: text.chars().take(1_200).collect(),
-            fields: BTreeMap::new(),
-            occurred: None,
-            learned: 1_790_000_000_000,
-            legs: [("w".to_owned(), found)].into(),
+        (0..pieces).map(piece).collect()
+    };
+    for case in 0..150 {
+        let question = any(case % 3, 1 + case % 8);
+        let rows = (0..12).map(|n| {
+            let text = any(2, [0, 1, 6, 60, 120, 200][(n + case) % 6]);
+            let w = [2.5, 0.5, 0.5, 0.0, 7.1, -1.0, 0.3][(n * 3 + case) % 7];
+            let v = [None, Some(0.71), Some(0.2), Some(0.71), Some(0.0)][(n + case) % 5];
+            row(n, place, shown(text), w, v)
+        });
+        asked_of.push(told(question, rows.collect()));
+    }
+    let both = asked_of
+        .iter()
+        .flat_map(|told| FILES.map(|(budget, ..)| (budget, told)));
+    let theirs = filled.decided(&both.collect::<Vec<_>>());
+    for (told, theirs) in asked_of.iter().zip(theirs.chunks(2)) {
+        for (said, budget) in BUDGETS {
+            let told = ProgramAsked {
+                reader_tokens: said,
+                ..told.clone()
+            };
+            let ours = blocks::decide(block, &told).expect("the plan holds together");
+            assert_eq!(ours, theirs[usize::from(budget != 4_000)], "{told:?}");
         }
-    };
-    let mut told = ProgramAsked {
-        question: String::new(),
-        round: 1,
-        now_ms: 1_790_000_000_000,
-        values: BTreeMap::new(),
-        rows: (0..).zip(turns()).take(60).map(row).collect(),
-        reader_tokens: None,
-    };
+    }
+
     for question in &TALK.questions[..4] {
-        told.question = question.clone();
-        for (said, budget) in [
-            (None, 4_000),
-            (Some(0), 4_000),
-            (Some(4_000), 4_000),
-            (Some(8_192), 8_192),
-        ] {
-            told.reader_tokens = said;
-            let [ours, theirs] = filled.decided([&program.code, &tested(budget)], &told);
-            assert_eq!(ours, theirs, "{said:?}: {question}");
-            assert_eq!(ours["operations"][1], json!({"Pack": {"tokens": budget}}));
-        }
-        for (budget, ..) in FILES {
+        for (said, budget) in BUDGETS {
             let written = json!({"Written": tested_plan(&tested(budget))});
-            let asks = [shipped(V3), written].map(|plan| {
-                let mut ask = asked(question, plan);
-                ask["reader_tokens"] = json!(budget);
-                ask
-            });
+            let asks = [shipped(V3), written]
+                .map(|plan| with(&asked(question, plan), json!({ "reader_tokens": said })));
             let [ours, theirs] = filled.at_one_time(asks);
-            assert_eq!(ours, theirs, "{budget}: {question}");
+            assert_eq!(ours, theirs, "{said:?}: {question}");
             assert_eq!(
                 (&ours.0["mark"], &ours.0["plan"]["name"]),
                 (&json!("Full"), &json!(V3))
@@ -268,22 +337,54 @@ fn the_shipped_program_is_the_tested_one_and_reads_the_budget_it_is_told() {
     }
 }
 
-/// `medium` asked by its name answers to the byte what its plan written out does. Where nobody names a plan the reply is
-/// the same but for the word on the plan, which stands at the end of its bytes: the effort's own is not named.
+/// The plan is data: whoever owns the vault reads it at the door with every number and word it goes by, changes one and
+/// saves it, and an ask by the saved one goes by the change.
 #[test]
-fn medium_asked_by_name_answers_as_the_effort_does() {
+fn the_owner_reads_unicode_v3_changes_it_and_keeps_it() {
+    let filled = Filled::with(&[]);
+    let mut seen = filled
+        .home
+        .owner("recall.plan.get", json!({ "Effort": V3 }));
+    let mut plan = seen["plans"][0]["plan"].take();
+    assert_eq!(Some(&read::<Plan>(&plan)), plan::shipped(V3));
+    plan["rounds"][0]["process"]["Block"]["values"]["rows_cjk"] = json!("2");
+    let kept = json!({ "id": null, "plan": plan });
+    let kept = filled.home.owner("recall.plan.save", kept);
+    let kept = json!({"Saved": {"plan": kept["saved"]["plan"], "version": null}});
+    let [shipped, changed] = [shipped(V3), kept].map(|plan| {
+        let (mut reply, _) = filled.ask(&asked(&TALK.questions[1], plan));
+        assert_eq!(reply["plan"]["not_run"], json!([]), "{reply}");
+        reply["rows"].take()
+    });
+    let shipped = shipped.as_array().expect("rows");
+    assert!(shipped.len() > 2, "{shipped:?}");
+    assert_eq!(changed.as_array().map(Vec::as_slice), shipped.get(..2));
+}
+
+/// Where nobody names a plan and no vector is at hand an ask at medium answers to the byte as `unicode_v3` by its name.
+/// With a vector of the caller's it answers as `medium` by its name does but for the word on the plan, which stands at the
+/// end of its bytes: the effort's own is not named. And `medium` by its name answers to the byte what its plan written out
+/// does.
+#[test]
+fn an_ask_at_medium_by_no_plan_runs_by_unicode_v3_and_with_a_vector_by_the_efforts_own() {
     let filled = Filled::with(&[]);
     for question in &TALK.questions[..6] {
         let written = json!({"Written": plan::of_effort(Effort::Medium)});
-        let plans = [Value::Null, shipped("medium"), written];
-        let asks = plans.map(|plan| asked(question, plan));
-        let [(mut own, own_bytes), named, written] = filled.at_one_time(asks);
-        assert_eq!(named, written, "{question}");
-        let (named, bytes) = named;
-        assert_eq!(
-            (&named["mark"], &named["plan"]["name"]),
-            (&json!("Full"), &json!("medium"))
-        );
+        let plans = [Value::Null, shipped("medium"), shipped(V3), written];
+        let [none, medium, v3, written] = plans.map(|plan| asked(question, plan));
+        let by_vector = [&none, &medium].map(|ask| with(ask, json!({ "vector": [1.0, 0.0] })));
+        let [own, by_name] = by_vector;
+        let asks = [own, by_name, none, v3, medium, written];
+        let [own, by_name, none, v3, medium, written] = filled.at_one_time(asks);
+        assert_eq!(none, v3, "{question}");
+        assert_eq!(medium, written, "{question}");
+        for (reply, name) in [(&none.0, V3), (&medium.0, "medium")] {
+            assert_eq!(
+                (&reply["mark"], &reply["plan"]["name"]),
+                (&json!("Full"), &json!(name))
+            );
+        }
+        let ((mut own, own_bytes), (named, bytes)) = (own, by_name);
         assert_eq!(
             (&own["effort"], &own["plan"]),
             (&json!("medium"), &Value::Null)
@@ -325,33 +426,54 @@ fn p50_p95(mut ms: Vec<f64>) -> (f64, f64) {
     (ms[ms.len() / 2], ms[(ms.len() * 95).div_ceil(100) - 1])
 }
 
-/// The rule of the default at medium where no vector leg runs: `unicode_v3`, if its middle ask takes at most 10 ms longer
-/// than one by today's plan, else today's. Each question is asked by both, each first as often as the other, and timed as
-/// a caller at the door waits for it.
+/// The middle and the 95th of 100 of each step these records of the host's log tell, in ms and in their order.
+fn steps_of<'a>(records: impl Iterator<Item = &'a str>) -> String {
+    let mut steps: Vec<(&str, Vec<f64>)> = Vec::new();
+    for step in records.flat_map(str::split_whitespace) {
+        let (name, us) = step.split_once('=').expect("a step and its time");
+        let ms = us.parse::<f64>().expect("microseconds") / 1_000.0;
+        match steps.iter_mut().find(|(step, _)| *step == name) {
+            Some((_, times)) => times.push(ms),
+            None => steps.push((name, vec![ms])),
+        }
+    }
+    assert!(!steps.is_empty(), "the log tells of the steps");
+    let told = steps.into_iter().map(|(name, times)| {
+        let (p50, p95) = p50_p95(times);
+        format!("{name} {p50:.2} / {p95:.2}")
+    });
+    told.collect::<Vec<_>>().join(", ")
+}
+
+/// The bar: in release the middle ask by `unicode_v3` takes at most 10 ms longer than one by the effort's own plan. Each
+/// question is asked by both, each first as often as the other, and timed as a caller at the door waits for it; then by
+/// the tested program, which runs in Code Mode's guest: the block runs in none.
 #[test]
-fn an_ask_at_medium_that_names_no_plan_runs_by_the_one_the_speed_bar_says() {
+fn an_ask_by_unicode_v3_is_within_the_speed_bar() {
     const WARMUP: usize = 8;
     let questions = &TALK.questions;
     let asks = 2 * questions.len();
     let mut filled = Filled::with(&[("ONEIRON_STEP_PROFILE", "1")]);
-    let mut took = [Vec::new(), Vec::new()];
-    for (n, question) in questions.iter().cycle().take(WARMUP + asks).enumerate() {
-        let first = n / 2 % 2;
-        for which in [first, 1 - first] {
-            let ask = asked(question, shipped(["medium", V3][which]));
-            let began = Instant::now();
-            let (reply, _) = filled.ask(&ask);
-            let ms = began.elapsed().as_secs_f64() * 1_000.0;
-            assert_eq!(reply["mark"], "Full", "{question}: {reply}");
-            if n >= WARMUP {
-                took[which].push(ms);
-            }
+    let written = json!({"Written": tested_plan(TESTED)});
+    let plans = [shipped("medium"), shipped(V3), written];
+    let of_two = (0..WARMUP + asks).flat_map(|n| [(n, n / 2 % 2), (n, 1 - n / 2 % 2)]);
+    let order: Vec<(usize, usize)> = of_two.chain((0..WARMUP + asks).map(|n| (n, 2))).collect();
+    let mut took = [Vec::new(), Vec::new(), Vec::new()];
+    for (n, which) in &order {
+        let question = &questions[n % questions.len()];
+        let ask = asked(question, plans[*which].clone());
+        let began = Instant::now();
+        let (reply, _) = filled.ask(&ask);
+        let ms = began.elapsed().as_secs_f64() * 1_000.0;
+        assert_eq!(reply["mark"], "Full", "{question}: {reply}");
+        if *n >= WARMUP {
+            took[*which].push(ms);
         }
     }
     let (default, _) = filled.ask(&asked(&questions[0], Value::Null));
     filled.home.stop();
 
-    let [(today, today_95), (v3, v3_95)] = took.map(p50_p95);
+    let [(today, today_95), (v3, v3_95), (guest, guest_95)] = took.map(p50_p95);
     let build = if cfg!(debug_assertions) {
         "test profile"
     } else {
@@ -360,45 +482,36 @@ fn an_ask_at_medium_that_names_no_plan_runs_by_the_one_the_speed_bar_says() {
     println!("recall.ask at medium, no vector, {build}, 240 turns, {asks} asks of each plan:");
     println!("  medium     p50 {today:.2} ms, p95 {today_95:.2} ms");
     println!("  unicode_v3 p50 {v3:.2} ms, p95 {v3_95:.2} ms");
-    println!("  host.guest of unicode_v3, p50 / p95 in ms:");
     let log = std::fs::read_to_string(filled.home.file("host.log")).expect("host.log");
-    let lines = log
-        .lines()
-        .filter_map(|line| line.strip_prefix("host.guest: recall.ask runs=1 "));
-    let mut steps: Vec<(&str, Vec<f64>)> = Vec::new();
-    for step in lines
-        .skip(WARMUP)
-        .take(asks)
-        .flat_map(str::split_whitespace)
-    {
-        let (name, us) = step.split_once('=').expect("a step and its time");
-        let ms = us.parse::<f64>().expect("microseconds") / 1_000.0;
-        match steps.iter_mut().find(|(step, _)| *step == name) {
-            Some((_, times)) => times.push(ms),
-            None => steps.push((name, vec![ms])),
-        }
-    }
-    assert!(!steps.is_empty(), "{log}");
-    for (name, times) in steps {
-        assert_eq!(times.len(), asks, "one of each ask: {name}");
-        let (p50, p95) = p50_p95(times);
-        println!("    {name:<10} {p50:.2} / {p95:.2}");
-    }
-
-    let within = v3 <= today + BAR_MS;
-    if !within {
+    let told = |record: &str| -> Vec<&str> {
+        let lines = log.lines().filter_map(|line| line.strip_prefix(record));
+        lines.collect()
+    };
+    let steps = told("host.steps: recall.ask ");
+    assert_eq!(steps.len(), order.len() + 1, "one of each ask");
+    for (which, name) in ["medium", V3].into_iter().enumerate() {
+        let its = order.iter().zip(&steps);
+        let its = its.filter(|((n, of), _)| *n >= WARMUP && *of == which);
+        // The reads of a call are a count, and stand at the end.
+        let its = its.filter_map(|(_, record)| record.split(" reads=").next());
         println!(
-            "OVER_SPEED_BAR ({build}): unicode_v3 p50 {v3:.2} ms, p95 {v3_95:.2} ms, \
-             medium p50 {today:.2} ms, p95 {today_95:.2} ms. The bar is medium's p50 and \
-             {BAR_MS} ms more, so an ask at medium runs by medium"
+            "  {name:<10} p50 / p95 of its host.steps in ms: {}",
+            steps_of(its)
         );
     }
-    let ran_by = default["plan"]["name"]
-        .as_str()
-        .or(default["effort"].as_str());
+    let guests = told("host.guest: recall.ask runs=1 ");
     assert_eq!(
-        ran_by,
-        Some(if within { V3 } else { "medium" }),
-        "{default}"
+        guests.len(),
+        WARMUP + asks,
+        "a guest runs the tested program alone"
+    );
+    let its = steps_of(guests.into_iter().skip(WARMUP));
+    println!("  the tested program {guest:.2} / {guest_95:.2} ms, its host.guest: {its}");
+
+    assert_eq!(default["plan"]["name"], V3, "{default}");
+    // Another profile's times say nothing of the bar.
+    assert!(
+        cfg!(debug_assertions) || v3 <= today + BAR_MS,
+        "OVER_SPEED_BAR: unicode_v3 {v3:.2} ms, medium {today:.2} ms, and the bar is {BAR_MS} ms more"
     );
 }
