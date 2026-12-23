@@ -142,3 +142,146 @@ fn trunk_and_indexed_thread_use_each_posts_making_receipt() {
         thread = head;
     }
 }
+
+/// Fix 4 regression: in an indexed room, `talk.read.turn_models` with `thread: Some(anchor)` at
+/// a private thread's place returns the private-thread turns and their making models when the
+/// caller can see the trunk anchor, and hides them when a late room joiner cannot see `anchor`.
+#[test]
+fn private_thread_turn_models_returns_making_models_at_thread_place() {
+    use core_gate::core_body::part_a::scope::{ADD_TO_THREAD, START_THREAD, ThreadAdd};
+    use core_pack_api::decls::grant::{Holder, Reach};
+
+    let more = Build::default().with_pack(writer(), Writer);
+    let mut lab = Lab::with(pack_talk::declaration(), more);
+    lab.join_with(pack_holder(&PACK).id, History::Full);
+    let alice = lab.vault.let_in("alice-thread-models", Some(world("home")));
+    lab.join_with(alice.person.0, History::Full);
+    let room = lab.room.id;
+
+    // Post a trunk anchor so the room is indexed (`marker_key(room)` stands at `lab.room.place`).
+    let anchor = lab.post(None, lab.to(&[]), "indexed trunk anchor").turn;
+    lab.vault.machine.later(1_000);
+
+    // Start a private thread at a place disjoint from `lab.room.place` (which is `world("home")`).
+    let thread_place = world("private-thread-models");
+    let thread: Id = decode(&lab.owner_placed(START_THREAD, thread_place, &room));
+    for who in [pack_holder(&PACK).id, alice.person.0] {
+        lab.owner_placed(
+            ADD_TO_THREAD,
+            thread_place,
+            &ThreadAdd {
+                thread,
+                who,
+                history: History::Full,
+            },
+        );
+    }
+    lab.vault.give(
+        Holder::person(alice.person),
+        None,
+        &[pack_talk::powers::READ, pack_talk::powers::POST],
+        Reach::At(thread_place),
+    );
+
+    let frame = |place, args| ActInput {
+        place,
+        args,
+        ..ActInput::default()
+    };
+    let args = ReadTurnModelsArgs {
+        room,
+        thread: Some(anchor),
+        after: None,
+    };
+
+    let mut head = anchor;
+    for made in [Some(("cedar", None)), Some(("pine", Some("birch"))), None] {
+        let to = TurnPlacing {
+            thread: Some(anchor),
+            head: Some(head),
+            ..placing(room, None)
+        };
+        let post = turn(to, "private thread words");
+        match made {
+            Some(names) => {
+                let post_input = frame(Some(thread_place), raw(&post));
+                done(
+                    lab.call(None, ORDER, &(frame(None, raw(&names)), post_input)),
+                    &ORDER,
+                );
+                lab.vault.ticks(3);
+            }
+            None => {
+                let _: Posted = decode(
+                    &done(
+                        lab.call_at(thread_place, Some(alice.key), verbs::TURN_POST, &post),
+                        &verbs::TURN_POST,
+                    )
+                    .0,
+                );
+            }
+        }
+        let told: TurnModels = decode(
+            &done(
+                lab.call_at(
+                    thread_place,
+                    Some(alice.key),
+                    verbs::READ_TURN_MODELS,
+                    &args,
+                ),
+                &verbs::READ_TURN_MODELS,
+            )
+            .0,
+        );
+        head = told
+            .turns
+            .last()
+            .expect("private-thread turn_models must be non-empty")
+            .turn;
+        lab.vault.machine.later(1_000);
+    }
+
+    for who in [None, Some(alice.key)] {
+        let told: TurnModels = decode(
+            &done(
+                lab.call_at(thread_place, who, verbs::READ_TURN_MODELS, &args),
+                &verbs::READ_TURN_MODELS,
+            )
+            .0,
+        );
+        let models: Vec<_> = told.turns.iter().map(|t| t.model.as_deref()).collect();
+        assert_eq!(models, [Some("cedar"), Some("birch"), None]);
+    }
+
+    // A member who joined `room` with `History::FromNow` AFTER `anchor` (even with `History::Full`
+    // in the private thread) cannot see `anchor`, so `talk.read.turn_models` with `thread: Some(anchor)`
+    // returns empty (matching `talk.read.thread`).
+    let late = lab.vault.let_in("late-thread-models", Some(world("home")));
+    lab.join_with(late.person.0, History::FromNow);
+    lab.owner_placed(
+        ADD_TO_THREAD,
+        thread_place,
+        &ThreadAdd {
+            thread,
+            who: late.person.0,
+            history: History::Full,
+        },
+    );
+    lab.vault.give(
+        Holder::person(late.person),
+        None,
+        &[pack_talk::powers::READ],
+        Reach::At(thread_place),
+    );
+    let late_told: TurnModels = decode(
+        &done(
+            lab.call_at(thread_place, Some(late.key), verbs::READ_TURN_MODELS, &args),
+            &verbs::READ_TURN_MODELS,
+        )
+        .0,
+    );
+    assert!(
+        late_told.turns.is_empty(),
+        "member who cannot see trunk anchor must not get turn models for that anchor"
+    );
+}

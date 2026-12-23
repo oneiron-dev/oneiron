@@ -365,10 +365,16 @@ fn try_read_private_thread_post(
     let Some(anchor) = ask.placing.thread else {
         return Ok(None);
     };
+    let at_private_thread = call
+        .cx
+        .actor
+        .person_id()
+        .is_some_and(|p| call.core.private_thread_has_member(ask.placing.room, p));
     let anchor_row = call.view.get(&turn_row_key(ask.placing.room, anchor));
-    if anchor_row
-        .as_ref()
-        .is_some_and(|row| call.cx.place.is_inside(&row.place))
+    if !at_private_thread
+        && anchor_row
+            .as_ref()
+            .is_some_and(|row| call.cx.place.is_inside(&row.place))
     {
         return Ok(None);
     }
@@ -1577,6 +1583,17 @@ fn answer_read(
     // A read's subject this act is not shown names nothing: its replies, its thread and a span from it answer as for
     // an id that never was, so no read tells a link that `seen` clears.
     let shown = |id: Id| read.turn_shown(&id);
+    // A thread's trunk anchor may sit at the room's own place outside a private thread's place:
+    // when visible turns at this place hang off `anchor`, point-read that trunk anchor directly.
+    let thread_anchor_shown = |room: Id, anchor: Id| -> bool {
+        shown(anchor)
+            || (by_time.iter().any(|t| t.row.thread == Some(anchor))
+                && call
+                    .view
+                    .get(&turn_row_key(room, anchor))
+                    .and_then(|row| turn_of(&row))
+                    .is_some_and(|(turn, ..)| turn.room == room && turn.thread.is_none()))
+    };
     let page = |list: &[&StandingTurn],
                 after: Option<Id>|
      -> Result<(Vec<TurnSeen>, Option<Id>), Refusal> {
@@ -1615,13 +1632,7 @@ fn answer_read(
             room_page(call, &args, turns, next_after, head, read_on)
         }
         ReadAsk::Thread(args) => {
-            let anchor_shown = shown(args.thread)
-                || (by_time.iter().any(|t| t.row.thread == Some(args.thread))
-                    && call
-                        .view
-                        .get(&turn_row_key(args.room, args.thread))
-                        .and_then(|row| turn_of(&row))
-                        .is_some_and(|(turn, ..)| turn.room == args.room && turn.thread.is_none()));
+            let anchor_shown = thread_anchor_shown(args.room, args.thread);
             let list: Vec<&StandingTurn> = by_time
                 .iter()
                 .copied()
@@ -1693,10 +1704,13 @@ fn answer_read(
             done(&SpanRead { turns }, Batch::new())
         }
         ReadAsk::TurnModels(args) => {
+            let thread_shown = args
+                .thread
+                .is_none_or(|anchor| thread_anchor_shown(args.room, anchor));
             let list: Vec<&StandingTurn> = by_time
                 .iter()
                 .copied()
-                .filter(|t| args.thread.is_none_or(shown) && t.row.thread == args.thread)
+                .filter(|t| thread_shown && t.row.thread == args.thread)
                 .collect();
             let cut = crate::room_pages::cut_page_after(&list, |t| t.id, args.after, rows)
                 .map_err(page_refused)?;

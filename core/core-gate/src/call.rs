@@ -4838,8 +4838,19 @@ fn write(
     ) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
+    let kept_act = commit::KeptAct {
+        place,
+        destination: match judged.verb.shows_to {
+            core_pack_api::ShownTo::Caller => None,
+            core_pack_api::ShownTo::Input { .. } => {
+                Some((&judged.audience.destination, &judged.audience.readers))
+            }
+        },
+        people: Some(&seen_read.folded.people),
+    };
     if let Err(r) = commit::check_kept_rows_over(
         &seen,
+        &kept_act,
         &out.batch,
         &out.shown,
         &out.sources,
@@ -7029,10 +7040,10 @@ fn wake_clock_enrolled(
     fields.len() == 3 && gap.is_some() && positive("per_hour").is_some() && deadline.is_some()
 }
 
-/// True when `person` (already proved live in People) is currently on `room`'s roster at `place`,
-/// or `place` holds one or more private threads that all hang in `room` and `person` is currently
-/// in `room` and in every private thread at `place`. Fails closed on any missing or corrupt roster.
-pub(crate) fn room_or_thread_has_member(
+/// True when `person` (already proved live in People) is currently on `room`'s roster at `room`'s
+/// own exact `place` (never at a private thread's disjoint place). Fails closed on any missing or
+/// corrupt roster.
+pub(crate) fn room_at_place_has_member(
     whole: &dyn View,
     people: &core_people::PeoplePart,
     place: Place,
@@ -7041,14 +7052,31 @@ pub(crate) fn room_or_thread_has_member(
 ) -> Option<bool> {
     let row = whole.get(&RowKey::by_id(core_scope::TABLE_ROOM, room))?;
     let roster = core_scope::room::RoomRoster::from_bytes(&row.body).ok()?;
-    let implicit = core_gate_read::folded::is_house_room_agent(roster.place(), person, people);
-    let in_room =
-        roster.state_of_with_implicit(&person, implicit) == core_scope::room::RoomState::In;
-    if !in_room {
+    if row.place != place || *roster.place() != place {
         return Some(false);
     }
-    if *roster.place() == place {
-        return Some(true);
+    let implicit = core_gate_read::folded::is_house_room_agent(roster.place(), person, people);
+    Some(roster.state_of_with_implicit(&person, implicit) == core_scope::room::RoomState::In)
+}
+
+/// True when `place` is disjoint from `room`'s own place, holds one or more private threads that
+/// all hang in `room`, and `person` (already proved live in People) is currently in both `room`
+/// and every private thread at `place`. Fails closed on any missing or corrupt roster.
+pub(crate) fn private_thread_at_place_has_member(
+    whole: &dyn View,
+    people: &core_people::PeoplePart,
+    place: Place,
+    room: Id,
+    person: Id,
+) -> Option<bool> {
+    let row = whole.get(&RowKey::by_id(core_scope::TABLE_ROOM, room))?;
+    let roster = core_scope::room::RoomRoster::from_bytes(&row.body).ok()?;
+    if row.place != *roster.place() || place.stricter(roster.place()).is_some() {
+        return Some(false);
+    }
+    let implicit = core_gate_read::folded::is_house_room_agent(roster.place(), person, people);
+    if roster.state_of_with_implicit(&person, implicit) != core_scope::room::RoomState::In {
+        return Some(false);
     }
     let rows = core_gate_read::judge::thread_rows_at_place(whole, &place);
     if rows.is_empty() {

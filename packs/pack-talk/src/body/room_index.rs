@@ -960,13 +960,13 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
         _ => return None,
     };
     let marker = call.view.get(&marker_key(room))?;
+    if !call.cx.place.is_inside(&marker.place) {
+        return None;
+    }
     if matches!(
         ask,
         ReadAsk::Thread(_) | ReadAsk::Replies(_) | ReadAsk::TurnModels(_)
     ) {
-        if !call.cx.place.is_inside(&marker.place) {
-            return None;
-        }
         call.view.get(&links_marker_key(room))?;
     }
     let points = Points {

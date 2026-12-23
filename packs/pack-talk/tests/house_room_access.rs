@@ -547,3 +547,202 @@ fn owner_removed_house_room_agent_stays_out_when_another_agent_is_admitted() {
     let back = lab.post(Some(agent_a.key), lab.to(&[]), "a welcomed back");
     assert_ne!(back.turn, b_post.turn);
 }
+
+/// Fix 1 regression: a trunk post (`placing.thread = None`) at a private thread's disjoint place
+/// MUST refuse cleanly with `talk.not_in_room` (both in an empty room with no trunk turns yet and
+/// in a populated room), writing zero room-wide rows; and `AskAgain`, `HeadMove`, `SessionClose`,
+/// and `React` at a private thread's place never write `TABLE_CONVERSATION`, `talk.head`, or
+/// room-wide index markers there.
+#[test]
+fn trunk_post_and_room_wide_writes_at_private_thread_place_refuse_not_in_room() {
+    use core_pack_api::rows::conversation::{TABLE_CONVERSATION, TABLE_TURN};
+    use pack_talk::kinds;
+
+    let mut lab = Lab::open();
+    let room = lab.make_room(inside(world("home"), "empty-room"));
+    lab.enter(room);
+    let a = lab.vault.let_in("thread-member-a", Some(world("home")));
+    let b = lab.vault.let_in("thread-member-b", Some(world("home")));
+    lab.join(a);
+    lab.join(b);
+    for who in [a, b] {
+        lab.vault.give(
+            Holder::person(who.person),
+            None,
+            TALKS,
+            Reach::At(world("home")),
+        );
+    }
+
+    let thread_place = inside(world("home"), "private-thread-disjoint");
+    let thread: Id = decode(&lab.owner_placed(START_THREAD, thread_place, &room.id));
+    for who in [a.person.0, b.person.0] {
+        lab.owner_placed(
+            ADD_TO_THREAD,
+            thread_place,
+            &ThreadAdd {
+                thread,
+                who,
+                history: History::Full,
+            },
+        );
+    }
+
+    let rows_at = |lab: &mut Lab, table: &Name, place: Place| -> usize {
+        lab.rows(table)
+            .values()
+            .filter(|row| row.place == place)
+            .count()
+    };
+
+    // 1. Empty room (NO trunk turns yet): trunk post at private thread's place must refuse
+    // cleanly with `talk.not_in_room` and write ZERO rows.
+    let trunk_post = turn(placing(room.id, None), "illegal trunk at thread place");
+    let ans_empty = lab.call_at(thread_place, Some(a.key), verbs::TURN_POST, &trunk_post);
+    assert_eq!(
+        word(ans_empty),
+        words::NOT_IN_ROOM,
+        "trunk post in empty room at private thread place must refuse talk.not_in_room"
+    );
+    for table in [
+        &TABLE_CONVERSATION,
+        &TABLE_TURN,
+        &kinds::HEAD,
+        &kinds::ROOM_INDEX,
+        &kinds::ROOM_BY_PLACE,
+    ] {
+        assert_eq!(
+            rows_at(&mut lab, table, thread_place),
+            0,
+            "no {table} row written at thread_place"
+        );
+    }
+
+    // Subsequent trunk post at `room.place` must succeed cleanly (room was NOT bricked).
+    let anchor = lab
+        .post(Some(a.key), lab.to(&[]), "first real trunk turn")
+        .turn;
+    assert_eq!(texts(&lab.page(Some(b.key))), ["first real trunk turn"]);
+
+    // 2. Populated room: trunk post (`placing.thread = None`) at private thread's place must
+    // still refuse cleanly with `talk.not_in_room` (NOT `gate.kept_row_outside_its_reading`).
+    let ans_pop = lab.call_at(thread_place, Some(a.key), verbs::TURN_POST, &trunk_post);
+    assert_eq!(
+        word(ans_pop),
+        words::NOT_IN_ROOM,
+        "trunk post in populated room at private thread place must refuse talk.not_in_room"
+    );
+
+    // Legitimate private-thread post (`placing.thread = Some(anchor)`) succeeds.
+    let thread_post = turn(
+        TurnPlacing {
+            thread: Some(anchor),
+            ..placing(room.id, Some(anchor))
+        },
+        "legitimate private thread turn",
+    );
+    let posted: Posted = decode(
+        &done(
+            lab.call_at(thread_place, Some(a.key), verbs::TURN_POST, &thread_post),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+
+    // 3. Audit `AskAgain`, `HeadMove`, `SessionClose`, and `React` at the private thread's place:
+    // none may write `TABLE_CONVERSATION`, `talk.head`, or room-wide index markers there.
+    let ask_again = AskAgainArgs {
+        room: room.id,
+        ask: AskAgain {
+            turn: posted.turn,
+            how: AskHow::MakeAgain,
+        },
+    };
+    assert_eq!(
+        word(lab.call_at(thread_place, Some(b.key), verbs::TURN_ASK_AGAIN, &ask_again)),
+        words::NOT_IN_ROOM,
+        "AskAgain at private thread place must refuse talk.not_in_room"
+    );
+
+    let head_move_trunk = HeadMoveArgs {
+        room: room.id,
+        from: None,
+        to: anchor,
+    };
+    assert_eq!(
+        word(lab.call_at(
+            thread_place,
+            Some(a.key),
+            verbs::HEAD_MOVE,
+            &head_move_trunk
+        )),
+        words::LINK_REFUSED,
+        "HeadMove targeting trunk turn at private thread place must refuse"
+    );
+    let head_move_thread = HeadMoveArgs {
+        room: room.id,
+        from: None,
+        to: posted.turn,
+    };
+    assert_eq!(
+        word(lab.call_at(
+            thread_place,
+            Some(a.key),
+            verbs::HEAD_MOVE,
+            &head_move_thread
+        )),
+        words::SHAPE_REFUSED,
+        "HeadMove targeting thread turn at private thread place must refuse"
+    );
+
+    let session_close = SessionCloseArgs { room: room.id };
+    assert_eq!(
+        word(lab.call_at(
+            thread_place,
+            Some(a.key),
+            verbs::SESSION_CLOSE,
+            &session_close
+        )),
+        words::NOT_IN_ROOM,
+        "SessionClose at private thread place must refuse talk.not_in_room"
+    );
+
+    let react_trunk = ReactionArgs {
+        room: room.id,
+        turn: anchor,
+        message: None,
+        mark: "+1".into(),
+    };
+    assert_eq!(
+        word(lab.call_at(thread_place, Some(a.key), verbs::REACTION_PUT, &react_trunk)),
+        words::LINK_REFUSED,
+        "React on trunk turn at private thread place must refuse"
+    );
+    let react_thread = ReactionArgs {
+        room: room.id,
+        turn: posted.turn,
+        message: None,
+        mark: "+1".into(),
+    };
+    let reacted: Reacted = decode(
+        &done(
+            lab.call_at(
+                thread_place,
+                Some(a.key),
+                verbs::REACTION_PUT,
+                &react_thread,
+            ),
+            &verbs::REACTION_PUT,
+        )
+        .0,
+    );
+    assert!(reacted.stands && reacted.written);
+
+    for table in [&TABLE_CONVERSATION, &kinds::HEAD, &kinds::ROOM_INDEX] {
+        assert_eq!(
+            rows_at(&mut lab, table, thread_place),
+            0,
+            "no room-wide {table} row may ever sit at thread_place"
+        );
+    }
+}

@@ -577,9 +577,29 @@ fn check_kept_put(owner: &Name, port: &core_rows::store::KeeperPort, d: &Draft, 
 /// - the session, the turn followed and a message's turn it names stand under its own conversation, or are put in the
 ///   same batch (`core_rows::conversation::names_under_its_conversation`; else `memory.wrong_shape`).
 ///
+/// The act's judged place and bound destination audience for [`check_kept_rows_over`].
+/// `destination` is `Some` only when the verb declared `ShownTo::Input { .. }` (never
+/// `ShownTo::Caller`), carrying the bound destination roster and audience readers that narrowed
+/// the act's view.
+pub(crate) struct KeptAct<'a> {
+    pub(crate) place: Place,
+    pub(crate) destination: Option<(
+        &'a core_scope::Roster,
+        &'a [core_gate_read::view::Reader],
+    )>,
+    pub(crate) people: Option<&'a core_people::PeoplePart>,
+}
+
 /// It can NOT judge a row of another table, nor a reading no view served (a row the body was handed in its input is
 /// the caller's word, judged where the caller read it).
-pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core_scope::audience::Shown], sources: &core_scope::reader::Sources, served: &[&RowKey]) -> Result<(), Refusal> {
+pub(crate) fn check_kept_rows_over(
+    view: &dyn View,
+    act: &KeptAct<'_>,
+    batch: &Batch,
+    shown: &[core_scope::audience::Shown],
+    sources: &core_scope::reader::Sources,
+    served: &[&RowKey],
+) -> Result<(), Refusal> {
     use core_scope::reader::Sources;
     let inner: &[core_scope::reader::Source] = match sources {
         Sources::Proved(inner) => inner,
@@ -614,7 +634,7 @@ pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core
         let anchor_read = std::cell::OnceCell::new();
         let anchor_ok = |s: &core_scope::audience::Shown, roster: &Place| -> bool {
             let Some((room_place, anchor_shown)) =
-                anchor_read.get_or_init(|| private_thread_anchor_read(view, batch, d))
+                anchor_read.get_or_init(|| private_thread_anchor_read(view, act, batch, d))
             else {
                 return false;
             };
@@ -671,14 +691,30 @@ pub(crate) fn check_kept_rows_over(view: &dyn View, batch: &Batch, shown: &[core
 /// read from its own room's place without failing the place floor (`check_kept_rows_over`).
 ///
 /// Holds a private thread's place inside its room's place for THAT put's own single trunk anchor
-/// turn alone — never for a conversation put, never for any message/sibling turn/plain row, never
-/// for an inner call's source, never for another room, and never in the reverse direction.
-fn private_thread_anchor_read(view: &dyn View, batch: &Batch, d: &Draft) -> Option<(Place, Id)> {
+/// turn alone — only when the act itself was judged at the thread's exact place
+/// (`act.place == *thread.place() == row.place == d.place`) and bound `ShownTo::Input` to that
+/// thread's live destination audience (never at a sub-place inside or parent place enclosing the
+/// thread, never under `ShownTo::Caller`, never for a conversation put, never for any
+/// message/sibling turn/plain row, never for an inner call's source, never for another room, and
+/// never in the reverse direction).
+fn private_thread_anchor_read(
+    view: &dyn View,
+    act: &KeptAct<'_>,
+    batch: &Batch,
+    d: &Draft,
+) -> Option<(Place, Id)> {
     use core_rows::conversation::{
         ConversationBody, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN,
         TurnBody, Within, conversation_key, conversation_of, turn_key,
     };
     if ![TABLE_SESSION, TABLE_TURN, TABLE_MESSAGE].contains(&d.key.table) {
+        return None;
+    }
+    if d.place != act.place {
+        return None;
+    }
+    let (bound_destination, bound_readers) = act.destination?;
+    if bound_readers.is_empty() {
         return None;
     }
     let conv_key = conversation_of(&d.key)?;
@@ -690,10 +726,10 @@ fn private_thread_anchor_read(view: &dyn View, batch: &Batch, d: &Draft) -> Opti
     let room_row = view.get(&RowKey::by_id(core_scope::TABLE_ROOM, room_id))?;
     let room_roster = core_scope::room::RoomRoster::from_bytes(&room_row.body).ok()?;
     let room_place = *room_roster.place();
-    if room_row.place != room_place || d.place.is_inside(&room_place) {
+    if room_row.place != room_place || d.place.stricter(&room_place).is_some() {
         return None;
     }
-    let mut matched_thread = false;
+    let mut matched_threads = Vec::new();
     for (_, row) in view.scan(&core_scope::TABLE_THREAD, b"") {
         if room_place.is_inside(&row.place) {
             return None;
@@ -702,14 +738,26 @@ fn private_thread_anchor_read(view: &dyn View, batch: &Batch, d: &Draft) -> Opti
             let Ok(thread) = core_scope::thread::PrivateThread::from_bytes(&row.body) else {
                 return None;
             };
-            if !d.place.is_inside(thread.place()) || thread.room() != room_id {
+            if row.place != act.place || *thread.place() != act.place || thread.room() != room_id {
                 return None;
             }
-            matched_thread = true;
+            matched_threads.push(thread);
         }
     }
-    if !matched_thread {
+    let expected_destination = core_scope::thread::destination_at(&matched_threads, &act.place)?;
+    if bound_destination.of != expected_destination.of {
         return None;
+    }
+    for member in &expected_destination.members {
+        let is_out = act.people.is_some_and(|p| {
+            p.standing(&core_people::PersonId(member.who)) == Some(core_people::Standing::Out)
+        });
+        if !is_out
+            && (bound_destination.member(&member.who).is_none()
+                || !bound_readers.iter().any(|r| r.id() == member.who))
+        {
+            return None;
+        }
     }
     let (conv_id, anchor_id) = draft_thread_anchor(view, batch, d)?;
     if conversation_key(conv_id) != conv_key {

@@ -167,9 +167,22 @@ fn empty_room_page() -> Answer {
     )
 }
 
+fn is_room_or_thread_member(call: &Call<'_>, room: Id, person: Id) -> bool {
+    call.core.room_has_member(room, person) || call.core.private_thread_has_member(room, person)
+}
+
 fn require_room_member(call: &Call<'_>, room: Id) -> Result<(), Refusal> {
     let person = call.cx.actor.person_id();
     let is_member = person.is_some_and(|p| call.core.room_has_member(room, p));
+    match decide_write(call.cx.actor.kind, call.core.called_by_a_body(), is_member) {
+        WriteVerdict::Allow => Ok(()),
+        WriteVerdict::DenyNotInRoom => Err(not_in_room(room)),
+    }
+}
+
+fn require_room_or_thread_member(call: &Call<'_>, room: Id) -> Result<(), Refusal> {
+    let person = call.cx.actor.person_id();
+    let is_member = person.is_some_and(|p| is_room_or_thread_member(call, room, p));
     match decide_write(call.cx.actor.kind, call.core.called_by_a_body(), is_member) {
         WriteVerdict::Allow => Ok(()),
         WriteVerdict::DenyNotInRoom => Err(not_in_room(room)),
@@ -267,7 +280,7 @@ fn read_out_of_sight(
     named_turns: &[Option<Id>],
 ) -> bool {
     let person = call.cx.actor.person_id();
-    let is_member = person.is_some_and(|p| call.core.room_has_member(room, p));
+    let is_member = person.is_some_and(|p| is_room_or_thread_member(call, room, p));
     if person.is_none() || is_member {
         return false;
     }
@@ -349,14 +362,25 @@ where
 {
     let plan = match &ask {
         Ask::Post { ask, stream, .. } => {
-            if stream.is_none() || stream.as_ref().is_some_and(|s| s.writer_left.is_none()) {
+            // A trunk post (`placing.thread == None`), a stream hand-over, or an ask-again post
+            // may land ONLY at the room's own place (`room_has_member`), never at a private
+            // thread's disjoint place. Only a direct thread post (`placing.thread == Some(_)`)
+            // may land at a private thread's place.
+            let allows_private_thread = stream.is_none()
+                && ask.from_stream.is_none()
+                && ask.asks_again.is_none()
+                && ask.placing.thread.is_some();
+            if allows_private_thread {
+                require_room_or_thread_member(call, ask.placing.room)?;
+            } else if stream.is_none() || stream.as_ref().is_some_and(|s| s.writer_left.is_none()) {
                 require_room_member(call, ask.placing.room)?;
             }
             AccessPlan::Allowed
         }
-        // Whoever may post in the room may mark in it: the same roster, asked the same way.
+        // Whoever may post in the room or in a private thread at its place may mark a turn
+        // covering that place (`reactions::react` writes only a `talk.reaction` claim).
         Ask::React { args, .. } => {
-            require_room_member(call, args.room)?;
+            require_room_or_thread_member(call, args.room)?;
             AccessPlan::Allowed
         }
         Ask::Carry { .. } | Ask::Bound { .. } | Ask::Press { .. } => AccessPlan::Allowed,

@@ -1251,7 +1251,35 @@ impl<'g> GateCalls<'g> {
             return Some(false);
         }
         let whole = self.header.memory.act_view().whole();
-        super::room_or_thread_has_member(&whole, &gate.folded.people, self.place, room, person)
+        super::room_at_place_has_member(&whole, &gate.folded.people, self.place, room, person)
+    }
+
+    fn check_private_thread_member(
+        &self,
+        room: core_base::fingerprint::Id,
+        person: core_base::fingerprint::Id,
+    ) -> Option<bool> {
+        use core_rows::conversation::PORT_CONVERSATION_KEEPER;
+
+        if self.stopped.borrow().is_some() {
+            return Some(false);
+        }
+        let gate = self.gate.try_borrow().ok()?;
+        let keeper = gate
+            .tables
+            .keeper_of(&PORT_CONVERSATION_KEEPER)
+            .is_some_and(|pin| pin.name == self.pack);
+        if !keeper || !gate.folded.people.is_in(&core_people::PersonId(person)) {
+            return Some(false);
+        }
+        let whole = self.header.memory.act_view().whole();
+        super::private_thread_at_place_has_member(
+            &whole,
+            &gate.folded.people,
+            self.place,
+            room,
+            person,
+        )
     }
 
     fn check_person_own_power(
@@ -1647,6 +1675,8 @@ impl CoreCalls for GateCalls<'_> {
     calls_talk::slot_turn_making_model!();
 
     calls_talk::slot_room_has_member!();
+
+    calls_talk::slot_private_thread_has_member!();
 
     calls_grants::slot_person_has_own_power!();
 

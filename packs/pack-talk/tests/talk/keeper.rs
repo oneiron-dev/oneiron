@@ -1151,3 +1151,418 @@ fn private_thread_turn_arriving_before_roster_stays_owner_only_then_opens_to_mem
         assert!(page.turns.is_empty() && page.head.is_none(), "{page:?}");
     }
 }
+
+/// Fix 3 regression: in an indexed room (`marker_key(room)` exists at `room.place`), `talk.read.room`
+/// and `talk.read.turn` at a private thread's place preserve every link (`quote`, `answers`,
+/// `answered`, `parent`, `started_session`) between private-thread turns/messages (matching
+/// `talk.read.thread` / `talk.read.replies`); and in a room with `marker_key(room)` present but
+/// `place_marker_key(room)` absent, `talk.read.room` at the private thread's place still returns
+/// the private thread's turns (never empty).
+#[test]
+fn private_thread_reads_preserve_links_in_indexed_room_and_when_place_marker_absent() {
+    use pack_talk::kept_forms::{conversation_row_key, message_body, turn_body};
+
+    // Part 1: indexed room with trunk turns so `marker_key(room)` stands at `room.place`.
+    let mut lab = a_room();
+    let room = lab.room;
+    let [a, b] = ["link-member-a", "link-member-b"].map(|label| reader(&mut lab, label));
+    let anchor = lab
+        .post(Some(a.key), lab.to(&[]), "indexed trunk anchor")
+        .turn;
+    assert!(
+        !lab.rows(&kinds::ROOM_INDEX).is_empty(),
+        "room must be indexed before private-thread reads"
+    );
+
+    let at = inside(world("home"), "private-links-indexed");
+    let thread: Id = decode(&lab.owner_placed(START_THREAD, at, &room.id));
+    for who in [a.person.0, b.person.0] {
+        lab.owner_placed(
+            ADD_TO_THREAD,
+            at,
+            &ThreadAdd {
+                thread,
+                who,
+                history: History::Full,
+            },
+        );
+    }
+
+    // First private-thread turn with 2 parts so message[1].parent == Some(message[0]).
+    let t1_args = PostArgs {
+        placing: TurnPlacing {
+            thread: Some(anchor),
+            ..on(&lab, Some(anchor))
+        },
+        parts: vec![
+            PartArgs {
+                text: "first part of t1".into(),
+                quote: None,
+            },
+            PartArgs {
+                text: "second part of t1".into(),
+                quote: None,
+            },
+        ],
+        end: End::Complete,
+        level: None,
+    };
+    let t1: Posted = decode(
+        &done(
+            lab.call_at(at, Some(a.key), verbs::TURN_POST, &t1_args),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+    assert_eq!(t1.messages.len(), 2);
+    lab.vault.machine.later(1_000);
+
+    // Plant an addressed ask turn + message inside the private thread at `at` so answering it
+    // exercises `turn.answered` (`AnsweredLink`) alongside `answers`, `quote`, `parent`, and
+    // `started_session`.
+    let ask_turn_id = id("private-thread-ask-turn");
+    let ask_msg_id = id("private-thread-ask-msg");
+    let ask_turn = Turn {
+        room: room.id,
+        session: t1.session,
+        author: a.person.0,
+        at: Moment(lab.vault.now()),
+        follows: Some(t1.turn),
+        thread: Some(anchor),
+        answers: None,
+        addressed_to: vec![b.person.0],
+        once_for: None,
+        regenerates: None,
+        asks_again: None,
+        started_session: None,
+        end: End::Complete,
+        mark: None,
+    };
+    let ask_msg = Message {
+        turn: ask_turn_id,
+        order: 0,
+        parent: None,
+        answers: None,
+        quote: None,
+        end: Some(End::Complete),
+    };
+    let ask_turn_draft = Draft::in_form(
+        turn_row_key(room.id, ask_turn_id),
+        kinds::TURN,
+        at,
+        &turn_body(&ask_turn, String::new(), level::PRIVATE).unwrap(),
+    )
+    .unwrap();
+    let ask_msg_draft = Draft::in_form(
+        message_row_key(room.id, ask_turn_id, ask_msg_id),
+        kinds::MESSAGE,
+        at,
+        &message_body(
+            room.id,
+            &ask_msg,
+            "please answer this ask".into(),
+            level::PRIVATE,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    lab.enter(Room { place: at, ..room });
+    lab.plant(vec![ask_turn_draft, ask_msg_draft]);
+    lab.enter(room);
+    lab.vault.machine.later(1_000);
+
+    // Reply turn inside the private thread with `answers`, `quote`, `parent` (2 parts), and
+    // `started_session`.
+    let quote = QuoteArgs {
+        message: ask_msg_id,
+        start: 0,
+        end: 6,
+    };
+    let t2_args = PostArgs {
+        placing: TurnPlacing {
+            thread: Some(anchor),
+            answers: Some(ask_msg_id),
+            started_session: Some(t1.session),
+            ..on(&lab, Some(ask_turn_id))
+        },
+        parts: vec![
+            PartArgs {
+                text: "reply part zero".into(),
+                quote: Some(quote),
+            },
+            PartArgs {
+                text: "reply part one".into(),
+                quote: None,
+            },
+        ],
+        end: End::Complete,
+        level: None,
+    };
+    let t2: Posted = decode(
+        &done(
+            lab.call_at(at, Some(b.key), verbs::TURN_POST, &t2_args),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+    assert_eq!(t2.messages.len(), 2);
+
+    let expected_answered = Some(AnsweredLink {
+        message: ask_msg_id,
+        turn: ask_turn_id,
+        author: a.person.0,
+    });
+    let assert_t1_links = |label: &str, seen: &TurnSeen| {
+        assert_eq!(seen.messages.len(), 2, "{label}: t1 messages");
+        assert_eq!(
+            seen.messages[1].row.parent,
+            Some(t1.messages[0]),
+            "{label}: t1 message[1].parent"
+        );
+    };
+    let assert_t2_links = |label: &str, seen: &TurnSeen| {
+        assert_eq!(
+            seen.row.answers,
+            Some(ask_msg_id),
+            "{label}: t2.row.answers"
+        );
+        assert_eq!(seen.answered, expected_answered, "{label}: t2.answered");
+        assert_eq!(
+            seen.row.started_session,
+            Some(t1.session),
+            "{label}: t2.row.started_session"
+        );
+        assert_eq!(seen.messages.len(), 2, "{label}: t2 messages");
+        assert_eq!(
+            seen.messages[0].row.quote,
+            Some(quote),
+            "{label}: t2.messages[0].row.quote"
+        );
+        assert_eq!(
+            seen.messages[0].row.answers,
+            Some(ask_msg_id),
+            "{label}: t2.messages[0].row.answers"
+        );
+        assert_eq!(
+            seen.messages[1].row.parent,
+            Some(t2.messages[0]),
+            "{label}: t2.messages[1].row.parent"
+        );
+    };
+
+    // Read via `talk.read.room`, `talk.read.turn`, `talk.read.thread`, and `talk.read.replies`.
+    let room_page: RoomPage = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(b.key),
+                verbs::READ_ROOM,
+                &ReadRoomArgs {
+                    room: room.id,
+                    after: None,
+                    rows: Some(10),
+                    order: Some(RoomOrder::OldestFirst),
+                    limit: None,
+                },
+            ),
+            &verbs::READ_ROOM,
+        )
+        .0,
+    );
+    let room_t1 = room_page.turns.iter().find(|t| t.turn == t1.turn).unwrap();
+    let room_t2 = room_page.turns.iter().find(|t| t.turn == t2.turn).unwrap();
+    assert_t1_links("talk.read.room", room_t1);
+    assert_t2_links("talk.read.room", room_t2);
+
+    let turn_t1: TurnRead = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(b.key),
+                verbs::READ_TURN,
+                &ReadTurnArgs {
+                    room: room.id,
+                    turn: t1.turn,
+                },
+            ),
+            &verbs::READ_TURN,
+        )
+        .0,
+    );
+    let turn_t2: TurnRead = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(b.key),
+                verbs::READ_TURN,
+                &ReadTurnArgs {
+                    room: room.id,
+                    turn: t2.turn,
+                },
+            ),
+            &verbs::READ_TURN,
+        )
+        .0,
+    );
+    let turn_t1 = turn_t1.turn.as_ref().expect("t1 shown");
+    let turn_t2 = turn_t2.turn.as_ref().expect("t2 shown");
+    assert_t1_links("talk.read.turn", turn_t1);
+    assert_t2_links("talk.read.turn", turn_t2);
+
+    let thread_page: ThreadPage = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(b.key),
+                verbs::READ_THREAD,
+                &ReadThreadArgs {
+                    room: room.id,
+                    thread: anchor,
+                    after: None,
+                    rows: Some(10),
+                },
+            ),
+            &verbs::READ_THREAD,
+        )
+        .0,
+    );
+    let thread_t1 = thread_page
+        .turns
+        .iter()
+        .find(|t| t.turn == t1.turn)
+        .unwrap();
+    let thread_t2 = thread_page
+        .turns
+        .iter()
+        .find(|t| t.turn == t2.turn)
+        .unwrap();
+    assert_eq!(
+        room_t1, thread_t1,
+        "talk.read.room t1 matches talk.read.thread"
+    );
+    assert_eq!(
+        turn_t1, thread_t1,
+        "talk.read.turn t1 matches talk.read.thread"
+    );
+    assert_eq!(
+        room_t2, thread_t2,
+        "talk.read.room t2 matches talk.read.thread"
+    );
+    assert_eq!(
+        turn_t2, thread_t2,
+        "talk.read.turn t2 matches talk.read.thread"
+    );
+
+    let replies_page: RepliesPage = decode(
+        &done(
+            lab.call_at(
+                at,
+                Some(b.key),
+                verbs::READ_REPLIES,
+                &ReadRepliesArgs {
+                    room: room.id,
+                    turn: ask_turn_id,
+                    after: None,
+                    rows: Some(10),
+                },
+            ),
+            &verbs::READ_REPLIES,
+        )
+        .0,
+    );
+    assert_eq!(replies_page.replies.len(), 1);
+    assert_eq!(
+        room_t2, &replies_page.replies[0],
+        "talk.read.room t2 matches talk.read.replies"
+    );
+    assert_eq!(
+        turn_t2, &replies_page.replies[0],
+        "talk.read.turn t2 matches talk.read.replies"
+    );
+
+    // Part 2: room with `marker_key(room)` present and `place_marker_key(room)` absent ->
+    // `talk.read.room` at the private thread's place must return the private thread's turns.
+    let room2 = lab.make_room(inside(world("home"), "marker-only-room"));
+    lab.enter(room2);
+    lab.join(a);
+    lab.join(b);
+    pack_talk::writes_room_index(false);
+    let anchor2 = lab.post(Some(a.key), lab.to(&[]), "unindexed trunk").turn;
+    let at2 = inside(world("home"), "private-marker-only");
+    let thread2: Id = decode(&lab.owner_placed(START_THREAD, at2, &room2.id));
+    for who in [a.person.0, b.person.0] {
+        lab.owner_placed(
+            ADD_TO_THREAD,
+            at2,
+            &ThreadAdd {
+                thread: thread2,
+                who,
+                history: History::Full,
+            },
+        );
+    }
+    let pt2: Posted = decode(
+        &done(
+            lab.call_at(
+                at2,
+                Some(b.key),
+                verbs::TURN_POST,
+                &turn(
+                    TurnPlacing {
+                        thread: Some(anchor2),
+                        ..placing(room2.id, Some(anchor2))
+                    },
+                    "visible without place marker",
+                ),
+            ),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+    pack_talk::writes_room_index(true);
+
+    // Plant ONLY `marker_key(room2)` (no `place_marker_key(room2)`).
+    let marker_key = RowKey::new(
+        kinds::ROOM_INDEX,
+        [conversation_row_key(room2.id).key.as_slice(), b"/index"].concat(),
+    );
+    let place_marker_key = RowKey::new(
+        kinds::ROOM_BY_PLACE,
+        [conversation_row_key(room2.id).key.as_slice(), b"/by_place"].concat(),
+    );
+    lab.plant(vec![Draft::new(
+        marker_key.clone(),
+        kinds::ROOM_INDEX,
+        room2.place,
+        Vec::from(*b"indexed"),
+    )]);
+    assert!(lab.rows(&kinds::ROOM_INDEX).contains_key(&marker_key));
+    assert!(
+        !lab.rows(&kinds::ROOM_BY_PLACE)
+            .contains_key(&place_marker_key)
+    );
+
+    let page2: RoomPage = decode(
+        &done(
+            lab.call_at(
+                at2,
+                Some(a.key),
+                verbs::READ_ROOM,
+                &ReadRoomArgs {
+                    room: room2.id,
+                    after: None,
+                    rows: Some(10),
+                    order: Some(RoomOrder::OldestFirst),
+                    limit: None,
+                },
+            ),
+            &verbs::READ_ROOM,
+        )
+        .0,
+    );
+    assert_eq!(
+        page2.turns.iter().map(|t| t.turn).collect::<Vec<_>>(),
+        [pt2.turn],
+        "talk.read.room at private thread place must return turns when marker_key exists without place_marker_key"
+    );
+}

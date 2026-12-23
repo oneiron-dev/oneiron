@@ -59,3 +59,17 @@ macro_rules! slot_room_has_member {
     };
 }
 pub(super) use slot_room_has_member;
+
+macro_rules! slot_private_thread_has_member {
+    () => {
+        fn private_thread_has_member(
+            &self,
+            room: core_base::fingerprint::Id,
+            person: core_base::fingerprint::Id,
+        ) -> bool {
+            self.check_private_thread_member(room, person)
+                .unwrap_or(false)
+        }
+    };
+}
+pub(super) use slot_private_thread_has_member;

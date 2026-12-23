@@ -820,7 +820,34 @@ impl<'a> PackProbeCalls<'a> {
             return Some(false);
         }
         let whole = self.view.whole();
-        super::room_or_thread_has_member(
+        super::room_at_place_has_member(
+            &whole,
+            &self.read.folded.people,
+            self.judged.input.place,
+            room,
+            person,
+        )
+    }
+
+    fn check_private_thread_member(&self, room: Id, person: Id) -> Option<bool> {
+        use core_rows::conversation::PORT_CONVERSATION_KEEPER;
+
+        let keeper = self
+            .read
+            .tables
+            .keeper_of(&PORT_CONVERSATION_KEEPER)
+            .is_some_and(|pin| pin.name == self.judged.owner);
+        if !keeper
+            || !self
+                .read
+                .folded
+                .people
+                .is_in(&core_people::PersonId(person))
+        {
+            return Some(false);
+        }
+        let whole = self.view.whole();
+        super::private_thread_at_place_has_member(
             &whole,
             &self.read.folded.people,
             self.judged.input.place,
@@ -963,6 +990,11 @@ impl CoreCalls for PackProbeCalls<'_> {
 
     fn room_has_member(&self, room: Id, person: Id) -> bool {
         self.check_room_member(room, person).unwrap_or(false)
+    }
+
+    fn private_thread_has_member(&self, room: Id, person: Id) -> bool {
+        self.check_private_thread_member(room, person)
+            .unwrap_or(false)
     }
 
     fn run_of_act(&self) -> Option<ActRun> {

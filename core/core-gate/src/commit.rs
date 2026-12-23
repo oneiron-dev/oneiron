@@ -82,7 +82,7 @@ pub(crate) use call_key::find_call;
 pub(crate) use call_key::{request_digest, same_request};
 #[allow(unused_imports)]
 pub(crate) use check::check_batch;
-pub(crate) use check::{Within, check_kept_rows_over, check_side_rows_over};
+pub(crate) use check::{KeptAct, Within, check_kept_rows_over, check_side_rows_over};
 pub(crate) use open_held::plan_open_held;
 #[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]

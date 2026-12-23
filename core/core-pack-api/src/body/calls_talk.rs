@@ -23,6 +23,15 @@ macro_rules! methods {
         let _ = (room, person);
         false
     }
+    /// Checks whether this act's judged place holds one or more private threads that all hang in
+    /// `room` (at a place disjoint from `room`'s own place) and `person` is an active enrolled
+    /// member in both `room` and every private thread at this place (`false` for any calling pack
+    /// other than the installed `memory.conversation_keeper`, at `room`'s own place, when no
+    /// private thread sits at this place, or when any roster is missing or corrupt).
+    fn private_thread_has_member(&self, room: Id, person: Id) -> bool {
+        let _ = (room, person);
+        false
+    }
     };
 }
 pub(super) use methods;
