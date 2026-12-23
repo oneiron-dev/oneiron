@@ -34,6 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod model_ids;
+mod recall_help;
 mod setting_help;
 mod view_sources;
 
@@ -312,7 +313,8 @@ impl Forms {
     /// The JSON Schema of the form `form` as the door reads it from JSON text: the fields of its type, each with its
     /// type, and which are required; a form that is bytes is their hex text or a list of numbers. `None`: this host
     /// walked no such form. The forms of Setting's two writes also say which keys are about claims, and show one
-    /// whole call ([`setting_help`]).
+    /// whole call ([`setting_help`]); the forms that hold a plan of recall's say the unit of its weights
+    /// ([`recall_help`]).
     pub fn schema(&self, form: &Name) -> Option<Value> {
         if self.bytes.contains(form) {
             return Some(
@@ -321,6 +323,7 @@ impl Forms {
         }
         let fields = self.typed.get(form)?.fields().clone();
         let fields = setting_help::annotated(form, fields);
+        let fields = recall_help::annotated(form, fields);
         Some(view_sources::annotated(form, fields))
     }
 
