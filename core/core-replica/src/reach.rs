@@ -215,6 +215,11 @@ impl<'v> MarkChain<'v> {
         self.pending.get(key)
     }
 
+    /// Exposes the chain's pending view (snapshot layered with all marks taken so far).
+    pub(crate) fn pending_view(&self) -> &dyn View {
+        &self.pending
+    }
+
     /// Drops any pending sealed-lineage write and expectation for `row` (and forgets its overlay
     /// in `pending`), used when a sealed-only `BothStand` row is superseded or deleted.
     pub(crate) fn cancel_sealed_lineage(&mut self, row: &RowKey) {
@@ -253,7 +258,10 @@ impl<'v> MarkChain<'v> {
             let erase = matches!(row.read::<Mark>(), Some(Mark::Erased { .. }));
             for r in &a.reach {
                 self.reached.insert(r.key.clone());
-                self.sealed.remove(&r.key);
+                if self.sealed.remove(&r.key) {
+                    let lk = lineage_key(&r.key);
+                    self.batch.wants.retain(|w| !matches!(w, Want::Put(d) if d.key == lk));
+                }
                 if erase {
                     self.erased.insert(r.key.clone());
                     self.deleted.remove(&r.key);
@@ -282,7 +290,28 @@ impl<'v> MarkChain<'v> {
                     Want::Delete(k) => Some(k.clone()),
                     _ => None,
                 }).collect();
-                crate::versions_beside::erased_with(&self.pending, &erased_keys, &already)
+                let vb_batch = crate::versions_beside::erased_with(
+                    &self.pending,
+                    &erased_keys,
+                    &already,
+                );
+                for w in &vb_batch.wants {
+                    if let Want::Delete(k) = w
+                        && k.table == crate::versions_beside::TABLE_VERSION_BESIDE
+                    {
+                        self.reached.insert(k.clone());
+                        if self.sealed.remove(k) {
+                            let lk = lineage_key(k);
+                            self.batch
+                                .wants
+                                .retain(|bw| !matches!(bw, Want::Put(d) if d.key == lk));
+                        }
+                        self.erased.insert(k.clone());
+                        self.deleted.remove(k);
+                        self.deleted_by.remove(k);
+                    }
+                }
+                vb_batch
             } else {
                 Batch::new()
             };
@@ -292,7 +321,10 @@ impl<'v> MarkChain<'v> {
             Batch::new()
         } else {
             self.reached.insert(marked.clone());
-            self.sealed.remove(&marked);
+            if self.sealed.remove(&marked) {
+                let lk = lineage_key(&marked);
+                self.batch.wants.retain(|w| !matches!(w, Want::Put(d) if d.key == lk));
+            }
             let mut removal = Removal::new(&self.pending);
             removal.remove(&marked);
             removal.finish()
