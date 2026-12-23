@@ -40,6 +40,15 @@ pub enum History {
     FromNow,
 }
 
+/// A room's own status. It hides nothing and refuses nothing: an archived room is listed, read and
+/// written as before. Of two set apart on two machines, the greater one stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoomStatus {
+    Active,
+    Archived,
+}
+
 /// What one line says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ChangeWhat {
@@ -51,20 +60,34 @@ pub enum ChangeWhat {
     /// or made apart from it, on every machine. Only a line that knew it counts again: an add taken
     /// for a person People let back in (`Mover::let_back_in`), a membership from that add on.
     Erase { who: Id },
+    /// The room itself is archived, or active again. It is about no person: the fold of the members
+    /// passes it over, and [`ChangeLog::status`] reads it.
+    SetStatus {
+        room: Id,
+        status: RoomStatus,
+    },
 }
 
 impl ChangeWhat {
+    /// Whom the line is about: a person, or for a status the room itself.
     pub fn who(&self) -> Id {
         match self {
             ChangeWhat::Add { who, .. }
             | ChangeWhat::SetRole { who, .. }
             | ChangeWhat::Leave { who }
             | ChangeWhat::Remove { who }
-            | ChangeWhat::Erase { who } => *who,
+            | ChangeWhat::Erase { who }
+            | ChangeWhat::SetStatus { room: who, .. } => *who,
         }
     }
     fn is_end(&self) -> bool {
         matches!(self, ChangeWhat::Leave { .. } | ChangeWhat::Remove { .. })
+    }
+    fn status(&self) -> Option<RoomStatus> {
+        match self {
+            ChangeWhat::SetStatus { status, .. } => Some(*status),
+            _ => None,
+        }
     }
 }
 
@@ -311,11 +334,32 @@ impl ChangeLog {
 
     /// The fold of the log: every person it names and no line erased.
     pub fn fold(&self, roles: &dyn RoleRules) -> BTreeMap<Id, MemberFold> {
+        self.judged(roles).0
+    }
+
+    /// The status the log gives its room; `None` when no line that counts ever set one. The last
+    /// one set stands. Of two set apart the archive stands, until a restore that knew of it.
+    pub fn status(&self, roles: &dyn RoleRules) -> Option<RoomStatus> {
+        // Most rooms were never archived: nothing to judge.
+        if self.lines.values().all(|c| c.what.status().is_none()) {
+            return None;
+        }
+        self.judged(roles).1
+    }
+
+    /// The latest moment a line of this log was written at.
+    pub(crate) fn last_at(&self) -> Moment {
+        let at = self.lines.values().map(|c| c.at).max();
+        at.unwrap_or(Moment(0))
+    }
+
+    /// The members and the status, from one judgement of which lines count.
+    fn judged(&self, roles: &dyn RoleRules) -> (BTreeMap<Id, MemberFold>, Option<RoomStatus>) {
         let anc = self.ancestors();
         let before = |a: &ChangeId, b: &ChangeId| anc.get(b).is_some_and(|s| s.contains(a));
         let apart = |a: &ChangeId, b: &ChangeId| a != b && !before(a, b) && !before(b, a);
         let mut by_person: BTreeMap<Id, Vec<&Change>> = BTreeMap::new();
-        for c in self.lines.values() {
+        for c in self.lines.values().filter(|c| c.what.status().is_none()) {
             by_person.entry(c.what.who()).or_default().push(c);
         }
         let of = |who: &Id| by_person.get(who).map(Vec::as_slice).unwrap_or_default();
@@ -380,7 +424,7 @@ impl ChangeLog {
                 earliest_end: ends.iter().map(|e| e.at).min(),
             })
         };
-        // Which adds and role sets count, worked out from the earliest line on (a line has more
+        // Which adds, role sets and statuses count, from the earliest line on (a line has more
         // lines before it than any line it knew). A use that stood on the roster counts only while
         // its footing survives: the mover was not removed or erased without the line knowing of it,
         // and over the lines before it THAT COUNT the mover is in, with a role that may write it.
@@ -391,7 +435,11 @@ impl ChangeLog {
         let mut counts: BTreeMap<ChangeId, bool> = BTreeMap::new();
         for line in in_order {
             let is_add = matches!(line.what, ChangeWhat::Add { .. });
-            let footing_fell = (is_add || matches!(line.what, ChangeWhat::SetRole { .. })) && line.on == Basis::Roster && {
+            let is_set = matches!(
+                line.what,
+                ChangeWhat::SetRole { .. } | ChangeWhat::SetStatus { .. }
+            );
+            let footing_fell = (is_add || is_set) && line.on == Basis::Roster && {
                 let taken_back = of(&line.by).iter().any(|e| matches!(e.what, ChangeWhat::Remove { .. } | ChangeWhat::Erase { .. }) && apart(&e.id, &line.id));
                 taken_back || !member(&line.by, Some(&line.id), &counts).is_some_and(|m| m.is_in && roles.may_write(m.role.as_ref(), &line.what))
             };
@@ -399,7 +447,22 @@ impl ChangeLog {
             let met_an_end = is_add && of(&line.what.who()).iter().any(|e| e.what.is_end() && apart(&e.id, &line.id));
             counts.insert(line.id, !footing_fell && !met_an_end);
         }
-        by_person.keys().filter_map(|who| member(who, None, &counts).map(|m| (*who, m))).collect()
+        let members = by_person
+            .keys()
+            .filter_map(|who| member(who, None, &counts).map(|m| (*who, m)))
+            .collect();
+        let set: Vec<(&ChangeId, RoomStatus)> = self
+            .lines
+            .values()
+            .filter(|c| counts[&c.id])
+            .filter_map(|c| c.what.status().map(|status| (&c.id, status)))
+            .collect();
+        let status = set
+            .iter()
+            .filter(|(id, _)| !set.iter().any(|(later, _)| before(id, later)))
+            .map(|(_, status)| *status)
+            .max();
+        (members, status)
     }
 }
 

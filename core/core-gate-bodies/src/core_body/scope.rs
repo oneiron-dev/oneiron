@@ -1,6 +1,6 @@
 //! Scope's verbs (DESIGN.md 3.11; step 3, 1.1): make a room; add to it, set a role in it, remove
-//! from it, leave it; start a private thread in a room, add to it, remove from it, leave it; give a
-//! contact its scope.
+//! from it, leave it, archive it, restore it; start a private thread in a room, add to it, remove
+//! from it, leave it; give a contact its scope.
 //!
 //! Scope sits below the Store and cannot name it: it gives row bodies and pure moves, and its rows
 //! are written HERE (Scope's notes, "For the lead"): one row per room in `scope.room`, one per
@@ -21,6 +21,7 @@ use core_scope::contact::{ContactScope, Giver};
 use core_scope::description::{self, Description, Kind};
 /// The history an add shows the newcomer, named in `RoomAdd` and `ThreadAdd`: re-exported so a caller can fill them.
 pub use core_scope::log::History;
+use core_scope::log::RoomStatus;
 use core_scope::roles::RoomRoles;
 use core_scope::room::{Changed, RoomRoster, RoomState};
 use core_scope::thread::{PrivateThread, ThreadState};
@@ -47,6 +48,8 @@ pub const ADD_TO_ROOM: Name = Name::new("scope.add_to_room");
 pub const SET_ROOM_ROLE: Name = Name::new("scope.set_room_role");
 pub const REMOVE_FROM_ROOM: Name = Name::new("scope.remove_from_room");
 pub const LEAVE_ROOM: Name = Name::new("scope.leave_room");
+pub const ARCHIVE_ROOM: Name = Name::new("scope.archive_room");
+pub const RESTORE_ROOM: Name = Name::new("scope.restore_room");
 pub const START_THREAD: Name = Name::new("scope.start_thread");
 pub const ADD_TO_THREAD: Name = Name::new("scope.add_to_thread");
 pub const REMOVE_FROM_THREAD: Name = Name::new("scope.remove_from_thread");
@@ -87,6 +90,14 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: set_room_role_decl(), run: set_room_role },
         CoreVerb { decl: remove_from_room_decl(), run: remove_from_room },
         CoreVerb { decl: leave_room_decl(), run: leave_room },
+        CoreVerb {
+            decl: archive_room_decl(),
+            run: archive_room,
+        },
+        CoreVerb {
+            decl: restore_room_decl(),
+            run: restore_room,
+        },
         CoreVerb { decl: start_thread_decl(), run: start_thread },
         CoreVerb { decl: add_to_thread_decl(), run: add_to_thread },
         CoreVerb { decl: remove_from_thread_decl(), run: remove_from_thread },
@@ -167,6 +178,14 @@ fn remove_from_room_decl() -> VerbDecl {
 }
 fn leave_room_decl() -> VerbDecl {
     roster_move(LEAVE_ROOM, F_ROOM_ID, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: ADD_TO_ROOM })
+}
+fn archive_room_decl() -> VerbDecl {
+    let undo = Undo::ByVerb { verb: RESTORE_ROOM };
+    roster_move(ARCHIVE_ROOM, F_ROOM_ID, classes::REVERSIBLE_WORK, undo)
+}
+fn restore_room_decl() -> VerbDecl {
+    let undo = Undo::ByVerb { verb: ARCHIVE_ROOM };
+    roster_move(RESTORE_ROOM, F_ROOM_ID, classes::REVERSIBLE_WORK, undo)
 }
 fn start_thread_decl() -> VerbDecl {
     VerbDecl { output: F_THREAD_ID, ..roster_move(START_THREAD, F_ROOM_ID, classes::REVERSIBLE_WORK, Undo::Unstated) }
@@ -305,16 +324,20 @@ struct RoomEntry {
     kind: Option<Kind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+    /// On every entry of a list, or on none ([`rooms_seen`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<RoomStatus>,
 }
 
 impl RoomEntry {
-    fn new(base: ScopeRoom, description: Option<Description>) -> Self {
+    fn new(base: ScopeRoom, description: Option<Description>, status: Option<RoomStatus>) -> Self {
         Self {
             room: base.room,
             place: base.place,
             in_now: base.in_now,
             kind: description.as_ref().map(|d| d.kind),
             title: description.and_then(|d| d.title),
+            status,
         }
     }
 }
@@ -324,6 +347,9 @@ struct RoomsSeen(Vec<RoomEntry>);
 // A legacy reader still reads the complete directory prefix. Only a described list
 // appends a version byte and one optional description per room, in the same order.
 const ROOMS_WITH_DESCRIPTIONS: u8 = 1;
+// A list with statuses appends the descriptions, then this byte and one status per room, in the
+// same order. So a reader that knows no status still reads the rooms and what describes them.
+const ROOMS_WITH_STATUSES: u8 = 2;
 
 impl Serialize for RoomsSeen {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
@@ -339,7 +365,8 @@ impl Serialize for RoomsSeen {
                 in_now: r.in_now,
             })
             .collect();
-        if self.0.iter().all(|r| r.kind.is_none()) {
+        let has_status = self.0.iter().any(|r| r.status.is_some());
+        if !has_status && self.0.iter().all(|r| r.kind.is_none()) {
             return rooms.serialize(s);
         }
         let descriptions: Vec<_> = self
@@ -347,7 +374,22 @@ impl Serialize for RoomsSeen {
             .iter()
             .map(|r| r.kind.map(|k| (k, &r.title)))
             .collect();
-        (rooms, ROOMS_WITH_DESCRIPTIONS, descriptions).serialize(s)
+        if !has_status {
+            return (rooms, ROOMS_WITH_DESCRIPTIONS, descriptions).serialize(s);
+        }
+        let statuses: Vec<_> = self
+            .0
+            .iter()
+            .map(|r| r.status.unwrap_or(RoomStatus::Active))
+            .collect();
+        (
+            rooms,
+            ROOMS_WITH_DESCRIPTIONS,
+            descriptions,
+            ROOMS_WITH_STATUSES,
+            statuses,
+        )
+            .serialize(s)
     }
 }
 
@@ -356,7 +398,7 @@ impl<'de> Deserialize<'de> for RoomsSeen {
         if d.is_human_readable() {
             return Vec::deserialize(d).map(Self);
         }
-        d.deserialize_tuple(3, RoomBytes)
+        d.deserialize_tuple(5, RoomBytes)
     }
 }
 
@@ -366,7 +408,7 @@ impl<'de> Visitor<'de> for RoomBytes {
     type Value = RoomsSeen;
 
     fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("a room list with optional descriptions")
+        f.write_str("a room list with optional descriptions and statuses")
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RoomsSeen, A::Error> {
@@ -375,7 +417,10 @@ impl<'de> Visitor<'de> for RoomBytes {
             .ok_or_else(|| de::Error::missing_field("rooms"))?;
         let Ok(Some(version)) = seq.next_element::<u8>() else {
             return Ok(RoomsSeen(
-                rooms.into_iter().map(|r| RoomEntry::new(r, None)).collect(),
+                rooms
+                    .into_iter()
+                    .map(|r| RoomEntry::new(r, None, None))
+                    .collect(),
             ));
         };
         if version != ROOMS_WITH_DESCRIPTIONS {
@@ -387,13 +432,27 @@ impl<'de> Visitor<'de> for RoomBytes {
         if descriptions.len() != rooms.len() {
             return Err(de::Error::custom("the room and description counts differ"));
         }
-        Ok(RoomsSeen(
-            rooms
-                .into_iter()
-                .zip(descriptions)
-                .map(|(r, d)| RoomEntry::new(r, d))
-                .collect(),
-        ))
+        let mut seen: Vec<_> = rooms
+            .into_iter()
+            .zip(descriptions)
+            .map(|(r, d)| RoomEntry::new(r, d, None))
+            .collect();
+        let Ok(Some(version)) = seq.next_element::<u8>() else {
+            return Ok(RoomsSeen(seen));
+        };
+        if version != ROOMS_WITH_STATUSES {
+            return Err(de::Error::custom("unknown room list version"));
+        }
+        let statuses: Vec<RoomStatus> = seq
+            .next_element()?
+            .ok_or_else(|| de::Error::missing_field("statuses"))?;
+        if statuses.len() != seen.len() {
+            return Err(de::Error::custom("the room and status counts differ"));
+        }
+        for (entry, status) in seen.iter_mut().zip(statuses) {
+            entry.status = Some(status);
+        }
+        Ok(RoomsSeen(seen))
     }
 }
 
@@ -878,6 +937,48 @@ fn leave_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
     Ok(write_room(facts, Some(&row), &changed))
 }
 
+/// Archives a room or makes it active again, by whoever may set its roles. The status is all that
+/// changes: an archived room is listed, read and written as before. A room that has the status
+/// already is left as it is.
+fn set_room_status(
+    decl: &VerbDecl,
+    status: RoomStatus,
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let room: Id = args(decl, cx, input)?;
+    let (row, roster) = read_room(view, cx, room)?;
+    let mover = actor(cx, facts)?;
+    let standing = owner_standing(cx, facts).standing();
+    let changed = roster.set_status_by(&mover, standing, status)?;
+    Ok(changed.map_or_else(
+        || answer(&roster.roster(), Batch::new()),
+        |changed| write_room(facts, Some(&row), &changed),
+    ))
+}
+
+fn archive_room(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let decl = archive_room_decl();
+    set_room_status(&decl, RoomStatus::Archived, cx, view, input, facts)
+}
+
+fn restore_room(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let decl = restore_room_decl();
+    set_room_status(&decl, RoomStatus::Active, cx, view, input, facts)
+}
+
 /// A private thread in a room, at the act's place, which shares no row with the room's. Scope's
 /// checked start (`PrivateThread::start_in`) judges it: the room is known, the starter is in it or
 /// is the vault's Owner, and the thread's id is the fingerprint of its start.
@@ -1051,7 +1152,9 @@ fn read_rooms(
     Ok(read_answer(&RoomsSeen(rooms_seen(cx, view, facts))))
 }
 
-/// List exactly the rooms for which `roster_seen` would give this reader a roster.
+/// List exactly the rooms for which `roster_seen` would give this reader a roster. Once a room in
+/// the list has a stored status every room there says its own, and one never archived is active;
+/// until then the list is what it was before rooms had a status, byte for byte.
 fn rooms_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<RoomEntry> {
     let Ok((person, _)) = person_of(cx, facts) else {
         return Vec::new();
@@ -1077,10 +1180,16 @@ fn rooms_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<Ro
                 in_now: room.state_of_with_implicit(&reader, implicit.contains(&reader))
                     == RoomState::In,
             };
-            out.push(RoomEntry::new(base, description::read(view, base.room)));
+            let description = description::read(view, base.room);
+            out.push(RoomEntry::new(base, description, room.status()));
         }
     }
     out.sort_by_key(|r| r.room);
+    if out.iter().any(|r| r.status.is_some()) {
+        for entry in &mut out {
+            entry.status.get_or_insert(RoomStatus::Active);
+        }
+    }
     out
 }
 

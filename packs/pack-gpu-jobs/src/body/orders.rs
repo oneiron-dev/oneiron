@@ -576,8 +576,10 @@ fn confirm_room(call: &Call, path: &ReturnPath) -> Result<Option<Answer>, Refusa
     }
 }
 
+/// Reads the rooms at the head of the answer. What describes a room and its status follow them,
+/// and decide nothing here: an archived room is written to as before.
 fn room_stands(bytes: &[u8], path: &ReturnPath) -> bool {
-    exact::<Vec<RoomSeen>>(bytes).is_ok_and(|rooms| {
+    postcard::take_from_bytes::<Vec<RoomSeen>>(bytes).is_ok_and(|(rooms, _)| {
         rooms
             .iter()
             .any(|seen| seen.room == path.room && seen.place == path.place && seen.in_now)
@@ -1307,4 +1309,38 @@ pub(super) fn clear_drain(call: &Call) -> Result<Answer, Refusal> {
         batch,
         ..answer(&MachineRef { machine })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::base::fingerprint::Purpose;
+
+    #[test]
+    fn the_return_room_stands_whatever_the_answer_says_after_the_rooms() {
+        let id = |name: &str| Id::of(Purpose::new("gpu.test_return_room"), &[name.as_bytes()]);
+        let place = Place::whole_world(id("home"));
+        let path = ReturnPath {
+            place,
+            lead: id("lead"),
+            carrier: id("carrier"),
+            room: id("room"),
+            request: id("request"),
+            task: id("task"),
+            dispatch: id("dispatch"),
+            attempt: None,
+            grant: id("grant"),
+        };
+        let active = encode(&vec![(path.room, place, true)]);
+        assert!(room_stands(&active, &path));
+        // As Scope answers once the room is archived: no description, and its status.
+        let archived = |room: Id, in_now: bool| {
+            let rooms = vec![(room, place, in_now)];
+            encode(&(rooms, 1u8, vec![None::<u8>], 2u8, vec![1u8]))
+        };
+        assert!(room_stands(&archived(path.room, true), &path));
+        assert!(!room_stands(&archived(path.room, false), &path));
+        assert!(!room_stands(&archived(id("another room"), true), &path));
+        assert!(!room_stands(&[], &path));
+    }
 }

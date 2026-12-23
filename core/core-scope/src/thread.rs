@@ -485,7 +485,9 @@ impl PrivateThread {
                 crate::acts::erasure_proved(mover, who)?;
                 known.erase(*who, mover.who, line.at())
             }
-            set_role @ ChangeWhat::SetRole { .. } => return Err(crate::acts::no_such_line(set_role)),
+            other @ (ChangeWhat::SetRole { .. } | ChangeWhat::SetStatus { .. }) => {
+                return Err(crate::acts::no_such_line(other));
+            }
         };
         crate::acts::same_line(&again.line, line)?;
         Ok(PrivateThread { log, ..self.clone() })

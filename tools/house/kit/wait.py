@@ -154,7 +154,9 @@ def request(row):
 def check_scope():
     require(call("vault.read", None)["vault"] == frame["vault"])
     rooms = call("scope.read_rooms", None)
-    require({"room": frame["room"], "place": frame["place"], "in_now": True} in rooms)
+    # An entry may also carry the room's kind, title and status.
+    require(any(r["room"] == frame["room"] and r["place"] == frame["place"]
+                and r["in_now"] is True for r in rooms))
     roster = call("scope.read_roster", {"of": frame["room"], "labels": False,
                                         "within": {"from": None, "until": None}})
     members = {m["who"] for m in roster["members"] if m["in_now"] is True}

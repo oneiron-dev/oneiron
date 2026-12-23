@@ -57,7 +57,9 @@ class Seat:
     def members(self, room):
         # A call's place can include narrower places. Require this exact room.
         rooms = self.call("scope.read_rooms")
-        require({"room": room, "place": self.place, "in_now": True} in rooms)
+        # An entry may also carry the room's kind, title and status.
+        require(any(r["room"] == room and r["place"] == self.place and r["in_now"] is True
+                    for r in rooms))
         roster = self.call("scope.read_roster", {
             "of": room, "within": {"from": None, "until": None}, "labels": False,
         })

@@ -14,7 +14,7 @@ use crate::room::{Changed, RoomRoster};
 use crate::thread::PrivateThread;
 use crate::{Actor, ActorKind, VaultStanding, words};
 use core_base::fingerprint::Id;
-use core_base::register::{Name, Refusal};
+use core_base::register::{Name, Refusal, WORD_NO_SUCH_MOVE};
 use core_rows::act::{ActParts, FoldRule};
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A room is made: the checked roster head alone, or that head and its description.
 /// Neither the head nor the room id depends on the description.
 pub const ACT_ROOM_MADE: Name = Name::new("scope.room.made");
-/// One line of a room's member list: the payload is [`line_payload`].
+/// One line of a room's log, about a member or the room's status: the payload is [`line_payload`].
 pub const ACT_ROOM_LINE: Name = Name::new("scope.room.line");
 /// A private thread is started: the payload is the audience as [`PrivateThread::start_seeded`] gives
 /// it, never the unchecked `start`; kind and payload come from [`Changed::as_act`].
@@ -367,6 +367,12 @@ pub(crate) fn erasure_proved(mover: &Mover<'_>, who: &Id) -> Result<(), Refusal>
 
 /// A line of a kind the roster does not have.
 pub(crate) fn no_such_line(what: &ChangeWhat) -> Refusal {
+    if matches!(what, ChangeWhat::SetStatus { .. }) {
+        return Refusal::new(
+            WORD_NO_SUCH_MOVE,
+            "a private thread is not archived, and a line came that sets its status",
+        );
+    }
     Refusal::new(words::UNKNOWN_ROLE, format!("a private thread has no roles, and a line came that sets one for {}", what.who()))
 }
 

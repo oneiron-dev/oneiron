@@ -8,7 +8,9 @@
 // OPEN[S1-Q1]: under B (all of talk in the core) this roster stays as it is; under A how talk behaves (mentions, hosts, claims) is the talk pack's, which asks for these moves.
 // CHOICE[C10]: Scope keeps room and private thread rosters; the four ways of recording who is in a place stay.
 
-use crate::log::{Basis, Change, ChangeId, ChangeLog, ChangeWhat, History, MemberFold, RoleRules};
+use crate::log::{
+    Basis, Change, ChangeId, ChangeLog, ChangeWhat, History, MemberFold, RoleRules, RoomStatus,
+};
 use crate::roles::{Power, RoomRoles};
 use crate::{Actor, ActorKind, Member, Place, Roster, Sight, VaultStanding, level, words};
 use crate::{Moment, decode, encode};
@@ -459,6 +461,35 @@ impl RoomRoster {
         Ok(self.with(at, actor.who, on, ChangeWhat::Remove { who }))
     }
 
+    /// The status the room's log gives it; `None` for a room that was never archived, which is
+    /// active.
+    pub fn status(&self) -> Option<RoomStatus> {
+        self.log.status(&self.roles)
+    }
+
+    /// Archives the room or makes it active again, by whoever may set its roles. It changes the
+    /// status alone: nobody's membership, and nothing a member may see or do there. `None` when the
+    /// room has that status already: there is no line to add.
+    ///
+    /// The line takes the moment of the last line it knew, not one of its own. The key on a
+    /// member's own device signs the line in a later telling of the call, and it must still be the
+    /// same line then. When it was signed is said by the act that carries it.
+    pub fn set_status_by(
+        &self,
+        actor: &Actor,
+        standing: VaultStanding,
+        status: RoomStatus,
+    ) -> Result<Option<Changed<RoomRoster>>, Refusal> {
+        let what = ChangeWhat::SetStatus {
+            room: self.room,
+            status,
+        };
+        let on = self.require_powers(&self.fold(), actor, standing, &what)?;
+        let now = self.status().unwrap_or(RoomStatus::Active);
+        let at = self.log.last_at();
+        Ok((now != status).then(|| self.with(at, actor.who, on, what)))
+    }
+
     /// Writes that `who` was erased from the vault: out of the room on every machine, with every
     /// window of theirs, and no add brings them back, however late it arrives (SC5). People judges
     /// the erasure; the Gate writes this line in the same commit, by the one who erased.
@@ -488,6 +519,17 @@ impl RoomRoster {
             ChangeWhat::SetRole { who, role } => known.set_role_by(&actor, mover.standing, *who, role.clone(), line.at())?,
             ChangeWhat::Leave { .. } => known.leave_with_implicit(&actor, mover.implicit_member == Some(actor.who), line.at())?,
             ChangeWhat::Remove { who } => known.remove_by_with_implicit(&actor, mover.standing, *who, mover.implicit_member == Some(*who), line.at())?,
+            ChangeWhat::SetStatus { status, .. } => known
+                .set_status_by(&actor, mover.standing, *status)?
+                .ok_or_else(|| {
+                    Refusal::new(
+                        words::LOG_LINE_ALTERED,
+                        format!(
+                            "a line sets a status the room {} already had when it was written",
+                            self.room
+                        ),
+                    )
+                })?,
             ChangeWhat::Erase { who } => {
                 crate::acts::erasure_proved(mover, who)?;
                 known.erase(*who, mover.who, line.at())
@@ -609,7 +651,7 @@ fn powers_for(roles: &RoomRoles, what: &ChangeWhat) -> &'static [Power] {
     match what {
         ChangeWhat::Add { role, .. } if role.as_ref() == Some(roles.on_add()) => &[Power::Add],
         ChangeWhat::Add { .. } => &[Power::Add, Power::SetRole],
-        ChangeWhat::SetRole { .. } => &[Power::SetRole],
+        ChangeWhat::SetRole { .. } | ChangeWhat::SetStatus { .. } => &[Power::SetRole],
         ChangeWhat::Remove { .. } => &[Power::Remove],
         ChangeWhat::Leave { .. } | ChangeWhat::Erase { .. } => &[],
     }

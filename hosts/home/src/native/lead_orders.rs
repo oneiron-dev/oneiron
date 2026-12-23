@@ -1078,6 +1078,13 @@ struct RoomSeen {
     in_now: bool,
 }
 
+/// The rooms at the head of a `scope.read_rooms` answer. What describes a room and its status
+/// follow them, and decide nothing here.
+fn rooms_seen(output: &[u8]) -> Option<Vec<RoomSeen>> {
+    let (rooms, _) = postcard::take_from_bytes(output).ok()?;
+    Some(rooms)
+}
+
 fn covers(reach: Reach, place: &Place) -> bool {
     match reach {
         Reach::Vault => true,
@@ -1123,9 +1130,14 @@ fn check_current_authority(door: &DoorSession<'_>, work: &Dispatch) -> Authority
     }
 
     let room_call = door::fresh_name();
-    match door.call_exact::<(), Vec<RoomSeen>>("scope.read_rooms", &room_call, &(), None) {
+    match door.call_raw_bytes("scope.read_rooms", &room_call, &(), None) {
+        // As for `call_exact`: the kept answer of a repeat is withheld.
+        CallOutcome::Done { output, .. } if output.is_empty() => AuthorityOutcome::Rejected,
         CallOutcome::Done { output, .. } => {
-            let in_room = output.iter().any(|seen| {
+            let Some(rooms) = rooms_seen(&output) else {
+                return AuthorityOutcome::Unknown;
+            };
+            let in_room = rooms.iter().any(|seen| {
                 seen.room == work.target.room && seen.place == work.target.place && seen.in_now
             });
             if in_room {

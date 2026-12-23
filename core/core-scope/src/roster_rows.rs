@@ -164,7 +164,10 @@ impl Rosters {
                 room: line.roster,
                 who: *who,
             },
-            ChangeWhat::Leave { .. } | ChangeWhat::Erase { .. } => return None,
+            // A status is not one of the operations an Owner can open.
+            ChangeWhat::Leave { .. } | ChangeWhat::Erase { .. } | ChangeWhat::SetStatus { .. } => {
+                return None;
+            }
         };
         Some((target, place))
     }
@@ -189,7 +192,8 @@ impl Rosters {
             ChangeWhat::Add { role: Some(_), .. }
             | ChangeWhat::Leave { .. }
             | ChangeWhat::Erase { .. }
-            | ChangeWhat::SetRole { .. } => return None,
+            | ChangeWhat::SetRole { .. }
+            | ChangeWhat::SetStatus { .. } => return None,
         };
         Some((target, place))
     }
