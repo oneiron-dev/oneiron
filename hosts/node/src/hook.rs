@@ -68,6 +68,9 @@
 //!   own; a turn the person posts in the room, an ask, ends none); an answer to another seat is never in it; a room with
 //!   none shows what it showed before, byte for byte. The headers' page reads on toward older turns only when it does
 //!   not hold the person's newest Complete turn.
+//!   THE MARKS ON A TURN (row talk-reactions-put-take-back-and-read-with-each-message): a line that shows a turn of the
+//!   room says, after the turn's moment, which marks stand on it or on a message of it and who put each, as the room's
+//!   read gives them ([`marks`]); the line of a turn with none is what it was before, byte for byte.
 //!   THE FIRST START OF A SESSION (row m3-first-start-shows-what-was-carried): a new seat (a harness and model swapped
 //!   under the same person, or a fresh harness session) starts with a plain task, and a recall by the task's words
 //!   alone showed it nothing of what was carried for it. So at a session's FIRST start in the room, whatever its words,
@@ -176,6 +179,7 @@ mod exchange;
 mod frame;
 mod late_end;
 mod linked_answers;
+mod marks;
 mod model_start;
 pub mod outcome;
 mod resumed;
@@ -2915,20 +2919,24 @@ fn scored_text(t: &Value) -> String {
 }
 
 /// A room's page read as headers in the shape of a page read whole: its `turn_headers` as its `turns`, each with
-/// `turn`, `row.author` (the header's `seat`), `row.at`, the answer link, `end` and messages.
+/// `turn`, `row.author` (the header's `seat`), `row.at`, the answer link, `end`, messages and standing marks.
 /// A page that gives its turns whole (a door that gives no headers) stands as it came.
 fn headed(mut page: Value) -> Value {
     if let Some(headers) = page.get("turn_headers").and_then(Value::as_array) {
         let turns = headers
             .iter()
             .map(|h| {
-                json!({
+                let mut turn = json!({
                     "turn": h["turn"], "end": h["end"], "messages": h["messages"],
                     "row": {
                         "author": h["seat"], "at": h["at"], "answers": h["answered"]["message"]
                     },
                     "answered": h["answered"]
-                })
+                });
+                if let Some(marks) = h.get("reactions") {
+                    turn["reactions"] = marks.clone();
+                }
+                turn
             })
             .collect();
         page["turns"] = Value::Array(turns);
@@ -3485,12 +3493,13 @@ fn answer_block_with_reports(
                 ""
             };
             lines.push(view::line(format!(
-                "- the answer to your {what} {}: turn {} in room {}, by {}{carried} at {} ({} lines):",
+                "- the answer to your {what} {}: turn {} in room {}, by {}{carried} at {}{} ({} lines):",
                 view::thing(id),
                 view::thing(text_of(&t["turn"])),
                 view::room(room),
                 view::person(text_of(&t["row"]["author"])),
                 text_of(&t["row"]["at"]),
+                marks::of(t),
                 text.lines().count()
             )));
             lines.extend(text.lines().map(|line| format!("  | {line}")));
@@ -4472,11 +4481,12 @@ impl Hook {
         for (_, at, t, text) in kept.into_iter().take(count) {
             recalled.push(format!("turn {}", text_of(&t["turn"])));
             lines.push(view::line(format!(
-                "- turn {} in room {}, kept by {} at {}: {}",
+                "- turn {} in room {}, kept by {} at {}{}: {}",
                 view::thing(text_of(&t["turn"])),
                 view::room(room),
                 view::person(text_of(&t["row"]["author"])),
                 text_of(&at),
+                marks::of(&t),
                 one_line(&text, 400)
             )));
         }
@@ -6068,11 +6078,12 @@ impl Hook {
                     if let Some(t) = read.pointer("/output/turn").filter(|t| !t.is_null()) {
                         kept_ids.push(text_of(&t["turn"]));
                         kept.push(view::line(format!(
-                            "- turn {} in room {}, kept by {} at {}, before this session: {}",
+                            "- turn {} in room {}, kept by {} at {}{}, before this session: {}",
                             view::thing(text_of(&t["turn"])),
                             view::room(room_id),
                             view::person(text_of(&t["row"]["author"])),
                             text_of(&t["row"]["at"]),
+                            marks::of(t),
                             one_line(&scored_text(t), 400)
                         )));
                     }

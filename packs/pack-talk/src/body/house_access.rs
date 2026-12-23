@@ -363,6 +363,11 @@ where
                 AccessPlan::Allowed
             }
         }
+        // Whoever may post in the room may mark in it: the same roster, asked the same way.
+        Ask::React { args, .. } => {
+            require_room_member(call, args.room)?;
+            AccessPlan::Allowed
+        }
         Ask::Carry { .. } | Ask::Bound { .. } | Ask::Press { .. } => AccessPlan::Allowed,
         Ask::AskAgain(args) => AccessPlan::VerifyMemberIfWrites(args.room),
         Ask::HeadMove(args) => AccessPlan::VerifyMemberIfWrites(args.room),

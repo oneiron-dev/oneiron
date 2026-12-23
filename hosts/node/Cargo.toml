@@ -60,8 +60,11 @@ zstd = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 core-checkin = { workspace = true }
+pack-context-board = { path = "../../packs/pack-context-board" }
 pack-notes = { path = "../../packs/pack-notes" }
 pack-program = { path = "../../packs/pack-program" }
+pack-room-participation = { path = "../../packs/pack-room-participation" }
+pack-talk = { path = "../../packs/pack-talk" }
 pack-tasks = { path = "../../packs/pack-tasks" }
 proofs-harness = { workspace = true }
 proofs-host = { workspace = true }

@@ -450,11 +450,12 @@ pub fn state_claim_from_shown_for_holding_outside(
     )
 }
 
-/// Need CHAN-R3: [`state_claim_from_shown`] about the RECORD at `record` (a reaction is a claim about a turn). The
-/// claim is stated under [`core_rows::memory::record_subject`] of the record, with the record named among its
-/// sources, so only a reader of the record reads the claim and an erase of the record takes it. One answer,
-/// `memory.not_shown`, where no record the reader is shown stands at `record`. It can NOT reach a record the reader
-/// is not shown, nor read the claim looser than the record.
+/// Need CHAN-R3: [`state_claim_from_shown`] about the RECORD at `record`: a record of Memory's, a turn of a
+/// conversation or one later message of it (a reaction is a claim about either). The claim is stated under
+/// [`core_rows::memory::claim_subject_of`] the record, with the record named among its sources, so only a reader of
+/// the record reads the claim and an erase of the record takes it. One answer, `memory.not_shown`, where no record
+/// the reader is shown stands at `record`. It can NOT reach a record the reader is not shown, nor read the claim
+/// looser than the record.
 /// `side`, `could_see` and `admits` are read as [`state_claim_from_shown_for`] reads them.
 #[allow(clippy::too_many_arguments)]
 pub fn state_claim_about_record(
@@ -487,20 +488,14 @@ pub fn state_claim_about_record_holding_outside(
     record: &RowKey,
     mut new: NewClaim,
 ) -> Result<(ClaimId, Batch), Refusal> {
-    let id = core_base::fingerprint::Id::from_stored(&record.key).map(core_rows::memory::RecordId);
-    let id = id
-        .filter(|id| {
-            core_rows::memory::record_key(*id) == *record
-                && shown(record)
-                && view.get(record).is_some()
-        })
+    new.subject = core_rows::memory::claim_subject_of(record)
+        .filter(|_| shown(record) && view.get(record).is_some())
         .ok_or_else(|| {
             Refusal::new(
                 words::NOT_SHOWN,
                 "no record this reader is shown stands at this key",
             )
         })?;
-    new.subject = core_rows::memory::record_subject(id);
     if !new.written_from.contains(record) {
         new.written_from.push(record.clone());
     }

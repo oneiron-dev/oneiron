@@ -3,8 +3,8 @@
 //! The one decision it hides: what a platform is to the vault. A platform is a pack that fills the port
 //! [`port::PLATFORM`]; this pack holds what every platform shares: one vocabulary for a send that goes out
 //! ([`verbs::SEND`]), one form for an event that comes in (it lands once, [`verbs::LAND`]), the row of each send with
-//! its state ([`kinds::DELIVERY`]) and the reaction with its history ([`kinds::REACTION`]). A new platform changes no
-//! line here.
+//! its state ([`kinds::DELIVERY`]) and the reaction a platform mirrors, an entry of the one kind every reaction is of
+//! ([`kinds::REACTION`]). A new platform changes no line here.
 //!
 //! A host adds the pack with two calls: [`declaration`] and [`body`]. The pack holds no client, no socket and no
 //! login: the platform pack owns its wire, and this pack learns what became of a send from the filler's answer.
@@ -60,8 +60,11 @@ pub mod kinds {
     pub const BINDING: Name = Name::new("channels.binding");
     /// The table of [`BINDING`].
     pub const TABLE_BINDING: Name = Name::new("channels.binding");
-    /// A mark on a turn, put or taken back: one entry of the chain of a turn, a reactor and a mark.
-    pub const REACTION: Name = Name::new("channels.reaction");
+    /// A mark on a turn, put or taken back: one entry of the chain of a turn, a reactor and a mark. NOT this pack's:
+    /// the claim kind `pack-talk` declares, whether the mark was put in the room or mirrored from a platform (one
+    /// kind, one list). This pack declares none of its own beside it.
+    // NAMES[talk]: the kind `talk.reaction`; its name is spelled here because no pack names another pack's crate.
+    pub const REACTION: Name = Name::new("talk.reaction");
     /// One send: its turn, its thread, its identity, its state and the service's id of the message. A row of the
     /// pack's own table that names its turn as a source, so the turn's readers read it and the turn's erase takes it.
     pub const DELIVERY: Name = Name::new("channels.delivery");

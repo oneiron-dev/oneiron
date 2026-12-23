@@ -138,6 +138,15 @@ pub(super) fn room(id: impl Into<String>) -> String {
     mark(Form::Listed, id.into())
 }
 
+/// A person whose name a read gave beside the id. The model view reads the names of its people
+/// itself, and shows each where the opening first shows its person.
+pub(super) fn person_named(id: &str, name: Option<&str>) -> String {
+    match name.and_then(approved).filter(|_| read(|_| ()).is_none()) {
+        Some(name) => format!("{name} ({id})"),
+        None => person(id),
+    }
+}
+
 /// A note with `title` beside it on the line.
 pub(super) fn titled(id: impl Into<String>, title: &str) -> String {
     let form = match title.trim() {
@@ -558,7 +567,7 @@ fn place_key(place: &Value) -> Option<String> {
 
 /// A title or a label as a name a start may show: one line of at most [`NAME_MOST`] characters that
 /// holds no private material, turns no text around it and is no key or id. `None` shows the bare id.
-fn approved(raw: &str) -> Option<String> {
+pub(super) fn approved(raw: &str) -> Option<String> {
     let name = one_line(seat_name(raw)?, NAME_MOST);
     let turns = |c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
     let mut runs = name.split(|c: char| !c.is_ascii_hexdigit());

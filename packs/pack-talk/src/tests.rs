@@ -85,6 +85,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             kinds::RELAY_EVIDENCE,
             kinds::CHOICE,
             kinds::CHOICE_WINNER,
+            kinds::REACTION,
         ],
         "a kind is declared with the code that writes it"
     );

@@ -70,7 +70,7 @@ pub fn check_mirror_target(thread_bound_to: Option<&Name>, reported_by: &Name, r
 /// the ONE id the platform gave for it (the answer of its send, or its first echo): a fact that carries such an id
 /// is the echo of that put, or the platform's removal of it.
 /// Old `reaction/mirror.rs`, `Vault::ingest_reaction` with `named_in` and `bind_echo_in_txn`.
-// WAITS[CHAN-R3] and the landing (G24): no verb lands a mirrored reaction yet.
+// WAITS[G24]: the landing; no verb lands a mirrored reaction yet.
 pub fn mirror_move(entries: &[ReactionEntry], bound: &BoundIds, fact: &MirroredReaction) -> Result<MirrorMove, MirrorFault> {
     let id = fact.reaction_id.as_str();
     let of_chain = |place: usize| entries.get(place).is_some_and(|entry| entry.by == fact.by && entry.mark == fact.mark);

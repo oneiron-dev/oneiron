@@ -8,6 +8,7 @@ mod inward;
 mod job_end;
 mod kept;
 mod placed_wake;
+mod reactions;
 mod relay;
 mod stream;
 mod watch;
@@ -36,6 +37,8 @@ pub struct TalkBody {
 /// One call as its verb's code is handed it.
 pub(crate) struct Call<'a> {
     pub body: &'a TalkBody,
+    /// The verb called: a read of a room that a wake or a carried answer makes inside itself is not its caller's.
+    pub verb: &'a Name,
     pub cx: &'a ActContext,
     /// The act's view, watched: it records the strictest band of every row it gives (`Served`).
     pub view: &'a Served<'a>,
@@ -246,6 +249,7 @@ impl CompiledBody for TalkBody {
         };
         let call = Call {
             body: self,
+            verb: name,
             cx,
             view: &served,
             core,
@@ -261,6 +265,12 @@ impl CompiledBody for TalkBody {
                 &call,
                 Ask::AskAgain(self.args::<AskAgainArgs>(name, cx, input)?),
             )
+        } else if is(&verbs::REACTION_PUT) || is(&verbs::REACTION_TAKE_BACK) {
+            let ask = Ask::React {
+                args: self.args(name, cx, input)?,
+                put: is(&verbs::REACTION_PUT),
+            };
+            kept::keep(&call, ask)
         } else if is(&verbs::STREAM_BEGIN) {
             stream::begin(&call, self.args(name, cx, input)?)
         } else if is(&verbs::STREAM_APPEND) {

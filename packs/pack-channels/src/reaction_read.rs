@@ -170,7 +170,7 @@ fn place_of_cursor(cursor: &str) -> Result<[u8; CURSOR_BYTES], PageFault> {
 /// (FIX 1435). Never told (FIX 15412 and the old read's admissions): a reaction `me` made; one on an IMPORTED
 /// turn; one its reactor may not read; one the reader may not read.
 /// Old `reaction/signal.rs`, `ReactionSignalPaging::checked`, `page`, `each_reaction_signal_since`.
-// WAITS[CHAN-R3]: no read verb answers the feed yet; the body that will hands in each candidate with its facts.
+// WAITS[G24]: no read verb answers the feed yet; the body that will hands in each candidate with its facts.
 pub fn signals_after(candidates: Vec<Candidate>, me: &Reactor, after: Option<&str>, limit: usize) -> Result<SignalPage, PageFault> {
     if limit == 0 {
         return Err(PageFault::NoLimit);

@@ -4,6 +4,7 @@
 //! ADDED, last, with `#[serde(default)]`.
 
 use core_pack_api::base::fingerprint::Id;
+pub use core_pack_api::reaction_chain::Reactor;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +15,8 @@ pub mod names {
     pub const JOB_END_ARGS: Name = Name::new("talk.form.job_end_args");
     pub const POSTED: Name = Name::new("talk.form.posted");
     pub const ASK_AGAIN_ARGS: Name = Name::new("talk.form.ask_again_args");
+    pub const REACTION_ARGS: Name = Name::new("talk.form.reaction_args");
+    pub const REACTED: Name = Name::new("talk.form.reacted");
     pub const STREAM_BEGIN_ARGS: Name = Name::new("talk.form.stream_begin_args");
     pub const STREAM_APPEND_ARGS: Name = Name::new("talk.form.stream_append_args");
     pub const STREAM_END_ARGS: Name = Name::new("talk.form.stream_end_args");
@@ -406,17 +409,85 @@ pub struct Message {
     pub end: Option<End>,
 }
 
-/// A message as a read gives it.
+/// `talk.reaction.put` and `talk.reaction.take_back`: the caller's own mark on `turn`, or on one message of it. Whose
+/// mark it is, is no word of the input: it is the act's proved actor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionArgs {
+    pub room: Id,
+    pub turn: Id,
+    /// The message of the turn the mark is on; `None`: the turn as a whole.
+    #[serde(default)]
+    pub message: Option<Id>,
+    /// 1 to 64 printable characters: an emoji, a short word.
+    pub mark: String,
+}
+
+/// How the caller's mark stands after the act.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reacted {
+    /// The caller's mark stands there now.
+    pub stands: bool,
+    /// This act wrote the entry that says so. `false`: it stood as asked before, and nothing was written.
+    pub written: bool,
+}
+
+/// One mark that stands on a turn or on a message: one mark, however many put it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactionSeen {
+    pub mark: String,
+    /// Who put it, each once, in the order they did.
+    pub by: Vec<ReactorSeen>,
+}
+
+/// Who put a mark: the person's id (as an author's is given), or the address at the platform it was put on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReactorSeen {
+    pub reactor: Reactor,
+    /// The name People shows for the person now. `None`: somebody at a platform (their address says who), or a person
+    /// whose own row this reader is not shown (the id alone says who, as it does for an author).
+    pub name: Option<String>,
+}
+
+/// A form of a turn or a message whose last field is its standing marks, `reactions`. The bytes always hold the field
+/// (a form's bytes are its fields in order). JSON leaves it out where no mark stands, so a turn nobody marked reads
+/// as it did before there were marks.
+macro_rules! with_reactions {
+    ($form:ident: $($field:ident),+) => {
+        impl Serialize for $form {
+            fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct;
+                let $form { $($field,)+ reactions } = self;
+                let given = !to.is_human_readable() || !reactions.is_empty();
+                let fields = [$(stringify!($field)),+].len() + usize::from(given);
+                let mut form = to.serialize_struct(stringify!($form), fields)?;
+                $(form.serialize_field(stringify!($field), $field)?;)+
+                if given {
+                    form.serialize_field("reactions", reactions)?;
+                }
+                form.end()
+            }
+        }
+    };
+}
+with_reactions!(MessageSeen: message, row, text);
+with_reactions!(TurnSeen: turn, row, messages, end, answered);
+with_reactions!(TurnHeader: room, turn, at, seat, end, messages, follows, answered);
+with_reactions!(MessageHeader: order, bytes, shown, text);
+
+/// A message as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct MessageSeen {
     pub message: Id,
     pub row: Message,
     /// `None`: the reader's view does not give the text.
     pub text: Option<String>,
+    /// The marks that stand on this message, the first put first.
+    #[serde(default)]
+    pub reactions: Vec<ReactionSeen>,
 }
 
 /// A turn as a read gives it: its row and its messages in order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct TurnSeen {
     pub turn: Id,
     pub row: Turn,
@@ -426,6 +497,9 @@ pub struct TurnSeen {
     /// The room ask this turn answers, only when both the message and its turn are shown.
     #[serde(default)]
     pub answered: Option<AnsweredLink>,
+    /// The marks that stand on the turn as a whole, the first put first; one put on a message stands on that message.
+    #[serde(default)]
+    pub reactions: Vec<ReactionSeen>,
 }
 
 /// Where a page of a room starts: after this time and turn.
@@ -575,7 +649,8 @@ const BODY_LIMIT_SAYS: &str = "a whole number: the most bytes of each message's 
     turn it follows), `answered` (the message, turn and author of its room ask) and `end`, \
     and per message `order`, `bytes` (its body's whole length) and `text`, which shows \
     `shown` of those bytes: with 0 (HEADERS ALONE) its first line, at most its first 60 characters, above 0 its body \
-    cut to at most that many bytes. The field `order` gives the read's order: OldestFirst (absent: the default) or \
+    cut to at most that many bytes. On a turn or a message with standing marks, `reactions` gives each and who put \
+    it. The field `order` gives the read's order: OldestFirst (absent: the default) or \
     NewestFirst (the newest turn first; `after` then pages toward older turns). FOR A LONG ROOM read headers first \
     (limit 0, order NewestFirst; `after`, the value to hand in as after to read on toward older turns, and `more` \
     stand first in the answer, before the rows), then one turn in full with talk_read_turn, \
@@ -625,7 +700,7 @@ pub struct AnsweredLink {
 }
 
 /// A turn as a read of a room with `limit` gives it: where it stands and what it holds, its bodies cut.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct TurnHeader {
     /// The room and the turn, as `talk.read.turn` takes them: hand both to it to read the turn whole.
     pub room: Id,
@@ -642,6 +717,9 @@ pub struct TurnHeader {
     /// Its room ask, if shown, even when the ask is not on this page.
     #[serde(default)]
     pub answered: Option<AnsweredLink>,
+    /// The turn's standing marks, whole, whatever the `limit`: as [`TurnSeen::reactions`].
+    #[serde(default)]
+    pub reactions: Vec<ReactionSeen>,
 }
 
 /// The most characters of a message's first line a header with `limit` 0 shows: a header stays small whatever the
@@ -649,7 +727,7 @@ pub struct TurnHeader {
 pub const HEADER_CHARS: usize = 60;
 
 /// A message as a header gives it: its place in the turn, its body's whole length, and as much of the body as asked.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct MessageHeader {
     pub order: u32,
     /// The body's whole length in bytes. `None` (here and below): the reader's view does not give the text.
@@ -659,6 +737,9 @@ pub struct MessageHeader {
     /// With `limit` 0 the body's first line, at most [`HEADER_CHARS`] characters of it; above 0 the body up to
     /// `limit` bytes, cut between characters.
     pub text: Option<String>,
+    /// The message's standing marks, whole, whatever the `limit`: as [`MessageSeen::reactions`].
+    #[serde(default)]
+    pub reactions: Vec<ReactionSeen>,
 }
 
 impl TurnHeader {
@@ -677,6 +758,7 @@ impl TurnHeader {
                 bytes: m.text.as_ref().map(|t| t.len() as u64),
                 shown: text.map(|t| t.len() as u64),
                 text: text.map(str::to_string),
+                reactions: m.reactions.clone(),
             }
         };
         TurnHeader {
@@ -688,6 +770,7 @@ impl TurnHeader {
             messages: turn.messages.iter().map(message).collect(),
             follows: turn.row.follows,
             answered: turn.answered,
+            reactions: turn.reactions.clone(),
         }
     }
 }
@@ -902,6 +985,8 @@ struct TurnFields {
     #[serde(default)]
     answered: Option<AnsweredLink>,
     #[serde(default)]
+    reactions: Vec<ReactionSeen>,
+    #[serde(default)]
     exchange: Option<[ExchangeRun; 2]>,
 }
 
@@ -922,6 +1007,7 @@ impl PageFields {
                 messages: seen.messages,
                 end: seen.end,
                 answered: seen.answered,
+                reactions: seen.reactions,
             });
         }
         RoomPageWithSources {
@@ -1992,6 +2078,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<JobEndInput>(names::JOB_END_ARGS);
     w.form::<Posted>(names::POSTED);
     w.form::<AskAgainArgs>(names::ASK_AGAIN_ARGS);
+    w.form::<ReactionArgs>(names::REACTION_ARGS);
+    w.form::<Reacted>(names::REACTED);
     w.form::<StreamBeginArgs>(names::STREAM_BEGIN_ARGS);
     w.form::<StreamAppendArgs>(names::STREAM_APPEND_ARGS);
     w.form::<StreamEndArgs>(names::STREAM_END_ARGS);
@@ -2258,6 +2346,7 @@ mod headers {
                 end: None,
             },
             text: Some(text.to_string()),
+            reactions: Vec::new(),
         };
         TurnSeen {
             turn: id(50),
@@ -2265,6 +2354,7 @@ mod headers {
             messages: texts.iter().enumerate().map(message).collect(),
             end: End::Complete,
             answered: None,
+            reactions: Vec::new(),
         }
     }
 

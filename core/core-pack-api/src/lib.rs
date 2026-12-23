@@ -13,6 +13,8 @@
 //!   through the verb of that pack that says it fills the operation (`VerbDecl::fills`).
 //! - [`runner`]: the core's runner port (need G23): a guest started, resumed and dropped step by step, each of its
 //!   imports answered by the act that started it.
+//! - [`reaction_chain`]: the chain of a turn, a reactor and a mark, and the one rule of which mark stands: pure, over
+//!   the entries a body read. Two packs call it (Talk and Channels), so it lives with neither.
 //! - [`words`]: the words the contract itself refuses with.
 //! - [`base`], [`rows`], [`decls`]: the values the contract is made of, named again so that a pack needs no other
 //!   crate: ids and names, the place, rows, `Batch`, `View`, Memory's record values, and the declared forms of
@@ -32,6 +34,7 @@ pub mod definition;
 pub mod forms;
 pub mod leave;
 pub mod outside;
+pub mod reaction_chain;
 pub mod roster;
 pub mod run_evidence;
 pub mod runner;

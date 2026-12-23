@@ -240,6 +240,7 @@ mod tests {
                 end: None,
             },
             text: Some(piece.iter().collect()),
+            reactions: Vec::new(),
         });
         TurnSeen {
             turn: id(10),
@@ -247,6 +248,7 @@ mod tests {
             messages: messages.collect(),
             end: End::Complete,
             answered: None,
+            reactions: Vec::new(),
         }
     }
 

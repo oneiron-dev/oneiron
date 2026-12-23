@@ -147,6 +147,7 @@ pub(super) fn press(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
 pub(super) fn read(call: &Call<'_>, mut turn: Option<TurnSeen>) -> Answer {
     if let Some(turn) = &mut turn {
         super::imported::link(call, turn);
+        super::reactions::mark(call, std::slice::from_mut(turn));
     }
     let relay = turn.as_ref().and_then(|seen| {
         let key = evidence_key(seen.row.room, seen.turn);

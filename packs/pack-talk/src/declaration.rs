@@ -61,6 +61,7 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::CHOICE_WINNER, kinds::CHOICE_WINNER, Shape::Table)
             .goes_with(&[core_pack_api::rows::conversation::TABLE_TURN]),
     );
+    d.kinds.push(reaction());
     d.effects = vec![EffectDecl {
         name: effects::ROWS,
         guarded: false,
@@ -181,6 +182,19 @@ fn relay_binding() -> KindDecl {
     KindDecl::new(kinds::RELAY_BINDING, kinds::RELAY_BINDING, Shape::Table).goes_with(&conversation)
 }
 
+/// One entry of a reaction (`body::reactions`): a claim about a turn or one message of it, in the core's table of
+/// claims, beside no table of the pack's own. It travels, each entry under an identity of its own. The rows it is
+/// about are its sources, so only their readers read it, and it goes with their erase and their delete. It takes the
+/// two side rows of any claim with it. Nothing indexes it: a mark is no word to find or to recall by.
+fn reaction() -> KindDecl {
+    use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM};
+    KindDecl {
+        erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK],
+        ..KindDecl::new(kinds::REACTION, TABLE_CLAIM, Shape::Claim)
+    }
+    .goes_with(&[kinds::TURN, kinds::MESSAGE])
+}
+
 fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo, power: Name| VerbDecl {
         power,
@@ -229,6 +243,28 @@ fn declared_verbs() -> Vec<VerbDecl> {
             verbs::TURN_ASK_AGAIN,
             form::ASK_AGAIN_ARGS,
             form::POSTED,
+            Undo::Unstated,
+            powers::POST,
+        )),
+        // A mark on a turn or on one message of it, and the take-back of the caller's own mark: under the power to
+        // post and judged at the room's place, as a post is, so whoever may post in the room may do both and no Grant
+        // names a new power. Each undoes the other, and as for every write of this pack but a head move no undo is
+        // stated: a call that Check-in was unsure of does not go ahead on silence.
+        // They show to their caller alone, as `talk.turn.ask_again` does. An act that shows to the room reads only
+        // what EVERY member may read now, so one person let in from now on would stop everybody's mark on an older
+        // message, and its take-back. What is written shows to nobody it should not: the turn or the message is its
+        // source, so only that row's readers read it.
+        at_the_room(write(
+            verbs::REACTION_PUT,
+            form::REACTION_ARGS,
+            form::REACTED,
+            Undo::Unstated,
+            powers::POST,
+        )),
+        at_the_room(write(
+            verbs::REACTION_TAKE_BACK,
+            form::REACTION_ARGS,
+            form::REACTED,
             Undo::Unstated,
             powers::POST,
         )),

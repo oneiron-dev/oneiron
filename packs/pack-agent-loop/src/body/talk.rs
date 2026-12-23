@@ -10,6 +10,7 @@
 use super::encode;
 use crate::outside;
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::reaction_chain::Reactor;
 use core_pack_api::rows::conversation::{
     ConversationId, MessageBody, MessageId, TABLE_MESSAGE, TABLE_TURN, TurnBody, TurnId,
     message_key, turn_key,
@@ -122,10 +123,35 @@ pub(crate) struct TalkMessage {
     pub end: Option<TalkEnd>,
 }
 
+/// A mark on a message or on a turn (`ReactionSeen` and `ReactorSeen` of Talk's forms).
+type TalkMark = (String, Vec<(Reactor, Option<String>)>);
+
+/// The last field of a message and of a turn, then the marks that stand there: Talk's bytes hold
+/// `reactions` after it. A wake is its words and its place in the branch, whoever marks it, so the
+/// marks are read past and take no part in what is compared here.
+mod then_marks {
+    use super::TalkMark;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<T: Serialize, S: Serializer>(
+        last: &T,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        (last, Vec::<TalkMark>::new()).serialize(to)
+    }
+
+    pub(super) fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<T, D::Error> {
+        <(T, Vec<TalkMark>)>::deserialize(from).map(|(last, _)| last)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TalkMessageSeen {
     pub message: Id,
     pub row: TalkMessage,
+    #[serde(with = "then_marks")]
     pub text: Option<String>,
 }
 
@@ -135,7 +161,7 @@ pub(crate) struct TalkTurnSeen {
     pub row: TalkTurn,
     pub messages: Vec<TalkMessageSeen>,
     pub end: TalkEnd,
-    #[serde(default)]
+    #[serde(default, with = "then_marks")]
     pub answered: Option<TalkAnsweredLink>,
 }
 

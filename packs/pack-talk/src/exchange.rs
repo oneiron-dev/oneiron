@@ -175,6 +175,7 @@ mod tests {
                 message: m.id,
                 row: m.row,
                 text: Some(m.text),
+                reactions: Vec::new(),
             })
             .collect();
         TurnSeen {
@@ -183,6 +184,7 @@ mod tests {
             messages,
             end: End::Complete,
             answered: None,
+            reactions: Vec::new(),
         }
     }
 

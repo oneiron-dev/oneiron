@@ -7,10 +7,10 @@ use super::{Call, done, refuse};
 use crate::forms::{AnsweredLink, LastActivities, ReadLastActivityArgs, RoomLastActivity};
 use crate::forms::{
     AskAgainArgs, End, HeadMoveArgs, HeadMoved, Message, MessageSeen, OpenAsk, OpenAsks, Posted,
-    QuoteStrip, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs,
-    ReadTurnModelsArgs, RepliesPage, RoomAfter, RoomFrom, RoomOrder, RoomPage, SessionCloseArgs,
-    SessionClosed, SpanRead, StreamEnded, StripState, ThreadPage, Turn, TurnHeader, TurnModel,
-    TurnModels, TurnSeen,
+    QuoteStrip, ReactionArgs, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs, ReadThreadArgs,
+    ReadTurnArgs, ReadTurnModelsArgs, RepliesPage, RoomAfter, RoomFrom, RoomOrder, RoomPage,
+    SessionCloseArgs, SessionClosed, SpanRead, StreamEnded, StripState, ThreadPage, Turn,
+    TurnHeader, TurnModel, TurnModels, TurnSeen,
 };
 use crate::kept_forms::{
     conversation_of, conversation_prefix, conversation_row_key, message_body, message_of,
@@ -75,6 +75,11 @@ pub(crate) enum Ask {
         choice_turn: Id,
     },
     AskAgain(AskAgainArgs),
+    /// The caller's mark on a turn or a message: put, or (`put` false) taken back.
+    React {
+        args: ReactionArgs,
+        put: bool,
+    },
     HeadMove(HeadMoveArgs),
     SessionClose(SessionCloseArgs),
     /// One of the six reads, with the rows of a page it is served at (the Setting's value, already judged).
@@ -583,6 +588,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             .map_err(refused)?;
             write_post(call, &read, &ask, None, None, ChoiceOrigin::Forbidden)
         }
+        Ask::React { args, put } => super::reactions::react(call, args, put),
         Ask::HeadMove(args) => {
             // By the index when this machine's line stands whole (q117 of row m3-talk-other-verbs-flat-in-old-vault):
             // only the marks from the first turn the head and `to` share down to `to` that differ. Else the room is
@@ -1209,6 +1215,8 @@ fn seen_by(
             message: *id,
             row,
             text: Some(text.clone()),
+            // The marks are read last, on the turns a read serves (`reactions::mark`).
+            reactions: Vec::new(),
         }
     };
     TurnSeen {
@@ -1221,6 +1229,7 @@ fn seen_by(
             .filter_map(|id| messages.get(id).map(|held| message(id, held)))
             .collect(),
         end: turn.end,
+        reactions: Vec::new(),
     }
 }
 
@@ -1275,6 +1284,8 @@ fn room_page(
     for turn in &mut turns {
         super::imported::link(call, turn);
     }
+    // Before the cut to headers and the exchanges: each form of the page is made from these turns.
+    super::reactions::mark(call, &mut turns);
     let word_sources = owner_words::sources(call, call.cx.actor.id, &turns);
     let (turns, turn_headers) = match args.limit {
         Some(limit) => (
@@ -1367,7 +1378,8 @@ fn answer_read(
                 .copied()
                 .filter(|t| shown(args.thread) && t.row.thread == Some(args.thread))
                 .collect();
-            let (turns, next_after) = page(&list, args.after)?;
+            let (mut turns, next_after) = page(&list, args.after)?;
+            super::reactions::mark(call, &mut turns);
             let live = list
                 .last()
                 .is_some_and(|t| fresh.now.0.saturating_sub(t.row.at.0) <= fresh.fresh_for_ms);
@@ -1388,7 +1400,8 @@ fn answer_read(
                 .copied()
                 .filter(|t| shown(args.turn) && t.row.follows == Some(args.turn))
                 .collect();
-            let (replies, next_after) = page(&list, args.after)?;
+            let (mut replies, next_after) = page(&list, args.after)?;
+            super::reactions::mark(call, &mut replies);
             // From the rows as stored: a served row's quote of a message not shown is cleared, its strip says Withheld.
             let strips = replies
                 .iter()
@@ -1425,12 +1438,10 @@ fn answer_read(
                         .into(),
                 ));
             }
-            done(
-                &SpanRead {
-                    turns: span(read, &args)?.iter().map(|t| seen(read, t)).collect(),
-                },
-                Batch::new(),
-            )
+            let mut turns: Vec<TurnSeen> =
+                span(read, &args)?.iter().map(|t| seen(read, t)).collect();
+            super::reactions::mark(call, &mut turns);
+            done(&SpanRead { turns }, Batch::new())
         }
         ReadAsk::TurnModels(args) => {
             let list: Vec<&StandingTurn> = by_time

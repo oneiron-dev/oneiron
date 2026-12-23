@@ -358,26 +358,9 @@ pub struct Delivery {
     pub created_a_message: bool,
 }
 
-/// Who put a mark: a person of the vault, or somebody at a platform by their address there.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Reactor {
-    Person(Id),
-    Outside { platform: Name, address: String },
-}
-
-/// The body of a `channels.reaction` row: one entry of the chain of a turn, a reactor and a mark.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReactionEntry {
-    pub turn: RowKey,
-    pub by: Reactor,
-    pub mark: String,
-    /// True: this entry puts the mark. False: it takes the mark back.
-    pub put: bool,
-    /// The reaction's own time.
-    pub occurred_at: Moment,
-    /// For a mirrored reaction: the platform's own id of the add (a take-back names the add it removes).
-    pub origin: Option<String>,
-}
+/// Who put a mark, and one entry of the chain of a turn, a reactor and a mark: the shared forms of
+/// [`core_pack_api::reaction_chain`], so a mark mirrored from a platform is the entry a mark put in a room is.
+pub use core_pack_api::reaction_chain::{ReactionEntry, Reactor};
 
 /// The input of `channels.land`: one event of one identity at one platform.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

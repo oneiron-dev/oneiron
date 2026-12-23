@@ -69,6 +69,25 @@ pub fn record_subject(record: RecordId) -> EntityId {
     EntityId::of(&[TABLE_RECORD.as_str().as_bytes(), &record.0.to_stored(), b"subject"])
 }
 
+/// The subject a claim about the row at `key` is stated under ([`MemoryCalls::state_claim_about_record`]): a record's
+/// is [`record_subject`]; a turn of a conversation and one later message of it each have their own, made as a record's
+/// is from the row's table and its whole key. `None` for a row of any other table and for a key that is no record's.
+/// A pure function: it reaches no row. Three parts with the table first, so no two rows share a subject, and none
+/// meets an [`entity_id`].
+pub fn claim_subject_of(key: &RowKey) -> Option<EntityId> {
+    use crate::conversation::{TABLE_MESSAGE, TABLE_TURN};
+    if key.table == TABLE_RECORD {
+        return Id::from_stored(&key.key).map(|id| record_subject(RecordId(id)));
+    }
+    [TABLE_TURN, TABLE_MESSAGE].contains(&key.table).then(|| {
+        EntityId::of(&[
+            key.table.as_str().as_bytes(),
+            key.key.as_slice(),
+            b"subject".as_slice(),
+        ])
+    })
+}
+
 /// Reads an entity by id. Narrowing to what a reader may see is done by the view the Gate gives.
 pub fn read_entity(view: &dyn View, id: &EntityId) -> Option<(Row, EntityBody)> {
     let row = view.get(&RowKey::by_id(TABLE_ENTITY, id.0))?;
@@ -604,9 +623,10 @@ pub trait MemoryCalls {
     fn state_claim(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _new: NewClaim) -> Result<(ClaimId, Batch), Refusal> {
         move_not_made("state_claim")
     }
-    /// Need CHAN-R3: states a claim of a kind whose shape is `Claim` about the RECORD at `record` (a reaction about a
-    /// turn), as [`MemoryCalls::state_claim`] states one about an entity: `new.subject` is set to
-    /// [`record_subject`] of the record, and the record is named among the claim's sources, so ONLY A READER OF THE
+    /// Need CHAN-R3: states a claim of a kind whose shape is `Claim` about the RECORD at `record`: a record of
+    /// Memory's, or a turn of a conversation or one later message of it (a reaction is a claim about either), as
+    /// [`MemoryCalls::state_claim`] states one about an entity: `new.subject` is set to
+    /// [`claim_subject_of`] the record, and the record is named among the claim's sources, so ONLY A READER OF THE
     /// RECORD reads the claim and an erase of the record takes it. One answer, `memory.not_shown`, where no record
     /// stands at `record` that the act's reader is shown. It can NOT reach: a record the reader is not shown (not
     /// there and not shown answer the same), a looser reading of the claim than of the record, a claim kind the

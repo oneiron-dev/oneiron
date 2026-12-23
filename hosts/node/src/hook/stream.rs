@@ -465,10 +465,11 @@ fn turns(
             },
             version: json!(at),
             text: view::line(format!(
-                "- turn {} in room {}, kept by {} at {at}: {}",
+                "- turn {} in room {}, kept by {} at {at}{}: {}",
                 view::thing(id),
                 view::room(room),
                 view::person(text_of(&t["row"]["author"])),
+                marks::of(t),
                 one_line(&text, 400)
             )),
             read: format!("talk.read.turn {}", turn_args(room, &t["turn"])),

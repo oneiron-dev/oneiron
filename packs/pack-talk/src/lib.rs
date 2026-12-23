@@ -99,6 +99,11 @@ pub mod kinds {
     /// wake due: one for each rule, subject and episode or civil slot. Keyed under the room's
     /// conversation, so it goes with the conversation's erase.
     pub const WATCH_HIT: Name = Name::new("talk.watch.hit");
+    /// One entry of a reaction: a CLAIM about a turn or about one message of it, in the core's table of claims (it
+    /// has no table of its own). One entry for each put and each take-back, under an identity of its own, so two
+    /// machines' entries both stand; which marks stand is the chain's word (`core_pack_api::reaction_chain`). It goes
+    /// with the erase of the turn. A mark a platform mirrors is this same kind.
+    pub const REACTION: Name = Name::new("talk.reaction");
 }
 
 /// Its verbs.
@@ -108,6 +113,11 @@ pub mod verbs {
     pub const TURN_POST: Name = Name::new("talk.turn.post");
     /// Write: asks the author of a turn to go on with it or to make it again; a turn with no text.
     pub const TURN_ASK_AGAIN: Name = Name::new("talk.turn.ask_again");
+    /// Write: the caller's mark on a turn or on one message of it. `forms::ReactionArgs` to `forms::Reacted`. A mark
+    /// that stands already stays as it is, and nothing is written.
+    pub const REACTION_PUT: Name = Name::new("talk.reaction.put");
+    /// Write: takes the caller's own mark back. `forms::ReactionArgs` to `forms::Reacted`.
+    pub const REACTION_TAKE_BACK: Name = Name::new("talk.reaction.take_back");
     /// Write: a job's end, written from outside by whoever ran the job (a carrier's seat, the Owner): a turn as
     /// `talk.turn.post` writes it (`forms::PostArgs` to `forms::Posted`), marked `forms::TurnMark::JobEnd` on its row.
     /// Under a power of its own, so a Grant can hold it without the power to post, and a post never carries the mark.
@@ -265,6 +275,10 @@ pub mod receipts {
     pub const HEAD_MOVED: Name = Name::new("talk.head_moved");
     /// A cancel posted nothing and dropped a stream's saved text that no act could post (`HandedOver::Dropped`).
     pub const DROPPED: Name = Name::new("talk.dropped");
+    pub const REACTED: Name = Name::new("talk.reacted");
+    pub const REACTION_TAKEN_BACK: Name = Name::new("talk.reaction_taken_back");
+    /// The mark was put or taken back before, and stands as it was left: the act wrote nothing.
+    pub const REACTION_REPLAYED: Name = Name::new("talk.reaction_replayed");
     pub const ALL: &[Name] = &[
         POSTED,
         ARRIVING,
@@ -275,6 +289,9 @@ pub mod receipts {
         ASKED_AGAIN,
         HEAD_MOVED,
         DROPPED,
+        REACTED,
+        REACTION_TAKEN_BACK,
+        REACTION_REPLAYED,
     ];
 }
 
@@ -320,6 +337,10 @@ pub mod words {
     pub const NOT_AN_ASK: Name = Name::new("talk.not_an_ask");
     /// A bound `talk.turn.job_end` call failed caller, report, request note, room or act verification.
     pub const INVALID_JOB_END: Name = Name::new("talk.invalid_job_end");
+    /// A mark that is empty, too long or holds a control character (the text says which).
+    pub const MARK_REFUSED: Name = Name::new("talk.mark_refused");
+    /// The caller never put this mark there: there is nothing of its own to take back.
+    pub const NO_REACTION: Name = Name::new("talk.no_reaction");
     pub const RELAY_DENIED: Name = Name::new("relay.denied");
     pub const RELAY_BAD_SOURCE: Name = Name::new("relay.bad_source");
     pub const RELAY_SOURCE_CONFLICT: Name = Name::new("relay.source_conflict");
@@ -341,6 +362,8 @@ pub mod words {
         NOT_BUILT,
         NOT_AN_ASK,
         INVALID_JOB_END,
+        MARK_REFUSED,
+        NO_REACTION,
         RELAY_DENIED,
         RELAY_BAD_SOURCE,
         RELAY_SOURCE_CONFLICT,

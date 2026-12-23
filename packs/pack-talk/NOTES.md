@@ -1,5 +1,33 @@
 # pack-talk: notes of the first build, its mend runs and the keeper's run
 
+## A mark on a message (Wed 23 Dec 2026, row talk-reactions-put-take-back-and-read-with-each-message)
+- `talk.reaction.put` and `talk.reaction.take_back` (input `talk.form.reaction_args`, `ReactionArgs { room, turn, message:
+  Option<Id>, mark: String }`; output `talk.form.reacted`, `Reacted { stands, written }`): the caller's own mark on a turn,
+  or on one message of it. Both under the power of `talk.turn.post`, at the room's own place, for whoever is on the room's
+  roster (`house_access::guard`): no new power, no new Setting key, no platform needed. A repeat writes nothing
+  (`talk.reaction_replayed`); a take-back of a mark the caller never put there is refused `talk.no_reaction`.
+- ONE KIND, `talk.reaction`: a CLAIM of Memory's about the turn's or the message's own row
+  (`MemoryCalls::state_claim_about_record`), in the core's table of claims, beside no table of this pack's. Each put and each
+  take-back is a claim of its own, born once under its act's id and never closed, so of two machines that were apart both
+  entries stand after the merge and nothing is lost to the later stamp. A mark a platform mirrors is an entry of the same
+  kind, with the platform's id in `origin`; sending one out and landing one are Channels' (G24), not built.
+- WHICH MARKS STAND is asked, never stored: `core_pack_api::reaction_chain`, the ported rules `pack-channels` calls too,
+  over the entries by their own times. An entry is dated after every entry on its message that its writer was shown, so a
+  machine whose clock is behind can take back what it was shown, and who put a mark first is named first.
+- READ WITH THE TURN (`body/reactions.rs`, `mark`): `reactions: Vec<ReactionSeen { mark, by: Vec<ReactorSeen { reactor, name }>
+  }>`, the last field of `TurnSeen`, `MessageSeen`, `TurnHeader` and `MessageHeader`, so every read that gives a turn gives it:
+  a room's page (whole, with `exchange: true`, and as headers whatever the `limit`), a thread, a turn, and with them the
+  replies and a span. One mark, however many put it. `name` is what People shows, when the reader is shown that person's
+  row; the id always stands. In the bytes the field is always there; in JSON only where a mark stands. Two packs read these
+  bytes by position (`pack-agent-dispatch` `src/room.rs`, `pack-agent-loop` `src/body/talk.rs`: a pack names no other pack's
+  crate) and read past the marks: a field added to these forms is taught to both.
+- SHOWN TO ITS CALLER (`ShownTo::Caller`), as `talk.turn.ask_again`: an act shown to the room reads only what every member
+  may read, so one member who joined from now on would stop everybody's mark on an older message, and its take-back. The
+  claim's sources are the rows it is about, so only their readers read it, and it goes with their erase and their delete.
+- NOT A TURN: no kind any pack hears, so it wakes nobody; no `answers`, so it closes no ask of the room's and none of
+  Check-in's. `talk.watch.rules` cannot see one: a rule watches one typed saved read (`notes.note.count`, `body/watch.rs`).
+  A mark's weight in recall is a row of its own.
+
 ## A person's open asks (Mon 7 Dec 2026, row m2-ask: M2 step 3, q19 default a)
 - `talk.read.asks` (input `talk.form.nothing`, `()`, at the door `null`; output `talk.form.open_asks`, `OpenAsks { asks:
   Vec<OpenAsk { turn, room, thread, asker, at, messages, text }> }`): every turn the reader's view gives at the frame's place
@@ -563,6 +591,8 @@ Rules of the old stream code, case by case:
 - `talk.session.close`: `SessionCloseArgs { room }` to `SessionClosed { session: Option<Id> }` (the open session it
   ended). `talk.room.link_origin` refuses `talk.not_built`; `talk.keeper_missing` is gone.
 - `talk.read.span` on the trunk reads the main line.
+- A mark: `talk.reaction.put` and `talk.reaction.take_back` (`ReactionArgs` to `Reacted`), read as `reactions` on a turn, a
+  message and their headers. The kind `talk.reaction` is this pack's to write; `reaction_chain::ReactionEntry` is its entry.
 
 ## The run to page 52 (talk-9, after the keeper's third run landed in 143)
 - The plan's read is the core's place-bound scan of the four kinds, with nothing beside it. The pin of talk-5 that a

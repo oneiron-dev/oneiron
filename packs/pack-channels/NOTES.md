@@ -6,6 +6,17 @@ build and 2.3 s to run (85 tests: 43 unit, 42 through the base host); 5,048 line
 under `src/`, 1,745 under `tests/`). The fifth mend run changed, under `src/`, 31 lines (17 taken out), and
 added 127 lines of tests (the two doors of `tests/channels/audience.rs` and the test pack that writes their turns).
 
+## The reaction is one kind, and Talk's (row talk-reactions-put-take-back-and-read-with-each-message)
+- A MARK PUT IN A ROOM AND A MARK A PLATFORM MIRRORS ARE ONE KIND AND ONE LIST: the claim kind `talk.reaction` that
+  `pack-talk` declares (`kinds::REACTION` names it here), stated about a turn or one message of it through
+  `MemoryCalls::state_claim_about_record` (need CHAN-R3, answered). This pack declares no kind of its own for it and
+  keeps no second store.
+- THE CHAIN'S RULES AND THEIR TWO FORMS (`ReactionEntry`, `Reactor`) MOVED to `core_pack_api::reaction_chain`, word
+  for word, because two packs call them. `reaction_chain` and `forms` name them again here, and the rules' tests
+  stand in this pack as they stood.
+- STILL NOT BUILT: a mark sent to a platform, and a platform's mark landed (G24). `reaction_mirror.rs` (what a
+  mirrored fact asks) and `reaction_read.rs` (pills and signals) wait for it.
+
 ## OPEN after the fourth mend run (read this first)
 - THE TURN IS EDITED (not erased) WHILE A SEND WAITS FOR THE OWNER'S ANSWER: his yes is not stopped by it
   (request CHAN-R9). SINCE THE THIRD MEND RUN the fill's envelope names ONE row, the thread's binding row; before
@@ -151,8 +162,9 @@ added 127 lines of tests (the two doors of `tests/channels/audience.rs` and the 
   thread, binds a thread again (the row is written again in place) and unbinds it (the row is deleted); its undo is
   the verb itself. The thread's record holds its contacts.
 - THE BODY WRITES AS THE ACT'S PROVED WRITER (`MemoryCalls::writer`), never `Human` of its own.
-None of the reaction, event and stop rules is called by a verb yet: each is marked `WAITS[...]` with the need it
-waits for (CHAN-R3, G24, G87). They are kept with their tests so that the verb that comes calls them.
+None of the reaction, event and stop rules is called by a verb of this pack yet: each is marked `WAITS[...]` with the
+need it waits for (G24, G87). They are kept with their tests so that the verb that comes calls them. (The chain's rules
+are called by `pack-talk`'s two reaction verbs and its reads.)
 
 ## What the first mend run changed (a second reader read the first build against the old code)
 - THE PACK'S OWN WAITING SEND IS OUT. `channels.cancel`, `channels.release`, the state `Waiting` and the key
@@ -273,8 +285,8 @@ Telegram manifest.
   which is a platform pack's.
 - The platform's proof of a mention (`MentionProof`) has no field in `EventIn` yet: the landing's run adds it to
   the form (a change of the port's names) when it wires the stop.
-- `channels.reaction` and the reads of pills and signals: request CHAN-R3. The word `react` reaches the platform
-  with its mark and writes no claim; the rules a claim will keep stand in the pure modules.
+- The reads of pills and signals, and a mirrored mark's landing (G24). The word `react` reaches the platform with
+  its mark and writes no claim: the claim is `talk.reaction`, put by `pack-talk`'s own verbs.
 - An agent's bind has no test: under the installed roles an agent holds no power to bind.
 - `channels.settle` as the brief says it: request CHAN-R7. The audience judged by the Gate: CHAN-R4. One ask for
   one send: built by the core (CHAN-R1), proved in the third run. The wait of a rate limit: CHAN-R6. Money: need G73. The notifier: need G84.

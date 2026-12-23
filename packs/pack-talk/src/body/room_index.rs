@@ -612,7 +612,9 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
                 return Some(Err(crate::body::refuse(crate::words::SHAPE_REFUSED, crate::conversation_shape::ShapeRefused::SpanOtherSession.reason().into())));
             }
             let turns: Vec<StandingTurn> = line.into_iter().map(|(id, turn)| points.standing(id, turn, &mut texts)).collect();
-            done(&crate::forms::SpanRead { turns: turns.iter().map(|t| seen_by(&points, &texts, t)).collect() }, Batch::new())
+            let mut turns: Vec<_> = turns.iter().map(|t| seen_by(&points, &texts, t)).collect();
+            crate::body::reactions::mark(call, &mut turns);
+            done(&crate::forms::SpanRead { turns }, Batch::new())
         }
         // The thread's, a turn's replies' and a thread's turn models' reads by the families by thread and by parent
         // (row m3-talk-other-verbs-flat-in-old-vault): what the whole read lists, from the rows that name it.
@@ -647,7 +649,8 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
                 Err(refusal) => return Some(Err(refusal)),
             };
             let page: Vec<StandingTurn> = list[cut.start..cut.end].iter().map(|(id, turn)| points.standing(*id, turn.clone(), &mut texts)).collect();
-            let turns = page.iter().map(|t| seen_by(&points, &texts, t)).collect();
+            let mut turns: Vec<_> = page.iter().map(|t| seen_by(&points, &texts, t)).collect();
+            crate::body::reactions::mark(call, &mut turns);
             let live = list.last().is_some_and(|(_, t)| call.cx.at.0.saturating_sub(t.at.0) <= fresh_for_ms);
             done(&crate::forms::ThreadPage { turns, next_after: cut.next_after, count: list.len() as u64, last_at: list.last().map(|(_, t)| t.at), live }, Batch::new())
         }
@@ -658,7 +661,8 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
                 Err(refused) => return Some(Err(page_refused(refused))),
             };
             let page: Vec<StandingTurn> = list[cut.start..cut.end].iter().map(|(id, turn)| points.standing(*id, turn.clone(), &mut texts)).collect();
-            let replies: Vec<crate::forms::TurnSeen> = page.iter().map(|t| seen_by(&points, &texts, t)).collect();
+            let mut replies: Vec<_> = page.iter().map(|t| seen_by(&points, &texts, t)).collect();
+            crate::body::reactions::mark(call, &mut replies);
             let strips = replies.iter().flat_map(|reply| reply.messages.iter()).filter_map(|message| texts.get(&message.message).and_then(|(row, _)| row.quote).map(|quote| points.strip(message.message, quote))).collect();
             done(&crate::forms::RepliesPage { replies, strips, next_after: cut.next_after }, Batch::new())
         }
