@@ -11,7 +11,7 @@ use core_gate::core_body::part_b::act_switch::{
 };
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::grant::{GrantKind, Holder, powers, roles};
+use core_pack_api::decls::grant::{EndChoice, GrantKind, Holder, powers, roles};
 use core_pack_api::rows::scope::Place;
 use core_vault::log::log_place;
 use pack_vault_federation::{body, declaration, verbs};
@@ -641,4 +641,303 @@ fn power_switch() {
     );
     assert_eq!(who_reopened.acts[0].holders.len(), 1);
     assert_eq!(who_reopened.acts[0].holders[0].holder, owner);
+}
+
+#[test]
+fn unnamed_agent_on_is_idempotent_and_blind_off_refuses() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    let world = log_place().world;
+    vault.install(&declaration());
+    let project_p = vault.start_project("P", world);
+
+    // Admit an agent WITHOUT naming this machine for it (`core_machine::agent_reach == Proposes`).
+    let agent_unnamed = vault.let_in_agent("AgentUnnamed", None);
+    let holder_u = Holder::person(agent_unnamed.person);
+    let bp = Name::new("fed.power.offer.make");
+
+    // Genuine Proposal Grant must remain excluded from standing named Grant checks.
+    vault.give_of_kind(
+        holder_u,
+        None,
+        &[bp.clone()],
+        Reach::At(project_p),
+        GrantKind::Proposal {
+            end: EndChoice::Never,
+        },
+    );
+    let settings_baseline = vault.setting_history_snapshot();
+
+    let on_args = SetPowerArgs {
+        verb: verbs::OFFER_MAKE,
+        target: SwitchTarget::Holder(holder_u),
+        reach: Reach::At(project_p),
+        desired: DesiredPower::On,
+        observed: Vec::new(),
+    };
+    let on1: SetPowerAnswer = vault.owner(SET_POWER, &on_args, project_p);
+    assert!(on1.changed && !on1.effective && on1.resulting_reasons.is_empty());
+
+    let standing_bp = |v: &mut Vault| -> Vec<GrantId> {
+        v.standing_grants()
+            .into_iter()
+            .filter(|g| {
+                g.holder == holder_u
+                    && !g.kind.is_proposal()
+                    && g.powers.contains(&bp)
+                    && g.reach == Reach::At(project_p)
+            })
+            .map(|g| g.id)
+            .collect()
+    };
+    let after_on1 = standing_bp(&mut vault);
+    assert_eq!(after_on1.len(), 1);
+    let standing_id = after_on1[0];
+
+    // Repeating DesiredPower::On must be a no-op with zero duplicate Give Grants.
+    let on2: SetPowerAnswer = vault.owner(SET_POWER, &on_args, project_p);
+    assert!(!on2.changed && !on2.effective);
+    assert_eq!(standing_bp(&mut vault), vec![standing_id]);
+
+    // Blind DesiredPower::Off (`observed: []`) must refuse while the standing named Grant exists.
+    let blind_off = SetPowerArgs {
+        verb: verbs::OFFER_MAKE,
+        target: SwitchTarget::Holder(holder_u),
+        reach: Reach::At(project_p),
+        desired: DesiredPower::Off,
+        observed: Vec::new(),
+    };
+    let blind_refusal = refused(vault.owner_answer(SET_POWER, &blind_off, project_p));
+    assert_eq!(blind_refusal.word, Name::new("grant.payload_unreadable"));
+    assert_eq!(standing_bp(&mut vault), vec![standing_id]);
+
+    // Passing the observed standing Grant id removes it cleanly.
+    let exact_off: SetPowerAnswer = vault.owner(
+        SET_POWER,
+        &SetPowerArgs {
+            verb: verbs::OFFER_MAKE,
+            target: SwitchTarget::Holder(holder_u),
+            reach: Reach::At(project_p),
+            desired: DesiredPower::Off,
+            observed: vec![SourceRef::Grant(standing_id)],
+        },
+        project_p,
+    );
+    assert!(exact_off.changed && !exact_off.effective);
+    assert!(standing_bp(&mut vault).is_empty());
+
+    // Once only the genuine Proposal Grant remains, empty-observed Off is a clean no-op.
+    let noop_off: SetPowerAnswer = vault.owner(SET_POWER, &blind_off, project_p);
+    assert!(!noop_off.changed && !noop_off.effective);
+    assert_eq!(vault.setting_history_snapshot(), settings_baseline);
+}
+
+#[test]
+fn single_grant_take_back_on_child_project_from_parent_reach() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    let owner = Holder::person(vault.owner_person());
+    let world = log_place().world;
+    vault.install(&declaration());
+    let parent_p = vault.start_project("Parent", world);
+    let child_p = vault.start_child_project("Child", parent_p, world);
+    let sibling_q = vault.start_project("Sibling", world);
+
+    let bob = vault.let_in("Bob", None);
+    let carol = vault.let_in("Carol", None);
+    let holder_bob = Holder::person(bob.person);
+    let holder_carol = Holder::person(carol.person);
+    let bp = Name::new("fed.power.offer.make");
+
+    let g_child = vault.give_of_kind(
+        holder_bob,
+        None,
+        &[bp.clone()],
+        Reach::At(child_p),
+        GrantKind::Ordinary,
+    );
+    let g_sibling = vault.give_of_kind(
+        holder_bob,
+        None,
+        &[bp],
+        Reach::At(sibling_q),
+        GrantKind::Ordinary,
+    );
+    vault.give(
+        holder_bob,
+        None,
+        &[verbs::OFFER_MAKE, powers::READ],
+        Reach::Vault,
+    );
+    // Non-Owner, non-giver, non-holder caller scoped strictly to `Reach::At(parent_p)`.
+    vault.give(
+        holder_carol,
+        None,
+        &[powers::GIVE, powers::TAKE_BACK],
+        Reach::At(parent_p),
+    );
+    vault.never_ask_for(classes::WIDEN_OTHERS_GRANT);
+
+    let before_child = assert_who_may_matches_judgements(&mut vault, child_p, &[owner, holder_bob]);
+    assert!(
+        before_child.acts[0]
+            .holders
+            .iter()
+            .any(|h| h.holder == holder_bob)
+    );
+
+    // Single-Grant TakeBack (`acts.len() == 1`) requested at parent Project must succeed.
+    let off_child = SetPowerArgs {
+        verb: verbs::OFFER_MAKE,
+        target: SwitchTarget::Holder(holder_bob),
+        reach: Reach::At(parent_p),
+        desired: DesiredPower::Off,
+        observed: vec![SourceRef::Grant(g_child)],
+    };
+    let (bytes, _) = done(
+        vault.call_signed(&carol.key, SET_POWER, &off_child, parent_p),
+        &SET_POWER,
+    );
+    let ans: SetPowerAnswer = decode(&bytes);
+    assert!(ans.changed && !ans.effective);
+    assert!(!vault.standing_grants().iter().any(|g| g.id == g_child));
+
+    let after_child = assert_who_may_matches_judgements(&mut vault, child_p, &[owner, holder_bob]);
+    assert_eq!(after_child.acts[0].holders.len(), 1);
+    assert_eq!(after_child.acts[0].holders[0].holder, owner);
+
+    // Unrelated sibling Grant is still refused from parent_p and remains standing.
+    let off_sib = SetPowerArgs {
+        verb: verbs::OFFER_MAKE,
+        target: SwitchTarget::Holder(holder_bob),
+        reach: Reach::At(parent_p),
+        desired: DesiredPower::Off,
+        observed: vec![SourceRef::Grant(g_sibling)],
+    };
+    let sib_refusal = refused(vault.call_signed(&carol.key, SET_POWER, &off_sib, parent_p));
+    assert_eq!(sib_refusal.word, Name::new("grant.payload_unreadable"));
+    assert!(vault.standing_grants().iter().any(|g| g.id == g_sibling));
+
+    vault.reopen();
+    let reopened = assert_who_may_matches_judgements(&mut vault, child_p, &[owner, holder_bob]);
+    assert_eq!(reopened.acts[0].holders.len(), 1);
+    assert_eq!(reopened.acts[0].holders[0].holder, owner);
+}
+
+#[test]
+fn wider_reach_off_narrows_child_compound_grant_at_grant_reach() {
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+    let owner = Holder::person(vault.owner_person());
+    let world = log_place().world;
+    vault.install(&declaration());
+    let parent_p = vault.start_project("Parent", world);
+    let child_p = vault.start_child_project("Child", parent_p, world);
+
+    let bob = vault.let_in("Bob", None);
+    let holder_bob = Holder::person(bob.person);
+    let bp = Name::new("fed.power.offer.make");
+
+    // Compound Grant with extra power (`powers::READ` + `bp`) scoped to Child, switched off at Parent.
+    let g_pow = vault.give_of_kind(
+        holder_bob,
+        None,
+        &[powers::READ, bp.clone()],
+        Reach::At(child_p),
+        GrantKind::Ordinary,
+    );
+    let who_before = assert_who_may_matches_judgements(&mut vault, child_p, &[owner, holder_bob]);
+    assert!(
+        who_before.acts[0]
+            .holders
+            .iter()
+            .any(|h| h.holder == holder_bob)
+    );
+
+    let off_from_parent = SetPowerArgs {
+        verb: verbs::OFFER_MAKE,
+        target: SwitchTarget::Holder(holder_bob),
+        reach: Reach::At(parent_p),
+        desired: DesiredPower::Off,
+        observed: vec![SourceRef::Grant(g_pow)],
+    };
+    let r_pow: SetPowerAnswer = vault.owner(SET_POWER, &off_from_parent, parent_p);
+    assert!(r_pow.changed && !r_pow.effective);
+
+    let standing_pow = vault
+        .standing_grants()
+        .into_iter()
+        .find(|g| g.id == g_pow)
+        .expect("compound Grant must stay standing after narrowing");
+    assert!(standing_pow.powers.contains(&powers::READ));
+    assert!(
+        standing_pow
+            .narrowings
+            .iter()
+            .any(|n| n.at == Reach::At(child_p) && n.removes.contains(&bp))
+    );
+    let who_after_pow =
+        assert_who_may_matches_judgements(&mut vault, child_p, &[owner, holder_bob]);
+    assert_eq!(who_after_pow.acts[0].holders.len(), 1);
+    // Bob's remaining `powers::READ` on `g_pow` at `child_p` still works.
+    done(
+        vault.call_as(
+            &bob.key,
+            WHO_MAY,
+            &WhoMayArgs {
+                verb: Some(verbs::OFFER_MAKE),
+            },
+            child_p,
+        ),
+        &WHO_MAY,
+    );
+    // Repeating Off at Parent is idempotent via `already_narrowed`.
+    let r_pow_rep: SetPowerAnswer = vault.owner(SET_POWER, &off_from_parent, parent_p);
+    assert!(!r_pow_rep.changed && !r_pow_rep.effective);
+
+    // Compound Grant carrying a role (`roles::MEMBER` + `bp`) scoped to Child, switched off at Vault.
+    let g_role = vault.give_of_kind(
+        holder_bob,
+        Some(roles::MEMBER),
+        &[bp.clone()],
+        Reach::At(child_p),
+        GrantKind::Ordinary,
+    );
+    let who_role_before =
+        assert_who_may_matches_judgements(&mut vault, child_p, &[owner, holder_bob]);
+    assert!(
+        who_role_before.acts[0]
+            .holders
+            .iter()
+            .any(|h| h.holder == holder_bob)
+    );
+
+    let off_from_vault = SetPowerArgs {
+        verb: verbs::OFFER_MAKE,
+        target: SwitchTarget::Holder(holder_bob),
+        reach: Reach::Vault,
+        desired: DesiredPower::Off,
+        observed: vec![SourceRef::Grant(g_role)],
+    };
+    let r_role: SetPowerAnswer = vault.owner(SET_POWER, &off_from_vault, log_place());
+    assert!(r_role.changed && !r_role.effective);
+
+    let standing_role = vault
+        .standing_grants()
+        .into_iter()
+        .find(|g| g.id == g_role)
+        .expect("compound role Grant must stay standing after narrowing");
+    assert_eq!(standing_role.role, Some(roles::MEMBER));
+    assert!(
+        standing_role
+            .narrowings
+            .iter()
+            .any(|n| n.at == Reach::At(child_p) && n.removes.contains(&bp))
+    );
+    let who_role_after =
+        assert_who_may_matches_judgements(&mut vault, child_p, &[owner, holder_bob]);
+    assert_eq!(who_role_after.acts[0].holders.len(), 1);
+    let r_role_rep: SetPowerAnswer = vault.owner(SET_POWER, &off_from_vault, log_place());
+    assert!(!r_role_rep.changed && !r_role_rep.effective);
+
+    vault.reopen();
+    let reopened = assert_who_may_matches_judgements(&mut vault, child_p, &[owner, holder_bob]);
+    assert_eq!(reopened.acts[0].holders.len(), 1);
 }

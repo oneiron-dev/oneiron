@@ -615,7 +615,33 @@ fn holder_reasons_at(
         },
         None => AgentReach::Acts,
     };
+    holder_reasons_with_machine_reach(
+        folded,
+        desc,
+        holder,
+        reach,
+        chain,
+        machine_reach,
+        times,
+        pause_after,
+        last_use_of,
+        role_presets,
+    )
+}
 
+#[allow(clippy::too_many_arguments)]
+fn holder_reasons_with_machine_reach(
+    folded: &Folded,
+    desc: &ActPowerDescriptor,
+    holder: Holder,
+    reach: &Reach,
+    chain: &ParentChain,
+    machine_reach: AgentReach,
+    times: Times,
+    pause_after: &Value,
+    last_use_of: &dyn Fn(&GrantId) -> Option<Moment>,
+    role_presets: Option<&BTreeMap<Name, BTreeSet<Name>>>,
+) -> Vec<PowerReason> {
     let run_query = |direct_owner_eligible: bool| {
         let query = ActPowerQuery {
             descriptor: desc,
@@ -957,7 +983,7 @@ fn set_power_for_descriptor(
         }
         PlannedMove::Acts(acts_to_do) => {
             let (sim_grant, newly_given_sim, one_machine_batch) =
-                simulate_and_apply_acts(cx, view, facts, by, &acts_to_do, &chain)?;
+                simulate_and_apply_acts(cx, view, facts, by, &acts_to_do)?;
             if facts.folded.rooted {
                 let mut drafts = Vec::with_capacity(acts_to_do.len());
                 for (kind, bytes, reach) in &acts_to_do {
@@ -983,12 +1009,6 @@ fn set_power_for_descriptor(
                     acts: drafts,
                 })
             } else {
-                let batch = if acts_to_do.len() == 1 && chain.ancestors.len() <= 1 {
-                    let (kind, bytes, reach) = &acts_to_do[0];
-                    grant::grant_act(cx, view, facts, kind.clone(), bytes.clone(), reach)?.batch
-                } else {
-                    one_machine_batch
-                };
                 let mut next_folded = facts.folded.clone();
                 next_folded.grant = sim_grant;
                 let answer = build_set_power_answer(
@@ -1003,7 +1023,7 @@ fn set_power_for_descriptor(
                 );
                 Ok(CoreAnswer {
                     output: output(&answer),
-                    batch,
+                    batch: one_machine_batch,
                     acts: Vec::new(),
                 })
             }
@@ -1382,13 +1402,13 @@ fn plan_holder_switch(
             let last_use = |id: &GrantId| core_grant::access::last_use_of(view, id);
             let presets = active_role_presets(facts.folded, facts.tables);
             let presets_ref = (!presets.is_empty()).then_some(&presets);
-            let already_named_at_exact_reach = holder_reasons_at(
+            let already_named_at_exact_reach = holder_reasons_with_machine_reach(
                 facts.folded,
                 desc,
                 holder,
                 &a.reach,
                 chain,
-                facts.machine,
+                AgentReach::Acts,
                 facts.times,
                 &pause_after,
                 &last_use,
@@ -1421,13 +1441,13 @@ fn plan_holder_switch(
                 let last_use = |id: &GrantId| core_grant::access::last_use_of(view, id);
                 let presets = active_role_presets(facts.folded, facts.tables);
                 let presets_ref = (!presets.is_empty()).then_some(&presets);
-                let has_named = holder_reasons_at(
+                let has_named = holder_reasons_with_machine_reach(
                     facts.folded,
                     desc,
                     holder,
                     &a.reach,
                     chain,
-                    facts.machine,
+                    AgentReach::Acts,
                     facts.times,
                     &pause_after,
                     &last_use,
@@ -1458,7 +1478,14 @@ fn plan_holder_switch(
                         "Owner holds every power by structure and cannot be switched off",
                     ));
                 }
-                verify_holder_off_authority(facts.folded, by, holder, &a.reach, chain, cx.at)?;
+                verify_holder_off_authority(
+                    facts.folded,
+                    by,
+                    holder,
+                    &a.reach,
+                    chain,
+                    facts.times.authority,
+                )?;
                 return Ok(PlannedMove::NoOp);
             }
 
@@ -1524,14 +1551,25 @@ fn plan_holder_switch(
                         "observed Grant does not cover this reach",
                     ));
                 }
-                verify_grant_restrict_authority(facts.folded, by, g, &grant_chain, cx.at)?;
+                verify_grant_restrict_authority(
+                    facts.folded,
+                    by,
+                    g,
+                    &grant_chain,
+                    facts.times.authority,
+                )?;
                 if state == GrantState::Ended {
                     continue;
                 }
+                let (effective_reach, effective_chain) = if grant_covers_reach {
+                    (a.reach, chain)
+                } else {
+                    (g.reach, &grant_chain)
+                };
                 let already_narrowed = to_remove.iter().all(|p| {
-                    g.narrowings
-                        .iter()
-                        .any(|n| n.removes.contains(p) && n.at.reaches(&a.reach, chain))
+                    g.narrowings.iter().any(|n| {
+                        n.removes.contains(p) && n.at.reaches(&effective_reach, effective_chain)
+                    })
                 });
                 if already_narrowed {
                     continue;
@@ -1545,19 +1583,13 @@ fn plan_holder_switch(
                         g.reach,
                     ));
                 } else {
-                    if !grant_covers_reach {
-                        return Err(Refusal::new(
-                            core_grant::words::PAYLOAD_UNREADABLE,
-                            "cannot narrow a Grant at a reach it does not cover",
-                        ));
-                    }
                     let narrow = Narrow {
                         grant: gid,
-                        at: a.reach,
+                        at: effective_reach,
                         removes: to_remove,
                         lower_maxima: BTreeMap::new(),
                     };
-                    acts.push((act_kinds::NARROW, payload(&narrow), a.reach));
+                    acts.push((act_kinds::NARROW, payload(&narrow), effective_reach));
                 }
             }
             if acts.is_empty() {
@@ -1766,7 +1798,7 @@ fn dry_run_one(
         kind,
         bytes,
         super::act_id(cx),
-        cx.at,
+        facts.times.authority,
         facts.times.authority,
         &facts.folded.people,
         &grant::role_table(cx),
@@ -1782,7 +1814,6 @@ fn simulate_and_apply_acts(
     facts: &CoreFacts<'_>,
     by: PersonId,
     acts: &[(Name, Vec<u8>, Reach)],
-    default_chain: &ParentChain,
 ) -> Result<(GrantPart, BTreeSet<GrantId>, Batch), Refusal> {
     let mut current = facts.folded.grant.clone();
     let mut newly_given = BTreeSet::new();
@@ -1798,11 +1829,7 @@ fn simulate_and_apply_acts(
                 &[&super::act_id(cx).to_stored(), &(idx as u64).to_le_bytes()],
             )
         };
-        let step_chain = if acts.len() == 1 {
-            default_chain.clone()
-        } else {
-            chain_for_reach(view, reach)
-        };
+        let step_chain = chain_for_reach(view, reach);
         let (next, _) = core_grant::rows::apply_on_one_machine_with_authority(
             view,
             &current,
@@ -1810,7 +1837,7 @@ fn simulate_and_apply_acts(
             kind,
             bytes,
             seed,
-            cx.at,
+            facts.times.authority,
             facts.times.authority,
             &facts.folded.people,
             &role_table,
@@ -1823,8 +1850,11 @@ fn simulate_and_apply_acts(
             if let Some((g, _)) = next.grant(&id)
                 && core_grant::access::is_app_or_agent(&g.holder, &facts.folded.people)
             {
-                last_use_batch =
-                    last_use_batch.put(core_grant::access::last_use_row(id, cx.at, &vp));
+                last_use_batch = last_use_batch.put(core_grant::access::last_use_row(
+                    id,
+                    facts.times.recording,
+                    &vp,
+                ));
             }
         }
         current = next;
@@ -3087,6 +3117,219 @@ mod tests {
                 .holders
                 .iter()
                 .any(|h| h.holder == Holder::person(bob))
+        );
+    }
+
+    #[test]
+    fn authority_clock_governs_expiring_take_back_on_mutating_and_noop_off_paths() {
+        let mut bed = test_bed_with_registered_verb();
+        let ann = person("ann");
+        let bob = person("bob");
+        let carol = person("carol");
+        let dave = person("dave");
+        bed.folded.people.admit(bob, PersonKind::Human);
+        bed.folded.people.admit(carol, PersonKind::Human);
+        bed.folded.people.admit(dave, PersonKind::Human);
+        let (parent_id, parent_place) = add_project(&mut bed, "clock-parent", Vec::new());
+        let (_, child_place) = add_project(&mut bed, "clock-child", vec![parent_id]);
+        let bp = core_grant::act_power_name(TEST_VERB.as_str()).unwrap();
+
+        let g_live = give_grant(
+            &mut bed,
+            ann,
+            "bob-live",
+            Give::new(
+                Holder::person(bob),
+                None,
+                [bp.clone()].into(),
+                Reach::At(child_place),
+                GrantKind::Ordinary,
+            ),
+        );
+        let g_ended = give_grant(
+            &mut bed,
+            ann,
+            "bob-ended",
+            Give::new(
+                Holder::person(bob),
+                None,
+                [bp].into(),
+                Reach::At(child_place),
+                GrantKind::Ordinary,
+            ),
+        );
+        let tb_ended = run_at(
+            &bed,
+            "grant.take_back",
+            ann,
+            "end-bob-ended",
+            child_place,
+            &TakeBack { grant: g_ended },
+        )
+        .expect("end g_ended");
+        apply_grant_batch(&mut bed, tb_ended.batch);
+
+        let expiry = Moment(bed.at + 50);
+        let before_expiry = Moment(expiry.0 - 10);
+        let after_expiry = Moment(expiry.0 + 10);
+        give_grant(
+            &mut bed,
+            ann,
+            "carol-expiring-take-back",
+            Give::new(
+                Holder::person(carol),
+                None,
+                [powers::TAKE_BACK, powers::ASSIGN_ROLE].into(),
+                Reach::At(parent_place),
+                GrantKind::OrdinaryEnding {
+                    end: core_decls::grant::EndChoice::At(expiry),
+                },
+            ),
+        );
+
+        let run_with_clocks =
+            |bed: &Bed, act: &str, recording: Moment, authority: Moment, a: &SetPowerArgs| {
+                let v = verb("grant.set_power");
+                let snapshot = bed.store.snapshot();
+                let access = bed.owner_access(carol);
+                let owner_access_of = move || access;
+                let facts = CoreFacts {
+                    times: Times {
+                        recording,
+                        authority,
+                    },
+                    owner_access_of: &owner_access_of,
+                    ..bed.facts()
+                };
+                let mut cx = bed.cx(carol, act);
+                cx.place = parent_place;
+                cx.at = recording;
+                (v.run)(&cx, &snapshot, &frame(a), &facts)
+            };
+
+        let noop_empty = SetPowerArgs {
+            verb: TEST_VERB,
+            target: SwitchTarget::Holder(Holder::person(dave)),
+            reach: Reach::At(parent_place),
+            desired: DesiredPower::Off,
+            observed: Vec::new(),
+        };
+        let noop_ended = SetPowerArgs {
+            verb: TEST_VERB,
+            target: SwitchTarget::Holder(Holder::person(bob)),
+            reach: Reach::At(parent_place),
+            desired: DesiredPower::Off,
+            observed: vec![SourceRef::Grant(g_ended)],
+        };
+        let mutating_live = SetPowerArgs {
+            verb: TEST_VERB,
+            target: SwitchTarget::Holder(Holder::person(bob)),
+            reach: Reach::At(parent_place),
+            desired: DesiredPower::Off,
+            observed: vec![SourceRef::Grant(g_live)],
+        };
+        let noop_role = SetPowerArgs {
+            verb: TEST_VERB,
+            target: SwitchTarget::Role(roles::MEMBER),
+            reach: Reach::At(parent_place),
+            desired: DesiredPower::Off,
+            observed: Vec::new(),
+        };
+
+        // Recording clock before expiry, authority clock after expiry: all paths MUST refuse.
+        assert_eq!(
+            word(run_with_clocks(
+                &bed,
+                "exp-noop-empty",
+                before_expiry,
+                after_expiry,
+                &noop_empty
+            )),
+            core_grant::words::NOT_YOURS_TO_TAKE_BACK
+        );
+        assert_eq!(
+            word(run_with_clocks(
+                &bed,
+                "exp-noop-ended",
+                before_expiry,
+                after_expiry,
+                &noop_ended
+            )),
+            core_grant::words::NOT_YOURS_TO_TAKE_BACK
+        );
+        assert_eq!(
+            word(run_with_clocks(
+                &bed,
+                "exp-mut-live",
+                before_expiry,
+                after_expiry,
+                &mutating_live
+            )),
+            core_grant::words::NOT_YOURS_TO_TAKE_BACK
+        );
+        assert_eq!(
+            word(run_with_clocks(
+                &bed,
+                "exp-noop-role",
+                before_expiry,
+                after_expiry,
+                &noop_role
+            )),
+            core_grant::words::GIVER_LACKS_POWER
+        );
+        assert_eq!(
+            bed.folded.grant.grant(&g_live).unwrap().1,
+            GrantState::Standing
+        );
+
+        // Recording clock after expiry, authority clock before expiry: all paths MUST succeed.
+        let r_empty = run_with_clocks(
+            &bed,
+            "ok-noop-empty",
+            after_expiry,
+            before_expiry,
+            &noop_empty,
+        )
+        .expect("NoOp empty observed succeeds on authority clock");
+        let a_empty: SetPowerAnswer = postcard::from_bytes(&r_empty.output).unwrap();
+        assert!(!a_empty.changed && r_empty.batch.is_empty());
+
+        let r_ended = run_with_clocks(
+            &bed,
+            "ok-noop-ended",
+            after_expiry,
+            before_expiry,
+            &noop_ended,
+        )
+        .expect("NoOp ended Grant succeeds on authority clock");
+        let a_ended: SetPowerAnswer = postcard::from_bytes(&r_ended.output).unwrap();
+        assert!(!a_ended.changed && r_ended.batch.is_empty());
+
+        let r_role = run_with_clocks(
+            &bed,
+            "ok-noop-role",
+            after_expiry,
+            before_expiry,
+            &noop_role,
+        )
+        .expect("NoOp role Off succeeds on authority clock");
+        let a_role: SetPowerAnswer = postcard::from_bytes(&r_role.output).unwrap();
+        assert!(!a_role.changed && r_role.batch.is_empty());
+
+        let r_live = run_with_clocks(
+            &bed,
+            "ok-mut-live",
+            after_expiry,
+            before_expiry,
+            &mutating_live,
+        )
+        .expect("mutating child TakeBack from parent reach succeeds on authority clock");
+        let a_live: SetPowerAnswer = postcard::from_bytes(&r_live.output).unwrap();
+        assert!(a_live.changed && !a_live.effective);
+        apply_grant_batch(&mut bed, r_live.batch);
+        assert_eq!(
+            bed.folded.grant.grant(&g_live).unwrap().1,
+            GrantState::Ended
         );
     }
 }

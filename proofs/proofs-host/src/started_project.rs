@@ -23,6 +23,24 @@ impl Vault {
     /// first machine (a paired or hosted one keeps no key of his). It does NOT write a row by hand or give a Grant,
     /// and no key leaves it.
     pub fn start_project(&mut self, name: &str, world: Id) -> Place {
+        let owner = self.owner_person();
+        self.start_project_with_parents(name, vec![root_id(owner)], world)
+    }
+
+    /// Starts a child project directly under `parent` in `world`, returning its project place.
+    pub fn start_child_project(&mut self, name: &str, parent: Place, world: Id) -> Place {
+        let Axis::One(parent_id) = parent.project else {
+            panic!("expected a project place")
+        };
+        self.start_project_with_parents(name, vec![ProjectId(parent_id)], world)
+    }
+
+    fn start_project_with_parents(
+        &mut self,
+        name: &str,
+        parents: Vec<ProjectId>,
+        world: Id,
+    ) -> Place {
         assert!(
             !self.joining && !self.hosted,
             "the Owner's key that signs the birth is kept on the vault's first machine"
@@ -34,7 +52,7 @@ impl Vault {
             lead: None,
             board: vec![owner],
             members: Vec::new(),
-            parents: vec![root_id(owner)],
+            parents,
             world,
             slice: Slice::default(),
         };
