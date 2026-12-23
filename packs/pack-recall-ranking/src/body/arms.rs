@@ -18,7 +18,7 @@ use crate::effort_plan::Effort;
 use crate::forms::{ArmAsked, ArmFinds, ArmRow, ArmRows, AskArgs, Clock, CutWhy, Read};
 use crate::forms::{TimeWindow, Why};
 use crate::plan::{self, Leg, Span};
-use crate::time_score::{fusion_fetch_limit, scoped_word_read_limit};
+use crate::time_score::{MAX_SEARCH_LIMIT, fusion_fetch_limit, scoped_word_read_limit};
 use crate::turn_fold::AskedKinds;
 use crate::{arms, words};
 use core_pack_api::base::register::{Name, Refusal};
@@ -208,7 +208,7 @@ pub(super) enum Made {
 #[derive(Default)]
 pub(super) struct Listed {
     pub(super) rows: Hits,
-    stopped: bool,
+    pub(super) stopped: bool,
     /// Of each row the part of its text its arm says it found it by, where that is a part of it.
     pub(super) spans: HashMap<RowKey, Span>,
     /// The arm said of a row a part that is none of its text.
@@ -449,10 +449,22 @@ impl Run<'_> {
     }
 
     /// The rows whose clocks meet the window: the nearest, or, where the leg says so, the earliest. Without a window the
-    /// rows nearest now are an operation's (`nearest_now`), once the room the matches leave is known.
+    /// rows nearest now are an operation's (`nearest_now`), once the room the matches leave is known. A window is read
+    /// once: made again deeper, the leg hands on the next of the rows it left.
     fn by_time(&mut self, reading: &Reading) -> Option<Listed> {
         let window = self.window_of(reading.leg)?;
         let asked = self.asked;
+        let (name, limit) = (reading.leg.name(), reading.limit);
+        if let Some(mut rows) = self.rest.remove(name) {
+            let rest = rows.split_off(limit.min(rows.len()));
+            let stopped = !rest.is_empty();
+            self.rest.insert(name.into(), rest);
+            return Some(Listed {
+                rows,
+                stopped,
+                ..Listed::default()
+            });
+        }
         let wants = |key: &RowKey, row: &Row| reading.admits(asked, key, row);
         let rows = rows_of_window(
             asked.core,
@@ -463,12 +475,21 @@ impl Run<'_> {
             &mut self.gated,
             &mut self.why,
         );
-        let (limit, stopped) = (reading.limit, rows.len() > reading.limit);
-        let rows = if reading.leg.with.contains_key(TAKE) {
-            first_of_window(rows, window, limit)
+        let stopped = rows.len() > limit;
+        let most = if self.by_budget {
+            MAX_SEARCH_LIMIT
         } else {
-            nearest_of_window(rows, window, asked.cx.at.0, limit)
+            limit
         };
+        let mut rows = if reading.leg.with.contains_key(TAKE) {
+            first_of_window(rows, window, most)
+        } else {
+            nearest_of_window(rows, window, asked.cx.at.0, most)
+        };
+        if self.by_budget {
+            let rest = rows.split_off(limit.min(rows.len()));
+            self.rest.insert(name.into(), rest);
+        }
         Some(Listed {
             rows,
             stopped,

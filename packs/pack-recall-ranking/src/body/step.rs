@@ -6,10 +6,11 @@ use super::ask::{Skip, ask_with_rows_past_budget, cut_of_the_gate, status_gate, 
 use super::ask::{empty_of, passes_status_gate, words_of};
 use super::plan_of::{ChosenBy, OfSetting, plan_handed_in};
 use super::plan_versions::find;
+use super::run_plan::ROWS_AT_FIRST;
 use super::{Keys, refused};
 use crate::document_ladder::{LadderRef, parse_ladder_ref};
 use crate::empty_reply::empty_reason;
-use crate::forms::{AskArgs, Mark, Read, Reply, Served, Step, StepArgs, Why};
+use crate::forms::{AskArgs, CutWhy, Mark, Read, Reply, Served, Step, StepArgs, Why};
 use crate::forms::{ReadMade, TimeWindow, ends_in_a_tail, read_tail};
 use crate::plan::{Plan, PlanAsked};
 use crate::words;
@@ -96,25 +97,11 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
         }
         postcard::from_bytes(bytes).map_err(|_| refused(words::NO_SUCH_HANDLE, "the handle does not read: start again with a search"))
     };
-    let (mut asked, skip, chosen_by) = match &args.step {
+    let (asked, skip, chosen_by) = match &args.step {
         Step::Stop => return Ok(Reply { mark: Mark::Stopped, ..Reply::default() }),
         Step::Search(asked) => (asked.clone(), BTreeSet::new(), ChosenBy::Setting),
         Step::Continue => handle()?.opened(),
-        Step::Widen => {
-            let (ask, _, chosen_by) = handle()?.opened();
-            // From the rows the ask was served under (its plan's, or `recall.rows.default`, when it named none); 0 is
-            // no cut, and twice no cut stays no cut.
-            let of_saved = |version: &Id| find(view, core, *version).ok()?.plan.rows();
-            let of_plan = match (&ask.plan, &chosen_by) {
-                (Some(PlanAsked::Saved { plan, .. }), _) => of_saved(plan),
-                (Some(_), _) => plan_handed_in(&ask).and_then(Plan::rows),
-                (None, ChosenBy::Search(Some(OfSetting::Ran(version)))) => of_saved(version),
-                (None, _) => None,
-            };
-            let said = ask.rows.or(of_plan);
-            let rows = said.unwrap_or(Keys::read(&cx.settings).rows_default).saturating_mul(2);
-            (AskArgs { rows: Some(rows), ..ask }, BTreeSet::new(), chosen_by)
-        }
+        Step::Widen => return widen(cx, view, core, handle()?),
         Step::Drill { row } => return drill(view, core, row, handle()?),
         Step::Expand { reference } => {
             if let Some(row) = row_of(reference) {
@@ -128,6 +115,18 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
             return Ok(reply);
         }
     };
+    search(cx, view, core, asked, skip, chosen_by)
+}
+
+/// The ask, and in its reply the handle the next step goes on from.
+fn search(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    mut asked: AskArgs,
+    skip: BTreeSet<RowKey>,
+    chosen_by: ChosenBy,
+) -> Result<Reply, Refusal> {
     let mut passed_over = skip.clone();
     let (mut reply, longer_than_budget) =
         ask_with_rows_past_budget(cx, view, core, &asked, Some(Skip(skip)), &chosen_by)?;
@@ -149,6 +148,50 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
     };
     reply.handle = Some(encode(&Handle::of(asked, passed_over, of_setting))?);
     Ok(reply)
+}
+
+/// The same question, wider: twice the rows its ask was served under (its own, its plan's, or `recall.rows.default`).
+/// Twice no cut stays no cut, so where no number cut the rows, and where twice the number brings no more of them than it
+/// let through because the reader's budget cuts them, the budget is doubled.
+fn widen(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    h: Handle,
+) -> Result<Reply, Refusal> {
+    let (ask, passed_over, chosen_by) = h.opened();
+    let of_saved = |version: &Id| Some(find(view, core, *version).ok()?.plan.rows());
+    // The rows its plan says, where that is not the effort's own.
+    let of_plan = match (&ask.plan, &chosen_by) {
+        (Some(PlanAsked::Saved { plan, .. }), _) => of_saved(plan),
+        (Some(_), _) => plan_handed_in(&ask).map(Plan::rows),
+        (None, ChosenBy::Search(Some(OfSetting::Ran(version)))) => of_saved(version),
+        (None, _) => None,
+    };
+    let keys = Keys::read(&cx.settings);
+    let said = ask.rows.or(of_plan.flatten());
+    let mut rows = said.unwrap_or(keys.rows_default);
+    if rows == 0 && ask.rows.is_none() && of_plan.is_some() {
+        // A plan may cut its rows on the way, and a program of it wherever it ends: only a number the caller says wins.
+        rows = passed_over.len().max(ROWS_AT_FIRST) as u32;
+    }
+    let search = |ask: AskArgs| search(cx, view, core, ask, BTreeSet::new(), chosen_by.clone());
+    let budget = ask
+        .reader_tokens
+        .or(keys.reader_tokens(ask.reader.as_deref()));
+    let mut wider = ask;
+    if rows != 0 {
+        wider.rows = Some(rows.saturating_mul(2));
+        let reply = search(wider.clone())?;
+        let cut_by_budget = reply.cut.iter().any(|cut| cut.why == CutWhy::ReaderBudget);
+        let more = reply.rows.len() > rows as usize;
+        // Past the deadline nothing more is read.
+        if more || !cut_by_budget || reply.mark == Mark::Partial {
+            return Ok(reply);
+        }
+    }
+    wider.reader_tokens = budget.map(|tokens| tokens.saturating_mul(2));
+    search(wider)
 }
 
 /// What names a row in a reply and opens it whole in a `Step::Expand`: its table and its key.

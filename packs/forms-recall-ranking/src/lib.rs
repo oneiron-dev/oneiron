@@ -118,7 +118,8 @@ pub struct AskArgs {
     /// `light`, `medium`, `high`, `xhigh`, `max`, or `call` (light under the call deadline, 100 ms); `None`:
     /// `recall.effort.default`. Another word: `recall.unknown_effort`.
     pub effort: Option<String>,
-    /// How many rows to serve; `None`: `recall.rows.default`.
+    /// How many rows to serve; 0: as many as the ceiling of the code. `None`: the plan's number, else
+    /// `recall.rows.default`; where that is 0, as shipped, the best rows until the reader's budget is full.
     pub rows: Option<u32>,
     /// The model that reads the reply, by the name `recall.reader_budget` keys its budget under; `None`: the default.
     pub reader: Option<String>,
@@ -379,7 +380,7 @@ pub enum Why {
     /// A read met a ceiling of the code: it read `at_most` rows and stopped, so rows past them were not ranked.
     ReadCeiling { read: Read, at_most: u32 },
     /// The rows asked (0, no cut, or more than the ceiling) met the ceiling of the code: at most `at_most` rows are
-    /// served, and more stood.
+    /// served, and more stood. Where nobody said a number, only a reply that serves so many says it.
     RowsCeiling { at_most: u32 },
 }
 

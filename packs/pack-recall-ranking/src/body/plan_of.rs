@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 /// Who chooses the plan of an ask whose caller names none.
+#[derive(Clone)]
 pub(super) enum ChosenBy {
     /// `recall.effort.plans`, as it is in force for the act: of an ask, and of the search a loop starts with.
     Setting,
@@ -26,7 +27,7 @@ pub(super) enum ChosenBy {
 }
 
 /// What `recall.effort.plans` chose for the search of a loop.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) enum OfSetting {
     /// The version the search ran by.
     Ran(Id),

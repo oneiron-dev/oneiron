@@ -66,7 +66,7 @@ pub enum Step {
     Search(AskArgs),
     /// The next rows after those already served.
     Continue,
-    /// The same question with twice the rows, the window widened.
+    /// The same question with twice the rows; with twice the reader's budget where that is what cut them.
     Widen,
     /// The rows a served row was written from (its sources), as the reader is shown them.
     Drill { row: RowKey },

@@ -70,7 +70,7 @@ operations (5 to 7) of an effort's plan do, in its order.
 - No part of a plan, and no word in it: the act's view, the status gate, each row once, the ceilings of the code, the
   rule that a message folds into its turn. Of each number the caller's word stands first, then the plan's, then the
   Setting's; a plan's tokens never pass the reader's budget in force. A plan that says no cut or no budget is cut to the
-  rows asked and to that budget all the same.
+  rows asked, where a number is, and to that budget all the same.
 - The spread over time a caller asks for is made in `Cut`, before the last one cuts, and a row too long is served as its
   passage in `Pack`, whatever plan is run; a passage bears on the question of the ask and on those its legs say of
   their own. A leg that says its own number of rows reads by it, however the rows are to be spread.
@@ -88,7 +88,7 @@ operations (5 to 7) of an effort's plan do, in its order.
   what was not run), and nothing of an effort's own.
 - `body::replies_of_today` holds an effort's own plan to the body it took the place of: 490 asks, with spreads,
   passages, documents and the vault's own embedder among them, each with the hash of its reply and every read it asked
-  of the core, recorded on that body.
+  of the core, recorded on that body, under the 20 rows that `recall.rows.default` was shipped with then.
 - LEFT OUT by name, while the form keeps their places: learned weights (`Blend::weights` and `Leg::weight` say them by
   hand), the learned choice of the next read (`Next`), the rerank (`Rerank` is said and not started, G41), the second
   question (`Leg::question`).
@@ -124,7 +124,7 @@ by.
   (one whose string is of signs alone), and because it is shown whole texts, a set of more than 1 MiB of them makes it
   fail: the effort's own plan then answers and says the word. Measured beside the medium plan where fifty rows hold a
   path's words in other orders between the same signs, and one, the oldest, the path itself: `exact` serves that row
-  first; the medium plan serves twenty rows and that one is not among them, for they all hold the words and are newer.
+  first; the medium plan cut to twenty rows leaves it out, for the others all hold the words and are newer.
 - That no row holds the string is a decision of the program (`Next::NoExactHit`), for the rows below would else stand as
   if they did. The effort's own plan answers whole, and its own mark stands: nothing was left out.
 - A reply names a leg a program asked for by its read, never by the name the program gave it, which may hold what it
@@ -140,6 +140,27 @@ by.
   update could not give the power, or the Owner took it back) the effort's own plan answers and the reply names
   `grant.missing_power`. A machine whose build links the newer version of a pack runs nothing of that pack before the
   yes (`gate.not_available_here`), as with every update that asks for more.
+
+## An ask fills the reader's budget (row an-ask-fills-the-readers-budget)
+`recall.rows.default` is shipped as 0, no cut of rows: where neither the caller nor its plan says a number, the rows are
+served best first until the reader's budget is full, their list ends, or the ceiling of the code (1,000) is met. A number
+said, and one the Setting holds at a vault, a project or a person, cuts as it did.
+- HOW DEEP IT READS (`Run::goes_deeper`). First as for 20 rows (`ROWS_AT_FIRST`), so where those fill the budget no leg
+  reads more than it did. Where they leave it room, the legs that stopped with more to find are made again, and no
+  others: as for 320 rows, then as for 1,000. Their decision is done anew over every row found. A window is read once, and
+  its leg goes on from the rows it left. A walk made again starts from the rows that match alone: from those it brought
+  itself it would go a link further than its plan says. A leg that says its own number of rows is not made again, and
+  nothing is for a decision that orders the rows or cuts them to a number: it was made for the rows it was shown. Past
+  the deadline nothing is made again either: the budget has room left and the reply is `partial`.
+- The rows are made ready to serve 20 at a time, until one finds no room and none is left for a passage either: a part
+  said of a row (the next section) may be longer than that. The rest go to `cut` unread (`ReaderBudget`), all but the
+  rows nearest now: the question did not ask for them, and there may be hundreds. So a critical row is offered first
+  among its 20 and not among all, which counts once a row can be critical (RANK-N3). Whole rows
+  (`recall.passage_tokens` 0) are all offered, for a later, shorter one may still fit.
+- Such a reply names `RowsCeiling` only where it serves 1,000 rows.
+- `Widen` doubles the number of rows in force. Where there is none, or where twice the number brings no more rows because
+  the budget cuts them, it doubles the budget. An ask by a plan that is not its effort's own and says no number is
+  widened from the rows it was served, 20 at the least: a cut inside a plan gives way only to a number the caller says.
 
 ## A leg narrows by fields and a find names its span (row a-leg-narrows-by-fields-and-a-find-names-its-span)
 - `Leg::fields` is asked where a leg's kinds and places are (`Reading::admits`): by the six own arms before their cut to
@@ -236,24 +257,25 @@ by.
    recall-walks-the-graph-from-seeds), as many links deep as its leg's `links` says (in the efforts' own plans 1, 2, 4,
    10; light has no such leg). A link is one stored edge between two entities, of a kind that indexes its edges for the
    graph. The walk starts from the caller's `seeds` that the reader is given, or, when the caller names none, from the
-   word read's best rows, as many as the reply may serve. An entity's row seeds itself and a claim its subject; a row
-   with no entity (a record) seeds nothing. Its finds are the row of each entity reached (the seeds' own over no link)
-   and the claims about it, each with the entity's weight; a seed row is no find of its own walk. At most the reads'
-   limit is kept, and the rows it reads end at four times that (`ReadCeiling`). An edge is crossed only where the
-   reader's view gives the edge's own row and the entity at its other end, so a withheld row is never crossed,
-   and the weights are those of a vault without it.
+   word read's best rows, as many as the rows asked (where none are, 20 at first). An entity's row seeds itself and a
+   claim its subject; a row with no entity (a record) seeds nothing. Its finds are the row of each entity reached (the
+   seeds' own over no link) and the claims about it, each with the entity's weight; a seed row is no find of its own
+   walk. At most the reads' limit is kept, and the rows it reads end at four times that (`ReadCeiling`). An edge is
+   crossed only where the reader's view gives the edge's own row and the entity at its other end, so a withheld row is
+   never crossed, and the weights are those of a vault without it.
    With no window named, the effort's anchor of now is read last, once the floors (step 5) are past, where the matches
-   and the rows linked to them leave room in the rows asked; not for a question that nothing (more) matches, whatever
-   the walk finds. It reads the rows written in the last seven days (`window_radius`) and the claims that say they
-   hold within seven days of now, of each read the last written, as many as the rows asked; at max effort, whose
-   anchor both clocks must meet, the claims alone. They are of the worlds the matches stand in (an ask that names no
-   question and no seed to walk from: of every world the asker reads), so that, as with every other read here, the
-   rows do not hang on the place the ask is made from. Each is scored by its time, a claim's times its access factor
-   (zero for one whose time is over: it is left out), and the best take the room, below every row found, with `Matched`
-   0; of equal scores the last written. They are not in the blend: no score or place of a row found changes, and none
-   of them scores above one. For this one read the core goes through the tables of records and claims to their ends,
-   once for each of those worlds (entities it finds by the order Memory keeps of a world), so an ask whose matches fill
-   its rows costs nothing more.
+   and the rows linked to them leave room in the rows asked (where none are, 20 at first); not for a question that
+   nothing (more) matches, whatever the walk finds. It reads the rows written in the last seven days (`window_radius`)
+   and the claims that say they hold within seven days of now, of each read the last written, as many as the rows asked
+   (where none are, 320 at first: a second such read would cost more than the rows); at max effort, whose anchor both
+   clocks must meet, the claims alone. They are of the worlds the matches stand in (an ask that names no question and
+   no seed to walk from: of every world the asker reads), so that, as with every other read here, the rows do not hang
+   on the place the ask is made from. Each is scored by its time, a claim's times its access factor (zero for one
+   whose time is over: it is left out), and the best take the room, below every row found, with `Matched` 0; of equal
+   scores the last written. They are not in the blend: no score or place of a row found changes, and none of them
+   scores above one. For this one read the core goes through the tables of records and claims to their ends, once for
+   each of those worlds (entities it finds by the order Memory keeps of a world), so an ask whose matches fill its
+   rows costs nothing more.
    Then a message hit folds into its turn (`turn_fold`; NAMES[talk]: `talk.message` with its field `turn`,
    `talk.turn`): the turn takes its place with the better score on each read, when the reader is given the turn and
    the kinds asked admit it.
@@ -273,11 +295,11 @@ by.
    A CHOICE: the walk's list holds only the rows the question did not match, so the walk orders those among themselves
    and never the matches. In a list of every row it came to, a match with no links (a record has no entity) would take
    the lowest z and sink below a weaker match that has some.
-7. The cut to the rows asked (the rest named in `cut`), each served row with its key, version, kind, place, sources
-   (`sources_of`: shown keys and a count of the rest), score, the parts of its score and its words as the view gives
-   them (a record's text; a claim's predicate and value; an entity's LABEL, its summary rung: a search over documents
-   shows summaries, never expanded source text, so its document is left to a read of its own until the ladder is
-   wired).
+7. The cut to the rows asked, where a number is (the rest named in `cut`), each served row with its key, version,
+   kind, place, sources (`sources_of`: shown keys and a count of the rest), score, the parts of its score and its
+   words as the view gives them (a record's text; a claim's predicate and value; an entity's LABEL, its summary rung:
+   a search over documents shows summaries, never expanded source text, so its document is left to a read of its own
+   until the ladder is wired).
    Then the cut to the reader's budget in o200k_base tokens of the rows' words (`reader_tokens`, else
    `recall.reader_budget`, whose `none` wins; 0 is no cut): critical rows offered first
    (`budget_cut::select_critical_first`), a row past what is left goes to `cut` (`ReaderBudget`). No row is critical

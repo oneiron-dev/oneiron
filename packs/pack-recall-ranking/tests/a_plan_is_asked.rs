@@ -619,6 +619,24 @@ fn a_step_goes_on_by_the_plan_of_its_ask() {
     );
 }
 
+/// A plan that cuts its rows on the way and says no number at its end is widened as well: a number the caller says wins
+/// over every cut of a plan.
+#[test]
+fn a_widen_goes_past_the_cut_a_plan_makes_on_the_way() {
+    let mut vault = opened();
+    for n in 1..=3 {
+        let text = format!("a heron, number {n}");
+        record(&mut vault, &format!("r{n}"), &text);
+    }
+    let cut = |rows: Value| json!({ "Cut": { "rows": rows } });
+    let cuts = json!([{ "Blend": {} }, cut(json!(1)), cut(json!(null))]);
+    let asked = by("heron", words_alone(cuts));
+    let first = step(&mut vault, None, Step::Search(asked));
+    assert_eq!(first.rows.len(), 1);
+    let wider = step(&mut vault, first.handle, Step::Widen);
+    assert_eq!(wider.rows.len(), 3, "{wider:?}");
+}
+
 /// A row under its floor is counted once, however many rounds find it so. Where a later round finds it by its words it
 /// is withheld no more: it is served, or named in `cut`. A step after the one that served it does not count it either.
 #[test]

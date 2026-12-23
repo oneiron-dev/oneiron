@@ -124,7 +124,8 @@ pub mod keys {
     /// `<plan id>/<version id>` for exactly that one. An effort it does not name runs the plan it ships with
     /// (`plan::of_effort`), so taking an entry out puts the old way back.
     pub const EFFORT_PLANS: Name = Name::new("recall.effort.plans");
-    /// How many rows a reply serves when the caller names no number.
+    /// How many rows a reply serves when neither its caller nor its plan names a number. 0: no cut of rows, as many as the
+    /// reader's budget holds.
     pub const ROWS_DEFAULT: Name = Name::new("recall.rows.default");
     /// The reader's budget in tokens by reader (`default` for any other); `none` skips ranked search, 0 cuts nothing.
     pub const READER_BUDGET: Name = Name::new("recall.reader_budget");

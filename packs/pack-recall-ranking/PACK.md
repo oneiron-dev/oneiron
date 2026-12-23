@@ -125,18 +125,19 @@ const spanOf = (text, part) => {
   - It runs as whoever asks: what its programs and the reads of other packs in it need, the asker must hold.
   - `recall.plan.get` reads the plans kept here (`"Here"`), one of them (`{"Saved": {"plan": "<id>", "version": null}}`),
     or the one an effort ships with, to start from (`{"Effort": "medium"}`): each with its cost, and who saved it when.
-- `recall.step` is one step of your own loop: search, continue (the next rows), widen (twice the rows), drill (the
-  rows a served row was written from), expand (the whole words of a row served as a passage), stop. Hand each step the
-  handle the last one answered.
+- `recall.step` is one step of your own loop: search, continue (the next rows), widen (twice the rows, or twice your
+  budget where that is what cut them), drill (the rows a served row was written from), expand (the whole words of a row
+  served as a passage), stop. Hand each step the handle the last one answered.
 - Name the people the answer will be shown to in the frame's audience: rows they may not read are left out.
-- Ask for `rows` you need (0 or more than 1,000 serve at most 1,000, and the reply says so); `txt`, `md` or `json`
-  gives the rows as text. A search by time reads at most 8,192 rows of each table, in key order: in a window that
-  holds more, the rows past them are dropped by key, not by nearness (the newest may be among them), and the reply
-  names the ceiling. The reply is cut to the reader's budget in tokens (`reader_tokens`, else `recall.reader_budget`;
-  0 is no cut), which counts the words served, a passage's as a passage's; a row past it is named in `cut`, and a
-  `continue` offers it again in its rank order, unless nothing of the row fits the whole budget (then it is passed
-  over). A reply whose every row the budget cut is `degraded`, empty for `filter_matched_none` with a hint to
-  raise the budget. When the vault's budget is `none`, no number of yours searches.
+- Leave out `rows` and you get the best rows until your budget is full. Say a number to get no more than that (0 or
+  more than 1,000 serve at most 1,000, and the reply says so). `txt`, `md` or `json` gives the rows as text. A search
+  by time reads at most 8,192 rows of each table, in key order: in a window that holds more, the rows past them are
+  dropped by key, not by nearness (the newest may be among them), and the reply names the ceiling. The reply is cut to
+  the reader's budget in tokens (`reader_tokens`, else `recall.reader_budget`; 0 is no cut), which counts the words
+  served, a passage's as a passage's; a row past it is named in `cut`, and a `continue` offers it again in its rank
+  order, unless nothing of the row fits the whole budget (then it is passed over). A reply whose every row the budget
+  cut is `degraded`, empty for `filter_matched_none` with a hint to raise the budget. When the vault's budget is
+  `none`, no number of yours searches.
 - An entity is served by its label; its document is a read of its own.
 - A claim the vault replaced, withdrew or has not approved is never served: it is named in `cut` with its reason. A
   claim whose body does not decode is not served either, and is named nowhere.

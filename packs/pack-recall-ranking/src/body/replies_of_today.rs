@@ -3,6 +3,8 @@
 //! and every read the body asked of the core, in order, with its limit and the rows it named. The lines were recorded
 //! while an effort's reads still stood in code: they hold that an effort's own plan answers as the effort did, with the
 //! same reads. A change that is meant to move an answer records them anew: the test prints each line it finds.
+//!
+//! The shipped value of `recall.rows.default` was 20 then, and every case still runs under it.
 
 use super::ask::ask;
 use super::stand_in_tests::{NoRows, Records, cx, entity, id, place};
@@ -580,6 +582,7 @@ struct Case {
 impl Case {
     fn of(effort: &str, by: &str, what: &str) -> Case {
         let mut case = Case::default();
+        case.settings.insert(keys::ROWS_DEFAULT, Value::Int(20));
         case.args.effort = Some(effort.into());
         if by == "words" || by == "both" {
             case.args.question = "heron".into();

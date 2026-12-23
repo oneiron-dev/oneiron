@@ -559,14 +559,14 @@ pub(super) fn first_of_window(
 /// the claims that hold within it are read. The question ranks none of them, so a claim the status gate keeps out, or
 /// whose time is over, is left out and named nowhere. Where the ask names `fields`, a read is asked again for twice as
 /// many while too few of its rows hold them, up to the ceiling of a read by time, which is then named in `why`, and not
-/// past the deadline.
+/// past the deadline. With the rows goes whether a read came back full: it may hold more.
 pub(super) fn read_near_now(
     asked: &Ask,
     anchor: NowAnchor,
     places: &[Option<Place>],
     limit: usize,
     why: &mut Vec<Why>,
-) -> BTreeMap<RowKey, Candidate> {
+) -> (BTreeMap<RowKey, Candidate>, bool) {
     let (clock, at, learned, sigma) = match anchor {
         NowAnchor::EitherClock { at, sigma_secs, .. } => {
             (AnchorClock::Either, at, (at, at), sigma_secs)
@@ -618,18 +618,24 @@ pub(super) fn read_near_now(
             at_most = at_most.saturating_mul(2).min(TIME_READ_ROWS_AT_MOST);
         }
     };
+    let mut stopped = false;
     let mut seen = Vec::new();
+    let mut take = |read: Vec<Seen>| {
+        stopped |= read.len() >= limit;
+        seen.extend(read);
+    };
     for &inside in places {
         let always = Window::ALWAYS;
-        seen.extend(last_written(inside, TABLE_CLAIM, always, Some(near)));
+        take(last_written(inside, TABLE_CLAIM, always, Some(near)));
         if clock == AnchorClock::Either {
             for table in [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM] {
-                seen.extend(last_written(inside, table, near, None));
+                take(last_written(inside, table, near, None));
             }
         }
     }
     let scoring = time_scoring(clock, (at, at), learned, sigma, at);
-    seen.into_iter()
+    let near = seen
+        .into_iter()
         .filter(|seen| status_gate(&seen.key, &seen.row).is_none())
         .map(|Seen { key, row }| {
             let decay = decay_of(&key, &row, false, at, &asked.keys.aging);
@@ -637,7 +643,8 @@ pub(super) fn read_near_now(
             (key, Candidate { finds, ..Candidate::of(row) })
         })
         .filter(|(_, c)| c.first().is_some())
-        .collect()
+        .collect();
+    (near, stopped)
 }
 
 /// What the scores of one read by time share, with today's numbers; the clocks and windows in seconds.
@@ -895,7 +902,7 @@ fn is_critical(_row: &Served) -> bool {
 /// is left goes to `cut` and a later, shorter row may still fit (`budget_cut::select_critical_first`). The kept
 /// rows keep their order. It also returns the cut rows each longer than the whole budget on its own.
 pub(super) fn cut_to_reader_budget(served: &mut Vec<Served>, tokens: u64, critical: &dyn Fn(&Served) -> bool) -> (Vec<Cut>, BTreeSet<RowKey>) {
-    cut_by_cost(served, tokens, critical, |row, _| Some(tokens_of(row)))
+    cut_by_cost(served, (tokens, &mut { tokens }), critical, |row, _| Some(tokens_of(row)))
 }
 
 /// The tokens of a row's words as they stand in it.
@@ -916,11 +923,11 @@ pub(super) fn cut_to_span(row: &mut Served, span: Span) -> Option<ServedText> {
 
 /// The served rows cut to the reader's budget (`tokens`; 0: no cut), which counts what is served of them: a row that is
 /// one of `parts` as it is, cut to its span before ([`cut_to_span`]); of the others whole rows where `longest` is 0, else
-/// a row too long as its passage ([`cut_with_passages`]). What was cut, which of it no step under this budget can serve,
-/// and for each row still served whether its text is all of its words.
+/// a row too long as its passage ([`cut_with_passages`]), of what the rows served before them `left`. What was cut, which
+/// of it no step under this budget can serve, and for each row still served whether its text is all of its words.
 pub(super) fn serve_in_budget(
     served: &mut Vec<Served>,
-    tokens: u64,
+    (tokens, left): (u64, &mut u64),
     longest: usize,
     question: &str,
     mut parts: HashMap<RowKey, ServedText>,
@@ -930,7 +937,10 @@ pub(super) fn serve_in_budget(
     let (cut, past_budget) = match (longest, tokens) {
         (0, 0) => (Vec::new(), BTreeSet::new()),
         (0, _) => cut_to_reader_budget(served, tokens, &is_critical),
-        _ => cut_with_passages(served, tokens, longest, question, &parts, late, &mut passages),
+        _ => {
+            let room = (tokens, left);
+            cut_with_passages(served, room, longest, question, &parts, late, &mut passages)
+        }
     };
     let whole_or_passage = |row: &mut Served| match passages.remove(&row.key) {
         None => parts.remove(&row.key).unwrap_or(ServedText::Whole),
@@ -961,7 +971,7 @@ pub(super) fn said_of(texts: Vec<ServedText>, spread_stretches: Option<u32>) -> 
 /// `parts` that so has no room is offered again by the next step.
 fn cut_with_passages(
     served: &mut Vec<Served>,
-    tokens: u64,
+    (tokens, left): (u64, &mut u64),
     longest: usize,
     question: &str,
     parts: &HashMap<RowKey, ServedText>,
@@ -971,7 +981,7 @@ fn cut_with_passages(
     let budget = if tokens == 0 { u64::MAX } else { tokens };
     let longest = longest.min(usize::try_from(budget).unwrap_or(usize::MAX));
     let asked = LazyCell::new(|| Asked::of(question));
-    cut_by_cost(served, budget, &is_critical, |row, left| {
+    cut_by_cost(served, (budget, left), &is_critical, |row, left| {
         let said = parts.contains_key(&row.key);
         // No token is shorter than a byte: with no budget to spend, a row so short is not counted.
         if tokens == 0 && (said || row.text.len() <= longest) {
@@ -1004,21 +1014,21 @@ fn cut_with_passages(
     })
 }
 
-/// The cut of the served rows to `tokens` by the cost of each, told what is left of them; no cost: no room for it now.
+/// The cut of the served rows to what is `left` of `tokens` by the cost of each, told what is left before it; no cost: no
+/// room for it now.
 fn cut_by_cost(
     served: &mut Vec<Served>,
-    tokens: u64,
+    (tokens, left): (u64, &mut u64),
     critical: &dyn Fn(&Served) -> bool,
     mut cost_of: impl FnMut(&Served, u64) -> Option<u64>,
 ) -> (Vec<Cut>, BTreeSet<RowKey>) {
     let before: Vec<RowKey> = served.iter().map(|row| row.key.clone()).collect();
-    let mut left = tokens;
     let mut longer_than_budget = BTreeSet::new();
     select_critical_first(served, critical, |row| {
-        let Some(cost) = cost_of(row, left) else { return false };
-        let fits = cost <= left;
+        let Some(cost) = cost_of(row, *left) else { return false };
+        let fits = cost <= *left;
         if fits {
-            left -= cost;
+            *left -= cost;
         } else if cost > tokens {
             longer_than_budget.insert(row.key.clone());
         }

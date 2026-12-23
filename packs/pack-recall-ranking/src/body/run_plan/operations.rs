@@ -1,7 +1,7 @@
 //! What a decision does with the set, one operation after another (`crate::plan::Operation`), and the order the set
 //! stands in between them.
 
-use super::{PROCESS, Placed, Run};
+use super::{PROCESS, Placed, ROWS_AT_FIRST, Run};
 use crate::blend_signals::recency;
 use crate::body::ask::{
     Candidate, TO_ANSWER_MS, cut_to_span, decay_of, fold_into_turns, is_late, occurred,
@@ -18,6 +18,7 @@ use crate::forms::{Cut, CutWhy, ModelStage, Read, ReadMade, Served, ServedText, 
 use crate::linear_blend::{BlendWeights, candidates_from_weighted_lists, linear_log_blend};
 use crate::match_rank::{MatchRow, rank_unmatched_below_matches};
 use crate::plan::{Operation, Ranked, Span};
+use crate::time_score::MAX_SEARCH_LIMIT;
 use crate::time_spread::spread_over_time;
 use crate::words;
 use core_pack_api::base::register::Refusal;
@@ -34,7 +35,7 @@ impl Run<'_> {
         operations: &[Operation],
         last: bool,
     ) -> Result<bool, Refusal> {
-        self.by_time = false;
+        (self.by_time, self.more_near) = (false, false);
         // No model stage is started: a nested call that refuses where it would be held is not in the core (G41), so
         // a stage that could ask is not started (CHOICE[RANK-1]: a ranked search does not wait for a person).
         if operations
@@ -57,7 +58,7 @@ impl Run<'_> {
                         return Ok(true);
                     }
                 }
-                Operation::NearestNow { both_clocks } => self.nearest_now(*both_clocks),
+                Operation::NearestNow { both_clocks } => self.nearest_now(*both_clocks, last),
                 Operation::Blend { weights } => self.blend(weights)?,
                 Operation::Rerank { .. } => {}
                 Operation::Order { rows } => {
@@ -141,9 +142,14 @@ impl Run<'_> {
     /// below every one of them, from the worlds the matches stand in: which rows they are does not hang on where the
     /// ask is made from. A question that nothing more matches is not answered with them, whatever the walk found; an
     /// ask that names no question and no seed to walk from is, from every world.
-    fn nearest_now(&mut self, both_clocks: bool) {
+    ///
+    /// Where the reader's budget alone cuts the rows, the `last` decision reads at once as many as the next deeper read
+    /// is for, if it reads them at all: this read goes through the core's tables to their ends however few rows it is to
+    /// find, so making it twice would cost more than the rows.
+    fn nearest_now(&mut self, both_clocks: bool, last: bool) {
         let asked = self.asked;
-        if asked.args.window.is_some() {
+        // Past the deadline the rows a pass before took in stay.
+        if asked.args.window.is_some() || self.is_deeper() && self.out_of_time() {
             return;
         }
         self.settle();
@@ -151,12 +157,19 @@ impl Run<'_> {
         self.drop_places();
         let more = |key: &RowKey| !asked.passed_over.contains(key);
         let left = self.set.keys().filter(|key| more(key)).count();
-        let room = self.rows.saturating_sub(left);
+        let rows = if self.by_budget && last && !self.is_deeper() {
+            self.deeper()
+        } else {
+            self.rows
+        };
+        let room = if left < self.rows { rows - left } else { 0 };
         let lists = &self.lists;
         let mut matches = self.set.iter().filter(|(_, c)| c.matched(lists));
         let worlds: BTreeSet<_> = matches.clone().map(|(_, c)| c.row.place.world).collect();
         let more_match = matches.any(|(key, _)| more(key));
-        if room == 0 || !(more_match || !self.question_named) || self.out_of_time() {
+        let asks_now = more_match || !self.question_named;
+        self.more_near = room == 0 && asks_now;
+        if room == 0 || !asks_now || self.out_of_time() {
             return;
         }
         let whole_world = |world| Some(Place::whole_world(world));
@@ -176,9 +189,9 @@ impl Run<'_> {
         if places.is_empty() {
             places.push(None);
         }
-        let anchor = NowAnchor::of(both_clocks, asked.cx.at.0 / 1000, self.rows);
-        let limit = self.read_wanted;
-        let mut near = read_near_now(asked, anchor, &places, limit, &mut self.why);
+        let anchor = NowAnchor::of(both_clocks, asked.cx.at.0 / 1000, rows);
+        let limit = rows.saturating_add(asked.passed_over.len());
+        let (mut near, stopped) = read_near_now(asked, anchor, &places, limit, &mut self.why);
         near.retain(|_, c| asked.kinds.admits(c.row.kind.as_str()));
         self.begun = true;
         self.reads.push(ReadMade {
@@ -194,6 +207,7 @@ impl Run<'_> {
             &mut BTreeMap::new(),
         );
         near.retain(|key, _| !self.set.contains_key(key) && more(key));
+        self.more_near = stopped || near.len() > room;
         let nearest = as_found(near.iter()).into_iter().take(room);
         let nearest: Vec<RowKey> = nearest.map(|(key, _, _, _)| key.clone()).collect();
         // A set packed before is packed again with them. It is not cut again, which would spread it anew over time:
@@ -328,15 +342,19 @@ impl Run<'_> {
         all_fit
     }
 
-    /// The cut to the rows asked. The caller's number wins over the plan's. The last decision spreads the rows over time
-    /// first, where the caller asks for it, and passes over the rows a step already served; a decision before it does
-    /// neither, so that a Continue goes the way its ask went.
+    /// The cut to the rows asked, or, where the reader's budget alone cuts them, to the ceiling of the code. The caller's
+    /// number wins over the plan's. The last decision spreads the rows over time first, where the caller asks for it, and
+    /// passes over the rows a step already served; a decision before it does neither, so that a Continue goes the way its
+    /// ask went.
     pub(super) fn cut(&mut self, said: Option<u32>, last: bool) {
         let said = said.filter(|_| self.asked.args.rows.is_none());
         let depth = self.asked.keys.list_depth;
-        let (rows, lowered) = said.map_or((self.rows, self.lowered), |said| {
-            rows_under_ceiling(said, depth)
-        });
+        let in_force = if self.by_budget {
+            (MAX_SEARCH_LIMIT, false)
+        } else {
+            (self.rows, self.lowered)
+        };
+        let (rows, lowered) = said.map_or(in_force, |said| rows_under_ceiling(said, depth));
         let mut placed = self.take_placed();
         let near = |placed: &Placed| self.set.get(&placed.key).is_some_and(|c| c.is_near_now());
         if last && lowered {
@@ -397,6 +415,11 @@ impl Run<'_> {
     /// budget that cut every row served none of those that matched: the reply is `degraded`, empty for
     /// `filter_matched_none` with the ported hint for a budget cut, and names each row in `cut`; the frozen form has no Why
     /// value of its own for it.
+    ///
+    /// Where the budget alone cuts the rows, so many at a time are made ready to serve, until one finds no room and no
+    /// passage has any either: a part said of a row may be longer than a passage. The rest are cut unread, and those
+    /// nearest now, which the question did not ask for, are not named: there may be hundreds. Whole rows are all offered,
+    /// for a later, shorter one may still fit.
     pub(super) fn pack(&mut self, said: Option<u64>, last: bool) {
         let asked = self.asked;
         let said = said.filter(|said| *said != 0 && asked.args.reader_tokens.is_none());
@@ -405,12 +428,64 @@ impl Run<'_> {
             (Some(said), budget) => said.min(budget),
             (None, budget) => budget,
         };
-        let mut placed = self.take_placed();
+        let mut waiting = self.take_placed();
         if last {
-            self.pass_over(&mut placed);
+            self.pass_over(&mut waiting);
         }
+        let offered = !waiting.is_empty();
+        let longest = asked.longest;
+        let question = self.words.join(" ");
+        let late = || is_late(asked.core, asked.named_deadline, TO_ANSWER_MS);
+        let at_a_time = if self.by_budget && longest != 0 {
+            ROWS_AT_FIRST
+        } else {
+            usize::MAX
+        };
+        let mut left = if tokens == 0 { u64::MAX } else { tokens };
+        let mut packed: Vec<Placed> = Vec::new();
+        self.full = false;
+        while !waiting.is_empty() && !self.full {
+            let rest = waiting.split_off(at_a_time.min(waiting.len()));
+            let mut placed = std::mem::replace(&mut waiting, rest);
+            let parts = self.make_ready(&mut placed);
+            let served = placed.iter_mut().filter_map(|placed| placed.served.take());
+            let mut served: Vec<Served> = served.map(|(row, _)| row).collect();
+            let room = (tokens, &mut left);
+            let (cut, longer, texts) =
+                serve_in_budget(&mut served, room, longest, &question, parts, &late);
+            let no_room = cut.iter().any(|cut| !longer.contains(&cut.key));
+            self.full = no_room && (longest == 0 || left < longest as u64);
+            self.cuts.extend(cut);
+            self.past_budget.extend(longer);
+            let mut served = served.into_iter().zip(texts).peekable();
+            placed.retain_mut(|placed| {
+                placed.served = served.next_if(|(row, _)| row.key == placed.key);
+                placed.served.is_some()
+            });
+            packed.append(&mut placed);
+        }
+        // Where nothing was left to serve, what an earlier pack cut is still why.
+        if offered {
+            self.dropped = packed.is_empty().then_some(DroppedFor::TokenBudget);
+        }
+        let near = |placed: &Placed| self.set.get(&placed.key).is_some_and(|c| c.is_near_now());
+        waiting.retain(|placed| !near(placed));
+        self.cuts
+            .extend(waiting.into_iter().map(|Placed { key, .. }| Cut {
+                key,
+                why: CutWhy::ReaderBudget,
+            }));
+        self.narrowed = true;
+        self.placed = Some(packed);
+        self.packed = true;
+    }
+
+    /// Makes rows ready to serve, each with all its words or cut to the part of them an order or an arm said, and tells of
+    /// each such part whether it is all of them.
+    fn make_ready(&self, rows: &mut [Placed]) -> HashMap<RowKey, ServedText> {
+        let asked = self.asked;
         let mut parts = HashMap::new();
-        for placed in &mut placed {
+        for placed in rows {
             let candidate = self.set.get(&placed.key);
             let of_an_arm = || candidate.and_then(Candidate::span);
             let span = placed.span.unwrap_or_else(of_an_arm);
@@ -425,27 +500,7 @@ impl Run<'_> {
                 (served, ServedText::Whole)
             });
         }
-        let served = placed.iter_mut().filter_map(|placed| placed.served.take());
-        let mut served: Vec<Served> = served.map(|(row, _)| row).collect();
-        let longest = asked.longest;
-        let question = self.words.join(" ");
-        let late = || is_late(asked.core, asked.named_deadline, TO_ANSWER_MS);
-        let (cut, longer, texts) =
-            serve_in_budget(&mut served, tokens, longest, &question, parts, &late);
-        // Where nothing was left to serve, what an earlier pack cut is still why.
-        if !(served.is_empty() && cut.is_empty()) {
-            self.dropped = served.is_empty().then_some(DroppedFor::TokenBudget);
-        }
-        self.cuts.extend(cut);
-        self.past_budget.extend(longer);
-        let mut served = served.into_iter().zip(texts).peekable();
-        placed.retain_mut(|placed| {
-            placed.served = served.next_if(|(row, _)| row.key == placed.key);
-            placed.served.is_some()
-        });
-        self.narrowed = true;
-        self.placed = Some(placed);
-        self.packed = true;
+        parts
     }
 
     /// Takes the set out in the order it stands in: as it was last placed, then each row found since, as it was found.

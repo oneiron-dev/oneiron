@@ -19,8 +19,9 @@ use std::collections::BTreeMap;
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 6, 0);
 
-/// How many rows a reply serves by default (the design's 3.3; old `memory/recall/mod.rs`, the default limit).
-pub const ROWS_DEFAULT: i64 = 20;
+/// How many rows a reply serves by default: 0, no cut of rows. They are served best first until the reader's budget is
+/// full, their list ends or the ceiling of the code is met.
+pub const ROWS_DEFAULT: i64 = 0;
 /// The longest a row's words are served whole by default, in o200k_base tokens; a longer row is served as a passage.
 pub const PASSAGE_TOKENS: i64 = 256;
 /// The depth of each list in the merge (the design's 3.3, ARCH-0004 `#merge-rule-ruling`).

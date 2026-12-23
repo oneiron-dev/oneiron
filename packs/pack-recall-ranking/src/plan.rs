@@ -57,7 +57,8 @@ pub struct Found {
     pub span: Option<Span>,
 }
 
-/// What a plan costs as it is written. A program may ask for more reads than are written.
+/// What a plan costs as it is written. A program may ask for more reads than are written, and where the reader's budget
+/// alone cuts the rows a leg may be made again to fill it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Price {
     pub reads: u32,

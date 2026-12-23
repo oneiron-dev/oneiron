@@ -186,6 +186,72 @@ fn the_rows_asked_have_a_ceiling_and_a_reply_that_meets_it_says_so() {
     assert!(!reply.why.iter().any(|why| matches!(why, Why::RowsCeiling { .. })), "{:?}", reply.why);
 }
 
+/// With no number of rows said the reads go as deep as the reader's budget has room for, to the ceiling of the code and no
+/// further; a window is read once however far its rows are served. The reply names the ceiling only when it served that many
+/// rows: where the budget cut them it names the budget.
+#[test]
+fn a_reply_to_no_number_of_rows_names_the_ceiling_only_when_it_served_that_many() {
+    let heron = |n: u32| {
+        (
+            RowKey::new(TABLE_ENTITY, id(&n.to_be_bytes()).to_stored().to_vec()),
+            entity("memory.entity", "a heron", &[]),
+        )
+    };
+    let cost = tiktoken_rs::o200k_base_singleton().count_ordinary("a heron") as u64;
+    let asked = |rows_that_fit: u64, asked: AskArgs| {
+        let core = Records::handing(BTreeMap::new(), (0..1_500).map(heron).collect());
+        let asked = AskArgs {
+            reader_tokens: Some(rows_that_fit * cost),
+            ..asked
+        };
+        let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+        let by_budget = reply.cut.iter().any(|cut| cut.why == CutWhy::ReaderBudget);
+        (
+            core.searches.into_inner(),
+            core.reads.into_inner(),
+            reply.rows.len(),
+            reply.why,
+            by_budget,
+        )
+    };
+    let ceiling = Why::RowsCeiling {
+        at_most: MAX_SEARCH_LIMIT as u32,
+    };
+    assert_eq!(
+        asked(100, light("heron")),
+        (vec![80, 320], vec![], 100, vec![], true)
+    );
+    assert_eq!(
+        asked(1_500, light("heron")),
+        (
+            vec![80, 320, MAX_SEARCH_LIMIT],
+            vec![],
+            MAX_SEARCH_LIMIT,
+            vec![ceiling.clone()],
+            false
+        )
+    );
+    let window = Some(TimeWindow {
+        from_ms: None,
+        until_ms: None,
+        clock: Clock::Learned,
+    });
+    let in_a_window = AskArgs {
+        window,
+        ..light("")
+    };
+    assert_eq!(
+        asked(1_500, in_a_window),
+        (
+            vec![],
+            vec![TIME_READ_ROWS_AT_MOST],
+            MAX_SEARCH_LIMIT,
+            vec![ceiling],
+            false
+        )
+    );
+}
+
 pub(super) fn entity(kind: &'static str, label: &str, fields: &[(&str, String)]) -> Row {
     let mut body = EntityBody::new(Name::new(kind), label);
     body.fields = fields.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect();

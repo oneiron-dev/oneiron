@@ -258,6 +258,42 @@ fn twenty_long_turns_all_fit_reader_budget_as_passages() {
     assert!(served.len() == 21 && served.contains(&brief), "{served:?}");
 }
 
+/// With no number of rows said an ask serves its best rows until the reader's budget is full, to within one passage, and
+/// names that budget and no ceiling. Twenty rows are twenty still, whether the caller says so or the Setting: one reply to
+/// the byte. A Widen of an ask the budget cut serves more, where a number of rows was said and where none was.
+#[test]
+fn an_ask_that_says_no_rows_fills_the_readers_budget_and_a_widen_serves_more() {
+    let mut vault = opened();
+    vault.machine.at(TODAY - DAY);
+    for n in 0..60 {
+        let words = talk("We met again.", &format!("a heron at post {n}"), 2_000);
+        record(&mut vault, &format!("t{n}"), &words);
+    }
+    // The two asks in one second: recency counts seconds.
+    vault.machine.at(TODAY);
+    let asked = |rows| AskArgs {
+        rows,
+        reader_tokens: Some(8_192),
+        ..light("heron")
+    };
+    let twenty = output(&mut vault, &asked(Some(20)));
+    vault.put_setting(keys::ROWS_DEFAULT, Value::Int(20));
+    assert_eq!(output(&mut vault, &asked(None)), twenty);
+    vault.clear_setting(keys::ROWS_DEFAULT);
+    assert_eq!(decode::<Reply>(&twenty).rows.len(), 20);
+
+    for rows in [None, Some(60)] {
+        let first = step(&mut vault, None, Step::Search(asked(rows)));
+        let spent: usize = first.rows.iter().map(|row| tokens(&row.text)).sum();
+        assert!((8_192 - 256..=8_192).contains(&spent), "{rows:?}: {spent}");
+        let cut = &first.cut;
+        assert_eq!((first.rows.len() + cut.len(), &first.why), (60, &vec![]));
+        assert!(cut.iter().all(|cut| cut.why == CutWhy::ReaderBudget));
+        let wider = step(&mut vault, first.handle, Step::Widen);
+        assert!(wider.rows.len() > first.rows.len(), "{rows:?}: {wider:?}");
+    }
+}
+
 /// A reply as its callers spelt it before a row could be served as a passage, and the ask and the rows passed over that
 /// a step's handle held then.
 type ReplyOfElevenFields = (

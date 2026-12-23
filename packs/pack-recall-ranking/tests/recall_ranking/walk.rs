@@ -115,6 +115,24 @@ fn the_walk_goes_as_many_links_as_the_efforts_profile_says() {
     }
 }
 
+/// Thirty rows match and leave the reader's budget room, so the walk, which started from the best twenty, is made again from
+/// all of them. It goes no link further: not from the row it came to first.
+#[test]
+fn a_walk_made_again_from_more_rows_goes_no_link_further() {
+    let mut vault = opened_with_links();
+    let mill = node(&mut vault, "n1", "the old mill", home());
+    let orchard = node(&mut vault, "n2", "the orchard gate", home());
+    link(&mut vault, &mill, &orchard, home());
+    for n in 0..30 {
+        let heron = node(&mut vault, &format!("h{n}"), "a heron by the weir", home());
+        link(&mut vault, &heron, &mill, home());
+    }
+    let reply = ask(&mut vault, &from(&[], "heron", Effort::Medium));
+    let walks = reply.reads.iter().filter(|made| made.read == Read::Walk);
+    assert_eq!(walks.count(), 2, "{:?}", reply.reads);
+    assert_eq!(walked(&reply), BTreeSet::from([&mill]), "{reply:?}");
+}
+
 /// Two ways lead from the heron to the orchard, each across a row the second reader is not given: one of another
 /// world, one that its holders alone read. Her replies are those of a vault that holds neither.
 #[test]

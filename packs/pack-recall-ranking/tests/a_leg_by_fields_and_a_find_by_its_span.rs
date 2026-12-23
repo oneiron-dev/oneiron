@@ -399,6 +399,37 @@ fn the_part_an_arm_found_and_the_part_an_order_says_are_served_and_counted() {
     assert_eq!(reply.cut, [Cut { key: other, why }]);
 }
 
+/// A part may be longer than any passage, and one that finds no room does not end the list: with no number of rows said
+/// those after it are served while a passage has room, however many stand before them.
+#[test]
+fn a_part_that_finds_no_room_does_not_end_a_list_that_fills_the_budget() {
+    let (mut vault, steps) = opened_with_an_arm();
+    let long = ["Water stood in the lower field."; 90].join(" ");
+    let all_of_it = Some(span_of(&long, &long));
+    let mut found = Vec::new();
+    for n in 0..25 {
+        let (text, span) = if n < 2 {
+            (long.clone(), all_of_it)
+        } else {
+            (format!("a heron, number {n}"), None)
+        };
+        found.push((record(&mut vault, &format!("r{n}"), &text), span));
+    }
+    let by_the_arm: Vec<_> = found.iter().map(|(key, span)| (key, *span)).collect();
+    hands_in(&steps, &by_the_arm);
+    let tokens = tiktoken_rs::o200k_base_singleton().count_ordinary(&long) as u64;
+    let asked = AskArgs {
+        reader_tokens: Some(2 * tokens - 1),
+        ..by("", json!({ "read": WALK }), fixed(json!([])))
+    };
+    let reply = ask(&mut vault, &asked);
+    let mut fit = found.iter().map(|(key, _)| key).collect::<Vec<_>>();
+    let key = fit.remove(1).clone();
+    assert_eq!(served(&reply), fit, "{reply:?}");
+    let why = CutWhy::ReaderBudget;
+    assert_eq!(reply.cut, [Cut { key, why }]);
+}
+
 /// A span that cuts a character, is empty or reversed or passes the end is no part of a text. The row falls back to the
 /// passage rule, as if nobody had said one, though an arm found it by a part that is one; and the reply names the leg or
 /// the step that said it.
