@@ -142,7 +142,7 @@ mod tests {
     /// The server's end of a connection of its own, whose peer advertised `peer`.
     fn wire<S: Read + Write>(stream: S, threshold: usize, peer: &[&str]) -> Wire<S> {
         let limits = Limits {
-            decoded: 4 << 20,
+            decoded: Some(4 << 20),
             threshold,
             chunk: NonZeroUsize::MIN,
         };

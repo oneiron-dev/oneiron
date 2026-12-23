@@ -28,14 +28,16 @@ pub(super) fn decoders() -> &'static [&'static str] {
 }
 
 impl<S> Wire<S> {
-    /// Reads one envelope of at most the connection's decoded limit, out of its wrapper when the
-    /// peer agreed on zstd: neither the message nor the envelope in it may be over the limit.
-    /// Every error is `InvalidData`, which closes the connection: anything but one map of the
-    /// envelope's fields, a field twice or of another type, bytes after the map, a wrapper not
-    /// agreed on or around anything but one envelope.
+    /// Reads one envelope of at most the connection's decoded limit (when one is set), out of its
+    /// wrapper when the peer agreed on zstd: neither the message nor the envelope in it may be
+    /// over the limit. Every error is `InvalidData`, which closes the connection: anything but one
+    /// map of the envelope's fields, a field twice or of another type, bytes after the map, a
+    /// wrapper not agreed on or around anything but one envelope.
     pub(super) fn decode(&self, bytes: &[u8]) -> io::Result<Frame> {
         let limit = self.limits.decoded;
-        if bytes.len() > limit {
+        if let Some(limit) = limit
+            && bytes.len() > limit
+        {
             return Err(invalid("app envelope over the decoded limit"));
         }
         let map = entries(bytes)?;
@@ -72,24 +74,34 @@ fn compressed(entries: Entries<'_>) -> io::Result<&[u8]> {
     }
 }
 
-/// What the one zstd frame `frame` holds, at most `limit` bytes of it. It is decoded as a stream
-/// and dropped at the first byte over the limit. No length it claims is believed: the room grows
-/// with what came out, and a frame that asks for a larger window than [`window_log`] is refused.
-fn expand(frame: &[u8], limit: usize) -> io::Result<Vec<u8>> {
+/// What the one zstd frame `frame` holds, at most `limit` bytes of it when a limit is set. It is
+/// decoded as a stream and dropped at the first byte over the limit. No length it claims is
+/// believed: the room grows with what came out, and a frame that asks for a larger window than
+/// [`window_log`] is refused.
+fn expand(frame: &[u8], limit: Option<usize>) -> io::Result<Vec<u8>> {
     let malformed = |_| invalid("malformed zstd app envelope");
     let decoder = Decoder::with_buffer(frame).map_err(malformed)?;
     let mut decoder = decoder.single_frame();
     decoder
-        .window_log_max(window_log(limit))
+        .window_log_max(window_log(limit.unwrap_or(usize::MAX)))
         .map_err(malformed)?;
-    // The one byte more tells an envelope over the limit from one at it.
-    let mut decoder = decoder.take((limit as u64).saturating_add(1));
     let mut envelope = Vec::new();
-    decoder.read_to_end(&mut envelope).map_err(malformed)?;
-    if envelope.len() > limit {
-        return Err(invalid("app envelope over the decoded limit"));
-    }
-    if !decoder.into_inner().finish().is_empty() {
+    let rest = match limit {
+        Some(limit) => {
+            // The one byte more tells an envelope over the limit from one at it.
+            let mut bounded = decoder.take((limit as u64).saturating_add(1));
+            bounded.read_to_end(&mut envelope).map_err(malformed)?;
+            if envelope.len() > limit {
+                return Err(invalid("app envelope over the decoded limit"));
+            }
+            bounded.into_inner().finish()
+        }
+        None => {
+            decoder.read_to_end(&mut envelope).map_err(malformed)?;
+            decoder.finish()
+        }
+    };
+    if !rest.is_empty() {
         return Err(invalid("bytes after the zstd app envelope"));
     }
     Ok(envelope)
@@ -198,7 +210,7 @@ mod tests {
     /// This end of a connection on `stream`, whose peer advertised `codecs`.
     fn wire<S: Read + Write>(stream: S, decoded: usize, codecs: &[&str]) -> Wire<S> {
         let limits = Limits {
-            decoded,
+            decoded: Some(decoded),
             threshold: 1024,
             chunk: NonZeroUsize::new(1024).unwrap(),
         };

@@ -52,7 +52,7 @@ mod tests {
     /// an ending too many or too few runs into the id of the next answer.
     fn check_replies(chunk: usize, answers: &[(u64, &[u8])]) {
         let limits = Limits {
-            decoded: 4096,
+            decoded: Some(4096),
             threshold: 1024,
             chunk: NonZeroUsize::new(chunk).unwrap(),
         };

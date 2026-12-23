@@ -439,7 +439,7 @@ mod tests {
             };
             let bound = self.host.gate.bind_key(handshake, &presented, at);
             let limits = Limits {
-                decoded: DECODED,
+                decoded: Some(DECODED),
                 threshold: DECODED,
                 chunk: NonZeroUsize::new(64).expect("a size"),
             };

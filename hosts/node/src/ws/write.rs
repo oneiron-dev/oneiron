@@ -133,7 +133,7 @@ mod tests {
         ) {
             let stream = io::Cursor::new(vec![0u8; room].into_boxed_slice());
             let limits = Limits {
-                decoded: 1024,
+                decoded: Some(1024),
                 threshold: 0,
                 chunk: NonZeroUsize::MIN,
             };
@@ -152,7 +152,8 @@ mod tests {
             let mut whole = BTreeMap::<String, (u128, u128)>::new();
             while let Ok(message) = peer.read() {
                 let body = message.into_data();
-                let frame = codec::decode(&body, &codec::decoders(), limits.decoded).unwrap();
+                let frame =
+                    codec::decode(&body, &codec::decoders(), limits.decoded.unwrap()).unwrap();
                 let plain = frame.encode().unwrap();
                 let (raw, sent) = whole.entry(frame.kind).or_default();
                 *raw += plain.len() as u128;

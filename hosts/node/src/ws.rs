@@ -12,8 +12,12 @@ mod input;
 mod receive;
 mod reply;
 mod route;
+pub mod upgrade;
 mod write;
 
+pub use upgrade::Admitted;
+
+use input::Rx;
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use tungstenite::WebSocket;
@@ -36,8 +40,9 @@ pub struct Frame {
 /// The bounds of one connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// The most bytes one received envelope may hold decoded; a larger one is refused unparsed.
-    pub decoded: usize,
+    /// The most bytes one received envelope may hold decoded; `None` leaves reception uncapped.
+    /// When set, a larger envelope is refused unparsed.
+    pub decoded: Option<usize>,
     /// The size of a whole plain envelope from which an agreed codec wraps it to be sent, when the
     /// wrapper is smaller.
     pub threshold: usize,
@@ -45,10 +50,21 @@ pub struct Limits {
     pub chunk: NonZeroUsize,
 }
 
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            decoded: None,
+            threshold: 16 * 1024,
+            chunk: NonZeroUsize::new(64 * 1024).expect("non-zero chunk"),
+        }
+    }
+}
+
 /// The one reader and writer of an admitted WebSocket, with its connection's bounds and the
 /// decoders its peer advertised.
 pub struct Wire<S> {
     tx: Tx<S>,
+    rx: Rx,
     limits: Limits,
     peer: Vec<String>,
 }
@@ -58,6 +74,7 @@ impl<S: Read + Write> Wire<S> {
     pub fn new(socket: WebSocket<S>, limits: Limits, peer: Vec<String>) -> Self {
         Self {
             tx: Tx::new(socket),
+            rx: Rx::new(),
             limits,
             peer,
         }
@@ -104,7 +121,23 @@ mod tests {
     use std::thread;
     use std::time::Duration;
     use tungstenite::Message;
-    use tungstenite::protocol::Role;
+    use tungstenite::protocol::{Role, WebSocketConfig};
+
+    fn pair_with(limits: Limits, peer: &[&str]) -> (WebSocket<UnixStream>, Wire<UnixStream>) {
+        let (client, server) = UnixStream::pair().unwrap();
+        for end in [&client, &server] {
+            end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        }
+        let config = WebSocketConfig::default()
+            .max_frame_size(limits.decoded)
+            .max_message_size(limits.decoded);
+        let server = WebSocket::from_raw_socket(server, Role::Server, Some(config));
+        let peer = peer.iter().map(|name| name.to_string()).collect();
+        (
+            WebSocket::from_raw_socket(client, Role::Client, None),
+            Wire::new(server, limits, peer),
+        )
+    }
 
     /// Both ends of a socket pair: the client's, and the wire of this end, which reads envelopes of at most `decoded` bytes
     /// and answers in parts of `chunk`.
@@ -113,21 +146,12 @@ mod tests {
         chunk: usize,
         peer: &[&str],
     ) -> (WebSocket<UnixStream>, Wire<UnixStream>) {
-        let (client, server) = UnixStream::pair().unwrap();
-        for end in [&client, &server] {
-            end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        }
         let limits = Limits {
-            decoded,
+            decoded: Some(decoded),
             threshold: 1024,
             chunk: NonZeroUsize::new(chunk).unwrap(),
         };
-        let server = WebSocket::from_raw_socket(server, Role::Server, None);
-        let peer = peer.iter().map(|name| name.to_string()).collect();
-        (
-            WebSocket::from_raw_socket(client, Role::Client, None),
-            Wire::new(server, limits, peer),
-        )
+        pair_with(limits, peer)
     }
 
     fn frame(kind: &str, id: u64, seq: u64, last: Option<bool>, payload: &[u8]) -> Frame {
@@ -314,5 +338,89 @@ mod tests {
         let (mut client, mut wire) = pair(good.len(), 64, &[]);
         client.send(Message::binary(good)).unwrap();
         assert_eq!(wire.receive().unwrap().id, 4);
+    }
+
+    #[test]
+    fn no_decoded_limit_accepts_over_4_mib_and_never_reserves_peer_named_length() {
+        let default = Limits::default();
+        assert_eq!(default.decoded, None);
+
+        // 1. Over 4 MiB travels cleanly with no decoded bound set.
+        let large_payload = vec![0x5au8; (4 << 20) + 1024];
+        let large_bytes = written(&frame("rpc.request", 17, 0, None, &large_payload));
+        let (mut client, mut wire) = pair_with(default, &[]);
+        let reader = thread::spawn(move || wire.receive());
+        client.send(Message::binary(large_bytes)).unwrap();
+        let received = reader.join().unwrap().unwrap();
+        assert_eq!(received.id, 17);
+        assert_eq!(received.payload, large_payload);
+
+        // 2. A raw RFC 6455 binary header naming 1 PiB followed by EOF never reserves memory for
+        // the peer-named length and returns UnexpectedEof cleanly.
+        {
+            let (mut raw_client, server) = UnixStream::pair().unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let config = WebSocketConfig::default()
+                .max_frame_size(default.decoded)
+                .max_message_size(default.decoded);
+            let mut wire = Wire::new(
+                WebSocket::from_raw_socket(server, Role::Server, Some(config)),
+                default,
+                Vec::new(),
+            );
+            let mut header = [0u8; 14];
+            header[0] = 0x82; // FIN + Binary
+            header[1] = 0xff; // MASK + 64-bit length
+            header[2..10].copy_from_slice(&(1u64 << 50).to_be_bytes());
+            header[10..14].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+            raw_client.write_all(&header).unwrap();
+            drop(raw_client);
+            assert_eq!(
+                wire.receive().unwrap_err().kind(),
+                io::ErrorKind::UnexpectedEof
+            );
+        }
+
+        // 3. A 64-bit frame length with MSB set is rejected at header parse as InvalidData.
+        {
+            let (mut raw_client, server) = UnixStream::pair().unwrap();
+            server
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let config = WebSocketConfig::default()
+                .max_frame_size(default.decoded)
+                .max_message_size(default.decoded);
+            let mut wire = Wire::new(
+                WebSocket::from_raw_socket(server, Role::Server, Some(config)),
+                default,
+                Vec::new(),
+            );
+            let mut header = [0u8; 14];
+            header[0] = 0x82;
+            header[1] = 0xff;
+            header[2..10].copy_from_slice(&u64::MAX.to_be_bytes());
+            raw_client.write_all(&header).unwrap();
+            drop(raw_client);
+            assert_eq!(
+                wire.receive().unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+
+        // 4. A MessagePack header claiming 4 GiB of map entries or binary bytes does not reserve
+        // memory and is refused as InvalidData.
+        for bogus in [
+            vec![0xdf, 0xff, 0xff, 0xff, 0xff], // map32 of u32::MAX entries
+            vec![0xc6, 0xff, 0xff, 0xff, 0xff], // bin32 of u32::MAX bytes
+        ] {
+            let (mut client, mut wire) = pair_with(default, &[]);
+            client.send(Message::binary(bogus)).unwrap();
+            assert_eq!(
+                wire.receive().unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
     }
 }

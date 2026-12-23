@@ -71,8 +71,18 @@ impl<S: Socket> Wire<S> {
         // The read answers a ping or a close itself, but only as far as the socket takes it at
         // once. The rest goes out now: the peer may send nothing more until it has it.
         match self.tx.socket.flush() {
+            Ok(()) if self.rx.closing => Ok(Input::Closed),
             Ok(()) => Ok(Input::Nothing),
             Err(Error::ConnectionClosed) => Ok(Input::Closed),
+            Err(Error::Io(error))
+                if self.rx.closing
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                    ) =>
+            {
+                Ok(Input::Closed)
+            }
             Err(error) => Err(socket_error(error)),
         }
     }
@@ -271,7 +281,7 @@ mod tests {
         let (client, server) = UnixStream::pair().unwrap();
         client.set_read_timeout(Some(WAIT)).unwrap();
         let limits = Limits {
-            decoded: 1024,
+            decoded: Some(1024),
             threshold: 1024,
             chunk: NonZeroUsize::new(64).unwrap(),
         };
