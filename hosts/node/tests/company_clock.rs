@@ -586,19 +586,28 @@ const START: &[&str] = &["hook", "start"];
 const MCP: &[&str] = &["mcp"];
 const END: &[&str] = &["hook", "end"];
 
-/// The opening shows these words of the Owner whole, once each and in the order he spoke, and no others of his.
+/// The opening shows these words of the Owner whole, once each and in the order he spoke, and no others of his: first of
+/// all among his words, and again among the answers, for each of them answers the lead.
 fn shown(brief: &str, words: &[&str]) {
     let quoted = |words: &str| -> String { words.lines().map(|l| format!("\n  | {l}")).collect() };
-    let at: Vec<_> = WORDS.iter().map(|said| brief.find(&quoted(said))).collect();
-    let want: Vec<_> = WORDS.iter().map(|said| words.contains(said)).collect();
-    assert_eq!(
-        at.iter().map(Option::is_some).collect::<Vec<_>>(),
-        want,
-        "{brief}"
-    );
-    assert!(at.iter().flatten().is_sorted());
-    for said in words {
-        assert_eq!(brief.matches(&quoted(said)).count(), 1, "{brief}");
+    let (before, his) = brief
+        .split_once("Owner's words since your last turn:")
+        .unwrap_or((brief, ""));
+    let (his, answers) = his
+        .split_once("the answers to your asks and requests (")
+        .unwrap_or((his, ""));
+    for (block, words) in [(before, &[][..]), (his, words), (answers, words)] {
+        let at: Vec<_> = WORDS.iter().map(|said| block.find(&quoted(said))).collect();
+        let want: Vec<_> = WORDS.iter().map(|said| words.contains(said)).collect();
+        assert_eq!(
+            at.iter().map(Option::is_some).collect::<Vec<_>>(),
+            want,
+            "{brief}"
+        );
+        assert!(at.iter().flatten().is_sorted());
+        for said in words {
+            assert_eq!(block.matches(&quoted(said)).count(), 1, "{brief}");
+        }
     }
 }
 

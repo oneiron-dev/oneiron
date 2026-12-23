@@ -205,6 +205,10 @@ impl Unit {
     fn key(&self) -> String {
         format!("{}:{}", self.group, self.id)
     }
+    /// Whether it is one of the Owner's words, or stands for those not read: these come before all else.
+    fn owners(&self) -> bool {
+        matches!(self.group, owner_words::WORD | owner_words::REST)
+    }
     fn priority(&self, shared: bool) -> usize {
         match self.group {
             "charter" => 0,
@@ -229,6 +233,7 @@ pub(super) struct Frame {
     /// What still stands though no unit shows it, by its key: it is not gone.
     pub still: BTreeSet<String>,
     pub pending: Pending,
+    owner: owner_words::Words,
     pub reserved: BTreeSet<String>,
     pub batch: Option<stream::Batch>,
     /// Whether Code Mode is in force: a keyframe then asks if this seat may run programs.
@@ -264,6 +269,7 @@ impl Frame {
             complete,
             still: BTreeSet::new(),
             pending: Pending::default(),
+            owner: owner_words::Words::default(),
             reserved: BTreeSet::new(),
             batch: None,
             code_mode: stream::active(answers, "codemode"),
@@ -307,6 +313,19 @@ impl Frame {
         if page["turns"].is_array() && page["more"] == false && page["next_after"].is_null() {
             self.complete.insert("outside");
         }
+    }
+
+    /// The Owner's words, each a unit of its own.
+    pub fn owner(&mut self, words: owner_words::Words, room: Option<&str>) {
+        for unit in room.map(|room| words.units(room)).unwrap_or_default() {
+            self.add(unit);
+        }
+        self.owner = words;
+    }
+    /// The bytes they take, which is so much less for a text read after the frame is fitted.
+    pub fn owner_bytes(&self) -> usize {
+        let words = self.units.iter().filter(|u| u.owners());
+        words.map(|u| bytes(&u.lines)).sum()
     }
 
     pub fn answers(&mut self, answers: &[Value], room: Option<&str>) {
@@ -414,8 +433,8 @@ impl Frame {
             let brief = format!("partial: {}", unread[0].part);
             let charter = self
                 .units
-                .first()
-                .filter(|u| u.group == "charter")
+                .iter()
+                .find(|u| u.group == "charter")
                 .map_or(0, |u| view::Opening::default().bytes(&u.lines));
             if full.len() + 1 + charter <= cap {
                 prefix.push(full);
@@ -437,11 +456,17 @@ impl Frame {
         for u in &self.units {
             if u.shown {
                 lines.extend_from_slice(&u.lines);
-                parts.push(u.part.clone());
+                let mut part = u.part.clone();
+                if self.read_as_a_word(u) {
+                    part.call.clear();
+                }
+                parts.push(part);
             } else if u.recoverable() && !u.part.call.is_empty() {
                 recovery.push(u.key());
-                let call = u.part.call.trim_start_matches(READ_AGAIN);
-                calls.push(view::recovery(call));
+                if !self.read_as_a_word(u) {
+                    let call = u.part.call.trim_start_matches(READ_AGAIN);
+                    calls.push(view::recovery(call));
+                }
             }
         }
         let mut omitted = Vec::new();
@@ -450,8 +475,7 @@ impl Frame {
             let used = names.bytes(&lines);
             if names.bytes(&calls) + used <= cap {
                 lines.extend(calls);
-            } else if used + MAP_TOOL.len() + 4 > cap && self.shown().all(|u| u.group == "charter")
-            {
+            } else if used + MAP_TOOL.len() + 4 > cap && self.charter_alone() {
                 // Never evict a fitting charter for a notice that cannot fit beside it.
                 omitted = calls;
             } else {
@@ -491,6 +515,21 @@ impl Frame {
         }
     }
 
+    /// Whether an answer is one of the Owner's words too, both shown or both not: the word's call, named before it,
+    /// reads it.
+    fn read_as_a_word(&self, answer: &Unit) -> bool {
+        let same = |w: &Unit| w.shown == answer.shown && w.part.call == answer.part.call;
+        !answer.owners() && self.units.iter().any(|w| w.owners() && same(w))
+    }
+
+    /// Whether all that is shown is the charter, or nothing: the Owner's words before it take nothing from it, and
+    /// alone they give way to the notice as any other unit.
+    fn charter_alone(&self) -> bool {
+        let charter = |u: &Unit| u.group == "charter";
+        self.shown().all(|u| charter(u) || u.owners())
+            && (self.shown().any(charter) || self.shown().next().is_none())
+    }
+
     /// Reserve complete blocks. Include the diagnostic, recovery line, LF and
     /// the settled clipping map in the same byte count as the payload. `rooms`: the
     /// tokens each block of the start view may take that says a size of its own.
@@ -501,12 +540,18 @@ impl Frame {
         mode: &str,
         shared: bool,
     ) -> Output {
-        self.units.sort_by_key(|u| u.priority(shared));
+        self.units
+            .sort_by_key(|u| (!u.owners(), u.priority(shared)));
         let cap = self.policy.bytes;
         let prefix = self.prefix(unread);
         let mut names = view::Opening::default();
         let mut left = cap.saturating_sub(names.bytes(&prefix));
+        let mut owed = false;
         for u in &mut self.units {
+            // The Owner's words are read in order: none is shown after one that does not fit.
+            if owed && u.owners() {
+                continue;
+            }
             let room = u.block.and_then(|at| rooms[at].as_mut());
             // Only a unit that is shown names what it refers to: one that is cut names nothing.
             let mut named = names.clone();
@@ -526,6 +571,8 @@ impl Frame {
                     *room -= tokens(&lines);
                 }
                 names = named;
+            } else {
+                owed |= u.owners();
             }
         }
         loop {
@@ -635,7 +682,9 @@ impl Frame {
             .map(|_| view::line(view::person(text_of(whom))));
         hook.read_names(told.chain(writer.as_deref()));
         let mut output = self.fit(start_view.rooms(), &unread, mode, shared);
-        let refs: Vec<_> = self.shown().flat_map(|u| u.refs.iter().cloned()).collect();
+        let words = self.shown().filter(|u| u.group == owner_words::WORD);
+        let mut refs = self.owner.refs(words.count());
+        refs.extend(self.shown().flat_map(|u| u.refs.iter().cloned()));
         let names: Vec<_> = self.shown().filter_map(|u| u.carried.as_deref()).collect();
         let named = if names.is_empty() {
             String::new()
@@ -684,8 +733,9 @@ impl Frame {
                 }
                 output = self.render(&self.prefix(&unread), mode, shared);
             }
+            let again = owner_words::raced(&text, self.owner.read_to);
             let (posted, tries) = hook.post_after_head(room, first, |h| {
-                post_args(room, h, &Value::Null, &text, "Incomplete")
+                post_args(room, h, &Value::Null, &again, "Incomplete")
             });
             match posted {
                 Ok(p) => turn = p["output"]["turn"].as_str().map(str::to_owned),
@@ -697,7 +747,7 @@ impl Frame {
                 resumed::bind_open_mark(folder, mark, hook.place.as_deref(), room, turn, asked);
             }
         } else if room.is_none() {
-            resumed::finish_opening(hook, session, mark, room, asked, &None, None);
+            resumed::finish_opening(hook, session, mark, room, asked, &None, 0, None);
         }
         if !output.map.is_empty()
             && let Some(folder) = &hook.folder

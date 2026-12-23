@@ -99,7 +99,12 @@ fn production_bar_receipt_and_opening_use_the_same_hits() {
         .note("memory", "carried silo", "amber chandelier", &[])["note"]
         .take();
     let mine = desk.memory("carried logbook", "an amber lighthouse");
-    let turn = desk.said("the amber lighthouse again", json!([]));
+    // The seat's own: a word of the Owner's stands first in its start whatever the bar is.
+    let post = desk
+        .home
+        .post(&desk.room, "the amber lighthouse again", json!([]));
+    let turn = desk.home.by(&desk.seat, "talk.turn.post", post)["turn"].take();
+    let turn = text(&turn).to_string();
     for (bar, over) in [(1000, false), (1, true)] {
         desk.set("board.recall.push_floor", bar);
         let (shown, receipt) = desk.run("pier", "amber");

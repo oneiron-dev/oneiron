@@ -87,9 +87,13 @@ impl Gate {
                         let cx = j.context();
                         let body = f.row.body.clone();
                         let call = f.call;
+                        // Who the Owners are, told as a call on its own tells it: from this
+                        // snapshot's fold, on the Gate thread.
+                        let owners: Vec<Id> =
+                            read.folded.owners().iter().map(|owner| owner.0).collect();
                         let read_body = move |nested: &Cell<bool>| {
                             let stop = span(call, &req.verb);
-                            let result = lookup(req, body, &cx, view, nested);
+                            let result = lookup(req, body, &cx, view, nested, owners);
                             stop();
                             result
                         };
@@ -190,6 +194,7 @@ fn lookup(
     cx: &core_pack_api::ActContext,
     view: NarrowedView,
     nested: &Cell<bool>,
+    owners: Vec<Id>,
 ) -> Result<Lookup, Refusal> {
     let (output, document) = match body {
         VerbBody::Core(_) => (
@@ -197,7 +202,7 @@ fn lookup(
             Some(memory::lookup_document(cx, &view, &req.input)?),
         ),
         VerbBody::Pack(body) => {
-            let calls = Reads(view.memory(), nested);
+            let calls = Reads(view.memory(), nested, owners);
             let mut answer = body.call(&req.verb, cx, &view, &req.input, &calls)?;
             let output = std::mem::take(&mut answer.output);
             if answer != core_pack_api::Answer::default() {
@@ -242,7 +247,8 @@ fn lookup(
 
 // This port admits only Memory through this call's view. No inner act (not
 // even an inner read and its receipt), staging, import or effect on a worker.
-struct Reads<'a>(crate::memory_door::ActMemory<'a>, &'a Cell<bool>);
+// The last field is who the Owners are in the run's snapshot: plain ids, no power.
+struct Reads<'a>(crate::memory_door::ActMemory<'a>, &'a Cell<bool>, Vec<Id>);
 fn no_effect() -> Refusal {
     Refusal::new(
         crate::words::READ_WROTE,
@@ -252,6 +258,9 @@ fn no_effect() -> Refusal {
 impl CoreCalls for Reads<'_> {
     fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
         &self.0
+    }
+    fn owners(&self) -> Result<Vec<Id>, Refusal> {
+        Ok(self.2.clone())
     }
     fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
         self.1.set(true);

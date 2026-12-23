@@ -73,6 +73,12 @@ fn linked_room_answers() {
         );
         let (answers, recalled) = shown.split_once("\nrecalled:\n").unwrap();
         assert!(answers.contains(&byline(&first)), "{shown}");
+        // The Owner's words, first of all, give the answer too: its own block holds it once, the recall never.
+        let (_, block) = answers
+            .split_once("the answers to your asks and requests (")
+            .unwrap();
+        assert_eq!(block.matches("Use blue.").count(), 1, "{shown}");
+        assert_eq!(recalled.matches("Use blue.").count(), 0, "{shown}");
         assert!(
             recalled.contains(text(&ask["turn"])) && !recalled.contains(text(&first)),
             "{shown}"
@@ -111,7 +117,11 @@ fn linked_room_answers() {
         shown.contains("(carried, not signed by the Owner)"),
         "{shown}"
     );
-    assert!(!shown.contains("  | Not an answer"), "{shown}");
+    // It is a word of the Owner's to the lead, and stands among those alone.
+    let (_, answers) = shown
+        .split_once("the answers to your asks and requests (")
+        .unwrap();
+    assert!(!answers.contains("  | Not an answer"), "{shown}");
     let input = json!({"session_id": "paint", "asked": "blue", "said": "done"}).to_string();
     said(fed(&mut home.hook(&lead, room, &["end"]), input.as_bytes()));
     count(&start(), 0);

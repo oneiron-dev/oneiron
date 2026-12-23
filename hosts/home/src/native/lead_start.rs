@@ -294,6 +294,7 @@ impl Frame {
             let what = match kind {
                 "plan" | "decision" | "result" | "handover" | "project" | "charter" => "note",
                 "answer" | "outside" => "turn",
+                "word" => "word",
                 _ => continue,
             };
             expected.insert(format!("{what} {id}"));
@@ -514,7 +515,7 @@ impl<'a> Reader<'a> {
                 "charter" | "handover" | "plan" | "project" | "decision" | "result" => {
                     self.pinned(&self.note(id)?)?
                 }
-                "answer" | "outside" => {
+                "answer" | "outside" | "word" => {
                     self.turn(id)?;
                     format!("talk.read.turn {}", json!({"room":self.i.room,"turn":id}))
                 }
@@ -545,7 +546,8 @@ impl<'a> Reader<'a> {
                 names
                     .strip_suffix(')')
                     .ok_or("bad opening references")?
-                    .split(", "),
+                    .split(", ")
+                    .filter(|tag| !tag.starts_with(hook::WORDS_OWED)),
             );
         }
         if let Some(f) = frame {
@@ -578,7 +580,7 @@ impl<'a> Reader<'a> {
                 return Err("reference not fitted".into());
             }
             let source = match kind {
-                "turn" => json!(self.turn(id)?),
+                "turn" | "word" => json!(self.turn(id)?),
                 "note" => {
                     let note = self.note(id)?;
                     if frame.is_some_and(|f| f.receipt.state.contains(&format!("charter:{id}"))) {

@@ -65,6 +65,11 @@
 //!   its place how to write and run a program ([`crate::code_mode_guide`]), for one read more (`pack.list_verbs`, as
 //!   the seat). A later start neither reads nor shows it; a seat without that grant and a vault without Code Mode are
 //!   shown what they were before, byte for byte.
+//!   THE OWNER'S WORDS (row m3-opening-puts-owner-words-first): the first content of a start, after the line of what
+//!   was not read and the head of a long start: what the Owner said to the person in the start's room (the turns the
+//!   room's read names in `word_sources`), whole and oldest first, until a turn whose start showed it has ended. What
+//!   does not fit in a start a harness shows whole, beside all else in it, is named by how much it is and where it
+//!   ends, with the call that reads on, and stays owed to the next start; none, no line (`hook/owner_words.rs`).
 //!   THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests): in the start's room,
 //!   every Complete turn of another linked to the person's room ask or beginning with the
 //!   [`ANSWER_TO`] ask or request prefix that stands after the person's newest ended turn
@@ -200,6 +205,7 @@ mod live_import;
 mod marks;
 mod model_start;
 pub mod outcome;
+mod owner_words;
 mod resumed;
 mod standing;
 pub mod start_blocks;
@@ -290,6 +296,9 @@ const GIVEN: u32 = 16;
 pub const OPENED: &str = "turn started with the vault's recall";
 /// The line of the message a start opens the turn with that names the harness's session the turn is bound to.
 pub const SESSION: &str = "session: ";
+/// What an opening's first line says of the Owner's words, among the names of what the start showed: the moment from
+/// which any is still owed. It is no name of a thing to read.
+pub const WORDS_OWED: &str = "words owed from ";
 /// The fields of a hook's JSON that carry the harness's session: Claude Code's, Antigravity's, any other's.
 const SESSION_FIELDS: [&str; 3] = ["session_id", "conversationId", "session"];
 /// The line of an end that names the notes the person wrote since the turn's start.
@@ -2681,6 +2690,20 @@ struct RoomRecall {
     parts: Vec<Part>,
     recalled: Vec<String>,
     lines: Vec<String>,
+    owner: owner_words::Words,
+}
+
+/// What came into a room from another machine since the person's last start in it.
+#[derive(Default)]
+struct Arrived {
+    /// Each turn that came in, by its id.
+    turns: Vec<Value>,
+    /// Those of them that may be answers to the person.
+    answers: Vec<Value>,
+    /// Nothing tells what came in: the room is read back.
+    lost: bool,
+    /// The commit they were told up to: kept for the next start once what they hold is kept.
+    commit: Option<u64>,
 }
 
 /// Whether a start is its session's first in the room (row m3-first-start-shows-what-was-carried), as the room's page
@@ -3084,7 +3107,8 @@ fn scored_text(t: &Value) -> String {
 }
 
 /// A room's page read as headers in the shape of a page read whole: its `turn_headers` as its `turns`, each with
-/// `turn`, `row.author` (the header's `seat`), `row.at`, the answer link, `end`, messages and standing marks.
+/// `turn`, `row.author` (the header's `seat`), `row.at`, `row.follows`, the answer link, `end`, messages and standing
+/// marks.
 /// A page that gives its turns whole (a door that gives no headers) stands as it came.
 fn headed(mut page: Value) -> Value {
     if let Some(headers) = page.get("turn_headers").and_then(Value::as_array) {
@@ -3094,7 +3118,8 @@ fn headed(mut page: Value) -> Value {
                 let mut turn = json!({
                     "turn": h["turn"], "end": h["end"], "messages": h["messages"],
                     "row": {
-                        "author": h["seat"], "at": h["at"], "answers": h["answered"]["message"]
+                        "author": h["seat"], "at": h["at"], "follows": h["follows"],
+                        "answers": h["answered"]["message"]
                     },
                     "answered": h["answered"]
                 });
@@ -4060,44 +4085,28 @@ impl Hook {
     fn answers_read_back(
         &self,
         room: &str,
-        newest: &[Value],
-        mut after: Value,
+        pages: &mut owner_words::Pages,
         me: &Value,
     ) -> Result<Vec<Value>, String> {
         let folder = self.folder.as_deref();
         let former = folder.and_then(|f| read_back_of(f, room, me));
         let through = former.as_ref().map(|(through, _, _)| through);
-        let (mut ids, mut reach) = answers_until(newest, me, through);
-        while reach == Reach::Neither && !after.is_null() {
-            let args = format!(
-                "{{\"room\":{},\"after\":{after},\"rows\":{ROOM_TURNS},\"order\":\"NewestFirst\",\"limit\":0}}",
-                json!(room)
-            );
-            let page = headed(
-                self.call("talk.read.room", &args)?
-                    .get("output")
-                    .cloned()
-                    .unwrap_or(Value::Null),
-            );
-            let (more, r) = answers_until(
-                page["turns"]
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .unwrap_or_default(),
-                me,
-                through,
-            );
+        let (mut ids, mut reach, mut n) = (Vec::new(), Reach::Neither, 0);
+        let mut top = Value::Null;
+        while reach == Reach::Neither
+            && let Some(page) = pages.page(n)?
+        {
+            let turns = page["turns"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if n == 0 {
+                top = turns.first().map_or(Value::Null, |t| t["turn"].clone());
+            }
+            let (more, r) = answers_until(turns, me, through);
             ids.extend(more);
             reach = r;
-            match &page["next_after"] {
-                _ if reach != Reach::Neither => {}
-                next if !next.is_null() && *next == after => {
-                    return Err(format!(
-                        "talk.read.room gave the page before {after} again: the turns before it are not read"
-                    ));
-                }
-                next => after = next.clone(),
-            }
+            n += 1;
         }
         let ended = match (reach, former) {
             (Reach::Through, Some((_, answers, ended))) => {
@@ -4106,13 +4115,7 @@ impl Hook {
             }
             (reach, _) => reach == Reach::Ended,
         };
-        if let (Some(folder), Some(top)) = (
-            folder,
-            newest
-                .first()
-                .map(|t| t["turn"].clone())
-                .filter(|t| !t.is_null()),
-        ) {
+        if let Some(folder) = folder.filter(|_| !top.is_null()) {
             keep_read_back(folder, room, me, &top, &ids, ended);
         }
         Ok(ids)
@@ -4146,10 +4149,10 @@ impl Hook {
 
     /// The turns that came into `room` from another machine since this person's last start in it, as the host's
     /// store took them in (its feed by commit: the door's `arrived`, after the commit the key folder keeps in
-    /// [`ROOMS_ARRIVED`]), that may be answers to the person: a turn on the room's newest page `newest` only when its
-    /// header shows a possible answer; a turn not on it, by its id (it is read whole and
-    /// shown only when it is an answer addressed to the person). The commit now is kept for the next start, so each
-    /// comes in once. No commit kept (a first start, a missing or cut-short file): none, and the commit is kept. A
+    /// [`ROOMS_ARRIVED`]), with those of them that may be answers to the person: a turn on the room's newest page
+    /// `newest` only when its header shows a possible answer; a turn not on it, by its id (it is read whole and shown
+    /// only when it is an answer addressed to the person). The commit now is for [`Hook::keep_arrived`] to keep, so
+    /// each comes in once. No commit kept (a first start, a missing or cut-short file): none, and the commit now. A
     /// feed that no longer keeps what follows the kept commit (or a host that does not answer `arrived`): none, and the
     /// room's read back ([`ROOMS_READ_BACK`]) is dropped, so the room is read back once.
     /// `asked`: what the start's line of calls was answered for `arrived` ([`Hook::arrived_params`]), when it was
@@ -4162,15 +4165,15 @@ impl Hook {
         me: &Value,
         unread: &mut Vec<Unread>,
         asked: Option<Value>,
-    ) -> Vec<Value> {
+    ) -> Arrived {
         let (Some(folder), Some(file)) = (
             self.folder.as_deref(),
             self.folder.as_deref().and_then(|f| arrived_file(f, room)),
         ) else {
-            return Vec::new();
+            return Arrived::default();
         };
         if me.is_null() {
-            return Vec::new();
+            return Arrived::default();
         }
         let kept: Option<u64> = std::fs::read_to_string(&file)
             .ok()
@@ -4193,7 +4196,7 @@ impl Hook {
                             "the turns carried into the room since your last start",
                             &e,
                         ));
-                        return Vec::new();
+                        return Arrived::default();
                     }
                 };
                 door::ask(
@@ -4213,45 +4216,57 @@ impl Hook {
                         &text_of(&answer["error"]["message"]),
                     ));
                 }
-                return Vec::new();
+                return Arrived::default();
             }
             Err(e) => {
                 unread.push(Unread::of(
                     "the turns carried into the room since your last start",
                     &e.to_string(),
                 ));
-                return Vec::new();
+                return Arrived::default();
             }
         };
-        if let Some(commit) = read["commit"].as_u64() {
-            let _ = std::fs::create_dir_all(folder.join(ROOMS_ARRIVED));
-            let new = file.with_extension(format!("{}.new", std::process::id()));
-            if std::fs::write(&new, json!({"person": me, "commit": commit}).to_string()).is_ok()
-                && std::fs::rename(&new, &file).is_err()
-            {
-                let _ = std::fs::remove_file(&new);
-            }
-        }
         if read["kept"] == false {
             if let Some(file) = read_back_file(folder, room) {
                 let _ = std::fs::remove_file(file);
             }
         }
+        let commit = read["commit"].as_u64();
         if kept.is_none() {
-            return Vec::new();
+            return Arrived {
+                lost: true,
+                commit,
+                ..Arrived::default()
+            };
         }
-        read["turns"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|id| {
-                newest
-                    .iter()
-                    .find(|t| t["turn"] == **id)
-                    .is_none_or(|t| linked_answers::candidate(t, me))
-            })
-            .cloned()
-            .collect()
+        let turns = read["turns"].as_array().cloned().unwrap_or_default();
+        let may_answer = |id: &&Value| {
+            newest
+                .iter()
+                .find(|t| t["turn"] == **id)
+                .is_none_or(|t| linked_answers::candidate(t, me))
+        };
+        Arrived {
+            answers: turns.iter().filter(may_answer).cloned().collect(),
+            turns,
+            lost: read["kept"] == false,
+            commit,
+        }
+    }
+
+    /// Keeps the commit the turns that came into `room` were told up to, for this person's next start.
+    fn keep_arrived(&self, room: &str, me: &Value, commit: u64) {
+        let folder = self.folder.as_deref();
+        let Some((folder, file)) = folder.and_then(|f| Some((f, arrived_file(f, room)?))) else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(folder.join(ROOMS_ARRIVED));
+        let new = file.with_extension(format!("{}.new", std::process::id()));
+        if std::fs::write(&new, json!({"person": me, "commit": commit}).to_string()).is_ok()
+            && std::fs::rename(&new, &file).is_err()
+        {
+            let _ = std::fs::remove_file(&new);
+        }
     }
 
     /// The turns of `room` that `turns` name (their ids), each whole as `talk.read.turn` gives it, in their order: ONE
@@ -4574,9 +4589,11 @@ impl Hook {
         // their headers (link or first line), read whole with the turns above, and shown when
         // addressed to the person. Only a page that does not hold that turn of the person reads
         // on toward older turns.
+        let reads = owner_words::AtDoor { hook: self, room };
+        let mut pages = owner_words::Pages::new(&page, &reads);
         let (mut answer_ids, ended) = answers_since_ended(headers, me);
         if !ended && !page["next_after"].is_null() {
-            match self.answers_read_back(room, headers, page["next_after"].clone(), me) {
+            match self.answers_read_back(room, &mut pages, me) {
                 Ok(all) => answer_ids = all,
                 Err(e) => unread.push(Unread::of("the answers to your asks and requests", &e)),
             }
@@ -4586,7 +4603,18 @@ impl Hook {
         // than the kept read back, that came in since the last start; found by its arrival,
         // shown once.
         let arrived = self.arrived_answers(room, headers, me, &mut unread, arrived_asked);
-        answer_ids.extend(arrived);
+        answer_ids.extend(arrived.answers.iter().cloned());
+        // THE OWNER'S WORDS (row m3-opening-puts-owner-words-first): those the person has not had
+        // in a turn that ended, from the same pages; the first of them read whole with the turns
+        // below.
+        let folder = self.folder.as_deref();
+        let mut owner =
+            owner_words::Words::find(folder, room, me, &mut pages, &arrived, &mut unread);
+        let (most, size): (usize, owner_words::Size) = match &board {
+            Some(board) => (board.policy.bytes, view::Opening::bytes),
+            None => (START_WHOLE, view::Opening::chars),
+        };
+        let owner_first = owner.next(room, most, size);
         if let Some(board) = board {
             board.pending = frame::Pending::load(self, me, room, headers);
             answer_ids.extend(board.pending.ids());
@@ -4599,13 +4627,28 @@ impl Hook {
             .chain(answer_ids.iter().cloned())
             .collect();
         linked_answers::distinct(&mut ids);
-        let whole = match self.whole_turns(room, &ids) {
-            Ok(whole) => whole,
+        let mut to_read: Vec<Value> = ids.iter().chain(&owner_first).cloned().collect();
+        linked_answers::distinct(&mut to_read);
+        let mut whole = match self.whole_turns(room, &to_read) {
+            Ok(whole) => {
+                owner.take(&owner_first, &whole);
+                whole
+            }
             Err(e) => {
                 unread.push(Unread::of("the room's turns", &e));
                 Vec::new()
             }
         };
+        if let Err(e) = owner.read_on(&reads, room, most, size) {
+            unread.push(Unread::of("the Owner's words", &e));
+        }
+        owner.keep();
+        // What came in is owed or shown from here on: the next start asks for what comes after it.
+        if let Some(commit) = arrived.commit.filter(|_| !owner.again) {
+            self.keep_arrived(room, me, commit);
+        }
+        // A word is no match of the search by being read here.
+        whole.retain(|t| ids.contains(&t["turn"]));
         let answers = linked_answers::select(&answer_ids, &whole, me);
         let whole_of = |t: &Value| {
             whole
@@ -4689,6 +4732,7 @@ impl Hook {
             parts,
             recalled,
             lines,
+            owner,
         }
     }
 
@@ -5146,8 +5190,10 @@ impl Hook {
             last_turns,
             answers,
             mut unkept_lines,
+            mut owner,
             ..
         } = turns;
+        let read_to = owner.read_to;
         resumed::merge_reconciled(
             reconciled,
             room,
@@ -5159,6 +5205,7 @@ impl Hook {
         let owed_reports = self.owed_job_reports(answered.remove("gpu.report.page"));
         // The answers' block, and the turns/reports it shows among what the opening names as recalled.
         if let Some(b) = &mut board {
+            b.owner(std::mem::take(&mut owner), read_room);
             b.answers(&answers, read_room);
             if !owed_reports.is_empty() {
                 let reports = answer_block_with_reports(&[], None, &owed_reports);
@@ -5279,13 +5326,19 @@ impl Hook {
             plan_slice(&note["note"], pin, 0)
         });
         // Rebuild the same opening with what was carried, keeping the asks whole both times.
+        // THE OWNER'S WORDS (row m3-opening-puts-owner-words-first): the opening names each one the start showed before
+        // all else it recalled, for a turn that ends acknowledges those and no other. How many it shows is known once
+        // all else it shows is, so a start that has any opens its turn after it, as its session's first start does.
         let seat = current_seat();
-        let opening_text =
-            |named: &str| opening_text(total, &recalled, session, &seat, named, asked);
+        let opening_text = |named: &str, shown: usize| {
+            let refs = [owner.refs(shown), recalled.clone()].concat();
+            opening_text(total + shown, &refs, session, &seat, named, asked)
+        };
         let mut opening = match (room.filter(|_| board.is_none()), head.clone()) {
-            (Some(room), Some(head)) => Some((room, head, opening_text(""))),
+            (Some(room), Some(head)) => Some((room, head, opening_text("", 0))),
             _ => None,
         };
+        let opens_last = maybe_first || owner.any();
         let post = opening
             .as_ref()
             .map(|(room, head, text)| post_args(room, head, &Value::Null, text, "Incomplete"));
@@ -5362,7 +5415,7 @@ impl Hook {
         if can_batch
             && let (Some(b), Some(told), Some((id, at))) =
                 (&mut board, charter_told, &charter_block)
-            && b.policy.bytes >= CHARTER_SHOWN as usize * 4 + 32_768
+            && b.policy.bytes >= CHARTER_SHOWN as usize * 4 + 32_768 + b.owner_bytes()
             // One kept to a room of its own is fitted by its text, not by its reference.
             && charter.as_ref().is_some_and(|charter| !charter.sized)
             && let Some(args) = charter_args.take()
@@ -5389,7 +5442,9 @@ impl Hook {
         // actual size in that same request, not against the entire byte cap.
         if can_batch
             && charter_args.is_none()
-            && board.as_ref().is_some_and(|b| b.policy.bytes >= 16_384)
+            && board
+                .as_ref()
+                .is_some_and(|b| b.policy.bytes >= 16_384 + b.owner_bytes())
             && let Some(args) = read_args.take()
         {
             late.push(frame::Late {
@@ -5425,7 +5480,7 @@ impl Hook {
             }))
             .chain(
                 post.iter()
-                    .filter(|_| !maybe_first)
+                    .filter(|_| !opens_last)
                     .map(|a| (POST, POST, a, post_told, self.place.as_deref())),
             )
             .chain(
@@ -5834,6 +5889,7 @@ impl Hook {
         let carried_at = unkept_lines.len() + usize::from(plan.is_some());
         lines.splice(0..0, unkept_lines);
         let mut outside_lines: Vec<String> = Vec::new();
+        let mut carried_named = String::new();
         if let (true, Some(session)) = (first, session) {
             let (carried, mut named) = if maybe_first {
                 self.carried_shown(
@@ -5886,10 +5942,8 @@ impl Hook {
                 _ => {}
             }
             // THE OPENING NAMES WHAT WAS CARRIED: the opening, not posted yet, names each carried part the start shows.
-            if let (Some(named), Some((_, _, text))) =
-                (named.filter(|_| maybe_first), opening.as_mut())
-            {
-                *text = opening_text(&format!("{named}\n"));
+            if let Some(named) = named.filter(|_| maybe_first) {
+                carried_named = format!("{named}\n");
             }
         }
         // THE CODE MODE GUIDE (row code-mode-guide-at-the-start-and-in-verbs): with no Board there is no frame to tell a
@@ -5915,8 +5969,9 @@ impl Hook {
         if !unread.is_empty() {
             out.push(partial_line(&unread));
         }
+        let owner_at = out.len();
         out.extend(swap);
-        // THE CARRIED ASKS FROM OUTSIDE THE VAULT: first after that line (and the head of a long start): what a harness
+        // THE CARRIED ASKS FROM OUTSIDE THE VAULT: first after those (and the head of a long start): what a harness
         // that cuts the start at its first 2,000 characters still shows.
         out.extend(outside_lines);
         // THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests): a block of its own,
@@ -5933,15 +5988,29 @@ impl Hook {
             )));
             out.extend(lines);
         }
+        // THE OWNER'S WORDS (row m3-opening-puts-owner-words-first): first of all the start shows, as many of them as
+        // leave it whole for a harness that cuts a long one.
+        let spoken = read_room.map_or_else(Vec::new, |room| owner.said(room));
+        let shown = out.iter().chain(spoken.iter().flatten());
+        let read_by = parts.iter().flat_map(|p| [&*p.name, &*p.call]);
+        self.read_names(shown.map(String::as_str).chain(read_by));
+        let rest = view::Opening::default().chars(&out);
+        let block = read_room.and_then(|room| owner.block(room, spoken, rest));
+        let mut owner_shown = 0;
+        if let Some((block, part, shown)) = block {
+            out.splice(owner_at..owner_at, block);
+            parts.push(part);
+            owner_shown = shown;
+        }
+        if let Some((_, _, text)) = &mut opening {
+            *text = opening_text(&carried_named, owner_shown);
+        }
         // A START A HARNESS CUTS (row m3-start-cut-by-a-harness-still-whole): a long one names its length and its parts.
         // EVERY PART HAS ITS READ (row m3-cut-start-every-part-has-a-read): a head shortened to stand inside what a
         // harness shows leaves the whole map in the key folder, where the kit's own tool prints it.
         // THE MAP IS READ AT THE VAULT'S DOOR (row m3-short-start-map-read-at-the-door): the whole map is kept in the
         // vault, in the person's ONE map note at its place, and the shortened head names its read; the key folder's
         // copy stays as the quick way.
-        let shown = out.iter().map(String::as_str);
-        let read_by = parts.iter().flat_map(|p| [&*p.name, &*p.call]);
-        self.read_names(shown.chain(read_by));
         let start_shown = start_shown_from_setting(
             answered
                 .get(START_SHOWN_KEY)
@@ -5977,7 +6046,8 @@ impl Hook {
         // helper start together): the post is told again after the head as it stands then.
         // A start that may be its session's first opens its turn now, in one request of its own, its opening naming what
         // was carried and shown; the key folder then notes the room, so a later start of the session posts as before.
-        let posted_now = match (&opening, maybe_first) {
+        // So does one that has any of the Owner's words.
+        let posted_now = match (&opening, opens_last) {
             (Some((room, head, text)), true) => {
                 let args = post_args(room, head, &Value::Null, text, "Incomplete");
                 Some(
@@ -5995,7 +6065,7 @@ impl Hook {
             _ => None,
         };
         let first = posted_now.or_else(|| last_answers.remove(POST));
-        resumed::finish_opening(self, session, mark, room, asked, &opening, first);
+        resumed::finish_opening(self, session, mark, room, asked, &opening, read_to, first);
         ExitCode::SUCCESS
     }
 

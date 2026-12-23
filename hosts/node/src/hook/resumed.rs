@@ -8,8 +8,9 @@ use super::{
     UNREAD, asks_digest, close_killed_starts, close_sessionless_in, closing_text, doors_taken,
     exchange, flat, harness_of, kept_by_live, lineage, mark_closed, mark_open, mark_opened,
     newest_room_args, one_line, open_file, open_in_room, opened_of, over_ssh, own_turn,
-    pause_before, post_args, refusal_code, same_harness, server_gone, session_of, sessionless_mark,
-    standing, text_of, this_machine, turn_args, unkept, view, whole_text, words_of,
+    owner_words, pause_before, post_args, refusal_code, same_harness, server_gone, session_of,
+    sessionless_mark, standing, text_of, this_machine, turn_args, unkept, view, whole_text,
+    words_of,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -521,11 +522,13 @@ pub(super) fn finish_opening(
     room: Option<&str>,
     asked: &str,
     opening: &Option<(&str, Value, String)>,
+    read_to: u64,
     first: Option<Result<Value, String>>,
 ) {
     if let (Some((room, _, text)), Some(first)) = (opening, first) {
+        let again = owner_words::raced(text, read_to);
         let (posted, tries) = hook.post_after_head(room, first, |head| {
-            post_args(room, head, &Value::Null, text, "Incomplete")
+            post_args(room, head, &Value::Null, &again, "Incomplete")
         });
         match posted {
             Err(e) => eprintln!(
