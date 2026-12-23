@@ -523,6 +523,10 @@ fn deliver(delivery: Delivery) -> Outcome {
                 Stop::Failed(why) => why,
             };
             eprintln!("native: the turn did not end whole: {why}");
+            // Whatever ended the turn, nobody can say what its open step came to: no other end would be true of it.
+            if delivery.steps.unsettled() {
+                return Outcome::Unknown;
+            }
             let builder = Builder::of(&delivery.binding);
             let stopped =
                 || worded || builder.is_ok_and(|builder| builder.unstopped() == Some(false));
@@ -998,7 +1002,8 @@ impl Open<'_> {
         }
     }
 
-    /// Goes on with the turn: `evidence` ends it whole, none says a word in it.
+    /// Goes on with the turn: `evidence` ends it whole, none says a word in it. Words that the vault did not take park
+    /// the turn with its reason; the step of words that nobody can tell of stays open.
     fn speak(&mut self, text: &str, evidence: Option<&speech::Evidence>) -> Result<(), Stop> {
         self.proved()?;
         let (operation, end) = if evidence.is_some() {
@@ -1024,9 +1029,13 @@ impl Open<'_> {
             end,
             evidence,
         );
+        if let Some(why) = speaker.unsaid {
+            self.journal.held(&step, &within(&why, OBSERVED));
+            return Err(Stop::Failed(format!("the words were not said: {why}")));
+        }
         let receipt = speaker.posted.map(|receipt| receipt.id.0.to_hex());
         let (Some(_), Some(receipt)) = (posted, receipt) else {
-            return Err("the words did not stand in the turn".into());
+            return Err("nobody can tell whether the words stand in the turn".into());
         };
         let kept = if evidence.is_some() {
             self.journal.complete(&step, &receipt)

@@ -227,15 +227,6 @@ impl Clock {
         })
     }
 
-    /// Waits until the clock ends by itself, and not well.
-    pub fn fails(mut self) {
-        let mut child = self.0.take().expect("the clock runs");
-        let ended = wait_for("the clock's end", || {
-            child.try_wait().expect("the clock's state")
-        });
-        assert!(!ended.success(), "{ended}");
-    }
-
     /// Longer than the clock is ever idle: what it had to do is done.
     pub fn idles(&mut self) {
         let since = now_ms();

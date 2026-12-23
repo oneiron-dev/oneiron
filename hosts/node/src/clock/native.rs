@@ -244,6 +244,13 @@ impl Steps {
     pub fn fold(&self) -> Option<Fold> {
         self.asked(Ask::Fold).flatten()
     }
+
+    /// Whether nobody can say what became of this session's last step: it was begun and no end of it is kept, or the
+    /// journal does not answer.
+    pub fn unsettled(&self) -> bool {
+        self.fold()
+            .is_none_or(|steps| steps.last().is_some_and(|(_, state)| state.is_none()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,11 +374,17 @@ pub struct Delivery {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    Complete { turn: String },
+    Complete {
+        turn: String,
+    },
     Success,
     Stopped,
     Deadline,
-    Failed { code: Option<i32> },
+    Failed {
+        code: Option<i32>,
+    },
+    /// Nobody can say what became of the turn's last step: the one end the journal takes while that step is open.
+    Unknown,
 }
 
 pub struct NativeHost<'a> {
@@ -1197,6 +1210,7 @@ fn finish_native(
         Outcome::Stopped => store.finish(session, "stopped", None, None, elapsed_ms, None),
         Outcome::Deadline => store.finish(session, "deadline", None, None, elapsed_ms, None),
         Outcome::Failed { code } => store.finish(session, "failed", code, None, elapsed_ms, None),
+        Outcome::Unknown => store.finish(session, "unknown", None, None, elapsed_ms, None),
     }
 }
 
@@ -1344,11 +1358,78 @@ pub(super) fn run_within(
 
 #[cfg(test)]
 mod tests {
+    use super::super::record::{Decision, Time, create_dir};
     use super::*;
     use core_base::{Id, Purpose};
 
     fn id(tag: &str) -> Id {
         Id::of(Purpose::new("clock.native.test"), &[tag.as_bytes()])
+    }
+
+    /// A wake is won after `takes` others, and its turn is started as `session`.
+    fn started(store: &mut Store, session: &str, takes: u64) {
+        let now = || Time {
+            elapsed_ms: takes * 3_600_000,
+            wall_ms: takes * 3_600_000,
+            boot_id: "boot".into(),
+        };
+        let request = Request {
+            session: session.into(),
+            call: format!("take-{session}"),
+            lead: "lead".into(),
+            carrier: "carrier".into(),
+            due_token: "due".into(),
+            reason: "check the ledger".into(),
+            prior_takes: takes,
+            gap_s: 1,
+            per_hour: 1,
+            busy: false,
+        };
+        assert_eq!(store.admit(&request, now()).unwrap(), Decision::Admit);
+        let receipt = format!("receipt-{session}");
+        store.won(session, takes + 1, &receipt, "due").unwrap();
+        store.start(session, now()).unwrap();
+    }
+
+    /// While nobody can say what became of its last step a turn ends as unknown and as nothing else, and the next wake is
+    /// taken after it.
+    #[test]
+    fn a_turn_with_an_open_step_ends_as_unknown_alone() {
+        let root = tempfile::tempdir().unwrap();
+        create_dir(&root.path().join("vault")).unwrap();
+        let mut store = Store::open_clock(root.path(), "vault", "world", "room").unwrap();
+        started(&mut store, "one", 0);
+        let step = NativeStep {
+            vault: "vault".into(),
+            resident: "lead".into(),
+            session: "one".into(),
+            turn: Some("turn".into()),
+            order: None,
+            attempt: None,
+            ordinal: 1,
+            operation: "tool".into(),
+            tool: Some("tasks.take".into()),
+            input: [1; 32],
+            policy: [2; 32],
+            call: "native/one/1".into(),
+            after: None,
+        };
+        store.native_step(&step, None).unwrap();
+        let turn = "turn".to_string();
+        for outcome in [
+            Outcome::Complete { turn },
+            Outcome::Success,
+            Outcome::Stopped,
+            Outcome::Deadline,
+            Outcome::Failed { code: None },
+        ] {
+            let told = format!("{outcome:?}");
+            let ended = finish_native(&mut store, "one", outcome, SECOND);
+            assert!(ended.is_err(), "{told}");
+        }
+        finish_native(&mut store, "one", Outcome::Unknown, SECOND).unwrap();
+        assert_eq!(store.events().last().unwrap()["outcome"], "unknown");
+        started(&mut store, "two", 1);
     }
 
     /// A word that comes too late does not bring back a permission that ran out.

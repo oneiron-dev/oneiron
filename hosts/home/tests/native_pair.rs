@@ -1,7 +1,7 @@
 //! One turn of Oneiron's own harness, end to end, beside the same work done through the installed kit: from a due wake
 //! of a made resident, inside another lead's approved order, through the asks of its model and the steps of code mode
 //! between them, to its verified end and that lead's one return. Then what a stop, a lost clock and a lost host leave
-//! of such a turn.
+//! of such a turn, how one goes on after a check that failed, and which of its troubles its clock outlives.
 //!
 //! What runs is what is installed: `oneiron make`, `oneiron install`, `oneiron job authorize`, `oneiron hook start`,
 //! `oneiron call` and `oneiron host clock PROFILE`, against the served door. Three things stand in: the far side of the
@@ -53,6 +53,8 @@ use pack_program::{forms as program_forms, verbs as program};
 use pack_talk::forms::{End, ReadRoomArgs, RoomPage, TurnMark, TurnSeen};
 use pack_talk::verbs as talk;
 use pack_tasks::{forms as task_forms, verbs as tasks};
+use proofs_host::native::StandInDoor;
+use proofs_host::program::with;
 use proofs_outside_service::{Answer, Mode, Route, Seen, Service};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -453,6 +455,19 @@ struct Seat {
 /// How often each person's calls of each verb were applied, as the vault's receipts tell.
 type Applied = BTreeMap<(Name, Id), usize>;
 
+/// What a step of a turn meets at the door in place of its answer.
+enum Trouble {
+    /// The serving host, this process, is lost before it hears of the step.
+    HostLost(u32),
+    /// The vault refuses it.
+    Refused,
+    /// The vault does it, and the answer is lost.
+    AnswerLost,
+}
+
+/// The one step that meets trouble next, by a part of its name.
+type Next = Arc<Mutex<Option<(&'static str, Trouble)>>>;
+
 /// Three worlds of one vault: the ordering lead's, where the tasks, the routes and the orders are, the resident's own,
 /// and the attached builder's.
 struct Lab {
@@ -554,6 +569,36 @@ impl Lab {
             .unwrap();
         self.host = Some(host);
         Self::door_opens(&self.owner_door, &self.seats_door);
+    }
+
+    /// A way of its own to the seats' side of the door, for the lab and each clock from here on: what is asked of it is
+    /// asked of the vault, but for the step that is `next` to meet trouble.
+    fn led_through(&mut self, next: &Next) -> StandInDoor {
+        let (vault, next) = (self.seats_door.clone(), next.clone());
+        let way = StandInDoor::new(move |method, params| {
+            let told = |params: &Value| door::ask(&vault, method, params).unwrap_or(Value::Null);
+            let name = params["call"].as_str().unwrap_or("");
+            let step = method == "call" && name.starts_with("native/");
+            let met = locked(&next).take_if(|(of, _)| step && name.contains(*of));
+            match met {
+                None => told(params),
+                Some((_, Trouble::HostLost(host))) => {
+                    let lost = Command::new("kill")
+                        .args(["-KILL", &host.to_string()])
+                        .status();
+                    assert!(lost.unwrap().success());
+                    Value::Null
+                }
+                // Its arguments do not read: the vault's own refusal.
+                Some((_, Trouble::Refused)) => told(&with(params, json!({"args_raw": "00"}))),
+                Some((_, Trouble::AnswerLost)) => {
+                    told(params);
+                    Value::Null
+                }
+            }
+        });
+        self.seats_door = way.door.clone();
+        way
     }
 
     /// What the Owner's door tells of a call of his; one that waits on his yes gets it.
@@ -1301,6 +1346,10 @@ impl Clock {
         fs::read_to_string(&self.log).unwrap_or_default()
     }
 
+    fn is_up(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     /// Its process is lost: it puts nothing away.
     fn lose(mut self) {
         self.child.kill().unwrap();
@@ -1612,19 +1661,36 @@ impl Lab {
         Clock { child, log }
     }
 
-    /// Whether the clock of `place` stopped a turn by itself, by its own journal.
-    fn stopped(&self, place: Place) -> bool {
+    /// The journal of the clock of `place`.
+    fn journal(&self, place: Place) -> Vec<Value> {
         let clocks = self.path("home/.oneiron/clock");
         let of_vault = clocks.join(self.vault.to_hex());
         let journal = of_vault.join(place.world.to_hex()).join("events.jsonl");
         let events = fs::read_to_string(journal).unwrap_or_default();
-        let mut events = events
+        events
             .lines()
-            .filter_map(|event| serde_json::from_str::<Value>(event).ok());
-        events.any(|event| {
+            .filter_map(|event| serde_json::from_str(event).ok())
+            .collect()
+    }
+
+    /// Whether the clock of `place` stopped a turn by itself, by its own journal.
+    fn stopped(&self, place: Place) -> bool {
+        self.journal(place).iter().any(|event| {
             let stopped = |outcome: &str| outcome.starts_with("stopped");
             event["kind"] == "end" && event["outcome"].as_str().is_some_and(stopped)
         })
+    }
+
+    /// The turns the resident's clocks started, by their journal: how each ended, `null` for one that goes on.
+    fn started(&self) -> Vec<Value> {
+        let journal = self.journal(self.own);
+        let of = |kind: &'static str| journal.iter().filter(move |event| event["kind"] == kind);
+        of("start")
+            .map(|start| {
+                let end = of("end").find(|end| end["session"] == start["session"]);
+                end.map_or(Value::Null, |end| end["outcome"].clone())
+            })
+            .collect()
     }
 
     /// The seat's own note that a wake is due now, for `entry` of its profile when it has any.
@@ -1790,6 +1856,33 @@ impl Lab {
             told["result"]["answer"] == "done"
         });
         thread::sleep(CALM);
+    }
+
+    /// The turn of `run` ends as `outcome` in the journal of its clock, its unit stopped with it, having asked its model
+    /// for `phases`; and the clock is still there.
+    fn ends_as(&self, run: &mut Running, outcome: &str, phases: &[&str]) {
+        assert_eq!(self.ended(run), None, "the unit was stopped");
+        let mut end = Value::Null;
+        until("the turn's end in the journal", || {
+            assert!(run.clock.is_up(), "its clock went with it");
+            end = self.started().pop().unwrap();
+            !end.is_null()
+        });
+        assert_eq!(end, outcome);
+        assert_eq!(self.asked(run), phases);
+    }
+
+    /// The clock of `run` takes the next wake and starts its turn. Its order had its one unit, so that turn asks
+    /// nothing.
+    fn serves_on(&self, mut run: Running) {
+        let (turns, asks) = (self.started().len(), self.asked(&run));
+        self.wake(&self.builder, self.own, Some("build"));
+        until("the next wake's turn", || {
+            assert!(run.clock.is_up(), "the clock is gone");
+            self.started().len() > turns
+        });
+        assert_eq!(self.takes(&run), 2);
+        assert_eq!(self.asked(&run), asks);
     }
 
     /// Reads what `work` left, once its builder's turn is over: `before` and `turns` are what there was before it.
@@ -2213,4 +2306,73 @@ fn native_pair() {
     }
     without_the_board();
     under_the_board();
+}
+
+/// A builder whose check failed mends its edit and checks again in the same turn, and hands in the one commit that the
+/// second check is of.
+#[test]
+fn a_failed_check_is_mended_and_checked_again() {
+    let lab = Lab::new(false);
+    let beside = format!("apples are red\n{BEFORE}");
+    let wrong = json!({"op": "edit", "before": BEFORE, "after": beside});
+    locked(&lab.far.script.first).insert("edit".into(), wrong.to_string());
+    let run = lab.begin("mended");
+    lab.wake(&lab.builder, lab.own, Some("build"));
+    let phases = [
+        "claim", "plan", "edit", "check", "edit", "check", "hand_in", "end",
+    ];
+    let left = lab.finished(run, &phases);
+    assert_eq!(left.check, (Some(0), true, Some(EXPECT.into()), true));
+    assert_eq!(left.ends, [End::Complete]);
+}
+
+/// A turn ends with a step that nobody answers and with words that do not stand, and its clock does not: it says of the
+/// turn what is known of that last step, and serves the next wake.
+#[test]
+fn a_clock_outlives_a_step_that_meets_trouble() {
+    let mut lab = Lab::new(false);
+    let next = Next::default();
+    let _way = lab.led_through(&next);
+    let meets = |step, trouble| *locked(&next) = Some((step, trouble));
+
+    // The serving host is lost in the middle of the first tool's step, and opened again.
+    let host = lab.host.as_ref().unwrap().id();
+    meets("native/", Trouble::HostLost(host));
+    let mut run = lab.begin("lost-host");
+    lab.wake(&lab.builder, lab.own, Some("build"));
+    until("the host to be lost", || {
+        let host = lab.host.as_mut().unwrap();
+        host.try_wait().unwrap().is_some()
+    });
+    lab.lose_host();
+    lab.serve();
+    Lab::door_opens(&lab.owner_door, &lab.path("seats"));
+    lab.ends_as(&mut run, "unknown", &CLEAN[..1]);
+    lab.serves_on(run);
+
+    // A word on the way is refused, and one is said with nobody told so.
+    let words = [
+        ("refused-word", Trouble::Refused, "failed"),
+        ("lost-answer", Trouble::AnswerLost, "unknown"),
+    ];
+    for (name, trouble, outcome) in words {
+        let aside = json!({"op": "say", "text": ASIDE}).to_string();
+        locked(&lab.far.script.first).insert("claim".into(), aside);
+        meets("/say/", trouble);
+        let mut run = lab.begin(name);
+        lab.wake(&lab.builder, lab.own, Some("build"));
+        lab.ends_as(&mut run, outcome, &CLEAN[..1]);
+        lab.serves_on(run);
+    }
+
+    // The last words of a turn are refused. Its task is the builder's by then, so the next wake is looked at and stays.
+    meets("/close/", Trouble::Refused);
+    let mut run = lab.begin("refused-end");
+    lab.wake(&lab.builder, lab.own, Some("build"));
+    lab.ends_as(&mut run, "failed", &CLEAN);
+    lab.wake(&lab.builder, lab.own, Some("build"));
+    until("a look at the next wake", || {
+        assert!(run.clock.is_up(), "the clock is gone");
+        run.clock.said().contains("native: BeforeTake: ")
+    });
 }

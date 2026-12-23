@@ -56,13 +56,15 @@ impl Assignment {
         call(port, self.table_place, verbs::READ, &self.work_key)
     }
 
-    pub(super) fn check_request(&self) -> Result<RunArgs, Refusal> {
+    // The request names the commit it checks. The same command after a mend is another run, and told again of the
+    // same commit it is the same one: a journal that makes no step twice tells the two apart by these bytes alone.
+    pub(super) fn check_request(&self, head: &str) -> Result<RunArgs, Refusal> {
         Ok(RunArgs {
             work: self.work_key.clone(),
             worktree: self.repo()?.into(),
             command: self.done_command.clone(),
             expect: self.done_expect.clone(),
-            env: run_env(vec![]),
+            env: run_env(vec![("CHECKED_COMMIT".into(), head.into())]),
         })
     }
 

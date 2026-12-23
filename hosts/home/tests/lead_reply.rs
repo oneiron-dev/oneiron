@@ -6,7 +6,7 @@
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use host_node::hook::utc_text;
-use proofs_host::program::{now_ms, read, tagged, text};
+use proofs_host::program::{now_ms, read, tagged, text, wait_for};
 use proofs_host::seats::native_lead::{
     CHANGED, COMMITTED, LEAD_READS, LEAD_WORKS, NativeLead, OFFER, PAPER,
 };
@@ -272,8 +272,8 @@ fn a_turn_that_another_ended_is_not_ended_again() {
     stands(&mut lead, &said(&turns[0]), "Complete");
 }
 
-/// The answer to the last post is lost. Nobody then says that the turn is over, and nobody says its words again: the
-/// next clock finds them as they stand.
+/// The answer to the last post is lost. Nobody can then tell how the turn ended: its clock says so and goes on, and
+/// nobody says its words again. The next clock finds them as they stand.
 #[test]
 fn a_reply_whose_answer_is_lost_is_said_once() {
     let mut lead = NativeLead::open(&[LEAD_READS]);
@@ -291,14 +291,20 @@ fn a_reply_whose_answer_is_lost_is_said_once() {
         lead.starts_at(door, json!({}));
         lead.asked();
         lead.says(reply("They are fast."));
-        lead.clock_fails();
+        shows!(lead.ends(1), {"outcome": "unknown", "turn": null});
+        lead.rests(1);
+        lead.clock_stops();
     });
     assert_eq!((lost, lead.open_marks()), (1, 1));
-    assert!(lead.home.clock_events("end").is_empty());
 
     lead.starts(json!({}));
-    shows!(lead.ends(1), {"outcome": "unknown", "turn": null});
+    wait_for("the next clock to take the mark", || {
+        (lead.open_marks() == 0).then_some(())
+    });
     stands(&mut lead, &["They are fast."], "Complete");
+    // The step that nobody can tell of stays as it was, and so does the turn's one end.
+    assert_eq!(lead.steps().last(), Some(&("close".into(), Value::Null)));
+    assert_eq!(lead.home.clock_events("end").len(), 1);
 }
 
 /// A wake that no route can serve is not taken, and the clock says why. It is the same wake that is answered once the

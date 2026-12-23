@@ -262,8 +262,18 @@ impl NativeToolRunner {
         after: &str,
     ) -> Result<ToolOutcome, Refusal> {
         let (a, claim) = self.current(port)?;
-        let request = a.edit_request(before, after)?;
-        let seen = a.run(port, claim.holder, &a.base_commit, request)?;
+        // An edit that no check passed on is mended from where it stands; a checked one is not touched again.
+        let from = match &claim.edit {
+            None => &a.base_commit,
+            Some(edit) if edit.passing.is_none() => &edit.head,
+            Some(_) => {
+                return Err(problem(
+                    "The edit is checked: nothing is changed after that",
+                ));
+            }
+        };
+        let request = a.edit_request(from, before, after)?;
+        let seen = a.run(port, claim.holder, from, request)?;
         if !runs::passed(&seen) {
             return Err(problem(format!("Edit failed: {}", seen.reads)));
         }
@@ -285,7 +295,8 @@ impl NativeToolRunner {
             .as_mut()
             .ok_or_else(|| problem("No committed edit to check"))?;
         edit.passing = None;
-        let seen = a.run(port, claim.holder, &edit.head, a.check_request()?)?;
+        let request = a.check_request(&edit.head)?;
+        let seen = a.run(port, claim.holder, &edit.head, request)?;
         a.clean(&edit.head)?;
         let passed = runs::passed(&seen);
         let result = ToolOutcome {

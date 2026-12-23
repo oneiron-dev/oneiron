@@ -172,6 +172,8 @@ struct Builder {
     /// The verb of each step's one import, and the programs that called them.
     called: Vec<Name>,
     codes: String,
+    /// The bytes each run was asked in: all that a journal which makes no step twice knows a run by.
+    runs_asked: Vec<Vec<u8>>,
 }
 
 impl CallerPort for Builder {
@@ -195,6 +197,9 @@ impl CallerPort for Builder {
         );
         self.called.push(import.clone());
         self.codes += &call.code;
+        if *import == program::RUN {
+            self.runs_asked.push(args.clone());
+        }
         let reads = *import == program::READ;
         match self.v.call(
             Some(self.b.key),
@@ -299,6 +304,7 @@ impl Builder {
             a,
             called: vec![],
             codes: String::new(),
+            runs_asked: vec![],
         }
     }
 
@@ -503,6 +509,43 @@ fn rejects_bad_check_stale_receipt_and_unknown_fields() {
         "the check was the try before's"
     );
     assert_eq!(b.times(program::HAND_IN), 0);
+}
+
+/// An edit whose check failed is mended in the same one commit, and its next check is another run. The same check told
+/// again is the same run, and an edit that passed is not changed any more.
+#[test]
+fn a_failed_check_is_mended_in_the_one_commit() {
+    let (mut b, mut runner) = Builder::claimed(GREEN);
+    let repo = b.a.repo_dir.clone();
+    let stands = || {
+        (
+            git(&repo, &["rev-parse", "HEAD"]),
+            git(&repo, &["status", "--porcelain"]),
+        )
+    };
+    runner
+        .step(&mut b, edit("answer: change me", "no answer"))
+        .unwrap();
+    assert!(!runner.step(&mut b, ToolAction::Check).unwrap().ok);
+    let failed = stands();
+    let back = edit("no answer", "answer: change me");
+    assert!(runner.step(&mut b, back).is_err(), "it leaves no commit");
+    assert_eq!(stands(), failed);
+    let mended = runner
+        .step(&mut b, edit("no answer", "answer: mended"))
+        .unwrap()
+        .commit
+        .unwrap();
+    for _ in 0..2 {
+        assert!(runner.step(&mut b, ToolAction::Check).unwrap().ok);
+    }
+    assert!(runner.step(&mut b, edit("mended", "again")).is_err());
+    assert_eq!(stands(), (mended, String::new()));
+    assert_eq!(git(&repo, &["rev-parse", "HEAD^"]), b.a.base_commit);
+    let [_, failed, _, _, passed, again] = &b.runs_asked[..] else {
+        panic!("three edits and three checks: {}", b.runs_asked.len())
+    };
+    assert!(failed != passed && passed == again);
 }
 
 /// Code waits for the Owner's review until he lets it run, and a refusal of the Gate's comes back as it is.

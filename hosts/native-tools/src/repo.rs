@@ -4,12 +4,15 @@ use pack_program::forms::RunArgs;
 use std::fs;
 use std::process::Command;
 
+// It starts from the clean commit FROM. That is the base, or the edit it mends, which it goes into: the work stays one
+// commit on the base. Where git makes no commit of it (a mend back to the base's own text leaves none), the file goes
+// back to what it was.
 const EDIT: &str = r#"set -eu
 export GIT_LITERAL_PATHSPECS=1
 branch=$(git symbolic-ref HEAD)
 head=$(git rev-parse HEAD)
 status=$(git status --porcelain --untracked-files=all)
-test "$branch" = "refs/heads/$BRANCH" && test "$head" = "$BASE" && test -z "$status" || exit 1
+test "$branch" = "refs/heads/$BRANCH" && test "$head" = "$FROM" && test -z "$status" || exit 1
 git ls-files --error-unmatch -- "$FILE" >/dev/null
 python3 -I -c '
 import os, stat
@@ -31,7 +34,12 @@ with os.fdopen(fd, "r+b") as f:
     f.write(after + data[pos+len(before):])
     f.truncate()
 '
-git -c core.hooksPath=/dev/null -c commit.gpgSign=false -c user.name=Builder -c user.email=builder@example.invalid commit -q --only -m 'Apply assigned edit' -- "$FILE"
+mends=
+test "$FROM" = "$BASE" || mends=--amend
+git -c core.hooksPath=/dev/null -c commit.gpgSign=false -c user.name=Builder -c user.email=builder@example.invalid commit -q --only $mends -m 'Apply assigned edit' -- "$FILE" || {
+    git -c core.hooksPath=/dev/null checkout -q HEAD -- "$FILE"
+    exit 1
+}
 echo edited"#;
 
 impl Assignment {
@@ -115,7 +123,12 @@ impl Assignment {
 
     // The text travels as two whole environment values, never as script text. An
     // environment value cannot hold a NUL byte, so neither may the text.
-    pub(super) fn edit_request(&self, before: &str, after: &str) -> Result<RunArgs, Refusal> {
+    pub(super) fn edit_request(
+        &self,
+        from: &str,
+        before: &str,
+        after: &str,
+    ) -> Result<RunArgs, Refusal> {
         if before.is_empty() || before == after || before.contains('\0') || after.contains('\0') {
             return Err(problem(
                 "Expected a nonempty match, a change and no NUL byte",
@@ -129,6 +142,7 @@ impl Assignment {
             env: run_env(vec![
                 ("FILE".into(), self.writable_file.clone()),
                 ("BASE".into(), self.base_commit.clone()),
+                ("FROM".into(), from.into()),
                 ("BRANCH".into(), self.branch.clone()),
                 ("BEFORE".into(), before.into()),
                 ("AFTER".into(), after.into()),

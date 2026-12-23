@@ -282,9 +282,9 @@ impl NativeLead {
         self.clock.as_mut().expect("the clock runs")
     }
 
-    /// Waits until the clock ends by itself, and not well.
-    pub fn clock_fails(&mut self) {
-        self.clock.take().expect("the clock runs").fails();
+    /// Ends the clock as a service manager does; it must end well.
+    pub fn clock_stops(&mut self) {
+        self.clock.take().expect("the clock runs").stop();
     }
 
     /// The Owner asks the lead this in the room: his turn.
