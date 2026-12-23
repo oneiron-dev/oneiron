@@ -181,7 +181,7 @@ impl RunState {
     fn visible_to(self, core: &dyn CoreCalls) -> Self {
         match self {
             Self::EndedOnHeld { held } => Self::EndedOnHeld {
-                held: held.filter(|_| !core.called_by_a_body() && core.owner_access().is_open()),
+                held: held.filter(|_| !core.called_by_a_body() && core.grant_basis().is_granted()),
             },
             state => state,
         }
@@ -1422,6 +1422,21 @@ impl Default for CodeModeBody {
 impl CompiledBody for CodeModeBody {
     fn pin(&self) -> Pin {
         self.pin.clone()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _input: &[u8],
+        _pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        if name == &verbs::STATUS || name == &verbs::EXECUTE || name == &verbs::RESUME {
+            return Ok(PowerRequirement::optional_act_power());
+        }
+        Ok(PowerRequirement::ordinary())
     }
 
     fn call(

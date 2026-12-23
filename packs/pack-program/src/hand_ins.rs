@@ -156,6 +156,12 @@ fn is_task_slot(view: &dyn View, place: Place, work: &str, task: Id) -> bool {
 
 // `tasks.get` includes descendants of the call place. Confirm the exact place against the
 // task's entity in this reader's narrowed view, without asking for a list of tasks.
+pub(crate) fn task_place_of(view: &dyn View, task: Id) -> Option<Place> {
+    task_place(view, task)
+}
+pub(crate) fn is_task_slot_pub(view: &dyn View, place: Place, work: &str, task: Id) -> bool {
+    is_task_slot(view, place, work, task)
+}
 fn task_place(view: &dyn View, task: Id) -> Option<Place> {
     view.get(&RowKey::by_id(TABLE_ENTITY, task))
         .filter(|row| row.kind == tasks::TASK)

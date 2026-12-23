@@ -5,12 +5,12 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::{owner_open_key, powers::READ as MEMORY_READ};
+use core_pack_api::decls::grant::powers::READ as MEMORY_READ;
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl,
-    Version, Words,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset,
+    Undo, VerbDecl, Version, Words, act_power_name,
 };
 
 /// The version of this pack's declaration.
@@ -38,6 +38,7 @@ pub fn declaration() -> Declaration {
     }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![ActPowerDecl::open(verbs::AGENT_INBOX)];
     d.ports_filled = vec![ports::BOARD_SECTION];
     d.words = Words {
         purposes: purposes::ALL
@@ -134,15 +135,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .absent(AbsentEnd::Loosest, ValueType::Int)
         .at(&[PlaceKind::Vault]),
-        KeyDecl::new(
-            owner_open_key(verbs::AGENT_INBOX.as_str())
-                .expect("views.agent_inbox has an opening key"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .at(&[PlaceKind::Vault])
-        .risky(),
     ]
 }
 
@@ -170,7 +162,13 @@ fn role_presets() -> Vec<RolePreset> {
     vec![
         RolePreset {
             role: MEMBER,
-            powers: powers.to_vec(),
+            powers: powers
+                .iter()
+                .cloned()
+                .chain([
+                    act_power_name(verbs::AGENT_INBOX.as_str()).expect("views.power.agent_inbox")
+                ])
+                .collect(),
         },
         RolePreset {
             role: GUEST,

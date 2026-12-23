@@ -127,7 +127,7 @@ fn owner_key_voices() {
 
     // The opening in hand, a person removes their own clips and those of nobody under the ordinary Grant alone.
     let (mut v, person) = (proved.vault, proved.person);
-    let key = setting_key_power(&owner_open_key(verbs::REF_REMOVE.as_str()).unwrap()).unwrap();
+    let key = core_pack_api::act_power_name(verbs::REF_REMOVE.as_str()).unwrap();
     v.grant(Holder::person(person.person), None, &[key], Reach::Vault);
     for origin in [
         Origin::Captured {

@@ -20,7 +20,7 @@ pub const KEY_ROLE_TABLE: Name = Name::new("grant.role_scope");
 /// the verb's own name is a power nobody declares, and the Gate's build refuses it.
 pub fn powers() -> Vec<Name> {
     let mut out: Vec<Name> = Vec::new();
-    for p in powers::CORE.iter().chain(powers::OF_VERBS) {
+    for p in powers::CORE.iter().chain(powers::OF_VERBS).chain(powers::CORE_ACT_POWERS) {
         if !out.contains(p) {
             out.push(p.clone());
         }
@@ -87,7 +87,7 @@ impl RoleTable {
     pub fn strip_act_powers(&mut self) {
         for (role, powers) in &mut self.roles {
             if *role != roles::OWNER {
-                powers.retain(|p| crate::act_power::verb_of_act_power(p).is_none());
+                powers.retain(|p| !core_decls::grant::is_act_power_name(p));
             }
         }
     }
@@ -158,10 +158,11 @@ pub fn default_role_table() -> Value {
         row.extend(own.iter().cloned());
         row
     };
-    let admin: Vec<Name> = with_own(vec![
+    let mut admin: Vec<Name> = with_own(vec![
         READ, WORK, ARCHIVE, DELETE_OWN, DELETE, SHARE_OWN, SEND_AS_IDENTITY, INVITE, REMOVE, ASSIGN_ROLE, GIVE, TAKE_BACK,
         START_PROJECT,
     ]);
+    admin.extend(CORE_ACT_POWERS.iter().cloned());
     let mut deputy = admin.clone();
     deputy.extend([ERASE, SPEND_ABOVE_CAP, BILLING, SIGN_AS_VAULT, VAULT_DELETE, VAULT_ERASE, SECRET_ERASE, WRITE_OFF, MOVE_ISSUER]);
     let rows: Vec<(Name, Vec<Name>)> = vec![
@@ -191,6 +192,51 @@ pub fn with_presets(value: Value, presets: &BTreeMap<Name, BTreeSet<Name>>) -> V
         Ok(table) => table.with_presets(presets).to_value(),
         Err(_) => value,
     }
+}
+
+/// Fast single-pass in-place equivalent of `with_presets` + `strip_act_powers` for ordinary role
+/// judgement: strips any privileged `<first>.power.<rest>` act powers from non-Owner rows and
+/// appends pre-filtered `ordinary_presets` directly on the `Value::Map`, avoiding redundant
+/// `RoleTable::read`/`to_value` round-trips on hot read paths.
+pub fn with_presets_ordinary(
+    mut value: Value,
+    ordinary_presets: &BTreeMap<Name, BTreeSet<Name>>,
+) -> Value {
+    let Value::Map(ref mut map) = value else {
+        return value;
+    };
+    let owner = roles::OWNER;
+    for (role, row) in map.iter_mut() {
+        let Value::List(items) = row else {
+            continue;
+        };
+        if role != owner.as_str() {
+            items.retain(|v| {
+                !matches!(v, Value::Name(n) if core_decls::grant::is_act_power_name(n))
+            });
+        }
+        let extra = ordinary_presets
+            .iter()
+            .find(|(r, _)| r.as_str() == role.as_str())
+            .map(|(_, ps)| ps);
+        if let Some(extra) = extra {
+            let mut seen: std::collections::HashSet<&str> = items
+                .iter()
+                .filter_map(|v| match v {
+                    Value::Name(n) => Some(n.as_str()),
+                    _ => None,
+                })
+                .collect();
+            let mut to_add: Vec<Value> = Vec::new();
+            for p in extra {
+                if seen.insert(p.as_str()) {
+                    to_add.push(Value::Name(p.clone()));
+                }
+            }
+            items.extend(to_add);
+        }
+    }
+    value
 }
 
 /// A mismatch between the role table and the verb table (card T15), found when the build is put

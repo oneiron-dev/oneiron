@@ -294,7 +294,7 @@ fn owner_access(
     let records: Vec<core_rows::memory::OwnerAccess> =
         core_memory::owner_access_of(view, row.as_ref())
             .into_iter()
-            .filter(|record| holds(&record.row) || facts.owner_access().is_open())
+            .filter(|record| holds(&record.row) || facts.grant_basis().is_granted())
             .collect();
     Ok(read_answer(&records))
 }

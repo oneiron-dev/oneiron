@@ -420,18 +420,25 @@ pub(crate) mod testing {
                 parent_fields: &[],
                 called_by: None,
                 children_in_vault: &|_, _| Vec::new(),
-                owner_access_of: &|| core_decls::grant::OwnerAccess::Closed,
+                grant_basis: core_decls::grant::GrantBasis::None,
             }
         }
 
-        pub(crate) fn owner_access(&self, actor: &Holder) -> core_decls::grant::OwnerAccess {
-            if actor
-                .as_person()
-                .is_some_and(|p| core_grant::is_owner(p, &self.folded.grant, &self.folded.people))
+        pub(crate) fn grant_basis(&self, actor: &Holder) -> core_decls::grant::GrantBasis {
+            if let Some(p) = actor.as_person()
+                && core_grant::is_owner(p, &self.folded.grant, &self.folded.people)
             {
-                core_decls::grant::OwnerAccess::Direct
+                let grant = self
+                    .folded
+                    .grant
+                    .standing_of(actor)
+                    .into_iter()
+                    .find(|g| core_grant::judge::is_owner_grant(g))
+                    .map(|g| g.id)
+                    .unwrap_or_else(|| core_decls::grant::GrantId::of(&[b"bench-owner"]));
+                core_decls::grant::GrantBasis::Owner { grant }
             } else {
-                core_decls::grant::OwnerAccess::Closed
+                core_decls::grant::GrantBasis::None
             }
         }
 
@@ -443,10 +450,8 @@ pub(crate) mod testing {
         pub(crate) fn reaches_raw(&self, verb: &Name, actor: Holder, place: Place, args: Vec<u8>) -> Vec<Name> {
             let v = super::verbs().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of part A");
             let (frame, cx) = self.framed(&v, actor, place, args);
-            let access = self.owner_access(&actor);
-            let owner_access_of = move || access;
             let facts = CoreFacts {
-                owner_access_of: &owner_access_of,
+                grant_basis: self.grant_basis(&actor),
                 ..self.facts()
             };
             crate::core_body::reaches(verb, &cx, &self.store.snapshot(), &frame, &facts)
@@ -462,10 +467,8 @@ pub(crate) mod testing {
             self.n += 1;
             let v = crate::core_body::all().into_iter().find(|v| &v.decl.name == verb).expect("the verb is one of the core's");
             let (frame, cx) = self.framed(&v, actor, place, args);
-            let access = self.owner_access(&actor);
-            let owner_access_of = move || access;
             let facts = CoreFacts {
-                owner_access_of: &owner_access_of,
+                grant_basis: self.grant_basis(&actor),
                 ..self.facts()
             };
             let out = (v.run)(&cx, &self.store.snapshot(), &frame, &facts)?;
@@ -545,7 +548,7 @@ mod tests {
     fn bench_gives_direct_owner_access_only_to_owners() {
         use super::scope::{ContactSights, GIVE_CONTACT_SCOPE, MAKE_ROOM, Nothing};
         use super::testing::{Bench, id, output, world};
-        use core_decls::grant::{Holder, OwnerAccess};
+        use core_decls::grant::{GrantBasis, Holder};
         use core_pack_api::roster::{READ_ROSTER, ScopeRoster, ScopeRosterQuery};
         use core_people::PersonKind;
         use core_rows::scope::Window;
@@ -557,11 +560,11 @@ mod tests {
         let pack = Holder::pack(id("a pack"));
         let machine = Holder::machine(id("a machine"));
 
-        assert_eq!(b.facts().owner_access(), OwnerAccess::Closed);
-        assert_eq!(b.owner_access(&owner), OwnerAccess::Direct);
-        assert_eq!(b.owner_access(&member), OwnerAccess::Closed);
-        assert_eq!(b.owner_access(&pack), OwnerAccess::Closed);
-        assert_eq!(b.owner_access(&machine), OwnerAccess::Closed);
+        assert_eq!(b.facts().grant_basis(), &GrantBasis::None);
+        assert!(b.grant_basis(&owner).is_direct_owner());
+        assert_eq!(b.grant_basis(&member), GrantBasis::None);
+        assert_eq!(b.grant_basis(&pack), GrantBasis::None);
+        assert_eq!(b.grant_basis(&machine), GrantBasis::None);
 
         let room: core_base::fingerprint::Id = output(
             &b.call(&MAKE_ROOM, member, world(), &Nothing)

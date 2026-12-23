@@ -4,10 +4,13 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, kinds, others, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
-use core_pack_api::decls::grant::owner_open_key;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::grant::roles::ADMIN;
+use core_pack_api::decls::setting::Loss;
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version,
+    Words, act_power_name,
+};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 2, 0);
@@ -37,34 +40,33 @@ pub fn declaration() -> Declaration {
     }];
     d.verbs = declared_verbs();
     // Only the nine live Owner branches can open. Grant's pact acts have no key here.
-    d.keys = [
-        verbs::READ,
-        verbs::OFFER_MAKE,
-        verbs::OFFER_WITHDRAW,
-        verbs::INVITE_MAKE,
-        verbs::INVITE_REVOKE,
-        verbs::INVITE_REDEEM,
-        verbs::LINK_PUT,
-        verbs::LINK_CONFIRM,
-        verbs::LINK_REMOVE,
-    ]
-    .into_iter()
-    .map(|verb| {
-        KeyDecl::new(
-            owner_open_key(verb.as_str()).expect("a federation verb has a pack and a name"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .at(&[PlaceKind::Vault])
-        .risky()
-    })
-    .collect();
+    d.act_powers = vec![
+        ActPowerDecl::open(verbs::READ),
+        ActPowerDecl::open(verbs::OFFER_WITHDRAW),
+        ActPowerDecl::open(verbs::INVITE_REVOKE),
+        ActPowerDecl::open(verbs::LINK_REMOVE),
+        ActPowerDecl::shut(verbs::OFFER_MAKE, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::INVITE_MAKE, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::INVITE_REDEEM, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::LINK_PUT, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::LINK_CONFIRM, Loss::SecretLeaving),
+    ];
     d.words = Words {
         purposes: Vec::new(),
         receipt_words: Vec::new(),
         error_words: words::ALL.to_vec(),
-        role_presets: Vec::new(),
+        role_presets: vec![RolePreset {
+            role: ADMIN,
+            powers: [
+                verbs::READ,
+                verbs::OFFER_WITHDRAW,
+                verbs::INVITE_REVOKE,
+                verbs::LINK_REMOVE,
+            ]
+            .into_iter()
+            .map(|v| act_power_name(v.as_str()).expect("fed act power"))
+            .collect(),
+        }],
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d

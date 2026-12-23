@@ -1,7 +1,7 @@
 //! The compiled body of the e-sign pack: the request's rows, the ceremony of a person of the vault and the seal
 //! work through the port. The state of a request is read from its events, every time: the request's own row holds
 //! ids, states and moments for a list and for those who hear it, and decides nothing.
-use crate::declaration::{REMIND_STEPS_DAYS, SEAL_RETRY_MS, declaration, owner_open_reseal_key};
+use crate::declaration::{REMIND_STEPS_DAYS, SEAL_RETRY_MS, declaration};
 use crate::event_chain::{check_event_chain, common_part, fold_event_rows, forked, next_event_row};
 use crate::forms::*;
 use crate::request_fold::EsignState;
@@ -14,7 +14,7 @@ use crate::{PACK, keys, kinds, port, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::powers::{DELETE, DELETE_OWN};
-use core_pack_api::decls::grant::{HolderKind, OwnerAccess, owner_open_setting_basis};
+use core_pack_api::decls::grant::{GrantBasis, HolderKind};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{
     NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key,
@@ -127,38 +127,43 @@ fn owners_direct_act() -> Refusal {
     )
 }
 
-/// Authorizing Owner for a direct `esign.reseal` call: the calling Owner on `Direct`, the granting
-/// Owner on `Named`, or the Owner who signed `esign.owner_open.reseal = true` on `SettingOpen`.
-/// Never labels a non-Owner caller as the authorizing Owner; refuses nested or closed calls before load.
-fn reseal_authority_owner(cx: &ActContext, core: &dyn CoreCalls) -> Result<Id, Refusal> {
+/// Actual authority recorded on a direct `esign.reseal` event: carries the actor and exact Grant
+/// basis (Owner, Role, Explicit, LegacyOpening, or Once spend), never fabricating a fake Owner.
+fn reseal_authority_record(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+) -> Result<(String, String), Refusal> {
     if core.called_by_a_body() {
         return Err(owners_direct_act());
     }
-    match core.owner_access() {
-        OwnerAccess::Direct => Ok(cx.actor.id),
-        OwnerAccess::Named { giver, .. } => Ok(giver.0),
-        OwnerAccess::SettingOpen => Ok(setting_reseal_owner(core)),
-        OwnerAccess::Closed => Err(owners_direct_act()),
+    match core.grant_basis() {
+        GrantBasis::Owner { .. } => Ok((cx.actor.id.to_hex(), format!("act:{}", cx.act.to_hex()))),
+        GrantBasis::Role {
+            role,
+            membership_grant,
+            ..
+        } => Ok((
+            cx.actor.id.to_hex(),
+            format!(
+                "role:{role}:grant:{}:act:{}",
+                membership_grant.0.to_hex(),
+                cx.act.to_hex()
+            ),
+        )),
+        GrantBasis::Explicit { grant, giver } => Ok((
+            giver.map_or(cx.actor.id, |g| g.0).to_hex(),
+            format!("grant:{}:act:{}", grant.0.to_hex(), cx.act.to_hex()),
+        )),
+        GrantBasis::LegacyOpening { grant, giver } => Ok((
+            giver.map_or(cx.actor.id, |g| g.0).to_hex(),
+            format!("legacy_grant:{}:act:{}", grant.0.to_hex(), cx.act.to_hex()),
+        )),
+        GrantBasis::Once { ask } => Ok((
+            cx.actor.id.to_hex(),
+            format!("once:{}:act:{}", ask.to_hex(), cx.act.to_hex()),
+        )),
+        GrantBasis::None => Err(owners_direct_act()),
     }
-}
-
-fn setting_reseal_owner(core: &dyn CoreCalls) -> Id {
-    let key = owner_open_reseal_key();
-    core.setting_origin(&key)
-        .ok()
-        .and_then(|origin| {
-            origin
-                .acts
-                .iter()
-                .filter_map(|act| act.who.person_id())
-                .min()
-        })
-        .or_else(|| {
-            core.owners()
-                .ok()
-                .and_then(|owners| owners.into_iter().min())
-        })
-        .unwrap_or_else(|| owner_open_setting_basis(&key))
 }
 
 fn not_a_direct_act() -> Refusal {
@@ -1324,16 +1329,12 @@ impl EsignBody {
         core: &dyn CoreCalls,
         args: RequestRef,
     ) -> Result<Answer, Refusal> {
-        // Direct call with Gate Owner access (Owner direct, named Owner Grant, or settled risky Setting).
-        let owner = reseal_authority_owner(cx, core)?;
+        let (owner, authority) = reseal_authority_record(cx, core)?;
         let mut request = Loaded::read(cx, view, core, args.request)?;
         if request.state.reseal_pending {
             return Err(refusal(words::REQUEST_INVALID, "reseal already pending"));
         }
-        let asked = EsignEvent::ResealRequested {
-            owner: owner.to_hex(),
-            authority: format!("act:{}", cx.act.to_hex()),
-        };
+        let asked = EsignEvent::ResealRequested { owner, authority };
         let event = request.events.len() as u64;
         let batch = request.append(cx, view, core, self.event_kind(), asked, Batch::new())?;
         let id = request.id;
@@ -2138,6 +2139,28 @@ impl EsignBody {
 impl CompiledBody for EsignBody {
     fn pin(&self) -> Pin {
         self.pin.clone()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        _view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        if name != &verbs::RESEAL {
+            return Ok(core_pack_api::PowerRequirement::ordinary());
+        }
+        if pick.called_by_a_body() {
+            return Err(owners_direct_act());
+        }
+        let Some(verb) = self.declaration.verbs.iter().find(|v| &v.name == name) else {
+            return Err(refusal(words::NO_SUCH_ENTRY, "unknown esign verb"));
+        };
+        let frame = read_input(verb, &cx.place, input)?;
+        let _: RequestRef = decode(&frame.args, "the request reference")?;
+        Ok(core_pack_api::PowerRequirement::act_power())
     }
 
     fn call(

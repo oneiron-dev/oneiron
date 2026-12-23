@@ -125,6 +125,7 @@ fn opening_signal_readmit() {
             role: roles::MEMBER,
         });
         lab.is_refused_before_it_waits(&LET_BACK_IN, &MAKE_OWNER, vault_place(), &calls);
+        lab.give_role(mina.holder(), core_decls::grant::roles::MEMBER);
         lab.open_to_all(&LET_BACK_IN, true);
         done(lab.call(&mina, LET_BACK_IN, &calls[0]));
         let lab = lab.reopen();

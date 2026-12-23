@@ -8,7 +8,6 @@ use crate::{
 };
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::grant::powers::INVITE;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
@@ -16,8 +15,8 @@ use core_pack_api::layout::DocumentLayout;
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Declaration, DefinitionDecl, EffectDecl, FileDecl, RolePreset, ShownTo, Undo,
-    VerbDecl, VerbMark, Version, Words,
+    ActPowerDecl, BodyForm, Declaration, DefinitionDecl, EffectDecl, FileDecl, RolePreset, ShownTo,
+    Undo, VerbDecl, VerbMark, Version, Words, act_power_name,
 };
 use std::collections::BTreeMap;
 
@@ -42,6 +41,7 @@ pub fn declaration() -> Declaration {
     }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![ActPowerDecl::open(verbs::SAVE)];
     d.words = Words {
         purposes: purposes::ALL.to_vec(),
         receipt_words: receipt_words::ALL.to_vec(),
@@ -228,24 +228,29 @@ fn declared_keys() -> Vec<KeyDecl> {
         CompareRule::NotComparable,
     )
     .risky();
-    let keep_on = KeyDecl::new(
-        owner_open_key(verbs::SAVE.as_str()).expect("agentdef.save has an opening key"),
-        Value::Bool(false),
-        Value::Bool(false),
-        CompareRule::FalseIsStricter,
-    )
-    .risky();
-    vec![default_seat, skill_limits, keep_on]
+    vec![default_seat, skill_limits]
 }
 
 /// Owner holds every power by his own proof (`agentdef.enable` included). Admin: save, read, seat_of and admit. Member
 /// and an agent's Grant (the delegate's row): save, read and seat_of.
 fn role_presets() -> Vec<RolePreset> {
-    let save_and_read = vec![powers::SAVE, powers::READ, powers::SEAT_OF];
+    let save_power = act_power_name(verbs::SAVE.as_str()).expect("agentdef.power.save");
+    let save_and_read = vec![
+        powers::SAVE,
+        save_power.clone(),
+        powers::READ,
+        powers::SEAT_OF,
+    ];
     vec![
         RolePreset {
             role: ADMIN,
-            powers: vec![powers::SAVE, powers::READ, powers::SEAT_OF, powers::ADMIT],
+            powers: vec![
+                powers::SAVE,
+                save_power,
+                powers::READ,
+                powers::SEAT_OF,
+                powers::ADMIT,
+            ],
         },
         RolePreset {
             role: MEMBER,

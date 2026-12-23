@@ -112,6 +112,41 @@ impl CompiledBody for MeetingsBody {
         self.declaration.pin()
     }
 
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        _view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        if name != &verbs::OUTCOME_ANSWER && name != &verbs::OPT_IN_SET {
+            return Ok(PowerRequirement::ordinary());
+        }
+        if name == &verbs::OUTCOME_ANSWER {
+            let _: crate::forms::OutcomeAnswer = self.args(name, cx, input)?;
+        } else {
+            let _: crate::forms::OptIn = self.args(name, cx, input)?;
+        }
+        if !matches!(
+            pick.writer().map(|w| w.class),
+            Some(WriterClass::Human | WriterClass::Agent)
+        ) {
+            return Err(Refusal::new(
+                words::NOT_A_PERSON,
+                "only a person answers for a meeting or opts it in",
+            ));
+        }
+        if pick.called_by_a_body() {
+            return Err(Refusal::new(
+                words::NOT_THE_OWNER,
+                "answering for a meeting or opting it in requires a direct call with meeting authority",
+            ));
+        }
+        Ok(PowerRequirement::act_power())
+    }
+
     fn call(
         &self,
         name: &Name,
@@ -182,16 +217,19 @@ fn derived_source(written: &WriteContext) -> Source {
 /// or settled `owner_open` Setting `true`): Memory's proved writer is human, no other pack's body
 /// made the call, and the Gate's `owner_access()` decision is open.
 fn owner_in_person(core: &dyn CoreCalls) -> Result<(), Refusal> {
-    if core.memory().writer().map(|w| w.class) != Some(WriterClass::Human) {
+    if !matches!(
+        core.memory().writer().map(|w| w.class),
+        Some(WriterClass::Human | WriterClass::Agent)
+    ) {
         return Err(Refusal::new(
             words::NOT_A_PERSON,
-            "only a person answers; an agent records evidence with meetings.outcome.record",
+            "only a person answers for a meeting or opts it in",
         ));
     }
-    if core.called_by_a_body() || !core.owner_access().is_open() {
+    if core.called_by_a_body() || !core.grant_basis().is_granted() {
         return Err(Refusal::new(
             words::NOT_THE_OWNER,
-            "only an Owner, in an act of his own, answers for a meeting or opts it in",
+            "answering for a meeting or opting it in requires a direct call with meeting authority",
         ));
     }
     Ok(())
@@ -310,7 +348,7 @@ fn owner_authorized_hand(
     owners: &[Id],
 ) -> bool {
     owners_hand(claim, owners)
-        || (claim.writer.class == WriterClass::Human
+        || (matches!(claim.writer.class, WriterClass::Human | WriterClass::Agent)
             && core.version_made_by_owner_access(view, &row.key, row.row.version()))
 }
 

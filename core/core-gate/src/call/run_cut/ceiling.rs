@@ -17,7 +17,7 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::mode::{Mode, ModeRow, ModeRows, shipped_role_defaults};
 use core_checkin::{GuardedEffect, guards_off_in};
-use core_decls::grant::{Holder, OwnerAccess, owner_open_key};
+use core_decls::grant::Holder;
 use core_decls::setting::Value;
 use core_gate_read::carry::RUN_NARROWED_WHY;
 use core_gate_read::carry::words::RUN_NARROWED;
@@ -318,18 +318,6 @@ impl LaunchCeiling {
                     return Err(narrowed());
                 }
             }
-        }
-        Ok(())
-    }
-
-    /// Checks that any `OwnerAccess::SettingOpen` used by the act was already open at launch.
-    pub(crate) fn admit_owner_open(
-        &self,
-        verb: &Name,
-        used: Option<OwnerAccess>,
-    ) -> Result<(), Refusal> {
-        if used == Some(OwnerAccess::SettingOpen) && !self.owner_open_allowed.contains(verb) {
-            return Err(narrowed());
         }
         Ok(())
     }
@@ -958,24 +946,9 @@ fn place_of_setting_place(read: &ReadState, sp: SettingPlace) -> Option<Place> {
     }
 }
 
-fn freeze_owner_open(read: &ReadState) -> BTreeSet<Name> {
-    let mut open = BTreeSet::new();
-    let at = ReadAt::vault();
-    for row in read.verbs.iter() {
-        let verb = &row.entry.decl.name;
-        let Some(key) = owner_open_key(verb.as_str()) else {
-            continue;
-        };
-        if read.tables.keys.get(&key).is_none() {
-            continue;
-        }
-        if value_in_force(&read.snapshot, &read.tables.keys, &key, &at)
-            .is_ok_and(|f| f.value == Value::Bool(true))
-        {
-            open.insert(verb.clone());
-        }
-    }
-    open
+fn freeze_owner_open(_read: &ReadState) -> BTreeSet<Name> {
+    // Live `owner_open` Setting keys are retired; field kept empty for old LaunchCeiling row decoding.
+    BTreeSet::new()
 }
 
 fn freeze_guard_switches(

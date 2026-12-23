@@ -13,7 +13,7 @@ use crate::pact_terms::{carries_key_record, shows_nothing};
 use crate::{verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::grant::OwnerAccess;
+use core_pack_api::decls::grant::GrantBasis;
 use core_pack_api::rows::memory::{EntityBody, EntityId, SourcesOf, TABLE_ENTITY, WriteContext};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
@@ -53,6 +53,27 @@ pub(crate) struct Act<'a> {
 impl CompiledBody for FedBody {
     fn pin(&self) -> Pin {
         self.declaration.pin()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        _view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        if pick.called_by_a_body() {
+            return Err(owner_only());
+        }
+        let Some(verb) = self.declaration.verbs.iter().find(|v| &v.name == name) else {
+            return Err(Refusal::new(words::UNREADABLE, "unknown federation verb"));
+        };
+        let _ = read_input(verb, &cx.place, input)?;
+        if !self.reads_input(name, input) {
+            return Err(unreadable("federation arguments"));
+        }
+        Ok(core_pack_api::PowerRequirement::act_power())
     }
 
     fn call(
@@ -147,7 +168,7 @@ fn reads(verb: &Name, args: &[u8]) -> bool {
 /// the Gate offers none to a pack yet. The pack signs nothing and keeps no state of a pact, so there is nothing
 /// it could write in their place: the Owner is told so, and anyone else is told it is the Owner's.
 fn closed(act: &Act, input: Result<(), Refusal>) -> Result<Answer, Refusal> {
-    if access(act) != OwnerAccess::Direct {
+    if !access(act).is_direct_owner() {
         return Err(owner_only());
     }
     input?;
@@ -188,15 +209,15 @@ fn guests(act: &Act) -> Vec<GuestActorSeen> {
 
 /// Only the caller can exercise the Gate's decision for this verb. A nested pack
 /// would supply its own arguments, even when acting inside an Owner's call.
-fn access(act: &Act) -> OwnerAccess {
+fn access(act: &Act) -> GrantBasis {
     if act.core.called_by_a_body() {
-        return OwnerAccess::Closed;
+        return GrantBasis::None;
     }
-    act.core.owner_access()
+    act.core.grant_basis()
 }
 
 fn require_access(act: &Act) -> Result<(), Refusal> {
-    if access(act).is_open() {
+    if access(act).is_granted() {
         return Ok(());
     }
     Err(owner_only())

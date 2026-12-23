@@ -401,7 +401,7 @@ fn let_back_in_opened(
     if act.body.kind != people_acts::KIND_PERSON_LET_BACK_IN {
         return (false, None);
     }
-    if signer_act_power_opened_at(s, view, cx, act, &VERB_LET_BACK_IN, &Reach::Vault).is_open() {
+    if signer_act_power_opened_at(s, view, cx, act, &VERB_LET_BACK_IN, &Reach::Vault).is_granted() {
         return (true, None);
     }
     let Some(let_back) = act.read::<people_acts::LetBackIn>() else {

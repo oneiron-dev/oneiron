@@ -59,8 +59,7 @@ fn lift(v: &mut Vault, server: Id, name: &str) -> AdmitFlaggedArgs {
 }
 
 fn open_all(v: &mut Vault, person: LetIn) {
-    let keys =
-        OPENED.map(|verb| setting_key_power(&owner_open_key(verb.as_str()).unwrap()).unwrap());
+    let keys = OPENED.map(|verb| core_pack_api::act_power_name(verb.as_str()).unwrap());
     v.grant(Holder::person(person.person), None, &keys, Reach::Vault);
 }
 
@@ -328,21 +327,49 @@ fn opening_signal_tools() {
     });
     let cases: Vec<(Name, ActInput, Name)> = lifts.into_iter().chain(attests).collect();
     for (verb, frame, _) in &cases {
-        let refusal = refused(v.call(Some(person.key), verb.clone(), frame.clone(), home()));
-        let key = owner_open_key(verb.as_str()).unwrap();
-        assert_eq!(refusal.word, core_gate::words::OPENING_REQUIRED);
+        let core_gate::CallAnswer::Held { held, .. } =
+            v.call(Some(person.key), verb.clone(), frame.clone(), home())
+        else {
+            panic!("expected Held for {verb} without act power");
+        };
+        let snap = v.host().gate().store.snapshot();
+        let (row, _) = core_gate::call::read_held(&snap, &held).unwrap();
+        let ask = v
+            .open_asks()
+            .into_iter()
+            .find(|a| a.ask == row.ask)
+            .expect("open ask for held tool call");
         assert_eq!(
-            refusal.why,
-            format!("An Owner opening is required for {key}.")
+            ask.opening.as_ref().map(|o| &o.key),
+            Some(&core_pack_api::act_power_name(verb.as_str()).unwrap())
         );
+        v.deny_power_ask(row.ask);
+        v.tick_after(86_400_001);
+        v.ticks(4);
     }
     let hidden = ToolRef {
         server: there.server,
         tool: LIST.0.into(),
     };
-    let refusal = refused(v.call_as(&person.key, verbs::DESCRIBE, &hidden, home()));
-    assert_eq!(refusal.word, words::NOT_ADMITTED);
-    assert!(!refusal.why.contains("instruction"), "{refusal}");
+    let core_gate::CallAnswer::Held { held, .. } =
+        v.call_as(&person.key, verbs::DESCRIBE, &hidden, home())
+    else {
+        panic!("expected Held for withheld tools.describe without act power");
+    };
+    let snap = v.host().gate().store.snapshot();
+    let (row, _) = core_gate::call::read_held(&snap, &held).unwrap();
+    let ask = v
+        .open_asks()
+        .into_iter()
+        .find(|a| a.ask == row.ask)
+        .expect("open ask for withheld describe");
+    assert_eq!(
+        ask.opening.as_ref().map(|o| &o.key),
+        Some(&core_pack_api::act_power_name(verbs::DESCRIBE.as_str()).unwrap())
+    );
+    v.deny_power_ask(row.ask);
+    v.tick_after(86_400_001);
+    v.ticks(4);
     open_all(&mut v, person);
     for (verb, frame, word) in cases {
         let refusal = refused(v.call(Some(person.key), verb, frame, home()));

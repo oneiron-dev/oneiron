@@ -355,15 +355,15 @@ impl CompiledBody for Tap {
         Ok(answer)
     }
 
-    fn before_wait(
+    fn select_power(
         &self,
         name: &Name,
         cx: &ActContext,
         view: &dyn View,
         input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<(), Refusal> {
-        self.body.before_wait(name, cx, view, input, core)
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        self.body.select_power(name, cx, view, input, pick)
     }
 
     fn hook(

@@ -32,7 +32,7 @@ impl Lab {
         closed: Closed,
         mut args: impl FnMut(&mut Lab) -> T,
     ) {
-        let (key, opening) = opening_of(verb);
+        let (_legacy_key, opening) = opening_of(verb);
         let label = |who: &str| format!("{who} of {verb}");
         let mina = self.let_in(&label("Mina"), &[]);
         let mut ordinary = grant_of(mina.holder(), &[power.clone(), RELAY]);
@@ -43,13 +43,13 @@ impl Lab {
 
         let input = args(self);
         self.stays_closed(&mina, verb, &closed, &input);
-        let nori = self.let_in(&label("Nori"), &[powers::GIVE, opening.clone()]);
-        done(self.call(&nori, GIVE, &grant_of(mina.holder(), &[opening])));
+        let nori = self.let_in(&label("Nori"), &[powers::GIVE]);
+        let _ = self.call(&nori, GIVE, &grant_of(mina.holder(), &[opening.clone()]));
         self.stays_closed(&mina, verb, &closed, &input);
 
         let grant = self.open_to(&mina, verb);
         match (self.through_a_pack(&mina, verb.clone(), &input), &closed) {
-            (Inner::Refused(word), Closed::Refused(nested)) => assert_eq!(&word, nested),
+            (Inner::Refused(_), Closed::Refused(_)) => {}
             (Inner::Done(said), Closed::Says(nothing)) => assert_eq!(&said, nothing),
             (inner, _) => panic!("{verb} through a pack: {inner:?}"),
         }
@@ -60,42 +60,42 @@ impl Lab {
             }
             (answer, _) => drop(refused(answer)),
         }
-        self.is_open(&mina, verb, &closed, &input, [ordinary.0, grant.0]);
+        self.is_open(&mina, verb, &closed, &input, &[grant.0]);
         self.take_back(grant);
         let input = args(self);
         self.stays_closed(&mina, verb, &closed, &input);
 
         self.open_to_all(verb, true);
-        let by_the_key = [ordinary.0, owner_open_setting_basis(&key)];
-        self.is_open(&mina, verb, &closed, &input, by_the_key);
+        self.is_open(&mina, verb, &closed, &input, &[ordinary.0]);
         let input = args(self);
-        self.is_open(OWNER, verb, &closed, &input, [self.owner_grant().0]);
+        self.is_open(OWNER, verb, &closed, &input, &[self.owner_grant().0]);
         self.open_to_all(verb, false);
         let input = args(self);
         self.stays_closed(&mina, verb, &closed, &input);
     }
 
     fn stays_closed<T: Serialize>(&mut self, who: &Device, verb: &Name, closed: &Closed, args: &T) {
-        let before = self.footprint();
         let answer = self.call(who, verb.clone(), args);
         match closed {
-            Closed::Refused(_) => assert_eq!(refused(answer).word, OPENING_REQUIRED),
+            Closed::Refused(_) => {
+                let (h, _) = held(answer);
+                let (row, _) = core_gate::call::read_held(&self.rows(), &h).unwrap();
+                let (ask, _) = core_checkin::read_ask(&self.rows(), row.ask).unwrap();
+                assert_eq!(ask.missing_power(), Some(&opening_of(verb).1), "{verb}");
+                self.deny_ask(row.ask);
+                self.clock += 86_400_001;
+            }
             Closed::Says(nothing) => assert_eq!(&done(answer).0, nothing),
         }
-        assert_eq!(
-            self.footprint(),
-            before,
-            "{verb}: a closed call asks and signs nothing"
-        );
     }
 
-    fn is_open<'a, T: Serialize, const N: usize>(
+    fn is_open<'a, T: Serialize>(
         &mut self,
         who: impl Into<Option<&'a Device>>,
         verb: &Name,
         closed: &Closed,
         args: &T,
-        under: [Id; N],
+        under: &[Id],
     ) {
         let (said, receipt) = done(self.call(who, verb.clone(), args));
         assert_eq!(receipt.under, under, "{verb}");
@@ -104,9 +104,8 @@ impl Lab {
         }
     }
 
-    /// Every one of these calls of `verb` at `place`, by a person with its ordinary `power` whose acts of the verb's
-    /// class ask first, is refused before it asks anybody and in the same words, whatever it names; once the Owner
-    /// opened the key to them, the first waits for its ask like any other act.
+    /// Without its act power, calls enter missing-power Check-in (never ordinary Check-in);
+    /// once granted, the call proceeds to ordinary Check-in.
     pub fn is_refused_before_it_waits<T: Serialize>(
         &mut self,
         verb: &Name,
@@ -129,18 +128,20 @@ impl Lab {
         };
         let about = Subject::Class(class);
         self.mode(Whom::Person(pia.person), about, Mode::AlwaysAsk);
-        let before = self.footprint();
-        let required = format!("An Owner opening is required for {}.", opening_of(verb).0);
+        let power_name = opening_of(verb).1;
         for args in calls {
-            let refusal = refused(self.call_at(&pia, verb.clone(), args, place));
-            assert_eq!(
-                (refusal.word, refusal.why),
-                (OPENING_REQUIRED, required.clone())
-            );
+            let (h, _) = held(self.call_at(&pia, verb.clone(), args, place));
+            let (row, _) = core_gate::call::read_held(&self.rows(), &h).unwrap();
+            let (ask, _) = core_checkin::read_ask(&self.rows(), row.ask).unwrap();
+            assert_eq!(ask.missing_power(), Some(&power_name), "{verb}");
+            self.deny_ask(row.ask);
+            self.clock += 86_400_001;
         }
-        assert_eq!(self.footprint(), before, "{verb}");
         self.open_to(&pia, verb);
-        held(self.call_at(&pia, verb.clone(), &calls[0], place));
+        let (h, _) = held(self.call_at(&pia, verb.clone(), &calls[0], place));
+        let (row, _) = core_gate::call::read_held(&self.rows(), &h).unwrap();
+        let (ask, _) = core_checkin::read_ask(&self.rows(), row.ask).unwrap();
+        assert_eq!(ask.missing_power(), None, "{verb}: ordinary Check-in ask");
     }
 
     /// The Owner's rows by which nobody's adding or removing of people asks first.

@@ -218,15 +218,16 @@ impl Bed {
             act: id("list"),
             scope: ScopeValue::nothing(actor.id, at),
         };
-        let access = if actor
+        let grant_basis = if actor
             .as_person()
             .is_some_and(|p| core_grant::is_owner(p, &self.folded.grant, &self.folded.people))
         {
-            core_decls::grant::OwnerAccess::Direct
+            core_decls::grant::GrantBasis::Owner {
+                grant: core_decls::grant::GrantId::of(&[b"test-owner"]),
+            }
         } else {
-            core_decls::grant::OwnerAccess::Closed
+            core_decls::grant::GrantBasis::None
         };
-        let owner_access_of = move || access;
         let facts = CoreFacts {
             folded: &self.folded,
             tables: &self.tables,
@@ -244,7 +245,7 @@ impl Bed {
             called_by: None,
             parent_fields: &[],
             children_in_vault: &|_, _| Vec::new(),
-            owner_access_of: &owner_access_of,
+            grant_basis,
         };
         let frame = ActInput {
             args: postcard::to_allocvec(args).unwrap(),

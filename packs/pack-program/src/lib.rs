@@ -64,13 +64,13 @@ pub use body::ProgramBody;
 
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::{owner_open_key, roles::MEMBER};
+use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::secret::{RequestClass, RequestShape};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach,
-    RolePreset, Undo, VerbDecl, Version, Words, shipped_texts,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation,
+    Reach, RolePreset, Undo, VerbDecl, Version, Words, act_power_name, shipped_texts,
 };
 
 pub const PACK: Name = Name::new("program");
@@ -311,15 +311,7 @@ pub fn declaration() -> Declaration {
         .at(&[PlaceKind::Vault])
         .risky()
     };
-    let owner_open = |verb: &Name| {
-        KeyDecl::new(
-            owner_open_key(verb.as_str()).expect("program verb has an Owner opening key"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .risky()
-    };
+
     d.keys = vec![
         command(keys::LAND_SCAN),
         command(keys::LAND_GUARD),
@@ -335,8 +327,10 @@ pub fn declaration() -> Declaration {
             CompareRule::NotComparable,
         )
         .at(&[PlaceKind::Vault]),
-        owner_open(&verbs::HAND_IN),
-        owner_open(&verbs::LAND),
+    ];
+    d.act_powers = vec![
+        ActPowerDecl::open(verbs::HAND_IN),
+        ActPowerDecl::shut(verbs::LAND, Loss::SecretLeaving),
     ];
     // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.
     // The core closes that send not confirmed, and the run is kept as cut.
@@ -462,6 +456,7 @@ pub fn declaration() -> Declaration {
                 verbs::READ,
                 verbs::RECEIPTS,
                 verbs::HAND_IN,
+                act_power_name(verbs::HAND_IN.as_str()).expect("program.power.hand_in"),
                 verbs::HAND_IN_CUT,
                 verbs::LAND,
                 verbs::LANDING,

@@ -96,6 +96,7 @@ fn a_pacts_act_by_another_counts_only_for_what_the_key_opens() {
     };
     let resign = (act_kinds::PACT_RESIGN, encode(&wider));
     let closed = log::heads(&home.rows());
+    home.give_role(mina.holder(), core_decls::grant::roles::MEMBER);
     home.open_to_all(&PACT_DISCONNECT, true);
     home.open_to_all(&PACT_RESIGN, true);
     let opened = log::heads(&home.rows());

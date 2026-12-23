@@ -39,7 +39,7 @@ pub(super) mod opening;
 mod seat;
 mod settle_handover;
 
-use open_asks::{open_ask, show_held};
+use open_asks::open_ask;
 
 /// What the Gate must hand the verb's step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -782,7 +782,6 @@ pub(super) fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedV
         named: Default::default(),
         paid: Default::default(),
         floor: view.served_floor(),
-        owner_access: None,
         run_facts: Vec::new(),
         searched: false,
         partial: false,
@@ -821,8 +820,6 @@ pub(super) fn run(
     let view = super::run_cut::apply_sight(judged.view(read), active_cut.as_ref());
     let cx = judged.context();
     let signer = super::sign::acting_key(gate, read, &judged.actor);
-    let owner_decision = super::owner_access::decide(read, f, judged);
-    let owner_tracker = super::owner_access::Tracker::new(owner_decision);
     let parent_fields = crate::tables::parent_fields(gate, &read.tables);
     let facts = CoreFacts {
         folded: &read.folded,
@@ -835,7 +832,7 @@ pub(super) fn run(
         children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field),
         called_by: f.from_outer.by_pack.as_ref(),
         parent_fields: &parent_fields,
-        owner_access_of: &owner_tracker,
+        grant_basis: judged.power.grant_basis.clone(),
     };
     let input = &f.input;
     // Every row the step read through the view is recorded with the act, as a body's are.
@@ -1350,7 +1347,6 @@ pub(super) fn run(
         served: view.served(),
         sources: view.sources(),
         floor,
-        owner_access: owner_tracker.used(),
         ..out
     })
 }

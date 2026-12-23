@@ -7,7 +7,6 @@
 use super::open_asks::show_held;
 use super::{Flight, Judged, ProvedActor, ReadState};
 use crate::call::held::{self, FrozenActor, HeldAct, read_held};
-use crate::core_body::part_a::pack::opening_control;
 use crate::core_body::part_b::checkin::OpenAskSeen;
 use crate::kinds::opening::{Binding, join};
 use crate::types::{HeldId, Origin};
@@ -282,7 +281,7 @@ pub(crate) fn core_write_once_countable(
     frame_bytes: &[u8],
     requester: PersonId,
     source: &core_gate_read::opening::OpeningSource,
-    legacy_key: Option<&core_base::register::Name>,
+    is_act_power: bool,
 ) -> bool {
     match body {
         crate::verbs::VerbBody::NotHere => return false,
@@ -311,7 +310,7 @@ pub(crate) fn core_write_once_countable(
             norm_reach,
             frame_bytes,
             requester,
-            legacy_key,
+            is_act_power,
         )
         || direct_signed_core_write_countable(read, verb, place, norm_reach, args, requester)
 }
@@ -400,21 +399,24 @@ fn owner_open_core_write_countable(
     norm_reach: core_decls::grant::Reach,
     frame_bytes: &[u8],
     requester: PersonId,
-    legacy_key: Option<&core_base::register::Name>,
+    is_act_power: bool,
 ) -> bool {
     use crate::core_body::{part_a, part_b};
 
     if *verb == part_b::grant::RESUME || *verb == part_a::scope::GIVE_CONTACT_SCOPE {
-        return legacy_key.is_some()
-            || owner_open_key(verb.as_str()).is_some_and(|key| {
-                crate::call::owner_access::is_already_open(
-                    read,
-                    requester,
-                    &key,
-                    &place,
-                    &norm_reach,
-                )
-            });
+        return is_act_power
+            || read
+                .folded
+                .act_power_descriptor(&read.tables, verb)
+                .is_some_and(|desc| {
+                    crate::call::owner_access::is_already_open(
+                        read,
+                        requester,
+                        desc.branch_power(),
+                        &place,
+                        &norm_reach,
+                    )
+                });
     }
     if !matches!(
         verb.as_str(),
@@ -444,16 +446,24 @@ fn owner_open_core_write_countable(
     {
         return false;
     }
-    if legacy_key.is_some() {
+    if is_act_power {
         return true;
     }
     // `people.let_back_in` also drafts a `grant.act.give` requiring standing Grant powers.
     if *verb == part_b::people::LET_BACK_IN {
         return false;
     }
-    owner_open_key(verb.as_str()).is_some_and(|key| {
-        crate::call::owner_access::is_already_open(read, requester, &key, &place, &norm_reach)
-    })
+    read.folded
+        .act_power_descriptor(&read.tables, verb)
+        .is_some_and(|desc| {
+            crate::call::owner_access::is_already_open(
+                read,
+                requester,
+                desc.branch_power(),
+                &place,
+                &norm_reach,
+            )
+        })
 }
 
 fn direct_signed_core_write_countable(
@@ -613,19 +623,35 @@ pub(crate) fn local_write(
     let resolved = held
         .zip(ask)
         .and_then(|(h, a)| held::resolve_power_hold(h, a));
-    let (power_matches, legacy_key) = match &resolved {
-        Some(meta) if meta.legacy_key.is_none() => (
-            binding.request.key == meta.power && row.entry.decl.power == meta.power,
-            None,
-        ),
-        Some(meta) => (
-            opening_control(&read.tables, &row.entry.decl).as_ref() == Some(&binding.request.key),
-            meta.legacy_key.as_ref(),
-        ),
-        None => (
-            opening_control(&read.tables, &row.entry.decl).as_ref() == Some(&binding.request.key),
-            Some(&binding.request.key),
-        ),
+    let (power_matches, is_act_power) = match &resolved {
+        Some(meta) => {
+            let desc = read
+                .folded
+                .act_power_descriptor(&read.tables, &row.entry.decl.name);
+            let is_act = meta.legacy_key.is_some()
+                || desc
+                    .as_ref()
+                    .is_some_and(|d| *d.branch_power() == meta.power);
+            let matches_verb = row.entry.decl.power == meta.power
+                || desc.as_ref().is_some_and(|d| {
+                    *d.branch_power() == meta.power
+                        || meta
+                            .legacy_key
+                            .as_ref()
+                            .is_some_and(|k| d.legacy_key() == Some(k))
+                });
+            (matches_verb, is_act)
+        }
+        None => {
+            let matches_desc = read
+                .folded
+                .act_power_descriptor(&read.tables, &row.entry.decl.name)
+                .is_some_and(|d| {
+                    *d.branch_power() == binding.request.key
+                        || d.legacy_key() == Some(&binding.request.key)
+                });
+            (matches_desc, matches_desc)
+        }
     };
     row.entry.decl.is_write()
         && !matches!(row.body, crate::verbs::VerbBody::NotHere)
@@ -639,7 +665,7 @@ pub(crate) fn local_write(
             &target.frame,
             binding.requester,
             &binding.source,
-            legacy_key,
+            is_act_power,
         )
 }
 

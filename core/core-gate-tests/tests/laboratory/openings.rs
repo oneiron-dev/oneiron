@@ -1,12 +1,14 @@
 //! The ask of a person for an opening of the Owner's (`checkin.request_opening`): a pack whose verbs are the Owner's,
 //! the request, and the Owner's answer by the call the ask itself offers.
 
-use super::{Device, Lab, Pack, Rooting, declared, encode, pack_of, table, writes};
+use super::{
+    Device, Lab, Pack, Rooting, declared, encode, pack_of, pack_with_select_power, table, writes,
+};
 use core_base::register::{Name, Refusal};
 use core_checkin::{ProofKind, Reply};
 use core_decls::grant::{EndChoice, GrantId, GrantKind, Holder, Reach};
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_gate::call::{deny_opening, hold_call_for_power, hold_direct_for_power, resume_held};
+use core_gate::call::{hold_call_for_power, hold_direct_for_power, resume_held};
 use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
 use core_gate::core_body::part_b::grant::GIVE;
 use core_gate::open::vault_place;
@@ -56,9 +58,11 @@ pub fn door_declaration() -> core_pack_api::Declaration {
     });
     d.verbs
         .extend([writes(&DOOR, &WRITE), writes(&DOOR, &SECOND), guarded]);
-    d.keys = [WRITE, SECOND, GUARDED, COUNT]
-        .iter()
-        .map(owner_key)
+    d.act_powers = [WRITE, SECOND, GUARDED, COUNT]
+        .into_iter()
+        .map(|verb| {
+            core_pack_api::ActPowerDecl::shut(verb, core_decls::setting::Loss::SecretLeaving)
+        })
         .collect();
     d.words.error_words = vec![Name::new("door.closed")];
     d
@@ -66,28 +70,37 @@ pub fn door_declaration() -> core_pack_api::Declaration {
 
 /// The pack whose verbs are the Owner's.
 pub fn door() -> Pack {
-    pack_of(door_declaration(), |run| {
-        let open = run.core.owner_access().is_open();
-        if *run.verb == COUNT {
-            let kept = run.view.scan(&MARKER, b"").len();
-            return Ok(super::says(&open.then_some(kept)));
-        }
-        if !open {
-            let closed = Refusal::new(Name::new("door.closed"), "the Owner's alone");
-            return Err(deny_opening(closed));
-        }
-        let input: ActInput = super::decode(run.input);
-        for bound in &input.binds {
-            let _ = run.view.get(bound);
-        }
-        let tag: String = run.args();
-        let row = Draft::of(marker(&tag), MARKER, run.cx.place, &run.cx.actor);
-        Ok(Answer {
-            output: encode(&tag),
-            batch: Batch::new().put(row),
-            ..Answer::default()
-        })
-    })
+    pack_with_select_power(
+        door_declaration(),
+        |run| {
+            let open = run.core.grant_basis().is_granted();
+            if *run.verb == COUNT {
+                let kept = run.view.scan(&MARKER, b"").len();
+                return Ok(super::says(&open.then_some(kept)));
+            }
+            if !open {
+                return Err(Refusal::new(Name::new("door.closed"), "the Owner's alone"));
+            }
+            let input: ActInput = super::decode(run.input);
+            for bound in &input.binds {
+                let _ = run.view.get(bound);
+            }
+            let tag: String = run.args();
+            let row = Draft::of(marker(&tag), MARKER, run.cx.place, &run.cx.actor);
+            Ok(Answer {
+                output: encode(&tag),
+                batch: Batch::new().put(row),
+                ..Answer::default()
+            })
+        },
+        |verb, _, _, _, _| {
+            if *verb == COUNT {
+                Ok(core_pack_api::PowerRequirement::optional_act_power())
+            } else {
+                Ok(core_pack_api::PowerRequirement::act_power())
+            }
+        },
+    )
 }
 
 impl Lab {
@@ -218,8 +231,8 @@ impl Lab {
     /// The last ask for an opening of `verb`, as the Owner is shown it.
     #[track_caller]
     pub fn asked(&mut self, verb: &Name) -> OpeningPreview {
-        let key = super::opening_of(verb).0;
-        let of_verb = |p: &OpeningPreview| p.key == key;
+        let (legacy_key, act_power) = super::opening_of(verb);
+        let of_verb = |p: &OpeningPreview| p.key == act_power || p.key == legacy_key;
         self.openings_asked(super::OWNER)
             .into_iter()
             .rfind(of_verb)

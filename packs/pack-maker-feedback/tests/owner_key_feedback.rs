@@ -135,12 +135,7 @@ fn an_opened_retry_stays_encrypted() {
     vault.far.lock().unwrap().issues_disabled = true;
     done(vault.send(None, bundle, &digest), &verbs::SEND);
     vault.ticks(6);
-    for key in [
-        keys::SEND_PLAIN_HTTP,
-        owner_open_key(verbs::RETRY.as_str()).unwrap(),
-    ] {
-        vault.set_open(&key, true);
-    }
+    vault.set_open(&keys::SEND_PLAIN_HTTP, true);
     let bind = MakerBind {
         maker: kept.maker,
         host: CODE_HOST.into(),

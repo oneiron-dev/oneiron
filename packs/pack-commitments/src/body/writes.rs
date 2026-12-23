@@ -275,6 +275,42 @@ impl CommitmentsBody {
         out
     }
 
+    pub(super) fn select_power_for(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        if name == &crate::verbs::MAKE {
+            let args: MakeArgs = self.args(name, cx, input)?;
+            self.check(cx, &args.promise)?;
+            if args.task.is_some()
+                && ![args.promise.obligor.entity, args.promise.counterpart].contains(&cx.actor.id)
+                && args.promise.obligor.kind == PartyKind::Owner
+            {
+                return Ok(PowerRequirement::act_power());
+            }
+            return Ok(PowerRequirement::ordinary());
+        }
+        if name == &crate::verbs::LINK {
+            let args: LinkArgs = self.args(name, cx, input)?;
+            let held = read_promise(cx, view, args.promise)?;
+            let bound = vec![(held.key.clone(), held.row.version())];
+            if held.reads_as != Stated::Open {
+                return Err(not_open(&held));
+            }
+            if ![held.promise.obligor.entity, held.promise.counterpart].contains(&cx.actor.id)
+                && held.promise.obligor.kind == PartyKind::Owner
+            {
+                return Ok(PowerRequirement::act_power_bound(bound));
+            }
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        }
+        Ok(PowerRequirement::ordinary())
+    }
+
     pub(crate) fn make(
         &self,
         cx: &ActContext,
@@ -767,7 +803,7 @@ fn states_their_own(cx: &ActContext, core: &dyn CoreCalls, promise: &Promise) ->
 /// admits the verb's Owner opening in place of either party.
 fn a_party_of(cx: &ActContext, core: &dyn CoreCalls, promise: &Promise) -> bool {
     [promise.obligor.entity, promise.counterpart].contains(&cx.actor.id)
-        || (promise.obligor.kind == PartyKind::Owner && core.owner_access().is_open())
+        || (promise.obligor.kind == PartyKind::Owner && core.grant_basis().is_granted())
 }
 
 fn not_a_party() -> Refusal {

@@ -610,13 +610,45 @@ pub(crate) fn get(call: &Call, of: CohortRef) -> Result<CohortShown, Refusal> {
 /// sources the caller reads. The Gate judged the power; the body refuses the two the seal is kept from: the one
 /// who cut this cohort (she chose the probe) and the writer of a candidate for its thing, unless Owner access is open
 /// for this call (`CoreCalls::owner_access`). Neutral assessors do not consult Owner access.
+
+/// Pure pre-judgement power selector for `experiment.cases.audit`.
+pub(crate) fn select_audit_power(
+    cx: &core_pack_api::ActContext,
+    view: &dyn core_pack_api::rows::store::View,
+    pick: &dyn core_pack_api::PowerSelect,
+    of: CohortRef,
+) -> Result<core_pack_api::PowerRequirement, Refusal> {
+    use core_pack_api::PowerRequirement;
+    let key = rows::cohort_key(of.cohort);
+    let Some(row) = view
+        .get(&key)
+        .filter(|row| row.kind == kinds::CASES && row.place.is_inside(&cx.place))
+    else {
+        return Err(Refusal::new(
+            crate::words::NO_SUCH_COHORT,
+            "no cohort with that id at this place",
+        ));
+    };
+    let cohort: CohortRow = stored(&row, "a cohort's row")?;
+    let bound = vec![(key, row.version())];
+    let actor = cx.actor.id;
+    let excluded = cohort.cut_by == actor
+        || pick.actor_in_lineage_of(cohort.cut_by)
+        || super::campaign::wrote_a_candidate_for_view(cx, view, pick, &cohort.thing, actor)?;
+    if excluded {
+        Ok(PowerRequirement::act_power_bound(bound))
+    } else {
+        Ok(PowerRequirement::ordinary_bound(bound))
+    }
+}
+
 pub(crate) fn audit(call: &Call, of: CohortRef) -> Result<CutAuditShown, Refusal> {
     let (_, cohort) = load(call, of.cohort)?;
     let actor = call.cx.actor.id;
     let excluded = cohort.cut_by == actor
         || call.core.actor_in_lineage_of(cohort.cut_by)
         || super::campaign::wrote_a_candidate_for(call, &cohort.thing, actor)?;
-    if excluded && !call.core.owner_access().is_open() {
+    if excluded && !call.core.grant_basis().is_granted() {
         return Err(Refusal::new(
             words::AUDIT_IS_THE_ASSESSORS,
             "what a cut's audit computed across the seal is not shown to the one who cut the cohort nor to the writer of a candidate for its thing",

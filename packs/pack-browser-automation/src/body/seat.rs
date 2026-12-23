@@ -355,7 +355,7 @@ pub(super) fn show_ask(
 }
 
 /// The steps of a seat that wait flagged for the Owner: flagged, and not closed.
-fn flagged_steps(view: &dyn View, seat: Id) -> Vec<(Vec<u8>, Row, StepStateRow)> {
+pub(super) fn flagged_steps(view: &dyn View, seat: Id) -> Vec<(Vec<u8>, Row, StepStateRow)> {
     let waits = |(key, stored): (Vec<u8>, Row)| {
         let state = stored
             .read_in_form::<StepStateRow>()
@@ -377,7 +377,7 @@ fn settleable_flagged_steps(
     seat: Id,
 ) -> Vec<(Vec<u8>, Row, StepStateRow)> {
     let waiting = flagged_steps(view, seat);
-    if !waiting.is_empty() && !core.called_by_a_body() && core.owner_access().is_open() {
+    if !waiting.is_empty() && !core.called_by_a_body() && core.grant_basis().is_granted() {
         waiting
     } else {
         Vec::new()
@@ -565,7 +565,7 @@ pub(super) fn site_action_put(
         ("control".to_string(), control.clone()),
         ("class".to_string(), class.to_string()),
     ]);
-    if !core.called_by_a_body() && core.owner_access().is_open() {
+    if !core.called_by_a_body() && core.grant_basis().is_granted() {
         fields.insert(LISTED_BY.to_string(), BY_OWNER.to_string());
     }
     let writer = write_context(cx, core);

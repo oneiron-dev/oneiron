@@ -269,12 +269,69 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         }
         seen.once("word", w)?;
     }
+    for ap in &decl.act_powers {
+        if !under_own(&prefixes, &ap.verb) {
+            return not_own("verb of an act power", &ap.verb);
+        }
+        if !under_own(&prefixes, &ap.power) {
+            return not_own("act power", &ap.power);
+        }
+        seen.once("act power for verb", &ap.verb)?;
+        seen.once("act power", &ap.power)?;
+        let Some(verb) = decl.verbs.iter().find(|v| v.name == ap.verb) else {
+            return Err(Refusal::new(
+                words::UNKNOWN_REFERENCE,
+                format!("the pack {pack} declares act power {} for verb {}, which it does not declare", ap.power, ap.verb),
+            ));
+        };
+        if verb.callers == Callers::CoreOnly || verb.fills.is_some() {
+            return Err(Refusal::new(
+                words::UNKNOWN_REFERENCE,
+                format!("the pack {pack} declares act power {} for core-only or filler verb {}", ap.power, ap.verb),
+            ));
+        }
+        if core_pack_api::act_power_name(ap.verb.as_str()).as_ref() != Some(&ap.power) {
+            return Err(Refusal::new(
+                words::NOT_UNDER_OWN_NAME,
+                format!("the act power {} of {pack} does not match the registered x.power.y form for {}", ap.power, ap.verb),
+            ));
+        }
+        if ap.power == verb.power {
+            return Err(Refusal::new(
+                words::DECLARED_TWICE,
+                format!("the act power {} of {pack} cannot equal the verb's ordinary power", ap.power),
+            ));
+        }
+        if let Some(legacy_key) = core_decls::grant::owner_open_key(ap.verb.as_str())
+            && decl.keys.iter().any(|k| k.name == legacy_key)
+        {
+            return Err(Refusal::new(
+                words::DECLARED_TWICE,
+                format!("the pack {pack} declares both act power {} and legacy key {legacy_key} for {}", ap.power, ap.verb),
+            ));
+        }
+    }
     for preset in &decl.words.role_presets {
         seen.once("role preset for", &preset.role)?;
         seen.once_in_list(&preset.role, "power of the preset", &preset.powers)?;
         for p in &preset.powers {
             if !under_own(&prefixes, p) {
                 return not_own("power of a role preset", p);
+            }
+            if let Some(ap) = decl.act_powers.iter().find(|ap| &ap.power == p) {
+                if preset.role == core_decls::grant::roles::OWNER {
+                    return Err(Refusal::new(
+                        words::UNKNOWN_REFERENCE,
+                        format!("the role preset for {} in {} cannot list act power {p}: Owner holds every power by structure", preset.role, decl.name),
+                    ));
+                }
+                if ap.is_shut() {
+                    return Err(Refusal::new(
+                        words::UNKNOWN_REFERENCE,
+                        format!("the role preset for {} in {} names shut act power {p}", preset.role, decl.name),
+                    ));
+                }
+                continue;
             }
             // A preset joins a power, and a power is what a verb is guarded by: one no verb of the pack declares
             // would join nothing and say nothing.

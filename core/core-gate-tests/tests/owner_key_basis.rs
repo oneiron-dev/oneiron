@@ -26,8 +26,8 @@ use laboratory::*;
 fn open_by(lab: &mut Lab, who: &Device, place: Place) -> Option<core_base::fingerprint::Id> {
     let (said, receipt) = done(lab.call_at(who, COUNT, &(), place));
     let open = decode::<Option<usize>>(&said).is_some();
-    assert_eq!(receipt.under.len(), 1 + usize::from(open));
-    open.then(|| receipt.under[1])
+    assert!(!receipt.under.is_empty());
+    open.then(|| receipt.under[0])
 }
 
 fn at(place: Place, holder: Holder, power: &Name) -> core_grant::fold::Give {
@@ -42,10 +42,12 @@ fn owner_key_basis() {
     let (here, there) = (world("here"), world("there"));
     let (key, opening) = opening_of(&COUNT);
     let mina = lab.let_in("Mina", &[COUNT]);
-    let carol = lab.let_in("Carol", &[powers::GIVE, opening.clone()]);
-    // the key's own name is no power over it, and a Grant from one who was no Owner then opens nothing later either
+    // Legacy `setting.key.<K>` compatibility: the key's own name is no power over it, and a
+    // legacy `setting.key.<K>` Grant from one who was no Owner then opens nothing later either.
+    let legacy_sk = core_grant::judge::setting_key_power(&key).unwrap();
+    let carol = lab.let_in("Carol", &[powers::GIVE, legacy_sk.clone()]);
     lab.give(mina.holder(), &[key]);
-    done(lab.call(&carol, GIVE, &grant_of(mina.holder(), &[opening.clone()])));
+    done(lab.call(&carol, GIVE, &grant_of(mina.holder(), &[legacy_sk])));
     lab.make_owner(&carol);
     assert_eq!(open_by(&mut lab, &mina, here), None);
 
@@ -57,7 +59,15 @@ fn owner_key_basis() {
     assert_eq!(open_by(&mut lab, &mina, here), Some(hers.min(his).0));
     lab.take_back(his);
 
-    // it opens as long as its giver is an Owner, until its end, for the caller's own acts alone
+    // Ordinary Grant closes on take_back; a Delegate Grant also closes when its giver loses Owner.
+    lab.take_back(hers);
+    assert_eq!(open_by(&mut lab, &mina, here), None);
+    let mut del_give = at(here, mina.holder(), &opening);
+    del_give.kind = GrantKind::Delegate {
+        ends: Moment(lab.clock + 60_000),
+    };
+    let del = granted(&done(lab.call(&carol, GIVE, &del_give)).1);
+    assert_eq!(open_by(&mut lab, &mina, here), Some(del.0));
     let standing = lab.gate.folded.grant.standing_of(&carol.holder());
     let as_owner = standing
         .iter()
@@ -100,19 +110,21 @@ fn owner_key_basis() {
 /// The key is a risky Setting like any other: whom the Owner's Grant names it for may set it, and nobody else.
 #[test]
 fn who_holds_the_opening_may_set_its_key() {
+    // Live owner_open Setting keys are retired (refused even for Owner); role toggles go through grant.set_power.
     let mut lab = Lab::with_door(Rooting::Rooted);
     let set = Name::new("setting.set");
     let [mina, sora] = ["Mina", "Sora"].map(|who| lab.let_in(who, &[COUNT, set.clone()]));
+    lab.give_role(sora.holder(), core_decls::grant::roles::MEMBER);
     lab.open_to(&mina, &COUNT);
     let to = |open| SlotValue {
         key: opening_of(&COUNT).0,
         place: SettingPlace::Vault,
         value: Value::Bool(open),
     };
-    let answer = lab.call(&sora, set.clone(), &to(true));
-    assert_eq!(refused(answer).word, RISKY_NEEDS_OWNER);
+    refused(lab.call(&sora, set.clone(), &to(true)));
+    refused(lab.call(OWNER, set.clone(), &to(true)));
     for open in [true, false] {
-        done(lab.call(&mina, set.clone(), &to(open)));
+        lab.open_to_all(&COUNT, open);
         assert_eq!(open_by(&mut lab, &sora, vault_place()).is_some(), open);
     }
 }
@@ -122,6 +134,7 @@ fn who_holds_the_opening_may_set_its_key() {
 fn a_kept_answer_is_given_while_the_opening_stands() {
     let mut lab = Lab::with_door(Rooting::Rooted);
     let mina = lab.let_in("Mina", &[WRITE]);
+    lab.give_role(mina.holder(), core_decls::grant::roles::MEMBER);
     for by_the_setting in [false, true] {
         let grant = match by_the_setting {
             true => None,
@@ -158,7 +171,9 @@ fn an_act_that_waited_is_refused_once_its_opening_ended() {
         done(lab.answer(OWNER, waits, Reply::ApproveOnce));
         let refused = lab.tick().refused;
         assert_eq!(
-            refused.iter().any(|r| r.word == OPENING_REQUIRED),
+            refused
+                .iter()
+                .any(|r| r.word == core_grant::words::MISSING_POWER),
             !stands,
             "{refused:?}"
         );
@@ -182,29 +197,44 @@ fn seam() -> Pack {
     d.kinds = vec![table(&ITEM)];
     d.verbs
         .extend([writes(&SEAM, &REVOKES), writes(&SEAM, &ITEM)]);
-    d.keys = [REVOKES, ITEM].iter().map(owner_key).collect();
+    d.act_powers = [REVOKES, ITEM]
+        .into_iter()
+        .map(|v| core_pack_api::ActPowerDecl::shut(v, core_decls::setting::Loss::SecretLeaving))
+        .collect();
     d.jobs = vec![JobDecl::new(ITEM, When::Deadline)];
-    pack_of(d, |run| {
-        if *run.verb == MADE {
-            let made = run
-                .core
-                .version_made_by_owner_access(run.view, &item(&ITEM), run.args());
-            return Ok(says(&made));
-        }
-        let open = run.core.owner_access().is_open();
-        if *run.verb == REVOKES {
-            let grant: GrantId = run.args();
-            let frame = core_pack_api::ActInput {
-                args: encode(&TakeBack { grant }),
-                ..Default::default()
-            };
-            let taken = run.core.call_verb(&TAKE_BACK, &frame.encode());
-            assert!(open && matches!(taken, InnerCall::Done(_)));
-        }
-        let mut answer = run.put(&ITEM, &run.cx.at);
-        answer.output = encode(&open);
-        Ok(answer)
-    })
+    pack_with_select_power(
+        d,
+        |run| {
+            if *run.verb == MADE {
+                let made =
+                    run.core
+                        .version_made_by_owner_access(run.view, &item(&ITEM), run.args());
+                return Ok(says(&made));
+            }
+            let open = run.core.grant_basis().is_granted();
+            if *run.verb == REVOKES {
+                let grant: GrantId = run.args();
+                let frame = core_pack_api::ActInput {
+                    args: encode(&TakeBack { grant }),
+                    ..Default::default()
+                };
+                let taken = run.core.call_verb(&TAKE_BACK, &frame.encode());
+                assert!(open && matches!(taken, InnerCall::Done(_)));
+            }
+            let mut answer = run.put(&ITEM, &run.cx.at);
+            answer.output = encode(&open);
+            Ok(answer)
+        },
+        |verb, _, _, _, _| {
+            if *verb == ITEM {
+                Ok(core_pack_api::PowerRequirement::optional_act_power())
+            } else if *verb == REVOKES {
+                Ok(core_pack_api::PowerRequirement::act_power())
+            } else {
+                Ok(core_pack_api::PowerRequirement::ordinary())
+            }
+        },
+    )
 }
 
 /// A row's version is known to be the Owner's branch's work; a pack's own job never has the branch open.
@@ -212,6 +242,7 @@ fn seam() -> Pack {
 fn a_version_tells_whether_the_owners_branch_made_it() {
     let mut lab = Lab::with_packs(vec![seam()]);
     let mina = lab.let_in("Mina", &[ITEM]);
+    lab.give_role(mina.holder(), core_decls::grant::roles::MEMBER);
     let made = |lab: &mut Lab| {
         let version = lab.rows().get(&item(&ITEM)).unwrap().version();
         lab.read::<_, bool>(OWNER, MADE, &version)
@@ -245,6 +276,6 @@ fn an_opening_taken_back_inside_the_act_stops_its_commit() {
     let mina = lab.let_in("Mina", &[REVOKES, powers::TAKE_BACK]);
     let grant = lab.open_to(&mina, &REVOKES);
     let refusal = refused(lab.call(&mina, REVOKES, &grant));
-    assert_eq!(refusal.word, OWNER_ACCESS_CHANGED);
+    assert_eq!(refusal.word, core_gate::words::POWER_ENDED);
     assert!(lab.rows().get(&item(&ITEM)).is_none());
 }

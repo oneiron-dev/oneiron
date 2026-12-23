@@ -32,18 +32,11 @@ macro_rules! methods {
         let _ = (person, power);
         false
     }
-    /// The Gate's call-bound Owner-access decision for this act (`Direct`,
-    /// `Named { grant, giver }`, `SettingOpen`, or `Closed`). Calling it in a body records an
-    /// actual opening (`Named` or `SettingOpen`) once on this act's receipt; the default body
-    /// answers `Closed`.
-    fn owner_access(&self) -> core_decls::grant::OwnerAccess {
-        core_decls::grant::OwnerAccess::Closed
-    }
-    /// Terminal refusal signal when a body refuses an Owner-gated action at its own `Closed` end
-    /// after calling [`CoreCalls::owner_access`]. Returns `family` verbatim for the body to
-    /// propagate; the default body arms nothing and never checks `owner_access()`.
-    fn deny_opening(&self, family: Refusal) -> Refusal {
-        family
+    /// The Gate's single chosen Grant basis for this act (`Owner`, `Role`, `Explicit`,
+    /// `LegacyOpening`, `Once`, or `None`). Read-only fact for records and masks: never runs a
+    /// second authority decision and never returns `SettingOpen`.
+    fn grant_basis(&self) -> core_decls::grant::GrantBasis {
+        core_decls::grant::GrantBasis::None
     }
     /// Narrow read-back yes/no for a shown row version's making receipt: true ONLY when `row` is
     /// given by this act's own narrowed view at `version` (serving the row into what the act was

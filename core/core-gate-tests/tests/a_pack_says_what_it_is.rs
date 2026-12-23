@@ -4,13 +4,12 @@
 
 mod laboratory;
 use core_base::fingerprint::Id;
-use core_base::register::{Name, Refusal};
+use core_base::register::Name;
 use core_decls::grant::powers;
 use core_decls::setting::{CompareRule, KeyDecl, SlotValue, Value};
 use core_gate::Gate;
 use core_gate::core_body::part_a::setting::SET;
 use core_gate::open::vault_place;
-use core_gate::words::OPENING_REQUIRED;
 use core_pack::verbs::REMOVE;
 use core_pack_api::{Answer, Citation, VerbMark, Version};
 use core_rows::memory::{EntityBody, TABLE_ENTITY};
@@ -260,23 +259,26 @@ fn marked_reads_go_beside_each_other_and_a_mark_opens_no_check() {
 /// agent, and that of the pack's other verb is told of nobody.
 #[test]
 fn a_marked_verb_alone_is_told_who_is_a_live_agent() {
-    let shut = Name::new("sundial.shut");
+    use core_pack_api::{ActPowerDecl, PowerRequirement};
     let mut d = declared(SUNDIAL, &[]);
     d.verbs = [WIND, TURN].map(|verb| writes(&SUNDIAL, &verb)).to_vec();
-    d.keys = [WIND, TURN].map(|verb| owner_key(&verb)).to_vec();
-    d.words.error_words = vec![shut.clone()];
+    d.act_powers = [WIND, TURN].map(ActPowerDecl::open).to_vec();
     d.verb_marks = vec![(WIND, VerbMark::AsksLiveAgent)];
     let run = |run: Run| Ok(says(&run.core.person_is_live_agent(run.args())));
-    let before = move |run: Run| {
-        let shuts = !run.core.owner_access().is_open();
-        match shuts && run.core.person_is_live_agent(run.args()) {
-            true => Err(run
-                .core
-                .deny_opening(Refusal::new(shut.clone(), "not for an agent"))),
-            false => Ok(()),
+    let select = move |_verb: &Name,
+                       _cx: &core_pack_api::ActContext,
+                       _view: &dyn core_rows::store::View,
+                       input: &[u8],
+                       pick: &dyn core_pack_api::PowerSelect| {
+        let frame: core_pack_api::ActInput = postcard::from_bytes(input).unwrap();
+        let who: core_base::fingerprint::Id = postcard::from_bytes(&frame.args).unwrap();
+        if pick.person_is_live_agent(who) {
+            Ok(PowerRequirement::act_power())
+        } else {
+            Ok(PowerRequirement::ordinary())
         }
     };
-    let mut lab = Lab::with_packs(vec![pack_with_before_wait(d, run, before)]);
+    let mut lab = Lab::with_packs(vec![pack_with_select_power(d, run, select)]);
     let scout = lab.let_in_agent("Scout", &[]).person.0;
     let mina = lab.let_in("Mina", &[WIND, TURN]);
     let asked = [(WIND, scout), (WIND, mina.person.0), (TURN, scout)];
@@ -284,10 +286,27 @@ fn a_marked_verb_alone_is_told_who_is_a_live_agent() {
     assert_eq!(told, [true, false, false]);
 
     lab.asks_first(mina.person, true);
-    assert_eq!(
-        refused(lab.call(&mina, WIND, &scout)).word,
-        OPENING_REQUIRED
+    let mut seen = std::collections::BTreeSet::new();
+    let mut next_is_power = |lab: &mut Lab, verb: Name, arg: &core_base::fingerprint::Id| {
+        held(lab.call(&mina, verb, arg));
+        let ask = lab
+            .asks(OWNER)
+            .into_iter()
+            .find(|a| !seen.contains(&a.ask))
+            .expect("new open ask");
+        seen.insert(ask.ask);
+        ask.opening.is_some()
+    };
+    assert!(
+        next_is_power(&mut lab, WIND, &scout),
+        "marked WIND on live agent must trigger act-power hold"
     );
-    held(lab.call(&mina, WIND, &mina.person.0));
-    held(lab.call(&mina, TURN, &scout));
+    assert!(
+        !next_is_power(&mut lab, WIND, &mina.person.0),
+        "marked WIND on non-agent must stay on ordinary hold"
+    );
+    assert!(
+        !next_is_power(&mut lab, TURN, &scout),
+        "unmarked TURN on live agent must not see live-agent fact"
+    );
 }

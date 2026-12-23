@@ -17,7 +17,7 @@ use core_checkin::ask::{AnswererNow, AskRow, PowerEvidence, SettledBy};
 use core_checkin::{
     ACT_ONCE_YES, AnswerGiven, AskId, AskTo, Here, OnceYes, ProofKind, Reply, answer_with,
 };
-use core_decls::grant::{OwnerAccess, PactId, powers};
+use core_decls::grant::{PactId, powers};
 use core_decls::setting::Loss;
 use core_gate_read::judge::{self, ProvedActor};
 use core_gate_read::opening::{
@@ -500,7 +500,7 @@ fn verify_answerer_and_step_up(
             ));
         }
         verify_live_credential(read, proved, true)?;
-        if facts.owner_access() != OwnerAccess::Direct {
+        if !facts.grant_basis().is_direct_owner() {
             return Err(Refusal::new(
                 core_checkin::words::OWNER_ONLY,
                 "only a live Owner acting directly may answer a risky power ask",

@@ -264,6 +264,19 @@ impl CompiledBody for Tried {
     fn pin(&self) -> Pin {
         self.0.pin()
     }
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        self.0.select_power(name, cx, view, input, pick)
+    }
+    fn reads_input(&self, name: &Name, input: &[u8]) -> bool {
+        self.0.reads_input(name, input)
+    }
     fn hook(
         &self,
         name: &Name,
@@ -390,14 +403,14 @@ fn held_mark_discarding_succeeds_for_starter_owner_and_delegates_across_reopen()
     let (mut v, runs, delegate) = asking();
     let (discard, key) = (
         verbs::DISCARD,
-        owner_open_key(verbs::DISCARD.as_str()).unwrap(),
+        core_pack_api::act_power_name(verbs::DISCARD.as_str()).unwrap(),
     );
     let run = runs.prepared(&mut v);
     waits(&mut v, &runs, runs.starter, &discard, run);
     assert_eq!(all_said_yes(&mut v, run), None);
     let run = runs.prepared(&mut v);
     let holder = Holder::person(delegate.person);
-    let opening = [setting_key_power(&key).unwrap()];
+    let opening = [key.clone()];
     let grant = v.grant(holder, None, &opening, Reach::Vault);
     waits(&mut v, &runs, delegate, &discard, run);
     assert_eq!(all_said_yes(&mut v, run), None);
@@ -432,18 +445,20 @@ fn held_continuation_refuses_when_opening_revoked_or_part_gone_mid_hold() {
         assert_eq!(state(v, run), Some(RunState::Prepared));
     };
     let verb = verbs::DISCARD;
-    let key = owner_open_key(verb.as_str()).unwrap();
+    let power = core_pack_api::act_power_name(verb.as_str()).unwrap();
     let run = runs.prepared(&mut v);
-    let opening = [setting_key_power(&key).unwrap()];
+    let opening = [power.clone()];
     let holder = Holder::person(delegate.person);
     let grant = v.grant(holder, None, &opening, Reach::Vault);
     waits(&mut v, &runs, delegate, &verb, run);
     v.take_back(grant);
-    ends(&mut v, run, words::NO_SUCH_RUN);
-    v.set_open(&key, true);
+    ends(&mut v, run, core_grant::words::MISSING_POWER);
+    // Role-level grant.set_power turned on and then off mid-hold:
+    v.grant(holder, Some(roles::MEMBER), &[], Reach::Vault);
+    v.set_role_power(&verb, roles::MEMBER, Reach::Vault, true);
     waits(&mut v, &runs, delegate, &verb, run);
-    v.set_open(&key, false);
-    ends(&mut v, run, words::NO_SUCH_RUN);
+    v.set_role_power(&verb, roles::MEMBER, Reach::Vault, false);
+    ends(&mut v, run, core_grant::words::MISSING_POWER);
     // a part of the set is deleted under the starter's wait: the Owner discards the rest
     let run = runs.prepared(&mut v);
     let seen: RunSeen = v.owner(verbs::READ, &RunRef { run }, home());

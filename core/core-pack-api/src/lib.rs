@@ -68,20 +68,20 @@ pub use agents::{
 pub use body::{
     ActContext, ActInput, ActRun, Amount, Answer, AnswerNotAtHand, ArmMove, AskedToRead,
     AttachmentEvidence, Audience, BoundEnvelope, ChildPick, CompiledBody, CoreCalls, Cost,
-    EnqueueWork, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint,
-    InnerCall, InputRead, LineRead, MODELS_OF_ACTS_PAGE, MadeOn, ModelOfAct, MoneyRead, NextMove,
-    OutcomeTold, OutsideOutcome, READ_MODELS_OF_ACTS, ReadLogged, Recipient, RecipientRole,
-    ServedLink, SettingsInForce, TestRun, TextBranch, TextInForce, ViewRead, WorkAbout, WorkTry,
-    armed_about, check_outcomes, read_input,
+    EnqueueWork, GrantBasis, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome,
+    HookPoint, InnerCall, InputRead, LineRead, MODELS_OF_ACTS_PAGE, MadeOn, ModelOfAct, MoneyRead,
+    NextMove, OutcomeTold, OutsideOutcome, PowerRequirement, PowerSelect, READ_MODELS_OF_ACTS,
+    ReadLogged, Recipient, RecipientRole, ServedLink, SettingsInForce, TestRun, TextBranch,
+    TextInForce, ViewRead, WorkAbout, WorkTry, armed_about, check_outcomes, read_input,
 };
 pub use carry::{CarryDecl, CarryLive, CarrySessionId, Narrowing};
 pub use declaration::{
-    Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration,
-    EffectDecl, FORM_DEPTH_LIMIT, FieldDecl, FileDecl, FormDecl, FormShape, GrantAsked, HookAt,
-    HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
-    PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RiskyAsked,
-    RolePreset, ShownTo, TrustAsked, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words,
-    WorkDecl, run_before, verb_run_before,
+    Access, ActPowerDecl, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT,
+    Declaration, EffectDecl, FORM_DEPTH_LIMIT, FieldDecl, FileDecl, FormDecl, FormShape,
+    GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed,
+    OutcomeKind, PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach,
+    RiskyAsked, RolePreset, ShownTo, TrustAsked, Undo, VerbDecl, VerbPattern, VerbSelector,
+    Version, Words, WorkDecl, act_power_name, run_before, verb_of_act_power, verb_run_before,
 };
 pub use definition::{BlockKind, DefinitionDecl, PolicyDecl, shipped_texts};
 pub use facts::{Citation, VerbMark};

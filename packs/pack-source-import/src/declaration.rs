@@ -6,7 +6,7 @@ use crate::forms::names as form;
 use crate::{EFFECT_IMPORT_ROWS, JOB_RESCAN, PACK, keys, kinds, port, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::grant::{owner_open_key, roles};
+use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{
     AbsentEnd, ChangeHook, CompareRule, KeyDecl, Loss, Value, ValueType,
@@ -14,8 +14,8 @@ use core_pack_api::decls::setting::{
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach,
-    RolePreset, Undo, VerbDecl, Version, Words,
+    ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation,
+    Reach, RolePreset, Undo, VerbDecl, Version, Words, act_power_name,
 };
 use std::collections::BTreeMap;
 
@@ -49,6 +49,13 @@ pub fn declaration() -> Declaration {
     }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![
+        ActPowerDecl::shut(verbs::UPLOAD_DISCARD, Loss::DataWithNoCopy),
+        ActPowerDecl::open(verbs::SOURCE_DETACH),
+        ActPowerDecl::open(verbs::RUN),
+        ActPowerDecl::open(verbs::BATCH_UNDO),
+        ActPowerDecl::open(verbs::PLAN),
+    ];
     // One rescan of every standing source another pack fills, once in the vault: on the home machine, and a run
     // whose lease ran out may be taken again (a run of the same items again writes nothing twice).
     d.jobs = vec![
@@ -238,17 +245,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-fn owner_open_decl(verb: &Name) -> KeyDecl {
-    let key = owner_open_key(verb.as_str()).expect("import verb has an owner_open key");
-    KeyDecl::new(
-        key,
-        Value::Bool(false),
-        Value::Bool(false),
-        CompareRule::FalseIsStricter,
-    )
-    .risky()
-}
-
 fn declared_keys() -> Vec<KeyDecl> {
     let unreadable = Value::Map(
         PARSE_BOUNDS_UNREADABLE
@@ -292,11 +288,6 @@ fn declared_keys() -> Vec<KeyDecl> {
             Value::Bool(false),
             CompareRule::NotComparable,
         ),
-        owner_open_decl(&verbs::UPLOAD_DISCARD),
-        owner_open_decl(&verbs::SOURCE_DETACH),
-        owner_open_decl(&verbs::RUN),
-        owner_open_decl(&verbs::BATCH_UNDO),
-        owner_open_decl(&verbs::PLAN),
         source_level::decl(),
     ]
 }
@@ -311,7 +302,12 @@ fn role_presets() -> Vec<RolePreset> {
         },
         RolePreset {
             role: roles::ADMIN,
-            powers: vec![verbs::SESSION],
+            powers: vec![
+                verbs::SESSION,
+                act_power_name(verbs::SOURCE_DETACH.as_str()).expect("import.power.source_detach"),
+                act_power_name(verbs::BATCH_UNDO.as_str()).expect("import.power.batch_undo"),
+                act_power_name(verbs::PLAN.as_str()).expect("import.power.plan"),
+            ],
         },
         RolePreset {
             role: roles::STEWARD,
@@ -319,7 +315,12 @@ fn role_presets() -> Vec<RolePreset> {
         },
         RolePreset {
             role: roles::MEMBER,
-            powers: vec![verbs::RUN, verbs::READ, verbs::SESSION],
+            powers: vec![
+                verbs::RUN,
+                act_power_name(verbs::RUN.as_str()).expect("import.power.run"),
+                verbs::READ,
+                verbs::SESSION,
+            ],
         },
         RolePreset {
             role: roles::DELEGATE,

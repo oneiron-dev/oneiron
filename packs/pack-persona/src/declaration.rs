@@ -4,7 +4,6 @@ use crate::forms::names as form;
 use crate::{EFFECT_PERSONA_ROWS, PACK, board_port, experiment, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
 use core_pack_api::decls::setting::{
@@ -12,7 +11,10 @@ use core_pack_api::decls::setting::{
 };
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, RolePreset,
+    ShownTo, Undo, VerbDecl, Version, Words, act_power_name,
+};
 use core_pack_api::Citation;
 
 /// The version of this pack's declaration.
@@ -43,6 +45,7 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_PERSONA_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = declared_act_powers();
     d.ports_filled = vec![board_port::PORT, experiment::TARGET];
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     // The filler's entry reads the room's expression claims, rows of Memory's, under the pack's own power narrowed
@@ -123,30 +126,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 /// The 21 verbs of this pack that carry an Owner-only branch, each with its own risky
 /// `owner_open` key.
-const OWNER_OPEN_VERBS: [Name; 21] = [
-    verbs::EXCHANGE_LIST,
-    verbs::CASE_LIST,
-    verbs::RULING_LIST,
-    verbs::KIT_COMPILE,
-    verbs::SEAT_LIST,
-    verbs::SEAT_THING,
-    verbs::UNADMITTED_LIST,
-    verbs::PROBE_LIST,
-    verbs::SNAPSHOT_PREVIEW,
-    verbs::EXCHANGE_ADD,
-    verbs::EXCHANGE_ADD_ALL,
-    verbs::CASE_PROPOSE,
-    verbs::CASE_ACCEPT,
-    verbs::CASE_STRIKE,
-    verbs::RULING_ADD,
-    verbs::SEAT_PROPOSE,
-    verbs::SEAT_ADMIT,
-    verbs::PROBE_ADD,
-    verbs::ANSWER_CHECK,
-    verbs::STANDING_SET,
-    verbs::SNAPSHOT_EXPORT,
-];
-
 /// The Setting keys. Every number the old code held as a constant is a key whose default is today's value.
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
@@ -162,7 +141,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         .absent(AbsentEnd::Loosest, ValueType::Int)
     };
     let vault_and_person = [PlaceKind::Vault, PlaceKind::Person];
-    let mut keys = vec![
+    let keys = vec![
         // One agent in one world is a pair of places the core does not offer yet (G80): the keys sit at the vault
         // and at the project (a world's project).
         KeyDecl::new(keys::STANDING_NAME, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
@@ -201,10 +180,35 @@ fn declared_keys() -> Vec<KeyDecl> {
         // The owner's card UNADMITTED-MODEL-ANSWERS: its recommended A is this default; his answer changes the value.
         KeyDecl::new(keys::UNADMITTED_ANSWER, Value::Text(UNADMITTED_TELL.into()), Value::Text(UNADMITTED_TELL.into()), CompareRule::NotComparable),
     ];
-    keys.extend(OWNER_OPEN_VERBS.into_iter().map(|verb| {
-        off(owner_open_key(verb.as_str()).expect("verb has an owner_open key")).risky()
-    }));
     keys
+}
+
+fn declared_act_powers() -> Vec<ActPowerDecl> {
+    let open_verbs = [
+        verbs::EXCHANGE_LIST,
+        verbs::CASE_LIST,
+        verbs::RULING_LIST,
+        verbs::KIT_COMPILE,
+        verbs::SEAT_LIST,
+        verbs::SEAT_THING,
+        verbs::UNADMITTED_LIST,
+        verbs::PROBE_LIST,
+        verbs::SNAPSHOT_PREVIEW,
+        verbs::EXCHANGE_ADD,
+        verbs::EXCHANGE_ADD_ALL,
+        verbs::CASE_PROPOSE,
+        verbs::CASE_ACCEPT,
+        verbs::CASE_STRIKE,
+        verbs::RULING_ADD,
+        verbs::SEAT_PROPOSE,
+        verbs::SEAT_ADMIT,
+        verbs::PROBE_ADD,
+        verbs::ANSWER_CHECK,
+        verbs::STANDING_SET,
+    ];
+    let mut out: Vec<ActPowerDecl> = open_verbs.into_iter().map(ActPowerDecl::open).collect();
+    out.push(ActPowerDecl::shut(verbs::SNAPSHOT_EXPORT, Loss::SecretLeaving));
+    out
 }
 
 /// Who holds what: an agent (a delegate's Grant) proposes about itself, observes and reads; a member keeps their own
@@ -223,9 +227,62 @@ fn role_presets() -> Vec<RolePreset> {
     // PERSONA-N5-RECEIPT-READ), the receipt is the caller's word, so the person checks their own or an Owner does.
     // `expression.propose` is in no preset: the pack that measures corrections calls it under its own Grant.
     let member = [verbs::EXPRESSION_SET, verbs::EXPRESSION_ACCEPT, verbs::EXPRESSION_RETRACT, verbs::SNAPSHOT_EXPORT];
+    let ap = |v: &Name| act_power_name(v.as_str()).expect("persona act power");
+    let open_read_powers: Vec<Name> = [
+        verbs::EXCHANGE_LIST,
+        verbs::CASE_LIST,
+        verbs::RULING_LIST,
+        verbs::KIT_COMPILE,
+        verbs::SEAT_LIST,
+        verbs::SEAT_THING,
+        verbs::UNADMITTED_LIST,
+        verbs::PROBE_LIST,
+        verbs::SNAPSHOT_PREVIEW,
+    ]
+    .iter()
+    .map(ap)
+    .collect();
+    let keep_powers: Vec<Name> = keeps.iter().map(ap).collect();
+    let admin_extra_powers: Vec<Name> = [
+        verbs::SEAT_ADMIT,
+        verbs::PROBE_ADD,
+        verbs::ANSWER_CHECK,
+        verbs::STANDING_SET,
+    ]
+    .iter()
+    .map(ap)
+    .collect();
     vec![
-        RolePreset { role: DELEGATE, powers: [verbs::STANDING_PROPOSE, verbs::EXPRESSION_SET, verbs::EXPRESSION_RETRACT].into_iter().chain(keeps.clone()).chain(reads.clone()).collect() },
-        RolePreset { role: MEMBER, powers: member.clone().into_iter().chain(reads.clone()).collect() },
-        RolePreset { role: ADMIN, powers: member.into_iter().chain([verbs::STANDING_SET, verbs::STANDING_ACCEPT]).chain(keeps).chain(reads).collect() },
+        RolePreset {
+            role: DELEGATE,
+            powers: [verbs::STANDING_PROPOSE, verbs::EXPRESSION_SET, verbs::EXPRESSION_RETRACT]
+                .into_iter()
+                .chain(keeps.clone())
+                .chain(reads.clone())
+                .chain(keep_powers.clone())
+                .chain(open_read_powers.clone())
+                .collect(),
+        },
+        RolePreset {
+            role: MEMBER,
+            powers: member
+                .clone()
+                .into_iter()
+                .chain(reads.clone())
+                .chain(open_read_powers.clone())
+                .collect(),
+        },
+        RolePreset {
+            role: ADMIN,
+            powers: member
+                .into_iter()
+                .chain([verbs::STANDING_SET, verbs::STANDING_ACCEPT])
+                .chain(keeps)
+                .chain(reads)
+                .chain(keep_powers)
+                .chain(admin_extra_powers)
+                .chain(open_read_powers)
+                .collect(),
+        },
     ]
 }

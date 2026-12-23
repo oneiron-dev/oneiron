@@ -10,9 +10,9 @@ use core_gate::core_body::part_b::checkin::AnswerArgs;
 use core_gate::core_body::part_b::grant::{GIVE, MAKE_OWNER};
 use core_gate::core_body::part_b::machine::{NameArgs, SET_NAME};
 use core_gate::core_body::part_b::people::{REMOVE_KEY, RemoveKeyArgs};
-use core_gate::words::OPENING_REQUIRED;
 use core_gate_read::opening::OpeningChoice::{ApproveOnce, Deny};
 use core_gate_read::opening::{OpeningPreview, OpeningSource};
+use core_grant::words::MISSING_POWER;
 use laboratory::*;
 
 const DIRECT_ONLY: Name = Name::new("gate.direct_only");
@@ -111,7 +111,7 @@ fn only_the_one_owners_own_program_waits_for_his_key() {
     assert!(as_the_pack[0].is_err());
     let agent = lab.let_in_agent("Eve", &[RUN, WRITE]);
     let program = lab.program(&step);
-    assert_eq!(replies(lab.tell(&agent, &program)), [Err(OPENING_REQUIRED)]);
+    assert_eq!(replies(lab.tell(&agent, &program)), [Err(MISSING_POWER)]);
     let bea = lab.let_in("Bea", &[]);
     // A second Owner comes while the first one's yes is given and has not run.
     let (_, asked) = waits(&mut lab, &step);
@@ -126,7 +126,7 @@ fn only_the_one_owners_own_program_waits_for_his_key() {
     );
     assert!(lab.marked("one").is_none());
     let program = lab.program(&step);
-    assert_eq!(replies(lab.tell(OWNER, &program)), [Err(OPENING_REQUIRED)]);
+    assert_eq!(replies(lab.tell(OWNER, &program)), [Err(MISSING_POWER)]);
 }
 
 /// A verb of the core's that no program may call reaches the same wait where it has an opening of the Owner's, and the
@@ -148,21 +148,17 @@ fn a_direct_only_verb_waits_too_and_is_never_opened_by_its_setting() {
     let output = replies(lab.tell(OWNER, &program)).remove(0).unwrap();
     assert!(output.unwrap_or_default().is_empty());
 
+    // Turning on `MEMBER` role power never bypasses sole-Owner program confirmation for either
+    // `WRITE` or direct-only `SET_NAME`, and `grant.give` (no act power) stays `gate.direct_only`.
     for verb in [WRITE, SET_NAME] {
         lab.open_to_all(&verb, true);
     }
-    let steps = [
-        lab.step(&WRITE, &"open"),
-        lab.step(&SET_NAME, &name("Other")),
-        lab.step(&GIVE, &()),
-    ];
-    let program = lab.program(&steps);
-    let done_and_two_refused = [
-        Ok(Some(encode(&"open"))),
-        Err(DIRECT_ONLY),
-        Err(DIRECT_ONLY),
-    ];
-    assert_eq!(replies(lab.tell(OWNER, &program)), done_and_two_refused);
+    let give_only = [lab.step(&GIVE, &())];
+    let give_prog = lab.program(&give_only);
+    assert_eq!(replies(lab.tell(OWNER, &give_prog)), [Err(DIRECT_ONLY)]);
+    let still_waits = [lab.step(&SET_NAME, &name("Other"))];
+    let (_, second_asked) = waits(&mut lab, &still_waits);
+    done(lab.choose(OWNER, &second_asked, Deny));
 }
 
 /// The key that started the program is the key that answers, for as long as it is his.

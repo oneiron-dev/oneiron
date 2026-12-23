@@ -4,13 +4,13 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, keys, kinds, others, purposes, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
-use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::schedule::JobDecl;
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine,
-    PlaceFrom, Quote, RolePreset, ShownTo, Undo, VerbDecl, Version, Words,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut,
+    PayerLine, PlaceFrom, Quote, RolePreset, ShownTo, Undo, VerbDecl, Version, Words,
+    act_power_name,
 };
 
 /// The version of this pack's declaration.
@@ -44,6 +44,7 @@ pub fn declaration() -> Declaration {
     }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![ActPowerDecl::open(verbs::OUTCOME_OWNER_VERDICT)];
     d.hears = vec![others::TASKS_RESULT];
     d.jobs = vec![JobDecl::hearing(verbs::OUTCOME_HEARD).under_power(verbs::OUTCOME_HEARD)];
     d.words = Words {
@@ -186,14 +187,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         not_set(keys::FLAW_KIND_BYTES_MAX),
         not_set(keys::LENS_BYTES_MAX),
         not_set(keys::EDIT_BYTES_MAX),
-        KeyDecl::new(
-            owner_open_key(verbs::OUTCOME_OWNER_VERDICT.as_str())
-                .expect("the verdict verb has an opening key"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .risky(),
     ]
 }
 
@@ -205,7 +198,12 @@ fn role_presets() -> Vec<RolePreset> {
     vec![
         RolePreset {
             role: ADMIN,
-            powers: reads.to_vec(),
+            powers: reads
+                .iter()
+                .cloned()
+                .chain([act_power_name(verbs::OUTCOME_OWNER_VERDICT.as_str())
+                    .expect("critic act power")])
+                .collect(),
         },
         RolePreset {
             role: MEMBER,

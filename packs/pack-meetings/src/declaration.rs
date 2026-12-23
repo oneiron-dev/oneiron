@@ -4,15 +4,15 @@ use crate::forms::names as form;
 use crate::{PACK, calendar, effects, jobs, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE};
-use core_pack_api::decls::grant::{owner_open_key, powers};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_RECORD};
 use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl,
-    Version, Words,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset,
+    Undo, VerbDecl, Version, Words, act_power_name,
 };
 
 /// The version of this pack's declaration.
@@ -75,6 +75,10 @@ pub fn declaration() -> Declaration {
     }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![
+        ActPowerDecl::open(verbs::OUTCOME_ANSWER),
+        ActPowerDecl::open(verbs::OPT_IN_SET),
+    ];
     d.jobs = declared_jobs();
     // Every kind of `calendar` whose change can make or unmake a meeting: a new time arms the jobs again, an
     // attendee or a time kind changes the test, a cancel before the start writes `cancelled_pre_start` (G2: only
@@ -208,17 +212,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
 /// The normal Setting keys (each with today's number, at the vault alone because the jobs read them)
 /// and the two independent risky Owner-opening keys for `meetings.outcome.answer` and `meetings.opt_in.set`.
 fn declared_keys() -> Vec<KeyDecl> {
-    let owner_open = |verb: Name| {
-        let key = owner_open_key(verb.as_str()).expect("a meetings verb has an Owner opening key");
-        KeyDecl::new(
-            key,
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .at(&[PlaceKind::Vault])
-        .risky()
-    };
     let int = |name, n: i64| {
         KeyDecl::new(
             name,
@@ -249,8 +242,6 @@ fn declared_keys() -> Vec<KeyDecl> {
             keys::OUTCOME_RESTED_KEEP_SECS,
             defaults::OUTCOME_RESTED_KEEP_SECS,
         ),
-        owner_open(verbs::OUTCOME_ANSWER),
-        owner_open(verbs::OPT_IN_SET),
     ]
 }
 
@@ -278,6 +269,8 @@ fn declared_jobs() -> Vec<JobDecl> {
 fn role_presets() -> Vec<RolePreset> {
     let all = [
         verbs::IS_MEETING,
+        act_power_name(verbs::OUTCOME_ANSWER.as_str()).expect("meetings.power.outcome.answer"),
+        act_power_name(verbs::OPT_IN_SET.as_str()).expect("meetings.power.opt_in.set"),
         verbs::BRIEF_RENDER,
         verbs::OUTCOME_READ,
         verbs::WATCH,

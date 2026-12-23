@@ -34,6 +34,7 @@ impl Two {
         let mina = home.let_in("Mina", &[PACT_DISCONNECT, PACT_RESIGN_VERB]);
         let bringer = home.let_in("Otto", &[]);
         home.open_to(&mina, &PACT_DISCONNECT);
+        home.give_role(mina.holder(), core_decls::grant::roles::MEMBER);
         home.open_to_all(&PACT_RESIGN_VERB, true);
         Two {
             home,

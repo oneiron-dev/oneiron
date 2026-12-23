@@ -810,7 +810,7 @@ fn erase_entries(
     _input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let seen = match facts.owner_access().is_open() {
+    let seen = match facts.grant_basis().is_granted() {
         true => core_checkin::read_erase_entries(view),
         false => Vec::new(),
     };

@@ -16,7 +16,10 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::document::DocumentId;
 use core_pack_api::layout::DocumentCut;
 use core_pack_api::rows::store::{RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, LookUpVerdict, Pin, TestRun};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, LookUpVerdict,
+    Pin, TestRun,
+};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// The word a call that is kept aside is refused with.
@@ -40,7 +43,8 @@ impl SteeredCall<'_> {
 
     /// The same, when it reads `view`.
     pub fn answer_over(&self, view: &dyn View) -> Result<Answer, Refusal> {
-        self.body.call(self.name, self.cx, view, self.input, self.core)
+        self.body
+            .call(self.name, self.cx, view, self.input, self.core)
     }
 }
 
@@ -52,14 +56,22 @@ pub struct Steps(Arc<Mutex<Option<(Name, Step)>>>);
 
 impl Steps {
     /// The next call of `verb` is answered by `step` instead of the body alone.
-    pub fn next(&self, verb: Name, step: impl FnOnce(SteeredCall<'_>) -> Result<Answer, Refusal> + Send + 'static) {
+    pub fn next(
+        &self,
+        verb: Name,
+        step: impl FnOnce(SteeredCall<'_>) -> Result<Answer, Refusal> + Send + 'static,
+    ) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((verb, Box::new(step)));
     }
 
     /// The next call of `verb` is read now and kept aside, uncommitted: it is refused with [`KEPT_ASIDE`], and
     /// [`Aside::commit`] commits it later as it was read.
     pub fn keep_aside(&self, verb: Name) -> Aside {
-        let kept = Aside { answer: Arc::default(), verb: verb.clone(), steps: self.clone() };
+        let kept = Aside {
+            answer: Arc::default(),
+            verb: verb.clone(),
+            steps: self.clone(),
+        };
         let keep = kept.answer.clone();
         self.next(verb, move |call| {
             *keep.lock().unwrap_or_else(PoisonError::into_inner) = Some(call.answer()?);
@@ -79,7 +91,12 @@ pub struct Aside {
 impl Aside {
     /// The next call of the same verb commits what was read when this one was kept.
     pub fn commit(self) {
-        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner).take().expect("a call was kept aside");
+        let answer = self
+            .answer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .expect("a call was kept aside");
         self.steps.next(self.verb, move |call| {
             // The Gate holds a commit to what its own call read.
             let _ = call.answer();
@@ -103,13 +120,25 @@ impl Steered {
     }
 
     /// The body under the pin of another declaration: an earlier version of the pack.
-    pub fn pinned(pin: Pin, body: impl CompiledBody + Send + Sync + 'static, steps: Steps) -> Steered {
-        Steered { pin, body: Box::new(body), steps, files: None }
+    pub fn pinned(
+        pin: Pin,
+        body: impl CompiledBody + Send + Sync + 'static,
+        steps: Steps,
+    ) -> Steered {
+        Steered {
+            pin,
+            body: Box::new(body),
+            steps,
+            files: None,
+        }
     }
 
     /// The same body in a build that holds these files of the pack and no other: those of an earlier version, or none.
     pub fn shipping(self, files: Vec<(&'static str, &'static [u8])>) -> Steered {
-        Steered { files: Some(files), ..self }
+        Steered {
+            files: Some(files),
+            ..self
+        }
     }
 }
 
@@ -118,24 +147,62 @@ impl CompiledBody for Steered {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let step = self.steps.0.lock().unwrap_or_else(PoisonError::into_inner).take_if(|(verb, _)| verb == name);
-        let call = SteeredCall { cx, view, core, name, input, body: &*self.body };
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let step = self
+            .steps
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take_if(|(verb, _)| verb == name);
+        let call = SteeredCall {
+            cx,
+            view,
+            core,
+            name,
+            input,
+            body: &*self.body,
+        };
         match step {
             Some((_, step)) => step(call),
             None => call.answer(),
         }
     }
 
-    fn before_wait(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<(), Refusal> {
-        self.body.before_wait(name, cx, view, input, core)
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        self.body.select_power(name, cx, view, input, pick)
     }
 
-    fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(
+        &self,
+        hook: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
         self.body.hook(hook, cx, view, point)
     }
 
-    fn budget_progress(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn budget_progress(
+        &self,
+        hook: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
         self.body.budget_progress(hook, cx, view, point)
     }
 
@@ -152,7 +219,9 @@ impl CompiledBody for Steered {
     }
 
     fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
-        self.files.clone().unwrap_or_else(|| self.body.shipped_files())
+        self.files
+            .clone()
+            .unwrap_or_else(|| self.body.shipped_files())
     }
 
     fn settles_update(&self, line: DocumentId, at: &DocumentCut) -> Option<(Name, Vec<u8>)> {

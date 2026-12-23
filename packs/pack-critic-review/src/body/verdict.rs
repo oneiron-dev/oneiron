@@ -199,27 +199,25 @@ impl CriticBody {
     ) -> Result<Answer, Refusal> {
         let (_, args): (_, OwnerVerdictArgs) =
             self.input(&verbs::OUTCOME_OWNER_VERDICT, cx, input)?;
-        // A verdict is personal testimony by the proved human writer, even when the verb is open.
-        let human = cx.actor.kind == HolderKind::Person
-            && core
-                .memory()
-                .writer()
-                .is_some_and(|writer| writer.class == WriterClass::Human);
-        if !human {
+        let person = cx.actor.kind == HolderKind::Person
+            && core.memory().writer().is_some_and(|writer| {
+                matches!(writer.class, WriterClass::Human | WriterClass::Agent)
+            });
+        if !person {
             return Err(Refusal::new(
                 words::NOT_A_PERSON,
                 format!(
-                    "{} is a person's own act: an agent, a pack or a machine gives no verdict of the Owner's",
+                    "{} is a person's own act: a pack or a machine gives no verdict",
                     verbs::OUTCOME_OWNER_VERDICT
                 ),
             ));
         }
-        // The opening confers authority, not identity. Another body cannot testify for the judge.
-        if core.called_by_a_body() || !core.owner_access().is_open() {
+        // The Grant confers authority, not identity. Another body cannot testify for the judge.
+        if core.called_by_a_body() || !core.grant_basis().is_granted() {
             return Err(Refusal::new(
                 words::NOT_THE_OWNER,
                 format!(
-                    "{} requires a direct call with Owner access",
+                    "{} requires a direct call with verdict authority",
                     verbs::OUTCOME_OWNER_VERDICT
                 ),
             ));

@@ -270,7 +270,7 @@ mod the_card {
 mod the_owner_decided_the_call {
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::base::register::{Name, Refusal};
-    use core_pack_api::decls::grant::OwnerAccess;
+    use core_pack_api::decls::grant::{GrantBasis, GrantId};
     use core_pack_api::rows::memory::MemoryCalls;
     use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
     use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
@@ -278,7 +278,7 @@ mod the_owner_decided_the_call {
     /// A core whose Owners are the one person, and whose call came from the Gate's door or from another body.
     struct Owners {
         owner: Id,
-        access: OwnerAccess,
+        access: GrantBasis,
         nested: bool,
     }
 
@@ -307,8 +307,8 @@ mod the_owner_decided_the_call {
         fn called_by_a_body(&self) -> bool {
             self.nested
         }
-        fn owner_access(&self) -> OwnerAccess {
-            self.access
+        fn grant_basis(&self) -> GrantBasis {
+            self.access.clone()
         }
     }
 
@@ -318,7 +318,7 @@ mod the_owner_decided_the_call {
         assert!(
             crate::body::direct_owner_access(&Owners {
                 owner: id(1),
-                access: OwnerAccess::Direct,
+                access: GrantBasis::Owner { grant: GrantId::of(&[b"owner"]) },
                 nested: false,
             }),
             "the Owner's own call through the Gate's door"
@@ -326,7 +326,7 @@ mod the_owner_decided_the_call {
         assert!(
             !crate::body::direct_owner_access(&Owners {
                 owner: id(1),
-                access: OwnerAccess::Direct,
+                access: GrantBasis::Owner { grant: GrantId::of(&[b"owner"]) },
                 nested: true,
             }),
             "another pack's body inside the Owner's act"
@@ -334,7 +334,7 @@ mod the_owner_decided_the_call {
         assert!(
             !crate::body::direct_owner_access(&Owners {
                 owner: id(9),
-                access: OwnerAccess::Closed,
+                access: GrantBasis::None,
                 nested: false,
             }),
             "a person who is no Owner"

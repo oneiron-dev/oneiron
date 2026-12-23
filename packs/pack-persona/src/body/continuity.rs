@@ -497,10 +497,14 @@ impl ClaimWrite<'_> {
         let shelf = self.shelf();
         let seen = |key: RowKey, claim: ClaimBody| {
             let state = state(&claim).filter(|_| claims.subject_of(&claim.subject) == Some(person))?;
+            let books_readers_only = matches!(
+                self.core.grant_basis(),
+                core_pack_api::decls::grant::GrantBasis::LegacyOpening { giver: None, .. }
+            );
             if state == ClaimState::Proposed
                 && !(claim.writer.id == reader
                     || person == reader
-                    || super::direct_owner_access(self.core))
+                    || (super::direct_owner_access(self.core) && !books_readers_only))
             {
                 return None;
             }

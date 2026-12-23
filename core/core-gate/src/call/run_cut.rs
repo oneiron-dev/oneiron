@@ -21,7 +21,7 @@ use crate::view::inputs::InputsOnly;
 use crate::view::run_sight::RunSight;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_decls::grant::{Holder, HolderKind, OwnerAccess};
+use core_decls::grant::{Holder, HolderKind};
 use core_gate_read::carry::words::RUN_NARROWED;
 use core_gate_read::carry::{self, RUN_NARROWED_WHY};
 use core_grant::{AgentReach, Reach};
@@ -1117,7 +1117,6 @@ pub(crate) fn check_pre_commit_cut(
     allowed: &core_grant::Allowed,
     batch: &Batch,
     output: &[u8],
-    owner_access_used: Option<OwnerAccess>,
 ) -> Result<Option<ActiveCut>, Refusal> {
     if spawn::is_blind_submitted(f.call) && !batch.is_empty() {
         spawn::clear_flight(f.call);
@@ -1131,7 +1130,7 @@ pub(crate) fn check_pre_commit_cut(
     }
     let active = cut_for(read, f)?;
     if let Some(a) = &active {
-        admit_cut_pre_commit(read, a, f, judged, allowed, batch, owner_access_used)?;
+        admit_cut_pre_commit(read, a, f, judged, allowed, batch)?;
     }
     Ok(active)
 }
@@ -1155,7 +1154,6 @@ pub(crate) fn admit_cut_pre_commit(
     judged: &Judged,
     allowed: &core_grant::Allowed,
     batch: &Batch,
-    owner_access_used: Option<OwnerAccess>,
 ) -> Result<(), Refusal> {
     check_write_places(&read.snapshot, active, batch)?;
     let firing = judge::firing_power(read, &f.origin, &judged.verb, &judged.input.place);
@@ -1181,7 +1179,6 @@ pub(crate) fn admit_cut_pre_commit(
     }
     for c in &active.record.ceilings {
         admit_ceiling_layer(read, c, f, judged, allowed)?;
-        ceiling_cut(c.admit_owner_open(&judged.verb.name, owner_access_used))?;
     }
     Ok(())
 }

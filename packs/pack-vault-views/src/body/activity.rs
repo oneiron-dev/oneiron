@@ -287,7 +287,8 @@ pub(super) fn read_agent_inbox(
     core: &dyn CoreCalls,
     args: AgentInboxArgs,
 ) -> Result<Answer, Refusal> {
-    if args.agent != cx.for_whom.id && (core.called_by_a_body() || !core.owner_access().is_open()) {
+    if args.agent != cx.for_whom.id && (core.called_by_a_body() || !core.grant_basis().is_granted())
+    {
         return Err(Refusal::new(
             words::NOT_YOUR_MARK,
             "an inbox is read by its own reader, and another reader's by the Owner alone",

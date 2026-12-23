@@ -5,7 +5,7 @@
 use super::{NoMemory, TestCore, context, id};
 use crate::decls::grant::{Holder, pack_holder};
 use crate::{ActContext, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
-use core_base::fingerprint::{Id};
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::memory::MemoryCalls;
 use core_rows::scope::{Moment, ScopeValue};
@@ -29,7 +29,13 @@ impl CoreCalls for OwnersAre {
     fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
         Err(Refusal::new(NOT_ASKED, "no large bytes in this test"))
     }
-    fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
+    fn read_blob(
+        &self,
+        _: &dyn View,
+        _: &RowKey,
+        _: &BlobHash,
+        _: ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
         Err(Refusal::new(NOT_ASKED, "no large bytes in this test"))
     }
     fn memory(&self) -> &dyn MemoryCalls {
@@ -50,15 +56,44 @@ fn act_of(reader: &str) -> ActContext {
 /// Owner is in", which is `Ok` of an empty list.
 #[test]
 fn the_proved_actor_is_an_owner_only_as_a_person_on_the_list_the_core_hands() {
-    let owners = OwnersAre(vec![id("ann"), id("cleo")]).owners().expect("told");
+    let owners = OwnersAre(vec![id("ann"), id("cleo")])
+        .owners()
+        .expect("told");
     assert!(act_of("ann").actor_is_owner(&owners) && act_of("cleo").actor_is_owner(&owners));
     assert!(!act_of("bob").actor_is_owner(&owners));
-    let for_the_owner = ActContext { for_whom: Holder::person(id("ann")), ..act_of("bob") };
-    assert!(!for_the_owner.actor_is_owner(&owners), "whom the act is for is not asked");
-    for not_a_person in [Holder::machine(id("ann")), Holder::pack(id("ann")), pack_holder(&Name::new("postbox"))] {
-        assert!(!ActContext { actor: not_a_person, ..act_of("ann") }.actor_is_owner(&owners), "{not_a_person:?}");
+    let for_the_owner = ActContext {
+        for_whom: Holder::person(id("ann")),
+        ..act_of("bob")
+    };
+    assert!(
+        !for_the_owner.actor_is_owner(&owners),
+        "whom the act is for is not asked"
+    );
+    for not_a_person in [
+        Holder::machine(id("ann")),
+        Holder::pack(id("ann")),
+        pack_holder(&Name::new("postbox")),
+    ] {
+        assert!(
+            !ActContext {
+                actor: not_a_person,
+                ..act_of("ann")
+            }
+            .actor_is_owner(&owners),
+            "{not_a_person:?}"
+        );
     }
-    assert_eq!(TestCore::default().owners().unwrap_err().word, crate::words::OWNERS_NOT_TOLD);
-    assert_eq!(OwnersAre(Vec::new()).owners(), Ok(Vec::new()), "no Owner is in: told, and empty");
-    assert!(!TestCore::default().called_by_a_body(), "the default body: the call came through the door");
+    assert_eq!(
+        TestCore::default().owners().unwrap_err().word,
+        crate::words::OWNERS_NOT_TOLD
+    );
+    assert_eq!(
+        OwnersAre(Vec::new()).owners(),
+        Ok(Vec::new()),
+        "no Owner is in: told, and empty"
+    );
+    assert!(
+        !TestCore::default().called_by_a_body(),
+        "the default body: the call came through the door"
+    );
 }

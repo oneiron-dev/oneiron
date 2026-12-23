@@ -74,7 +74,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod definition_proposal;
 mod fork_choice;
-mod proposal;
+pub mod proposal;
+pub use proposal::resolve_requested_act_power;
 mod proposal_grant;
 mod rename;
 mod settle_versions;
@@ -639,14 +640,66 @@ pub struct Power {
     pub agent: AgentReach,
     /// True when any cited Grant basis under this power is a `GrantKind::Proposal`.
     proposal_grant: bool,
+    /// The single chosen Grant basis decided before execution (`Owner`, `Role`, `Explicit`,
+    /// `LegacyOpening`, `Once`, or `None`).
+    pub grant_basis: core_decls::grant::GrantBasis,
+    /// Route classification when this power was judged via `Folded::act_power_at` (for GA-2
+    /// commit-time re-judgement).
+    pub act_power_route: Option<ActPowerJudgedRoute>,
+    /// Row versions observed during branch selection; re-checked and pinned at commit.
+    pub bound_selection: Vec<(RowKey, Id)>,
     /// Validated claim-setting proposal standing when this call must wait as an independent ask.
     setting_proposal: Option<Box<setting_proposal::SettingProposalStanding>>,
+}
+
+/// Route classification recorded when a call is judged via `Folded::act_power_at`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActPowerJudgedRoute {
+    Direct { direct_owner_eligible: bool },
+    NestedNonForwarded { for_self: bool },
+    Forwarded,
+    CarriedOrForAnother,
 }
 
 impl Power {
     /// True when any cited Grant basis under this power is a `GrantKind::Proposal`.
     pub fn is_proposal_grant(&self) -> bool {
         self.proposal_grant
+    }
+
+    /// Constructs a `Power` judged via `Folded::act_power_at` for a registered act power.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_act_power(
+        power: Name,
+        holders: Vec<Holder>,
+        place: Place,
+        reach: Reach,
+        chain: ParentChain,
+        role_table: Value,
+        allowed: Allowed,
+        agent: AgentReach,
+        proposal_grant: bool,
+        grant_basis: core_decls::grant::GrantBasis,
+        act_power_route: ActPowerJudgedRoute,
+        bound_selection: Vec<(RowKey, Id)>,
+    ) -> Self {
+        Self {
+            power,
+            asked: holders.clone(),
+            holders,
+            on_the_way: None,
+            place,
+            reach,
+            chain,
+            role_table,
+            allowed,
+            agent,
+            proposal_grant,
+            grant_basis,
+            act_power_route: Some(act_power_route),
+            bound_selection,
+            setting_proposal: None,
+        }
     }
 
     /// Validated claim-setting proposal standing for this call, if any.
@@ -661,6 +714,7 @@ impl Power {
 
     /// Constructs a single-use `Power` standing on a verified local `ApproveOnce` missing-power
     /// settlement for `holder` alone (never impersonating the answering holder or Owner).
+    #[allow(clippy::too_many_arguments)]
     pub fn single_use_once(
         power: Name,
         holder: Holder,
@@ -669,6 +723,7 @@ impl Power {
         role_table: Value,
         allowed: Allowed,
         agent: AgentReach,
+        ask: Id,
     ) -> Self {
         Self {
             power,
@@ -682,6 +737,9 @@ impl Power {
             allowed,
             agent,
             proposal_grant: false,
+            grant_basis: core_decls::grant::GrantBasis::Once { ask },
+            act_power_route: None,
+            bound_selection: Vec::new(),
             setting_proposal: None,
         }
     }
@@ -689,7 +747,7 @@ impl Power {
 
 /// The holders an act runs under: the actor; who it is for, when that is someone else (the
 /// stricter of the two Grants); for a nested call, every holder on the way (DESIGN.md 4.3 item 11).
-pub(crate) fn holders_of(actor: &ProvedActor, for_whom: Option<Holder>) -> Vec<Holder> {
+pub fn holders_of(actor: &ProvedActor, for_whom: Option<Holder>) -> Vec<Holder> {
     let mut out = match actor {
         ProvedActor::Carried { chain, .. } => chain.clone(),
         other => vec![other.holder()],
@@ -731,7 +789,7 @@ pub fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Valu
     let what = kept_name(b"gate.role_table", &at);
     kept_setting(read, &what, |now| {
         value_in_force(now, &read.tables.keys, &KEY_ROLE_TABLE, &at)
-            .map(|f| core_grant::with_presets(f.value, read.verbs.role_presets()))
+            .map(|f| core_grant::with_presets_ordinary(f.value, read.verbs.ordinary_role_presets()))
     })
 }
 
@@ -757,7 +815,7 @@ fn kept_setting<T: Clone + Send + Sync + 'static>(
 }
 
 /// GR-8 for every agent among the holders, on this machine: the strictest wins.
-fn agent_reach_of(read: &ReadState, holders: &[Holder]) -> AgentReach {
+pub fn agent_reach_of(read: &ReadState, holders: &[Holder]) -> AgentReach {
     let rooting = rooting_of(&read.folded.vault);
     let here = MachineId(read.machine);
     let proposes = holders.iter().filter_map(Holder::as_person).any(|p| {
@@ -942,6 +1000,9 @@ fn own_grant_given_up(
         allowed,
         agent,
         proposal_grant: false,
+        grant_basis: core_decls::grant::GrantBasis::None,
+        act_power_route: None,
+        bound_selection: Vec::new(),
         setting_proposal: None,
     })
 }
@@ -1201,6 +1262,9 @@ fn judge_power_asking(
             allowed,
             agent: AgentReach::Acts,
             proposal_grant: false,
+            grant_basis: core_decls::grant::GrantBasis::None,
+            act_power_route: None,
+            bound_selection: Vec::new(),
             setting_proposal: None,
         });
     }
@@ -1244,6 +1308,9 @@ fn judge_power_asking(
         allowed,
         agent,
         proposal_grant,
+        grant_basis: core_decls::grant::GrantBasis::None,
+        act_power_route: None,
+        bound_selection: Vec::new(),
         setting_proposal: None,
     })
 }
@@ -1319,7 +1386,7 @@ impl PowersAt<'_> {
             read.times.authority,
         )
         .into_result();
-        let Ok(allowed) = judged.and_then(|allowed| {
+        if let Ok(allowed) = judged.and_then(|allowed| {
             packs_grants_count(
                 read,
                 actor,
@@ -1330,12 +1397,48 @@ impl PowersAt<'_> {
                 &s.chain,
                 allowed,
             )
-        }) else {
-            return false;
-        };
-        s.pause_after
+        }) && s
+            .pause_after
             .as_ref()
             .is_ok_and(|after| not_paused_after(read, &allowed, after).is_ok())
+        {
+            return true;
+        }
+        let Some(desc) = read.folded.act_power_descriptor(&read.tables, &verb.name) else {
+            return false;
+        };
+        let Ok(after) = s.pause_after.as_ref() else {
+            return false;
+        };
+        let route = match actor {
+            ProvedActor::Person(_) if self.holders.len() == 1 => {
+                core_grant::ActPowerRoute::Direct {
+                    direct_owner_eligible: true,
+                    machine_reach: core_grant::AgentReach::Acts,
+                    run_grants: None,
+                }
+            }
+            _ => core_grant::ActPowerRoute::CarriedOrForAnother {
+                holders: &self.holders,
+                machine_reach: core_grant::AgentReach::Acts,
+                run_grants: None,
+            },
+        };
+        let query = core_grant::ActPowerQuery {
+            descriptor: &desc,
+            holder: actor.holder(),
+            reach: &reach,
+            chain: &s.chain,
+            route,
+            context: core_grant::ActPowerContext::Live {
+                authority_now: read.times.authority,
+                recording_now: read.times.recording,
+                pause_after: after,
+                last_use_of: &|id| core_grant::access::last_use_of(&read.snapshot, id),
+            },
+            role_presets: Some(read.verbs.role_presets()),
+        };
+        read.folded.act_power_at(&query).is_allowed()
     }
 }
 
@@ -2540,7 +2643,25 @@ pub fn wait_facts_reaching(
         person: person.unwrap_or(PersonId(holder.id)),
         kind,
         role: if person.is_some() {
-            role_under(read, &power.allowed, &holder)
+            role_under(read, &power.allowed, &holder).or_else(|| {
+                if power.power != verb.power {
+                    match judge(
+                        &holder,
+                        &verb.power,
+                        &power.reach,
+                        &read.folded.grant,
+                        &power.role_table,
+                        people,
+                        &power.chain,
+                        read.times.authority,
+                    ) {
+                        Verdict::Yes(a) => role_under(read, &a, &holder),
+                        Verdict::No(_) => None,
+                    }
+                } else {
+                    None
+                }
+            })
         } else {
             None
         },
@@ -2611,7 +2732,7 @@ fn not_paused(read: &ReadState, allowed: &Allowed, chain: &ParentChain) -> Resul
 }
 
 /// The value of the pause in force along `chain` (`grant.agent_access_pauses_after_unused_ms`; absent: no pause).
-fn pause_after(read: &ReadState, chain: &ParentChain) -> Result<Value, Refusal> {
+pub fn pause_after(read: &ReadState, chain: &ParentChain) -> Result<Value, Refusal> {
     #[cfg(test)]
     reads::one(reads::PAUSE);
     let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
@@ -2895,15 +3016,36 @@ fn ladder_for(
         Axis::One(p) => core_project::read_seats(&read.snapshot, &ProjectId(p)),
         Axis::Whole => None,
     };
-    let holders = holders_of_power(
+    let ordinary_power = read
+        .tables
+        .act_powers
+        .get(&power.power)
+        .and_then(|ap| read.tables.verbs.get(&ap.verb))
+        .map_or(&power.power, |e| &e.decl.power);
+    let mut holders = holders_of_power(
         grant,
-        &power.power,
+        ordinary_power,
         &facts.act.reach,
         &power.role_table,
         people,
         &power.chain,
         now,
     );
+    if power.power != *ordinary_power {
+        for h in holders_of_power(
+            grant,
+            &power.power,
+            &facts.act.reach,
+            &power.role_table,
+            people,
+            &power.chain,
+            now,
+        ) {
+            if !holders.contains(&h) {
+                holders.push(h);
+            }
+        }
+    }
     let all_owners = owners(grant, people);
     let mut named: BTreeSet<PersonId> = holders.iter().chain(all_owners.iter()).copied().collect();
     if let Some(s) = &seats {
@@ -2916,7 +3058,7 @@ fn ladder_for(
     let mut candidates = BTreeMap::new();
     for p in named {
         let holder = Holder::person(p);
-        let verdict = judge(
+        let verdict = match judge(
             &holder,
             &power.power,
             &facts.act.reach,
@@ -2925,7 +3067,19 @@ fn ladder_for(
             people,
             &power.chain,
             now,
-        );
+        ) {
+            Verdict::No(_) if power.power != *ordinary_power => judge(
+                &holder,
+                ordinary_power,
+                &facts.act.reach,
+                grant,
+                &power.role_table,
+                people,
+                &power.chain,
+                now,
+            ),
+            other => other,
+        };
         let role = match &verdict {
             Verdict::Yes(a) => role_under(read, a, &holder),
             Verdict::No(_) => None,
@@ -3557,11 +3711,85 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     }
     let chain = parent_chain_of(read, &judged.power.place)?;
     let role_table = role_table_in_force(read, &chain)?;
+    // Verify every row version observed during branch selection still stands at commit.
+    for (key, version) in &judged.power.bound_selection {
+        if read.snapshot.get(key).map(|r| r.version()) != Some(*version) {
+            return Err(ended(
+                "a row that selected this act's branch changed before commit".into(),
+            ));
+        }
+    }
     // A face or rename write can never fall back to Grants, even if the power is inconsistent.
     let allowed = if judged.verb.name == RENAME {
         rename::recheck_at_write(read, judged, &role_table, &chain, &ended)?
     } else if judged.verb.name == SET_OWN_FACE || stands_on_its_holder(&judged.power) {
         recheck_holder_itself(read, judged, &ended)?
+    } else if let Some(ap_route) = &judged.power.act_power_route {
+        let desc = read
+            .folded
+            .act_power_descriptor(&read.tables, &judged.verb.name)
+            .filter(|d| *d.branch_power() == judged.power.power)
+            .ok_or_else(|| ended("the act power declaration is no longer active".into()))?;
+        let after = pause_after(read, &chain).map_err(|r| ended(r.why))?;
+        let machine_reach = match agent_reach_of(read, &judged.power.holders) {
+            AgentReach::Acts => core_grant::AgentReach::Acts,
+            AgentReach::Proposes => core_grant::AgentReach::Proposes,
+        };
+        let route = match ap_route {
+            ActPowerJudgedRoute::Direct {
+                direct_owner_eligible,
+            } => core_grant::ActPowerRoute::Direct {
+                direct_owner_eligible: *direct_owner_eligible,
+                machine_reach,
+                run_grants: None,
+            },
+            ActPowerJudgedRoute::NestedNonForwarded { for_self } => {
+                core_grant::ActPowerRoute::NestedNonForwarded {
+                    holders: &judged.power.holders,
+                    for_self: *for_self,
+                    machine_reach,
+                    run_grants: None,
+                }
+            }
+            ActPowerJudgedRoute::Forwarded => core_grant::ActPowerRoute::Forwarded {
+                holders: &judged.power.holders,
+                machine_reach,
+                run_grants: None,
+            },
+            ActPowerJudgedRoute::CarriedOrForAnother => {
+                core_grant::ActPowerRoute::CarriedOrForAnother {
+                    holders: &judged.power.holders,
+                    machine_reach,
+                    run_grants: None,
+                }
+            }
+        };
+        let query = core_grant::ActPowerQuery {
+            descriptor: &desc,
+            holder: judged.actor.holder(),
+            reach: &judged.power.reach,
+            chain: &chain,
+            route,
+            context: core_grant::ActPowerContext::Live {
+                authority_now: read.times.authority,
+                recording_now: read.times.recording,
+                pause_after: &after,
+                last_use_of: &|id| core_grant::access::last_use_of(&read.snapshot, id),
+            },
+            role_presets: Some(read.verbs.role_presets()),
+        };
+        let fresh = read.folded.act_power_at(&query).into_result().map_err(|r| {
+            ended(format!(
+                "the act power was not live at the write ({}): {}",
+                r.word, r.why
+            ))
+        })?;
+        if judged.verb.is_write() && !judged.power.is_proposal_grant() && fresh.proposal_only {
+            return Err(ended(
+                "the write now stands on a proposal Grant and must wait as a proposal".into(),
+            ));
+        }
+        fresh.under
     } else {
         let verdict = judge_all(
             &judged.power.asked,
@@ -4094,10 +4322,7 @@ mod tests {
         Vault {
             store,
             tables: Arc::new(tables),
-            verbs: Arc::new(VerbTable {
-                rows,
-                ..VerbTable::default()
-            }),
+            verbs: Arc::new(VerbTable::from_rows(rows)),
             memo_a,
             memo_b,
             note,

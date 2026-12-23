@@ -333,6 +333,17 @@ pub(super) fn read(
 
 /// `feedback.bundle.drop`: takes back a bundle that was not sent: its record and the state of its send are
 /// deleted, so nothing of the preview stays. The one who kept it, or Owner access.
+
+pub(super) fn delivery_of_with_key(
+    cx: &ActContext,
+    view: &dyn View,
+    bundle: Id,
+) -> Result<((RowKey, Id), DeliveryRow), Refusal> {
+    let key = delivery_key(&bundle_record_key(bundle));
+    let (row, stated) = delivery_of(cx, view, bundle)?;
+    Ok(((key, row.version()), stated))
+}
+
 pub(super) fn drop_bundle(
     cx: &ActContext,
     view: &dyn View,
@@ -340,7 +351,7 @@ pub(super) fn drop_bundle(
     args: BundleRef,
 ) -> Result<Answer, Refusal> {
     let (_, row) = delivery_of(cx, view, args.bundle)?;
-    if row.kept_by != cx.actor.id && !core.owner_access().is_open() {
+    if row.kept_by != cx.actor.id && !core.grant_basis().is_granted() {
         return Err(no_such_bundle());
     }
     if row.state != DeliveryState::Previewed {

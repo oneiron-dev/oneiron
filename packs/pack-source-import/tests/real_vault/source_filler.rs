@@ -201,9 +201,10 @@ fn a_filler_that_encodes_the_ports_first_turn_form_lands_its_turns_and_one_that_
 /// hand the job is refused that source, and on its schedule it runs it.
 #[test]
 fn an_opening_of_run_does_not_carry_the_rescan_and_the_job_itself_needs_none() {
-    use core_pack_api::decls::grant::{Holder, Reach, owner_open_key, powers};
+    use core_pack_api::act_power_name;
+    use core_pack_api::decls::grant::{Holder, Reach, powers};
     use pack_source_import::forms::{Planned, Rescanned};
-    use pack_source_import::{JOB_RESCAN, RESCAN_EVERY_MS, words};
+    use pack_source_import::{JOB_RESCAN, RESCAN_EVERY_MS};
     let (declaration, body) = drive();
     let mut vault = installed_with(declaration, body);
     vault.never_ask_for_reversible_work();
@@ -216,8 +217,18 @@ fn an_opening_of_run_does_not_carry_the_rescan_and_the_job_itself_needs_none() {
     // what a filler shows needs no opening to be planned
     let planned: Planned = vault.done_by(Some(person.key), verbs::PLAN, &run, home());
     assert_eq!((planned.counts.landed, planned.complete), (1, true));
-    assert_eq!(proofs_host::refused(vault.call_as(&person.key, verbs::RUN, &run, home())).word, words::NOT_THE_IMPORTERS);
-    vault.set_open(&owner_open_key(verbs::RUN.as_str()).unwrap(), true);
+    let core_gate::CallAnswer::Held { held, .. } = vault.call_as(&person.key, verbs::RUN, &run, home()) else {
+        panic!("running another importer's source without import.power.run must hold for power");
+    };
+    let snap = vault.host().gate().store.snapshot();
+    let (hrow, _) = core_gate::call::read_held(&snap, &held).unwrap();
+    vault.deny_power_ask(hrow.ask);
+    vault.give(
+        Holder::person(person.person),
+        None,
+        &[act_power_name(verbs::RUN.as_str()).unwrap()],
+        Reach::Vault,
+    );
     let by_hand: Rescanned = vault.done_by(Some(person.key), JOB_RESCAN, &(), home());
     assert_eq!(by_hand, Rescanned { sources: 1, ran: 0, waiting: 0, refused: 1 });
     let ReadAnswer::Batches(ran) = read(&mut vault, Read::Batches { source: Some(source) }) else { panic!("batches") };

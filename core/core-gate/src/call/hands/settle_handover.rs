@@ -349,6 +349,7 @@ fn handover_answer(
     check_pin_line(read, pinned.as_ref())?;
     let target_facts = CoreFacts {
         signer: Some(answering_key),
+        grant_basis: facts.grant_basis.clone(),
         ..*facts
     };
     let target_cx = ActContext {

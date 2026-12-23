@@ -13,7 +13,10 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, read_input};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
+    PortAnswer, PortCall, read_input,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -47,7 +50,11 @@ pub(crate) enum Step<T> {
 
 impl Call<'_> {
     pub fn kind(&self, name: &Name) -> &KindDecl {
-        self.decl.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+        self.decl
+            .kinds
+            .iter()
+            .find(|kind| &kind.name == name)
+            .expect("a kind this pack declares")
     }
     /// True for an act the core started for this pack under its own Grant (the job's firing and the acts inside it).
     pub fn is_own(&self) -> bool {
@@ -63,11 +70,21 @@ impl Call<'_> {
     }
     /// The rows of one of this pack's own tables under a key prefix, within reach, in key order.
     pub fn own_rows(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.view.scan(table, prefix).into_iter().filter(|(_, row)| self.reaches(row)).collect()
+        self.view
+            .scan(table, prefix)
+            .into_iter()
+            .filter(|(_, row)| self.reaches(row))
+            .collect()
     }
     /// A whole number of one of the pack's keys: the value in force, else the declared default.
     pub fn int(&self, key: &Name) -> u64 {
-        let default = || self.decl.keys.iter().find(|declared| &declared.name == key).map(|declared| &declared.default);
+        let default = || {
+            self.decl
+                .keys
+                .iter()
+                .find(|declared| &declared.name == key)
+                .map(|declared| &declared.default)
+        };
         match self.cx.settings.get(key).or_else(default) {
             Some(Value::Int(n)) => u64::try_from(*n).unwrap_or(0),
             _ => 0,
@@ -81,20 +98,47 @@ impl Call<'_> {
     /// Who writes, as Memory's moves ask it: the act's proved writer, as the core tells it. Where it tells none, the
     /// proved actor's id with the class that claims no person.
     pub fn writer(&self) -> WriteContext {
-        let writer = self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Agent });
-        WriteContext { writer, at: self.cx.at }
+        let writer = self.core.memory().writer().unwrap_or(Writer {
+            id: self.cx.actor.id,
+            class: WriterClass::Agent,
+        });
+        WriteContext {
+            writer,
+            at: self.cx.at,
+        }
     }
     /// One call of a filler's entry. The pack's own act names the place of the row it works on. An entry that may be
     /// held (a write of the filler's: make, run) is BOUND to the row of the pack's own that its request is made
     /// from, at the version this act reads: when that row changed or went while the fill was held, the yes sends
     /// nothing. The caller of the verb names the same row in `ActInput::binds`.
-    pub fn fill<Q: Serialize, T: DeserializeOwned>(&self, port: Name, operation: Name, filler: &Name, place: Place, request: &Q, made_from: Option<&RowKey>) -> Result<Step<T>, Refusal> {
+    pub fn fill<Q: Serialize, T: DeserializeOwned>(
+        &self,
+        port: Name,
+        operation: Name,
+        filler: &Name,
+        place: Place,
+        request: &Q,
+        made_from: Option<&RowKey>,
+    ) -> Result<Step<T>, Refusal> {
         let to = PortCall::new(port, operation.clone()).filled_by(filler.clone());
         let to = if self.is_own() { to.at(place) } else { to };
-        let unreadable = || Refusal::new(words::FILLER_ANSWER_UNREADABLE, format!("the answer of {filler} to {operation} does not read as the operation's answer form"));
-        let bound = made_from.and_then(|key| self.own_row(key).map(|row| core_pack_api::BoundEnvelope::of_row(key.clone(), row.version(), self.cx.actor.id)));
+        let unreadable = || {
+            Refusal::new(
+                words::FILLER_ANSWER_UNREADABLE,
+                format!(
+                    "the answer of {filler} to {operation} does not read as the operation's answer form"
+                ),
+            )
+        };
+        let bound = made_from.and_then(|key| {
+            self.own_row(key).map(|row| {
+                core_pack_api::BoundEnvelope::of_row(key.clone(), row.version(), self.cx.actor.id)
+            })
+        });
         match self.core.call_port(&to, &encode(request), bound.as_ref()) {
-            PortAnswer::Answered(bytes) => postcard::from_bytes(&bytes).map(Step::Got).map_err(|_| unreadable()),
+            PortAnswer::Answered(bytes) => postcard::from_bytes(&bytes)
+                .map(Step::Got)
+                .map_err(|_| unreadable()),
             PortAnswer::Held(held) => Ok(Step::Wait(Answer::waiting_on(held))),
             other => Err(other.answered().err().unwrap_or_else(unreadable)),
         }
@@ -102,7 +146,10 @@ impl Call<'_> {
 }
 
 pub(crate) fn unreadable(what: &str) -> Refusal {
-    Refusal::new(words::INPUT_UNREADABLE, format!("{what} does not read as its form"))
+    Refusal::new(
+        words::INPUT_UNREADABLE,
+        format!("{what} does not read as its form"),
+    )
 }
 
 pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
@@ -114,7 +161,11 @@ fn args<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
 }
 
 pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
-    Ok(Answer { output: encode(output), batch, ..Answer::default() })
+    Ok(Answer {
+        output: encode(output),
+        batch,
+        ..Answer::default()
+    })
 }
 
 /// A stored row of the pack's, read in its form by name.
@@ -123,7 +174,12 @@ pub(crate) fn stored<T: Serialize + DeserializeOwned>(row: &Row, what: &str) -> 
 }
 
 /// A row of the pack's in the stored form by name.
-pub(crate) fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, row: &T) -> Result<Draft, Refusal> {
+pub(crate) fn draft<T: Serialize>(
+    key: RowKey,
+    kind: Name,
+    place: Place,
+    row: &T,
+) -> Result<Draft, Refusal> {
     Draft::in_form(key, kind, place, row).map_err(|_| unreadable("a row of the pack's own"))
 }
 
@@ -164,7 +220,11 @@ fn decode(name: &Name, bytes: &[u8]) -> Result<Args, Refusal> {
         Args::Mark(args(bytes, "the candidate to mark")?)
     } else if name == &CASES_AUTHOR {
         Args::Author(args(bytes, "the cases to cut")?)
-    } else if name == &CASES_SEAL || name == &CASES_RETIRE || name == &CASES_GET || name == &CASES_AUDIT {
+    } else if name == &CASES_SEAL
+        || name == &CASES_RETIRE
+        || name == &CASES_GET
+        || name == &CASES_AUDIT
+    {
         Args::Cohort(args(bytes, "the cohort")?)
     } else if name == &MEASURE || name == &EXPOSE || name == &CONFIRM {
         Args::Score(args(bytes, "the candidate and the cohort")?)
@@ -179,13 +239,39 @@ fn decode(name: &Name, bytes: &[u8]) -> Result<Args, Refusal> {
     } else if name == &PICK_RECORD {
         Args::Pick(args(bytes, "the pick")?)
     } else {
-        return Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the experiment loop has no body for {name}")));
+        return Err(Refusal::new(
+            words::NO_SUCH_ENTRY,
+            format!("the experiment loop has no body for {name}"),
+        ));
     })
 }
 
 impl CompiledBody for ExperimentBody {
     fn pin(&self) -> Pin {
         self.0.pin()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        if name != &verbs::CASES_AUDIT {
+            return Ok(core_pack_api::PowerRequirement::ordinary());
+        }
+        let verb = self
+            .0
+            .verbs
+            .iter()
+            .find(|v| &v.name == name)
+            .ok_or_else(|| Refusal::new(words::NO_SUCH_ENTRY, format!("unknown verb {name}")))?;
+        let frame = read_input(verb, &cx.place, input)?;
+        let args: crate::forms::CohortRef = postcard::from_bytes(&frame.args)
+            .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable audit arguments"))?;
+        cases::select_audit_power(cx, view, pick, args)
     }
 
     /// A frame is held only when its arguments read as the verb's input form. The job's firing and the entry that
@@ -197,17 +283,45 @@ impl CompiledBody for ExperimentBody {
         if verb == &verbs::ADVANCE {
             return true;
         }
-        postcard::from_bytes::<core_pack_api::ActInput>(input).is_ok_and(|frame| decode(verb, &frame.args).is_ok())
+        postcard::from_bytes::<core_pack_api::ActInput>(input)
+            .is_ok_and(|frame| decode(verb, &frame.args).is_ok())
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(words::NO_SUCH_ENTRY, format!("the experiment loop has no verb {name}")))?;
-        let call = Call { decl: &self.0, cx, view, core };
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let verb = self
+            .0
+            .verbs
+            .iter()
+            .find(|verb| &verb.name == name)
+            .ok_or_else(|| {
+                Refusal::new(
+                    words::NO_SUCH_ENTRY,
+                    format!("the experiment loop has no verb {name}"),
+                )
+            })?;
+        let call = Call {
+            decl: &self.0,
+            cx,
+            view,
+            core,
+        };
         // The job's firing carries the core's own frame, with no arguments of the pack's; a person's call by hand
         // takes none either (the declared form is empty) and is refused with any.
         if name == &verbs::ADVANCE {
-            if !call.is_own() && postcard::from_bytes::<core_pack_api::ActInput>(input).is_ok_and(|frame| !frame.args.is_empty()) {
-                return Err(unreadable("the input of experiment.advance, which takes no argument,"));
+            if !call.is_own()
+                && postcard::from_bytes::<core_pack_api::ActInput>(input)
+                    .is_ok_and(|frame| !frame.args.is_empty())
+            {
+                return Err(unreadable(
+                    "the input of experiment.advance, which takes no argument,",
+                ));
             }
             return advance::advance(&call);
         }
@@ -220,14 +334,28 @@ impl CompiledBody for ExperimentBody {
             Args::Open(open) => campaign::open(&call, open),
             Args::Campaign(of) if is(&verbs::CLOSE) => campaign::close(&call, of),
             Args::Campaign(of) => done(&campaign::select(&call, of)?, Batch::new()),
-            Args::Fork(fork) => campaign::make(&call, fork.campaign, vec![fork.parent], fork.change),
-            Args::Weave(weave) => campaign::make(&call, weave.campaign, weave.parents.to_vec(), weave.change),
+            Args::Fork(fork) => {
+                campaign::make(&call, fork.campaign, vec![fork.parent], fork.change)
+            }
+            Args::Weave(weave) => {
+                campaign::make(&call, weave.campaign, weave.parents.to_vec(), weave.change)
+            }
             Args::Candidate(of) => campaign::ready(&call, of),
-            Args::Mark(mark) => campaign::mark(&call, mark, if is(&verbs::PRUNE) { crate::forms::CandidateStateWord::Pruned } else { crate::forms::CandidateStateWord::Invalid }),
+            Args::Mark(mark) => campaign::mark(
+                &call,
+                mark,
+                if is(&verbs::PRUNE) {
+                    crate::forms::CandidateStateWord::Pruned
+                } else {
+                    crate::forms::CandidateStateWord::Invalid
+                },
+            ),
             Args::Author(cut) => cases::author(&call, cut),
             Args::Cohort(of) if is(&verbs::CASES_SEAL) => cases::seal(&call, of),
             Args::Cohort(of) if is(&verbs::CASES_RETIRE) => cases::retire(&call, of),
-            Args::Cohort(of) if is(&verbs::CASES_GET) => done(&cases::get(&call, of)?, Batch::new()),
+            Args::Cohort(of) if is(&verbs::CASES_GET) => {
+                done(&cases::get(&call, of)?, Batch::new())
+            }
             Args::Cohort(of) => done(&cases::audit(&call, of)?, Batch::new()),
             Args::Score(score) if is(&verbs::MEASURE) => scoring::measure(&call, score),
             Args::Score(score) if is(&verbs::EXPOSE) => scoring::expose(&call, score),
@@ -241,7 +369,13 @@ impl CompiledBody for ExperimentBody {
         }
     }
 
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(
+        &self,
+        _hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
 }

@@ -8,7 +8,7 @@
 //! settlement, local approval/denial, sudo step-up, `Give`, and settled marker in ONE atomic
 //! commit.
 
-use super::{decl_digest, is_registered_owner_access_key, run_lineage_and_forks};
+use super::{decl_digest, run_lineage_and_forks};
 use crate::Gate;
 use crate::call::hands::{opening as hands_opening, plain};
 use crate::call::held;
@@ -108,7 +108,13 @@ pub(crate) fn answer(
     let acts = sign::sign_drafts(gate, read, &judged.actor, &ans.acts, times)?;
 
     let actual_grant = if args.reply == Reply::ApproveAlways {
-        Some(extract_actual_grant(read.folded.rooted, &acts, &ans.batch)?)
+        Some(extract_actual_grant_for_answer(
+            read,
+            ask,
+            grant_target,
+            &acts,
+            &ans.batch,
+        )?)
     } else {
         None
     };
@@ -377,11 +383,13 @@ fn verify_program_answer(
             "the target verb declaration changed while the program act was held",
         ));
     }
+    let matches_desc = read
+        .folded
+        .act_power_descriptor(&read.tables, &verb.entry.decl.name)
+        .is_some_and(|d| *d.branch_power() == slot.key || d.legacy_key() == Some(&slot.key));
     if !verb.entry.decl.is_write()
         || matches!(verb.body, crate::verbs::VerbBody::NotHere)
-        || crate::core_body::part_a::pack::opening_control(&read.tables, &verb.entry.decl).as_ref()
-            != Some(&slot.key)
-        || !is_registered_owner_access_key(read, &slot.key)
+        || !matches_desc
     {
         return Err(Refusal::new(
             core_checkin::words::OTHER_EFFECT,
@@ -454,9 +462,17 @@ fn verify_program_answer(
             heard: None,
             hooks_floor: None,
         };
-        let checked = crate::call::judge_flight(gate, read, &check_flight, false)?;
-        if checked.input.place != held.place
-            || core_gate_read::opening::normalize_reach(checked.power.reach)
+        let (eff_place, eff_reach) =
+            match crate::call::judge_flight_or_shortfall(gate, read, &check_flight, false) {
+                Ok(checked) => (checked.input.place, checked.power.reach),
+                Err(crate::call::required_power::JudgePowerOutcome::Shortfall(sf)) => {
+                    (sf.effective_place, sf.reach)
+                }
+                Err(crate::call::required_power::JudgePowerOutcome::Refused(r)) => return Err(r),
+                Err(crate::call::required_power::JudgePowerOutcome::Power(_)) => unreachable!(),
+            };
+        if eff_place != held.place
+            || core_gate_read::opening::normalize_reach(eff_reach)
                 != core_gate_read::opening::normalize_reach(slot.reach)
         {
             return Err(Refusal::new(
@@ -466,6 +482,55 @@ fn verify_program_answer(
         }
     }
     Ok(())
+}
+
+/// Extracts the actual authorizing `GrantId` produced by `ApproveAlways`:
+/// - For personal `grant.give`: the fresh `GrantId` of the drafted/stored Grant.
+/// - For expressly role-targeted `ROLE_POWER_CHANGE`: the requester's standing membership Grant
+///   for that role covering the ask's reach (verified in `give::draft_and_verify`).
+fn extract_actual_grant_for_answer(
+    read: &ReadState,
+    ask: &AskRow,
+    grant_target: Option<&GrantChangeTarget>,
+    acts: &[core_vault::SignedAct],
+    batch: &Batch,
+) -> Result<GrantId, Refusal> {
+    if let Some(target) = grant_target
+        && let core_gate_read::opening::GrantBeneficiary::Role(role) = &target.beneficiary
+    {
+        let is_rpc = if read.folded.rooted {
+            acts.iter()
+                .any(|a| a.body.kind == act_kinds::ROLE_POWER_CHANGE)
+        } else {
+            batch
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Put(d) if d.key.table == core_grant::rows::TABLE_GRANT && d.key.key.starts_with(b"role_power:")))
+        };
+        if is_rpc {
+            let ask_reach = core_gate_read::opening::normalize_reach(ask.act.reach);
+            let ask_chain = crate::judge::parent_chain_of(read, &ask.act.place)?;
+            use core_grant::ReachRule;
+            return read
+                .folded
+                .grant
+                .standing_of(&Holder::person(ask.asker))
+                .into_iter()
+                .find(|g| {
+                    !g.kind.is_proposal()
+                        && g.role.as_ref() == Some(role)
+                        && g.reach.reaches(&ask_reach, &ask_chain)
+                })
+                .map(|g| g.id)
+                .ok_or_else(|| {
+                    Refusal::new(
+                        core_grant::words::UNKNOWN_GRANT,
+                        "role-targeted ApproveAlways found no standing covering membership Grant",
+                    )
+                });
+        }
+    }
+    extract_actual_grant(read.folded.rooted, acts, batch)
 }
 
 /// Extracts the actual GrantId produced by the `grant.give` draft/batch — never predicted.

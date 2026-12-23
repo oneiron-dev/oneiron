@@ -193,7 +193,7 @@ fn thin_index(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
         && let Ok(person) = super::person_of(cx)
         && facts.folded.people.is_in(&person)
     {
-        let standing = if facts.owner_access().is_open() {
+        let standing = if facts.grant_basis().is_granted() {
             core_scope::VaultStanding::Owner
         } else {
             core_scope::VaultStanding::Other

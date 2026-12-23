@@ -398,7 +398,7 @@ impl ToolsBody {
                 let kept = kept_from_readers(&t);
                 let description = if kept { String::new() } else { t.description };
                 let name = if kept && t.name_trips {
-                    let open = *owner_open.get_or_insert_with(|| core.owner_access().is_open());
+                    let open = *owner_open.get_or_insert_with(|| core.grant_basis().is_granted());
                     if open { t.name } else { String::new() }
                 } else {
                     t.name
@@ -433,7 +433,7 @@ impl ToolsBody {
     ) -> Result<ToolDescribed, Refusal> {
         server_row(cx, view, asked.server)?;
         let (_, _, tool) = tool_row(cx, view, asked.server, &asked.tool)?;
-        if kept_from_readers(&tool) && !core.owner_access().is_open() {
+        if kept_from_readers(&tool) && !core.grant_basis().is_granted() {
             return Err(refuse(
                 words::NOT_ADMITTED,
                 format!(
@@ -469,6 +469,80 @@ impl ToolsBody {
 impl CompiledBody for ToolsBody {
     fn pin(&self) -> Pin {
         self.0.pin()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        let Some(verb) = self.0.verbs.iter().find(|v| &v.name == name) else {
+            return Ok(PowerRequirement::ordinary());
+        };
+        let frame = read_input(verb, &cx.place, input)?;
+        if let Some(ev) = events::select_power(name, cx, view, &frame.args, pick) {
+            return ev;
+        }
+        if name == &verbs::CATALOG {
+            let asked: CatalogArgs = read(&frame.args, "the catalog filter")?;
+            let has_masked_name = view
+                .scan(&kinds::SERVER, &[])
+                .into_iter()
+                .any(|(key, row)| {
+                    let Some(server) = Id::from_stored(&key) else {
+                        return false;
+                    };
+                    if !row.place.is_inside(&cx.place)
+                        || asked.server.is_some_and(|asked| asked != server)
+                    {
+                        return false;
+                    }
+                    tool_rows(cx, view, server)
+                        .into_iter()
+                        .any(|(_, _, t)| kept_from_readers(&t) && t.name_trips)
+                });
+            return Ok(if has_masked_name {
+                PowerRequirement::optional_act_power()
+            } else {
+                PowerRequirement::ordinary()
+            });
+        }
+        if name == &verbs::DESCRIBE {
+            let asked: ToolRef = read(&frame.args, "the tool reference")?;
+            let _ = server_row(cx, view, asked.server)?;
+            let (tkey, trow, tool) = tool_row(cx, view, asked.server, &asked.tool)?;
+            let bound = vec![(tkey, trow.version())];
+            return Ok(if kept_from_readers(&tool) {
+                PowerRequirement::act_power_bound(bound)
+            } else {
+                PowerRequirement::ordinary_bound(bound)
+            });
+        }
+        if name == &verbs::ADMIT_FLAGGED {
+            if pick.called_by_a_body() {
+                return Err(refuse(
+                    words::OWNER_ONLY,
+                    "only a direct call with flagged-tool authority admits a tool the screen kept out",
+                ));
+            }
+            let _: AdmitFlaggedArgs = read(&frame.args, "the flagged tool admission")?;
+            return Ok(PowerRequirement::act_power());
+        }
+        if name == &verbs::ATTEST {
+            if pick.called_by_a_body() {
+                return Err(refuse(
+                    words::OWNER_ONLY,
+                    "only a direct call with attestation authority attests a server",
+                ));
+            }
+            let _: AttestArgs = read(&frame.args, "the server attestation")?;
+            return Ok(PowerRequirement::act_power());
+        }
+        Ok(PowerRequirement::ordinary())
     }
 
     fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {

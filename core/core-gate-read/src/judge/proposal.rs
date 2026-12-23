@@ -136,14 +136,39 @@ fn decode_opening_request(args: &[u8]) -> Option<OpeningRequest> {
     (canonical == args).then_some(request)
 }
 
-pub fn is_registered_owner_access_key(read: &ReadState, key: &Name) -> bool {
-    if !is_owner_open_key_name(key) || core_grant::judge::setting_key_power(key).is_none() {
-        return false;
+/// Resolves either a registered exact act power (`x.power.y`) or a historical `x.owner_open.y`
+/// request spelling to its active [`core_grant::ActPowerDescriptor`].
+pub fn resolve_requested_act_power(
+    read: &ReadState,
+    key: &Name,
+) -> Option<core_grant::ActPowerDescriptor> {
+    if let Some(desc) = read
+        .folded
+        .active_act_power_descriptors(&read.tables)
+        .find(|d| d.branch_power() == key)
+    {
+        return Some(desc);
     }
-    let Some(decl) = read.tables.keys.get(key) else {
-        return false;
-    };
-    is_valid_owner_open_decl(decl) && mark_of_key(read, key).ok() == Some(SetBy::Risky)
+    if is_owner_open_key_name(key) {
+        if let Some(desc) = read
+            .folded
+            .active_act_power_descriptors(&read.tables)
+            .find(|d| d.legacy_key() == Some(key))
+        {
+            if let Some(decl) = read.tables.keys.get(key)
+                && (!is_valid_owner_open_decl(decl)
+                    || mark_of_key(read, key).ok() != Some(SetBy::Risky))
+            {
+                return None;
+            }
+            return Some(desc);
+        }
+    }
+    None
+}
+
+pub fn is_registered_owner_access_key(read: &ReadState, key: &Name) -> bool {
+    resolve_requested_act_power(read, key).is_some()
 }
 
 fn is_owner_open_key_name(key: &Name) -> bool {

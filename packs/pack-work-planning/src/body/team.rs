@@ -485,6 +485,60 @@ impl Act<'_> {
     /// lead or an Owner, naming a member, an override, which is logged beside the referee's result and moves no
     /// award; from the lead, naming nobody, THE CLOSE, which settles the award once. A team of peers has no pick:
     /// its lead closes the board's task in the tasks pack.
+
+    /// Pure pre-judgement power selector for `plan.team.record`.
+    pub(super) fn select_team_record_power(
+        cx: &core_pack_api::ActContext,
+        view: &dyn core_pack_api::rows::store::View,
+        args: RecordArgs,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        let key = team_key(args.task, args.team);
+        let row = view
+            .get(&key)
+            .filter(|r| r.kind == kinds::TEAM && r.place.is_inside(&cx.place))
+            .ok_or_else(|| {
+                Refusal::new(words::NO_SUCH_TEAM, "no team with that id at this place")
+            })?;
+        let team: TeamRow = row
+            .read_in_form()
+            .map_err(|_| Refusal::new(words::ROW_UNREADABLE, "the team row does not read"))?;
+        let bound = vec![(key, row.version())];
+        let Some(terms) = team.referee.as_ref() else {
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        };
+        let me = cx.actor.id;
+        let Some(member) = args.pick else {
+            if me != team.lead {
+                return Err(Refusal::new(
+                    words::NOT_OF_THE_TEAM,
+                    "only the team's lead closes its market; a verdict or an override names one member",
+                ));
+            }
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        };
+        let prefix = ballots_prefix(args.task, args.team);
+        let settled = view
+            .scan(&kinds::BALLOT, &prefix)
+            .into_iter()
+            .filter(|(_, r)| r.kind == kinds::BALLOT && r.place.is_inside(&cx.place))
+            .filter_map(|(_, r)| r.read_in_form::<BallotRow>().ok())
+            .any(|b| b.sort == BallotSort::Settled);
+        if settled {
+            return Err(Refusal::new(words::TEAM_FINISHED, "the market is closed"));
+        }
+        if !team.members.contains(&member) {
+            return Err(Refusal::new(
+                words::NOT_OF_THE_TEAM,
+                "a market's verdict or override names one member of the team",
+            ));
+        }
+        if me == terms.referee || me == team.lead {
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        }
+        Ok(PowerRequirement::act_power_bound(bound))
+    }
+
     pub fn team_record(&self, args: RecordArgs) -> Result<Answer, Refusal> {
         let team = self.load_team(args.task, args.team)?;
         let ballots = self.ballots(&team);
@@ -705,11 +759,11 @@ impl Act<'_> {
         }
         if me != terms.referee {
             // An override: the lead's or under Owner access. It is logged beside the referee's result; the award follows the referee.
-            if me != team.row.lead && !self.core.owner_access().is_open() {
-                return Err(self.core.deny_opening(Refusal::new(
+            if me != team.row.lead && !self.core.grant_basis().is_granted() {
+                return Err(Refusal::new(
                     words::NOT_OF_THE_TEAM,
-                    "a market's score comes from its referee; an override is the lead's or requires Owner access",
-                )));
+                    "a market's score comes from its referee; an override is the lead's or requires override authority",
+                ));
             }
             // One row for each override, keyed by its act: a later override of the same lead stands beside the
             // earlier one, and the log loses none.

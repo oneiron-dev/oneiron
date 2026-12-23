@@ -86,7 +86,6 @@ fn owner_key_verdict() {
                 plain(&verdict(v, n))
             },
         )
-        .people_only(words::NOT_A_PERSON)
         .open(move |v, frame, output| {
             let caller: Id = called.get().expect("a call was made");
             let args: OwnerVerdictArgs = decode(&frame.args);

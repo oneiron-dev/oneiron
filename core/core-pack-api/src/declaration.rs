@@ -8,12 +8,15 @@
 //! ports, the shapes of its forms, the words, the Grants asked for, the files, and the bundle that
 //! holds them all.
 
+pub mod act_power;
+pub use act_power::{ActPowerDecl, act_power_name, verb_of_act_power};
+
 use crate::words;
 use core_base::register::{Name, Refusal};
-use core_rows::form;
 use core_decls::schedule::JobDecl;
 use core_decls::secret::{RequestTable, SealedFormatDecl};
 use core_decls::setting::{KeyDecl, Loss, Value};
+use core_rows::form;
 use core_rows::store::KindDecl;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cell::Cell;
@@ -33,7 +36,11 @@ pub struct Version {
 
 impl Version {
     pub const fn new(major: u32, minor: u32, patch: u32) -> Version {
-        Version { major, minor, patch }
+        Version {
+            major,
+            minor,
+            patch,
+        }
     }
 }
 
@@ -278,7 +285,14 @@ impl PortCall {
     /// The operation of the port, with no filler named: a line of a declaration, or a call of an operation that
     /// leaves the vault.
     pub fn new(port: Name, operation: Name) -> PortCall {
-        PortCall { port, operation, filler: None, at: None, until: None, in_the_clear: false }
+        PortCall {
+            port,
+            operation,
+            filler: None,
+            at: None,
+            until: None,
+            in_the_clear: false,
+        }
     }
     /// The same call of an operation INSIDE the vault, judged AT `place` (the packs' needs TASK-FILL-PLACE and
     /// C-9): the filler's entry gets it as `cx.place` and may write its rows there. Only a pack's OWN act may name
@@ -290,24 +304,36 @@ impl PortCall {
     /// It can NOT: reach a place the calling pack's Grant does not reach, widen an act of a person (refused with
     /// `gate.outside_the_place`), or place an operation that leaves the vault.
     pub fn at(self, place: core_rows::scope::Place) -> PortCall {
-        PortCall { at: Some(place), ..self }
+        PortCall {
+            at: Some(place),
+            ..self
+        }
     }
     /// The same call of an awaited send, with the deadline its caller stated (need MW-16): the Gate waits for the
     /// far side's answer to that moment when the wait of `gate.awaited_send_wait_ms` would end sooner. It can NOT
     /// end a wait sooner than that Setting does, and it says nothing on a call that is not an awaited send.
     pub fn until(self, deadline: core_rows::scope::Moment) -> PortCall {
-        PortCall { until: Some(deadline), ..self }
+        PortCall {
+            until: Some(deadline),
+            ..self
+        }
     }
     /// The same plain read of any host (`RequestShape::ANY_HOST_UNDER`, need G26) of an address that says `http`: it
     /// leaves in the clear, at port 80 when the address names none. Without it such a read leaves over TLS, as an
     /// `https` address says, and never in the clear in its place. It says nothing on any other call, nor of a host
     /// whose way the machine's own network table states.
     pub fn in_the_clear(self) -> PortCall {
-        PortCall { in_the_clear: true, ..self }
+        PortCall {
+            in_the_clear: true,
+            ..self
+        }
     }
     /// The same operation, filled by this pack for this call.
     pub fn filled_by(self, pack: Name) -> PortCall {
-        PortCall { filler: Some(pack), ..self }
+        PortCall {
+            filler: Some(pack),
+            ..self
+        }
     }
     /// The line a declaration holds for this call: the port and the operation, no filler.
     pub fn line(&self) -> PortCall {
@@ -342,7 +368,10 @@ impl VerbDecl {
     /// The same read, recorded: each answered call leaves one row of `kind`, a plain table of this pack
     /// ([`VerbDecl::logged_in`]).
     pub fn logged_in(self, kind: Name) -> VerbDecl {
-        VerbDecl { logged_in: Some(kind), ..self }
+        VerbDecl {
+            logged_in: Some(kind),
+            ..self
+        }
     }
     /// The same verb, whose body may also call this operation of this port.
     pub fn calling(mut self, port: Name, operation: Name) -> VerbDecl {
@@ -351,11 +380,26 @@ impl VerbDecl {
     }
     /// The same verb as the entry that fills this operation of this port: only the core calls it.
     pub fn filling(self, port: Name, operation: Name) -> VerbDecl {
-        VerbDecl { fills: Some(PortCall::new(port, operation)), callers: Callers::CoreOnly, ..self }
+        VerbDecl {
+            fills: Some(PortCall::new(port, operation)),
+            callers: Callers::CoreOnly,
+            ..self
+        }
     }
     /// A write of the class and undo given, reaching the effects given, under a power of its own name.
-    pub fn write(name: Name, input: Name, output: Name, class: Name, undo: Undo, effects: &[Name]) -> VerbDecl {
-        VerbDecl { access: Access::Write { class, undo }, effects: effects.to_vec(), ..VerbDecl::read(name, input, output) }
+    pub fn write(
+        name: Name,
+        input: Name,
+        output: Name,
+        class: Name,
+        undo: Undo,
+        effects: &[Name],
+    ) -> VerbDecl {
+        VerbDecl {
+            access: Access::Write { class, undo },
+            effects: effects.to_vec(),
+            ..VerbDecl::read(name, input, output)
+        }
     }
     pub fn is_write(&self) -> bool {
         matches!(self.access, Access::Write { .. })
@@ -382,7 +426,11 @@ impl VerbDecl {
     pub fn is_direct_only(&self) -> bool {
         // A filler's entry is only-the-core's by its shape, and is reached through its port operation alone, under
         // the filler's own Grant on the way: whether it is direct-only is its effects'.
-        (!self.callers.is_holders_of_power() && self.fills.is_none()) || self.effects.iter().any(|e| core_decls::checkin::effects::ALL.contains(e))
+        (!self.callers.is_holders_of_power() && self.fills.is_none())
+            || self
+                .effects
+                .iter()
+                .any(|e| core_decls::checkin::effects::ALL.contains(e))
     }
 }
 
@@ -514,7 +562,10 @@ impl OutcomeKind {
         use OutcomeKind::*;
         match phase {
             Phase::Before => matches!(self, Continue | Rewrite | Skip | Ask | AddNote),
-            Phase::After => matches!(self, Continue | AddNote | Annotate | Redact | Propose | Enqueue),
+            Phase::After => matches!(
+                self,
+                Continue | AddNote | Annotate | Redact | Propose | Enqueue
+            ),
         }
     }
 }
@@ -534,7 +585,10 @@ pub fn run_before(verb: &Name) -> Name {
 
 /// The verb a power to run before a verb names ([`run_before`]); `None` for every other power.
 pub fn verb_run_before(power: &Name) -> Option<Name> {
-    power.as_str().strip_prefix(RUN_BEFORE).and_then(|verb| Name::parse(verb).ok())
+    power
+        .as_str()
+        .strip_prefix(RUN_BEFORE)
+        .and_then(|verb| Name::parse(verb).ok())
 }
 
 /// The declaration of one hook (ARCH-0080 "The selector").
@@ -570,7 +624,12 @@ pub struct PortDecl {
 impl PortDecl {
     /// A port called whole, inside the vault, with these forms.
     pub fn new(name: Name, input: Name, output: Name) -> PortDecl {
-        PortDecl { name, input, output, operations: Vec::new() }
+        PortDecl {
+            name,
+            input,
+            output,
+            operations: Vec::new(),
+        }
     }
     pub fn operation(&self, name: &Name) -> Option<&PortOperation> {
         self.operations.iter().find(|o| &o.name == name)
@@ -628,7 +687,10 @@ impl PortOperation {
     /// declared safe to send again.
     pub fn new(name: Name, reach: Reach, request: Name, answer: Name) -> PortOperation {
         PortOperation {
-            name, reach, request, answer,
+            name,
+            reach,
+            request,
+            answer,
             look_up: false,
             safe_to_repeat: false,
             awaited: false,
@@ -636,14 +698,20 @@ impl PortOperation {
         }
     }
     pub fn host_filled(self) -> PortOperation {
-        PortOperation { host_filled: true, ..self }
+        PortOperation {
+            host_filled: true,
+            ..self
+        }
     }
     pub fn is_host_filled(&self) -> bool {
         self.reach == Reach::Inside && self.host_filled
     }
     /// The same operation, whose caller waits for the far side's answer (MW-1): see [`PortOperation::awaited`].
     pub fn awaited(self) -> PortOperation {
-        PortOperation { awaited: true, ..self }
+        PortOperation {
+            awaited: true,
+            ..self
+        }
     }
     /// An effect outside whose body waits for its answer.
     pub fn is_awaited_send(&self) -> bool {
@@ -705,7 +773,11 @@ pub struct FileDecl {
 
 impl FileDecl {
     pub fn of(path: &str, bytes: &[u8]) -> FileDecl {
-        FileDecl { path: path.to_string(), hash: ContentHash::of(bytes), len: bytes.len() as u64 }
+        FileDecl {
+            path: path.to_string(),
+            hash: ContentHash::of(bytes),
+            len: bytes.len() as u64,
+        }
     }
 }
 
@@ -939,7 +1011,11 @@ pub struct Declaration {
     // CHOICE[C73]: D10 is pack data, Secret's own `RequestTable`; placing the key and stripping the answer stay the broker's.
     pub requests: RequestTable,
     /// The risky Settings the pack asks the Owner to relax, each with its reason.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "switches_asked")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        rename = "switches_asked"
+    )]
     pub risky_asked: Vec<RiskyAsked>,
     /// The kinds of work of its own the pack declares (need G4), each run by the core as tries of its entry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1052,6 +1128,11 @@ pub struct Declaration {
     /// declaration does not list; make a definition, or give anybody a read or a write of one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub definitions: Vec<crate::definition::DefinitionDecl>,
+    /// Privileged act powers (`x.power.y`) declared by this pack or the core, replacing live
+    /// `<first>.owner_open.<rest>` Setting keys. A declaration that names none keeps the exact
+    /// canonical bytes and pin it had before this item existed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub act_powers: Vec<ActPowerDecl>,
     /// The keys this pack keeps no longer as Settings: each choice is a field of a preset it ships, which it reads there
     /// ([`crate::CoreCalls::setting_decided`]). The name stays a route to that field, with the places and the type it
     /// had and under the same authority: `setting.read`, `setting.set` and `setting.clear` of it read, make and take back
@@ -1088,7 +1169,11 @@ pub struct WorkDecl {
 impl WorkDecl {
     /// A kind of work that is not taken again without a person.
     pub fn new(name: Name) -> WorkDecl {
-        WorkDecl { name, may_be_taken_again: false, tried_again_on: Vec::new() }
+        WorkDecl {
+            name,
+            may_be_taken_again: false,
+            tried_again_on: Vec::new(),
+        }
     }
     /// The kind may be taken again: the core makes the next try after a try that lapsed, after the entry's own
     /// "try again after", and after a refusal of the entry with one of these words.
@@ -1138,6 +1223,7 @@ impl Declaration {
             plain_reads: Vec::new(),
             forms: Vec::new(),
             definitions: Vec::new(),
+            act_powers: Vec::new(),
             retired_keys: Vec::new(),
         }
     }
@@ -1163,7 +1249,9 @@ impl Declaration {
     /// What this pack says of the definitions kept as `kind`: which block kinds it reads there. `None`: it
     /// understands no such definition.
     pub fn definition(&self, kind: &Name) -> Option<&crate::definition::DefinitionDecl> {
-        self.definitions.iter().find(|definition| definition.kind == *kind)
+        self.definitions
+            .iter()
+            .find(|definition| definition.kind == *kind)
     }
 
     /// The same declaration with every list in one order, so that two declarations that say the
@@ -1222,7 +1310,9 @@ impl Declaration {
             p.powers.sort();
         }
         d.files.sort_by(|a, b| a.path.cmp(&b.path));
-        d.requests.shapes.sort_by(|a, b| (&a.host, &a.method, &a.path).cmp(&(&b.host, &b.method, &b.path)));
+        d.requests
+            .shapes
+            .sort_by(|a, b| (&a.host, &a.method, &a.path).cmp(&(&b.host, &b.method, &b.path)));
         d.risky_asked.sort_by(|a, b| a.key.cmp(&b.key));
         d.work.sort_by(|a, b| a.name.cmp(&b.name));
         for w in &mut d.work {
@@ -1240,6 +1330,8 @@ impl Declaration {
         for definition in &mut d.definitions {
             definition.sort();
         }
+        d.act_powers
+            .sort_by(|a, b| a.verb.cmp(&b.verb).then(a.power.cmp(&b.power)));
         d
     }
 
@@ -1257,7 +1349,11 @@ impl Declaration {
     }
 
     pub fn pin(&self) -> Pin {
-        Pin { name: self.name.clone(), version: self.version, hash: self.content_hash() }
+        Pin {
+            name: self.name.clone(),
+            version: self.version,
+            hash: self.content_hash(),
+        }
     }
 
     /// Reads canonical bytes back. Only bytes that are exactly the canonical encoding of what they
@@ -1266,7 +1362,10 @@ impl Declaration {
         let unreadable = |why: String| Refusal::new(words::DECLARATION_UNREADABLE, why);
         let decl: Declaration = form::decode(bytes).map_err(|e| unreadable(e.to_string()))?;
         if decl.encode() != bytes {
-            return Err(unreadable("the bytes are not the declaration's canonical form: a list is out of its order".to_string()));
+            return Err(unreadable(
+                "the bytes are not the declaration's canonical form: a list is out of its order"
+                    .to_string(),
+            ));
         }
         Ok(decl)
     }
@@ -1274,7 +1373,10 @@ impl Declaration {
     /// Reads the bytes a pin was made of: the pin is checked against the bytes as stored, then they are read.
     pub fn decode_pinned(bytes: &[u8], hash: &ContentHash) -> Result<Declaration, Refusal> {
         if ContentHash::of(bytes) != *hash {
-            return Err(Refusal::new(words::DECLARATION_UNREADABLE, "the bytes are not the ones the pin was made of"));
+            return Err(Refusal::new(
+                words::DECLARATION_UNREADABLE,
+                "the bytes are not the ones the pin was made of",
+            ));
         }
         Declaration::decode(bytes)
     }
@@ -1283,7 +1385,13 @@ impl Declaration {
     /// Made from the declaration's own fields, so a name cannot be used and left out of the list.
     pub fn names_used(&self) -> Vec<NameUsed> {
         let mut used = Vec::new();
-        let mut add = |table: NameTable, name: &Name, by: &Name| used.push(NameUsed { table, name: name.clone(), by: by.clone() });
+        let mut add = |table: NameTable, name: &Name, by: &Name| {
+            used.push(NameUsed {
+                table,
+                name: name.clone(),
+                by: by.clone(),
+            })
+        };
         for verb in &self.verbs {
             if let Access::Write { class, .. } = &verb.access {
                 add(NameTable::CheckinClass, class, &verb.name);
@@ -1331,6 +1439,7 @@ impl Declaration {
             NameTable::Port => self.ports_offered.iter().any(|p| &p.name == name),
             NameTable::Power => {
                 self.verbs.iter().any(|v| &v.name == name)
+                    || self.act_powers.iter().any(|ap| &ap.power == name)
                     || name
                         .as_str()
                         .strip_prefix("setting.key.")
@@ -1349,7 +1458,10 @@ impl Declaration {
     /// The names this declaration uses that neither it nor a table in force declares. The build refuses a
     /// declaration for which this is not empty.
     pub fn unresolved(&self, tables: &dyn NameTables) -> Vec<NameUsed> {
-        self.names_used().into_iter().filter(|u| !self.declares(u.table, &u.name) && !tables.holds(u.table, &u.name)).collect()
+        self.names_used()
+            .into_iter()
+            .filter(|u| !self.declares(u.table, &u.name) && !tables.holds(u.table, &u.name))
+            .collect()
     }
 }
 

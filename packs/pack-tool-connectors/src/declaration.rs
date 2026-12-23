@@ -8,14 +8,13 @@ use crate::screening::{HIDDEN_INSTRUCTIONS_FILE, PARAMETER_INJECTION_FILE};
 use crate::{PACK, effects, form_names as form, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
-use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation, Reach,
-    RolePreset, Undo, VerbDecl, Version, Words, shipped_texts,
+    ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation,
+    Reach, RolePreset, Undo, VerbDecl, Version, Words, act_power_name, shipped_texts,
 };
 use std::collections::BTreeMap;
 
@@ -61,6 +60,15 @@ pub fn declaration() -> Declaration {
     ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![
+        ActPowerDecl::open(events::LIST),
+        ActPowerDecl::open(events::BIND),
+        ActPowerDecl::open(events::READ),
+        ActPowerDecl::shut(verbs::ADMIT_FLAGGED, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::ATTEST, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::DESCRIBE, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::CATALOG, Loss::SecretLeaving),
+    ];
     // One arming for each server: the job lists that server again, as the pack's own act at the server's place.
     d.jobs = vec![
         JobDecl::new(verbs::REFRESH_DUE, When::PerArming)
@@ -361,15 +369,6 @@ const PARSE_BOUNDS_UNREADABLE: [(&str, i64); 9] = [
 /// The Setting keys. The three that guard outside text steering an agent, a secret leaving and data with no copy
 /// are RISKY; the source level, cadence and parsers' bounds are NORMAL.
 fn declared_keys() -> Vec<KeyDecl> {
-    let owner_open = |verb: Name| {
-        KeyDecl::new(
-            owner_open_key(verb.as_str()).expect("tools verb has an opening key"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .risky()
-    };
     // The default names the nesting depths alone: a size or a count it does not name has no bound.
     let mut b = ParseBounds::default();
     let depths = Value::Map(
@@ -422,10 +421,6 @@ fn declared_keys() -> Vec<KeyDecl> {
             CompareRule::NotComparable,
         ),
         source_level::key(),
-        owner_open(verbs::ADMIT_FLAGGED),
-        owner_open(verbs::ATTEST),
-        owner_open(verbs::DESCRIBE),
-        owner_open(verbs::CATALOG),
     ]
 }
 
@@ -434,17 +429,26 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// does them, or a person he gives the power. Attesting and admitting a flagged tool are his own calls alone
 /// (the body checks).
 fn role_presets() -> Vec<RolePreset> {
-    use core_pack_api::decls::grant::roles::MEMBER;
+    use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
     use verbs::*;
-    vec![RolePreset {
-        role: MEMBER,
-        powers: vec![
-            CATALOG,
-            DESCRIBE,
-            CALL_READ,
-            CALL_WRITE,
-            CALL_DESTRUCTIVE,
-            CALL_SEND,
-        ],
-    }]
+    vec![
+        RolePreset {
+            role: ADMIN,
+            powers: [events::LIST, events::BIND, events::READ]
+                .into_iter()
+                .map(|v| act_power_name(v.as_str()).expect("tools event act power"))
+                .collect(),
+        },
+        RolePreset {
+            role: MEMBER,
+            powers: vec![
+                CATALOG,
+                DESCRIBE,
+                CALL_READ,
+                CALL_WRITE,
+                CALL_DESTRUCTIVE,
+                CALL_SEND,
+            ],
+        },
+    ]
 }

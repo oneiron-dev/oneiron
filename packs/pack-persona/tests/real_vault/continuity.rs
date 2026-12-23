@@ -165,18 +165,51 @@ fn a_member_of_one_room_of_the_home_world_reads_no_word_of_a_document_the_view_d
     assert_eq!(did::<Turns>(&mut vault, Some(named), verbs::TURN_LIST, &TurnListArgs { document: document.clone() }), Turns::default());
     let book = [verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST];
     for verb in &book {
-        assert_eq!(refused(vault.call(Some(named.key), verb.clone(), framed(&of, home()), home())).word, words::NOT_THE_SUBJECT, "a power by name reads no person's book: {verb}");
+        let ans = vault.call(Some(named.key), verb.clone(), framed(&of, home()), home());
+        let core_gate::types::CallAnswer::Held { held, .. } = ans else {
+            panic!("a power by name without act power must hold for {verb}: {ans:?}");
+        };
+        let snap = vault.host().gate().store.snapshot();
+        let (hrow, _) = core_gate::call::read_held(&snap, &held).unwrap();
+        vault.deny_power_ask(hrow.ask);
+        vault.tick_after(86_400_001);
+        vault.ticks(4);
     }
-    // A member of the WHOLE home world is shown the world's document, and NOT the Owner's book: no exchange, case,
-    // ruling or kit (the reading of the second run; this pinned (3, 1, 2, 1) before).
+    // Under Design's ruling (23 Dec 06:04), the book reads are open in `member`, answering
+    // exactly the rows the core's own view gives the member; turning them off on `member` via
+    // `grant.set_power` closes them again until `persona.books.readers` names the reader.
     let whole = vault.let_in("of the whole world", Some(home()));
     assert_eq!(did::<Turns>(&mut vault, Some(whole), verbs::TURN_LIST, &TurnListArgs { document: document.clone() }).turns.len(), 3, "the world's document is the world's");
+    for verb in [verbs::EXCHANGE_LIST, verbs::CASE_LIST, verbs::RULING_LIST, verbs::KIT_COMPILE] {
+        vault.set_role_power(
+            &verb,
+            core_pack_api::decls::grant::roles::MEMBER,
+            core_grant::Reach::Vault,
+            false,
+        );
+    }
     for verb in &book {
-        assert_eq!(refused(vault.call(Some(whole.key), verb.clone(), framed(&of, home()), home())).word, words::NOT_THE_SUBJECT, "{verb}");
+        let ans = vault.call(Some(whole.key), verb.clone(), framed(&of, home()), home());
+        let core_gate::types::CallAnswer::Held { held, .. } = ans else {
+            panic!("{verb} closed on member must hold: {ans:?}");
+        };
+        let snap = vault.host().gate().store.snapshot();
+        let (hrow, _) = core_gate::call::read_held(&snap, &held).unwrap();
+        vault.deny_power_ask(hrow.ask);
+        vault.tick_after(86_400_001);
+        vault.ticks(4);
     }
     let kit = KitCompileArgs { person: me, situation: "a long build".into(), room_tokens: 100_000, reader: "stand-in/a@1".into(), leaves_to: LeavesTo::Home };
-    assert_eq!(refused(vault.call(Some(whole.key), verbs::KIT_COMPILE, framed(&kit, home()), home())).word, words::NOT_THE_SUBJECT, "nor the Owner's kit");
-    // Once the Owner names them, they read it.
+    let kit_ans = vault.call(Some(whole.key), verbs::KIT_COMPILE, framed(&kit, home()), home());
+    let core_gate::types::CallAnswer::Held { held, .. } = kit_ans else {
+        panic!("kit.compile closed on member must hold: {kit_ans:?}");
+    };
+    let snap = vault.host().gate().store.snapshot();
+    let (hrow, _) = core_gate::call::read_held(&snap, &held).unwrap();
+    vault.deny_power_ask(hrow.ask);
+    vault.tick_after(86_400_001);
+    vault.ticks(4);
+    // Once the Owner names them in `persona.books.readers`, Grant evidence admits them at their scope.
     let set = vault.set(None, keys::BOOKS_READERS, readers(&[&member, &whole]));
     vault.done_or_confirmed(set, &Name::new("setting.set"));
     let theirs = (did::<Exchanges>(&mut vault, Some(whole), verbs::EXCHANGE_LIST, &of).exchanges.len(), did::<Cases>(&mut vault, Some(whole), verbs::CASE_LIST, &of).cases.len(), did::<Rulings>(&mut vault, Some(whole), verbs::RULING_LIST, &of).rulings.len());

@@ -564,7 +564,7 @@ impl LaneBody {
             .count();
         if let Some((cap, cap_key, word)) = cap
             && filled >= usize::try_from(cap).unwrap_or(usize::MAX)
-            && !core.owner_access().is_open()
+            && !core.grant_basis().is_granted()
         {
             return Err(Refusal::new(
                 word,
@@ -715,6 +715,65 @@ impl Default for LaneBody {
 impl CompiledBody for LaneBody {
     fn pin(&self) -> Pin {
         self.declaration.pin()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        _pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        if name != &verbs::SEAT {
+            return Ok(PowerRequirement::ordinary());
+        }
+        let args: crate::forms::SeatArgs = self.args(name, cx, input)?;
+        let lane = self.lane(cx)?;
+        let now = self.period_at(cx, view, &lane, cx.at, None)?;
+        let seats = rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id)?;
+        let mut bound: Vec<(RowKey, Id)> = seats
+            .iter()
+            .map(|(k, r, _)| (k.clone(), r.version()))
+            .collect();
+        let stored = seats
+            .iter()
+            .find(|(_, _, row)| row.terms.family == args.family);
+        if let Some((_, _, row)) = stored
+            && row.terms.lapsed_from_period.is_none()
+        {
+            if row.terms.asked_track() != args.track {
+                return Err(Refusal::new(
+                    words::SEAT_STANDS,
+                    "the family holds a seat on another track: unseat it first",
+                ));
+            }
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        }
+        let others: Vec<&SeatTerms> = seats
+            .iter()
+            .filter(|(_, _, row)| row.terms.family != args.family)
+            .map(|(_, _, row)| &row.terms)
+            .collect();
+        let period = &now.row.division;
+        let cap = match args.track {
+            Track::NewIdea => None,
+            track if track == period.policy.pinned_track => Some(period.policy.pinned_seat_cap),
+            Track::Demand => Some(period.policy.seat_cap),
+            Track::Interest => Some(0),
+        };
+        let filled = others
+            .iter()
+            .filter(|other| other.lapsed_from_period.is_none() && other.track == args.track)
+            .count();
+        bound.sort_by(|a, b| a.0.cmp(&b.0));
+        if let Some(cap) = cap
+            && filled >= usize::try_from(cap).unwrap_or(usize::MAX)
+        {
+            return Ok(PowerRequirement::act_power_bound(bound));
+        }
+        Ok(PowerRequirement::ordinary_bound(bound))
     }
 
     fn call(

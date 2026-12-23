@@ -390,7 +390,7 @@ fn scope_part() -> NotionPart {
     let mut p = empty("scope");
     p.part.kinds = core_scope::kinds().into_iter().map(scope_kind).collect();
     p.part.keys = vec![model_routes_key()];
-    p.part.keys.extend(owner_open::keys_for("scope"));
+    p.part.act_powers.extend(owner_open::act_powers_for("scope"));
     p.part.effects = vec![effect(effects::SCOPE)];
     p.part.words.error_words = core_scope::words();
     p.part.words.purposes = purpose_names(&[core_scope::log::ChangeId::PURPOSE]);
@@ -428,7 +428,7 @@ fn vault_part() -> NotionPart {
     // The encryption policy registered in a vault (the encryption switch's join line C1): the key is the vault's by
     // its name, `vault.crypto_policy`; its declaration, its order and its check are Secret's ([`supplied_rules`]).
     p.part.keys = vec![core_secret::policy::key()];
-    p.part.keys.extend(owner_open::keys_for("vault"));
+    p.part.act_powers.extend(owner_open::act_powers_for("vault"));
     p
 }
 
@@ -437,7 +437,7 @@ fn memory_part() -> NotionPart {
     // Memory's two builders: the rows' kinds and the index's kinds are two lists.
     p.part.kinds = core_memory::kinds(); // the index kinds are in it since Memory's second pass
     p.part.keys = vec![hold_outside_claims_key()];
-    p.part.keys.extend(owner_open::keys_for("memory"));
+    p.part.act_powers.extend(owner_open::act_powers_for("memory"));
     p.part.jobs = vec![deadline_job(jobs::ERASE_SWEEP)];
     p.part.effects = vec![effect(effects::MEMORY)];
     // Need G50: the keeper port; the one pack that fills it writes the four kinds of a conversation.
@@ -459,7 +459,7 @@ fn people_part() -> NotionPart {
         invitation_lasts_key(),
         sign_in_changes_risky_settings_key(),
     ];
-    p.part.keys.extend(owner_open::keys_for("people"));
+    p.part.act_powers.extend(owner_open::act_powers_for("people"));
     // The way back wakes a stopped vault: a person locked out waits for it (NOTES-J2).
     p.part.jobs = vec![deadline_job(jobs::WAY_BACK_LANDING).waking_a_stopped_vault(), deadline_job(jobs::INVITATION_END)];
     p.part.effects = vec![effect(effects::PEOPLE)];
@@ -483,8 +483,8 @@ fn grant_part() -> NotionPart {
     p.part.keys = [role_table_key()]
         .into_iter()
         .chain(core_grant::access::setting_keys())
-        .chain(owner_open::keys_for("grant"))
         .collect();
+    p.part.act_powers = owner_open::act_powers_for("grant");
     p.part.effects = vec![effect(effects::GRANT)];
     p.part.words.error_words = core_grant::words();
     p.part.words.purposes = purpose_names(&grant_purposes());
@@ -495,7 +495,7 @@ fn machine_part() -> NotionPart {
     let mut p = empty("machine");
     p.part.kinds = core_machine::kinds();
     p.part.keys = core_machine::settings::setting_keys();
-    p.part.keys.extend(owner_open::keys_for("machine"));
+    p.part.act_powers.extend(owner_open::act_powers_for("machine"));
     p.part.effects = vec![effect(effects::MACHINE)];
     p.part.words.error_words = core_machine::words();
     p.part.words.purposes = purpose_names(&pairs_only(core_machine::purposes()));
@@ -556,7 +556,7 @@ fn checkin_part() -> NotionPart {
     let mut p = empty("checkin");
     p.part.kinds = core_checkin::kinds();
     p.part.keys = core_checkin::setting_keys();
-    p.part.keys.extend(owner_open::keys_for("checkin"));
+    p.part.act_powers.extend(owner_open::act_powers_for("checkin"));
     p.part.jobs = core_checkin::jobs();
     // The nine guarded effects of the floor are the core's names, also the two that "arrive with
     // a pack" (signing; the protected ref): a pack cannot declare a name under `checkin`.
@@ -573,7 +573,7 @@ fn checkin_part() -> NotionPart {
 
 fn pack_part() -> NotionPart {
     let mut part = core_pack::declaration_part();
-    part.keys.extend(owner_open::keys_for("pack"));
+    part.act_powers.extend(owner_open::act_powers_for("pack"));
     NotionPart { owner: core_pack::NOTION, part }
 }
 
@@ -722,7 +722,10 @@ fn concat(parts: &[NotionPart]) -> Declaration {
         d.trust_asked.setting_classes.extend(p.trust_asked.setting_classes.iter().cloned());
         d.files.extend(p.files.iter().cloned());
         d.requests.shapes.extend(p.requests.shapes.iter().cloned());
+        d.act_powers.extend(p.act_powers.iter().cloned());
     }
+    let declared_verbs: BTreeSet<Name> = d.verbs.iter().map(|v| v.name.clone()).collect();
+    d.act_powers.retain(|ap| declared_verbs.contains(&ap.verb));
     d
 }
 
@@ -741,6 +744,7 @@ fn names_by_sort(d: &Declaration) -> Vec<(&'static str, Name)> {
     let mut out = Vec::new();
     out.extend(d.kinds.iter().map(|k| ("kind", k.name.clone())));
     out.extend(d.verbs.iter().map(|v| ("verb", v.name.clone())));
+    out.extend(d.act_powers.iter().map(|ap| ("act power", ap.power.clone())));
     out.extend(d.effects.iter().map(|e| ("effect", e.name.clone())));
     out.extend(d.keys.iter().map(|k| ("setting key", k.name.clone())));
     out.extend(d.jobs.iter().map(|j| ("job", j.name.clone())));

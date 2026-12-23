@@ -11,12 +11,24 @@ use core_pack_api::{ContentHash, Declaration};
 /// The line `decls` pin: `<version> <digest in lowercase hex>`.
 pub fn line(decls: &[Declaration]) -> String {
     let first = decls.first().expect("a pack has a declaration");
-    assert!(decls.iter().all(|d| d.version == first.version), "the declarations of one crate share one VERSION");
+    assert!(
+        decls.iter().all(|d| d.version == first.version),
+        "the declarations of one crate share one VERSION"
+    );
     let digest = match decls {
         [one] => one.content_hash(),
-        many => ContentHash::of(&many.iter().flat_map(|d| d.content_hash().0).collect::<Vec<u8>>()),
+        many => ContentHash::of(
+            &many
+                .iter()
+                .flat_map(|d| d.content_hash().0)
+                .collect::<Vec<u8>>(),
+        ),
     };
-    format!("{} {}", first.version, core_pack_api::base::hex::encode(&digest.0))
+    format!(
+        "{} {}",
+        first.version,
+        core_pack_api::base::hex::encode(&digest.0)
+    )
 }
 
 /// Panics, saying what to do, when `pinned` is not the line of `decls`.
@@ -26,7 +38,9 @@ pub fn holds(decls: &[Declaration], pinned: &str) {
         return;
     }
     let names: Vec<String> = decls.iter().map(|d| d.name.to_string()).collect();
-    let (version, _) = now.split_once(' ').expect("a line is a version and a digest");
+    let (version, _) = now
+        .split_once(' ')
+        .expect("a line is a version and a digest");
     let (was, _) = pinned.split_once(' ').unwrap_or((pinned, ""));
     if was == version {
         panic!(
@@ -35,5 +49,8 @@ pub fn holds(decls: &[Declaration], pinned: &str) {
             names.join(", ")
         );
     }
-    panic!("the declaration of {} is version {version} now: pin again, with the line\n  {now}\n  (pinned: {pinned})", names.join(", "));
+    panic!(
+        "the declaration of {} is version {version} now: pin again, with the line\n  {now}\n  (pinned: {pinned})",
+        names.join(", ")
+    );
 }

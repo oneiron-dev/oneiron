@@ -126,6 +126,12 @@ fn the_words_of_a_definition_stand_in_its_document_and_in_what_its_saves_call_it
 #[test]
 fn an_erase_takes_the_words_of_a_version_and_of_those_after_it() {
     let mut v = vault();
+    v.set_role_power(
+        &verbs::SAVE,
+        core_pack_api::decls::grant::roles::MEMBER,
+        core_grant::Reach::Vault,
+        false,
+    );
     let agent = member(&mut v, "Rewriter");
     let as_first = calling(heron_counter(), &["plan", "count"]);
     let first = save(&mut v, None, &fields(None, as_first.clone())).made;

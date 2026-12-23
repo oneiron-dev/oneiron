@@ -375,7 +375,7 @@ impl AgentVoicesBody {
         // The subject removes their own clips without using an opening.
         if let Origin::Captured { person } = pack.origin
             && cx.actor.person_id() != Some(person)
-            && !core.owner_access().is_open()
+            && !core.grant_basis().is_granted()
         {
             return Err(Refusal::new(
                 words::NOT_SUBJECT,
@@ -642,7 +642,7 @@ impl AgentVoicesBody {
                 } => provider_voice_id,
                 CloneSeen::NotThere => return answer(&nothing_sent, gone),
                 // Only this uncertain lookup needs Owner access to discard the last local handle.
-                CloneSeen::CannotTell if core.owner_access().is_open() => {
+                CloneSeen::CannotTell if core.grant_basis().is_granted() => {
                     return answer(&nothing_sent, gone);
                 }
                 CloneSeen::CannotTell => {
@@ -879,6 +879,61 @@ impl AgentVoicesBody {
 impl CompiledBody for AgentVoicesBody {
     fn pin(&self) -> Pin {
         self.declaration.pin()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        _pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        let Some(verb) = self.declaration.verbs.iter().find(|v| &v.name == name) else {
+            return Ok(PowerRequirement::ordinary());
+        };
+        let frame = read_input(verb, &cx.place, input)?;
+        if name == &verbs::REF_REMOVE {
+            let remove: RefRemove = decode(&frame.args, "the pack to remove")?;
+            let (key, row) = kinds::REF_TABLES
+                .iter()
+                .map(|table| ref_key(table, &cx.place, &remove.voice, &remove.register))
+                .find_map(|key| shown(view, cx, &key).map(|row| (key, row)))
+                .ok_or_else(|| {
+                    Refusal::new(
+                        words::NO_SUCH_REF,
+                        "no pack of clips for this voice and register here",
+                    )
+                })?;
+            let pack: RefRow = read_row(&row, "the stored pack")?;
+            let bound = vec![(key, row.version())];
+            if let Origin::Captured { person } = pack.origin
+                && cx.actor.person_id() != Some(person)
+            {
+                return Ok(PowerRequirement::act_power_bound(bound));
+            }
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        }
+        if name == &verbs::TARGET_DROP {
+            let drop: TargetDrop = decode(&frame.args, "the pointer to drop")?;
+            let (key, row) = target_of(view, cx, &drop.voice, &drop.provider).ok_or_else(|| {
+                Refusal::new(
+                    words::NO_SUCH_TARGET,
+                    "no pointer for this voice and provider here",
+                )
+            })?;
+            let target: TargetRow = read_row(&row, "the stored pointer")?;
+            let bound = vec![(key, row.version())];
+            let told = told_of(view, cx, &target).filter(|_| is_making(&target));
+            if target.provider_voice_id.is_none() && told.is_none() {
+                // Still-making target: never call provider while selecting; succeed without asking
+                // when provider answers Made or NotThere, and allow CannotTell drop when power held.
+                return Ok(PowerRequirement::optional_act_power_bound(bound));
+            }
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        }
+        Ok(PowerRequirement::ordinary())
     }
 
     fn call(

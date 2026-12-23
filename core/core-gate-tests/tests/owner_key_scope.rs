@@ -173,7 +173,9 @@ fn owner_key_scope() {
 fn an_opening_leaves_the_rules_of_rooms_as_they_are() {
     let (mut r, hana) = Rooms::new(Lab::rooted());
     let nora = r.mover("Nora");
+    r.lab.give_role(nora.holder(), roles::MEMBER);
     let scout = r.lab.let_in_agent("Scout", &[powers::READ, powers::WORK]);
+    r.lab.give_role(scout.holder(), roles::MEMBER);
     for verb in [
         READ_ROSTER,
         READ_ROOMS,
@@ -248,13 +250,14 @@ fn standing_beside_the_openings() {
         ThreadSeen::FromOutside { members: 2, .. }
     ));
     assert_eq!(receipt.under.len(), 1);
-    assert_eq!(
-        refused(r.add_to_thread(&admin, id("two"), History::Full)).word,
-        OPENING_REQUIRED
-    );
+    // Shipped `admin` role carries `scope.power.add_to_thread`; turning it off on `admin` forces Check-in.
+    r.lab
+        .set_role_power(&ADD_TO_THREAD, roles::ADMIN, vault_place(), false);
+    let ans = r.add_to_thread(&admin, id("two"), History::Full);
+    r.lab.assert_held_for_power(ans, &ADD_TO_THREAD);
     let opening = r.lab.open_to(&admin, &ADD_TO_THREAD);
     let (_, receipt) = done(r.add_to_thread(&admin, id("two"), History::Full));
-    assert_eq!(receipt.under[1], opening.0);
+    assert!(receipt.under.contains(&opening.0));
 
     let mina = r.lab.let_in("Mina", &[]);
     r.lab.make_owner(&mina);
@@ -307,14 +310,11 @@ fn who_was_let_back_in_is_added_again() {
             role: roles::MEMBER,
         },
     );
-    assert_eq!(
-        refused(r.add(&nora, person.0, FROM_NOW)).word,
-        OPENING_REQUIRED
-    );
-    assert_eq!(
-        refused(r.add_to_thread(&nora, person.0, FROM_NOW)).word,
-        OPENING_REQUIRED
-    );
+    let ans = r.add(&nora, person.0, FROM_NOW);
+    r.lab.assert_held_for_power(ans, &ADD_TO_ROOM);
+    let ans = r.add_to_thread(&nora, person.0, FROM_NOW);
+    r.lab.assert_held_for_power(ans, &ADD_TO_THREAD);
+    r.lab.give_role(nora.holder(), roles::MEMBER);
     r.lab.open_to_all(&ADD_TO_ROOM, true);
     done(r.add(&nora, person.0, FROM_NOW));
     done(r.add_to_thread(&hana, person.0, FROM_NOW));
@@ -327,10 +327,8 @@ fn who_was_let_back_in_is_added_again() {
 fn opening_signal_scope() {
     let (mut r, _) = Rooms::new(Lab::unrooted());
     let nora = r.mover("Nora");
-    assert_eq!(
-        refused(r.add(&nora, id("one"), FROM_NOW)).word,
-        OPENING_REQUIRED
-    );
+    let ans = r.add(&nora, id("one"), FROM_NOW);
+    r.lab.assert_held_for_power(ans, &ADD_TO_ROOM);
     r.lab.open_to(&nora, &ADD_TO_ROOM);
     done(r.add(&nora, id("one"), FROM_NOW));
     assert_eq!(r.roster().state_of(&id("one")), RoomState::In);
@@ -338,10 +336,9 @@ fn opening_signal_scope() {
         contact: id("contact"),
         sights: vec![],
     };
-    assert_eq!(
-        refused(r.lab.call(&nora, GIVE_CONTACT_SCOPE, &sights)).word,
-        OPENING_REQUIRED
-    );
+    let ans = r.lab.call(&nora, GIVE_CONTACT_SCOPE, &sights);
+    r.lab.assert_held_for_power(ans, &GIVE_CONTACT_SCOPE);
+    r.lab.give_role(nora.holder(), roles::MEMBER);
     r.lab.open_to_all(&GIVE_CONTACT_SCOPE, true);
     done(r.lab.call(&nora, GIVE_CONTACT_SCOPE, &sights));
     assert!(

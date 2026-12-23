@@ -71,9 +71,7 @@ pub fn owner_access(
     if let Some((grant, giver)) = named_grant(input, person, &last_use_of) {
         return OwnerAccess::Named { grant, giver };
     }
-    if input.setting_open && !input.grants.is_legacy_opening_closed_for_verb(input.verb) {
-        return OwnerAccess::SettingOpen;
-    }
+    let _ = input.setting_open;
     OwnerAccess::Closed
 }
 
@@ -138,13 +136,7 @@ pub fn owner_access_at(input: &OwnerAccessAtIn<'_>) -> OwnerAccess {
     if let Some((grant, giver)) = named_grant_at(input, person, at_parents) {
         return OwnerAccess::Named { grant, giver };
     }
-    if input.setting_open
-        && !input
-            .grants
-            .is_any_legacy_opening_ended_for_verb_act(input.verb, input.act)
-    {
-        return OwnerAccess::SettingOpen;
-    }
+    let _ = input.setting_open;
     OwnerAccess::Closed
 }
 
@@ -695,21 +687,12 @@ mod tests {
         assert!(direct_out.is_open());
         assert_eq!(direct_out.into_spend(), Batch::new());
 
+        // SettingOpen is retired: setting_open=true alone never opens without a Grant or Once spend.
         let setting_in = make(Some(bob), true, &verb, &scope, &chain, true);
-        let setting_out = setting_in.owner_access_bound(
-            |_| None,
-            resume,
-            opening.clone(),
-            |_, _, _| {
-                called = true;
-                Some(spend.clone())
-            },
-        );
-        assert!(!called);
-        assert_eq!(setting_out.ordinary(), OwnerAccess::SettingOpen);
-        assert_eq!(setting_out.once(), None);
-        assert!(setting_out.is_open());
-        assert_eq!(setting_out.into_spend(), Batch::new());
+        let setting_out: OwnerAccessBound<Id> =
+            setting_in.owner_access_bound(|_| None, None, None, |_, _, _| None::<Batch>);
+        assert_eq!(setting_out.ordinary(), OwnerAccess::Closed);
+        assert!(!setting_out.is_open());
 
         let g_bob = b.give(
             "ann",

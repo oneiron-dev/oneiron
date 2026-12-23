@@ -290,6 +290,21 @@ impl CompiledBody for PlanBody {
         self.declaration.pin()
     }
 
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        _pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        if name != &verbs::TEAM_RECORD {
+            return Ok(core_pack_api::PowerRequirement::ordinary());
+        }
+        let args: crate::forms::RecordArgs = self.args(name, cx, input)?;
+        Act::select_team_record_power(cx, view, args)
+    }
+
     fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
         use crate::compose::{COMPOSE_FILE, COMPOSE_INSTRUCTION};
         vec![(COMPOSE_FILE, COMPOSE_INSTRUCTION.as_bytes())]

@@ -31,59 +31,107 @@ fn under(event: Id, table: Name, part: &[u8]) -> RowKey {
     RowKey::new(table, [event.to_stored().as_slice(), part].concat())
 }
 
+/// Test wrapper enabling `booking.payment.filler.set` selection alongside the overlaid deposit body.
+struct DepositBody<B>(B);
+
+impl<B: CompiledBody> CompiledBody for DepositBody<B> {
+    fn pin(&self) -> core_pack_api::Pin {
+        self.0.pin()
+    }
+    fn call(
+        &self,
+        name: &Name,
+        cx: &core_pack_api::ActContext,
+        view: &dyn core_pack_api::rows::store::View,
+        input: &[u8],
+        core: &dyn core_pack_api::CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        self.0.call(name, cx, view, input, core)
+    }
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &core_pack_api::ActContext,
+        view: &dyn core_pack_api::rows::store::View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        if name == &verbs::PAYMENT_FILLER_SET {
+            return Ok(core_pack_api::PowerRequirement::act_power());
+        }
+        self.0.select_power(name, cx, view, input, pick)
+    }
+    fn hook(
+        &self,
+        name: &Name,
+        cx: &core_pack_api::ActContext,
+        view: &dyn core_pack_api::rows::store::View,
+        point: &core_pack_api::HookPoint,
+    ) -> Result<Vec<core_pack_api::HookOutcome>, Refusal> {
+        self.0.hook(name, cx, view, point)
+    }
+    fn reads_input(&self, name: &Name, input: &[u8]) -> bool {
+        self.0.reads_input(name, input)
+    }
+}
+
 /// The pack with its money path open as far as this test needs it: a filler can be selected, and each confirmed
 /// booking has a captured deposit that a visitor who cancels gets a quarter of.
 fn with_deposits() -> impl CompiledBody + Send + Sync + 'static {
     let body = pack_booking::body();
-    overlaid(&declaration(), body, |body, name, cx, view, input, core| {
-        let frame = || decode::<ActInput>(input).args;
-        if name == &verbs::PAYMENT_FILLER_SET {
-            let selected = match FillerRow::select(view, core, &decode(&frame())) {
-                Ok(row) => row,
-                Err(refusal) => return Some(Err::<Answer, Refusal>(refusal)),
+    DepositBody(overlaid(
+        &declaration(),
+        body,
+        |body, name, cx, view, input, core| {
+            let frame = || decode::<ActInput>(input).args;
+            if name == &verbs::PAYMENT_FILLER_SET {
+                let selected = match FillerRow::select(view, core, &decode(&frame())) {
+                    Ok(row) => row,
+                    Err(refusal) => return Some(Err::<Answer, Refusal>(refusal)),
+                };
+                let key = RowKey::new(kinds::PAYMENT_FILLER, b"filler");
+                let row = Draft::in_form(key, kinds::PAYMENT_FILLER, cx.place, &selected).unwrap();
+                return Some(Ok(Answer {
+                    output: frame(),
+                    batch: Batch::new().put(row),
+                    ..Answer::default()
+                }));
+            }
+            if name != &verbs::CONFIRM {
+                return None;
+            }
+            let mut answer = match body.call(name, cx, view, input, core) {
+                Ok(answer) => answer,
+                refused => return Some(refused),
             };
-            let key = RowKey::new(kinds::PAYMENT_FILLER, b"filler");
-            let row = Draft::in_form(key, kinds::PAYMENT_FILLER, cx.place, &selected).unwrap();
-            return Some(Ok(Answer {
-                output: frame(),
-                batch: Batch::new().put(row),
-                ..Answer::default()
-            }));
-        }
-        if name != &verbs::CONFIRM {
-            return None;
-        }
-        let mut answer = match body.call(name, cx, view, input, core) {
-            Ok(answer) => answer,
-            refused => return Some(refused),
-        };
-        let ask: ConfirmAsk = decode(&frame());
-        let event = decode::<Confirmed>(&answer.output).booking.unwrap();
-        let deposit = DepositRow {
-            reference: ask.session,
-            terms: DepositTerms {
-                amount_minor: AMOUNT,
-                currency: "eur".into(),
-                refund: DepositRefundRule {
-                    full_refund_notice_secs: 365 * DAY,
-                    late_cancel_refund_percent: 25,
+            let ask: ConfirmAsk = decode(&frame());
+            let event = decode::<Confirmed>(&answer.output).booking.unwrap();
+            let deposit = DepositRow {
+                reference: ask.session,
+                terms: DepositTerms {
+                    amount_minor: AMOUNT,
+                    currency: "eur".into(),
+                    refund: DepositRefundRule {
+                        full_refund_notice_secs: 365 * DAY,
+                        late_cancel_refund_percent: 25,
+                    },
                 },
-            },
-            state: DepositState::Captured {
-                amount_minor: AMOUNT,
-            },
-            lease_expires_at: 0,
-            start_utc: DAY,
-            confirmed: true,
-            refund_cap_minor: None,
-            balance_after_refund: false,
-            host_cancel_refund: HostCancelRefund::Full,
-        };
-        let key = under(event, kinds::DEPOSIT, b"/deposit");
-        let row = Draft::in_form(key, kinds::DEPOSIT, cx.place, &deposit).unwrap();
-        answer.batch = answer.batch.put(row);
-        Some(Ok(answer))
-    })
+                state: DepositState::Captured {
+                    amount_minor: AMOUNT,
+                },
+                lease_expires_at: 0,
+                start_utc: DAY,
+                confirmed: true,
+                refund_cap_minor: None,
+                balance_after_refund: false,
+                host_cancel_refund: HostCancelRefund::Full,
+            };
+            let key = under(event, kinds::DEPOSIT, b"/deposit");
+            let row = Draft::in_form(key, kinds::DEPOSIT, cx.place, &deposit).unwrap();
+            answer.batch = answer.batch.put(row);
+            Some(Ok(answer))
+        },
+    ))
 }
 
 /// The booking of the `2n`-th slot, on the one page.
@@ -139,21 +187,18 @@ fn owner_key_booking() {
             words::DEPOSIT_NOT_PAID,
             |_, _| plain(&filler("teller")),
         )
-        .people_only(words::DEPOSIT_NOT_PAID)
         .verb(verbs::RESCHEDULE, words::NO_SUCH_BOOKING, |v, n| {
             plain(&move_of(&book(v, n), n, None))
         })
         .open(|_, _, output| assert_eq!(decode::<Moved>(output).outcome, PressOutcome::Done))
-        .people_only(words::NO_SUCH_BOOKING)
         .verb(verbs::CANCEL, words::NO_SUCH_BOOKING, |v, n| {
             plain(&cancel_of(&book(v, n), None))
         })
         .open(|_, _, output| assert_eq!(decode::<Cancelled>(output).refund_owed_minor, AMOUNT))
-        .people_only(words::NO_SUCH_BOOKING)
         .hold();
     let (mut v, host, base) = (proved.vault, proved.person, proved.base);
     let keys = [verbs::PAYMENT_FILLER_SET, verbs::RESCHEDULE, verbs::CANCEL]
-        .map(|verb| setting_key_power(&owner_open_key(verb.as_str()).unwrap()).unwrap());
+        .map(|verb| core_pack_api::act_power_name(verb.as_str()).unwrap());
     v.grant(Holder::person(host.person), None, &keys, Reach::Vault);
 
     // A visitor's link does it without the opening, and gets the visitor's refund; a wrong link does nothing.

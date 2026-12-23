@@ -309,7 +309,7 @@ pub(super) fn retry(
     recipients: &[Recipient],
     args: RetryArgs,
 ) -> Result<Answer, Refusal> {
-    if args.outcome_unknown && (core.called_by_a_body() || !core.owner_access().is_open()) {
+    if args.outcome_unknown && (core.called_by_a_body() || !core.grant_basis().is_granted()) {
         return Err(Refusal::new(
             words::RETRY_NOT_PROVED,
             "a send whose outcome stayed unknown is sent again only by a direct call with Owner access",

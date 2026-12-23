@@ -4,14 +4,14 @@ use crate::forms::names as form;
 use crate::{PACK, board, effects, hub, keys, kinds, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::grant::{owner_open_key, powers, roles};
+use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, LapseAfter, Trigger, When};
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version,
-    WorkDecl, shipped_texts,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl,
+    Version, WorkDecl, act_power_name, shipped_texts,
 };
 use std::collections::BTreeMap;
 
@@ -99,9 +99,26 @@ pub fn declaration() -> Declaration {
         verbs::LIST,
         verbs::DESCRIBE,
     ];
+    let run_writes = [
+        verbs::MARK,
+        verbs::UNMARK,
+        verbs::STUB_PUT,
+        verbs::UNFOLD,
+        verbs::COMPACT,
+        verbs::IDLE_NOTE,
+        verbs::PACKET_PUT,
+    ];
+    d.act_powers = run_writes.iter().cloned().map(ActPowerDecl::open).collect();
     d.words.role_presets = vec![RolePreset {
         role: roles::MEMBER,
-        powers: own.to_vec(),
+        powers: own
+            .into_iter()
+            .chain(
+                run_writes
+                    .iter()
+                    .map(|v| act_power_name(v.as_str()).expect("fold act power")),
+            )
+            .collect(),
     }];
     // The Grant it asks for itself: its work, its jobs, its filler's entry, the board's fold, and the core's read
     // (a filler's entry and a job are shown no row of Memory's without it).
@@ -289,16 +306,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
 }
 
 fn declared_keys() -> Vec<KeyDecl> {
-    let owner_open = |verb: Name| {
-        KeyDecl::new(
-            owner_open_key(verb.as_str()).expect("a fold run-write verb has an Owner opening key"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .at(&[PlaceKind::Vault])
-        .risky()
-    };
     let people_places = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person];
     let int = |name: Name, value: i64, rule: CompareRule| {
         KeyDecl::new(name, Value::Int(value), Value::Int(value), rule).at(&people_places)
@@ -400,12 +407,5 @@ fn declared_keys() -> Vec<KeyDecl> {
         ),
         // CHOICE[FOLD-4]: a longer list is refused by no one: the first are taken, the rest is behind a cursor.
         int(keys::CARRY_REFS, CARRY_REFS, CompareRule::NotComparable),
-        owner_open(verbs::MARK),
-        owner_open(verbs::UNMARK),
-        owner_open(verbs::STUB_PUT),
-        owner_open(verbs::UNFOLD),
-        owner_open(verbs::COMPACT),
-        owner_open(verbs::IDLE_NOTE),
-        owner_open(verbs::PACKET_PUT),
     ]
 }

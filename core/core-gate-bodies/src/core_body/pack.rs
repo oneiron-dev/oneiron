@@ -1039,7 +1039,7 @@ fn accepted(
     facts: &CoreFacts<'_>,
 ) -> Result<Moved, Refusal> {
     let decl = declaration(&pv::ACCEPT_UPGRADE, cx, input)?;
-    if facts.called_by.is_some() || !facts.owner_access().is_open() {
+    if facts.called_by.is_some() || !facts.grant_basis().is_granted() {
         return Err(Refusal::new(
             core_pack::words::UPGRADE_WAITS,
             format!(
@@ -1259,10 +1259,9 @@ impl<'a> Openings<'a> {
         out
     }
 
-    fn listed(&self, verb: &VerbDecl) -> Option<OpeningListed> {
-        let key = opening_control(self.facts.tables, verb)?;
-        let opened = self.owner || self.named.contains(&key) || self.setting_open(&key);
-        Some(OpeningListed { key, opened })
+    fn listed(&self, _verb: &VerbDecl) -> Option<OpeningListed> {
+        // Live `owner_open` keys are retired from verb listing; Grant act powers govern access.
+        None
     }
 
     // As at the bound check, a rooted vault needs the signed fold as well as the row.

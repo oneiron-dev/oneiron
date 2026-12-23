@@ -280,8 +280,8 @@ pub(crate) struct GateCalls<'g> {
     carried_answer: Cell<bool>,
     /// True once a verified `dispatch.seat.run` fill performed its one blind submission in this step.
     blind_submitted: Cell<bool>,
-    /// Call-bound per-run Owner-access decision and usage tracker for this body.
-    owner_access: super::owner_access::Tracker,
+    /// Single chosen Grant basis decided before execution (read-only fact).
+    grant_basis: core_decls::grant::GrantBasis,
     /// One-shot durable `gate.waiting` proof for a resumed held inner act of the same pack.
     waiting_inner: RefCell<Option<WaitingInner>>,
     /// The waiting outer act's live narrowed view, unlocked only after `take_waiting_outer_verb`.
@@ -379,7 +379,7 @@ impl<'g> GateCalls<'g> {
             made_with: None,
             carried_answer: Cell::new(false),
             blind_submitted: Cell::new(false),
-            owner_access: super::owner_access::Tracker::new(core_decls::grant::OwnerAccess::Closed),
+            grant_basis: core_decls::grant::GrantBasis::None,
             waiting_inner: RefCell::new(None),
             waiting_outer_view: RefCell::new(None),
             scope: None,
@@ -461,12 +461,12 @@ impl<'g> GateCalls<'g> {
         self
     }
 
-    /// Binds this run's Owner-access decision to the call-bound tracker.
-    pub(crate) fn with_owner_access(
+    /// Binds this run's single chosen Grant basis decided before execution.
+    pub(crate) fn with_grant_basis(
         &mut self,
-        decision: core_decls::grant::OwnerAccess,
+        grant_basis: core_decls::grant::GrantBasis,
     ) -> &mut Self {
-        self.owner_access = super::owner_access::Tracker::new(decision);
+        self.grant_basis = grant_basis;
         self
     }
 
@@ -474,11 +474,6 @@ impl<'g> GateCalls<'g> {
     pub(crate) fn with_waiting_inner(&mut self, waiting: Option<WaitingInner>) -> &mut Self {
         self.waiting_inner = RefCell::new(waiting);
         self
-    }
-
-    /// The opening (`Direct`, `Named`, or `SettingOpen`) actually used by this body run, if any.
-    pub(crate) fn owner_access_used(&self) -> Option<core_decls::grant::OwnerAccess> {
-        self.owner_access.used()
     }
 
     /// The requests that leave the vault, collected while the body ran, and what binds them: the
@@ -1698,9 +1693,7 @@ impl CoreCalls for GateCalls<'_> {
 
     calls_agent::slot_actor_in_lineage_of!();
 
-    calls_grants::slot_owner_access!();
-
-    calls_grants::slot_deny_opening!();
+    calls_grants::slot_grant_basis!();
 
     calls_grants::slot_version_made_by_owner_access!();
 

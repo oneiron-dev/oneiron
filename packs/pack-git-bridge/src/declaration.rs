@@ -5,12 +5,13 @@ use crate::{EFFECT_ROWS, PACK, kinds, leaned, request, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::checkin::effects::PROTECTED_REF_MOVE_OR_DELETE;
-use core_pack_api::decls::grant::owner_open_key;
+use core_pack_api::decls::grant::roles::ADMIN;
 use core_pack_api::decls::secret::{RequestClass, RequestShape};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
+use core_pack_api::decls::setting::Loss;
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, PlaceFrom, Undo, VerbDecl, Version, Words,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, PlaceFrom, RolePreset, Undo,
+    VerbDecl, Version, Words, act_power_name,
 };
 
 /// 0.2.0: `git.worktree`, `git.worktree.read` and the core's `git.worktree.outcome` (row m3-git-bridge-core-needs).
@@ -147,7 +148,7 @@ pub fn declaration() -> Declaration {
         guarded: false,
     }];
     d.verbs = declared_verbs();
-    d.keys = declared_keys();
+    d.act_powers = vec![ActPowerDecl::open(verbs::ORIGIN_MOVE)];
     d.grant_asked.powers.insert(verbs::WORKTREE_OUTCOME);
     d.requests.shapes = vec![RequestShape {
         host: request::HOST.into(),
@@ -163,20 +164,12 @@ pub fn declaration() -> Declaration {
         ],
         receipt_words: words::RECEIPTS.to_vec(),
         error_words: words::ERRORS.to_vec(),
-        role_presets: vec![],
+        role_presets: vec![RolePreset {
+            role: ADMIN,
+            powers: vec![
+                act_power_name(verbs::ORIGIN_MOVE.as_str()).expect("git.power.origin.move"),
+            ],
+        }],
     };
     d
-}
-
-fn declared_keys() -> Vec<KeyDecl> {
-    vec![
-        KeyDecl::new(
-            owner_open_key(verbs::ORIGIN_MOVE.as_str())
-                .expect("git.origin.move has an opening key"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .risky(),
-    ]
 }

@@ -67,7 +67,11 @@ fn another_packs_body_calling_the_run_inside_an_owners_act_cannot_run_a_members_
     let asked = postcard::to_allocvec(&Run { source, upload: Some(handed), file_stem: None, lose_unlanded: false }).expect("plain data");
 
     let called: Result<Vec<u8>, String> = vault.owner(CALL, &asked, home());
-    assert_eq!(called, Err(words::NOT_THE_IMPORTERS.as_str().to_owned()), "a body's call in the Owner's act is no call the Owner decided");
+    assert_eq!(
+        called,
+        Err(core_grant::words::MISSING_POWER.as_str().to_owned()),
+        "a body's call in the Owner's act is refused at the Gate without import.power.run"
+    );
 
     let ran: Ran = vault.owner(verbs::RUN, &Run { source, upload: Some(handed), file_stem: None, lose_unlanded: false }, home());
     assert_eq!(ran.counts, Counts { seen: 1, landed: 1, ..Counts::default() }, "the Owner's own call runs the member's source");

@@ -6,7 +6,6 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{
     BILLING, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK,
 };
-use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::decls::setting::{
     AbsentEnd, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
@@ -14,8 +13,9 @@ use core_pack_api::decls::setting::{
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine,
-    PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words, WorkDecl,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut,
+    PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words,
+    WorkDecl, act_power_name,
 };
 use std::collections::BTreeMap;
 
@@ -87,6 +87,7 @@ pub fn declaration() -> Declaration {
     .collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = declared_act_powers();
     d.ports_offered = vec![driver_port()];
     // NEVER SENT AGAIN (the pack's need BROWSER-N6, in the core since its landing 70): the driver carries out an act
     // id at most once for a seat (`forms::driver::DriverAct::act`), so a click, a typed line or a press whose end
@@ -406,27 +407,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-const OWNER_OPEN_VERBS: [Name; 18] = [
-    verbs::SEAT_READ,
-    verbs::OBSERVE,
-    verbs::PICTURE_READ,
-    verbs::STEP_LIST,
-    verbs::RECORDED_READ,
-    verbs::CLOSE,
-    verbs::TAKEOVER_OFFER,
-    verbs::TAKEOVER_TAKE,
-    verbs::TAKEOVER_RELEASE,
-    verbs::ACT,
-    verbs::PRESS_PREPARE,
-    verbs::PRESS_SEND,
-    verbs::PRESS_PUBLISH,
-    verbs::PRESS_ACCOUNT,
-    verbs::PRESS_DESTRUCTIVE,
-    verbs::PRESS_PAY,
-    verbs::FILL_SECRET,
-    verbs::SITE_ACTION_PUT,
-];
-
 fn declared_keys() -> Vec<KeyDecl> {
     use defaults::*;
     let word = |text: &str| {
@@ -467,7 +447,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .absent(AbsentEnd::Loosest, ValueType::Int)
     };
-    let mut declared = vec![
+    let declared = vec![
         // The three risky keys (ruling (a): the design's three guards with no switch).
         KeyDecl::new(
             keys::SIGNED_IN_UNLISTED_EFFECT,
@@ -521,16 +501,32 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .at(&machine),
     ];
-    declared.extend(OWNER_OPEN_VERBS.into_iter().map(|verb| {
-        KeyDecl::new(
-            owner_open_key(verb.as_str()).expect("each browser verb has an owner_open key"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .risky()
-    }));
     declared
+}
+
+fn declared_act_powers() -> Vec<ActPowerDecl> {
+    vec![
+        // Open (shipped to member + delegate, or member alone for takeover.release)
+        ActPowerDecl::open(verbs::CLOSE),
+        ActPowerDecl::open(verbs::TAKEOVER_OFFER),
+        ActPowerDecl::open(verbs::TAKEOVER_RELEASE),
+        ActPowerDecl::open(verbs::PRESS_PREPARE),
+        // Shut (no shipped role; guarded loss explains why)
+        ActPowerDecl::shut(verbs::SEAT_READ, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::OBSERVE, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::PICTURE_READ, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::STEP_LIST, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::RECORDED_READ, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::TAKEOVER_TAKE, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::SITE_ACTION_PUT, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::ACT, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::PRESS_SEND, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::PRESS_PUBLISH, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::PRESS_ACCOUNT, Loss::OwnerLockedOut),
+        ActPowerDecl::shut(verbs::PRESS_DESTRUCTIVE, Loss::DataWithNoCopy),
+        ActPowerDecl::shut(verbs::PRESS_PAY, Loss::MoneyLeaving),
+        ActPowerDecl::shut(verbs::FILL_SECRET, Loss::SecretLeaving),
+    ]
 }
 
 /// A member holds every verb but the pay press; an agent of theirs holds the seat's verbs and the presses, and
@@ -554,11 +550,19 @@ fn role_presets() -> Vec<RolePreset> {
         TAKEOVER_OFFER,
         STEP_LIST,
         RECORDED_READ,
+        act_power_name(CLOSE.as_str()).expect("browser.power.close"),
+        act_power_name(TAKEOVER_OFFER.as_str()).expect("browser.power.takeover.offer"),
+        act_power_name(PRESS_PREPARE.as_str()).expect("browser.power.press.prepare"),
     ];
     let member: Vec<Name> = agent
         .iter()
         .cloned()
-        .chain([TAKEOVER_TAKE, TAKEOVER_RELEASE, SITE_ACTION_PUT])
+        .chain([
+            TAKEOVER_TAKE,
+            TAKEOVER_RELEASE,
+            act_power_name(TAKEOVER_RELEASE.as_str()).expect("browser.power.takeover.release"),
+            SITE_ACTION_PUT,
+        ])
         .collect();
     vec![
         RolePreset {

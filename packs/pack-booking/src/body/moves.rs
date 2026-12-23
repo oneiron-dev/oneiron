@@ -1102,12 +1102,10 @@ impl BookingBody {
                 Ok((false, seen))
             }
             None if !call.core.called_by_a_body()
-                && call
-                    .core
-                    .memory()
-                    .writer()
-                    .is_some_and(|w| w.class == WriterClass::Human)
-                && call.core.owner_access().is_open() =>
+                && call.core.memory().writer().is_some_and(|w| {
+                    matches!(w.class, WriterClass::Human | WriterClass::Agent)
+                })
+                && call.core.grant_basis().is_granted() =>
             {
                 Ok((true, seen))
             }
@@ -1285,7 +1283,7 @@ fn slot_on_the_utc_wall(start: WallClock, end: WallClock, slot: Span) -> Result<
     ))
 }
 
-fn no_such_booking() -> Refusal {
+pub(super) fn no_such_booking() -> Refusal {
     Refusal::new(
         words::NO_SUCH_BOOKING,
         "no booking with that id opens for this press at the call's place",

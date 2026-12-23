@@ -29,7 +29,7 @@ use crate::words;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
-pub use core_decls::grant::OwnerAccess;
+pub use core_decls::grant::{GrantBasis, OwnerAccess};
 use core_decls::setting::Value;
 use core_rows::form;
 use core_rows::memory::MemoryCalls;
@@ -556,6 +556,164 @@ pub struct ActRun {
     pub started_by: Option<Holder>,
 }
 
+/// The power requirement selected BEFORE execution for a verb with a declared act power.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PowerRequirement {
+    /// Only the verb's ordinary power is required (legitimate self/party/token/lead/own-run path).
+    Ordinary {
+        /// Row versions observed while selecting this branch, pinned at commit.
+        bound: Vec<(RowKey, Id)>,
+    },
+    /// This branch requires the verb's registered act power (`x.power.y`), which suffices for entry.
+    ActPower {
+        /// Optional explicit reach overriding `Reach::At(place)`.
+        reach: Option<core_decls::grant::Reach>,
+        /// Row versions observed while selecting this branch, pinned at commit.
+        bound: Vec<(RowKey, Id)>,
+    },
+    /// Masked or dual-mode operation: succeeds with full access if `x.power.y` is held (suffices
+    /// for entry), else succeeds with the ordinary lesser/masked answer if `verb.power` is held
+    /// (with no ask), else shortfalls.
+    OptionalActPower {
+        /// Row versions observed while selecting this branch, pinned at commit.
+        bound: Vec<(RowKey, Id)>,
+    },
+}
+
+impl PowerRequirement {
+    pub fn ordinary() -> Self {
+        Self::Ordinary { bound: Vec::new() }
+    }
+
+    pub fn ordinary_bound(bound: Vec<(RowKey, Id)>) -> Self {
+        Self::Ordinary { bound }
+    }
+
+    pub fn act_power() -> Self {
+        Self::ActPower {
+            reach: None,
+            bound: Vec::new(),
+        }
+    }
+
+    pub fn act_power_bound(bound: Vec<(RowKey, Id)>) -> Self {
+        Self::ActPower { reach: None, bound }
+    }
+
+    pub fn act_power_at(reach: core_decls::grant::Reach, bound: Vec<(RowKey, Id)>) -> Self {
+        Self::ActPower {
+            reach: Some(reach),
+            bound,
+        }
+    }
+
+    pub fn optional_act_power() -> Self {
+        Self::OptionalActPower { bound: Vec::new() }
+    }
+
+    pub fn optional_act_power_bound(bound: Vec<(RowKey, Id)>) -> Self {
+        Self::OptionalActPower { bound }
+    }
+
+    pub fn bound(&self) -> &[(RowKey, Id)] {
+        match self {
+            Self::Ordinary { bound }
+            | Self::ActPower { bound, .. }
+            | Self::OptionalActPower { bound } => bound,
+        }
+    }
+}
+
+/// Strictly read-only helper passed to [`CompiledBody::select_power`].
+/// Exposes zero mutation, zero nested execution, zero ports, and zero effects.
+pub trait PowerSelect {
+    /// True when this call originated inside another pack's body.
+    fn called_by_a_body(&self) -> bool {
+        false
+    }
+
+    /// Proved Memory writer of this call, read-only.
+    fn writer(&self) -> Option<core_rows::memory::Writer> {
+        None
+    }
+
+    /// True when the proved actor is in the spawn lineage of `person`.
+    fn actor_in_lineage_of(&self, _person: Id) -> bool {
+        false
+    }
+
+    /// Read-only Memory row lookup through the caller's narrowed view.
+    fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<core_rows::store::Row> {
+        let _ = (view, key);
+        None
+    }
+
+    /// Read-only Memory scan through the caller's narrowed view.
+    fn read_rows(
+        &self,
+        view: &dyn View,
+        table: &Name,
+        filter: &core_rows::memory::Filter,
+        limit: usize,
+    ) -> Vec<core_rows::memory::Seen> {
+        let _ = (view, table, filter, limit);
+        Vec::new()
+    }
+
+    /// Read-only Memory sources lookup through the caller's narrowed view.
+    fn sources_of(&self, view: &dyn View, key: &RowKey) -> Option<core_rows::memory::SourcesOf> {
+        let _ = (view, key);
+        None
+    }
+
+    /// Read-only document text lookup through the caller's narrowed view.
+    fn read_document(
+        &self,
+        view: &dyn View,
+        entity: core_rows::memory::EntityId,
+    ) -> Option<String> {
+        let _ = (view, entity);
+        None
+    }
+
+    /// Pure read-only query of a declared `Access::Read` verb (zero effects, zero ports, zero
+    /// receipts, zero mutations, strictly within caller's standing Grant and read scope),
+    /// returning the output bytes and observed row versions to bind at commit.
+    fn read_declared_fact(
+        &self,
+        verb: &Name,
+        args: &[u8],
+    ) -> Option<Result<(Vec<u8>, Vec<(RowKey, Id)>), Refusal>> {
+        let _ = (verb, args);
+        None
+    }
+
+    /// Read-only row-scoped Setting lookup.
+    fn setting_at_row(&self, key: &Name, row: &RowKey) -> Result<Value, Refusal> {
+        let _ = (key, row);
+        Err(Refusal::new(
+            words::NO_SETTING_AT_ROW,
+            "selector cannot read a row-scoped Setting",
+        ))
+    }
+
+    /// Narrow read-back check of whether a shown row version was made by an act-power-opened act.
+    fn version_made_by_owner_access(&self, view: &dyn View, row: &RowKey, version: Id) -> bool {
+        let _ = (view, row, version);
+        false
+    }
+
+    /// Read-only Memory handle through the caller's narrowed view.
+    fn memory(&self) -> Option<&dyn core_rows::memory::MemoryCalls> {
+        None
+    }
+
+    /// True when this verb carries `VerbMark::AsksLiveAgent` and `agent` is a live admitted agent.
+    fn person_is_live_agent(&self, _agent: Id) -> bool {
+        false
+    }
+}
+
 /// The trait a COMPILED body implements (DESIGN.md 4.6, the fourth form).
 // OPEN[S1-Q3]: answer A built; under B no pack implements this trait and the same calls cross to an organ.
 pub trait CompiledBody {
@@ -573,20 +731,21 @@ pub trait CompiledBody {
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal>;
 
-    /// Pure pre-wait opening check: the Gate asks this pack before opening an ask (`Waits::Ask`)
-    /// on a fresh keyed write whose Owner-access decision is `Closed`. Default `Ok(())` (silent).
-    /// Implementing packs share one predicate with `call`, decode with the family's current forms,
-    /// stop at the first independent failure or narrow route, and return `Err(core.deny_opening(r))`
-    /// ONLY at a terminal Closed end. Never mutates or relies on nested calls, ports, or effects.
-    fn before_wait(
+    /// Pure pre-judgement power requirement selector for a verb declaring an act power.
+    ///
+    /// Default: [`PowerRequirement::act_power()`] (unconditional act power from the declaration).
+    /// Conditional packs override this sharing their body's pure argument/row predicate and
+    /// returning any observed row versions in `bound` for commit pinning. Performs no mutation,
+    /// nested execution, port/provider call, or disclosure of an undisclosed record.
+    fn select_power(
         &self,
         _name: &Name,
         _cx: &ActContext,
         _view: &dyn View,
         _input: &[u8],
-        _core: &dyn CoreCalls,
-    ) -> Result<(), Refusal> {
-        Ok(())
+        _pick: &dyn PowerSelect,
+    ) -> Result<PowerRequirement, Refusal> {
+        Ok(PowerRequirement::act_power())
     }
 
     /// Runs a hook of this pack. A hook never grants: its outcomes are only those of

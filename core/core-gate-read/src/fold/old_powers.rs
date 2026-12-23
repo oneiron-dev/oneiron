@@ -90,16 +90,87 @@ pub fn active_in_force_pins(
 }
 
 /// Builds the active registered [`ActPowerDescriptor`] feed from `tables` and an explicit map of
-/// in-force pinned declarations (accepting old pinned registrations as input, never a hardcoded
-/// list of pack names).
-///
-/// Legacy registrations carry empty `role_defaults` (the declaration row supplies new defaults).
+/// in-force pinned declarations:
+/// - Active declared `act_powers` supply exact verb, ordinary power, branch power (`x.power.y`),
+///   risky mark, guarded loss (when shut), and shipped start roles (from declared pack
+///   `role_presets` or core's default role rows in `grant.role_scope`).
+/// - Old pinned declarations that still carry legacy vault-level risky `owner_open` keys continue
+///   to produce legacy descriptors with empty `role_defaults` so old vaults keep working.
 pub fn descriptors_from_pins(
     tables: &Tables,
     in_force_pins: &BTreeMap<Name, Pin>,
 ) -> Vec<ActPowerDescriptor> {
+    let core_role_defaults = tables
+        .keys
+        .get(&core_grant::KEY_ROLE_TABLE)
+        .and_then(|decl| core_grant::RoleTable::read(&decl.default).ok());
+
     let mut out = Vec::new();
+    let mut seen_verbs = BTreeSet::new();
+
+    // 1. Active declared `act_powers` (primary source).
+    for declared in tables.act_powers.iter() {
+        let Some(pin) = in_force_pins.get(&declared.owner) else {
+            continue;
+        };
+        if !tables.pins.contains(pin) {
+            continue;
+        }
+        let ap = &declared.what;
+        let Some(verb_declared) = tables.verbs.declared(&ap.verb) else {
+            continue;
+        };
+        if verb_declared.owner != declared.owner {
+            continue;
+        }
+        let verb = &verb_declared.what.decl;
+        if verb.callers == Callers::CoreOnly || verb.fills.is_some() {
+            continue;
+        }
+        let mut role_defaults = BTreeSet::new();
+        if !ap.is_shut() {
+            if declared.owner == CORE {
+                if let Some(table) = &core_role_defaults {
+                    for role in table.roles() {
+                        if *role != core_decls::grant::roles::OWNER
+                            && table
+                                .powers_of(role)
+                                .is_some_and(|ps| ps.contains(&ap.power))
+                        {
+                            role_defaults.insert(role.clone());
+                        }
+                    }
+                }
+            } else {
+                for (role, powers) in &tables.role_presets {
+                    if *role != core_decls::grant::roles::OWNER && powers.contains(&ap.power) {
+                        role_defaults.insert(role.clone());
+                    }
+                }
+            }
+        }
+        let legacy_key = owner_open_key(verb.name.as_str());
+        if let Ok(desc) = ActPowerDescriptor::new(
+            declared.owner.clone(),
+            Some(pin.hash.0),
+            verb.name.clone(),
+            verb.power.clone(),
+            ap.power.clone(),
+            legacy_key,
+            role_defaults,
+            ap.risky,
+            ap.loss,
+        ) {
+            seen_verbs.insert(verb.name.clone());
+            out.push(desc);
+        }
+    }
+
+    // 2. Old-pin compatibility fallback for verbs not yet migrated to `act_powers`.
     for declared in tables.verbs.iter() {
+        if seen_verbs.contains(&declared.name) {
+            continue;
+        }
         let Some(pin) = in_force_pins.get(&declared.owner) else {
             continue;
         };
@@ -144,7 +215,7 @@ pub fn descriptors_from_pins(
 /// For hand-built test fixtures starting from `Folded::empty()`, falls back to `core`'s pin alone.
 pub fn active_descriptors_for(folded: &Folded, tables: &Tables) -> Vec<ActPowerDescriptor> {
     if folded.values.catalogue_loaded {
-        return descriptors_from_pins(tables, &folded.values.active_pins);
+        return folded.values.active_descriptors.as_ref().clone();
     }
     let mut pins = BTreeMap::new();
     if let Some(core_pin) = tables.pins.iter().find(|p| p.name == CORE) {
@@ -205,8 +276,16 @@ pub fn sync_folded_grant_translations(
     refresh_catalogue: bool,
 ) {
     if refresh_catalogue || !f.values.catalogue_loaded {
-        f.values.active_pins = active_in_force_pins(view, tables, &f.pins, f.rooted);
-        f.values.active_descriptors = descriptors_from_pins(tables, &f.values.active_pins);
+        let pins = active_in_force_pins(view, tables, &f.pins, f.rooted);
+        let descriptors = descriptors_from_pins(tables, &pins);
+        let by_verb: BTreeMap<Name, usize> = descriptors
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.verb().clone(), i))
+            .collect();
+        f.values.active_pins = std::sync::Arc::new(pins);
+        f.values.active_descriptors = std::sync::Arc::new(descriptors);
+        f.values.active_descriptors_by_verb = std::sync::Arc::new(by_verb);
         f.values.catalogue_loaded = true;
     }
 
@@ -218,7 +297,7 @@ pub fn sync_folded_grant_translations(
 
     // 1. Normalize registered historical settled-true `owner_open` Setting slots.
     let mut active_legacy = Vec::new();
-    for desc in &f.values.active_descriptors {
+    for desc in f.values.active_descriptors.as_ref() {
         let Some(key) = desc.legacy_key() else {
             continue;
         };
@@ -229,12 +308,28 @@ pub fn sync_folded_grant_translations(
         if !f.setting.has_slot(&slot) {
             continue;
         }
-        let Some(key_decl) = tables.keys.get(key) else {
-            continue;
+        // Use declared legacy key when present (old pin), else synthesize the historical
+        // vault-level risky Bool key shape so upgraded vaults still translate old settled slots.
+        let synthesized;
+        let key_decl = match tables.keys.get(key) {
+            Some(decl) => {
+                if !is_valid_legacy_owner_open_decl(decl) {
+                    continue;
+                }
+                decl
+            }
+            None => {
+                synthesized = KeyDecl::new(
+                    key.clone(),
+                    Value::Bool(false),
+                    Value::Bool(false),
+                    CompareRule::FalseIsStricter,
+                )
+                .at(&[PlaceKind::Vault])
+                .risky();
+                &synthesized
+            }
         };
-        if !is_valid_legacy_owner_open_decl(key_decl) {
-            continue;
-        }
         if f.setting.mark(key).unwrap_or(key_decl.set_by) != SetBy::Risky {
             continue;
         }
@@ -253,8 +348,8 @@ pub fn sync_folded_grant_translations(
             _ => SlotRead::Value(Value::Bool(false)),
         };
         let settled_true = matches!(
-            f.setting.read(&slot, &tables.keys, &empty),
-            Some((SlotRead::Value(Value::Bool(true)), SlotStanding::Settled))
+            f.setting.read_decl(&slot, key_decl, &empty),
+            (SlotRead::Value(Value::Bool(true)), SlotStanding::Settled)
         );
         if !settled_true {
             continue;
@@ -831,7 +926,7 @@ mod tests {
             called_by: None,
             parent_fields: &[],
             children_in_vault: &|_, _| Vec::new(),
-            owner_access_of: &|| core_decls::grant::OwnerAccess::Closed,
+            grant_basis: core_decls::grant::GrantBasis::None,
         };
         let from_facts: Vec<ActPowerDescriptor> = facts.active_act_power_descriptors().collect();
         let from_folded: Vec<ActPowerDescriptor> =
@@ -1826,7 +1921,7 @@ mod tests {
             );
             assert_eq!(
                 opened,
-                core_decls::grant::OwnerAccess::Closed,
+                core_decls::grant::GrantBasis::None,
                 "signer_act_power_opened_at must refuse {label}"
             );
             let binding = ActPowerBinding {
@@ -1940,7 +2035,7 @@ mod tests {
                 &verb,
                 &Reach::Vault
             )
-            .is_open()
+            .is_granted()
         );
         let ok_binding = ActPowerBinding {
             power: branch_power,

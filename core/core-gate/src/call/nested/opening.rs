@@ -10,17 +10,15 @@ use super::GateCalls;
 use crate::Gate;
 use crate::call::opening::{self, OpeningHold, ProgramHoldMeta};
 use crate::call::{
-    Flight, FromOuter, Stage, Waits, closed_write, hands, hooks, owner_access, refuse, run_cut,
-    sign, waiting,
+    Flight, FromOuter, Stage, Waits, closed_write, hands, hooks, refuse, run_cut, waiting,
 };
 use crate::commit;
-use crate::core_body::part_a::pack::opening_control;
 use crate::core_body::part_b::opening_request::words as req_words;
 use crate::judge::{self, Judged, ProvedActor};
-use crate::types::{CallAnswer, CallId, CallReq, CoreFacts, Origin, ReadState, ReceiptEnd, Times};
+use crate::types::{CallAnswer, CallId, CallReq, Origin, ReadState, ReceiptEnd, Times};
 use crate::verbs::VerbBody;
 use core_base::register::{Name, Refusal};
-use core_decls::grant::{Holder, OwnerAccess};
+use core_decls::grant::Holder;
 use core_gate_read::carry;
 use core_gate_read::opening::{OpeningSource, REQUEST_OPENING, normalize_reach};
 use core_pack_api::{AnswerNotAtHand, InnerCall};
@@ -329,14 +327,13 @@ pub(super) fn call_direct_only(calls: &GateCalls<'_>, verb: &Name, input: &[u8])
     {
         return InnerCall::Refused(direct_only_err());
     }
-    let Some(key) = opening_control(&read.tables, &verb_row.entry.decl) else {
+    let Some(desc) = read
+        .folded
+        .act_power_descriptor(&read.tables, &verb_row.entry.decl.name)
+    else {
         return InnerCall::Refused(direct_only_err());
     };
-    if !opening::is_registered_owner_access_key(&read, &key)
-        || owner_access::setting_is_open(&read, &key)
-    {
-        return InnerCall::Refused(direct_only_err());
-    }
+    let key = desc.branch_power().clone();
     if matches!(&verb_row.body, VerbBody::Core(_))
         && hands::route_of(verb, read.folded.rooted).is_some_and(hands::carries_a_value)
     {
@@ -436,24 +433,16 @@ pub(super) fn call_direct_only(calls: &GateCalls<'_>, verb: &Name, input: &[u8])
     if let Some(refusal) = crate::call::refused_for_a_packs_input(&read, &direct_flight) {
         return InnerCall::Refused(refusal);
     }
-    if opening_control(&read.tables, &direct_judged.verb).as_ref() != Some(&key)
-        || owner_access::setting_is_open(&read, &key)
+    if read
+        .folded
+        .act_power_descriptor(&read.tables, &direct_judged.verb.name)
+        .is_none_or(|d| *d.branch_power() != key)
     {
         return InnerCall::Refused(direct_only_err());
     }
-    if let VerbBody::Core(body) = &direct_flight.row.body
-        && hands::route_of(&direct_judged.verb.name, read.folded.rooted).is_none()
-        && let Err(refusal) = probe_direct_only_core_body(
-            &gate,
-            &read,
-            &direct_flight,
-            &direct_judged,
-            *body,
-            active_cut.as_ref(),
-            &direct_only_err,
-        )
-    {
-        return InnerCall::Refused(refusal);
+    // Without probing any body, verify the pure selector chose the act-power branch (`act_power_route.is_some()`).
+    if direct_judged.power.act_power_route.is_none() {
+        return InnerCall::Refused(direct_only_err());
     }
     let target_wait =
         match opening::independent_wait_of(&gate, &read, &direct_flight, &direct_judged) {
@@ -496,69 +485,21 @@ pub(super) fn call_direct_only(calls: &GateCalls<'_>, verb: &Name, input: &[u8])
     }
 }
 
-/// Probes a pure core `direct_only_in_program` body on disposable narrowed views to verify BOTH
-/// that a fresh direct call by the Owner succeeds (`OwnerAccess::Direct`) AND that the Owner-open
-/// branch is decisive (`OwnerAccess::Closed` refuses).
-#[allow(clippy::too_many_arguments)]
-fn probe_direct_only_core_body(
-    gate: &Gate,
+/// Intercepts a missing-power [`PowerShortfall`] on a regular (`!direct_only_in_program`)
+/// `InnerCaller::Program` write for the sole live Owner, parking ONE frozen target through
+/// `held::hold_for_power` with `AskTo::OwnProof` and zero body probing.
+pub(crate) fn try_hold_program_power(
+    gate: &mut Gate,
     read: &ReadState,
     f: &Flight,
-    judged: &Judged,
-    body: crate::types::CoreVerbFn,
-    active_cut: Option<&run_cut::ActiveCut>,
-    direct_only_err: &dyn Fn() -> Refusal,
-) -> Result<(), Refusal> {
-    let signer = sign::acting_key(gate, read, &judged.actor);
-    let parent_fields = crate::tables::parent_fields(gate, &read.tables);
-    let run_probe = |access: OwnerAccess| {
-        let tracker = owner_access::Tracker::new(access);
-        let core = CoreFacts {
-            folded: &read.folded,
-            tables: &read.tables,
-            machine: read.machine,
-            copy: read.copy,
-            times: read.times,
-            signer,
-            large_bytes_of: &|key| read.snapshot.blobs_of_row(key),
-            children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field),
-            called_by: None,
-            parent_fields: &parent_fields,
-            owner_access_of: &tracker,
-        };
-        let view = run_cut::apply_sight(judged.view(read), active_cut);
-        let exit = closed_write::Exit::open(read, &judged.verb);
-        let res = body(&judged.context(), &view, &f.input, &core);
-        drop(view);
-        exit.of(res.map(|_| ()))
-    };
-    run_probe(OwnerAccess::Direct)?;
-    if run_probe(OwnerAccess::Closed).is_ok() {
-        return Err(direct_only_err());
-    }
-    Ok(())
-}
-
-/// Intercepts a bound `gate.opening_required` refusal on a regular (`!direct_only_in_program`)
-/// `InnerCaller::Program` write for the sole live Owner, parking ONE frozen target through
-/// `opening::hold_opening` with `AskTo::OwnProof`.
-///
-/// Returns `None` whenever the call does not carry verified sole-Owner caller-program provenance
-/// or no longer satisfies sole-Owner standing, letting the exact `gate.opening_required` refusal
-/// propagate unchanged.
-pub(crate) fn try_hold_closed_program_write(
-    gate: &mut Gate,
-    f: &Flight,
-    judged: &Judged,
-    refusal: &Refusal,
+    shortfall: &crate::call::required_power::PowerShortfall,
     times: Times,
 ) -> Option<CallAnswer> {
-    if f.went_on_before() || !judged.verb.is_write() || matches!(f.row.body, VerbBody::NotHere) {
+    if f.went_on_before() || !f.row.entry.decl.is_write() || matches!(f.row.body, VerbBody::NotHere)
+    {
         return None;
     }
     let po = f.from_outer.program_opening?;
-    let key = closed_write::opening_key(refusal, &judged.verb.name)?;
-
     let Origin::Nested {
         outer,
         carried: None,
@@ -584,56 +525,43 @@ pub(crate) fn try_hold_closed_program_write(
     if *actor_outer != po.outer
         || *first != owner_holder
         || chain.as_slice() != [owner_holder]
-        || judged.for_whom != owner_holder
-        || judged.power.holders.as_slice() != [owner_holder]
-    {
-        return None;
-    }
-
-    let read = gate.read_state(times);
-    if opening_control(&read.tables, &judged.verb).as_ref() != Some(&key)
-        || !opening::is_registered_owner_access_key(&read, &key)
-        || owner_access::setting_is_open(&read, &key)
+        || f.for_whom.is_some_and(|w| w != owner_holder)
     {
         return None;
     }
     if matches!(&f.row.body, VerbBody::Core(_))
-        && hands::route_of(&judged.verb.name, read.folded.rooted)
+        && hands::route_of(&f.row.entry.decl.name, read.folded.rooted)
             .is_some_and(hands::carries_a_value)
     {
         return None;
     }
-    if verify_sole_live_owner(&read, po.owner, po.owner_key).is_err() {
+    if verify_sole_live_owner(read, po.owner, po.owner_key).is_err() {
         return None;
     }
     if opening::decode_canonical_act_input(&f.input).is_err() {
         return None;
     }
     if let VerbBody::Pack(body) = &f.row.body
-        && !body.reads_input(&judged.verb.name, &f.input)
+        && !body.reads_input(&f.row.entry.decl.name, &f.input)
     {
         return None;
     }
-    if crate::call::refused_for_a_packs_input(&read, f).is_some() {
+    if crate::call::refused_for_a_packs_input(read, f).is_some() {
         return None;
     }
-
     if gate.told_held.remove(&f.call) {
         crate::call::end_inner_acts_of(gate, f.call, times);
     }
-
-    let read = gate.read_state(times);
     if has_outstanding_hold(&read.snapshot, po.outer) {
         return Some(refuse(
             gate,
             f,
-            Some(judged),
+            None,
             concurrent_hold_refusal(),
             Stage::Judging,
             times,
         ));
     }
-
     let held_flight = Flight {
         call: f.call,
         row: f.row.clone(),
@@ -641,7 +569,7 @@ pub(crate) fn try_hold_closed_program_write(
         actor: f.actor.clone(),
         request: f.request,
         input: f.input.clone(),
-        place: judged.input.place,
+        place: shortfall.effective_place,
         for_whom: f.for_whom,
         resumed: None,
         hold: f.hold,
@@ -650,27 +578,36 @@ pub(crate) fn try_hold_closed_program_write(
         notes: f.notes.clone(),
         from_outer: f.from_outer.clone(),
         heard: None,
-        hooks_floor: f.hooks_floor.clone(),
+        hooks_floor: None,
     };
-    let hold = OpeningHold {
+    let hold = crate::call::held::power::PowerHold {
         requester: po.owner,
-        key,
-        reach: normalize_reach(judged.power.reach),
+        power: shortfall.descriptor.branch_power().clone(),
+        cause: core_checkin::RiskCause::ProgramOwnProof,
+        legacy_key: None,
+        effective_place: shortfall.effective_place,
+        reach: normalize_reach(shortfall.reach),
+        reaches: f.row.entry.decl.effects.iter().cloned().collect(),
         reason: None,
         source: OpeningSource::Program { outer: po.outer },
-        program: true,
-        attached: true,
-        independent_wait: false,
         program_meta: Some(ProgramHoldMeta {
             owner_key: po.owner_key,
             direct_only: false,
         }),
+        attached: true,
+        independent_wait: false,
+        wrap_opening_outcome: false,
+        under: Vec::new(),
+        seq: read.snapshot.seq(),
+        plan_and_ladder: None,
+        caller_view: None,
+        callee_view: None,
+        bound_selection: Vec::new(),
     };
-    Some(opening::hold_opening(
+    Some(crate::call::held::power::hold_for_power(
         gate,
-        &read,
+        read,
         &held_flight,
-        judged,
         &hold,
         times,
     ))

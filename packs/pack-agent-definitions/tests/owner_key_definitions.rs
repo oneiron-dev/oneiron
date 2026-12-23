@@ -5,7 +5,7 @@ use core_grant::{Holder, Reach};
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{owner_open_key, powers, roles};
+use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::rows::scope::Place;
 use pack_agent_definitions::definition_forms::{Patch, SaveInput};
 use pack_agent_definitions::forms::{
@@ -14,7 +14,7 @@ use pack_agent_definitions::forms::{
 };
 use pack_agent_definitions::{body, declaration, receipt_words, verbs, version_key};
 use proofs_host::openings::{Openings, plain};
-use proofs_host::{LetIn, Vault, decode, done, setting_key_power};
+use proofs_host::{LetIn, Vault, decode, done};
 use serde::Serialize;
 
 fn place() -> Place {
@@ -62,7 +62,7 @@ fn owner_key_definitions() {
         .open(saved(true))
         .hold();
     let (mut v, editor, base) = (proved.vault, proved.person, proved.base);
-    let key = setting_key_power(&owner_open_key(verbs::SAVE.as_str()).unwrap()).unwrap();
+    let key = core_pack_api::act_power_name(verbs::SAVE.as_str()).unwrap();
 
     // The models of an erased version are not known, so the save after it counts as a wider one.
     let erased = |v: &mut Vault| {
@@ -236,7 +236,7 @@ fn further_version_widening_tools_without_enable_lands_off() {
     v.install(&declaration());
     v.never_ask_for_reversible_work();
 
-    let key = setting_key_power(&owner_open_key(verbs::SAVE.as_str()).unwrap()).unwrap();
+    let key = core_pack_api::act_power_name(verbs::SAVE.as_str()).unwrap();
     let agent = v.agent("Smuggler");
     let agent_base = v.grant(
         Holder::person(agent.person),

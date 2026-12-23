@@ -46,7 +46,7 @@ use crate::{VERSION, effects, form_names, keys, kinds, ports, reply_wire, words}
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::{Holder, OwnerAccess, roles::MEMBER};
+use core_pack_api::decls::grant::{Holder, roles::MEMBER};
 use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey, Shape, View};
@@ -209,7 +209,7 @@ impl DirectHumanOwner {
         owner_only(cx, core, what)?;
         if core.called_by_a_body()
             || core.calling_pack().is_some()
-            || core.owner_access() != OwnerAccess::Direct
+            || !core.grant_basis().is_direct_owner()
             || cx.for_whom != cx.actor
         {
             return Err(refuse(

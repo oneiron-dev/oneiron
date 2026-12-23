@@ -16,7 +16,7 @@ use crate::{GRANT_LIFE, words};
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_decls::grant::{
-    GuestPower, OwnerAccess, PURPOSE_PACT_ENDING, PURPOSE_PACT_TERMS, PactEndKind, PactEnding,
+    GrantBasis, GuestPower, PURPOSE_PACT_ENDING, PURPOSE_PACT_TERMS, PactEndKind, PactEnding,
     PactId, PactProof, PactShare, PactState, PactTerms, PactView,
 };
 use core_people::{PeoplePart, PersonId};
@@ -120,14 +120,18 @@ fn owner_or_opened(
     d: &Decided,
     people: &PeoplePart,
     allow_open: bool,
-    opening: impl FnOnce() -> OwnerAccess,
+    opening: impl FnOnce() -> GrantBasis,
 ) -> Result<Option<PersonId>, Refusal> {
     match owner_signs(part, d, people) {
         Ok(by) => Ok(Some(by)),
-        Err(refusal) if allow_open && signer(d).is_ok() => match opening() {
-            OwnerAccess::Named { .. } | OwnerAccess::SettingOpen => Ok(None),
-            OwnerAccess::Direct | OwnerAccess::Closed => Err(refusal),
-        },
+        Err(refusal) if allow_open && signer(d).is_ok() => {
+            let basis = opening();
+            if basis.is_granted() && !basis.is_direct_owner() {
+                Ok(None)
+            } else {
+                Err(refusal)
+            }
+        }
         Err(refusal) => Err(refusal),
     }
 }
@@ -337,7 +341,7 @@ pub(crate) fn sign(
     d: &Decided,
     people: &PeoplePart,
     first: bool,
-    opening: impl FnOnce() -> OwnerAccess,
+    opening: impl FnOnce() -> GrantBasis,
 ) -> Result<(), Refusal> {
     let by = owner_or_opened(part, d, people, !first, opening)?;
     check_terms(&p.terms, &p.peer_vault)?;
@@ -382,7 +386,7 @@ pub(crate) fn end(
     p: PactEndV2,
     d: &Decided,
     people: &PeoplePart,
-    opening: impl FnOnce() -> OwnerAccess,
+    opening: impl FnOnce() -> GrantBasis,
 ) -> Result<(), Refusal> {
     let pact = match &p.proof {
         None => match owner_or_opened(
@@ -607,7 +611,7 @@ mod owner_open_tests {
             act: &SignedAct,
             actor: PersonId,
             history: &BTreeSet<ActId>,
-            opening: impl FnOnce() -> OwnerAccess,
+            opening: impl FnOnce() -> GrantBasis,
         ) -> Result<(), Refusal> {
             let role_table = default_role_table();
             let chain = ParentChain::default();
@@ -679,6 +683,7 @@ mod owner_open_tests {
     #[test]
     fn owner_and_peer_proof_acts_never_consult_opening_and_peer_end_stays_out_of_order() {
         let mut fx = PactFixture::new();
+        let owner = fx.owner;
         let base_hist: BTreeSet<ActId> = [fx.first_act].into();
         let t1 = fx.terms("ooo-peer", 1);
         let pact_id = t1.pact_id();
@@ -792,6 +797,7 @@ mod owner_open_tests {
     #[test]
     fn delegated_local_disconnect_and_resign_require_known_live_pact_at_parents() {
         let mut fx = PactFixture::new();
+        let owner = fx.owner;
         let base_hist: BTreeSet<ActId> = [fx.first_act].into();
         let unknown_id = PactId::of(&[b"missing-pact"]);
 
@@ -809,7 +815,7 @@ mod owner_open_tests {
             }),
         );
         assert_eq!(
-            fx.fold_as(&unk_disc, fx.delegate, &base_hist, || OwnerAccess::SettingOpen)
+            fx.fold_as(&unk_disc, fx.delegate, &base_hist, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
                 .unwrap_err()
                 .word,
             words::UNKNOWN_PACT
@@ -827,7 +833,7 @@ mod owner_open_tests {
                 terms: t_off,
             }),
         );
-        fx.fold_as(&offer_act, fx.owner, &base_hist, || OwnerAccess::Closed).unwrap();
+        fx.fold_as(&offer_act, fx.owner, &base_hist, || GrantBasis::None).unwrap();
         let off_hist: BTreeSet<ActId> = [fx.first_act, offer_act.id()].into();
         let off_disc = fx.sign(
             fx.delegate_key,
@@ -842,7 +848,7 @@ mod owner_open_tests {
             }),
         );
         assert_eq!(
-            fx.fold_as(&off_disc, fx.delegate, &off_hist, || OwnerAccess::SettingOpen)
+            fx.fold_as(&off_disc, fx.delegate, &off_hist, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
                 .unwrap_err()
                 .word,
             words::PACT_NOT_STANDING
@@ -857,7 +863,7 @@ mod owner_open_tests {
             act_kinds::PACT_MATCH,
             payload(&fx.signed_terms(t1)),
         );
-        fx.fold_as(&match_act, fx.owner, &base_hist, || OwnerAccess::Closed).unwrap();
+        fx.fold_as(&match_act, fx.owner, &base_hist, || GrantBasis::None).unwrap();
 
         let blind_disc = fx.sign(
             fx.delegate_key,
@@ -872,7 +878,7 @@ mod owner_open_tests {
             }),
         );
         assert_eq!(
-            fx.fold_as(&blind_disc, fx.delegate, &base_hist, || OwnerAccess::SettingOpen)
+            fx.fold_as(&blind_disc, fx.delegate, &base_hist, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
                 .unwrap_err()
                 .word,
             words::PACT_NOT_STANDING
@@ -886,7 +892,7 @@ mod owner_open_tests {
             payload(&fx.signed_terms(t2.clone())),
         );
         assert_eq!(
-            fx.fold_as(&blind_resign, fx.delegate, &base_hist, || OwnerAccess::SettingOpen)
+            fx.fold_as(&blind_resign, fx.delegate, &base_hist, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
                 .unwrap_err()
                 .word,
             words::PACT_NOT_STANDING
@@ -900,7 +906,7 @@ mod owner_open_tests {
             act_kinds::PACT_RESIGN,
             payload(&fx.signed_terms(t2)),
         );
-        fx.fold_as(&ok_resign, fx.delegate, &with_match, || OwnerAccess::SettingOpen)
+        fx.fold_as(&ok_resign, fx.delegate, &with_match, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
             .expect("delegated resign with known live pact at parents");
         assert_eq!(fx.part.pact_view(&pid).unwrap().epoch, 2);
         assert_eq!(fx.part.pact(&pid).unwrap().made_by, fx.owner);
@@ -917,7 +923,7 @@ mod owner_open_tests {
                 proof: None,
             }),
         );
-        fx.fold_as(&ok_disc, fx.delegate, &with_match, || OwnerAccess::SettingOpen)
+        fx.fold_as(&ok_disc, fx.delegate, &with_match, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
             .expect("delegated disconnect with known live pact at parents");
         assert_eq!(
             fx.part.pact_view(&pid).unwrap().state,
@@ -940,7 +946,7 @@ mod owner_open_tests {
             }),
         );
         assert_eq!(
-            fx.fold_as(&dup_disc, fx.delegate, &after_end, || OwnerAccess::SettingOpen)
+            fx.fold_as(&dup_disc, fx.delegate, &after_end, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
                 .unwrap_err()
                 .word,
             words::PACT_NOT_STANDING
@@ -950,6 +956,7 @@ mod owner_open_tests {
     #[test]
     fn live_parents_legacy_bytes_fallback_linear_history_and_stored_form() {
         let mut fx = PactFixture::new();
+        let owner = fx.owner;
         let base_hist: BTreeSet<ActId> = [fx.first_act].into();
 
         // 1. Peer-ended two-Owner pact round-trips through stored form with provenance intact.
@@ -960,7 +967,7 @@ mod owner_open_tests {
             act_kinds::PACT_MATCH,
             payload(&fx.signed_terms(t1)),
         );
-        fx.fold_as(&match_act, fx.owner, &base_hist, || OwnerAccess::Closed)
+        fx.fold_as(&match_act, fx.owner, &base_hist, || GrantBasis::None)
             .unwrap();
         let ending = PactEnding {
             pact: pid,
@@ -986,7 +993,7 @@ mod owner_open_tests {
                 }),
             }),
         );
-        fx.fold_as(&peer_end, fx.delegate, &base_hist, || OwnerAccess::Closed)
+        fx.fold_as(&peer_end, fx.delegate, &base_hist, || GrantBasis::None)
             .unwrap();
 
         let pact = fx.part.pact(&pid).unwrap().clone();
@@ -1027,7 +1034,7 @@ mod owner_open_tests {
             act_kinds::PACT_MAKE,
             payload(&crate::fold::PactMake { peer_vault: fx.peer }),
         );
-        fx.fold_as(&make, fx.owner, &base_hist, || OwnerAccess::Closed)
+        fx.fold_as(&make, fx.owner, &base_hist, || GrantBasis::None)
             .unwrap();
         let made_id = PactId::of(&[&make.id().0.to_stored()]);
         let made_pact = fx.part.pact(&made_id).unwrap().clone();

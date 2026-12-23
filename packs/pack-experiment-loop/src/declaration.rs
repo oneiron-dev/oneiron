@@ -4,15 +4,15 @@ use crate::forms::names as form;
 use crate::{PACK, axis, effects, keys, kinds, target, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
-use core_pack_api::decls::grant::{owner_open_key, powers, roles};
+use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{
     AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Value, ValueType,
 };
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach,
-    RolePreset, Undo, VerbDecl, Version,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation,
+    Reach, RolePreset, Undo, VerbDecl, Version, act_power_name,
 };
 
 pub const VERSION: Version = Version::new(0, 4, 0);
@@ -63,6 +63,7 @@ pub fn declaration() -> Declaration {
     ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![ActPowerDecl::open(verbs::CASES_AUDIT)];
     // The job on its period, and sooner on a heard candidate or verdict of the pack's own.
     d.hears = vec![kinds::CANDIDATE, kinds::VERDICT];
     d.jobs = vec![
@@ -403,15 +404,6 @@ fn declared_keys() -> Vec<KeyDecl> {
             crate::case_cut_audit::SHINGLE_SIZE as i64,
             CompareRule::NotComparable,
         ),
-        // Risky vault-level opening key for the Owner branch of `experiment.cases.audit`.
-        KeyDecl::new(
-            owner_open_key(verbs::CASES_AUDIT.as_str()).expect("the audit verb has an opening key"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .at(&vault)
-        .risky(),
     ]
 }
 
@@ -451,6 +443,7 @@ fn role_presets() -> Vec<RolePreset> {
             verbs::TRADEOFF,
             verbs::ADVANCE,
             verbs::CASES_AUDIT,
+            act_power_name(verbs::CASES_AUDIT.as_str()).expect("experiment.power.cases.audit"),
         ])
         .collect();
     vec![

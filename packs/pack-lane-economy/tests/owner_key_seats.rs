@@ -56,7 +56,7 @@ fn lane(v: &mut Vault, allowance: i64) -> Place {
 }
 
 fn seat(v: &mut Vault, track: Track, n: u32) -> SeatArgs {
-    let family = project(v, &format!("family {n}")).0;
+    let family = project(v, &format!("family {track:?} {n}")).0;
     SeatArgs { family, track }
 }
 
@@ -84,7 +84,12 @@ fn an_opening_lifts_the_cap_alone() {
     let lead = v.let_in("Lead", None);
     let own = [verbs::SEAT, verbs::GET, powers::READ];
     v.grant(Holder::person(lead.person), None, &own, Reach::Vault);
-    v.set_open(&owner_open_key(verbs::SEAT.as_str()).unwrap(), true);
+    v.grant(
+        Holder::person(lead.person),
+        None,
+        &[core_pack_api::act_power_name(verbs::SEAT.as_str()).unwrap()],
+        Reach::Vault,
+    );
     for (track, full) in [
         (Track::NewIdea, words::NO_SEAT_FREE),
         (Track::Interest, words::POLICY_REFUSED),

@@ -200,8 +200,18 @@ fn opening_signal_market() {
         score: Some(800),
         ..pick.clone()
     };
+    let mut granted = None;
     for open in [false, true] {
-        v.set_open(&owner_open_key(verbs::TEAM_RECORD.as_str()).unwrap(), open);
+        if open {
+            granted = Some(v.grant(
+                Holder::person(auditor.person),
+                None,
+                &[core_pack_api::act_power_name(verbs::TEAM_RECORD.as_str()).unwrap()],
+                Reach::Vault,
+            ));
+        } else if let Some(g) = granted.take() {
+            v.take_back(g);
+        }
         for (who, args, word) in [
             (Some(auditor), &close(&pick), words::NOT_OF_THE_TEAM),
             (None, &close(&pick), words::NOT_OF_THE_TEAM),

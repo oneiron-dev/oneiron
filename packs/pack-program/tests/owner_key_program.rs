@@ -147,7 +147,7 @@ fn openings(service: &Service, requests: &Requests) -> Openings {
 
 fn open_both(v: &mut Vault, person: LetIn) {
     let keys = [verbs::HAND_IN, verbs::LAND]
-        .map(|verb| setting_key_power(&owner_open_key(verb.as_str()).unwrap()).unwrap());
+        .map(|verb| core_pack_api::act_power_name(verb.as_str()).unwrap());
     v.grant(Holder::person(person.person), None, &keys, Reach::Vault);
 }
 

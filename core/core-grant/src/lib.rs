@@ -60,7 +60,10 @@ pub use judge::{
     owners,
 };
 pub use pass::{Pass, PassEndReason, PassId, PassMove, PassState, pass_of_ask};
-pub use role_table::{KEY_ROLE_TABLE, PowerMismatch, RoleTable, check_roles_against_verbs, default_role_table, powers, roles, with_presets};
+pub use role_table::{
+    KEY_ROLE_TABLE, PowerMismatch, RoleTable, check_roles_against_verbs, default_role_table,
+    powers, roles, with_presets, with_presets_ordinary,
+};
 pub use act_power::{
     ActPower, ActPowerAllowed, ActPowerBasis, ActPowerBinding, ActPowerContext,
     ActPowerDescriptor, ActPowerJudgement, ActPowerQuery, ActPowerRoute, ActPowerSource,

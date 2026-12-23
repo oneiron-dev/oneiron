@@ -11,8 +11,7 @@ use super::hands::{self, plain};
 use super::held::HeldAct;
 use super::nested::GateCalls;
 use super::{
-    AskedToRead, BodyOut, Flight, FromOuter, Stage, go_on, owner_access, refuse, run_cut, sign,
-    unstored,
+    AskedToRead, BodyOut, Flight, FromOuter, Stage, go_on, refuse, run_cut, sign, unstored,
 };
 use crate::Gate;
 use crate::commit;
@@ -244,8 +243,6 @@ pub(super) fn prepare_binding(
         )
     })?;
     let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
-    let owner_decision = owner_access::decide(read, f, judged);
-    let owner_access_of = || owner_decision;
     let parent_fields = crate::tables::parent_fields(gate, &read.tables);
     let core = CoreFacts {
         folded: &read.folded,
@@ -258,11 +255,10 @@ pub(super) fn prepare_binding(
         children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field),
         called_by: f.from_outer.by_pack.as_ref(),
         parent_fields: &parent_fields,
-        owner_access_of: &owner_access_of,
+        grant_basis: judged.power.grant_basis.clone(),
     };
     let active_cut = run_cut::cut_for(read, f)?;
     let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
-    let _reaching = owner_access::BoundRun::open(false);
     let preflight = setting_verbs::preflight_proposal(
         &judged.verb.name,
         &judged.context(),

@@ -453,8 +453,12 @@ fn cross_place_room_link_never_sets_conversations_roster() {
 #[test]
 fn left_room_with_in_now_false_is_skipped_in_roster_selection() {
     let mut k = Kept::open();
-    k.lab
-        .set(Name::new("scope.owner_open.read_rooms"), json!(true));
+    k.lab.vault.give(
+        core_pack_api::decls::grant::Holder::person(k.seat.person),
+        None,
+        &[core_pack_api::act_power_name("scope.read_rooms").unwrap()],
+        core_pack_api::decls::grant::Reach::Vault,
+    );
 
     // Ingester leaves the room at its place; scope.read_rooms still lists it with `in_now: false`.
     let left_room = k.lab.room;

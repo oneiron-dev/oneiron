@@ -903,7 +903,7 @@ pub fn fold_act_proved_rooted(
         proves,
         handed,
         root_holder,
-        || core_decls::grant::OwnerAccess::Closed,
+        || core_decls::grant::GrantBasis::None,
     )
 }
 
@@ -916,7 +916,7 @@ pub fn fold_act_proved_rooted_opened(
     proves: &SignerProves,
     handed: &Handed<'_>,
     root_holder: Option<PersonId>,
-    pact_opening: impl FnOnce() -> core_decls::grant::OwnerAccess,
+    pact_opening: impl FnOnce() -> core_decls::grant::GrantBasis,
 ) -> Result<(), Refusal> {
     fold_decided(
         part,
@@ -956,7 +956,7 @@ pub(crate) fn fold_parts(part: &mut GrantPart, act: &core_rows::act::ActParts, p
         handed.chain,
         handed.history,
         None,
-        || core_decls::grant::OwnerAccess::Closed,
+        || core_decls::grant::GrantBasis::None,
     )
 }
 
@@ -985,7 +985,7 @@ fn fold_signed(
         parents,
         history,
         root_holder,
-        || core_decls::grant::OwnerAccess::Closed,
+        || core_decls::grant::GrantBasis::None,
     )
 }
 
@@ -1004,7 +1004,7 @@ fn fold_decided(
     chain: &ParentChain,
     history: &BTreeSet<ActId>,
     root_holder: Option<PersonId>,
-    pact_opening: impl FnOnce() -> core_decls::grant::OwnerAccess,
+    pact_opening: impl FnOnce() -> core_decls::grant::GrantBasis,
 ) -> Result<(), Refusal> {
     let (signer, unsigned) = match signer {
         Ok(p) => (Some(p), None),
@@ -1084,7 +1084,7 @@ pub(crate) fn apply(
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
     apply_opened(part, kind, bytes, d, people, role_table, chain, || {
-        core_decls::grant::OwnerAccess::Closed
+        core_decls::grant::GrantBasis::None
     })
 }
 
@@ -1097,7 +1097,7 @@ fn apply_opened(
     people: &PeoplePart,
     role_table: &Value,
     chain: &ParentChain,
-    pact_opening: impl FnOnce() -> core_decls::grant::OwnerAccess,
+    pact_opening: impl FnOnce() -> core_decls::grant::GrantBasis,
 ) -> Result<(), Refusal> {
     let table = RoleTable::read(role_table);
     let table = table.as_ref();
@@ -1144,7 +1144,7 @@ fn apply_opened(
         crate::pact::offer(part, decode(bytes)?, d, people)
     } else if *kind == k::PACT_MATCH {
         crate::pact::sign(part, decode(bytes)?, d, people, true, || {
-            core_decls::grant::OwnerAccess::Closed
+            core_decls::grant::GrantBasis::None
         })
     } else if *kind == k::PACT_RESIGN {
         crate::pact::sign(part, decode(bytes)?, d, people, false, pact_opening)

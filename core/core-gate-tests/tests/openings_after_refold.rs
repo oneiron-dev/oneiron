@@ -319,15 +319,69 @@ impl Env {
     }
 
     fn owner_set_key(&mut self, key: Name, value: Value) {
-        let slot = SlotValue {
-            key,
-            place: SettingPlace::Vault,
-            value,
-        };
-        match self.owner_call(SETTING_SET, &slot, vault_place()) {
-            CallAnswer::Done { .. } => {}
-            CallAnswer::Held { .. } => self.confirm_held(),
-            other => panic!("unexpected setting.set: {other:?}"),
+        if self.rooted {
+            let slot = core_setting::SlotId {
+                key: key.clone(),
+                place: SettingPlace::Vault,
+            };
+            let seen = self.gate.folded.setting.heads(&slot);
+            let payload = core_setting::SettingActPayload {
+                writes: vec![core_setting::SlotWrite::set(
+                    key,
+                    SettingPlace::Vault,
+                    &value,
+                    seen,
+                )],
+            }
+            .encode();
+            let owner_key = self.gate.signing_key.expect("owner signing key");
+            let owner_pub = self.gate.keystore.public(&owner_key).expect("owner pub");
+            let vault = self.gate.folded.vault.vault().expect("vault id");
+            let seq =
+                log::signer_seq(&self.gate.store.snapshot(), &owner_pub).map_or(0, |s| s.last) + 1;
+            let mut parents = log::heads(&self.gate.store.snapshot());
+            parents.sort();
+            let body = ActBody {
+                vault: Some(vault),
+                kind: core_setting::ACT_SET,
+                payload,
+                signer: owner_pub,
+                seq,
+                parents,
+                at: self.next_time().authority,
+                actor: None,
+            };
+            let act = SignedAct::sign(body, &self.gate.keystore, &owner_key).expect("signs act");
+            assert_eq!(self.receive_act(act), Verdict::Counted);
+        } else {
+            let row = core_setting::ValueRow {
+                key: key.clone(),
+                place: SettingPlace::Vault,
+                value: core_setting::RowValue::Set(value),
+                standing: core_decls::setting::SlotStanding::Settled,
+            };
+            let row_key = core_setting::value_row_key(&key, &SettingPlace::Vault);
+            let batch = core_rows::store::Batch::new().put(core_rows::store::Draft::of(
+                row_key,
+                core_setting::KIND_VALUE,
+                vault_place(),
+                &row,
+            ));
+            let t = self.next_time();
+            let call = CallId::of(&[b"legacy-unrooted-set", &t.recording.0.to_le_bytes()]);
+            let owner = Holder::person(self.gate.folded.people.first_person().expect("first"));
+            let plan = core_gate::open::plan_of(
+                call,
+                SETTING_SET,
+                owner,
+                core_gate::Origin::Host,
+                core_gate::ReceiptEnd::Applied,
+                batch,
+            );
+            core_gate::commit::commit_at(&mut self.gate, plan, t).expect("unrooted legacy row");
+            let read = self.gate.read_state(t);
+            self.gate.folded =
+                Folded::from_rows(&read.snapshot, &FoldContext::of(&read)).expect("from_rows");
         }
     }
 
@@ -577,7 +631,19 @@ fn prove_legacy_settled_true_and_reopen_and_close() {
     assert_eq!(desc.branch_power(), &branch_power);
     assert_eq!(desc.ordinary_power(), &SET_NAME);
     assert_eq!(desc.legacy_key(), Some(&key));
-    assert!(desc.role_defaults().is_empty());
+    assert!(
+        desc.role_defaults()
+            .contains(&core_decls::grant::roles::ADMIN)
+    );
+    assert!(
+        desc.role_defaults()
+            .contains(&core_decls::grant::roles::DEPUTY)
+    );
+    assert!(
+        !desc
+            .role_defaults()
+            .contains(&core_decls::grant::roles::MEMBER)
+    );
 
     // Before legacy opening: both non-admin holders are denied.
     assert!(!check_act_power_live(&env.gate, &desc, maya.id, 5_000).is_allowed());
@@ -778,7 +844,7 @@ fn prove_legacy_settled_true_and_reopen_and_close() {
             },
             vault_place(),
         ),
-        CallAnswer::Refused { .. }
+        CallAnswer::Held { .. }
     ));
 
     // Reopen from disk: consumed source MUST NOT spring back!
@@ -802,7 +868,7 @@ fn prove_legacy_settled_true_and_reopen_and_close() {
             },
             vault_place(),
         ),
-        CallAnswer::Refused { .. }
+        CallAnswer::Held { .. }
     ));
     assert_eq!(label_in(&env.gate, phone).as_deref(), Some("Lighthouse"));
 
@@ -975,7 +1041,7 @@ fn prove_owner_parented_setting_key_grant_and_one_take_back() {
             },
             vault_place(),
         ),
-        CallAnswer::Refused { .. }
+        CallAnswer::Held { .. }
     ));
 
     // One take-back on `clara_open` ends it completely!
@@ -991,7 +1057,7 @@ fn prove_owner_parented_setting_key_grant_and_one_take_back() {
             },
             vault_place(),
         ),
-        CallAnswer::Refused { .. }
+        CallAnswer::Held { .. }
     ));
 
     // Expired and narrowed Owner-parented `setting.key.*` Grants are denied too.

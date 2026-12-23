@@ -456,16 +456,11 @@ fn let_back_in(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
     let a: LetBackInArgs = args(&LET_BACK_IN, input)?;
     let f = facts.folded;
     let by = person_of(cx)?;
-    if !facts.owner_access().is_open() {
-        let refusal = Refusal::new(
+    if !facts.grant_basis().is_granted() {
+        return Err(Refusal::new(
             core_people::words::NOT_AN_OWNER_KEY,
             "a person is let back in only by an Owner",
-        );
-        return Err(if facts.called_by.is_some() || cx.actor != cx.for_whom {
-            refusal
-        } else {
-            facts.deny_opening(refusal)
-        });
+        ));
     }
     super::grant::not_the_owner_role(&Some(a.role.clone()))?;
     let moved = core_people::person::let_back_in(view, &f.people, a.person, cx.place, f.rooted)?;
@@ -607,7 +602,7 @@ fn rename(
         ));
     }
     if a.person != me
-        && (facts.owner_access() != core_decls::grant::OwnerAccess::Direct
+        && (!facts.grant_basis().is_direct_owner()
             || !core_grant::is_owner(me, &facts.folded.grant, &facts.folded.people))
     {
         return Err(Refusal::new(

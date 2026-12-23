@@ -11,7 +11,6 @@ use super::{
 };
 use crate::Gate;
 use crate::call::{Flight, Stage, hands, opening, refuse, session};
-use crate::core_body::part_a::pack::opening_control;
 use crate::core_body::part_b::opening_request::words as req_words;
 use crate::judge::{self, Judged, Power, ProvedActor, definition_proposal};
 use crate::kinds::KIND_HELD;
@@ -60,17 +59,15 @@ pub(crate) struct TargetPower {
 ///   at the boundary to `setting_key_power(&key)` with `RiskCause::RiskyPower`.
 /// - Otherwise uses the target's exact `verb.power` with `legacy_key: None`.
 pub(crate) fn target_power(read: &ReadState, verb: &VerbDecl) -> Result<TargetPower, Refusal> {
-    if let Some(key) = opening_control(&read.tables, verb) {
-        let power = setting_key_power(&key).ok_or_else(|| {
-            Refusal::new(
-                req_words::OPENING_KEY_INVALID,
-                format!("{key} has no valid Grant power name"),
-            )
-        })?;
+    if let Some(desc) = read.folded.act_power_descriptor(&read.tables, &verb.name) {
         return Ok(TargetPower {
-            power,
-            cause: RiskCause::RiskyPower,
-            legacy_key: Some(key),
+            power: desc.branch_power().clone(),
+            cause: if desc.is_risky() {
+                RiskCause::RiskyPower
+            } else {
+                RiskCause::MissingPower
+            },
+            legacy_key: None,
         });
     }
     let risky = verb.effects.iter().any(|e| {
@@ -102,22 +99,20 @@ pub(crate) fn decode_legacy_key_power(
     read: &ReadState,
     key: &Name,
 ) -> Result<TargetPower, Refusal> {
-    if !opening::is_registered_owner_access_key(read, key) {
+    let Some(desc) = crate::judge::resolve_requested_act_power(read, key) else {
         return Err(Refusal::new(
             req_words::OPENING_KEY_INVALID,
-            format!("{key} is not a registered vault-level risky Owner-access Setting key"),
+            format!("{key} is not an active registered act power"),
         ));
-    }
-    let power = setting_key_power(key).ok_or_else(|| {
-        Refusal::new(
-            req_words::OPENING_KEY_INVALID,
-            format!("{key} has no valid Grant power name"),
-        )
-    })?;
+    };
     Ok(TargetPower {
-        power,
-        cause: RiskCause::RiskyPower,
-        legacy_key: Some(key.clone()),
+        power: desc.branch_power().clone(),
+        cause: if desc.is_risky() {
+            RiskCause::RiskyPower
+        } else {
+            RiskCause::MissingPower
+        },
+        legacy_key: None,
     })
 }
 
@@ -148,6 +143,9 @@ pub struct PowerHoldFrozen {
     pub source: OpeningSource,
     /// True when an approved power hold transitioned into a follow-on ordinary wait.
     pub reheld_ordinary: bool,
+    /// Row versions read by `select_power` when selecting this shortfall branch.
+    #[serde(default)]
+    pub bound_selection: Vec<(RowKey, Id)>,
 }
 
 /// Resolved missing-power metadata unifying new [`FrozenOrigin::PowerHold`] rows and older
@@ -165,6 +163,7 @@ pub(crate) struct ResolvedPowerHold {
     pub(crate) source: OpeningSource,
     pub(crate) program_meta: Option<ProgramOpeningMeta>,
     pub(crate) reheld_ordinary: bool,
+    pub(crate) bound_selection: Vec<(RowKey, Id)>,
 }
 
 impl ResolvedPowerHold {
@@ -193,6 +192,7 @@ pub(crate) fn resolve_power_hold(held: &HeldAct, ask: &AskRow) -> Option<Resolve
             source: meta.source.clone(),
             program_meta,
             reheld_ordinary: meta.reheld_ordinary,
+            bound_selection: meta.bound_selection.clone(),
         });
     }
     // Legacy stored HeldAct (FrozenOrigin::Opening or bare HeldAct from old fixtures).
@@ -223,6 +223,7 @@ pub(crate) fn resolve_power_hold(held: &HeldAct, ask: &AskRow) -> Option<Resolve
         source: held.origin.opening_source(),
         program_meta,
         reheld_ordinary: old_meta.is_some_and(|m| m.reheld_ordinary),
+        bound_selection: Vec::new(),
     })
 }
 
@@ -267,6 +268,7 @@ pub(crate) struct PowerHold {
     /// strictly from the caller's own actual read scope (never elevating sight).
     pub(crate) caller_view: Option<NarrowedView>,
     pub(crate) callee_view: Option<NarrowedView>,
+    pub(crate) bound_selection: Vec<(RowKey, Id)>,
 }
 
 /// Builds and validates the [`AskPlan`] and [`Ladder`] for a missing-power proposal.
@@ -563,6 +565,7 @@ pub(crate) fn hold_for_power(
         wrap_opening_outcome: hold.wrap_opening_outcome,
         source: hold.source.clone(),
         reheld_ordinary: false,
+        bound_selection: hold.bound_selection.clone(),
     };
     let origin = match FrozenOrigin::freeze(&f.origin).calling(by_pack).naming(
         &f.input,
@@ -761,11 +764,14 @@ pub(crate) fn hold_for_power(
         seq: hold.seq,
     };
     let key = held_key(&row.id);
-    let batch = crate::call::give_back(gate, f, times)
+    let mut batch = crate::call::give_back(gate, f, times)
         .and(reserve_batch)
         .and(ask_batch)
         .expect(key.clone(), Expected::Absent)
         .put(Draft::of(key, KIND_HELD, hold.effective_place, &row));
+    for (bound_key, bound_ver) in &hold.bound_selection {
+        batch = batch.expect(bound_key.clone(), Expected::Version(*bound_ver));
+    }
     let plan = CommitPlan {
         header: f.header(hold.effective_place, hold.under.clone()),
         end: ReceiptEnd::Held,
@@ -904,6 +910,7 @@ pub(crate) fn request_change(
         plan_and_ladder: None,
         caller_view: None,
         callee_view: None,
+        bound_selection: Vec::new(),
     };
     Some(hold_for_power(gate, read, f, &hold, times))
 }
@@ -942,6 +949,73 @@ pub(crate) fn resumed_once_power(
     verb: &VerbDecl,
     input: &InputRead,
 ) -> Result<Option<Power>, Refusal> {
+    if let Some(pmeta) = held.origin.program_opening_meta() {
+        let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, held.ask) else {
+            return Ok(None);
+        };
+        if !ask.is_program_power_ask()
+            || !ask
+                .settlement
+                .as_ref()
+                .is_some_and(|s| s.reply == Reply::ApproveOnce)
+        {
+            return Ok(None);
+        }
+        let Some(meta) = resolve_power_hold(held, &ask) else {
+            return Ok(None);
+        };
+        let holder = Holder::person(ask.asker);
+        let chain = judge::parent_chain_of(read, &input.place)?;
+        let role_table = judge::role_table_in_force(read, &chain)?;
+        let reach = normalize_reach(meta.reach);
+        let origin_ok = matches!(
+            &f.origin,
+            Origin::Nested {
+                outer,
+                carried: None,
+                ..
+            } if *outer == pmeta.outer
+        ) || (pmeta.direct_only && matches!(f.origin, Origin::Host));
+        if ask.decides_on != read.machine
+            || !origin_ok
+            || !opening::resume::signed_program_once_yes_stands(
+                read,
+                &ask,
+                held,
+                &verb.name,
+                &meta.power,
+                reach,
+            )
+        {
+            return Err(Refusal::new(
+                crate::call::words::OWNER_ACCESS_CHANGED,
+                "program once-yes no longer stands",
+            ));
+        }
+        let allowed = Allowed {
+            under: vec![Under {
+                holder,
+                basis: Basis::Itself,
+            }],
+            line_maxima: BTreeMap::new(),
+        };
+        return Ok(Some(Power::single_use_once(
+            meta.power,
+            holder,
+            input.place,
+            chain,
+            role_table,
+            allowed,
+            core_machine::agent_reach(
+                &read.folded.machine,
+                &read.folded.people,
+                &read.folded.rooting(),
+                &ask.asker,
+                Some(core_machine::MachineId(read.machine)),
+            ),
+            held.ask.0,
+        )));
+    }
     if !is_direct_once_power_resume(read, held) {
         return Ok(None);
     }
@@ -974,6 +1048,7 @@ pub(crate) fn resumed_once_power(
             &ask.asker,
             Some(core_machine::MachineId(read.machine)),
         ),
+        held.ask.0,
     )))
 }
 
@@ -1058,7 +1133,11 @@ fn verify_direct_once_basis(
             &f.input,
             ask.asker,
             &meta.source,
-            meta.legacy_key.as_ref(),
+            meta.legacy_key.is_some()
+                || read
+                    .folded
+                    .act_power_descriptor(&read.tables, &verb.name)
+                    .is_some_and(|d| *d.branch_power() == meta.power),
         )
     {
         return Err(changed(
@@ -1101,7 +1180,12 @@ fn verify_direct_once_basis(
             "the held act's reach no longer matches its approved ask",
         ));
     }
-    if verb.power != meta.power {
+    let power_ok = verb.power == meta.power
+        || read
+            .folded
+            .act_power_descriptor(&read.tables, &verb.name)
+            .is_some_and(|d| *d.branch_power() == meta.power);
+    if !power_ok {
         return Err(changed("the verb's required power changed while held"));
     }
     if let Some(expected_owner) = &meta.owner
@@ -1115,6 +1199,13 @@ fn verify_direct_once_basis(
         return Err(changed(
             "the target verb declaration or pack pin changed while held",
         ));
+    }
+    for (bound_key, bound_ver) in &meta.bound_selection {
+        if read.snapshot.get(bound_key).map(|r| r.version()) != Some(*bound_ver) {
+            return Err(changed(
+                "a row bound to the power selection changed while held",
+            ));
+        }
     }
     let effect = judge::effect_of(f.call, &verb.name, &f.input, place);
     if effect != held.effect || effect != ask.act.effect {
@@ -1820,6 +1911,7 @@ mod tests {
                 plan_and_ladder: None,
                 caller_view: None,
                 callee_view: None,
+                bound_selection: Vec::new(),
             };
             hold_for_power(&mut self.gate, &read, &flight, &hold, t)
         }

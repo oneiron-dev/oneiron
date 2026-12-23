@@ -44,7 +44,7 @@ fn sets(v: &mut Vault, key: Name, value: Value) {
 }
 
 fn key_of(verb: Name) -> Name {
-    setting_key_power(&owner_open_key(verb.as_str()).unwrap()).unwrap()
+    core_pack_api::act_power_name(verb.as_str()).unwrap()
 }
 
 /// Another person each time: a book nobody wrote in yet.
@@ -428,10 +428,21 @@ fn openings(kept: &Rc<OnceCell<Book>>) -> Openings {
             // The stamp of the card with the RESTRICTED value on it: the caller sees it while the preview is open.
             let card = card(v, who, &exported);
             let stamp = *stamps.borrow_mut().entry(card.subject).or_insert_with(|| {
-                let key = owner_open_key(verbs::SNAPSHOT_PREVIEW.as_str()).unwrap();
-                v.set_open(&key, true);
+                let grant = who.map(|p| {
+                    v.grant(
+                        Holder::person(p.person),
+                        None,
+                        &[
+                            core_pack_api::act_power_name(verbs::SNAPSHOT_PREVIEW.as_str())
+                                .unwrap(),
+                        ],
+                        Reach::Vault,
+                    )
+                });
                 let seen: CardPreview = did(v, who, verbs::SNAPSHOT_PREVIEW, &card);
-                v.set_open(&key, false);
+                if let Some(g) = grant {
+                    v.take_back(g);
+                }
                 seen.stamp
             });
             at(home(), &CardExportArgs { card, stamp })
@@ -504,14 +515,22 @@ fn owner_key_persona() {
             at(home(), &misquoted),
             words::QUOTE_NOT_VERBATIM,
         ),
-        (
-            verbs::RULING_ADD,
-            at(home(), &ruling(me.person.0, book)),
-            words::RULING_IS_THE_OWNERS,
-        ),
     ] {
         assert_eq!(refused(call(&verb, frame)).word, word);
     }
+    let ruling_ans = call(&verbs::RULING_ADD, at(home(), &ruling(me.person.0, book)));
+    let core_gate::types::CallAnswer::Held { .. } = ruling_ans else {
+        panic!("ruling.add without its own act power must enter Check-in: {ruling_ans:?}");
+    };
+    drop(call);
+    let ruling_power = key_of(verbs::RULING_ADD);
+    let ruling_ask = v
+        .open_asks()
+        .into_iter()
+        .find(|a| a.opening.as_ref().is_some_and(|p| p.key == ruling_power))
+        .expect("missing-power ask for persona.power.ruling.add");
+    v.deny_power_ask(ruling_ask.ask);
+    v.ticks(4);
     sets(&mut v, keys::SEAT_ADMIT_WITHOUT_VERDICT, Value::Bool(false));
     let answer = v.call(
         Some(me.key),

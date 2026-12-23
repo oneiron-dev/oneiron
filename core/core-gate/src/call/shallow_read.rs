@@ -203,7 +203,6 @@ fn remote_body_out(
         named: Default::default(),
         paid: Default::default(),
         floor,
-        owner_access: None,
         run_facts: Vec::new(),
         searched: false,
         partial,

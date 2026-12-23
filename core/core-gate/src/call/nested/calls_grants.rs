@@ -36,29 +36,17 @@ macro_rules! slot_person_has_own_power {
 }
 pub(super) use slot_person_has_own_power;
 
-macro_rules! slot_owner_access {
+macro_rules! slot_grant_basis {
     () => {
-        fn owner_access(&self) -> core_decls::grant::OwnerAccess {
+        fn grant_basis(&self) -> core_decls::grant::GrantBasis {
             if self.stopped.borrow().is_some() {
-                return core_decls::grant::OwnerAccess::Closed;
+                return core_decls::grant::GrantBasis::None;
             }
-            self.owner_access.check()
+            self.grant_basis.clone()
         }
     };
 }
-pub(super) use slot_owner_access;
-
-macro_rules! slot_deny_opening {
-    () => {
-        fn deny_opening(&self, family: Refusal) -> Refusal {
-            if self.stopped.borrow().is_some() {
-                return family;
-            }
-            super::deny_opening(family)
-        }
-    };
-}
-pub(super) use slot_deny_opening;
+pub(super) use slot_grant_basis;
 
 macro_rules! slot_version_made_by_owner_access {
     () => {
@@ -83,9 +71,8 @@ macro_rules! slot_version_made_by_owner_access {
             let Ok(gate) = self.gate.try_borrow() else {
                 return false;
             };
-            let Some(receipt) = gate
-                .store
-                .snapshot()
+            let snap = gate.store.snapshot();
+            let Some(receipt) = snap
                 .get(&crate::commit::receipt_key(&crate::types::ReceiptId(
                     shown.stamp.basis,
                 )))
@@ -94,8 +81,9 @@ macro_rules! slot_version_made_by_owner_access {
                 return false;
             };
             super::owner_access::receipt_head_made_by_owner_access(
-                &gate.tables.keys,
-                &gate.folded.grant,
+                &snap,
+                &gate.tables,
+                &gate.folded,
                 &receipt,
             )
         }

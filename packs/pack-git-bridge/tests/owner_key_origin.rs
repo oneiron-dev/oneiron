@@ -99,20 +99,49 @@ fn opening_signal_origin() {
     ];
     v.give(Holder::person(person.person), None, &own, Reach::Vault);
 
-    // closed, a repository that is not there reads as one that is; opened, it is not there
+    // Closed, an absent repository and one elsewhere enter Check-in identically without disclosing existence.
     let elsewhere = Place::whole_world(id("elsewhere"));
-    let mut move_of = |v: &mut Vault, repository, place| {
+    let move_held = |v: &mut Vault, repository, place| {
+        let asked = to(repository, "next");
+        let core_gate::CallAnswer::Held { held, .. } =
+            v.call_at(Some(person), verbs::ORIGIN_MOVE, &asked, place)
+        else {
+            panic!("expected Held when git.power.origin.move is absent");
+        };
+        let snap = v.host().gate().store.snapshot();
+        let (row, _) = core_gate::call::read_held(&snap, &held).unwrap();
+        let ask = v
+            .open_asks()
+            .into_iter()
+            .find(|a| a.ask == row.ask)
+            .expect("open ask for held git.origin.move");
+        assert_eq!(
+            ask.opening.as_ref().map(|o| &o.key),
+            Some(&core_pack_api::act_power_name(verbs::ORIGIN_MOVE.as_str()).unwrap())
+        );
+        v.deny_power_ask(row.ask);
+        v.tick_after(86_400_001);
+        v.ticks(4);
+    };
+    move_held(&mut v, repository, home());
+    move_held(&mut v, id("absent"), home());
+    move_held(&mut v, repository, elsewhere);
+    v.grant(
+        Holder::person(person.person),
+        None,
+        &[core_pack_api::act_power_name(verbs::ORIGIN_MOVE.as_str()).unwrap()],
+        Reach::Vault,
+    );
+    let mut move_refused = |v: &mut Vault, repository, place| {
         let asked = to(repository, "next");
         refused(v.call_at(Some(person), verbs::ORIGIN_MOVE, &asked, place))
     };
-    let closed = move_of(&mut v, repository, home());
-    assert_eq!(closed.word, OPENING_REQUIRED);
-    assert_eq!(move_of(&mut v, id("absent"), home()), closed);
-    assert_eq!(move_of(&mut v, repository, elsewhere), closed);
-    v.set_open(&owner_open_key(verbs::ORIGIN_MOVE.as_str()).unwrap(), true);
-    assert_eq!(move_of(&mut v, id("absent"), home()).word, words::NOT_THERE);
     assert_eq!(
-        move_of(&mut v, repository, elsewhere).word,
+        move_refused(&mut v, id("absent"), home()).word,
+        words::NOT_THERE
+    );
+    assert_eq!(
+        move_refused(&mut v, repository, elsewhere).word,
         words::NOT_THERE
     );
 

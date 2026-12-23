@@ -4,15 +4,13 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, EFFECT_SENT_OUTSIDE, PACK, keys, kinds, port, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::grant::{owner_open_key, roles};
+use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{
-    AbsentEnd, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
-};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation,
-    Reach, RolePreset, Undo, VerbDecl, Version, Words, WorkDecl,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl,
+    PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words, WorkDecl, act_power_name,
 };
 
 pub const VERSION: Version = Version::new(0, 4, 0);
@@ -54,6 +52,7 @@ pub fn declaration() -> Declaration {
     d.ports_offered = vec![seal_port()];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![ActPowerDecl::open(verbs::RESEAL)];
     // Armed for one request at the end of its window, as the pack's own act at the request's place.
     // A firing that failed is tried again without a person. It fires on the machine where it was armed.
     d.jobs = vec![
@@ -357,38 +356,30 @@ fn declared_keys() -> Vec<KeyDecl> {
             CompareRule::FalseIsStricter,
         )
         .risky(),
-        // Owner-access opening for `esign.reseal`: vault-level risky Setting, closed by default.
-        KeyDecl::new(
-            owner_open_reseal_key(),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .at(&[PlaceKind::Vault])
-        .risky(),
     ]
-}
-
-/// The vault-level risky Setting key that opens `esign.reseal` (`esign.owner_open.reseal`).
-pub(crate) fn owner_open_reseal_key() -> Name {
-    owner_open_key(verbs::RESEAL.as_str()).expect("esign.reseal has an Owner opening key")
 }
 
 /// A member reads, drafts and signs in their own name; `esign.send`, `esign.void` and `esign.extend` are given by name.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [verbs::LIST, verbs::READ];
-    vec![RolePreset {
-        role: roles::MEMBER,
-        powers: reads
-            .into_iter()
-            .chain([
-                verbs::DRAFT,
-                verbs::FIELDS_PLACE,
-                verbs::RECIPIENTS_SET,
-                verbs::DRAFT_DISCARD,
-                verbs::SIGN,
-                verbs::SIGNATURE_PUT,
-            ])
-            .collect(),
-    }]
+    vec![
+        RolePreset {
+            role: roles::ADMIN,
+            powers: vec![act_power_name(verbs::RESEAL.as_str()).expect("esign.power.reseal")],
+        },
+        RolePreset {
+            role: roles::MEMBER,
+            powers: reads
+                .into_iter()
+                .chain([
+                    verbs::DRAFT,
+                    verbs::FIELDS_PLACE,
+                    verbs::RECIPIENTS_SET,
+                    verbs::DRAFT_DISCARD,
+                    verbs::SIGN,
+                    verbs::SIGNATURE_PUT,
+                ])
+                .collect(),
+        },
+    ]
 }

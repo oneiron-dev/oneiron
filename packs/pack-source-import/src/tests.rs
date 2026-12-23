@@ -53,11 +53,24 @@ fn the_declaration_has_one_pin_and_no_word_is_both_a_receipts_and_a_refusals() {
             .collect::<Vec<_>>(),
         [
             (roles::DEPUTY, vec![crate::verbs::SESSION]),
-            (roles::ADMIN, vec![crate::verbs::SESSION]),
+            (
+                roles::ADMIN,
+                vec![
+                    crate::verbs::SESSION,
+                    core_pack_api::act_power_name(crate::verbs::SOURCE_DETACH.as_str()).unwrap(),
+                    core_pack_api::act_power_name(crate::verbs::BATCH_UNDO.as_str()).unwrap(),
+                    core_pack_api::act_power_name(crate::verbs::PLAN.as_str()).unwrap(),
+                ],
+            ),
             (roles::STEWARD, vec![crate::verbs::SESSION]),
             (
                 roles::MEMBER,
-                vec![crate::verbs::RUN, crate::verbs::READ, crate::verbs::SESSION],
+                vec![
+                    crate::verbs::RUN,
+                    core_pack_api::act_power_name(crate::verbs::RUN.as_str()).unwrap(),
+                    crate::verbs::READ,
+                    crate::verbs::SESSION,
+                ],
             ),
             (roles::DELEGATE, vec![crate::verbs::SESSION]),
         ]

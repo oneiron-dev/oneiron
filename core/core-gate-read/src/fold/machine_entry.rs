@@ -157,7 +157,7 @@ fn name_set_opened(
     if act.body.kind != core_machine::acts::KIND_NAME_SET {
         return (false, None);
     }
-    if signer_act_power_opened_at(s, view, cx, act, &VERB_SET_NAME, &Reach::Vault).is_open() {
+    if signer_act_power_opened_at(s, view, cx, act, &VERB_SET_NAME, &Reach::Vault).is_granted() {
         return (true, None);
     }
     let Some(name_set) = act.read::<core_machine::acts::NameSet>() else {

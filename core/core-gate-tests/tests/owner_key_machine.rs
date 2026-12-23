@@ -29,6 +29,7 @@ fn owner_key_machine() {
     let phone = MachineId(peer.machine());
     let mina = lab.let_in("Mina", &[SET_NAME]);
     let scout = lab.let_in_agent("Scout", &[SET_NAME]);
+    lab.give_role(scout.holder(), core_decls::grant::roles::MEMBER);
 
     let before = log::heads(&lab.rows());
     let opening = lab.open_to(&mina, &SET_NAME);

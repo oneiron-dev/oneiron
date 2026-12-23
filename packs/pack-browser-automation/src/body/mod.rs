@@ -6,7 +6,10 @@
 mod page;
 mod seat;
 
-use crate::forms::{SeatHolder, SeatRow};
+use crate::forms::{
+    ActArgs, FillArgs, ObserveArgs, OfferArgs, PictureArgs, PressArgs, PressStep, SeatHolder,
+    SeatRef, SeatRow, SiteAction,
+};
 use crate::{declaration, kinds, ports, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -90,6 +93,79 @@ impl Default for BrowserBody {
 impl CompiledBody for BrowserBody {
     fn pin(&self) -> Pin {
         self.pin.clone()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use crate::verbs::*;
+        use core_pack_api::PowerRequirement;
+        if name == &SITE_ACTION_PUT {
+            let _: SiteAction = self.args(name, cx, input)?;
+            return Ok(PowerRequirement::optional_act_power());
+        }
+        let seat_id = if name == &CLOSE
+            || name == &SEAT_READ
+            || name == &TAKEOVER_TAKE
+            || name == &TAKEOVER_RELEASE
+            || name == &STEP_LIST
+            || name == &RECORDED_READ
+        {
+            self.args::<SeatRef>(name, cx, input)?.seat
+        } else if name == &TAKEOVER_OFFER {
+            self.args::<OfferArgs>(name, cx, input)?.seat
+        } else if name == &OBSERVE {
+            self.args::<ObserveArgs>(name, cx, input)?.seat
+        } else if name == &PICTURE_READ {
+            self.args::<PictureArgs>(name, cx, input)?.seat
+        } else if name == &ACT {
+            self.args::<ActArgs>(name, cx, input)?.seat
+        } else if name == &PRESS_PREPARE {
+            self.args::<PressArgs>(name, cx, input)?.seat
+        } else if PRESSES.contains(name) {
+            self.args::<PressStep>(name, cx, input)?.seat
+        } else if name == &FILL_SECRET {
+            self.args::<FillArgs>(name, cx, input)?.seat
+        } else {
+            return Ok(PowerRequirement::ordinary());
+        };
+        if (name == &TAKEOVER_TAKE || name == &TAKEOVER_RELEASE)
+            && !(cx.actor.kind == core_pack_api::decls::grant::HolderKind::Person
+                && pick
+                    .writer()
+                    .is_some_and(|w| w.class == core_pack_api::rows::memory::WriterClass::Human))
+        {
+            return Err(Refusal::new(
+                words::PERSON_ONLY,
+                "a person takes a browser and hands it back",
+            ));
+        }
+        let key = seat_key(seat_id);
+        let Some((row, seat)) = view
+            .get(&key)
+            .filter(|r| r.kind == kinds::SEAT && r.place.is_inside(&cx.place))
+            .and_then(|r| r.read_in_form::<SeatRow>().ok().map(|s| (r, s)))
+        else {
+            return Err(no_such_seat());
+        };
+        let bound = vec![(key, row.version())];
+        let run = [Some(seat.opener), seat.for_whom];
+        let of_run = [cx.actor.id, cx.for_whom.id]
+            .iter()
+            .any(|id| run.contains(&Some(*id)))
+            || seat.holder == SeatHolder::Person(cx.actor.id);
+        if of_run {
+            if name == &TAKEOVER_RELEASE && !seat::flagged_steps(view, seat_id).is_empty() {
+                return Ok(PowerRequirement::optional_act_power_bound(bound));
+            }
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        }
+        Ok(PowerRequirement::act_power_bound(bound))
     }
 
     fn call(
@@ -289,7 +365,7 @@ fn of_the_run(cx: &ActContext, core: &dyn CoreCalls, seat: &SeatRow) -> bool {
         .iter()
         .any(|id| run.contains(&Some(*id)))
         || seat.holder == SeatHolder::Person(cx.actor.id)
-        || core.owner_access().is_open()
+        || core.grant_basis().is_granted()
 }
 
 /// A seat by its id, for a caller of its run, cut to the call's place. A SEAT IS ITS RUN'S: a seat out of reach

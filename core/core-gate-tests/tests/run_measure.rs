@@ -2495,7 +2495,10 @@ fn test_5_opening_denial_bound_exclusively_at_opening_deny_and_zero_raw_reason()
     assert_eq!(od.held, held_id);
     assert_eq!(od.request_receipt, Some(req_rec.id));
     assert_eq!(od.requester, agent.id);
-    assert_eq!(od.key, open_key);
+    assert_eq!(
+        od.key,
+        core_pack_api::act_power_name(VERB_OUTER_OPENED.as_str()).unwrap()
+    );
     assert_eq!(od.reach, Reach::Vault);
     assert!(m_deny.supporting_receipts.contains(&req_rec.id));
 
@@ -2551,7 +2554,7 @@ fn test_5_opening_denial_bound_exclusively_at_opening_deny_and_zero_raw_reason()
         .expect("second opening ask");
     let binding2 = core_gate::kinds::opening::Binding {
         requester: agent2.id,
-        key: open_key,
+        key: core_pack_api::act_power_name(VERB_OUTER_OPENED.as_str()).unwrap(),
         reach: Reach::Vault,
         ask: open_ask2.ask,
         held: held_id2,

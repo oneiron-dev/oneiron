@@ -198,7 +198,9 @@ impl<'a> RunAccess<'a> {
     }
 
     fn opened(&self) -> bool {
-        *self.open.get_or_init(|| self.core.owner_access().is_open())
+        *self
+            .open
+            .get_or_init(|| self.core.grant_basis().is_granted())
     }
 
     fn sees(&self, body: &RunRow) -> bool {
@@ -1532,6 +1534,42 @@ impl TrainBody {
 impl CompiledBody for TrainBody {
     fn pin(&self) -> Pin {
         self.pin.clone()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        _pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        if name == &verbs::LIST {
+            return Ok(PowerRequirement::optional_act_power());
+        }
+        let run_id = if name == &verbs::START {
+            self.args::<StartInput<StartArgs>>(name, cx, input)?.run()
+        } else if name == &verbs::START_OUTSIDE {
+            self.args::<StartInput<StartOutsideArgs>>(name, cx, input)?
+                .run()
+        } else if name == &verbs::READ
+            || name == &verbs::TAKE
+            || name == &verbs::CANCEL
+            || name == &verbs::GIVE_UP
+            || name == &verbs::DISCARD
+        {
+            self.args::<RunRef>(name, cx, input)?.run
+        } else {
+            return Ok(PowerRequirement::ordinary());
+        };
+        let Ok((_, body)) = Self::run_at(cx, view, run_id) else {
+            return Err(Self::no_run());
+        };
+        if body.started_by == cx.actor.id {
+            return Ok(PowerRequirement::ordinary());
+        }
+        Ok(PowerRequirement::act_power())
     }
 
     fn call(

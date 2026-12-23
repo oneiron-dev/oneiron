@@ -303,6 +303,30 @@ impl Vault {
     /// One telling, 10 ms on, of an act with caller-chosen `call` id (for retelling a held or completed call).
     pub fn call_with_id(&mut self, who: Option<KeyHandle>, call: CallId, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
         self.machine.later(10);
+        if who.is_none() && self.hosted {
+            let owner = self
+                .host()
+                .gate()
+                .first_person()
+                .expect("a hosted vault has its first person");
+            let account = self.accounts.get(&owner).copied().unwrap_or_else(|| {
+                crate::host_account("an account the host keeps for nobody")
+            });
+            let challenge = self.host().challenge(call);
+            let presented = self
+                .host()
+                .gate()
+                .vouch_for_sign_in(&challenge, owner, account)
+                .expect("our host's key is kept on the hosted machine");
+            return self.host().call(CallReq {
+                call,
+                verb,
+                input: frame.encode(),
+                presented,
+                for_whom: None,
+                place,
+            });
+        }
         self.dispatch_call(who, call, verb, frame, place)
     }
 
@@ -555,7 +579,20 @@ impl Vault {
     /// One answer to `ask` by hand, over its exact effect. An ask for a power that its asker lacks takes one call
     /// alone for each reply: the one it offers (`OpenAskSeen::opening`), made at the place it was asked from.
     fn reply_to(&mut self, who: Option<KeyHandle>, ask: &OpenAskSeen, reply: Reply) -> CallAnswer {
-        let proof = ProofKind::ConfirmByHand;
+        let preferred = if self.hosted {
+            ProofKind::ConfirmByHand
+        } else {
+            ProofKind::HolderKey
+        };
+        let offered = ask.opening.as_ref().and_then(|asked| {
+            let offer = asked
+                .choices
+                .iter()
+                .find(|offer| offer.choice == reply && offer.proof == preferred)
+                .or_else(|| asked.choices.iter().find(|offer| offer.choice == reply))?;
+            Some((offer.call_id, offer.proof, asked.place))
+        });
+        let proof = offered.map_or(ProofKind::ConfirmByHand, |(_, p, _)| p);
         let args = AnswerArgs {
             ask: ask.ask,
             reply,
@@ -563,12 +600,7 @@ impl Vault {
             effect: ask.effect,
         };
         let (verb, frame) = (checkin_verbs::ANSWER, frame_of(&args));
-        let offered = ask.opening.as_ref().and_then(|asked| {
-            let mut choices = asked.choices.iter();
-            let offer = choices.find(|offer| offer.choice == reply && offer.proof == proof)?;
-            Some((offer.call_id, asked.place))
-        });
-        let Some((call, place)) = offered else {
+        let Some((call, _, place)) = offered else {
             return self.call_frame_signed(who, verb, frame, core_vault::log::log_place());
         };
         match &who {

@@ -94,7 +94,12 @@ fn owner_key_resume() {
         GrantState::Ended
     );
 
-    // the Setting opens it through a pack too, and neither the pack nor its caller resumes their own
+    // Role switch + pack act power opens it through a pack too, and neither the pack nor its caller resumes their own.
+    lab.give_role(quin.holder(), core_decls::grant::roles::MEMBER);
+    let pack_open = lab.give(
+        core_decls::grant::pack_holder(&PROBE),
+        &[opening_of(&RESUME).1],
+    );
     lab.open_to_all(&RESUME, true);
     for his in [of_the_pack, ordinary] {
         let inner = lab.through_a_pack(&quin, RESUME, &his);
@@ -103,14 +108,15 @@ fn owner_key_resume() {
     let other = lab.through_a_pack(&quin, RESUME, &works);
     assert_eq!(other, Inner::Done(vec![]));
     lab.open_to_all(&RESUME, false);
+    lab.take_back(pack_open);
 
-    // an opening that paused opens nothing, itself included; once the Owner resumes it, it does
+    // An opening that paused opens nothing, itself included; once the Owner resumes it, it does.
     lab.later(PAUSE + 5_000);
     lab.owner(RESUME, &ordinary);
     for grant in [works, opening] {
         assert_eq!(
             refused(lab.call(&quin, RESUME, &grant)).word,
-            OPENING_REQUIRED
+            core_grant::words::PAUSED
         );
     }
     lab.owner(RESUME, &opening);
@@ -133,7 +139,9 @@ fn opening_signal_resume() {
     done(lab.answer(OWNER, waits, Reply::ApproveOnce));
     let refused = lab.tick().refused;
     assert!(
-        refused.iter().any(|r| r.word == OPENING_REQUIRED),
+        refused
+            .iter()
+            .any(|r| r.word == core_grant::words::MISSING_POWER),
         "{refused:?}"
     );
 }

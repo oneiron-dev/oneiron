@@ -324,7 +324,7 @@ impl Act<'_> {
     /// True when the row belongs to this act's actor or this act's Owner branch is open
     /// (`CoreCalls::owner_access`).
     pub fn is_theirs(&self, by: Id) -> bool {
-        by == self.cx.actor.id || self.core.owner_access().is_open()
+        by == self.cx.actor.id || self.core.grant_basis().is_granted()
     }
 
     /// What a person handed in, attached or ran is theirs: it is taken, detached, discarded or undone by that
@@ -654,6 +654,136 @@ impl Default for ImportBody {
 impl CompiledBody for ImportBody {
     fn pin(&self) -> Pin {
         self.pin.clone()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        _pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        if name == &verbs::UPLOAD_DISCARD {
+            let args: crate::forms::UploadNamed = self.args_of(name, cx, input)?;
+            let key = RowKey::by_id(kinds::UPLOAD, args.upload);
+            let Some(row) = view.get(&key).filter(|r| r.place.is_inside(&cx.place)) else {
+                return refuse(
+                    words::NO_SUCH_UPLOAD,
+                    "no upload with that id at this place",
+                );
+            };
+            let stated: UploadRow = row
+                .read_in_form()
+                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable upload"))?;
+            let bound = vec![(key, row.version())];
+            return Ok(if stated.by == cx.actor.id {
+                PowerRequirement::ordinary_bound(bound)
+            } else {
+                PowerRequirement::act_power_bound(bound)
+            });
+        }
+        if name == &verbs::SOURCE_DETACH {
+            let args: crate::forms::SourceNamed = self.args_of(name, cx, input)?;
+            let key = source_key(args.source);
+            let Some(row) = view.get(&key).filter(|r| r.place.is_inside(&cx.place)) else {
+                return refuse(
+                    words::NO_SUCH_SOURCE,
+                    "no source with that id at this place",
+                );
+            };
+            let stated: SourceRow = row
+                .read_in_form()
+                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable source"))?;
+            let bound = vec![(key, row.version())];
+            return Ok(if stated.by == cx.actor.id {
+                PowerRequirement::ordinary_bound(bound)
+            } else {
+                PowerRequirement::act_power_bound(bound)
+            });
+        }
+        if name == &verbs::BATCH_UNDO {
+            let args: crate::forms::BatchNamed = self.args_of(name, cx, input)?;
+            let key = RowKey::by_id(kinds::BATCH, args.batch);
+            let Some(row) = view.get(&key).filter(|r| r.place.is_inside(&cx.place)) else {
+                return Ok(PowerRequirement::ordinary());
+            };
+            let stated: BatchRow = row
+                .read_in_form()
+                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable batch"))?;
+            let bound = vec![(key, row.version())];
+            return Ok(if stated.by == cx.actor.id {
+                PowerRequirement::ordinary_bound(bound)
+            } else {
+                PowerRequirement::act_power_bound(bound)
+            });
+        }
+        if name == &verbs::PLAN {
+            let args: crate::forms::Run = self.args_of(name, cx, input)?;
+            let skey = source_key(args.source);
+            let Some(srow) = view.get(&skey).filter(|r| r.place.is_inside(&cx.place)) else {
+                return refuse(
+                    words::NO_SUCH_SOURCE,
+                    "no source with that id at this place",
+                );
+            };
+            let source: SourceRow = srow
+                .read_in_form()
+                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable source"))?;
+            let mut bound = vec![(skey, srow.version())];
+            if matches!(source.adapter, crate::forms::Adapter::Filler(_)) {
+                return Ok(PowerRequirement::ordinary_bound(bound));
+            }
+            if let Some(uid) = args.upload {
+                let ukey = RowKey::by_id(kinds::UPLOAD, uid);
+                if let Some(urow) = view.get(&ukey).filter(|r| r.place.is_inside(&cx.place)) {
+                    let upload: UploadRow = urow
+                        .read_in_form()
+                        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable upload"))?;
+                    bound.push((ukey, urow.version()));
+                    if upload.by != cx.actor.id {
+                        return Ok(PowerRequirement::optional_act_power_bound(bound));
+                    }
+                }
+            }
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        }
+        if name == &verbs::RUN {
+            let args: crate::forms::Run = self.args_of(name, cx, input)?;
+            let skey = source_key(args.source);
+            let Some(srow) = view.get(&skey).filter(|r| r.place.is_inside(&cx.place)) else {
+                return refuse(
+                    words::NO_SUCH_SOURCE,
+                    "no source with that id at this place",
+                );
+            };
+            let source: SourceRow = srow
+                .read_in_form()
+                .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable source"))?;
+            let mut bound = vec![(skey, srow.version())];
+            let mut foreign = source.by != cx.actor.id;
+            if let Some(uid) = args.upload {
+                let ukey = RowKey::by_id(kinds::UPLOAD, uid);
+                let Some(urow) = view.get(&ukey).filter(|r| r.place.is_inside(&cx.place)) else {
+                    return refuse(
+                        words::NO_SUCH_UPLOAD,
+                        "no upload with that id at this place",
+                    );
+                };
+                let upload: UploadRow = urow
+                    .read_in_form()
+                    .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "unreadable upload"))?;
+                bound.push((ukey, urow.version()));
+                foreign |= upload.by != cx.actor.id;
+            }
+            return Ok(if foreign {
+                PowerRequirement::act_power_bound(bound)
+            } else {
+                PowerRequirement::ordinary_bound(bound)
+            });
+        }
+        Ok(PowerRequirement::ordinary())
     }
 
     fn call(

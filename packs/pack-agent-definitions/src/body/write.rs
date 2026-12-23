@@ -605,7 +605,7 @@ impl AgentDefinitionsBody {
         );
         let may_lend = !lends || call.may_switch_on();
         let was_on = over.stands.on();
-        let opened = || was_on && call.core.owner_access().is_open();
+        let opened = || was_on && call.core.grant_basis().is_granted();
         let kept_on = base_on && may_lend && (!change.models_widened || opened());
         let made = VersionRef {
             definition,
@@ -735,7 +735,7 @@ impl AgentDefinitionsBody {
 
 impl Reads<'_> {
     /// Whether every definition that `chain` is made of is on and not retired.
-    fn all_on(&self, chain: &[Link]) -> Result<bool, Refusal> {
+    pub(super) fn all_on(&self, chain: &[Link]) -> Result<bool, Refusal> {
         for link in chain {
             let stands = self.stands(&link.exact.version.definition)?;
             if !stands.on() || stands.state.retired {

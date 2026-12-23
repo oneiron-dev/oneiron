@@ -51,24 +51,101 @@ impl Holder {
     }
 }
 
-/// The single Owner-access decision carried by the Gate to a verb's body.
+/// The single chosen Grant basis carried by the Gate to a verb's body (no `SettingOpen`,
+/// no second authority decision inside bodies).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum GrantBasis {
+    /// Structural live Owner acting directly for self.
+    Owner {
+        grant: GrantId,
+    },
+    /// Role power cell + holder's standing membership Grant in that role.
+    Role {
+        role: Name,
+        membership_grant: GrantId,
+        giver: Option<crate::people::PersonId>,
+        from_default: bool,
+    },
+    /// Explicit Grant naming the act power (directly or translated from a historical `setting.key.<K>`).
+    Explicit {
+        grant: GrantId,
+        giver: Option<crate::people::PersonId>,
+    },
+    /// Revocable translated legacy vault opening Grant from a historical settled `owner_open` slot.
+    LegacyOpening {
+        grant: GrantId,
+        giver: Option<crate::people::PersonId>,
+    },
+    /// Verified local single-use Check-in `ApproveOnce` spend.
+    Once {
+        ask: Id,
+    },
+    /// No privileged act-power basis stands for this call (ordinary branch only).
+    None,
+}
+
+impl GrantBasis {
+    /// True when this call carries an affirmative Grant basis (Owner, Role, Explicit,
+    /// LegacyOpening, or Once spend).
+    pub fn is_granted(&self) -> bool {
+        !matches!(self, GrantBasis::None)
+    }
+
+    /// True ONLY when the caller is a live structural Owner acting directly for self.
+    pub fn is_direct_owner(&self) -> bool {
+        matches!(self, GrantBasis::Owner { .. })
+    }
+
+    /// Primary Grant id of this basis, when backed by a Grant (`Owner`, `Role`, `Explicit`,
+    /// or `LegacyOpening`).
+    pub fn grant(&self) -> Option<GrantId> {
+        match self {
+            GrantBasis::Owner { grant }
+            | GrantBasis::Role {
+                membership_grant: grant,
+                ..
+            }
+            | GrantBasis::Explicit { grant, .. }
+            | GrantBasis::LegacyOpening { grant, .. } => Some(*grant),
+            GrantBasis::Once { .. } | GrantBasis::None => None,
+        }
+    }
+
+    /// Giver person id when recorded on the underlying Grant source.
+    pub fn giver(&self) -> Option<crate::people::PersonId> {
+        match self {
+            GrantBasis::Role { giver, .. }
+            | GrantBasis::Explicit { giver, .. }
+            | GrantBasis::LegacyOpening { giver, .. } => *giver,
+            GrantBasis::Owner { .. } | GrantBasis::Once { .. } | GrantBasis::None => None,
+        }
+    }
+
+    /// Check-in ask id when backed by a verified local `ApproveOnce` spend.
+    pub fn once_ask(&self) -> Option<Id> {
+        match self {
+            GrantBasis::Once { ask } => Some(*ask),
+            _ => None,
+        }
+    }
+}
+
+/// Historical Owner-access decision type (with `SettingOpen` retired by type).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum OwnerAccess {
     /// Existing live Owner in their own direct call.
     Direct,
-    /// Live person acting for self under an explicit `setting.key.<K>` Grant with strict Owner provenance.
+    /// Live person acting for self under an explicit Grant with strict Owner provenance.
     Named {
         grant: GrantId,
         giver: crate::people::PersonId,
     },
-    /// Effective risky Setting key `<K>` is `true` for an eligible direct caller passing ordinary checks.
-    SettingOpen,
     /// No opening stands for this call.
     Closed,
 }
 
 impl OwnerAccess {
-    /// True when the Owner branch is open (`Direct`, `Named`, or `SettingOpen`).
+    /// True when the Owner branch is open (`Direct` or `Named`).
     pub fn is_open(self) -> bool {
         !matches!(self, OwnerAccess::Closed)
     }
@@ -77,7 +154,7 @@ impl OwnerAccess {
     pub fn grant(self) -> Option<GrantId> {
         match self {
             OwnerAccess::Named { grant, .. } => Some(grant),
-            OwnerAccess::Direct | OwnerAccess::SettingOpen | OwnerAccess::Closed => None,
+            OwnerAccess::Direct | OwnerAccess::Closed => None,
         }
     }
 }
@@ -147,7 +224,7 @@ impl<A> OwnerAccessBound<A> {
         }
     }
 
-    /// Common affirmative accessor: true for `Direct`, `Named`, `SettingOpen`, or `Once`.
+    /// Common affirmative accessor: true for `Direct`, `Named`, or `Once`.
     pub fn is_open(&self) -> bool {
         match self.decision {
             OwnerAccessDecision::Ordinary(ordinary) => ordinary.is_open(),
@@ -156,7 +233,7 @@ impl<A> OwnerAccessBound<A> {
     }
 
     /// The opening Grant id when opened by a named Owner Grant; `None` for `Direct`,
-    /// `SettingOpen`, `Once`, and `Closed`.
+    /// `Once`, and `Closed`.
     pub fn grant(&self) -> Option<GrantId> {
         self.ordinary().grant()
     }
@@ -171,9 +248,49 @@ impl<A> OwnerAccessBound<A> {
     }
 }
 
-/// The risky Setting key that opens a verb's Owner-only branch (`<first>.owner_open.<rest>`),
-/// e.g. `vault.receipts` -> `vault.owner_open.receipts`. Single constructor shared by declarations,
-/// folds, and tests. `None` when `verb` has no dot component or the key is not a valid [`Name`].
+/// Derives the registered privileged act power name `x.power.y` for verb `x.y` (inserting
+/// `.power.` after the first dot). Rejects names without a dot, invalid names, or names already
+/// under `.power.` or `.owner_open.`.
+pub fn act_power_name(verb: &str) -> Option<Name> {
+    let parsed_verb = Name::parse(verb).ok()?;
+    let (first, rest) = verb.split_once('.')?;
+    if first.is_empty()
+        || rest.is_empty()
+        || rest == "power"
+        || rest.starts_with("power.")
+        || rest == "owner_open"
+        || rest.starts_with("owner_open.")
+    {
+        return None;
+    }
+    let power = Name::parse(&format!("{first}.power.{rest}")).ok()?;
+    (power != parsed_verb).then_some(power)
+}
+
+/// Inverse of [`act_power_name`]: returns the verb `x.y` for a valid `x.power.y` act power.
+/// Returns `None` for ordinary powers like `x.y` or malformed strings.
+/// Zero-allocation predicate: true iff `power` has the privileged act-power shape `<first>.power.<rest>`.
+pub fn is_act_power_name(power: &Name) -> bool {
+    power
+        .as_str()
+        .split_once('.')
+        .is_some_and(|(first, tail)| {
+            !first.is_empty()
+                && tail
+                    .strip_prefix("power.")
+                    .is_some_and(|rest| !rest.is_empty())
+        })
+}
+
+pub fn verb_of_act_power(power: &Name) -> Option<Name> {
+    let (first, tail) = power.as_str().split_once('.')?;
+    let rest = tail.strip_prefix("power.")?;
+    let verb = Name::parse(&format!("{first}.{rest}")).ok()?;
+    (act_power_name(verb.as_str()).as_ref() == Some(power)).then_some(verb)
+}
+
+/// Historical risky Setting key spelling (`<first>.owner_open.<rest>`), retained ONLY for old
+/// pin/log/receipt/request decoding and legacy translation. Never used for live registration.
 pub fn owner_open_key(verb: &str) -> Option<Name> {
     let (first, rest) = verb.split_once('.')?;
     Name::parse(&format!("{first}.owner_open.{rest}")).ok()
@@ -183,7 +300,7 @@ pub fn owner_open_key(verb: &str) -> Option<Name> {
 pub const PURPOSE_OWNER_OPEN_SETTING: Purpose = Purpose::new("gate.owner_open_setting");
 
 /// The deterministic receipt basis id recorded in the final basis slot when `key` opens a call via
-/// [`OwnerAccess::SettingOpen`].
+/// historical `owner_open` Setting slots (old receipt decoding only).
 pub fn owner_open_setting_basis(key: &Name) -> Id {
     Id::of(PURPOSE_OWNER_OPEN_SETTING, &[key.as_str().as_bytes()])
 }
@@ -437,6 +554,46 @@ pub mod powers {
         START_PROJECT, GIVE_OWN_DATA, ENROL_KEY, REMOVE_KEY, SET_RECOVERY_ROOT, START_WAY_BACK, CANCEL_WAY_BACK, ANSWER,
         WRITE_MODE_ROW, VAULT_ERASE, SECRET_ERASE, WRITE_OFF, MOVE_ISSUER,
     ];
+
+    /// The 17 open core act powers shipped to `deputy` and `admin` in the core default role rows.
+    pub const VAULT_RECEIPTS: Name = Name::new("vault.power.receipts");
+    pub const MEMORY_OWNER_ACCESS: Name = Name::new("memory.power.owner_access");
+    pub const CHECKIN_ERASE_ENTRIES: Name = Name::new("checkin.power.erase_entries");
+    pub const GRANT_RESUME: Name = Name::new("grant.power.resume");
+    pub const MACHINE_SET_NAME: Name = Name::new("machine.power.set_name");
+    pub const SCOPE_READ_ROSTER: Name = Name::new("scope.power.read_roster");
+    pub const SCOPE_READ_ROOMS: Name = Name::new("scope.power.read_rooms");
+    pub const SCOPE_LINK_ROOM_PROJECT: Name = Name::new("scope.power.link_room_project");
+    pub const SCOPE_ADD_TO_ROOM: Name = Name::new("scope.power.add_to_room");
+    pub const SCOPE_SET_ROOM_ROLE: Name = Name::new("scope.power.set_room_role");
+    pub const SCOPE_REMOVE_FROM_ROOM: Name = Name::new("scope.power.remove_from_room");
+    pub const SCOPE_START_THREAD: Name = Name::new("scope.power.start_thread");
+    pub const SCOPE_ADD_TO_THREAD: Name = Name::new("scope.power.add_to_thread");
+    pub const SCOPE_REMOVE_FROM_THREAD: Name = Name::new("scope.power.remove_from_thread");
+    pub const SCOPE_GIVE_CONTACT_SCOPE: Name = Name::new("scope.power.give_contact_scope");
+    pub const GRANT_PACT_DISCONNECT: Name = Name::new("grant.power.pact_disconnect");
+    pub const GRANT_PACT_RESIGN: Name = Name::new("grant.power.pact_resign");
+
+    /// All 17 open core act powers shipped in `deputy` and `admin` core role rows.
+    pub const CORE_ACT_POWERS: &[Name] = &[
+        VAULT_RECEIPTS,
+        MEMORY_OWNER_ACCESS,
+        CHECKIN_ERASE_ENTRIES,
+        GRANT_RESUME,
+        MACHINE_SET_NAME,
+        SCOPE_READ_ROSTER,
+        SCOPE_READ_ROOMS,
+        SCOPE_LINK_ROOM_PROJECT,
+        SCOPE_ADD_TO_ROOM,
+        SCOPE_SET_ROOM_ROLE,
+        SCOPE_REMOVE_FROM_ROOM,
+        SCOPE_START_THREAD,
+        SCOPE_ADD_TO_THREAD,
+        SCOPE_REMOVE_FROM_THREAD,
+        SCOPE_GIVE_CONTACT_SCOPE,
+        GRANT_PACT_DISCONNECT,
+        GRANT_PACT_RESIGN,
+    ];
 }
 
 /// Grant's Setting keys: how long access lasts when nobody writes an end (the owner's ruling on handing someone
@@ -492,8 +649,6 @@ mod owner_access_tests {
         assert_eq!(OwnerAccess::Direct.grant(), None);
         assert!(OwnerAccess::Named { grant: g, giver: p }.is_open());
         assert_eq!(OwnerAccess::Named { grant: g, giver: p }.grant(), Some(g));
-        assert!(OwnerAccess::SettingOpen.is_open());
-        assert_eq!(OwnerAccess::SettingOpen.grant(), None);
         assert!(!OwnerAccess::Closed.is_open());
         assert_eq!(OwnerAccess::Closed.grant(), None);
 
@@ -513,7 +668,6 @@ mod owner_access_tests {
         for (ordinary, open, grant) in [
             (OwnerAccess::Direct, true, None),
             (OwnerAccess::Named { grant: g, giver: p }, true, Some(g)),
-            (OwnerAccess::SettingOpen, true, None),
             (OwnerAccess::Closed, false, None),
         ] {
             let bound = OwnerAccessBound::<u64>::from_ordinary(ordinary);

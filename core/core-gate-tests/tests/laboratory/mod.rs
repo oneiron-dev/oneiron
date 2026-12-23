@@ -130,10 +130,10 @@ pub fn held(answer: CallAnswer) -> (HeldId, Receipt) {
     }
 }
 
-/// The risky key by which the Owner opens `verb`, and the power that names it in a Grant.
+/// The legacy Setting key name and canonical declared act power name (`x.power.y`) of `verb`.
 pub fn opening_of(verb: &Name) -> (Name, Name) {
     let key = owner_open_key(verb.as_str()).unwrap();
-    let power = setting_key_power(&key).unwrap();
+    let power = core_pack_api::act_power_name(verb.as_str()).unwrap();
     (key, power)
 }
 
@@ -633,9 +633,102 @@ impl Lab {
         self.owner(Name::new("setting.set"), &slot);
     }
 
-    /// The Owner opens `verb` to everyone who has its power, or closes it, by its Setting.
+    /// The Owner opens or closes `verb`'s declared act power on `role` via `grant.set_power`.
+    pub fn set_role_power(&mut self, verb: &Name, role: Name, place: Place, give: bool) {
+        use core_gate::core_body::part_b::act_switch::{
+            DesiredPower, SET_POWER, SetPowerArgs, SwitchTarget, WHO_MAY, WhoMayAnswer, WhoMayArgs,
+        };
+        let reach = if place == vault_place() {
+            Reach::Vault
+        } else {
+            Reach::At(place)
+        };
+        let who: WhoMayAnswer = decode(
+            &done(self.call_at(
+                OWNER,
+                WHO_MAY,
+                &WhoMayArgs {
+                    verb: Some(verb.clone()),
+                },
+                place,
+            ))
+            .0,
+        );
+        let observed = who
+            .acts
+            .iter()
+            .find(|a| a.verb == *verb)
+            .and_then(|a| a.roles.iter().find(|r| r.role == role))
+            .map(|r| vec![r.switch.source_ref.clone()])
+            .unwrap_or_default();
+        let args = SetPowerArgs {
+            verb: verb.clone(),
+            target: SwitchTarget::Role(role),
+            reach,
+            desired: if give {
+                DesiredPower::On
+            } else {
+                DesiredPower::Off
+            },
+            observed,
+        };
+        done(self.call_at(OWNER, SET_POWER, &args, place));
+    }
+
+    /// Deny an open Check-in ask cleanly as the Owner (for missing-power holds).
+    pub fn deny_ask(&mut self, ask: core_checkin::AskId) {
+        if let Some(preview) = self
+            .openings_asked(OWNER)
+            .into_iter()
+            .find(|p| p.ask == ask)
+        {
+            done(self.choose(
+                OWNER,
+                &preview,
+                core_gate_read::opening::OpeningChoice::Deny,
+            ));
+            self.tick();
+            return;
+        }
+        let row = core_checkin::read_ask(&self.rows(), ask).unwrap().0;
+        let proof = match self.start {
+            Rooting::Rooted => ProofKind::HolderKey,
+            _ => ProofKind::ConfirmByHand,
+        };
+        let args = AnswerArgs {
+            ask,
+            reply: Reply::Deny,
+            proof,
+            effect: row.act.effect,
+        };
+        let frame = self.frame(&ANSWER, encode(&args), row.act.place);
+        let req = self.request(ANSWER, frame, row.act.place);
+        done(self.tell(OWNER, &req));
+        self.tick();
+    }
+
+    /// Give `holder` a Grant of `role` at the vault.
+    pub fn give_role(&mut self, holder: Holder, role: Name) -> GrantId {
+        let mut g = grant_of(holder, &[]);
+        g.role = Some(role);
+        granted(&self.owner(GIVE, &g))
+    }
+
+    /// Assert that `answer` is `CallAnswer::Held` for `verb`'s missing act power, then deny and clear cooldown.
+    #[track_caller]
+    pub fn assert_held_for_power(&mut self, answer: CallAnswer, verb: &Name) {
+        let (h, _) = held(answer);
+        let (row, _) = read_held(&self.rows(), &h).unwrap();
+        let (ask, _) = core_checkin::read_ask(&self.rows(), row.ask).unwrap();
+        let power = core_pack_api::act_power_name(verb.as_str()).unwrap();
+        assert_eq!(ask.missing_power(), Some(&power), "{verb}");
+        self.deny_ask(row.ask);
+        self.clock += 86_400_001;
+    }
+
+    /// The Owner opens `verb` to everyone in `roles::MEMBER` via `grant.set_power`.
     pub fn open_to_all(&mut self, verb: &Name, open: bool) {
-        self.set(opening_of(verb).0, Value::Bool(open));
+        self.set_role_power(verb, core_decls::grant::roles::MEMBER, vault_place(), open);
     }
 
     pub fn make_owner(&mut self, who: &Device) {

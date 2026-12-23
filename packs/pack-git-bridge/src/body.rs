@@ -37,6 +37,35 @@ impl CompiledBody for GitBody {
         self.0.pin()
     }
 
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        _view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        if name != &verbs::ORIGIN_MOVE {
+            return Ok(core_pack_api::PowerRequirement::ordinary());
+        }
+        let verb = self
+            .0
+            .verbs
+            .iter()
+            .find(|v| &v.name == name)
+            .ok_or_else(|| invalid("no verb of this pack has that name"))?;
+        let args = read_input(verb, &cx.place, input)?.args;
+        let _: OriginMoveArgs = postcard::from_bytes(&args)
+            .map_err(|_| invalid("the arguments do not read as the verb's form"))?;
+        if pick.called_by_a_body() {
+            return Err(Refusal::new(
+                words::NOT_THE_OWNER,
+                "moving a repository's origin requires a direct call with origin-move authority",
+            ));
+        }
+        Ok(core_pack_api::PowerRequirement::act_power())
+    }
+
     fn call(
         &self,
         name: &Name,
@@ -357,11 +386,11 @@ impl Act<'_> {
                 "moving a repository's origin requires a direct call with Owner access",
             ));
         }
-        if !self.core.owner_access().is_open() {
-            return Err(self.core.deny_opening(Refusal::new(
+        if !self.core.grant_basis().is_granted() {
+            return Err(Refusal::new(
                 words::NOT_THE_OWNER,
-                "moving a repository's origin requires a direct call with Owner access",
-            )));
+                "moving a repository's origin requires a direct call with origin-move authority",
+            ));
         }
         let repository = self.repository(args.repository)?;
         let key = RowKey::by_id(kinds::ORIGIN, args.repository);

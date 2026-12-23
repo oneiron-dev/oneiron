@@ -3,15 +3,14 @@
 use crate::forms::names as form;
 use crate::{ATTACHMENT_ROWS, PACK, keys, kinds, outside, verbs, words};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER};
 use core_pack_api::decls::setting::{
-    AbsentEnd, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
+    AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType,
 };
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version,
-    Words,
+    ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo,
+    VerbDecl, Version, Words, act_power_name,
 };
 
 pub const VERSION: Version = Version::new(0, 3, 0);
@@ -120,12 +119,15 @@ pub fn declaration() -> Declaration {
             CompareRule::SmallerIsStricter,
         )
         .absent(AbsentEnd::Loosest, ValueType::Int),
-        owner_open(verbs::TAKE),
-        owner_open(verbs::ALIVE),
-        owner_open(verbs::ACK),
-        owner_open(verbs::RESULT),
-        owner_open(verbs::DETACH),
     ];
+    let act_verbs = [
+        verbs::TAKE,
+        verbs::ALIVE,
+        verbs::ACK,
+        verbs::RESULT,
+        verbs::DETACH,
+    ];
+    d.act_powers = act_verbs.iter().cloned().map(ActPowerDecl::open).collect();
     d.words = Words {
         purposes: Vec::new(),
         receipt_words: vec![words::ATTACHED, words::DETACHED, words::TAKEN, words::ENDED],
@@ -146,13 +148,20 @@ pub fn declaration() -> Declaration {
             .into_iter()
             .map(|role| RolePreset {
                 role,
-                powers: vec![
+                powers: [
                     verbs::DETACH,
                     verbs::TAKE,
                     verbs::ALIVE,
                     verbs::ACK,
                     verbs::RESULT,
-                ],
+                ]
+                .into_iter()
+                .chain(
+                    act_verbs
+                        .iter()
+                        .map(|v| act_power_name(v.as_str()).expect("seatattach act power")),
+                )
+                .collect(),
             })
             .collect(),
     };
@@ -188,16 +197,4 @@ fn int(name: core_pack_api::base::register::Name, value: i64) -> KeyDecl {
         Value::Int(value),
         CompareRule::NotComparable,
     )
-}
-
-fn owner_open(verb: core_pack_api::base::register::Name) -> KeyDecl {
-    let key = owner_open_key(verb.as_str()).expect("a seatattach verb has an Owner opening key");
-    KeyDecl::new(
-        key,
-        Value::Bool(false),
-        Value::Bool(false),
-        CompareRule::FalseIsStricter,
-    )
-    .at(&[PlaceKind::Vault])
-    .risky()
 }

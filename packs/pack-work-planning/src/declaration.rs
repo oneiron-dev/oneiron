@@ -5,13 +5,13 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, keys, kinds, leans_on, purposes, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::grant::{owner_open_key, powers, roles};
+use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, ShownTo, Undo, VerbDecl,
-    Version, Words, shipped_texts,
+    ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, ShownTo,
+    Undo, VerbDecl, Version, Words, act_power_name, shipped_texts,
 };
 
 /// The version of this pack's declaration.
@@ -50,6 +50,7 @@ pub fn declaration() -> Declaration {
     }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![ActPowerDecl::open(verbs::TEAM_RECORD)];
     d.words = Words {
         purposes: purposes::ALL
             .iter()
@@ -280,14 +281,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         not_set(keys::LINE_BYTES_MAX),
         not_set(keys::BRIEF_BYTES_MAX),
         not_set(keys::READ_FIRST_MAX),
-        KeyDecl::new(
-            owner_open_key(verbs::TEAM_RECORD.as_str())
-                .expect("the team record verb has an opening key"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .risky(),
     ]
 }
 
@@ -295,11 +288,16 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// The writes (the cut, the launch, the team) are a project's lead's: no role of the core's names a project's lead,
 /// so no preset gives them, and the Owner's Grant names them (for a person or for an agent: no switch).
 fn role_presets() -> Vec<RolePreset> {
-    [roles::ADMIN, roles::MEMBER]
-        .into_iter()
-        .map(|role| RolePreset {
-            role,
+    let mut admin = verbs::READS.to_vec();
+    admin.push(act_power_name(verbs::TEAM_RECORD.as_str()).expect("plan.power.team.record"));
+    vec![
+        RolePreset {
+            role: roles::ADMIN,
+            powers: admin,
+        },
+        RolePreset {
+            role: roles::MEMBER,
             powers: verbs::READS.to_vec(),
-        })
-        .collect()
+        },
+    ]
 }

@@ -37,42 +37,58 @@ pub struct VerbRow {
     pub body: VerbBody,
 }
 
-#[derive(Clone, Default)]
-pub struct VerbTable {
-    pub(crate) rows: BTreeMap<Name, VerbRow>,
+#[derive(Default)]
+struct VerbTableInner {
+    rows: BTreeMap<Name, VerbRow>,
     /// What each installed pack is on this machine (`core_pack::here`), the core included (always
     /// active). A pack with no catalogue row is not here: a body with no install is inert.
-    pub(crate) packs: BTreeMap<Name, Here>,
+    packs: BTreeMap<Name, Here>,
     /// The role presets in force, by role (`core_pack_api::RolePreset`): of the presets the tables carry, the powers
     /// whose verb is in this table.
-    pub(crate) role_presets: BTreeMap<Name, BTreeSet<Name>>,
+    role_presets: BTreeMap<Name, BTreeSet<Name>>,
+    /// Same as `role_presets`, pre-filtered to exclude privileged act powers (`<first>.power.<rest>`).
+    ordinary_role_presets: BTreeMap<Name, BTreeSet<Name>>,
+}
+
+#[derive(Clone, Default)]
+pub struct VerbTable {
+    inner: Arc<VerbTableInner>,
 }
 
 impl VerbTable {
+    #[cfg(test)]
+    pub(crate) fn from_rows(rows: BTreeMap<Name, VerbRow>) -> Self {
+        Self {
+            inner: Arc::new(VerbTableInner {
+                rows,
+                ..VerbTableInner::default()
+            }),
+        }
+    }
     pub fn get(&self, verb: &Name) -> Option<&VerbRow> {
-        self.rows.get(verb)
+        self.inner.rows.get(verb)
     }
     pub fn len(&self) -> usize {
-        self.rows.len()
+        self.inner.rows.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.inner.rows.is_empty()
     }
     /// Every verb in the table, by name.
     pub fn iter(&self) -> impl Iterator<Item = &VerbRow> {
-        self.rows.values()
+        self.inner.rows.values()
     }
     /// The verbs one pack (or `core`) declared, by name.
     pub fn of_pack<'a>(&'a self, pack: &'a Name) -> impl Iterator<Item = &'a VerbRow> + 'a {
-        self.rows.values().filter(move |r| &r.owner == pack)
+        self.inner.rows.values().filter(move |r| &r.owner == pack)
     }
     /// What the pack is on this machine; `None` when the vault has not installed it.
     pub fn here_of(&self, pack: &Name) -> Option<Here> {
-        self.packs.get(pack).copied()
+        self.inner.packs.get(pack).copied()
     }
     /// The installed non-core pack owning `name` and its state on this machine, if any.
     pub fn owner_here(&self, name: &Name) -> Option<(&Name, Here)> {
-        self.packs
+        self.inner.packs
             .iter()
             .filter(|(pack, _)| **pack != CORE && name.is_under(pack))
             .max_by_key(|(pack, _)| pack.as_str().len())
@@ -82,7 +98,11 @@ impl VerbTable {
     /// power is judged. A pack that is a candidate, switched off, removed or not installed has no verb in this
     /// table and adds nothing; a preset goes with its pack.
     pub fn role_presets(&self) -> &BTreeMap<Name, BTreeSet<Name>> {
-        &self.role_presets
+        &self.inner.role_presets
+    }
+    /// Ordinary (non-act-power) role presets in force, pre-filtered once at build time.
+    pub fn ordinary_role_presets(&self) -> &BTreeMap<Name, BTreeSet<Name>> {
+        &self.inner.ordinary_role_presets
     }
     /// PK-4: the pack's verbs and jobs run on this machine.
     pub fn runs_here(&self, pack: &Name) -> bool {
@@ -110,7 +130,7 @@ pub fn build_verb_table(
     bodies: &[Arc<dyn CompiledBody + Send + Sync>],
     catalogue: &dyn View,
 ) -> Result<VerbTable, Refusal> {
-    let mut table = VerbTable::default();
+    let mut table = VerbTableInner::default();
 
     let mut core_bodies: BTreeMap<&Name, &CoreVerb> = BTreeMap::new();
     for verb in core_verbs {
@@ -170,8 +190,34 @@ pub fn build_verb_table(
             table.rows.insert(entry.decl.name.clone(), VerbRow { entry: entry.clone(), owner: pack.clone(), body });
         }
     }
-    // A preset's power is in force when a verb in force declares it: a call is judged on its verb's power, not its name.
-    let in_force = |powers: &BTreeSet<Name>| powers.iter().filter(|power| table.rows.values().any(|row| &row.entry.decl.power == *power)).cloned().collect::<BTreeSet<Name>>();
+    // A preset's power is in force when an active verb in force declares it (either as primary power or as an active declared act power).
+    let in_force = |powers: &BTreeSet<Name>| {
+        powers
+            .iter()
+            .filter(|power| {
+                table.rows.values().any(|row| &row.entry.decl.power == *power)
+                    || tables.act_powers.get(power).is_some_and(|ap| {
+                        table.rows.get(&ap.verb).is_some_and(|row| {
+                            tables.act_powers.owner_of(power) == Some(&row.owner)
+                        })
+                    })
+            })
+            .cloned()
+            .collect::<BTreeSet<Name>>()
+    };
     table.role_presets = tables.role_presets.iter().map(|(role, powers)| (role.clone(), in_force(powers))).filter(|(_, powers)| !powers.is_empty()).collect();
-    Ok(table)
+    table.ordinary_role_presets = table
+        .role_presets
+        .iter()
+        .map(|(role, powers)| {
+            let ord: BTreeSet<Name> = powers
+                .iter()
+                .filter(|p| !core_decls::grant::is_act_power_name(p))
+                .cloned()
+                .collect();
+            (role.clone(), ord)
+        })
+        .filter(|(_, powers)| !powers.is_empty())
+        .collect();
+    Ok(VerbTable { inner: Arc::new(table) })
 }

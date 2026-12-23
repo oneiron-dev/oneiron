@@ -82,21 +82,17 @@ fn two_machine_once_yes_counts_for_pack_and_direct_core_writes_by_owner() {
     let mut peer = lab.pair_in_full();
     lab.exchange(&mut peer);
 
-    // 1. Direct calls are closed without an Owner opening.
-    assert_eq!(
-        refused(lab.call(&agent, WRITE, &"pack-once")).word,
-        OPENING_REQUIRED
-    );
+    // 1. Direct calls without an act power enter missing-power Check-in directly.
+    let w_closed = lab.call(&agent, WRITE, &"pack-once");
+    lab.assert_held_for_power(w_closed, &WRITE);
     let add_kael = RoomAdd {
         room,
         who: kael.person.0,
         history: History::FromNow,
         role: None,
     };
-    assert_eq!(
-        refused(lab.call_at(&agent, ADD_TO_ROOM, &add_kael, at_room)).word,
-        OPENING_REQUIRED
-    );
+    let a_closed = lab.call_at(&agent, ADD_TO_ROOM, &add_kael, at_room);
+    lab.assert_held_for_power(a_closed, &ADD_TO_ROOM);
 
     // 2. Agent requests openings for BOTH the pack write and the direct core write.
     let (pack_req, pack_held) = lab.asks_opening(&agent, &WRITE, Some("pack-once"));
@@ -107,7 +103,7 @@ fn two_machine_once_yes_counts_for_pack_and_direct_core_writes_by_owner() {
         let asks = lab.openings_asked(who);
         assert_eq!(asks.len(), 2, "both asks visible to every Owner");
         for verb in [WRITE, ADD_TO_ROOM] {
-            let key = opening_of(&verb).0;
+            let key = opening_of(&verb).1;
             let asked = asks.iter().find(|p| p.key == key).expect("ask present");
             assert_eq!(
                 asked.choices[0].choice, ApproveOnce,
@@ -127,7 +123,7 @@ fn two_machine_once_yes_counts_for_pack_and_direct_core_writes_by_owner() {
     let core_asked = lab
         .openings_asked(&second_owner)
         .into_iter()
-        .find(|p| p.key == opening_of(&ADD_TO_ROOM).0)
+        .find(|p| p.key == opening_of(&ADD_TO_ROOM).1)
         .unwrap();
     let grants_before = lab.gate.folded.grant.standing_of(&agent.holder()).len();
 
@@ -262,28 +258,20 @@ fn two_machine_once_yes_counts_for_pack_and_direct_core_writes_by_owner() {
     assert_eq!(done(lab.tell(&agent, &core_req)).0.len(), 0);
 
     // 5. Asking the exact same writes again MUST ask again (strictly single-use).
-    assert_eq!(
-        refused(lab.call(&agent, WRITE, &"pack-once")).word,
-        OPENING_REQUIRED
-    );
+    let w_again = lab.call(&agent, WRITE, &"pack-once");
+    lab.assert_held_for_power(w_again, &WRITE);
     let add_milo = RoomAdd {
         room,
         who: milo.person.0,
         history: History::FromNow,
         role: None,
     };
-    assert_eq!(
-        refused(lab.call_at(&agent, ADD_TO_ROOM, &add_kael, at_room)).word,
-        OPENING_REQUIRED
-    );
-    assert_eq!(
-        refused(lab.call_at(&agent, ADD_TO_ROOM, &add_milo, at_room)).word,
-        OPENING_REQUIRED
-    );
-    assert_eq!(
-        refused(lab.call(&agent, SET_NAME, &rename)).word,
-        OPENING_REQUIRED
-    );
+    let k_again = lab.call_at(&agent, ADD_TO_ROOM, &add_kael, at_room);
+    lab.assert_held_for_power(k_again, &ADD_TO_ROOM);
+    let m_again = lab.call_at(&agent, ADD_TO_ROOM, &add_milo, at_room);
+    lab.assert_held_for_power(m_again, &ADD_TO_ROOM);
+    let s_again = lab.call(&agent, SET_NAME, &rename);
+    lab.assert_held_for_power(s_again, &SET_NAME);
 
     // New requests hold fresh asks.
     lab.asks_opening(&agent, &WRITE, Some("pack-again"));
@@ -303,8 +291,9 @@ fn two_machine_once_yes_answered_by_next_holder_up_the_grant_chain() {
     lab.open_to_all(&WRITE, true);
     lab.open_to_all(&ADD_TO_ROOM, true);
 
-    // Hana is NOT an Owner; she holds the ordinary powers with NeverAsk (next holder up the chain).
+    // Hana is NOT an Owner; she holds `MEMBER` + ordinary powers with NeverAsk (next holder up the chain).
     let hana = lab.let_in("Hana", &[powers::READ, powers::WORK, WRITE, ANSWER]);
+    lab.give_role(hana.holder(), core_decls::grant::roles::MEMBER);
     let outsider = lab.let_in("Dan", &[powers::READ, ANSWER]);
     let kael = lab.let_in("Kael", &[powers::READ]);
     let milo = lab.let_in("Milo", &[powers::READ]);
@@ -312,9 +301,17 @@ fn two_machine_once_yes_answered_by_next_holder_up_the_grant_chain() {
     let at_room = room_place("holder-room");
     let room: Id = decode(&done(lab.call_at(&hana, MAKE_ROOM, &Nothing, at_room)).0);
 
-    // Eve (agent) holds ONLY a Proposal grant (no autonomous execution power for either write).
+    // Eve (agent) holds ONLY a Proposal grant (no autonomous execution power).
     let agent = lab.let_in_agent("Eve", &[]);
-    let mut proposal = grant_of(agent.holder(), &[WRITE, powers::WORK]);
+    let mut proposal = grant_of(
+        agent.holder(),
+        &[
+            WRITE,
+            powers::WORK,
+            opening_of(&WRITE).1,
+            opening_of(&ADD_TO_ROOM).1,
+        ],
+    );
     proposal.kind = GrantKind::Proposal {
         end: EndChoice::Never,
     };
@@ -468,7 +465,9 @@ fn two_machine_once_yes_answered_by_next_holder_up_the_grant_chain() {
     // StopAsking (approve-and-stop-asking) also works for an ordinary Mode::AlwaysAsk write
     // answered by the next holder up the grant chain.
     let helper = lab.let_in("Nora", &[WRITE, ANSWER]);
+    lab.give_role(helper.holder(), core_decls::grant::roles::MEMBER);
     let worker = lab.let_in_agent("Scout", &[WRITE]);
+    lab.give_role(worker.holder(), core_decls::grant::roles::MEMBER);
     lab.asks_first(worker.person, true);
     let stop_held = held(lab.call(&worker, WRITE, &"chain-always-1")).0;
     done(lab.answer(&helper, stop_held, Reply::StopAsking));
@@ -926,10 +925,8 @@ fn hosted_owner_sign_in_sudo_signs_once_yes_for_direct_core_write() {
         roster_on(&peer, room).state_of(&kael.person.0),
         RoomState::In
     );
-    assert_eq!(
-        refused(lab.call_at(&agent, ADD_TO_ROOM, &add_kael, at_room)).word,
-        OPENING_REQUIRED
-    );
+    let repeat = lab.call_at(&agent, ADD_TO_ROOM, &add_kael, at_room);
+    lab.assert_held_for_power(repeat, &ADD_TO_ROOM);
 }
 /// Finding 1 regression proof: when `owner_open == false` on `scope.add_to_room` and
 /// `machine.set_name`, an ordinary Check-in `ApproveOnce` (producing `checkin.once_yes` with
@@ -953,15 +950,17 @@ fn closed_owner_open_gate_cannot_be_bypassed_by_ordinary_approve_once() {
     // (her personal `Named` grant must NEVER open the gate for Eve!).
     let hana = lab.let_in("Hana", &[powers::READ, ANSWER]);
 
-    // Eve holds a `Proposal` grant for `core.work` (ordinary wait on `scope.add_to_room`) and
-    // `SET_NAME` under `Mode::AlwaysAsk` (ordinary wait on `machine.set_name`).
+    // Eve holds `MEMBER` + `SET_NAME` under `Mode::AlwaysAsk`, so opening `ADD_TO_ROOM` and
+    // `SET_NAME` on `MEMBER` parks both as ordinary Check-in asks, and closing them on `MEMBER`
+    // closes both gates before anyone answers.
     let agent = lab.let_in_agent("Eve", &[SET_NAME]);
-    let mut proposal = grant_of(agent.holder(), &[powers::WORK]);
-    proposal.kind = GrantKind::Proposal {
-        end: EndChoice::Never,
-    };
-    lab.owner(GIVE, &proposal);
+    lab.give_role(agent.holder(), core_decls::grant::roles::MEMBER);
     lab.asks_first(agent.person, true);
+    lab.mode(
+        core_checkin::Whom::Person(agent.person),
+        core_checkin::Subject::Class(core_checkin::classes::MEMBER_ADD),
+        core_checkin::Mode::AlwaysAsk,
+    );
 
     let at_room = room_place("closed-gate-room");
     let room: Id = decode(&done(lab.call_at(OWNER, MAKE_ROOM, &Nothing, at_room)).0);
@@ -1049,10 +1048,19 @@ fn closed_owner_open_gate_cannot_be_bypassed_by_ordinary_approve_once() {
         assert_eq!(entry.spent_by, None);
     }
 
-    // Gate refuses every resume with `OPENING_REQUIRED`.
-    assert_eq!(refused(lab.resume(owner_add_held)).word, OPENING_REQUIRED);
-    assert_eq!(refused(lab.resume(hana_add_held)).word, OPENING_REQUIRED);
-    assert_eq!(refused(lab.resume(name_held)).word, OPENING_REQUIRED);
+    // Gate refuses every resume with `MISSING_POWER` because the act power was closed.
+    assert_eq!(
+        refused(lab.resume(owner_add_held)).word,
+        core_grant::words::MISSING_POWER
+    );
+    assert_eq!(
+        refused(lab.resume(hana_add_held)).word,
+        core_grant::words::MISSING_POWER
+    );
+    assert_eq!(
+        refused(lab.resume(name_held)).word,
+        core_grant::words::MISSING_POWER
+    );
 
     // Sync all `checkin.once_yes` acts to Machine 2.
     lab.exchange(&mut peer);
@@ -1444,12 +1452,10 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
         Some(inst_rec.acts[0].0)
     );
 
-    // --- POSITIVE 5: `grant.pact_disconnect` lacking ordinary verb power with `owner_open` open ---
-    assert_eq!(
-        refused(lab.call(&agent, PACT_DISCONNECT, &pact_open)).word,
-        core_grant::words::MISSING_POWER
-    );
-    let (pact_req, _) = lab.hold_direct_power(&agent, PACT_DISCONNECT, &pact_open);
+    // --- POSITIVE 5: `grant.pact_disconnect` direct call holds for `grant.power.pact_disconnect` ---
+    let pact_frame = lab.frame(&PACT_DISCONNECT, encode(&pact_open), vault_place());
+    let pact_req = lab.request(PACT_DISCONNECT, pact_frame, vault_place());
+    let _ = held(lab.tell(&agent, &pact_req));
     let pact_asked = lab.asked_for_verb(OWNER, &PACT_DISCONNECT);
     assert_eq!(pact_asked.choices[0].choice, ApproveOnce);
     done(lab.choose(OWNER, &pact_asked, ApproveOnce));
@@ -1467,10 +1473,8 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
             .and_then(|e| e.spent_by),
         Some(pact_rec.acts[0].0)
     );
-    assert_eq!(
-        refused(lab.call(&agent, PACT_DISCONNECT, &pact_closed)).word,
-        core_grant::words::MISSING_POWER
-    );
+    let repeat_pact = lab.call(&agent, PACT_DISCONNECT, &pact_closed);
+    lab.assert_held_for_power(repeat_pact, &PACT_DISCONNECT);
 
     // Exchange with Machine 2 and verify EVERY positive write counted identically on Machine 2!
     lab.exchange(&mut peer);
@@ -1597,7 +1601,6 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
                 how: PutOutHow::Remove,
             }),
         ),
-        (PACT_DISCONNECT, encode(&pact_closed)),
     ];
 
     for (verb, raw_args) in negative_cases {
@@ -1649,12 +1652,14 @@ fn ordinary_approve_once_with_quorum_two_commits_once_yes_only_on_settlement() {
 
     // Two live non-proposal holders on `RungKind::Holders`.
     let hana = lab.let_in("Hana", &[powers::READ, powers::WORK, ANSWER]);
+    lab.give_role(hana.holder(), core_decls::grant::roles::MEMBER);
     let nora = lab.let_in("Nora", &[powers::READ, powers::WORK, ANSWER]);
+    lab.give_role(nora.holder(), core_decls::grant::roles::MEMBER);
     let kael = lab.let_in("Kael", &[powers::READ]);
 
-    // Eve holds only a `Proposal` grant for `core.work`.
+    // Eve holds only a `Proposal` grant for `core.work` and `scope.power.add_to_room`.
     let agent = lab.let_in_agent("Eve", &[]);
-    let mut proposal = grant_of(agent.holder(), &[powers::WORK]);
+    let mut proposal = grant_of(agent.holder(), &[powers::WORK, opening_of(&ADD_TO_ROOM).1]);
     proposal.kind = GrantKind::Proposal {
         end: EndChoice::Never,
     };

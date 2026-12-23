@@ -15,7 +15,7 @@ use core_gate::host::LocalPort;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::grant::{Holder, Reach, owner_open_key};
+use core_pack_api::decls::grant::{Holder, Reach, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Place, level};
@@ -176,9 +176,14 @@ fn train_recipe_campaign() {
 
     // Another than the fork's writer confirms. The training pack tells him of her runs inside the loop's act only where
     // he opened its two reads to it.
-    for verb in [train::LIST, train::READ] {
-        let key = owner_open_key(verb.as_str()).expect("a read of runs has an opening key");
-        scene.vault.set_open(&key, true);
+    let train_reads: Vec<Name> = [train::LIST, train::READ]
+        .into_iter()
+        .map(|verb| core_pack_api::act_power_name(verb.as_str()).expect("train act power"))
+        .collect();
+    for pack in [&pack_experiment_loop::PACK, &pack_skills::PACK] {
+        scene
+            .vault
+            .grant(pack_holder(pack), None, &train_reads, Reach::Vault);
     }
     let sealed = scene.cut(&thing, CasePurpose::HeldOut, SEALED);
     let CohortState { cohort, .. } = scene.owner(experiment::CASES_AUTHOR, &sealed);

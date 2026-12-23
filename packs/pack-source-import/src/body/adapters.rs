@@ -4,22 +4,24 @@
 //! item the source's own id of it.
 
 use super::refuse;
-use crate::archive_precheck::{ArchiveBounds, ArchiveRefusal, CheckedArchive, EntryReader, SkipReason, check_archive};
+use crate::archive_precheck::{
+    ArchiveBounds, ArchiveRefusal, CheckedArchive, EntryReader, SkipReason, check_archive,
+};
 use crate::forms::{Format, LeftOutWhy, NotLanded, Turn};
 use crate::history::slack::{self, SlackExport, SlackExportFile};
 use crate::history::{self, HistoryConversation, HistoryRole};
 use crate::normalized::{
-    AntigravitySource, DocsExport, IngestSource, JsonlTranscriptSource,
-    MeetingTranscriptSource, ParsedTranscriptTurn, ProviderSource, ProviderWire,
-    TranscriptParse, parse_file_drop_transcript,
+    AntigravitySource, DocsExport, IngestSource, JsonlTranscriptSource, MeetingTranscriptSource,
+    ParsedTranscriptTurn, ProviderSource, ProviderWire, TranscriptParse,
+    parse_file_drop_transcript,
 };
 use crate::note_markdown::{frontmatter, split_frontmatter};
 use crate::{keys, words};
 use core_pack_api::ContentHash;
 use core_pack_api::base::register::Refusal;
-use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 
 /// Ceilings in code on what one archive may hold (they keep the process alive; they are no policy): the folders
@@ -102,9 +104,29 @@ pub(crate) struct StoredTurn<'a> {
 }
 
 pub(crate) fn given_turns(own_id: String, ordinal: u32, title: String, turns: &[Turn]) -> Given {
-    let stored: Vec<StoredTurn> = turns.iter().map(|turn| StoredTurn { speaker: Cow::Borrowed(&turn.speaker), at_ms: turn.at_ms, text: Cow::Borrowed(&turn.text) }).collect();
-    let models = turns.iter().enumerate().filter_map(|(n, turn)| Some((n as u32, turn.model.clone()?))).collect();
-    Given { own_id, ordinal, title, text: turns_text(turns), original: postcard::to_allocvec(&stored).expect("turns encode: plain data"), of_turns: true, listed: None, models }
+    let stored: Vec<StoredTurn> = turns
+        .iter()
+        .map(|turn| StoredTurn {
+            speaker: Cow::Borrowed(&turn.speaker),
+            at_ms: turn.at_ms,
+            text: Cow::Borrowed(&turn.text),
+        })
+        .collect();
+    let models = turns
+        .iter()
+        .enumerate()
+        .filter_map(|(n, turn)| Some((n as u32, turn.model.clone()?)))
+        .collect();
+    Given {
+        own_id,
+        ordinal,
+        title,
+        text: turns_text(turns),
+        original: postcard::to_allocvec(&stored).expect("turns encode: plain data"),
+        of_turns: true,
+        listed: None,
+        models,
+    }
 }
 
 /// A title of at most `max` bytes, cut at a character.
@@ -118,48 +140,116 @@ pub(crate) fn cut(title: &str, max: usize) -> String {
 
 /// The archive check, before a byte is inflated; its refusals as this pack's words. An archive that holds a link,
 /// a device, a pipe or a socket is unsafe as a whole; an entry whose path leaves the archive is skipped and listed.
-pub(crate) fn checked(bytes: &[u8], max_entries: u64) -> Result<CheckedArchive<Cursor<&[u8]>>, Refusal> {
-    let checked = check_archive(Cursor::new(bytes), ArchiveBounds { max_entries }).or_else(|refusal| match refusal {
-        ArchiveRefusal::NotAZip => refuse(words::NOT_AN_ARCHIVE, "the bytes are not a zip archive"),
-        ArchiveRefusal::TooManyEntries { declared, cap } => refuse(words::ARCHIVE_ENTRIES_OVER, format!("the archive declares {declared} entries; {} is {cap}", keys::ARCHIVE_ENTRIES_ASK)),
-        ArchiveRefusal::DuplicateName { .. } | ArchiveRefusal::OverlappingEntries { .. } | ArchiveRefusal::EntryRunsIntoDirectory { .. } => {
-            refuse(words::UNSAFE_ARCHIVE, "the archive names an entry twice or its entries overlap")
-        }
-        ArchiveRefusal::WrongMagic { .. } | ArchiveRefusal::PastBound { .. } | ArchiveRefusal::Unreadable { .. } => refuse(words::EXPORT_UNREADABLE, "the archive's list of entries does not read"),
-    })?;
-    if checked.skipped().iter().any(|skipped| matches!(skipped.reason, SkipReason::SymbolicLink | SkipReason::SpecialFile)) {
-        return refuse(words::UNSAFE_ARCHIVE, "the archive holds a link, a device, a pipe or a socket: nothing of it is read");
+pub(crate) fn checked(
+    bytes: &[u8],
+    max_entries: u64,
+) -> Result<CheckedArchive<Cursor<&[u8]>>, Refusal> {
+    let checked =
+        check_archive(Cursor::new(bytes), ArchiveBounds { max_entries }).or_else(|refusal| {
+            match refusal {
+                ArchiveRefusal::NotAZip => {
+                    refuse(words::NOT_AN_ARCHIVE, "the bytes are not a zip archive")
+                }
+                ArchiveRefusal::TooManyEntries { declared, cap } => refuse(
+                    words::ARCHIVE_ENTRIES_OVER,
+                    format!(
+                        "the archive declares {declared} entries; {} is {cap}",
+                        keys::ARCHIVE_ENTRIES_ASK
+                    ),
+                ),
+                ArchiveRefusal::DuplicateName { .. }
+                | ArchiveRefusal::OverlappingEntries { .. }
+                | ArchiveRefusal::EntryRunsIntoDirectory { .. } => refuse(
+                    words::UNSAFE_ARCHIVE,
+                    "the archive names an entry twice or its entries overlap",
+                ),
+                ArchiveRefusal::WrongMagic { .. }
+                | ArchiveRefusal::PastBound { .. }
+                | ArchiveRefusal::Unreadable { .. } => refuse(
+                    words::EXPORT_UNREADABLE,
+                    "the archive's list of entries does not read",
+                ),
+            }
+        })?;
+    if checked.skipped().iter().any(|skipped| {
+        matches!(
+            skipped.reason,
+            SkipReason::SymbolicLink | SkipReason::SpecialFile
+        )
+    }) {
+        return refuse(
+            words::UNSAFE_ARCHIVE,
+            "the archive holds a link, a device, a pipe or a socket: nothing of it is read",
+        );
     }
     Ok(checked)
 }
 
 /// The items of one upload, read as `format`.
-pub(crate) fn gather(format: Format, bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gathered, Refusal> {
+pub(crate) fn gather(
+    format: Format,
+    bytes: &[u8],
+    stem: Option<&str>,
+    bounds: &Bounds,
+) -> Result<Gathered, Refusal> {
     let gathered = match format {
         Format::TextFolder => text_folder(bytes, bounds)?,
-        Format::Pdf => return refuse(words::PDF_NOT_CARRIED, "this build carries no reader of a PDF"),
-        Format::Transcript => transcript(text_of(bytes, bounds.note_bytes)?, stem.unwrap_or("transcript"), bounds)?,
-        Format::OpenaiConversation => normalized(&ProviderSource(ProviderWire::Openai), bytes, stem, bounds)?,
-        Format::AnthropicConversation => normalized(&ProviderSource(ProviderWire::Anthropic), bytes, stem, bounds)?,
-        Format::GeminiConversation => normalized(&ProviderSource(ProviderWire::Gemini), bytes, stem, bounds)?,
+        Format::Pdf => {
+            return refuse(
+                words::PDF_NOT_CARRIED,
+                "this build carries no reader of a PDF",
+            );
+        }
+        Format::Transcript => transcript(
+            text_of(bytes, bounds.note_bytes)?,
+            stem.unwrap_or("transcript"),
+            bounds,
+        )?,
+        Format::OpenaiConversation => {
+            normalized(&ProviderSource(ProviderWire::Openai), bytes, stem, bounds)?
+        }
+        Format::AnthropicConversation => normalized(
+            &ProviderSource(ProviderWire::Anthropic),
+            bytes,
+            stem,
+            bounds,
+        )?,
+        Format::GeminiConversation => {
+            normalized(&ProviderSource(ProviderWire::Gemini), bytes, stem, bounds)?
+        }
         Format::JsonlTranscript => normalized(&JsonlTranscriptSource, bytes, stem, bounds)?,
         Format::MeetingTranscript => normalized(&MeetingTranscriptSource, bytes, stem, bounds)?,
         Format::DocsExport => docs_export(bytes, bounds)?,
         Format::SlackExport => slack_export(bytes, stem, bounds)?,
         Format::AntigravityLog => antigravity(bytes, stem, bounds)?,
-        Format::ChatgptExport | Format::ClaudeExport | Format::ClaudeCodeLog | Format::CodexRollout | Format::HookTranscript => history(format, bytes, stem, bounds)?,
+        Format::ChatgptExport
+        | Format::ClaudeExport
+        | Format::ClaudeCodeLog
+        | Format::CodexRollout
+        | Format::HookTranscript => history(format, bytes, stem, bounds)?,
     };
     if gathered.items.len() + gathered.left_out.len() > ITEMS_CEILING {
-        return refuse(words::OVER_CEILING, format!("one export holds at most {ITEMS_CEILING} items (the ceiling of one run)"));
+        return refuse(
+            words::OVER_CEILING,
+            format!("one export holds at most {ITEMS_CEILING} items (the ceiling of one run)"),
+        );
     }
     Ok(gathered)
 }
 
 fn text_of(bytes: &[u8], max: usize) -> Result<&str, Refusal> {
     if bytes.len() > max {
-        return refuse(words::EXPORT_UNREADABLE, format!("the file has {} bytes; its bound in {} is {max}", bytes.len(), keys::PARSE_BOUNDS));
+        return refuse(
+            words::EXPORT_UNREADABLE,
+            format!(
+                "the file has {} bytes; its bound in {} is {max}",
+                bytes.len(),
+                keys::PARSE_BOUNDS
+            ),
+        );
     }
-    std::str::from_utf8(bytes).or_else(|_| refuse(words::EXPORT_UNREADABLE, "the file is not UTF-8 text"))
+    std::str::from_utf8(bytes)
+        .or_else(|_| refuse(words::EXPORT_UNREADABLE, "the file is not UTF-8 text"))
 }
 
 /// One entry read under the bound in force, and never past what the ceiling on the sum (`decoded` so far) leaves: with
@@ -190,13 +280,24 @@ pub(crate) fn entry_of(
 /// with its reason.
 fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
     let mut archive = checked(bytes, bounds.archive_entries)?;
-    let mut gathered = Gathered { complete: true, ..Gathered::default() };
+    let mut gathered = Gathered {
+        complete: true,
+        ..Gathered::default()
+    };
     let mut ordinal = 0u32;
     for skipped in archive.skipped() {
-        gathered.left_out.push((skipped.name.clone(), ordinal, LeftOutWhy::SkippedByArchiveCheck));
+        gathered.left_out.push((
+            skipped.name.clone(),
+            ordinal,
+            LeftOutWhy::SkippedByArchiveCheck,
+        ));
         ordinal += 1;
     }
-    let entries: Vec<_> = archive.entries().iter().map(|entry| (entry.path.clone(), entry.directory)).collect();
+    let entries: Vec<_> = archive
+        .entries()
+        .iter()
+        .map(|entry| (entry.path.clone(), entry.directory))
+        .collect();
     let mut decoded = 0u64;
     for (at, (path, directory)) in entries.into_iter().enumerate() {
         if directory {
@@ -204,11 +305,20 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
         }
         let own_id = path.to_string_lossy().into_owned();
         if path.components().count() > PATH_DEPTH_CEILING || own_id.len() > PATH_BYTES_CEILING {
-            return refuse(words::OVER_CEILING, format!("a path in an archive nests at most {PATH_DEPTH_CEILING} folders and has at most {PATH_BYTES_CEILING} bytes"));
+            return refuse(
+                words::OVER_CEILING,
+                format!(
+                    "a path in an archive nests at most {PATH_DEPTH_CEILING} folders and has at most {PATH_BYTES_CEILING} bytes"
+                ),
+            );
         }
         let this = ordinal;
         ordinal += 1;
-        let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if !["txt", "md", "markdown"].contains(&extension.as_str()) {
             gathered.left_out.push((own_id, this, LeftOutWhy::NotRead));
             continue;
@@ -222,21 +332,44 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
         )? {
             Ok(read) => read,
             Err(ArchiveRefusal::PastBound { .. }) => {
-                gathered.left_out.push((own_id, this, LeftOutWhy::PastBound));
+                gathered
+                    .left_out
+                    .push((own_id, this, LeftOutWhy::PastBound));
                 continue;
             }
             Err(_) => {
-                gathered.left_out.push((own_id, this, LeftOutWhy::Unreadable));
+                gathered
+                    .left_out
+                    .push((own_id, this, LeftOutWhy::Unreadable));
                 continue;
             }
         };
         match String::from_utf8(read) {
-            Err(_) => gathered.left_out.push((own_id, this, LeftOutWhy::Unreadable)),
-            Ok(text) if text.trim().is_empty() => gathered.left_out.push((own_id, this, LeftOutWhy::Empty)),
+            Err(_) => gathered
+                .left_out
+                .push((own_id, this, LeftOutWhy::Unreadable)),
+            Ok(text) if text.trim().is_empty() => {
+                gathered.left_out.push((own_id, this, LeftOutWhy::Empty))
+            }
             Ok(text) => {
-                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("document");
-                let title = cut(&note_title(&text).unwrap_or_else(|| stem.to_owned()), bounds.title_bytes);
-                gathered.items.push(Given { own_id, ordinal: this, title, original: text.clone().into_bytes(), text, of_turns: false, listed: None, models: Vec::new() });
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("document");
+                let title = cut(
+                    &note_title(&text).unwrap_or_else(|| stem.to_owned()),
+                    bounds.title_bytes,
+                );
+                gathered.items.push(Given {
+                    own_id,
+                    ordinal: this,
+                    title,
+                    original: text.clone().into_bytes(),
+                    text,
+                    of_turns: false,
+                    listed: None,
+                    models: Vec::new(),
+                });
             }
         }
     }
@@ -267,8 +400,16 @@ pub(crate) fn entries_read(gathered: &Gathered) -> Option<BTreeSet<&str>> {
     }
     // A shared entry (a Slack export's `users.json`, a list) that an item NOT given was read from too stays in the
     // kept file, so the file reads again and gives that item.
-    let given: BTreeSet<&str> = gathered.items.iter().map(|given| given.own_id.as_str()).collect();
-    for (_, entries) in gathered.read_from.iter().filter(|(item, _)| !given.contains(item.as_str())) {
+    let given: BTreeSet<&str> = gathered
+        .items
+        .iter()
+        .map(|given| given.own_id.as_str())
+        .collect();
+    for (_, entries) in gathered
+        .read_from
+        .iter()
+        .filter(|(item, _)| !given.contains(item.as_str()))
+    {
         for entry in entries {
             read.remove(entry.as_str());
         }
@@ -279,13 +420,23 @@ pub(crate) fn entries_read(gathered: &Gathered) -> Option<BTreeSet<&str>> {
 /// Way (1): a zip of the upload's entries that no given item came from, copied as they are stored (nothing is
 /// inflated). No landed document's words are in it, so an erase of one reaches none of it.
 pub(crate) fn left_out_archive(bytes: &[u8], given: &BTreeSet<&str>) -> Result<Vec<u8>, Refusal> {
-    let unreadable = |_| Refusal::new(words::EXPORT_UNREADABLE, "the archive does not read again to keep its left-out entries");
+    let unreadable = |_| {
+        Refusal::new(
+            words::EXPORT_UNREADABLE,
+            "the archive does not read again to keep its left-out entries",
+        )
+    };
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(unreadable)?;
     let mut kept = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for at in 0..archive.len() {
         let entry = archive.by_index_raw(at).map_err(unreadable)?;
-        let named = entry.enclosed_name().map(|path| path.to_string_lossy().into_owned());
-        if entry.is_dir() || given.contains(entry.name()) || named.is_some_and(|name| given.contains(name.as_str())) {
+        let named = entry
+            .enclosed_name()
+            .map(|path| path.to_string_lossy().into_owned());
+        if entry.is_dir()
+            || given.contains(entry.name())
+            || named.is_some_and(|name| given.contains(name.as_str()))
+        {
             continue;
         }
         kept.raw_copy_file(entry).map_err(unreadable)?;
@@ -297,7 +448,12 @@ pub(crate) fn left_out_archive(bytes: &[u8], given: &BTreeSet<&str>) -> Result<V
 fn note_title(text: &str) -> Option<String> {
     let (yaml, body) = split_frontmatter(text);
     let from_front = yaml.and_then(frontmatter).and_then(|front| front.title);
-    from_front.or_else(|| body.lines().find_map(|line| line.strip_prefix("# ").map(|title| title.trim().to_owned()))).filter(|title| !title.is_empty())
+    from_front
+        .or_else(|| {
+            body.lines()
+                .find_map(|line| line.strip_prefix("# ").map(|title| title.trim().to_owned()))
+        })
+        .filter(|title| !title.is_empty())
 }
 
 /// A history: one document of turns for each thread of each conversation, keyed by the source's id of the thread.
@@ -305,22 +461,50 @@ fn note_title(text: &str) -> Option<String> {
 // CHOICE[tools-not-landed]: tool calls and results of an imported history are counted by the decoder, not landed.
 // NAMES[talk]: a thread would be posted through `talk`'s verb with the stated speaker and time; `talk` has no names
 // yet, so a thread is one `import.document` whose original bytes are its turns.
-fn history(format: Format, bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gathered, Refusal> {
-    let unreadable = |_| Refusal::new(words::EXPORT_UNREADABLE, format!("the upload does not read as {format:?}"));
+fn history(
+    format: Format,
+    bytes: &[u8],
+    stem: Option<&str>,
+    bounds: &Bounds,
+) -> Result<Gathered, Refusal> {
+    let unreadable = |_| {
+        Refusal::new(
+            words::EXPORT_UNREADABLE,
+            format!("the upload does not read as {format:?}"),
+        )
+    };
     let file = || match stem {
         Some(stem) if !stem.is_empty() && stem.len() <= PATH_BYTES_CEILING => {
             Ok(crate::session::history_file_of(stem, None))
         }
-        _ => refuse(words::EXPORT_UNREADABLE, format!("a {format:?} names its file (`file_stem`): the ids of its messages are told apart by it")),
+        _ => refuse(
+            words::EXPORT_UNREADABLE,
+            format!(
+                "a {format:?} names its file (`file_stem`): the ids of its messages are told apart by it"
+            ),
+        ),
     };
-    let max = if format == Format::HookTranscript { bounds.hook_log_bytes } else { usize::MAX };
+    let max = if format == Format::HookTranscript {
+        bounds.hook_log_bytes
+    } else {
+        usize::MAX
+    };
     let text = text_of(bytes, max)?;
     let conversations: Vec<HistoryConversation> = match format {
-        Format::ChatgptExport => history::decode_chatgpt_export(text, bounds.record_bytes).map_err(unreadable)?,
-        Format::ClaudeExport => history::decode_claude_export(text, bounds.record_bytes).map_err(unreadable)?,
-        Format::ClaudeCodeLog => history::decode_claude_code_log(text, &file()?, bounds.record_bytes),
+        Format::ChatgptExport => {
+            history::decode_chatgpt_export(text, bounds.record_bytes).map_err(unreadable)?
+        }
+        Format::ClaudeExport => {
+            history::decode_claude_export(text, bounds.record_bytes).map_err(unreadable)?
+        }
+        Format::ClaudeCodeLog => {
+            history::decode_claude_code_log(text, &file()?, bounds.record_bytes)
+        }
         Format::CodexRollout => history::decode_codex_rollout(text, &file()?, bounds.record_bytes),
-        Format::HookTranscript => history::decode_hook_transcript(text, &file()?, bounds.record_bytes).map_err(unreadable)?,
+        Format::HookTranscript => {
+            history::decode_hook_transcript(text, &file()?, bounds.record_bytes)
+                .map_err(unreadable)?
+        }
         _ => Vec::new(),
     };
     Ok(threads(conversations, bounds, &BTreeMap::new()))
@@ -328,38 +512,83 @@ fn history(format: Format, bytes: &[u8], stem: Option<&str>, bounds: &Bounds) ->
 
 /// One document of turns for each conversation, earliest first. The speaker is as the source states it: who the
 /// source says spoke on the user side (by the name `named` gives that speaker, when it gives one), else the role.
-fn threads(mut conversations: Vec<HistoryConversation>, bounds: &Bounds, named: &BTreeMap<String, String>) -> Gathered {
+fn threads(
+    mut conversations: Vec<HistoryConversation>,
+    bounds: &Bounds,
+    named: &BTreeMap<String, String>,
+) -> Gathered {
     history::earliest_first(&mut conversations);
     let turn_of = |message: &history::HistoryMessage| {
         let role = match message.role {
             HistoryRole::User => "user",
             HistoryRole::Assistant => "assistant",
         };
-        let speaker = message.said_by.as_ref().map_or_else(|| role.to_owned(), |said_by| named.get(said_by).unwrap_or(said_by).clone());
-        Turn { speaker, at_ms: message.at_ms.and_then(|at| i64::try_from(at).ok()), text: message.text.clone(), model: message.model.clone(), segment: String::new() }
+        let speaker = message.said_by.as_ref().map_or_else(
+            || role.to_owned(),
+            |said_by| named.get(said_by).unwrap_or(said_by).clone(),
+        );
+        Turn {
+            speaker,
+            at_ms: message.at_ms.and_then(|at| i64::try_from(at).ok()),
+            text: message.text.clone(),
+            model: message.model.clone(),
+            segment: String::new(),
+        }
     };
-    let mut gathered = Gathered { complete: true, ..Gathered::default() };
+    let mut gathered = Gathered {
+        complete: true,
+        ..Gathered::default()
+    };
     for (ordinal, conversation) in conversations.into_iter().enumerate() {
         let ordinal = ordinal as u32;
         let skips = &conversation.skipped;
         gathered.not_landed.tool_calls += skips.tool_calls;
         gathered.not_landed.tool_results += skips.tool_results;
-        gathered.not_landed.other += skips.thinking + skips.system + skips.injected + skips.attachments + skips.empty + skips.duplicates + skips.other + skips.unreadable;
+        gathered.not_landed.other += skips.thinking
+            + skips.system
+            + skips.injected
+            + skips.attachments
+            + skips.empty
+            + skips.duplicates
+            + skips.other
+            + skips.unreadable;
         let turns: Vec<Turn> = conversation.messages.iter().map(turn_of).collect();
         if turns.is_empty() {
-            gathered.left_out.push((conversation.native_id, ordinal, LeftOutWhy::Empty));
+            gathered
+                .left_out
+                .push((conversation.native_id, ordinal, LeftOutWhy::Empty));
             continue;
         }
-        let title = cut(conversation.title.as_deref().unwrap_or("conversation"), bounds.title_bytes);
-        let found: Vec<(u32, String)> = conversation.messages.iter().enumerate().flat_map(|(turn, message)| message.tools.iter().map(move |tool| (turn as u32, cut(tool, bounds.title_bytes)))).take(FOUND_CALLS_CEILING).collect();
+        let title = cut(
+            conversation.title.as_deref().unwrap_or("conversation"),
+            bounds.title_bytes,
+        );
+        let found: Vec<(u32, String)> = conversation
+            .messages
+            .iter()
+            .enumerate()
+            .flat_map(|(turn, message)| {
+                message
+                    .tools
+                    .iter()
+                    .map(move |tool| (turn as u32, cut(tool, bounds.title_bytes)))
+            })
+            .take(FOUND_CALLS_CEILING)
+            .collect();
         if !found.is_empty() {
-            gathered.found_calls.insert(conversation.native_id.clone(), found);
+            gathered
+                .found_calls
+                .insert(conversation.native_id.clone(), found);
         }
         // The source's own sharing of the conversation (a channel's members, a direct message's two people).
         if conversation.sharing.is_some() {
-            gathered.names_readers.insert(conversation.native_id.clone());
+            gathered
+                .names_readers
+                .insert(conversation.native_id.clone());
         }
-        gathered.items.push(given_turns(conversation.native_id, ordinal, title, &turns));
+        gathered
+            .items
+            .push(given_turns(conversation.native_id, ordinal, title, &turns));
     }
     gathered
 }
@@ -370,9 +599,18 @@ fn threads(mut conversations: Vec<HistoryConversation>, bounds: &Bounds, named: 
 /// with it (`Gathered::names_readers`): the run decides by them (old `ingest/history/sharing.rs`: a shared
 /// conversation reads to the people the source shared it with and to the importer, to nobody else).
 fn slack_export(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gathered, Refusal> {
-    let unreadable = || Refusal::new(words::EXPORT_UNREADABLE, "the upload does not read as a Slack export");
+    let unreadable = || {
+        Refusal::new(
+            words::EXPORT_UNREADABLE,
+            "the upload does not read as a Slack export",
+        )
+    };
     let mut archive = checked(bytes, bounds.archive_entries)?;
-    let entries: Vec<_> = archive.entries().iter().map(|entry| (entry.path.clone(), entry.directory)).collect();
+    let entries: Vec<_> = archive
+        .entries()
+        .iter()
+        .map(|entry| (entry.path.clone(), entry.directory))
+        .collect();
     let (mut files, mut decoded, mut unread) = (Vec::new(), 0u64, 0u32);
     for (at, (path, directory)) in entries.into_iter().enumerate() {
         if directory || path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -400,8 +638,19 @@ fn slack_export(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gat
         };
         files.push(SlackExportFile { path: name, text });
     }
-    let workspace = slack::decode(&SlackExport { workspace: stem.unwrap_or("workspace").to_owned(), files }, bounds.record_bytes).map_err(|_| unreadable())?;
-    let named = workspace.members.iter().map(|member| (slack::said_by(&member.id), member.name.clone())).collect();
+    let workspace = slack::decode(
+        &SlackExport {
+            workspace: stem.unwrap_or("workspace").to_owned(),
+            files,
+        },
+        bounds.record_bytes,
+    )
+    .map_err(|_| unreadable())?;
+    let named = workspace
+        .members
+        .iter()
+        .map(|member| (slack::said_by(&member.id), member.name.clone()))
+        .collect();
     let mut gathered = threads(workspace.conversations, bounds, &named);
     // An item's own id is its conversation's id.
     (gathered.read_from, gathered.woven) = (workspace.read_from, workspace.woven);
@@ -412,48 +661,104 @@ fn slack_export(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gat
 
 /// A dropped transcript: one document of turns, or a plain document when no line holds a turn.
 fn transcript(text: &str, own_id: &str, bounds: &Bounds) -> Result<Gathered, Refusal> {
-    let parsed = parse_file_drop_transcript(text).or_else(|_| refuse(words::EXPORT_UNREADABLE, "the transcript has no words"))?;
+    let parsed = parse_file_drop_transcript(text)
+        .or_else(|_| refuse(words::EXPORT_UNREADABLE, "the transcript has no words"))?;
     let title = cut(own_id, bounds.title_bytes);
     let given = match parsed {
         TranscriptParse::Turns(parsed) => {
             let turn = |turn: &ParsedTranscriptTurn| Turn {
-                speaker: turn.speaker_label.clone().unwrap_or_else(|| history::UNKNOWN_SPEAKER.to_owned()),
+                speaker: turn
+                    .speaker_label
+                    .clone()
+                    .unwrap_or_else(|| history::UNKNOWN_SPEAKER.to_owned()),
                 at_ms: turn.claimed_start_ms.and_then(|at| i64::try_from(at).ok()),
                 text: turn.text.clone(),
                 model: None,
                 segment: String::new(),
             };
-            given_turns(own_id.to_owned(), 0, title, &parsed.turns.iter().map(turn).collect::<Vec<_>>())
+            given_turns(
+                own_id.to_owned(),
+                0,
+                title,
+                &parsed.turns.iter().map(turn).collect::<Vec<_>>(),
+            )
         }
-        TranscriptParse::NoteFallback { text } => Given { own_id: own_id.to_owned(), ordinal: 0, title, original: text.clone().into_bytes(), text, of_turns: false, listed: None, models: Vec::new() },
+        TranscriptParse::NoteFallback { text } => Given {
+            own_id: own_id.to_owned(),
+            ordinal: 0,
+            title,
+            original: text.clone().into_bytes(),
+            text,
+            of_turns: false,
+            listed: None,
+            models: Vec::new(),
+        },
     };
-    Ok(Gathered { items: vec![given], complete: true, ..Gathered::default() })
+    Ok(Gathered {
+        items: vec![given],
+        complete: true,
+        ..Gathered::default()
+    })
 }
 
 /// A source the normalisers read (a provider's conversation, a transcript): one document of turns for each thread,
 /// keyed by the thread's id (the file's stem for records that name no thread); a note when it holds no turn.
-fn normalized(source: &dyn IngestSource, bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gathered, Refusal> {
-    let batch = source.normalize(text_of(bytes, bounds.record_bytes)?).or_else(|_| refuse(words::EXPORT_UNREADABLE, "the upload does not read as its format"))?;
+fn normalized(
+    source: &dyn IngestSource,
+    bytes: &[u8],
+    stem: Option<&str>,
+    bounds: &Bounds,
+) -> Result<Gathered, Refusal> {
+    let batch = source
+        .normalize(text_of(bytes, bounds.record_bytes)?)
+        .or_else(|_| {
+            refuse(
+                words::EXPORT_UNREADABLE,
+                "the upload does not read as its format",
+            )
+        })?;
     let whole = stem.unwrap_or("conversation");
     // The threads in the order the records first name them; each thread's place is looked up, not searched for.
     let mut threads: Vec<(String, Vec<Turn>)> = Vec::new();
     let mut place_of: BTreeMap<String, usize> = BTreeMap::new();
     for record in batch.records {
         let thread = record.thread_id.unwrap_or_else(|| whole.to_owned());
-        let turn = Turn { speaker: record.speaker.unwrap_or_else(|| history::UNKNOWN_SPEAKER.to_owned()), at_ms: record.occurred_at.and_then(|at| i64::try_from(at).ok()), text: record.text, model: None, segment: String::new() };
+        let turn = Turn {
+            speaker: record
+                .speaker
+                .unwrap_or_else(|| history::UNKNOWN_SPEAKER.to_owned()),
+            at_ms: record.occurred_at.and_then(|at| i64::try_from(at).ok()),
+            text: record.text,
+            model: None,
+            segment: String::new(),
+        };
         let at = *place_of.entry(thread.clone()).or_insert_with(|| {
             threads.push((thread, Vec::new()));
             threads.len() - 1
         });
         threads[at].1.push(turn);
     }
-    let mut gathered = Gathered { complete: true, ..Gathered::default() };
+    let mut gathered = Gathered {
+        complete: true,
+        ..Gathered::default()
+    };
     for (ordinal, (thread, turns)) in threads.into_iter().enumerate() {
         let title = cut(&thread, bounds.title_bytes);
-        gathered.items.push(given_turns(thread, ordinal as u32, title, &turns));
+        gathered
+            .items
+            .push(given_turns(thread, ordinal as u32, title, &turns));
     }
     if let Some(note) = batch.note_fallback.filter(|_| gathered.items.is_empty()) {
-        gathered.items.push(Given { own_id: note.source_record_id, ordinal: 0, title: cut(&note.title, bounds.title_bytes), original: note.text.clone().into_bytes(), text: note.text, of_turns: false, listed: None, models: Vec::new() });
+        gathered.items.push(Given {
+            own_id: note.source_record_id,
+            ordinal: 0,
+            title: cut(&note.title, bounds.title_bytes),
+            original: note.text.clone().into_bytes(),
+            text: note.text,
+            of_turns: false,
+            listed: None,
+            models: Vec::new(),
+        });
     }
     Ok(gathered)
 }
@@ -462,16 +767,36 @@ fn normalized(source: &dyn IngestSource, bytes: &[u8], stem: Option<&str>, bound
 /// id held twice is refused whole (the old read's rule). What its registry says is not read: it stays evidence in
 /// the export, never an instruction.
 fn docs_export(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
-    let unreadable = || Refusal::new(words::EXPORT_UNREADABLE, "the upload does not read as a documents export");
-    let export: DocsExport = serde_json::from_str(text_of(bytes, bounds.record_bytes)?).map_err(|_| unreadable())?;
+    let unreadable = || {
+        Refusal::new(
+            words::EXPORT_UNREADABLE,
+            "the upload does not read as a documents export",
+        )
+    };
+    let export: DocsExport =
+        serde_json::from_str(text_of(bytes, bounds.record_bytes)?).map_err(|_| unreadable())?;
     export.validate().map_err(|_| unreadable())?;
-    let mut gathered = Gathered { complete: true, ..Gathered::default() };
+    let mut gathered = Gathered {
+        complete: true,
+        ..Gathered::default()
+    };
     for (ordinal, page) in export.pages.into_iter().enumerate() {
         let ordinal = ordinal as u32;
         if page.text.len() > bounds.note_bytes {
-            gathered.left_out.push((page.page_id, ordinal, LeftOutWhy::PastBound));
+            gathered
+                .left_out
+                .push((page.page_id, ordinal, LeftOutWhy::PastBound));
         } else {
-            gathered.items.push(Given { own_id: page.page_id, ordinal, title: cut(&page.path, bounds.title_bytes), original: page.text.clone().into_bytes(), text: page.text, of_turns: false, listed: None, models: Vec::new() });
+            gathered.items.push(Given {
+                own_id: page.page_id,
+                ordinal,
+                title: cut(&page.path, bounds.title_bytes),
+                original: page.text.clone().into_bytes(),
+                text: page.text,
+                of_turns: false,
+                listed: None,
+                models: Vec::new(),
+            });
         }
     }
     Ok(gathered)

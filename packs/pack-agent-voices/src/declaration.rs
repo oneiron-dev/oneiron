@@ -4,12 +4,12 @@ use crate::forms::names as form;
 use crate::{PACK, effects, intake, keys, kinds, port, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::grant::{owner_open_key, roles};
+use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Restore, Sync, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, FileDecl, MoneyOut, PayerLine, PortDecl, PortOperation,
-    Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words,
+    ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, MoneyOut, PayerLine, PortDecl,
+    PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words,
 };
 
 /// The version of this pack's declaration.
@@ -92,6 +92,10 @@ pub fn declaration() -> Declaration {
     d.grant_asked.powers = [verbs::TARGET_TOLD].into_iter().collect();
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![
+        ActPowerDecl::shut(verbs::REF_REMOVE, Loss::DataWithNoCopy),
+        ActPowerDecl::shut(verbs::TARGET_DROP, Loss::DataWithNoCopy),
+    ];
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.words = Words {
         purposes: vec![
@@ -215,24 +219,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     .sync(Sync::Vault)
     .restore(Restore::Live)
     .risky();
-    let opening = |verb: Name| {
-        let key = owner_open_key(verb.as_str()).expect("a voice verb has an opening key");
-        KeyDecl::new(
-            key,
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .at(&[PlaceKind::Vault])
-        .risky()
-    };
-    vec![
-        intake,
-        fallback,
-        rights,
-        opening(verbs::REF_REMOVE),
-        opening(verbs::TARGET_DROP),
-    ]
+    vec![intake, fallback, rights]
 }
 
 fn role_presets() -> Vec<RolePreset> {

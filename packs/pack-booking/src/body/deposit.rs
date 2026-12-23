@@ -140,13 +140,13 @@ impl FillerRow {
     /// Select the proposed filler without writing it or calling the payment port.
     /// The verb must pass the money interlock before requesting a selection.
     pub fn select(view: &dyn View, core: &dyn CoreCalls, args: &Filler) -> Result<Self, Refusal> {
-        let human = core
+        let person = core
             .memory()
             .writer()
-            .is_some_and(|w| w.class == WriterClass::Human);
-        if !human || core.called_by_a_body() || !core.owner_access().is_open() {
+            .is_some_and(|w| matches!(w.class, WriterClass::Human | WriterClass::Agent));
+        if !person || core.called_by_a_body() || !core.grant_basis().is_granted() {
             return Err(not_paid(
-                "naming the pack that moves a deposit's money requires a human with Owner access",
+                "naming the pack that moves a deposit's money requires a direct call with filler authority",
             ));
         }
         // Another pack knows none of the payments the first one holds: the filler does not change while a deposit

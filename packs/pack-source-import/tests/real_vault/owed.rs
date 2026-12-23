@@ -57,8 +57,20 @@ fn a_second_member_who_holds_the_run_and_the_handing_in_cannot_run_another_impor
     vault.never_ask_for_reversible_work();
     let other = zip_of(&[("dunlin.txt", b"a dunlin on the mud")], &[]);
     let handed: Uploaded = decode(&done(vault.call_signed(&member.key, verbs::UPLOAD_PUT, &pack_source_import::forms::UploadPut { bytes: other }, home()), &verbs::UPLOAD_PUT).0);
+    // Turn off the shipped `import.power.run` role default for `member` so the member holds only ordinary `import.run`.
+    vault.set_role_power(
+        &verbs::RUN,
+        core_pack_api::decls::grant::roles::MEMBER,
+        core_grant::Reach::Vault,
+        false,
+    );
     let run_of_the_member = |vault: &mut proofs_host::Vault, source| vault.call_signed(&member.key, verbs::RUN, &Run { source, upload: Some(handed.upload), file_stem: None, lose_unlanded: false }, home());
-    assert_eq!(refused(run_of_the_member(&mut vault, source)).word, words::NOT_THE_IMPORTERS, "the Owner's source is not the member's to run");
+    let core_gate::CallAnswer::Held { held, .. } = run_of_the_member(&mut vault, source) else {
+        panic!("the Owner's source requires import.power.run once turned off on member");
+    };
+    let snap = vault.host().gate().store.snapshot();
+    let (hrow, _) = core_gate::call::read_held(&snap, &held).unwrap();
+    vault.deny_power_ask(hrow.ask);
     assert!(document(&mut vault, old).text.contains("sandpiper"), "the Owner's document still stands: nothing was retracted");
     assert_eq!(stored_documents(&mut vault), ["Godwit ledger"], "and nothing of the member's file landed");
     let ReadAnswer::Batches(batches) = read(&mut vault, Read::Batches { source: None }) else { panic!("batches") };

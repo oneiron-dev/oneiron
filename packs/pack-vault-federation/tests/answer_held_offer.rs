@@ -32,7 +32,7 @@ use core_pack_api::rows::store::RowKey;
 use core_vault::log::log_place;
 use pack_vault_federation::forms::{Offer, OfferArgs, OfferOrigin, OfferState, ReadAnswer};
 use pack_vault_federation::{FedBody, body, declaration, kinds, verbs, words};
-use proofs_host::{Build, LetIn, Vault, decode, done, refused, setting_key_power};
+use proofs_host::{Build, LetIn, Vault, decode, done, refused};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -154,19 +154,26 @@ fn setup_vault_and_agent() -> (Vault, LetIn, Place, Place) {
 fn answer_held_offer() {
     let (mut v, agent, orchard, meadow) = setup_vault_and_agent();
     let owner = v.owner_person();
-    let offer_key = owner_open_key(verbs::OFFER_MAKE.as_str()).expect("fed.offer.make key");
-    let offer_power = setting_key_power(&offer_key).expect("setting.key power");
+    let offer_power =
+        core_pack_api::act_power_name(verbs::OFFER_MAKE.as_str()).expect("fed.power.offer.make");
 
-    // Pre-check: direct call by the agent lacks the missing privilege and lands no offer.
+    // Pre-check: direct call by the agent lacks `fed.power.offer.make`, enters Check-in directly
+    // (lands no offer), and denying it clears the slot cleanly.
     let pre_terms = terms(orchard, "direct-before-ask");
-    let pre_ref = refused(v.call(
+    let CallAnswer::Held { held: pre_held, .. } = v.call(
         Some(agent.key),
         verbs::OFFER_MAKE,
         frame(&OfferArgs { terms: pre_terms }),
         orchard,
-    ));
-    assert_eq!(pre_ref.word, words::OWNER_ONLY);
+    ) else {
+        panic!("direct fed.offer.make without power must enter Check-in directly");
+    };
     assert!(read_offers(&mut v).offers.is_empty());
+    let snap = v.host().gate().store.snapshot();
+    let (pre_row, _) = core_gate::call::read_held(&snap, &pre_held).unwrap();
+    v.deny_power_ask(pre_row.ask);
+    v.tick_after(86_400_001);
+    v.ticks(4);
 
     // -------------------------------------------------------------------------
     // MUST PROVE 1: Attached fed.offer.make -> ordinary ask list shows one risky
@@ -295,15 +302,32 @@ fn answer_held_offer() {
             .all(|(k, _)| k.table != TABLE_MODE_ROW),
         "ApproveOnce must write no standing mode row"
     );
-    let direct_after_once = refused(v.call(
+    let direct_after_once = v.call(
         Some(agent.key),
         verbs::OFFER_MAKE,
         frame(&OfferArgs {
             terms: terms(orchard, "after-once-blocked"),
         }),
         orchard,
-    ));
-    assert_eq!(direct_after_once.word, words::OWNER_ONLY);
+    );
+    let CallAnswer::Held { held: h_once, .. } = direct_after_once else {
+        panic!("direct offer without act power must enter Check-in: {direct_after_once:?}");
+    };
+    let ask_after_once = v
+        .open_asks()
+        .into_iter()
+        .find(|a| a.opening.as_ref().is_some_and(|p| p.key == offer_power))
+        .expect("missing-power ask after once");
+    assert_eq!(
+        core_gate::call::read_held(&v.host().gate().store.snapshot(), &h_once)
+            .unwrap()
+            .0
+            .ask,
+        ask_after_once.ask
+    );
+    v.deny_power_ask(ask_after_once.ask);
+    v.tick_after(86_400_001);
+    v.ticks(4);
 
     // -------------------------------------------------------------------------
     // MUST PROVE 2: Fresh offer -> accept always -> inspect the single Grant to
@@ -381,9 +405,14 @@ fn answer_held_offer() {
         format!("Person({owner:?})")
     );
     let grant_id = personal_grant.id;
-    assert_eq!(shown_always.openings.len(), 1);
-    assert_eq!(shown_always.openings[0].grant, grant_id);
-    assert_eq!(shown_always.openings[0].key, offer_key);
+    assert!(
+        shown_always.openings.is_empty(),
+        "retired grant.show opening enumeration stays empty while Grant history keeps live ids"
+    );
+    assert!(
+        shown_always.grants.iter().any(|(g, _)| g.id == grant_id),
+        "live Grant id stands in grant.show"
+    );
     assert!(
         stored_rows_live(&mut v)
             .iter()
@@ -430,31 +459,51 @@ fn answer_held_offer() {
     );
 
     // Reach scoping: a different project (`meadow`) is NOT opened by the `orchard` Grant.
-    let meadow_ref = refused(v.call(
+    let meadow_ans = v.call(
         Some(agent.key),
         verbs::OFFER_MAKE,
         frame(&OfferArgs {
             terms: terms(meadow, "meadow-out-of-reach"),
         }),
         meadow,
-    ));
-    assert_eq!(meadow_ref.word, words::OWNER_ONLY);
+    );
+    let CallAnswer::Held { .. } = meadow_ans else {
+        panic!("out-of-reach meadow offer must enter Check-in: {meadow_ans:?}");
+    };
+    let meadow_ask = v
+        .open_asks()
+        .into_iter()
+        .find(|a| a.opening.as_ref().is_some_and(|p| p.key == offer_power))
+        .expect("meadow missing-power ask");
+    v.deny_power_ask(meadow_ask.ask);
+    v.tick_after(86_400_001);
+    v.ticks(4);
 
-    // Take the Grant back in ONE act -> further direct offers are refused again.
+    // Take the Grant back in ONE act -> further direct offers enter Check-in again.
     let take_back_ans = v.owner_answer(TAKE_BACK, &grant_id, log_place());
     let (_, tb_receipt) = done(take_back_ans, &TAKE_BACK);
     assert_eq!(tb_receipt.end, ReceiptEnd::Applied);
     let shown_after_tb: Shown = v.owner(SHOW, &(), log_place());
     assert!(shown_after_tb.openings.is_empty());
-    let after_tb_ref = refused(v.call(
+    let after_tb_ans = v.call(
         Some(agent.key),
         verbs::OFFER_MAKE,
         frame(&OfferArgs {
             terms: terms(orchard, "after-take-back"),
         }),
         orchard,
-    ));
-    assert_eq!(after_tb_ref.word, words::OWNER_ONLY);
+    );
+    let CallAnswer::Held { .. } = after_tb_ans else {
+        panic!("revoked orchard offer must enter Check-in: {after_tb_ans:?}");
+    };
+    let after_tb_ask = v
+        .open_asks()
+        .into_iter()
+        .find(|a| a.opening.as_ref().is_some_and(|p| p.key == offer_power))
+        .expect("after take_back missing-power ask");
+    v.deny_power_ask(after_tb_ask.ask);
+    v.tick_after(86_400_001);
+    v.ticks(4);
     assert_eq!(read_offers(&mut v).offers.len(), 3);
 
     // -------------------------------------------------------------------------

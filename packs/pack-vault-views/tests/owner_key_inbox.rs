@@ -110,7 +110,7 @@ fn owner_key_inbox() {
     let (agent, expected) = kept.get().unwrap();
 
     // The opening is given to both: a reader's own inbox spends none of it, and it writes no mark of another.
-    let key = setting_key_power(&owner_open_key(verbs::AGENT_INBOX.as_str()).unwrap()).unwrap();
+    let key = core_pack_api::act_power_name(verbs::AGENT_INBOX.as_str()).unwrap();
     for who in [caller, *agent] {
         let powers = std::slice::from_ref(&key);
         v.grant(Holder::person(who.person), None, powers, Reach::Vault);

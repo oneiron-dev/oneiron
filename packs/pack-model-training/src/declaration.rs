@@ -4,14 +4,13 @@ use crate::forms::names as form;
 use crate::{PACK, assessment, effects, gpu, keys, kinds, models, ports, skills, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
-use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::schedule::JobDecl;
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation,
-    Reach, RolePreset, Undo, VerbDecl, Version, Words,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl,
+    PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words, act_power_name,
 };
 
 pub const VERSION: Version = Version::new(0, 9, 0);
@@ -41,6 +40,16 @@ pub fn declaration() -> Declaration {
     ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![
+        ActPowerDecl::open(verbs::READ),
+        ActPowerDecl::open(verbs::LIST),
+        ActPowerDecl::open(verbs::START),
+        ActPowerDecl::open(verbs::CANCEL),
+        ActPowerDecl::open(verbs::TAKE),
+        ActPowerDecl::shut(verbs::START_OUTSIDE, Loss::SecretLeaving),
+        ActPowerDecl::shut(verbs::GIVE_UP, Loss::DataWithNoCopy),
+        ActPowerDecl::shut(verbs::DISCARD, Loss::DataWithNoCopy),
+    ];
     // A scored result is listed in the catalogue by an act of the pack's own, so that whoever may bind it needs no
     // power over the catalogue.
     d.hears = vec![kinds::SCORE];
@@ -333,7 +342,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         let v = Value::Name(Name::parse(value).expect("a default word is a name"));
         KeyDecl::new(key, v.clone(), v, CompareRule::NotComparable)
     };
-    let mut keys = vec![
+    let keys = vec![
         name(keys::NOT_WORSE_MARGIN, "noise"),
         name(keys::PROBE_TOLERANCE, "recipe"),
         not_set(keys::TRIAL_READ_BUDGET_SECS),
@@ -347,35 +356,29 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .risky(),
     ];
-    let openings = [
-        verbs::READ,
-        verbs::LIST,
-        verbs::START,
-        verbs::START_OUTSIDE,
-        verbs::CANCEL,
-        verbs::TAKE,
-        verbs::GIVE_UP,
-        verbs::DISCARD,
-    ];
-    keys.extend(openings.map(|verb| {
-        let key = owner_open_key(verb.as_str()).expect("a training verb has an opening key");
-        KeyDecl::new(
-            key,
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .risky()
-    }));
     keys
 }
 
 /// A member reads the runs they started (the body shows a run to its starter and to an Owner); every other verb is
 /// in no preset (an Owner holds every power), `train.inputs` too: it hands out the bytes themselves.
 fn role_presets() -> Vec<RolePreset> {
-    use core_pack_api::decls::grant::roles::MEMBER;
-    vec![RolePreset {
-        role: MEMBER,
-        powers: vec![verbs::READ, verbs::LIST],
-    }]
+    use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
+    vec![
+        RolePreset {
+            role: ADMIN,
+            powers: [verbs::START, verbs::CANCEL, verbs::TAKE]
+                .into_iter()
+                .map(|v| act_power_name(v.as_str()).expect("train admin act power"))
+                .collect(),
+        },
+        RolePreset {
+            role: MEMBER,
+            powers: vec![
+                verbs::READ,
+                verbs::LIST,
+                act_power_name(verbs::READ.as_str()).expect("train.power.read"),
+                act_power_name(verbs::LIST.as_str()).expect("train.power.list"),
+            ],
+        },
+    ]
 }

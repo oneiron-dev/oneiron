@@ -214,13 +214,12 @@ fn an_opening_changes_no_other_rule_of_a_run() {
     v.install(&declaration());
     v.never_ask_for_reversible_work();
     prepare(&mut v);
-    for verb in [verbs::STATUS, verbs::EXECUTE, verbs::RESUME] {
-        let key = core_pack_api::decls::grant::owner_open_key(verb.as_str()).unwrap();
-        v.set_open(&key, true);
-    }
     let person = v.let_in("River", None);
     let mut powers = POWERS.to_vec();
     powers.push(verbs::CANCEL);
+    for verb in [verbs::STATUS, verbs::EXECUTE, verbs::RESUME] {
+        powers.push(core_pack_api::act_power_name(verb.as_str()).unwrap());
+    }
     let holder = Holder::person(person.person);
     v.give(holder, None, &powers, Reach::Vault);
 

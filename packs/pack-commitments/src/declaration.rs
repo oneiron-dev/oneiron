@@ -4,15 +4,15 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, jobs, keys, kinds, receipts, tasks, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE, MEMBER};
-use core_pack_api::decls::grant::{owner_open_key, powers};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{Indexed, KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl,
-    Version, Words,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset,
+    Undo, VerbDecl, Version, Words, act_power_name,
 };
 
 /// The version of this pack's declaration.
@@ -40,6 +40,10 @@ pub fn declaration() -> Declaration {
     }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![
+        ActPowerDecl::open(verbs::MAKE),
+        ActPowerDecl::open(verbs::LINK),
+    ];
     d.jobs = declared_jobs();
     // It hears a task's result and facts (a redo sets a result aside), and its own evidence: when one goes, or no
     // longer stands for the result that closes its task, the occurrence it had closed is armed again.
@@ -166,18 +170,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 /// The normal limits and the two independent risky openings for linking a task.
 fn declared_keys() -> Vec<KeyDecl> {
-    let owner_open = |verb: Name| {
-        let key =
-            owner_open_key(verb.as_str()).expect("a commitments verb has an Owner opening key");
-        KeyDecl::new(
-            key,
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .at(&[PlaceKind::Vault])
-        .risky()
-    };
     let bound = |name, n: i64| {
         KeyDecl::new(
             name,
@@ -214,8 +206,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         not_set(keys::REFERENCE_MAX),
         not_set(keys::SCHEDULE_TEXT_MAX),
         bound(keys::SLOTS_PER_PASS, defaults::SLOTS_PER_PASS),
-        owner_open(verbs::MAKE),
-        owner_open(verbs::LINK),
     ]
 }
 
@@ -242,6 +232,8 @@ fn declared_jobs() -> Vec<JobDecl> {
 fn role_presets() -> Vec<RolePreset> {
     let all: Vec<Name> = [
         verbs::MAKE,
+        act_power_name(verbs::MAKE.as_str()).expect("commitments.power.make"),
+        act_power_name(verbs::LINK.as_str()).expect("commitments.power.link"),
         verbs::OPEN,
         verbs::REPLACE,
         verbs::KEEP,

@@ -109,7 +109,7 @@ const RUN_WRITES: [&str; 7] = [
 /// the Owner's direct act and any active opening of the verb's `owner_open` key) covers any visible run in reach.
 /// Every other caller, a member with the verb at a shared place too, is refused and nothing is written (fail closed).
 fn run_is_the_callers(call: &Call<'_>) -> Result<(), Refusal> {
-    if call.cx.is_own_act_of(&crate::PACK) || call.core.owner_access().is_open() {
+    if call.cx.is_own_act_of(&crate::PACK) || call.core.grant_basis().is_granted() {
         return Ok(());
     }
     Err(Refusal::new(
@@ -121,6 +121,30 @@ fn run_is_the_callers(call: &Call<'_>) -> Result<(), Refusal> {
 impl CompiledBody for FoldBody {
     fn pin(&self) -> Pin {
         self.0.pin()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        _view: &dyn View,
+        input: &[u8],
+        _pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        if !RUN_WRITES.contains(&name.as_str()) {
+            return Ok(PowerRequirement::ordinary());
+        }
+        if cx.is_own_act_of(&crate::PACK) {
+            return Ok(PowerRequirement::ordinary());
+        }
+        if !self.reads_input(name, input) {
+            return Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                format!("{name}: unreadable arguments"),
+            ));
+        }
+        Ok(PowerRequirement::act_power())
     }
 
     fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {

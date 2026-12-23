@@ -133,7 +133,7 @@ impl SeatAttach {
         match attachment(view, agent)? {
             Some((row, a)) if a.attached && row.place.is_inside(&cx.place) && caller.is_some() => {
                 if caller == Some(a.agent)
-                    || (caller == Some(a.by) && core.owner_access().is_open())
+                    || (caller == Some(a.by) && core.grant_basis().is_granted())
                 {
                     Ok((row, a))
                 } else {
@@ -202,7 +202,7 @@ impl SeatAttach {
         else {
             return Err(not_attached());
         };
-        if caller != Some(a.by) && caller != Some(a.agent) && !core.owner_access().is_open() {
+        if caller != Some(a.by) && caller != Some(a.agent) && !core.grant_basis().is_granted() {
             return Err(not_attached());
         }
         let (calls, newest) = recorded_alive(view, &a);
@@ -388,6 +388,54 @@ impl SeatAttach {
 impl CompiledBody for SeatAttach {
     fn pin(&self) -> Pin {
         self.declaration.pin()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        _pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        let Some(verb) = self.declaration.verbs.iter().find(|v| &v.name == name) else {
+            return Ok(PowerRequirement::ordinary());
+        };
+        let frame = read_input(verb, &cx.place, input)?;
+        let agent = if name == &verbs::TAKE {
+            decode::<TakeArgs>(&frame.args)?.agent
+        } else if name == &verbs::ALIVE {
+            decode::<AliveArgs>(&frame.args)?.agent
+        } else if name == &verbs::ACK {
+            decode::<AckArgs>(&frame.args)?.agent
+        } else if name == &verbs::RESULT {
+            decode::<ResultArgs>(&frame.args)?.agent
+        } else if name == &verbs::DETACH {
+            decode::<AgentArgs>(&frame.args)?.agent
+        } else {
+            return Ok(PowerRequirement::ordinary());
+        };
+        let caller = cx.actor.person_id();
+        let Some((row, a)) = attachment(view, &agent)?
+            .filter(|(row, a)| a.attached && row.place.is_inside(&cx.place))
+        else {
+            return Err(not_attached());
+        };
+        let bound = vec![(attachment_key(&agent), row.version())];
+        if name == &verbs::DETACH {
+            if caller == Some(a.by) || caller == Some(a.agent) {
+                return Ok(PowerRequirement::ordinary_bound(bound));
+            }
+            return Ok(PowerRequirement::act_power_bound(bound));
+        }
+        if caller == Some(a.agent) {
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        }
+        if caller == Some(a.by) {
+            return Ok(PowerRequirement::act_power_bound(bound));
+        }
+        Err(not_attached())
     }
 
     fn call(

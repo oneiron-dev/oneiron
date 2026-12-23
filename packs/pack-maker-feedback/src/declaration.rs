@@ -4,14 +4,13 @@ use crate::forms::names as form;
 use crate::{PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
-use core_pack_api::decls::grant::owner_open_key;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation,
-    Reach, RolePreset, Undo, VerbDecl, Version, Words,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl,
+    PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words, act_power_name,
 };
 
 pub const VERSION: Version = Version::new(0, 3, 0);
@@ -41,6 +40,10 @@ pub fn declaration() -> Declaration {
     ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![
+        ActPowerDecl::open(verbs::BUNDLE_DROP),
+        ActPowerDecl::open(verbs::RETRY),
+    ];
     d.ports_offered = vec![
         PortDecl::new(ports::DELIVERY, form::REQUEST_FRAME, form::FAR_ANSWER).with(
             PortOperation::new(
@@ -281,17 +284,13 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .absent(AbsentEnd::Loosest, ValueType::Int)
     };
-    let owner_open = |verb: Name| {
-        off(owner_open_key(verb.as_str()).expect("verb has an owner_open key")).risky()
-    };
+
     vec![
         // Intent 8613: the Owner may relax the encrypted connection; off and unreadable keep it required.
         off(keys::SEND_PLAIN_HTTP).risky(),
         off(keys::INBOX_OPEN),
         not_set(keys::INBOX_FLOOD_PER_SENDER),
         not_set(keys::INBOX_FLOOD_ALL),
-        owner_open(verbs::BUNDLE_DROP),
-        owner_open(verbs::RETRY),
     ]
 }
 
@@ -301,7 +300,9 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, GUEST, MEMBER};
     use verbs::*;
-    let previewing = vec![ROUTE, PREVIEW, BUNDLE_READ, BUNDLE_DROP];
+    let drop_power = act_power_name(BUNDLE_DROP.as_str()).expect("feedback.power.bundle.drop");
+    let retry_power = act_power_name(RETRY.as_str()).expect("feedback.power.retry");
+    let previewing = vec![ROUTE, PREVIEW, BUNDLE_READ, BUNDLE_DROP, drop_power];
     let member: Vec<Name> = previewing
         .iter()
         .cloned()
@@ -319,6 +320,7 @@ fn role_presets() -> Vec<RolePreset> {
         .chain([
             SEND,
             RETRY,
+            retry_power,
             MAKER_BIND,
             MAKER_UNBIND,
             ARRIVED_LIST,

@@ -605,17 +605,58 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
         who: guest.0,
         history,
     };
-    assert_eq!(
-        word(b.call_signing(
+    // Under shipped act powers, `admin` holds `scope.power.add_to_thread`; turning it off
+    // via `grant.set_power` parks `History::Full` for Owner check-in while `History::FromNow`
+    // continues to succeed under ordinary Admin standing.
+    {
+        use crate::core_body::part_b::act_switch::{
+            DesiredPower, SET_POWER, SetPowerArgs, SwitchTarget, WHO_MAY, WhoMayAnswer, WhoMayArgs,
+        };
+        for (idx, verb) in [ADD_TO_THREAD, REMOVE_FROM_THREAD].into_iter().enumerate() {
+            let who: WhoMayAnswer = done_as(b.call(
+                me,
+                &format!("who may {verb}"),
+                WHO_MAY,
+                &WhoMayArgs {
+                    verb: Some(verb.clone()),
+                },
+                home(),
+                2_340 + idx as u64 * 20,
+            ));
+            let observed = who
+                .acts
+                .iter()
+                .find(|a| a.verb == verb)
+                .and_then(|a| a.roles.iter().find(|r| r.role == roles::ADMIN))
+                .map(|r| vec![r.switch.source_ref.clone()])
+                .unwrap_or_default();
+            done(b.call(
+                me,
+                &format!("turn off admin {verb} act power"),
+                SET_POWER,
+                &SetPowerArgs {
+                    verb,
+                    target: SwitchTarget::Role(roles::ADMIN),
+                    reach: Reach::Vault,
+                    desired: DesiredPower::Off,
+                    observed,
+                },
+                home(),
+                2_350 + idx as u64 * 20,
+            ));
+        }
+    }
+    assert!(matches!(
+        b.call_signing(
             admin_key,
             "the admin hands on the full history",
             ADD_TO_THREAD,
             &guest_in(History::Full),
             thread_place,
             2_400
-        )),
-        crate::words::OPENING_REQUIRED
-    );
+        ),
+        CallAnswer::Held { .. }
+    ));
     let seen: ThreadSeen = done_as(b.call_signing(
         admin_key,
         "the admin adds the guest from now",
@@ -720,17 +761,17 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
         thread,
         who: second_guest.0,
     };
-    assert_eq!(
-        word(b.call_signing(
+    assert!(matches!(
+        b.call_signing(
             helper_key,
             "the helper removes with no standing in the vault",
             REMOVE_FROM_THREAD,
             &before,
             thread_place,
             2_510
-        )),
-        crate::words::OPENING_REQUIRED
-    );
+        ),
+        CallAnswer::Held { .. }
+    ));
     let delegate = Give {
         holder: Holder::person(helper),
         role: Some(roles::ADMIN),
@@ -795,6 +836,9 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
         thread,
         who: third_guest.0,
     };
+    // After the parent ended, neither the delegate nor the former admin holds
+    // `scope.power.remove_from_thread`, so each uncovered direct call enters Check-in instead of
+    // executing; nothing is removed.
     assert_eq!(
         word(b.call_signing(
             helper_key,
@@ -804,19 +848,19 @@ fn the_owner_and_an_admin_add_people_to_a_private_thread_they_are_not_in() {
             thread_place,
             2_610
         )),
-        crate::words::OPENING_REQUIRED
+        crate::core_body::part_b::opening_request::words::OPENING_REQUEST_WAITS
     );
-    assert_eq!(
-        word(b.call_signing(
+    assert!(matches!(
+        b.call_signing(
             admin_key,
             "the former admin removes",
             REMOVE_FROM_THREAD,
             &removal,
             thread_place,
             2_620
-        )),
-        core_grant::words::MISSING_POWER
-    );
+        ),
+        CallAnswer::Held { .. }
+    ));
     assert_eq!(
         b.stored_thread(thread).state_of(&third_guest.0),
         core_scope::thread::ThreadState::In,

@@ -9,13 +9,13 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, gpu, hooks, jobs, keys, kinds, purposes, receipts, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::{owner_open_key, powers};
+use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, Undo,
-    VerbDecl, VerbPattern, VerbSelector, Version, Words, run_before,
+    ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl,
+    OutcomeKind, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words, run_before,
 };
 
 /// The version of this pack's declaration.
@@ -88,6 +88,7 @@ pub fn declaration() -> Declaration {
     }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![ActPowerDecl::shut(verbs::SEAT, Loss::MoneyLeaving)];
     // Armed for one arm by a promote; it fires once, where its due row is, as the pack's own act at the arm's place.
     // CHOICE[lane-overdue-machine]: the brief says "on the home machine"; a job for the home machine that is armed on another machine never fires, so it fires on the machine of the promote.
     d.jobs = vec![
@@ -267,13 +268,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::FORECAST_SCORE_AFTER, defaults::FORECAST_SCORE_AFTER),
         int(keys::HOLD_TTL, defaults::HOLD_TTL),
         int(keys::REVIEW_OVERDUE_AFTER, defaults::REVIEW_OVERDUE_AFTER),
-        KeyDecl::new(
-            owner_open_key(verbs::SEAT.as_str()).expect("the seat verb has an opening key"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .risky(),
     ]
 }
 

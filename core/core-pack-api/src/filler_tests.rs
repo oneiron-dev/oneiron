@@ -21,19 +21,48 @@ fn pack(verb: VerbDecl) -> Declaration {
 fn g1_a_call_names_one_filler_and_a_verb_says_which_operation_it_fills() {
     let line = PortCall::new(PLATFORM, ENCODE);
     let call = line.clone().filled_by(Name::new("postbox"));
-    assert_eq!((call.filler.as_ref().map(Name::as_str), call.line()), (Some("postbox"), line.clone()));
-    assert_ne!(call, line, "a call that names a filler is not the declared line");
+    assert_eq!(
+        (call.filler.as_ref().map(Name::as_str), call.line()),
+        (Some("postbox"), line.clone())
+    );
+    assert_ne!(
+        call, line,
+        "a call that names a filler is not the declared line"
+    );
 
-    let plain = VerbDecl::read(Name::new("postbox.encode"), Name::new("form.in"), Name::new("form.out"));
+    let plain = VerbDecl::read(
+        Name::new("postbox.encode"),
+        Name::new("form.in"),
+        Name::new("form.out"),
+    );
     let entry = plain.clone().filling(PLATFORM, ENCODE);
-    assert_eq!((entry.fills.clone(), entry.callers), (Some(line), Callers::CoreOnly));
+    assert_eq!(
+        (entry.fills.clone(), entry.callers),
+        (Some(line), Callers::CoreOnly)
+    );
     let filled = pack(entry.clone());
-    assert_eq!(Declaration::decode(&filled.encode()).expect("it reads back").verbs, vec![entry]);
-    assert_eq!(filled.names_used().iter().filter(|used| used.name == PLATFORM).count(), 1, "the port it fills is a name it uses");
+    assert_eq!(
+        Declaration::decode(&filled.encode())
+            .expect("it reads back")
+            .verbs,
+        vec![entry]
+    );
+    assert_eq!(
+        filled
+            .names_used()
+            .iter()
+            .filter(|used| used.name == PLATFORM)
+            .count(),
+        1,
+        "the port it fills is a name it uses"
+    );
 
     let before = pack(plain.calling(PLATFORM, ENCODE)).encode();
     let has = |bytes: &[u8], word: &[u8]| bytes.windows(word.len()).any(|w| w == word);
-    assert!(!has(&before, b"filler") && !has(&before, b"fills"), "an item that says nothing new is left out of the bytes");
+    assert!(
+        !has(&before, b"filler") && !has(&before, b"fills"),
+        "an item that says nothing new is left out of the bytes"
+    );
     assert!(has(&filled.encode(), b"fills"));
 }
 
@@ -41,7 +70,16 @@ fn g1_a_call_names_one_filler_and_a_verb_says_which_operation_it_fills() {
 /// journalled request.
 #[test]
 fn g1_a_held_filler_is_neither_an_answer_nor_a_journalled_request() {
-    let held = PortAnswer::Held(HeldAct(Id::of(Purpose::new("test.pack_api"), &[b"a held act"])));
-    assert_eq!(held.clone().answered().map_err(|r| r.word), Err(crate::words::PORT_ANSWERED_OTHERWISE));
-    assert_eq!(held.journalled().map_err(|r| r.word), Err(crate::words::PORT_ANSWERED_OTHERWISE));
+    let held = PortAnswer::Held(HeldAct(Id::of(
+        Purpose::new("test.pack_api"),
+        &[b"a held act"],
+    )));
+    assert_eq!(
+        held.clone().answered().map_err(|r| r.word),
+        Err(crate::words::PORT_ANSWERED_OTHERWISE)
+    );
+    assert_eq!(
+        held.journalled().map_err(|r| r.word),
+        Err(crate::words::PORT_ANSWERED_OTHERWISE)
+    );
 }

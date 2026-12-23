@@ -29,8 +29,15 @@ fn the_declaration_validates_and_every_name_it_uses_resolves() {
 fn every_verb_a_job_a_work_or_a_role_names_is_declared_and_no_refusal_word_is_also_a_receipt_word() {
     let d = declaration();
     let verbs: Vec<_> = d.verbs.iter().map(|verb| verb.name.clone()).collect();
-    for name in d.jobs.iter().map(|job| &job.name).chain(d.work.iter().map(|work| &work.name)).chain(d.words.role_presets.iter().flat_map(|preset| &preset.powers)) {
+    let act_powers: Vec<_> = d.act_powers.iter().map(|ap| ap.power.clone()).collect();
+    for name in d.jobs.iter().map(|job| &job.name).chain(d.work.iter().map(|work| &work.name)) {
         assert!(verbs.contains(name), "{name} is a declared verb");
+    }
+    for name in d.words.role_presets.iter().flat_map(|preset| &preset.powers) {
+        assert!(
+            verbs.contains(name) || act_powers.contains(name),
+            "{name} is a declared verb or act power"
+        );
     }
     assert!(d.words.receipt_words.iter().all(|word| !d.words.error_words.contains(word)));
     // The Grant the pack asks for itself names the seal work and the expiry, and not the send.

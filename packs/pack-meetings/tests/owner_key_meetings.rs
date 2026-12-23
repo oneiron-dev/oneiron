@@ -71,7 +71,6 @@ fn owner_key_meetings() {
             assert!(stated.believed);
             assert_eq!(head(v, stated.event), Outcome::Held);
         })
-        .people_only(words::NOT_A_PERSON)
         .verb(verbs::OPT_IN_SET, words::NOT_THE_OWNER, |v, n| {
             plain(&OptIn {
                 event: alone(v, &format!("alone-{n}")),
@@ -82,13 +81,12 @@ fn owner_key_meetings() {
             let stated: OptInStated = decode(output);
             assert_eq!(seen(v, stated.event).reasons, [MeetingReason::OptedIn]);
         })
-        .people_only(words::NOT_A_PERSON)
         .hold();
     let (mut v, person) = (proved.vault, proved.person);
     // Briefs for meetings alone: which events are watched then says which are meetings.
     v.put_setting(pack_meetings::keys::BRIEF_EXTERNAL_ONLY, Value::Bool(true));
     let keys = [verbs::OUTCOME_ANSWER, verbs::OPT_IN_SET]
-        .map(|verb| setting_key_power(&owner_open_key(verb.as_str()).unwrap()).unwrap());
+        .map(|verb| core_pack_api::act_power_name(verb.as_str()).unwrap());
     let opening = v.grant(Holder::person(person.person), None, &keys, Reach::Vault);
     let key = Some(person.key);
 

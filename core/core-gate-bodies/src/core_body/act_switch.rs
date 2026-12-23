@@ -17,7 +17,7 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::{classes, effects as guarded};
 use core_decls::grant::{
-    GrantId, GrantKind, Holder, HolderKind, OwnerAccess, Reach, keys, pack_holder, powers, roles,
+    GrantId, GrantKind, Holder, HolderKind, Reach, keys, pack_holder, powers, roles,
 };
 use core_decls::setting::{Loss, Value};
 use core_gate_read::fold::{FoldOutcome, fold_run};
@@ -398,7 +398,7 @@ fn switch_scope_of(place: &Place) -> Reach {
 fn is_direct_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
     cx.actor == cx.for_whom
         && facts.called_by.is_none()
-        && facts.owner_access() == OwnerAccess::Direct
+        && facts.grant_basis().is_direct_owner()
         && cx
             .actor
             .as_person()
@@ -2074,10 +2074,8 @@ mod tests {
     ) -> Result<CoreAnswer, Refusal> {
         let v = verb(verb_name);
         let snapshot = bed.store.snapshot();
-        let access = bed.owner_access(actor);
-        let owner_access_of = move || access;
         let facts = CoreFacts {
-            owner_access_of: &owner_access_of,
+            grant_basis: bed.grant_basis(actor),
             ..bed.facts()
         };
         let mut cx = bed.cx(actor, act);
@@ -3041,10 +3039,8 @@ mod tests {
             ),
         );
         let snap1 = bed.store.snapshot();
-        let access = bed.owner_access(ann);
-        let oa = move || access;
         let facts1 = CoreFacts {
-            owner_access_of: &oa,
+            grant_basis: bed.grant_basis(ann),
             ..bed.facts()
         };
         let mut cx = bed.cx(ann, "who-def");
@@ -3101,7 +3097,7 @@ mod tests {
             .import_role_table(&core_grant::default_role_table());
         let snap2 = bed.store.snapshot();
         let facts2 = CoreFacts {
-            owner_access_of: &oa,
+            grant_basis: bed.grant_basis(ann),
             ..bed.facts()
         };
         let after = build_who_may_answer(
@@ -3191,14 +3187,12 @@ mod tests {
             |bed: &Bed, act: &str, recording: Moment, authority: Moment, a: &SetPowerArgs| {
                 let v = verb("grant.set_power");
                 let snapshot = bed.store.snapshot();
-                let access = bed.owner_access(carol);
-                let owner_access_of = move || access;
                 let facts = CoreFacts {
                     times: Times {
                         recording,
                         authority,
                     },
-                    owner_access_of: &owner_access_of,
+                    grant_basis: bed.grant_basis(carol),
                     ..bed.facts()
                 };
                 let mut cx = bed.cx(carol, act);

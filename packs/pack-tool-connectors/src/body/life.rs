@@ -21,7 +21,7 @@ use crate::slate_forms as slate;
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::decls::grant::OwnerAccess;
+use core_pack_api::decls::grant::GrantBasis;
 use core_pack_api::rows::memory::{NewRecord, Source, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, RowKey, View};
@@ -747,13 +747,12 @@ impl ToolsBody {
             )
             .into());
         }
-        if !core.owner_access().is_open() {
-            return Err(core
-                .deny_opening(refuse(
-                    words::OWNER_ONLY,
-                    "only the Owner, by his own call, admits a tool the screen kept out",
-                ))
-                .into());
+        if !core.grant_basis().is_granted() {
+            return Err(refuse(
+                words::OWNER_ONLY,
+                "only a direct call with flagged-tool authority admits a tool the screen kept out",
+            )
+            .into());
         }
         let (at, mut row) = server_row(cx, view, args.server)?;
         super::modern::guard_live_server(cx, view, args.server, &at, &row)?;
@@ -830,15 +829,18 @@ impl ToolsBody {
                 "only the Owner, by his own call, attests a server",
             ));
         }
-        let delegated = match core.owner_access() {
-            OwnerAccess::Closed => {
-                return Err(core.deny_opening(refuse(
+        let delegated = match core.grant_basis() {
+            GrantBasis::None => {
+                return Err(refuse(
                     words::OWNER_ONLY,
-                    "only the Owner, by his own call, attests a server",
-                )));
+                    "only a direct call with attestation authority attests a server",
+                ));
             }
-            OwnerAccess::Direct => false,
-            OwnerAccess::Named { .. } | OwnerAccess::SettingOpen => true,
+            GrantBasis::Owner { .. } => false,
+            GrantBasis::Role { .. }
+            | GrantBasis::Explicit { .. }
+            | GrantBasis::LegacyOpening { .. }
+            | GrantBasis::Once { .. } => true,
         };
         let (at, mut row) = server_row(cx, view, args.server)?;
         if row.state == ServerState::Removed {

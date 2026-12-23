@@ -9,17 +9,17 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{
     BILLING, OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK,
 };
+use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::grant::roles::{ADMIN, DELEGATE};
-use core_pack_api::decls::grant::{owner_open_key, powers};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{
-    AbsentEnd, ChangeHook, CompareRule, KeyDecl, PlaceKind, Sync, Value, ValueType,
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Sync, Value, ValueType,
 };
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
 use core_pack_api::{
-    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl, PortOperation,
-    Reach, RolePreset, Undo, VerbDecl, Version, Words,
+    ActPowerDecl, BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, PortDecl,
+    PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words, act_power_name,
 };
 
 /// The version of this pack's declaration.
@@ -84,6 +84,11 @@ pub fn declaration() -> Declaration {
     }
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.act_powers = vec![
+        ActPowerDecl::open(verbs::RESCHEDULE),
+        ActPowerDecl::open(verbs::CANCEL),
+        ActPowerDecl::shut(verbs::PAYMENT_FILLER_SET, Loss::MoneyLeaving),
+    ];
     d.jobs = vec![
         JobDecl::new(jobs::HOLD_SWEEP, When::Setting(keys::HOLD_SWEEP_EVERY))
             .on_the_home_machine()
@@ -431,16 +436,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         .absent(AbsentEnd::Loosest, ValueType::Int)
         .at(&[PlaceKind::Vault])
     };
-    let opening = |verb: Name| {
-        KeyDecl::new(
-            owner_open_key(verb.as_str()).expect("a booking verb has a pack and a name"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .at(&[PlaceKind::Vault])
-        .risky()
-    };
     let every = Trigger::Every {
         period_ms: defaults::HOLD_SWEEP_EVERY_MS,
         first: None,
@@ -502,9 +497,6 @@ fn declared_keys() -> Vec<KeyDecl> {
             keys::CONFIRM_ALTERNATIVES_PAD_SECS,
             defaults::CONFIRM_ALTERNATIVES_PAD_SECS,
         ),
-        opening(verbs::RESCHEDULE),
-        opening(verbs::CANCEL),
-        opening(verbs::PAYMENT_FILLER_SET),
     ]
 }
 
@@ -518,6 +510,8 @@ fn role_presets() -> Vec<RolePreset> {
         verbs::CONFIRM,
         verbs::RESCHEDULE,
         verbs::CANCEL,
+        act_power_name(verbs::RESCHEDULE.as_str()).expect("booking.power.reschedule"),
+        act_power_name(verbs::CANCEL.as_str()).expect("booking.power.cancel"),
         verbs::EVENT_TYPE_PUT,
         verbs::PAGE_PUT,
         verbs::PAGE_UNPUBLISH,

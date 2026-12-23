@@ -81,7 +81,9 @@ pub fn run_deadline() -> Option<Instant> {
 
 /// Limit a blocking wait without extending the host's own timeout.
 pub fn limit_wait(timeout: Duration) -> Duration {
-    run_deadline().map_or(timeout, |end| timeout.min(end.saturating_duration_since(Instant::now())))
+    run_deadline().map_or(timeout, |end| {
+        timeout.min(end.saturating_duration_since(Instant::now()))
+    })
 }
 
 pub fn run_expired() -> bool {
@@ -181,9 +183,24 @@ pub const HELP: Name = Name::new("help");
 /// ```
 pub fn port_decl() -> PortDecl {
     PortDecl::new(PORT, START_FORM, STEP_FORM)
-        .with(PortOperation::new(START, Reach::Inside, START_FORM, STEP_FORM))
-        .with(PortOperation::new(RESUME, Reach::Inside, RESUME_FORM, STEP_FORM))
-        .with(PortOperation::new(DROP, Reach::Inside, DROP_FORM, DROPPED_FORM))
+        .with(PortOperation::new(
+            START,
+            Reach::Inside,
+            START_FORM,
+            STEP_FORM,
+        ))
+        .with(PortOperation::new(
+            RESUME,
+            Reach::Inside,
+            RESUME_FORM,
+            STEP_FORM,
+        ))
+        .with(PortOperation::new(
+            DROP,
+            Reach::Inside,
+            DROP_FORM,
+            DROPPED_FORM,
+        ))
 }
 
 /// One guest that waits on an import, by a handle the Gate made. Opaque to the caller: it is handed back as it
@@ -244,19 +261,38 @@ pub struct RunnerStart {
 
 impl RunnerStart {
     /// The request, with `imports` sorted and each named once.
-    pub fn new(guest: ContentHash, input: Vec<u8>, fence: Name, mut imports: Vec<Name>) -> RunnerStart {
+    pub fn new(
+        guest: ContentHash,
+        input: Vec<u8>,
+        fence: Name,
+        mut imports: Vec<Name>,
+    ) -> RunnerStart {
         imports.sort();
         imports.dedup();
-        RunnerStart { guest, input, fence, imports }
+        RunnerStart {
+            guest,
+            input,
+            fence,
+            imports,
+        }
     }
     /// The form these bytes are, read strictly: only bytes [`Self::encode`] wrote, so the imports sorted and once.
     pub fn read(bytes: &[u8]) -> Option<RunnerStart> {
         let start: RunnerStart = form::decode(bytes).ok()?;
-        start.imports.windows(2).all(|pair| pair[0] < pair[1]).then_some(start)
+        start
+            .imports
+            .windows(2)
+            .all(|pair| pair[0] < pair[1])
+            .then_some(start)
     }
     /// The stored bytes, with the imports sorted and once: the same bytes in every order they were listed.
     pub fn encode(&self) -> Vec<u8> {
-        let start = RunnerStart::new(self.guest, self.input.clone(), self.fence.clone(), self.imports.clone());
+        let start = RunnerStart::new(
+            self.guest,
+            self.input.clone(),
+            self.fence.clone(),
+            self.imports.clone(),
+        );
         form::encode(&start).expect("a runner form is plain data: hashes, names and bytes")
     }
 }
@@ -305,8 +341,12 @@ pub enum ImportAnswer {
     },
     /// No answer is available: done ([`ANSWER_NOT_KEPT`] or [`ANSWER_WITHHELD`]) or still
     /// held ([`IMPORT_HELD`]). NOT a refusal and NOT an empty output.
-    DoneNotAtHand { word: Name },
-    Refused { word: Name },
+    DoneNotAtHand {
+        word: Name,
+    },
+    Refused {
+        word: Name,
+    },
 }
 
 impl ImportAnswer {
@@ -319,8 +359,12 @@ impl ImportAnswer {
     pub fn from_inner_call(call: InnerCall) -> Result<ImportAnswer, HeldAct> {
         Ok(match call {
             InnerCall::Done(output) => ImportAnswer::Answered { output },
-            InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept) => ImportAnswer::DoneNotAtHand { word: ANSWER_NOT_KEPT },
-            InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld) => ImportAnswer::DoneNotAtHand { word: ANSWER_WITHHELD },
+            InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept) => ImportAnswer::DoneNotAtHand {
+                word: ANSWER_NOT_KEPT,
+            },
+            InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld) => ImportAnswer::DoneNotAtHand {
+                word: ANSWER_WITHHELD,
+            },
             InnerCall::Refused(refusal) => ImportAnswer::Refused { word: refusal.word },
             InnerCall::Held(held) => return Err(held),
         })
@@ -376,7 +420,11 @@ impl RunnerStep {
     /// that waits on nothing.
     pub fn resume_with(&self, import_answer: ImportAnswer) -> Option<RunnerResume> {
         match self {
-            RunnerStep::Import { instance, step, .. } => Some(RunnerResume { instance: *instance, step: *step, import_answer }),
+            RunnerStep::Import { instance, step, .. } => Some(RunnerResume {
+                instance: *instance,
+                step: *step,
+                import_answer,
+            }),
             _ => None,
         }
     }
@@ -386,10 +434,17 @@ impl RunnerStep {
 /// names the core only).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GuestStep {
-    Done { output: Vec<u8> },
+    Done {
+        output: Vec<u8>,
+    },
     /// It waits on the import `import` with `args`.
-    Import { import: Name, args: Vec<u8> },
-    Trapped { word: Name },
+    Import {
+        import: Name,
+        args: Vec<u8>,
+    },
+    Trapped {
+        word: Name,
+    },
     /// Its fuel is spent.
     OutOfFuel,
 }
@@ -419,7 +474,12 @@ pub trait InProgramGuest: Send {
 pub trait InProgramFence: Send + Sync {
     /// A guest of `code` with `input`; the word when the code is no program of this interpreter. The load is part of
     /// the first step: it spends `fuel` (what is left is the first step's) and counts in that step's time.
-    fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name>;
+    fn load(
+        &self,
+        code: &[u8],
+        input: &[u8],
+        fuel: &mut u64,
+    ) -> Result<Box<dyn InProgramGuest>, Name>;
 }
 
 /// The answer to the import [`HELP`]: the facts its text is worded from, each as the program's caller is told it.

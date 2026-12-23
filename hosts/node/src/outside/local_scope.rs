@@ -35,7 +35,7 @@ use core_line::{
 use core_machine::MachineId;
 use core_memory::Body as _;
 use core_memory::shapes::{TABLE_ARCHIVED, TABLE_MARK};
-use core_pack_api::decls::grant::{Holder, HolderKind, OwnerAccess};
+use core_pack_api::decls::grant::{GrantBasis, Holder, HolderKind};
 use core_pack_api::decls::setting::{AtPlace, SetBy, SettingPlace, SlotStanding, Value};
 use core_pack_api::{
     ActContext, ActInput, ContentHash, FarAnswer, READ_ROSTER, RequestKey, ScopeRoster,
@@ -4185,7 +4185,6 @@ fn room_has_lead(read: &ReadState, room: Id, place: Place, lead: Id) -> bool {
     .encode();
     let no_blobs = |_: &RowKey| Vec::new();
     let no_children = |_: &RowKey, _: &str| Vec::new();
-    let no_owner_access = || OwnerAccess::Closed;
     let facts = core_gate::types::CoreFacts {
         folded: &read.folded,
         tables: &read.tables,
@@ -4197,7 +4196,7 @@ fn room_has_lead(read: &ReadState, room: Id, place: Place, lead: Id) -> bool {
         called_by: None,
         parent_fields: &[],
         children_in_vault: &no_children,
-        owner_access_of: &no_owner_access,
+        grant_basis: GrantBasis::None,
     };
     let Ok(ans) = (verb.run)(&cx, &read.snapshot, &input, &facts) else {
         return false;

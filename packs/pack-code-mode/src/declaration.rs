@@ -4,13 +4,16 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, checker, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::{owner_open_key, roles::MEMBER};
+use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::runner;
 use core_pack_api::{PortDecl, PortOperation, Reach};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version,
+    Words, act_power_name,
+};
 use core_pack_api::Citation;
 
 /// The version of this pack's declaration.
@@ -51,12 +54,32 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.runs_caller_program = vec![verbs::EXECUTE, verbs::RESUME, verbs::VIEW];
     d.keys = declared_keys();
+    d.act_powers = vec![
+        ActPowerDecl::open(verbs::STATUS),
+        ActPowerDecl::open(verbs::EXECUTE),
+        ActPowerDecl::open(verbs::RESUME),
+    ];
     // CHOICE[CMODE-2]: the pack asks for no Grant of its own; it adds no power to a call and takes none away (G34).
     d.words = Words {
         purposes: vec![Name::new(purposes::RUN_SEED.as_str())],
         receipt_words: Vec::new(),
         error_words: words::ERROR_ALL.to_vec(),
-        role_presets: vec![RolePreset { role: MEMBER, powers: [verbs::EXECUTE, verbs::RESUME, verbs::CANCEL, verbs::STATUS, verbs::RESULT_READ, verbs::VIEW].into_iter().collect() }],
+        role_presets: vec![RolePreset {
+            role: MEMBER,
+            powers: [
+                verbs::EXECUTE,
+                verbs::RESUME,
+                verbs::CANCEL,
+                verbs::STATUS,
+                verbs::RESULT_READ,
+                verbs::VIEW,
+                act_power_name(verbs::STATUS.as_str()).expect("codemode.power.status"),
+                act_power_name(verbs::EXECUTE.as_str()).expect("codemode.power.execute"),
+                act_power_name(verbs::RESUME.as_str()).expect("codemode.power.resume"),
+            ]
+            .into_iter()
+            .collect(),
+        }],
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.cited = vec![(kinds::RUN, Citation::As("rn".to_string()))];
@@ -125,16 +148,7 @@ fn setup_detail() -> KeyDecl {
 
 fn declared_keys() -> Vec<KeyDecl> {
     let int = |name: Name, default: i64| KeyDecl::new(name, Value::Int(default), Value::Int(default), CompareRule::NotComparable);
-    let owner_open = |verb: Name| {
-        KeyDecl::new(
-            owner_open_key(verb.as_str()).expect("codemode verb has an opening key"),
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::FalseIsStricter,
-        )
-        .at(&[PlaceKind::Vault])
-        .risky()
-    };
+
     vec![
         // Ruling (a): RISKY (outside text steering an agent); on is the strictest.
         KeyDecl::new(keys::OUTSIDE_CODE_REVIEW, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter)
@@ -152,8 +166,5 @@ fn declared_keys() -> Vec<KeyDecl> {
         .absent(AbsentEnd::Loosest, ValueType::Int),
         int(keys::RESULT_INLINE_BYTES, defaults::RESULT_INLINE_BYTES),
         int(keys::RESULT_SEARCH_CONTEXT_BYTES, defaults::RESULT_SEARCH_CONTEXT_BYTES),
-        owner_open(verbs::STATUS),
-        owner_open(verbs::EXECUTE),
-        owner_open(verbs::RESUME),
     ]
 }

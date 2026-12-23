@@ -5,8 +5,8 @@ mod poll;
 
 use super::discover::{self, DriftEvidence, ExchangeError, ExchangeReply};
 use super::{
-    Stop, ToolsBody, encode, hex, life, modern, owner_only, put, qualification_is_valid,
-    qualification_key, read, refuse, server_key, server_row, under,
+    Stop, ToolsBody, encode, hex, life, modern, put, qualification_is_valid, qualification_key,
+    read, refuse, server_key, server_row, under,
 };
 use crate::bounds::ParseBounds;
 use crate::forms::events::*;
@@ -86,6 +86,72 @@ pub(crate) fn extend(d: &mut Declaration) {
     }
 }
 
+pub(super) fn select_power(
+    name: &Name,
+    cx: &ActContext,
+    view: &dyn View,
+    args: &[u8],
+    pick: &dyn core_pack_api::PowerSelect,
+) -> Option<Result<core_pack_api::PowerRequirement, Refusal>> {
+    use core_pack_api::PowerRequirement;
+    if name == &LIST {
+        if pick.called_by_a_body() {
+            return Some(Err(refuse(
+                words::OWNER_ONLY,
+                "listing server events requires a direct call with event setup authority",
+            )));
+        }
+        return Some(
+            read::<ServerRef>(args, "the event server").map(|_| PowerRequirement::act_power()),
+        );
+    }
+    if name == &BIND {
+        if pick.called_by_a_body() {
+            return Some(Err(refuse(
+                words::OWNER_ONLY,
+                "binding server events requires a direct call with event setup authority",
+            )));
+        }
+        return Some(
+            read::<BindArgs>(args, "the event binding").map(|_| PowerRequirement::act_power()),
+        );
+    }
+    if name == &READ {
+        if pick.called_by_a_body() {
+            return Some(Err(refuse(
+                words::OWNER_ONLY,
+                "only a direct call with event read authority or a bound lead reads server events",
+            )));
+        }
+        let ServerRef { server } = match read(args, "the event server") {
+            Ok(s) => s,
+            Err(r) => return Some(Err(r)),
+        };
+        let now = match current(cx, view, server) {
+            Ok(n) => n,
+            Err(r) => return Some(Err(r)),
+        };
+        let mut bound = Vec::new();
+        for e in &now.fences.expects {
+            if let Expected::Version(v) = e.is {
+                bound.push((e.key.clone(), v));
+            }
+        }
+        let is_lead = cx.actor == cx.for_whom
+            && cx.actor.person_id().is_some_and(|lead| {
+                now.types
+                    .keys()
+                    .any(|n| binding(&now, n).is_some_and(|(_, active)| active.lead == lead))
+            });
+        return Some(Ok(if is_lead {
+            PowerRequirement::optional_act_power_bound(bound)
+        } else {
+            PowerRequirement::act_power_bound(bound)
+        }));
+    }
+    None
+}
+
 pub(super) fn dispatch(
     body: &ToolsBody,
     name: &Name,
@@ -114,7 +180,13 @@ fn call(
     if name == &READ {
         return read_events(cx, view, args, core);
     }
-    owner_only(cx, core, "lists, reads or binds server events")?;
+    if core.called_by_a_body() || !core.grant_basis().is_granted() {
+        return Err(refuse(
+            words::OWNER_ONLY,
+            "listing or binding server events requires a direct call with event setup authority",
+        )
+        .into());
+    }
     if name == &BIND {
         let asked: BindArgs = read(args, "the event binding")?;
         let now = current(cx, view, asked.server)?;
@@ -134,22 +206,21 @@ fn read_events(
     if core.called_by_a_body() {
         return Err(refuse(
             words::OWNER_ONLY,
-            "only a direct Owner or bound lead call reads server events",
+            "only a direct call with event read authority or a bound lead reads server events",
         )
         .into());
     }
-    let owners = core.owners()?;
-    let is_owner = cx.actor_is_owner(&owners);
-    if !is_owner && (cx.actor != cx.for_whom || cx.actor.person_id().is_none()) {
+    let full_read = core.grant_basis().is_granted();
+    if !full_read && (cx.actor != cx.for_whom || cx.actor.person_id().is_none()) {
         return Err(refuse(
             words::OWNER_ONLY,
-            "only the Owner or a bound lead may read server events",
+            "only a holder of event read authority or a bound lead may read server events",
         )
         .into());
     }
     let ServerRef { server } = read(args, "the event server")?;
     let now = current(cx, view, server)?;
-    let out = if is_owner {
+    let out = if full_read {
         poll::read_for_owner(view, &now)
     } else {
         let lead = cx.actor.person_id().expect("checked above");

@@ -33,7 +33,8 @@ pub struct FormNames(pub Vec<(Name, Walked)>);
 
 impl FormWalker for FormNames {
     fn form<T: Serialize + DeserializeOwned + 'static>(&mut self, name: Name) {
-        self.0.push((name, Walked::Form(std::any::type_name::<T>())));
+        self.0
+            .push((name, Walked::Form(std::any::type_name::<T>())));
     }
     fn bytes(&mut self, name: Name) {
         self.0.push((name, Walked::Bytes));
@@ -69,16 +70,26 @@ impl FormNames {
         if twice.is_empty() && missing.is_empty() && extra.is_empty() {
             return Ok(walked.len());
         }
-        Err(format!("{}: walked twice {twice:?}; named and not walked {missing:?}; walked and not named {extra:?}", decl.name))
+        Err(format!(
+            "{}: walked twice {twice:?}; named and not walked {missing:?}; walked and not named {extra:?}",
+            decl.name
+        ))
     }
 }
 
 /// Every form a pack's declaration names: the input and output of each verb, and of each port it offers with the
 /// request and answer of each of the port's operations.
 pub fn named_by(decl: &crate::Declaration) -> std::collections::BTreeSet<Name> {
-    let verbs = decl.verbs.iter().flat_map(|v| [v.input.clone(), v.output.clone()]);
+    let verbs = decl
+        .verbs
+        .iter()
+        .flat_map(|v| [v.input.clone(), v.output.clone()]);
     let ports = decl.ports_offered.iter().flat_map(|p| {
-        [p.input.clone(), p.output.clone()].into_iter().chain(p.operations.iter().flat_map(|o| [o.request.clone(), o.answer.clone()]))
+        [p.input.clone(), p.output.clone()].into_iter().chain(
+            p.operations
+                .iter()
+                .flat_map(|o| [o.request.clone(), o.answer.clone()]),
+        )
     });
     verbs.chain(ports).collect()
 }
@@ -138,17 +149,36 @@ mod tests {
         let mut w = TextWalker::default();
         w.form::<Find>(Name::new("test.find"));
         w.bytes(Name::new("test.raw"));
-        assert_eq!(w.seen, vec![Name::new("test.find"), Name::new("test.raw")], "each name is seen once");
+        assert_eq!(
+            w.seen,
+            vec![Name::new("test.find"), Name::new("test.raw")],
+            "each name is seen once"
+        );
         assert_eq!(w.raw, vec![Name::new("test.raw")]);
-        assert!(!w.to_bytes.contains_key(&Name::new("test.raw")), "a bytes form has no type to read text into");
+        assert!(
+            !w.to_bytes.contains_key(&Name::new("test.raw")),
+            "a bytes form has no type to read text into"
+        );
 
         let text = r#"{"words":"heirloom","kind":null,"count":3}"#;
         let bytes = w.to_bytes[&Name::new("test.find")](text).expect("the form's text is read");
-        let typed = Find { words: "heirloom".into(), kind: None, count: Some(3) };
-        assert_eq!(bytes, postcard::to_allocvec(&typed).unwrap(), "the text gives the Rust form's own bytes");
+        let typed = Find {
+            words: "heirloom".into(),
+            kind: None,
+            count: Some(3),
+        };
+        assert_eq!(
+            bytes,
+            postcard::to_allocvec(&typed).unwrap(),
+            "the text gives the Rust form's own bytes"
+        );
         let back = w.to_text[&Name::new("test.find")](&bytes).expect("the bytes are read back");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&back).unwrap(), serde_json::from_str::<serde_json::Value>(text).unwrap());
-        let wrong = w.to_bytes[&Name::new("test.find")](r#"{"words":7}"#).expect_err("text that is not the form is refused");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&back).unwrap(),
+            serde_json::from_str::<serde_json::Value>(text).unwrap()
+        );
+        let wrong = w.to_bytes[&Name::new("test.find")](r#"{"words":7}"#)
+            .expect_err("text that is not the form is refused");
         assert!(wrong.contains("invalid type"), "{wrong}");
     }
 
@@ -175,12 +205,24 @@ mod tests {
         assert_eq!(heads, format!("{{\"heads\":[{pin}]}}"));
         assert_eq!(serde_json::from_str::<Version>(&pin).unwrap(), one);
         assert_eq!(serde_json::from_str::<Version>(&heads).unwrap(), one);
-        assert_eq!(serde_json::from_str::<Option<Version>>("null").unwrap(), None);
+        assert_eq!(
+            serde_json::from_str::<Option<Version>>("null").unwrap(),
+            None
+        );
         assert_eq!(one.pin(), Some(a));
         let two = Version::of([a, b]);
         assert_eq!(two.pin(), None);
-        assert_eq!(serde_json::from_str::<Version>(&serde_json::to_string(&two).unwrap()).unwrap(), two);
-        assert_eq!(text_to_bytes::<Version>(&pin).unwrap(), postcard::to_allocvec(&vec![a]).unwrap());
-        assert_eq!(postcard::from_bytes::<Version>(&postcard::to_allocvec(&two).unwrap()).unwrap(), two);
+        assert_eq!(
+            serde_json::from_str::<Version>(&serde_json::to_string(&two).unwrap()).unwrap(),
+            two
+        );
+        assert_eq!(
+            text_to_bytes::<Version>(&pin).unwrap(),
+            postcard::to_allocvec(&vec![a]).unwrap()
+        );
+        assert_eq!(
+            postcard::from_bytes::<Version>(&postcard::to_allocvec(&two).unwrap()).unwrap(),
+            two
+        );
     }
 }

@@ -63,13 +63,13 @@ fn owner_key_access_log() {
         |_| None::<RowKey>,
     );
 
-    // opened by the Setting: the whole log and no words; what was hers anyway needs no opening
+    // Opened by role switch: the whole log and no words; what was hers anyway uses only her ordinary Grant.
+    lab.give_role(scout.holder(), core_decls::grant::roles::MEMBER);
     lab.open_to_all(&OWNER_ACCESS, true);
     let read: Vec<OwnerAccess> = lab.read(&scout, OWNER_ACCESS, &all);
     assert_eq!(read.len(), 2);
     let words: Option<SeenRow> = decode(&done(lab.call_at(&scout, READ_ROW, &pages[0], home)).0);
     assert_eq!(words, None);
-    let basis = owner_open_setting_basis(&opening_of(&OWNER_ACCESS).0);
     let (hers, receipt) = says(&mut lab, &nadia, &Some(pages[0].clone()));
-    assert_eq!((hers, receipt.under.contains(&basis)), (own, false));
+    assert_eq!((hers, receipt.under.len()), (own, 1));
 }

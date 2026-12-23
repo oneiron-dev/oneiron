@@ -41,33 +41,7 @@ const LEGACY_OPENING_DOMAIN: &[u8] = b"legacy_opening.v1";
 // Validated power identity (`x.y` <-> `x.power.y`)
 // ---------------------------------------------------------------------------------------------
 
-/// Derives the privileged act power name `x.power.y` for verb `x.y` (inserting `.power.` after the
-/// first dot, mirroring [`owner_open_key`]). Rejects names without a dot, invalid names, or names
-/// already under `.power.` or `.owner_open.`.
-pub fn act_power_name(verb: &str) -> Option<Name> {
-    let parsed_verb = Name::parse(verb).ok()?;
-    let (first, rest) = verb.split_once('.')?;
-    if first.is_empty()
-        || rest.is_empty()
-        || rest == "power"
-        || rest.starts_with("power.")
-        || rest == "owner_open"
-        || rest.starts_with("owner_open.")
-    {
-        return None;
-    }
-    let power = Name::parse(&format!("{first}.power.{rest}")).ok()?;
-    (power != parsed_verb).then_some(power)
-}
-
-/// Inverse of [`act_power_name`]: returns the verb `x.y` for a valid `x.power.y` act power.
-/// Returns `None` for ordinary powers like `x.y` or malformed strings.
-pub fn verb_of_act_power(power: &Name) -> Option<Name> {
-    let (first, tail) = power.as_str().split_once('.')?;
-    let rest = tail.strip_prefix("power.")?;
-    let verb = Name::parse(&format!("{first}.{rest}")).ok()?;
-    (act_power_name(verb.as_str()).as_ref() == Some(power)).then_some(verb)
-}
+pub use core_decls::grant::{act_power_name, verb_of_act_power};
 
 /// Inverse of [`owner_open_key`]: returns the verb `x.y` for a valid `x.owner_open.y` Setting key.
 pub fn verb_of_owner_open_key(key: &Name) -> Option<Name> {
@@ -1260,7 +1234,12 @@ impl GrantPart {
             None => table,
         };
         let act_at = at_parents.and_then(|a| a.act);
-        let empty = BTreeSet::new();
+        let mut defaults = BTreeSet::new();
+        if let Ok(t) = effective
+            && t.powers_of(role).is_some_and(|s| s.contains(power))
+        {
+            defaults.insert(role.clone());
+        }
         Ok(matches!(
             self.role_power_state(
                 role,
@@ -1268,7 +1247,7 @@ impl GrantPart {
                 reach,
                 chain,
                 effective,
-                &empty,
+                &defaults,
                 act_at.as_ref()
             )?,
             Some(RoleCellEffective::On { .. })
@@ -1430,29 +1409,6 @@ impl GrantPart {
         act.ends
             .iter()
             .any(|end| matches!(end.ends, Ends::Grant(g) if g == *id) && act.reaches_by(&end.act))
-    }
-
-    /// True when any consumed legacy opening for `verb` has an end reaching `act` (used by
-    /// `owner_access_at` when checking a historical `setting_open` flag).
-    pub(crate) fn is_any_legacy_opening_ended_for_verb_act(
-        &self,
-        verb: &Name,
-        act: &ActAt<'_>,
-    ) -> bool {
-        let mut ids: BTreeSet<GrantId> = self
-            .legacy_take_backs
-            .iter()
-            .filter(|(_, r)| r.snapshot.verb == *verb)
-            .map(|(id, _)| *id)
-            .collect();
-        ids.extend(
-            self.legacy_openings
-                .iter()
-                .filter(|(_, e)| e.grant.verb == *verb)
-                .map(|(id, _)| *id),
-        );
-        ids.into_iter()
-            .any(|id| self.is_legacy_opening_ended_for_act(&id, act))
     }
 
     /// Deterministically synchronizes `legacy_openings` from the currently settled-true registered
@@ -1677,7 +1633,7 @@ impl<'a> JudgeCtx<'a> {
             return true;
         }
         ver.parent.is_some_and(|parent| {
-            matches!(
+            if matches!(
                 grant_gives(
                     self.part,
                     parent,
@@ -1692,7 +1648,33 @@ impl<'a> JudgeCtx<'a> {
                     self.at_parents,
                 ),
                 Ok(Some((false, _)))
-            )
+            ) {
+                return true;
+            }
+            let Some(pver) = version_of(self.part, &parent, self.at_parents) else {
+                return false;
+            };
+            if pver.kind.is_proposal() || !self.grant_reaches_unexpired(&pver, branch_power) {
+                return false;
+            }
+            if pver.powers.contains(branch_power) {
+                return true;
+            }
+            pver.role.as_ref().is_some_and(|role| {
+                *role != roles::OWNER
+                    && matches!(
+                        self.part.role_power_state(
+                            role,
+                            branch_power,
+                            self.query.reach,
+                            self.query.chain,
+                            self.effective_table,
+                            self.defaults,
+                            self.at_act.as_ref(),
+                        ),
+                        Ok(Some(RoleCellEffective::On { .. }))
+                    )
+            })
         })
     }
 
@@ -1919,7 +1901,12 @@ impl<'a> JudgeCtx<'a> {
                 "no holder to judge under",
             ));
         }
+        let allow_owner_in_chain = matches!(
+            self.query.route,
+            ActPowerRoute::NestedNonForwarded { for_self: true, .. }
+        );
         let mut all_sources = Vec::new();
+        let mut chain_sources = Vec::new();
         let mut all_under = Allowed {
             under: Vec::new(),
             line_maxima: BTreeMap::new(),
@@ -1927,10 +1914,15 @@ impl<'a> JudgeCtx<'a> {
         let mut any_proposal = false;
         let mut multi_err: Option<Refusal> = None;
         for &h in holders {
-            match self.eval_direct_or_role(h, true) {
+            match self.eval_direct_or_role(h, allow_owner_in_chain) {
                 Ok((srcs, allowed, prop)) => {
                     if h == self.query.holder {
-                        all_sources.extend(srcs);
+                        all_sources.extend(
+                            srcs.into_iter()
+                                .filter(|s| !matches!(s, ActPowerSource::Owner { .. })),
+                        );
+                    } else {
+                        chain_sources.extend(srcs);
                     }
                     all_under = all_under.merged_with(allowed);
                     any_proposal |= prop;
@@ -1940,6 +1932,9 @@ impl<'a> JudgeCtx<'a> {
                     break;
                 }
             }
+        }
+        if all_sources.is_empty() && allow_owner_in_chain {
+            all_sources = chain_sources;
         }
         if multi_err.is_none() && !all_sources.is_empty() {
             return self.enforce_machine_reach(

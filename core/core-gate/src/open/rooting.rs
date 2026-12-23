@@ -162,6 +162,40 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
     // default level ("shallow") a peer is sent no content (gate-g7r-11), and the first machine is
     // the home, which only a full copy can be (RP-8).
     let mut settings = core_setting::rooting_payload(view, &read.tables.keys);
+    // Preserve standing historical `owner_open` Setting rows from unrooted vaults whose keys
+    // were retired in this build (unless closed/taken back before rooting).
+    for desc in &crate::fold::old_powers::active_descriptors_for(&read.folded, &read.tables) {
+        let Some(key) = desc.legacy_key() else {
+            continue;
+        };
+        if read.tables.keys.get(key).is_some()
+            || settings
+                .writes
+                .iter()
+                .any(|w| w.key == *key && w.place == SettingPlace::Vault)
+            || read.folded.grant.is_legacy_opening_closed_for_key(key)
+        {
+            continue;
+        }
+        let row_key = core_setting::value_row_key(key, &SettingPlace::Vault);
+        if let Some(row) = view.get(&row_key)
+            && let Some(vr) = row.read::<core_setting::ValueRow>()
+            && vr.key == *key
+            && vr.place == SettingPlace::Vault
+            && vr.standing == core_decls::setting::SlotStanding::Settled
+            && matches!(
+                vr.value,
+                core_setting::RowValue::Set(core_decls::setting::Value::Bool(true))
+            )
+        {
+            settings.writes.push(SlotWrite::set(
+                key.clone(),
+                SettingPlace::Vault,
+                &core_decls::setting::Value::Bool(true),
+                Vec::new(),
+            ));
+        }
+    }
     // A legacy `owner_open` opening already closed/consumed on one machine must never spring back
     // when the vault is rooted later.
     settings.writes.retain(|w| !read.folded.grant.is_legacy_opening_closed_for_key(&w.key));

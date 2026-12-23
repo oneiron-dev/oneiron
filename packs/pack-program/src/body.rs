@@ -551,7 +551,7 @@ impl ProgramBody {
             Ok(Some(seen)) => seen,
             Ok(None) => return Ok((None, None, false)),
             Err(refusal) => {
-                if core.owner_access().is_open() {
+                if core.grant_basis().is_granted() {
                     return Ok((None, None, true));
                 }
                 return Err(refusal);
@@ -572,7 +572,7 @@ impl ProgramBody {
             return Ok((Some(accepted), Some(attempt), false));
         }
         let nested = core.called_by_a_body();
-        if !nested && core.owner_access().is_open() {
+        if !nested && core.grant_basis().is_granted() {
             return Ok((Self::accepted_from(seen), None, true));
         }
         // A CLOSED TASK (row m3-table-close-is-closed-in-the-vault): a task that ended (done, failed, cancelled) is
@@ -599,11 +599,7 @@ impl ProgramBody {
                 },
             )
         };
-        if nested {
-            Err(refusal)
-        } else {
-            Err(core.deny_opening(refusal))
-        }
+        if nested { Err(refusal) } else { Err(refusal) }
     }
 
     fn hand_in(
@@ -688,11 +684,11 @@ impl ProgramBody {
             Err(refusal) if plain && !owners_open && refusal.word == words::NOT_THE_HOLDER => {
                 if core.called_by_a_body() {
                     Err(refusal)
-                } else if core.owner_access().is_open() {
+                } else if core.grant_basis().is_granted() {
                     let retry_batch = make_batch();
                     crate::hand_ins::accept(cx, view, None, None, true, landing, retry_batch)
                 } else {
-                    Err(core.deny_opening(refusal))
+                    Err(refusal)
                 }
             }
             Err(refusal) => Err(refusal),
@@ -1082,14 +1078,14 @@ impl ProgramBody {
             .collect();
         let of_test: Vec<&&&ReceiptRow> = passing
             .iter()
-            .filter(|r| required.is_none_or(|test| test.is_run_of(&r.run)))
+            .filter(|r| required.as_ref().is_none_or(|test| test.is_run_of(&r.run)))
             .collect();
         if let Some(newest) = of_test.last() {
             if newest.fence.is_some() {
                 return Ok((***newest).clone());
             }
             let nested = core.called_by_a_body();
-            if !nested && core.owner_access().is_open() {
+            if !nested && core.grant_basis().is_granted() {
                 return Ok((***newest).clone());
             }
             if let Some(fenced) = of_test.iter().rev().find(|r| r.fence.is_some()) {
@@ -1102,11 +1098,7 @@ impl ProgramBody {
                     newest.number, landing.head, landing.work
                 ),
             );
-            return if nested {
-                Err(refusal)
-            } else {
-                Err(core.deny_opening(refusal))
-            };
+            return if nested { Err(refusal) } else { Err(refusal) };
         }
         if let (Some(test), true, false) = (required, of_test.is_empty(), passing.is_empty()) {
             let ran: Vec<String> = passing
@@ -1502,6 +1494,157 @@ impl ProgramBody {
 impl CompiledBody for ProgramBody {
     fn pin(&self) -> Pin {
         crate::declaration().pin()
+    }
+
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        if name == &verbs::HAND_IN {
+            let raw = raw_args(input)?;
+            let bad = || Refusal::new(words::INPUT_UNREADABLE, "invalid hand-in request");
+            let (asked, tail) = postcard::take_from_bytes::<HandInArgs>(&raw).map_err(|_| bad())?;
+            if tail.starts_with(&[1]) {
+                return Ok(PowerRequirement::ordinary());
+            }
+            if !tail.is_empty() {
+                return Err(bad());
+            }
+            crate::hand_ins::check_slot(view, cx.place, &asked.work)?;
+            let Some(task) = Self::task_named(&asked.work) else {
+                return Ok(PowerRequirement::ordinary());
+            };
+            if let Some(tp) = crate::hand_ins::task_place_of(view, task)
+                && tp != cx.place
+            {
+                return Err(Refusal::new(
+                    words::CLAIM_UNREAD,
+                    "no such visible task at this exact place",
+                ));
+            }
+            let req_bytes = out(&TaskRef { task });
+            if let Some(res) = pick.read_declared_fact(&tasks::GET, &req_bytes) {
+                match res {
+                    Ok((bytes, bound)) => {
+                        let Ok((seen, _)) = postcard::take_from_bytes::<TaskSeen>(&bytes) else {
+                            return Ok(PowerRequirement::ordinary_bound(bound));
+                        };
+                        if !Self::is_closed(seen.state) && seen.holder == Some(cx.actor.id) {
+                            return Ok(PowerRequirement::ordinary_bound(bound));
+                        }
+                        if pick.called_by_a_body() {
+                            return Err(Refusal::new(
+                                words::NOT_THE_HOLDER,
+                                format!("only the holder of task {} hands it in", asked.work),
+                            ));
+                        }
+                        return Ok(PowerRequirement::act_power_bound(bound));
+                    }
+                    Err(refusal)
+                        if [
+                            tasks::NO_SUCH_TASK,
+                            tasks::NO_SUCH_VERB,
+                            tasks::PACK_NOT_INSTALLED,
+                        ]
+                        .contains(&refusal.word) =>
+                    {
+                        if crate::hand_ins::is_task_slot_pub(view, cx.place, &asked.work, task) {
+                            return if pick.called_by_a_body() {
+                                Err(Refusal::new(
+                                    words::NOT_THE_HOLDER,
+                                    "task slot is not yours",
+                                ))
+                            } else {
+                                Ok(PowerRequirement::act_power())
+                            };
+                        }
+                        return Ok(PowerRequirement::ordinary());
+                    }
+                    Err(_) => {
+                        return if pick.called_by_a_body() {
+                            Ok(PowerRequirement::ordinary())
+                        } else {
+                            Ok(PowerRequirement::act_power())
+                        };
+                    }
+                }
+            }
+            if crate::hand_ins::is_task_slot_pub(view, cx.place, &asked.work, task)
+                || crate::hand_ins::task_place_of(view, task).is_some()
+            {
+                return if pick.called_by_a_body() {
+                    Ok(PowerRequirement::ordinary())
+                } else {
+                    Ok(PowerRequirement::act_power())
+                };
+            }
+            return Ok(PowerRequirement::ordinary());
+        }
+        if name == &verbs::LAND {
+            let asked: LandArgs = args(input)?;
+            let lkey = landing_key(&asked.work);
+            let Some(lrow) = view.get(&lkey) else {
+                return Err(Refusal::new(
+                    words::NOT_HANDED_IN,
+                    format!("nothing is handed in under the work id {}", asked.work),
+                ));
+            };
+            let Some(landing) = landing_of_row(&lrow) else {
+                return Err(Refusal::new(
+                    words::NOT_HANDED_IN,
+                    format!("nothing is handed in under the work id {}", asked.work),
+                ));
+            };
+            let mut bound = vec![(lkey, lrow.version())];
+            let required = Self::task_named(&landing.work)
+                .and_then(|task| pick.read_declared_fact(&tasks::GET, &out(&TaskRef { task })))
+                .and_then(|res| res.ok())
+                .and_then(|(bytes, tbound)| {
+                    bound.extend(tbound);
+                    let (seen, _) = postcard::take_from_bytes::<TaskSeen>(&bytes).ok()?;
+                    seen.brief.and_then(|brief| Required::of(&brief.done_means))
+                });
+            let head = landing.head.trim().to_ascii_lowercase();
+            let receipts = Self::receipts_for_landing(view, &landing.work);
+            for (k, r, _) in &receipts {
+                bound.push((k.clone(), r.version()));
+            }
+            let of_head: Vec<&ReceiptRow> = receipts
+                .iter()
+                .map(|(_, _, r)| r)
+                .filter(|r| r.tree.as_ref().is_some_and(|t| t.commit == head))
+                .collect();
+            let passing: Vec<&&ReceiptRow> = of_head
+                .iter()
+                .filter(|r| !r.tree.as_ref().is_some_and(|t| t.changed) && passed(&r.run))
+                .collect();
+            let of_test: Vec<&&&ReceiptRow> = passing
+                .iter()
+                .filter(|r| required.as_ref().is_none_or(|test| test.is_run_of(&r.run)))
+                .collect();
+            if let Some(newest) = of_test.last() {
+                if newest.fence.is_some() || of_test.iter().any(|r| r.fence.is_some()) {
+                    return Ok(PowerRequirement::ordinary_bound(bound));
+                }
+                if pick.called_by_a_body() {
+                    return Err(Refusal::new(
+                        words::RUN_NOT_FENCED,
+                        format!(
+                            "the passed run {} of the handed-in head {} under the work id {} names no fence",
+                            newest.number, landing.head, landing.work
+                        ),
+                    ));
+                }
+                return Ok(PowerRequirement::act_power_bound(bound));
+            }
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        }
+        Ok(PowerRequirement::ordinary())
     }
     fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
         vec![(crate::reading::BRIEF_FILE, crate::reading::BRIEF.as_bytes())]

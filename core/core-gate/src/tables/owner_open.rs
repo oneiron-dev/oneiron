@@ -1,10 +1,38 @@
-//! Catalogue of vault-level risky `owner_open` Setting keys for the 21 core verbs
-//! (reserving the pact key names without adding any new verb).
+//! Catalogue of declared privileged act powers (`x.power.y`) for the 21 core verbs, replacing
+//! retired live `<first>.owner_open.<rest>` Setting keys.
 
-use core_decls::grant::owner_open_key;
-use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_base::register::Name;
+use core_decls::setting::Loss;
+use core_pack_api::ActPowerDecl;
 
-/// All 21 core verbs with registered vault-level risky `<first>.owner_open.<rest>` keys.
+/// All 21 core verbs with declared privileged act powers (`(verb, shut_loss)`).
+/// `None` = open (shipped to `deputy` and `admin` in `core_grant::default_role_table()`).
+/// `Some(loss)` = shut (no shipped role; loss explains why).
+pub const CORE_ACT_POWER_SPECS: &[(&str, Option<Loss>)] = &[
+    ("vault.receipts", None),
+    ("memory.owner_access", None),
+    ("checkin.erase_entries", None),
+    ("grant.resume", None),
+    ("machine.set_name", None),
+    ("scope.read_roster", None),
+    ("scope.read_rooms", None),
+    ("scope.link_room_project", None),
+    ("scope.add_to_room", None),
+    ("scope.set_room_role", None),
+    ("scope.remove_from_room", None),
+    ("scope.start_thread", None),
+    ("scope.add_to_thread", None),
+    ("scope.remove_from_thread", None),
+    ("scope.give_contact_scope", None),
+    ("grant.pact_disconnect", None),
+    ("grant.pact_resign", None),
+    ("people.let_back_in", Some(Loss::SecretLeaving)),
+    ("grant.hosted_guests", Some(Loss::SecretLeaving)),
+    ("grant.pact_scoped", Some(Loss::SecretLeaving)),
+    ("pack.accept_upgrade", Some(Loss::SecretLeaving)),
+];
+
+/// All 21 core verbs that declare privileged act powers.
 pub const CORE_OWNER_OPEN_VERBS: &[&str] = &[
     "vault.receipts",
     "memory.owner_access",
@@ -29,26 +57,15 @@ pub const CORE_OWNER_OPEN_VERBS: &[&str] = &[
     "grant.pact_resign",
 ];
 
-/// Vault-level risky `KeyDecl` (`false` default, `false` strictest, `FalseIsStricter`, `.risky()`)
-/// for a verb's `owner_open` key built through [`owner_open_key`].
-pub fn key_decl(verb: &str) -> KeyDecl {
-    let name = owner_open_key(verb).expect("declared core verb produces a valid owner_open key");
-    KeyDecl::new(
-        name,
-        Value::Bool(false),
-        Value::Bool(false),
-        CompareRule::FalseIsStricter,
-    )
-    .at(&[PlaceKind::Vault])
-    .risky()
-}
-
-/// The `owner_open` keys belonging to one core notion prefix (e.g. `"vault"`, `"scope"`, `"grant"`).
-pub(super) fn keys_for(notion: &str) -> Vec<KeyDecl> {
-    CORE_OWNER_OPEN_VERBS
+/// Declared [`ActPowerDecl`]s belonging to one core notion prefix (e.g. `"vault"`, `"scope"`, `"grant"`).
+pub(super) fn act_powers_for(notion: &str) -> Vec<ActPowerDecl> {
+    CORE_ACT_POWER_SPECS
         .iter()
         .copied()
-        .filter(|verb| verb.split('.').next() == Some(notion))
-        .map(key_decl)
+        .filter(|(verb, _)| verb.split('.').next() == Some(notion))
+        .map(|(verb, loss)| match loss {
+            None => ActPowerDecl::open(Name::new(verb)),
+            Some(loss) => ActPowerDecl::shut(Name::new(verb), loss),
+        })
         .collect()
 }

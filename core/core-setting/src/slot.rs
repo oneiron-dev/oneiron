@@ -422,6 +422,14 @@ impl SettingPart {
         Some(self.slots.get(slot).map_or((empty.clone(), SlotStanding::Empty), |s| s.read(decl, rule, empty, &slot.place)))
     }
 
+    /// Reads one historical slot against an explicit [`KeyDecl`] even when the key is no longer
+    /// registered in the live [`KeyTable`] (e.g., retired `owner_open` slots during refold).
+    pub fn read_decl(&self, slot: &SlotId, decl: &KeyDecl, empty: &SlotRead) -> (SlotRead, SlotStanding) {
+        self.slots
+            .get(slot)
+            .map_or((empty.clone(), SlotStanding::Empty), |s| s.read(decl, None, empty, &slot.place))
+    }
+
     /// Reads one slot's own value (none when absent and inherited), its standing, and its current
     /// signed heads. Refuses an unknown key or a place the key does not admit.
     pub fn slot_revision(&self, slot: &SlotId, keys: &KeyTable) -> Result<SlotRevision, Refusal> {

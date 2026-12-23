@@ -5,13 +5,13 @@
 //! and one-event-once delivery rules for every pack that declares a room binding, at the three
 //! moments of the call path: judgement, before the body, and commit.
 
-use super::{Flight, Judged, Ran, Times, inward, opening};
+use super::{Flight, Judged, Ran, Times, inward, required_power};
 use crate::Gate;
 use crate::judge::{self, ProvedActor};
 use crate::types::{Origin, ReadState};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_decls::grant::{GrantId, Holder, OwnerAccess, Reach};
+use core_decls::grant::{GrantId, Holder, Reach};
 use core_decls::setting::Value;
 use core_grant::judge::{is_owner, is_owner_grant};
 use core_grant::{Allowed, Giver, GrantState, HolderPerson, RoleTable, Verdict, judge_under};
@@ -109,23 +109,18 @@ pub(super) fn judge_again_for_commit(
     read: &ReadState,
     f: &Flight,
     judged: &Judged,
-    owner_used: Option<OwnerAccess>,
     used_once: Option<core_checkin::AskId>,
     body_batch: &Batch,
 ) -> Result<(Allowed, Vec<Id>, Batch, Option<Batch>), Refusal> {
     match &f.row.entry.room_seat {
-        None => {
-            opening::resume::judge_again_for_commit_bound(read, f, judged, owner_used, used_once)
-        }
+        None => required_power::judge_again_for_commit(read, f, judged, used_once),
         Some(RoomSeatVerb::Bind {
             kind,
             table,
             conversation_purpose,
         }) => {
             let (allowed, under, owner_pins, once_spend) =
-                opening::resume::judge_again_for_commit_bound(
-                    read, f, judged, owner_used, used_once,
-                )?;
+                required_power::judge_again_for_commit(read, f, judged, used_once)?;
             let spec = BindingSpec {
                 kind,
                 table,
@@ -146,9 +141,8 @@ pub(super) fn judge_again_for_commit(
             if checked.event.is_none() && !body_batch.wants.is_empty() {
                 return Err(denied());
             }
-            let (_, _, owner_pins, once_spend) = opening::resume::judge_again_for_commit_bound(
-                read, f, judged, owner_used, used_once,
-            )?;
+            let (_, _, owner_pins, once_spend) =
+                required_power::judge_again_for_commit(read, f, judged, used_once)?;
             let seat_pins = pin_rows(
                 read,
                 &[checked.grant.0, checked.owner_grant.0],

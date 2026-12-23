@@ -17,19 +17,19 @@
 
 use crate::types::{ReadState, Times};
 use core_base::fingerprint::Id;
-use core_grant::{KEY_ROLE_TABLE, RoleTable};
-use core_pack::Tables;
-use core_people::{PersonId, Rooting};
 use core_base::register::{Name, Refusal};
-use core_rows::replica::CopyState;
-use core_secret::PublicKey;
 use core_decls::setting::Value;
-use core_setting::{DefaultRow, KeyTable, SettingPart, SettingPlace, SlotId, SlotRead};
-use core_rows::store::View;
-use core_vault::part::RootedBy;
 use core_grant::{Ends, ProvedEnd};
+use core_grant::{KEY_ROLE_TABLE, RoleTable};
 use core_machine::MachineId;
+use core_pack::Tables;
 use core_people::acts::Ended;
+use core_people::{PersonId, Rooting};
+use core_rows::replica::CopyState;
+use core_rows::store::View;
+use core_secret::PublicKey;
+use core_setting::{DefaultRow, KeyTable, SettingPart, SettingPlace, SlotId, SlotRead};
+use core_vault::part::RootedBy;
 use core_vault::{ActId, Ancestry, VaultPart};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -174,14 +174,29 @@ impl ProvedEnds {
 
     /// The proved ends of People's held here that took the standing of `key`: the key itself, or the
     /// person the roster keeps it for.
-    pub(crate) fn of_key<'a>(&'a self, people: &core_people::PeoplePart, key: &'a PublicKey) -> impl Iterator<Item = ActId> + 'a {
+    pub(crate) fn of_key<'a>(
+        &'a self,
+        people: &core_people::PeoplePart,
+        key: &'a PublicKey,
+    ) -> impl Iterator<Item = ActId> + 'a {
         let person = people.key_record(key).map(|r| r.person);
-        self.people.iter().filter(move |(_, took)| took.iter().any(|t| matches!(t, Ended::Key(k) if k == key) || matches!(t, Ended::Person(p) if Some(*p) == person))).map(|(end, _)| *end)
+        self.people
+            .iter()
+            .filter(move |(_, took)| {
+                took.iter().any(|t| {
+                    matches!(t, Ended::Key(k) if k == key)
+                        || matches!(t, Ended::Person(p) if Some(*p) == person)
+                })
+            })
+            .map(|(end, _)| *end)
     }
 
     /// The proved ends of our host's word for owning (card T23: the first owner key's own binding).
     pub(crate) fn of_host_word(&self) -> impl Iterator<Item = ActId> + '_ {
-        self.people.iter().filter(|(_, took)| took.contains(&Ended::HostWordForOwning)).map(|(end, _)| *end)
+        self.people
+            .iter()
+            .filter(|(_, took)| took.contains(&Ended::HostWordForOwning))
+            .map(|(end, _)| *end)
     }
 }
 
@@ -207,12 +222,15 @@ pub(crate) struct Values {
     /// True once `active_pins` and `active_descriptors` were loaded from the store catalogue / log.
     pub(crate) catalogue_loaded: bool,
     /// In-force pinned declarations (`core` plus active installed packs with verified pins).
-    pub(crate) active_pins: BTreeMap<Name, core_pack_api::Pin>,
+    pub(crate) active_pins: Arc<BTreeMap<Name, core_pack_api::Pin>>,
     /// Cached active registered act-power descriptors derived from `(tables, active_pins)`.
-    pub(crate) active_descriptors: Vec<core_grant::ActPowerDescriptor>,
+    pub(crate) active_descriptors: Arc<Vec<core_grant::ActPowerDescriptor>>,
+    /// Verb-name index into `active_descriptors` for O(log N) lookup on every Gate call.
+    pub(crate) active_descriptors_by_verb: Arc<BTreeMap<Name, usize>>,
     /// Originating signer `(Giver, Option<OwnerGrantId>)` recorded when folding Setting acts,
     /// used so derived legacy opening Grant sources keep their actual originating signer.
-    pub(crate) setting_act_signers: BTreeMap<Id, (core_grant::Giver, Option<core_grant::GrantId>)>,
+    pub(crate) setting_act_signers:
+        Arc<BTreeMap<Id, (core_grant::Giver, Option<core_grant::GrantId>)>>,
 }
 
 impl Values {
@@ -227,9 +245,10 @@ impl Values {
             owners: OnceLock::new(),
             last_root: None,
             catalogue_loaded: false,
-            active_pins: BTreeMap::new(),
-            active_descriptors: Vec::new(),
-            setting_act_signers: BTreeMap::new(),
+            active_pins: Arc::new(BTreeMap::new()),
+            active_descriptors: Arc::new(Vec::new()),
+            active_descriptors_by_verb: Arc::new(BTreeMap::new()),
+            setting_act_signers: Arc::new(BTreeMap::new()),
         }
     }
 }
@@ -247,7 +266,12 @@ pub struct FoldContext<'a> {
 
 impl<'a> FoldContext<'a> {
     pub fn of(read: &'a ReadState) -> FoldContext<'a> {
-        FoldContext { tables: &read.tables, times: read.times, machine: read.machine, copy: &read.copy }
+        FoldContext {
+            tables: &read.tables,
+            times: read.times,
+            machine: read.machine,
+            copy: &read.copy,
+        }
     }
 }
 
@@ -297,7 +321,10 @@ impl Folded {
     /// no record (Machine's second pass; line-8 closed for this machine).
     pub fn from_rows(view: &dyn View, cx: &FoldContext<'_>) -> Result<Folded, Refusal> {
         if core_vault::log::identity(view).is_some() {
-            return Err(Refusal::new(ROOTED_STORE, "this store holds a vault id: its folded state is made from its log"));
+            return Err(Refusal::new(
+                ROOTED_STORE,
+                "this store holds a vault id: its folded state is made from its log",
+            ));
         }
         let mut f = Folded::empty();
         f.vault = VaultPart::made().into();
@@ -340,14 +367,22 @@ impl Folded {
 
     /// Card T26 (MA-6): start C with the one machine named by its signing key (the public half of the
     /// key the keystore holds before the first commit), the name its profile carries after the rooting.
-    pub fn from_rows_of_key(view: &dyn View, cx: &FoldContext<'_>, machine_key: &PublicKey) -> Result<Folded, Refusal> {
+    pub fn from_rows_of_key(
+        view: &dyn View,
+        cx: &FoldContext<'_>,
+        machine_key: &PublicKey,
+    ) -> Result<Folded, Refusal> {
         let mut f = Folded::from_rows(view, cx)?;
         f.machine = core_machine::MachinePart::one_machine_of_key(machine_key).into();
         Ok(f)
     }
 
     /// [`Folded::at_open`] with the machine's signing key: the call for `open` (card T26).
-    pub fn at_open_of_key(view: &dyn View, cx: &FoldContext<'_>, machine_key: &PublicKey) -> Result<Folded, Refusal> {
+    pub fn at_open_of_key(
+        view: &dyn View,
+        cx: &FoldContext<'_>,
+        machine_key: &PublicKey,
+    ) -> Result<Folded, Refusal> {
         match core_vault::log::identity(view) {
             Some(_) => Folded::from_log(view, cx),
             None => Folded::from_rows_of_key(view, cx, machine_key),
@@ -375,7 +410,9 @@ impl Folded {
 
     /// The Owners who are in (Grant's answer), in id order.
     pub fn owners(&self) -> &[PersonId] {
-        self.values.owners.get_or_init(|| core_grant::owners(&self.grant, &self.people))
+        self.values
+            .owners
+            .get_or_init(|| core_grant::owners(&self.grant, &self.people))
     }
 
     /// The value of the role table in force at the vault: the strictest (no role) when the key is
@@ -448,6 +485,23 @@ impl Folded {
         tables: &Tables,
         verb: &Name,
     ) -> Option<core_grant::ActPowerDescriptor> {
+        if self.values.catalogue_loaded {
+            return self
+                .values
+                .active_descriptors_by_verb
+                .get(verb)
+                .map(|&idx| self.values.active_descriptors[idx].clone());
+        }
+        let has_core_act_power = tables
+            .act_powers
+            .iter()
+            .any(|d| d.owner == core_pack::CORE && d.what.verb == *verb);
+        if !has_core_act_power
+            && core_decls::grant::owner_open_key(verb.as_str())
+                .is_none_or(|k| tables.keys.get(&k).is_none())
+        {
+            return None;
+        }
         self.active_act_power_descriptors(tables)
             .find(|d| d.verb() == verb)
     }
@@ -486,7 +540,9 @@ impl Folded {
         }
         let active_pin = self
             .active_act_power_descriptors(tables)
-            .find(|d| d.verb() == descriptor.verb() && d.branch_power() == descriptor.branch_power())
+            .find(|d| {
+                d.verb() == descriptor.verb() && d.branch_power() == descriptor.branch_power()
+            })
             .and_then(|d| d.pin_hash());
         if active_pin != Some(binding.declaration_pin) {
             return Err(Refusal::new(
@@ -607,12 +663,20 @@ impl Folded {
     /// `standing_acts` (gate-g4-1: the Gate keeps no record of its own).
     pub fn standing_of(&self, key: &PublicKey) -> Option<KeyStanding> {
         if let Some(r) = self.vault.root().filter(|r| r.key == *key) {
-            return Some(KeyStanding { since: r.since, until: None });
+            return Some(KeyStanding {
+                since: r.since,
+                until: None,
+            });
         }
         if let (Some(since), _) = self.people.key_standing_acts(key) {
             // The end that holds now (a lifted end does not); card T2: a proved end holds even where People's part
             // does not show it yet.
-            let until = self.people.key_standing_end(key).or_else(|| self.values.ends.of_key(&self.people, key).find(|end| !self.people.end_lifted_now(key, end)));
+            let until = self.people.key_standing_end(key).or_else(|| {
+                self.values
+                    .ends
+                    .of_key(&self.people, key)
+                    .find(|end| !self.people.end_lifted_now(key, end))
+            });
             return Some(KeyStanding { since, until });
         }
         let m = self.machine.machine_of_key(key)?;
@@ -640,7 +704,10 @@ impl Folded {
         let machine = &self.machine;
         let lost = |end: &ActId| machine.end_counts_for_nothing_because(end).is_some();
         self.values.ends.machine.retain(|end, _| !lost(end));
-        self.values.ends.machine.extend(lost_before.into_iter().filter(|(end, _)| !lost(end)));
+        self.values
+            .ends
+            .machine
+            .extend(lost_before.into_iter().filter(|(end, _)| !lost(end)));
     }
 
     /// Machine's part made new (the first act empties every part) holds the proved ends again.
@@ -663,11 +730,21 @@ impl Folded {
         let value = match keys.get(&KEY_ROLE_TABLE) {
             None => Value::Map(BTreeMap::new()),
             Some(decl) => {
-                let empty = match view.get(&core_setting::default_row_key(&KEY_ROLE_TABLE)).and_then(|r| r.read::<DefaultRow>()) {
-                    Some(d) if d.key == KEY_ROLE_TABLE && core_setting::value_fits(decl, &d.value) => SlotRead::Value(d.value),
+                let empty = match view
+                    .get(&core_setting::default_row_key(&KEY_ROLE_TABLE))
+                    .and_then(|r| r.read::<DefaultRow>())
+                {
+                    Some(d)
+                        if d.key == KEY_ROLE_TABLE && core_setting::value_fits(decl, &d.value) =>
+                    {
+                        SlotRead::Value(d.value)
+                    }
                     _ => SlotRead::Unreadable,
                 };
-                let slot = SlotId { key: KEY_ROLE_TABLE, place: SettingPlace::Vault };
+                let slot = SlotId {
+                    key: KEY_ROLE_TABLE,
+                    place: SettingPlace::Vault,
+                };
                 match self.setting.read(&slot, keys, &empty) {
                     Some((SlotRead::Value(v), _)) => v,
                     _ => decl.strictest.clone(),

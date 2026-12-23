@@ -9,8 +9,8 @@ use core_checkin::words::*;
 use core_checkin::{AskState, Mode, Subject, Whom, WithdrawReason, read_ask};
 use core_decls::grant::{Reach, powers};
 use core_decls::setting::Value;
+use core_gate::call::read_held;
 use core_gate::call::words::OWNER_ACCESS_CHANGED;
-use core_gate::call::{opening_key, read_held};
 use core_gate::core_body::part_a::memory;
 use core_gate::core_body::part_b::checkin::{ANSWER, WITHDRAW, WithdrawArgs};
 use core_gate::core_body::part_b::opening_request::OpeningOutcome;
@@ -44,9 +44,8 @@ fn opening_request_and_hold() {
     let (mut lab, agent) = vault_and_agent(Rooting::Rooted);
     let outsider = lab.let_in("Dan", &[powers::READ, ANSWER]);
     let second = lab.second_owner("Bea");
-    let closed = refused(lab.call(&agent, WRITE, &"direct"));
-    assert_eq!(closed.word, OPENING_REQUIRED);
-    assert_eq!(opening_key(&closed, &WRITE), Some(opening_of(&WRITE).0));
+    let direct = lab.call(&agent, WRITE, &"direct");
+    lab.assert_held_for_power(direct, &WRITE);
     assert_eq!(lab.asks(OWNER).len(), 0);
 
     let (request, waits) = lab.asks_opening(&agent, &WRITE, Some("one"));
@@ -89,9 +88,10 @@ fn opening_request_and_hold() {
     };
     let crossed = lab.opening_request_of(&SECOND, Some(target), vault_place());
     assert_eq!(word(lab.tell(&agent, &crossed)), OPENING_INVALID_TARGET);
+    // Holding `door.power.second` suffices for entry without ordinary `SECOND`, so requesting it holds.
     let no_power = lab.opening_request(&SECOND, Some("x"), vault_place());
-    refused(lab.tell(&outsider, &no_power));
-    assert_eq!(lab.openings_asked(OWNER).len(), 1);
+    held(lab.tell(&outsider, &no_power));
+    assert_eq!(lab.openings_asked(OWNER).len(), 2);
 }
 
 #[test]
@@ -113,16 +113,19 @@ fn a_key_alone_is_opened_for_good_or_not_at_all() {
         let OpeningOutcome::KeyOpened { key, reach, grant } = outcome else {
             panic!("{outcome:?}")
         };
-        assert_eq!((key, reach), (opening_of(&WRITE).0, Reach::Vault));
+        assert_eq!((key, reach), (opening_of(&WRITE).1, Reach::Vault));
         let given = lab.gate.folded.grant.standing_of(&gus.holder());
         assert_eq!(given.len(), 1);
         assert_eq!(given[0].id, grant);
         assert_eq!(given[0].powers, [opening_of(&WRITE).1].into());
-        // The opening is no power: the verb still needs its own.
-        let missing = core_grant::words::MISSING_POWER;
-        assert_eq!(word(lab.call(&gus, WRITE, &"x")), missing);
+        // The declared act power suffices for entry to WRITE without an extra ordinary Grant,
+        // and grants no access to sibling verb SECOND.
+        done(lab.call(&gus, WRITE, &"x"));
+        let sib = lab.call(&gus, SECOND, &"x");
+        lab.assert_held_for_power(sib, &SECOND);
 
-        // What is open already is not asked for: by a Grant, for the Owner himself, by the Setting.
+        // What is open already is not asked for: by a Grant, for the Owner himself, by a role switch.
+        lab.give_role(hal.holder(), core_decls::grant::roles::MEMBER);
         lab.open_to_all(&SECOND, true);
         for (who, verb) in [(Some(&gus), WRITE), (OWNER, WRITE), (Some(&hal), SECOND)] {
             let again = lab.opening_request(&verb, None, vault_place());
@@ -205,7 +208,8 @@ fn a_vault_on_two_machines_offers_once_runs_the_act_once_and_spends_it_on_both()
             .and_then(|row| row.read::<core_decls::grant::Holder>()),
         Some(agent.holder())
     );
-    assert_eq!(word(lab.call(&agent, WRITE, &"two")), OPENING_REQUIRED);
+    let two = lab.call(&agent, WRITE, &"two");
+    lab.assert_held_for_power(two, &WRITE);
     assert_eq!(
         peer.folded.grant.standing_of(&agent.holder()).len(),
         lab.gate.folded.grant.standing_of(&agent.holder()).len()
@@ -240,7 +244,8 @@ fn a_yes_for_once_runs_the_act_once_as_who_asked() {
     let mut lab = lab.reopen();
     let (output, again) = done(lab.tell(&agent, &request));
     assert_eq!((output.len(), again.id), (0, receipt.id));
-    assert_eq!(word(lab.call(&agent, WRITE, &"two")), OPENING_REQUIRED);
+    let two = lab.call(&agent, WRITE, &"two");
+    lab.assert_held_for_power(two, &WRITE);
     lab.asks_opening(&agent, &WRITE, Some("two"));
 }
 
@@ -284,15 +289,15 @@ fn a_yes_for_good_is_one_grant_until_it_is_taken_back() {
     let (_, receipt) = done(lab.call(&agent, WRITE, &"two"));
     assert!(receipt.under.contains(&grant.0));
 
-    // The kept answer is given again only to whom the act would be allowed now.
+    // The kept answer is given again only while the act power grant stands (taking back ordinary
+    // alone does not revoke `door.power.write`, which suffices on its own).
     let kept = |lab: &mut Lab| !done(lab.tell(&agent, &request)).0.is_empty();
     lab.take_back(ordinary);
-    assert!(!kept(&mut lab));
-    lab.give(agent.holder(), &[WRITE]);
     assert!(kept(&mut lab));
     lab.take_back(grant);
     assert!(!kept(&mut lab));
-    assert_eq!(word(lab.call(&agent, WRITE, &"three")), OPENING_REQUIRED);
+    let three = lab.call(&agent, WRITE, &"three");
+    lab.assert_held_for_power(three, &WRITE);
 }
 
 #[test]
@@ -324,7 +329,8 @@ fn a_no_ends_the_act_and_the_next_ask_waits_its_time() {
     held(again(&mut lab, &agent, &WRITE, world("elsewhere")));
     lab.later(WAIT);
     lab.tick();
-    assert_eq!(word(lab.call(&agent, WRITE, &"two")), OPENING_REQUIRED);
+    let two = lab.call(&agent, WRITE, &"two");
+    lab.assert_held_for_power(two, &WRITE);
     assert_eq!(word(lab.tell(&agent, &request)), ASK_DENIED);
     held(again(&mut lab, &agent, &WRITE, vault_place()));
 }

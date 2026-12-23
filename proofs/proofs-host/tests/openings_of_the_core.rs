@@ -344,24 +344,46 @@ fn a_closed_move_asks_nobody() {
     let mia = hosted.let_in_by_account("Mia", None);
     hosted.give(Holder::person(mia), None, &powers, Reach::Vault);
 
-    for (n, (verb, closed, call)) in (100..).zip(MOVES) {
+    for (n, (verb, _closed, call)) in (100..).zip(MOVES) {
         let frame = call(&mut hosted, &of_the_hosted, n);
         let place = frame.place.unwrap_or(log_place());
         let answer = hosted.call_signed_in(mia, verb.clone(), frame, place);
-        assert_eq!(refused(answer).word, closed, "{verb}");
+        let CallAnswer::Held {
+            held: hosted_held, ..
+        } = answer
+        else {
+            panic!("hosted {verb} must enter missing-power Check-in directly: {answer:?}");
+        };
+        let snap = hosted.host().gate().store.snapshot();
+        let (hrow, _) = core_gate::call::read_held(&snap, &hosted_held).unwrap();
+        let expected_power = core_pack_api::act_power_name(verb.as_str()).unwrap();
+        let (ask, _) = core_checkin::read_ask(&snap, hrow.ask).unwrap();
+        assert_eq!(ask.missing_power(), Some(&expected_power));
+        hosted.open_sudo();
+        hosted.deny_power_ask(hrow.ask);
+        hosted.tick_after(86_400_001);
+        hosted.ticks(4);
 
         let frame = call(&mut v, &of, n);
         let tell =
             |v: &mut Vault| v.call_frame_signed(Some(mina.key), verb.clone(), frame.clone(), place);
-        assert_eq!(refused(tell(&mut v)).word, OPENING_REQUIRED, "{verb}");
-        assert_eq!(v.open_asks(), []);
-        let key = owner_open_key(verb.as_str()).unwrap();
-        let opening = [setting_key_power(&key).unwrap()];
-        let opening = v.grant(Holder::person(mina.person), None, &opening, Reach::Vault);
+        let CallAnswer::Held { held: pow_held, .. } = tell(&mut v) else {
+            panic!("{verb} must enter missing-power Check-in directly without its act power")
+        };
+        let snap = v.host().gate().store.snapshot();
+        let (hrow, _) = core_gate::call::read_held(&snap, &pow_held).unwrap();
+        let power = core_pack_api::act_power_name(verb.as_str()).unwrap();
+        let (ask, _) = core_checkin::read_ask(&snap, hrow.ask).unwrap();
+        assert_eq!(ask.missing_power(), Some(&power));
+        v.deny_power_ask(hrow.ask);
+        v.tick_after(86_400_001);
+        v.ticks(4);
+        let opening = v.grant(Holder::person(mina.person), None, &[power], Reach::Vault);
         let CallAnswer::Held { held, .. } = tell(&mut v) else {
-            panic!("{verb} waits once it is open")
+            panic!("{verb} waits for ordinary Check-in once its act power is granted")
         };
         v.answer_the_ask_of(held);
+        v.ticks(4);
         v.take_back(opening);
     }
 }

@@ -107,24 +107,49 @@ pub fn table(kind: &Name) -> KindDecl {
 }
 
 type Body = dyn Fn(Run) -> Result<Answer, Refusal> + Send + Sync;
-type BeforeWait = dyn Fn(Run) -> Result<(), Refusal> + Send + Sync;
-struct ClosureBody(Pin, Box<Body>, Box<BeforeWait>);
+type SelectPower = dyn Fn(
+        &Name,
+        &ActContext,
+        &dyn View,
+        &[u8],
+        &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal>
+    + Send
+    + Sync;
+struct ClosureBody(Pin, Box<Body>, Box<SelectPower>);
 
 /// The pack of this declaration whose body is `run`, for each of its verbs and jobs.
 pub fn pack_of(
     d: Declaration,
     run: impl Fn(Run) -> Result<Answer, Refusal> + Send + Sync + 'static,
 ) -> Pack {
-    pack_with_before_wait(d, run, |_| Ok(()))
+    let act_verbs: std::collections::BTreeSet<Name> =
+        d.act_powers.iter().map(|ap| ap.verb.clone()).collect();
+    pack_with_select_power(d, run, move |verb, _, _, _, _| {
+        if act_verbs.contains(verb) {
+            Ok(core_pack_api::PowerRequirement::act_power())
+        } else {
+            Ok(core_pack_api::PowerRequirement::ordinary())
+        }
+    })
 }
 
-/// The same, and what the pack says of a write before the write waits for anybody.
-pub fn pack_with_before_wait(
+/// The same, with an explicit pure pre-effect power selector.
+pub fn pack_with_select_power(
     d: Declaration,
     run: impl Fn(Run) -> Result<Answer, Refusal> + Send + Sync + 'static,
-    before: impl Fn(Run) -> Result<(), Refusal> + Send + Sync + 'static,
+    select: impl Fn(
+        &Name,
+        &ActContext,
+        &dyn View,
+        &[u8],
+        &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal>
+    + Send
+    + Sync
+    + 'static,
 ) -> Pack {
-    let body = ClosureBody(d.pin(), Box::new(run), Box::new(before));
+    let body = ClosureBody(d.pin(), Box::new(run), Box::new(select));
     Pack(d, Arc::new(body))
 }
 
@@ -150,21 +175,15 @@ impl CompiledBody for ClosureBody {
         })
     }
 
-    fn before_wait(
+    fn select_power(
         &self,
         verb: &Name,
         cx: &ActContext,
         view: &dyn View,
         input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<(), Refusal> {
-        (self.2)(Run {
-            verb,
-            cx,
-            view,
-            input,
-            core,
-        })
+        select: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        (self.2)(verb, cx, view, input, select)
     }
 
     fn hook(

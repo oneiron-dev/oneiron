@@ -79,23 +79,64 @@ fn a_persons_seats_and_marks_stand_after_a_reopen_and_the_packs_three_reads_refu
     assert_eq!(refusals, [], "no job of the pack refuses");
     assert_eq!((seats(&mut vault, me), did::<Unadmitted>(&mut vault, None, verbs::UNADMITTED_LIST, &OfPerson { person: me })), before, "the same after a close, a reopen and ticks");
 
-    // Robin is a member of the same world: the preset gives a member the three reads, and the body refuses him.
+    // Design's ruling (23 Dec 06:04): the three persona seat reads are open in `member`, and
+    // return exactly the rows the core's own view gives the caller; turning them off on `member`
+    // via `grant.set_power` parks calls on another person's seat for Owner approval.
     let robin = vault.let_in("Robin", Some(home()));
+    let robin_seats: Seats = decode(
+        &done(
+            vault.call(
+                Some(robin.key),
+                verbs::SEAT_LIST,
+                framed(&OfPerson { person: me }, home()),
+                home(),
+            ),
+            &verbs::SEAT_LIST,
+        )
+        .0,
+    );
+    assert_eq!(robin_seats.seats.len(), before.0.len());
     for verb in [verbs::SEAT_LIST, verbs::SEAT_THING, verbs::UNADMITTED_LIST] {
-        let refusal = refused(vault.call(Some(robin.key), verb.clone(), framed(&OfPerson { person: me }, home()), home()));
-        assert_eq!(refusal.word, words::NOT_THE_SUBJECT, "{verb} of another's seat");
+        vault.set_role_power(
+            &verb,
+            core_pack_api::decls::grant::roles::MEMBER,
+            Reach::Vault,
+            false,
+        );
+        let ans = vault.call(
+            Some(robin.key),
+            verb.clone(),
+            framed(&OfPerson { person: me }, home()),
+            home(),
+        );
+        let CallAnswer::Held { held, .. } = ans else {
+            panic!("{verb} of another's seat must hold once turned off on member: {ans:?}");
+        };
+        let snap = vault.host().gate().store.snapshot();
+        let (hrow, _) = core_gate::call::read_held(&snap, &held).unwrap();
+        vault.deny_power_ask(hrow.ask);
+        vault.tick_after(86_400_001);
+        vault.ticks(4);
     }
     // A member of another world reads their own seats there: none of this world's.
     let outsider = vault.let_in("an outsider", Some(super::elsewhere()));
     let theirs: Id = outsider.person.into();
     let own: Seats = decode(&done(vault.call(Some(outsider.key), verbs::SEAT_LIST, framed(&OfPerson { person: theirs }, super::elsewhere()), super::elsewhere()), &verbs::SEAT_LIST).0);
     assert!(own.seats.is_empty());
-    let refusal = refused(vault.call(Some(outsider.key), verbs::SEAT_LIST, framed(&OfPerson { person: me }, super::elsewhere()), super::elsewhere()));
-    assert_eq!(refusal.word, words::NOT_THE_SUBJECT);
-    // A member admits nobody: the admit is an Owner's.
+    let ans = vault.call(
+        Some(outsider.key),
+        verbs::SEAT_LIST,
+        framed(&OfPerson { person: me }, super::elsewhere()),
+        super::elsewhere(),
+    );
+    assert!(
+        matches!(ans, CallAnswer::Held { .. }),
+        "seat.list turned off on member must hold: {ans:?}"
+    );
+    // A member admits nobody: `persona.power.seat.admit` is admin-only, so member holds for Owner.
     match admit_as(&mut vault, robin, &SeatAdmitArgs { person: robin.person.into(), model: MODEL_B.into(), kit: None, verdict: None }) {
-        CallAnswer::Refused { .. } => {}
-        other => panic!("a member's admit is refused: {other:?}"),
+        CallAnswer::Held { .. } | CallAnswer::Refused { .. } => {}
+        other => panic!("a member's admit cannot succeed: {other:?}"),
     }
     assert_eq!(rows_of_kind(&mut vault, &kinds::SEAT), 1);
 }
@@ -264,8 +305,7 @@ struct Campaign {
 
 /// The power a Grant names to open a verb of the Owner's.
 fn opening(verb: &Name) -> Name {
-    let key = core_pack_api::decls::grant::owner_open_key(verb.as_str()).expect("the verb has a key");
-    proofs_host::setting_key_power(&key).expect("a risky key has a power")
+    core_pack_api::act_power_name(verb.as_str()).expect("the verb has an act power")
 }
 
 fn campaign(vault: &mut Vault) -> Campaign {

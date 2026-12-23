@@ -576,6 +576,9 @@ fn request_only_power(
         allowed,
         agent,
         proposal_grant: false,
+        grant_basis: core_decls::grant::GrantBasis::None,
+        act_power_route: None,
+        bound_selection: Vec::new(),
         setting_proposal: Some(Box::new(SettingProposalStanding {
             proposer,
             key,

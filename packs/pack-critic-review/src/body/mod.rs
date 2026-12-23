@@ -18,7 +18,10 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Draft, KindDecl, Row, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, read_input};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead,
+    Pin, read_input,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -50,14 +53,33 @@ impl CriticBody {
     }
 
     fn kind(&self, name: &Name) -> &KindDecl {
-        self.declaration.kinds.iter().find(|kind| &kind.name == name).expect("every kind the body writes is declared")
+        self.declaration
+            .kinds
+            .iter()
+            .find(|kind| &kind.name == name)
+            .expect("every kind the body writes is declared")
     }
 
     /// The input's frame and its arguments in the verb's form.
-    fn input<T: DeserializeOwned>(&self, name: &Name, cx: &ActContext, input: &[u8]) -> Result<(InputRead, T), Refusal> {
-        let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| no_entry(name))?;
+    fn input<T: DeserializeOwned>(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        input: &[u8],
+    ) -> Result<(InputRead, T), Refusal> {
+        let verb = self
+            .declaration
+            .verbs
+            .iter()
+            .find(|verb| &verb.name == name)
+            .ok_or_else(|| no_entry(name))?;
         let frame = read_input(verb, &cx.place, input)?;
-        let args = postcard::from_bytes(&frame.args).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {name} do not read as its form")))?;
+        let args = postcard::from_bytes(&frame.args).map_err(|_| {
+            Refusal::new(
+                words::INPUT_UNREADABLE,
+                format!("the arguments of {name} do not read as its form"),
+            )
+        })?;
         Ok((frame, args))
     }
 }
@@ -67,7 +89,54 @@ impl CompiledBody for CriticBody {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        _view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        use core_pack_api::decls::grant::HolderKind;
+        use core_pack_api::rows::memory::WriterClass;
+        if name != &verbs::OUTCOME_OWNER_VERDICT {
+            return Ok(PowerRequirement::ordinary());
+        }
+        let (_, _): (_, crate::forms::OwnerVerdictArgs) = self.input(name, cx, input)?;
+        let person = cx.actor.kind == HolderKind::Person
+            && pick
+                .writer()
+                .is_some_and(|w| matches!(w.class, WriterClass::Human | WriterClass::Agent));
+        if !person {
+            return Err(Refusal::new(
+                words::NOT_A_PERSON,
+                format!(
+                    "{} is a person's own act: a pack or a machine gives no verdict",
+                    verbs::OUTCOME_OWNER_VERDICT
+                ),
+            ));
+        }
+        if pick.called_by_a_body() {
+            return Err(Refusal::new(
+                words::NOT_THE_OWNER,
+                format!(
+                    "{} requires a direct call with verdict authority",
+                    verbs::OUTCOME_OWNER_VERDICT
+                ),
+            ));
+        }
+        Ok(PowerRequirement::act_power())
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
         if name == &verbs::REVIEW_RUN {
             self.review_run(cx, view, input, core)
         } else if name == &verbs::FINDING_ADD {
@@ -89,13 +158,22 @@ impl CompiledBody for CriticBody {
         }
     }
 
-    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(
+        &self,
+        hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_entry(hook))
     }
 }
 
 fn no_entry(name: &Name) -> Refusal {
-    Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is no entry of the critic pack"))
+    Refusal::new(
+        words::NO_SUCH_ENTRY,
+        format!("{name} is no entry of the critic pack"),
+    )
 }
 
 /// The bounds in force for this act, each from its key; a key that is not set bounds nothing.
@@ -134,7 +212,10 @@ fn needs_anchor(cx: &ActContext) -> bool {
 /// people for a pack's own act); a body chooses no class. A Memory made for no act (a stand-in) names none: the
 /// proved actor is then written as an agent, which claims no person.
 fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
-    let writer = core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Agent });
+    let writer = core.memory().writer().unwrap_or(Writer {
+        id: cx.actor.id,
+        class: WriterClass::Agent,
+    });
     WriteContext { writer, at: cx.at }
 }
 
@@ -150,7 +231,15 @@ pub fn review_key(review: &Id) -> RowKey {
 
 /// The key of a row of one review (a finding, a triage, an outcome): the review's id, `/`, its own id.
 pub fn part_key(table: Name, review: &Id, own: &Id) -> RowKey {
-    RowKey::new(table, [review.to_stored().as_slice(), b"/", own.to_stored().as_slice()].concat())
+    RowKey::new(
+        table,
+        [
+            review.to_stored().as_slice(),
+            b"/",
+            own.to_stored().as_slice(),
+        ]
+        .concat(),
+    )
 }
 
 /// The rows a triage is written from: the reviewed row, then every finding it read (rows of the pack's own table,
@@ -158,14 +247,21 @@ pub fn part_key(table: Name, review: &Id, own: &Id) -> RowKey {
 /// them and of their own sources, so a reader barred from one served row of one finding is not given that
 /// finding's id, verdict and severity in the triage; and an erase of one finding takes the triage (the core's page 14).
 pub(crate) fn triage_sources(subject: &RowKey, review: &Id, findings: &[Id]) -> Vec<RowKey> {
-    std::iter::once(subject.clone()).chain(findings.iter().map(|finding| part_key(crate::kinds::FINDING, review, finding))).collect()
+    std::iter::once(subject.clone())
+        .chain(
+            findings
+                .iter()
+                .map(|finding| part_key(crate::kinds::FINDING, review, finding)),
+        )
+        .collect()
 }
 
 /// How many findings were written for a review: its rows of `critic.finding_id`, one for each finding, written once
 /// and so kept apart by their keys when two machines exchange (a count in one field of the review's row merges by
 /// the later stamp: two findings written on two machines left 1).
 pub(crate) fn findings_written(view: &dyn View, review: &Id) -> u32 {
-    view.scan(&crate::kinds::FINDING_ID, &review_prefix(review)).len() as u32
+    view.scan(&crate::kinds::FINDING_ID, &review_prefix(review))
+        .len() as u32
 }
 
 fn review_prefix(review: &Id) -> Vec<u8> {
@@ -174,7 +270,14 @@ fn review_prefix(review: &Id) -> Vec<u8> {
 
 /// The key of one review under its reviewed row in `critic.review_of`: the row's fingerprint, `/`, the review's id.
 fn review_of_key(subject: &RowKey, review: &Id) -> RowKey {
-    RowKey::new(crate::kinds::REVIEW_OF, [subject_prefix(subject).as_slice(), review.to_stored().as_slice()].concat())
+    RowKey::new(
+        crate::kinds::REVIEW_OF,
+        [
+            subject_prefix(subject).as_slice(),
+            review.to_stored().as_slice(),
+        ]
+        .concat(),
+    )
 }
 
 fn subject_prefix(subject: &RowKey) -> Vec<u8> {
@@ -183,7 +286,10 @@ fn subject_prefix(subject: &RowKey) -> Vec<u8> {
 
 /// The reviews of one reviewed row, read by that row's prefix: no review of another row is read.
 fn reviews_of(view: &dyn View, subject: &RowKey) -> Vec<Id> {
-    view.scan(&crate::kinds::REVIEW_OF, &subject_prefix(subject)).into_iter().filter_map(|(key, _)| own_id(&key)).collect()
+    view.scan(&crate::kinds::REVIEW_OF, &subject_prefix(subject))
+        .into_iter()
+        .filter_map(|(key, _)| own_id(&key))
+        .collect()
 }
 
 /// The own id of a part's key (after the review's id and `/`).
@@ -193,17 +299,26 @@ fn own_id(key: &[u8]) -> Option<Id> {
 
 /// A row in its stored form, or the pack's refusal for a row that does not read.
 fn row_in_form<T: Serialize + DeserializeOwned>(row: &Row) -> Result<T, Refusal> {
-    row.read_in_form::<T>().map_err(|_| Refusal::new(words::ROW_UNREADABLE, format!("a row of {} does not read in its form", row.kind)))
+    row.read_in_form::<T>().map_err(|_| {
+        Refusal::new(
+            words::ROW_UNREADABLE,
+            format!("a row of {} does not read in its form", row.kind),
+        )
+    })
 }
 
 fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Result<Draft, Refusal> {
-    Draft::in_form(key, kind, place, value).map_err(|_| Refusal::new(words::ROW_UNREADABLE, "a row of the pack does not encode"))
+    Draft::in_form(key, kind, place, value)
+        .map_err(|_| Refusal::new(words::ROW_UNREADABLE, "a row of the pack does not encode"))
 }
 
 /// A record or an entity of Memory's that this act's view gives at its place: a key a caller names (an anchor, a
 /// served row) is taken only so; a key of any other table, or out of reach, is none.
 fn memory_row_at_hand(view: &dyn View, cx: &ActContext, key: &RowKey) -> bool {
-    [TABLE_RECORD, TABLE_ENTITY].contains(&key.table) && view.get(key).is_some_and(|row| row.place.is_inside(&cx.place))
+    [TABLE_RECORD, TABLE_ENTITY].contains(&key.table)
+        && view
+            .get(key)
+            .is_some_and(|row| row.place.is_inside(&cx.place))
 }
 
 /// A review at the act's place: a review out of reach answers as one that is not there.
@@ -211,17 +326,31 @@ fn review_at(view: &dyn View, cx: &ActContext, review: &Id) -> Result<(Row, Revi
     let row = view
         .get(&review_key(review))
         .filter(|row| row.place.is_inside(&cx.place))
-        .ok_or_else(|| Refusal::new(words::NO_SUCH_REVIEW, "no review with that id at this place"))?;
+        .ok_or_else(|| {
+            Refusal::new(
+                words::NO_SUCH_REVIEW,
+                "no review with that id at this place",
+            )
+        })?;
     let body = row_in_form(&row)?;
     Ok((row, body))
 }
 
 /// Rows of one review in one table, each with its own id, as the view gives them.
-fn parts_of<T: Serialize + DeserializeOwned>(view: &dyn View, table: &Name, review: &Id) -> Result<Vec<(Id, T)>, Refusal> {
+fn parts_of<T: Serialize + DeserializeOwned>(
+    view: &dyn View,
+    table: &Name,
+    review: &Id,
+) -> Result<Vec<(Id, T)>, Refusal> {
     view.scan(table, &review_prefix(review))
         .into_iter()
         .map(|(key, row)| {
-            let id = own_id(&key).ok_or_else(|| Refusal::new(words::ROW_UNREADABLE, format!("a key of {table} does not read")))?;
+            let id = own_id(&key).ok_or_else(|| {
+                Refusal::new(
+                    words::ROW_UNREADABLE,
+                    format!("a key of {table} does not read"),
+                )
+            })?;
             Ok((id, row_in_form(&row)?))
         })
         .collect()

@@ -1013,7 +1013,7 @@ fn fold_vault(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
         f.copies = Default::default();
         f.scope = Default::default();
         f.once_yes = Default::default();
-        f.values.setting_act_signers.clear();
+        std::sync::Arc::make_mut(&mut f.values.setting_act_signers).clear();
         f.hold_machine_ends_again();
     }
     Ok(())
@@ -1145,9 +1145,46 @@ pub(super) fn signer_owner_access_at_chain(
     core_grant::judge::owner_access_at(&input)
 }
 
+/// Converts a primary [`core_grant::ActPowerSource`] into the body/fold [`GrantBasis`].
+pub fn grant_basis_of_source(source: &core_grant::ActPowerSource) -> core_decls::grant::GrantBasis {
+    let giver_person = |g: &core_grant::Giver| match g {
+        core_grant::Giver::Person(p) => Some(*p),
+        core_grant::Giver::Root | core_grant::Giver::Build { .. } => None,
+    };
+    match source {
+        core_grant::ActPowerSource::Owner { grant } => {
+            core_decls::grant::GrantBasis::Owner { grant: *grant }
+        }
+        core_grant::ActPowerSource::Role {
+            role,
+            membership_grant,
+            giver,
+            from_default,
+            ..
+        } => core_decls::grant::GrantBasis::Role {
+            role: role.clone(),
+            membership_grant: *membership_grant,
+            giver: giver_person(giver),
+            from_default: *from_default,
+        },
+        core_grant::ActPowerSource::Explicit { grant, giver, .. } => {
+            core_decls::grant::GrantBasis::Explicit {
+                grant: *grant,
+                giver: giver_person(giver),
+            }
+        }
+        core_grant::ActPowerSource::LegacyVaultOpening { grant, giver, .. } => {
+            core_decls::grant::GrantBasis::LegacyOpening {
+                grant: *grant,
+                giver: giver_person(giver),
+            }
+        }
+    }
+}
+
 /// Unified historical Grant act-power check for signed-act fold entries (`machine.name_set`,
 /// `people.person_let_back_in`, `scope.*`, `grant.pact_*`), reconstructing actual Project ancestry
-/// and disallowing retroactive shipped role defaults on old-form acts.
+/// and judging through `Folded::act_power_at`.
 pub(crate) fn signer_act_power_opened_at(
     f: &Folded,
     view: &dyn View,
@@ -1155,12 +1192,12 @@ pub(crate) fn signer_act_power_opened_at(
     act: &SignedAct,
     verb: &Name,
     reach: &Reach,
-) -> core_decls::grant::OwnerAccess {
+) -> core_decls::grant::GrantBasis {
     if act.body.actor.is_some() || signer_machine(f, act).is_some() {
-        return core_decls::grant::OwnerAccess::Closed;
+        return core_decls::grant::GrantBasis::None;
     }
     let Some(proves) = signer_proves(f, act) else {
-        return core_decls::grant::OwnerAccess::Closed;
+        return core_decls::grant::GrantBasis::None;
     };
     let chain = project_chain_at(view, f, Some(*reach));
     if let Some(desc) = f.act_power_descriptor(cx.tables, verb) {
@@ -1181,49 +1218,66 @@ pub(crate) fn signer_act_power_opened_at(
             },
             role_presets: None,
         };
-        return match f.act_power_at_without_role_defaults(&query) {
-            core_grant::ActPowerJudgement::Allowed(allowed) if !allowed.proposal_only => {
-                match allowed.primary() {
-                    Some(core_grant::ActPowerSource::Owner { .. }) => {
-                        core_decls::grant::OwnerAccess::Direct
-                    }
-                    Some(core_grant::ActPowerSource::Explicit {
-                        grant,
-                        giver: core_grant::Giver::Person(giver),
-                        ..
-                    })
-                    | Some(core_grant::ActPowerSource::Role {
-                        membership_grant: grant,
-                        giver: core_grant::Giver::Person(giver),
-                        ..
-                    })
-                    | Some(core_grant::ActPowerSource::LegacyVaultOpening {
-                        grant,
-                        giver: core_grant::Giver::Person(giver),
-                        ..
-                    }) => core_decls::grant::OwnerAccess::Named {
-                        grant: *grant,
-                        giver: *giver,
-                    },
-                    Some(core_grant::ActPowerSource::LegacyVaultOpening { .. })
-                    | Some(core_grant::ActPowerSource::Role { .. })
-                    | Some(core_grant::ActPowerSource::Explicit { .. }) => {
-                        core_decls::grant::OwnerAccess::SettingOpen
-                    }
-                    None => core_decls::grant::OwnerAccess::Closed,
-                }
-            }
+        return match f.act_power_at(&query) {
+            core_grant::ActPowerJudgement::Allowed(allowed) if !allowed.proposal_only => allowed
+                .primary()
+                .map(grant_basis_of_source)
+                .unwrap_or(core_decls::grant::GrantBasis::None),
             core_grant::ActPowerJudgement::Allowed(_)
-            | core_grant::ActPowerJudgement::Missing(_) => core_decls::grant::OwnerAccess::Closed,
+            | core_grant::ActPowerJudgement::Missing(_) => core_decls::grant::GrantBasis::None,
         };
     }
-    signer_owner_access_at_chain(f, cx, act, verb, reach, &chain)
+    core_decls::grant::GrantBasis::None
 }
 
 /// Historical non-proposal act-power check for a named `person` (such as the signer of an
 /// ancestor `checkin.once_yes`) evaluated at `act`'s parents and stamp. Never counts a
 /// proposal-only Grant (`allowed.proposal_only`), and never uses shipped role defaults on
 /// old-form acts.
+/// True when `act`'s signer holds a live `GrantKind::Proposal` grant for `verb`'s act power at
+/// `reach` among `act`'s ancestors (never grants autonomous execution; only enables an authorized
+/// non-proposal holder's ordinary `ApproveOnce` to count).
+pub(super) fn signer_act_power_proposal_at(
+    f: &Folded,
+    view: &dyn View,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    verb: &Name,
+    reach: &Reach,
+) -> bool {
+    if act.body.actor.is_some() || signer_machine(f, act).is_some() {
+        return false;
+    }
+    let Some(proves) = signer_proves(f, act) else {
+        return false;
+    };
+    let chain = project_chain_at(view, f, Some(*reach));
+    if let Some(desc) = f.act_power_descriptor(cx.tables, verb) {
+        let id = act.id();
+        let at = act_at(f, id, act);
+        let query = core_grant::ActPowerQuery {
+            descriptor: &desc,
+            holder: Holder::person(proves.person),
+            reach,
+            chain: &chain,
+            route: core_grant::ActPowerRoute::Historical {
+                direct_owner_eligible: proves.owner_grade(),
+                signer_excluded: false,
+            },
+            context: core_grant::ActPowerContext::Historical {
+                act_moment: act.body.at,
+                act: &at,
+            },
+            role_presets: None,
+        };
+        return matches!(
+            f.act_power_at(&query),
+            core_grant::ActPowerJudgement::Allowed(allowed) if allowed.proposal_only
+        );
+    }
+    false
+}
+
 pub(super) fn person_act_power_opened_non_proposal_at(
     f: &Folded,
     view: &dyn View,
@@ -1402,45 +1456,25 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &
             .into_iter()
             .find(|(kind, _)| kind == k)
             .and_then(|(_, verb)| {
-                let holds_ordinary = matches!(signer_holds(s, act, &verb), Power::Holds);
-                if holds_ordinary {
-                    let access = signer_act_power_opened_at(s, view, cx, act, &verb, &Reach::Vault);
-                    if matches!(
-                        access,
-                        core_decls::grant::OwnerAccess::Named { .. }
-                            | core_decls::grant::OwnerAccess::SettingOpen
-                    ) {
-                        return Some(access);
-                    }
+                let basis = signer_act_power_opened_at(s, view, cx, act, &verb, &Reach::Vault);
+                if basis.is_granted() && !basis.is_direct_owner() {
+                    return Some(basis);
                 }
                 let target = once_yes::pact_once_target(act)?;
-                let once_id = if holds_ordinary {
-                    once_yes::matching_opening_once_yes(
-                        &f.once_yes,
-                        s,
-                        view,
-                        cx,
-                        act,
-                        &verb,
-                        &Reach::Vault,
-                        target.digest(),
-                    )?
-                } else {
-                    once_yes::matching_opening_ordinary_once_yes(
-                        &f.once_yes,
-                        s,
-                        view,
-                        cx,
-                        act,
-                        &verb,
-                        &Reach::Vault,
-                        target.digest(),
-                    )?
-                };
+                let once_id = once_yes::matching_opening_once_yes(
+                    &f.once_yes,
+                    s,
+                    view,
+                    cx,
+                    act,
+                    &verb,
+                    &Reach::Vault,
+                    target.digest(),
+                )?;
                 consumed_once.set(Some(once_id));
-                Some(core_decls::grant::OwnerAccess::SettingOpen)
+                Some(core_decls::grant::GrantBasis::Once { ask: once_id })
             })
-            .unwrap_or(core_decls::grant::OwnerAccess::Closed)
+            .unwrap_or(core_decls::grant::GrantBasis::None)
         };
         core_grant::fold::fold_act_proved_rooted_opened(
             &mut next_grant,
@@ -1687,8 +1721,7 @@ fn fold_setting(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &Sig
             .into_iter()
             .find(|g| core_grant::judge::is_owner_grant(g))
             .map(|g| g.id);
-        f.values
-            .setting_act_signers
+        std::sync::Arc::make_mut(&mut f.values.setting_act_signers)
             .insert(id.0, (core_grant::Giver::Person(p.person), owner_grant));
     } else if f.vault.root().is_some_and(|r| r.key == act.body.signer) {
         let first = f.people.first_person();
@@ -1700,7 +1733,8 @@ fn fold_setting(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &Sig
                 .find(|g| core_grant::judge::is_owner_grant(g))
                 .map(|g| g.id)
         });
-        f.values.setting_act_signers.insert(id.0, (giver, owner_grant));
+        std::sync::Arc::make_mut(&mut f.values.setting_act_signers)
+            .insert(id.0, (giver, owner_grant));
     }
     f.setting = setting;
     f.machine.follow_setting(&f.setting);
@@ -1879,6 +1913,21 @@ fn scope_standing(
     if let Some(consumed) = scope_owner_opened(f, view, cx, act, parts, person) {
         return (VaultStanding::Owner, consumed);
     }
+    // For operations governed by a declared `scope.power.*` act power, authority comes strictly
+    // from `owner_grade_at` or `Folded::act_power_at` so `RolePowerChange::take` takes effect,
+    // except vault-wide Admin's ordinary `FromNow` thread add (Design ch. 6).
+    if let Some((target, _)) = f.scope.owner_open_target(parts)
+        && f.act_power_descriptor(cx.tables, &target.verb()).is_some()
+        && !matches!(
+            target,
+            core_scope::roster_rows::OwnerOpenTarget::AddToThread {
+                history: core_scope::log::History::FromNow,
+                ..
+            }
+        )
+    {
+        return (VaultStanding::Other, None);
+    }
     let at = act_at(f, act.id(), act);
     let admin = f.grant.standing_of(&Holder::person(person)).iter().any(|g| {
         g.role == Some(core_decls::grant::roles::ADMIN)
@@ -1907,7 +1956,7 @@ fn scope_owner_opened(
     let (target, place) = f.scope.owner_open_target(parts)?;
     let verb = target.verb();
     let reach = Reach::At(place);
-    if signer_act_power_opened_at(f, view, cx, act, &verb, &reach).is_open() {
+    if signer_act_power_opened_at(f, view, cx, act, &verb, &reach).is_granted() {
         return Some(None);
     }
     let digest = crate::opening::OnceTarget::from_scope(&target).digest();
@@ -3669,10 +3718,11 @@ mod tests {
             Vec::new(),
             None,
         );
+        // SettingOpen is retired; legacy settled owner_open slots translate into LegacyVaultOpening via act_power_at.
         assert_eq!(
             signer_owner_access(&m.folded, &cx3, &bob_direct_setting, &verb),
-            OwnerAccess::SettingOpen,
-            "direct person-signed act opens via SettingOpen when key is true"
+            OwnerAccess::Closed,
+            "SettingOpen is retired on signer_owner_access"
         );
 
         let owner_direct = sign_with_actor(

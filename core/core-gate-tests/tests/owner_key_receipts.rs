@@ -66,7 +66,7 @@ fn owner_key_receipts() {
         INPUT_UNREADABLE
     );
 
-    // one Grant that gives an act and its opening is named twice on the receipt, which a page by Grant shows once
+    // one Grant that gives an act and its act power is named once on the single Gate decision receipt, and a page by Grant shows it once
     let (_, opening) = opening_of(&SET_NAME);
     let tavi = lab.let_in("Tavi", &[]);
     let both = lab.give(tavi.holder(), &[SET_NAME, opening]);
@@ -75,7 +75,7 @@ fn owner_key_receipts() {
         name: "Desk".into(),
     };
     let (_, receipt) = done(lab.call(&tavi, SET_NAME, &desk));
-    assert_eq!(receipt.under, [both.0, both.0]);
+    assert_eq!(receipt.under, [both.0]);
     let to = Moment(lab.clock);
     let by_grant = ReceiptsRecordAsk {
         to,

@@ -6,7 +6,10 @@
 //! ONE value, [`Tables`], with a part for each notion: the Gate hands each notion its own part
 //! (step 2, 4.2: "Nobody below the Gate reads the catalogue").
 
-use crate::declaration::{Callers, Declaration, EffectDecl, HookAt, HookDecl, NameTable, NameTables, NameUsed, PortDecl, Pin, VerbDecl, VerbPattern};
+use crate::declaration::{
+    ActPowerDecl, Callers, Declaration, EffectDecl, HookAt, HookDecl, NameTable, NameTables,
+    NameUsed, Pin, PortDecl, VerbDecl, VerbPattern,
+};
 use crate::validate::{is_reserved, own_prefixes, validate};
 use crate::{CORE, CORE_PREFIXES, words};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
@@ -70,8 +73,9 @@ pub struct Tables {
     pub keys: KeyTable,
     /// For Schedule: the jobs.
     pub jobs: Register<JobDecl>,
-    /// For the Gate: the verbs, the effects they reach, the hooks in running order, the ports.
+    /// For the Gate: the verbs, their declared privileged act powers, the effects they reach, the hooks in running order, the ports.
     pub verbs: Register<VerbEntry>,
+    pub act_powers: Register<ActPowerDecl>,
     pub effects: Register<EffectDecl>,
     pub hooks: Vec<HookEntry>,
     pub ports: Register<PortDecl>,
@@ -150,7 +154,7 @@ impl NameTables for Tables {
             table,
             name,
             self.effects.get(name).is_some(),
-            is_verb || risky_key_power,
+            is_verb || self.act_powers.get(name).is_some() || risky_key_power,
             is_verb,
             self.ports.get(name).is_some(),
             self.keys.get(name).is_some(),
@@ -220,6 +224,7 @@ pub fn check_role_rows<'a>(tables: &Tables, rows: impl IntoIterator<Item = (&'a 
 }
 
 impl Tables {
+
     /// The verbs whose owner is this pack.
     pub fn verbs_of<'a>(&'a self, pack: &'a Name) -> impl Iterator<Item = &'a VerbEntry> + 'a {
         self.verbs.iter().filter(move |d| &d.owner == pack).map(|d| &d.what)
@@ -445,6 +450,7 @@ struct TablesBuilder {
     keys: BTreeMap<Name, (Name, KeyDecl)>,
     jobs: BTreeMap<Name, (Name, JobDecl)>,
     verbs: BTreeMap<Name, (Name, VerbEntry)>,
+    act_powers: BTreeMap<Name, (Name, ActPowerDecl)>,
     effects: BTreeMap<Name, (Name, EffectDecl)>,
     hooks: BTreeMap<Name, (Name, HookEntry)>,
     ports: BTreeMap<Name, (Name, PortDecl)>,
@@ -489,7 +495,7 @@ impl NameTables for TablesBuilder {
             table,
             name,
             self.effects.contains_key(name),
-            is_verb || risky_key_power,
+            is_verb || self.act_powers.contains_key(name) || risky_key_power,
             is_verb,
             self.ports.contains_key(name),
             self.keys.contains_key(name),
@@ -523,6 +529,7 @@ impl TablesBuilder {
             keys: BTreeMap::new(),
             jobs: BTreeMap::new(),
             verbs: BTreeMap::new(),
+            act_powers: BTreeMap::new(),
             effects: BTreeMap::new(),
             hooks: BTreeMap::new(),
             ports: BTreeMap::new(),
@@ -558,6 +565,7 @@ impl TablesBuilder {
             keys: t.keys.all().map(|k| (k.name.clone(), (t.keys.owner_of(&k.name).cloned().unwrap_or(CORE), k.clone()))).collect(),
             jobs: keep(&t.jobs, without),
             verbs: keep(&t.verbs, without),
+            act_powers: keep(&t.act_powers, without),
             effects: keep(&t.effects, without),
             hooks: t.hooks.iter().filter(|h| &h.owner != without).map(|h| (h.decl.name.clone(), (h.owner.clone(), h.clone()))).collect(),
             ports: keep(&t.ports, without),
@@ -574,7 +582,7 @@ impl TablesBuilder {
             may_wait: Vec::new(),
             values: Vec::new(),
             taken: Vec::new(),
-            presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| !t.verbs.iter().any(|d| &d.owner == without && &d.what.decl.power == *p)).cloned().collect())).collect(),
+            presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| !t.verbs.iter().any(|d| &d.owner == without && &d.what.decl.power == *p) && t.act_powers.owner_of(p) != Some(without)).cloned().collect())).collect(),
             keepers: t.keepers.iter().filter(|(_, pin)| &pin.name != without).map(|(port, pin)| (port.clone(), pin.clone())).collect(),
         }
     }
@@ -661,6 +669,14 @@ impl TablesBuilder {
             }).collect(),
             &mut verbs,
         )?;
+        let mut act_powers = Vec::new();
+        stage(
+            &self.act_powers,
+            "act power",
+            owner,
+            decl.act_powers.iter().map(|ap| (ap.power.clone(), ap.clone())).collect(),
+            &mut act_powers,
+        )?;
         let mut effects = Vec::new();
         stage(&self.effects, "effect", owner, decl.effects.iter().map(|e| (e.name.clone(), e.clone())).collect(), &mut effects)?;
         let mut hooks = Vec::new();
@@ -725,6 +741,7 @@ impl TablesBuilder {
         put(&mut self.keys, owner, keys);
         put(&mut self.jobs, owner, jobs);
         put(&mut self.verbs, owner, verbs);
+        put(&mut self.act_powers, owner, act_powers);
         put(&mut self.effects, owner, effects);
         put(&mut self.hooks, owner, hooks);
         put(&mut self.ports, owner, ports);
@@ -915,7 +932,7 @@ impl TablesBuilder {
     fn nearest(&self, table: NameTable, name: &Name) -> Option<Name> {
         let names: Vec<&Name> = match table {
             NameTable::Effect => self.effects.keys().collect(),
-            NameTable::Power => self.verbs.keys().chain(core_decls::grant::powers::CORE).collect(),
+            NameTable::Power => self.verbs.keys().chain(self.act_powers.keys()).chain(core_decls::grant::powers::CORE).collect(),
             NameTable::Verb => self.verbs.keys().collect(),
             NameTable::Kind => self.kinds.keys().collect(),
             NameTable::Port => self.ports.keys().collect(),
@@ -936,7 +953,14 @@ impl TablesBuilder {
         for decl in self.taken.iter().filter(|d| d.name != CORE) {
             let joins = |power: &Name| {
                 let mut under = self.verbs.values().filter(|(owner, verb)| owner == &decl.name && &verb.decl.power == power).peekable();
-                under.peek().is_some() && under.all(|(_, verb)| !guarded(verb))
+                if under.peek().is_some() {
+                    return under.all(|(_, verb)| !guarded(verb));
+                }
+                self.act_powers
+                    .get(power)
+                    .filter(|(owner, ap)| owner == &decl.name && !ap.is_shut())
+                    .and_then(|(_, ap)| self.verbs.get(&ap.verb))
+                    .is_some_and(|(owner, verb)| owner == &decl.name && !guarded(verb))
             };
             for preset in &decl.words.role_presets {
                 joined.entry(preset.role.clone()).or_default().extend(preset.powers.iter().filter(|p| joins(p)).cloned());
@@ -983,6 +1007,7 @@ impl TablesBuilder {
             keys,
             jobs: register("job", self.jobs),
             verbs: register("verb", self.verbs),
+            act_powers: register("act power", self.act_powers),
             effects: register("effect", self.effects),
             hooks,
             ports: register("port", self.ports),

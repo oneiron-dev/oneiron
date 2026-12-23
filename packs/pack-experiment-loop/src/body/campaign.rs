@@ -562,6 +562,52 @@ pub(crate) fn candidates(call: &Call, campaign: Id) -> Result<Vec<CandidateRow>,
 
 /// True when `writer` (or an ancestor in the current act's Gate-proved run lineage) wrote a
 /// candidate of a campaign within reach whose target is `thing`.
+
+pub(crate) fn wrote_a_candidate_for_view(
+    cx: &core_pack_api::ActContext,
+    view: &dyn core_pack_api::rows::store::View,
+    pick: &dyn core_pack_api::PowerSelect,
+    thing: &RowKey,
+    writer: Id,
+) -> Result<bool, Refusal> {
+    let campaigns: Vec<_> = view
+        .scan(&kinds::CAMPAIGN, &[])
+        .into_iter()
+        .filter(|(_, row)| row.kind == kinds::CAMPAIGN && row.place.is_inside(&cx.place))
+        .collect();
+    if campaigns.len() > TREE_NODES_MAX {
+        return Err(Refusal::new(
+            words::CEILING_REACHED,
+            format!("more than {TREE_NODES_MAX} campaigns within reach (TREE_NODES_MAX)"),
+        ));
+    }
+    for (key, row) in campaigns {
+        let (Some(id), Ok(campaign)) = (
+            Id::from_stored(&key),
+            stored::<CampaignRow>(&row, "a campaign's row"),
+        ) else {
+            continue;
+        };
+        if &campaign.target.thing != thing {
+            continue;
+        }
+        let prefix = id.to_stored();
+        let cands: Vec<_> = view
+            .scan(&kinds::CANDIDATE, &prefix)
+            .into_iter()
+            .filter(|(_, r)| r.kind == kinds::CANDIDATE && r.place.is_inside(&cx.place))
+            .collect();
+        for (_, crow) in cands {
+            if let Ok(candidate) = stored::<CandidateRow>(&crow, "a candidate's row")
+                && (candidate.writer == writer || pick.actor_in_lineage_of(candidate.writer))
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) fn wrote_a_candidate_for(
     call: &Call,
     thing: &RowKey,

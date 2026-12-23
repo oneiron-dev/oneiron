@@ -25,7 +25,9 @@ use core_scope::log::RoomStatus;
 use core_scope::roles::RoomRoles;
 use core_scope::room::{Changed, RoomRoster, RoomState};
 use core_scope::thread::{PrivateThread, ThreadState};
-use core_scope::{Actor, ActorKind, ParentChain, Roster, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD, VaultStanding};
+use core_scope::{
+    Actor, ActorKind, Roster, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD, VaultStanding,
+};
 use core_rows::scope::{Moment, Window};
 use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
@@ -664,39 +666,36 @@ impl CheckedStanding {
         }
     }
 
-    fn deny_if_eligible(self, facts: &CoreFacts<'_>, refusal: Refusal) -> Refusal {
-        if self.eligible_closed() {
-            facts.deny_opening(refusal)
-        } else {
-            refusal
-        }
+    fn deny_if_eligible(self, _facts: &CoreFacts<'_>, refusal: Refusal) -> Refusal {
+        let _ = self.eligible_closed();
+        refusal
     }
 }
 
 fn map_room_move(
-    checked: CheckedStanding,
-    facts: &CoreFacts<'_>,
+    _checked: CheckedStanding,
+    _facts: &CoreFacts<'_>,
     err: core_scope::room::RoomMoveRefusal,
 ) -> Refusal {
     match err {
-        core_scope::room::RoomMoveRefusal::Authority(r) => checked.deny_if_eligible(facts, r),
-        core_scope::room::RoomMoveRefusal::Other(r) => r,
+        core_scope::room::RoomMoveRefusal::Authority(r)
+        | core_scope::room::RoomMoveRefusal::Other(r) => r,
     }
 }
 
 fn map_thread_move(
-    checked: CheckedStanding,
-    facts: &CoreFacts<'_>,
+    _checked: CheckedStanding,
+    _facts: &CoreFacts<'_>,
     err: core_scope::thread::ThreadMoveRefusal,
 ) -> Refusal {
     match err {
-        core_scope::thread::ThreadMoveRefusal::Authority(r) => checked.deny_if_eligible(facts, r),
-        core_scope::thread::ThreadMoveRefusal::Other(r) => r,
+        core_scope::thread::ThreadMoveRefusal::Authority(r)
+        | core_scope::thread::ThreadMoveRefusal::Other(r) => r,
     }
 }
 
 fn read_standing(facts: &CoreFacts<'_>) -> VaultStanding {
-    if facts.owner_access().is_open() { VaultStanding::Owner } else { VaultStanding::Other }
+    if facts.grant_basis().is_granted() { VaultStanding::Owner } else { VaultStanding::Other }
 }
 
 fn standing_for_proved(
@@ -707,23 +706,25 @@ fn standing_for_proved(
     if !can_direct && !can_open {
         return CheckedStanding::Other { eligible_closed: false };
     }
-    match facts.owner_access() {
-        core_decls::grant::OwnerAccess::Direct => {
+    match facts.grant_basis() {
+        core_decls::grant::GrantBasis::Owner { .. } => {
             if can_direct {
                 CheckedStanding::Owner
             } else {
                 CheckedStanding::Other { eligible_closed: false }
             }
         }
-        core_decls::grant::OwnerAccess::Named { .. }
-        | core_decls::grant::OwnerAccess::SettingOpen => {
+        core_decls::grant::GrantBasis::Role { .. }
+        | core_decls::grant::GrantBasis::Explicit { .. }
+        | core_decls::grant::GrantBasis::LegacyOpening { .. }
+        | core_decls::grant::GrantBasis::Once { .. } => {
             if can_open {
                 CheckedStanding::Owner
             } else {
                 CheckedStanding::Other { eligible_closed: false }
             }
         }
-        core_decls::grant::OwnerAccess::Closed => {
+        core_decls::grant::GrantBasis::None => {
             CheckedStanding::Other { eligible_closed: can_open }
         }
     }
@@ -734,7 +735,7 @@ fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
         return CheckedStanding::Other { eligible_closed: false };
     };
     if !facts.folded.rooted {
-        return if facts.owner_access().is_open() {
+        return if facts.grant_basis().is_granted() {
             CheckedStanding::Owner
         } else {
             CheckedStanding::Other { eligible_closed: true }
@@ -751,27 +752,61 @@ fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
 /// says a Grant of the Admin role over the whole vault gives the mover one of that role's powers now. So a Grant that ran
 /// out, was narrowed or taken back, and a Delegate whose parent Grant has ended, make no Admin.
 // TRIAL[join-admin-1]: Grant has no judgement of a role on use; asked power by power of the Admin role, and Grant names the first Grant that gives a power, so an Admin whose every power an earlier Grant of theirs also gives is not seen as one.
-fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
-    let owner = owner_standing(cx, facts);
-    if owner == CheckedStanding::Owner {
-        return CheckedStanding::Owner;
-    }
-    let eligible_closed = owner.eligible_closed();
-    let (grant, people, table) = (&facts.folded.grant, &facts.folded.people, facts.folded.role_table());
-    let of_the_admin_role = |id: core_grant::GrantId| {
-        grant.grant(&id).is_some_and(|(g, _)| g.role == Some(core_decls::grant::roles::ADMIN) && g.reach == core_grant::Reach::Vault)
+fn is_vault_admin(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
+    let (grant, people, table) = (
+        &facts.folded.grant,
+        &facts.folded.people,
+        facts.folded.role_table(),
+    );
+    let of_admin = |id: core_grant::GrantId| {
+        grant.grant(&id).is_some_and(|(g, _)| {
+            g.role == Some(core_decls::grant::roles::ADMIN)
+                && g.reach == core_grant::Reach::Vault
+        })
     };
     let given_now = |power: &Name| {
-        core_grant::judge_with(&cx.actor, power, &core_grant::Reach::Vault, grant, table, people, &ParentChain::default(), facts.times.authority)
-            .into_result()
-            .is_ok_and(|yes| yes.under.iter().any(|u| matches!(u.basis, core_grant::Basis::Grant(id) if of_the_admin_role(id))))
+        core_grant::judge_with(
+            &cx.actor,
+            power,
+            &core_grant::Reach::Vault,
+            grant,
+            table,
+            people,
+            &core_scope::ParentChain::default(),
+            facts.times.authority,
+        )
+        .into_result()
+        .is_ok_and(|yes| {
+            yes.under
+                .iter()
+                .any(|u| matches!(u.basis, core_grant::Basis::Grant(id) if of_admin(id)))
+        })
     };
-    let admin = table.ok().and_then(|t| t.powers_of(&core_decls::grant::roles::ADMIN)).is_some_and(|powers| powers.iter().any(given_now));
-    if admin {
-        CheckedStanding::Admin { eligible_closed }
-    } else {
-        CheckedStanding::Other { eligible_closed }
+    table
+        .ok()
+        .and_then(|t| t.powers_of(&core_decls::grant::roles::ADMIN))
+        .is_some_and(|powers| powers.iter().any(given_now))
+}
+
+fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
+    owner_standing(cx, facts)
+}
+
+fn vault_standing_for_add(
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+    history: History,
+) -> CheckedStanding {
+    let owner = owner_standing(cx, facts);
+    if owner == CheckedStanding::Owner {
+        return owner;
     }
+    if history == History::FromNow && is_vault_admin(cx, facts) {
+        return CheckedStanding::Admin {
+            eligible_closed: owner.eligible_closed(),
+        };
+    }
+    owner
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1030,7 +1065,7 @@ fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     let mover = actor(cx, facts)?;
     // The vault standing, in the thread or not, as the fold judges the signed line (`owner_standing`): a line written
     // on another standing (Outside against Roster) would count for nothing.
-    let checked = vault_standing(cx, facts);
+    let checked = vault_standing_for_add(cx, facts, a.history);
     let standing = checked.standing();
     let changed = match let_back_in(facts, a.who) {
         true => roster.add_let_back_in_checked(&mover, standing, a.who, a.history, cx.at),
@@ -1191,6 +1226,137 @@ fn rooms_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<Ro
         }
     }
     out
+}
+
+
+/// Pure pre-judgement power selector for the 10 Scope act-power verbs, sharing Scope's exact
+/// argument decoding and room/thread row checks without writing or mutating anything.
+pub fn select_scope_power(
+    verb: &Name,
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<core_pack_api::PowerRequirement, Refusal> {
+    use core_pack_api::PowerRequirement;
+    if *verb == READ_ROSTER {
+        let _: ScopeRosterQuery = args(&read_roster_decl(), cx, input)?;
+        return Ok(PowerRequirement::optional_act_power());
+    }
+    if *verb == READ_ROOMS {
+        let Nothing = args(&read_rooms_decl(), cx, input)?;
+        return Ok(PowerRequirement::optional_act_power());
+    }
+    if *verb == LINK_ROOM_PROJECT {
+        let pair: LinkRoomProject = args(&link_room_project_decl(), cx, input)?;
+        if !facts.folded.rooted || actor(cx, facts)?.kind != ActorKind::Human {
+            return Err(Refusal::new(
+                core_scope::words::NOT_THE_OWNER,
+                "only the Owner of a rooted vault links a room",
+            ));
+        }
+        let mut bound = Vec::new();
+        if let Some(row) = view.get(&room_key(pair.room)) {
+            bound.push((room_key(pair.room), row.version()));
+        }
+        return Ok(PowerRequirement::act_power_bound(bound));
+    }
+    if *verb == GIVE_CONTACT_SCOPE {
+        let _: ContactSights = args(&give_contact_scope_decl(), cx, input)?;
+        let _ = person_of(cx, facts)?;
+        return Ok(PowerRequirement::act_power());
+    }
+    if *verb == ADD_TO_ROOM {
+        let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
+        let (row, roster) = read_room(view, cx, a.room)?;
+        let mover = actor(cx, facts)?;
+        let bound = vec![(room_key(a.room), row.version())];
+        let res = match let_back_in(facts, a.who) {
+            true => roster.add_let_back_in_checked(&mover, VaultStanding::Other, a.who, a.history, a.role, cx.at),
+            false => roster.add_by_checked(&mover, VaultStanding::Other, a.who, a.history, a.role, cx.at),
+        };
+        return match res {
+            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
+            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
+        };
+    }
+    if *verb == SET_ROOM_ROLE {
+        let a: RoomRole = args(&set_room_role_decl(), cx, input)?;
+        let (row, roster) = read_room(view, cx, a.room)?;
+        let mover = actor(cx, facts)?;
+        let bound = vec![(room_key(a.room), row.version())];
+        return match roster.set_role_by_checked(&mover, VaultStanding::Other, a.who, a.role, cx.at) {
+            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
+            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
+        };
+    }
+    if *verb == REMOVE_FROM_ROOM {
+        let a: RoomMember = args(&remove_from_room_decl(), cx, input)?;
+        let (row, roster) = read_room(view, cx, a.room)?;
+        let mover = actor(cx, facts)?;
+        let bound = vec![(room_key(a.room), row.version())];
+        let implicit = core_gate_read::folded::is_house_room_agent(
+            roster.place(),
+            a.who,
+            &facts.folded.people,
+        );
+        return match roster.remove_by_checked_with_implicit(&mover, VaultStanding::Other, a.who, implicit, cx.at) {
+            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
+            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
+        };
+    }
+    if *verb == START_THREAD {
+        let room: Id = args(&start_thread_decl(), cx, input)?;
+        let starter = actor(cx, facts)?;
+        let key = room_key(room);
+        let row = view.get(&key).ok_or_else(|| no_roster("room"))?;
+        let room_roster = RoomRoster::from_bytes(&row.body)?;
+        let bound = vec![(key, row.version())];
+        let implicit = core_gate_read::folded::is_house_room_agent(
+            room_roster.place(),
+            starter.who,
+            &facts.folded.people,
+        );
+        if room_roster.state_of_with_implicit(&starter.who, implicit) == RoomState::In {
+            return Ok(PowerRequirement::ordinary_bound(bound));
+        }
+        return Ok(PowerRequirement::act_power_bound(bound));
+    }
+    if *verb == ADD_TO_THREAD {
+        let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
+        let (row, roster) = read_thread(view, cx, a.thread)?;
+        let mover = actor(cx, facts)?;
+        let bound = vec![(thread_key(a.thread), row.version())];
+        let base_standing = if a.history == History::FromNow && is_vault_admin(cx, facts) {
+            VaultStanding::Admin
+        } else {
+            VaultStanding::Other
+        };
+        let res = match let_back_in(facts, a.who) {
+            true => roster.add_let_back_in_checked(&mover, base_standing, a.who, a.history, cx.at),
+            false => roster.add_by_checked(&mover, base_standing, a.who, a.history, cx.at),
+        };
+        return match res {
+            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
+            Err(core_scope::thread::ThreadMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(core_scope::thread::ThreadMoveRefusal::Other(r)) => Err(r),
+        };
+    }
+    if *verb == REMOVE_FROM_THREAD {
+        let a: ThreadMember = args(&remove_from_thread_decl(), cx, input)?;
+        let (row, roster) = read_thread(view, cx, a.thread)?;
+        let mover = actor(cx, facts)?;
+        let bound = vec![(thread_key(a.thread), row.version())];
+        return match roster.remove_by_checked(&mover, VaultStanding::Other, a.who, cx.at) {
+            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
+            Err(core_scope::thread::ThreadMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(core_scope::thread::ThreadMoveRefusal::Other(r)) => Err(r),
+        };
+    }
+    Ok(PowerRequirement::act_power())
 }
 
 #[cfg(test)]

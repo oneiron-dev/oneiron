@@ -233,6 +233,12 @@ fn met(here: &mut Vault, there: &mut Vault, person: &LetIn, definition: Id) -> D
 #[test]
 fn a_definition_stopped_on_one_machine_is_not_started_by_the_other() {
     let mut here = vault();
+    here.set_role_power(
+        &verbs::SAVE,
+        core_pack_api::decls::grant::roles::MEMBER,
+        core_grant::Reach::Vault,
+        false,
+    );
     let person = here.let_in("a member", Some(home()));
     let first = save(&mut here, None, &fields(None, heron_counter())).made;
     let definition = first.definition;

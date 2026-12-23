@@ -16,7 +16,7 @@ use core_gate::words::{NO_SUCH_VERB, NOT_AVAILABLE_HERE};
 use core_gate::{CallAnswer, CallReq};
 use core_grant::Giver;
 use core_pack::verbs::{ACCEPT_UPGRADE, REMOVE, SWITCH_OFF, SWITCH_ON, UPGRADE};
-use core_pack::words::{DECLARATION_UNREADABLE, UPGRADE_WAITS, VERSION_NOT_NEWER};
+use core_pack::words::{DECLARATION_UNREADABLE, VERSION_NOT_NEWER};
 use core_pack::{AutoLanded, PackState, Verdict, WORK_TEST_RUN, grant_counts, read_row};
 use core_pack_api::{ActInput, Version};
 use core_rows::store::View;
@@ -93,10 +93,8 @@ fn owner_key_upgrade() {
     assert_eq!(lab.gate.changed_packs().len(), 1);
     assert_eq!(lit(&mut lab, &mina), None);
 
-    // closed: the old version stands, and nobody is asked; what is no declaration is refused as that
+    // closed: unreadable input is refused before any hold; a valid upgrade holds for the missing act power, and denying it leaves the old version standing
     let before = lab.footprint();
-    let second = accept(&mut lab, &lantern(2, &[]));
-    assert_eq!(refused(lab.tell(&mina, &second)).word, UPGRADE_WAITS);
     let mut unreadable = accept(&mut lab, &lantern(2, &[]));
     unreadable.input = ActInput {
         args: vec![9, 8, 7],
@@ -108,6 +106,11 @@ fn owner_key_upgrade() {
         DECLARATION_UNREADABLE
     );
     assert_eq!(lab.footprint(), before);
+    let second = accept(&mut lab, &lantern(2, &[]));
+    let _ = held(lab.tell(&mina, &second));
+    let ask_id = lab.asks(OWNER)[0].ask;
+    lab.deny_ask(ask_id);
+    assert_eq!(lit(&mut lab, &mina), None);
 
     // the Owner's yes runs it, once, over a reopen, and the first Grant counts on
     let second = accept(&mut lab, &lantern(2, &[]));
@@ -140,7 +143,9 @@ fn an_upgrade_that_asks_for_more_is_given_by_who_accepts_it() {
     lab.asks_first(mina.person, true);
     let mut lab = lab.reopen_with(vec![lantern(2, &work)]);
     let closed = accept(&mut lab, &lantern(2, &work));
-    assert_eq!(refused(lab.tell(&mina, &closed)).word, UPGRADE_WAITS);
+    let _ = held(lab.tell(&mina, &closed));
+    let ask_id = lab.asks(OWNER)[0].ask;
+    lab.deny_ask(ask_id);
     assert!(lab.asks(OWNER).is_empty());
 
     for stands in [false, true] {
@@ -153,7 +158,7 @@ fn an_upgrade_that_asks_for_more_is_given_by_who_accepts_it() {
         done(lab.answer(OWNER, waits, Reply::ApproveOnce));
         let answer = lab.tell(&mina, &accepts);
         if !stands {
-            assert_eq!(refused(answer).word, UPGRADE_WAITS);
+            assert_eq!(refused(answer).word, core_grant::words::MISSING_POWER);
             assert_eq!(givers(&lab).len(), 1);
             continue;
         }

@@ -7,7 +7,7 @@
 //! reads inside a pack body).
 
 use super::{
-    BoundKey, Flight, FromOuter, InnerRead, Judged, Ran, closed_write, commit, hands, room_seat,
+    BoundKey, Flight, FromOuter, HoldStop, InnerRead, Judged, Ran, commit, hands, room_seat,
     session_evidence, to_the_hold_boxed, unstored,
 };
 use crate::Gate;
@@ -316,7 +316,16 @@ fn run_nested_inner(
 ) -> CallAnswer {
     let (judged, _notes) = match to_the_hold_boxed(gate, read, f) {
         Ok(reached) => reached,
-        Err((refusal, _, _)) => return unstored(refusal),
+        Err(HoldStop::Stopped((refusal, _, _))) => return unstored(refusal),
+        Err(HoldStop::Shortfall(_)) => {
+            return unstored(Refusal::new(
+                crate::words::READ_WROTE,
+                format!(
+                    "a subscription only reads: inner call {} would wait for an ask",
+                    f.row.entry.decl.name
+                ),
+            ));
+        }
     };
     if matches!(judged.wait, Waits::Ask { .. }) {
         return unstored(Refusal::new(
@@ -327,8 +336,7 @@ fn run_nested_inner(
             ),
         ));
     }
-    let exit = closed_write::Exit::open(read, &judged.verb);
-    let out = match exit.of(room_seat::run_body_guarded(gate, read, f, &judged, times)) {
+    let out = match room_seat::run_body_guarded(gate, read, f, &judged, times) {
         Ok(Ran::Answered(out)) => out,
         Ok(Ran::WaitsOn(..)) => {
             return unstored(Refusal::new(
@@ -462,13 +470,26 @@ impl Gate {
 
         let (judged, _notes) = match to_the_hold_boxed(guard.gate, &read, &mut flight) {
             Ok(reached) => reached,
-            Err((refusal, judged, _)) => {
+            Err(HoldStop::Stopped((refusal, judged, _))) => {
                 let resolved_place = judged.as_ref().map(|j| j.input.place).or(Some(place));
                 let deps = ReadDeps::from_trace(&trace, resolved_place, &[], &[], true);
                 drop(guard);
                 debug_assert_eq!(self.seq(), seq_before);
                 return SubscriptionEval::Refused {
                     refusal,
+                    disconnect: false,
+                    deps,
+                };
+            }
+            Err(HoldStop::Shortfall(_)) => {
+                let deps = ReadDeps::from_trace(&trace, Some(place), &[], &[], true);
+                drop(guard);
+                debug_assert_eq!(self.seq(), seq_before);
+                return SubscriptionEval::Refused {
+                    refusal: Refusal::new(
+                        crate::words::READ_WROTE,
+                        format!("a subscription only reads: {verb} would wait for an ask"),
+                    ),
                     disconnect: false,
                     deps,
                 };
@@ -489,10 +510,7 @@ impl Gate {
             };
         }
 
-        let exit = closed_write::Exit::open(&read, &judged.verb);
-        let ran = exit.of(room_seat::run_body_guarded(
-            guard.gate, &read, &flight, &judged, times,
-        ));
+        let ran = room_seat::run_body_guarded(guard.gate, &read, &flight, &judged, times);
         let out = match ran {
             Ok(Ran::Answered(out)) => out,
             Ok(Ran::WaitsOn(..)) => {
