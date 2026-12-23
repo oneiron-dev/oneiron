@@ -76,21 +76,69 @@ operations (5 to 7) of an effort's plan do, in its order.
   none, by the one the vault's own embedder makes (`CoreCalls::question_vector`) of the words the leg asks by, the same
   words once. So the vectors of one ask are of one space, and one set of floors judges them.
 - A plan that does not hold together is refused `recall.plan_unfit` with the round and the reason before anything is
-  read: `Plan::check`, and in `plan_of.rs` the words only one of this body's reads understands (`links`).
+  read: `Plan::check`, and `check_leg` in `plan_of.rs` (the ceilings of an ask, and the words only one of this body's
+  reads understands: `own_words_hold` in `arms.rs`).
 - The deadline is asked before each leg after the first. Past it no leg starts, and what was gathered goes through the
-  operations of the effort's own plan (`partial`). No number of rounds is refused.
+  operations of the effort's own plan (`partial`). No number of rounds is refused; but the programs of one plan are
+  asked 128 times at most (`PROGRAM_ROUNDS_AT_MOST`), for a search with no deadline has nothing else that ends one that
+  always goes again. The next is not asked, and the effort's own plan answers.
 - The reply says the plan its caller handed in (`Reply::plan`: its name, how many rows each leg found, what was not
   run), and nothing of an effort's own.
 - `body::replies_of_today` holds an effort's own plan to the body it took the place of: 490 asks, with spreads,
   passages, documents and the vault's own embedder among them, each with the hash of its reply and every read it asked
   of the core, recorded on that body.
-- NOT BUILT here: a `Program` and a leg of another pack's read (named `recall.step_not_run`: the leg is left out, for a
-  process the effort's own plan answers the whole ask, `degraded`); a saved plan (`PlanAsked::Saved` is refused, no vault
-  keeps one) and a Setting that names one. Another pack's read, asked through the window, needs every holder on the way
-  to hold that read.
+- NOT BUILT here: a saved plan (`PlanAsked::Saved` is refused, no vault keeps one) and a Setting that names one. So
+  `PlanRan::version` is `None` in every reply, and an ask that hands in no plan, as the loop's for the window of a run
+  does, runs by the effort's own.
 - LEFT OUT by name, while the form keeps their places: learned weights (`Blend::weights` and `Leg::weight` say them by
   hand), the learned choice of the next read (`Next`), the rerank (`Rerank` is said and not started, G41), the second
   question (`Leg::question`).
+
+## A leg is any read, a step is a program (row a-leg-is-any-read-a-step-is-a-program)
+`body/arms.rs` makes a leg. The pack's own six arms are functions over the view of the ask, and each is a verb too
+(`arms::arm`, one leg over the view of its own act). Any other name is asked through `CoreCalls::read_as_viewer`, and
+what it hands in is read again (`read_again`): through the act's own view, then the kinds and places asked, then the
+status gate. A key the view does not give, one of a table no search serves and one with no score above zero are dropped
+with no word and no count. `body/program_step.rs` asks a program through `codemode.view` and checks what it ended by.
+- The forms of an arm (`ArmAsked`, `ArmRows`) and their two names stand in the crate `forms-recall-ranking`, which a pack
+  that answers one names. Their fields are fixed from here on, as those of the reply are.
+- A row of `.sources`, of `.ranked` or of another pack's arm counts as matched by the question, in the floors as in
+  `matched`; what the walk alone came to does not, as before.
+- Another pack's arm that says it stopped at the rows asked, and of whose rows too few are the asker's to be served, is
+  asked again for twice as many, up to the fold cap, as an index is. It is handed a vector only where the caller gave
+  one and the leg asks by the ask's own words.
+- `.ranked` is the whole search, the rows nearest now among its rows. It is cut to no budget where its leg names no
+  `tokens`. What it read, what kept it from being whole and the claims its gate kept out stand in the reply of the ask.
+- `.time` with `take: first` goes by the time a row occurred, where it says one, else by its write; on the learned clock
+  by the write alone. Only a claim says a time today (`a-record-carries-the-time-it-occurred` is not landed).
+- The programs of a plan are told the place of each row in each list only where the plan holds one: no other plan pays
+  for it.
+- THE CAP. A step of a program has `machine.code_guest.budget` units of fuel (200,000,000 unless the Owner set another
+  number), and a program and its input 1 MiB each. `Process::ProgramShown` cuts the text each row is shown with, not
+  the row that is served. Proved over 960,000 bytes of text: whole texts run out of the fuel, 800 characters of each do
+  not. It is a case of its own at the end of `Process`: a field added to `ProgramStep` would stand in the middle of a
+  plan's bytes, and the plans sent before it would no longer read (`forms-recall-ranking`'s `kept_bytes.tsv`).
+- THE PLAN `exact` (`src/plans/exact.json`, `PlanAsked::Shipped`) keeps no index and is no verb: its program looks at the
+  texts of the rows its legs found, 200 by the words. So a row that holds the string and that no leg finds is not found
+  (one whose string is of signs alone), and because it is shown whole texts, a set of more than 1 MiB of them makes it
+  fail: the effort's own plan then answers and says the word. Measured beside the medium plan where fifty rows hold a
+  path's words in other orders between the same signs, and one, the oldest, the path itself: `exact` serves that row
+  first; the medium plan serves twenty rows and that one is not among them, for they all hold the words and are newer.
+- That no row holds the string is a decision of the program (`Next::NoExactHit`), for the rows below would else stand as
+  if they did. The effort's own plan answers whole, and its own mark stands: nothing was left out.
+- A reply names a leg a program asked for by its read, never by the name the program gave it, which may hold what it
+  read; an unknown read of such a leg it names `process`.
+- ANOTHER PACK'S READ THROUGH THE WINDOW. `read_as_viewer` judges the read as everybody on the way of the ask but this
+  pack: whoever asks, and each pack between. The window of a run is asked for by the agent, `dispatch` and `loop`, so a
+  leg there that names `quotes.find` needs all three to hold `quotes.find`, and is named `grant.missing_power` until the
+  Owner gives it to them. The Grants `dispatch`, `loop`, `voice` and `board` ask for themselves name `codemode.view`
+  alone, for programs.
+- THE UPDATE WAITS FOR A YES. This pack's update makes `recall.ask` and `recall.step` run their caller's programs, and
+  those of the four packs ask for one more power: none of them lands by itself (`core-pack`'s `can_auto_land`), each
+  waits for the Owner's `pack.accept_upgrade`. Where a pack on the way runs without `codemode.view` (whoever took its
+  update could not give the power, or the Owner took it back) the effort's own plan answers and the reply names
+  `grant.missing_power`. A machine whose build links the newer version of a pack runs nothing of that pack before the
+  yes (`gate.not_available_here`), as with every update that asks for more.
 
 ## What the body does (the design's 3.8, as far as `MemoryCalls` reads today)
 1. Reads the frame (place from the input), the args (ceilings in code: 1 MiB of question, 65,536 dimensions, 1,024

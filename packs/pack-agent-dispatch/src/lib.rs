@@ -133,6 +133,9 @@ pub mod outside {
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     pub const BOARD_FRAME_PEEK: Name = Name::new("board.frame.peek");
     pub const RECALL_ASK: Name = Name::new("recall.ask");
+    /// Code Mode's read of a program: a recall whose plan holds one, asked in the window of a run, runs it as this pack
+    /// too, for this pack is on the way.
+    pub const CODEMODE_VIEW: Name = Name::new("codemode.view");
     pub const TALK_READ_ROOM: Name = Name::new("talk.read.room");
     pub const TALK_READ_TURN: Name = Name::new("talk.read.turn");
     pub const TALK_READ_SPAN: Name = Name::new("talk.read.span");

@@ -3,25 +3,27 @@
 //!
 //! One agent works in one Project, through the real `oneiron` program, the real Gate and the real home packs. The one
 //! stand-in is the filler of `model.slot`: it keeps each request it is handed and answers a text of its own, so no model
-//! and no network is reached. The second test opens one vault with two builds, the board's before its shape was a
-//! definition and today's.
+//! and no network is reached. The second test is of what such a request recalls. The third opens one vault with two
+//! builds, the board's before its shape was a definition and today's.
 
 mod seat_window_support;
 
+use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_gate::core_body::part_a::setting;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Reach, pack_holder};
 use core_pack_api::decls::setting::{SettingPlace, Slot, Value as Said, ValueInForce};
 use core_pack_api::definition::{BlockId, BlockKind, FieldValue, Placed, Sparse};
-use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::{Axis, Moment, Place};
+use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
+use core_pack_api::rows::scope::{Axis, Moment, Place, level};
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{
-    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, Version,
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
+    Pin, Version,
 };
-use host_node::Host;
 use host_node::forms::Forms;
+use host_node::{Host, Opening};
 use pack_agent_dispatch::forms::{Advance, Advanced, Cause, SeatEnd, WakeArgs};
 use pack_context_board::forms::{
     BlockSeen, BuildArgs, BuildCall, Frame, FrameAnswer, LayoutEdits, Part, PinArgs, Pinned,
@@ -29,10 +31,12 @@ use pack_context_board::forms::{
 };
 use pack_context_board::{keys, kinds, verbs};
 use pack_model_routing::forms::Role;
+use pack_recall_ranking::forms::{AskArgs, Reply};
+use pack_recall_ranking::plan::PlanAsked;
 use pack_tasks::forms::{
     CreateArgs, Created, FinishArgs, Moved, NoteArgs, ReviseArgs, Revised, TaskRef, WaitArgs,
 };
-use proofs_host::{Build, Vault};
+use proofs_host::{Build, Vault, decode};
 use seat_window_support::{
     AgentSeat, CapturedSlotRequest, CliReply, DoorSession, SCRIPTED_OFFER, SeatWindowVault,
     accepted_fact_key, linked, test_id,
@@ -40,7 +44,7 @@ use seat_window_support::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The tasks of the Project beside those of the runs: more than the block of the agent's view shows.
 const TASKS: usize = 25;
@@ -95,8 +99,14 @@ struct Turn {
 
 impl Desk {
     fn open() -> Desk {
+        Desk::open_with(|_| {})
+    }
+
+    /// The same, in a build that `prepare` changes last.
+    fn open_with(prepare: impl FnOnce(&mut Opening)) -> Desk {
         let vault = SeatWindowVault::new("world-context-definition", 500_000);
         let mut opening = vault.build_opening();
+        prepare(&mut opening);
         // Code Mode's own JavaScript guest, for the block that is a program.
         let core = core_gate::tables::core_decl().expect("the core's declaration");
         let forms = Forms::of(&core, &opening.compiled, &opening.forms);
@@ -133,7 +143,7 @@ impl Desk {
         for pack in [pack_agent_dispatch::PACK, pack_agent_loop::PACK] {
             let given = json!({
                 "holder": pack_holder(&pack), "role": null,
-                "powers": ["tasks.list", "codemode.view", "model.offers"],
+                "powers": ["tasks.list", "model.offers"],
                 "reach": Reach::At(self.world), "kind": "Ordinary", "line_maxima": {}, "widens": null,
             });
             self.vault.serve(&mut self.host, |door| {
@@ -489,6 +499,107 @@ fn an_agent_edits_its_view_by_id_and_every_request_says_why_it_was_so() {
     drop(asked);
     let told = format!("{}{}", refused.stdout, refused.stderr);
     assert!(!told.contains("orchard-"), "{told}");
+    desk.host.close();
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a run recalls
+// ---------------------------------------------------------------------------------------------
+
+/// Recall's own body, where an ask that names no plan runs by `plan`: a stand-in for the Setting that will name one, for
+/// no vault keeps plans yet. It keeps what each such ask was answered.
+struct ByAPlan {
+    body: Arc<dyn CompiledBody + Send + Sync>,
+    plan: PlanAsked,
+    answered: Arc<Mutex<Vec<Reply>>>,
+}
+
+impl CompiledBody for ByAPlan {
+    fn pin(&self) -> Pin {
+        self.body.pin()
+    }
+
+    fn call(
+        &self,
+        verb: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        if *verb != pack_recall_ranking::verbs::ASK {
+            return self.body.call(verb, cx, view, input, core);
+        }
+        let mut frame: ActInput = decode(input);
+        let mut asked: AskArgs = decode(&frame.args);
+        asked.plan.get_or_insert_with(|| self.plan.clone());
+        frame.args = postcard::to_allocvec(&asked).expect("plain data");
+        let answer = self.body.call(verb, cx, view, &frame.encode(), core)?;
+        let mut answered = self.answered.lock().expect("one ask at a time");
+        answered.push(decode(&answer.output));
+        Ok(answer)
+    }
+
+    fn hook(
+        &self,
+        hook: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        self.body.hook(hook, cx, view, point)
+    }
+}
+
+/// In a vault as it is made, where nobody gave a pack a power by hand, what the window of a run recalls is gathered by a
+/// plan with its program: the agent, the pack that runs it and the loop between them all hold Code Mode's read.
+#[test]
+fn what_a_run_recalls_is_gathered_by_a_plan_with_its_program_in_a_vault_as_it_is_made() {
+    let gates = "const { rows } = JSON.parse(input);
+        const gates = rows.filter((row) => row.text.includes('gate'));
+        const order = { Order: { rows: gates.map((row) => ({ row: row.n, score: 1 })) } };
+        finish(JSON.stringify({ operations: [order], next: 'Return' }));";
+    let plan = json!({"Written": {"name": "gates", "rounds": [{
+        "gather": [{"read": "recall.arm.words"}], "process": {"Program": {"code": gates}},
+    }]}});
+    let plan: PlanAsked = serde_json::from_value(plan).expect("a plan reads");
+    let answered: Arc<Mutex<Vec<Reply>>> = Arc::default();
+    let kept = answered.clone();
+    let mut desk = Desk::open_with(|opening| {
+        let pin = pack_recall_ranking::declaration().pin();
+        let mut bodies = opening.bodies.iter_mut();
+        let recall = bodies.find(|body| body.pin() == pin);
+        let recall = recall.expect("recall is linked");
+        let body = recall.clone();
+        *recall = Arc::new(ByAPlan {
+            body,
+            plan,
+            answered: kept,
+        });
+    });
+    for (origin, text) in [
+        ("note 1", "What stands open here: the orchard gate."),
+        ("note 2", "What stands open here: the barn door."),
+    ] {
+        let new = PutRecordInput {
+            kind: Name::new("memory.record"),
+            text: text.into(),
+            fields: Default::default(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            origin: origin.as_bytes().to_vec(),
+        };
+        desk.owner(PUT_RECORD.as_str(), json!(new));
+    }
+
+    let sent = desk.turn("first").sent.all_text();
+    assert!(sent.contains("the orchard gate"), "{sent}");
+    assert!(!sent.contains("the barn door"), "{sent}");
+    let answered = answered.lock().expect("no ask runs");
+    let reply = answered.last().expect("the loop asked recall");
+    let ran = reply.plan.as_ref().expect("the reply names its plan");
+    assert_eq!((&*ran.name, &ran.not_run), ("gates", &vec![]), "{reply:?}");
     desk.host.close();
 }
 

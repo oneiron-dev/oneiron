@@ -4,12 +4,13 @@
 
 use super::ask::{Skip, ask_with_rows_past_budget, cut_of_the_gate, status_gate, times_of};
 use super::ask::{empty_of, passes_status_gate, words_of};
+use super::plan_of::plan_handed_in;
 use super::{Keys, refused};
 use crate::document_ladder::{LadderRef, parse_ladder_ref};
 use crate::empty_reply::empty_reason;
 use crate::forms::{AskArgs, Mark, Read, Reply, Served, Step, StepArgs, Why};
 use crate::forms::{ReadMade, TimeWindow, ends_in_a_tail, read_tail};
-use crate::plan::PlanAsked;
+use crate::plan::{Plan, PlanAsked};
 use crate::words;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::base::{Id, hex};
@@ -92,11 +93,7 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
             let (ask, _) = handle()?.opened();
             // From the rows the ask was served under (its plan's, or `recall.rows.default`, when it named none); 0 is
             // no cut, and twice no cut stays no cut.
-            let of_plan = match &ask.plan {
-                Some(PlanAsked::Written(plan)) => plan.rows(),
-                _ => None,
-            };
-            let said = ask.rows.or(of_plan);
+            let said = ask.rows.or(plan_handed_in(&ask).and_then(Plan::rows));
             let rows = said.unwrap_or(Keys::read(&cx.settings).rows_default).saturating_mul(2);
             (AskArgs { rows: Some(rows), ..ask }, BTreeSet::new())
         }

@@ -81,16 +81,17 @@ impl Run<'_> {
         let text = words.trim();
         let question = AbstainQuestion {
             text: (!text.is_empty()).then_some(text),
-            has_vector: lists.iter().any(|list| list.read == Read::Vector),
+            has_vector: lists.iter().any(|list| list.read == Some(Read::Vector)),
             space: &space,
             anomalous_repeat_run: ANOMALOUS_REPEAT_RUN,
             min_gap_ratio: MIN_VECTOR_SCORE_GAP_RATIO,
         };
         let raw_scores = |c: &Candidate| -> Vec<RawScore> {
             let raw = |&(at, score): &(usize, f32)| {
-                let source = match lists.get(at).filter(|_| score > 0.0)?.read {
-                    Read::Words => ScoreSource::Words,
-                    Read::Vector => ScoreSource::Vector,
+                let list = lists.get(at).filter(|_| score > 0.0)?;
+                let source = match list.read {
+                    _ if list.answers() => ScoreSource::Words,
+                    Some(Read::Vector) => ScoreSource::Vector,
                     _ => return None,
                 };
                 Some(RawScore { source, score })
@@ -112,12 +113,13 @@ impl Run<'_> {
             }
             let floor = floors.resolve(&space, Some(c.row.kind.as_str())).floor;
             let by = |read| c.best(lists, read);
-            let unmatched = by(Read::Words) <= 0.0 && by(Read::Time) <= 0.0;
+            let unmatched = c.answered(lists) <= 0.0 && by(Read::Time) <= 0.0;
             let weak = unmatched && by(Read::Vector) < floor;
             // A row the walk came to stays by its links; a vector score under the floor is no evidence there either,
             // so the question did not match the row.
             if weak && by(Read::Walk) > 0.0 {
-                let of_vector = |at: usize| lists.get(at).is_some_and(|l| l.read == Read::Vector);
+                let of = |at: usize| lists.get(at).and_then(|list| list.read);
+                let of_vector = |at: usize| of(at) == Some(Read::Vector);
                 c.finds.retain(|(at, _)| !of_vector(*at));
                 return true;
             }
@@ -153,7 +155,19 @@ impl Run<'_> {
             return;
         }
         let whole_world = |world| Some(Place::whole_world(world));
-        let mut places: Vec<Option<Place>> = worlds.into_iter().map(whole_world).collect();
+        let mut places: Vec<Option<Place>> = if asked.inside.is_empty() {
+            worlds.into_iter().map(whole_world).collect()
+        } else {
+            // A search that looks in some places alone finds these there too.
+            let there = |place: &&Place| worlds.is_empty() || worlds.contains(&place.world);
+            asked
+                .inside
+                .iter()
+                .filter(there)
+                .copied()
+                .map(Some)
+                .collect()
+        };
         if places.is_empty() {
             places.push(None);
         }
@@ -162,6 +176,7 @@ impl Run<'_> {
         let limit = self.read_wanted;
         let mut near = read_near_now(core, view, anchor, &places, kinds, limit, &asked.keys.aging);
         near.retain(|_, c| asked.kinds.admits(c.row.kind.as_str()));
+        self.begun = true;
         self.reads.push(ReadMade {
             read: Read::Time,
             hits: near.len() as u32,
@@ -193,7 +208,7 @@ impl Run<'_> {
                 // and never the matches. A match the walk did not come to (a record has no entity, a seed is no find)
                 // would take the list's lowest z and sink below a weaker match that has links.
                 let of = legs.get(at);
-                if of.is_some_and(|list| list.read != Read::Walk || !c.matched(legs)) {
+                if of.is_some_and(|list| list.read != Some(Read::Walk) || !c.matched(legs)) {
                     lists[at].push((key, score));
                 }
             }
@@ -373,7 +388,7 @@ impl Run<'_> {
         }
         let served = placed.iter_mut().filter_map(|placed| placed.served.take());
         let mut served: Vec<Served> = served.map(|(row, _)| row).collect();
-        let longest = asked.keys.passage_tokens;
+        let longest = asked.longest;
         let question = self.words.join(" ");
         let (cut, longer, texts) = serve_in_budget(&mut served, tokens, longest, &question);
         // Where nothing was left to serve, what an earlier pack cut is still why.
@@ -393,7 +408,7 @@ impl Run<'_> {
     }
 
     /// Takes the set out in the order it stands in: as it was last placed, then each row found since, as it was found.
-    pub(super) fn take_placed(&mut self) -> Vec<Placed> {
+    pub(in crate::body) fn take_placed(&mut self) -> Vec<Placed> {
         let mut placed = self.placed.take().unwrap_or_default();
         if !self.narrowed && placed.len() < self.set.len() {
             let held: HashSet<&RowKey> = placed.iter().map(|placed| &placed.key).collect();

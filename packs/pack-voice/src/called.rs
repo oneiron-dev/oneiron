@@ -48,11 +48,26 @@ pub mod names {
     pub const RECALL_EFFORT_CALL: &str = "call";
     /// The form the rows are asked in: plain text for the reply's model.
     pub const RECALL_FORM_TEXT: &str = "txt";
+    // NAMES[code-mode]: not called here: recall runs a program of a plan as whoever asked it, this pack among them.
+    pub const CODEMODE_VIEW: Name = Name::new("codemode.view");
     // NAMES[talk]: built against section 2 of its brief; the pack is not built.
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
 
-    /// Every verb of another pack this body calls: the pack's own Grant names them.
-    pub const ALL_CALLED: &[Name] = &[MODEL_TRANSCRIBE_UNKEPT, MODEL_SPEAK_UNKEPT, MODEL_GENERATE_UNKEPT, MODEL_OFFERS, MODEL_BIND, MODEL_ATTEMPT_FREE_UNKEPT, VOICE_FOR, EGRESS_JUDGE, RECALL_ASK, TALK_TURN_POST];
+    /// Every verb of another pack this body calls, and the one a call of its reaches as this pack: the pack's own Grant
+    /// names them.
+    pub const ALL_CALLED: &[Name] = &[
+        MODEL_TRANSCRIBE_UNKEPT,
+        MODEL_SPEAK_UNKEPT,
+        MODEL_GENERATE_UNKEPT,
+        MODEL_OFFERS,
+        MODEL_BIND,
+        MODEL_ATTEMPT_FREE_UNKEPT,
+        VOICE_FOR,
+        EGRESS_JUDGE,
+        RECALL_ASK,
+        CODEMODE_VIEW,
+        TALK_TURN_POST,
+    ];
 
     /// The role each kind of call binds by (the hub's part 6: what the old code bound them by).
     pub const ROLE_HEAR: &str = "asr";

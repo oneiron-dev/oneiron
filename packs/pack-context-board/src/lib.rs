@@ -61,6 +61,14 @@ pub mod reads {
     pub const SECTION: Name = super::port::SECTION;
 }
 
+/// The verb of another pack that the board's own Grant names.
+pub mod outside {
+    use core_pack_api::base::register::Name;
+    /// Code Mode's read of a program: that of a block, and that of a plan of recall's, which runs as every pack on its
+    /// way.
+    pub const CODEMODE_VIEW: Name = Name::new("codemode.view");
+}
+
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
     use core_pack_api::base::register::Name;

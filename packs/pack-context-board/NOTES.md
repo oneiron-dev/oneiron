@@ -61,6 +61,11 @@ of the audience may see. Proved with a member who is shown two worlds building f
   line, and the version served is the core's, never a cell's. A filler whose rows sit in a plain table of its own
   must declare a reader rule on that kind, or the board is given none of them.
 - A filler that is absent, switched off, held or refusing leaves its section out; the frame is still built.
+- THE BOARD'S OWN GRANT names the core's read and, since the row a-leg-is-any-read-a-step-is-a-program, Code Mode's read
+  `codemode.view`: a recall that is asked through the board runs the program of its plan as everybody on the way, and the
+  board is one of them. (A block that is itself a program is read as the reader, never under this Grant.) The update that
+  asks for it waits for the Owner's yes; while the board does not hold it the effort's own plan answers such a recall, and
+  its reply names `grant.missing_power`.
 
 ## 3. What is built, against the old lines it stands for
 

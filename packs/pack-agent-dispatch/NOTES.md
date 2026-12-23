@@ -9,6 +9,12 @@
     wake, stand in `packs/forms-dispatch`, written once.
   - Private storage: `dispatch.child` plain table holding references only (no instruction or case
     text).
+- The Grant the pack asks for itself names `codemode.view` (row a-leg-is-any-read-a-step-is-a-program):
+  the window of a run is asked for by the agent, this pack and `loop`, and a plan of recall's that
+  holds a program runs it as all three. An update that asks for one more power waits for the Owner's
+  yes. While this pack does not hold it, the effort's own plan answers the window's recall and the
+  reply names `grant.missing_power`. The read of another pack, named in such a plan, needs that
+  pack's power here too: the Grant names none, and the Owner gives it.
 - Gate integration:
   - `core-gate/src/call/run_cut/spawn.rs` (`bind_spawn`) captures and re-verifies authenticated
     `agentdef.{get,made_from,seat_of}` reads, pins, served revisions, actor chain, live agent

@@ -1,8 +1,8 @@
 //! `recall.ask`: one ranked search over the rows the act's view gives (the design's 3.8, steps 1 to 7, as far as
 //! the core's reads go today). Here stands what an ask is held to before anything is read (the ceilings, the words it
-//! names, its deadline) and what a plan is run with: the four reads, the status gate, the fold of messages into turns,
-//! a served row, the cut to the reader's budget with a row too long to serve whole served as its passage (`passage`).
-//! `plan_of` says which plan the ask runs by, and `run_plan` runs it.
+//! names, its deadline) and what a plan is run with: the reads of the core, the status gate, the fold of messages into
+//! turns, a served row, the cut to the reader's budget with a row too long to serve whole served as its passage
+//! (`passage`). `plan_of` says which plan the ask runs by, `run_plan` runs it, and `arms` makes its legs.
 
 use super::plan_of::plan_of;
 use super::run_plan::{Ask, Placed};
@@ -14,7 +14,7 @@ use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, Part, Read, Reply, 
 use crate::forms::{ServedAs, ServedText, TimeWindow, Why};
 use crate::match_rank::{ScorePart, matched_by_question};
 use crate::passage::{Asked, tokens_within};
-use crate::plan;
+use crate::plan::{self, PlanRan};
 use crate::reply_presentation::{AskedEffort, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, reply_form_from_name, resolve_effort_and_deadline};
 use crate::time_score::{
     ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS, AnchorClock, DEFAULT_SIGMA_SECS,
@@ -36,7 +36,7 @@ use core_pack_api::rows::memory::{ByClocks, Seen};
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
-use std::cell::LazyCell;
+use std::cell::{LazyCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Ceilings of the code on what a caller hands in (rule 5: they keep the process alive; they are no policy).
@@ -64,13 +64,22 @@ pub(super) type Hits = Vec<(RowKey, Row, f32)>;
 
 /// One list of the blend: what the legs of one name found, in whatever round each was made.
 #[derive(PartialEq)]
-pub(super) struct List<'a> {
-    pub(super) name: &'a str,
-    pub(super) read: Read,
+pub(super) struct List {
+    pub(super) name: String,
+    /// `None`: a whole ranked search, or another pack's read.
+    pub(super) read: Option<Read>,
     /// What its scores count for in the blend: 1, but where the leg says otherwise.
     pub(super) weight: f64,
     /// Its leg names turns and not messages: a message counts for it as its turn or not at all.
     pub(super) turns_only: bool,
+}
+
+impl List {
+    /// Whether a row it holds is a hit of the question by itself, as one of the words is: the rows seeds were written
+    /// from, those of a whole ranked search and those of another pack's read are.
+    pub(super) fn answers(&self) -> bool {
+        matches!(self.read, None | Some(Read::Words | Read::Sources))
+    }
 }
 
 /// The place, among the lists of a run, of the rows nearest now: no leg found them, so it is no list of the blend.
@@ -111,21 +120,29 @@ impl Candidate {
 
     /// The best score the legs of one read gave it; 0 where none of them found it.
     pub(super) fn best(&self, lists: &[List], read: Read) -> f32 {
-        let of_read = |at: usize| lists.get(at).is_some_and(|list| list.read == read);
-        let by_read = self.finds.iter().filter(|(at, _)| of_read(*at));
-        by_read.map(|(_, score)| *score).reduce(f32::max).unwrap_or(0.0)
+        self.best_of(lists, |list| list.read == Some(read))
+    }
+
+    /// The best score of the lists whose rows are hits by themselves ([`List::answers`]).
+    pub(super) fn answered(&self, lists: &[List]) -> f32 {
+        self.best_of(lists, List::answers)
+    }
+
+    fn best_of(&self, lists: &[List], of: impl Fn(&List) -> bool) -> f32 {
+        let theirs = self.finds.iter().filter(|(at, _)| lists.get(*at).is_some_and(&of));
+        theirs.map(|(_, score)| *score).reduce(f32::max).unwrap_or(0.0)
     }
 
     /// Whether the question matched it. A leg reads by time only where somebody named a window, which is a question;
     /// the rows nearest now are in no leg's list.
     pub(super) fn matched(&self, lists: &[List]) -> bool {
         let parts = [
-            (ScorePart::Words, Read::Words),
-            (ScorePart::Vector, Read::Vector),
-            (ScorePart::Time, Read::Time),
-            (ScorePart::Graph, Read::Walk),
+            (ScorePart::Words, self.answered(lists)),
+            (ScorePart::Vector, self.best(lists, Read::Vector)),
+            (ScorePart::Time, self.best(lists, Read::Time)),
+            (ScorePart::Graph, self.best(lists, Read::Walk)),
         ];
-        matched_by_question(&parts.map(|(part, read)| (part, self.best(lists, read))), true)
+        matched_by_question(&parts, true)
     }
 }
 
@@ -160,6 +177,7 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
         return Ok((Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader, None)), ..Reply::default() }, BTreeSet::new()));
     };
     let kinds = kinds_asked(&args.kinds);
+    let embedded = RefCell::default();
     let asked = Ask {
         cx,
         view,
@@ -170,17 +188,22 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
         form,
         deadline,
         budget,
+        longest: keys.passage_tokens,
         filter_kinds: kinds_read(&args.kinds, &kinds),
         kinds,
+        inside: &[],
         passed_over: skip.map(|s| s.0).unwrap_or_default(),
+        embedded: &embedded,
     };
     let (mut reply, past_budget) = match asked.run(plan, ran.as_mut())? {
         Some(answered) => answered,
-        // Nobody's question goes unanswered because of a plan: where it came to a process this body does not run, the
-        // effort's own plan answers the whole ask.
+        // Nobody's question goes unanswered because of a plan: where a program of it did not run, or found nothing that
+        // holds what was asked for to the letter, the effort's own plan answers the whole ask.
         None => asked.run(plan::of_effort(effort), None)?.ok_or_else(|| refused(words::STEP_NOT_RUN, "the effort's own plan holds a program"))?,
     };
-    if reply.mark == Mark::Full && ran.as_ref().is_some_and(|ran| !ran.not_run.is_empty()) {
+    // That nothing holds it to the letter is what the plan was to find out: no step of it is missing.
+    let missing = |ran: &PlanRan| ran.not_run.iter().any(|step| step.word != words::NO_EXACT_HIT);
+    if reply.mark == Mark::Full && ran.as_ref().is_some_and(missing) {
         reply.mark = Mark::Degraded;
     }
     reply.plan = ran;
@@ -229,7 +252,7 @@ pub(super) fn past_deadline(core: &dyn CoreCalls, deadline: Option<u64>, why: &m
     past
 }
 
-fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
+pub(super) fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
     if args.vector.as_ref().is_some_and(|v| v.len() > VECTOR_DIMENSIONS_AT_MOST) {
         return over("the vector's dimensions", VECTOR_DIMENSIONS_AT_MOST);
     }
@@ -250,7 +273,15 @@ pub(super) fn check_named(question: &str, kinds: &[Name], seeds: &[RowKey]) -> R
     Ok(())
 }
 
-pub(super) fn over<T>(what: &str, ceiling: usize) -> Result<T, Refusal> {
+/// The ceiling on the places a leg names.
+pub(super) fn check_places(places: &[Place]) -> Result<(), Refusal> {
+    if places.len() > PLACES_AT_MOST {
+        return over("the places named", PLACES_AT_MOST);
+    }
+    Ok(())
+}
+
+fn over<T>(what: &str, ceiling: usize) -> Result<T, Refusal> {
     Err(refused(words::INPUT_REFUSED, format!("{what} passes the ceiling of {ceiling}")))
 }
 
@@ -259,8 +290,8 @@ pub(super) fn over<T>(what: &str, ceiling: usize) -> Result<T, Refusal> {
 /// before they count, so they never fill the list (#10363); so are the claims the status gate keeps out, which go to
 /// `gated`. Messages count as the turns they fold into (`holds_enough`).
 /// It stops at the fold cap (its first limit times `PER_SCAN_CAP_FACTOR`); stopped there still short, it names the
-/// ceiling in `why`.
-pub(super) fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, (asked, wants): (&AskedKinds, &dyn Fn(&Row) -> bool), gated: &mut BTreeMap<RowKey, Gated>, (read, why): (Read, &mut Vec<Why>)) -> Hits {
+/// ceiling in `why`. With the rows goes whether the index came back full: it may hold more.
+pub(super) fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, (asked, wants): (&AskedKinds, &dyn Fn(&Row) -> bool), gated: &mut BTreeMap<RowKey, Gated>, (read, why): (Read, &mut Vec<Why>)) -> (Hits, bool) {
     let fold_cap = query.limit.saturating_mul(PER_SCAN_CAP_FACTOR);
     loop {
         let found = core.memory().plain_search(view, &query);
@@ -271,11 +302,11 @@ pub(super) fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query
             .map(|f| (f.hit.row, f.row, f.hit.score))
             .collect();
         if !full || holds_enough(&kept, wanted, asked) {
-            return kept;
+            return (kept, full);
         }
         if query.limit >= fold_cap {
             why.push(Why::ReadCeiling { read, at_most: u32::try_from(query.limit).unwrap_or(u32::MAX) });
-            return kept;
+            return (kept, full);
         }
         query.limit = query.limit.saturating_mul(2).min(fold_cap);
     }
@@ -284,7 +315,7 @@ pub(super) fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query
 /// Whether a read's rows hold `wanted` distinct results once its messages fold into their turns, each message's
 /// turn taken from its field `turn` as `fold_into_turns` folds it (old `pipeline/execution/channels/text.rs` 501 to
 /// 505 and 555 to 566: "several messages of one turn would otherwise fill it and keep later conversations out").
-fn holds_enough(kept: &[(RowKey, Row, f32)], wanted: usize, asked: &AskedKinds) -> bool {
+pub(super) fn holds_enough(kept: &[(RowKey, Row, f32)], wanted: usize, asked: &AskedKinds) -> bool {
     let mut ids: HashMap<RowKey, usize> = HashMap::new();
     let mut id_of = |key: &RowKey| {
         let next = ids.len();
@@ -309,48 +340,32 @@ fn holds_enough(kept: &[(RowKey, Row, f32)], wanted: usize, asked: &AskedKinds) 
     rows_holding_distinct_results(&rows, wanted, |at| folds.get(at).copied().unwrap_or(Folded::Itself)).is_some()
 }
 
-/// The rows of Memory's three content tables whose clocks meet the window, scored as the old read by time scores
-/// them: `alpha × proximity + (1 − alpha) × recency`, alpha by the age of the window's end (`proximity_weights`), ties
-/// by the distance from the window's middle, then by key; the best `limit` are kept.
+/// The rows of Memory's three content tables whose clocks meet the window.
 /// Every row has the learned clock, its write. Only a claim that names a time it holds has the occurred clock: so
 /// `Occurred` and `Both` read claims alone, and `Either` reads what each clock finds.
 /// Each read takes up to `TIME_READ_ROWS_AT_MOST` rows of its table in key order; one that fills it names the ceiling
 /// in `why`.
-pub(super) fn read_by_window(
+pub(super) fn rows_of_window(
     core: &dyn CoreCalls,
     view: &dyn View,
     window: TimeWindow,
-    now_ms: u64,
     within: &Filter,
     wants: &dyn Fn(&Row) -> bool,
-    limit: usize,
     gated: &mut BTreeMap<RowKey, Gated>,
     why: &mut Vec<Why>,
-) -> Hits {
-    let asked = Window {
-        from: window.from_ms.map(Moment),
-        until: window.until_ms.map(Moment),
-    };
+) -> BTreeMap<RowKey, Row> {
+    let asked = moments_of(window);
     let by_write = [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM].map(|table| (table, asked, None));
     let by_hold = |written: Window| (TABLE_CLAIM, written, Some(asked));
-    let (clock, reads) = match window.clock {
-        Clock::Learned => (AnchorClock::Learned, by_write.to_vec()),
-        Clock::Occurred => (AnchorClock::Occurred, vec![by_hold(Window::ALWAYS)]),
-        Clock::Both => (AnchorClock::Both, vec![by_hold(asked)]),
-        Clock::Either => (
-            AnchorClock::Either,
-            by_write
-                .into_iter()
-                .chain([by_hold(Window::ALWAYS)])
-                .collect(),
-        ),
+    let reads = match window.clock {
+        Clock::Learned => by_write.to_vec(),
+        Clock::Occurred => vec![by_hold(Window::ALWAYS)],
+        Clock::Both => vec![by_hold(asked)],
+        Clock::Either => by_write
+            .into_iter()
+            .chain([by_hold(Window::ALWAYS)])
+            .collect(),
     };
-    let now = now_ms / 1000;
-    let anchor = (
-        window.from_ms.unwrap_or(0) / 1000,
-        window.until_ms.map_or(now, |until| until / 1000),
-    );
-    let scoring = time_scoring(clock, anchor, anchor, DEFAULT_SIGMA_SECS, now);
     let mut rows: BTreeMap<RowKey, Row> = BTreeMap::new();
     for (table, written, holds) in reads {
         let filter = Filter {
@@ -381,6 +396,37 @@ pub(super) fn read_by_window(
             .filter(|seen| wants(&seen.row) && passes_status_gate(&seen.key, &seen.row, gated));
         rows.extend(kept.map(|seen| (seen.key, seen.row)));
     }
+    rows
+}
+
+fn moments_of(window: TimeWindow) -> Window {
+    Window {
+        from: window.from_ms.map(Moment),
+        until: window.until_ms.map(Moment),
+    }
+}
+
+/// The `limit` rows of a window best by their time, scored as the old read by time scores them: `alpha × proximity +
+/// (1 − alpha) × recency`, alpha by the age of the window's end (`proximity_weights`), ties by the distance from the
+/// window's middle, then by key.
+pub(super) fn nearest_of_window(
+    mut rows: BTreeMap<RowKey, Row>,
+    window: TimeWindow,
+    now_ms: u64,
+    limit: usize,
+) -> Hits {
+    let clock = match window.clock {
+        Clock::Learned => AnchorClock::Learned,
+        Clock::Occurred => AnchorClock::Occurred,
+        Clock::Both => AnchorClock::Both,
+        Clock::Either => AnchorClock::Either,
+    };
+    let now = now_ms / 1000;
+    let anchor = (
+        window.from_ms.unwrap_or(0) / 1000,
+        window.until_ms.map_or(now, |until| until / 1000),
+    );
+    let scoring = time_scoring(clock, anchor, anchor, DEFAULT_SIGMA_SECS, now);
     let mut scores: Vec<TimeScore<RowKey>> = rows
         .iter()
         .map(|(key, row)| time_score(key, row, &scoring))
@@ -388,6 +434,28 @@ pub(super) fn read_by_window(
     sort_time_scores(&mut scores);
     scores.truncate(limit);
     scores.into_iter().filter_map(|scored| rows.remove(&scored.row).map(|row| (scored.row, row, scored.score))).collect()
+}
+
+/// The `limit` earliest rows of a window: those whose time lies in it, the first of them first. The time of a row is the
+/// one it occurred at, where it says one, else its write; a window on the learned clock goes by the write alone.
+pub(super) fn first_of_window(
+    rows: BTreeMap<RowKey, Row>,
+    window: TimeWindow,
+    limit: usize,
+) -> Hits {
+    let timed = rows.into_iter().map(|(key, row)| {
+        let (occurred, learned) = times_of(&key, &row);
+        let occurred = occurred.filter(|_| window.clock != Clock::Learned);
+        (occurred.unwrap_or(learned), key, row)
+    });
+    let within = moments_of(window);
+    let timed = timed.filter(|(at, ..)| within.contains(*at));
+    let mut timed: Vec<(Moment, RowKey, Row)> = timed.collect();
+    // Of one moment they stay in the order of their keys.
+    timed.sort_by_key(|(at, ..)| *at);
+    timed.truncate(limit);
+    let placed = timed.into_iter().zip(1_u16..);
+    placed.map(|((_, key, row), place)| (key, row, 1.0 / f32::from(place))).collect()
 }
 
 /// The rows nearest now inside each of `places` (`None`: wherever the asker reads), for the effort's anchor of now,
@@ -520,6 +588,17 @@ pub(super) fn occurred(key: &RowKey, row: &Row) -> Option<Window> {
     (key.table == TABLE_CLAIM)
         .then(|| row.read::<ClaimBody>())??
         .dated()
+}
+
+/// The fields of a record or an entity; none for a row that has none.
+pub(super) fn fields_of(key: &RowKey, row: &Row) -> BTreeMap<String, String> {
+    if key.table == TABLE_ENTITY {
+        return row.read::<EntityBody>().map(|entity| entity.fields).unwrap_or_default();
+    }
+    if key.table == TABLE_RECORD {
+        return row.read::<RecordBody>().map(|record| record.fields).unwrap_or_default();
+    }
+    BTreeMap::new()
 }
 
 /// A row's two times as a served row carries them: when what it says occurred (the start of the time a claim holds, or
@@ -667,7 +746,7 @@ pub(super) fn fold_into_turns(core: &dyn CoreCalls, view: &dyn View, found: &mut
 }
 
 /// The turn of a message: its field `turn`, the turn's key bytes in lowercase hex (NAMES[talk]).
-fn turn_of(key: &RowKey, row: &Row) -> Option<RowKey> {
+pub(super) fn turn_of(key: &RowKey, row: &Row) -> Option<RowKey> {
     let fields = if key.table == TABLE_ENTITY { row.read::<EntityBody>()?.fields } else { row.read::<RecordBody>()?.fields };
     Some(RowKey::new(TABLE_ENTITY, core_pack_api::base::hex::decode_vec(fields.get("turn")?)?))
 }

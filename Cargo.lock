@@ -5980,6 +5980,8 @@ dependencies = [
  "core-secret",
  "core-vault",
  "forms-recall-ranking",
+ "host-node",
+ "pack-code-mode",
  "postcard",
  "proofs-host",
  "proptest",

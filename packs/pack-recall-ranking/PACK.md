@@ -41,21 +41,50 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
   - A round makes its legs in order (`gather`); what they find joins one set. Its process says what is done to the set,
     in order, and what comes `next`: `"Return"`, `"Nothing"` (the reply abstains) or `{"Again": {}}` (the next round).
   - The reads: `recall.arm.words`, `recall.arm.vector` (by the vector you hand in, else by the one the vault's own
-    embedder makes of the words), `recall.arm.time` (in a window), `recall.arm.walk` (its own word is `links`). A leg
-    may say its own `question`, `kinds`, `inside` (places), `seeds`, `window`, `rows` and `weight` (thousandths); what
-    it leaves out is the ask's, and it never looks wider than the ask. Two legs of one read in one round need names of
-    their own (`named`).
+    embedder makes of the words), `recall.arm.time` (in a window: the rows nearest now, or with `"take": "first"` the
+    earliest of it), `recall.arm.walk` (its own word is `links`), `recall.arm.sources` (the rows the seeds were written
+    from) and `recall.arm.ranked` (a whole search by an effort's own plan, as one list: its words are `effort` and
+    `tokens`, the budget it is cut to). A leg may say its own `question`, `kinds`, `inside` (places), `seeds`, `window`,
+    `rows` and `weight` (thousandths), and in `with` the words only its read understands; what it leaves out is the
+    ask's, and it never looks wider than the ask. Two legs of one read in one round need names of their own (`named`).
+  - A leg may name the read of any other pack too, if that read is an ARM: it takes `recall.form.arm_asked` and answers
+    `recall.form.arm_rows`, keys and scores and never a text. It is asked as you: you must hold it, and so must every
+    agent and pack between you and this one. Each key it hands in is read again as you, so a row you may not see is
+    dropped, and nothing says so.
+  - A process that has to think is a program: `{"Program": {"code": "..", "calls": [..], "values": {..}}}`, in
+    JavaScript, and it only reads. `JSON.parse(input)` is the `question`, the `round`, `now_ms`, its `values` and the
+    `rows` found so far: of each its number `n`, `kind`, `place`, `text`, `fields`, `occurred`, `learned`, and in `legs`
+    its `rank` and `score` in every leg that found it. It ends by `finish(JSON.stringify({operations, next}))`, the two
+    answers a fixed process gives: `{"Order": {"rows": [{"row": 3, "score": 1}]}}` puts rows in its order and leaves the
+    others out, and `{"Again": {"gather": [..]}}` asks for legs of its own choosing. The reads it calls itself are named
+    in `calls` (`await recall.arm.words({question: "mill"})`).
+  - A program has so much fuel for a step and no more (the machine's `machine.code_guest.budget`). Where rows are long,
+    say how much of each it is shown: `{"ProgramShown": {"characters": 800, "program": {"code": ".."}}}` shows it the
+    row's fields and the first 800 characters of its text; `Program` shows it the whole text. You are served the rows
+    whole all the same.
   - The operations: `"Floors"`, `{"NearestNow": {"both_clocks": false}}`, `{"Blend": {}}`, `{"Rerank": {"rows": 30}}`,
     `{"Order": {"rows": [..]}}`, `{"Cut": {"rows": 10}}`, `{"Pack": {"tokens": 2000}}`, `"ByTime"`. A number you say in the
     call wins over the plan's, the plan's over the vault's; none passes the reader's budget. A spread over time you ask
     for is made before the last cut.
   - The reply's `plan` names it and says how many rows each leg found. A plan that does not hold together is refused
     `recall.plan_unfit` with the round and the reason, and nothing is read.
-  - Not run yet: the read of another pack (the leg is left out) and a `Program` (the effort's own plan answers); the
-    reply is then `degraded` and names the step under `not_run`. A saved plan is refused. Another pack's read will need
-    every holder on the way to hold that read: you, the agent whose window the ask is made in, and this pack.
+  - What did not run is named under `not_run` with its word, and the reply is then `degraded`. A leg is left out: you, or
+    one between you and this pack, may not ask that read (`grant.missing_power`), the verb is no read
+    (`gate.read_wrote`), or no such arm stands here (`recall.step_not_run`). For a program the effort's own plan answers
+    the whole ask: it was refused (`grant.missing_power`: a program runs through Code Mode's `codemode.view`, as you and
+    as every one between), it failed (`machine.code_guest.budget`: out of fuel), or it ended by no decision that holds
+    together (`recall.step_not_run`, `recall.plan_unfit`). A saved plan is refused.
+  - An update of a pack that asks for one more power waits for the Owner's yes, as every such update does. While a pack
+    between you and this one does not hold `codemode.view`, the effort's own plan answers and the reply says so.
   - Left out, by name, while the form keeps their places: weights learned from use (`Blend`), a learned choice of the next
     read (`next`), the rerank (`Rerank`), a second question written by a model (a leg's `question`).
+- To find a string to the letter (a path, a name, a phrase with its signs), quote it in the question and hand in the plan
+  that is shipped for it: `{"Shipped": {"name": "exact"}}`. Of the rows the words, the vector and the window find, those
+  whose text holds what you quoted (`"..."`, backticks, `「...」`; the whole question where you quote nothing), exactly
+  and in order, come first, the newest before the others, and the rest below them. Where no row holds it the effort's
+  own plan answers as ever, and `not_run` says `recall.no_exact_hit`.
+- Each arm is a read of its own too, with a power of its own: `recall.arm.words` and the five others, asked by
+  themselves, answer the keys and scores a leg would be given.
 - `recall.step` is one step of your own loop: search, continue (the next rows), widen (twice the rows), drill (the
   rows a served row was written from), expand (the whole words of a row served as a passage), stop. Hand each step the
   handle the last one answered.

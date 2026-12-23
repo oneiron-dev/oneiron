@@ -9,6 +9,9 @@ use forms_recall_ranking as forms;
 #[test]
 fn kept_bytes_read_and_write_the_same() {
     let mut kept = kept_bytes::Kept::of(include_str!("../kept_bytes.tsv"));
+    kept.holds::<forms::ArmAsked, pack_recall_ranking::forms::ArmAsked>("ArmAsked");
+    kept.holds::<forms::ArmRow, pack_recall_ranking::forms::ArmRow>("ArmRow");
+    kept.holds::<forms::ArmRows, pack_recall_ranking::forms::ArmRows>("ArmRows");
     // A line "before" a field is the form as it was sent before that field: it is still read, and written, so.
     kept.holds::<forms::AskArgs, pack_recall_ranking::forms::AskArgs>("AskArgs");
     kept.holds::<forms::AskArgs, pack_recall_ranking::forms::AskArgs>("AskArgs, before `plan`");
@@ -26,7 +29,9 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<Vec<forms::ModelStage>, Vec<pack_recall_ranking::forms::ModelStage>>(
         "ModelStage, every case",
     );
+    // A case that came after the first lines stands in a line of its own.
     kept.holds::<Vec<forms::Next>, Vec<pack_recall_ranking::plan::Next>>("Next, every case");
+    kept.holds::<Vec<forms::Next>, Vec<pack_recall_ranking::plan::Next>>("Next, no exact hit");
     kept.holds::<forms::NotRun, pack_recall_ranking::plan::NotRun>("NotRun");
     kept.holds::<Vec<forms::Operation>, Vec<pack_recall_ranking::plan::Operation>>(
         "Operation, every case",
@@ -36,10 +41,16 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<Vec<forms::PlanAsked>, Vec<pack_recall_ranking::plan::PlanAsked>>(
         "PlanAsked, every case",
     );
+    kept.holds::<Vec<forms::PlanAsked>, Vec<pack_recall_ranking::plan::PlanAsked>>(
+        "PlanAsked, shipped",
+    );
     kept.holds::<forms::PlanRan, pack_recall_ranking::plan::PlanRan>("PlanRan");
     kept.holds::<forms::PlanVersion, pack_recall_ranking::plan::PlanVersion>("PlanVersion");
     kept.holds::<Vec<forms::Process>, Vec<pack_recall_ranking::plan::Process>>(
         "Process, every case",
+    );
+    kept.holds::<Vec<forms::Process>, Vec<pack_recall_ranking::plan::Process>>(
+        "Process, a program shown in part",
     );
     kept.holds::<forms::ProgramStep, pack_recall_ranking::plan::ProgramStep>("ProgramStep");
     kept.holds::<forms::Ranked, pack_recall_ranking::plan::Ranked>("Ranked");

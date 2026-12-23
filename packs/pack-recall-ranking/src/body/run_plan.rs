@@ -1,40 +1,46 @@
-//! The one runner of a plan (`crate::plan`), an effort's own or one the caller wrote. A round makes its legs in order
-//! and joins what they find to the set, folds the messages into their turns, asks its process, does the operations it
-//! answers in order, and goes where `next` says.
+//! The one runner of a plan (`crate::plan`), an effort's own or one the caller handed in. A round makes its legs in order
+//! (`arms`) and joins what they find to the set, folds the messages into their turns, asks its process (`program_step`
+//! where that is a program), does the operations it answers in order, and goes where `next` says.
 //!
 //! What no plan has a word for stands here: every read goes through the act's view and the status gate, a row is
 //! served once, a number past a ceiling of the code is lowered to it, and past the deadline no leg starts.
 
 mod operations;
 
+use super::arms::{Made, Own};
 use super::ask::{
-    Candidate, Gated, Hits, List, PER_SCAN_CAP_FACTOR, cut_of_the_gate, empty_of, fold_into_turns,
-    kinds_asked, kinds_read, millis_left, past_deadline, read_by_window, read_until_enough,
-    rows_under_ceiling, said_of,
+    Candidate, Gated, Hits, List, cut_of_the_gate, empty_of, fold_into_turns, kinds_asked,
+    past_deadline, rows_under_ceiling, said_of, turn_of,
 };
-use super::plan_of::own_read;
-use super::walk::{self, Walk};
 use super::{Keys, render};
 use crate::effort_plan::Effort;
 use crate::empty_reply::{DroppedFor, EmptyReason, empty_reason};
-use crate::forms::{AskArgs, Clock, Cut, Mark, Read, ReadMade, Reply, Served, ServedText, Why};
-use crate::plan::{self, Decision, Leg, LegMade, Next, NotRun, Plan, PlanRan, Process};
+use crate::forms::{AskArgs, Clock, Cut, Mark, ReadMade, Reply, Served, ServedText, Why};
+use crate::plan::{
+    self, Decision, Leg, LegMade, Next, NotRun, Plan, PlanRan, Process, ProgramStep,
+};
 use crate::reply_presentation::ReplyForm;
-use crate::time_score::{fusion_fetch_limit, scoped_word_read_limit};
 use crate::turn_fold::{AskedKinds, FoldMode, MESSAGE};
 use crate::words;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{Filter, Query};
-use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{Row, RowKey, View};
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-/// The word of a walk's own that says how many links it goes (`Leg::with`).
-pub(super) const LINKS: &str = "links";
+/// Ceiling of the code on how often the programs of one plan are asked (rule 5: it keeps the process alive). Each has
+/// its own fuel, but a search with no deadline has nothing else that ends a program that always goes again.
+const PROGRAM_ROUNDS_AT_MOST: u32 = 1 << 7;
+
 /// What `NotRun` calls the process of a round.
-const PROCESS: &str = "process";
+pub(super) const PROCESS: &str = "process";
+
+/// What the vault's own embedder made of the words it was asked for, each asked once: the vector and its space, or
+/// nothing.
+pub(super) type Embedded = RefCell<HashMap<String, Option<(Vec<f32>, Id)>>>;
 
 /// What a plan is run over: the act, and the ask with every word it names read.
 pub(super) struct Ask<'a> {
@@ -49,80 +55,39 @@ pub(super) struct Ask<'a> {
     pub(super) deadline: Option<u64>,
     /// The reader's budget in force, in tokens; 0: no cut.
     pub(super) budget: u64,
+    /// The longest a row's words are served whole, in tokens; 0: whole rows.
+    pub(super) longest: usize,
     /// The kinds asked (old `memory/recall/selection.rs`): a list that names turns and not messages also reads
     /// messages, to come back as their turns (`filter_kinds`).
     pub(super) kinds: AskedKinds,
     pub(super) filter_kinds: Vec<Name>,
+    /// Only rows inside one of these places; empty: wherever the asker reads, as every `recall.ask` does. An arm asked by
+    /// itself, and a whole search that is one leg, may name some.
+    pub(super) inside: &'a [Place],
     /// The rows a step already served, passed over by key.
     pub(super) passed_over: BTreeSet<RowKey>,
+    /// Shared with every search made inside this one.
+    pub(super) embedded: &'a Embedded,
 }
 
 /// A reply, and the rows of its `cut` each longer than the reader's WHOLE budget.
 pub(super) type Answered = (Reply, BTreeSet<RowKey>);
 
 impl Ask<'_> {
-    /// Runs `plan` to its reply; what the reply is to say of the plan goes to `ran`. `None`: the plan came to a
-    /// process this body does not run, which `ran` names.
+    /// Runs `plan` to its reply; what the reply is to say of the plan goes to `ran`. `None`: the plan came to a program
+    /// that did not run, or that found nothing holding what was asked for to the letter, which `ran` names.
     pub(super) fn run(
         &self,
         plan: &Plan,
         ran: Option<&mut PlanRan>,
     ) -> Result<Option<Answered>, Refusal> {
-        // The caller's rows under the ceiling of the code: 0 (no cut) and a number past it serve at most the ceiling,
-        // and a reply that meets it says so.
-        let said = self.args.rows.or(plan.rows());
-        let depth = self.keys.list_depth;
-        let (rows, lowered) = rows_under_ceiling(said.unwrap_or(self.keys.rows_default), depth);
-        let (question, window) = (self.args.question.trim(), self.args.window);
-        Run {
-            asked: self,
-            ran,
-            rows,
-            lowered,
-            // A step's rows already served are read again to be passed over: the read stays under the same ceiling.
-            read_wanted: rows.saturating_add(self.passed_over.len()),
-            words: vec![question],
-            embedded: HashMap::new(),
-            late: false,
-            space: self.args.vector_space,
-            question_named: !question.is_empty() || self.args.vector.is_some(),
-            // A window on the clock of when a thing happened asks for what held then: that its time is over closes
-            // no claim.
-            asks_what_held: window.is_some_and(|window| window.clock != Clock::Learned),
-            lists: Vec::new(),
-            set: BTreeMap::new(),
-            placed: None,
-            narrowed: false,
-            spread: None,
-            cut_to_rows: false,
-            packed: false,
-            by_time: false,
-            ranked: 0,
-            withheld: BTreeSet::new(),
-            dropped: None,
-            gated: BTreeMap::new(),
-            cuts: Vec::new(),
-            past_budget: BTreeSet::new(),
-            why: Vec::new(),
-            reads: Vec::new(),
-        }
-        .rounds(plan)
+        Run::of(self, Some(plan), ran).rounds(plan)
     }
 
     /// Over how many stretches of time the caller has the rows spread, where it does.
-    fn stretches(&self) -> Option<u32> {
+    pub(super) fn stretches(&self) -> Option<u32> {
         let said = self.args.spread_stretches;
         said.filter(|stretches| *stretches > 0)
-    }
-
-    /// How many links a walk goes: what its leg says, else what the effort's own plan says, else one.
-    fn links(&self, leg: &Leg) -> u32 {
-        let said = |leg: &Leg| leg.with.get(LINKS)?.parse().ok();
-        let of_effort = || {
-            let own = plan::of_effort(self.effort).rounds.iter();
-            own.flat_map(|round| &round.gather).find_map(said)
-        };
-        said(leg).or_else(of_effort).unwrap_or(1)
     }
 }
 
@@ -150,32 +115,48 @@ impl Placed {
     }
 }
 
+/// The place of each row of a list in it, from 0. A message's is its turn's too, for the turn takes in what was found of
+/// it (`fold_into_turns`).
+fn ranks_of(found: &Hits) -> HashMap<RowKey, u32> {
+    let mut ranks = HashMap::new();
+    for (rank, (key, row, _)) in (0..).zip(found) {
+        let message = row.kind.as_str() == MESSAGE;
+        let turn = message.then(|| turn_of(key, row)).flatten();
+        for key in std::iter::once(key.clone()).chain(turn) {
+            ranks.entry(key).or_insert(rank);
+        }
+    }
+    ranks
+}
+
 /// One run of one plan: the set as it stands, and what the reply will say of how it came to stand so.
-struct Run<'a> {
-    asked: &'a Ask<'a>,
+pub(super) struct Run<'a> {
+    pub(super) asked: &'a Ask<'a>,
     /// What the reply says of a plan the caller handed in; `None`: an effort's own, of which it says nothing.
     ran: Option<&'a mut PlanRan>,
     /// How many rows the reply serves at most, and whether the ceiling of the code lowered it to that.
     rows: usize,
     lowered: bool,
     /// How many rows a read is to find.
-    read_wanted: usize,
-    /// The words asked with: the ask's, then those its legs say of their own. A passage bears on them.
-    words: Vec<&'a str>,
-    /// What the vault's own embedder made of the words it was asked for, each asked once.
-    embedded: HashMap<&'a str, Option<(Vec<f32>, Id)>>,
+    pub(super) read_wanted: usize,
+    /// Something was read: from here on the deadline holds.
+    pub(super) begun: bool,
     /// The deadline passed while the question of a leg of this round was embedded, and that leg was not made.
-    late: bool,
+    pub(super) late: bool,
+    /// The words asked with: the ask's, then those its legs say of their own. A passage bears on them.
+    pub(super) words: Vec<String>,
     /// The space of the vectors the legs read by.
-    space: Option<Id>,
+    pub(super) space: Option<Id>,
     /// Somebody asked by words, a vector, a window or a seed.
-    question_named: bool,
-    asks_what_held: bool,
+    pub(super) question_named: bool,
+    pub(super) asks_what_held: bool,
     /// The lists of the blend, one for the legs of one name.
-    lists: Vec<List<'a>>,
-    set: BTreeMap<RowKey, Candidate>,
+    pub(super) lists: Vec<List>,
+    /// The place of each row in each of them, from 0. Kept only where a program of the plan is told of it.
+    pub(super) ranks: Option<Vec<HashMap<RowKey, u32>>>,
+    pub(super) set: BTreeMap<RowKey, Candidate>,
     /// The order the set was last given; a row found since has no place in it yet.
-    placed: Option<Vec<Placed>>,
+    pub(super) placed: Option<Vec<Placed>>,
     /// An operation took rows out of `placed`: the set is what still has a place.
     narrowed: bool,
     /// Over how many stretches of time the rows were spread; `None`: the caller asked for no spread.
@@ -190,71 +171,158 @@ struct Run<'a> {
     withheld: BTreeSet<RowKey>,
     dropped: Option<DroppedFor>,
     /// The claims the status gate kept out of every read, each with its reason.
-    gated: BTreeMap<RowKey, Gated>,
+    pub(super) gated: BTreeMap<RowKey, Gated>,
     cuts: Vec<Cut>,
     past_budget: BTreeSet<RowKey>,
-    why: Vec<Why>,
-    reads: Vec<ReadMade>,
+    pub(super) why: Vec<Why>,
+    pub(super) reads: Vec<ReadMade>,
 }
 
 impl<'a> Run<'a> {
-    fn rounds(mut self, plan: &'a Plan) -> Result<Option<Answered>, Refusal> {
-        let mut instead: Option<&[Leg]> = None;
+    /// A run that has read nothing yet. `plan`: the one it is to go by; `None`: it makes one leg and no more.
+    pub(super) fn of(
+        asked: &'a Ask<'a>,
+        plan: Option<&Plan>,
+        ran: Option<&'a mut PlanRan>,
+    ) -> Run<'a> {
+        // The caller's rows under the ceiling of the code: 0 (no cut) and a number past it serve at most the ceiling,
+        // and a reply that meets it says so.
+        let said = asked.args.rows.or(plan.and_then(Plan::rows));
+        let depth = asked.keys.list_depth;
+        let (rows, lowered) = rows_under_ceiling(said.unwrap_or(asked.keys.rows_default), depth);
+        let (question, window) = (asked.args.question.trim(), asked.args.window);
+        let mut rounds = plan.iter().flat_map(|plan| &plan.rounds);
+        let thinks = rounds.any(|round| round.process.is_program());
+        Run {
+            asked,
+            ran,
+            rows,
+            lowered,
+            // A step's rows already served are read again to be passed over: the read stays under the same ceiling.
+            read_wanted: rows.saturating_add(asked.passed_over.len()),
+            begun: false,
+            late: false,
+            words: vec![question.to_owned()],
+            space: asked.args.vector_space,
+            question_named: !question.is_empty() || asked.args.vector.is_some(),
+            // A window on the clock of when a thing happened asks for what held then: that its time is over closes
+            // no claim.
+            asks_what_held: window.is_some_and(|window| window.clock != Clock::Learned),
+            lists: Vec::new(),
+            ranks: thinks.then(Vec::new),
+            set: BTreeMap::new(),
+            placed: None,
+            narrowed: false,
+            spread: None,
+            cut_to_rows: false,
+            packed: false,
+            by_time: false,
+            ranked: 0,
+            withheld: BTreeSet::new(),
+            dropped: None,
+            gated: BTreeMap::new(),
+            cuts: Vec::new(),
+            past_budget: BTreeSet::new(),
+            why: Vec::new(),
+            reads: Vec::new(),
+        }
+    }
+
+    fn rounds(mut self, plan: &Plan) -> Result<Option<Answered>, Refusal> {
+        // The legs a decision asked for in place of its next round's own, and whether a program decided it.
+        let mut instead: (Option<Vec<Leg>>, bool) = (None, false);
         let mut at = 0;
         // After the last round, the last again.
         while let Some(round) = plan.rounds.get(at).or(plan.rounds.last()) {
             at += 1;
             let n = u32::try_from(at).unwrap_or(u32::MAX);
-            let legs = instead.take().unwrap_or(&round.gather);
+            let (legs, of_a_program) = std::mem::take(&mut instead);
+            let legs = legs.as_deref().unwrap_or(&round.gather);
+            let in_time = self.gather(n, legs, of_a_program)?;
+            self.fold();
             let decision = match &round.process {
                 Process::Fixed(decision) => {
                     // Past the deadline with nothing read yet, the plan goes on to the act's first read.
-                    let goes_on = self.gather(n, legs)
-                        || self.reads.is_empty() && matches!(decision.next, Next::Again { .. });
-                    goes_on.then_some(decision)
+                    let goes_on =
+                        in_time || !self.begun && matches!(decision.next, Next::Again { .. });
+                    goes_on.then_some(Ok(Cow::Borrowed(decision)))
                 }
-                Process::Program(_) if self.out_of_time() => None,
-                Process::Program(_) => {
-                    self.not_run(n, PROCESS);
+                // The first program is asked whatever the act has spent, as the first leg is made.
+                _ if (self.begun || n > 1) && self.past_deadline() => None,
+                Process::Program(program) => Some(self.decide(n, program, None).map(Cow::Owned)),
+                Process::ProgramShown {
+                    characters,
+                    program,
+                } => {
+                    let decided = self.decide(n, program, Some(*characters));
+                    Some(decided.map(Cow::Owned))
+                }
+            };
+            let decision = match decision.transpose() {
+                Ok(decision) => decision,
+                Err(word) => {
+                    self.not_run(n, PROCESS, word);
                     return Ok(None);
                 }
             };
-            self.fold();
             // Past the deadline what was gathered goes through the operations of the effort's own plan.
-            let ends = || plan::of_effort(self.asked.effort).end();
-            let Some(Decision { operations, next }) = decision.or_else(ends) else {
+            let ends = || plan::of_effort(self.asked.effort).end().map(Cow::Borrowed);
+            let Some(decision) = decision.or_else(ends) else {
                 break;
             };
-            let last = !matches!(next, Next::Again { .. });
-            if self.operate(operations, last)? || *next == Next::Nothing {
+            let last = !matches!(decision.next, Next::Again { .. });
+            if self.operate(&decision.operations, last)? || decision.next == Next::Nothing {
                 return Ok(Some(self.abstained()));
             }
-            let Next::Again { gather } = next else { break };
-            instead = gather.as_deref();
+            let Next::Again { gather } = &decision.next else {
+                break;
+            };
+            instead = (gather.clone(), round.process.is_program());
             self.go_again();
         }
         self.finish(at).map(Some)
     }
 
-    /// Whether the act has spent its deadline; the first leg is made whatever it has spent.
-    fn out_of_time(&mut self) -> bool {
-        !self.reads.is_empty() && past_deadline(self.asked.core, self.asked.deadline, &mut self.why)
+    /// What the program of a round decided, shown so many of the first `characters` of each row's text (`None`: all of
+    /// them). `Err`: the word it is named by in the reply, for which the effort's own plan answers.
+    fn decide(
+        &mut self,
+        round: u32,
+        program: &ProgramStep,
+        characters: Option<u32>,
+    ) -> Result<Decision, Name> {
+        if round > PROGRAM_ROUNDS_AT_MOST {
+            return Err(words::STEP_NOT_RUN);
+        }
+        let decision = self.ask_program(round, program, characters)?;
+        match decision.next {
+            Next::NoExactHit => Err(words::NO_EXACT_HIT),
+            _ => Ok(decision),
+        }
     }
 
-    fn not_run(&mut self, round: u32, step: &str) {
+    /// Whether the act has spent its deadline; the first leg is made whatever it has spent.
+    pub(super) fn out_of_time(&mut self) -> bool {
+        self.begun && self.past_deadline()
+    }
+
+    pub(super) fn past_deadline(&mut self) -> bool {
+        past_deadline(self.asked.core, self.asked.deadline, &mut self.why)
+    }
+
+    fn not_run(&mut self, round: u32, step: &str, word: Name) {
         if let Some(ran) = &mut self.ran {
-            ran.not_run.push(NotRun {
-                round,
-                step: step.into(),
-                word: words::STEP_NOT_RUN,
-            });
+            let step = step.into();
+            ran.not_run.push(NotRun { round, step, word });
         }
     }
 
     /// Makes the legs of a round, in order, and joins what each finds to the set. `false`: the deadline was past
     /// before one of them, or once its question was embedded: it was not made, nor any after it but a first read.
-    fn gather(&mut self, round: u32, legs: &'a [Leg]) -> bool {
-        let unseeded = |leg: &Leg| own_read(&leg.read) == Some(Read::Walk) && leg.seeds.is_empty();
+    fn gather(&mut self, round: u32, legs: &[Leg], of_a_program: bool) -> Result<bool, Refusal> {
+        let unseeded = |leg: &Leg| {
+            leg.seeds.is_empty() && Own::of(&leg.read).is_some_and(Own::starts_from_rows)
+        };
         let from_best = self.asked.args.seeds.is_empty() && legs.iter().any(unseeded);
         // What a walk starts from when nobody names a seed: the best rows of the set as the round before left it, and
         // the word read's best rows, as many as the reply may serve. The rows a Continue passes over stay among them,
@@ -266,199 +334,65 @@ impl<'a> Run<'a> {
         }
         for leg in legs {
             if self.out_of_time() {
-                return false;
+                return Ok(false);
             }
-            let Some(read) = own_read(&leg.read) else {
-                self.not_run(round, leg.name());
-                continue;
+            // The reply never repeats a name a program gave: that may hold what the program read. Of its leg it says the
+            // read, and of a read the vault does not have, that a step of the program was not run.
+            let name = if of_a_program {
+                leg.read.as_str()
+            } else {
+                leg.name()
             };
             let own_kinds = (!leg.kinds.is_empty()).then(|| kinds_asked(&leg.kinds));
-            let Some(found) = self.make(leg, read, own_kinds.as_ref(), &best) else {
-                continue;
+            let found = match self.make(leg, own_kinds.as_ref(), &best)? {
+                Made::Found(found) => found.rows,
+                Made::Nothing => continue,
+                Made::NotRun(word) => {
+                    let unknown = of_a_program && word == words::STEP_NOT_RUN;
+                    self.not_run(round, if unknown { PROCESS } else { name }, word);
+                    continue;
+                }
             };
+            self.begun = true;
             let hits = found.len() as u32;
-            self.reads.push(ReadMade { read, hits });
+            let own = Own::of(&leg.read);
+            let read = own.and_then(Own::read);
+            self.reads.extend(read.map(|read| ReadMade { read, hits }));
             if let Some(ran) = &mut self.ran {
-                let leg = leg.name().into();
+                let leg = name.into();
                 ran.legs.push(LegMade { round, leg, hits });
             }
-            if from_best && read == Read::Words {
+            if from_best && own == Some(Own::Words) {
                 best.extend(found.iter().take(self.rows).map(|(key, _, _)| key.clone()));
             }
             let turns_only =
                 own_kinds.is_some_and(|kinds| kinds.fold_mode() == FoldMode::TurnsOnly);
-            let list = List {
-                name: leg.name(),
-                read,
-                weight: f64::from(leg.weight.unwrap_or(1000)) / 1000.0,
-                turns_only,
-            };
-            let held = self.lists.iter().position(|held| *held == list);
-            let at = held.unwrap_or(self.lists.len());
-            if held.is_none() {
-                self.lists.push(list);
-            }
-            for (key, row, score) in found {
-                let candidate = self.set.entry(key).or_insert_with(|| Candidate::of(row));
-                candidate.find(at, score);
-            }
+            self.join(leg, turns_only, found);
         }
-        !std::mem::take(&mut self.late)
+        Ok(!std::mem::take(&mut self.late))
     }
 
-    /// The words a leg asks by: its own, else the ask's. `None`: there are none.
-    fn question_of(&mut self, leg: &'a Leg) -> Option<&'a str> {
-        let of_the_ask = &self.asked.args.question;
-        let words = leg.question.as_deref().unwrap_or(of_the_ask).trim();
-        if words.is_empty() {
-            return None;
-        }
-        self.question_named = true;
-        if !self.words.contains(&words) {
-            self.words.push(words);
-        }
-        Some(words)
-    }
-
-    /// The vector a leg reads by: the caller's, which is of the ask's own words and of no leg's; where the caller hands
-    /// none, the one the vault's own embedder makes of the words the leg asks by, where one is bound. So all vectors of
-    /// an ask are of one space. The wait for it takes at most half of what the deadline leaves, so that the reads after
-    /// it have their time; one that took all of it leaves the round `late`.
-    fn vector_of(&mut self, leg: &'a Leg) -> Option<Vec<f32>> {
-        let words = self.question_of(leg);
-        if let Some(vector) = &self.asked.args.vector {
-            return leg.question.is_none().then(|| vector.clone());
-        }
-        let (words, core, deadline) = (words?, self.asked.core, self.asked.deadline);
-        let embed = || core.question_vector(words, millis_left(core, deadline) / 2);
-        let made = self.embedded.entry(words).or_insert_with(embed).clone();
-        // An act's first read is made whatever it has spent, by a vector that came late too.
-        let late = (made.is_none() || !self.reads.is_empty())
-            && past_deadline(core, deadline, &mut self.why);
-        self.late |= late;
-        let (vector, space) = made.filter(|_| !late)?;
-        self.space = Some(space);
-        Some(vector)
-    }
-
-    /// What one leg finds, best first; `None`: it needs what the ask does not hold (words, a vector, a window), and is
-    /// not made.
-    fn make(
-        &mut self,
-        leg: &'a Leg,
-        read: Read,
-        own_kinds: Option<&AskedKinds>,
-        best: &[RowKey],
-    ) -> Option<Hits> {
-        let asked = self.asked;
-        let (args, core, view) = (asked.args, asked.core, asked.view);
-        let inside = |row: &Row| leg.inside.iter().any(|place| row.place.is_inside(place));
-        let wants = |row: &Row| {
-            let kind = row.kind.as_str();
-            asked.kinds.admits(kind)
-                && own_kinds.is_none_or(|kinds| kinds.admits(kind))
-                && (leg.inside.is_empty() || inside(row))
+    /// Joins the rows a leg found to the set, under the list of its name.
+    fn join(&mut self, leg: &Leg, turns_only: bool, found: Hits) {
+        let list = List {
+            name: leg.name().into(),
+            read: Own::of(&leg.read).and_then(Own::read),
+            weight: f64::from(leg.weight.unwrap_or(1000)) / 1000.0,
+            turns_only,
         };
-        let kinds = own_kinds.unwrap_or(&asked.kinds);
-        let filter = || Filter {
-            kinds: match own_kinds {
-                Some(kinds) => kinds_read(&leg.kinds, kinds),
-                None => asked.filter_kinds.clone(),
-            },
-            // One place narrows the read itself; of several, `wants` keeps the rows.
-            inside: match leg.inside.as_slice() {
-                [place] => Some(*place),
-                _ => None,
-            },
-            ..Filter::default()
-        };
-        let said = leg.rows.map(|rows| rows as usize).filter(|rows| *rows != 0);
-        let wanted = said.unwrap_or(self.read_wanted);
-        let depth = asked.keys.list_depth;
-        // Rows to spread over time are read as many times as deep as there are stretches, up to the fold cap: the rows
-        // of one crowded stretch do not fill a read alone. A leg that says its own number reads by that.
-        let stretches = asked.stretches().filter(|_| said.is_none());
-        let deeper = stretches.map_or(1, |most| (most as usize).min(PER_SCAN_CAP_FACTOR));
-        let limit = fusion_fetch_limit(scoped_word_read_limit(wanted, depth), depth);
-        let limit = scoped_word_read_limit(limit.saturating_mul(deeper), depth);
-        let mut found = match read {
-            Read::Words => {
-                let words = self.question_of(leg)?;
-                let query = Query {
-                    words: Some(words.to_owned()),
-                    limit,
-                    ..Query::default()
-                };
-                let why = (read, &mut self.why);
-                read_until_enough(
-                    core,
-                    view,
-                    query,
-                    wanted,
-                    (kinds, &wants),
-                    &mut self.gated,
-                    why,
-                )
-            }
-            Read::Vector => {
-                let vector = self.vector_of(leg)?;
-                let query = Query {
-                    vector: Some(vector),
-                    vector_space: self.space,
-                    limit,
-                    ..Query::default()
-                };
-                let why = (read, &mut self.why);
-                read_until_enough(
-                    core,
-                    view,
-                    query,
-                    wanted,
-                    (kinds, &wants),
-                    &mut self.gated,
-                    why,
-                )
-            }
-            // The rows whose clocks meet the window. Without one the rows nearest now are an operation's
-            // (`nearest_now`), once the room the matches leave is known.
-            Read::Time => {
-                let window = leg.window.or(args.window)?;
-                self.question_named = true;
-                self.asks_what_held |= window.clock != Clock::Learned;
-                let (now, gated, why) = (asked.cx.at.0, &mut self.gated, &mut self.why);
-                read_by_window(
-                    core,
-                    view,
-                    window,
-                    now,
-                    &filter(),
-                    &wants,
-                    limit,
-                    gated,
-                    why,
-                )
-            }
-            Read::Walk => {
-                let named = if leg.seeds.is_empty() {
-                    &args.seeds
-                } else {
-                    &leg.seeds
-                };
-                self.question_named |= !named.is_empty();
-                let seeds = walk::seeds(core, view, named, best.to_vec());
-                let walk = Walk {
-                    links: asked.links(leg),
-                    filter: filter(),
-                    wants: &wants,
-                    limit,
-                };
-                walk.rows_from(core, view, &seeds, &mut self.gated, &mut self.why)
-            }
-            // No leg names the others (`own_read`).
-            Read::Sounds | Read::Sources | Read::Ladder => return None,
-        };
-        found.truncate(said.unwrap_or(usize::MAX));
-        Some(found)
+        let held = self.lists.iter().position(|held| *held == list);
+        let at = held.unwrap_or(self.lists.len());
+        if held.is_none() {
+            self.lists.push(list);
+        }
+        if let Some(ranks) = &mut self.ranks {
+            ranks.resize_with(self.lists.len(), HashMap::new);
+            ranks[at].extend(ranks_of(&found));
+        }
+        for (key, row, score) in found {
+            let candidate = self.set.entry(key).or_insert_with(|| Candidate::of(row));
+            candidate.find(at, score);
+        }
     }
 
     /// A message hit folds into its turn before any operation, so one reply never holds both.

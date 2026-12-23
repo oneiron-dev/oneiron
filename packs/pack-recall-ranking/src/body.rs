@@ -1,8 +1,11 @@
 //! The body of the ranked search. It runs only after the Gate judged the call; it reads through the act's view
-//! and `core.memory()`, ranks what it is handed and never widens. It writes nothing: both verbs are reads.
+//! and `core.memory()`, ranks what it is handed and never widens. It writes nothing: a search, a step and each arm are
+//! reads.
 
+mod arms;
 mod ask;
 mod plan_of;
+mod program_step;
 mod render;
 mod run_plan;
 mod step;
@@ -45,6 +48,10 @@ impl CompiledBody for RecallBody {
         let d = declaration();
         let verb = d.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refused(words::INPUT_REFUSED, format!("{PACK} has no verb {name}")))?;
         let frame = read_input(verb, &cx.place, input)?;
+        if crate::arms::ALL.contains(name) {
+            let found = arms::arm(cx, view, core, name, decode(&frame.args)?)?;
+            return Ok(Answer { output: encode(&found, "the rows found")?, ..Answer::default() });
+        }
         let reply = if *name == verbs::ASK {
             let mut reply = ask::ask(cx, view, core, &decode(&frame.args)?, None)?;
             // With `recall.capture.runs` on, an ask that was not skipped has a run, whose row the work enqueued after
@@ -101,12 +108,15 @@ fn answer(reply: Reply) -> Result<Answer, Refusal> {
         // The loop ended as its caller asked: nothing was read and nothing is wrong.
         Mark::Stopped => None,
     };
-    let output = postcard::to_allocvec(&reply).map_err(|e| refused(words::INPUT_REFUSED, format!("the reply does not encode: {e}")))?;
-    let answer = Answer { output, ..Answer::default() };
+    let answer = Answer { output: encode(&reply, "the reply")?, ..Answer::default() };
     Ok(match word {
         Some(word) => answer.ending_in(word),
         None => answer,
     })
+}
+
+fn encode<T: serde::Serialize>(value: &T, what: &str) -> Result<Vec<u8>, Refusal> {
+    postcard::to_allocvec(value).map_err(|e| refused(words::INPUT_REFUSED, format!("{what} does not encode: {e}")))
 }
 
 fn decode<T: serde::de::DeserializeOwned>(args: &[u8]) -> Result<T, Refusal> {

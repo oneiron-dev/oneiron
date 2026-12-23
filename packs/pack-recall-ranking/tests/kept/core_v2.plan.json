@@ -1,0 +1,45 @@
+{
+ "name": "core_v2",
+ "rounds": [
+  {
+   "gather": [],
+   "process": {
+    "Program": {
+     "code": "// The first step of core_v2: from the words of the question, which reads to make. It is asked over an empty set.\nconst asked = JSON.parse(input), v = asked.values, q = asked.question;\nconst stop = new Set(v.stopwords.split(\" \"));\nconst kws = [...new Set((q.toLowerCase().match(/[a-z0-9][a-z0-9'_-]*/g) || []).filter((w) => w.length >= 3 && !stop.has(w)))].slice(0, 12);\nconst kw = kws.length ? kws.join(\" \") : q;\nconst says = (pattern) => new RegExp(pattern, \"i\").test(q);\nconst episodic = says(v.episodic), rule = says(v.rule);\nconst search = (named, question, inside, rows, more) =>\n  ({ read: \"recall.arm.ranked\", named, question, inside: [inside], rows, with: { effort: \"medium\", tokens: v.tokens }, ...more });\nconst whole = JSON.parse(v.whole_place), user = JSON.parse(v.user_place), claims = { kinds: [\"memory.claim\"] };\nconst gather = [search(\"user\", q, user, 25)];\nif (kw !== q && kws.length >= 2) gather.push(search(\"user_keywords\", kw, user, 25));\ngather.push(search(\"whole\", kws.length >= 2 ? kw : q, whole, 20));\nif (v.rules_place) {\n  gather.push(search(\"rules\", kw, JSON.parse(v.rules_place), 15, claims));\n  if (rule) gather.push(search(\"all_rules\", \"standing rule preference instruction\", JSON.parse(v.rules_place), 20, claims));\n}\nif (episodic || kws.length >= 3)\n  JSON.parse(v.session_places).forEach((place, n) =>\n    gather.push(search(\"session_\" + n, kw, place, episodic ? 6 : 3, { with: { effort: \"light\", tokens: v.tokens } })));\nfinish(JSON.stringify({ operations: [], next: { Again: { gather } } }));\n",
+     "calls": [],
+     "values": {
+      "stopwords": "a about above after again all also an and any are aspects at based be been before being below between both brought but by can conversation conversations could currently did different do does during each else few for from further give going had has have he her here him his how i if in information into is it items its just list may me mention messages might mine months more most must my no nor not now of off on once only or order other our out over own past please progressed same shall she should so some specific still such summarize summary tell than that the their them then there these they this those through throughout time to too under up very walk want was we were what when where which who whom whose why will with would you your",
+      "episodic": "\\b(order in which|in order|walk me through|timeline|chronolog|sequence|progress|over time|over the past|summary|summarize|how many different|across|throughout|evolution|changed over|first.*then|earlier|before.*after)\\b",
+      "summary": "\\b(summary|summarize|summarise|overview|recap|progressed|over time|over the past)\\b",
+      "rule": "\\b(how should i|what should i|how do i|suggest|recommend|advice|format|formatting|organize|organise|style|design|desing|prefer|preference|avoid|should i add|tailor|structure|approach|best way)\\b",
+      "tokens": "8192",
+      "user_place": "",
+      "whole_place": "",
+      "rules_place": "",
+      "session_places": ""
+     }
+    }
+   }
+  },
+  {
+   "gather": [],
+   "process": {
+    "Program": {
+     "code": "// The second step of core_v2: the ranks of the legs fused, then the likeness of letters, the pair of a turn, the pack.\n// For a summary it asks once again, for the answer that follows each of the best turns, and is then asked over both.\nconst asked = JSON.parse(input), v = asked.values, q = asked.question;\nconst stop = new Set(v.stopwords.split(\" \"));\nconst kws = [...new Set((q.toLowerCase().match(/[a-z0-9][a-z0-9'_-]*/g) || []).filter((w) => w.length >= 3 && !stop.has(w)))].slice(0, 12);\nconst kw = kws.length ? kws.join(\" \") : q;\nconst says = (pattern) => new RegExp(pattern, \"i\").test(q);\nconst episodic = says(v.episodic), summary = says(v.summary), rule = says(v.rule);\nconst weight = { user: 2.2, user_keywords: 1.8, whole: 1.1, rules: rule ? 2.6 : 0.85, all_rules: 1.5 };\nconst share = (leg, rank) => leg in weight ? weight[leg] / (16 + rank) : (episodic ? 2.0 : 0.75) / (9 + rank);\nconst words = (row) => row.text.replace(\"user.standing_rule standing rule preference instruction: \", \"\");\n// One turn stands in several places: its copies count as one, served as the copy of the whole talk where that was found.\nconst turns = new Map(), after = [];\nfor (const row of asked.rows) {\n  const text = words(row), legs = Object.entries(row.legs);\n  for (const [leg] of legs) if (leg.startsWith(\"after_\")) after[Number(leg.slice(6))] = { text, row };\n  const found = legs.filter(([leg]) => !leg.startsWith(\"after_\"));\n  if (!found.length) continue;\n  const turn = turns.get(text) || { text, score: 0, row };\n  if (row.legs.whole) turn.row = row;\n  turn.user ||= row.kind === \"memory.claim\" || row.fields.speaker === \"user\"; // a rule was stated from a turn of the user's\n  turn.at ??= row.occurred;\n  for (const [leg, { rank }] of found) turn.score += share(leg, rank);\n  turns.set(text, turn);\n}\nconst grams = (text) => {\n  const s = text.toLowerCase().replace(/\\s+/g, \" \").trim();\n  return new Set(s.length < 3 ? (s ? [s] : []) : Array.from({ length: s.length - 2 }, (_, i) => s.slice(i, i + 3)));\n};\nconst of_question = grams(kw);\nfor (const turn of turns.values()) {\n  const of_turn = grams(turn.text.slice(0, 800));\n  let both = 0;\n  for (const g of of_question) if (of_turn.has(g)) both += 1;\n  if (of_question.size && of_turn.size) turn.score += 0.45 * both / Math.sqrt(of_question.size * of_turn.size);\n  if (!summary && turn.user) turn.score += 0.08;\n}\nconst ranked = () => [...turns.values()].sort((a, b) => b.score - a.score);\nconst best = summary ? ranked().slice(0, 15).map((turn) => ({ at: turn.at, score: turn.score })) : [];\nif (best.length && asked.round === 2) {\n  const next = ({ at }, n) => ({ read: \"recall.arm.time\", named: \"after_\" + n, question: \"\", inside: [JSON.parse(v.whole_place)],\n    window: { from_ms: at + 1, until_ms: null, clock: \"Occurred\" }, rows: 1, with: { take: \"first\" } });\n  finish(JSON.stringify({ operations: [], next: { Again: { gather: best.map(next).filter((_, n) => best[n].at != null) } } }));\n} else {\n  best.forEach(({ score }, n) => {\n    if (!after[n]) return;\n    const pair = turns.get(after[n].text) || { ...after[n], score: 0, at: after[n].row.occurred };\n    pair.score = Math.max(pair.score, score * 1.05);\n    turns.set(pair.text, pair);\n  });\n  const rows = ranked().map((turn) => ({ row: turn.row.n, score: turn.score, at: turn.at ?? null }));\n  const operations = [{ Order: { rows } }, { Pack: { tokens: Number(v.tokens) } }, { Cut: { rows: episodic ? 45 : 35 } }];\n  if (episodic) operations.push(\"ByTime\");\n  finish(JSON.stringify({ operations, next: \"Return\" }));\n}\n",
+     "calls": [],
+     "values": {
+      "stopwords": "a about above after again all also an and any are aspects at based be been before being below between both brought but by can conversation conversations could currently did different do does during each else few for from further give going had has have he her here him his how i if in information into is it items its just list may me mention messages might mine months more most must my no nor not now of off on once only or order other our out over own past please progressed same shall she should so some specific still such summarize summary tell than that the their them then there these they this those through throughout time to too under up very walk want was we were what when where which who whom whose why will with would you your",
+      "episodic": "\\b(order in which|in order|walk me through|timeline|chronolog|sequence|progress|over time|over the past|summary|summarize|how many different|across|throughout|evolution|changed over|first.*then|earlier|before.*after)\\b",
+      "summary": "\\b(summary|summarize|summarise|overview|recap|progressed|over time|over the past)\\b",
+      "rule": "\\b(how should i|what should i|how do i|suggest|recommend|advice|format|formatting|organize|organise|style|design|desing|prefer|preference|avoid|should i add|tailor|structure|approach|best way)\\b",
+      "tokens": "8192",
+      "user_place": "",
+      "whole_place": "",
+      "rules_place": "",
+      "session_places": ""
+     }
+    }
+   }
+  }
+ ]
+}

@@ -30,6 +30,9 @@ core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }
+# A step of a plan that is a program is run by Code Mode with the host's own JavaScript guest.
+host-node = { workspace = true }
+pack-code-mode = { path = "../pack-code-mode" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 

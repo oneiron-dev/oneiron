@@ -1,10 +1,10 @@
-//! The input and output forms of `recall.ask` and `recall.step` (the `args` inside the core's frame, and the output
-//! bytes), in postcard. The ask and the reply are published in the crate `forms-recall-ranking`, which every pack that
-//! asks recall names: a field is never added in the middle, a value of an enum only at its end; the core never reads
-//! them. `AskArgs` and `Reply` each end in a TAIL, the fields added since, in the order they came: it is written up to
-//! the last of them that says something (`ends_in_a_tail`), so an ask or reply that says nothing there is the bytes of
-//! the form before it, and one that ends before a field of its tail is read as saying nothing there (`read_tail`). The
-//! step and the run's two forms are this pack's own.
+//! The input and output forms of `recall.ask`, `recall.step` and of an ARM (the `args` inside the core's frame, and the
+//! output bytes), in postcard. The ask, the reply and an arm's two are published in the crate `forms-recall-ranking`, which
+//! every pack that asks recall or answers an arm names: a field is never added in the middle, a value of an enum only at
+//! its end; the core never reads them. `AskArgs` and `Reply` each end in a TAIL, the fields added since, in the order
+//! they came: it is written up to the last of them that says something (`ends_in_a_tail`), so an ask or reply that says
+//! nothing there is the bytes of the form before it, and one that ends before a field of its tail is read as saying
+//! nothing there (`read_tail`). The step and the run's two forms are this pack's own.
 
 use core_pack_api::base::Id;
 use core_pack_api::rows::store::RowKey;
@@ -12,13 +12,14 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use forms_recall_ranking::{ends_in_a_tail, read_tail};
 pub use forms_recall_ranking::{
-    AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read, ReadMade, Reply, Served,
-    ServedAs, ServedText, Signal, TimeWindow, Why,
+    ArmAsked, ArmRow, ArmRows, AskArgs, Clock, Cut, CutWhy, Empty, Mark, ModelStage, Part, Read,
+    ReadMade, Reply, Served, ServedAs, ServedText, Signal, TimeWindow, Why,
 };
 
 /// The names of the forms, as the declaration gives them.
 pub mod names {
     use core_pack_api::base::register::Name;
+    pub use forms_recall_ranking::names::{ARM_ASKED, ARM_ROWS};
     pub const ASK_ARGS: Name = Name::new("recall.form.ask_args");
     pub const STEP_ARGS: Name = Name::new("recall.form.step_args");
     pub const REPLY: Name = Name::new("recall.form.reply");
@@ -72,12 +73,14 @@ pub enum Step {
 }
 
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
-/// `core_pack_api::forms`): the ask's and the step's arguments inside the core's frame and their reply; the run
-/// record's work, inside the core's frame of a try, and the run row it answers.
+/// `core_pack_api::forms`): the ask's and the step's arguments inside the core's frame and their reply; what an arm is
+/// asked and answers; the run record's work, inside the core's frame of a try, and the run row it answers.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<AskArgs>(names::ASK_ARGS);
     w.form::<StepArgs>(names::STEP_ARGS);
     w.form::<Reply>(names::REPLY);
+    w.form::<ArmAsked>(names::ARM_ASKED);
+    w.form::<ArmRows>(names::ARM_ROWS);
     w.form::<RunWork>(names::RUN_WORK);
     w.form::<RunRow>(names::RUN_ROW);
 }

@@ -19,8 +19,9 @@ ranking is a pack"), 4.1, 4.3 items 4 and 5; S1-Q2 answer A; step 2, 3.7, 3.8, 4
   one-row uses of it. It reads the old entries through the view, deletes them in the batch, writes the new ones, carries the
   shared counts through every row, and expects every index row it read to be unchanged at the apply (`Absent` when it was not
   there). A batch built on a moment that another commit has passed is refused as `store.stale`.
-- **The word index.** The word rule, version 1 (`tokenise`): the longest runs of letters and digits (`char::is_alphanumeric`),
-  lowercased; no stemming, no stop words. One posting per (term, row) with the term's frequency and the row's length; one word
+- **The word index.** The word rule, version 2 (`tokenise`): the surface tokens of the workspace's multilingual analyzer in
+  its portable lanes and, for text written without spaces (Japanese, Chinese, Korean), its character n-grams; the same rule
+  cuts a row's text and a query's words. One posting per (term, row) with the term's frequency and the row's length; one word
   document per row; the counts (documents, total length) per partition = (table of the indexed rows, place, level). BM25
   (k1 1.2, b 0.75, IDF `ln((N - df + 0.5) / (df + 0.5) + 1)`).
 - **Erase from the row key alone (ME-8).** The per-row list, keyed by the row key, names every posting (by the term's

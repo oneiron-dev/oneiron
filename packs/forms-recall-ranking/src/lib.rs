@@ -1,6 +1,7 @@
 //! The forms of `recall.ask`: a question with how hard to work on it, how much of an answer its reader can take and, where
 //! the caller says so, the plan it is searched by; and the reply: the rows served with the signals of their scores, the
-//! rows cut, why the reply is not full, what the plan found. Every other crate that sends or reads one names this crate:
+//! rows cut, why the reply is not full, what the plan found. And the two forms of an ARM, the read a leg of a plan names,
+//! which any pack may answer ([`names`]). Every other crate that sends or reads one names this crate:
 //! `pack-recall-ranking` is the publisher, and no other crate spells a type of it. Postcard, the fields and the cases in
 //! the order written here.
 //!
@@ -24,6 +25,14 @@ pub mod kinds {
     /// One run row per ask that was not skipped (`pack-recall-ranking`'s `RunRow`): no word of a question or of a row.
     pub const RUN: Name = Name::new("recall.run");
     pub const TABLE_RUN: Name = RUN;
+}
+
+/// What makes a read an ARM, of any pack: its declaration says that it takes [`ArmAsked`] and answers [`ArmRows`], by these
+/// two names. A pack that publishes one names them here.
+pub mod names {
+    use core_pack_api::base::register::Name;
+    pub const ARM_ASKED: Name = Name::new("recall.form.arm_asked");
+    pub const ARM_ROWS: Name = Name::new("recall.form.arm_rows");
 }
 
 /// Writes a form that ends in a tail: its head whole, then each field of its tail that says something or that one after
@@ -150,6 +159,48 @@ pub enum Clock {
     Both,
 }
 
+/// What an ARM is asked: a read, of the publisher or of any other pack, that a leg of a plan names ([`Leg::read`]). What an
+/// arm does not understand it leaves aside; it may narrow by itself and never has to, for each key it hands in is read
+/// again and held to the kinds and places asked.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArmAsked {
+    /// The words asked with. Empty: there are none.
+    pub question: String,
+    /// The vector its asker handed in for those words, and the space it was made in. `None`: there is none; an arm that
+    /// reads by one asks the vault's own embedder (`CoreCalls::question_vector`).
+    pub vector: Option<Vec<f32>>,
+    pub vector_space: Option<Id>,
+    /// Only rows of these kinds; empty: every kind.
+    pub kinds: Vec<Name>,
+    /// Only rows inside one of these places; empty: wherever its asker reads.
+    pub inside: Vec<Place>,
+    /// The rows to start from.
+    pub seeds: Vec<RowKey>,
+    pub window: Option<TimeWindow>,
+    /// How many rows to hand in at most; `None` or 0: as many as the arm does of itself.
+    pub rows: Option<u32>,
+    /// What only this read understands, in its own words.
+    pub with: BTreeMap<String, String>,
+}
+
+/// What an ARM answers: KEYS AND SCORES, never a text. A key gives nobody its row: whoever asked reads each again through
+/// the view of their own act.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct ArmRows {
+    /// Best first, each row once.
+    pub rows: Vec<ArmRow>,
+    /// It stopped at the rows asked, or at a limit of its own: there may be more.
+    pub stopped_at_limit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArmRow {
+    pub key: RowKey,
+    /// Its raw score, on the arm's own scale. At zero or below it is no find.
+    pub score: f32,
+}
+
 a_form_with_a_tail! {
 /// What `recall.ask` and `recall.step` answer.
 #[derive(Clone, Debug, PartialEq, Default, Deserialize)]
@@ -216,8 +267,9 @@ pub enum Mark {
     #[default]
     Full,
     /// A stage was not made (a model, a route, a read the core lacks); the rows are those of the other stages. Also a
-    /// reply of a plan with a step that was not run (`Reply::plan` names it), and a reply whose every row the reader's
-    /// budget cut: that is said in `empty` (its reason and hint) and in each `cut` (`ReaderBudget`), not in `why`.
+    /// reply of a plan with a step that was not run (`Reply::plan` names it; that no row holds what was asked for to the
+    /// letter is no such step), and a reply whose every row the reader's budget cut: that is said in `empty` (its reason
+    /// and hint) and in each `cut` (`ReaderBudget`), not in `why`.
     Degraded,
     /// The deadline was reached; the rows are those ranked by then.
     Partial,
@@ -415,7 +467,15 @@ pub struct Leg {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Process {
     Fixed(Decision),
+    /// A program that is shown each row whole.
     Program(ProgramStep),
+    /// A program that is shown of each row its fields and the first `characters` of its text, so that long rows do not use
+    /// up what a program is given to run with. It is no word of what is served: the asker is given the row as ever. (A
+    /// case of its own, and no field of the step: what stands in the middle of a plan's bytes cannot grow.)
+    ProgramShown {
+        characters: u32,
+        program: ProgramStep,
+    },
 }
 
 /// The two outputs of a process.
@@ -427,7 +487,9 @@ pub struct Decision {
 }
 
 /// A program of Code Mode, in JavaScript, that only reads. Its input is the pack's `ProgramAsked` as JSON;
-/// it ends by `finish(<a Decision as JSON>)`.
+/// it ends by `finish(<a Decision as JSON>)`. One that fails, is refused or answers anything else did not run: the
+/// effort's own plan answers the whole ask, and the reply says the word. Of what it says nothing reaches the reply but an
+/// order of rows, or that no row holds what was asked for to the letter.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramStep {
@@ -490,6 +552,9 @@ pub enum Next {
         #[serde(default)]
         gather: Option<Vec<Leg>>,
     },
+    /// No row holds what was asked for to the letter. The effort's own plan answers the whole ask, and the reply says so
+    /// (`recall.no_exact_hit`). Only a program can know it.
+    NoExactHit,
 }
 
 /// The caller's word in `recall.ask`.
@@ -499,6 +564,8 @@ pub enum PlanAsked {
     Saved { plan: Id, version: Option<u32> },
     /// A plan written out in the call and kept nowhere: how one is tried before it is saved.
     Written(Plan),
+    /// A plan the publisher ships beside the efforts' own, by its name: `exact`.
+    Shipped { name: String },
 }
 
 /// The plan a reply was made by. A reply made by an effort's own plan carries none.
@@ -507,7 +574,7 @@ pub struct PlanRan {
     pub name: String,
     pub version: Option<PlanVersion>,
     pub legs: Vec<LegMade>,
-    /// The leg that was refused, or the step for which the effort's own plan answered instead.
+    /// The leg that was refused, or the step for which the effort's own plan answered instead, each with its word.
     pub not_run: Vec<NotRun>,
 }
 
@@ -522,7 +589,9 @@ pub struct PlanVersion {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LegMade {
     pub round: u32,
+    /// Its name; of a leg a program asked for, the name of its read.
     pub leg: String,
+    /// The rows it found that the asker is given and may be served.
     pub hits: u32,
 }
 
@@ -534,6 +603,24 @@ pub struct NotRun {
     pub word: Name,
 }
 
+/// A leg that says nothing but its read: all else is the ask's.
+impl From<Name> for Leg {
+    fn from(read: Name) -> Leg {
+        Leg {
+            read,
+            named: String::new(),
+            question: None,
+            kinds: Vec::new(),
+            inside: Vec::new(),
+            seeds: Vec::new(),
+            window: None,
+            rows: None,
+            weight: None,
+            with: BTreeMap::new(),
+        }
+    }
+}
+
 impl Leg {
     pub fn name(&self) -> &str {
         if self.named.is_empty() {
@@ -541,6 +628,13 @@ impl Leg {
         } else {
             &self.named
         }
+    }
+}
+
+impl Process {
+    /// Whether a program decides, however much of a row that is shown.
+    pub fn is_program(&self) -> bool {
+        matches!(self, Process::Program(_) | Process::ProgramShown { .. })
     }
 }
 
@@ -568,6 +662,10 @@ impl Plan {
         for (n, round) in (1..).zip(&self.rounds) {
             legs_hold(&round.gather).map_err(|why| format!("round {n}: {why}"))?;
             if let Process::Fixed(decision) = &round.process {
+                if decision.next == Next::NoExactHit {
+                    let why = "a fixed process cannot know that no row holds what was asked for";
+                    return Err(format!("round {n}: {why}"));
+                }
                 decision
                     .check()
                     .map_err(|why| format!("round {n}: {why}"))?;
@@ -581,7 +679,7 @@ impl Plan {
     pub fn end(&self) -> Option<&Decision> {
         for round in &self.rounds {
             match &round.process {
-                Process::Program(_) => return None,
+                Process::Program(_) | Process::ProgramShown { .. } => return None,
                 Process::Fixed(decision) if !matches!(decision.next, Next::Again { .. }) => {
                     return Some(decision);
                 }

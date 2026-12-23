@@ -171,8 +171,12 @@ The pure modules are in PORTED.md.
   marked `NEEDS[R8-LEAVE-JUDGE]` in `body/run.rs`: no filter and no level check of the pack's own.
 - The Grant the pack asks for itself: its three entries, its four moments, the model call's three powers (the call and
   the two calls of its walk, `model.bind` and `model.attempt.free.unkept`), the window's reads (`recall.ask`,
-  `agentdef.get`, `board.frame.peek`), the heal report (`model.heal.report`) and the core's read (to read the run's
-  steps and the row a step is written from). The model powers are NEEDED TODAY: the core asks the filler's Grant for
+  `agentdef.get`, `board.frame.peek`), Code Mode's read `codemode.view`, the heal report (`model.heal.report`) and the
+  core's read (to read the run's steps and the row a step is written from). `codemode.view` is for a plan of recall's
+  that holds a program: it runs as the agent, agent-dispatch and this pack. The update that asks for it waits for the
+  Owner's yes; while one of the three does not hold it the effort's own plan answers the window's recall, and the reply
+  names `grant.missing_power`. Another pack's read in such a plan needs its own power of all three, which no Grant here
+  names. The model powers are NEEDED TODAY: the core asks the filler's Grant for
   every onward call (`core/core-gate/src/call/nested.rs`, the nested call's narrowing); they are dropped when
   `CoreCalls::forward` exists. No further power is asked. No write beyond `loop.*` (and model-routing's own count by
   its verb). agent-dispatch's Grant must hold the same (a line for the lead). LIMIT TODAY (agent-dispatch's DISP-N12,

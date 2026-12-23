@@ -53,7 +53,7 @@ pub fn body() -> RecallBody {
     RecallBody
 }
 
-/// Its verbs. Each is also the power a caller's Grant must name.
+/// Its verbs, beside its [`arms`]. Each is also the power a caller's Grant must name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
     /// A ranked search: `forms::AskArgs` in, `forms::Reply` out.
@@ -65,16 +65,24 @@ pub mod verbs {
     pub const RUN_RECORD: Name = Name::new("recall.run.record");
 }
 
-/// The pack's own reads, by the names a leg of a plan calls them (`plan::Leg::read`). They are functions of the body and
-/// no verbs: nothing calls one but a plan, over the view of its ask.
+/// The pack's own ARMS, by the names a leg of a plan calls them (`plan::Leg::read`): reads that take `forms::ArmAsked`
+/// and answer `forms::ArmRows`. A plan runs these six as functions of the body, over the view of its ask; asked as a verb,
+/// each is its own power. An arm of any other pack is any read verb of those two forms.
 pub mod arms {
     use core_pack_api::base::register::Name;
     pub const WORDS: Name = Name::new("recall.arm.words");
     pub const VECTOR: Name = Name::new("recall.arm.vector");
-    /// The rows whose clocks meet a window.
+    /// The rows whose clocks meet a window, scored by how near they are; its own word is `take`: `first` takes the
+    /// earliest rows of the window.
     pub const TIME: Name = Name::new("recall.arm.time");
     /// The graph, from the seeds; its own word is `links`, how many links it goes.
     pub const WALK: Name = Name::new("recall.arm.walk");
+    /// The rows the seeds were written from.
+    pub const SOURCES: Name = Name::new("recall.arm.sources");
+    /// A whole ranked search at an effort's own plan, as one list. Its own words are `effort`, and `tokens`, the
+    /// reader's budget it is cut to.
+    pub const RANKED: Name = Name::new("recall.arm.ranked");
+    pub const ALL: [Name; 6] = [WORDS, VECTOR, TIME, WALK, SOURCES, RANKED];
 }
 
 /// The kinds of rows the pack keeps, published with its forms.
@@ -139,10 +147,16 @@ pub mod words {
     pub const NO_SUCH_HANDLE: Name = Name::new("recall.no_such_handle");
     /// A deadline of zero milliseconds, or an input past a ceiling of the code.
     pub const INPUT_REFUSED: Name = Name::new("recall.input_refused");
-    /// A plan that does not hold together; the refusal says the round and the reason, and nothing was read.
+    /// A plan that does not hold together; the refusal says the round and the reason, and nothing was read. In a reply
+    /// (`plan::NotRun`): what a program of the plan decided does not.
     pub const PLAN_UNFIT: Name = Name::new("recall.plan_unfit");
-    /// A step of a plan that this body does not run: a reply names it (`plan::NotRun`) and stands without it.
+    /// A step of a plan that was not run: no verb of its name stands in this vault, or what it answered is not what such
+    /// a step answers. A reply names it (`plan::NotRun`) and stands without it. A step that was refused, or a program
+    /// that failed, is named with that word.
     pub const STEP_NOT_RUN: Name = Name::new("recall.step_not_run");
+    /// No row the plan's program was shown holds what was asked for to the letter (`plan::Next::NoExactHit`): the
+    /// effort's own plan answers, and the reply says this under `plan::NotRun`. It refuses nothing.
+    pub const NO_EXACT_HIT: Name = Name::new("recall.no_exact_hit");
     pub const ERRORS: [Name; 6] =
         [UNKNOWN_EFFORT, UNKNOWN_FORM, NO_SUCH_HANDLE, INPUT_REFUSED, PLAN_UNFIT, STEP_NOT_RUN];
 }

@@ -2,9 +2,10 @@
 //! found. A plan is a list of rounds. In each, GATHER makes its legs, whose finds join the set by union; then PROCESS
 //! answers two things: the operations on the set, and what comes next.
 //!
-//! The five efforts are plans too (`plans/*.json`, [`of_effort`]). A number a plan does not say is the Setting's.
+//! The five efforts are plans too (`plans/*.json`, [`of_effort`]), and one more is shipped beside them under its own name
+//! ([`shipped`]). A number a plan does not say is the Setting's.
 //! No plan holds or names what its asker may see: the act's view is the core's, and every row a leg names is read again
-//! through it.
+//! through it. A step known in advance is data; one that has to think is a small program ([`ProgramStep`]).
 
 use crate::effort_plan::Effort;
 use core_pack_api::base::register::Name;
@@ -30,15 +31,16 @@ pub struct ProgramAsked {
     pub rows: Vec<RowAsked>,
 }
 
-/// One row of the set, as the asker is given it.
+/// One row of the set, as the asker is given it, in the order the set stands in.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RowAsked {
     /// Its number in this input: what an order names.
     pub n: u32,
     pub kind: Name,
     pub place: Place,
+    /// Its words, whole or as many of the first characters as the plan says ([`Process::ProgramShown`]).
     pub text: String,
-    /// A record's fields; empty for a row that has none.
+    /// The fields of a record or an entity; empty for a row that has none.
     pub fields: BTreeMap<String, String>,
     pub occurred: Option<u64>,
     pub learned: u64,
@@ -71,6 +73,19 @@ static OF_EFFORT: LazyLock<[Plan; 5]> = LazyLock::new(|| {
     .map(|text| serde_json::from_str(text).expect("a shipped plan reads: a test holds it"))
 });
 
+/// The plan that finds a string to the letter: of the rows its legs find, those whose text holds what the question quotes
+/// (or the question whole, where it quotes nothing) exactly and in order, the newest first; below them the rest as they
+/// were found. Its order is its program's own.
+static EXACT: LazyLock<Plan> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("plans/exact.json"))
+        .expect("a shipped plan reads: a test holds it")
+});
+
+/// The plan shipped beside the efforts' own under `name`: there is one, `exact`.
+pub fn shipped(name: &str) -> Option<&'static Plan> {
+    (EXACT.name == name).then(|| &*EXACT)
+}
+
 /// The plan an effort is.
 pub fn of_effort(effort: Effort) -> &'static Plan {
     &OF_EFFORT[effort as usize]
@@ -82,7 +97,7 @@ pub fn price(plan: &Plan) -> Price {
     for round in &plan.rounds {
         price.reads += round.gather.len() as u32;
         match &round.process {
-            Process::Program(_) => price.programs += 1,
+            Process::Program(_) | Process::ProgramShown { .. } => price.programs += 1,
             Process::Fixed(decision) => {
                 let asks = |operation: &&Operation| matches!(operation, Operation::Rerank { .. });
                 price.model_calls += decision.operations.iter().filter(asks).count() as u32;
@@ -171,5 +186,28 @@ mod tests {
             PlanAsked::Written(plan) => assert_eq!(plan.check(), Ok(())),
             saved => panic!("a plan written out: {saved:?}"),
         }
+    }
+
+    /// The plan shipped beside the efforts' own holds together, and is one round whose step is a program: what it does is
+    /// shown where it runs (`tests/any_read_is_a_leg.rs`).
+    #[test]
+    fn the_plan_shipped_by_name_holds_and_its_step_is_a_program() {
+        let plan = shipped("exact").expect("it is shipped");
+        assert_eq!(plan.check(), Ok(()));
+        let price = price(plan);
+        assert_eq!(
+            (plan.rounds.len(), price.programs, price.model_calls),
+            (1, 1, 0)
+        );
+        assert_eq!(shipped("light"), None, "an effort is asked by its own word");
+    }
+
+    /// That no row holds what was asked for is a program's to say.
+    #[test]
+    fn a_fixed_process_does_not_say_that_nothing_holds_what_was_asked_for() {
+        let fixed = r#"{"process": {"Fixed": {"operations": [], "next": "NoExactHit"}}}"#;
+        let plan = read(&format!(r#"{{"name": "p", "rounds": [{fixed}]}}"#));
+        let why = plan.check().expect_err("it does not hold together");
+        assert!(why.starts_with("round 1: a fixed process"), "{why}");
     }
 }

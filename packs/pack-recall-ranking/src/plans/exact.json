@@ -1,0 +1,27 @@
+{
+  "name": "exact",
+  "rounds": [
+    {
+      "gather": [
+        {
+          "read": "recall.arm.words",
+          "rows": 200
+        },
+        {
+          "read": "recall.arm.vector"
+        },
+        {
+          "read": "recall.arm.time"
+        }
+      ],
+      "process": {
+        "Program": {
+          "code": "// The rows whose text holds what is asked for, exactly and in order, the newest first; below them the rest, as they were\n// found. What the question quotes is asked for; where it quotes nothing, the question whole.\nconst { question, rows, values } = JSON.parse(input);\nconst quotes = /\"([^\"]+)\"|`([^`]+)`|“([^”]+)”|「([^」]+)」|『([^』]+)』|«([^»]+)»/g;\nconst quoted = [...question.matchAll(quotes)].map((found) => found.slice(1).find((text) => text !== undefined));\nconst asked = (quoted.length ? quoted : [question.trim()]).filter((text) => text);\nconst hits = [], rest = [];\nfor (const row of rows) (asked.some((text) => row.text.includes(text)) ? hits : rest).push(row);\nconst time = (row) => row.occurred ?? row.learned;\nhits.sort((a, b) => values.first === \"oldest\" ? time(a) - time(b) : time(b) - time(a));\nconst order = [...hits, ...rest].map((row, place) => ({ row: row.n, score: 1 / (place + 1) }));\nfinish(JSON.stringify(hits.length\n  ? { operations: [{ Order: { rows: order } }, { Cut: { rows: null } }, { Pack: { tokens: null } }], next: \"Return\" }\n  : { operations: [], next: \"NoExactHit\" }));\n",
+          "values": {
+            "first": "newest"
+          }
+        }
+      }
+    }
+  ]
+}

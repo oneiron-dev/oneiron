@@ -65,6 +65,7 @@ pub fn declaration() -> Declaration {
         .chain([
             outside::MODEL_HEAL_REPORT,
             outside::RECALL_ASK,
+            outside::CODEMODE_VIEW,
             outside::AGENTDEF_GET,
             outside::BOARD_FRAME_PEEK,
             outside::TALK_READ_ROOM,

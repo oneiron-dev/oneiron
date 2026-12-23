@@ -3,7 +3,7 @@
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, HALF_LIFE_DAYS_BY_KIND};
 use crate::forms::names as form;
 use crate::reply_presentation::READER_TOKEN_BUDGET;
-use crate::{EFFECT_RUN_ROWS, HOOK_KEEP_RUN, PACK, keys, kinds, verbs, words};
+use crate::{EFFECT_RUN_ROWS, HOOK_KEEP_RUN, PACK, arms, keys, kinds, verbs, words};
 use core_pack_api::decls::checkin::classes::STANDING_GRANT_WORK;
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{Callers, EffectDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, Undo, VerbPattern, VerbSelector, WorkDecl};
@@ -45,6 +45,8 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.verbs = declared_verbs();
+    // A plan names another pack's read, and holds programs: both are asked as the asker, never under this pack's Grant.
+    d.runs_caller_program = vec![verbs::ASK, verbs::STEP];
     d.keys = declared_keys();
     // The run rows (RANK-N1, answered by the core: a hook after a read may enqueue its own work). A plain table of
     // its own, no reader rule: the rows go to this pack's body only. The hook after `recall.ask` enqueues one piece
@@ -66,26 +68,32 @@ pub fn declaration() -> Declaration {
         purposes: vec![Name::new(crate::RUN_PURPOSE.as_str())],
         receipt_words: words::RECEIPT.to_vec(),
         error_words: words::ERRORS.to_vec(),
-        role_presets: vec![
-            RolePreset { role: MEMBER, powers: vec![verbs::ASK, verbs::STEP] },
-            RolePreset { role: STEWARD, powers: vec![verbs::ASK, verbs::STEP] },
-        ],
+        role_presets: [MEMBER, STEWARD].map(|role| RolePreset { role, powers: reads() }).to_vec(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
 
-/// Two reads. Each acts at the place its input names and shows to the caller and the audience the frame lists:
-/// the view then narrows to what each of them may read. A repeat ranks again (a read keeps no answer).
+/// What a person of the vault may ask: a search, a step, and each arm by itself.
+fn reads() -> Vec<Name> {
+    [verbs::ASK, verbs::STEP].into_iter().chain(arms::ALL).collect()
+}
+
+/// The reads: two searches, and the arms. Each acts at the place its input names and shows to the caller and the audience
+/// the frame lists: the view then narrows to what each of them may read. A repeat reads again (a read keeps no answer).
 fn declared_verbs() -> Vec<VerbDecl> {
-    let read = |name, input| VerbDecl {
+    let read = |name, input, output| VerbDecl {
         place: PlaceFrom::Input,
         shows_to: ShownTo::Input { people: true, contacts: true },
         answer_not_kept: true,
-        ..VerbDecl::read(name, input, form::REPLY)
+        ..VerbDecl::read(name, input, output)
     };
+    let searches = [(verbs::ASK, form::ASK_ARGS), (verbs::STEP, form::STEP_ARGS)];
+    let searches = searches.map(|(name, input)| read(name, input, form::REPLY));
+    let arms = arms::ALL.map(|name| read(name, form::ARM_ASKED, form::ARM_ROWS));
     let record = VerbDecl::write(verbs::RUN_RECORD, form::RUN_WORK, form::RUN_ROW, STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_RUN_ROWS]);
-    vec![read(verbs::ASK, form::ASK_ARGS), read(verbs::STEP, form::STEP_ARGS), VerbDecl { callers: Callers::CoreOnly, ..record }]
+    let record = VerbDecl { callers: Callers::CoreOnly, ..record };
+    searches.into_iter().chain(arms).chain([record]).collect()
 }
 
 /// The keys. Each is NORMAL: a preference that refuses nothing (the brief's ruling (a)). Each is honoured by the

@@ -207,7 +207,9 @@ outside the vault.
   to 150 ms is refused, and the refusal names `voice.cut.hold`.
 - **The Grant the pack asks for itself** names the verbs its body calls (and the two the hub's walk calls inside
   them): a call a body makes runs with the pack in the chain of holders beside the caller. The pack starts nothing of
-  its own.
+  its own. It names `codemode.view` too, which the body does not call: a plan of recall's that holds a program runs it
+  as everybody on the way of the ask. The update that asks for it waits for the Owner's yes; while the pack does not
+  hold it the effort's own plan answers, and recall's reply names `grant.missing_power`.
 
 ## Choices of this run
 

@@ -56,6 +56,7 @@ fn declaration_validates_and_matches_body_pin() {
         crate::outside::MODEL_ATTEMPT_FREE_UNKEPT,
         crate::outside::BOARD_FRAME_PEEK,
         crate::outside::RECALL_ASK,
+        crate::outside::CODEMODE_VIEW,
         crate::outside::TALK_READ_ROOM,
         crate::outside::TALK_READ_TURN,
         crate::outside::TALK_READ_SPAN,

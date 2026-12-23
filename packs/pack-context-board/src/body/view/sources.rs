@@ -5,6 +5,7 @@
 use super::super::Call;
 use super::tasks::{self, Task};
 use crate::forms::{CellValue, TypedRow, WhyOmitted};
+use crate::outside::CODEMODE_VIEW;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::body::ViewRead;
@@ -16,8 +17,6 @@ use core_pack_api::{ActInput, ServedLink};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
-
-const CODE_VIEW: Name = Name::new("codemode.view");
 
 /// What the source of a block gave.
 #[derive(Default)]
@@ -295,7 +294,8 @@ pub(crate) fn program(
         language: Language::JavaScript,
     };
     let sources = vec![CodeAskedSource::Code(code)];
-    let ViewRead { output, mut links } = asked(call, &CODE_VIEW, encoded(&CodeAsked { sources }))?;
+    let ViewRead { output, mut links } =
+        asked(call, &CODEMODE_VIEW, encoded(&CodeAsked { sources }))?;
     let viewed: CodeViewed = postcard::from_bytes(&output).map_err(|_| WhyOmitted::Unreadable)?;
     let mut answers = viewed.sources.into_iter();
     let answer = answers.next().ok_or(WhyOmitted::Unreadable)?;

@@ -2,7 +2,7 @@
 
 use crate::forms::names as form;
 use crate::body::legacy_shape::shipped_value;
-use crate::{PACK, effects, keys, kinds, port, presets, verbs, words};
+use crate::{PACK, effects, keys, kinds, outside, port, presets, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
@@ -70,9 +70,11 @@ pub fn declaration() -> Declaration {
     d.words.error_words = words::ERRORS.to_vec();
     // A member holds every verb but the fold, which only the pack that folds the log calls under its own Grant.
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: d.verbs.iter().map(|verb| verb.name.clone()).filter(|name| name != &verbs::FRAME_FOLD).collect() }];
-    // The Grant it asks for itself: the core's read power. A filler's entry reads under the stricter of every
-    // holder on the way, and the board is one of them: without this its fillers are shown no row of Memory's.
-    d.grant_asked.powers = [core_pack_api::decls::grant::powers::READ].into_iter().collect();
+    // The Grant it asks for itself: the core's read power, and Code Mode's read of a program. A filler's entry reads
+    // under the stricter of every holder on the way, and the board is one of them: without the first its fillers are
+    // shown no row of Memory's, and without the second a recall asked there runs no plan that holds a program.
+    let read = core_pack_api::decls::grant::powers::READ;
+    d.grant_asked.powers = [read, outside::CODEMODE_VIEW].into_iter().collect();
     d.files = vec![
         FileDecl::of("PACK.md", PACK_TEXT),
         FileDecl::of(presets::TURN_PATH, presets::TURN),

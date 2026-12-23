@@ -57,8 +57,8 @@ fn a_reply_that_did_not_finish_cleanly_keeps_no_program() {
 
 /// Sentence 9's own-row half, on the declaration only: the Grant the pack asks for itself LISTS its own entries and
 /// moments, the seat's model call (`model.bind` among them, which writes model-routing's fill rows inside the call),
-/// the window's three reads, the report of a heal, and the core's read, and no power that gives a Grant; the pack's own
-/// effects are `loop.*`.
+/// the window's three reads and the read of a program one of them may hold, the report of a heal, and the core's read, and
+/// no power that gives a Grant; the pack's own effects are `loop.*`.
 #[test]
 fn the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_windows_reads_the_heal_report_and_read()
  {
@@ -74,6 +74,7 @@ fn the_packs_own_grant_lists_only_its_entries_its_moments_the_model_call_the_win
         READ,
         outside::MODEL_HEAL_REPORT,
         outside::RECALL_ASK,
+        outside::CODEMODE_VIEW,
         outside::AGENTDEF_GET,
         outside::BOARD_FRAME_PEEK,
         outside::TALK_READ_ROOM,

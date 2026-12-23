@@ -235,6 +235,9 @@ pub mod outside {
     pub const TOOLS_CATALOG: Name = Name::new("tools.catalog");
     /// recall's ask: what the vault holds that bears on the new turn (the window's MEMORIES).
     pub const RECALL_ASK: Name = Name::new("recall.ask");
+    /// Code Mode's read of a program: a plan of recall's that holds one runs it as whoever asked, and in a run's window
+    /// that is the agent, the pack that runs it, and this one.
+    pub const CODEMODE_VIEW: Name = Name::new("codemode.view");
     // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.
     pub const TASKS_FACT: Name = Name::new("tasks.fact");
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names
