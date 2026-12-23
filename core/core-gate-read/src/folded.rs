@@ -91,6 +91,8 @@ pub struct Folded {
     pub copies: core_replica::copies::CopiesPart,
     /// Scope's part: every room and every private thread, each folded from its signed lines.
     pub scope: core_scope::acts::Rosters,
+    /// Check-in's signed once-yes approvals: each single-use approval bound to one held act.
+    pub once_yes: core_checkin::OnceYesPart,
     /// Pack's part (PK-7, F17): for each pack, the content hashes of the declarations the install acts named
     /// (`core_pack::ACT_INSTALL`, signed by the installer). A catalogue row that arrives is proved by them.
     pub pins: BTreeMap<Name, std::collections::BTreeSet<[u8; 32]>>,
@@ -239,6 +241,7 @@ impl Folded {
             store_seq: 0,
             copies: Default::default(),
             scope: Default::default(),
+            once_yes: Default::default(),
             pins: BTreeMap::new(),
             values: Values::empty(),
         }

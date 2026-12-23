@@ -8,22 +8,26 @@
 
 mod give;
 
-use crate::core_body::part_b;
 use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs, decode_answer_args};
-use crate::types::{CallId, CoreAnswer, CoreFacts, Origin, ReadState};
+use crate::core_body::{part_a, part_b};
+use crate::types::{ActDraft, CallId, CoreAnswer, CoreFacts, Origin, ReadState};
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::ask::{AnswererNow, AskRow, PowerEvidence, SettledBy};
-use core_checkin::{AnswerGiven, AskId, AskTo, Here, ProofKind, Reply, answer_with};
-use core_decls::grant::{OwnerAccess, powers};
+use core_checkin::{
+    ACT_ONCE_YES, AnswerGiven, AskId, AskTo, Here, OnceYes, ProofKind, Reply, answer_with,
+};
+use core_decls::grant::{OwnerAccess, PactId, powers};
 use core_decls::setting::Loss;
 use core_gate_read::judge::{self, ProvedActor};
 use core_gate_read::opening::{
-    GrantBeneficiary, GrantChangeTarget, OpeningBinding, OpeningSource, normalize_reach,
+    GrantBeneficiary, GrantChangeTarget, OnceTarget, OpeningBinding, OpeningSource, normalize_reach,
 };
 use core_grant::Reach;
-use core_pack_api::ActContext;
+use core_pack_api::{ActContext, ActInput};
 use core_people::{KeyClass, KeyState, PersonId, PersonKind, Proved, Rooting, Strength};
-use core_rows::store::{Batch, View};
+use core_rows::scope::Place;
+use core_rows::store::{Batch, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Sudo step-up record returned when a hosted sign-in Owner answered under active sudo mode,
@@ -197,8 +201,8 @@ pub fn decide_power(
     let frozen_write = check_once_rules(args.reply, direct)?;
     let grant_decision = args.reply == Reply::ApproveAlways;
 
-    // Detect an exact replay BEFORE running durable-grant preflight so replaying a settled reply
-    // needs no new Grant check or draft (CK-10).
+    // Detect an exact replay BEFORE running durable-grant or once-yes preflight so replaying a
+    // settled reply needs no new Grant check or signed act draft (CK-10).
     let is_exact_replay = ask.settlement.as_ref().is_some_and(|first| {
         first.how == SettledBy::Answer
             && first.by.contains(&verified.answerer)
@@ -206,6 +210,41 @@ pub fn decide_power(
             && first.effect == args.effect
             && first.proof == Some(args.proof)
     });
+
+    let once_draft = if args.reply == Reply::ApproveOnce && facts.folded.rooted && !is_exact_replay
+    {
+        let target = direct.binding.request.target.as_ref().ok_or_else(|| {
+            Refusal::new(
+                core_checkin::words::OTHER_EFFECT,
+                "ApproveOnce is offered only for an attached write",
+            )
+        })?;
+        let target_digest = once_target_digest(
+            read,
+            view,
+            &target.verb,
+            direct.binding.place,
+            &target.frame,
+        )?;
+        let once = OnceYes {
+            ask: args.ask,
+            held_act: ask.act.held_act,
+            effect: ask.act.effect,
+            requester: ask.asker,
+            verb: target.verb.clone(),
+            power: power_name.clone(),
+            opening_key: power_direct.legacy_key.clone(),
+            reach,
+            target_digest,
+            program,
+        };
+        Some(ActDraft {
+            kind: ACT_ONCE_YES,
+            payload: postcard::to_allocvec(&once).expect("OnceYes encodes"),
+        })
+    } else {
+        None
+    };
 
     let effective_target = power_direct
         .grant_target
@@ -275,7 +314,7 @@ pub fn decide_power(
             let give_answer = give::draft_and_verify(read, cx, view, facts, &checked)?;
             (outcome.batch.and(give_answer.batch), give_answer.acts)
         }
-        None => (outcome.batch, Vec::new()),
+        None => (outcome.batch, once_draft.into_iter().collect()),
     };
     Ok((
         CoreAnswer {
@@ -671,8 +710,134 @@ fn check_once_rules(reply: Reply, direct: &Direct<'_>) -> Result<bool, Refusal> 
     if reply == Reply::ApproveOnce && !frozen_write {
         return Err(Refusal::new(
             core_checkin::words::OTHER_EFFECT,
-            "ApproveOnce is offered only for a single-machine local attached write",
+            "ApproveOnce is offered only for an attached write",
         ));
     }
     Ok(frozen_write)
+}
+
+/// Computes the canonical [`OnceTarget`] digest for a frozen held write frame so a signed
+/// `checkin.once_yes` binds the exact target operation and operands verified by the fold on
+/// every machine.
+pub fn once_target_digest(
+    read: &ReadState,
+    view: &dyn View,
+    verb: &Name,
+    place: Place,
+    frame_bytes: &[u8],
+) -> Result<Id, Refusal> {
+    let invalid = || {
+        Refusal::new(
+            core_gate_read::words::INPUT_UNREADABLE,
+            "the attached target frame is not a canonical ActInput encoding",
+        )
+    };
+    let (frame, rest) =
+        postcard::take_from_bytes::<ActInput>(frame_bytes).map_err(|_| invalid())?;
+    if !rest.is_empty() || frame.encode() != frame_bytes {
+        return Err(invalid());
+    }
+    let args = frame.args.as_slice();
+    let target = if *verb == part_a::scope::ADD_TO_ROOM {
+        let a: part_a::scope::RoomAdd = decode_exact(args)?;
+        let room = read
+            .folded
+            .scope
+            .rooms
+            .get(&a.room)
+            .cloned()
+            .or_else(|| {
+                view.get(&RowKey::by_id(core_scope::TABLE_ROOM, a.room))
+                    .and_then(|row| core_scope::room::RoomRoster::from_bytes(&row.body).ok())
+            })
+            .ok_or_else(|| {
+                Refusal::new(
+                    core_checkin::words::OTHER_EFFECT,
+                    "the target room for this once-yes does not exist on this machine",
+                )
+            })?;
+        let role = a.role.unwrap_or_else(|| room.roles().on_add().clone());
+        OnceTarget::ScopeAddToRoom {
+            room: a.room,
+            who: a.who,
+            history: a.history,
+            role,
+        }
+    } else if *verb == part_a::scope::SET_ROOM_ROLE {
+        let a: part_a::scope::RoomRole = decode_exact(args)?;
+        OnceTarget::ScopeSetRoomRole {
+            room: a.room,
+            who: a.who,
+            role: a.role,
+        }
+    } else if *verb == part_a::scope::REMOVE_FROM_ROOM {
+        let a: part_a::scope::RoomMember = decode_exact(args)?;
+        OnceTarget::ScopeRemoveFromRoom {
+            room: a.room,
+            who: a.who,
+        }
+    } else if *verb == part_a::scope::LINK_ROOM_PROJECT {
+        let a: part_a::scope::LinkRoomProject = decode_exact(args)?;
+        OnceTarget::ScopeLinkRoomProject {
+            room: a.room,
+            project: a.project,
+        }
+    } else if *verb == part_a::scope::START_THREAD {
+        let room: Id = decode_exact(args)?;
+        OnceTarget::ScopeStartThread { room, place }
+    } else if *verb == part_a::scope::ADD_TO_THREAD {
+        let a: part_a::scope::ThreadAdd = decode_exact(args)?;
+        OnceTarget::ScopeAddToThread {
+            thread: a.thread,
+            who: a.who,
+            history: a.history,
+        }
+    } else if *verb == part_a::scope::REMOVE_FROM_THREAD {
+        let a: part_a::scope::ThreadMember = decode_exact(args)?;
+        OnceTarget::ScopeRemoveFromThread {
+            thread: a.thread,
+            who: a.who,
+        }
+    } else if *verb == part_b::machine::SET_NAME {
+        let a: part_b::machine::NameArgs = decode_exact(args)?;
+        let display = core_machine::DisplayName::try_from(a.name)
+            .map_err(|why| Refusal::new(core_gate_read::words::INPUT_UNREADABLE, why))?;
+        OnceTarget::MachineSetName {
+            machine: a.machine,
+            name: display.as_str().to_owned(),
+        }
+    } else if *verb == part_b::people::LET_BACK_IN {
+        let a: part_b::people::LetBackInArgs = decode_exact(args)?;
+        OnceTarget::PeopleLetBackIn { person: a.person }
+    } else if *verb == part_b::grant_pact_disconnect::PACT_DISCONNECT {
+        let pact: PactId = decode_exact(args)?;
+        OnceTarget::GrantPactDisconnect { pact }
+    } else if *verb == part_b::grant_pact_resign::PACT_RESIGN {
+        let a: core_grant::pact::PactSignedTerms = decode_exact(args)?;
+        OnceTarget::GrantPactResign {
+            peer_vault: a.peer_vault,
+            terms: a.terms,
+        }
+    } else {
+        OnceTarget::Frame {
+            verb: verb.clone(),
+            place,
+            frame: frame_bytes.to_vec(),
+        }
+    };
+    Ok(target.digest())
+}
+
+fn decode_exact<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+    let invalid = || {
+        Refusal::new(
+            core_gate_read::words::INPUT_UNREADABLE,
+            "the attached target arguments do not decode",
+        )
+    };
+    let (value, rest) = postcard::take_from_bytes::<T>(bytes).map_err(|_| invalid())?;
+    if !rest.is_empty() {
+        return Err(invalid());
+    }
+    Ok(value)
 }

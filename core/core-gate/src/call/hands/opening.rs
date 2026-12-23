@@ -14,7 +14,7 @@ use crate::types::{HeldId, Origin};
 use core_checkin::{AskRow, AskState, AskTo, OpenAsk, ProofKind as CheckinProof, Reply};
 use core_decls::grant::{Holder, owner_open_key, powers};
 use core_gate_read::opening::{
-    OpeningBinding, OpeningRequest, OpeningSource, OpeningTarget, REQUEST_OPENING, normalize_reach,
+    OpeningBinding, OpeningRequest, OpeningTarget, REQUEST_OPENING, normalize_reach,
 };
 use core_grant::Verdict;
 use core_pack_api::ActInput;
@@ -250,6 +250,11 @@ pub(crate) fn binding_with_slot_for(
     Some((binding, slot))
 }
 
+/// True when `binding` carries an attached write whose body is present here and whose verb pairs
+/// with the requested power or `owner_open` key. Both pack writes and direct or caller-program
+/// core writes offer `ApproveOnce` across single-machine and multi-machine vaults: in a rooted
+/// vault the answerer signs a `checkin.once_yes` act binding the single held act, and the fold on
+/// every machine consumes that once-yes for that exact one act alone.
 pub(crate) fn local_write(
     read: &ReadState,
     binding: &OpeningBinding,
@@ -262,18 +267,6 @@ pub(crate) fn local_write(
     let Some(row) = read.verbs.get(&target.verb) else {
         return false;
     };
-    // Compiled pack bodies (`VerbBody::Pack`) return `PackAnswer` and cannot emit authority-log
-    // signed acts, so a local `ApproveOnce` always lands their one write. Core bodies
-    // (`VerbBody::Core`) can emit signed acts folded under the signer's authority (where a
-    // non-Owner's local `ApproveOnce` cannot make the signed act count in the fold); keep
-    // `ApproveOnce` for sole-Owner caller-program confirmations where the Owner signs with their
-    // own holder key.
-    let body_admits_once = match (&row.body, &binding.source) {
-        (crate::verbs::VerbBody::Pack(_), _) => true,
-        (crate::verbs::VerbBody::Core(_), OpeningSource::Program { .. }) => true,
-        (crate::verbs::VerbBody::Core(_), OpeningSource::Direct) => false,
-        (crate::verbs::VerbBody::NotHere, _) => false,
-    };
     let power_matches = match held
         .zip(ask)
         .and_then(|(h, a)| held::resolve_power_hold(h, a))
@@ -284,9 +277,8 @@ pub(crate) fn local_write(
         _ => opening_control(&read.tables, &row.entry.decl).as_ref() == Some(&binding.request.key),
     };
     row.entry.decl.is_write()
-        && body_admits_once
+        && !matches!(row.body, crate::verbs::VerbBody::NotHere)
         && power_matches
-        && read.folded.machine.everyone_in() == [core_machine::MachineId(read.machine)]
 }
 
 fn holder_can_give(read: &ReadState, person: PersonId, ask: &AskRow) -> bool {

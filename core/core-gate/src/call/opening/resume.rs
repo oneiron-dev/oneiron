@@ -1,9 +1,9 @@
 //! Unified resume and commit revalidation for approved missing-power holds:
 //! - keyless `ApproveAlways` standing requests (`OpeningOutcome::KeyOpened`),
 //! - attached `checkin.request_opening` writes (`OpeningOutcome::TargetDone`),
-//! - sole-Owner caller-program `ApproveOnce` confirmations, and
-//! - direct `held::hold_for_power` targets (`ApproveOnce` single-use Grant basis or `ApproveAlways`
-//!   standing Grant, returning raw target output).
+//! - sole-Owner caller-program signed `ApproveOnce` confirmations, and
+//! - direct `held::hold_for_power` targets (signed `ApproveOnce` single-use basis or
+//!   `ApproveAlways` standing Grant, returning raw target output).
 //!
 //! Rechecks exact caller, place, run ceiling, declaration/pack pins, target power/key, ordinary
 //! powers, named/bound versions, reaches, independent Check-in waits, issuer standing, and exact
@@ -232,8 +232,10 @@ fn decide_resumed_program_opening(
         || matches!(f.row.body, VerbBody::NotHere)
         || opening_control(&read.tables, &judged.verb).as_ref() != Some(&slot.key)
         || !is_registered_owner_access_key(read, &slot.key)
-        || read.folded.machine.everyone_in() != [core_machine::MachineId(read.machine)]
     {
+        return OwnerAccessBound::closed();
+    }
+    if !signed_program_once_yes_stands(read, &ask, held, &judged.verb.name, &slot.key, reach) {
         return OwnerAccessBound::closed();
     }
     let Ok(chain) = crate::judge::parent_chain_of(read, &judged.power.place) else {
@@ -278,6 +280,47 @@ fn decide_resumed_program_opening(
     } else {
         OwnerAccessBound::closed()
     }
+}
+
+fn signed_program_once_yes_stands(
+    read: &ReadState,
+    ask: &AskRow,
+    held: &HeldAct,
+    verb: &core_base::register::Name,
+    key: &core_base::register::Name,
+    reach: core_decls::grant::Reach,
+) -> bool {
+    if !read.folded.rooted {
+        return true;
+    }
+    let Ok(target_digest) = core_gate_bodies::core_body::opening::once_target_digest(
+        read,
+        &read.snapshot,
+        verb,
+        held.place,
+        &held.input,
+    ) else {
+        return false;
+    };
+    let expected_power = core_grant::judge::setting_key_power(key);
+    read.folded
+        .once_yes
+        .for_ask(&held.ask)
+        .is_some_and(|entry| {
+            entry.spent_by.is_none()
+                && entry.approver_is_owner
+                && entry.approver_step_up
+                && entry.approver == ask.asker
+                && entry.yes.program
+                && entry.yes.held_act == held.id.0
+                && entry.yes.effect == held.effect
+                && entry.yes.requester == ask.asker
+                && entry.yes.verb == *verb
+                && expected_power.as_ref() == Some(&entry.yes.power)
+                && entry.yes.opening_key.as_ref() == Some(key)
+                && entry.yes.reach == reach
+                && entry.yes.target_digest == target_digest
+        })
 }
 
 fn pause_after_in_force(
@@ -705,13 +748,7 @@ fn resume_attached(
     } else {
         verb.entry.decl.power == meta.power
     };
-    if !verb.entry.decl.is_write()
-        || matches!(verb.body, VerbBody::NotHere)
-        || (settlement.reply == Reply::ApproveOnce
-            && row.origin.program_opening_meta().is_none()
-            && !matches!(verb.body, VerbBody::Pack(_)))
-        || !target_matches
-    {
+    if !verb.entry.decl.is_write() || matches!(verb.body, VerbBody::NotHere) || !target_matches {
         let r = Refusal::new(
             core_checkin::words::OTHER_EFFECT,
             "the attached target verb no longer pairs with the approved power",

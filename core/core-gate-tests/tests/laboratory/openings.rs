@@ -138,6 +138,24 @@ impl Lab {
         (request, held)
     }
 
+    /// `who` asks that the Owner open `verb` at `place` with an attached write carrying `args`.
+    #[track_caller]
+    pub fn asks_opening_at<T: serde::Serialize>(
+        &mut self,
+        who: &Device,
+        verb: &Name,
+        args: &T,
+        place: Place,
+    ) -> (CallReq, HeldId) {
+        let target = OpeningTarget {
+            verb: verb.clone(),
+            frame: self.frame(verb, encode(args), place),
+        };
+        let request = self.opening_request_of(verb, Some(target), place);
+        let held = super::held(self.tell(who, &request)).0;
+        (request, held)
+    }
+
     /// The asks for an opening that wait, as `who` is shown them.
     pub fn openings_asked<'a>(
         &mut self,

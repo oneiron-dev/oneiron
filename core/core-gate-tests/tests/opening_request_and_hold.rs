@@ -174,16 +174,42 @@ fn nobody_but_an_owner_answers_and_only_as_the_ask_offers() {
     done(lab.choose(OWNER, &asked, ApproveOnce));
 }
 
-/// On two machines a yes for once could be spent twice: it is neither offered nor taken.
+/// On two machines a yes for once is offered and signed into the authority log, runs the act once,
+/// and leaves no standing grant on either machine.
 #[test]
-fn a_vault_on_two_machines_offers_no_yes_for_once() {
+fn a_vault_on_two_machines_offers_once_runs_the_act_once_and_spends_it_on_both() {
     let (mut lab, agent) = vault_and_agent(Rooting::Rooted);
-    lab.pair();
-    lab.asks_opening(&agent, &WRITE, Some("one"));
+    let mut peer = lab.pair_in_full();
+    lab.exchange(&mut peer);
+    let (_, waits) = lab.asks_opening(&agent, &WRITE, Some("one"));
     let asked = lab.asked(&WRITE);
-    assert!(asked.choices.iter().all(|c| c.choice != ApproveOnce));
-    let once = lab.answer_to(&asked, ApproveOnce);
-    refused(lab.answer_by(OWNER, &asked, &once, asked.choices[0].call_id));
+    assert_eq!(asked.choices[0].choice, ApproveOnce);
+    for choice in [ApproveOnce, ApproveAlways, Deny] {
+        assert!(asked.choices.iter().any(|c| c.choice == choice));
+    }
+    done(lab.choose(OWNER, &asked, ApproveOnce));
+    done(lab.resume(waits));
+    assert_eq!(lab.marked("one"), Some(agent.holder()));
+    refused(lab.resume(waits));
+    lab.tick();
+    assert_eq!(
+        read_ask(&lab.rows(), asked.ask).unwrap().0.state,
+        AskState::Spent
+    );
+
+    lab.exchange(&mut peer);
+    assert!(lab.gate.folded.once_yes.for_ask(&asked.ask).is_some());
+    assert!(peer.folded.once_yes.for_ask(&asked.ask).is_some());
+    assert_eq!(
+        core_rows::store::View::get(&peer.store.snapshot(), &marker("one"))
+            .and_then(|row| row.read::<core_decls::grant::Holder>()),
+        Some(agent.holder())
+    );
+    assert_eq!(word(lab.call(&agent, WRITE, &"two")), OPENING_REQUIRED);
+    assert_eq!(
+        peer.folded.grant.standing_of(&agent.holder()).len(),
+        lab.gate.folded.grant.standing_of(&agent.holder()).len()
+    );
 }
 
 #[test]

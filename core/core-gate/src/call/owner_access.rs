@@ -258,7 +258,7 @@ pub(crate) fn is_already_open(
 /// Bound Owner-access decision for `(f, judged)`: evaluates ordinary policy for regular calls,
 /// and for a resumed opening-approved attached write enforces exact-Grant `Named` (for
 /// `ApproveAlways`, never falling back to `Once`) or `OwnerAccessBound::from_once` (for
-/// single-machine local `ApproveOnce`).
+/// signed `ApproveOnce` across single-machine and multi-machine vaults).
 pub(crate) fn decide_bound(
     read: &ReadState,
     f: &Flight,
@@ -356,7 +356,6 @@ fn decide_resumed_opening(
                 || crate::core_body::part_a::pack::opening_control(&read.tables, &judged.verb)
                     .as_ref()
                     != Some(&slot.key)
-                || read.folded.machine.everyone_in() != [core_machine::MachineId(read.machine)]
             {
                 return OwnerAccessBound::closed();
             }
@@ -366,6 +365,18 @@ fn decide_resumed_opening(
                     .iter()
                     .all(|owner| is_owner(*owner, &read.folded.grant, &read.folded.people))
             {
+                return OwnerAccessBound::closed();
+            }
+            if !signed_once_yes_stands(
+                read,
+                ask,
+                held,
+                person,
+                &judged.verb.name,
+                &slot.key,
+                reach,
+                &settlement.by,
+            ) {
                 return OwnerAccessBound::closed();
             }
             let input = OwnerAccessIn {
@@ -404,6 +415,48 @@ fn decide_resumed_opening(
         }
         _ => OwnerAccessBound::closed(),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn signed_once_yes_stands(
+    read: &ReadState,
+    ask: &core_checkin::AskRow,
+    held: &super::HeldAct,
+    person: PersonId,
+    verb: &Name,
+    key: &Name,
+    reach: core_decls::grant::Reach,
+    settled_by: &[PersonId],
+) -> bool {
+    if !read.folded.rooted {
+        return true;
+    }
+    let Ok(target_digest) = core_gate_bodies::core_body::opening::once_target_digest(
+        read,
+        &read.snapshot,
+        verb,
+        held.place,
+        &held.input,
+    ) else {
+        return false;
+    };
+    let expected_power = core_grant::judge::setting_key_power(key);
+    read.folded.once_yes.for_ask(&ask.id).is_some_and(|entry| {
+        entry.spent_by.is_none()
+            && entry.approver_is_owner
+            && entry.approver_step_up
+            && !entry.yes.program
+            && settled_by.contains(&entry.approver)
+            && is_owner(entry.approver, &read.folded.grant, &read.folded.people)
+            && entry.yes.held_act == held.id.0
+            && entry.yes.effect == held.effect
+            && entry.yes.requester == person
+            && entry.yes.verb == *verb
+            && expected_power.as_ref() == Some(&entry.yes.power)
+            && entry.yes.opening_key.as_ref() == Some(key)
+            && entry.yes.reach == reach
+            && entry.yes.target_digest == target_digest
+    })
 }
 
 fn decide_detail(read: &ReadState, f: &Flight, judged: &Judged) -> Decided {

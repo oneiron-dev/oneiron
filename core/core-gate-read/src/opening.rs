@@ -950,6 +950,209 @@ impl OpeningBinding {
     }
 }
 
+/// Canonical target commitment for a signed once-yes (`checkin.once_yes`).
+///
+/// Built identically from a frozen held `ActInput` frame at answer time and from the resulting
+/// signed act at fold time, so a once-yes cryptographically binds one exact write operation and
+/// its operands across every machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnceTarget {
+    ScopeAddToRoom {
+        room: Id,
+        who: Id,
+        history: core_scope::log::History,
+        role: Name,
+    },
+    ScopeSetRoomRole {
+        room: Id,
+        who: Id,
+        role: Name,
+    },
+    ScopeRemoveFromRoom {
+        room: Id,
+        who: Id,
+    },
+    ScopeLinkRoomProject {
+        room: Id,
+        project: Id,
+    },
+    ScopeStartThread {
+        room: Id,
+        place: Place,
+    },
+    ScopeAddToThread {
+        thread: Id,
+        who: Id,
+        history: core_scope::log::History,
+    },
+    ScopeRemoveFromThread {
+        thread: Id,
+        who: Id,
+    },
+    MachineSetName {
+        machine: core_machine::MachineId,
+        name: String,
+    },
+    PeopleLetBackIn {
+        person: PersonId,
+    },
+    GrantPactDisconnect {
+        pact: core_decls::grant::PactId,
+    },
+    GrantPactResign {
+        peer_vault: Id,
+        terms: core_decls::grant::PactTerms,
+    },
+    /// Any write verb that does not emit an owner-open-checked authority-log act (compiled pack
+    /// writes, `grant.resume`, `scope.give_contact_scope`, `pack.accept_upgrade`).
+    Frame {
+        verb: Name,
+        place: Place,
+        frame: Vec<u8>,
+    },
+}
+
+fn encode_scope_history(fp: &mut Fingerprinter, history: core_scope::log::History) {
+    match history {
+        core_scope::log::History::FromNow => {
+            fp.part(&[0]);
+        }
+        core_scope::log::History::Full => {
+            fp.part(&[1]);
+        }
+    }
+}
+
+impl OnceTarget {
+    /// Converts a decoded Scope fold target into its canonical [`OnceTarget`].
+    pub fn from_scope(target: &core_scope::acts::OwnerOpenTarget) -> Self {
+        use core_scope::acts::OwnerOpenTarget;
+        match target {
+            OwnerOpenTarget::LinkRoomProject { room, project } => Self::ScopeLinkRoomProject {
+                room: *room,
+                project: *project,
+            },
+            OwnerOpenTarget::StartThread { room, place } => Self::ScopeStartThread {
+                room: *room,
+                place: *place,
+            },
+            OwnerOpenTarget::AddToRoom {
+                room,
+                who,
+                history,
+                role,
+            } => Self::ScopeAddToRoom {
+                room: *room,
+                who: *who,
+                history: *history,
+                role: role.clone(),
+            },
+            OwnerOpenTarget::SetRoomRole { room, who, role } => Self::ScopeSetRoomRole {
+                room: *room,
+                who: *who,
+                role: role.clone(),
+            },
+            OwnerOpenTarget::RemoveFromRoom { room, who } => Self::ScopeRemoveFromRoom {
+                room: *room,
+                who: *who,
+            },
+            OwnerOpenTarget::AddToThread {
+                thread,
+                who,
+                history,
+            } => Self::ScopeAddToThread {
+                thread: *thread,
+                who: *who,
+                history: *history,
+            },
+            OwnerOpenTarget::RemoveFromThread { thread, who } => Self::ScopeRemoveFromThread {
+                thread: *thread,
+                who: *who,
+            },
+        }
+    }
+
+    /// Computes the canonical, domain-separated cryptographic digest of this target commitment.
+    pub fn digest(&self) -> Id {
+        let mut fp = Fingerprinter::new(core_checkin::PURPOSE_ONCE_TARGET);
+        match self {
+            Self::ScopeAddToRoom {
+                room,
+                who,
+                history,
+                role,
+            } => {
+                fp.part(b"scope.add_to_room.v1");
+                fp.part(&room.to_stored());
+                fp.part(&who.to_stored());
+                encode_scope_history(&mut fp, *history);
+                fp.part(role.as_str().as_bytes());
+            }
+            Self::ScopeSetRoomRole { room, who, role } => {
+                fp.part(b"scope.set_room_role.v1");
+                fp.part(&room.to_stored());
+                fp.part(&who.to_stored());
+                fp.part(role.as_str().as_bytes());
+            }
+            Self::ScopeRemoveFromRoom { room, who } => {
+                fp.part(b"scope.remove_from_room.v1");
+                fp.part(&room.to_stored());
+                fp.part(&who.to_stored());
+            }
+            Self::ScopeLinkRoomProject { room, project } => {
+                fp.part(b"scope.link_room_project.v1");
+                fp.part(&room.to_stored());
+                fp.part(&project.to_stored());
+            }
+            Self::ScopeStartThread { room, place } => {
+                fp.part(b"scope.start_thread.v1");
+                fp.part(&room.to_stored());
+                encode_place(&mut fp, place);
+            }
+            Self::ScopeAddToThread {
+                thread,
+                who,
+                history,
+            } => {
+                fp.part(b"scope.add_to_thread.v1");
+                fp.part(&thread.to_stored());
+                fp.part(&who.to_stored());
+                encode_scope_history(&mut fp, *history);
+            }
+            Self::ScopeRemoveFromThread { thread, who } => {
+                fp.part(b"scope.remove_from_thread.v1");
+                fp.part(&thread.to_stored());
+                fp.part(&who.to_stored());
+            }
+            Self::MachineSetName { machine, name } => {
+                fp.part(b"machine.set_name.v1");
+                fp.part(&machine.0.to_stored());
+                fp.part(name.as_bytes());
+            }
+            Self::PeopleLetBackIn { person } => {
+                fp.part(b"people.let_back_in.v1");
+                fp.part(&person.0.to_stored());
+            }
+            Self::GrantPactDisconnect { pact } => {
+                fp.part(b"grant.pact_disconnect.v1");
+                fp.part(&pact.0.to_stored());
+            }
+            Self::GrantPactResign { peer_vault, terms } => {
+                fp.part(b"grant.pact_resign.v1");
+                fp.part(&peer_vault.to_stored());
+                fp.part(&terms.signed_bytes());
+            }
+            Self::Frame { verb, place, frame } => {
+                fp.part(b"frame.v1");
+                fp.part(verb.as_str().as_bytes());
+                encode_place(&mut fp, place);
+                fp.part(frame);
+            }
+        }
+        fp.finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

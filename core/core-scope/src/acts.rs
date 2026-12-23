@@ -19,7 +19,7 @@ use core_rows::act::{ActParts, FoldRule};
 use serde::{Deserialize, Serialize};
 
 /// The call the Gate's fold makes after it has counted Scope's acts: the roster rows as [`Rosters`] holds them.
-pub use crate::roster_rows::{OwnerOpenAct, erasure_in, rewrite_rows};
+pub use crate::roster_rows::{OwnerOpenAct, OwnerOpenTarget, erasure_in, rewrite_rows};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A room is made: the checked roster head alone, or that head and its description.

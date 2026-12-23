@@ -41,7 +41,7 @@ pub(super) fn answer(
 ) -> Result<BodyOut, Refusal> {
     let (args, grant_target) = part_b::checkin::decode_answer_args(&f.input)?;
     let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, args.ask) else {
-        return ordinary(judged, cx, view, &f.input, facts);
+        return ordinary(gate, read, judged, cx, view, &f.input, facts, times);
     };
     if let Some(result) = crate::call::setting_proposal::try_answer(
         gate,
@@ -113,18 +113,182 @@ fn settle_ask(
             times,
         );
     }
-    ordinary(judged, cx, view, &f.input, facts)
+    ordinary(gate, read, judged, cx, view, &f.input, facts, times)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ordinary(
+    gate: &Gate,
+    read: &ReadState,
     judged: &Judged,
     cx: &ActContext,
     view: &NarrowedView,
     input: &[u8],
     facts: &CoreFacts<'_>,
+    times: Times,
 ) -> Result<BodyOut, Refusal> {
-    let ans = part_b::checkin::answer_proved(strength_of(&judged.actor), cx, view, input, facts)?;
-    Ok(plain(ans.output, ans.batch, view))
+    let (args, grant_target) = part_b::checkin::decode_answer_args(input)?;
+    if grant_target.is_some() {
+        return Err(Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            "an explicit durable Grant target requires the Gate's verified missing-power settlement",
+        ));
+    }
+    let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, args.ask) else {
+        let ans =
+            part_b::checkin::answer_proved(strength_of(&judged.actor), cx, view, input, facts)?;
+        return Ok(plain(ans.output, ans.batch, view));
+    };
+    let Some((held, _)) =
+        crate::call::read_held(&read.snapshot, &crate::types::HeldId(ask.act.held_act))
+            .filter(|(h, _)| h.ask == ask.id && h.effect == ask.act.effect)
+    else {
+        let ans =
+            part_b::checkin::answer_proved(strength_of(&judged.actor), cx, view, input, facts)?;
+        return Ok(plain(ans.output, ans.batch, view));
+    };
+    let Some(verb_row) = read.verbs.get(&held.verb) else {
+        let ans =
+            part_b::checkin::answer_proved(strength_of(&judged.actor), cx, view, input, facts)?;
+        return Ok(plain(ans.output, ans.batch, view));
+    };
+    let by = part_b::person_of(cx)?;
+    let f = &read.folded;
+    let is_owner = core_grant::is_owner(by, &f.grant, &f.people);
+    let chain = crate::judge::parent_chain_of(read, &ask.act.place)
+        .unwrap_or_else(|_| core_scope::ParentChain::alone(ask.act.place));
+    let role_table =
+        crate::judge::role_table_in_force(read, &chain).unwrap_or_else(|_| f.role_value().clone());
+    let power = &verb_row.entry.decl.power;
+    let reads_only = !verb_row.entry.decl.is_write();
+    let non_proposal = |allowed: &core_grant::Allowed| {
+        reads_only
+            || !allowed.under.iter().any(|u| {
+                u.basis.grant().is_some_and(|id| {
+                    f.grant
+                        .grant(&id)
+                        .is_some_and(|(g, _)| g.kind.is_proposal())
+                })
+            })
+    };
+    let (holds_power, role) = if is_owner {
+        (true, None)
+    } else {
+        let verdict = core_grant::judge(
+            &core_decls::grant::Holder::person(by),
+            power,
+            &ask.act.reach,
+            &f.grant,
+            &role_table,
+            &f.people,
+            &chain,
+            times.authority,
+        );
+        match &verdict {
+            core_grant::Verdict::Yes(allowed) if non_proposal(allowed) => {
+                let role = allowed.under.iter().find_map(|u| {
+                    let id = u.basis.grant()?;
+                    f.grant.grant(&id).and_then(|(g, _)| g.role.clone())
+                });
+                (true, role)
+            }
+            _ => (false, None),
+        }
+    };
+    let me = core_checkin::Actor {
+        person: by,
+        kind: f.people.kind(&by).unwrap_or(core_people::PersonKind::Human),
+        role,
+        is_owner,
+    };
+    let candidate = core_checkin::Candidate {
+        holds_power,
+        actor: me,
+    };
+    let rows = core_checkin::read_mode_rows(&read.snapshot);
+    let defaults = core_checkin::shipped_role_defaults();
+    let mut live_holders: std::collections::BTreeSet<core_people::PersonId> =
+        core_grant::owners(&f.grant, &f.people)
+            .into_iter()
+            .collect();
+    for holder in core_checkin::holders_of_power(
+        &f.grant,
+        power,
+        &ask.act.reach,
+        &role_table,
+        &f.people,
+        &chain,
+        times.authority,
+    ) {
+        let verdict = core_grant::judge(
+            &core_decls::grant::Holder::person(holder),
+            power,
+            &ask.act.reach,
+            &f.grant,
+            &role_table,
+            &f.people,
+            &chain,
+            times.authority,
+        );
+        if matches!(&verdict, core_grant::Verdict::Yes(allowed) if non_proposal(allowed)) {
+            live_holders.insert(holder);
+        }
+    }
+    let now = core_checkin::AnswererNow {
+        may_answer: core_checkin::may_answer(&candidate, &ask.act, &rows, &defaults, &chain),
+        live_holders,
+    };
+    let given = AnswerGiven {
+        ask: args.ask,
+        by,
+        reply: args.reply,
+        proof: args.proof,
+        strength: strength_of(&judged.actor),
+        effect: args.effect,
+    };
+    let here = Here {
+        machine: facts.machine,
+        copy: facts.copy.storage,
+        now: cx.at,
+    };
+    let outcome = core_checkin::answer(view, &given, &now, &here)?;
+    let acts = if args.reply == core_checkin::Reply::ApproveOnce
+        && read.folded.rooted
+        && !outcome.batch.is_empty()
+        && !reads_only
+        && by != ask.asker
+        && f.people.is_in(&ask.asker)
+    {
+        let target_digest = core_gate_bodies::core_body::opening::once_target_digest(
+            read,
+            &read.snapshot,
+            &held.verb,
+            held.place,
+            &held.input,
+        )?;
+        let once = core_checkin::OnceYes {
+            ask: args.ask,
+            held_act: held.id.0,
+            effect: held.effect,
+            requester: ask.asker,
+            verb: held.verb.clone(),
+            power: power.clone(),
+            opening_key: None,
+            reach: core_gate_read::opening::normalize_reach(ask.act.reach),
+            target_digest,
+            program: false,
+        };
+        let draft = crate::types::ActDraft {
+            kind: core_checkin::ACT_ONCE_YES,
+            payload: postcard::to_allocvec(&once).expect("OnceYes encodes"),
+        };
+        crate::call::sign::sign_drafts(gate, read, &judged.actor, &[draft], times)?
+    } else {
+        Vec::new()
+    };
+    let mut out = plain(part_b::output(&outcome.settlement), outcome.batch, view);
+    out.acts = acts;
+    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]

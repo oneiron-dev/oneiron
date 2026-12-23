@@ -881,9 +881,10 @@ pub(crate) fn is_direct_once_power_resume(read: &ReadState, held: &HeldAct) -> b
 /// resuming a direct [`hold_for_power`] call whose caller does not hold `verb.power` in Grant.
 ///
 /// Never impersonates the answering holder or Owner: `holders` and `asked` stay strictly the
-/// requester, so `readers` and `writer` stay the requester's own. Refuses off-machine, multi-machine,
-/// core-body (signed-act) effects, authority drift, stale always-to-once fallback, or changed
-/// declarations/inputs.
+/// requester, so `readers` and `writer` stay the requester's own. Works across single-machine and
+/// multi-machine vaults for both pack and core writes (backed by a verified unspent signed
+/// `checkin.once_yes` in rooted vaults), refusing off-machine asks, authority drift, stale
+/// always-to-once fallback, or changed declarations/inputs.
 pub(crate) fn resumed_once_power(
     read: &ReadState,
     f: &Flight,
@@ -927,9 +928,9 @@ pub(crate) fn resumed_once_power(
 }
 
 /// Commit-time GA-2 revalidation for a resumed direct `ApproveOnce` missing-power call:
-/// re-checks live evidence, frozen input, declaration/pins, reach, single-machine binding, and
-/// answering authorizer standing; pins the authorizer's standing Grant row(s); and returns the
-/// `core_checkin::spend` batch consumed atomically in the execution commit.
+/// re-checks live evidence, frozen input, declaration/pins, reach, signed `checkin.once_yes`
+/// standing, and answering authorizer standing; pins the authorizer's standing Grant row(s); and
+/// returns the `core_checkin::spend` batch consumed atomically in the execution commit.
 pub(crate) fn verify_once_commit_basis(
     read: &ReadState,
     f: &Flight,
@@ -996,15 +997,9 @@ fn verify_direct_once_basis(
             "this ask is decided on another machine",
         ));
     }
-    // Single-machine local pack write only: never turn a local spend into authority on another device.
-    if read.folded.machine.everyone_in() != [core_machine::MachineId(read.machine)] {
+    if matches!(f.row.body, VerbBody::NotHere) || !verb.is_write() {
         return Err(changed(
-            "local ApproveOnce cannot authorize execution on a multi-machine vault",
-        ));
-    }
-    if !matches!(f.row.body, VerbBody::Pack(_)) || !verb.is_write() {
-        return Err(changed(
-            "local ApproveOnce on a direct power hold requires a local compiled pack write",
+            "ApproveOnce on a direct power hold requires a local write verb",
         ));
     }
     if !matches!(f.origin, Origin::Host) {
@@ -1084,6 +1079,34 @@ fn verify_direct_once_basis(
     };
     if settlement.reply != Reply::ApproveOnce || settlement.by.is_empty() {
         return Err(changed("the ask did not settle with ApproveOnce"));
+    }
+    if read.folded.rooted {
+        let target_digest = core_gate_bodies::core_body::opening::once_target_digest(
+            read,
+            &read.snapshot,
+            &verb.name,
+            held.place,
+            &held.input,
+        )?;
+        let once_ok = read.folded.once_yes.for_ask(&ask.id).is_some_and(|entry| {
+            entry.spent_by.is_none()
+                && !entry.yes.program
+                && (!meta.requires_owner() || (entry.approver_is_owner && entry.approver_step_up))
+                && settlement.by.contains(&entry.approver)
+                && entry.yes.held_act == held.id.0
+                && entry.yes.effect == held.effect
+                && entry.yes.requester == proved.person
+                && entry.yes.verb == verb.name
+                && entry.yes.power == meta.power
+                && entry.yes.opening_key == meta.legacy_key
+                && entry.yes.reach == meta.reach
+                && entry.yes.target_digest == target_digest
+        });
+        if !once_ok {
+            return Err(changed(
+                "no live unspent signed checkin.once_yes authorizes this held write",
+            ));
+        }
     }
     let chain = judge::parent_chain_of(read, place)?;
     let role_table = judge::role_table_in_force(read, &chain)?;
@@ -1514,18 +1537,35 @@ mod tests {
             place: Place,
         ) -> CallAnswer {
             let t = self.next_time();
-            let presented = dev.present(&self.gate, call, t);
-            self.gate.call(
-                CallReq {
-                    call,
-                    verb,
-                    input,
-                    presented,
-                    for_whom: None,
-                    place,
-                },
-                t,
-            )
+            for _ in 0..8 {
+                let presented = dev.present(&self.gate, call, t);
+                let answer = self.gate.call(
+                    CallReq {
+                        call,
+                        verb: verb.clone(),
+                        input: input.clone(),
+                        presented: presented.clone(),
+                        for_whom: None,
+                        place,
+                    },
+                    t,
+                );
+                let CallAnswer::Refused { ref refusal, .. } = answer else {
+                    return answer;
+                };
+                if refusal.word != crate::words::SIGN_THIS_FIRST {
+                    return answer;
+                }
+                let frames = self.gate.acts_to_sign(call, &presented, t);
+                let signed = frames
+                    .into_iter()
+                    .map(|frame| {
+                        core_vault::SignedAct::sign(frame, &dev.keys, &dev.handle).unwrap()
+                    })
+                    .collect();
+                self.gate.hand_signed_acts(call, signed);
+            }
+            panic!("device signing exceeded round limit")
         }
 
         fn invite(&mut self, label: &str, kind: PersonKind) -> Dev {
@@ -1729,7 +1769,7 @@ mod tests {
                 .and_then(|r| r.read())
         }
 
-        fn pair_second_machine(&mut self) {
+        fn pair_second_machine(&mut self) -> Gate {
             let mut peer = Gate::open(OpenArgs {
                 store: StoreAt::InMemory,
                 keystore: Keystore::in_memory(),
@@ -1767,6 +1807,18 @@ mod tests {
                 frame_of(&peer_req),
                 vault_place(),
             );
+            let _ = self.owner_call_done(
+                "full-copy-peer",
+                crate::core_body::part_b::machine::SET_RESIDENCE,
+                frame_of(&crate::core_body::part_b::machine::ResidenceArgs {
+                    machine: core_machine::MachineId(peer.machine()),
+                    level: core_machine::ResidenceLevel::FullCopy,
+                }),
+                vault_place(),
+            );
+            let t_ex = self.next_time();
+            assert!(crate::receive::exchange_until_quiet(&mut self.gate, &mut peer, t_ex, 8).quiet);
+            peer
         }
     }
 
@@ -2414,13 +2466,21 @@ mod tests {
         );
         assert!(b.item("drift-nope").is_none());
 
-        // 7. Multi-machine vault: local ApproveOnce is neither offered nor executed!
-        b.pair_second_machine();
-        let _h_multi = match b.hold_direct(
+        // 7. Multi-machine vault: signed ApproveOnce IS offered (default), executes once across
+        //    machines, and leaves no standing Grant on either machine!
+        let mut peer = b.pair_second_machine();
+        let runs_before_multi = b.runs.load(Ordering::SeqCst);
+        let grants_before_multi = b
+            .gate
+            .folded
+            .grant
+            .standing_of(&Holder::person(agent.id))
+            .len();
+        let h_multi = match b.hold_direct(
             &agent,
             CallId::of(&[b"multi-machine-hold"]),
             VERB_DO,
-            frame_of(&"multi-nope".to_string()),
+            frame_of(&"multi-once".to_string()),
             vault_place(),
             RiskCause::RiskyPower,
             None,
@@ -2429,9 +2489,83 @@ mod tests {
             other => panic!("expected Held: {other:?}"),
         };
         let pm = b.open_asks()[0].opening.clone().unwrap();
-        assert!(
-            pm.choices.iter().all(|c| c.choice != Reply::ApproveOnce),
-            "multi-machine vault must not offer local ApproveOnce"
+        assert_eq!(
+            pm.choices[0].choice,
+            Reply::ApproveOnce,
+            "multi-machine vault offers signed ApproveOnce first (default)"
+        );
+        for expected in [Reply::ApproveOnce, Reply::ApproveAlways, Reply::Deny] {
+            assert!(
+                pm.choices.iter().any(|c| c.choice == expected),
+                "multi-machine vault must offer {expected:?}"
+            );
+        }
+        let multi_once = pm
+            .choices
+            .iter()
+            .find(|c| c.choice == Reply::ApproveOnce && c.proof == ProofKind::HolderKey)
+            .expect("multi-machine ApproveOnce choice");
+        let (ask_m, _) = core_checkin::read_ask(&b.gate.store.snapshot(), pm.ask).unwrap();
+        let ans_m = b.owner_call_with_id(
+            multi_once.call_id,
+            ANSWER,
+            frame_of(&AnswerArgs {
+                ask: pm.ask,
+                reply: Reply::ApproveOnce,
+                proof: ProofKind::HolderKey,
+                effect: ask_m.act.effect,
+            }),
+            vault_place(),
+        );
+        assert!(matches!(ans_m, CallAnswer::Done { .. }), "{ans_m:?}");
+        assert!(b.gate.folded.once_yes.for_ask(&pm.ask).is_some());
+        let rep_m = b.tick();
+        assert!(rep_m.refused.is_empty(), "{:?}", rep_m.refused);
+        let written_m = b.item("multi-once").expect("multi-once item landed");
+        assert_eq!(written_m.actor, Holder::person(agent.id));
+        assert_eq!(b.runs.load(Ordering::SeqCst), runs_before_multi + 1);
+        assert_eq!(
+            b.gate
+                .folded
+                .grant
+                .standing_of(&Holder::person(agent.id))
+                .len(),
+            grants_before_multi
+        );
+        // Second resume refused and second direct call still fails MISSING_POWER (single-use!).
+        let t_mr2 = b.next_time();
+        assert!(matches!(
+            resume_held(&mut b.gate, h_multi, t_mr2),
+            CallAnswer::Refused { .. }
+        ));
+        let multi_again = b.dev_call(
+            &agent,
+            CallId::of(&[b"multi-after-once"]),
+            VERB_DO,
+            frame_of(&"multi-once-2".to_string()),
+            vault_place(),
+        );
+        assert!(matches!(
+            multi_again,
+            CallAnswer::Refused { refusal, .. } if refusal.word == core_grant::words::MISSING_POWER
+        ));
+        // Exchange with peer machine: both machines' folds count checkin.once_yes and hold the item,
+        // with no standing Grant on either machine.
+        let t_ex2 = b.next_time();
+        assert!(crate::receive::exchange_until_quiet(&mut b.gate, &mut peer, t_ex2, 8).quiet);
+        assert!(peer.folded.once_yes.for_ask(&pm.ask).is_some());
+        let peer_item: Option<ItemWritten> = peer
+            .store
+            .snapshot()
+            .get(&RowKey::new(KIND_ITEM, b"multi-once".to_vec()))
+            .and_then(|r| r.read());
+        assert_eq!(peer_item, Some(written_m));
+        assert_eq!(
+            peer.folded
+                .grant
+                .standing_of(&Holder::person(agent.id))
+                .len(),
+            grants_before_multi
         );
     }
 }

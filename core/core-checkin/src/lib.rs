@@ -29,6 +29,7 @@ pub mod ask;
 pub mod decide;
 pub mod ladder;
 pub mod mode;
+pub mod once_yes;
 pub mod port;
 pub mod room_add;
 pub mod silence;
@@ -69,6 +70,9 @@ pub use mode::{
     mode_in_force_by_row_or_role, mode_in_force_under_standing_grant, mode_row_id, mode_row_key,
     read_mode_rows, row_change_reaches, shipped_role_defaults, standing_grant_covers, standing_row,
     write_row,
+};
+pub use once_yes::{
+    ACT_KINDS, ACT_ONCE_YES, CountedOnceYes, OnceYes, OnceYesPart, PURPOSE_ONCE_TARGET,
 };
 pub use room_add::{RoomAdd, closed_room_ask, room_add_reaches};
 pub use silence::{AskKind, AtTop, End, SilenceEnd, WhyNoEnd, end_of_silence, kind_of};
@@ -418,5 +422,6 @@ pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
         ("checkin", ask::PURPOSE_RUNG_WAIT),
         ("checkin", ask::PURPOSE_ERASED),
         ("checkin", activity::PURPOSE_ERASE_ENTRY),
+        ("checkin", PURPOSE_ONCE_TARGET),
     ]
 }

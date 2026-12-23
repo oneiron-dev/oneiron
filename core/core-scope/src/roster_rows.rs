@@ -104,44 +104,94 @@ impl Rosters {
     /// or an act naming an unknown roster) maps to `None` so the fold never upgrades unrelated
     /// `Mover` actions.
     pub fn owner_open_act(&self, act: &ActParts) -> Option<(OwnerOpenAct, Place)> {
+        self.owner_open_target(act)
+            .map(|(target, place)| (target.op(), place))
+    }
+
+    /// The exact Owner-openable Scope operation, its canonical operands, and target place carried
+    /// by `act`, if any. Used both by `owner_open_act` and by signed once-yes verification.
+    pub fn owner_open_target(&self, act: &ActParts) -> Option<(OwnerOpenTarget, Place)> {
         if act.kind == ACT_ROOM_LINKED {
             let pair: RoomProject = core_rows::form::decode(&act.payload).ok()?;
-            return Some((OwnerOpenAct::LinkRoomProject, *self.rooms.get(&pair.room)?.place()));
+            let place = *self.rooms.get(&pair.room)?.place();
+            return Some((
+                OwnerOpenTarget::LinkRoomProject {
+                    room: pair.room,
+                    project: pair.project,
+                },
+                place,
+            ));
         }
         if act.kind == ACT_THREAD_STARTED {
             let made: PrivateThread = core_rows::form::decode(&act.payload).ok()?;
-            return Some((OwnerOpenAct::StartThread, *made.place()));
+            let place = *made.place();
+            return Some((
+                OwnerOpenTarget::StartThread {
+                    room: made.room(),
+                    place,
+                },
+                place,
+            ));
         }
         if act.kind == ACT_ROOM_LINE {
-            return self.room_line_op(act);
+            return self.room_line_target(act);
         }
         if act.kind == ACT_THREAD_LINE {
-            return self.thread_line_op(act);
+            return self.thread_line_target(act);
         }
         None
     }
 
-    fn room_line_op(&self, act: &ActParts) -> Option<(OwnerOpenAct, Place)> {
+    fn room_line_target(&self, act: &ActParts) -> Option<(OwnerOpenTarget, Place)> {
         let line: LineOfAct = core_rows::form::decode(&act.payload).ok()?;
-        let place = *self.rooms.get(&line.roster)?.place();
-        let op = match line.line.what() {
-            ChangeWhat::Add { .. } => OwnerOpenAct::AddToRoom,
-            ChangeWhat::SetRole { .. } => OwnerOpenAct::SetRoomRole,
-            ChangeWhat::Remove { .. } => OwnerOpenAct::RemoveFromRoom,
+        let room = self.rooms.get(&line.roster)?;
+        let place = *room.place();
+        let target = match line.line.what() {
+            ChangeWhat::Add { who, history, role } => OwnerOpenTarget::AddToRoom {
+                room: line.roster,
+                who: *who,
+                history: *history,
+                role: role
+                    .clone()
+                    .unwrap_or_else(|| room.roles().on_add().clone()),
+            },
+            ChangeWhat::SetRole { who, role } => OwnerOpenTarget::SetRoomRole {
+                room: line.roster,
+                who: *who,
+                role: role.clone(),
+            },
+            ChangeWhat::Remove { who } => OwnerOpenTarget::RemoveFromRoom {
+                room: line.roster,
+                who: *who,
+            },
             ChangeWhat::Leave { .. } | ChangeWhat::Erase { .. } => return None,
         };
-        Some((op, place))
+        Some((target, place))
     }
 
-    fn thread_line_op(&self, act: &ActParts) -> Option<(OwnerOpenAct, Place)> {
+    fn thread_line_target(&self, act: &ActParts) -> Option<(OwnerOpenTarget, Place)> {
         let line: LineOfAct = core_rows::form::decode(&act.payload).ok()?;
         let place = *self.threads.get(&line.roster)?.place();
-        let op = match line.line.what() {
-            ChangeWhat::Add { .. } => OwnerOpenAct::AddToThread,
-            ChangeWhat::Remove { .. } => OwnerOpenAct::RemoveFromThread,
-            ChangeWhat::Leave { .. } | ChangeWhat::Erase { .. } | ChangeWhat::SetRole { .. } => return None,
+        let target = match line.line.what() {
+            ChangeWhat::Add {
+                who,
+                history,
+                role: None,
+            } => OwnerOpenTarget::AddToThread {
+                thread: line.roster,
+                who: *who,
+                history: *history,
+            },
+            ChangeWhat::Remove { who } => OwnerOpenTarget::RemoveFromThread {
+                thread: line.roster,
+                who: *who,
+            },
+            ChangeWhat::Add { role: Some(_), .. }
+            | ChangeWhat::Leave { .. }
+            | ChangeWhat::Erase { .. }
+            | ChangeWhat::SetRole { .. } => return None,
         };
-        Some((op, place))
+        Some((target, place))
     }
 }
 
@@ -171,6 +221,62 @@ impl OwnerOpenAct {
             Self::AddToThread => Name::new("scope.add_to_thread"),
             Self::RemoveFromThread => Name::new("scope.remove_from_thread"),
         }
+    }
+}
+
+/// Canonical operands of one Owner-openable signed Scope act, matching the held write frame
+/// committed by a signed `checkin.once_yes`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnerOpenTarget {
+    LinkRoomProject {
+        room: Id,
+        project: Id,
+    },
+    StartThread {
+        room: Id,
+        place: Place,
+    },
+    AddToRoom {
+        room: Id,
+        who: Id,
+        history: crate::log::History,
+        role: Name,
+    },
+    SetRoomRole {
+        room: Id,
+        who: Id,
+        role: Name,
+    },
+    RemoveFromRoom {
+        room: Id,
+        who: Id,
+    },
+    AddToThread {
+        thread: Id,
+        who: Id,
+        history: crate::log::History,
+    },
+    RemoveFromThread {
+        thread: Id,
+        who: Id,
+    },
+}
+
+impl OwnerOpenTarget {
+    pub const fn op(&self) -> OwnerOpenAct {
+        match self {
+            Self::LinkRoomProject { .. } => OwnerOpenAct::LinkRoomProject,
+            Self::StartThread { .. } => OwnerOpenAct::StartThread,
+            Self::AddToRoom { .. } => OwnerOpenAct::AddToRoom,
+            Self::SetRoomRole { .. } => OwnerOpenAct::SetRoomRole,
+            Self::RemoveFromRoom { .. } => OwnerOpenAct::RemoveFromRoom,
+            Self::AddToThread { .. } => OwnerOpenAct::AddToThread,
+            Self::RemoveFromThread { .. } => OwnerOpenAct::RemoveFromThread,
+        }
+    }
+
+    pub const fn verb(&self) -> Name {
+        self.op().verb()
     }
 }
 

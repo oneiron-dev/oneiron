@@ -277,6 +277,12 @@ impl MachineId {
 #[serde(try_from = "String")]
 pub struct DisplayName(String);
 
+impl DisplayName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl TryFrom<String> for DisplayName {
     type Error = &'static str;
 

@@ -2,11 +2,14 @@
 //! preserving historical replay and verified signer / parent authority semantics.
 
 use super::{
-    grants_end_with_a_put_out, owner_at, person_holds, root_machine_at, signer_act_power_opened_at,
-    signer_machine, signer_person, signs_people_in,
+    grants_end_with_a_put_out, once_yes, owner_at, person_holds, root_machine_at,
+    signer_act_power_opened_at, signer_machine, signer_person, signs_people_in,
 };
 use crate::folded::{FoldContext, Folded};
+use crate::opening::OnceTarget;
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
+use core_grant::Reach;
 use core_people::acts as people_acts;
 use core_secret::PublicKey;
 use core_vault::SignedAct;
@@ -21,7 +24,7 @@ pub(super) fn fold_people(
 ) -> Result<(), Refusal> {
     use people_acts::*;
     let k = &act.body.kind;
-    let h = {
+    let (h, consumed_once) = {
         // The state the rule's values are read from: the one folded so far, or a proved end's own branch.
         let s: &Folded = proved_at.unwrap_or(f);
         // People's: the person the act is about (the invitee for an accept); for a kind People names
@@ -62,7 +65,8 @@ pub(super) fn fold_people(
         // Owner who signs at the tip). A signer at parents from before a take-back, a give or a put-out is judged
         // as card T2 has it: which removals of one moment count waits for the owner's ruling.
         h.signer_is_owner = Some(judged_for.is_some_and(|p| owner_at(s, act, p)));
-        h.let_back_in_opened = let_back_in_opened(s, view, cx, act);
+        let (opened, consumed_once) = let_back_in_opened(&f.once_yes, s, view, cx, act);
+        h.let_back_in_opened = opened;
         // Card T24: the id of the machine whose key signed, for the settler of a hold.
         let machine = signer_machine(s, act);
         h.signer_is_machine = machine.is_some();
@@ -70,7 +74,7 @@ pub(super) fn fold_people(
         h.root_machine = root_machine_at(s, act).map(|m| m.0);
         h.signs_people_in = signs_people_in(s, act);
         h.recovery_wait = recovery_wait_at(s, cx, act);
-        h
+        (h, consumed_once)
     };
     // Vault's notes: on a vault of start B, the owner's own binding of an owner key ends "the
     // account alone vouches" in Vault's part too. Only that kind moves two parts, so only it keeps
@@ -131,6 +135,9 @@ pub(super) fn fold_people(
     {
         (f.people, f.vault) = before.expect("kept for a binding");
         return Err(r);
+    }
+    if let Some(once_id) = consumed_once {
+        f.once_yes.spend(once_id, act.id().0);
     }
     Ok(())
 }
@@ -274,19 +281,36 @@ const VERB_LET_BACK_IN: Name = Name::new("people.let_back_in");
 /// Verified Owner-access opening for `people.person_let_back_in` alone, evaluated at the act's
 /// own parents and stamp (never for any other People kind).
 fn let_back_in_opened(
+    once_state: &core_checkin::OnceYesPart,
     s: &Folded,
     view: &dyn core_rows::store::View,
     cx: &FoldContext<'_>,
     act: &SignedAct,
-) -> bool {
-    act.body.kind == people_acts::KIND_PERSON_LET_BACK_IN
-        && signer_act_power_opened_at(
-            s,
-            view,
-            cx,
-            act,
-            &VERB_LET_BACK_IN,
-            &core_grant::Reach::Vault,
-        )
-        .is_open()
+) -> (bool, Option<Id>) {
+    if act.body.kind != people_acts::KIND_PERSON_LET_BACK_IN {
+        return (false, None);
+    }
+    if signer_act_power_opened_at(s, view, cx, act, &VERB_LET_BACK_IN, &Reach::Vault).is_open() {
+        return (true, None);
+    }
+    let Some(let_back) = act.read::<people_acts::LetBackIn>() else {
+        return (false, None);
+    };
+    let digest = OnceTarget::PeopleLetBackIn {
+        person: let_back.person,
+    }
+    .digest();
+    match once_yes::matching_opening_once_yes(
+        once_state,
+        s,
+        view,
+        cx,
+        act,
+        &VERB_LET_BACK_IN,
+        &Reach::Vault,
+        digest,
+    ) {
+        Some(once_id) => (true, Some(once_id)),
+        None => (false, None),
+    }
 }

@@ -944,7 +944,7 @@ pub fn check_core_purposes() -> Result<(), Refusal> {
 /// this list is the core's alone and lives beside the tables, not in them.
 // TRIAL[gate-g2-7]: `Declaration` and `Tables` have no place for kinds of signed act; kept as a register of their own, outside the core's content hash. Pack gives `ACT_INSTALL`, not `ACT_KINDS`; Check-in and Project declare none.
 pub fn act_kinds() -> Result<Register<Name>, Refusal> {
-    let lists: [(&'static str, &[Name]); 8] = [
+    let lists: [(&'static str, &[Name]); 9] = [
         ("secret", core_secret::acts::ACT_KINDS),
         ("vault", core_vault::ACT_KINDS),
         ("people", core_people::ACT_KINDS),
@@ -953,6 +953,7 @@ pub fn act_kinds() -> Result<Register<Name>, Refusal> {
         ("machine", core_machine::ACT_KINDS),
         ("replica", core_replica::notion::ACT_KINDS),
         ("pack", &[core_pack::ACT_INSTALL]),
+        ("checkin", core_checkin::ACT_KINDS),
     ];
     let mut b = RegisterBuilder::new("kind of signed act");
     for (owner, kinds) in lists {
