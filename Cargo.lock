@@ -2198,6 +2198,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "frodo-kem-own"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "rand_core 0.10.1",
+ "sha3 0.11.0",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3271,6 +3283,7 @@ dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
  "frodo-kem",
+ "frodo-kem-own",
  "getrandom 0.4.3",
  "hex",
  "hkdf",

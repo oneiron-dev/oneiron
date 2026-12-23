@@ -1,0 +1,70 @@
+[package]
+name = "frodo-kem-own"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+license = "Apache-2.0 OR MIT"
+description = "In-tree copy of RustCrypto frodo-kem 0.1.0: wipes fin_k and intermediate secret heap buffers, implements Drop on secret types, and multiplies s*A + e row-wise."
+
+[package.metadata.order]
+layer = "leaf"
+
+[workspace]
+
+[features]
+default = []
+efrodo = [
+    "efrodo640aes",
+    "efrodo640shake",
+    "efrodo976aes",
+    "efrodo976shake",
+    "efrodo1344aes",
+    "efrodo1344shake",
+]
+efrodo1344aes = ["dep:aes"]
+efrodo1344shake = []
+efrodo640aes = ["dep:aes"]
+efrodo640shake = []
+efrodo976aes = ["dep:aes"]
+efrodo976shake = []
+frodo = [
+    "frodo640aes",
+    "frodo640shake",
+    "frodo976aes",
+    "frodo976shake",
+    "frodo1344aes",
+    "frodo1344shake",
+]
+frodo1344aes = ["dep:aes"]
+frodo1344shake = []
+frodo640aes = ["dep:aes"]
+frodo640shake = []
+frodo976aes = ["dep:aes"]
+frodo976shake = []
+hazmat = []
+std = []
+
+[lib]
+name = "frodo_kem_own"
+path = "src/lib.rs"
+doctest = false
+
+[dependencies]
+aes = { version = "0.9", optional = true }
+rand_core = { version = "0.10", default-features = false }
+sha3 = { version = "0.11", features = ["zeroize"] }
+subtle = "2.6"
+thiserror = "2.0"
+zeroize = "1"
+
+[lints.rust]
+missing_copy_implementations = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+unreachable_pub = "warn"
+unsafe_code = "deny"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"

@@ -43,13 +43,12 @@ impl AlgorithmId {
     pub const X25519: AlgorithmId = AlgorithmId(0x0301);
     /// ML-KEM-1024 (FIPS 203).
     pub const ML_KEM_1024: AlgorithmId = AlgorithmId(0x0302);
-    /// FrodoKEM-1344 with AES, the standard and not the ephemeral kind. A limit of
-    /// its provider crate (`frodo-kem` 0.1.0): one 32-byte buffer of a decapsulation
-    /// (`fin_k`) is freed without a wipe inside that crate, so a secret of one
-    /// decapsulation may stay in freed memory of the process. Nothing fills this
-    /// row in by default, and no list uses it before the outside review of the
-    /// combine and a policy act of the Owner's own; it is not offered as a default
-    /// before its crate wipes this buffer, or the engine carries a patch that does.
+    /// FrodoKEM-1344 with AES, the standard and not the ephemeral kind, backed by
+    /// the in-tree `frodo-kem-own` copy (derived from `frodo-kem` 0.1.0), which
+    /// wipes `fin_k` and all intermediate secret heap buffers before freeing,
+    /// implements `Drop` on secret types, and multiplies `s * A + e` row-wise.
+    /// Nothing fills this row in by default (`0x0101` stays the default capsule
+    /// list).
     pub const FRODO_KEM_1344_AES: AlgorithmId = AlgorithmId(0x0303);
     /// HQC-5.
     pub const HQC_5: AlgorithmId = AlgorithmId(0x0304);

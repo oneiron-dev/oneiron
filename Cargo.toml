@@ -9,6 +9,7 @@
 [workspace]
 resolver = "3"
 members = ["core/*", "leaves/*", "packs/*", "proofs/*", "hosts/*", "import/*", "workspace-hack"]
+exclude = ["leaves/leaf-crypto/frodo-kem-own"]
 
 [workspace.package]
 version = "0.0.1"

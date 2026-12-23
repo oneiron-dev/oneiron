@@ -147,17 +147,11 @@ fn pattern(len: usize, salt: usize) -> Vec<u8> {
 const FRODO_SECRET_MATRIX: usize = 32 + 16 + 21_504;
 
 /// The promise: the FrodoKEM provider frees no block that still holds the private
-/// key, the part's secret or the drawn message. Its crate's own key and secret
-/// values state a wipe on drop and run none; the provider holds each in a wiping
-/// holder.
-///
-/// And the limit the leaf cannot mend, pinned so that it is seen when it ends: in
-/// the crate's decapsulation one buffer (`fin_k`) is freed unwiped. For an
-/// encapsulation the algorithm rejects it holds `s`, the private key's rejection
-/// value, so exactly one freed block holds `s` then. The day that count is 0, the
-/// pinned crate wipes the buffer, and the row's doc line and the notes change.
-///
-/// The ONLY test that goes red when the private key's wiping holder is gone.
+/// key, the part's secret, the drawn message, or the decapsulation `fin_k` buffer.
+/// Backed by the in-tree `frodo-kem-own` copy, which wipes `fin_k` and all
+/// intermediate secret heap buffers via `Zeroizing` and implements `Drop` on
+/// `DecryptionKey` and `SharedSecret` (eliminating C-17: zero unwiped blocks on
+/// both valid and rejected decapsulation).
 #[test]
 fn the_frodokem_provider_frees_no_key_and_no_secret_unwiped() {
     let frodo: &Algorithm<'_> = algorithm(AlgorithmId::FRODO_KEM_1344_AES).expect("row");
@@ -199,14 +193,14 @@ fn the_frodokem_provider_frees_no_key_and_no_secret_unwiped() {
         assert_eq!((made, left), (Ok(()), 0), "decapsulation");
     }
 
-    // The limit: a rejected encapsulation leaves `s` in one freed block of the crate.
+    // C-17 eliminated: rejected decapsulation wipes `fin_k` before freeing (0 unwiped blocks).
     let mut rejected = sealed.encapsulation.clone();
     rejected[100] ^= 0x01;
     let (made, _, left) = watched(s, || frodo.decapsulate(&private, &rejected).map(drop));
     assert_eq!(made, Ok(()));
     assert_eq!(
-        left, 1,
-        "the crate's one unwiped buffer (see this test's doc)"
+        left, 0,
+        "in-tree FrodoKEM wipes fin_k before freeing on rejected decapsulation"
     );
 }
 
@@ -220,6 +214,93 @@ fn an_mldsa87_key_one_byte_off_allocates_nothing() {
             leaf_crypto::VerifyingKey::from_bytes(SuiteId::SIG_MLDSA87_V1, &bytes).is_err()
         });
         assert!(read, "a key of {len} bytes is refused");
-        assert_eq!(allocated, 0, "a key of {len} bytes made the reader allocate");
+        assert_eq!(
+            allocated, 0,
+            "a key of {len} bytes made the reader allocate"
+        );
     }
+}
+
+/// Deterministic CSPRNG over a fixed byte slice for direct `frodo-kem-own` drop proof.
+struct SliceRng<'a>(&'a [u8]);
+
+impl rand_core::TryRng for SliceRng<'_> {
+    type Error = core::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut bytes = [0u8; 4];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u32::from_le_bytes(bytes))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut bytes = [0u8; 8];
+        self.try_fill_bytes(&mut bytes)?;
+        Ok(u64::from_le_bytes(bytes))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        let (head, tail) = self.0.split_at(dst.len());
+        dst.copy_from_slice(head);
+        self.0 = tail;
+        Ok(())
+    }
+}
+
+impl rand_core::TryCryptoRng for SliceRng<'_> {}
+
+/// Proof (C-18): `frodo-kem-own`'s `DecryptionKey` and `SharedSecret` wipe their
+/// own heap buffers on `Drop` even without an external `Zeroizing` holder.
+#[test]
+fn frodokem_own_copy_types_wipe_on_drop() {
+    let alg = frodo_kem_own::Algorithm::FrodoKem1344Aes;
+    let (key_draw, draw) = (pattern(112, 11), pattern(96, 13));
+    let (pk, sk) = alg.generate_keypair(&mut SliceRng(&key_draw));
+    let private = sk.value().to_vec();
+    let (s, matrix) = (&private[..32], &private[FRODO_SECRET_MATRIX..][..32]);
+    let (ct, ss) = alg
+        .encapsulate(&pk, &draw[..32], &draw[32..])
+        .expect("encapsulate");
+    let secret = ss.value().to_vec();
+    let mut bad_bytes = ct.value().to_vec();
+    bad_bytes[100] ^= 0x01;
+    let bad_ct = alg.ciphertext_from_bytes(&bad_bytes).expect("bad ct");
+
+    for sought in [s, matrix] {
+        let (_, _, left) = watched(sought, || {
+            let (_pk, sk) = alg.generate_keypair(&mut SliceRng(&key_draw));
+            drop(sk);
+        });
+        assert_eq!(left, 0, "DecryptionKey Drop wipes secret bytes");
+    }
+
+    let (_, _, left) = watched(&secret, || {
+        let (_ct, ss) = alg
+            .encapsulate(&pk, &draw[..32], &draw[32..])
+            .expect("encapsulate");
+        drop(ss);
+    });
+    assert_eq!(left, 0, "SharedSecret Drop wipes encapsulated secret");
+
+    for sought in [s, &secret[..]] {
+        let (_, _, left) = watched(sought, || {
+            let (ss, mut mu) = alg.decapsulate(&sk, &ct).expect("decapsulate");
+            drop(ss);
+            zeroize::Zeroize::zeroize(&mut mu);
+        });
+        assert_eq!(
+            left, 0,
+            "valid decapsulation wipes SharedSecret and buffers"
+        );
+    }
+
+    let (_, _, left) = watched(s, || {
+        let (ss, mut mu) = alg.decapsulate(&sk, &bad_ct).expect("reject");
+        drop(ss);
+        zeroize::Zeroize::zeroize(&mut mu);
+    });
+    assert_eq!(
+        left, 0,
+        "rejected decapsulation wipes fin_k and SharedSecret"
+    );
 }
