@@ -1968,4 +1968,584 @@ mod tests {
             Some("AllowedOrdinary")
         );
     }
+
+    fn replay_acts(tables: &Arc<Tables>, acts: &[SignedAct]) -> (Store, Folded) {
+        let (store, mut write) = Store::open_in_memory();
+        let def_batch = core_setting::first_commit(&tables.keys);
+        write
+            .apply(Change::from_batch(def_batch, &stamp()))
+            .expect("defaults apply");
+        let mut folded = Folded::empty();
+        for act in acts {
+            let read = ReadState {
+                snapshot: store.snapshot(),
+                folded: folded.clone(),
+                tables: tables.clone(),
+                verbs: Arc::new(VerbTable::default()),
+                copy: CopyState {
+                    storage: tid("copy"),
+                    joined: true,
+                },
+                machine: tid("copy"),
+                times: Times {
+                    recording: Moment(100),
+                    authority: Moment(100),
+                },
+            };
+            let step = fold_one(&read, act).expect("fold");
+            let next = step.next;
+            let done = write
+                .apply(Change::from_batch(step.batch, &stamp()))
+                .expect("apply");
+            folded = next;
+            folded.store_seq = done.seq;
+        }
+        (store, folded)
+    }
+
+    fn read_of(store: &Store, folded: &Folded, tables: &Arc<Tables>) -> ReadState {
+        ReadState {
+            snapshot: store.snapshot(),
+            folded: folded.clone(),
+            tables: tables.clone(),
+            verbs: Arc::new(VerbTable::default()),
+            copy: CopyState {
+                storage: tid("copy"),
+                joined: true,
+            },
+            machine: tid("copy"),
+            times: Times {
+                recording: Moment(100),
+                authority: Moment(100),
+            },
+        }
+    }
+
+    #[test]
+    fn concurrent_grant_lapse_and_pre_expiry_role_power_change_count_in_all_act_id_orders() {
+        let power = Name::new("machine.power.set_name");
+
+        for lapse_assign in [true, false] {
+            let mut b = Bench::new(&[]);
+            let (deputy, deputy_key) = b.admit_person("deputy");
+            let (alice, alice_key) = b.admit_person("alice");
+
+            let mach_key = b.ks.generate();
+            let mach_pub = b.ks.public(&mach_key).unwrap();
+            let mach_id = core_machine::MachineId::of_key(&mach_pub);
+            let mach_draft = core_machine::pairing::first_machine_draft(
+                &b.ks,
+                &mach_key,
+                b.vault,
+                b.owner,
+                core_machine::MachineClass::Yours,
+            )
+            .unwrap();
+            let mach_act = b.sign(
+                &b.owner_key.clone(),
+                mach_draft.kind,
+                mach_draft.payload,
+                b.heads(),
+                52,
+            );
+            assert_eq!(b.take(&mach_act), FoldOutcome::Counted);
+
+            let assign_kind = if lapse_assign {
+                GrantKind::OrdinaryEnding {
+                    end: core_decls::grant::EndChoice::At(Moment(100)),
+                }
+            } else {
+                GrantKind::Ordinary
+            };
+            let power_kind = if lapse_assign {
+                GrantKind::Ordinary
+            } else {
+                GrantKind::OrdinaryEnding {
+                    end: core_decls::grant::EndChoice::At(Moment(100)),
+                }
+            };
+            let give_assign = b.sign(
+                &b.owner_key.clone(),
+                grant_kinds::GIVE,
+                grant_payload(&Give::new(
+                    Holder::person(deputy),
+                    None,
+                    [powers::ASSIGN_ROLE].into(),
+                    Reach::Vault,
+                    assign_kind,
+                )),
+                b.heads(),
+                55,
+            );
+            assert_eq!(b.take(&give_assign), FoldOutcome::Counted);
+            let assign_grant = GrantId::of(&[&give_assign.id().0.to_stored()]);
+
+            let give_power = b.sign(
+                &b.owner_key.clone(),
+                grant_kinds::GIVE,
+                grant_payload(&Give::new(
+                    Holder::person(deputy),
+                    None,
+                    [power.clone()].into(),
+                    Reach::Vault,
+                    power_kind,
+                )),
+                b.heads(),
+                56,
+            );
+            assert_eq!(b.take(&give_power), FoldOutcome::Counted);
+            let power_grant = GrantId::of(&[&give_power.id().0.to_stored()]);
+
+            let give_alice = b.sign(
+                &b.owner_key.clone(),
+                grant_kinds::GIVE,
+                grant_payload(&Give::new(
+                    Holder::person(alice),
+                    Some(roles::MEMBER),
+                    BTreeSet::new(),
+                    Reach::Vault,
+                    GrantKind::Ordinary,
+                )),
+                b.heads(),
+                57,
+            );
+            assert_eq!(b.take(&give_alice), FoldOutcome::Counted);
+
+            let snap = b.store.snapshot();
+            let base_acts: Vec<SignedAct> = b
+                .folded
+                .order()
+                .iter()
+                .map(|id| log::act(&snap, id).expect("base act"))
+                .collect();
+            let fork_heads = b.heads();
+            let base_seq = b.seq.clone();
+            let lapsed_grant = if lapse_assign {
+                assign_grant
+            } else {
+                power_grant
+            };
+
+            // Collect one valid triple for each of the 3 topological Vault fold orders:
+            //   0: [rpc, alice_rename, lapse] (`alice_rename` judged BEFORE `lapse` folds!)
+            //   1: [rpc, lapse, alice_rename]
+            //   2: [lapse, rpc, alice_rename]
+            let mut cases: [Option<(SignedAct, SignedAct, SignedAct)>; 3] = [None, None, None];
+            for n in 0u64..512 {
+                if cases.iter().all(Option::is_some) {
+                    break;
+                }
+                b.seq = base_seq.clone();
+                let rpc = b.sign(
+                    &deputy_key,
+                    grant_kinds::ROLE_POWER_CHANGE,
+                    grant_payload(
+                        &RolePowerChange::give(roles::MEMBER, power.clone(), Reach::Vault, vec![])
+                            .unwrap(),
+                    ),
+                    fork_heads.clone(),
+                    60 + (n % 20),
+                );
+                let alice_rename = b.sign(
+                    &alice_key,
+                    core_machine::acts::KIND_NAME_SET,
+                    postcard::to_allocvec(&core_machine::acts::NameSet {
+                        machine: mach_id,
+                        name: core_machine::DisplayName::try_from("PreExpiry".to_string()).unwrap(),
+                    })
+                    .unwrap(),
+                    vec![rpc.id()],
+                    80 + (n % 19),
+                );
+                let lapse = b.sign(
+                    &b.owner_key.clone(),
+                    grant_kinds::LAPSE,
+                    grant_payload(&core_grant::fold::Lapse {
+                        grant: lapsed_grant,
+                    }),
+                    fork_heads.clone(),
+                    100 + n,
+                );
+                let slot = if lapse.id() < rpc.id() {
+                    2
+                } else if alice_rename.id() < lapse.id() {
+                    0
+                } else {
+                    1
+                };
+                if cases[slot].is_none() {
+                    cases[slot] = Some((rpc, alice_rename, lapse));
+                }
+            }
+            assert!(
+                cases.iter().all(Option::is_some),
+                "expected all 3 topological ActId orders of (rpc, alice_rename, lapse)"
+            );
+
+            for (slot, case) in cases.into_iter().enumerate() {
+                let (rpc, alice_rename, lapse) = case.unwrap();
+                let arrivals = [
+                    vec![rpc.clone(), alice_rename.clone(), lapse.clone()],
+                    vec![lapse.clone(), rpc.clone(), alice_rename.clone()],
+                ];
+                let mut grants = Vec::new();
+                for tail in arrivals {
+                    let mut all = base_acts.clone();
+                    all.extend(tail);
+                    let (store, folded) = replay_acts(&b.tables, &all);
+                    let pos = |id: ActId| folded.order().iter().position(|a| *a == id).unwrap();
+                    match slot {
+                        0 => assert!(
+                            pos(rpc.id()) < pos(alice_rename.id())
+                                && pos(alice_rename.id()) < pos(lapse.id())
+                        ),
+                        1 => assert!(
+                            pos(rpc.id()) < pos(lapse.id())
+                                && pos(lapse.id()) < pos(alice_rename.id())
+                        ),
+                        2 => assert!(
+                            pos(lapse.id()) < pos(rpc.id())
+                                && pos(rpc.id()) < pos(alice_rename.id())
+                        ),
+                        _ => unreachable!(),
+                    }
+                    let s = store.snapshot();
+                    assert_eq!(
+                        log::verdict(&s, &lapse.id()),
+                        Some(core_vault::log::Verdict::Proved),
+                        "slot={slot} lapse_assign={lapse_assign}"
+                    );
+                    assert_eq!(
+                        log::verdict(&s, &rpc.id()),
+                        Some(core_vault::log::Verdict::Counted),
+                        "slot={slot} lapse_assign={lapse_assign}"
+                    );
+                    assert_eq!(
+                        log::verdict(&s, &alice_rename.id()),
+                        Some(core_vault::log::Verdict::Counted),
+                        "descendant act must count in every ActId order (slot={slot}, lapse_assign={lapse_assign})"
+                    );
+                    assert_eq!(folded.machine.display_name(&mach_id), Some("PreExpiry"));
+                    assert!(!folded.grant.is_role_power_change_voided(&rpc.id()));
+                    assert_eq!(
+                        folded.grant.end_of(&lapsed_grant).map(|e| e.cause),
+                        Some(core_grant::EndCause::RanOut)
+                    );
+                    let read = read_of(&store, &folded, &b.tables);
+                    let refolded =
+                        Folded::from_log(&read.snapshot, &FoldContext::of(&read)).unwrap();
+                    assert_eq!(refolded.grant, folded.grant);
+                    grants.push(folded.grant);
+                }
+                assert_eq!(grants[0], grants[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn concurrent_mutual_owner_take_backs_and_role_power_change_match_in_all_act_id_orders() {
+        let power = Name::new("machine.power.set_name");
+        let mut b = Bench::new(&[]);
+        let owner1 = b.owner;
+        let owner1_grant = b.folded.grant.standing_of(&Holder::person(owner1))[0].id;
+
+        // Enrol a second owner-grade device key for `owner1` so `tb1` and `rpc` can be signed
+        // concurrently on two devices without sequence conflicts.
+        let owner1_dev2 = b.ks.generate();
+        let owner1_dev2_pub = b.ks.public(&owner1_dev2).unwrap();
+        let dev2_poss =
+            b.ks.sign(
+                &owner1_dev2,
+                PURPOSE_KEY_POSSESSION,
+                &possession_message(Some(b.vault), owner1, owner1_dev2_pub, KeyClass::Device),
+            )
+            .unwrap();
+        let enrol_dev2 = b.sign(
+            &b.owner_key.clone(),
+            KIND_KEY_ENROLLED,
+            postcard::to_allocvec(&KeyEnrolment {
+                person: owner1,
+                key: owner1_dev2_pub,
+                class: KeyClass::Device,
+                possession: Some(dev2_poss),
+            })
+            .unwrap(),
+            b.heads(),
+            48,
+        );
+        assert_eq!(b.take(&enrol_dev2), FoldOutcome::Counted);
+
+        // Admit `owner2`, give them the Owner role, and bind an owner-grade key through their kit.
+        let (owner2, owner2_first) = b.admit_person("owner2");
+        let give_owner2 = b.sign(
+            &b.owner_key.clone(),
+            grant_kinds::GIVE,
+            grant_payload(&Give::new(
+                Holder::person(owner2),
+                Some(roles::OWNER),
+                BTreeSet::new(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            b.heads(),
+            52,
+        );
+        assert_eq!(b.take(&give_owner2), FoldOutcome::Counted);
+        let owner2_grant = GrantId::of(&[&give_owner2.id().0.to_stored()]);
+
+        let o2_root = b.ks.generate();
+        let o2_root_pub = b.ks.public(&o2_root).unwrap();
+        let o2_kit = b.ks.generate();
+        let o2_kit_pub = b.ks.public(&o2_kit).unwrap();
+        let root_poss =
+            b.ks.sign(
+                &o2_root,
+                PURPOSE_KEY_POSSESSION,
+                &possession_message(Some(b.vault), owner2, o2_root_pub, KeyClass::RecoveryRoot),
+            )
+            .unwrap();
+        let set_o2_root = b.sign(
+            &owner2_first,
+            core_people::acts::KIND_RECOVERY_ROOT_SET,
+            postcard::to_allocvec(&core_people::acts::RecoveryRootSet {
+                person: owner2,
+                root: o2_root_pub,
+                possession: Some(root_poss),
+                anchor: o2_kit_pub,
+            })
+            .unwrap(),
+            b.heads(),
+            53,
+        );
+        assert_eq!(b.take(&set_o2_root), FoldOutcome::Counted);
+
+        let owner2_key = b.ks.generate();
+        let owner2_pub = b.ks.public(&owner2_key).unwrap();
+        let o2_poss =
+            b.ks.sign(
+                &owner2_key,
+                PURPOSE_KEY_POSSESSION,
+                &possession_message(Some(b.vault), owner2, owner2_pub, KeyClass::Device),
+            )
+            .unwrap();
+        let o2_enrol_payload = postcard::to_allocvec(&KeyEnrolment {
+            person: owner2,
+            key: owner2_pub,
+            class: KeyClass::Device,
+            possession: Some(o2_poss),
+        })
+        .unwrap();
+        let mut o2_heads = b.heads();
+        o2_heads.sort();
+        let o2_root_seq = b.seq.entry(o2_root_pub).or_insert(0);
+        *o2_root_seq += 1;
+        let mut o2_body = ActBody {
+            vault: Some(b.vault),
+            kind: KIND_KEY_ENROLLED,
+            payload: o2_enrol_payload,
+            signer: o2_root_pub,
+            seq: *o2_root_seq,
+            parents: o2_heads,
+            at: Moment(54),
+            actor: None,
+        };
+        let o2_kit_sig =
+            b.ks.sign(
+                &o2_kit,
+                core_people::acts::PURPOSE_KIT_SECOND,
+                &core_people::acts::kit_message(&o2_body, &o2_body.payload),
+            )
+            .unwrap();
+        core_people::acts::kit_add_second(&mut o2_body, &o2_kit_sig);
+        let enrol_o2_owner = SignedAct::sign(o2_body, &b.ks, &o2_root).unwrap();
+        assert_eq!(b.take(&enrol_o2_owner), FoldOutcome::Counted);
+        assert!(
+            b.folded
+                .people
+                .key_record(&owner2_pub)
+                .is_some_and(|r| r.owner_grade),
+            "owner2 key must be owner-grade to sign Owner Grant take-back"
+        );
+
+        let (alice, alice_key) = b.admit_person("alice");
+        let give_alice = b.sign(
+            &b.owner_key.clone(),
+            grant_kinds::GIVE,
+            grant_payload(&Give::new(
+                Holder::person(alice),
+                Some(roles::MEMBER),
+                BTreeSet::new(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            b.heads(),
+            55,
+        );
+        assert_eq!(b.take(&give_alice), FoldOutcome::Counted);
+
+        let mach_key = b.ks.generate();
+        let mach_pub = b.ks.public(&mach_key).unwrap();
+        let mach_id = core_machine::MachineId::of_key(&mach_pub);
+        let mach_draft = core_machine::pairing::first_machine_draft(
+            &b.ks,
+            &mach_key,
+            b.vault,
+            b.owner,
+            core_machine::MachineClass::Yours,
+        )
+        .unwrap();
+        let mach_act = b.sign(
+            &b.owner_key.clone(),
+            mach_draft.kind,
+            mach_draft.payload,
+            b.heads(),
+            56,
+        );
+        assert_eq!(b.take(&mach_act), FoldOutcome::Counted);
+
+        let snap = b.store.snapshot();
+        let base_acts: Vec<SignedAct> = b
+            .folded
+            .order()
+            .iter()
+            .map(|id| log::act(&snap, id).expect("base act"))
+            .collect();
+        let fork_heads = b.heads();
+        let base_seq = b.seq.clone();
+
+        // Collect all 6 `ActId` permutations of `(tb1, tb2, rpc)`:
+        //   0: tb1 < tb2 < rpc     3: tb2 < tb1 < rpc
+        //   1: tb1 < rpc < tb2     4: tb2 < rpc < tb1
+        //   2: rpc < tb1 < tb2     5: rpc < tb2 < tb1
+        let mut perms: [Option<(SignedAct, SignedAct, SignedAct, SignedAct)>; 6] =
+            [None, None, None, None, None, None];
+        for n in 0u64..1024 {
+            if perms.iter().all(Option::is_some) {
+                break;
+            }
+            b.seq = base_seq.clone();
+            let tb1 = b.sign(
+                &b.owner_key.clone(),
+                grant_kinds::TAKE_BACK,
+                grant_payload(&core_grant::fold::TakeBack {
+                    grant: owner2_grant,
+                }),
+                fork_heads.clone(),
+                60 + n,
+            );
+            let tb2 = b.sign(
+                &owner2_key,
+                grant_kinds::TAKE_BACK,
+                grant_payload(&core_grant::fold::TakeBack {
+                    grant: owner1_grant,
+                }),
+                fork_heads.clone(),
+                60 + n,
+            );
+            let rpc = b.sign(
+                &owner1_dev2,
+                grant_kinds::ROLE_POWER_CHANGE,
+                grant_payload(
+                    &RolePowerChange::give(roles::MEMBER, power.clone(), Reach::Vault, vec![])
+                        .unwrap(),
+                ),
+                fork_heads.clone(),
+                60 + n,
+            );
+            let alice_rename = b.sign(
+                &alice_key,
+                core_machine::acts::KIND_NAME_SET,
+                postcard::to_allocvec(&core_machine::acts::NameSet {
+                    machine: mach_id,
+                    name: core_machine::DisplayName::try_from("SurvivingOwner".to_string())
+                        .unwrap(),
+                })
+                .unwrap(),
+                vec![rpc.id()],
+                65 + n,
+            );
+            let (a, c, r) = (tb1.id(), tb2.id(), rpc.id());
+            let slot = if a < c && c < r {
+                0
+            } else if a < r && r < c {
+                1
+            } else if r < a && a < c {
+                2
+            } else if c < a && a < r {
+                3
+            } else if c < r && r < a {
+                4
+            } else {
+                5
+            };
+            if perms[slot].is_none() {
+                perms[slot] = Some((tb1, tb2, rpc, alice_rename));
+            }
+        }
+        assert!(
+            perms.iter().all(Option::is_some),
+            "expected all 6 ActId permutations of (tb1, tb2, rpc)"
+        );
+
+        for (slot, perm) in perms.into_iter().enumerate() {
+            let (tb1, tb2, rpc, alice_rename) = perm.unwrap();
+            let arrivals = [
+                vec![tb2.clone(), rpc.clone(), alice_rename.clone(), tb1.clone()],
+                vec![rpc.clone(), alice_rename.clone(), tb2.clone(), tb1.clone()],
+                vec![tb1.clone(), tb2.clone(), rpc.clone(), alice_rename.clone()],
+            ];
+            let mut grants = Vec::new();
+            for (arr_idx, tail) in arrivals.into_iter().enumerate() {
+                let mut all = base_acts.clone();
+                all.extend(tail);
+                let (store, folded) = replay_acts(&b.tables, &all);
+                let s = store.snapshot();
+                assert_eq!(
+                    folded.owners(),
+                    &[owner1],
+                    "root holder owner1 must survive (slot={slot}, arr={arr_idx})"
+                );
+                assert_eq!(
+                    log::verdict(&s, &tb1.id()),
+                    Some(core_vault::log::Verdict::Proved),
+                    "winning tb1 must be Proved (slot={slot}, arr={arr_idx})"
+                );
+                assert_eq!(
+                    log::verdict(&s, &tb2.id()),
+                    Some(core_vault::log::Verdict::CountsForNothing(
+                        core_grant::words::LAST_OWNER
+                    )),
+                    "undone tb2 must count for nothing with LAST_OWNER (slot={slot}, arr={arr_idx})"
+                );
+                assert_eq!(
+                    log::verdict(&s, &rpc.id()),
+                    Some(core_vault::log::Verdict::Counted),
+                    "rpc under surviving owner1 must count (slot={slot}, arr={arr_idx})"
+                );
+                assert_eq!(
+                    log::verdict(&s, &alice_rename.id()),
+                    Some(core_vault::log::Verdict::Counted),
+                    "descendant act relying on rpc must count (slot={slot}, arr={arr_idx})"
+                );
+                assert!(
+                    !folded.grant.is_role_power_change_voided(&rpc.id()),
+                    "rpc must not remain voided after tb2 is undone (slot={slot}, arr={arr_idx})"
+                );
+                let rows = folded.grant.role_power_rows();
+                assert_eq!(rows.len(), 1);
+                assert!(rows[0].member);
+                assert_eq!(rows[0].act, Some(rpc.id()));
+                assert_eq!(
+                    folded.machine.display_name(&mach_id),
+                    Some("SurvivingOwner")
+                );
+                let read = read_of(&store, &folded, &b.tables);
+                let refolded = Folded::from_log(&read.snapshot, &FoldContext::of(&read)).unwrap();
+                assert_eq!(refolded.grant, folded.grant);
+                grants.push(folded.grant);
+            }
+            assert_eq!(grants[0], grants[1]);
+            assert_eq!(grants[0], grants[2]);
+        }
+    }
 }

@@ -2004,6 +2004,12 @@ fn keep_an_owner(part: &mut GrantPart, people: &PeoplePart, target: GrantId, d: 
 }
 
 impl GrantPart {
+    /// True when `act` currently stands as an active take-back in this part (not undone by the
+    /// owner's ruling).
+    pub fn has_take_back(&self, act: &ActId) -> bool {
+        self.take_backs.values().any(|ends| ends.iter().any(|(a, _)| a == act))
+    }
+
     /// Takes the end made by `act` off every entry and off the take-backs held: the act counts for
     /// nothing. An entry left with no end stands again, as it does in the order where the act was
     /// refused when met.
@@ -2021,6 +2027,14 @@ impl GrantPart {
             ends.retain(|(a, _)| *a != act);
         }
         self.take_backs.retain(|_, ends| !ends.is_empty());
+        for hist in self.role_powers.values_mut() {
+            for rec in hist.entries.values_mut() {
+                rec.voided_by.remove(&act);
+            }
+            if let Some(rec) = &mut hist.linear {
+                rec.voided_by.remove(&act);
+            }
+        }
     }
 }
 

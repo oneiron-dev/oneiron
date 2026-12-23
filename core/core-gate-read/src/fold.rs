@@ -615,6 +615,8 @@ fn fold_acts(
         let mut rest = Vec::with_capacity(order.len() - trunk);
         // Every end of a machine's that Machine's rule for one moment made count for nothing at some act of this pass.
         let mut was_lost: BTreeSet<ActId> = BTreeSet::new();
+        // Every Grant take-back landed in this pass so far, to catch earlier ends undone by Grant's `keep_an_owner`.
+        let mut landed_grant_take_backs: Vec<ActId> = Vec::new();
         for id in &order[trunk..] {
             if let (Some(Proof { took: Ok(t), .. }), false) = (proofs.get(id), no_owner_left.contains(id)) {
                 f.hold_end(*id, t.clone());
@@ -637,6 +639,20 @@ fn fold_acts(
                     if (owned && f.owners().is_empty()) || landed.as_ref().is_err_and(|r| r.word == core_grant::words::LAST_OWNER) {
                         no_owner_left.insert(*id);
                         continue 'pass;
+                    }
+                    if landed.is_ok() && matches!(took, Took::Grant(core_grant::Ends::Grant(_))) {
+                        let undone: Vec<ActId> = landed_grant_take_backs
+                            .iter()
+                            .copied()
+                            .filter(|prev| !f.grant.has_take_back(prev))
+                            .collect();
+                        if !undone.is_empty() {
+                            no_owner_left.extend(undone);
+                            continue 'pass;
+                        }
+                        if f.grant.has_take_back(id) {
+                            landed_grant_take_backs.push(*id);
+                        }
                     }
                     match landed {
                         Ok(()) => (Verdict::Proved, true),

@@ -459,13 +459,6 @@ impl RolePowerHistory {
             let Ends::Grant(ended) = &end.ends else {
                 continue;
             };
-            if part
-                .grants
-                .get(ended)
-                .is_some_and(|e| e.ends.get(&end.act) == Some(&crate::ends::EndCause::RanOut))
-            {
-                continue;
-            }
             if *on_id == end.act
                 || act.ancestry.is_ancestor(on_id, &end.act)
                 || act.ancestry.is_ancestor(&end.act, on_id)
@@ -3851,6 +3844,432 @@ mod tests {
             assert!(
                 !live_j.is_allowed(),
                 "alice must not gain act power from voided non-Owner RolePowerChange (take_assign={take_assign})"
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_grant_lapse_does_not_void_pre_expiry_role_power_change_in_either_order() {
+        let desc = set_name_desc();
+        let power = desc.branch_power().clone();
+
+        for lapse_assign in [true, false] {
+            let mut env = Env::new(&["owner", "deputy", "alice"], &[]);
+            let assign_kind = if lapse_assign {
+                GrantKind::OrdinaryEnding {
+                    end: EndChoice::At(Moment(100)),
+                }
+            } else {
+                GrantKind::Ordinary
+            };
+            let power_kind = if lapse_assign {
+                GrantKind::Ordinary
+            } else {
+                GrantKind::OrdinaryEnding {
+                    end: EndChoice::At(Moment(100)),
+                }
+            };
+            let give_assign = env.sign_tip(
+                "owner",
+                act_kinds::GIVE,
+                payload(&Give::new(
+                    env.holder("deputy"),
+                    None,
+                    [powers::ASSIGN_ROLE].into(),
+                    Reach::Vault,
+                    assign_kind,
+                )),
+                20,
+            );
+            env.fold_with_parents(&give_assign, &ParentChain::default())
+                .unwrap();
+            let assign_grant = GrantId::of(&[&give_assign.id().0.to_stored()]);
+
+            let give_power = env.sign_tip(
+                "owner",
+                act_kinds::GIVE,
+                payload(&Give::new(
+                    env.holder("deputy"),
+                    None,
+                    [power.clone()].into(),
+                    Reach::Vault,
+                    power_kind,
+                )),
+                21,
+            );
+            env.fold_with_parents(&give_power, &ParentChain::default())
+                .unwrap();
+            let power_grant = GrantId::of(&[&give_power.id().0.to_stored()]);
+
+            let give_alice = env.sign_tip(
+                "owner",
+                act_kinds::GIVE,
+                payload(&Give::new(
+                    env.holder("alice"),
+                    Some(roles::MEMBER),
+                    BTreeSet::new(),
+                    Reach::Vault,
+                    GrantKind::Ordinary,
+                )),
+                22,
+            );
+            env.fold_with_parents(&give_alice, &ParentChain::default())
+                .unwrap();
+
+            let base_parents: Vec<ActId> = env.history.iter().copied().collect();
+            let base_known = env.history.clone();
+
+            let lapsed_grant = if lapse_assign {
+                assign_grant
+            } else {
+                power_grant
+            };
+            let lapse = env.sign(
+                "owner",
+                act_kinds::LAPSE,
+                payload(&crate::fold::Lapse {
+                    grant: lapsed_grant,
+                }),
+                base_parents.clone(),
+                100,
+            );
+            let rpc = env.sign(
+                "deputy",
+                act_kinds::ROLE_POWER_CHANGE,
+                payload(
+                    &RolePowerChange::give(roles::MEMBER, power.clone(), Reach::Vault, vec![])
+                        .unwrap(),
+                ),
+                base_parents,
+                60,
+            );
+            let alice_after_rpc = env.sign(
+                "alice",
+                Name::new("machine.name_set"),
+                vec![],
+                vec![rpc.id()],
+                65,
+            );
+
+            let lapse_end = crate::ends::ends_of(&lapse.body.kind, &lapse.body.payload)
+                .expect("lapse produces a proved end");
+            assert_eq!(lapse_end, Ends::GrantLapse(lapsed_grant));
+            assert_eq!(lapse_end.standing(), crate::rule::standing::GRANT);
+
+            let mut anc = env.ancestry.clone();
+            anc.add(&lapse);
+            anc.add(&rpc);
+            anc.add(&alice_after_rpc);
+            let proved = vec![crate::ends::ProvedEnd {
+                act: lapse.id(),
+                ends: lapse_end,
+            }];
+            let at = ActAt {
+                act: alice_after_rpc.id(),
+                parents: &alice_after_rpc.body.parents,
+                ancestry: &anc,
+                ends: &proved,
+            };
+            let rt = RoleTable::read(&env.table);
+            let cell = RolePowerCell::new(roles::MEMBER, power.clone(), Reach::Vault).unwrap();
+
+            // Order A (`alice_after_rpc` judged BEFORE `lapse` is folded into `part.grants`):
+            let mut p_before = env.part.clone();
+            fold_act(
+                &mut p_before,
+                &rpc,
+                &env.people,
+                &env.table,
+                &ParentChain::default(),
+                &base_known,
+            )
+            .unwrap();
+            assert!(
+                !stands_for(&p_before, &lapsed_grant, &at),
+                "unfolded GrantLapse must still end the lapsed Grant itself in stands_for"
+            );
+            assert!(matches!(
+                p_before
+                    .role_power_state(
+                        &roles::MEMBER,
+                        &power,
+                        &Reach::Vault,
+                        &ParentChain::default(),
+                        rt.as_ref(),
+                        &BTreeSet::new(),
+                        Some(&at),
+                    )
+                    .unwrap(),
+                Some(RoleCellEffective::On {
+                    role_change_act: Some(act),
+                    ..
+                }) if act == rpc.id()
+            ));
+            assert_eq!(p_before.role_power_heads(&cell, Some(&at)), vec![rpc.id()]);
+            let j_before = judge_act_power(
+                &p_before,
+                &env.people,
+                rt.as_ref(),
+                &ActPowerQuery {
+                    descriptor: &desc,
+                    holder: env.holder("alice"),
+                    reach: &Reach::Vault,
+                    chain: &ParentChain::default(),
+                    route: ActPowerRoute::Historical {
+                        direct_owner_eligible: false,
+                        signer_excluded: false,
+                    },
+                    context: ActPowerContext::Historical {
+                        act_moment: Moment(65),
+                        act: &at,
+                    },
+                    role_presets: None,
+                },
+                false,
+                None,
+            );
+            assert!(
+                j_before.is_allowed(),
+                "unfolded proved grant.act.lapse must NOT void pre-expiry RolePowerChange (lapse_assign={lapse_assign})"
+            );
+            fold_act(
+                &mut p_before,
+                &lapse,
+                &env.people,
+                &env.table,
+                &ParentChain::default(),
+                &base_known,
+            )
+            .unwrap();
+
+            // Order B (`lapse` folded BEFORE `rpc` and `alice_after_rpc`):
+            let mut p_after = env.part.clone();
+            fold_act(
+                &mut p_after,
+                &lapse,
+                &env.people,
+                &env.table,
+                &ParentChain::default(),
+                &base_known,
+            )
+            .unwrap();
+            fold_act(
+                &mut p_after,
+                &rpc,
+                &env.people,
+                &env.table,
+                &ParentChain::default(),
+                &base_known,
+            )
+            .unwrap();
+            assert!(
+                !stands_for(&p_after, &lapsed_grant, &at),
+                "folded GrantLapse must end the lapsed Grant itself in stands_for"
+            );
+            let j_after = judge_act_power(
+                &p_after,
+                &env.people,
+                rt.as_ref(),
+                &ActPowerQuery {
+                    descriptor: &desc,
+                    holder: env.holder("alice"),
+                    reach: &Reach::Vault,
+                    chain: &ParentChain::default(),
+                    route: ActPowerRoute::Historical {
+                        direct_owner_eligible: false,
+                        signer_excluded: false,
+                    },
+                    context: ActPowerContext::Historical {
+                        act_moment: Moment(65),
+                        act: &at,
+                    },
+                    role_presets: None,
+                },
+                false,
+                None,
+            );
+            assert!(
+                j_after.is_allowed(),
+                "folded grant.act.lapse must keep pre-expiry RolePowerChange active (lapse_assign={lapse_assign})"
+            );
+            assert_eq!(j_before, j_after);
+            assert_eq!(p_before, p_after);
+            assert!(!p_after.is_role_power_change_voided(&rpc.id()));
+            assert_eq!(
+                p_after.end_of(&lapsed_grant).map(|e| e.cause),
+                Some(crate::ends::EndCause::RanOut)
+            );
+        }
+    }
+
+    #[test]
+    fn undone_mutual_owner_take_back_clears_role_power_voided_by_in_all_orders() {
+        let mut env = Env::new(&["owner1", "owner2", "alice"], &[]);
+        let desc = set_name_desc();
+        let power = desc.branch_power().clone();
+        let owner1 = env.person("owner1");
+        let owner1_grant = env.part.standing_of(&env.holder("owner1"))[0].id;
+
+        let give_owner2 = env.sign_tip(
+            "owner1",
+            act_kinds::GIVE,
+            payload(&Give::new(
+                env.holder("owner2"),
+                Some(roles::OWNER),
+                BTreeSet::new(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            20,
+        );
+        env.fold_with_parents(&give_owner2, &ParentChain::default())
+            .unwrap();
+        let owner2_grant = GrantId::of(&[&give_owner2.id().0.to_stored()]);
+
+        let give_alice = env.sign_tip(
+            "owner1",
+            act_kinds::GIVE,
+            payload(&Give::new(
+                env.holder("alice"),
+                Some(roles::MEMBER),
+                BTreeSet::new(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            21,
+        );
+        env.fold_with_parents(&give_alice, &ParentChain::default())
+            .unwrap();
+
+        let base_parents: Vec<ActId> = env.history.iter().copied().collect();
+        let base_known = env.history.clone();
+
+        // `tb1` removes owner2 (does not touch root holder owner1 -> wins under `keep_an_owner`).
+        let tb1 = env.sign(
+            "owner1",
+            act_kinds::TAKE_BACK,
+            payload(&TakeBack {
+                grant: owner2_grant,
+            }),
+            base_parents.clone(),
+            30,
+        );
+        // `tb2` removes owner1 (root holder -> loses / undone by `keep_an_owner`).
+        let tb2 = env.sign(
+            "owner2",
+            act_kinds::TAKE_BACK,
+            payload(&TakeBack {
+                grant: owner1_grant,
+            }),
+            base_parents.clone(),
+            30,
+        );
+        // Concurrent `RolePowerChange { member: true }` under surviving owner1's Grant.
+        let rpc = env.sign(
+            "owner1",
+            act_kinds::ROLE_POWER_CHANGE,
+            payload(
+                &RolePowerChange::give(roles::MEMBER, power.clone(), Reach::Vault, vec![]).unwrap(),
+            ),
+            base_parents,
+            30,
+        );
+
+        let acts = [&tb1, &tb2, &rpc];
+        let perms = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let rt = RoleTable::read(&env.table);
+        let pause = Value::Absent;
+        let mut results = Vec::new();
+        for perm in perms {
+            let mut part = env.part.clone();
+            for &idx in &perm {
+                let act = acts[idx];
+                let actor = env.people.person_of_key(&act.body.signer).unwrap();
+                let proves = crate::fold::SignerProves::Person {
+                    actor,
+                    by: crate::fold::ProvedBy::OwnKey,
+                    owner_grade: true,
+                };
+                let handed = crate::fold::Handed {
+                    people: &env.people,
+                    role_table: &env.table,
+                    chain: &ParentChain::default(),
+                    history: &base_known,
+                    rooting: core_people::Rooting::None,
+                };
+                let _ = crate::fold::fold_act_proved_rooted(
+                    &mut part,
+                    act,
+                    &proves,
+                    &handed,
+                    Some(owner1),
+                );
+            }
+            assert_eq!(crate::judge::owners(&part, &env.people), vec![owner1]);
+            assert!(
+                !part.is_role_power_change_voided(&rpc.id()),
+                "undone tb2 must not leave rpc voided (perm={perm:?})"
+            );
+            assert!(part.has_take_back(&tb1.id()));
+            assert!(!part.has_take_back(&tb2.id()));
+            assert!(matches!(
+                part.role_power_state(
+                    &roles::MEMBER,
+                    &power,
+                    &Reach::Vault,
+                    &ParentChain::default(),
+                    rt.as_ref(),
+                    &BTreeSet::new(),
+                    None,
+                )
+                .unwrap(),
+                Some(RoleCellEffective::On {
+                    role_change_act: Some(act),
+                    ..
+                }) if act == rpc.id()
+            ));
+            let live_j = judge_act_power(
+                &part,
+                &env.people,
+                rt.as_ref(),
+                &ActPowerQuery {
+                    descriptor: &desc,
+                    holder: env.holder("alice"),
+                    reach: &Reach::Vault,
+                    chain: &ParentChain::default(),
+                    route: ActPowerRoute::Direct {
+                        direct_owner_eligible: false,
+                        machine_reach: AgentReach::Acts,
+                        run_grants: None,
+                    },
+                    context: ActPowerContext::Live {
+                        authority_now: Moment(100),
+                        recording_now: Moment(100),
+                        pause_after: &pause,
+                        last_use_of: &|_| None,
+                    },
+                    role_presets: None,
+                },
+                false,
+                None,
+            );
+            assert!(
+                live_j.is_allowed(),
+                "alice must hold role power from non-voided rpc (perm={perm:?})"
+            );
+            results.push(part);
+        }
+        for (i, part) in results.iter().enumerate().skip(1) {
+            assert_eq!(
+                part, &results[0],
+                "GrantPart must be identical across all 6 arrival orders (perm index {i})"
             );
         }
     }

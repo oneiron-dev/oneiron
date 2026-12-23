@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The standing one act takes away (the field card T2 asks of each kind of signed act).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Ends {
-    /// A take-back, a give-up or a lapse: the whole Grant.
+    /// A take-back or a give-up: the whole Grant.
     Grant(GrantId),
     /// A narrowing: these powers of the Grant for acts at `at`, and lower maxima on lines.
     Powers { grant: GrantId, at: Reach, removes: BTreeSet<Name>, lower_maxima: BTreeMap<Id, u64> },
@@ -41,6 +41,9 @@ pub enum Ends {
     /// A role power cell turned off (`RolePowerChange { member: false }`): ends that cell's power
     /// for concurrent acts it had not seen.
     RolePower { role: Name, power: Name, reach: Reach },
+    /// A lapse (`grant.act.lapse`): the Grant ran out by time (ends the Grant itself, never
+    /// reaches concurrent gives or `RolePowerChange` entries as a take-back).
+    GrantLapse(GrantId),
 }
 
 /// Which standing an act of one of Grant's kinds ends, or `None` when the act is no end (a give,
@@ -76,7 +79,9 @@ const ENDING_KINDS: [(Name, Name, fn(&[u8]) -> Option<Ends>); 8] = {
     use act_kinds as k;
     [
         (k::TAKE_BACK, standing::GRANT, |p| fold::decode::<TakeBack>(p).ok().map(|t| Ends::Grant(t.grant))),
-        (k::LAPSE, standing::GRANT, |p| fold::decode::<Lapse>(p).ok().map(|l| Ends::Grant(l.grant))),
+        (k::LAPSE, standing::GRANT, |p| {
+            fold::decode::<Lapse>(p).ok().map(|l| Ends::GrantLapse(l.grant))
+        }),
         (k::NARROW, standing::GRANT, |p| {
             fold::decode::<Narrow>(p).ok().map(|n| Ends::Powers { grant: n.grant, at: n.at, removes: n.removes, lower_maxima: n.lower_maxima })
         }),
@@ -94,7 +99,10 @@ impl Ends {
     pub fn standing(&self) -> Name {
         use crate::rule::standing;
         match self {
-            Ends::Grant(_) | Ends::Powers { .. } | Ends::RolePower { .. } => standing::GRANT,
+            Ends::Grant(_)
+            | Ends::GrantLapse(_)
+            | Ends::Powers { .. }
+            | Ends::RolePower { .. } => standing::GRANT,
             Ends::Pass(_) => standing::PASS,
             Ends::Guest { .. } => standing::GUEST,
             Ends::Pact(_) => standing::PACT,
@@ -219,11 +227,18 @@ pub fn stands_for(part: &GrantPart, grant: &GrantId, at: &ActAt<'_>) -> bool {
         }
     }
     for end in at.ends {
-        let Ends::Grant(ended) = &end.ends else { continue };
+        let (ended, is_lapse) = match &end.ends {
+            Ends::Grant(ended) => (ended, false),
+            Ends::GrantLapse(ended) => (ended, true),
+            _ => continue,
+        };
         if ended == grant {
             if !at.seen_by(&end.act) {
                 return false;
             }
+            continue;
+        }
+        if is_lapse {
             continue;
         }
         let reached = reached_by(
