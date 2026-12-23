@@ -5,9 +5,12 @@
 #[allow(dead_code)]
 #[path = "gate/calling_pack.rs"]
 mod calling_pack;
+mod paid_call;
 
 use calling_pack::{CALL_DOWN, CALL_LOOK_UP, CALL_QUOTE, CALL_UP};
+use core_gate::Ports;
 use core_gate::core_body::part_a::setting;
+use core_gate::types::{CallAnswer, CallId};
 
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
@@ -19,8 +22,10 @@ use core_secret::broker::{Classified, OutsideRequest, classify};
 use pack_rented_machine_providers::rent_port::*;
 use pack_rented_machine_providers::runpod::forms::Statement;
 use pack_rented_machine_providers::runpod::{self, keys, kinds, verbs, wire, words};
+use paid_call::paid_call;
 use proofs_host::models::id;
 use proofs_host::{Answer, Build, Route, Seen, Service, Vault, decode, refused};
+use proofs_host::{HttpPort, LineId, Unit, UnitClass};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -116,6 +121,8 @@ fn policy(changes: &[(&str, Set)]) -> Policy {
 
 struct Bench {
     v: Vault,
+    /// What a create is paid from.
+    line: LineId,
     far: Arc<Mutex<Far>>,
     service: Service,
 }
@@ -157,7 +164,15 @@ impl Bench {
         ] {
             v.never_ask_for(class);
         }
-        let mut bench = Bench { v, far, service };
+        let owner = v.owner_person();
+        let cents = Unit::new(UnitClass::Cash, Name::new("usd.cent"));
+        let line = v.open_line_with_cap(owner, cents, home(), 1_000_000);
+        let mut bench = Bench {
+            v,
+            line,
+            far,
+            service,
+        };
         bench.policy(&[]);
         for count in [keys::MAX_OPEN, keys::MAX_NEW] {
             bench.set(count, Set::Int(100));
@@ -180,6 +195,11 @@ impl Bench {
 
     fn call<T: Serialize>(&mut self, verb: Name, ask: &T) -> Result<Vec<u8>, Word> {
         let answer = self.v.owner_answer(verb, ask, home());
+        self.ended(answer)
+    }
+
+    /// What a call came to, with two ticks for what it sends.
+    fn ended(&mut self, answer: CallAnswer) -> Result<Vec<u8>, Word> {
         let output = self
             .v
             .settled(answer)
@@ -218,17 +238,29 @@ impl Bench {
         self.quote("", 40 * 1024, 1).unwrap()
     }
 
+    /// A create is paid for: the whole span at the quoted rate is reserved for it, as the offerer counts it.
     fn up(&mut self, key: &str, terms: &RentTerms, run_ms: u64) -> Result<(), Word> {
+        let span_ms = wire::OVERHEAD_MS + run_ms;
         let ask = RentUp {
             key: id(key),
             account: id("account"),
             class: terms.class.clone(),
             region: terms.region.clone(),
-            ends_at: Moment(terms.quoted_at.0 + wire::OVERHEAD_MS + run_ms),
+            ends_at: Moment(terms.quoted_at.0 + span_ms),
             link: LINK.to_vec(),
             terms: Some(terms.clone()),
         };
-        self.call(CALL_UP, &ask).map(drop)
+        let amount = terms.rate * span_ms.div_ceil(1_000);
+        self.v.machine.later(10);
+        let call = CallId::of(&[b"a paid create", &self.v.now().to_le_bytes()]);
+        let input = proofs_host::frame(postcard::to_allocvec(&ask).unwrap());
+        let port = Arc::new(HttpPort::new(self.v.build.network.clone()));
+        let mut ports = Ports::default();
+        ports.outside.insert(runpod::ports::PROVIDER, port);
+        self.v.close();
+        let answer = paid_call(&self.v, ports, self.line, amount, call, CALL_UP, input);
+        self.v.reopen();
+        self.ended(answer).map(drop)
     }
 
     fn look_up(&mut self, key: &str, account: &str) -> Result<RentState, Word> {

@@ -4,7 +4,7 @@ use crate::{TEST, home, installed_with_tasks, rows_of_the_pack};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::scope::{Moment, Place};
 use pack_linear::forms::{BindArgs, EventKind, IssueRef, LinkState, MappingEdit, MappingOp, MappingSeen, ProvenanceArgs, ProvenancePage, TaskRef};
 use pack_linear::{keys, verbs, words};
 use pack_tasks::forms::{CreateArgs, Created};
@@ -62,6 +62,48 @@ fn the_forms_of_tasks_this_pack_spells_are_the_real_packs_byte_for_byte() {
     let made = a_task(&mut vault, "read me back", home());
     let seen: pack_linear::tasks_forms::TaskSeen = vault.owner(pack_tasks::verbs::GET, &TaskRef { task: made }, home());
     assert_eq!((seen.task, seen.line.as_str()), (made, "read me back"));
+}
+
+/// A change is told with the task in it, and the task's place and edit number stand after it: the real port's
+/// request, to a task's last field and the last way an ask settles, reads in this pack's form.
+#[test]
+fn a_change_told_with_its_task_reads_to_its_place_and_its_edit_number() {
+    use pack_tasks::forms::{AskSeen, AskSpecFirst, DefaultBranch, Settled, TaskSeen};
+    use pack_tasks::forms::{TrackerChanged, TrackerHow};
+    let mut vault = installed_with_tasks();
+    let task = a_task(&mut vault, "told whole", home());
+    let mut seen: TaskSeen = vault.owner(pack_tasks::verbs::GET, &TaskRef { task }, home());
+    seen.done_at = Some(Moment(9));
+    let spec = AskSpecFirst {
+        what: "which one?".into(),
+        options: Vec::new(),
+        rec: None,
+        who: Vec::new(),
+        need: 1,
+        decide: None,
+        until: None,
+        default: DefaultBranch::Hold,
+        consult: false,
+    };
+    seen.ask = Some(AskSeen {
+        asker: task,
+        spec,
+        words: Vec::new(),
+        settlement: Some(Settled::InWords),
+    });
+    let told = TrackerChanged {
+        task,
+        how: TrackerHow::Changed,
+        seen: Some(seen),
+        place: Some(home()),
+        edits: 7,
+    };
+    let bytes = postcard::to_allocvec(&told).expect("bytes");
+    let ours: pack_linear::tasks_forms::TrackerChanged =
+        postcard::from_bytes(&bytes).expect("this pack's form");
+    assert_eq!((ours.task, ours.place, ours.edits), (task, Some(home()), 7));
+    let again = postcard::to_allocvec(&ours).expect("bytes");
+    assert_eq!(again, bytes, "it writes back the real form's bytes");
 }
 
 fn a_bound_task(vault: &mut Vault, line: &str, issue_id: &str, place: Place) -> Id {

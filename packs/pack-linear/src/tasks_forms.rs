@@ -1,10 +1,12 @@
 //! The forms of the `tasks` pack this pack calls and fills, spelled again from its published names
 //! (shared names of `tasks`, commit 1d5cd406, section 3), byte for byte: a pack's crate names no other pack's crate.
 //! `tests/linear/with_tasks.rs` reads this pack's `ReviseArgs` in the real pack's form, the real `TrackerChanged` in
-//! this pack's, and one answer of the real `tasks.get` in this pack's `TaskSeen`.
+//! this pack's (bare, and with a whole task in it: a field missing here shifts what stands after the task), and one
+//! answer of the real `tasks.get` in this pack's `TaskSeen`.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// A field added at the end of a form of `tasks`: bytes that end before it read as its default (as `tasks` reads it).
@@ -124,6 +126,8 @@ pub enum Settled {
     /// The words disagree past the rule: as many for the answer as against it (all of a set), or two options each
     /// reached the number (at least N). Nobody is picked.
     Conflict,
+    /// The answer is the ask's closing result. No option was picked.
+    InWords,
 }
 
 /// The brief of a task. It is kept as the text document of the task's entity; a change of it is a new revision of
@@ -219,6 +223,8 @@ pub struct TaskSeen {
     pub result: Option<ResultSeen>,
     /// For the role `Ask`.
     pub ask: Option<AskSeen>,
+    pub key: RowKey,
+    pub done_at: Option<Moment>,
 }
 
 /// How a task changed, as the tracker's filler is told.

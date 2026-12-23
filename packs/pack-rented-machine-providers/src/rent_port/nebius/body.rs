@@ -722,13 +722,16 @@ impl Booking {
         core: &dyn CoreCalls,
         live: &Snapshot,
         disk: &Disk,
+        stopping: bool,
     ) -> Result<(), Refusal> {
         if self.renewal.is_some() || cx.at.0 < self.custody_until.saturating_sub(self.plan.fetch_ms)
         {
             return Ok(());
         }
         self.unresolved = true;
-        if disk.until != self.custody_until || cx.at.0 >= self.custody_until {
+        // One reservation pays for one request (LN-4). Beside a stop asked for in this act the
+        // paid step waits for the next Down, and the custody reads as unresolved until then.
+        if stopping || disk.until != self.custody_until || cx.at.0 >= self.custody_until {
             return Ok(());
         }
         // Loss of authority never rolls back a compute stop. No effect leaves until
@@ -749,12 +752,14 @@ impl Booking {
         Ok(())
     }
 
-    fn remove(&mut self, core: &dyn CoreCalls, id: &str) -> Result<(), Refusal> {
+    /// True when this act asks for the delete: one asked for before is not asked for again.
+    fn remove(&mut self, core: &dyn CoreCalls, id: &str) -> Result<bool, Refusal> {
         self.closing = true;
-        if !self.deleting.contains_key(id) {
+        let asks = !self.deleting.contains_key(id);
+        if asks {
             self.deleting.insert(id.to_owned(), wire::delete(core, id)?);
         }
-        Ok(())
+        Ok(asks)
     }
 
     fn cleanup(
@@ -765,11 +770,11 @@ impl Booking {
         live: &Snapshot,
     ) -> Result<RentState, Refusal> {
         self.record(live);
-        let mut active = false;
+        let (mut active, mut stopping) = (false, false);
         for pod in &live.pods {
             if self.owns(pod) && pod.state == "running" {
                 active = true;
-                self.remove(core, &pod.id)?;
+                stopping |= self.remove(core, &pod.id)?;
             }
         }
         match self.disk_at(live) {
@@ -780,7 +785,7 @@ impl Booking {
             }
             Some(disk) if disk.failed => {
                 self.closing = true;
-                self.retain(cx, view, core, live, disk)?;
+                self.retain(cx, view, core, live, disk, stopping)?;
             }
             None if self.verified && !active => {
                 self.closed = true;

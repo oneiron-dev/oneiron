@@ -1,4 +1,7 @@
 //! Exercise the public adapter contract through the Gate, with a separate paid offerer.
+mod paid_call;
+
+use core_gate::Ports;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_gate::types::{CallAnswer, CallId};
 use core_line::{LineId, Unit, UnitClass};
@@ -16,6 +19,7 @@ use core_pack_api::{
 use pack_rented_machine_providers::rent_port::{
     self as rent, RentDown, RentLookUp, RentQuoteAsk, RentState, Request, UpTold, nebius as spot,
 };
+use paid_call::paid_call;
 use proofs_host::{Build, Host, Vault, done, refused};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -433,11 +437,21 @@ impl Rig {
             amount,
             ..Default::default()
         };
-        self.host
-            .as_mut()
-            .unwrap()
-            .call_with_this_machines_key(call, verb, input.encode(), home())
-            .unwrap()
+        let Some(amount) = amount else {
+            return self
+                .host
+                .as_mut()
+                .unwrap()
+                .call_with_this_machines_key(call, verb, input.encode(), home())
+                .unwrap();
+        };
+        let mut ports = Ports::default();
+        ports.outside.insert(spot::API, self.outside.clone());
+        self.host.take();
+        let (vault, line) = (&self.vault, self.line);
+        let answer = paid_call(vault, ports, line, amount, call, verb, input.encode());
+        self.reopen();
+        answer
     }
 
     fn ticks(&mut self) {
@@ -601,6 +615,28 @@ fn preemption_and_custody() {
     rig.down(key);
     assert_eq!(rig.provider().deletes, ["gpu-2", "disk-1"]);
     assert_eq!(rig.provider().reads, reads);
+}
+
+/// One reservation pays for one request: the Down that stops compute leaves the paid custody
+/// step to the next Down, and the custody reads as unresolved between the two.
+#[test]
+fn a_stop_and_a_paid_custody_step_leave_in_acts_of_their_own() {
+    let mut rig = Rig::new(policy());
+    let key = id("rent");
+    let offer = rig.quote(H);
+    rig.start(key, &offer);
+    rig.provider().snapshot["disks"][0]["failed"] = json!(true);
+    rig.provider().snapshot["expires"] = json!(60 * H);
+    rig.vault.machine.at(offer.11.0 - 10_000);
+    rig.down(key);
+    assert_eq!(rig.provider().deletes, ["gpu-1"]);
+    assert_eq!(rig.provider().posts.len(), 1, "the create alone");
+    assert!(rig.statement(key).unresolved);
+    rig.down(key);
+    let kept = rig.statement(key);
+    assert_eq!(kept.custody_until, offer.11.0 + 6 * H);
+    assert!(!kept.unresolved);
+    assert_eq!(rig.provider().deletes, ["gpu-1"]);
 }
 
 #[test]
