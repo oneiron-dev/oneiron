@@ -11,12 +11,17 @@
 
 use super::{answer, args, inside_act_place, person_of, read_answer, words};
 use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
-use core_checkin::{classes, effects as guarded};
 use core_base::fingerprint::{Id, Purpose};
-use core_decls::grant::powers;
-use core_pack_api::{ActContext, PlaceFrom, READ_ROSTER, ScopeRoster, ScopeRosterMember, ScopeRosterQuery, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
+use core_checkin::{classes, effects as guarded};
+use core_decls::grant::powers;
 use core_grant::HolderPerson;
+use core_pack_api::{
+    ActContext, PlaceFrom, READ_ROSTER, ScopeRoster, ScopeRosterMember, ScopeRosterQuery, Undo,
+    VerbDecl,
+};
+use core_rows::scope::{Moment, Window};
+use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use core_scope::contact::{ContactScope, Giver};
 use core_scope::description::{self, Description, Kind};
 /// The history an add shows the newcomer, named in `RoomAdd` and `ThreadAdd`: re-exported so a caller can fill them.
@@ -28,8 +33,6 @@ use core_scope::thread::{PrivateThread, ThreadState};
 use core_scope::{
     Actor, ActorKind, Roster, Sight, TABLE_CONTACT, TABLE_ROOM, TABLE_THREAD, VaultStanding,
 };
-use core_rows::scope::{Moment, Window};
-use core_rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -78,20 +81,38 @@ const F_ROSTER_SEEN: Name = Name::new("scope.roster_seen");
 const F_ROOMS_SEEN: Name = Name::new("scope.rooms_seen");
 
 #[cfg(test)]
-#[path = "scope_owner_tests.rs"]
-mod scope_owner_tests;
-#[cfg(test)]
 #[path = "scope_one_room_tests.rs"]
 mod scope_one_room_tests;
+#[cfg(test)]
+#[path = "scope_owner_tests.rs"]
+mod scope_owner_tests;
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
-        CoreVerb { decl: make_room_decl(), run: make_room },
-        CoreVerb { decl: link_room_project_decl(), run: link_room_project },
-        CoreVerb { decl: add_to_room_decl(), run: add_to_room },
-        CoreVerb { decl: set_room_role_decl(), run: set_room_role },
-        CoreVerb { decl: remove_from_room_decl(), run: remove_from_room },
-        CoreVerb { decl: leave_room_decl(), run: leave_room },
+        CoreVerb {
+            decl: make_room_decl(),
+            run: make_room,
+        },
+        CoreVerb {
+            decl: link_room_project_decl(),
+            run: link_room_project,
+        },
+        CoreVerb {
+            decl: add_to_room_decl(),
+            run: add_to_room,
+        },
+        CoreVerb {
+            decl: set_room_role_decl(),
+            run: set_room_role,
+        },
+        CoreVerb {
+            decl: remove_from_room_decl(),
+            run: remove_from_room,
+        },
+        CoreVerb {
+            decl: leave_room_decl(),
+            run: leave_room,
+        },
         CoreVerb {
             decl: archive_room_decl(),
             run: archive_room,
@@ -100,12 +121,30 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             decl: restore_room_decl(),
             run: restore_room,
         },
-        CoreVerb { decl: start_thread_decl(), run: start_thread },
-        CoreVerb { decl: add_to_thread_decl(), run: add_to_thread },
-        CoreVerb { decl: remove_from_thread_decl(), run: remove_from_thread },
-        CoreVerb { decl: leave_thread_decl(), run: leave_thread },
-        CoreVerb { decl: give_contact_scope_decl(), run: give_contact_scope },
-        CoreVerb { decl: read_roster_decl(), run: read_roster },
+        CoreVerb {
+            decl: start_thread_decl(),
+            run: start_thread,
+        },
+        CoreVerb {
+            decl: add_to_thread_decl(),
+            run: add_to_thread,
+        },
+        CoreVerb {
+            decl: remove_from_thread_decl(),
+            run: remove_from_thread,
+        },
+        CoreVerb {
+            decl: leave_thread_decl(),
+            run: leave_thread,
+        },
+        CoreVerb {
+            decl: give_contact_scope_decl(),
+            run: give_contact_scope,
+        },
+        CoreVerb {
+            decl: read_roster_decl(),
+            run: read_roster,
+        },
         CoreVerb {
             decl: read_rooms_decl(),
             run: read_rooms,
@@ -155,7 +194,12 @@ fn roster_move(name: Name, input: Name, class: Name, undo: Undo) -> VerbDecl {
 fn make_room_decl() -> VerbDecl {
     VerbDecl {
         output: F_ROOM_ID,
-        ..roster_move(MAKE_ROOM, F_MAKE_ROOM, classes::REVERSIBLE_WORK, Undo::Unstated)
+        ..roster_move(
+            MAKE_ROOM,
+            F_MAKE_ROOM,
+            classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+        )
     }
 }
 fn link_room_project_decl() -> VerbDecl {
@@ -170,16 +214,40 @@ fn link_room_project_decl() -> VerbDecl {
     }
 }
 fn add_to_room_decl() -> VerbDecl {
-    roster_move(ADD_TO_ROOM, F_ROOM_ADD, classes::MEMBER_ADD, Undo::ByVerb { verb: REMOVE_FROM_ROOM })
+    roster_move(
+        ADD_TO_ROOM,
+        F_ROOM_ADD,
+        classes::MEMBER_ADD,
+        Undo::ByVerb {
+            verb: REMOVE_FROM_ROOM,
+        },
+    )
 }
 fn set_room_role_decl() -> VerbDecl {
-    roster_move(SET_ROOM_ROLE, F_ROOM_ROLE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET_ROOM_ROLE })
+    roster_move(
+        SET_ROOM_ROLE,
+        F_ROOM_ROLE,
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb {
+            verb: SET_ROOM_ROLE,
+        },
+    )
 }
 fn remove_from_room_decl() -> VerbDecl {
-    roster_move(REMOVE_FROM_ROOM, F_ROOM_MEMBER, classes::MEMBER_REMOVE, Undo::ByVerb { verb: ADD_TO_ROOM })
+    roster_move(
+        REMOVE_FROM_ROOM,
+        F_ROOM_MEMBER,
+        classes::MEMBER_REMOVE,
+        Undo::ByVerb { verb: ADD_TO_ROOM },
+    )
 }
 fn leave_room_decl() -> VerbDecl {
-    roster_move(LEAVE_ROOM, F_ROOM_ID, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: ADD_TO_ROOM })
+    roster_move(
+        LEAVE_ROOM,
+        F_ROOM_ID,
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb { verb: ADD_TO_ROOM },
+    )
 }
 fn archive_room_decl() -> VerbDecl {
     let undo = Undo::ByVerb { verb: RESTORE_ROOM };
@@ -190,16 +258,51 @@ fn restore_room_decl() -> VerbDecl {
     roster_move(RESTORE_ROOM, F_ROOM_ID, classes::REVERSIBLE_WORK, undo)
 }
 fn start_thread_decl() -> VerbDecl {
-    VerbDecl { output: F_THREAD_ID, ..roster_move(START_THREAD, F_ROOM_ID, classes::REVERSIBLE_WORK, Undo::Unstated) }
+    VerbDecl {
+        output: F_THREAD_ID,
+        ..roster_move(
+            START_THREAD,
+            F_ROOM_ID,
+            classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+        )
+    }
 }
 fn add_to_thread_decl() -> VerbDecl {
-    VerbDecl { output: F_THREAD_SEEN, ..roster_move(ADD_TO_THREAD, F_THREAD_ADD, classes::MEMBER_ADD, Undo::ByVerb { verb: REMOVE_FROM_THREAD }) }
+    VerbDecl {
+        output: F_THREAD_SEEN,
+        ..roster_move(
+            ADD_TO_THREAD,
+            F_THREAD_ADD,
+            classes::MEMBER_ADD,
+            Undo::ByVerb {
+                verb: REMOVE_FROM_THREAD,
+            },
+        )
+    }
 }
 fn remove_from_thread_decl() -> VerbDecl {
-    VerbDecl { output: F_THREAD_SEEN, ..roster_move(REMOVE_FROM_THREAD, F_THREAD_MEMBER, classes::MEMBER_REMOVE, Undo::ByVerb { verb: ADD_TO_THREAD }) }
+    VerbDecl {
+        output: F_THREAD_SEEN,
+        ..roster_move(
+            REMOVE_FROM_THREAD,
+            F_THREAD_MEMBER,
+            classes::MEMBER_REMOVE,
+            Undo::ByVerb {
+                verb: ADD_TO_THREAD,
+            },
+        )
+    }
 }
 fn leave_thread_decl() -> VerbDecl {
-    roster_move(LEAVE_THREAD, F_THREAD_ID, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: ADD_TO_THREAD })
+    roster_move(
+        LEAVE_THREAD,
+        F_THREAD_ID,
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb {
+            verb: ADD_TO_THREAD,
+        },
+    )
 }
 fn give_contact_scope_decl() -> VerbDecl {
     // An agent's widening of what an outside reader sees of a world meets the guarded row (Check-in counts it for an agent only).
@@ -210,7 +313,9 @@ fn give_contact_scope_decl() -> VerbDecl {
             F_CONTACT_SIGHTS,
             F_CONTACT_SCOPE,
             classes::WIDEN_OTHERS_GRANT,
-            Undo::ByVerb { verb: GIVE_CONTACT_SCOPE },
+            Undo::ByVerb {
+                verb: GIVE_CONTACT_SCOPE,
+            },
             &[EFFECT_CONTACT_SCOPE, guarded::WORLD_WIDENING],
         )
     }
@@ -218,7 +323,10 @@ fn give_contact_scope_decl() -> VerbDecl {
 
 /// The read of a roster (need Roster), under the power to read at the act's place; who may read it is Scope's.
 fn read_roster_decl() -> VerbDecl {
-    VerbDecl { power: powers::READ, ..VerbDecl::read(READ_ROSTER, F_ROSTER_QUERY, F_ROSTER_SEEN) }
+    VerbDecl {
+        power: powers::READ,
+        ..VerbDecl::read(READ_ROSTER, F_ROSTER_QUERY, F_ROSTER_SEEN)
+    }
 }
 
 fn read_rooms_decl() -> VerbDecl {
@@ -499,7 +607,13 @@ pub struct ThreadMember {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThreadSeen {
     Roster(Roster),
-    FromOutside { thread: Id, starter: Id, started: Moment, changed: Moment, members: u64 },
+    FromOutside {
+        thread: Id,
+        starter: Id,
+        started: Moment,
+        changed: Moment,
+        members: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -513,9 +627,17 @@ pub struct ContactSights {
 // ---------------------------------------------------------------------------------------------
 
 /// The batch that writes a roster row, expecting the row exactly as it was read (or absent).
-fn put_row(found: Option<&Row>, key: RowKey, table: &Name, place: core_rows::scope::Place, body: Vec<u8>) -> Batch {
+fn put_row(
+    found: Option<&Row>,
+    key: RowKey,
+    table: &Name,
+    place: core_rows::scope::Place,
+    body: Vec<u8>,
+) -> Batch {
     let is = found.map_or(Expected::Absent, |r| Expected::Version(r.version()));
-    Batch::new().expect(key.clone(), is).put(Draft::new(key, kind_of(table), place, body))
+    Batch::new()
+        .expect(key.clone(), is)
+        .put(Draft::new(key, kind_of(table), place, body))
 }
 
 fn room_key(room: Id) -> RowKey {
@@ -537,8 +659,14 @@ fn read_room(view: &dyn View, cx: &ActContext, room: Id) -> Result<(Row, RoomRos
     Ok((row, roster))
 }
 
-fn read_thread(view: &dyn View, cx: &ActContext, thread: Id) -> Result<(Row, PrivateThread), Refusal> {
-    let row = view.get(&thread_key(thread)).ok_or_else(|| no_roster("private thread"))?;
+fn read_thread(
+    view: &dyn View,
+    cx: &ActContext,
+    thread: Id,
+) -> Result<(Row, PrivateThread), Refusal> {
+    let row = view
+        .get(&thread_key(thread))
+        .ok_or_else(|| no_roster("private thread"))?;
     let roster = PrivateThread::of_thread(&thread, &row.body)?;
     inside_act_place(cx, roster.place())?;
     Ok((row, roster))
@@ -547,7 +675,11 @@ fn read_thread(view: &dyn View, cx: &ActContext, thread: Id) -> Result<(Row, Pri
 /// How a roster's change leaves the body. In a rooted vault it is Scope's signed act (the Gate's
 /// commit signs the draft, and the fold of that act writes the roster's row); with no root nothing
 /// is signed and the row is written here.
-fn change_of(facts: &CoreFacts<'_>, (kind, payload): (Name, Vec<u8>), row: Batch) -> (Batch, Vec<ActDraft>) {
+fn change_of(
+    facts: &CoreFacts<'_>,
+    (kind, payload): (Name, Vec<u8>),
+    row: Batch,
+) -> (Batch, Vec<ActDraft>) {
     match facts.folded.rooted {
         true => (Batch::new(), vec![ActDraft { kind, payload }]),
         false => (row, Vec::new()),
@@ -555,50 +687,109 @@ fn change_of(facts: &CoreFacts<'_>, (kind, payload): (Name, Vec<u8>), row: Batch
 }
 
 fn room_row(found: Option<&Row>, roster: &RoomRoster) -> Batch {
-    put_row(found, room_key(roster.room()), &TABLE_ROOM, *roster.place(), roster.to_bytes())
+    put_row(
+        found,
+        room_key(roster.room()),
+        &TABLE_ROOM,
+        *roster.place(),
+        roster.to_bytes(),
+    )
 }
 
-fn write_room(facts: &CoreFacts<'_>, found: Option<&Row>, changed: &Changed<RoomRoster>) -> CoreAnswer {
+fn write_room(
+    facts: &CoreFacts<'_>,
+    found: Option<&Row>,
+    changed: &Changed<RoomRoster>,
+) -> CoreAnswer {
     let (batch, acts) = change_of(facts, changed.as_act(), room_row(found, &changed.roster));
-    CoreAnswer { acts, ..answer(&changed.roster.roster(), batch) }
+    CoreAnswer {
+        acts,
+        ..answer(&changed.roster.roster(), batch)
+    }
 }
 
 fn thread_row(found: Option<&Row>, roster: &PrivateThread) -> Batch {
-    put_row(found, thread_key(roster.thread()), &TABLE_THREAD, *roster.place(), roster.to_bytes())
+    put_row(
+        found,
+        thread_key(roster.thread()),
+        &TABLE_THREAD,
+        *roster.place(),
+        roster.to_bytes(),
+    )
 }
 
 /// The answer of a move of a thread's people, by what the mover may see of the thread after it.
-fn write_thread(facts: &CoreFacts<'_>, found: &Row, changed: &Changed<PrivateThread>, mover: &Actor, standing: VaultStanding) -> Result<CoreAnswer, Refusal> {
+fn write_thread(
+    facts: &CoreFacts<'_>,
+    found: &Row,
+    changed: &Changed<PrivateThread>,
+    mover: &Actor,
+    standing: VaultStanding,
+) -> Result<CoreAnswer, Refusal> {
     let after = &changed.roster;
     let seen = if after.state_of(&mover.who) == ThreadState::In {
         ThreadSeen::Roster(after.roster())
     } else {
-        let f = after.facts(standing).ok_or_else(|| Refusal::new(core_scope::words::NOT_A_MEMBER, "the mover is not in the thread and is no Owner or Admin of the vault"))?;
-        ThreadSeen::FromOutside { thread: f.thread, starter: f.starter, started: f.started, changed: f.changed, members: f.members as u64 }
+        let f = after.facts(standing).ok_or_else(|| {
+            Refusal::new(
+                core_scope::words::NOT_A_MEMBER,
+                "the mover is not in the thread and is no Owner or Admin of the vault",
+            )
+        })?;
+        ThreadSeen::FromOutside {
+            thread: f.thread,
+            starter: f.starter,
+            started: f.started,
+            changed: f.changed,
+            members: f.members as u64,
+        }
     };
     let (batch, acts) = change_of(facts, changed.as_act(), thread_row(Some(found), after));
-    Ok(CoreAnswer { acts, ..answer(&seen, batch) })
+    Ok(CoreAnswer {
+        acts,
+        ..answer(&seen, batch)
+    })
 }
 
 /// Scope's part of an erase of a person (SC5), for the erase's own commit: in every room and every
 /// private thread that names `who`, the line that they were erased from the vault, written by the
 /// one who erased. People judges the erasure; no later add brings them back.
-pub(crate) fn roster_erasures(view: &dyn View, facts: &CoreFacts<'_>, who: Id, by: Id, at: Moment) -> (Batch, Vec<ActDraft>) {
+pub(crate) fn roster_erasures(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    who: Id,
+    by: Id,
+    at: Moment,
+) -> (Batch, Vec<ActDraft>) {
     let (mut rows, mut acts) = (Batch::new(), Vec::new());
     let mut join = |(batch, drafts): (Batch, Vec<ActDraft>)| {
         rows = std::mem::take(&mut rows).and(batch);
         acts.extend(drafts);
     };
     for (_, row) in view.scan(&TABLE_ROOM, b"") {
-        if let Some(roster) = RoomRoster::from_bytes(&row.body).ok().filter(|r| r.state_of(&who) != RoomState::NotIn) {
+        if let Some(roster) = RoomRoster::from_bytes(&row.body)
+            .ok()
+            .filter(|r| r.state_of(&who) != RoomState::NotIn)
+        {
             let changed = roster.erase(who, by, at);
-            join(change_of(facts, changed.as_act(), room_row(Some(&row), &changed.roster)));
+            join(change_of(
+                facts,
+                changed.as_act(),
+                room_row(Some(&row), &changed.roster),
+            ));
         }
     }
     for (_, row) in view.scan(&TABLE_THREAD, b"") {
-        if let Some(roster) = PrivateThread::from_bytes(&row.body).ok().filter(|r| r.state_of(&who) != ThreadState::NotIn) {
+        if let Some(roster) = PrivateThread::from_bytes(&row.body)
+            .ok()
+            .filter(|r| r.state_of(&who) != ThreadState::NotIn)
+        {
             let changed = roster.erase(who, by, at);
-            join(change_of(facts, changed.as_act(), thread_row(Some(&row), &changed.roster)));
+            join(change_of(
+                facts,
+                changed.as_act(),
+                thread_row(Some(&row), &changed.roster),
+            ));
         }
     }
     (rows, acts)
@@ -618,7 +809,10 @@ fn actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
         core_people::PersonKind::Human => ActorKind::Human,
         core_people::PersonKind::Agent => ActorKind::Agent,
     };
-    Ok(Actor { who: person.0, kind })
+    Ok(Actor {
+        who: person.0,
+        kind,
+    })
 }
 
 /// Whether the proved mover stands as an Owner of the vault, the implicit owner of every room, judged as the fold of
@@ -695,7 +889,11 @@ fn map_thread_move(
 }
 
 fn read_standing(facts: &CoreFacts<'_>) -> VaultStanding {
-    if facts.grant_basis().is_granted() { VaultStanding::Owner } else { VaultStanding::Other }
+    if facts.grant_basis().is_granted() {
+        VaultStanding::Owner
+    } else {
+        VaultStanding::Other
+    }
 }
 
 fn standing_for_proved(
@@ -704,14 +902,18 @@ fn standing_for_proved(
 ) -> CheckedStanding {
     let (can_direct, can_open) = (proved.owner_grade(), proved.how().more_than_a_sign_in());
     if !can_direct && !can_open {
-        return CheckedStanding::Other { eligible_closed: false };
+        return CheckedStanding::Other {
+            eligible_closed: false,
+        };
     }
     match facts.grant_basis() {
         core_decls::grant::GrantBasis::Owner { .. } => {
             if can_direct {
                 CheckedStanding::Owner
             } else {
-                CheckedStanding::Other { eligible_closed: false }
+                CheckedStanding::Other {
+                    eligible_closed: false,
+                }
             }
         }
         core_decls::grant::GrantBasis::Role { .. }
@@ -721,28 +923,36 @@ fn standing_for_proved(
             if can_open {
                 CheckedStanding::Owner
             } else {
-                CheckedStanding::Other { eligible_closed: false }
+                CheckedStanding::Other {
+                    eligible_closed: false,
+                }
             }
         }
-        core_decls::grant::GrantBasis::None => {
-            CheckedStanding::Other { eligible_closed: can_open }
-        }
+        core_decls::grant::GrantBasis::None => CheckedStanding::Other {
+            eligible_closed: can_open,
+        },
     }
 }
 
 fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
     let Some(person) = cx.actor.as_person() else {
-        return CheckedStanding::Other { eligible_closed: false };
+        return CheckedStanding::Other {
+            eligible_closed: false,
+        };
     };
     if !facts.folded.rooted {
         return if facts.grant_basis().is_granted() {
             CheckedStanding::Owner
         } else {
-            CheckedStanding::Other { eligible_closed: true }
+            CheckedStanding::Other {
+                eligible_closed: true,
+            }
         };
     }
     proved_signer(facts, person).map_or(
-        CheckedStanding::Other { eligible_closed: false },
+        CheckedStanding::Other {
+            eligible_closed: false,
+        },
         |proved| standing_for_proved(proved, facts),
     )
 }
@@ -760,8 +970,7 @@ fn is_vault_admin(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
     );
     let of_admin = |id: core_grant::GrantId| {
         grant.grant(&id).is_some_and(|(g, _)| {
-            g.role == Some(core_decls::grant::roles::ADMIN)
-                && g.reach == core_grant::Reach::Vault
+            g.role == Some(core_decls::grant::roles::ADMIN) && g.reach == core_grant::Reach::Vault
         })
     };
     let given_now = |power: &Name| {
@@ -828,7 +1037,10 @@ fn make_room(
 ) -> Result<CoreAnswer, Refusal> {
     let bytes = super::frame_args(&make_room_decl(), cx, input)?;
     let Ok((MakeRoomInput(description), [])) = postcard::take_from_bytes(&bytes) else {
-        return Err(Refusal::new(words::INPUT_UNREADABLE, "expected scope.make_room_input"));
+        return Err(Refusal::new(
+            words::INPUT_UNREADABLE,
+            "expected scope.make_room_input",
+        ));
     };
     let made = RoomRoster::make_at(cx.place, RoomRoles::shipped(), &actor(cx, facts)?, cx.at)?;
     let room = made.roster.room();
@@ -856,7 +1068,10 @@ fn make_room(
         ));
     }
     let (batch, acts) = change_of(facts, act, rows);
-    Ok(CoreAnswer { acts, ..answer(&room, batch) })
+    Ok(CoreAnswer {
+        acts,
+        ..answer(&room, batch)
+    })
 }
 
 fn link_room_project(
@@ -898,7 +1113,14 @@ fn link_room_project(
 
 /// The room that stands at exactly this place, if any (the place `destination_roster` binds a post's readers by).
 fn room_at(view: &dyn View, place: &core_rows::scope::Place) -> Option<Id> {
-    view.scan(&TABLE_ROOM, b"").into_iter().find_map(|(_, row)| RoomRoster::from_bytes(&row.body).ok().filter(|r| r.place() == place).map(|r| r.room()))
+    view.scan(&TABLE_ROOM, b"")
+        .into_iter()
+        .find_map(|(_, row)| {
+            RoomRoster::from_bytes(&row.body)
+                .ok()
+                .filter(|r| r.place() == place)
+                .map(|r| r.room())
+        })
 }
 
 /// A place as the door's `--place` takes it and `id` prints it (the place's JSON).
@@ -908,20 +1130,47 @@ fn place_text(place: &core_rows::scope::Place) -> String {
         Axis::Whole => "\"Whole\"".to_string(),
         Axis::One(id) => format!("{{\"One\":\"{}\"}}", id.to_hex()),
     };
-    format!("{{\"world\":\"{}\",\"facet\":{},\"relationship\":{},\"project\":{}}}", place.world.to_hex(), axis(&place.facet), axis(&place.relationship), axis(&place.project))
+    format!(
+        "{{\"world\":\"{}\",\"facet\":{},\"relationship\":{},\"project\":{}}}",
+        place.world.to_hex(),
+        axis(&place.facet),
+        axis(&place.relationship),
+        axis(&place.project)
+    )
 }
 
 /// What an add of someone else to a room or a thread reaches beyond its verb's declaration (card T15, Check-in's
 /// `room_add_reaches`): an agent's add that shows the newcomer the earlier history widens a world, so the door holds
 /// it for an ask; an add from now on, and a person's add, reach nothing more. An actor who is no person of the vault
 /// reaches nothing here: the body refuses that add itself.
-pub(crate) fn add_reaches(verb: &Name, cx: &ActContext, input: &[u8], facts: &CoreFacts<'_>) -> Result<std::collections::BTreeSet<Name>, Refusal> {
-    let history = if *verb == ADD_TO_ROOM { args::<RoomAdd>(&add_to_room_decl(), cx, input)?.history } else { args::<ThreadAdd>(&add_to_thread_decl(), cx, input)?.history };
-    let Ok((adder, adder_kind)) = person_of(cx, facts) else { return Ok(Default::default()) };
-    Ok(core_checkin::room_add_reaches(&core_checkin::RoomAdd { adder, adder_kind, full_history: history == History::Full, closed_room_owners: None }))
+pub(crate) fn add_reaches(
+    verb: &Name,
+    cx: &ActContext,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<std::collections::BTreeSet<Name>, Refusal> {
+    let history = if *verb == ADD_TO_ROOM {
+        args::<RoomAdd>(&add_to_room_decl(), cx, input)?.history
+    } else {
+        args::<ThreadAdd>(&add_to_thread_decl(), cx, input)?.history
+    };
+    let Ok((adder, adder_kind)) = person_of(cx, facts) else {
+        return Ok(Default::default());
+    };
+    Ok(core_checkin::room_add_reaches(&core_checkin::RoomAdd {
+        adder,
+        adder_kind,
+        full_history: history == History::Full,
+        closed_room_owners: None,
+    }))
 }
 
-fn add_to_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn add_to_room(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let mover = actor(cx, facts)?;
@@ -935,7 +1184,12 @@ fn add_to_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
     Ok(write_room(facts, Some(&row), &changed))
 }
 
-fn set_room_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn set_room_role(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let a: RoomRole = args(&set_room_role_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let mover = actor(cx, facts)?;
@@ -946,7 +1200,12 @@ fn set_room_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     Ok(write_room(facts, Some(&row), &changed))
 }
 
-fn remove_from_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn remove_from_room(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let a: RoomMember = args(&remove_from_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let mover = actor(cx, facts)?;
@@ -959,7 +1218,12 @@ fn remove_from_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Core
     Ok(write_room(facts, Some(&row), &changed))
 }
 
-fn leave_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn leave_room(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let room: Id = args(&leave_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, room)?;
     let mover = actor(cx, facts)?;
@@ -1025,13 +1289,20 @@ fn start_thread_standing(
     facts: &CoreFacts<'_>,
 ) -> CheckedStanding {
     if room.state_of_with_implicit(&starter.who, implicit_member) == RoomState::In {
-        CheckedStanding::Other { eligible_closed: false }
+        CheckedStanding::Other {
+            eligible_closed: false,
+        }
     } else {
         owner_standing(cx, facts)
     }
 }
 
-fn start_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn start_thread(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let room: Id = args(&start_thread_decl(), cx, input)?;
     let starter = actor(cx, facts)?;
     let row = view.get(&room_key(room)).ok_or_else(|| no_roster("room"))?;
@@ -1056,10 +1327,18 @@ fn start_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
         return Ok(answer(&thread, Batch::new()));
     }
     let (batch, acts) = change_of(facts, started.as_act(), thread_row(None, &started.roster));
-    Ok(CoreAnswer { acts, ..answer(&thread, batch) })
+    Ok(CoreAnswer {
+        acts,
+        ..answer(&thread, batch)
+    })
 }
 
-fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn add_to_thread(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
     let mover = actor(cx, facts)?;
@@ -1075,7 +1354,12 @@ fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     write_thread(facts, &row, &changed, &mover, standing)
 }
 
-fn remove_from_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn remove_from_thread(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let a: ThreadMember = args(&remove_from_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
     let mover = actor(cx, facts)?;
@@ -1089,26 +1373,57 @@ fn remove_from_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
     write_thread(facts, &row, &changed, &mover, standing)
 }
 
-fn leave_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn leave_thread(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let thread: Id = args(&leave_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, thread)?;
     let changed = roster.leave(&actor(cx, facts)?, cx.at)?;
-    let (batch, acts) = change_of(facts, changed.as_act(), thread_row(Some(&row), &changed.roster));
-    Ok(CoreAnswer { acts, ..answer(&changed.roster.roster(), batch) })
+    let (batch, acts) = change_of(
+        facts,
+        changed.as_act(),
+        thread_row(Some(&row), &changed.roster),
+    );
+    Ok(CoreAnswer {
+        acts,
+        ..answer(&changed.roster.roster(), batch)
+    })
 }
 
 /// The owner gives a contact its scope; the giver is an Owner as every signed move of Scope's judges one
 /// (`owner_standing`: Grant's answer AND a signing key of owner grade), so a device key widens no contact's reach.
-fn give_contact_scope(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn give_contact_scope(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let a: ContactSights = args(&give_contact_scope_decl(), cx, input)?;
     let (person, _) = person_of(cx, facts)?;
     let checked = owner_standing(cx, facts);
     let is_owner = checked.standing() == VaultStanding::Owner;
-    let given = ContactScope::give(a.contact, a.sights, &Giver { who: person.0, is_owner }, cx.at)
-        .map_err(|r| checked.deny_if_eligible(facts, r))?;
+    let given = ContactScope::give(
+        a.contact,
+        a.sights,
+        &Giver {
+            who: person.0,
+            is_owner,
+        },
+        cx.at,
+    )
+    .map_err(|r| checked.deny_if_eligible(facts, r))?;
     let key = RowKey::by_id(TABLE_CONTACT, a.contact);
     let found = view.get(&key);
-    let batch = put_row(found.as_ref(), key, &TABLE_CONTACT, cx.place, given.to_bytes());
+    let batch = put_row(
+        found.as_ref(),
+        key,
+        &TABLE_CONTACT,
+        cx.place,
+        given.to_bytes(),
+    );
     Ok(answer(&given, batch))
 }
 
@@ -1120,7 +1435,12 @@ fn give_contact_scope(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
 /// What still differs in work is the decode and the fold of a row that was found, which grow with that roster's log:
 /// a caller who times its reads can tell that a roster stands at an id it already holds (a fingerprint of the room's
 /// making or the thread's start), never who is in it, how many, or since when.
-fn read_roster(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn read_roster(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let query: ScopeRosterQuery = args(&read_roster_decl(), cx, input)?;
     Ok(read_answer(&roster_seen(cx, view, facts, &query)))
 }
@@ -1131,7 +1451,10 @@ fn room_roster_seen(
     reader: &Id,
     within: &Window,
     facts: &CoreFacts<'_>,
-) -> Option<(core_rows::scope::Place, Option<Vec<core_scope::roster_read::SeenMember>>)> {
+) -> Option<(
+    core_rows::scope::Place,
+    Option<Vec<core_scope::roster_read::SeenMember>>,
+)> {
     let room = RoomRoster::from_bytes(&row.body).ok()?;
     let place = *room.place();
     inside_act_place(cx, &place).ok()?;
@@ -1302,7 +1625,9 @@ fn heard_roster_seen(
     if !thread_writers.is_empty() {
         let row = view.get(&thread_key(query.of))?;
         let thread = PrivateThread::of_thread(&query.of, &row.body).ok()?;
-        inside_act_place(cx, thread.place()).ok()?;
+        if !cx.place.is_inside(thread.place()) {
+            return None;
+        }
         let seen = thread_writers.into_iter().find_map(|writer| {
             people
                 .is_in(&core_people::PersonId(writer))
@@ -1312,9 +1637,10 @@ fn heard_roster_seen(
         return Some(build_now(seen, true));
     }
 
-    // Case 2: query names a room id at a private thread's exact place where a heard turn of that
-    // room stands in private thread(s) (real `pack-talk` private-thread posts). Never widens to
-    // the room's own roster at `room_place` or `vault_place()`.
+    // Case 2: query names a room id at the exact place of a heard turn of that room covered by
+    // private thread(s) (real `pack-talk` private-thread posts, including strict sub-places and
+    // nested covering threads at different ancestor places). Never widens to the room's own roster
+    // at `room_place` or `vault_place()`.
     let pt_groups: Vec<(&[Id], Id)> = heard_rows
         .iter()
         .filter_map(|h| match &h.roster {
@@ -1342,17 +1668,13 @@ fn heard_roster_seen(
                     all_fit = false;
                     break;
                 };
-                if inside_act_place(cx, thread.place()).is_err()
-                    || !cx.place.is_inside(thread.place())
-                {
+                if !cx.place.is_inside(thread.place()) {
                     all_fit = false;
                     break;
                 }
                 loaded.push(thread);
             }
-            if all_fit
-                && let Some(seen) = threads_read_by(&loaded, &writer, &Window::ALWAYS)
-            {
+            if all_fit && let Some(seen) = threads_read_by(&loaded, &writer, &Window::ALWAYS) {
                 return Some(build_now(seen, true));
             }
         }
@@ -1373,7 +1695,9 @@ fn heard_roster_seen(
     let row = view.get(&room_key(query.of))?;
     let room = RoomRoster::from_bytes(&row.body).ok()?;
     let place = *room.place();
-    inside_act_place(cx, &place).ok()?;
+    if !cx.place.is_inside(&place) {
+        return None;
+    }
     let implicit = core_gate_read::folded::house_room_agents(&place, people);
     let seen = room_writers.into_iter().find_map(|writer| {
         let person = core_people::PersonId(writer);
@@ -1390,7 +1714,12 @@ fn heard_roster_seen(
     Some(build_now(seen, false))
 }
 
-fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &ScopeRosterQuery) -> Option<ScopeRoster> {
+fn roster_seen(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    query: &ScopeRosterQuery,
+) -> Option<ScopeRoster> {
     if let Some(heard_rows) = facts.heard_rows {
         return heard_roster_seen(cx, view, facts, heard_rows, query);
     }
@@ -1399,19 +1728,32 @@ fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &
     if let Some(found) = private_threads_of_room_at_place(cx, view, facts, &reader, query) {
         return found;
     }
-    let (private_thread, place, seen) = match (view.get(&room_key(query.of)), view.get(&thread_key(query.of))) {
+    let (private_thread, place, seen) = match (
+        view.get(&room_key(query.of)),
+        view.get(&thread_key(query.of)),
+    ) {
         (Some(row), _) => {
             let (place, seen) = room_roster_seen(cx, &row, &reader, &query.within, facts)?;
             (false, place, seen)
         }
         (None, Some(row)) => {
             let thread = PrivateThread::of_thread(&query.of, &row.body).ok()?;
-            (true, *thread.place(), thread.read_by(&reader, &query.within))
+            (
+                true,
+                *thread.place(),
+                thread.read_by(&reader, &query.within),
+            )
         }
         (None, None) => return None,
     };
     inside_act_place(cx, &place).ok()?;
-    Some(build_scope_roster(view, facts, query, private_thread, seen?))
+    Some(build_scope_roster(
+        view,
+        facts,
+        query,
+        private_thread,
+        seen?,
+    ))
 }
 
 fn read_rooms(
@@ -1465,7 +1807,6 @@ fn rooms_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<Ro
     out
 }
 
-
 /// Pure pre-judgement power selector for the 10 Scope act-power verbs, sharing Scope's exact
 /// argument decoding and room/thread row checks without writing or mutating anything.
 pub fn select_scope_power(
@@ -1509,12 +1850,28 @@ pub fn select_scope_power(
         let mover = actor(cx, facts)?;
         let bound = vec![(room_key(a.room), row.version())];
         let res = match let_back_in(facts, a.who) {
-            true => roster.add_let_back_in_checked(&mover, VaultStanding::Other, a.who, a.history, a.role, cx.at),
-            false => roster.add_by_checked(&mover, VaultStanding::Other, a.who, a.history, a.role, cx.at),
+            true => roster.add_let_back_in_checked(
+                &mover,
+                VaultStanding::Other,
+                a.who,
+                a.history,
+                a.role,
+                cx.at,
+            ),
+            false => roster.add_by_checked(
+                &mover,
+                VaultStanding::Other,
+                a.who,
+                a.history,
+                a.role,
+                cx.at,
+            ),
         };
         return match res {
             Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => {
+                Ok(PowerRequirement::act_power_bound(bound))
+            }
             Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
         };
     }
@@ -1523,9 +1880,12 @@ pub fn select_scope_power(
         let (row, roster) = read_room(view, cx, a.room)?;
         let mover = actor(cx, facts)?;
         let bound = vec![(room_key(a.room), row.version())];
-        return match roster.set_role_by_checked(&mover, VaultStanding::Other, a.who, a.role, cx.at) {
+        return match roster.set_role_by_checked(&mover, VaultStanding::Other, a.who, a.role, cx.at)
+        {
             Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => {
+                Ok(PowerRequirement::act_power_bound(bound))
+            }
             Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
         };
     }
@@ -1539,9 +1899,17 @@ pub fn select_scope_power(
             a.who,
             &facts.folded.people,
         );
-        return match roster.remove_by_checked_with_implicit(&mover, VaultStanding::Other, a.who, implicit, cx.at) {
+        return match roster.remove_by_checked_with_implicit(
+            &mover,
+            VaultStanding::Other,
+            a.who,
+            implicit,
+            cx.at,
+        ) {
             Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => {
+                Ok(PowerRequirement::act_power_bound(bound))
+            }
             Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
         };
     }
@@ -1578,7 +1946,9 @@ pub fn select_scope_power(
         };
         return match res {
             Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::thread::ThreadMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(core_scope::thread::ThreadMoveRefusal::Authority(_)) => {
+                Ok(PowerRequirement::act_power_bound(bound))
+            }
             Err(core_scope::thread::ThreadMoveRefusal::Other(r)) => Err(r),
         };
     }
@@ -1589,7 +1959,9 @@ pub fn select_scope_power(
         let bound = vec![(thread_key(a.thread), row.version())];
         return match roster.remove_by_checked(&mover, VaultStanding::Other, a.who, cx.at) {
             Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::thread::ThreadMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(core_scope::thread::ThreadMoveRefusal::Authority(_)) => {
+                Ok(PowerRequirement::act_power_bound(bound))
+            }
             Err(core_scope::thread::ThreadMoveRefusal::Other(r)) => Err(r),
         };
     }
@@ -1612,11 +1984,15 @@ mod tests {
     }
 
     fn room_place() -> Place {
-        Place { relationship: Axis::One(id("kitchen talk")), ..world() }
+        Place {
+            relationship: Axis::One(id("kitchen talk")),
+            ..world()
+        }
     }
 
     fn stored_room(b: &Bench, room: Id) -> RoomRoster {
-        RoomRoster::from_bytes(&b.view().get(&room_key(room)).expect("the room's row").body).expect("the row reads")
+        RoomRoster::from_bytes(&b.view().get(&room_key(room)).expect("the room's row").body)
+            .expect("the row reads")
     }
 
     #[test]
@@ -1626,22 +2002,58 @@ mod tests {
         let dreamer = b.person("dreamer", PersonKind::Agent);
         let bob = b.person("bob", PersonKind::Human);
         let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
-        assert_eq!(room, RoomRoster::id_of(&room_place(), &RoomRoles::shipped(), &ana.id, b.now()), "the room's id is the fingerprint of its making");
-        assert_eq!(stored_room(&b, room).roster().members.len(), 1, "the maker is its first member");
+        assert_eq!(
+            room,
+            RoomRoster::id_of(&room_place(), &RoomRoles::shipped(), &ana.id, b.now()),
+            "the room's id is the fingerprint of its making"
+        );
+        assert_eq!(
+            stored_room(&b, room).roster().members.len(),
+            1,
+            "the maker is its first member"
+        );
         assert_eq!(b.view().get(&room_key(room)).unwrap().place, room_place());
 
-        let add = RoomAdd { room, who: dreamer.id, history: History::FromNow, role: None };
+        let add = RoomAdd {
+            room,
+            who: dreamer.id,
+            history: History::FromNow,
+            role: None,
+        };
         let roster: Roster = output(&b.call(&ADD_TO_ROOM, ana, room_place(), &add).unwrap());
         assert!(roster.member(&dreamer.id).is_some());
-        assert_eq!(stored_room(&b, room).roster(), roster, "the row holds the roster the answer shows");
+        assert_eq!(
+            stored_room(&b, room).roster(),
+            roster,
+            "the row holds the roster the answer shows"
+        );
 
-        let role = RoomRole { room, who: dreamer.id, role: core_scope::roles::ADMIN };
+        let role = RoomRole {
+            room,
+            who: dreamer.id,
+            role: core_scope::roles::ADMIN,
+        };
         b.call(&SET_ROOM_ROLE, ana, room_place(), &role).unwrap();
-        assert_eq!(stored_room(&b, room).role_of(&dreamer.id), Some(core_scope::roles::ADMIN));
+        assert_eq!(
+            stored_room(&b, room).role_of(&dreamer.id),
+            Some(core_scope::roles::ADMIN)
+        );
 
-        let add_bob = RoomAdd { room, who: bob.id, history: History::Full, role: None };
-        b.call(&ADD_TO_ROOM, dreamer, room_place(), &add_bob).unwrap();
-        b.call(&REMOVE_FROM_ROOM, ana, room_place(), &RoomMember { room, who: bob.id }).unwrap();
+        let add_bob = RoomAdd {
+            room,
+            who: bob.id,
+            history: History::Full,
+            role: None,
+        };
+        b.call(&ADD_TO_ROOM, dreamer, room_place(), &add_bob)
+            .unwrap();
+        b.call(
+            &REMOVE_FROM_ROOM,
+            ana,
+            room_place(),
+            &RoomMember { room, who: bob.id },
+        )
+        .unwrap();
         assert_eq!(stored_room(&b, room).state_of(&bob.id), RoomState::Out);
         b.call(&LEAVE_ROOM, dreamer, room_place(), &room).unwrap();
         assert_eq!(stored_room(&b, room).state_of(&dreamer.id), RoomState::Out);
@@ -1655,27 +2067,104 @@ mod tests {
         let cat = b.person("cat", PersonKind::Human);
         let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
         // A place inside the room's would show the thread to the room: Scope's checked start refuses it.
-        let inside_the_room = Place { facet: Axis::One(id("a private word")), ..room_place() };
-        assert_eq!(b.call(&START_THREAD, ana, inside_the_room, &room).unwrap_err().word, core_scope::words::THREAD_PLACE_IN_ROOM);
-        let thread_place = Place { relationship: Axis::One(id("a private word")), ..world() };
-        assert_eq!(b.call(&START_THREAD, bob, thread_place, &room).unwrap_err().word, core_scope::words::NOT_A_MEMBER);
+        let inside_the_room = Place {
+            facet: Axis::One(id("a private word")),
+            ..room_place()
+        };
+        assert_eq!(
+            b.call(&START_THREAD, ana, inside_the_room, &room)
+                .unwrap_err()
+                .word,
+            core_scope::words::THREAD_PLACE_IN_ROOM
+        );
+        let thread_place = Place {
+            relationship: Axis::One(id("a private word")),
+            ..world()
+        };
+        assert_eq!(
+            b.call(&START_THREAD, bob, thread_place, &room)
+                .unwrap_err()
+                .word,
+            core_scope::words::NOT_A_MEMBER
+        );
         let thread: Id = output(&b.call(&START_THREAD, ana, thread_place, &room).unwrap());
-        assert_eq!(thread, PrivateThread::id_of(&room, &thread_place, &ana.id, b.now()), "the thread's id is the fingerprint of its start");
-        let roster = roster_of(&b.call(&ADD_TO_THREAD, ana, thread_place, &ThreadAdd { thread, who: bob.id, history: History::FromNow }).unwrap());
+        assert_eq!(
+            thread,
+            PrivateThread::id_of(&room, &thread_place, &ana.id, b.now()),
+            "the thread's id is the fingerprint of its start"
+        );
+        let roster = roster_of(
+            &b.call(
+                &ADD_TO_THREAD,
+                ana,
+                thread_place,
+                &ThreadAdd {
+                    thread,
+                    who: bob.id,
+                    history: History::FromNow,
+                },
+            )
+            .unwrap(),
+        );
         assert!(roster.member(&bob.id).is_some());
         // Anyone in the thread adds people, the starter or not; someone outside it with no standing in the vault does not.
-        let by_an_outsider = ThreadAdd { thread, who: cat.id, history: History::FromNow };
-        assert_eq!(b.call(&ADD_TO_THREAD, cat, thread_place, &by_an_outsider).unwrap_err().word, core_scope::words::NOT_A_MEMBER);
-        let by_a_member = ThreadAdd { thread, who: cat.id, history: History::Full };
-        let roster = roster_of(&b.call(&ADD_TO_THREAD, bob, thread_place, &by_a_member).unwrap());
-        assert!(roster.member(&cat.id).is_some(), "the member is not the starter");
+        let by_an_outsider = ThreadAdd {
+            thread,
+            who: cat.id,
+            history: History::FromNow,
+        };
+        assert_eq!(
+            b.call(&ADD_TO_THREAD, cat, thread_place, &by_an_outsider)
+                .unwrap_err()
+                .word,
+            core_scope::words::NOT_A_MEMBER
+        );
+        let by_a_member = ThreadAdd {
+            thread,
+            who: cat.id,
+            history: History::Full,
+        };
+        let roster = roster_of(
+            &b.call(&ADD_TO_THREAD, bob, thread_place, &by_a_member)
+                .unwrap(),
+        );
+        assert!(
+            roster.member(&cat.id).is_some(),
+            "the member is not the starter"
+        );
         b.call(&LEAVE_THREAD, bob, thread_place, &thread).unwrap();
         // Someone who left is outside again: they change the thread's people no more.
-        let after_leaving = b.call(&REMOVE_FROM_THREAD, bob, thread_place, &ThreadMember { thread, who: cat.id });
-        assert_eq!(after_leaving.unwrap_err().word, core_scope::words::NOT_A_MEMBER);
-        let roster = roster_of(&b.call(&REMOVE_FROM_THREAD, ana, thread_place, &ThreadMember { thread, who: cat.id }).unwrap());
-        assert_eq!(roster.members.iter().map(|m| m.who).collect::<Vec<_>>(), vec![ana.id]);
-        let stored = PrivateThread::from_bytes(&b.view().get(&thread_key(thread)).unwrap().body).unwrap();
+        let after_leaving = b.call(
+            &REMOVE_FROM_THREAD,
+            bob,
+            thread_place,
+            &ThreadMember {
+                thread,
+                who: cat.id,
+            },
+        );
+        assert_eq!(
+            after_leaving.unwrap_err().word,
+            core_scope::words::NOT_A_MEMBER
+        );
+        let roster = roster_of(
+            &b.call(
+                &REMOVE_FROM_THREAD,
+                ana,
+                thread_place,
+                &ThreadMember {
+                    thread,
+                    who: cat.id,
+                },
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            roster.members.iter().map(|m| m.who).collect::<Vec<_>>(),
+            vec![ana.id]
+        );
+        let stored =
+            PrivateThread::from_bytes(&b.view().get(&thread_key(thread)).unwrap().body).unwrap();
         assert_eq!(stored.roster(), roster);
         assert_eq!(stored.room(), room);
     }
@@ -1690,13 +2179,45 @@ mod tests {
         let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
         b.folded.rooted = true;
         let kinds = |a: &CoreAnswer| a.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>();
-        let made = b.call(&MAKE_ROOM, ana, Place { relationship: Axis::One(id("another room")), ..world() }, &Nothing).unwrap();
+        let made = b
+            .call(
+                &MAKE_ROOM,
+                ana,
+                Place {
+                    relationship: Axis::One(id("another room")),
+                    ..world()
+                },
+                &Nothing,
+            )
+            .unwrap();
         assert!(made.batch.is_empty());
         assert_eq!(kinds(&made), vec![core_scope::acts::ACT_ROOM_MADE]);
-        let added = b.call(&ADD_TO_ROOM, ana, room_place(), &RoomAdd { room, who: bob.id, history: History::Full, role: None }).unwrap();
+        let added = b
+            .call(
+                &ADD_TO_ROOM,
+                ana,
+                room_place(),
+                &RoomAdd {
+                    room,
+                    who: bob.id,
+                    history: History::Full,
+                    role: None,
+                },
+            )
+            .unwrap();
         assert!(added.batch.is_empty());
         assert_eq!(kinds(&added), vec![core_scope::acts::ACT_ROOM_LINE]);
-        let started = b.call(&START_THREAD, ana, Place { relationship: Axis::One(id("a private word")), ..world() }, &room).unwrap();
+        let started = b
+            .call(
+                &START_THREAD,
+                ana,
+                Place {
+                    relationship: Axis::One(id("a private word")),
+                    ..world()
+                },
+                &room,
+            )
+            .unwrap();
         assert!(started.batch.is_empty());
         assert_eq!(kinds(&started), vec![core_scope::acts::ACT_THREAD_STARTED]);
     }
@@ -1707,12 +2228,32 @@ mod tests {
         let ana = b.person("ana", PersonKind::Human);
         let dreamer = b.person("dreamer", PersonKind::Agent);
         b.owner(ana);
-        let sights = ContactSights { contact: id("hana"), sights: vec![Sight { place: room_place(), window: Window::ALWAYS, floor: 1 }] };
-        assert_eq!(b.call(&GIVE_CONTACT_SCOPE, dreamer, world(), &sights).unwrap_err().word, core_scope::words::NOT_THE_OWNER);
-        let given: ContactScope = output(&b.call(&GIVE_CONTACT_SCOPE, ana, world(), &sights).unwrap());
-        let stored = ContactScope::from_bytes(&b.view().get(&RowKey::by_id(TABLE_CONTACT, id("hana"))).unwrap().body).unwrap();
+        let sights = ContactSights {
+            contact: id("hana"),
+            sights: vec![Sight {
+                place: room_place(),
+                window: Window::ALWAYS,
+                floor: 1,
+            }],
+        };
+        assert_eq!(
+            b.call(&GIVE_CONTACT_SCOPE, dreamer, world(), &sights)
+                .unwrap_err()
+                .word,
+            core_scope::words::NOT_THE_OWNER
+        );
+        let given: ContactScope =
+            output(&b.call(&GIVE_CONTACT_SCOPE, ana, world(), &sights).unwrap());
+        let stored = ContactScope::from_bytes(
+            &b.view()
+                .get(&RowKey::by_id(TABLE_CONTACT, id("hana")))
+                .unwrap()
+                .body,
+        )
+        .unwrap();
         assert_eq!(stored, given);
-        let value = core_scope::contact::contact_scope_value(id("hana"), Some(&stored), b.now(), &[]);
+        let value =
+            core_scope::contact::contact_scope_value(id("hana"), Some(&stored), b.now(), &[]);
         assert!(value.admits(&room_place(), b.now(), 1));
     }
 
@@ -1722,9 +2263,17 @@ mod tests {
         let ana = b.person("ana", PersonKind::Human);
         let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
         assert_eq!(kinds().len(), 3);
-        assert!(kinds().iter().all(|k| k.travels()), "Scope's rows travel: their logs merge");
+        assert!(
+            kinds().iter().all(|k| k.travels()),
+            "Scope's rows travel: their logs merge"
+        );
         // A different act makes a different room: at another place, as a place holds one room (q43).
-        assert_eq!(b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap_err().word, core_scope::words::PLACE_HAS_A_ROOM);
+        assert_eq!(
+            b.call(&MAKE_ROOM, ana, room_place(), &Nothing)
+                .unwrap_err()
+                .word,
+            core_scope::words::PLACE_HAS_A_ROOM
+        );
         let other: Id = output(&b.call(&MAKE_ROOM, ana, world(), &Nothing).unwrap());
         assert_ne!(room, other);
     }
@@ -1738,13 +2287,50 @@ mod tests {
         let ana = b.person("ana", PersonKind::Human);
         let dreamer = b.person("dreamer", PersonKind::Agent);
         let bob = b.person("bob", PersonKind::Human);
-        let to_room = |history| RoomAdd { room: id("a room"), who: bob.id, history, role: None };
-        let to_thread = |history| ThreadAdd { thread: id("a thread"), who: bob.id, history };
-        assert_eq!(b.reaches(&ADD_TO_ROOM, dreamer, room_place(), &to_room(History::Full)), vec![guarded::WORLD_WIDENING]);
-        assert_eq!(b.reaches(&ADD_TO_THREAD, dreamer, room_place(), &to_thread(History::Full)), vec![guarded::WORLD_WIDENING]);
-        assert!(b.reaches(&ADD_TO_ROOM, dreamer, room_place(), &to_room(History::FromNow)).is_empty(), "from now on");
-        assert!(b.reaches(&ADD_TO_ROOM, ana, room_place(), &to_room(History::Full)).is_empty(), "a person's add");
-        assert!(b.reaches(&ADD_TO_THREAD, ana, room_place(), &to_thread(History::Full)).is_empty(), "a person's add");
+        let to_room = |history| RoomAdd {
+            room: id("a room"),
+            who: bob.id,
+            history,
+            role: None,
+        };
+        let to_thread = |history| ThreadAdd {
+            thread: id("a thread"),
+            who: bob.id,
+            history,
+        };
+        assert_eq!(
+            b.reaches(&ADD_TO_ROOM, dreamer, room_place(), &to_room(History::Full)),
+            vec![guarded::WORLD_WIDENING]
+        );
+        assert_eq!(
+            b.reaches(
+                &ADD_TO_THREAD,
+                dreamer,
+                room_place(),
+                &to_thread(History::Full)
+            ),
+            vec![guarded::WORLD_WIDENING]
+        );
+        assert!(
+            b.reaches(
+                &ADD_TO_ROOM,
+                dreamer,
+                room_place(),
+                &to_room(History::FromNow)
+            )
+            .is_empty(),
+            "from now on"
+        );
+        assert!(
+            b.reaches(&ADD_TO_ROOM, ana, room_place(), &to_room(History::Full))
+                .is_empty(),
+            "a person's add"
+        );
+        assert!(
+            b.reaches(&ADD_TO_THREAD, ana, room_place(), &to_thread(History::Full))
+                .is_empty(),
+            "a person's add"
+        );
     }
 
     #[test]
@@ -1765,7 +2351,11 @@ mod tests {
         for (who, label) in [(ana, "Ana"), (dreamer, "Dreamer")] {
             let row = core_people::person::PersonRow {
                 person: who.as_person().unwrap(),
-                kind: if who == dreamer { PersonKind::Agent } else { PersonKind::Human },
+                kind: if who == dreamer {
+                    PersonKind::Agent
+                } else {
+                    PersonKind::Human
+                },
                 standing: core_people::Standing::In,
                 label: label.to_string(),
                 first: false,
@@ -1775,7 +2365,10 @@ mod tests {
             b.apply(owner.id, Batch::new().put(draft)).unwrap();
         }
         let room1: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
-        let room2_place = Place { relationship: Axis::One(id("other room")), ..world() };
+        let room2_place = Place {
+            relationship: Axis::One(id("other room")),
+            ..world()
+        };
         let room2: Id = output(&b.call(&MAKE_ROOM, owner, room2_place, &Nothing).unwrap());
         let add_bob = RoomAdd {
             room: room1,
@@ -1919,7 +2512,10 @@ mod tests {
             ask_heard(&b, thread_place, q_thread, Some(&stretch_pt)).expect("thread direct");
         assert!(pt_direct.private_thread);
         assert_eq!(pt_direct.members, pt_via_room.members);
-        assert_eq!(ask_heard(&b, room_place(), q_room1, Some(&stretch_pt)), None);
+        assert_eq!(
+            ask_heard(&b, room_place(), q_room1, Some(&stretch_pt)),
+            None
+        );
         assert_eq!(ask_heard(&b, world(), q_room1, Some(&stretch_pt)), None);
 
         // 6. Owner outside private thread: answers None both for direct call and in stretch.
@@ -1929,8 +2525,10 @@ mod tests {
             direct_owner_pt, None,
             "Owner outside private thread gets None via room id"
         );
-        let direct_owner_pt_id: Option<ScopeRoster> =
-            output(&b.call(&READ_ROSTER, owner, thread_place, &q_thread).unwrap());
+        let direct_owner_pt_id: Option<ScopeRoster> = output(
+            &b.call(&READ_ROSTER, owner, thread_place, &q_thread)
+                .unwrap(),
+        );
         assert_eq!(
             direct_owner_pt_id, None,
             "Owner outside private thread gets None via thread id"

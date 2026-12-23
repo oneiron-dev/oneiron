@@ -4,9 +4,9 @@
 
 use super::super::testing::*;
 use super::*;
+use core_decls::grant::Holder;
 use core_pack_api::roster::{ScopeRoster, ScopeRosterQuery};
 use core_people::PersonKind;
-use core_decls::grant::Holder;
 use core_rows::scope::Window;
 
 /// A rooted vault whose Owner signs with a device key, and a room the Owner is not in, made by ana.
@@ -15,12 +15,17 @@ fn owner_on_a_device_key() -> (Bench, Holder, Id) {
     let owner = b.person("owner", PersonKind::Human);
     b.owner(owner);
     let ana = b.person("ana", PersonKind::Human);
-    let room: Id = output(&b.call(&MAKE_ROOM, ana, world(), &Nothing).expect("ana makes a room"));
+    let room: Id = output(
+        &b.call(&MAKE_ROOM, ana, world(), &Nothing)
+            .expect("ana makes a room"),
+    );
     b.folded.rooted = true;
     let mut keys = core_secret::Keystore::in_memory();
     let handle = keys.generate();
     let device = keys.public(&handle).expect("a key of the Owner's device");
-    b.folded.people.bind_key(owner.as_person().expect("a person"), device);
+    b.folded
+        .people
+        .bind_key(owner.as_person().expect("a person"), device);
     b.signer = Some(device);
     (b, owner, room)
 }
@@ -30,7 +35,19 @@ fn owner_on_a_device_key() -> (Bench, Holder, Id) {
 #[test]
 fn the_owner_reads_a_rooms_roster_from_outside_it_with_a_device_key() {
     let (mut b, owner, room) = owner_on_a_device_key();
-    let seen: Option<ScopeRoster> = output(&b.call(&core_pack_api::roster::READ_ROSTER, owner, world(), &ScopeRosterQuery { of: room, within: Window::ALWAYS, labels: false }).expect("a read"));
+    let seen: Option<ScopeRoster> = output(
+        &b.call(
+            &core_pack_api::roster::READ_ROSTER,
+            owner,
+            world(),
+            &ScopeRosterQuery {
+                of: room,
+                within: Window::ALWAYS,
+                labels: false,
+            },
+        )
+        .expect("a read"),
+    );
     let seen = seen.expect("the Owner reads the room from outside it");
     assert_eq!(seen.members.len(), 1, "ana alone is in it: {seen:?}");
 }
@@ -41,9 +58,15 @@ fn the_owner_reads_a_rooms_roster_from_outside_it_with_a_device_key() {
 #[test]
 fn a_contacts_scope_is_given_only_by_an_owner_judged_as_every_scope_move_judges_one() {
     let (mut b, owner, _) = owner_on_a_device_key();
-    let sights = ContactSights { contact: id("a contact"), sights: Vec::new() };
-    let refusal = b.call(&GIVE_CONTACT_SCOPE, owner, world(), &sights).expect_err("a device key is not of owner grade");
+    let sights = ContactSights {
+        contact: id("a contact"),
+        sights: Vec::new(),
+    };
+    let refusal = b
+        .call(&GIVE_CONTACT_SCOPE, owner, world(), &sights)
+        .expect_err("a device key is not of owner grade");
     assert_eq!(refusal.word, core_scope::words::NOT_THE_OWNER, "{refusal}");
     b.folded.rooted = false;
-    b.call(&GIVE_CONTACT_SCOPE, owner, world(), &sights).expect("an Owner by Grant gives it where no key is judged");
+    b.call(&GIVE_CONTACT_SCOPE, owner, world(), &sights)
+        .expect("an Owner by Grant gives it where no key is judged");
 }

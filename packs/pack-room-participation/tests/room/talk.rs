@@ -1122,3 +1122,444 @@ fn a_threads_card_is_refused_on_another_rooms_turn_and_on_a_turn_in_a_thread() {
         assert!(refused.why.contains("no trunk turn"), "{refused:?}");
     }
 }
+
+const SUB_KEEPER_PACK: Name = Name::new("sub_keeper");
+const SUB_KEEPER_POST: Name = Name::new("sub_keeper.post");
+const SUB_KEEPER_FORM: Name = Name::new("sub_keeper.form");
+const SUB_KEEPER_ROWS: Name = Name::new("sub_keeper.rows");
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SubKeeperPostArgs {
+    room: Id,
+    turn: Id,
+    session: Id,
+    addressed_to: Vec<Id>,
+    create_conv: bool,
+}
+
+fn sub_place_keeper_decl() -> Declaration {
+    use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+    use core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER;
+    use core_pack_api::{EffectDecl, PlaceFrom, Undo};
+
+    let mut d = Declaration::new(SUB_KEEPER_PACK, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.effects = vec![EffectDecl {
+        name: SUB_KEEPER_ROWS,
+        guarded: false,
+    }];
+    d.ports_filled = vec![PORT_CONVERSATION_KEEPER];
+    d.verbs = vec![VerbDecl {
+        place: PlaceFrom::Input,
+        ..VerbDecl::write(
+            SUB_KEEPER_POST,
+            SUB_KEEPER_FORM,
+            SUB_KEEPER_FORM,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[SUB_KEEPER_ROWS],
+        )
+    }];
+    d
+}
+
+struct SubPlaceKeeperBody(Pin);
+
+impl CompiledBody for SubPlaceKeeperBody {
+    fn pin(&self) -> Pin {
+        self.0.clone()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        _view: &dyn View,
+        input: &[u8],
+        _core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        use core_pack_api::ActInput;
+        use core_pack_api::rows::conversation::{
+            ConversationBody, SessionBody, SessionId, TABLE_CONVERSATION, TABLE_SESSION, Within,
+            conversation_key, session_key,
+        };
+        use core_pack_api::rows::store::{Batch, Expected};
+
+        assert_eq!(name, &SUB_KEEPER_POST);
+        let frame: ActInput = decode(input);
+        let args: SubKeeperPostArgs = decode(&frame.args);
+        let conv_id = conversation_of(args.room);
+        let conv_key = conversation_key(conv_id);
+        let sess_id = SessionId(args.session);
+        let sess_key = session_key(conv_id, sess_id);
+        let turn_id = TurnId(args.turn);
+        let t_key = turn_key(conv_id, turn_id);
+        let mut batch = Batch::new();
+        if args.create_conv {
+            let conv = ConversationBody {
+                person: cx.actor.id,
+                at: cx.at,
+                level: level::PRIVATE,
+                within: Some(Within::Room(args.room)),
+                kept: Vec::new(),
+            };
+            batch = batch
+                .expect(conv_key.clone(), Expected::Absent)
+                .put(Draft::in_form(conv_key, TABLE_CONVERSATION, cx.place, &conv).unwrap());
+        }
+        let sess = SessionBody {
+            conversation: conv_id,
+            at: cx.at,
+            anchor: None,
+            seated: None,
+            level: level::PRIVATE,
+            kept: Vec::new(),
+        };
+        let turn = Turn {
+            room: args.room,
+            session: args.session,
+            author: cx.actor.id,
+            at: cx.at,
+            follows: None,
+            thread: None,
+            answers: None,
+            addressed_to: args.addressed_to,
+            once_for: None,
+            regenerates: None,
+            asks_again: None,
+            started_session: None,
+            end: End::Complete,
+            mark: None,
+        };
+        let body = turn_body(&turn, "sub-place turn".into(), level::PRIVATE).unwrap();
+        batch = batch
+            .expect(sess_key.clone(), Expected::Absent)
+            .put(Draft::in_form(sess_key, TABLE_SESSION, cx.place, &sess).unwrap())
+            .expect(t_key.clone(), Expected::Absent)
+            .put(Draft::in_form(t_key.clone(), TABLE_TURN, cx.place, &body).unwrap());
+        Ok(Answer {
+            output: encode(&t_key),
+            batch,
+            ..Answer::default()
+        })
+    }
+
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+/// End-to-end `room.heard` waking through the real Gate and `agent-dispatch` when a turn stands at
+/// a strict sub-place of:
+/// 1. a room created at `home()` (Case 3),
+/// 2. a single covering private thread at a wider place (Case 2), and
+/// 3. two nested covering private threads at different ancestor places (Case 2 intersection).
+#[test]
+fn room_heard_wakes_named_agents_at_strict_sub_places_of_room_thread_and_nested_threads() {
+    let keeper = sub_place_keeper_decl();
+    let keeper_body = SubPlaceKeeperBody(keeper.pin());
+    let probe = probe_decl();
+    let probe_body = ProbeBody(probe.pin());
+    let build = Build::default()
+        .with_pack(keeper.clone(), keeper_body)
+        .with_pack(
+            pack_agent_dispatch::declaration(),
+            pack_agent_dispatch::body(),
+        )
+        .with_pack(declaration(), body())
+        .with_pack(probe.clone(), probe_body);
+    let packs = build.compiled.clone();
+    let mut vault = Vault::open(build);
+    for pack in &packs {
+        vault.install(pack);
+    }
+    vault.never_ask_for_reversible_work();
+    vault.never_ask_for(core_pack_api::decls::checkin::classes::MEMBER_ADD);
+    vault.never_ask_for(core_pack_api::decls::checkin::classes::MEMBER_REMOVE);
+
+    let alice = vault.let_in("Alice", Some(home()));
+    let agent_both = agent(&mut vault, "Agent Both");
+    let agent_pt1_only = agent(&mut vault, "Agent PT1 Only");
+    let agent_pt2_only = agent(&mut vault, "Agent PT2 Only");
+    let agent_room_only = agent(&mut vault, "Agent Room Only");
+    let outsider = vault.let_in("Outsider", Some(home()));
+    for who in [
+        &alice,
+        &agent_both,
+        &agent_pt1_only,
+        &agent_pt2_only,
+        &agent_room_only,
+        &outsider,
+    ] {
+        vault.give(
+            Holder::person(who.person),
+            None,
+            &[
+                SUB_KEEPER_POST,
+                START_THREAD,
+                ADD_TO_THREAD,
+                PROBE_WAKE_SEEN,
+                powers::READ,
+            ],
+            Reach::At(home()),
+        );
+    }
+
+    // 1. Room sub-place (Case 3): room at `home()`, turn at strict project+facet sub-place.
+    let room_wide = vault.make_room(home(), &[alice.person, agent_room_only.person]);
+    let wide_proj = vault.start_project("sub-room-proj", home().world);
+    let proj_sub = Place {
+        facet: Axis::One(id("sub-room-facet")),
+        ..wide_proj
+    };
+    let wide_turn_key: RowKey = placed_done(
+        &mut vault,
+        Some(alice.key),
+        SUB_KEEPER_POST,
+        &SubKeeperPostArgs {
+            room: room_wide,
+            turn: id("t-wide-sub"),
+            session: id("s-wide-sub"),
+            addressed_to: vec![agent_room_only.person.0, agent_both.person.0],
+            create_conv: true,
+        },
+        proj_sub,
+    );
+    vault.ticks(8);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(
+        wakes.len(),
+        1,
+        "strict sub-place room turn wakes the named standing room agent alone: {wakes:?}"
+    );
+    let wide_wake_key = dispatch_wake_key(agent_room_only.person.0, wide_turn_key.clone());
+    assert_eq!(
+        wakes.get(&wide_wake_key).expect("room agent woken").place,
+        proj_sub
+    );
+    assert!(
+        !wakes.contains_key(&dispatch_wake_key(agent_both.person.0, wide_turn_key)),
+        "agent outside room_wide is not woken"
+    );
+
+    // 2. Private thread sub-place (Case 2): private thread at `pt_place` covering a turn at strict
+    // sub-place `pt_sub`. Wakes ONLY the thread member and NEVER the wider room's member.
+    let room_pt_place = rel_place("room-sub-pt");
+    let room_pt = vault.make_room(
+        room_pt_place,
+        &[alice.person, agent_pt1_only.person, agent_room_only.person],
+    );
+    let pt_place = rel_place("pt-wide");
+    let pt: Id = placed_done(
+        &mut vault,
+        Some(alice.key),
+        START_THREAD,
+        &room_pt,
+        pt_place,
+    );
+    done(
+        vault.call_frame_signed(
+            Some(alice.key),
+            ADD_TO_THREAD,
+            at(
+                &ThreadAdd {
+                    thread: pt,
+                    who: agent_pt1_only.person.0,
+                    history: History::Full,
+                },
+                pt_place,
+            ),
+            pt_place,
+        ),
+        &ADD_TO_THREAD,
+    );
+    let pt_proj = vault.start_project("pt-sub-proj", home().world);
+    let pt_sub = Place {
+        project: pt_proj.project,
+        ..pt_place
+    };
+    let pt_turn_key: RowKey = placed_done(
+        &mut vault,
+        Some(alice.key),
+        SUB_KEEPER_POST,
+        &SubKeeperPostArgs {
+            room: room_pt,
+            turn: id("t-pt-sub"),
+            session: id("s-pt-sub"),
+            addressed_to: vec![agent_pt1_only.person.0, agent_room_only.person.0],
+            create_conv: true,
+        },
+        pt_sub,
+    );
+    vault.ticks(8);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(
+        wakes.len(),
+        2,
+        "strict sub-place private-thread turn wakes only the named thread member: {wakes:?}"
+    );
+    let pt_wake_key = dispatch_wake_key(agent_pt1_only.person.0, pt_turn_key.clone());
+    assert_eq!(
+        wakes.get(&pt_wake_key).expect("thread agent woken").place,
+        pt_sub
+    );
+    assert!(
+        !wakes.contains_key(&dispatch_wake_key(agent_room_only.person.0, pt_turn_key)),
+        "room member outside private thread must not be woken"
+    );
+    for (who, expected, label) in [
+        (Some(alice.key), true, "thread member Alice"),
+        (Some(agent_pt1_only.key), true, "thread agent"),
+        (None, true, "Owner"),
+        (Some(agent_room_only.key), false, "room-only agent"),
+        (Some(outsider.key), false, "outsider"),
+    ] {
+        let seen: Option<Vec<u8>> = vault.done_by(who, PROBE_WAKE_SEEN, &pt_wake_key, pt_sub);
+        assert_eq!(
+            seen.is_some(),
+            expected,
+            "sub-place private-thread wake visibility for {label}"
+        );
+    }
+
+    // 3. Nested covering private threads at different ancestor places (Case 2 intersection):
+    // `pt1` at `pt1_place` and `pt2` at `pt2_place` both cover `nested_sub`. Wakes ONLY
+    // `agent_both` (in both threads) and NOT single-thread or room-only agents.
+    let room_nested_place = rel_place("room-nested-pt");
+    let room_nested = vault.make_room(
+        room_nested_place,
+        &[
+            alice.person,
+            agent_both.person,
+            agent_pt1_only.person,
+            agent_pt2_only.person,
+            agent_room_only.person,
+        ],
+    );
+    let pt1_place = rel_place("nested-pt-outer");
+    let pt2_proj = vault.start_project("nested-pt-inner", home().world);
+    let pt2_place = Place {
+        project: pt2_proj.project,
+        ..pt1_place
+    };
+    let nested_sub = Place {
+        facet: Axis::One(id("nested-pt-leaf")),
+        ..pt2_place
+    };
+    let pt1: Id = placed_done(
+        &mut vault,
+        Some(alice.key),
+        START_THREAD,
+        &room_nested,
+        pt1_place,
+    );
+    for who in [agent_both.person.0, agent_pt1_only.person.0] {
+        done(
+            vault.call_frame_signed(
+                Some(alice.key),
+                ADD_TO_THREAD,
+                at(
+                    &ThreadAdd {
+                        thread: pt1,
+                        who,
+                        history: History::Full,
+                    },
+                    pt1_place,
+                ),
+                pt1_place,
+            ),
+            &ADD_TO_THREAD,
+        );
+    }
+    let pt2: Id = placed_done(
+        &mut vault,
+        Some(alice.key),
+        START_THREAD,
+        &room_nested,
+        pt2_place,
+    );
+    for who in [agent_both.person.0, agent_pt2_only.person.0] {
+        done(
+            vault.call_frame_signed(
+                Some(alice.key),
+                ADD_TO_THREAD,
+                at(
+                    &ThreadAdd {
+                        thread: pt2,
+                        who,
+                        history: History::Full,
+                    },
+                    pt2_place,
+                ),
+                pt2_place,
+            ),
+            &ADD_TO_THREAD,
+        );
+    }
+    let nested_turn_key: RowKey = placed_done(
+        &mut vault,
+        Some(alice.key),
+        SUB_KEEPER_POST,
+        &SubKeeperPostArgs {
+            room: room_nested,
+            turn: id("t-nested-sub"),
+            session: id("s-nested-sub"),
+            addressed_to: vec![
+                agent_both.person.0,
+                agent_pt1_only.person.0,
+                agent_pt2_only.person.0,
+                agent_room_only.person.0,
+            ],
+            create_conv: true,
+        },
+        nested_sub,
+    );
+    vault.ticks(8);
+    let wakes = stored_wakes(&mut vault);
+    assert_eq!(
+        wakes.len(),
+        3,
+        "nested covering private threads wake only the agent in BOTH threads: {wakes:?}"
+    );
+    let nested_wake_key = dispatch_wake_key(agent_both.person.0, nested_turn_key.clone());
+    assert_eq!(
+        wakes
+            .get(&nested_wake_key)
+            .expect("intersection agent woken")
+            .place,
+        nested_sub
+    );
+    for (excluded, label) in [
+        (agent_pt1_only.person.0, "agent in pt1 only"),
+        (agent_pt2_only.person.0, "agent in pt2 only"),
+        (agent_room_only.person.0, "room-only agent"),
+    ] {
+        assert!(
+            !wakes.contains_key(&dispatch_wake_key(excluded, nested_turn_key.clone())),
+            "{label} must not be woken outside intersection"
+        );
+    }
+    for (who, expected, label) in [
+        (Some(alice.key), true, "Alice in both threads"),
+        (Some(agent_both.key), true, "agent in both threads"),
+        (None, true, "Owner"),
+        (Some(agent_pt1_only.key), false, "agent in pt1 only"),
+        (Some(agent_pt2_only.key), false, "agent in pt2 only"),
+        (Some(agent_room_only.key), false, "room-only agent"),
+        (Some(outsider.key), false, "outsider"),
+    ] {
+        let seen: Option<Vec<u8>> =
+            vault.done_by(who, PROBE_WAKE_SEEN, &nested_wake_key, nested_sub);
+        assert_eq!(
+            seen.is_some(),
+            expected,
+            "nested private-thread wake visibility for {label}"
+        );
+    }
+}

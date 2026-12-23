@@ -1062,3 +1062,683 @@ fn room_n3_private_thread_shown_rows_and_derived_row_isolation() {
         "room member outside private thread MUST NOT read row derived from private-thread turn"
     );
 }
+
+fn start_project(gate: &mut Gate, owner: Id, name: &str, ms: u64) -> Place {
+    use crate::core_body::part_a::project as project_body;
+    use core_project::moves::{NewCard, birth_of, root_id};
+    use core_project::{CardId, SignedRevision, Slice};
+
+    let owner_person = PersonId(owner);
+    let card = NewCard {
+        name: name.into(),
+        goal: None,
+        lead: None,
+        board: vec![owner_person],
+        members: Vec::new(),
+        parents: vec![root_id(owner_person)],
+        world: world().world,
+        slice: Slice::default(),
+    };
+    let card_id: CardId = decode(
+        &done(owner_call(
+            gate,
+            &format!("propose-{name}"),
+            &project_body::PROPOSE,
+            &project_body::CardProposal {
+                card,
+                shown_to: owner_person,
+            },
+            vault_place(),
+            at(ms),
+        ))
+        .0,
+    );
+    let stored = core_project::moves::card(&gate.store.snapshot(), card_id).expect("card stored");
+    let key = gate.signing_key.expect("owner key");
+    let birth = SignedRevision::sign(birth_of(&stored), owner_person, &gate.keystore, &key)
+        .expect("signed birth");
+    let started: project_body::Started = decode(
+        &done(owner_call(
+            gate,
+            &format!("start-{name}"),
+            &project_body::START,
+            &project_body::StartInput {
+                card: card_id,
+                signed: Some(birth),
+            },
+            vault_place(),
+            at(ms + 1),
+        ))
+        .0,
+    );
+    Place {
+        project: Axis::One(started.project.0),
+        ..world()
+    }
+}
+
+#[test]
+fn room_n3_sub_place_room_turn_reads_room_roster_and_refuses_outside_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut gate, owner, plan, obs) = open_with_ear(&dir, true, empty_plan());
+    let ana = admit_person(&mut gate, owner, "ana", PersonKind::Human, 1_200);
+    let ada = admit_person(&mut gate, owner, "ada", PersonKind::Agent, 1_201);
+    let outsider = admit_person(&mut gate, owner, "outsider", PersonKind::Human, 1_202);
+
+    let r_wide: Id = decode(
+        &done(owner_call(
+            &mut gate,
+            "mk r_wide",
+            &MAKE_ROOM,
+            &Nothing,
+            world(),
+            at(1_300),
+        ))
+        .0,
+    );
+    let r_rel_place = place_rel("room-rel");
+    let r_rel: Id = decode(
+        &done(owner_call(
+            &mut gate,
+            "mk r_rel",
+            &MAKE_ROOM,
+            &Nothing,
+            r_rel_place,
+            at(1_301),
+        ))
+        .0,
+    );
+    let sib_place = place_rel("room-sib");
+    let r_sib: Id = decode(
+        &done(owner_call(
+            &mut gate,
+            "mk r_sib",
+            &MAKE_ROOM,
+            &Nothing,
+            sib_place,
+            at(1_302),
+        ))
+        .0,
+    );
+    for (tag, room, place, who, ms) in [
+        ("wide ana", r_wide, world(), ana, 1_310),
+        ("wide ada", r_wide, world(), ada, 1_311),
+        ("rel ana", r_rel, r_rel_place, ana, 1_312),
+        ("rel ada", r_rel, r_rel_place, ada, 1_313),
+        ("sib ana", r_sib, sib_place, ana, 1_314),
+    ] {
+        done(owner_call(
+            &mut gate,
+            tag,
+            &ADD_TO_ROOM,
+            &RoomAdd {
+                room,
+                who: who.0,
+                history: History::Full,
+                role: None,
+            },
+            place,
+            at(ms),
+        ));
+    }
+
+    // Stretch 1 (Case 3): room at `world()`, turn at a strict project+facet sub-place.
+    let proj_a = start_project(&mut gate, owner, "proj-a", 1_320);
+    let proj_sub = Place {
+        facet: Axis::One(id("facet-a")),
+        ..proj_a
+    };
+    let wide_sub_turn = write_turn(
+        &mut gate,
+        "wide sub turn",
+        r_wide,
+        world(),
+        proj_sub,
+        ana.0,
+        ana.0,
+        level::PRIVATE,
+        1_400,
+    );
+    *plan.lock().unwrap() = ProbePlan {
+        roster_queries: vec![
+            (
+                "wide_at_proj_sub".into(),
+                proj_sub,
+                ScopeRosterQuery {
+                    of: r_wide,
+                    within: Window::ALWAYS,
+                    labels: true,
+                },
+            ),
+            (
+                "wide_at_vault".into(),
+                vault_place(),
+                ScopeRosterQuery {
+                    of: r_wide,
+                    within: Window::ALWAYS,
+                    labels: false,
+                },
+            ),
+            (
+                "wide_at_world_unserved".into(),
+                world(),
+                ScopeRosterQuery {
+                    of: r_wide,
+                    within: Window::ALWAYS,
+                    labels: false,
+                },
+            ),
+        ],
+        ..empty_plan()
+    };
+    for ms in [1_500, 1_510] {
+        gate.tick(at(ms), TickBudget::default());
+    }
+    let got = obs.lock().unwrap().clone();
+    assert_eq!(got.heard_keys, vec![wide_sub_turn]);
+    let wide_roster = got.rosters[0]
+        .1
+        .as_ref()
+        .expect("sub-place query succeeds")
+        .as_ref()
+        .expect("room roster answered at strict sub-place of world()");
+    assert!(!wide_roster.private_thread);
+    assert!(
+        wide_roster
+            .members
+            .iter()
+            .any(|m| m.who == ana.0 && !m.agent && m.in_now)
+    );
+    assert!(
+        wide_roster
+            .members
+            .iter()
+            .any(|m| m.who == ada.0 && m.agent && m.in_now)
+    );
+    assert!(!wide_roster.members.iter().any(|m| m.who == outsider.0));
+    assert!(
+        wide_roster
+            .members
+            .iter()
+            .all(|m| m.label.is_none() && m.role.is_none() && m.stretches.is_empty())
+    );
+    assert_eq!(
+        got.rosters[1].1,
+        Ok(None),
+        "room query at vault_place() outside room answers None"
+    );
+    assert_eq!(
+        got.rosters[2].1,
+        Err(crate::core_body::part_a::words::OUTSIDE_THE_PLACE),
+        "place_named still refuses widening to unserved world() from proj_sub"
+    );
+
+    // Stretch 2 (Case 3 + Negative): room at `r_rel_place`, turn at strict facet sub-place, plus an
+    // unrelated turn in `r_wide` at `world()` so wider `world()` and sibling `sib_place` pass
+    // `place_named` and hit `heard_roster_seen` directly.
+    *obs.lock().unwrap() = Observed::default();
+    let rel_sub = Place {
+        facet: Axis::One(id("facet-b")),
+        ..r_rel_place
+    };
+    let _world_anchor = write_turn(
+        &mut gate,
+        "world anchor",
+        r_wide,
+        world(),
+        world(),
+        owner,
+        owner,
+        level::PRIVATE,
+        1_600,
+    );
+    let _rel_sub_turn = write_turn(
+        &mut gate,
+        "rel sub turn",
+        r_rel,
+        r_rel_place,
+        rel_sub,
+        ana.0,
+        ana.0,
+        level::PRIVATE,
+        1_601,
+    );
+    *plan.lock().unwrap() = ProbePlan {
+        roster_queries: vec![
+            (
+                "rel_at_rel_sub".into(),
+                rel_sub,
+                ScopeRosterQuery {
+                    of: r_rel,
+                    within: Window::ALWAYS,
+                    labels: false,
+                },
+            ),
+            (
+                "rel_at_wider_world".into(),
+                world(),
+                ScopeRosterQuery {
+                    of: r_rel,
+                    within: Window::ALWAYS,
+                    labels: false,
+                },
+            ),
+            (
+                "rel_at_sibling".into(),
+                sib_place,
+                ScopeRosterQuery {
+                    of: r_rel,
+                    within: Window::ALWAYS,
+                    labels: false,
+                },
+            ),
+            (
+                "rel_at_vault".into(),
+                vault_place(),
+                ScopeRosterQuery {
+                    of: r_rel,
+                    within: Window::ALWAYS,
+                    labels: false,
+                },
+            ),
+            (
+                "sib_not_in_stretch".into(),
+                sib_place,
+                ScopeRosterQuery {
+                    of: r_sib,
+                    within: Window::ALWAYS,
+                    labels: false,
+                },
+            ),
+        ],
+        ..empty_plan()
+    };
+    for ms in [1_700, 1_710] {
+        gate.tick(at(ms), TickBudget::default());
+    }
+    let got2 = obs.lock().unwrap().clone();
+    let rel_roster = got2.rosters[0]
+        .1
+        .as_ref()
+        .expect("facet sub-place query succeeds")
+        .as_ref()
+        .expect("room roster answered at strict facet sub-place");
+    assert!(!rel_roster.private_thread);
+    assert!(rel_roster.members.iter().any(|m| m.who == ada.0 && m.agent));
+    assert!(!rel_roster.members.iter().any(|m| m.who == outsider.0));
+    assert_eq!(
+        got2.rosters[1].1,
+        Ok(None),
+        "wider place world() outside r_rel_place answers None"
+    );
+    assert_eq!(
+        got2.rosters[2].1,
+        Ok(None),
+        "sibling place outside r_rel_place answers None"
+    );
+    assert_eq!(
+        got2.rosters[3].1,
+        Ok(None),
+        "vault_place() outside r_rel_place answers None"
+    );
+    assert_eq!(
+        got2.rosters[4].1,
+        Ok(None),
+        "room not in stretch answers None"
+    );
+}
+
+#[test]
+fn room_n3_sub_place_private_thread_and_nested_threads_rosters_and_negative_places() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut gate, owner, plan, obs) = open_with_ear(&dir, true, empty_plan());
+    let ana = admit_person(&mut gate, owner, "ana", PersonKind::Human, 1_200);
+    let ada_both = admit_person(&mut gate, owner, "ada_both", PersonKind::Agent, 1_201);
+    let bob_pt1 = admit_person(&mut gate, owner, "bob_pt1", PersonKind::Agent, 1_202);
+    let cara_pt2 = admit_person(&mut gate, owner, "cara_pt2", PersonKind::Agent, 1_203);
+    let dan_room = admit_person(&mut gate, owner, "dan_room", PersonKind::Agent, 1_204);
+
+    // Unrelated room at `world()` so stretches can serve a row at `world()`, letting `place_named`
+    // admit `r1_place`, `pt1_place`, `pt2_place`, `world()`, and `vault_place()` so `heard_roster_seen`
+    // itself is exercised on every negative place.
+    let r_world: Id = decode(
+        &done(owner_call(
+            &mut gate,
+            "mk r_world",
+            &MAKE_ROOM,
+            &Nothing,
+            world(),
+            at(1_300),
+        ))
+        .0,
+    );
+    let r1_place = place_rel("room-parent");
+    let r1: Id = decode(
+        &done(owner_call(
+            &mut gate,
+            "mk r1",
+            &MAKE_ROOM,
+            &Nothing,
+            r1_place,
+            at(1_301),
+        ))
+        .0,
+    );
+    for (tag, who, ms) in [
+        ("r1 ana", ana, 1_310),
+        ("r1 ada_both", ada_both, 1_311),
+        ("r1 bob_pt1", bob_pt1, 1_312),
+        ("r1 cara_pt2", cara_pt2, 1_313),
+        ("r1 dan_room", dan_room, 1_314),
+    ] {
+        done(owner_call(
+            &mut gate,
+            tag,
+            &ADD_TO_ROOM,
+            &RoomAdd {
+                room: r1,
+                who: who.0,
+                history: History::Full,
+                role: None,
+            },
+            r1_place,
+            at(ms),
+        ));
+    }
+
+    let pt1_place = place_rel("pt-outer");
+    let pt2_proj = start_project(&mut gate, owner, "pt-inner", 1_316);
+    let pt2_place = Place {
+        project: pt2_proj.project,
+        ..pt1_place
+    };
+    let pt1: Id = decode(
+        &done(owner_call(
+            &mut gate,
+            "mk pt1",
+            &START_THREAD,
+            &r1,
+            pt1_place,
+            at(1_320),
+        ))
+        .0,
+    );
+    for (tag, who, ms) in [
+        ("pt1 ana", ana, 1_321),
+        ("pt1 ada_both", ada_both, 1_322),
+        ("pt1 bob_pt1", bob_pt1, 1_323),
+    ] {
+        done(owner_call(
+            &mut gate,
+            tag,
+            &ADD_TO_THREAD,
+            &ThreadAdd {
+                thread: pt1,
+                who: who.0,
+                history: History::Full,
+            },
+            pt1_place,
+            at(ms),
+        ));
+    }
+    let pt2: Id = decode(
+        &done(owner_call(
+            &mut gate,
+            "mk pt2",
+            &START_THREAD,
+            &r1,
+            pt2_place,
+            at(1_330),
+        ))
+        .0,
+    );
+    for (tag, who, ms) in [
+        ("pt2 ana", ana, 1_331),
+        ("pt2 ada_both", ada_both, 1_332),
+        ("pt2 cara_pt2", cara_pt2, 1_333),
+    ] {
+        done(owner_call(
+            &mut gate,
+            tag,
+            &ADD_TO_THREAD,
+            &ThreadAdd {
+                thread: pt2,
+                who: who.0,
+                history: History::Full,
+            },
+            pt2_place,
+            at(ms),
+        ));
+    }
+
+    // Stretch 1 (Case 1 & Case 2 & Negative): single private thread `pt1` covering a turn at strict
+    // sub-place `pt1_sub` (not covered by `pt2`).
+    let pt1_sub = Place {
+        facet: Axis::One(id("pt1-sub-facet")),
+        ..pt1_place
+    };
+    let _world_anchor_1 = write_turn(
+        &mut gate,
+        "world anchor 1",
+        r_world,
+        world(),
+        world(),
+        owner,
+        owner,
+        level::PRIVATE,
+        1_400,
+    );
+    let _pt1_sub_turn = write_turn(
+        &mut gate,
+        "pt1 sub turn",
+        r1,
+        r1_place,
+        pt1_sub,
+        ana.0,
+        ana.0,
+        level::RESTRICTED,
+        1_401,
+    );
+    let q_r1 = ScopeRosterQuery {
+        of: r1,
+        within: Window::ALWAYS,
+        labels: true,
+    };
+    let q_pt1 = ScopeRosterQuery {
+        of: pt1,
+        within: Window::ALWAYS,
+        labels: true,
+    };
+    *plan.lock().unwrap() = ProbePlan {
+        roster_queries: vec![
+            ("pt1_by_room_at_sub".into(), pt1_sub, q_r1),
+            ("pt1_by_thread_at_sub".into(), pt1_sub, q_pt1),
+            ("pt1_by_room_at_room_place".into(), r1_place, q_r1),
+            ("pt1_by_room_at_pt1_place".into(), pt1_place, q_r1),
+            ("pt1_by_room_at_vault".into(), vault_place(), q_r1),
+            ("pt1_by_thread_at_room_place".into(), r1_place, q_pt1),
+            ("pt1_by_thread_at_world".into(), world(), q_pt1),
+            ("pt1_by_thread_at_vault".into(), vault_place(), q_pt1),
+        ],
+        ..empty_plan()
+    };
+    for ms in [1_500, 1_510] {
+        gate.tick(at(ms), TickBudget::default());
+    }
+    let got1 = obs.lock().unwrap().clone();
+    let pt1_by_room = got1.rosters[0]
+        .1
+        .as_ref()
+        .expect("Case 2 query succeeds")
+        .as_ref()
+        .expect("Case 2 returns private thread roster at strict sub-place");
+    assert!(pt1_by_room.private_thread);
+    assert!(pt1_by_room.members.iter().any(|m| m.who == ana.0));
+    assert!(
+        pt1_by_room
+            .members
+            .iter()
+            .any(|m| m.who == ada_both.0 && m.agent)
+    );
+    assert!(
+        pt1_by_room
+            .members
+            .iter()
+            .any(|m| m.who == bob_pt1.0 && m.agent)
+    );
+    assert!(
+        !pt1_by_room.members.iter().any(|m| m.who == cara_pt2.0),
+        "member outside pt1 must not appear"
+    );
+    assert!(
+        !pt1_by_room.members.iter().any(|m| m.who == dan_room.0),
+        "room-only member must not appear in private thread roster"
+    );
+    assert!(
+        pt1_by_room
+            .members
+            .iter()
+            .all(|m| m.label.is_none() && m.role.is_none() && m.stretches.is_empty())
+    );
+    let pt1_by_thread = got1.rosters[1]
+        .1
+        .as_ref()
+        .expect("Case 1 query succeeds")
+        .as_ref()
+        .expect("Case 1 returns private thread roster at strict sub-place");
+    assert!(pt1_by_thread.private_thread);
+    assert_eq!(pt1_by_thread.members, pt1_by_room.members);
+    for (idx, why) in [
+        (2, "by room id at room.place() for private-thread turn"),
+        (3, "by room id at wider thread.place() for sub-place turn"),
+        (4, "by room id at vault_place() for private-thread turn"),
+        (5, "by thread id at room.place() outside thread"),
+        (6, "by thread id at wider world() outside thread"),
+        (7, "by thread id at vault_place() outside thread"),
+    ] {
+        assert_eq!(got1.rosters[idx].1, Ok(None), "must return None: {why}");
+    }
+
+    // Stretch 2 (Case 2 nested covering private threads at different ancestor places + Negative +
+    // ReadersOfSources isolation): `pt1` (at `pt1_place`) and `pt2` (at `pt2_place`) both cover
+    // `nested_sub`.
+    *obs.lock().unwrap() = Observed::default();
+    let nested_sub = Place {
+        facet: Axis::One(id("nested-sub-facet")),
+        ..pt2_place
+    };
+    let _world_anchor_2 = write_turn(
+        &mut gate,
+        "world anchor 2",
+        r_world,
+        world(),
+        world(),
+        owner,
+        owner,
+        level::PRIVATE,
+        1_600,
+    );
+    let nested_sub_turn = write_turn(
+        &mut gate,
+        "nested sub turn",
+        r1,
+        r1_place,
+        nested_sub,
+        ana.0,
+        ana.0,
+        level::RESTRICTED,
+        1_601,
+    );
+    *plan.lock().unwrap() = ProbePlan {
+        roster_queries: vec![
+            ("nested_by_room_at_sub".into(), nested_sub, q_r1),
+            ("nested_by_room_at_room_place".into(), r1_place, q_r1),
+            ("nested_by_room_at_pt1_place".into(), pt1_place, q_r1),
+            ("nested_by_room_at_pt2_place".into(), pt2_place, q_r1),
+            ("nested_by_room_at_vault".into(), vault_place(), q_r1),
+        ],
+        write_wake_for: Some((nested_sub_turn, nested_sub)),
+        ..empty_plan()
+    };
+    for ms in [1_700, 1_710] {
+        gate.tick(at(ms), TickBudget::default());
+    }
+    let got2 = obs.lock().unwrap().clone();
+    let nested_roster = got2.rosters[0]
+        .1
+        .as_ref()
+        .expect("Case 2 nested query succeeds")
+        .as_ref()
+        .expect("Case 2 returns intersection of nested private threads at nested_sub");
+    assert!(nested_roster.private_thread);
+    assert!(nested_roster.members.iter().any(|m| m.who == ana.0));
+    assert!(
+        nested_roster
+            .members
+            .iter()
+            .any(|m| m.who == ada_both.0 && m.agent)
+    );
+    assert!(
+        !nested_roster.members.iter().any(|m| m.who == bob_pt1.0),
+        "agent in pt1 only is outside the intersection"
+    );
+    assert!(
+        !nested_roster.members.iter().any(|m| m.who == cara_pt2.0),
+        "agent in pt2 only is outside the intersection"
+    );
+    assert!(
+        !nested_roster.members.iter().any(|m| m.who == dan_room.0),
+        "room-only agent is outside the intersection"
+    );
+    for (idx, why) in [
+        (1, "nested private-thread turn at room.place()"),
+        (2, "nested private-thread turn at outer thread place"),
+        (3, "nested private-thread turn at inner thread place"),
+        (4, "nested private-thread turn at vault_place()"),
+    ] {
+        assert_eq!(got2.rosters[idx].1, Ok(None), "must return None: {why}");
+    }
+
+    // Derived ReadersOfSources row written from nested_sub_turn is readable ONLY by the
+    // intersection (ana, ada_both) and the Owner, never by single-thread or room-only members.
+    let wake_key = got2.wrote_wake.expect("derived wake row written");
+    let snap = gate.store.snapshot();
+    let wake_row = snap.get(&wake_key).expect("wake row stands");
+    let wake_kind = gate.tables.kinds.get(&EAR_WAKE).expect("ear.wake kind");
+    let scope_for = |who: Id, is_owner: bool| {
+        if is_owner {
+            core_scope::reader::reader_scope(
+                who,
+                Moment(1_800),
+                core_scope::reader::Proved::Owner {
+                    worlds: &[world().world],
+                },
+            )
+        } else {
+            core_scope::reader::reader_scope(
+                who,
+                Moment(1_800),
+                core_scope::reader::Proved::Sights(&[core_rows::scope::Sight {
+                    place: world(),
+                    window: Window::ALWAYS,
+                    floor: level::RESTRICTED,
+                }]),
+            )
+        }
+    };
+    for (who, is_owner, expected, label) in [
+        (ana.0, false, true, "ana in both threads"),
+        (ada_both.0, false, true, "ada_both in both threads"),
+        (owner, true, true, "Owner"),
+        (bob_pt1.0, false, false, "bob_pt1 in pt1 only"),
+        (cara_pt2.0, false, false, "cara_pt2 in pt2 only"),
+        (dan_room.0, false, false, "dan_room in room only"),
+    ] {
+        let s = scope_for(who, is_owner);
+        assert_eq!(
+            core_memory::plain_row_shown_to(&snap, wake_kind, &wake_key, &wake_row, [&s]),
+            expected,
+            "derived row visibility for {label}"
+        );
+    }
+}
