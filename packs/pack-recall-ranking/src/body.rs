@@ -12,6 +12,8 @@ mod run_plan;
 mod step;
 mod walk;
 #[cfg(test)]
+mod floor_tests;
+#[cfg(test)]
 mod replies_of_today;
 #[cfg(test)]
 mod run_plan_tests;
@@ -19,7 +21,7 @@ mod run_plan_tests;
 mod stand_in_tests;
 
 use crate::time_score::MAX_SEARCH_LIMIT;
-use crate::declaration::{CAPTURE_RUNS, DEFAULT_ENTRY, FLOOR_STRONG, FLOOR_WEAK, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
+use crate::declaration::{CAPTURE_RUNS, DEFAULT_ENTRY, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
 use crate::declaration::PASSAGE_TOKENS;
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort};
 use crate::evidence_floors::{EvidenceFloors, NoMatchFloors};
@@ -144,7 +146,8 @@ pub(crate) struct Keys {
     /// The longest a row's words are served whole, in tokens; 0: whole rows.
     pub passage_tokens: usize,
     pub list_depth: usize,
-    pub floors: NoMatchFloors,
+    /// What `recall.floor` says ([`Keys::floors`]), or which of its entries do not read.
+    floors: Result<NoMatchFloors, String>,
     pub half_lives: BTreeMap<String, Value>,
     pub blend_weights: BlendWeights,
     pub aging: AgingPolicies,
@@ -184,6 +187,13 @@ impl Keys {
             aging: aging_of(&map(&keys::DECAY_ACCESS)),
             capture_runs: settings.get(&keys::CAPTURE_RUNS).and_then(Value::as_bool).unwrap_or(CAPTURE_RUNS),
         }
+    }
+
+    /// The floors a vector score is judged by. Refused while an entry of `recall.floor` does not read: the refusal
+    /// names the entry, which is never left out in silence.
+    pub fn floors(&self) -> Result<&NoMatchFloors, Refusal> {
+        let floors = self.floors.as_ref();
+        floors.map_err(|why| refused(words::INPUT_REFUSED, why))
     }
 
     /// The entry of `recall.effort.plans` for an effort; `None`: the plan it ships with.
@@ -249,23 +259,47 @@ fn weights_of(map: &BTreeMap<String, Value>) -> BlendWeights {
     }
 }
 
-/// The floors of the key: `default`, and `<space>/<kind>` pairs, in hundredths. A pair out of range is not taken
-/// (the check refuses, never clamps): the pair before it stands.
-fn floors_of(map: &BTreeMap<String, Value>) -> NoMatchFloors {
-    let pair = |value: &Value| {
-        let Value::Map(pair) = value else { return None };
-        let hundredths = |name: &str| match pair.get(name) {
-            Some(Value::Int(n)) => Some(*n as f32 / 100.0),
-            _ => None,
-        };
-        EvidenceFloors::checked(hundredths("weak")?, hundredths("strong")?).ok()
-    };
-    let today = EvidenceFloors::checked(FLOOR_WEAK as f32 / 100.0, FLOOR_STRONG as f32 / 100.0).unwrap_or_default();
-    let mut floors = NoMatchFloors { pair: map.get(DEFAULT_ENTRY).and_then(pair).unwrap_or(today), keyed: BTreeMap::new() };
+/// The floors of the key: a pair under `<space>/<kind>`, one under `<space>` for every kind there, and one under
+/// `default` for every space with none of its own. `Err`: the entries that do not read as one of these, each by name. A
+/// pair out of range is never clamped, and no entry is left out in silence.
+fn floors_of(map: &BTreeMap<String, Value>) -> Result<NoMatchFloors, String> {
+    let mut floors = NoMatchFloors::default();
+    let mut unread = Vec::new();
+    // `default` is no space, so it has no kinds.
+    let is_space = |space: &str| !space.is_empty() && space != DEFAULT_ENTRY;
+    let is_kind = |kind: &str| !kind.is_empty() && !kind.contains('/');
     for (entry, value) in map {
-        if let (Some((space, kind)), Some(found)) = (entry.split_once('/'), pair(value)) {
-            floors.keyed.entry(space.to_owned()).or_default().insert(kind.to_owned(), found);
+        match (entry.split_once('/'), floors_in_hundredths(value)) {
+            (None, Some(pair)) if entry == DEFAULT_ENTRY => floors.pair = Some(pair),
+            (None, Some(pair)) if is_space(entry) => {
+                floors.by_space.insert(entry.clone(), pair);
+            }
+            (Some((space, kind)), Some(pair)) if is_space(space) && is_kind(kind) => {
+                let of_space = floors.keyed.entry(space.to_owned()).or_default();
+                of_space.insert(kind.to_owned(), pair);
+            }
+            _ => unread.push(format!("{entry:?}")),
         }
     }
-    floors
+    if unread.is_empty() {
+        return Ok(floors);
+    }
+    Err(format!(
+        "these entries of {} do not read: {}. An entry is named `<space>/<kind>`, `<space>` (the \
+         space's id in hex) or `default`, and holds {{\"weak\": w, \"strong\": s}} and nothing else, \
+         in whole hundredths (30 is a cosine of 0.30), 0 <= w <= s <= 100",
+        keys::FLOOR,
+        unread.join(", ")
+    ))
+}
+
+/// One pair of floors, as an entry of `recall.floor` holds it (`declaration::floor_pair`): its two numbers and no more.
+fn floors_in_hundredths(value: &Value) -> Option<EvidenceFloors> {
+    let Value::Map(pair) = value else { return None };
+    let hundredths = |name: &str| match pair.get(name) {
+        Some(Value::Int(n)) => Some(*n as f32 / 100.0),
+        _ => None,
+    };
+    let floors = EvidenceFloors::checked(hundredths("weak")?, hundredths("strong")?);
+    floors.ok().filter(|_| pair.len() == 2)
 }

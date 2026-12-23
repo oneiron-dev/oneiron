@@ -4,7 +4,8 @@
 //! Whether a reply abstains before hydration (old RET-01): the question is malformed text, or every vector
 //! score lies under its own space's and kind's floor with no word hit, or a space's list is uniformly
 //! mediocre. The check reads each index read's raw score, never the blend: a cosine means something in its
-//! own space only, so floors are kept for each space and kind.
+//! own space only, so floors are kept for each space and kind. A space nobody set a pair for has no floors:
+//! no score there withholds anything.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
@@ -21,7 +22,8 @@ pub struct EvidenceFloors {
 }
 
 impl Default for EvidenceFloors {
-    /// The default of the Setting `recall.floor`.
+    /// The pair measured for the old engine's own embedder, and for no other space: so it is no default of the
+    /// Setting `recall.floor`, but what a vault that reads by that embedder sets for its space.
     fn default() -> Self {
         Self {
             floor: 0.3,
@@ -49,21 +51,23 @@ impl EvidenceFloors {
     }
 }
 
-/// The floors the check reads: one pair for every score, and pairs measured for one kind in one embedding
-/// space, which take its place there.
+/// The floors the check reads, as far as anybody set them: a pair for one kind in one embedding space, a pair
+/// for a whole space, and one for every space with none of its own.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NoMatchFloors {
-    pub pair: EvidenceFloors,
+    /// For every space with no pair of its own. `None`: such a space has no floors.
+    pub pair: Option<EvidenceFloors>,
+    /// By embedding space, for every kind in it.
+    pub by_space: BTreeMap<String, EvidenceFloors>,
     /// By embedding space, then by kind.
     pub keyed: BTreeMap<String, BTreeMap<String, EvidenceFloors>>,
 }
 
 impl NoMatchFloors {
-    /// The floors a score in `space` for a row of `kind` is judged by.
-    pub fn resolve(&self, space: &str, kind: Option<&str>) -> EvidenceFloors {
-        kind.and_then(|kind| self.keyed.get(space)?.get(kind))
-            .copied()
-            .unwrap_or(self.pair)
+    /// The floors a score in `space` for a row of `kind` is judged by. `None`: nobody measured what a score is
+    /// worth there, and it is judged by none.
+    pub fn resolve(&self, space: &str, kind: Option<&str>) -> Option<EvidenceFloors> {
+        self.media_space_floors(space, None, kind)
     }
 
     /// Whether some kind in `space` has floors of its own, so a score's kind must be known to judge it.
@@ -71,18 +75,19 @@ impl NoMatchFloors {
         self.keyed.contains_key(space)
     }
 
-    /// The floors of a declared space's raw cosine: the pair set for that kind there, then the space's own
-    /// declared floors, then the vault's pair.
+    /// The floors of a declared space's raw cosine: the pair set for that kind there, then the one set for the
+    /// whole space, then the space's own declared floors, then the pair of every space with none of its own.
     pub fn media_space_floors(
         &self,
         space: &str,
         declared: Option<EvidenceFloors>,
         kind: Option<&str>,
-    ) -> EvidenceFloors {
+    ) -> Option<EvidenceFloors> {
         kind.and_then(|kind| self.keyed.get(space)?.get(kind))
+            .or_else(|| self.by_space.get(space))
             .copied()
             .or(declared)
-            .unwrap_or(self.pair)
+            .or(self.pair)
     }
 }
 
@@ -97,8 +102,8 @@ pub struct VectorEvidence<'a> {
 }
 
 impl VectorEvidence<'_> {
-    fn floors(&self, floors: &NoMatchFloors) -> EvidenceFloors {
-        self.floors.unwrap_or_else(|| floors.resolve(self.space, self.kind))
+    fn floors(&self, floors: &NoMatchFloors) -> Option<EvidenceFloors> {
+        self.floors.or_else(|| floors.resolve(self.space, self.kind))
     }
 }
 
@@ -232,7 +237,8 @@ pub fn reply_abstains<'a, I: Eq + Hash>(
 
 /// The two vector tests. No match: with both a text and a vector question and no word hit, every score
 /// lies under its own space's and kind's floor (a vector-only reply is not refused for being low). Poor
-/// gap: some space's list is uniformly mediocre and none passes.
+/// gap: some space's list is uniformly mediocre and none passes. A score with no floors lies under none, and
+/// the list it stands in is never the poor one.
 pub fn vector_evidence_abstains(
     has_text_question: bool,
     has_vector_question: bool,
@@ -245,9 +251,10 @@ pub fn vector_evidence_abstains(
         && has_vector_question
         && !has_word_hit
         && !evidence.is_empty()
-        && evidence
-            .iter()
-            .all(|scored| !scored.score.is_finite() || scored.score < scored.floors(floors).floor);
+        && evidence.iter().all(|scored| {
+            let low = |pair: EvidenceFloors| !scored.score.is_finite() || scored.score < pair.floor;
+            scored.floors(floors).is_some_and(low)
+        });
     no_word_and_low_vector || vector_score_gaps_are_poor(evidence, floors, min_gap_ratio)
 }
 
@@ -280,7 +287,8 @@ pub fn text_is_anomalous(text: &str, repeat_run: usize) -> bool {
 
 /// A gap means something only within one space's raw list. Any finite score at or above its own strong
 /// floor passes its space; the reply abstains when some space is poor and none passes; a space with one
-/// score is neither, unless that score is strong.
+/// score is neither, unless that score is strong. A space that holds a score with no floors is never poor:
+/// nobody measured what a gap means there.
 fn vector_score_gaps_are_poor(
     evidence: &mut [VectorEvidence<'_>],
     floors: &NoMatchFloors,
@@ -291,10 +299,11 @@ fn vector_score_gaps_are_poor(
             .cmp(right.space)
             .then_with(|| right.score.total_cmp(&left.score))
     });
+    let measured = |scored: &VectorEvidence<'_>| scored.floors(floors).is_some();
     let mut poor = false;
     for list in evidence.chunk_by(|left, right| left.space == right.space) {
         match vector_score_gap_is_poor(list, floors, min_gap_ratio) {
-            Some(true) => poor = true,
+            Some(true) => poor |= list.iter().all(measured),
             Some(false) => return false,
             None => {}
         }
@@ -309,7 +318,8 @@ fn vector_score_gap_is_poor(
     min_gap_ratio: f32,
 ) -> Option<bool> {
     let strong = |scored: &VectorEvidence<'_>| {
-        scored.score.is_finite() && scored.score >= scored.floors(floors).strong
+        let reaches = |pair: EvidenceFloors| scored.score >= pair.strong;
+        scored.score.is_finite() && scored.floors(floors).is_some_and(reaches)
     };
     let top = list.first()?;
     let Some(next) = list.get(1) else {
@@ -329,6 +339,15 @@ fn vector_score_gap_is_poor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+
+    /// The old engine embedder's pair, for every space.
+    fn the_old_pair() -> NoMatchFloors {
+        NoMatchFloors {
+            pair: Some(EvidenceFloors::default()),
+            ..NoMatchFloors::default()
+        }
+    }
 
     fn question(text: Option<&str>, has_vector: bool) -> AbstainQuestion<'_> {
         AbstainQuestion {
@@ -362,7 +381,7 @@ mod tests {
 
     #[test]
     fn low_vector_scores_abstain_only_beside_a_text_question_with_no_word_hit() {
-        let floors = NoMatchFloors::default();
+        let floors = the_old_pair();
         let raw = HashMap::from([(1_u32, vec![vector(0.2)]), (2, vec![vector(0.1)])]);
         let none = SpaceEvidence::default();
         assert!(reply_abstains(&[1, 2], &raw, &none, question(Some("a question"), true), &floors, |_| None));
@@ -378,7 +397,7 @@ mod tests {
 
     #[test]
     fn a_kept_declared_space_hit_keeps_the_reply_and_a_weak_one_is_judged_in_its_own_space() {
-        let floors = NoMatchFloors::default();
+        let floors = the_old_pair();
         let raw = HashMap::from([(1_u32, vec![vector(0.2)])]);
         let kept = SpaceEvidence { kept: HashSet::from([1_u32]), weak: Vec::new() };
         assert!(!reply_abstains(&[1], &raw, &kept, question(Some("q"), true), &floors, |_| None));
@@ -393,7 +412,7 @@ mod tests {
 
     #[test]
     fn a_uniformly_mediocre_list_abstains_and_a_strong_score_passes_its_space() {
-        let floors = NoMatchFloors::default();
+        let floors = the_old_pair();
         let list = |scores: &[f32]| -> Vec<VectorEvidence<'static>> {
             scores.iter().map(|&score| VectorEvidence { space: "space-a", kind: None, score, floors: None }).collect()
         };
@@ -406,21 +425,75 @@ mod tests {
         assert!(vector_evidence_abstains(false, true, false, &mut list(&[f32::NAN, 0.2]), &floors, 0.1));
     }
 
+    /// The nearest pair judges a score: its kind's in its space, its space's, what the space declares, then the pair of
+    /// every other space. Where nobody set one there is none.
     #[test]
     fn a_kind_measured_in_a_space_is_judged_by_its_own_floors() {
-        let mut floors = NoMatchFloors::default();
+        let mut floors = the_old_pair();
         let measured = EvidenceFloors { floor: 0.15, strong: 0.25 };
         floors.keyed.insert("space-a".into(), BTreeMap::from([("claim".to_string(), measured)]));
-        assert_eq!(floors.resolve("space-a", Some("claim")), measured);
-        assert_eq!(floors.resolve("space-a", Some("turn")), EvidenceFloors::default());
-        assert_eq!(floors.resolve("space-b", Some("claim")), EvidenceFloors::default());
+        assert_eq!(floors.resolve("space-a", Some("claim")), Some(measured));
+        assert_eq!(floors.resolve("space-a", Some("turn")), Some(EvidenceFloors::default()));
+        assert_eq!(floors.resolve("space-b", Some("claim")), Some(EvidenceFloors::default()));
         let raw = HashMap::from([(1_u32, vec![vector(0.2)]), (2, vec![vector(0.1)])]);
         let none = SpaceEvidence::default();
         // Under the vault's pair both lie under 0.3; the claim's own floor of 0.15 keeps the first.
         assert!(!reply_abstains(&[1, 2], &raw, &none, question(Some("q"), true), &floors, |_| Some("claim")));
         assert!(reply_abstains(&[1, 2], &raw, &none, question(Some("q"), true), &floors, |_| Some("turn")));
         let declared = EvidenceFloors { floor: 0.1, strong: 0.2 };
-        assert_eq!(floors.media_space_floors("space-x", Some(declared), Some("claim")), declared);
-        assert_eq!(floors.media_space_floors("space-a", Some(declared), Some("claim")), measured);
+        for (space, judged_by) in [("space-x", declared), ("space-a", measured)] {
+            let found = floors.media_space_floors(space, Some(declared), Some("claim"));
+            assert_eq!(found, Some(judged_by), "{space}");
+        }
+        let whole = EvidenceFloors {
+            floor: 0.6,
+            strong: 0.7,
+        };
+        floors.by_space.insert("space-a".into(), whole);
+        for (kind, judged_by) in [("claim", measured), ("turn", whole)] {
+            let found = floors.media_space_floors("space-a", Some(declared), Some(kind));
+            assert_eq!(found, Some(judged_by), "{kind}");
+        }
+        floors.pair = None;
+        assert_eq!(floors.resolve("space-b", Some("claim")), None);
+    }
+
+    proptest! {
+        /// A space nobody measured never makes a reply abstain: with its scores among the evidence, whatever they
+        /// are, a reply abstains only where it would have without them.
+        #[test]
+        fn a_space_with_no_floors_never_makes_a_reply_abstain(
+            measured in scores(),
+            unmeasured in scores(),
+            (text, vector, word_hit) in any::<(bool, bool, bool)>(),
+        ) {
+            let by_space = BTreeMap::from([("measured".to_owned(), EvidenceFloors::default())]);
+            let floors = NoMatchFloors {
+                by_space,
+                ..NoMatchFloors::default()
+            };
+            let of = |space: &'static str, scores: &[f32]| -> Vec<VectorEvidence<'static>> {
+                let scored = |&score: &f32| VectorEvidence {
+                    space,
+                    kind: None,
+                    score,
+                    floors: None,
+                };
+                scores.iter().map(scored).collect()
+            };
+            let abstains = |mut evidence: Vec<VectorEvidence<'_>>| {
+                let ratio = MIN_VECTOR_SCORE_GAP_RATIO;
+                vector_evidence_abstains(text, vector, word_hit, &mut evidence, &floors, ratio)
+            };
+            let alone = of("measured", &measured);
+            let both = [alone.clone(), of("unmeasured", &unmeasured)].concat();
+            prop_assert!(!abstains(both) || abstains(alone));
+        }
+    }
+
+    /// Cosines, and now and then what is none: not a number, below zero, past one.
+    fn scores() -> impl Strategy<Value = Vec<f32>> {
+        let score = prop_oneof![4 => 0.0_f32..1.0, 1 => proptest::num::f32::ANY];
+        proptest::collection::vec(score, 0..5)
     }
 }

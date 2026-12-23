@@ -64,11 +64,13 @@ Each entry gives: the old lines, the module, its public functions, the rules tha
 - **`evidence_floors`** stands for `pipeline/budget.rs` lines 371 to 627, `vault/vector_evidence.rs` lines 1 to 45 and
   `crates/oneiron-base/src/config.rs` lines 255 to 297 (about 345 old lines; 328 new).
   `EvidenceFloors::checked(floor, strong) -> Result<EvidenceFloors, FloorsOutOfRange>`;
-  `NoMatchFloors::{resolve(space, kind), keys_space(space), media_space_floors(space, declared, kind)}`;
+  `NoMatchFloors::{resolve(space, kind) -> Option<EvidenceFloors>, keys_space(space), media_space_floors(space, declared, kind) -> Option<EvidenceFloors>}`;
   `reply_abstains<I>(candidates: &[I], raw_scores: &HashMap<I, Vec<RawScore>>, space_evidence: &SpaceEvidence<I>, question: AbstainQuestion, floors: &NoMatchFloors, kind_of) -> bool`;
   `vector_evidence_abstains(has_text_question, has_vector_question, has_word_hit, evidence: &mut [VectorEvidence], floors, min_gap_ratio) -> bool`;
   `text_is_anomalous(text, repeat_run) -> bool`.
   - Not kept: kinds are names (`&str`), not the old type bytes. Floors keep the refusal and are never clamped.
+  - Changed since: the old rule judged every score by one pair where no other was set. Here a space nobody set a pair
+    for has no floors, and a pair may be set for a whole space (row a-space-nobody-measured-gets-no-floor).
 - **`time_score`** stands for `pipeline/channels.rs` lines 28 to 59, 190 to 215, 512 to 605 and 972 to 1001, and
   `pipeline/support.rs` lines 113 to 214 (about 270 old lines; 250 new).
   `proximity_weights(now, anchor_end, alpha_base, alpha_range, alpha_tau_secs) -> (f64, f64)`;

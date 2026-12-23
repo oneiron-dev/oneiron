@@ -3,8 +3,9 @@
 use crate::set_up::*;
 use core_gate::types::CallAnswer;
 use core_pack_api::ActInput;
+use core_pack_api::decls::setting::Value;
 use pack_recall_ranking::forms::{AskArgs, Read, Reply, Step, StepArgs, Why};
-use pack_recall_ranking::{verbs, words};
+use pack_recall_ranking::{floor_pair, keys, verbs, words};
 use proofs_host::{Vault, decode, refused};
 
 fn step(vault: &mut Vault, handle: Option<Vec<u8>>, step: Step) -> CallAnswer {
@@ -42,4 +43,28 @@ fn the_refusals_of_ask_and_step_end_in_their_own_words() {
     let first = stepped(&mut vault, None, Step::Search(light("heron")));
     let expanded = stepped(&mut vault, first.handle, Step::Expand { reference: "ladder:summary".into() });
     assert_eq!(expanded.why, vec![Why::ReadNotMade { read: Read::Ladder, need: "NEW".into() }]);
+}
+
+/// The core takes any Map as `recall.floor`: it reads no entry of a pack's key. So the first ask or search after it is
+/// told which entry does not read (here a space that holds its kinds in a map of its own); once it is mended both are
+/// answered again.
+#[test]
+fn an_entry_of_the_floors_that_does_not_read_is_named_to_whoever_asks_until_it_is_mended() {
+    let mut vault = opened();
+    record(&mut vault, "r1", "a heron by the river");
+    let floors = |of_space: Value| Value::Map([("5f".to_owned(), of_space)].into());
+    let nested = Value::Map([("memory.record".to_owned(), floor_pair(30, 50))].into());
+    vault.put_setting(keys::FLOOR, floors(nested));
+    for answer in [
+        ask_answer(&mut vault, None, &light("heron"), home()),
+        step(&mut vault, None, Step::Search(light("heron"))),
+    ] {
+        let refusal = refused(answer);
+        assert_eq!(refusal.word, words::INPUT_REFUSED);
+        let says = |word| refusal.why.contains(word);
+        assert!(says("recall.floor") && says("\"5f\""), "{refusal}");
+    }
+    vault.put_setting(keys::FLOOR, floors(floor_pair(30, 50)));
+    assert_eq!(ask(&mut vault, &light("heron")).rows.len(), 1);
+    assert_eq!(stepped(&mut vault, None, Step::Search(light("heron"))).rows.len(), 1);
 }

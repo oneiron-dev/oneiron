@@ -11,10 +11,13 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
     assert_eq!(declaration().pin(), d.pin(), "the pin is stable");
 }
 
-/// How the body reads its keys: a value it cannot take leaves today's value in force, never a guess.
+/// How the body reads its keys: a value it cannot take leaves today's value in force, never a guess; an entry of
+/// `recall.floor` it cannot take refuses whoever needs the floors.
 mod keys_in_force {
     use crate::body::Keys;
     use crate::effort_plan::Effort;
+    use crate::evidence_floors::EvidenceFloors;
+    use crate::{floor_pair, words};
     use core_pack_api::SettingsInForce;
     use core_pack_api::decls::setting::Value;
 
@@ -29,13 +32,57 @@ mod keys_in_force {
         assert_eq!(k.blend_weights, crate::linear_blend::BlendWeights::seed(), "the five seed weights read back from thousandths");
     }
 
-    /// Evidence floors out of range, or weak above strong, are not taken and never clamped: today's pair stands.
+    /// Evidence floors out of range, or weak above strong, are not taken and never clamped; nor is an entry of any
+    /// other shape than the three passed over. No floors are read of a key that holds one: whoever needs them is
+    /// refused, and told each such entry by name, and none of those beside it that read.
     #[test]
     fn floors_out_of_range_are_never_taken() {
-        for (weak, strong, taken) in [(20, 60, (0.2, 0.6)), (-1, 50, (0.3, 0.5)), (30, 101, (0.3, 0.5)), (60, 50, (0.3, 0.5))] {
-            let pair = Value::Map([("weak".into(), Value::Int(weak)), ("strong".into(), Value::Int(strong))].into_iter().collect());
-            let k = Keys::read(&[(crate::keys::FLOOR, Value::Map([("default".into(), pair)].into_iter().collect()))].into_iter().collect());
-            assert_eq!((k.floors.pair.floor, k.floors.pair.strong), taken, "{weak} {strong}");
+        let map = |entries: &[(&str, Value)]| {
+            let entry = |(name, value): &(&str, Value)| ((*name).to_owned(), value.clone());
+            Value::Map(entries.iter().map(entry).collect())
+        };
+        let read = |entries: &[(&str, Value)]| {
+            Keys::read(&[(crate::keys::FLOOR, map(entries))].into())
+        };
+        let taken = |weak, strong| EvidenceFloors::checked(weak, strong).ok();
+
+        let k = read(&[
+            ("default", floor_pair(20, 60)),
+            ("5f", floor_pair(0, 100)),
+            ("5f/memory.claim", floor_pair(15, 15)),
+        ]);
+        let floors = k.floors().expect("every entry reads");
+        assert_eq!(floors.pair, taken(0.2, 0.6));
+        assert_eq!(floors.by_space.get("5f").copied(), taken(0.0, 1.0));
+        assert_eq!(floors.keyed["5f"].get("memory.claim").copied(), taken(0.15, 0.15));
+
+        let (weak, strong) = (("weak", Value::Int(30)), ("strong", Value::Int(50)));
+        let more = ("note", Value::Int(1));
+        let in_words = ("strong", Value::Text("50".into()));
+        let unread = [
+            ("default", floor_pair(-1, 50)),
+            ("default", floor_pair(30, 101)),
+            ("default", floor_pair(60, 50)),
+            ("default", map(&[strong.clone()])),
+            ("default", map(&[weak.clone()])),
+            ("default", map(&[weak.clone(), strong, more])),
+            ("default", map(&[weak, in_words])),
+            ("default", Value::Int(30)),
+            ("5f", map(&[("memory.claim", floor_pair(30, 50))])),
+            ("", floor_pair(30, 50)),
+            ("a/b/c", floor_pair(30, 50)),
+            ("/memory.claim", floor_pair(30, 50)),
+            ("5f/", floor_pair(30, 50)),
+            ("default/memory.claim", floor_pair(30, 50)),
+        ];
+        for (entry, value) in unread {
+            let beside = |name| (name, floor_pair(20, 60));
+            let k = read(&[beside("5e"), (entry, value.clone()), beside("a//b"), beside("60")]);
+            let refusal = k.floors().expect_err("an entry does not read");
+            assert_eq!(refusal.word, words::INPUT_REFUSED);
+            let names = |entry: &str| refusal.why.contains(&format!("{entry:?}"));
+            assert!(names(entry) && names("a//b"), "{value:?}: {refusal}");
+            assert!(!names("5e") && !names("60"), "{value:?}: {refusal}");
         }
     }
 }

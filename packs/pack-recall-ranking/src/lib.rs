@@ -36,7 +36,7 @@ pub mod turn_fold;
 mod tests;
 
 pub use body::RecallBody;
-pub use declaration::{VERSION, declaration};
+pub use declaration::{FLOOR_STRONG, FLOOR_WEAK, VERSION, declaration, floor_pair};
 
 /// Every form this pack's declaration names, once each, with its Rust type (the FormWalker seam): [`forms::walk`].
 pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
@@ -134,7 +134,12 @@ pub mod keys {
     pub const PASSAGE_TOKENS: Name = Name::new("recall.passage_tokens");
     /// The depth of each list in the merge of the word and vector reads.
     pub const FUSION_LIST_DEPTH: Name = Name::new("recall.fusion.list_depth");
-    /// The weak and strong floors of a vector score, in hundredths, by space and kind (`default` for any other).
+    /// The floors a vector score is judged by, in hundredths (30 is a cosine of 0.30). Each entry holds one pair,
+    /// `{"weak": <0..=100>, "strong": <0..=100>}` with `weak <= strong`, under a key of one of three shapes, and the
+    /// first of these that is there is taken: `<space_hex>/<kind>`, for one kind of row in one embedding space;
+    /// `<space_hex>`, for every kind in that space; `default`, for every space with no entry of its own. A space that
+    /// none of them is for has no floor and withholds nothing, and by default there is no entry. An entry of any other
+    /// shape is never passed over: `recall.ask` is refused ([`crate::words::INPUT_REFUSED`]) and names it.
     pub const FLOOR: Name = Name::new("recall.floor");
     /// The half-life of recency in days by kind (`default` for a kind not listed).
     pub const DECAY_HALF_LIFE: Name = Name::new("recall.decay.half_life");
@@ -163,7 +168,8 @@ pub mod words {
     pub const UNKNOWN_FORM: Name = Name::new("recall.unknown_form");
     /// A step's handle that does not read, or a step that needs one with none.
     pub const NO_SUCH_HANDLE: Name = Name::new("recall.no_such_handle");
-    /// A deadline of zero milliseconds, or an input past a ceiling of the code.
+    /// A deadline of zero milliseconds, an input past a ceiling of the code, or an entry of `recall.floor` that does
+    /// not read.
     pub const INPUT_REFUSED: Name = Name::new("recall.input_refused");
     /// A plan that does not hold together; the refusal says the round and the reason, and nothing was read. In a reply
     /// (`plan::NotRun`): what a program of the plan decided does not.

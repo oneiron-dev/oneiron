@@ -18,7 +18,9 @@ use pack_recall_ranking::forms::{
     AskArgs, Cut, CutWhy, Mark, Reply, ServedText, Signal, Step, StepArgs, Why,
 };
 use pack_recall_ranking::plan::{LegMade, NotRun, PlanRan};
-use pack_recall_ranking::{body, declaration, keys, verbs, words};
+use pack_recall_ranking::{
+    FLOOR_STRONG, FLOOR_WEAK, body, declaration, floor_pair, keys, verbs, words,
+};
 use proofs_host::linking_pack::{link, node};
 use proofs_host::models::id;
 use proofs_host::{Build, Steered, Steps, Vault, decode, done, refused};
@@ -643,6 +645,9 @@ fn a_widen_goes_past_the_cut_a_plan_makes_on_the_way() {
 fn a_row_a_floor_withholds_is_counted_once_and_not_where_it_is_served() {
     let steps = Steps::default();
     let mut vault = opened_behind(&steps);
+    // The pack ships with no floors: this is the pair that stood for every space when it did.
+    let old_pair = ("default".to_owned(), floor_pair(FLOOR_WEAK, FLOOR_STRONG));
+    vault.put_setting(keys::FLOOR, Set::Map([old_pair].into()));
     let heron = record(&mut vault, "r1", "a heron by the weir");
     let mill = record(&mut vault, "r2", "the old mill");
     let near = [(heron.clone(), 0.9), (mill.clone(), 0.1)];

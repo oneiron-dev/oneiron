@@ -14,7 +14,7 @@ use super::stand_in_tests::{NoRows, Records, cx, entity, id, place};
 use super::step::step;
 use crate::evidence_floors::ANOMALOUS_REPEAT_RUN;
 use crate::forms::{AskArgs, Clock, Mark, Read, Step, StepArgs, TimeWindow, Why};
-use crate::keys;
+use crate::{FLOOR_STRONG, FLOOR_WEAK, floor_pair, keys};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
@@ -32,7 +32,7 @@ use core_pack_api::{
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-const NOW: u64 = 1_797_984_000_000;
+pub(super) const NOW: u64 = 1_797_984_000_000;
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
 
@@ -83,7 +83,7 @@ const WORDS: &str = "r0 9.1 m0 7.7 r1 7.2 c0 6.0 c3 5.5 m1 5.1 c9 4.9 m3 4.4 e0 
 const NEAR: &str = "r1 0.82 r2 0.74 m2 0.66 c1 0.55 e2 0.41 c4 0.40 r4 0.21 c6 0.12 e4 0.05";
 const FAINT: &str = "r4 0.21 c6 0.12 e4 0.05";
 /// The space of the vectors the vault's own embedder makes.
-const EMBEDDER: &[u8] = b"the vault's own embedder";
+pub(super) const EMBEDDER: &[u8] = b"the vault's own embedder";
 /// The links of the graph: each effort walks a step further along the chain.
 const LINKS: [(&str, &str); 5] = [
     ("e0", "e1"),
@@ -95,16 +95,16 @@ const LINKS: [(&str, &str); 5] = [
 
 /// A vault over the stand-in: rows of Memory's three content tables, what a search finds of them, the links of the
 /// graph and the rows a row was written from. It keeps every read it is asked, in order.
-struct Vault {
+pub(super) struct Vault {
     core: Records,
     names: BTreeMap<RowKey, String>,
     words: Vec<(RowKey, f32)>,
-    near: Vec<(RowKey, f32)>,
-    faint: Vec<(RowKey, f32)>,
+    pub(super) near: Vec<(RowKey, f32)>,
+    pub(super) faint: Vec<(RowKey, f32)>,
     sources: BTreeMap<RowKey, SourcesOf>,
     documents: BTreeMap<RowKey, &'static str>,
     /// The vault has an embedder of its own, which makes the vector of a question.
-    embeds: bool,
+    pub(super) embeds: bool,
     /// The time of the act each read takes, in microseconds.
     a_read_takes: u64,
     /// Each read and the row it named; a read that names several is there once for each.
@@ -132,7 +132,7 @@ impl Vault {
         }
     }
 
-    fn small() -> Vault {
+    pub(super) fn small() -> Vault {
         let mut rows = Vec::new();
         for line in RECORDS.lines() {
             let [name, hours, text] = parts(line);
@@ -198,12 +198,12 @@ impl Vault {
         vault
     }
 
-    fn key(&self, name: &str) -> RowKey {
+    pub(super) fn key(&self, name: &str) -> RowKey {
         let found = self.names.iter().find(|(_, named)| *named == name);
         found.expect("a row of the vault").0.clone()
     }
 
-    fn hits(&self, found: &str) -> Vec<(RowKey, f32)> {
+    pub(super) fn hits(&self, found: &str) -> Vec<(RowKey, f32)> {
         let keys: BTreeMap<&str, &RowKey> = self
             .names
             .iter()
@@ -587,6 +587,11 @@ struct Case {
 impl Case {
     fn of(effort: &str, by: &str, what: &str) -> Case {
         let mut case = Case::default();
+        // The lines were recorded while the old engine embedder's pair stood for every space. The pack ships with no
+        // pair now, so each ask names that one: with it set, every reply is what it was.
+        let old_pair = ("default".to_owned(), floor_pair(FLOOR_WEAK, FLOOR_STRONG));
+        case.settings
+            .insert(keys::FLOOR, Value::Map([old_pair].into()));
         case.settings.insert(keys::ROWS_DEFAULT, Value::Int(20));
         case.args.effort = Some(effort.into());
         if by == "words" || by == "both" {

@@ -194,6 +194,8 @@ pub(super) fn ask_with_rows_past_budget(
     let Some(budget) = keys.reader_tokens(args.reader.as_deref()).map(|budget| args.reader_tokens.unwrap_or(budget)) else {
         return Ok((Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader, None)), ..Reply::default() }, BTreeSet::new()));
     };
+    // An entry of `recall.floor` that does not read is told before anything is searched, whatever the plan does.
+    keys.floors()?;
     let kinds = kinds_asked(&args.kinds);
     let embedded = RefCell::default();
     let asked = Ask {

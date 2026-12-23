@@ -26,7 +26,9 @@ pub const ROWS_DEFAULT: i64 = 0;
 pub const PASSAGE_TOKENS: i64 = 256;
 /// The depth of each list in the merge (the design's 3.3, ARCH-0004 `#merge-rule-ruling`).
 pub const FUSION_LIST_DEPTH: i64 = 80;
-/// The floors of a vector score in hundredths: 0.30 weak, 0.50 strong (old `oneiron-base/src/config.rs` 255 to 297).
+/// The pair measured for the OLD ENGINE'S embedder, in hundredths: 0.30 weak, 0.50 strong (old
+/// `oneiron-base/src/config.rs` 255 to 297; `evidence_floors::EvidenceFloors::default`). `recall.floor` ships with no
+/// pair at all: this one is what a vault that reads by that embedder sets for its space.
 pub const FLOOR_WEAK: i64 = 30;
 pub const FLOOR_STRONG: i64 = 50;
 /// The entry of a map key that holds the value for anything the map does not name.
@@ -147,7 +149,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         key(keys::READER_BUDGET, map([(DEFAULT_ENTRY.to_owned(), Value::Int(READER_TOKEN_BUDGET as i64))])),
         key(keys::PASSAGE_TOKENS, Value::Int(PASSAGE_TOKENS)),
         key(keys::FUSION_LIST_DEPTH, Value::Int(FUSION_LIST_DEPTH)),
-        key(keys::FLOOR, map([(DEFAULT_ENTRY.to_owned(), floor_pair(FLOOR_WEAK, FLOOR_STRONG))])),
+        // No pair for any space: what a score is worth is measured embedder by embedder.
+        key(keys::FLOOR, map([])),
         key(keys::DECAY_HALF_LIFE, half_lives_today()),
         key(keys::BLEND_WEIGHTS, seed_weights()),
         key(keys::DECAY_ACCESS, access_today()),
@@ -159,7 +162,7 @@ fn map(entries: impl IntoIterator<Item = (String, Value)>) -> Value {
     Value::Map(entries.into_iter().collect::<BTreeMap<_, _>>())
 }
 
-/// One pair of floors, in hundredths.
+/// One pair of floors as an entry of `recall.floor` holds it, in hundredths.
 pub fn floor_pair(weak: i64, strong: i64) -> Value {
     map([("weak".to_owned(), Value::Int(weak)), ("strong".to_owned(), Value::Int(strong))])
 }

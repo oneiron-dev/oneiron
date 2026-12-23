@@ -142,6 +142,18 @@ const spanOf = (text, part) => {
 - A claim the vault replaced, withdrew or has not approved is never served: it is named in `cut` with its reason. A
   claim whose body does not decode is not served either, and is named nowhere.
 - A message found by its words comes back as its turn.
+- `recall.floor` holds the floors a vector score is judged by, in hundredths: 30 is a cosine of 0.30. What a score is
+  worth differs from one embedder to the next, so each embedding space has floors of its own, and a space nobody set any
+  for has none: nothing is withheld there for its score. So it ships, with no entry.
+  - An entry holds one pair and nothing else, `{"weak": <0..=100>, "strong": <0..=100>}` with `weak <= strong`. Its key
+    is `<space_hex>/<kind>` (one kind of row in that space), `<space_hex>` (every kind in it) or `default` (every space
+    with no entry of its own); the first of these that is there counts. `memory.vector_status` names the space of the
+    vault's own embedder.
+  - Where a pair is set, a row that only the vector found is withheld under `weak` and counted in `withheld_by_floor`.
+    The reply abstains where no word hits and every score lies under `weak`, and where the scores are all alike and none
+    reaches `strong`.
+  - While an entry has any other shape, `recall.ask` and every search of `recall.step` are refused
+    `recall.input_refused` and name it. Mend it with `setting.set`, which replaces the whole map.
 - With `recall.capture.runs` on (off by default until run rows are pruned), each ask that is not skipped names its
   `run`, and the machine that ranked keeps one run row for it (which act, and when; no word of the question or of a
   row). A run may have no row: the core can land an ask without its later work. A `deadline_ms` cuts the plan by the time the ask has spent: the reply is then

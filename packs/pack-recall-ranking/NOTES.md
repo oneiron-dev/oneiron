@@ -234,9 +234,37 @@ said, and one the Setting holds at a vault, a project or a person, cuts as it di
   refused a save (`gate.not_available_here`, as is all else of the pack), and one that links the version in force answers
   every ask as before.
 
+## A space nobody measured gets no floor (row a-space-nobody-measured-gets-no-floor)
+`recall.floor` ships empty. The pair it shipped with, 0.30 and 0.50, was measured for the old engine's own embedder. In
+the space of a home embedder, which nobody had measured, it withheld 45.9% of the rows the vector found, and the gap
+test left a reply with no row though the words had found the right turn.
+- A score's floors are the pair of its kind in its space, else of its space, else of `default`, else none
+  (`evidence_floors::NoMatchFloors`, whose `pair` is an `Option`, so no pair stands that nobody set). The old pair stays
+  in the pack for a vault that reads by that embedder: `FLOOR_WEAK`, `FLOOR_STRONG`, `EvidenceFloors::default`.
+- Without floors no row is withheld and neither vector test abstains; a malformed question abstains as ever. With a pair
+  for every score both tests are what they were: `body::replies_of_today` names the old pair and its 490 replies stand
+  to the byte. Where only some kinds of a space have a pair, each row is judged by its own, and a space that holds a
+  score with no floors is never the poor one.
+- An entry that does not read refuses the ask before anything is searched, and so every search of `recall.step`: the
+  word is `recall.input_refused`, and each such entry is named. The reply could not say it: its form is frozen and has
+  no such place. What needs no floors is answered: a drill, an expand, the arms that hand on raw scores, an ask whose
+  reader is given no search.
+  - Not at `setting.set`: the core holds a value to its key's type and reads no entry of it, may name no pack
+    (`core-gate-tests/tests/core_names_no_pack.rs`), and a hook of this pack's would ask for more than it holds. RANK-N6
+    asks for it.
+  - What it costs: `agent-loop` takes a refused ask for no memories and says nothing (`body/window.rs`), so its agents
+    answer without them until the entry is mended.
+  - An entry is not held to name a space that stands: a mistyped id, or a kind written alone, reads as a space and
+    judges nothing.
+- A vault that has this pack already keeps the pair it accepted. A key's default is a stored row, written when the key
+  is new to the vault and taken as it is afterwards (`core-setting/src/row.rs`, `keys_new_in_build` and `read_default`),
+  and nothing outside the core's tests proposes a new one yet (`propose_default`). Every space of such a vault is judged
+  by 30 and 50 until somebody sets `recall.floor`: to the empty map for no floors at all. Read in the code, not tried.
+
 ## What the body does (the design's 3.8, as far as `MemoryCalls` reads today)
 1. Reads the frame (place from the input), the args (ceilings in code: 1 MiB of question, 65,536 dimensions, 1,024
-   kinds, 1,024 seeds, 2 MiB of handle), the keys in force (a value it cannot take leaves today's value).
+   kinds, 1,024 seeds, 2 MiB of handle), the keys in force (a value it cannot take leaves today's value, but for an
+   entry of `recall.floor`, which refuses the ask: above).
 2. `recall.reader_budget` = `none`: `skipped`, no read, no run id. Effort and deadline resolved (`call` is light
    with `recall.deadline_ms.call`; zero refused; no upper bound, CHOICE[RANK-2]).
 3. The word read and the vector read through `plain_search`, apart, so each keeps its own raw score; each asked again
@@ -299,7 +327,8 @@ said, and one the Setting holds at a vault, a project or a person, cuts as it di
    their space's and kind's floors with no word hit (or a uniformly mediocre list), abstain (`abstained`, no row). A row found only by the vector
    under its weak floor is withheld and counted in `withheld_by_floor`; one the walk came to as well stays by its links,
    as a row the question did not match. Links are no evidence for `reply_abstains`: as in the old code, they keep no
-   reply it withholds.
+   reply it withholds. A space no entry of `recall.floor` is for has no floors: only the malformed question abstains
+   there.
    A reply that abstains by the floors counts every row the reads had found in `withheld_by_floor` (but for one an earlier
    step served), so that its caller can tell it from the reply of a vault that holds nothing on the question. One that
    abstains because the question is malformed counts none: no floor held a row back.

@@ -54,7 +54,7 @@ impl Run<'_> {
         for operation in operations {
             match operation {
                 Operation::Floors => {
-                    if self.floors_abstain() {
+                    if self.floors_abstain()? {
                         return Ok(true);
                     }
                 }
@@ -79,9 +79,10 @@ impl Run<'_> {
     /// abstain every row of the set is, and where the question is malformed none.
     /// Old `reply_abstains`, whole: each candidate's raw scores by the read that gave them, the text of the question and
     /// of the legs' own checked first, the floors of the vectors' space keyed by kind where the key names that space.
-    fn floors_abstain(&mut self) -> bool {
+    /// Where nobody set a pair for that space a score there withholds nothing, and only a malformed question abstains.
+    fn floors_abstain(&mut self) -> Result<bool, Refusal> {
         self.settle();
-        let floors = &self.asked.keys.floors;
+        let floors = self.asked.keys.floors()?;
         let (set, lists) = (&mut self.set, &self.lists);
         let space = self.space.map(|id| id.to_hex()).unwrap_or_default();
         let words = self.words.join(" ");
@@ -118,17 +119,17 @@ impl Run<'_> {
             if !malformed {
                 self.withheld.extend(candidates.into_iter().cloned());
             }
-            return true;
+            return Ok(true);
         }
         let withheld = &mut self.withheld;
         set.retain(|key, c| {
             if c.is_near_now() {
                 return true;
             }
-            let floor = floors.resolve(&space, Some(c.row.kind.as_str())).floor;
+            let pair = floors.resolve(&space, Some(c.row.kind.as_str()));
             let by = |read| c.best(lists, read);
             let unmatched = c.answered(lists) <= 0.0 && by(Read::Time) <= 0.0;
-            let weak = unmatched && by(Read::Vector) < floor;
+            let weak = unmatched && pair.is_some_and(|pair| by(Read::Vector) < pair.floor);
             // A row the walk came to stays by its links; a vector score under the floor is no evidence there either,
             // so the question did not match the row.
             if weak && by(Read::Walk) > 0.0 {
@@ -143,7 +144,7 @@ impl Run<'_> {
             !weak
         });
         self.drop_places();
-        false
+        Ok(false)
     }
 
     /// With no window named, the effort's anchor of now: the rows nearest now take the room the rows found leave,
