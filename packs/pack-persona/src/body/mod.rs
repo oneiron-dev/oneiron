@@ -571,10 +571,17 @@ impl CompiledBody for PersonaBody {
             }
             return Ok(PowerRequirement::act_power());
         }
-        if name == &verbs::EXCHANGE_LIST
-            || name == &verbs::CASE_LIST
-            || name == &verbs::RULING_LIST
-            || name == &verbs::SEAT_LIST
+        if name == &verbs::EXCHANGE_LIST || name == &verbs::CASE_LIST || name == &verbs::RULING_LIST
+        {
+            let person = self.args::<OfPerson>(name, cx, input)?.person;
+            if person == actor {
+                return Ok(PowerRequirement::ordinary());
+            }
+            return Ok(PowerRequirement::act_power_or_named_readers(
+                keys::BOOKS_READERS,
+            ));
+        }
+        if name == &verbs::SEAT_LIST
             || name == &verbs::SEAT_THING
             || name == &verbs::UNADMITTED_LIST
         {
@@ -589,7 +596,9 @@ impl CompiledBody for PersonaBody {
             if args.person == actor {
                 return Ok(PowerRequirement::ordinary());
             }
-            return Ok(PowerRequirement::act_power());
+            return Ok(PowerRequirement::act_power_or_named_readers(
+                keys::BOOKS_READERS,
+            ));
         }
         if name == &verbs::SNAPSHOT_PREVIEW || name == &verbs::SNAPSHOT_EXPORT {
             let args: CardArgs = if name == &verbs::SNAPSHOT_PREVIEW {

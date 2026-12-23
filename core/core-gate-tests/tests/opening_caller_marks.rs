@@ -43,21 +43,34 @@ fn seen(lab: &mut Lab, who: Option<&Device>, verb: Name, args: &impl Serialize) 
 #[test]
 fn opening_caller_marks() {
     let mut lab = Lab::with_door(Rooting::Rooted);
-    // An Owner by role whose key is not of an Owner's grade: the Owner's verbs are closed to that key.
+    // An Owner by role whose key is not of an Owner's grade: risky mark moves and Owner-answered
+    // opening asks stay closed to that key.
     let bea = lab.let_in("Bea", &[]);
     lab.make_owner(&bea);
-    for (who, opened) in [(OWNER, true), (Some(&bea), false)] {
+    let eve = lab.let_in_agent("Eve", &[WRITE, powers::READ]);
+    for (who, second_granted) in [(OWNER, true), (Some(&eve), false)] {
         let verbs = seen(&mut lab, who, LIST_VERBS, &Nothing);
-        let mut verbs = verbs.as_array().unwrap().iter();
-        let receipts = verbs.find(|v| v["name"] == json!(RECEIPTS)).unwrap();
-        let key = opening_of(&RECEIPTS).0;
-        assert_eq!(receipts["opening"], json!({"key": key, "opened": opened}));
+        let verbs = verbs.as_array().unwrap();
+        let receipts = verbs.iter().find(|v| v["name"] == json!(RECEIPTS)).unwrap();
+        // Live `owner_open` keys are retired from `pack.list_verbs`; Grant act powers govern access.
+        assert!(receipts["opening"].is_null());
+        let second = verbs.iter().find(|v| v["name"] == json!(SECOND)).unwrap();
+        assert!(second["opening"].is_null());
+        assert_eq!(second["granted"], json!(second_granted));
     }
 
     // Who may set a key is on the key's own reading and in the list; bytes from before the mark read without it.
     let keys = &lab.gate.tables.keys;
     let normal = keys.iter().find(|k| k.set_by == SetBy::Normal);
     let key = normal.unwrap().name.clone();
+    refused(lab.call(
+        &bea,
+        MOVE_MARK,
+        &MarkMove {
+            key: key.clone(),
+            to: SetBy::Risky,
+        },
+    ));
     for mark in [SetBy::Normal, SetBy::Risky] {
         if mark == SetBy::Risky {
             let (key, to) = (key.clone(), SetBy::Risky);
@@ -80,10 +93,10 @@ fn opening_caller_marks() {
     );
     assert!(read_as(&lab, &READ, encode(&old))["mark"].is_null());
 
-    let eve = lab.let_in_agent("Eve", &[WRITE, powers::READ]);
     lab.asks_opening(&eve, &WRITE, Some("one"));
     lab.asks_opening(&eve, &SECOND, None);
     assert_eq!(seen(&mut lab, Some(&eve), OPEN_ASKS, &()), json!([]));
+    assert_eq!(seen(&mut lab, Some(&bea), OPEN_ASKS, &()), json!([]));
     let shown = seen(&mut lab, OWNER, OPEN_ASKS, &());
     let asks: Vec<OpenAskSeen> = serde_json::from_value(shown.clone()).unwrap();
     assert_eq!(asks.len(), 2);

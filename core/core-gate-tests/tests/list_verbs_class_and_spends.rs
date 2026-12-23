@@ -1,5 +1,6 @@
 //! `pack.list_verbs` says of every verb in force its act class and whether it spends, from the declaration alone, and
-//! of the caller whether a Grant gives it here, whether its Owner's opening is open to them, and whether its body is here.
+//! of the caller whether a Grant (ordinary or act power) gives it here and whether its body is here (live `owner_open`
+//! keys are retired from `opening`).
 
 mod laboratory;
 use core_base::register::Name;
@@ -48,11 +49,11 @@ fn listed(lab: &mut Lab, who: Option<&Device>, place: Place) -> Listed {
     rows.into_iter().map(|v| (v.name.clone(), v)).collect()
 }
 
-/// Whether the probe's four verbs are granted, and whether the opening of a verb of the Owner's is open.
+/// Whether the probe's four verbs are granted, and whether an Owner act-power verb is granted here
+/// (with retired `opening` staying `None`).
 fn stands(listed: &Listed) -> ([bool; 4], bool) {
-    let opening = listed[&SET_NAME].opening.as_ref().unwrap();
-    assert_eq!(opening.key, opening_of(&SET_NAME).0);
-    (VERBS.map(|v| listed[&v].granted), opening.opened)
+    assert_eq!(listed[&SET_NAME].opening, None);
+    (VERBS.map(|v| listed[&v].granted), listed[&SET_NAME].granted)
 }
 
 #[test]
@@ -88,6 +89,12 @@ fn list_verbs_class_and_spends() {
     lab.give_at(reader.holder(), &VERBS, vault_place());
     let seen = listed(&mut lab, Some(&reader), vault_place());
     assert_eq!(stands(&seen), ([true; 4], false));
+    let seen = listed(&mut lab, Some(&reader), world("elsewhere"));
+    assert_eq!(stands(&seen), ([false; 4], false));
+    // Granting the act power (`machine.power.set_name`) opens `SET_NAME` only where the Grant reaches.
+    lab.give_at(reader.holder(), &[opening_of(&SET_NAME).1], world("here"));
+    let seen = listed(&mut lab, Some(&reader), world("here"));
+    assert_eq!(stands(&seen), ([false; 4], true));
     let seen = listed(&mut lab, Some(&reader), world("elsewhere"));
     assert_eq!(stands(&seen), ([false; 4], false));
 

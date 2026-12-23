@@ -29,7 +29,7 @@ use core_checkin::RiskCause;
 use core_decls::grant::{
     GrantBasis, GrantId, Holder, HolderKind, Reach, owner_open_key, owner_open_setting_basis,
 };
-use core_decls::setting::Value;
+use core_decls::setting::{SetBy, Value, ValueType};
 use core_gate_read::fold::grant_basis_of_source;
 use core_gate_read::opening::{OpeningSource, REQUEST_OPENING, normalize_reach};
 use core_grant::judge::{is_owner_grant, setting_key_power};
@@ -72,17 +72,6 @@ pub(crate) enum JudgePowerOutcome {
     Shortfall(PowerShortfall),
     Refused(Refusal),
 }
-
-/// The 4 persona book-reading verbs that preserve legacy `persona.books.readers` named readers at
-/// their existing scope as Grant evidence at the single Gate decision.
-const PERSONA_BOOK_READ_VERBS: [&str; 4] = [
-    "persona.exchange.list",
-    "persona.case.list",
-    "persona.ruling.list",
-    "persona.kit.compile",
-];
-
-const KEY_PERSONA_BOOKS_READERS: Name = Name::new("persona.books.readers");
 
 /// Selects and judges the required power for `f` on `read` BEFORE running any body or creating any
 /// effect, returning a ready [`Power`] (carrying its single chosen [`GrantBasis`] and any bound
@@ -185,7 +174,11 @@ pub(crate) fn judge_power_for_flight(
     };
 
     match requirement {
-        PowerRequirement::ActPower { reach, bound } => {
+        PowerRequirement::ActPower {
+            reach,
+            bound,
+            named_readers_setting,
+        } => {
             let effective_reach = reach.unwrap_or(Reach::At(input.place));
             match eval_act_power(
                 read,
@@ -214,19 +207,23 @@ pub(crate) fn judge_power_for_flight(
                             Err(err) => return JudgePowerOutcome::Refused(err),
                         }
                     }
-                    // Preserve already named `persona.books.readers` at their existing scope as
-                    // Grant evidence for the 4 persona book-read verbs.
-                    if let Some(power) = persona_books_reader_power(
-                        read,
-                        f,
-                        &desc,
-                        &holders,
-                        &input.place,
-                        &effective_reach,
-                        &chain,
-                        &role_table,
-                        bound.clone(),
-                    ) {
+                    // Preserve legacy named-reader Setting evidence when a pack's read verb
+                    // names its own risky text reader-list Setting key.
+                    if let Some(setting_key) = named_readers_setting.as_ref()
+                        && let Some(power) = named_readers_setting_power(
+                            read,
+                            f,
+                            verb,
+                            &desc,
+                            setting_key,
+                            &holders,
+                            &input.place,
+                            &effective_reach,
+                            &chain,
+                            &role_table,
+                            bound.clone(),
+                        )
+                    {
                         return JudgePowerOutcome::Power(power);
                     }
                     JudgePowerOutcome::Shortfall(PowerShortfall {
@@ -503,14 +500,16 @@ fn ceiling_grants_for(
     allowed
 }
 
-/// Preserves already-named readers in `persona.books.readers` at their existing scope as Grant
-/// evidence for the 4 persona book-reading verbs (`exchange.list`, `case.list`, `ruling.list`,
-/// `kit.compile`), keeping the decision in the Gate rather than as a Setting exception in the body.
+/// Preserves legacy named-reader Setting evidence at the caller's existing scope for a read verb
+/// whose pack declares an owned risky text Setting listing hex person IDs, keeping the decision in
+/// the Gate rather than as a Setting exception inside a pack body.
 #[allow(clippy::too_many_arguments)]
-fn persona_books_reader_power(
+fn named_readers_setting_power(
     read: &ReadState,
     f: &Flight,
+    verb: &VerbDecl,
     desc: &ActPowerDescriptor,
+    setting_key: &Name,
     holders: &[Holder],
     place: &Place,
     reach: &Reach,
@@ -518,15 +517,19 @@ fn persona_books_reader_power(
     role_table: &Value,
     bound: Vec<(RowKey, Id)>,
 ) -> Option<Power> {
-    if !PERSONA_BOOK_READ_VERBS.contains(&desc.verb().as_str()) {
+    if !matches!(verb.access, Access::Read) {
+        return None;
+    }
+    if read.tables.keys.owner_of(setting_key) != Some(&f.row.owner) {
+        return None;
+    }
+    let key_decl = read.tables.keys.get(setting_key)?;
+    if key_decl.set_by != SetBy::Risky || key_decl.value_type != ValueType::Text {
         return None;
     }
     let actor = f.actor.holder();
     let actor_person = holder_person(&actor)?;
     if !read.folded.people.is_in(&actor_person) {
-        return None;
-    }
-    if read.tables.keys.get(&KEY_PERSONA_BOOKS_READERS).is_none() {
         return None;
     }
     let at = core_setting::ReadAt {
@@ -536,19 +539,14 @@ fn persona_books_reader_power(
         item: None,
         row: None,
     };
-    let in_force = core_setting::value_in_force(
-        &read.snapshot,
-        &read.tables.keys,
-        &KEY_PERSONA_BOOKS_READERS,
-        &at,
-    )
-    .ok()?;
+    let in_force =
+        core_setting::value_in_force(&read.snapshot, &read.tables.keys, setting_key, &at).ok()?;
     let text = in_force.value.as_text()?;
     let actor_hex = core_base::hex::encode(&actor.id.to_stored());
     if !text.split(' ').any(|id| id == actor_hex) {
         return None;
     }
-    // Caller must still hold the ordinary book-read verb power at this scope.
+    // Caller must still hold the ordinary read verb power at this scope.
     let ord = core_grant::judge_all(
         holders,
         desc.ordinary_power(),
@@ -561,8 +559,6 @@ fn persona_books_reader_power(
     )
     .into_result()
     .ok()?;
-    // Named `persona.books.readers` Grant evidence at the reader's existing scope: authorizes
-    // `may_read_the_book_of` (live book entries) without elevating `persona.case.list` to waiting cases.
     let mut power = Power::from_act_power(
         desc.ordinary_power().clone(),
         holders.to_vec(),
@@ -574,7 +570,7 @@ fn persona_books_reader_power(
         judge::agent_reach_of(read, holders),
         false,
         GrantBasis::LegacyOpening {
-            grant: GrantId::of(&[b"persona.books.readers", &actor.id.to_stored()]),
+            grant: GrantId::of(&[setting_key.as_str().as_bytes(), &actor.id.to_stored()]),
             giver: None,
         },
         ActPowerJudgedRoute::Direct {
@@ -720,11 +716,7 @@ fn select_core_power(
         );
     }
     match name.as_str() {
-        "vault.receipts" => {
-            // Preserve `size == Some(0)` input error before power check.
-            crate::core_body::part_b::vault::validate_receipts_args(&f.input)?;
-            Ok(PowerRequirement::optional_act_power())
-        }
+        "vault.receipts" => Ok(PowerRequirement::optional_act_power()),
         "memory.owner_access" => {
             let frame = core_pack_api::read_input(verb, &cx.place, &f.input)?;
             let _: Option<RowKey> = postcard::from_bytes(&frame.args).map_err(|_| {

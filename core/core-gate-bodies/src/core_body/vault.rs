@@ -385,14 +385,6 @@ pub fn receipts(
 /// The receipts one page holds: the `size` asked, cut to [`RECEIPTS_PAGE`]; none asked is a
 /// whole page. A page of no receipt is no page: `0` is refused as a bad form, before the Owner is
 /// looked for and before any receipt is read.
-/// Pure pre-judgement argument validation for `vault.receipts` (preserving `size == Some(0)`
-/// and bad-form errors before authority checks).
-pub fn validate_receipts_args(input: &[u8]) -> Result<(), Refusal> {
-    let ask = record_filter::decode_ask(input)?;
-    let _ = page_size(ask.size)?;
-    Ok(())
-}
-
 fn page_size(size: Option<usize>) -> Result<usize, Refusal> {
     if size == Some(0) {
         let why = format!("a page of {RECEIPTS} holds 1 to {RECEIPTS_PAGE} receipts, not 0");

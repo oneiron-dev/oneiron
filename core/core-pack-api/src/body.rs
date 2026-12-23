@@ -570,6 +570,9 @@ pub enum PowerRequirement {
         reach: Option<core_decls::grant::Reach>,
         /// Row versions observed while selecting this branch, pinned at commit.
         bound: Vec<(RowKey, Id)>,
+        /// Optional risky text Setting key owned by the verb's pack whose space-separated
+        /// hex person IDs grant legacy read-only evidence alongside the ordinary verb power.
+        named_readers_setting: Option<Name>,
     },
     /// Masked or dual-mode operation: succeeds with full access if `x.power.y` is held (suffices
     /// for entry), else succeeds with the ordinary lesser/masked answer if `verb.power` is held
@@ -593,17 +596,31 @@ impl PowerRequirement {
         Self::ActPower {
             reach: None,
             bound: Vec::new(),
+            named_readers_setting: None,
         }
     }
 
     pub fn act_power_bound(bound: Vec<(RowKey, Id)>) -> Self {
-        Self::ActPower { reach: None, bound }
+        Self::ActPower {
+            reach: None,
+            bound,
+            named_readers_setting: None,
+        }
     }
 
     pub fn act_power_at(reach: core_decls::grant::Reach, bound: Vec<(RowKey, Id)>) -> Self {
         Self::ActPower {
             reach: Some(reach),
             bound,
+            named_readers_setting: None,
+        }
+    }
+
+    pub fn act_power_or_named_readers(setting: Name) -> Self {
+        Self::ActPower {
+            reach: None,
+            bound: Vec::new(),
+            named_readers_setting: Some(setting),
         }
     }
 

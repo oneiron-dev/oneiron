@@ -3,7 +3,7 @@
 
 mod laboratory;
 use core_base::register::Name;
-use core_checkin::words::{OPENING_CALLER_INELIGIBLE, OPENING_KEY_INVALID};
+use core_checkin::words::{OPENING_CALLER_INELIGIBLE, OPENING_KEY_INVALID, OPENING_REQUEST_WAITS};
 use core_decls::grant::powers;
 use core_gate::core_body::part_a::pack::{LIST_VERBS, Nothing, VerbListed};
 use core_gate::core_body::part_b::grant::TAKE_BACK;
@@ -40,8 +40,18 @@ fn opening_proposal_standing() {
         lab.give(who.holder(), &[powers::READ]);
         let verbs: Vec<VerbListed> = lab.read(who, LIST_VERBS, &Nothing);
         let granted = |name: &Name| verbs.iter().find(|v| v.name == *name).unwrap().granted;
-        assert!(granted(&REQUEST_OPENING) && !granted(&WRITE));
-        assert_eq!(refused(lab.call(who, WRITE, &"x")).word, MISSING_POWER);
+        assert!(granted(&REQUEST_OPENING) && !granted(&WRITE) && !granted(&RELAY));
+        // Direct call to an act-power verb without power enters the power-ask path and hits the
+        // already-waiting opening slot rather than executing.
+        assert_eq!(
+            refused(lab.call(who, WRITE, &"x")).word,
+            OPENING_REQUEST_WAITS
+        );
+        // Proposal standing confers zero power for any ordinary verb.
+        assert_eq!(
+            refused(lab.call(who, RELAY, &(WRITE.as_str().to_string(), Vec::<u8>::new()))).word,
+            MISSING_POWER
+        );
     }
 
     // For another, from a pack, from the machine: no standing.

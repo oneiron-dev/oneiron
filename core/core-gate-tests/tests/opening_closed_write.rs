@@ -147,3 +147,82 @@ fn opening_before_the_wait() {
     let ans = lab.call(&bob, REQUIRES, &());
     lab.assert_held_for_power(ans, &REQUIRES);
 }
+
+#[test]
+fn named_readers_setting_guards_owned_risky_read_only() {
+    use core_decls::setting::{CompareRule, KeyDecl};
+    const READER_PACK: Name = Name::new("books");
+    const BOOK_READ: Name = Name::new("books.read");
+    const BOOK_WRITE: Name = Name::new("books.write");
+    const KEY_RISKY: Name = Name::new("books.readers");
+    const KEY_NORMAL: Name = Name::new("books.normal_readers");
+    const OTHER_PACK: Name = Name::new("other");
+    const KEY_OTHER: Name = Name::new("other.readers");
+
+    let mut books_decl = declared(READER_PACK, &[BOOK_READ]);
+    books_decl.verbs.push(writes(&READER_PACK, &BOOK_WRITE));
+    books_decl.act_powers = [BOOK_READ, BOOK_WRITE]
+        .into_iter()
+        .map(|v| ActPowerDecl::shut(v, Loss::SecretLeaving))
+        .collect();
+    books_decl.keys = vec![
+        KeyDecl::new(
+            KEY_RISKY,
+            Value::Text(String::new()),
+            Value::Text(String::new()),
+            CompareRule::NotComparable,
+        )
+        .risky(),
+        KeyDecl::new(
+            KEY_NORMAL,
+            Value::Text(String::new()),
+            Value::Text(String::new()),
+            CompareRule::NotComparable,
+        ),
+    ];
+    let books = pack_with_select_power(
+        books_decl,
+        |run| Ok(says(&run.core.grant_basis().is_granted())),
+        |_verb, _cx, _view, input, _pick| {
+            let frame: core_pack_api::ActInput = decode(input);
+            let key: Name = decode(&frame.args);
+            Ok(PowerRequirement::act_power_or_named_readers(key))
+        },
+    );
+
+    let mut other_decl = declared(OTHER_PACK, &[]);
+    other_decl.keys = vec![
+        KeyDecl::new(
+            KEY_OTHER,
+            Value::Text(String::new()),
+            Value::Text(String::new()),
+            CompareRule::NotComparable,
+        )
+        .risky(),
+    ];
+    let other = pack_of(other_decl, |_| Ok(says(&())));
+
+    let mut lab = Lab::with_packs(vec![books, other]);
+    let bob = lab.let_in("Bob", &[]);
+    let bob_hex = core_base::hex::encode(&bob.person.0.to_stored());
+    for key in [KEY_RISKY, KEY_NORMAL, KEY_OTHER] {
+        lab.set(key, Value::Text(bob_hex.clone()));
+    }
+
+    // Without the ordinary verb power, even the owned risky key does not admit the read.
+    let ans = lab.call(&bob, BOOK_READ, &KEY_RISKY);
+    lab.assert_held_for_power(ans, &BOOK_READ);
+
+    lab.give(bob.holder(), &[BOOK_READ, BOOK_WRITE]);
+    // Owned risky text key admits the Read verb with granted LegacyOpening basis.
+    let granted: bool = lab.read(&bob, BOOK_READ, &KEY_RISKY);
+    assert!(granted);
+    // Non-risky key and another pack's risky key never bypass act power.
+    let ans = lab.call(&bob, BOOK_READ, &KEY_NORMAL);
+    lab.assert_held_for_power(ans, &BOOK_READ);
+    let ans = lab.call(&bob, BOOK_READ, &KEY_OTHER);
+    lab.assert_held_for_power(ans, &BOOK_READ);
+    // Write verbs never bypass act power through a named-readers Setting.
+    let ans = lab.call(&bob, BOOK_WRITE, &KEY_RISKY);
+    lab.assert_held_for_power(ans, &BOOK_WRITE);
+}
