@@ -1320,7 +1320,7 @@ pub(super) fn run(
             let direct = opening::direct(f, judged);
             let seen: Vec<_> = core_checkin::open_asks(&view, me)
                 .into_iter()
-                .filter_map(|open| open_ask(read, judged, open, owner, direct))
+                .filter_map(|open| open_ask(gate, read, judged, open, owner, direct))
                 .collect();
             Ok(plain(part_b::output(&seen), Batch::new(), &view))
         }

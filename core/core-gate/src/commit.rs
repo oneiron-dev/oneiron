@@ -1247,6 +1247,8 @@ fn scrub_opening_reservations(
         if let Some((held, _)) = crate::call::read_held(before, &held_id) {
             let release = crate::call::opening::release_if_held(before, &held);
             append_untouched(release, &mut out);
+            let clear_batch = crate::call::pack_batch_once::clear_record(before, &held.id);
+            append_untouched(clear_batch, &mut out);
         }
     }
 

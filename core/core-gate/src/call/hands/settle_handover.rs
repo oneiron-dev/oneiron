@@ -272,6 +272,22 @@ fn ordinary(
         copy: facts.copy.storage,
         now: cx.at,
     };
+    let verified_batch_upgrades = if args.reply == core_checkin::Reply::ApproveOnce
+        && held.verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES
+        && ask.settlement.is_none()
+    {
+        let Some(verified) =
+            crate::call::pack_batch_once::plan_eligible(gate, read, held.place, &held.input)?
+        else {
+            return Err(Refusal::new(
+                core_checkin::words::OTHER_EFFECT,
+                "ApproveOnce is not offered when no named pack upgrade is eligible",
+            ));
+        };
+        Some(verified)
+    } else {
+        None
+    };
     let outcome = core_checkin::answer(view, &given, &now, &here)?;
     let settled_once = outcome
         .settlement
@@ -285,12 +301,13 @@ fn ordinary(
         && by != ask.asker
         && f.people.is_in(&ask.asker)
     {
-        let target_digest = core_gate_bodies::core_body::opening::once_target_digest(
+        let target_digest = core_gate_bodies::core_body::opening::once_target_digest_with(
             read,
             &read.snapshot,
             &held.verb,
             held.place,
             &held.input,
+            verified_batch_upgrades.as_ref(),
         )?;
         let once = core_checkin::OnceYes {
             ask: args.ask,
@@ -312,7 +329,26 @@ fn ordinary(
     } else {
         Vec::new()
     };
+    let bound = if args.reply == core_checkin::Reply::ApproveOnce
+        && settled_once
+        && !outcome.batch.is_empty()
+        && let Some(verified) = verified_batch_upgrades
+    {
+        crate::call::pack_batch_once::put_record(
+            &read.snapshot,
+            &crate::call::pack_batch_once::PackBatchOnceRecord {
+                ask: args.ask,
+                held: held.id,
+                effect: held.effect,
+                place: held.place,
+                pins: verified.into_pins(),
+            },
+        )
+    } else {
+        core_rows::store::Batch::new()
+    };
     let mut out = plain(part_b::output(&outcome.settlement), outcome.batch, view);
+    out.bound = bound;
     out.acts = acts;
     Ok(out)
 }

@@ -2067,9 +2067,14 @@ fn open_hold(
                 Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
             };
             let release_opening = super::opening::release_if_held(&read.snapshot, prev_held);
+            let clear_pack_batch_once =
+                super::pack_batch_once::clear_record(&read.snapshot, &prev_held.id);
             let release_quote = crate::meter::release_quote_hold(&read.snapshot, &prev_held.id);
             (
-                spent.and(release_opening).and(release_quote),
+                spent
+                    .and(release_opening)
+                    .and(clear_pack_batch_once)
+                    .and(release_quote),
                 Expected::Version(*prev_version),
             )
         }

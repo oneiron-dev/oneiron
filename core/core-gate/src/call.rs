@@ -44,6 +44,7 @@ mod hands;
 pub(crate) mod heard;
 mod held;
 mod inward;
+pub(crate) mod pack_batch_once;
 pub(crate) mod required_power;
 mod room_seat;
 pub(crate) use held::{ask_an_owner, no_longer_asked, read_stands, rows_under_hold};
@@ -2354,6 +2355,7 @@ fn body_would_answer(
         {
             if ask.is_power_ask() {
                 return opening::answer::preflight(
+                    gate,
                     read,
                     judged,
                     f,
@@ -3910,48 +3912,66 @@ fn run_body_with_input(
                 crate::core_body::part_a::memory::vector_status(&view, bound)
             } else if *verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES {
                 let bodies: Vec<core_pack_api::Pin> = gate.bodies.iter().map(|b| b.pin()).collect();
-                crate::core_body::part_a::pack::accept_non_widening_upgrades_with(
+                let requires_batch_once =
+                    facts.grant_basis().once_ask().is_some() || judged.power.is_proposal_grant();
+                let resolved_batch_once = if let Some((held_row, _)) = &f.resumed
+                    && let Some(verified) =
+                        pack_batch_once::read_verified_for_resumed(&read.snapshot, held_row)
+                {
+                    if read.folded.rooted {
+                        let matching_once =
+                            read.folded
+                                .once_yes
+                                .for_ask(&held_row.ask)
+                                .and_then(|entry| {
+                                    (entry.spent_by.is_none()
+                                        && !read.folded.has_batch_pack_once_spent(&entry.act)
+                                        && !entry.yes.program
+                                        && entry.yes.requester.0 == cx.actor.id
+                                        && entry.yes.verb
+                                            == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES
+                                        && entry.yes.target_digest == verified.target_digest())
+                                    .then_some(entry.act)
+                                });
+                        match matching_once {
+                            Some(once_id) => Some((Some(once_id), verified)),
+                            None if requires_batch_once => {
+                                return Err(Refusal::new(
+                                    crate::call::words::OWNER_ACCESS_CHANGED,
+                                    "no live unspent signed checkin.once_yes authorizes this batch upgrade",
+                                ));
+                            }
+                            None => None,
+                        }
+                    } else if requires_batch_once {
+                        Some((None, verified))
+                    } else {
+                        None
+                    }
+                } else if requires_batch_once {
+                    return Err(Refusal::new(
+                        crate::call::words::OWNER_ACCESS_CHANGED,
+                        "missing verified batch upgrade approval record",
+                    ));
+                } else {
+                    None
+                };
+                let batch_once_ctx = resolved_batch_once.as_ref().map(|(once_id, verified)| {
+                    crate::core_body::part_a::pack::BatchOnceContext {
+                        once_id: *once_id,
+                        approved_pins: verified,
+                    }
+                });
+                crate::core_body::part_a::pack::accept_non_widening_upgrades_with_once(
                     &cx,
                     &view,
                     &f.input,
                     &facts,
                     &gate.compiled,
                     &bodies,
+                    batch_once_ctx.as_ref(),
                     |pack| crate::open::read_proved_catalogue_record(&read.snapshot, pack),
-                    |over| {
-                        let core = crate::tables::core_decl()?;
-                        let opened = crate::tables::open_tables_from(&core, &gate.compiled, over)?;
-                        if !opened.left_out.is_empty() {
-                            let baseline_left_out: std::collections::BTreeSet<Name> =
-                                crate::tables::open_tables_from(
-                                    &core,
-                                    &gate.compiled,
-                                    &read.snapshot,
-                                )
-                                .map(|b| b.left_out.into_iter().map(|(p, _)| p.name).collect())
-                                .unwrap_or_default();
-                            if let Some((pin, refusal)) = opened
-                                .left_out
-                                .into_iter()
-                                .find(|(p, _)| !baseline_left_out.contains(&p.name))
-                            {
-                                return Err(Refusal::new(
-                                    refusal.word,
-                                    format!("{} {}: {}", pin.name, pin.version, refusal.why),
-                                ));
-                            }
-                        }
-                        let mut tables = opened.tables;
-                        tables.line_raise_allowed = gate.line_raise_allowed;
-                        tables.texts.linked = gate.tables.texts.linked.clone();
-                        let _ = crate::verbs::build_verb_table(
-                            &tables,
-                            &crate::core_body::all(),
-                            &gate.bodies,
-                            over,
-                        )?;
-                        Ok(tables)
-                    },
+                    |over| pack_batch_once::rebuild_tables_for_batch(gate, &read, over),
                 )?
             } else {
                 body(&cx, &view, &f.input, &facts)?
@@ -5372,6 +5392,7 @@ fn write(
             }
         }
         batch = batch.and(opening::release_if_held(&read.snapshot, held));
+        batch = batch.and(pack_batch_once::clear_record(&read.snapshot, &held.id));
         batch = batch.and(crate::meter::release_quote_hold(&read.snapshot, &held.id));
         if held::is_policy_hold(&read.snapshot, held) {
             batch = batch.and(held::clear_policy_hold(&read.snapshot, &held.id));
@@ -6008,11 +6029,13 @@ fn end_awaited_inner(
     let key = held_key(&held.id);
     let close = held::close_ask(&read, held, &here(gate, times)).unwrap_or_default();
     let release_opening = opening::release_if_held(&read.snapshot, held);
+    let clear_pack_batch_once = pack_batch_once::clear_record(&read.snapshot, &held.id);
     let clear_setting_proposal = setting_proposal::clear_record(&read.snapshot, &held.id);
     let release_quote = crate::meter::release_quote_hold(&read.snapshot, &held.id);
     let ended = batch
         .and(close)
         .and(release_opening)
+        .and(clear_pack_batch_once)
         .and(clear_setting_proposal)
         .and(release_quote)
         .expect(key.clone(), Expected::Version(*version))
@@ -6975,6 +6998,7 @@ pub(crate) fn drop_held_clearing(
     GATE_LIFE.go(ActState::Held, ActMove::Drop, ActState::Dropped)?;
     let close = held::close_ask(&read, &row, &here(gate, times))?
         .and(opening::release_if_held(&read.snapshot, &row))
+        .and(pack_batch_once::clear_record(&read.snapshot, &row.id))
         .and(setting_proposal::clear_record(&read.snapshot, &row.id))
         .and(crate::meter::release_quote_hold(&read.snapshot, &row.id));
     let key = held_key(&row.id);

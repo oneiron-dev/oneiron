@@ -269,6 +269,19 @@ pub(crate) fn binding_with_slot_for(
 /// and then dying as `CountsForNothing` or bypassing Owner-only / attenuation / risky-setting
 /// rules).
 ///
+/// How `pack.accept_non_widening_upgrades` verifies eligible non-widening upgrade pins for
+/// `ApproveOnce` countability:
+/// - [`Self::Offer`]: plans live eligible pins against `gate`'s compiled declarations, bodies,
+///   catalogue, proved base, and install/table checks (preview/answer).
+/// - [`Self::Precomputed`]: uses an already-planned or replay-loaded verified pin set (answer).
+/// - [`Self::Resume`]: verifies the saved local approval record frozen at `ApproveOnce` time
+///   (resume/commit, so post-approval state changes still execute and atomically spend `once_id`).
+pub(crate) enum BatchOnceCheck<'a> {
+    Offer(&'a crate::Gate),
+    Precomputed(Option<&'a crate::core_body::part_a::pack::VerifiedBatchUpgradePins>),
+    Resume { held: &'a HeldAct, ask: &'a AskRow },
+}
+
 /// Used by BOTH [`local_write`] (preview/answer gating) and `held::power::verify_direct_once_basis`
 /// (resume/commit gating).
 #[allow(clippy::too_many_arguments)]
@@ -282,6 +295,7 @@ pub(crate) fn core_write_once_countable(
     requester: PersonId,
     source: &core_gate_read::opening::OpeningSource,
     is_act_power: bool,
+    batch_once: BatchOnceCheck<'_>,
 ) -> bool {
     match body {
         crate::verbs::VerbBody::NotHere => return false,
@@ -292,7 +306,7 @@ pub(crate) fn core_write_once_countable(
         source,
         core_gate_read::opening::OpeningSource::Program { .. }
     ) {
-        return true;
+        return *verb != core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES;
     }
     let Ok((frame, rest)) = postcard::take_from_bytes::<ActInput>(frame_bytes) else {
         return false;
@@ -311,6 +325,7 @@ pub(crate) fn core_write_once_countable(
             frame_bytes,
             requester,
             is_act_power,
+            batch_once,
         )
         || direct_signed_core_write_countable(read, verb, place, norm_reach, args, requester)
 }
@@ -394,6 +409,7 @@ fn store_only_core_write_countable(
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn owner_open_core_write_countable(
     read: &ReadState,
     verb: &core_base::register::Name,
@@ -402,6 +418,7 @@ fn owner_open_core_write_countable(
     frame_bytes: &[u8],
     requester: PersonId,
     is_act_power: bool,
+    batch_once: BatchOnceCheck<'_>,
 ) -> bool {
     use crate::core_body::{part_a, part_b};
 
@@ -438,15 +455,44 @@ fn owner_open_core_write_countable(
     ) {
         return false;
     }
-    if core_gate_bodies::core_body::opening::once_target_digest(
-        read,
-        &read.snapshot,
-        verb,
-        place,
-        frame_bytes,
-    )
-    .is_err()
-    {
+    let digest_ok = if *verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES {
+        let planned_owned;
+        let verified = match batch_once {
+            BatchOnceCheck::Offer(gate) => {
+                planned_owned =
+                    crate::call::pack_batch_once::plan_eligible(gate, read, place, frame_bytes)
+                        .ok()
+                        .flatten();
+                planned_owned.as_ref()
+            }
+            BatchOnceCheck::Precomputed(v) => v,
+            BatchOnceCheck::Resume { held, ask } => {
+                planned_owned =
+                    crate::call::pack_batch_once::read_verified_for_held(&read.snapshot, held, ask);
+                planned_owned.as_ref()
+            }
+        };
+        verified.is_some()
+            && core_gate_bodies::core_body::opening::once_target_digest_with(
+                read,
+                &read.snapshot,
+                verb,
+                place,
+                frame_bytes,
+                verified,
+            )
+            .is_ok()
+    } else {
+        core_gate_bodies::core_body::opening::once_target_digest(
+            read,
+            &read.snapshot,
+            verb,
+            place,
+            frame_bytes,
+        )
+        .is_ok()
+    };
+    if !digest_ok {
         return false;
     }
     if is_act_power {
@@ -616,6 +662,7 @@ pub(crate) fn local_write(
     binding: &OpeningBinding,
     held: Option<&HeldAct>,
     ask: Option<&AskRow>,
+    batch_once: BatchOnceCheck<'_>,
 ) -> bool {
     let Some(target) = &binding.request.target else {
         return false;
@@ -669,6 +716,7 @@ pub(crate) fn local_write(
             binding.requester,
             &binding.source,
             is_act_power,
+            batch_once,
         )
 }
 
@@ -696,6 +744,7 @@ fn holder_can_give(read: &ReadState, person: PersonId, ask: &AskRow) -> bool {
 }
 
 pub(super) fn seen(
+    gate: &crate::Gate,
     read: &ReadState,
     judged: &Judged,
     ask: &AskRow,
@@ -706,7 +755,7 @@ pub(super) fn seen(
         return None;
     }
     if ask.is_program_power_ask() {
-        return seen_program(read, judged, ask, open);
+        return seen_program(gate, read, judged, ask, open);
     }
     let held = matching_held(read, ask, &open)?;
     let meta = held::resolve_power_hold(&held, ask)?;
@@ -716,7 +765,13 @@ pub(super) fn seen(
     let mut preview = binding
         .preview_with(exact_power, ask.is_risky(), None)
         .ok()?;
-    let once = local_write(read, &binding, Some(&held), Some(ask));
+    let once = local_write(
+        read,
+        &binding,
+        Some(&held),
+        Some(ask),
+        BatchOnceCheck::Offer(gate),
+    );
     let always = preview.grant_terms.power.is_some()
         && read.folded.people.standing(&ask.asker) != Some(core_people::Standing::Out)
         && holder_can_give(read, who, ask);
@@ -737,6 +792,7 @@ pub(super) fn seen(
 }
 
 fn seen_program(
+    gate: &crate::Gate,
     read: &ReadState,
     judged: &Judged,
     ask: &AskRow,
@@ -789,7 +845,13 @@ fn seen_program(
     }
     let (binding, _) = binding_with_slot(read, owner, ask, &held)?;
     let mut preview = binding.preview_with(None, true, None).ok()?;
-    let once = local_write(read, &binding, Some(&held), Some(ask));
+    let once = local_write(
+        read,
+        &binding,
+        Some(&held),
+        Some(ask),
+        BatchOnceCheck::Offer(gate),
+    );
     preview.choices.retain(|answer| {
         open.answer_kinds.contains(&answer.proof)
             && answer.proof == CheckinProof::HolderKey

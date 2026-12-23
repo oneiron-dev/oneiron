@@ -2100,7 +2100,10 @@ fn batch_accept_refuses_to_smuggle_widening_past_last_owner_proved_declaration()
 fn batch_accept_approve_once_single_multi_proposal_replay_and_no_reuse() {
     use core_decls::grant::{EndChoice, GrantKind};
     use core_gate::core_body::part_b::grant::GIVE;
-    use core_gate_read::opening::{canonical_batch_upgrade_pins, encode_pack_install_payload};
+    use core_gate_read::opening::{
+        PackBatchOnceClose, PackBatchOnceWitness, canonical_batch_upgrade_pins,
+        encode_pack_batch_once_close_payload, encode_pack_install_payload,
+    };
     use core_vault::log::Verdict as LogVerdict;
 
     const P1: Name = Name::new("beacon");
@@ -2230,13 +2233,49 @@ fn batch_accept_approve_once_single_multi_proposal_replay_and_no_reuse() {
         );
 
         // Security: forged replay of P1 or forged install of unapproved P3 cannot reuse ApproveOnce.
+        let once_id = lab
+            .gate
+            .folded
+            .once_yes
+            .for_ask(&asked.ask)
+            .expect("counted once-yes")
+            .act;
         let canon_p1_p2 = canonical_batch_upgrade_pins(&[p1.clone(), p2.clone()]);
         let canon_p1_p2_p3 = canonical_batch_upgrade_pins(&[p1.clone(), p2.clone(), p3.clone()]);
         for forged_payload in [
-            encode_pack_install_payload(p1.clone(), Some(&canon_p1_p2)),
+            encode_pack_install_payload(
+                p1.clone(),
+                Some(&PackBatchOnceWitness {
+                    once_id,
+                    pins: canon_p1_p2.clone(),
+                    close: false,
+                }),
+            ),
+            encode_pack_install_payload(
+                p1.clone(),
+                Some(&PackBatchOnceWitness {
+                    once_id,
+                    pins: canon_p1_p2.clone(),
+                    close: true,
+                }),
+            ),
             encode_pack_install_payload(p1.clone(), None),
-            encode_pack_install_payload(p3.clone(), Some(&canon_p1_p2)),
-            encode_pack_install_payload(p3.clone(), Some(&canon_p1_p2_p3)),
+            encode_pack_install_payload(
+                p3.clone(),
+                Some(&PackBatchOnceWitness {
+                    once_id,
+                    pins: canon_p1_p2.clone(),
+                    close: true,
+                }),
+            ),
+            encode_pack_install_payload(
+                p3.clone(),
+                Some(&PackBatchOnceWitness {
+                    once_id,
+                    pins: canon_p1_p2_p3,
+                    close: true,
+                }),
+            ),
             encode_pack_install_payload(p3.clone(), None),
         ] {
             let forged_act = lab.sign(&mina, core_pack::ACT_INSTALL, forged_payload, None);
@@ -2246,6 +2285,20 @@ fn batch_accept_approve_once_single_multi_proposal_replay_and_no_reuse() {
                 "forged or replayed ACT_INSTALL must never reuse a spent batch ApproveOnce"
             );
         }
+        let forged_close = lab.sign(
+            &mina,
+            core_pack::ACT_BATCH_ONCE_CLOSE,
+            encode_pack_batch_once_close_payload(&PackBatchOnceClose {
+                once_id,
+                pins: canon_p1_p2,
+            }),
+            None,
+        );
+        assert_eq!(
+            lab.receive(forged_close),
+            LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED),
+            "replaying batch close on spent once_id must fail"
+        );
 
         // Security: a second call naming P3 (or unrelated pack.accept_upgrade) MUST hold again.
         let second_batch = batch_accept_req(&mut lab, vec![p3.clone()]);
@@ -2268,7 +2321,7 @@ fn batch_accept_approve_once_single_multi_proposal_replay_and_no_reuse() {
         assert_eq!(lab.gate.changed_packs()[0].pack, P3);
     }
 
-    // --- 3. Partial-batch anti-replay: approving [P1_ok, P2_widening] lands P1 once only ---
+    // --- 3. Finding 1 fix: widening & unlinked pins are NEVER authorized (before OR after tick) ---
     {
         let v1_packs = vec![
             named_pack("beacon", "beacon.ver", 1, &[]),
@@ -2285,37 +2338,258 @@ fn batch_accept_approve_once_single_multi_proposal_replay_and_no_reuse() {
             named_pack("harbor", "harbor.ver", 2, &[]),
         ];
         let mut lab = lab.reopen_with(v2_packs.clone());
+        let mut peer = lab.pair_in_full_with_packs(&v2_packs);
+        lab.exchange(&mut peer);
+
         let p1 = v2_packs[0].0.pin();
         let p2 = v2_packs[1].0.pin();
         let p3 = v2_packs[2].0.pin();
+        let unlinked = Pin {
+            name: Name::new("phantom"),
+            version: Version::new(1, 2, 0),
+            hash: core_pack_api::ContentHash([0xCC; 32]),
+        };
 
-        let req = batch_accept_req(&mut lab, vec![p1.clone(), p2.clone()]);
+        let req = batch_accept_req(&mut lab, vec![p1.clone(), p2.clone(), unlinked.clone()]);
         let _held_id = held(lab.tell(&mina, &req)).0;
         let asked = lab.asked_for_verb(OWNER, &ACCEPT_NON_WIDENING_UPGRADES);
         done(lab.choose(OWNER, &asked, Reply::ApproveOnce));
+        let once_id = lab
+            .gate
+            .folded
+            .once_yes
+            .for_ask(&asked.ask)
+            .expect("once_yes recorded for eligible p1")
+            .act;
+
+        let witness_sets = [
+            canonical_batch_upgrade_pins(&[p1.clone(), p2.clone(), unlinked.clone()]),
+            canonical_batch_upgrade_pins(&[p1.clone(), p2.clone()]),
+            canonical_batch_upgrade_pins(&[p1.clone(), unlinked.clone()]),
+            canonical_batch_upgrade_pins(&[p1.clone()]),
+            canonical_batch_upgrade_pins(&[p2.clone()]),
+            canonical_batch_upgrade_pins(&[unlinked.clone()]),
+        ];
+        let assert_forged_rejected = |lab: &mut Lab,
+                                      signer: &Device,
+                                      target_pin: &Pin,
+                                      when: &str| {
+            for pins in &witness_sets {
+                for close in [false, true] {
+                    let payload = encode_pack_install_payload(
+                        target_pin.clone(),
+                        Some(&PackBatchOnceWitness {
+                            once_id,
+                            pins: pins.clone(),
+                            close,
+                        }),
+                    );
+                    let act = lab.sign(signer, core_pack::ACT_INSTALL, payload, None);
+                    assert_eq!(
+                        lab.receive(act),
+                        LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED),
+                        "forged ACT_INSTALL({}) ({when}, close={close}, witness_len={}) must fail",
+                        target_pin.name,
+                        pins.len()
+                    );
+                }
+            }
+            let plain_act = lab.sign(
+                signer,
+                core_pack::ACT_INSTALL,
+                encode_pack_install_payload(target_pin.clone(), None),
+                None,
+            );
+            assert_eq!(
+                lab.receive(plain_act),
+                LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED),
+                "forged plain ACT_INSTALL({}) ({when}) must fail",
+                target_pin.name
+            );
+        };
+
+        // BEFORE tick(): forging widening p2 or arbitrary unlinked pin MUST fail with NOT_PROVED
+        // and NEVER enter f.pins locally or on peer!
+        assert_forged_rejected(&mut lab, &mina, &p2, "before tick");
+        assert_forged_rejected(&mut lab, &mina, &unlinked, "before tick");
+        lab.exchange(&mut peer);
+        for forbidden in [&p2, &unlinked] {
+            assert!(
+                !lab.gate
+                    .folded
+                    .pins
+                    .get(&forbidden.name)
+                    .is_some_and(|s| s.contains(&forbidden.hash.0)),
+                "{} must never enter local pins before tick",
+                forbidden.name
+            );
+            assert!(
+                !peer
+                    .folded
+                    .pins
+                    .get(&forbidden.name)
+                    .is_some_and(|s| s.contains(&forbidden.hash.0)),
+                "{} must never enter peer pins before tick",
+                forbidden.name
+            );
+        }
+
+        // tick() lands p1 only, reports p2 as Widening and unlinked as NotInstalled, and spends once_id.
         let report = lab.tick();
         assert!(report.refused.is_empty(), "{:?}", report.refused);
         let (ans, acts) = batch_accepted(lab.tell(&mina, &req));
-        assert_eq!((ans.landed.len(), ans.skipped.len(), acts), (1, 1, 1));
+        assert_eq!((ans.landed.len(), ans.skipped.len(), acts), (1, 2, 1));
         assert_eq!(ans.landed[0].pack, P1);
-        assert!(matches!(
-            ans.skipped[0].reason,
-            UpgradeSkipReason::Widening { .. }
-        ));
+        assert!(
+            ans.skipped.iter().any(|s| {
+                s.pack == P2 && matches!(s.reason, UpgradeSkipReason::Widening { .. })
+            })
+        );
+        assert!(ans.skipped.iter().any(|s| {
+            s.pack == unlinked.name && matches!(s.reason, UpgradeSkipReason::NotInstalled)
+        }));
+        assert!(
+            lab.gate
+                .folded
+                .once_yes
+                .for_ask(&asked.ask)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "mixed batch once_id must be spent after landing eligible p1"
+        );
 
-        // Even though P2 was skipped (so 1 of 2 slots consumed), replaying P1 or forging P3 fails!
-        let canon = canonical_batch_upgrade_pins(&[p1.clone(), p2]);
-        for forged_payload in [
-            encode_pack_install_payload(p1, Some(&canon)),
-            encode_pack_install_payload(p3, Some(&canon)),
-        ] {
-            let forged_act = lab.sign(&mina, core_pack::ACT_INSTALL, forged_payload, None);
-            assert_eq!(
-                lab.receive(forged_act),
-                LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED),
-                "replaying an already-consumed pin or forging an unapproved pin must fail"
+        // AFTER tick(): forging p1, widening p2, unlinked, or p3 MUST fail with NOT_PROVED.
+        for pin in [&p1, &p2, &unlinked, &p3] {
+            assert_forged_rejected(&mut lab, &mina, pin, "after tick");
+        }
+        lab.exchange(&mut peer);
+        assert!(
+            peer.folded
+                .once_yes
+                .for_ask(&asked.ask)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "peer must see mixed batch once_id spent"
+        );
+        assert!(
+            peer.folded
+                .pins
+                .get(&P1)
+                .is_some_and(|s| s.contains(&p1.hash.0))
+        );
+        for forbidden in [&p2, &unlinked, &p3] {
+            assert!(
+                !lab.gate
+                    .folded
+                    .pins
+                    .get(&forbidden.name)
+                    .is_some_and(|s| s.contains(&forbidden.hash.0))
+            );
+            assert!(
+                !peer
+                    .folded
+                    .pins
+                    .get(&forbidden.name)
+                    .is_some_and(|s| s.contains(&forbidden.hash.0))
             );
         }
+
+        // Batch containing ONLY widening / unlinked pins MUST NOT offer or accept ApproveOnce!
+        let only_bad = batch_accept_req(&mut lab, vec![p2.clone(), unlinked.clone()]);
+        let bad_held = held(lab.tell(&mina, &only_bad)).0;
+        let bad_asked = lab.asked_for_verb(OWNER, &ACCEPT_NON_WIDENING_UPGRADES);
+        assert!(
+            !bad_asked
+                .choices
+                .iter()
+                .any(|c| c.choice == Reply::ApproveOnce),
+            "ApproveOnce must NOT be offered when zero named pins are eligible"
+        );
+        let _ = refused(lab.answer(OWNER, bad_held, Reply::ApproveOnce));
+        assert!(
+            lab.gate.folded.once_yes.for_ask(&bad_asked.ask).is_none(),
+            "all-ineligible batch must never produce a checkin.once_yes"
+        );
+        for forbidden in [&p2, &unlinked] {
+            let act = lab.sign(
+                &mina,
+                core_pack::ACT_INSTALL,
+                encode_pack_install_payload(forbidden.clone(), None),
+                None,
+            );
+            assert_eq!(
+                lab.receive(act),
+                LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED)
+            );
+        }
+        done(lab.choose(OWNER, &bad_asked, Reply::Deny));
+
+        // Proposal path: all-ineligible refuses ApproveOnce, and mixed never authorizes widening p2.
+        let agent = lab.let_in_agent("PropAgent", &[V1, V2, V3]);
+        let mut proposal = grant_of(agent.holder(), &[opening_of(&ACCEPT_UPGRADE).1]);
+        proposal.kind = GrantKind::Proposal {
+            end: EndChoice::Never,
+        };
+        lab.owner(GIVE, &proposal);
+
+        let prop_bad = batch_accept_req(&mut lab, vec![p2.clone(), unlinked.clone()]);
+        let prop_bad_held = held(lab.tell(&agent, &prop_bad)).0;
+        let _ = refused(lab.answer(OWNER, prop_bad_held, Reply::ApproveOnce));
+        done(lab.answer(OWNER, prop_bad_held, Reply::Deny));
+
+        let prop_mixed = batch_accept_req(&mut lab, vec![p3.clone(), p2.clone(), unlinked.clone()]);
+        let prop_held = held(lab.tell(&agent, &prop_mixed)).0;
+        done(lab.answer(OWNER, prop_held, Reply::ApproveOnce));
+        let prop_once = lab
+            .gate
+            .folded
+            .once_yes
+            .for_held(&prop_held.0)
+            .expect("proposal once_yes for eligible p3")
+            .act;
+        for forbidden in [&p2, &unlinked] {
+            for pins in [
+                canonical_batch_upgrade_pins(&[p3.clone(), p2.clone(), unlinked.clone()]),
+                canonical_batch_upgrade_pins(&[p3.clone()]),
+                canonical_batch_upgrade_pins(&[forbidden.clone()]),
+            ] {
+                let act = lab.sign(
+                    &agent,
+                    core_pack::ACT_INSTALL,
+                    encode_pack_install_payload(
+                        forbidden.clone(),
+                        Some(&PackBatchOnceWitness {
+                            once_id: prop_once,
+                            pins,
+                            close: true,
+                        }),
+                    ),
+                    None,
+                );
+                assert_eq!(
+                    lab.receive(act),
+                    LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED),
+                    "proposal ApproveOnce must never authorize {}",
+                    forbidden.name
+                );
+            }
+        }
+        let prop_report = lab.tick();
+        assert!(prop_report.refused.is_empty(), "{:?}", prop_report.refused);
+        let (prop_ans, prop_acts) = batch_accepted(lab.tell(&agent, &prop_mixed));
+        assert_eq!(
+            (prop_ans.landed.len(), prop_ans.skipped.len(), prop_acts),
+            (1, 2, 1)
+        );
+        assert_eq!(prop_ans.landed[0].pack, P3);
+        assert!(
+            lab.gate
+                .folded
+                .once_yes
+                .get(&prop_once)
+                .and_then(|e| e.spent_by)
+                .is_some()
+        );
     }
 
     // --- 4. GrantKind::Proposal agent + Reply::ApproveOnce on multi-pack [P1, P2] ---
@@ -2575,4 +2849,524 @@ fn list_catalogue_and_changed_packs_honour_proved_catalogue() {
     let (ans, _) = batch_accepted(lab.tell(OWNER, &req));
     assert_eq!(ans.landed.len(), 0);
     assert_eq!(ans.skipped[0].reason, UpgradeSkipReason::RowUnreadable);
+}
+
+/// Finding 2 proof (partial batch): Call 1 requests `[P1, P2]` with `ApproveOnce` (`once_id_1`),
+/// lands `P1`, and skips `P2` (`BodyNotHere` after approval). `once_id_1` MUST be permanently
+/// spent locally and on peer replay; Call 2 later requests `[P1, P2]` with `once_id_2`, skips
+/// already-installed `P1`, and lands `P2`; BOTH `once_id_1` and `once_id_2` are spent locally and
+/// on peer replay, and forging/replaying `ACT_INSTALL(P1)` or `ACT_INSTALL(P2)` under EITHER
+/// `once_id_1` or `once_id_2` fails with `NOT_PROVED`.
+#[test]
+fn batch_accept_approve_once_partial_batch_spends_and_blocks_second_approve_once_collision() {
+    use core_gate_read::opening::{
+        PackBatchOnceClose, PackBatchOnceWitness, canonical_batch_upgrade_pins,
+        encode_pack_batch_once_close_payload, encode_pack_install_payload,
+    };
+    use core_vault::log::Verdict as LogVerdict;
+
+    const P1: Name = Name::new("beacon");
+    const P2: Name = Name::new("compass");
+    const V1: Name = Name::new("beacon.ver");
+    const V2: Name = Name::new("compass.ver");
+
+    let v1_packs = vec![
+        named_pack("beacon", "beacon.ver", 1, &[]),
+        named_pack("compass", "compass.ver", 1, &[]),
+    ];
+    let mut lab = Lab::with_packs(v1_packs);
+    let mina = lab.let_in("Mina", &[V1, V2]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+
+    let v2_packs = vec![
+        named_pack("beacon", "beacon.ver", 2, &[]),
+        named_pack("compass", "compass.ver", 2, &[]),
+    ];
+    let mut lab = lab.reopen_with(v2_packs.clone());
+    let mut peer = lab.pair_in_full_with_packs(&v2_packs);
+    lab.exchange(&mut peer);
+
+    let p1 = v2_packs[0].0.pin();
+    let p2 = v2_packs[1].0.pin();
+    let canon_both = canonical_batch_upgrade_pins(&[p1.clone(), p2.clone()]);
+    let canon_p1 = canonical_batch_upgrade_pins(&[p1.clone()]);
+    let canon_p2 = canonical_batch_upgrade_pins(&[p2.clone()]);
+
+    // Call 1: both P1 and P2 are eligible at ApproveOnce time (`once_id_1`).
+    let req1 = batch_accept_req(&mut lab, vec![p1.clone(), p2.clone()]);
+    let _held1 = held(lab.tell(&mina, &req1)).0;
+    let asked1 = lab.asked_for_verb(OWNER, &ACCEPT_NON_WIDENING_UPGRADES);
+    done(lab.choose(OWNER, &asked1, Reply::ApproveOnce));
+    let once_id_1 = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&asked1.ask)
+        .expect("once_id_1 recorded")
+        .act;
+
+    // Before tick(), P2's body disappears (`BodyNotHere`).
+    let mut lab = lab.reopen_without_bodies(v2_packs.clone(), &[P2]);
+    let report1 = lab.tick();
+    assert!(report1.refused.is_empty(), "{:?}", report1.refused);
+    let (ans1, acts1) = batch_accepted(lab.tell(&mina, &req1));
+    assert_eq!((ans1.landed.len(), ans1.skipped.len(), acts1), (1, 1, 1));
+    assert_eq!(ans1.landed[0].pack, P1);
+    assert_eq!(ans1.skipped[0].pack, P2);
+    assert_eq!(ans1.skipped[0].reason, UpgradeSkipReason::BodyNotHere);
+
+    // once_id_1 MUST already be permanently spent locally AND on peer replay.
+    assert!(
+        lab.gate
+            .folded
+            .once_yes
+            .get(&once_id_1)
+            .and_then(|e| e.spent_by)
+            .is_some(),
+        "partial batch must permanently spend once_id_1 locally"
+    );
+    lab.exchange(&mut peer);
+    assert!(
+        peer.folded
+            .once_yes
+            .get(&once_id_1)
+            .and_then(|e| e.spent_by)
+            .is_some(),
+        "partial batch must permanently spend once_id_1 on peer replay"
+    );
+    assert!(
+        peer.folded
+            .pins
+            .get(&P1)
+            .is_some_and(|s| s.contains(&p1.hash.0))
+    );
+    assert!(
+        !peer
+            .folded
+            .pins
+            .get(&P2)
+            .is_some_and(|s| s.contains(&p2.hash.0))
+    );
+
+    let assert_all_forgeries_fail = |lab: &mut Lab,
+                                     once_ids: &[core_base::fingerprint::Id],
+                                     label: &str| {
+        for target in [&p1, &p2] {
+            for &oid in once_ids {
+                for pins in [&canon_both, &canon_p1, &canon_p2] {
+                    for close in [false, true] {
+                        let act = lab.sign(
+                            &mina,
+                            core_pack::ACT_INSTALL,
+                            encode_pack_install_payload(
+                                target.clone(),
+                                Some(&PackBatchOnceWitness {
+                                    once_id: oid,
+                                    pins: pins.clone(),
+                                    close,
+                                }),
+                            ),
+                            None,
+                        );
+                        assert_eq!(
+                            lab.receive(act),
+                            LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED),
+                            "{label}: forged ACT_INSTALL({}) under {:?} (close={close}) must fail",
+                            target.name,
+                            oid
+                        );
+                    }
+                }
+            }
+            let plain = lab.sign(
+                &mina,
+                core_pack::ACT_INSTALL,
+                encode_pack_install_payload(target.clone(), None),
+                None,
+            );
+            assert_eq!(
+                lab.receive(plain),
+                LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED),
+                "{label}: plain forged ACT_INSTALL({}) must fail",
+                target.name
+            );
+        }
+        for &oid in once_ids {
+            for pins in [&canon_both, &canon_p1, &canon_p2] {
+                let close_act = lab.sign(
+                    &mina,
+                    core_pack::ACT_BATCH_ONCE_CLOSE,
+                    encode_pack_batch_once_close_payload(&PackBatchOnceClose {
+                        once_id: oid,
+                        pins: pins.clone(),
+                    }),
+                    None,
+                );
+                assert_eq!(
+                    lab.receive(close_act),
+                    LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED),
+                    "{label}: replayed ACT_BATCH_ONCE_CLOSE under {:?} must fail",
+                    oid
+                );
+            }
+        }
+    };
+
+    assert_all_forgeries_fail(&mut lab, &[once_id_1], "after Call 1 partial batch");
+
+    // Call 2: reopen with P2's body present, request [P1, P2] again with second ApproveOnce (`once_id_2`).
+    let mut lab = lab.reopen_with(v2_packs);
+    let req2 = batch_accept_req(&mut lab, vec![p1.clone(), p2.clone()]);
+    let _held2 = held(lab.tell(&mina, &req2)).0;
+    let asked2 = lab.asked_for_verb(OWNER, &ACCEPT_NON_WIDENING_UPGRADES);
+    done(lab.choose(OWNER, &asked2, Reply::ApproveOnce));
+    let once_id_2 = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&asked2.ask)
+        .expect("once_id_2 recorded")
+        .act;
+    assert_ne!(once_id_1, once_id_2);
+
+    // Before Call 2 tick(): P1 is NotWaiting so once_id_2 must NOT authorize P1!
+    for &oid in &[once_id_1, once_id_2] {
+        for pins in [&canon_both, &canon_p1, &canon_p2] {
+            for close in [false, true] {
+                let forged_p1 = lab.sign(
+                    &mina,
+                    core_pack::ACT_INSTALL,
+                    encode_pack_install_payload(
+                        p1.clone(),
+                        Some(&PackBatchOnceWitness {
+                            once_id: oid,
+                            pins: pins.clone(),
+                            close,
+                        }),
+                    ),
+                    None,
+                );
+                assert_eq!(
+                    lab.receive(forged_p1),
+                    LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED),
+                    "before Call 2 tick: forged ACT_INSTALL(P1) under {:?} must fail",
+                    oid
+                );
+            }
+        }
+    }
+
+    let report2 = lab.tick();
+    assert!(report2.refused.is_empty(), "{:?}", report2.refused);
+    let (ans2, acts2) = batch_accepted(lab.tell(&mina, &req2));
+    assert_eq!((ans2.landed.len(), ans2.skipped.len(), acts2), (1, 1, 1));
+    assert_eq!(ans2.landed[0].pack, P2);
+    assert_eq!(ans2.skipped[0].pack, P1);
+    assert_eq!(ans2.skipped[0].reason, UpgradeSkipReason::NotWaiting);
+    assert_eq!(read_u32(&mut lab, &mina, V1), Some(2));
+    assert_eq!(read_u32(&mut lab, &mina, V2), Some(2));
+
+    // BOTH once_id_1 and once_id_2 MUST be spent locally and on peer replay.
+    lab.exchange(&mut peer);
+    for &oid in &[once_id_1, once_id_2] {
+        assert!(
+            lab.gate
+                .folded
+                .once_yes
+                .get(&oid)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "local fold must see {:?} spent after Call 2",
+            oid
+        );
+        assert!(
+            peer.folded
+                .once_yes
+                .get(&oid)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "peer fold must see {:?} spent after Call 2",
+            oid
+        );
+    }
+
+    // Replaying or forging P1 or P2 under EITHER once_id_1 or once_id_2 fails locally & on peer!
+    assert_all_forgeries_fail(&mut lab, &[once_id_1, once_id_2], "after Call 2");
+    lab.exchange(&mut peer);
+    for &oid in &[once_id_1, once_id_2] {
+        assert!(
+            peer.folded
+                .once_yes
+                .get(&oid)
+                .and_then(|e| e.spent_by)
+                .is_some()
+        );
+    }
+}
+
+/// Finding 2 proof (zero-landed single-pack batch): Call 1 requests `[P1]` with `ApproveOnce`
+/// (`once_id_1`), then skips `P1` at execution (0 packs landed via `BodyNotHere`, and separately
+/// `NotWaiting`). `once_id_1` MUST be permanently spent via `ACT_BATCH_ONCE_CLOSE` (never left
+/// open for forgery or collision with a later Call 2 `once_id_2`), both locally and on peer replay.
+#[test]
+fn batch_accept_approve_once_zero_landed_single_pack_spends_and_blocks_replay() {
+    use core_gate_read::opening::{
+        PackBatchOnceClose, PackBatchOnceWitness, canonical_batch_upgrade_pins,
+        encode_pack_batch_once_close_payload, encode_pack_install_payload,
+    };
+    use core_vault::log::Verdict as LogVerdict;
+
+    // --- A. BodyNotHere causes 0 landed in Call 1, then Call 2 lands P1 under once_id_2 ---
+    {
+        let mut lab = Lab::with_packs(vec![lantern(1, &[])]);
+        let mina = lab.let_in("Mina", &[LIT]);
+        lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+
+        let v2 = lantern(2, &[]);
+        let mut lab = lab.reopen_with(vec![v2.clone()]);
+        let mut peer = lab.pair_in_full_with_packs(std::slice::from_ref(&v2));
+        lab.exchange(&mut peer);
+        let p1 = v2.0.pin();
+        let canon = canonical_batch_upgrade_pins(std::slice::from_ref(&p1));
+
+        // Call 1 approved while P1 is eligible.
+        let req1 = batch_accept_req(&mut lab, vec![p1.clone()]);
+        let _held1 = held(lab.tell(&mina, &req1)).0;
+        let asked1 = lab.asked_for_verb(OWNER, &ACCEPT_NON_WIDENING_UPGRADES);
+        done(lab.choose(OWNER, &asked1, Reply::ApproveOnce));
+        let once_id_1 = lab
+            .gate
+            .folded
+            .once_yes
+            .for_ask(&asked1.ask)
+            .expect("once_id_1 recorded")
+            .act;
+
+        // Before tick(), LANTERN's body is absent (`BodyNotHere` -> 0 packs landed).
+        let mut lab = lab.reopen_without_bodies(vec![v2.clone()], &[LANTERN]);
+        let report1 = lab.tick();
+        assert!(report1.refused.is_empty(), "{:?}", report1.refused);
+        let (ans1, acts1) = batch_accepted(lab.tell(&mina, &req1));
+        assert_eq!((ans1.landed.len(), ans1.skipped.len(), acts1), (0, 1, 1));
+        assert_eq!(ans1.skipped[0].pack, LANTERN);
+        assert_eq!(ans1.skipped[0].reason, UpgradeSkipReason::BodyNotHere);
+
+        // once_id_1 MUST be spent locally and on peer, with P1 NOT inserted into f.pins!
+        lab.exchange(&mut peer);
+        assert!(
+            lab.gate
+                .folded
+                .once_yes
+                .get(&once_id_1)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "zero-landed Call 1 must permanently spend once_id_1 locally"
+        );
+        assert!(
+            peer.folded
+                .once_yes
+                .get(&once_id_1)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "zero-landed Call 1 must permanently spend once_id_1 on peer"
+        );
+        assert!(
+            !lab.gate
+                .folded
+                .pins
+                .get(&LANTERN)
+                .is_some_and(|s| s.contains(&p1.hash.0))
+        );
+        assert!(
+            !peer
+                .folded
+                .pins
+                .get(&LANTERN)
+                .is_some_and(|s| s.contains(&p1.hash.0))
+        );
+
+        // Forging ACT_INSTALL(P1) or replaying close under once_id_1 MUST fail.
+        for close in [false, true] {
+            let act = lab.sign(
+                &mina,
+                core_pack::ACT_INSTALL,
+                encode_pack_install_payload(
+                    p1.clone(),
+                    Some(&PackBatchOnceWitness {
+                        once_id: once_id_1,
+                        pins: canon.clone(),
+                        close,
+                    }),
+                ),
+                None,
+            );
+            assert_eq!(
+                lab.receive(act),
+                LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED)
+            );
+        }
+        let close_replay = lab.sign(
+            &mina,
+            core_pack::ACT_BATCH_ONCE_CLOSE,
+            encode_pack_batch_once_close_payload(&PackBatchOnceClose {
+                once_id: once_id_1,
+                pins: canon.clone(),
+            }),
+            None,
+        );
+        assert_eq!(
+            lab.receive(close_replay),
+            LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED)
+        );
+
+        // Call 2: reopen WITH body, approve with once_id_2, land P1.
+        let mut lab = lab.reopen_with(vec![v2]);
+        let req2 = batch_accept_req(&mut lab, vec![p1.clone()]);
+        let _held2 = held(lab.tell(&mina, &req2)).0;
+        let asked2 = lab.asked_for_verb(OWNER, &ACCEPT_NON_WIDENING_UPGRADES);
+        done(lab.choose(OWNER, &asked2, Reply::ApproveOnce));
+        let once_id_2 = lab
+            .gate
+            .folded
+            .once_yes
+            .for_ask(&asked2.ask)
+            .expect("once_id_2 recorded")
+            .act;
+        assert_ne!(once_id_1, once_id_2);
+
+        let report2 = lab.tick();
+        assert!(report2.refused.is_empty(), "{:?}", report2.refused);
+        let (ans2, acts2) = batch_accepted(lab.tell(&mina, &req2));
+        assert_eq!((ans2.landed.len(), ans2.skipped.len(), acts2), (1, 0, 1));
+        assert_eq!(lit(&mut lab, &mina), Some(2));
+
+        // Both once_id_1 and once_id_2 are SPENT locally and on peer, and no replay counts.
+        lab.exchange(&mut peer);
+        for &oid in &[once_id_1, once_id_2] {
+            assert!(
+                lab.gate
+                    .folded
+                    .once_yes
+                    .get(&oid)
+                    .and_then(|e| e.spent_by)
+                    .is_some()
+            );
+            assert!(
+                peer.folded
+                    .once_yes
+                    .get(&oid)
+                    .and_then(|e| e.spent_by)
+                    .is_some()
+            );
+            for close in [false, true] {
+                let replay = lab.sign(
+                    &mina,
+                    core_pack::ACT_INSTALL,
+                    encode_pack_install_payload(
+                        p1.clone(),
+                        Some(&PackBatchOnceWitness {
+                            once_id: oid,
+                            pins: canon.clone(),
+                            close,
+                        }),
+                    ),
+                    None,
+                );
+                assert_eq!(
+                    lab.receive(replay),
+                    LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED)
+                );
+            }
+        }
+        let plain_replay = lab.sign(
+            &mina,
+            core_pack::ACT_INSTALL,
+            encode_pack_install_payload(p1.clone(), None),
+            None,
+        );
+        assert_eq!(
+            lab.receive(plain_replay),
+            LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED)
+        );
+        lab.exchange(&mut peer);
+        assert!(
+            peer.folded
+                .pins
+                .get(&LANTERN)
+                .is_some_and(|s| s.contains(&p1.hash.0))
+        );
+    }
+
+    // --- B. NotWaiting after ApproveOnce (Owner landed P1 before tick) still spends once_id ---
+    {
+        let mut lab = Lab::with_packs(vec![lantern(1, &[])]);
+        let mina = lab.let_in("Mina", &[LIT]);
+        lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+
+        let v2 = lantern(2, &[]);
+        let mut lab = lab.reopen_with(vec![v2.clone()]);
+        let mut peer = lab.pair_in_full_with_packs(std::slice::from_ref(&v2));
+        lab.exchange(&mut peer);
+        let p1 = v2.0.pin();
+        let canon = canonical_batch_upgrade_pins(std::slice::from_ref(&p1));
+
+        let req = batch_accept_req(&mut lab, vec![p1.clone()]);
+        let _held1 = held(lab.tell(&mina, &req)).0;
+        let asked = lab.asked_for_verb(OWNER, &ACCEPT_NON_WIDENING_UPGRADES);
+        done(lab.choose(OWNER, &asked, Reply::ApproveOnce));
+        let once_id = lab
+            .gate
+            .folded
+            .once_yes
+            .for_ask(&asked.ask)
+            .expect("once_id recorded")
+            .act;
+
+        // Owner lands P1 directly before tick(), so Mina's approved batch hits NotWaiting (0 landed).
+        let owner_req = batch_accept_req(&mut lab, vec![p1.clone()]);
+        let (owner_ans, _) = batch_accepted(lab.tell(OWNER, &owner_req));
+        assert_eq!(owner_ans.landed.len(), 1);
+
+        let report = lab.tick();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        let (ans, acts) = batch_accepted(lab.tell(&mina, &req));
+        assert_eq!((ans.landed.len(), ans.skipped.len(), acts), (0, 1, 1));
+        assert_eq!(ans.skipped[0].reason, UpgradeSkipReason::NotWaiting);
+
+        lab.exchange(&mut peer);
+        assert!(
+            lab.gate
+                .folded
+                .once_yes
+                .get(&once_id)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "NotWaiting zero-landed batch must permanently spend once_id locally"
+        );
+        assert!(
+            peer.folded
+                .once_yes
+                .get(&once_id)
+                .and_then(|e| e.spent_by)
+                .is_some(),
+            "NotWaiting zero-landed batch must permanently spend once_id on peer"
+        );
+        let replay = lab.sign(
+            &mina,
+            core_pack::ACT_INSTALL,
+            encode_pack_install_payload(
+                p1,
+                Some(&PackBatchOnceWitness {
+                    once_id,
+                    pins: canon,
+                    close: true,
+                }),
+            ),
+            None,
+        );
+        assert_eq!(
+            lab.receive(replay),
+            LogVerdict::CountsForNothing(core_pack::words::NOT_PROVED)
+        );
+    }
 }

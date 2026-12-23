@@ -978,7 +978,7 @@ pub fn act_kinds() -> Result<Register<Name>, Refusal> {
         ("grant", core_grant::ACT_KINDS),
         ("machine", core_machine::ACT_KINDS),
         ("replica", core_replica::notion::ACT_KINDS),
-        ("pack", &[core_pack::ACT_INSTALL]),
+        ("pack", &[core_pack::ACT_INSTALL, core_pack::ACT_BATCH_ONCE_CLOSE]),
         ("checkin", core_checkin::ACT_KINDS),
     ];
     let mut b = RegisterBuilder::new("kind of signed act");

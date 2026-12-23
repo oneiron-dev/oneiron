@@ -38,6 +38,7 @@ use std::collections::BTreeMap;
 /// non-Owners, demoted Owners, CK-2 exclusions, and lapsed sudo immediately instead of holding.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn preflight(
+    gate: &Gate,
     read: &ReadState,
     judged: &Judged,
     f: &Flight,
@@ -47,7 +48,18 @@ pub(crate) fn preflight(
     grant_target: Option<&GrantChangeTarget>,
     ask: &AskRow,
 ) -> Result<(), Refusal> {
-    let _ = decide_checked(None, read, judged, f, cx, facts, args, grant_target, ask)?;
+    let _ = decide_checked(
+        gate,
+        None,
+        read,
+        judged,
+        f,
+        cx,
+        facts,
+        args,
+        grant_target,
+        ask,
+    )?;
     Ok(())
 }
 
@@ -65,7 +77,8 @@ pub(crate) fn answer(
     ask: &AskRow,
     times: Times,
 ) -> Result<BodyOut, Refusal> {
-    let (mut ans, sudo_use, slot) = decide_checked(
+    let (mut ans, sudo_use, slot, pack_batch_once_record) = decide_checked(
+        gate,
         Some(gate),
         read,
         judged,
@@ -149,16 +162,23 @@ pub(crate) fn answer(
         }
     };
 
+    let pack_batch_once_batch = if let Some(record) = pack_batch_once_record {
+        crate::call::pack_batch_once::put_record(&read.snapshot, &record)
+    } else {
+        Batch::new()
+    };
+
     let last_uses = last_uses_at_give(read, &acts, times);
     let mut out = plain(ans.output, ans.batch.and(last_uses), view);
-    out.bound = local_batch;
+    out.bound = local_batch.and(pack_batch_once_batch);
     out.acts = acts;
     Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn decide_checked(
-    gate: Option<&Gate>,
+    gate: &Gate,
+    program_check_gate: Option<&Gate>,
     read: &ReadState,
     judged: &Judged,
     f: &Flight,
@@ -167,7 +187,15 @@ fn decide_checked(
     args: &AnswerArgs,
     grant_target: Option<&GrantChangeTarget>,
     ask: &AskRow,
-) -> Result<(CoreAnswer, Option<SudoUse>, crate::kinds::opening::Binding), Refusal> {
+) -> Result<
+    (
+        CoreAnswer,
+        Option<SudoUse>,
+        crate::kinds::opening::Binding,
+        Option<crate::call::pack_batch_once::PackBatchOnceRecord>,
+    ),
+    Refusal,
+> {
     if ask.is_handover() || !ask.is_power_ask() {
         return Err(Refusal::new(
             core_checkin::words::OTHER_ACT,
@@ -252,9 +280,31 @@ fn decide_checked(
         ));
     };
     if program {
-        verify_program_answer(gate, read, proved, args, &held, &slot)?;
+        verify_program_answer(program_check_gate, read, proved, args, &held, &slot)?;
     }
-    let local_write = hands_opening::local_write(read, &binding, Some(&held), Some(ask));
+    let is_batch_upgrade = binding
+        .request
+        .target
+        .as_ref()
+        .is_some_and(|t| t.verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES);
+    let verified_batch_upgrades = if is_batch_upgrade && args.reply == Reply::ApproveOnce {
+        if is_replay {
+            crate::call::pack_batch_once::read_verified_for_held(&read.snapshot, &held, ask)
+        } else {
+            crate::call::pack_batch_once::plan_eligible(gate, read, binding.place, &held.input)
+                .ok()
+                .flatten()
+        }
+    } else {
+        None
+    };
+    let batch_check = if is_batch_upgrade && args.reply == Reply::ApproveOnce {
+        hands_opening::BatchOnceCheck::Precomputed(verified_batch_upgrades.as_ref())
+    } else {
+        hands_opening::BatchOnceCheck::Offer(gate)
+    };
+    let local_write =
+        hands_opening::local_write(read, &binding, Some(&held), Some(ask), batch_check);
     let direct = Direct {
         call: f.call,
         origin: &f.origin,
@@ -268,9 +318,25 @@ fn decide_checked(
         legacy_key: meta.legacy_key.clone(),
         requires_owner: meta.requires_owner(),
         grant_target,
+        verified_batch_upgrades: verified_batch_upgrades.as_ref(),
     };
     let (ans, sudo_use) = decide_power(read, cx, &read.snapshot, facts, args, &power_direct)?;
-    Ok((ans, sudo_use, slot))
+    let pack_batch_once_record = if args.reply == Reply::ApproveOnce
+        && !is_replay
+        && !ans.batch.is_empty()
+        && let Some(verified) = verified_batch_upgrades
+    {
+        Some(crate::call::pack_batch_once::PackBatchOnceRecord {
+            ask: args.ask,
+            held: held.id,
+            effect: ask.act.effect,
+            place: held.place,
+            pins: verified.into_pins(),
+        })
+    } else {
+        None
+    };
+    Ok((ans, sudo_use, slot, pack_batch_once_record))
 }
 
 fn load_matching_held(read: &ReadState, ask: &AskRow, program: bool) -> Result<HeldAct, Refusal> {

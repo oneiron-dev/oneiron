@@ -3,6 +3,7 @@ use super::*;
 /// Read only the held act the indexed ask names. A missing one leaves an ordinary
 /// ask visible without its details. A hand-over never consults the held table.
 pub(super) fn open_ask(
+    gate: &Gate,
     read: &ReadState,
     judged: &Judged,
     open: core_checkin::OpenAsk,
@@ -14,7 +15,7 @@ pub(super) fn open_ask(
     }
     let (row, _) = core_checkin::read_ask(&read.snapshot, open.id).ok()?;
     if row.is_power_ask() {
-        return opening::seen(read, judged, &row, open, direct);
+        return opening::seen(gate, read, judged, &row, open, direct);
     }
     let id = crate::types::HeldId(open.held_act);
     let mut ask = part_b::checkin::OpenAskSeen::from(open);

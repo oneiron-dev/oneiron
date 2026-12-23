@@ -61,6 +61,9 @@ pub struct PowerDirect<'a> {
     /// Optional explicit durable Grant target (Role or Project scope); `None` uses the default
     /// requester-at-this-reach target.
     pub grant_target: Option<&'a GrantChangeTarget>,
+    /// Verified eligible non-widening upgrade pins when approving `pack.accept_non_widening_upgrades`
+    /// with `Reply::ApproveOnce`. Never constructed from raw caller arguments.
+    pub verified_batch_upgrades: Option<&'a part_a::pack::VerifiedBatchUpgradePins>,
 }
 
 /// Conditional metadata for a missing-power `checkin.answer` call, exposing `grant.give` effects,
@@ -166,6 +169,7 @@ pub fn decide(
         legacy_key: Some(direct.binding.request.key.clone()),
         requires_owner: true,
         grant_target: None,
+        verified_batch_upgrades: None,
     };
     decide_power(read, cx, view, facts, args, &power_direct)
 }
@@ -219,12 +223,13 @@ pub fn decide_power(
                 "ApproveOnce is offered only for an attached write",
             )
         })?;
-        let target_digest = once_target_digest(
+        let target_digest = once_target_digest_with(
             read,
             view,
             &target.verb,
             direct.binding.place,
             &target.frame,
+            power_direct.verified_batch_upgrades,
         )?;
         let once = OnceYes {
             ask: args.ask,
@@ -739,12 +744,30 @@ fn check_once_rules(reply: Reply, direct: &Direct<'_>) -> Result<bool, Refusal> 
 /// Computes the canonical [`OnceTarget`] digest for a frozen held write frame so a signed
 /// `checkin.once_yes` binds the exact target operation and operands verified by the fold on
 /// every machine.
+///
+/// Fails closed for `pack.accept_non_widening_upgrades`: callers MUST use
+/// [`once_target_digest_with`] with a [`part_a::pack::VerifiedBatchUpgradePins`] computed against
+/// real compiled declarations, bodies, installed catalogue, proved catalogue base, and install
+/// checks.
 pub fn once_target_digest(
     read: &ReadState,
     view: &dyn View,
     verb: &Name,
     place: Place,
     frame_bytes: &[u8],
+) -> Result<Id, Refusal> {
+    once_target_digest_with(read, view, verb, place, frame_bytes, None)
+}
+
+/// Same as [`once_target_digest`] with an explicit [`part_a::pack::VerifiedBatchUpgradePins`]
+/// for `pack.accept_non_widening_upgrades`.
+pub fn once_target_digest_with(
+    read: &ReadState,
+    view: &dyn View,
+    verb: &Name,
+    place: Place,
+    frame_bytes: &[u8],
+    verified_batch_upgrades: Option<&part_a::pack::VerifiedBatchUpgradePins>,
 ) -> Result<Id, Refusal> {
     let invalid = || {
         Refusal::new(
@@ -888,8 +911,21 @@ pub fn once_target_digest(
         OnceTarget::PackInstall { pin: decl.pin() }
     } else if *verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES {
         let a: part_a::pack::AcceptNonWideningUpgradesArgs = decode_exact(args)?;
+        let Some(verified) = verified_batch_upgrades else {
+            return Err(Refusal::new(
+                core_checkin::words::OTHER_EFFECT,
+                "pack.accept_non_widening_upgrades once-yes requires verified eligible non-widening pins",
+            ));
+        };
+        let requested = core_gate_read::opening::canonical_batch_upgrade_pins(&a.upgrades);
+        if !verified.pins().iter().all(|pin| requested.contains(pin)) {
+            return Err(Refusal::new(
+                core_checkin::words::OTHER_EFFECT,
+                "verified non-widening upgrade pins do not match the frozen request",
+            ));
+        }
         OnceTarget::PackAcceptNonWideningUpgrades {
-            pins: core_gate_read::opening::canonical_batch_upgrade_pins(&a.upgrades),
+            pins: verified.pins().to_vec(),
         }
     } else if *verb == part_a::setting::SET {
         let a: part_a::setting::SlotValue = decode_exact(args)?;

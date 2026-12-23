@@ -37,6 +37,9 @@ pub const TABLE_AUTO_LANDED: Name = Name::new("pack.auto_landed");
 pub const KIND_AUTO_LANDED: Name = Name::new("pack.auto_landed");
 /// The kind of the owner's signed act that installs or upgrades a pack and names its hash (PK-7).
 pub const ACT_INSTALL: Name = Name::new("pack.install");
+/// Signed act kind that permanently spends a `pack.accept_non_widening_upgrades` once-yes when
+/// an approved batch execution lands zero packs (preventing replay/collision on every machine).
+pub const ACT_BATCH_ONCE_CLOSE: Name = Name::new("pack.batch_once_close");
 
 /// The states of step 3's table 1.16. `Absent` is "no row".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

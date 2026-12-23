@@ -126,8 +126,8 @@ pub(crate) enum KindOwner {
 /// Scope's fold rule (the seam's `FoldRule`): its four signed kinds and their fold.
 static SCOPE_RULE: core_scope::acts::RosterActs = core_scope::acts::RosterActs;
 
-/// Pack's one kind of signed act: the install act, which names the pin of the declaration it installs (PK-7).
-const PACK_ACT_KINDS: &[Name] = &[core_pack::ACT_INSTALL];
+/// Pack's kinds of signed act: the install act (PK-7) and the zero-landed batch once-yes close act.
+const PACK_ACT_KINDS: &[Name] = &[core_pack::ACT_INSTALL, core_pack::ACT_BATCH_ONCE_CLOSE];
 
 /// The verbs whose move drafts an install act: whoever holds the power of one of them may sign one.
 const INSTALL_POWERS: [Name; 4] = [
@@ -2605,7 +2605,42 @@ fn fold_replica(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
 /// the Grants; else it counts for nothing and Pack's part is unchanged.
 enum ConsumedPackOnce {
     Single(Id),
-    Batch { once_id: Id, expected_pins: usize },
+    Batch {
+        once_id: Id,
+        expected_pins: usize,
+        close: bool,
+    },
+}
+
+fn fold_pack_batch_once_close(
+    f: &mut Folded,
+    view: &dyn View,
+    act: &SignedAct,
+) -> Result<(), Refusal> {
+    let close = crate::opening::decode_pack_batch_once_close_payload(&act.body.payload)?;
+    if !crate::opening::is_canonical_batch_upgrade_pins(&close.pins) {
+        return Err(Refusal::new(
+            core_pack::words::NOT_PROVED,
+            "the batch once-yes close act does not carry canonical upgrade pins",
+        ));
+    }
+    let batch_digest =
+        crate::opening::OnceTarget::PackAcceptNonWideningUpgrades { pins: close.pins }.digest();
+    let Some(once_id) = once_yes::matching_batch_pack_once_yes_close(
+        &f.once_yes,
+        f,
+        view,
+        act,
+        close.once_id,
+        batch_digest,
+    ) else {
+        return Err(Refusal::new(
+            core_pack::words::NOT_PROVED,
+            "the signer of this batch once-yes close act does not match an unspent approval",
+        ));
+    };
+    f.once_yes.spend(once_id, act.id().0);
+    Ok(())
 }
 
 fn fold_pack(
@@ -2614,6 +2649,15 @@ fn fold_pack(
     cx: &FoldContext<'_>,
     act: &SignedAct,
 ) -> Result<(), Refusal> {
+    if act.body.kind == core_pack::ACT_BATCH_ONCE_CLOSE {
+        return fold_pack_batch_once_close(f, view, act);
+    }
+    if act.body.kind != core_pack::ACT_INSTALL {
+        return Err(Refusal::new(
+            KIND_NOT_OWNED,
+            format!("no rule for pack signed act {}", act.body.kind),
+        ));
+    }
     let (core_pack::InstallAct { pin }, batch_witness) =
         crate::opening::decode_pack_install_payload(&act.body.payload)?;
     let owner = signer_proves(f, act).is_some_and(|p| owner_grade_at(f, act, &p));
@@ -2626,13 +2670,13 @@ fn fold_pack(
         &Reach::Vault,
     )
     .is_granted();
-    let consumed_once = if owner || opened {
-        None
-    } else if let Some(witness) = batch_witness {
+    let consumed_once = if let Some(witness) = batch_witness {
         if crate::opening::is_canonical_batch_upgrade_pins(&witness.pins)
             && witness.pins.contains(&pin)
         {
             let expected_pins = witness.pins.len();
+            let once_id = witness.once_id;
+            let close = witness.close;
             let batch_digest =
                 crate::opening::OnceTarget::PackAcceptNonWideningUpgrades { pins: witness.pins }
                     .digest();
@@ -2643,16 +2687,21 @@ fn fold_pack(
                 view,
                 cx,
                 act,
+                once_id,
                 &pin.name,
                 batch_digest,
+                !owner && !opened,
             )
             .map(|once_id| ConsumedPackOnce::Batch {
                 once_id,
                 expected_pins,
+                close,
             })
         } else {
             None
         }
+    } else if owner || opened {
+        None
     } else {
         let digest = crate::opening::OnceTarget::PackInstall { pin: pin.clone() }.digest();
         once_yes::matching_opening_once_yes(
@@ -2714,6 +2763,7 @@ fn fold_pack(
         Some(ConsumedPackOnce::Batch {
             once_id,
             expected_pins,
+            close,
         }) => {
             let spent_count = {
                 let spent = std::sync::Arc::make_mut(&mut f.values.batch_pack_once_spent)
@@ -2722,7 +2772,7 @@ fn fold_pack(
                 spent.insert(pin.name, act.id().0);
                 spent.len()
             };
-            if spent_count >= expected_pins {
+            if close || spent_count >= expected_pins {
                 f.once_yes.spend(once_id, act.id().0);
             }
         }
@@ -6074,5 +6124,225 @@ mod tests {
             !check_live(&m, &a, bob, &bob_key, ACT_SET, vec![w_proj_a]),
             "key moved to SetBy::Risky among ancestors must require Reach::Vault"
         );
+    }
+
+    #[test]
+    fn batch_pack_once_yes_binds_exact_once_id_and_spends_on_close_or_zero_landed() {
+        use crate::opening::{
+            OnceTarget, PackBatchOnceClose, PackBatchOnceWitness, canonical_batch_upgrade_pins,
+            encode_pack_batch_once_close_payload, encode_pack_install_payload,
+        };
+        let mut core_decl = core_pack::declaration_part();
+        core_decl.act_powers.push(core_pack_api::ActPowerDecl::open(
+            core_pack::verbs::ACCEPT_UPGRADE,
+        ));
+        let t = Arc::new(put_together(&core_decl, &[]).expect("tables"));
+        let mut m = TestMachine::new(&t, false);
+        let mut a = start_a(&m);
+        assert!(
+            m.take_all(&a.acts)
+                .iter()
+                .all(|o| *o == FoldOutcome::Counted)
+        );
+
+        let admit_and_enrol = |m: &mut TestMachine, a: &mut StartA, tag: &[u8]| {
+            let person = PersonId::of(&[tag]);
+            let admit = a.s.next(
+                m,
+                &a.owner,
+                a.vault,
+                KIND_PERSON_ADMITTED,
+                bytes(&Admitted {
+                    person,
+                    kind: PersonKind::Human,
+                    invitation: None,
+                    rooting: false,
+                    first: false,
+                }),
+            );
+            assert_eq!(m.take(&admit), FoldOutcome::Counted);
+            let (key, _pub, body) = enrolment(a, person);
+            let enrol = a.s.next(m, &a.owner, a.vault, KIND_KEY_ENROLLED, body);
+            assert_eq!(m.take(&enrol), FoldOutcome::Counted);
+            (person, key)
+        };
+
+        let (bob, bob_key) = admit_and_enrol(&mut m, &mut a, b"bob-batch-once");
+        let (carol, carol_key) = admit_and_enrol(&mut m, &mut a, b"carol-batch-once");
+
+        let p1 = core_pack_api::Pin {
+            name: Name::new("beacon"),
+            version: Version::new(1, 2, 0),
+            hash: core_pack_api::ContentHash([0x11; 32]),
+        };
+        let p2 = core_pack_api::Pin {
+            name: Name::new("compass"),
+            version: Version::new(1, 2, 0),
+            hash: core_pack_api::ContentHash([0x22; 32]),
+        };
+        let canon = canonical_batch_upgrade_pins(&[p1.clone(), p2.clone()]);
+        let digest = OnceTarget::PackAcceptNonWideningUpgrades {
+            pins: canon.clone(),
+        }
+        .digest();
+        let power = core_decls::grant::act_power_name("pack.accept_upgrade").expect("act power");
+
+        let make_once = |m: &mut TestMachine, a: &mut StartA, tag: &str| {
+            let once = core_checkin::OnceYes {
+                ask: core_checkin::AskId(id(&format!("ask-{tag}"))),
+                held_act: id(&format!("held-{tag}")),
+                effect: id(&format!("eff-{tag}")),
+                requester: bob,
+                verb: core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES,
+                power: power.clone(),
+                opening_key: None,
+                reach: Reach::Vault,
+                target_digest: digest,
+                program: false,
+            };
+            let act = a.s.next(
+                m,
+                &a.owner,
+                a.vault,
+                core_checkin::ACT_ONCE_YES,
+                bytes(&once),
+            );
+            assert_eq!(m.take(&act), FoldOutcome::Counted);
+            act.id().0
+        };
+
+        // Two distinct ApproveOnce entries with identical [p1, p2] digest for bob.
+        let once_1 = make_once(&mut m, &mut a, "one");
+        let once_2 = make_once(&mut m, &mut a, "two");
+
+        // Partial batch under once_1 with `close: true` lands p1 and immediately spends once_1,
+        // without touching once_2.
+        let partial_install = a.s.next(
+            &m,
+            &bob_key,
+            a.vault,
+            core_pack::ACT_INSTALL,
+            encode_pack_install_payload(
+                p1.clone(),
+                Some(&PackBatchOnceWitness {
+                    once_id: once_1,
+                    pins: canon.clone(),
+                    close: true,
+                }),
+            ),
+        );
+        assert_eq!(m.take(&partial_install), FoldOutcome::Counted);
+        assert!(m.folded.once_yes.get(&once_1).unwrap().spent_by.is_some());
+        assert!(m.folded.once_yes.get(&once_2).unwrap().spent_by.is_none());
+        assert!(
+            m.folded
+                .pins
+                .get(&p1.name)
+                .is_some_and(|s| s.contains(&p1.hash.0))
+        );
+        assert!(
+            !m.folded
+                .pins
+                .get(&p2.name)
+                .is_some_and(|s| s.contains(&p2.hash.0))
+        );
+
+        // Forging p2 naming spent once_1 MUST fail (never falls through to unspent once_2!).
+        let forged_p2_on_once_1 = a.s.next(
+            &m,
+            &bob_key,
+            a.vault,
+            core_pack::ACT_INSTALL,
+            encode_pack_install_payload(
+                p2.clone(),
+                Some(&PackBatchOnceWitness {
+                    once_id: once_1,
+                    pins: canon.clone(),
+                    close: false,
+                }),
+            ),
+        );
+        assert_eq!(m.take(&forged_p2_on_once_1), FoldOutcome::Refused);
+        assert_eq!(
+            log::verdict(&m.view(), &forged_p2_on_once_1.id()),
+            Some(Verdict::CountsForNothing(core_pack::words::NOT_PROVED))
+        );
+
+        // Another person (carol) CANNOT close bob's once_2.
+        let carol_close = a.s.next(
+            &m,
+            &carol_key,
+            a.vault,
+            core_pack::ACT_BATCH_ONCE_CLOSE,
+            encode_pack_batch_once_close_payload(&PackBatchOnceClose {
+                once_id: once_2,
+                pins: canon.clone(),
+            }),
+        );
+        assert_eq!(m.take(&carol_close), FoldOutcome::Refused);
+        assert_eq!(
+            log::verdict(&m.view(), &carol_close.id()),
+            Some(Verdict::CountsForNothing(core_pack::words::NOT_PROVED))
+        );
+        assert!(m.folded.once_yes.get(&once_2).unwrap().spent_by.is_none());
+
+        // Zero-landed close act by bob permanently spends once_2 without inserting p2.
+        let bob_close = a.s.next(
+            &m,
+            &bob_key,
+            a.vault,
+            core_pack::ACT_BATCH_ONCE_CLOSE,
+            encode_pack_batch_once_close_payload(&PackBatchOnceClose {
+                once_id: once_2,
+                pins: canon.clone(),
+            }),
+        );
+        assert_eq!(m.take(&bob_close), FoldOutcome::Counted);
+        assert!(m.folded.once_yes.get(&once_2).unwrap().spent_by.is_some());
+        assert!(
+            !m.folded
+                .pins
+                .get(&p2.name)
+                .is_some_and(|s| s.contains(&p2.hash.0))
+        );
+
+        // Both once_1 and once_2 are spent: neither ACT_INSTALL nor ACT_BATCH_ONCE_CLOSE counts.
+        let replay_p2_on_once_2 = a.s.next(
+            &m,
+            &bob_key,
+            a.vault,
+            core_pack::ACT_INSTALL,
+            encode_pack_install_payload(
+                p2.clone(),
+                Some(&PackBatchOnceWitness {
+                    once_id: once_2,
+                    pins: canon.clone(),
+                    close: true,
+                }),
+            ),
+        );
+        assert_eq!(m.take(&replay_p2_on_once_2), FoldOutcome::Refused);
+        assert_eq!(
+            log::verdict(&m.view(), &replay_p2_on_once_2.id()),
+            Some(Verdict::CountsForNothing(core_pack::words::NOT_PROVED))
+        );
+        let replay_close = a.s.next(
+            &m,
+            &bob_key,
+            a.vault,
+            core_pack::ACT_BATCH_ONCE_CLOSE,
+            encode_pack_batch_once_close_payload(&PackBatchOnceClose {
+                once_id: once_2,
+                pins: canon,
+            }),
+        );
+        assert_eq!(m.take(&replay_close), FoldOutcome::Refused);
+        assert_eq!(
+            log::verdict(&m.view(), &replay_close.id()),
+            Some(Verdict::CountsForNothing(core_pack::words::NOT_PROVED))
+        );
+
+        let replayed = opened(&m);
+        assert_same(&replayed, &m.folded);
     }
 }

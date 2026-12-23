@@ -1325,23 +1325,36 @@ pub fn is_canonical_batch_upgrade_pins(pins: &[core_pack_api::Pin]) -> bool {
 /// `pack.accept_non_widening_upgrades` call authorized through a signed `checkin.once_yes`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackBatchOnceWitness {
+    /// Exact `ActId.0` of the authorizing `checkin.once_yes` act (never scanned by pin list alone).
+    pub once_id: Id,
+    /// Canonical non-empty approved pin list committed in `once_id`'s `target_digest`.
+    pub pins: Vec<core_pack_api::Pin>,
+    /// When `true`, permanently spends `once_id` as soon as this act folds (set on the final
+    /// landed act of a batch so partial batches never leave `once_id` open).
+    pub close: bool,
+}
+
+/// Payload of `core_pack::ACT_BATCH_ONCE_CLOSE`, permanently spending a batch
+/// `pack.accept_non_widening_upgrades` once-yes when the approved execution lands zero pins.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackBatchOnceClose {
+    /// Exact `ActId.0` of the authorizing `checkin.once_yes` act.
+    pub once_id: Id,
+    /// Canonical non-empty approved pin list committed in `once_id`'s `target_digest`.
     pub pins: Vec<core_pack_api::Pin>,
 }
 
-/// Encodes a `core_pack::ACT_INSTALL` payload, appending a canonical [`PackBatchOnceWitness`]
+/// Encodes a `core_pack::ACT_INSTALL` payload, appending a [`PackBatchOnceWitness`]
 /// only when authorized via a batch `pack.accept_non_widening_upgrades` once-yes.
 pub fn encode_pack_install_payload(
     pin: core_pack_api::Pin,
-    batch_once_pins: Option<&[core_pack_api::Pin]>,
+    batch_once_witness: Option<&PackBatchOnceWitness>,
 ) -> Vec<u8> {
     let mut out =
         postcard::to_allocvec(&core_pack::InstallAct { pin }).expect("InstallAct encodes");
-    if let Some(pins) = batch_once_pins.filter(|p| is_canonical_batch_upgrade_pins(p)) {
+    if let Some(witness) = batch_once_witness {
         out.extend_from_slice(
-            &postcard::to_allocvec(&PackBatchOnceWitness {
-                pins: pins.to_vec(),
-            })
-            .expect("PackBatchOnceWitness encodes"),
+            &postcard::to_allocvec(witness).expect("PackBatchOnceWitness encodes"),
         );
     }
     out
@@ -1369,6 +1382,28 @@ pub fn decode_pack_install_payload(
         return Err(unreadable());
     }
     Ok((act, Some(witness)))
+}
+
+/// Encodes a `core_pack::ACT_BATCH_ONCE_CLOSE` payload.
+pub fn encode_pack_batch_once_close_payload(close: &PackBatchOnceClose) -> Vec<u8> {
+    postcard::to_allocvec(close).expect("PackBatchOnceClose encodes")
+}
+
+/// Decodes a `core_pack::ACT_BATCH_ONCE_CLOSE` payload, rejecting malformed or trailing bytes
+/// with `core_pack::words::NOT_PROVED`.
+pub fn decode_pack_batch_once_close_payload(payload: &[u8]) -> Result<PackBatchOnceClose, Refusal> {
+    let unreadable = || {
+        Refusal::new(
+            core_pack::words::NOT_PROVED,
+            "the payload of a batch once-yes close act does not read",
+        )
+    };
+    let (close, tail) =
+        postcard::take_from_bytes::<PackBatchOnceClose>(payload).map_err(|_| unreadable())?;
+    if !tail.is_empty() {
+        return Err(unreadable());
+    }
+    Ok(close)
 }
 
 #[cfg(test)]
@@ -1649,18 +1684,38 @@ mod tests {
             (core_pack::InstallAct { pin: p_a1.clone() }, None)
         );
 
-        let with_witness = encode_pack_install_payload(p_a1.clone(), Some(&canon));
+        let witness = PackBatchOnceWitness {
+            once_id: tid("once-1"),
+            pins: canon.clone(),
+            close: true,
+        };
+        let with_witness = encode_pack_install_payload(p_a1.clone(), Some(&witness));
         assert_eq!(
             decode_pack_install_payload(&with_witness).unwrap(),
-            (
-                core_pack::InstallAct { pin: p_a1 },
-                Some(PackBatchOnceWitness { pins: canon }),
-            )
+            (core_pack::InstallAct { pin: p_a1 }, Some(witness)),
         );
         let mut trailing = with_witness;
         trailing.push(0xAA);
         assert_eq!(
             decode_pack_install_payload(&trailing).unwrap_err().word,
+            core_pack::words::NOT_PROVED
+        );
+
+        let close_payload = PackBatchOnceClose {
+            once_id: tid("once-1"),
+            pins: canon,
+        };
+        let encoded_close = encode_pack_batch_once_close_payload(&close_payload);
+        assert_eq!(
+            decode_pack_batch_once_close_payload(&encoded_close).unwrap(),
+            close_payload
+        );
+        let mut trailing_close = encoded_close;
+        trailing_close.push(0xBB);
+        assert_eq!(
+            decode_pack_batch_once_close_payload(&trailing_close)
+                .unwrap_err()
+                .word,
             core_pack::words::NOT_PROVED
         );
     }

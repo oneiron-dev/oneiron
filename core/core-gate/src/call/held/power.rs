@@ -1147,6 +1147,7 @@ fn verify_direct_once_basis(
                     .folded
                     .act_power_descriptor(&read.tables, &verb.name)
                     .is_some_and(|d| *d.branch_power() == meta.power),
+            hands::opening::BatchOnceCheck::Resume { held, ask },
         )
     {
         return Err(changed(
@@ -1244,12 +1245,21 @@ fn verify_direct_once_basis(
         return Err(changed("the ask did not settle with ApproveOnce"));
     }
     if read.folded.rooted {
-        let target_digest = core_gate_bodies::core_body::opening::once_target_digest(
+        let verified_batch = if verb.name == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES {
+            Some(
+                crate::call::pack_batch_once::read_verified_for_held(&read.snapshot, held, ask)
+                    .ok_or_else(|| changed("missing verified batch upgrade approval record"))?,
+            )
+        } else {
+            None
+        };
+        let target_digest = core_gate_bodies::core_body::opening::once_target_digest_with(
             read,
             &read.snapshot,
             &verb.name,
             held.place,
             &held.input,
+            verified_batch.as_ref(),
         )?;
         let once_ok = read.folded.once_yes.for_ask(&ask.id).is_some_and(|entry| {
             entry.spent_by.is_none()

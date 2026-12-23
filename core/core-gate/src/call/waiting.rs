@@ -592,6 +592,8 @@ fn keep_under(
                 Ok(spent) => {
                     let own_row = super::held_key(&held.id);
                     let release_opening = super::opening::release_if_held(view, held);
+                    let clear_pack_batch_once =
+                        super::pack_batch_once::clear_record(view, &held.id);
                     let release_quote = crate::meter::release_quote_hold(view, &held.id);
                     let clear_policy = if super::held::is_policy_hold(view, held) {
                         super::held::clear_policy_hold(view, &held.id)
@@ -601,6 +603,7 @@ fn keep_under(
                     before
                         .and(spent)
                         .and(release_opening)
+                        .and(clear_pack_batch_once)
                         .and(release_quote)
                         .and(clear_policy)
                         .expect(own_row.clone(), Expected::Version(*version))

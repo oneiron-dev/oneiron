@@ -347,6 +347,52 @@ impl Lab {
         }
     }
 
+    /// Reopens with `packs` compiled declarations, omitting the compiled bodies of `omit_bodies`
+    /// so those packs report `BodyNotHere` at execution time.
+    pub fn reopen_without_bodies(mut self, packs: Vec<Pack>, omit_bodies: &[Name]) -> Lab {
+        self.gate.keystore.save().unwrap();
+        let t = self.next();
+        let Lab {
+            gate,
+            owner,
+            clock,
+            start,
+            ports,
+            dir,
+            ..
+        } = self;
+        drop(gate);
+        let start_arg = match start {
+            Rooting::Rooted => Start::OwnersKey,
+            Rooting::Unrooted => Start::NoRootYet,
+            Rooting::Hosted => Start::HostedFor { account: account() },
+        };
+        let keys = Keystore::open(&dir.path().join("keys")).unwrap();
+        let gate = OpenArgs::new(StoreAt::Folder(dir.path().join("vault")), keys, t)
+            .compiled(packs.iter().map(|p| p.0.clone()).collect())
+            .bodies(
+                packs
+                    .iter()
+                    .filter(|p| !omit_bodies.contains(&p.0.name))
+                    .map(|p| p.1.clone())
+                    .collect(),
+            )
+            .ports(ports())
+            .start(start_arg)
+            .first_person("Ann")
+            .open()
+            .unwrap();
+        Lab {
+            gate,
+            owner,
+            clock,
+            start,
+            packs,
+            ports,
+            dir,
+        }
+    }
+
     // ---- time, state ----
 
     /// The next moment, 100 ms on.

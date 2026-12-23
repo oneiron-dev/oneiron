@@ -279,8 +279,14 @@ pub(super) fn matching_opening_once_yes(
     )
 }
 
-/// Finds an unspent `pack.accept_non_widening_upgrades` once-yes whose canonical batch digest
-/// matches `batch_digest` and whose `pack_name` slot has not yet been consumed in `batch_spent`.
+/// Verifies the exact unspent `pack.accept_non_widening_upgrades` once-yes identified by
+/// `once_id` (direct lookup, never scanning `find_unspent`) whose canonical batch digest matches
+/// `batch_digest` and whose `pack_name` slot has not yet been consumed in `batch_spent`.
+///
+/// When `require_non_owner` is `true`, full non-Owner opening/proposal authorization rules are
+/// enforced. When `false` (signer already has live Owner or standing `pack.power.accept_upgrade`
+/// authority), the exact entry still matches only for its own unspent requester so the batch
+/// approval is still atomically consumed instead of left open.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn matching_batch_pack_once_yes(
     once_state: &core_checkin::OnceYesPart,
@@ -289,25 +295,239 @@ pub(super) fn matching_batch_pack_once_yes(
     view: &dyn View,
     cx: &FoldContext<'_>,
     act: &SignedAct,
+    once_id: Id,
     pack_name: &Name,
     batch_digest: Id,
+    require_non_owner: bool,
 ) -> Option<Id> {
-    matching_opening_once_yes_inner(
-        once_state,
+    let entry = once_state.get(&once_id)?;
+    if entry.spent_by.is_some()
+        || batch_spent
+            .get(&once_id)
+            .is_some_and(|spent| spent.contains_key(pack_name))
+    {
+        return None;
+    }
+    let verb = &core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES;
+    if require_non_owner {
+        matching_opening_once_yes_entry(
+            entry,
+            authority,
+            view,
+            cx,
+            act,
+            verb,
+            &Reach::Vault,
+            batch_digest,
+            true,
+        )
+        .then_some(entry.act)
+    } else {
+        matching_batch_pack_once_yes_close(once_state, authority, view, act, once_id, batch_digest)
+    }
+}
+
+/// Verifies that `act` (`core_pack::ACT_BATCH_ONCE_CLOSE`) may permanently spend the exact
+/// unspent `pack.accept_non_widening_upgrades` once-yes `once_id` without installing any pack.
+pub(super) fn matching_batch_pack_once_yes_close(
+    once_state: &core_checkin::OnceYesPart,
+    authority: &Folded,
+    view: &dyn View,
+    act: &SignedAct,
+    once_id: Id,
+    batch_digest: Id,
+) -> Option<Id> {
+    if act.body.actor.is_some() || signer_machine(authority, act).is_some() {
+        return None;
+    }
+    let proves = signer_proves(authority, act)?;
+    if !proves.how().more_than_a_sign_in() {
+        return None;
+    }
+    let entry = once_state.get(&once_id)?;
+    if entry.spent_by.is_some()
+        || entry.yes.program
+        || entry.approver == proves.person
+        || entry.yes.requester != proves.person
+        || entry.yes.verb != core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES
+        || entry.yes.target_digest != batch_digest
+    {
+        return None;
+    }
+    let target_reach = normalize_reach(Reach::Vault);
+    let chain = project_chain_at(view, authority, Some(target_reach));
+    if !entry.yes.reach.reaches(&target_reach, &chain)
+        || !authority
+            .values
+            .ancestry
+            .is_ancestor(&ActId(entry.act), &act.id())
+    {
+        return None;
+    }
+    Some(entry.act)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn matching_opening_once_yes_entry(
+    entry: &core_checkin::CountedOnceYes,
+    authority: &Folded,
+    view: &dyn View,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    verb: &Name,
+    reach: &Reach,
+    target_digest: Id,
+    allow_opening_key: bool,
+) -> bool {
+    if entry.spent_by.is_some()
+        || act.body.actor.is_some()
+        || signer_machine(authority, act).is_some()
+    {
+        return false;
+    }
+    let Some(proves) = signer_proves(authority, act) else {
+        return false;
+    };
+    // Direct Owners stay on `owner_grade_at` so owner-grade rules remain intact.
+    if owner_at(authority, act, proves.person) || !proves.how().more_than_a_sign_in() {
+        return false;
+    }
+    let desc = authority.act_power_descriptor(cx.tables, verb);
+    let legacy_key = desc
+        .as_ref()
+        .and_then(|d| d.legacy_key().cloned())
+        .or_else(|| owner_open_key(verb.as_str()));
+    let expected_legacy_power = legacy_key
+        .as_ref()
+        .and_then(core_grant::judge::setting_key_power);
+    let base_power = cx
+        .tables
+        .verbs
+        .get(verb)
+        .map_or(verb, |entry| &entry.decl.power);
+    let ancestors = ancestors_of_act(&authority.values.ancestry, act);
+    if desc.is_none()
+        && !legacy_key.as_ref().is_some_and(|k| {
+            valid_opening_key_strict(authority, &cx.tables.keys, verb, k, &ancestors)
+        })
+    {
+        return false;
+    }
+    let target_reach = normalize_reach(*reach);
+    let chain = project_chain_at(view, authority, Some(target_reach));
+    let gate_already_open =
+        super::signer_act_power_opened_at(authority, view, cx, act, verb, &target_reach)
+            .is_granted();
+    let gate_proposal_open = !gate_already_open
+        && super::signer_act_power_proposal_at(authority, view, cx, act, verb, &target_reach);
+    let act_id = act.id();
+    opening_once_yes_entry_authorized(
+        entry,
         authority,
         view,
         cx,
         act,
-        &core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES,
-        &Reach::Vault,
-        batch_digest,
-        true,
-        |once_id| {
-            batch_spent
-                .get(once_id)
-                .is_some_and(|spent| spent.contains_key(pack_name))
-        },
+        act_id,
+        proves.person,
+        verb,
+        &target_reach,
+        &chain,
+        target_digest,
+        allow_opening_key,
+        desc.as_ref(),
+        legacy_key.as_ref(),
+        expected_legacy_power.as_ref(),
+        base_power,
+        gate_already_open,
+        gate_proposal_open,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn opening_once_yes_entry_authorized(
+    entry: &core_checkin::CountedOnceYes,
+    authority: &Folded,
+    view: &dyn View,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    act_id: ActId,
+    signer_person: PersonId,
+    verb: &Name,
+    target_reach: &Reach,
+    chain: &core_scope::ParentChain,
+    target_digest: Id,
+    allow_opening_key: bool,
+    desc: Option<&core_grant::ActPowerDescriptor>,
+    legacy_key: Option<&Name>,
+    expected_legacy_power: Option<&Name>,
+    base_power: &Name,
+    gate_already_open: bool,
+    gate_proposal_open: bool,
+) -> bool {
+    if entry.yes.program
+        || entry.approver == signer_person
+        || entry.yes.requester != signer_person
+        || entry.yes.verb != *verb
+        || entry.yes.target_digest != target_digest
+        || !entry.yes.reach.reaches(target_reach, chain)
+        || !authority
+            .values
+            .ancestry
+            .is_ancestor(&ActId(entry.act), &act_id)
+    {
+        return false;
+    }
+    match &entry.yes.opening_key {
+        Some(entry_key) => {
+            allow_opening_key
+                && legacy_key == Some(entry_key)
+                && expected_legacy_power == Some(&entry.yes.power)
+                && entry.approver_is_owner
+                && entry.approver_step_up
+                && owner_at(authority, act, entry.approver)
+        }
+        None if desc.is_some_and(|d| *d.branch_power() == entry.yes.power) => {
+            allow_opening_key
+                && entry.approver_is_owner
+                && entry.approver_step_up
+                && owner_at(authority, act, entry.approver)
+        }
+        None => {
+            if !gate_already_open && !gate_proposal_open {
+                return false;
+            }
+            let power_matches = entry.yes.power == *verb || entry.yes.power == *base_power;
+            if !power_matches {
+                return false;
+            }
+            let owner_authorizes = entry.approver_is_owner
+                && entry.approver_step_up
+                && owner_at(authority, act, entry.approver);
+            let approver_holds_act_power = super::person_act_power_opened_non_proposal_at(
+                authority,
+                view,
+                cx,
+                act,
+                entry.approver,
+                verb,
+                target_reach,
+            );
+            if gate_proposal_open {
+                owner_authorizes || approver_holds_act_power
+            } else {
+                owner_authorizes
+                    || approver_holds_act_power
+                    || holder_may_approve_ordinary(
+                        authority,
+                        view,
+                        act,
+                        entry.approver,
+                        &entry.yes.power,
+                        target_reach,
+                    )
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -364,74 +584,27 @@ fn matching_opening_once_yes_inner(
         && super::signer_act_power_proposal_at(authority, view, cx, act, verb, &target_reach);
     let act_id = act.id();
     once_state.find_unspent(|entry| {
-        if entry.yes.program
-            || already_spent_for_slot(&entry.act)
-            || entry.approver == proves.person
-            || entry.yes.requester != proves.person
-            || entry.yes.verb != *verb
-            || entry.yes.target_digest != target_digest
-            || !entry.yes.reach.reaches(&target_reach, &chain)
-            || !authority
-                .values
-                .ancestry
-                .is_ancestor(&ActId(entry.act), &act_id)
-        {
-            return false;
-        }
-        match &entry.yes.opening_key {
-            Some(entry_key) => {
-                allow_opening_key
-                    && legacy_key.as_ref() == Some(entry_key)
-                    && expected_legacy_power.as_ref() == Some(&entry.yes.power)
-                    && entry.approver_is_owner
-                    && entry.approver_step_up
-                    && owner_at(authority, act, entry.approver)
-            }
-            None if desc
-                .as_ref()
-                .is_some_and(|d| *d.branch_power() == entry.yes.power) =>
-            {
-                allow_opening_key
-                    && entry.approver_is_owner
-                    && entry.approver_step_up
-                    && owner_at(authority, act, entry.approver)
-            }
-            None => {
-                if !gate_already_open && !gate_proposal_open {
-                    return false;
-                }
-                let power_matches = entry.yes.power == *verb || entry.yes.power == *base_power;
-                if !power_matches {
-                    return false;
-                }
-                let owner_authorizes = entry.approver_is_owner
-                    && entry.approver_step_up
-                    && owner_at(authority, act, entry.approver);
-                let approver_holds_act_power = super::person_act_power_opened_non_proposal_at(
-                    authority,
-                    view,
-                    cx,
-                    act,
-                    entry.approver,
-                    verb,
-                    &target_reach,
-                );
-                if gate_proposal_open {
-                    owner_authorizes || approver_holds_act_power
-                } else {
-                    owner_authorizes
-                        || approver_holds_act_power
-                        || holder_may_approve_ordinary(
-                            authority,
-                            view,
-                            act,
-                            entry.approver,
-                            &entry.yes.power,
-                            &target_reach,
-                        )
-                }
-            }
-        }
+        !already_spent_for_slot(&entry.act)
+            && opening_once_yes_entry_authorized(
+                entry,
+                authority,
+                view,
+                cx,
+                act,
+                act_id,
+                proves.person,
+                verb,
+                &target_reach,
+                &chain,
+                target_digest,
+                allow_opening_key,
+                desc.as_ref(),
+                legacy_key.as_ref(),
+                expected_legacy_power.as_ref(),
+                base_power,
+                gate_already_open,
+                gate_proposal_open,
+            )
     })
 }
 

@@ -762,9 +762,13 @@ fn comes_into_force(
 /// is an install with no code or with the hold off, a candidate's hold lifted, a passing verdict, and an accepted upgrade
 /// that declares a new job. A job armed already (a pack removed and installed again, a job the old
 /// pin had) is left as it is.
-fn first_due_rows(
+fn first_due_rows_with(
     view: &dyn View,
-    facts: &CoreFacts<'_>,
+    tables: &core_pack::Tables,
+    folded: &core_gate_read::folded::Folded,
+    machine: core_base::fingerprint::Id,
+    copy_storage: core_base::fingerprint::Id,
+    recording: core_rows::scope::Moment,
     decl: &Declaration,
 ) -> Result<Batch, Refusal> {
     let jobs: Vec<_> = decl
@@ -780,12 +784,12 @@ fn first_due_rows(
     // same declaration gives a key of its own (its row is written when the tables are built again).
     let mut in_force = core_schedule::InForce::new();
     for key in jobs.iter().flat_map(|j| j.keys()) {
-        if facts.tables.keys.get(&key).is_some() {
+        if tables.keys.get(&key).is_some() {
             in_force.insert(
                 key.clone(),
                 core_setting::value_in_force(
                     view,
-                    &facts.tables.keys,
+                    &tables.keys,
                     &key,
                     &core_setting::ReadAt::vault(),
                 )?
@@ -796,18 +800,33 @@ fn first_due_rows(
         }
     }
     let arming = core_schedule::Arming {
-        now: facts.times.recording,
+        now: recording,
         place: crate::core_body::part_b::vault_place(),
-        this_copy: facts.copy.storage,
+        this_copy: copy_storage,
         armed_by: None,
     };
     // Only the home in force arms a pack's first due rows: with no home in force nobody is the home.
-    let home = facts
-        .folded
+    let home = folded
         .machine
         .effective_home()
-        .is_some_and(|h| h.0 == facts.machine);
+        .is_some_and(|h| h.0 == machine);
     core_schedule::first_due_rows(&jobs, &in_force, &arming, home)
+}
+
+fn first_due_rows(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    decl: &Declaration,
+) -> Result<Batch, Refusal> {
+    first_due_rows_with(
+        view,
+        facts.tables,
+        facts.folded,
+        facts.machine,
+        facts.copy.storage,
+        facts.times.recording,
+        decl,
+    )
 }
 
 /// Card T13, "The Grant and the jobs": a verdict is not a give. The commit that brings a pack into
@@ -983,12 +1002,12 @@ fn code_warnings(
 /// Pack's check of a declaration about to come into force, with the check of the blocking hooks in force that
 /// waited for one of its verbs: the powers each such hook's pack asks for are read from the catalogue here.
 /// The answer: the names of the declaration that wait for a pack that is not installed (Pack's own answer).
-fn check_install(
+fn check_install_with_tables(
     view: &dyn View,
-    facts: &CoreFacts<'_>,
+    tables: &core_pack::Tables,
     decl: &core_pack_api::Declaration,
 ) -> Result<Vec<NameThatWaits>, Refusal> {
-    let waits = core_pack::check_install(facts.tables, decl)?
+    let waits = core_pack::check_install(tables, decl)?
         .into_iter()
         .map(|used| NameThatWaits {
             table: used.table,
@@ -1006,8 +1025,16 @@ fn check_install(
             .map(|declaration| declaration.grant_asked.powers)
             .unwrap_or_default()
     };
-    core_pack::hooks_that_waited_ask_the_power(facts.tables, decl, &asked_by)?;
+    core_pack::hooks_that_waited_ask_the_power(tables, decl, &asked_by)?;
     Ok(waits)
+}
+
+fn check_install(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    decl: &core_pack_api::Declaration,
+) -> Result<Vec<NameThatWaits>, Refusal> {
+    check_install_with_tables(view, facts.tables, decl)
 }
 
 /// One of Pack's moves of the catalogue, with what the declaration it brings into force owes in the
@@ -1406,12 +1433,12 @@ fn skipped_upgrade(
 
 fn check_proved_catalogue_base(
     view: &dyn View,
-    facts: &CoreFacts<'_>,
+    folded: &core_gate_read::folded::Folded,
     named: &Pin,
     linked: &Declaration,
     saved_proved: &impl Fn(&Name) -> ProvedCatalogueRecord,
 ) -> Result<(), SkippedUpgrade> {
-    match resolve_proved_base(view, facts.folded, &named.name, saved_proved) {
+    match resolve_proved_base(view, folded, &named.name, saved_proved) {
         ProvedBase::None => Ok(()),
         ProvedBase::Unreadable => Err(skipped_upgrade(
             named.clone(),
@@ -1439,7 +1466,7 @@ fn check_proved_catalogue_base(
 
 fn classify_named_upgrade<'a>(
     view: &dyn View,
-    facts: &CoreFacts<'_>,
+    folded: &core_gate_read::folded::Folded,
     named: &Pin,
     seen_packs: &mut BTreeSet<Name>,
     compiled: &'a [Declaration],
@@ -1584,7 +1611,7 @@ fn classify_named_upgrade<'a>(
             why,
         ));
     }
-    check_proved_catalogue_base(view, facts, named, linked, saved_proved)?;
+    check_proved_catalogue_base(view, folded, named, linked, saved_proved)?;
     Ok(linked)
 }
 
@@ -1605,18 +1632,142 @@ fn facts_with_tables<'a>(facts: &CoreFacts<'a>, tables: &'a core_pack::Tables) -
     }
 }
 
-fn batch_install_act(
-    facts: &CoreFacts<'_>,
-    pin: core_pack_api::Pin,
-    batch_once_pins: Option<&[core_pack_api::Pin]>,
-) -> Option<crate::types::ActDraft> {
-    if !facts.folded.rooted {
-        return None;
+/// Verified canonical non-empty set of non-widening waiting pack upgrade pins.
+///
+/// Cannot be constructed from raw caller-supplied `args.upgrades` or from an empty set: callers
+/// build one via [`Self::plan`] against the machine's compiled declarations, bodies, catalogue,
+/// Owner-proved catalogue base, install checks, first-due scheduling, and rebuilt tables, or via
+/// [`Self::from_approved`] when reloading a saved local approval record whose digest is verified
+/// against a signed `checkin.once_yes`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedBatchUpgradePins(Vec<Pin>);
+
+impl VerifiedBatchUpgradePins {
+    /// Plans the canonical non-empty set of named upgrades that currently pass every
+    /// non-widening, proved-base, body, install, first-due, and table-rebuild check.
+    /// Returns `None` when zero named pins are eligible.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan(
+        view: &dyn View,
+        folded: &core_gate_read::folded::Folded,
+        tables: &core_pack::Tables,
+        machine: core_base::fingerprint::Id,
+        copy_storage: core_base::fingerprint::Id,
+        recording: core_rows::scope::Moment,
+        place: core_rows::scope::Place,
+        upgrades: &[Pin],
+        compiled: &[Declaration],
+        bodies: &[Pin],
+        saved_proved: impl Fn(&Name) -> ProvedCatalogueRecord,
+        rebuild_tables: impl Fn(&dyn View) -> Result<core_pack::Tables, Refusal>,
+    ) -> Option<Self> {
+        let mut over = core_gate_read::overlay::Overlay::new(view);
+        let mut seen_packs: BTreeSet<Name> = BTreeSet::new();
+        let mut pending: Vec<(Pin, &Declaration)> = Vec::new();
+        for named in upgrades {
+            if let Ok(linked) = classify_named_upgrade(
+                &over,
+                folded,
+                named,
+                &mut seen_packs,
+                compiled,
+                bodies,
+                &saved_proved,
+            ) {
+                pending.push((named.clone(), linked));
+            }
+        }
+        let mut eligible = Vec::new();
+        let mut owned_tables: Option<core_pack::Tables> = None;
+        let max_passes = pending.len().max(1);
+        for _pass in 0..max_passes {
+            if pending.is_empty() {
+                break;
+            }
+            let mut next_pending = Vec::new();
+            let mut landed_in_pass = false;
+            for (named, linked) in pending {
+                let pass_tables = owned_tables.as_ref().unwrap_or(tables);
+                if check_install_with_tables(&over, pass_tables, linked).is_err() {
+                    next_pending.push((named, linked));
+                    continue;
+                }
+                let mut tentative_over = over.clone();
+                let Ok((_, pack_batch)) =
+                    core_pack::accept_non_widening(&tentative_over, linked, place)
+                else {
+                    next_pending.push((named, linked));
+                    continue;
+                };
+                let Ok(due) = first_due_rows_with(
+                    &tentative_over,
+                    pass_tables,
+                    folded,
+                    machine,
+                    copy_storage,
+                    recording,
+                    linked,
+                ) else {
+                    next_pending.push((named, linked));
+                    continue;
+                };
+                let _ = tentative_over.take_in(pack_batch.and(due));
+                match rebuild_tables(&tentative_over) {
+                    Ok(rebuilt) => {
+                        over = tentative_over;
+                        owned_tables = Some(rebuilt);
+                        eligible.push(linked.pin());
+                        landed_in_pass = true;
+                    }
+                    Err(_) => {
+                        next_pending.push((named, linked));
+                    }
+                }
+            }
+            pending = next_pending;
+            if !landed_in_pass || pending.is_empty() {
+                break;
+            }
+        }
+        let canon = core_gate_read::opening::canonical_batch_upgrade_pins(&eligible);
+        Self::from_approved(canon)
     }
-    Some(crate::types::ActDraft {
-        kind: core_pack::ACT_INSTALL,
-        payload: core_gate_read::opening::encode_pack_install_payload(pin, batch_once_pins),
-    })
+
+    /// Wraps a canonical non-empty approved pin list reloaded from a verified approval record.
+    pub fn from_approved(pins: Vec<Pin>) -> Option<Self> {
+        core_gate_read::opening::is_canonical_batch_upgrade_pins(&pins).then_some(Self(pins))
+    }
+
+    pub fn pins(&self) -> &[Pin] {
+        &self.0
+    }
+
+    pub fn into_pins(self) -> Vec<Pin> {
+        self.0
+    }
+
+    pub fn contains(&self, pin: &Pin) -> bool {
+        self.0.contains(pin)
+    }
+
+    pub fn target_digest(&self) -> core_base::fingerprint::Id {
+        core_gate_read::opening::OnceTarget::PackAcceptNonWideningUpgrades {
+            pins: self.0.clone(),
+        }
+        .digest()
+    }
+}
+
+/// Verified `ApproveOnce` context for executing one resumed `pack.accept_non_widening_upgrades`
+/// call: constrains which pins may land under this approval and binds emitted signed acts directly
+/// to the exact authorizing `checkin.once_yes` act id.
+#[derive(Clone, Debug)]
+pub struct BatchOnceContext<'a> {
+    /// Exact `ActId.0` of the authorizing `checkin.once_yes` act on rooted vaults (`None` on
+    /// unrooted vaults where no signed acts are emitted).
+    pub once_id: Option<core_base::fingerprint::Id>,
+    /// Verified non-empty canonical pin set committed at `ApproveOnce` time.
+    pub approved_pins: &'a VerifiedBatchUpgradePins,
 }
 
 fn land_one_in_batch(
@@ -1624,8 +1775,7 @@ fn land_one_in_batch(
     over: &mut core_gate_read::overlay::Overlay<'_>,
     pass_facts: &CoreFacts<'_>,
     linked: &Declaration,
-    batch_once_pins: Option<&[Pin]>,
-) -> Result<(LandedUpgrade, Batch, Option<crate::types::ActDraft>), Refusal> {
+) -> Result<(LandedUpgrade, Batch), Refusal> {
     let (record, pack_batch) = core_pack::accept_non_widening(over, linked, cx.place)?;
     let due = first_due_rows(over, pass_facts, linked)?;
     let staged = text_update::staged(cx, over, pass_facts, linked);
@@ -1636,11 +1786,7 @@ fn land_one_in_batch(
         to: record.to,
         pin: linked.pin(),
     };
-    Ok((
-        landed,
-        taken,
-        batch_install_act(pass_facts, linked.pin(), batch_once_pins),
-    ))
+    Ok((landed, taken))
 }
 
 /// `pack.accept_non_widening_upgrades`: in ONE act, takes every named waiting compiled pack
@@ -1659,6 +1805,33 @@ pub fn accept_non_widening_upgrades_with(
     saved_proved: impl Fn(&Name) -> ProvedCatalogueRecord,
     rebuild_tables: impl Fn(&dyn View) -> Result<core_pack::Tables, Refusal>,
 ) -> Result<CoreAnswer, Refusal> {
+    accept_non_widening_upgrades_with_once(
+        cx,
+        view,
+        input,
+        facts,
+        compiled,
+        bodies,
+        None,
+        saved_proved,
+        rebuild_tables,
+    )
+}
+
+/// Same as [`accept_non_widening_upgrades_with`] with an explicit verified [`BatchOnceContext`]
+/// when executing under a single-use `ApproveOnce` authorization.
+#[allow(clippy::too_many_arguments)]
+pub fn accept_non_widening_upgrades_with_once(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+    compiled: &[Declaration],
+    bodies: &[Pin],
+    batch_once: Option<&BatchOnceContext<'_>>,
+    saved_proved: impl Fn(&Name) -> ProvedCatalogueRecord,
+    rebuild_tables: impl Fn(&dyn View) -> Result<core_pack::Tables, Refusal>,
+) -> Result<CoreAnswer, Refusal> {
     let args = decode_batch_args(cx, input)?;
     if facts.called_by.is_some() || !facts.grant_basis().is_granted() {
         return Err(Refusal::new(
@@ -1667,30 +1840,6 @@ pub fn accept_non_widening_upgrades_with(
         ));
     }
 
-    let batch_once_pins = if facts.folded.rooted
-        && !matches!(
-            facts.grant_basis(),
-            core_decls::grant::GrantBasis::Owner { .. }
-        ) {
-        let pins = core_gate_read::opening::canonical_batch_upgrade_pins(&args.upgrades);
-        let batch_digest = core_gate_read::opening::OnceTarget::PackAcceptNonWideningUpgrades {
-            pins: pins.clone(),
-        }
-        .digest();
-        let has_once = !pins.is_empty()
-            && facts.folded.once_yes.all().any(|entry| {
-                entry.spent_by.is_none()
-                    && !facts.folded.has_batch_pack_once_spent(&entry.act)
-                    && !entry.yes.program
-                    && entry.yes.requester.0 == cx.actor.id
-                    && entry.yes.verb == pv::ACCEPT_NON_WIDENING_UPGRADES
-                    && entry.yes.target_digest == batch_digest
-            });
-        has_once.then_some(pins)
-    } else {
-        None
-    };
-
     let mut over = core_gate_read::overlay::Overlay::new(view);
     let mut seen_packs: BTreeSet<Name> = BTreeSet::new();
     let mut skipped = Vec::new();
@@ -1698,20 +1847,31 @@ pub fn accept_non_widening_upgrades_with(
     for named in args.upgrades {
         match classify_named_upgrade(
             &over,
-            facts,
+            facts.folded,
             &named,
             &mut seen_packs,
             compiled,
             bodies,
             &saved_proved,
         ) {
-            Ok(linked) => pending.push((named, linked)),
+            Ok(linked) => {
+                if let Some(ctx) = batch_once
+                    && !ctx.approved_pins.contains(&linked.pin())
+                {
+                    skipped.push(skipped_upgrade(
+                        named,
+                        UpgradeSkipReason::CheckFailed,
+                        "pack pin was not in the approved non-widening upgrade batch",
+                    ));
+                } else {
+                    pending.push((named, linked));
+                }
+            }
             Err(skip) => skipped.push(skip),
         }
     }
 
     let mut total_batch = Batch::new();
-    let mut total_acts = Vec::new();
     let mut landed = Vec::new();
     let mut owned_tables: Option<core_pack::Tables> = None;
     let mut last_errors: Vec<(Pin, String)> = Vec::new();
@@ -1732,19 +1892,12 @@ pub fn accept_non_widening_upgrades_with(
                 continue;
             }
             let mut tentative_over = over.clone();
-            match land_one_in_batch(
-                cx,
-                &mut tentative_over,
-                &pass_facts,
-                linked,
-                batch_once_pins.as_deref(),
-            ) {
-                Ok((entry, taken, act)) => match rebuild_tables(&tentative_over) {
+            match land_one_in_batch(cx, &mut tentative_over, &pass_facts, linked) {
+                Ok((entry, taken)) => match rebuild_tables(&tentative_over) {
                     Ok(rebuilt) => {
                         over = tentative_over;
                         owned_tables = Some(rebuilt);
                         total_batch = total_batch.and(taken);
-                        total_acts.extend(act);
                         landed.push(entry);
                         landed_in_pass = true;
                     }
@@ -1767,6 +1920,50 @@ pub fn accept_non_widening_upgrades_with(
     }
     for (named, why) in last_errors {
         skipped.push(skipped_upgrade(named, UpgradeSkipReason::CheckFailed, why));
+    }
+
+    let mut total_acts = Vec::new();
+    if facts.folded.rooted {
+        if let Some(ctx) = batch_once
+            && let Some(once_id) = ctx.once_id
+        {
+            if landed.is_empty() {
+                let close = core_gate_read::opening::PackBatchOnceClose {
+                    once_id,
+                    pins: ctx.approved_pins.pins().to_vec(),
+                };
+                total_acts.push(crate::types::ActDraft {
+                    kind: core_pack::ACT_BATCH_ONCE_CLOSE,
+                    payload: core_gate_read::opening::encode_pack_batch_once_close_payload(&close),
+                });
+            } else {
+                let last = landed.len() - 1;
+                for (idx, entry) in landed.iter().enumerate() {
+                    let witness = core_gate_read::opening::PackBatchOnceWitness {
+                        once_id,
+                        pins: ctx.approved_pins.pins().to_vec(),
+                        close: idx == last,
+                    };
+                    total_acts.push(crate::types::ActDraft {
+                        kind: core_pack::ACT_INSTALL,
+                        payload: core_gate_read::opening::encode_pack_install_payload(
+                            entry.pin.clone(),
+                            Some(&witness),
+                        ),
+                    });
+                }
+            }
+        } else {
+            for entry in &landed {
+                total_acts.push(crate::types::ActDraft {
+                    kind: core_pack::ACT_INSTALL,
+                    payload: core_gate_read::opening::encode_pack_install_payload(
+                        entry.pin.clone(),
+                        None,
+                    ),
+                });
+            }
+        }
     }
 
     let seen = AcceptNonWideningUpgradesAnswer { landed, skipped };
@@ -2687,6 +2884,193 @@ mod tests {
             .unwrap();
         assert_eq!(alpha_row.pin_in_force(), Some(a_v1.pin()));
         assert_eq!(beta_row.pin_in_force(), Some(b_v2.pin()));
+    }
+
+    #[test]
+    fn verified_batch_upgrade_pins_excludes_ineligible_and_once_target_digest_fails_closed() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let core = super::super::testing::core_declaration();
+
+        let ok_v1 = asking("beacon", "beacon.item", BodyForm::Compiled);
+        let wide_v1 = asking("compass", "compass.item", BodyForm::Compiled);
+        let nobody_v1 = asking("harbor", "harbor.item", BodyForm::Compiled);
+        let fail_v1 = asking("anchor", "anchor.item", BodyForm::Compiled);
+        for d in [&ok_v1, &wide_v1, &nobody_v1, &fail_v1] {
+            b.call_raw(&pv::INSTALL, owner, world(), d.encode())
+                .unwrap();
+        }
+        b.tables = core_pack::put_together(
+            &core,
+            &[
+                ok_v1.clone(),
+                wide_v1.clone(),
+                nobody_v1.clone(),
+                fail_v1.clone(),
+            ],
+        )
+        .unwrap();
+
+        let mut ok_v2 = ok_v1.clone();
+        ok_v2.version = Version::new(1, 2, 0);
+        let mut wide_v2 = wide_v1.clone();
+        wide_v2.version = Version::new(1, 2, 0);
+        wide_v2.grant_asked.powers.insert(powers::WORK);
+        let mut nobody_v2 = nobody_v1.clone();
+        nobody_v2.version = Version::new(1, 2, 0);
+        let mut fail_v2 = fail_v1.clone();
+        fail_v2.version = Version::new(1, 2, 0);
+        let unlinked_pin = Pin {
+            name: Name::new("ghost"),
+            version: Version::new(1, 2, 0),
+            hash: core_pack_api::ContentHash([0xAB; 32]),
+        };
+
+        let compiled = vec![
+            ok_v2.clone(),
+            wide_v2.clone(),
+            nobody_v2.clone(),
+            fail_v2.clone(),
+        ];
+        let bodies = vec![ok_v2.pin(), wide_v2.pin(), fail_v2.pin()]; // harbor body omitted!
+        let rebuild = |over: &dyn View| {
+            let (rows, _) = core_pack::read_catalogue(over);
+            if rows.iter().any(|r| {
+                r.name() == &Name::new("anchor") && r.pin_in_force() == Some(fail_v2.pin())
+            }) {
+                return Err(Refusal::new(
+                    Name::new("test.check_failed"),
+                    "anchor rebuild fails",
+                ));
+            }
+            let decls: Vec<Declaration> = rows
+                .into_iter()
+                .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
+                .collect();
+            core_pack::put_together(&core, &decls)
+        };
+
+        let mixed = vec![
+            ok_v2.pin(),
+            wide_v2.pin(),
+            nobody_v2.pin(),
+            fail_v2.pin(),
+            ok_v1.pin(), // duplicate / not waiting
+            unlinked_pin.clone(),
+        ];
+        let times = b.facts().times;
+        let snap = b.store.snapshot();
+        let planned = VerifiedBatchUpgradePins::plan(
+            &snap,
+            &b.folded,
+            &b.tables,
+            b.machine,
+            b.copy,
+            times.recording,
+            world(),
+            &mixed,
+            &compiled,
+            &bodies,
+            |_| ProvedCatalogueRecord::Absent,
+            &rebuild,
+        )
+        .expect("ok_v2 is eligible");
+        assert_eq!(planned.pins(), &[ok_v2.pin()]);
+
+        // Zero eligible pins -> None!
+        let only_ineligible = vec![
+            wide_v2.pin(),
+            nobody_v2.pin(),
+            fail_v2.pin(),
+            ok_v1.pin(),
+            unlinked_pin.clone(),
+        ];
+        assert!(
+            VerifiedBatchUpgradePins::plan(
+                &snap,
+                &b.folded,
+                &b.tables,
+                b.machine,
+                b.copy,
+                times.recording,
+                world(),
+                &only_ineligible,
+                &compiled,
+                &bodies,
+                |_| ProvedCatalogueRecord::Absent,
+                &rebuild,
+            )
+            .is_none(),
+            "zero eligible upgrades must yield None"
+        );
+
+        // `once_target_digest` without VerifiedBatchUpgradePins MUST fail closed.
+        let read = crate::types::ReadState {
+            snapshot: b.store.snapshot(),
+            folded: b.folded.clone(),
+            tables: std::sync::Arc::new(b.tables.clone()),
+            verbs: std::sync::Arc::default(),
+            copy: core_rows::replica::CopyState {
+                storage: b.copy,
+                joined: true,
+            },
+            machine: b.machine,
+            times,
+        };
+        let frame_mixed = core_pack_api::ActInput {
+            args: postcard::to_allocvec(&AcceptNonWideningUpgradesArgs { upgrades: mixed })
+                .unwrap(),
+            ..core_pack_api::ActInput::default()
+        }
+        .encode();
+        assert_eq!(
+            crate::core_body::opening::once_target_digest(
+                &read,
+                &read.snapshot,
+                &pv::ACCEPT_NON_WIDENING_UPGRADES,
+                world(),
+                &frame_mixed,
+            )
+            .unwrap_err()
+            .word,
+            core_checkin::words::OTHER_EFFECT
+        );
+        assert_eq!(
+            crate::core_body::opening::once_target_digest_with(
+                &read,
+                &read.snapshot,
+                &pv::ACCEPT_NON_WIDENING_UPGRADES,
+                world(),
+                &frame_mixed,
+                Some(&planned),
+            )
+            .unwrap(),
+            planned.target_digest()
+        );
+
+        // A verified set not present in the request frame MUST be rejected.
+        let frame_other = core_pack_api::ActInput {
+            args: postcard::to_allocvec(&AcceptNonWideningUpgradesArgs {
+                upgrades: vec![unlinked_pin],
+            })
+            .unwrap(),
+            ..core_pack_api::ActInput::default()
+        }
+        .encode();
+        assert_eq!(
+            crate::core_body::opening::once_target_digest_with(
+                &read,
+                &read.snapshot,
+                &pv::ACCEPT_NON_WIDENING_UPGRADES,
+                world(),
+                &frame_other,
+                Some(&planned),
+            )
+            .unwrap_err()
+            .word,
+            core_checkin::words::OTHER_EFFECT
+        );
     }
 }
 

@@ -68,6 +68,7 @@ pub use body::{
 };
 pub use build::{HookEntry, RoleCheck, SuppliedRules, Tables, VerbEntry, check_install, hooks_that_waited_ask_the_power, check_operation, check_role_rows, open_tables, open_tables_with, put_together, put_together_with};
 pub use catalogue::{
+    ACT_BATCH_ONCE_CLOSE,
     ACT_INSTALL, AutoLanded, BodyHere, CarriedGive, CatalogueMerge, CatalogueRow, Here,
     InstallAct, KIND_AUTO_LANDED, KIND_CATALOGUE,
     KIND_VERSION_HASH, PACK_LIFE, PackMove, PackState, PinChoice, PinsMeet, TABLE_AUTO_LANDED, TABLE_CATALOGUE,
