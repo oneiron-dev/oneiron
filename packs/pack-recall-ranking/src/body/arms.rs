@@ -8,7 +8,7 @@
 
 use super::ask::{
     Gated, Hits, PER_SCAN_CAP_FACTOR, check_ceilings, check_places, first_of_window, holds_enough,
-    is_late, kinds_asked, kinds_read, millis_left, nearest_of_window, passes_status_gate,
+    is_late, is_own, kinds_asked, kinds_read, millis_left, nearest_of_window, passes_status_gate,
     read_until_enough, rows_of_window,
 };
 use super::run_plan::{Ask, Run};
@@ -226,13 +226,15 @@ fn else_the_asks<'x, T>(of_leg: &'x [T], of_ask: &'x [T]) -> &'x [T] {
 }
 
 impl Reading<'_> {
-    /// Whether the leg may hand a row on: it is of a kind, and inside a place, that the leg and its ask both name.
+    /// Whether the leg may hand a row on: it is no row of this pack's own, and it is of a kind, and inside a place, that
+    /// the leg and its ask both name.
     fn admits(&self, asked: &Ask, row: &Row) -> bool {
         let kind = row.kind.as_str();
         let inside = |places: &[Place]| {
             places.is_empty() || places.iter().any(|place| row.place.is_inside(place))
         };
-        asked.kinds.admits(kind)
+        !is_own(row)
+            && asked.kinds.admits(kind)
             && self.own_kinds.is_none_or(|kinds| kinds.admits(kind))
             && inside(&self.leg.inside)
             && inside(asked.inside)

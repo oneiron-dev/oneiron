@@ -25,6 +25,12 @@ pub mod kinds {
     /// One run row per ask that was not skipped (`pack-recall-ranking`'s `RunRow`): no word of a question or of a row.
     pub const RUN: Name = Name::new("recall.run");
     pub const TABLE_RUN: Name = RUN;
+    /// One version of a saved plan: a record of Memory's whose text is the plan as JSON, written once and found by no
+    /// word of it.
+    pub const PLAN: Name = Name::new("recall.plan");
+    /// Where the versions of the saved plans stand, and which is the newest of each: ids and numbers, no word of a plan.
+    pub const PLAN_INDEX: Name = Name::new("recall.plan_index");
+    pub const TABLE_PLAN_INDEX: Name = PLAN_INDEX;
 }
 
 /// What makes a read an ARM, of any pack: its declaration says that it takes [`ArmAsked`] and answers [`ArmRows`], by these
@@ -134,7 +140,8 @@ then {
     /// are in time.
     pub spread_stretches: Option<u32>,
     /// How the question is searched, as data ([`Plan`]): which reads, how far, and what is done with what they
-    /// find. `None`: the effort's own plan. One that does not hold together: `recall.plan_unfit`.
+    /// find. `None`: the plan `recall.effort.plans` names for the effort at the place, else the effort's own. One that
+    /// does not hold together: `recall.plan_unfit`; a saved one the asker is not given: `recall.no_such_plan`.
     pub plan: Option<PlanAsked>,
 }
 }
@@ -239,8 +246,14 @@ then {
     /// Which texts are passages and what opens the whole of each, and whether the rows are spread over time. `None`
     /// (the tail not written): every text is whole, and the rows are not spread.
     pub served_as: Option<ServedAs>,
-    /// The plan the caller handed in, and what each leg of it found; `None`: the effort's own plan made the reply.
+    /// The plan that made the reply, and what each leg of it found: the one the caller handed in or named, else the one
+    /// `recall.effort.plans` names. `None`: the effort's own plan made it. That one made it too where a program of the
+    /// plan did not run, or where the Setting names a plan the asker could not be given (`name` is then the entry that
+    /// names it): `PlanRan::not_run` says which, and why.
     pub plan: Option<PlanRan>,
+    /// The version of the saved plan `plan` tells of, by its id: it names one record of the vault, the same on every
+    /// machine. `None`: that plan is no saved one.
+    pub plan_version: Option<Id>,
 }
 }
 
@@ -564,7 +577,9 @@ pub enum Next {
 /// The caller's word in `recall.ask`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PlanAsked {
-    /// A saved plan; `version` `None`: its newest.
+    /// A saved plan, by an id `recall.plan.save` answered: a plan's, for its newest version, or a version's, for exactly
+    /// that one. `version` stays `None`: a number is what people call a version by and names no one record (two machines
+    /// apart may give one number to two versions), so a call that says one is refused.
     Saved { plan: Id, version: Option<u32> },
     /// A plan written out in the call and kept nowhere: how one is tried before it is saved.
     Written(Plan),
@@ -572,10 +587,13 @@ pub enum PlanAsked {
     Shipped { name: String },
 }
 
-/// The plan a reply was made by. A reply made by an effort's own plan carries none.
+/// The plan a reply was made by. A reply made by an effort's own plan carries none, but where that one answered for a
+/// plan `recall.effort.plans` names and the asker could not be given.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlanRan {
+    /// What the plan is called; of one that could not be given, the entry that names it.
     pub name: String,
+    /// `None`: no saved plan.
     pub version: Option<PlanVersion>,
     pub legs: Vec<LegMade>,
     /// The leg that was refused, or the step for which the effort's own plan answered instead, each with its word.
@@ -585,6 +603,7 @@ pub struct PlanRan {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanVersion {
     pub plan: Id,
+    /// The number people call it by, and no more: `Reply::plan_version` and `row` say which version it is.
     pub version: u32,
     /// The record that holds exactly this version.
     pub row: RowKey,
@@ -601,8 +620,9 @@ pub struct LegMade {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotRun {
+    /// From 1; 0: before the first, the whole plan.
     pub round: u32,
-    /// The leg's name, or `process`.
+    /// The leg's name, `process`, or `recall.effort.plans` where the plan that Setting names could not be given.
     pub step: String,
     pub word: Name,
 }
@@ -739,29 +759,36 @@ fn legs_hold(legs: &[Leg]) -> Result<(), String> {
     }
 }
 
-/// Reads a field of a form's tail: nothing said where the form's bytes end before it (postcard says there that no element
-/// is left). A field that is begun is read whole or refused. In JSON it is a key like any other.
-pub fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
+/// Reads a field of a form's tail: nothing said where the form's bytes end before it. A field that is begun is read whole
+/// or refused, and one byte alone begins none: a tail is written up to a field that says something
+/// ([`ends_in_a_tail`]), and that takes more. In JSON it is a key like any other.
+pub fn read_tail<'de, D, T>(from: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
-    T: Deserialize<'de> + Default,
+    T: Deserialize<'de>,
 {
     if from.is_human_readable() {
-        return T::deserialize(from);
+        return Option::deserialize(from);
     }
     struct Tail<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de> + Default> serde::de::Visitor<'de> for Tail<T> {
-        type Value = T;
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Tail<T> {
+        type Value = Option<T>;
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("a tail of the form, or the form's end")
         }
-        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<T, A::Error> {
-            if seq.size_hint().is_none() {
-                return Ok(T::default());
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Option<T>, A::Error> {
+            // postcard says of two elements that they stand there only while two bytes are left.
+            if seq.size_hint().is_some() {
+                return Ok(seq.next_element::<Option<T>>()?.flatten());
             }
-            seq.next_element()?
-                .ok_or_else(|| serde::de::Error::missing_field("tail"))
+            match seq.next_element::<u8>() {
+                Ok(Some(_)) => Err(serde::de::Error::custom("a byte that begins no field")),
+                Ok(None) | Err(_) => Ok(None),
+            }
         }
     }
-    from.deserialize_tuple(1, Tail(std::marker::PhantomData))
+    from.deserialize_tuple(2, Tail(std::marker::PhantomData))
 }

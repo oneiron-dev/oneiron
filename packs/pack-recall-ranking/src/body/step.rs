@@ -4,7 +4,8 @@
 
 use super::ask::{Skip, ask_with_rows_past_budget, cut_of_the_gate, status_gate, times_of};
 use super::ask::{empty_of, passes_status_gate, words_of};
-use super::plan_of::plan_handed_in;
+use super::plan_of::{ChosenBy, OfSetting, plan_handed_in};
+use super::plan_versions::find;
 use super::{Keys, refused};
 use crate::document_ladder::{LadderRef, parse_ladder_ref};
 use crate::empty_reply::empty_reason;
@@ -35,11 +36,16 @@ struct Handle {
     /// before an ask had one.
     #[serde(default, deserialize_with = "read_tail")]
     spread_stretches: Option<u32>,
+    /// A saved plan is held as the version the search ran by, so the steps after it stay on that one.
     #[serde(default, deserialize_with = "read_tail")]
     plan: Option<PlanAsked>,
+    /// Where the caller named no plan: what `recall.effort.plans` chose for the search, held for the steps after it.
+    /// `None`: the effort's own plan made it.
+    #[serde(default, deserialize_with = "read_tail")]
+    of_setting: Option<OfSetting>,
 }
 
-ends_in_a_tail!(Handle { ask, passed_over } then spread_stretches, plan);
+ends_in_a_tail!(Handle { ask, passed_over } then spread_stretches, plan, of_setting);
 
 /// An ask where more bytes follow it: a tail is read only at the end of all.
 #[derive(Deserialize)]
@@ -65,15 +71,20 @@ struct AskWithoutItsTail {
 
 impl Handle {
     /// The ask hands its tail to the handle: what is left of it is written as its twelve fields and no byte more.
-    fn of(mut ask: AskArgs, passed_over: BTreeSet<RowKey>) -> Handle {
+    fn of(
+        mut ask: AskArgs,
+        passed_over: BTreeSet<RowKey>,
+        of_setting: Option<OfSetting>,
+    ) -> Handle {
         let (spread_stretches, plan) = (ask.spread_stretches.take(), ask.plan.take());
-        Handle { ask, passed_over, spread_stretches, plan }
+        Handle { ask, passed_over, spread_stretches, plan, of_setting }
     }
 
-    /// The ask, whole again, and the rows passed over.
-    fn opened(self) -> (AskArgs, BTreeSet<RowKey>) {
-        let Handle { ask, passed_over, spread_stretches, plan } = self;
-        (AskArgs { spread_stretches, plan, ..ask }, passed_over)
+    /// The ask, whole again, the rows passed over, and who chose its plan where its caller named none.
+    fn opened(self) -> (AskArgs, BTreeSet<RowKey>, ChosenBy) {
+        let Handle { ask, passed_over, spread_stretches, plan, of_setting } = self;
+        let ask = AskArgs { spread_stretches, plan, ..ask };
+        (ask, passed_over, ChosenBy::Search(of_setting))
     }
 }
 
@@ -85,17 +96,24 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
         }
         postcard::from_bytes(bytes).map_err(|_| refused(words::NO_SUCH_HANDLE, "the handle does not read: start again with a search"))
     };
-    let (asked, skip) = match &args.step {
+    let (mut asked, skip, chosen_by) = match &args.step {
         Step::Stop => return Ok(Reply { mark: Mark::Stopped, ..Reply::default() }),
-        Step::Search(asked) => (asked.clone(), BTreeSet::new()),
+        Step::Search(asked) => (asked.clone(), BTreeSet::new(), ChosenBy::Setting),
         Step::Continue => handle()?.opened(),
         Step::Widen => {
-            let (ask, _) = handle()?.opened();
+            let (ask, _, chosen_by) = handle()?.opened();
             // From the rows the ask was served under (its plan's, or `recall.rows.default`, when it named none); 0 is
             // no cut, and twice no cut stays no cut.
-            let said = ask.rows.or(plan_handed_in(&ask).and_then(Plan::rows));
+            let of_saved = |version: &Id| find(view, core, *version).ok()?.plan.rows();
+            let of_plan = match (&ask.plan, &chosen_by) {
+                (Some(PlanAsked::Saved { plan, .. }), _) => of_saved(plan),
+                (Some(_), _) => plan_handed_in(&ask).and_then(Plan::rows),
+                (None, ChosenBy::Search(Some(OfSetting::Ran(version)))) => of_saved(version),
+                (None, _) => None,
+            };
+            let said = ask.rows.or(of_plan);
             let rows = said.unwrap_or(Keys::read(&cx.settings).rows_default).saturating_mul(2);
-            (AskArgs { rows: Some(rows), ..ask }, BTreeSet::new())
+            (AskArgs { rows: Some(rows), ..ask }, BTreeSet::new(), chosen_by)
         }
         Step::Drill { row } => return drill(view, core, row, handle()?),
         Step::Expand { reference } => {
@@ -111,13 +129,25 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
         }
     };
     let mut passed_over = skip.clone();
-    let (mut reply, longer_than_budget) = ask_with_rows_past_budget(cx, view, core, &asked, Some(Skip(skip)))?;
+    let (mut reply, longer_than_budget) =
+        ask_with_rows_past_budget(cx, view, core, &asked, Some(Skip(skip)), &chosen_by)?;
     // Passed over for good: a row served, and a row longer than the reader's whole budget (no step under it serves
     // that row, so no Continue offers it without end). A row the budget cut because the rows ranked above it filled
     // the budget fits it: the next step offers it again, and over the steps every such row is served once.
     passed_over.extend(reply.rows.iter().map(|row| row.key.clone()));
     passed_over.extend(longer_than_budget);
-    reply.handle = Some(encode(&Handle::of(asked, passed_over))?);
+    // The steps after this one stay on the version it ran by, whatever its plan's newest is by then.
+    if let (Some(PlanAsked::Saved { plan, .. }), Some(version)) =
+        (&mut asked.plan, reply.plan_version)
+    {
+        *plan = version;
+    }
+    let of_setting = match chosen_by {
+        ChosenBy::Search(held) => held,
+        ChosenBy::Setting if asked.plan.is_none() => OfSetting::told_by(&reply),
+        ChosenBy::Setting => None,
+    };
+    reply.handle = Some(encode(&Handle::of(asked, passed_over, of_setting))?);
     Ok(reply)
 }
 

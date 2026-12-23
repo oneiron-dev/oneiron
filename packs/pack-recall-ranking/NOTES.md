@@ -1,8 +1,9 @@
 # pack-recall-ranking (`recall`): notes of the first build and its three mend runs (3 Dec 2026)
 
 Ranked search: `recall.ask` answers a question with the rows of the vault that bear on it, best first, and says what
-was left out and why; `recall.step` is one step of an agent's own loop over the same ranking. Both are READS: the
-pack keeps no row, holds no state between acts, calls no model and sends nothing.
+was left out and why; `recall.step` is one step of an agent's own loop over the same ranking. Both are READS.
+`recall.plan.save` keeps a plan to search by and `recall.plan.get` reads the kept ones. The pack holds no state between
+acts, calls no model and sends nothing.
 
 - Lines of Rust (comments and blank lines apart): 1,028 of code added by the first build (body 525, forms 145,
   declaration 102, lib 49, `linear_blend` 136, `claim_decay` 71), on top of the pre-port's 2,923 lines of pure
@@ -62,7 +63,8 @@ kept first by the reader's budget.
 `src/plan.rs` is the form of a plan and what makes one hold together (`Plan::check`): rounds, each of legs (reads) and a
 process, whose decision is the operations on the set and what comes next. The five efforts are plans too
 (`src/plans/*.json`, read once in the life of the process). `body/plan_of.rs` chooses: the caller's
-(`AskArgs::plan`), else the effort's own. `body/run_plan.rs` is the one runner of every plan, with the operations in
+(`AskArgs::plan`), else the saved one `recall.effort.plans` names ("A plan is saved and chosen", below), else the
+effort's own. `body/run_plan.rs` is the one runner of every plan, with the operations in
 `body/run_plan/operations.rs`; what follows under "What the body does" is what the legs (steps 3 and 4) and the
 operations (5 to 7) of an effort's plan do, in its order.
 - No part of a plan, and no word in it: the act's view, the status gate, each row once, the ceilings of the code, the
@@ -82,14 +84,11 @@ operations (5 to 7) of an effort's plan do, in its order.
   operations of the effort's own plan (`partial`). No number of rounds is refused; but the programs of one plan are
   asked 128 times at most (`PROGRAM_ROUNDS_AT_MOST`), for a search with no deadline has nothing else that ends one that
   always goes again. The next is not asked, and the effort's own plan answers.
-- The reply says the plan its caller handed in (`Reply::plan`: its name, how many rows each leg found, what was not
-  run), and nothing of an effort's own.
+- The reply says the plan its caller handed in or somebody named (`Reply::plan`: its name, how many rows each leg found,
+  what was not run), and nothing of an effort's own.
 - `body::replies_of_today` holds an effort's own plan to the body it took the place of: 490 asks, with spreads,
   passages, documents and the vault's own embedder among them, each with the hash of its reply and every read it asked
   of the core, recorded on that body.
-- NOT BUILT here: a saved plan (`PlanAsked::Saved` is refused, no vault keeps one) and a Setting that names one. So
-  `PlanRan::version` is `None` in every reply, and an ask that hands in no plan, as the loop's for the window of a run
-  does, runs by the effort's own.
 - LEFT OUT by name, while the form keeps their places: learned weights (`Blend::weights` and `Leg::weight` say them by
   hand), the learned choice of the next read (`Next`), the rerank (`Rerank` is said and not started, G41), the second
   question (`Leg::question`).
@@ -140,6 +139,44 @@ with no word and no count. `body/program_step.rs` asks a program through `codemo
   update could not give the power, or the Owner took it back) the effort's own plan answers and the reply names
   `grant.missing_power`. A machine whose build links the newer version of a pack runs nothing of that pack before the
   yes (`gate.not_available_here`), as with every update that asks for more.
+
+## A plan is saved and chosen (row a-plan-is-saved-and-chosen-under-a-grant)
+`recall.plan.save` keeps a plan at the place of the call, `recall.plan.get` reads the kept ones, and the Setting
+`recall.effort.plans` names, for an effort, the saved plan its asks run by (`body/plan_versions.rs`, `Keys::saved_plan`,
+`plan_of`). Both verbs are in the presets of the two roles that hold `recall.ask`.
+- One record of the kind `recall.plan` is one version: its text is the plan as JSON, written once and held by no index of
+  words. Its id is made from its plan's id and that text, so it names one record on every machine, and `find` holds the
+  record to that id again. The id is the version's name: in the Setting (`<plan id>/<version id>`), in a call
+  (`PlanAsked::Saved`, whose `plan` takes a plan's id for its newest or a version's for that one) and in a reply
+  (`Reply::plan_version`). The number beside it is what people call it by; two machines apart may give one number to two
+  versions, so a call that names a version by a number is refused.
+- Memory makes the id of a row from an origin outside its content, so that the mark an erase leaves tells nobody who
+  knows the words that the vault held them. The origin here is a hash of the plan's id and the text together, as the
+  persona pack's `seat.rs` makes that of a probe: who would try a text against the mark must know the plan's id too,
+  which is made from the act that first saved it. What it costs: the text of an erased version can not be saved again
+  under the same plan (`memory.row_erased`); under a new one it can.
+- The table `recall.plan_index` holds ids and numbers and no word of a plan: a row at a version's id, which goes with its
+  record, and a row at the plan's id, which says the newest. Where a plan is named an ask reads one row there and one
+  record, that one through the act's own view.
+- Of two versions saved apart on two machines both stand, and of the two writes of the plan's row the later one stands on
+  both; in one and the same millisecond the core's own order of two such writes decides (the machine's id, then the
+  row's version), the same on both. So neither kind says `both_stand`: a record is never changed, and a row of ids holds
+  nothing that anybody wrote.
+- No row of a kind of this pack's own is a candidate of an ask, whatever leg or arm comes to it (`is_own`, in the one
+  filter of every leg, `Reading::admits`). The reads by time leave them out before they are cut to their number
+  (`read_past_own`): a read that comes back full with some of them in it is asked again, twice as deep.
+- What a caller names and is not given is refused `recall.no_such_plan`. The Setting stops nobody: the effort's own plan
+  answers, `degraded`, and `Reply::plan` holds the entry and the word (`not_run`, round 0, the step `recall.effort.plans`).
+  So it is after an erase of a plan's newest version, until another version of it is saved or named.
+- A saved plan is held to what one handed in with the call is held to, and runs as the asker: its programs and the reads
+  of other packs it names have the powers of whoever asks, never those of who saved it. `.ranked` goes on searching by an
+  effort's own plan, whatever the Setting names: so a saved plan may have the whole search of its effort as a leg.
+- A step of a loop stays on the version its search ran by: the handle holds that version's id (`Handle::plan`, or
+  `of_setting` where the Setting chose it), and says so where the effort's own plan answered.
+- The update that brings this asks for more (two powers in the presets, an effect), so it waits for the Owner's yes, as
+  the one before it does (above). Until then the vault has no kind `recall.plan`: a program that links this version is
+  refused a save (`gate.not_available_here`, as is all else of the pack), and one that links the version in force answers
+  every ask as before.
 
 ## What the body does (the design's 3.8, as far as `MemoryCalls` reads today)
 1. Reads the frame (place from the input), the args (ceilings in code: 1 MiB of question, 65,536 dimensions, 1,024
@@ -265,8 +302,9 @@ A clean count of the old lines behind the body is not possible: it runs the rule
 reads, and the old files it stands for are only partly carried (the rest is listed below as not done).
 
 ## What stays after an erase
-Of an erased row, nothing of the pack's: its only rows are run rows (a run id, the ask's act id, a moment), which name
-no served row and hold no word; a read keeps no answer. The erase test scans every stored
+Of an erased row, nothing of the pack's: its run rows (a run id, the ask's act id, a moment) name no served row and hold
+no word; a read keeps no answer. An erased version of a saved plan takes its row of the index with it; the plan's own row
+stays, ids and numbers alone. The erase test scans every stored
 row for the erased row's words, after the pack was switched off. A `recall.step` handle is the caller's own data (it
 holds the caller's question and the keys of the rows served to it); it is never stored by the pack.
 
@@ -354,12 +392,12 @@ as after the twelve fields of an ask, comes a TAIL: the fields added since, in t
 the last that says something (`forms_recall_ranking::ends_in_a_tail`) and each read as saying nothing where the bytes end
 before it (`forms_recall_ranking::read_tail`). An ask's: `spread_stretches`, then `plan`. A reply's: `served_as` (the row
 `recall-packs-passages-and-spreads-by-time`), said only where a text is a passage or the rows are spread, then `plan`,
-said only to a caller who handed one in. A caller of eleven fields reads such a reply by `postcard::from_bytes`, which
-leaves the rest. A tail is read only at the end of all, so a step's handle, which holds an ask before other fields, ends
-in the ask's tail itself.
+said only where the caller handed one in or a saved one was named, then `plan_version`, said only of a saved one. A caller
+of eleven fields reads such a reply by `postcard::from_bytes`, which leaves the rest. A tail is read only at the end of
+all, so a step's handle, which holds an ask before other fields, ends in the ask's tail itself.
 A served row (`Served`) has eleven fields: `occurred` and `learned` came at its end with the row
 `recall-reads-a-claims-occurred-clock`. A caller of nine fields misreads a reply that holds a row; no reply is stored.
 `Signal`, inside a served row, has a sixth value since the walk (`Walk`, added at the end): a caller without it cannot
 read a reply that serves a walked row.
-No kind is published and no port is offered or filled. The pack READS two kinds by name: `talk.message` (its field
-`turn`) and `talk.turn` (NAMES[talk], as `tagging`'s published names read them).
+The names of its kinds stand in `forms_recall_ranking::kinds`; no port is offered or filled. The pack READS two kinds by
+name: `talk.message` (its field `turn`) and `talk.turn` (NAMES[talk], as `tagging`'s published names read them).

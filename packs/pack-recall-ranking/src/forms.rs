@@ -1,12 +1,14 @@
-//! The input and output forms of `recall.ask`, `recall.step` and of an ARM (the `args` inside the core's frame, and the
-//! output bytes), in postcard. The ask, the reply and an arm's two are published in the crate `forms-recall-ranking`, which
-//! every pack that asks recall or answers an arm names: a field is never added in the middle, a value of an enum only at
-//! its end; the core never reads them. `AskArgs` and `Reply` each end in a TAIL, the fields added since, in the order
-//! they came: it is written up to the last of them that says something (`ends_in_a_tail`), so an ask or reply that says
-//! nothing there is the bytes of the form before it, and one that ends before a field of its tail is read as saying
-//! nothing there (`read_tail`). The step and the run's two forms are this pack's own.
+//! The input and output forms of the pack's verbs (the `args` inside the core's frame, and the output bytes), in
+//! postcard. The ask, the reply and the two of an ARM are published in the crate `forms-recall-ranking`, which every pack
+//! that asks recall or answers an arm names: a field is never added in the middle, a value of an enum only at its end;
+//! the core never reads them. `AskArgs` and `Reply` each end in a TAIL, the fields added since, in the order they came: it
+//! is written up to the last of them that says something (`ends_in_a_tail`), so an ask or reply that says nothing there
+//! is the bytes of the form before it, and one that ends before a field of its tail is read as saying nothing there
+//! (`read_tail`). The step, the run's two forms and those of the saved plans are this pack's own.
 
+use crate::plan::{Plan, Price};
 use core_pack_api::base::Id;
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +27,10 @@ pub mod names {
     pub const REPLY: Name = Name::new("recall.form.reply");
     pub const RUN_WORK: Name = Name::new("recall.form.run_work");
     pub const RUN_ROW: Name = Name::new("recall.form.run_row");
+    pub const PLAN_SAVE_ARGS: Name = Name::new("recall.form.plan_save_args");
+    pub const PLAN_SAVED: Name = Name::new("recall.form.plan_saved");
+    pub const PLAN_GET_ARGS: Name = Name::new("recall.form.plan_get_args");
+    pub const PLANS: Name = Name::new("recall.form.plans");
 }
 
 /// The bytes of one piece of the work `recall.run.record`, made by the hook after `recall.ask`: the id of the ask's
@@ -72,9 +78,69 @@ pub enum Step {
     Stop,
 }
 
+/// `recall.plan.save`: a plan kept at the place of the call, from then on the newest version of its plan.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanSaveArgs {
+    /// The saved plan this is another version of, kept at the same place; `None`: a new one.
+    pub id: Option<Id>,
+    pub plan: Plan,
+}
+
+/// One version of a saved plan. `version` names one record and no other, on every machine; `number` is what people call
+/// it by, and two machines apart may give one number to two versions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionNamed {
+    pub plan: Id,
+    pub version: Id,
+    pub number: u32,
+    /// The record that holds it.
+    pub row: RowKey,
+}
+
+/// What `recall.plan.save` answers: the version that is now the newest, and what an ask by it costs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanSaved {
+    pub saved: VersionNamed,
+    pub price: Price,
+}
+
+/// `recall.plan.get`: which plans to read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlanGetArgs {
+    /// The plans kept at the place of the call, the newest version of each.
+    Here,
+    /// A saved plan; `version` `None`: its newest.
+    Saved { plan: Id, version: Option<Id> },
+    /// The plan an effort ships with, by the effort's name: one to start from.
+    Effort(String),
+}
+
+/// What `recall.plan.get` answers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plans {
+    pub plans: Vec<PlanSeen>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanSeen {
+    pub plan: Plan,
+    pub price: Price,
+    /// `None`: it ships with the pack, and nobody saved it.
+    pub kept: Option<Kept>,
+}
+
+/// Which version a saved plan is, who saved it and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub version: VersionNamed,
+    pub by: Id,
+    pub at: Moment,
+}
+
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): the ask's and the step's arguments inside the core's frame and their reply; what an arm is
-/// asked and answers; the run record's work, inside the core's frame of a try, and the run row it answers.
+/// asked and answers; the run record's work, inside the core's frame of a try, and the run row it answers; what saves and
+/// reads a plan.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<AskArgs>(names::ASK_ARGS);
     w.form::<StepArgs>(names::STEP_ARGS);
@@ -83,6 +149,10 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ArmRows>(names::ARM_ROWS);
     w.form::<RunWork>(names::RUN_WORK);
     w.form::<RunRow>(names::RUN_ROW);
+    w.form::<PlanSaveArgs>(names::PLAN_SAVE_ARGS);
+    w.form::<PlanSaved>(names::PLAN_SAVED);
+    w.form::<PlanGetArgs>(names::PLAN_GET_ARGS);
+    w.form::<Plans>(names::PLANS);
 }
 
 #[cfg(test)]

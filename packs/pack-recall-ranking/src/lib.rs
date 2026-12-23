@@ -63,6 +63,10 @@ pub mod verbs {
     /// The entry of the pack's one kind of work, of the same name: it writes the run row of an ask
     /// (`forms::RunWork` in, `forms::RunRow` out). Only the core calls it, with the bytes the hook gave.
     pub const RUN_RECORD: Name = Name::new("recall.run.record");
+    /// A plan kept for whoever asks by it, or another version of one: `forms::PlanSaveArgs` in, `forms::PlanSaved` out.
+    pub const PLAN_SAVE: Name = Name::new("recall.plan.save");
+    /// The plans kept here, one of them, or the one an effort ships with: `forms::PlanGetArgs` in, `forms::Plans` out.
+    pub const PLAN_GET: Name = Name::new("recall.plan.get");
 }
 
 /// The pack's own ARMS, by the names a leg of a plan calls them (`plan::Leg::read`): reads that take `forms::ArmAsked`
@@ -92,6 +96,15 @@ pub use forms_recall_ranking::kinds;
 pub const HOOK_KEEP_RUN: Name = Name::new("recall.keep_run");
 /// The effect of the work: rows of the pack's own table `recall.run`.
 pub const EFFECT_RUN_ROWS: Name = Name::new("recall.run_rows");
+/// The effect of `recall.plan.save`: a record of the kind `recall.plan`, and rows of the pack's own table
+/// `recall.plan_index`.
+pub const EFFECT_PLAN_ROWS: Name = Name::new("recall.plan_rows");
+/// The purpose of a saved plan's id, made from the act that saved its first version.
+pub const PLAN_PURPOSE: core_pack_api::base::fingerprint::Purpose =
+    core_pack_api::base::fingerprint::Purpose::new("recall.plan");
+/// The purpose of what a version's record is made from: its plan's id and its text.
+pub const PLAN_VERSION_PURPOSE: core_pack_api::base::fingerprint::Purpose =
+    core_pack_api::base::fingerprint::Purpose::new("recall.plan.version");
 /// The purpose of a run's id, made from the ask's act id.
 pub const RUN_PURPOSE: core_pack_api::base::fingerprint::Purpose = core_pack_api::base::fingerprint::Purpose::new("recall.run");
 
@@ -101,12 +114,15 @@ pub fn run_of(act: core_pack_api::base::Id) -> core_pack_api::base::Id {
 }
 
 /// Its Setting keys. All are NORMAL (the brief's ruling (a)): none stands before one of the four losses. A key is
-/// declared only where code honours it: an effort is a plan of the code (`plan::of_effort`), and no key names
-/// another yet; `recall.deadline_ms.call` and `.default` are not declared yet (`NOTES.md`).
+/// declared only where code honours it: `recall.deadline_ms.call` and `.default` are not declared yet (`NOTES.md`).
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// The effort when the caller names none: `light`, `medium`, `high`, `xhigh`, `max`.
     pub const EFFORT_DEFAULT: Name = Name::new("recall.effort.default");
+    /// The saved plan each effort is answered by, by the effort's name: `<plan id>` for the plan's newest version, or
+    /// `<plan id>/<version id>` for exactly that one. An effort it does not name runs the plan it ships with
+    /// (`plan::of_effort`), so taking an entry out puts the old way back.
+    pub const EFFORT_PLANS: Name = Name::new("recall.effort.plans");
     /// How many rows a reply serves when the caller names no number.
     pub const ROWS_DEFAULT: Name = Name::new("recall.rows.default");
     /// The reader's budget in tokens by reader (`default` for any other); `none` skips ranked search, 0 cuts nothing.
@@ -154,9 +170,18 @@ pub mod words {
     /// a step answers. A reply names it (`plan::NotRun`) and stands without it. A step that was refused, or a program
     /// that failed, is named with that word.
     pub const STEP_NOT_RUN: Name = Name::new("recall.step_not_run");
+    /// A saved plan the asker is not given: never saved, erased or not shown, and the answer does not say which.
+    pub const NO_SUCH_PLAN: Name = Name::new("recall.no_such_plan");
     /// No row the plan's program was shown holds what was asked for to the letter (`plan::Next::NoExactHit`): the
     /// effort's own plan answers, and the reply says this under `plan::NotRun`. It refuses nothing.
     pub const NO_EXACT_HIT: Name = Name::new("recall.no_exact_hit");
-    pub const ERRORS: [Name; 6] =
-        [UNKNOWN_EFFORT, UNKNOWN_FORM, NO_SUCH_HANDLE, INPUT_REFUSED, PLAN_UNFIT, STEP_NOT_RUN];
+    pub const ERRORS: [Name; 7] = [
+        UNKNOWN_EFFORT,
+        UNKNOWN_FORM,
+        NO_SUCH_HANDLE,
+        INPUT_REFUSED,
+        PLAN_UNFIT,
+        STEP_NOT_RUN,
+        NO_SUCH_PLAN,
+    ];
 }

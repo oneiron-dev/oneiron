@@ -1,10 +1,11 @@
 //! The body of the ranked search. It runs only after the Gate judged the call; it reads through the act's view
-//! and `core.memory()`, ranks what it is handed and never widens. It writes nothing: a search, a step and each arm are
-//! reads.
+//! and `core.memory()`, ranks what it is handed and never widens. A search, a step and each arm are reads and write
+//! nothing; the one write a caller makes is a saved plan (`plan_versions`).
 
 mod arms;
 mod ask;
 mod plan_of;
+mod plan_versions;
 mod program_step;
 mod render;
 mod run_plan;
@@ -48,6 +49,12 @@ impl CompiledBody for RecallBody {
         let d = declaration();
         let verb = d.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refused(words::INPUT_REFUSED, format!("{PACK} has no verb {name}")))?;
         let frame = read_input(verb, &cx.place, input)?;
+        if *name == verbs::PLAN_SAVE {
+            return plan_versions::save(cx, view, core, decode(&frame.args)?);
+        }
+        if *name == verbs::PLAN_GET {
+            return plan_versions::get(cx, view, core, &decode(&frame.args)?);
+        }
         if crate::arms::ALL.contains(name) {
             let found = arms::arm(cx, view, core, name, decode(&frame.args)?)?;
             return Ok(Answer { output: encode(&found, "the rows found")?, ..Answer::default() });
@@ -130,6 +137,8 @@ pub(crate) fn refused(word: Name, why: impl Into<String>) -> Refusal {
 /// The values of the pack's keys in force for the act, each read with today's value where the act holds none.
 pub(crate) struct Keys {
     pub effort_default: Effort,
+    /// Which saved plan each effort is answered by ([`Keys::saved_plan`]).
+    pub effort_plans: BTreeMap<String, Value>,
     pub rows_default: u32,
     pub reader_budget: BTreeMap<String, Value>,
     /// The longest a row's words are served whole, in tokens; 0: whole rows.
@@ -159,6 +168,7 @@ impl Keys {
         };
         Keys {
             effort_default: effort_default.unwrap_or_default(),
+            effort_plans: map(&keys::EFFORT_PLANS),
             rows_default: u32::try_from(int(&keys::ROWS_DEFAULT, ROWS_DEFAULT)).unwrap_or(u32::MAX),
             reader_budget: map(&keys::READER_BUDGET),
             // The core hands an act a value of every key its pack declares; one that holds none is served as it was
@@ -173,6 +183,15 @@ impl Keys {
             blend_weights: weights_of(&map(&keys::BLEND_WEIGHTS)),
             aging: aging_of(&map(&keys::DECAY_ACCESS)),
             capture_runs: settings.get(&keys::CAPTURE_RUNS).and_then(Value::as_bool).unwrap_or(CAPTURE_RUNS),
+        }
+    }
+
+    /// The entry of `recall.effort.plans` for an effort; `None`: the plan it ships with.
+    pub fn saved_plan(&self, effort: Effort) -> Option<&str> {
+        match self.effort_plans.get(effort.name())? {
+            Value::Text(entry) => Some(entry),
+            Value::Name(entry) => Some(entry.as_str()),
+            _ => None,
         }
     }
 

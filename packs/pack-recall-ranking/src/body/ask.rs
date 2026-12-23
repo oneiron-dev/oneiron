@@ -4,7 +4,7 @@
 //! turns, a served row, the cut to the reader's budget with a row too long to serve whole served as its passage
 //! (`passage`). `plan_of` says which plan the ask runs by, `run_plan` runs it, and `arms` makes its legs.
 
-use super::plan_of::plan_of;
+use super::plan_of::{ChosenBy, plan_of};
 use super::run_plan::{Ask, Placed};
 use super::step::reference_of;
 use super::{Keys, refused};
@@ -147,19 +147,24 @@ impl Candidate {
 }
 
 pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArgs, skip: Option<Skip>) -> Result<Reply, Refusal> {
-    ask_with_rows_past_budget(cx, view, core, args, skip).map(|(reply, _)| reply)
+    let chosen_by = ChosenBy::Setting;
+    ask_with_rows_past_budget(cx, view, core, args, skip, &chosen_by).map(|(reply, _)| reply)
 }
 
 /// The ask, and the rows of its `cut` each longer than the reader's WHOLE budget (where rows are served as passages, of
 /// which not one word fits it): no later step under that budget can serve them. A row cut only because the rows ranked
-/// above it filled the budget is not among them.
-pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArgs, skip: Option<Skip>) -> Result<(Reply, BTreeSet<RowKey>), Refusal> {
+/// above it filled the budget is not among them. `chosen_by`: who chooses the plan where `args` names none.
+pub(super) fn ask_with_rows_past_budget(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    args: &AskArgs,
+    skip: Option<Skip>,
+    chosen_by: &ChosenBy,
+) -> Result<(Reply, BTreeSet<RowKey>), Refusal> {
     check_ceilings(args)?;
     let keys = Keys::read(&cx.settings);
-    let asked = match &args.effort {
-        None => None,
-        Some(word) => Some(AskedEffort::from_name(word).ok_or_else(|| refused(words::UNKNOWN_EFFORT, format!("no effort is named {word:?}: light, medium, high, xhigh, max or call")))?),
-    };
+    let asked = args.effort.as_deref().map(asked_effort).transpose()?;
     let form = match &args.form {
         None => None,
         Some(word) => Some(reply_form_from_name(word).ok_or_else(|| refused(words::UNKNOWN_FORM, format!("no form is named {word:?}: {}", crate::reply_presentation::REPLY_FORM_NAMES.join(", "))))?),
@@ -174,7 +179,7 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     let (effort, deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS)
         .map_err(|_| refused(words::INPUT_REFUSED, "a deadline of 0 ms: no read could answer by it; name 1 ms or more, or none for the default"))?;
     let named_deadline = core.reads_end_by(args.deadline_ms);
-    let (plan, mut ran) = plan_of(args, effort)?;
+    let (plan, mut ran) = plan_of(view, core, args, (&keys, effort), chosen_by)?;
     // `recall.reader_budget` is `none`: no ranked search, no run, whatever number the caller names (the Owner's
     // Setting says skip). Else the caller's number wins over the Setting's.
     let Some(budget) = keys.reader_tokens(args.reader.as_deref()).map(|budget| args.reader_tokens.unwrap_or(budget)) else {
@@ -200,10 +205,14 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
         passed_over: skip.map(|s| s.0).unwrap_or_default(),
         embedded: &embedded,
     };
-    let (mut reply, past_budget) = match asked.run(plan, ran.as_mut())? {
+    let by_plan = match &plan {
+        Some(plan) => asked.run(plan, ran.as_mut())?,
+        None => None,
+    };
+    let (mut reply, past_budget) = match by_plan {
         Some(answered) => answered,
-        // Nobody's question goes unanswered because of a plan: where a program of it did not run, or found nothing that
-        // holds what was asked for to the letter, the effort's own plan answers the whole ask.
+        // Nobody's question goes unanswered because of a plan: where none is named or given, or a program of it did not
+        // run or found nothing that holds what was asked for to the letter, the effort's own plan answers the whole ask.
         None => asked.run(plan::of_effort(effort), None)?.ok_or_else(|| refused(words::STEP_NOT_RUN, "the effort's own plan holds a program"))?,
     };
     // That nothing holds it to the letter is what the plan was to find out: no step of it is missing.
@@ -211,8 +220,42 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     if reply.mark == Mark::Full && ran.as_ref().is_some_and(missing) {
         reply.mark = Mark::Degraded;
     }
+    // A version is named by the id of the record that holds it.
+    let version = ran.as_ref().and_then(|ran| ran.version.as_ref());
+    reply.plan_version = version.and_then(|version| Id::from_stored(&version.row.key));
     reply.plan = ran;
     Ok((reply, past_budget))
+}
+
+/// The effort a word asks for.
+pub(super) fn asked_effort(word: &str) -> Result<AskedEffort, Refusal> {
+    let why = || format!("no effort is named {word:?}: light, medium, high, xhigh, max or call");
+    AskedEffort::from_name(word).ok_or_else(|| refused(words::UNKNOWN_EFFORT, why()))
+}
+
+/// Whether a row is of this pack's own kinds. A saved plan is how a question is searched and no answer to one: it is a
+/// candidate of no ask, whatever read comes to it.
+pub(super) fn is_own(row: &Row) -> bool {
+    row.kind.is_under(&crate::PACK)
+}
+
+/// At most `limit` rows of a read (0: all), none of them this pack's own. A read that came back full with some of its own
+/// among them is asked again, twice as deep, so that they take no other row's place in the cut; with none among them the
+/// first read is the only one.
+fn read_past_own(limit: usize, read: impl Fn(usize) -> Vec<Seen>) -> Vec<Seen> {
+    let mut deep = limit;
+    loop {
+        let mut found = read(deep);
+        let full = deep != 0 && found.len() >= deep;
+        found.retain(|seen| !is_own(&seen.row));
+        if !full || found.len() >= limit {
+            if limit != 0 {
+                found.truncate(limit);
+            }
+            return found;
+        }
+        deep = deep.saturating_mul(2);
+    }
 }
 
 /// The kinds an ask or a leg names; none: every kind but the containers.
@@ -405,21 +448,16 @@ pub(super) fn rows_of_window(
             written,
             ..within.clone()
         };
-        let read = match holds {
-            None => core
-                .memory()
-                .read_rows(view, &table, &filter, TIME_READ_ROWS_AT_MOST),
-            Some(_) => core.memory().read_by_clocks(
-                view,
-                &table,
-                &filter,
-                &ByClocks {
-                    holds,
-                    last_written_first: false,
-                },
-                TIME_READ_ROWS_AT_MOST,
-            ),
+        let clocks = ByClocks {
+            holds,
+            last_written_first: false,
         };
+        let read = read_past_own(TIME_READ_ROWS_AT_MOST, |most| match holds {
+            None => core.memory().read_rows(view, &table, &filter, most),
+            Some(_) => core
+                .memory()
+                .read_by_clocks(view, &table, &filter, &clocks, most),
+        });
         let ceiling = Why::ReadCeiling { read: Read::Time, at_most: TIME_READ_ROWS_AT_MOST as u32 };
         if read.len() >= TIME_READ_ROWS_AT_MOST && !why.contains(&ceiling) {
             why.push(ceiling);
@@ -529,16 +567,14 @@ pub(super) fn read_near_now(
             inside,
             written,
         };
-        core.memory().read_by_clocks(
-            view,
-            &table,
-            &filter,
-            &ByClocks {
-                holds,
-                last_written_first: true,
-            },
-            limit,
-        )
+        let clocks = ByClocks {
+            holds,
+            last_written_first: true,
+        };
+        read_past_own(limit, |most| {
+            core.memory()
+                .read_by_clocks(view, &table, &filter, &clocks, most)
+        })
     };
     let mut seen = Vec::new();
     for &inside in places {

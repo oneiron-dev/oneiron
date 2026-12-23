@@ -59,6 +59,7 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::Reply, pack_recall_ranking::forms::Reply>("Reply");
     kept.holds::<forms::Reply, pack_recall_ranking::forms::Reply>("Reply, before `plan`");
     kept.holds::<forms::Reply, pack_recall_ranking::forms::Reply>("Reply, before `served_as`");
+    kept.holds::<forms::Reply, pack_recall_ranking::forms::Reply>("Reply, with `plan_version`");
     kept.holds::<forms::Round, pack_recall_ranking::plan::Round>("Round");
     kept.holds::<forms::Served, pack_recall_ranking::forms::Served>("Served");
     kept.holds::<forms::ServedAs, pack_recall_ranking::forms::ServedAs>("ServedAs");

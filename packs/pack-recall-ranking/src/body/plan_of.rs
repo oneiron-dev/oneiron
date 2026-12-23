@@ -1,15 +1,52 @@
-//! Which plan an ask runs by (`plan_of`), and what a plan its caller handed in is held to before anything is read.
+//! Which plan an ask runs by (`plan_of`), and what a plan is held to before anything is read.
 
 use super::arms::own_words_hold;
 use super::ask::{check_named, check_places};
-use super::refused;
+use super::plan_versions::{Found, find, of_entry};
+use super::{Keys, refused};
 use crate::effort_plan::Effort;
-use crate::forms::AskArgs;
-use crate::plan::{self, Decision, Leg, Next, Plan, PlanAsked, PlanRan, Process};
-use crate::words;
-use core_pack_api::base::register::Refusal;
+use crate::forms::{AskArgs, Reply, VersionNamed};
+use crate::plan::{
+    self, Decision, Leg, Next, NotRun, Plan, PlanAsked, PlanRan, PlanVersion, Process,
+};
+use crate::{keys, words};
+use core_pack_api::CoreCalls;
+use core_pack_api::base::Id;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::store::View;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
-/// The plan the caller of an ask handed in or named, where there is one of it here.
+/// Who chooses the plan of an ask whose caller names none.
+pub(super) enum ChosenBy {
+    /// `recall.effort.plans`, as it is in force for the act: of an ask, and of the search a loop starts with.
+    Setting,
+    /// The search a later step goes on from, whatever that Setting says by now. `None`: the effort's own plan made it.
+    Search(Option<OfSetting>),
+}
+
+/// What `recall.effort.plans` chose for the search of a loop.
+#[derive(Serialize, Deserialize)]
+pub(super) enum OfSetting {
+    /// The version the search ran by.
+    Ran(Id),
+    /// The entry whose plan the asker was not given, and why: the effort's own answered.
+    NotGiven(String, Name),
+}
+
+impl OfSetting {
+    /// As the reply of that search tells it.
+    pub(super) fn told_by(reply: &Reply) -> Option<OfSetting> {
+        if let Some(version) = reply.plan_version {
+            return Some(OfSetting::Ran(version));
+        }
+        let told = reply.plan.as_ref()?;
+        let why = told.not_run.first()?;
+        Some(OfSetting::NotGiven(told.name.clone(), why.word.clone()))
+    }
+}
+
+/// The plan the caller of an ask handed in or named, where no vault has to keep it: written out in the call, or shipped.
 pub(super) fn plan_handed_in(args: &AskArgs) -> Option<&Plan> {
     match args.plan.as_ref()? {
         PlanAsked::Written(plan) => Some(plan),
@@ -18,34 +55,90 @@ pub(super) fn plan_handed_in(args: &AskArgs) -> Option<&Plan> {
     }
 }
 
-/// The plan an ask runs by, and what the reply is to say of it: the plan its caller handed in or named, or the effort's
-/// own, of which the reply says nothing. A saved plan, and a Setting that names one, are chosen here once a vault keeps
-/// plans.
-pub(super) fn plan_of(args: &AskArgs, effort: Effort) -> Result<(&Plan, Option<PlanRan>), Refusal> {
-    let Some(asked) = &args.plan else {
-        return Ok((plan::of_effort(effort), None));
-    };
-    let plan = plan_handed_in(args).ok_or_else(|| {
-        let why = match asked {
-            PlanAsked::Shipped { name } => {
-                format!("no plan is shipped under the name {name:?}: exact is one")
+/// A plan to run, and what the reply is to say of it. No plan: the effort's own answers.
+type Chosen<'a> = (Option<Cow<'a, Plan>>, Option<PlanRan>);
+
+/// The plan an ask runs by: the one its caller hands in or names, else the one `chosen_by` says, else the effort's own, of
+/// which the reply says nothing. What a caller names and is not given is refused. A Setting stops nobody: where the asker
+/// is not given the plan it names, the effort's own answers and the reply says which entry it was, and why.
+pub(super) fn plan_of<'a>(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    args: &'a AskArgs,
+    (keys, effort): (&Keys, Effort),
+    chosen_by: &ChosenBy,
+) -> Result<Chosen<'a>, Refusal> {
+    let (entry, found) = match (&args.plan, chosen_by) {
+        (Some(PlanAsked::Saved { plan, version }), _) => {
+            if let Some(number) = version {
+                let why = format!(
+                    "{number} is what people call a version by, and two may share it: name the version by its id, as `plan`"
+                );
+                return Err(refused(words::INPUT_REFUSED, why));
             }
-            _ => "no vault keeps plans yet: write the plan out in the call (`Written`)".into(),
-        };
-        refused(words::INPUT_REFUSED, why)
-    })?;
-    check_plan(plan)?;
+            return find(view, core, *plan).and_then(saved);
+        }
+        (Some(asked), _) => {
+            let plan = plan_handed_in(args).ok_or_else(|| {
+                let why = format!("{asked:?}: no plan is shipped under this name: exact is one");
+                refused(words::INPUT_REFUSED, why)
+            })?;
+            return to_run(Cow::Borrowed(plan), None);
+        }
+        (None, ChosenBy::Setting) => match keys.saved_plan(effort) {
+            Some(entry) => (entry.to_owned(), of_entry(view, core, entry)),
+            None => return Ok((None, None)),
+        },
+        (None, ChosenBy::Search(Some(OfSetting::Ran(version)))) => {
+            (version.to_hex(), find(view, core, *version))
+        }
+        (None, ChosenBy::Search(Some(OfSetting::NotGiven(entry, word)))) => {
+            return Ok((None, Some(not_given(entry.clone(), word.clone()))));
+        }
+        (None, ChosenBy::Search(None)) => return Ok((None, None)),
+    };
+    let not_given = |refusal: Refusal| (None, Some(not_given(entry, refusal.word)));
+    Ok(found.and_then(saved).unwrap_or_else(not_given))
+}
+
+/// A saved plan, held to what one handed in with the call is held to.
+fn saved(found: Found) -> Result<Chosen<'static>, Refusal> {
+    to_run(Cow::Owned(found.plan), Some(found.kept.version))
+}
+
+/// A plan that holds together, and what the reply says of it before a leg is made.
+fn to_run(plan: Cow<'_, Plan>, version: Option<VersionNamed>) -> Result<Chosen<'_>, Refusal> {
+    check_plan(&plan)?;
     let ran = PlanRan {
         name: plan.name.clone(),
-        version: None,
+        version: version.map(|named| PlanVersion {
+            plan: named.plan,
+            version: named.number,
+            row: named.row,
+        }),
         legs: Vec::new(),
         not_run: Vec::new(),
     };
-    Ok((plan, Some(ran)))
+    Ok((Some(plan), Some(ran)))
+}
+
+/// What a reply says of an entry of `recall.effort.plans` whose plan is not given to the asker.
+fn not_given(entry: String, word: Name) -> PlanRan {
+    let step = keys::EFFORT_PLANS.as_str().into();
+    PlanRan {
+        name: entry,
+        version: None,
+        legs: Vec::new(),
+        not_run: vec![NotRun {
+            round: 0,
+            step,
+            word,
+        }],
+    }
 }
 
 /// Refuses a plan that does not hold together, with the round and the reason, before anything is read.
-fn check_plan(plan: &Plan) -> Result<(), Refusal> {
+pub(super) fn check_plan(plan: &Plan) -> Result<(), Refusal> {
     let unfit = |why: String| {
         let why = format!("the plan {:?} does not hold together: {why}", plan.name);
         refused(words::PLAN_UNFIT, why)

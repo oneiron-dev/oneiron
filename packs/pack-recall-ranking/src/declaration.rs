@@ -3,8 +3,11 @@
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, HALF_LIFE_DAYS_BY_KIND};
 use crate::forms::names as form;
 use crate::reply_presentation::READER_TOKEN_BUDGET;
-use crate::{EFFECT_RUN_ROWS, HOOK_KEEP_RUN, PACK, arms, keys, kinds, verbs, words};
-use core_pack_api::decls::checkin::classes::STANDING_GRANT_WORK;
+use crate::{
+    EFFECT_PLAN_ROWS, EFFECT_RUN_ROWS, HOOK_KEEP_RUN, PACK, arms, keys, kinds, verbs, words,
+};
+use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{Callers, EffectDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, Undo, VerbPattern, VerbSelector, WorkDecl};
 use core_pack_api::base::register::Name;
@@ -53,8 +56,17 @@ pub fn declaration() -> Declaration {
     // of the work `recall.run.record`, holding the ask's act id only; the core runs it once as the pack's own act,
     // at the ask's place, under the pack's own Grant. The work writes one row and sends nothing: it reaches no
     // guarded effect, and a second try writes the same row again.
-    d.kinds = vec![KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table).stays_on_one_machine(RUN_ROWS_STAY)];
-    d.effects = vec![EffectDecl { name: EFFECT_RUN_ROWS, guarded: false }];
+    d.kinds = vec![
+        KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table)
+            .stays_on_one_machine(RUN_ROWS_STAY),
+        plan_kind(),
+        // No reader rule: the rows go to this pack's body only, which answers a read by the record they name or not at
+        // all.
+        KindDecl::new(kinds::PLAN_INDEX, kinds::TABLE_PLAN_INDEX, Shape::Table),
+    ];
+    d.effects = [EFFECT_RUN_ROWS, EFFECT_PLAN_ROWS]
+        .map(|name| EffectDecl { name, guarded: false })
+        .to_vec();
     d.work = vec![WorkDecl { may_be_taken_again: true, ..WorkDecl::new(verbs::RUN_RECORD) }];
     d.hooks = vec![HookDecl {
         name: HOOK_KEEP_RUN,
@@ -65,22 +77,38 @@ pub fn declaration() -> Declaration {
     }];
     d.grant_asked = GrantAsked { powers: [verbs::RUN_RECORD].into_iter().collect() };
     d.words = Words {
-        purposes: vec![Name::new(crate::RUN_PURPOSE.as_str())],
+        purposes: [crate::RUN_PURPOSE, crate::PLAN_PURPOSE, crate::PLAN_VERSION_PURPOSE]
+            .map(|purpose| Name::new(purpose.as_str()))
+            .to_vec(),
         receipt_words: words::RECEIPT.to_vec(),
         error_words: words::ERRORS.to_vec(),
-        role_presets: [MEMBER, STEWARD].map(|role| RolePreset { role, powers: reads() }).to_vec(),
+        // Whoever may ask may keep a plan to ask by.
+        role_presets: [MEMBER, STEWARD]
+            .map(|role| RolePreset { role, powers: [reads(), vec![verbs::PLAN_SAVE]].concat() })
+            .to_vec(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }
 
-/// What a person of the vault may ask: a search, a step, and each arm by itself.
-fn reads() -> Vec<Name> {
-    [verbs::ASK, verbs::STEP].into_iter().chain(arms::ALL).collect()
+/// One version of a saved plan: a record written once. No index holds it: it is how a question is searched, and no answer
+/// to one. An erase of it takes its row of the index too, so that row stands where its record does.
+pub(crate) fn plan_kind() -> KindDecl {
+    KindDecl {
+        erased_with: vec![kinds::PLAN_INDEX, KIND_LINEAGE, KIND_ARCHIVE_MARK],
+        ..KindDecl::new(kinds::PLAN, TABLE_RECORD, Shape::Record)
+    }
 }
 
-/// The reads: two searches, and the arms. Each acts at the place its input names and shows to the caller and the audience
-/// the frame lists: the view then narrows to what each of them may read. A repeat reads again (a read keeps no answer).
+/// What a person of the vault may ask: a search, a step, the saved plans, and each arm by itself.
+fn reads() -> Vec<Name> {
+    [verbs::ASK, verbs::STEP, verbs::PLAN_GET].into_iter().chain(arms::ALL).collect()
+}
+
+/// The reads: two searches, the saved plans, and the arms. Each acts at the place its input names and shows to the caller
+/// and the audience the frame lists: the view then narrows to what each of them may read. A repeat reads again (a read
+/// keeps no answer). And a save, at the place its input names, undone by a save: the version before it, saved again, is
+/// the newest again.
 fn declared_verbs() -> Vec<VerbDecl> {
     let read = |name, input, output| VerbDecl {
         place: PlaceFrom::Input,
@@ -93,7 +121,17 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let arms = arms::ALL.map(|name| read(name, form::ARM_ASKED, form::ARM_ROWS));
     let record = VerbDecl::write(verbs::RUN_RECORD, form::RUN_WORK, form::RUN_ROW, STANDING_GRANT_WORK, Undo::Unstated, &[EFFECT_RUN_ROWS]);
     let record = VerbDecl { callers: Callers::CoreOnly, ..record };
-    searches.into_iter().chain(arms).chain([record]).collect()
+    let save = VerbDecl::write(
+        verbs::PLAN_SAVE,
+        form::PLAN_SAVE_ARGS,
+        form::PLAN_SAVED,
+        REVERSIBLE_WORK,
+        Undo::ByVerb { verb: verbs::PLAN_SAVE },
+        &[EFFECT_PLAN_ROWS],
+    );
+    let save = VerbDecl { place: PlaceFrom::Input, ..save };
+    let plans = read(verbs::PLAN_GET, form::PLAN_GET_ARGS, form::PLANS);
+    searches.into_iter().chain(arms).chain([record, save, plans]).collect()
 }
 
 /// The keys. Each is NORMAL: a preference that refuses nothing (the brief's ruling (a)). Each is honoured by the
@@ -103,6 +141,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     let key = |name, value: Value| KeyDecl::new(name, value.clone(), value, CompareRule::NotComparable).at(&people);
     vec![
         key(keys::EFFORT_DEFAULT, Value::Name(Name::new(Effort::default().name()))),
+        key(keys::EFFORT_PLANS, map([])),
         key(keys::ROWS_DEFAULT, Value::Int(ROWS_DEFAULT)),
         key(keys::READER_BUDGET, map([(DEFAULT_ENTRY.to_owned(), Value::Int(READER_TOKEN_BUDGET as i64))])),
         key(keys::PASSAGE_TOKENS, Value::Int(PASSAGE_TOKENS)),

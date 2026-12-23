@@ -1,6 +1,6 @@
-//! The one runner of a plan (`crate::plan`), an effort's own or one the caller handed in. A round makes its legs in order
-//! (`arms`) and joins what they find to the set, folds the messages into their turns, asks its process (`program_step`
-//! where that is a program), does the operations it answers in order, and goes where `next` says.
+//! The one runner of a plan (`crate::plan`), an effort's own, one the caller handed in or a saved one. A round makes its
+//! legs in order (`arms`) and joins what they find to the set, folds the messages into their turns, asks its process
+//! (`program_step` where that is a program), does the operations it answers in order, and goes where `next` says.
 //!
 //! What no plan has a word for stands here: every read goes through the act's view and the status gate, a row is
 //! served once, a number past a ceiling of the code is lowered to it, and past the deadline no leg starts.
@@ -135,7 +135,7 @@ fn ranks_of(found: &Hits) -> HashMap<RowKey, u32> {
 /// One run of one plan: the set as it stands, and what the reply will say of how it came to stand so.
 pub(super) struct Run<'a> {
     pub(super) asked: &'a Ask<'a>,
-    /// What the reply says of a plan the caller handed in; `None`: an effort's own, of which it says nothing.
+    /// What the reply says of a plan somebody named; `None`: an effort's own, of which it says nothing.
     ran: Option<&'a mut PlanRan>,
     /// How many rows the reply serves at most, and whether the ceiling of the code lowered it to that.
     rows: usize,

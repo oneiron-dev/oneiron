@@ -16,9 +16,9 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
 - The reply has a mark: `full`; `degraded` (a read or a model stage was not made: the reply names which and why);
   `abstained` (nothing bears on the question: no row is served, never an invented one);
   `skipped` (the reader's budget is `none`). Nothing found is an empty list with its reason.
-- An ask runs by a plan. Each effort is one; hand in `plan` to have the question searched by yours instead. It is data,
-  written out in the call and kept nowhere, so you can try one. This one finds rows by the question and by words of its
-  own, walks three links from the five best, and serves ten:
+- An ask runs by a plan. Each effort is one; hand in `plan` to have the question searched by yours instead. It is data:
+  written out in the call it is kept nowhere, so you can try one, and save it when it answers better. This one finds rows
+  by the question and by words of its own, walks three links from the five best, and serves ten:
 
 ```json
 {"Written": {
@@ -73,7 +73,7 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
     (`gate.read_wrote`), or no such arm stands here (`recall.step_not_run`). For a program the effort's own plan answers
     the whole ask: it was refused (`grant.missing_power`: a program runs through Code Mode's `codemode.view`, as you and
     as every one between), it failed (`machine.code_guest.budget`: out of fuel), or it ended by no decision that holds
-    together (`recall.step_not_run`, `recall.plan_unfit`). A saved plan is refused.
+    together (`recall.step_not_run`, `recall.plan_unfit`).
   - An update of a pack that asks for one more power waits for the Owner's yes, as every such update does. While a pack
     between you and this one does not hold `codemode.view`, the effort's own plan answers and the reply says so.
   - Left out, by name, while the form keeps their places: weights learned from use (`Blend`), a learned choice of the next
@@ -85,6 +85,19 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
   own plan answers as ever, and `not_run` says `recall.no_exact_hit`.
 - Each arm is a read of its own too, with a power of its own: `recall.arm.words` and the five others, asked by
   themselves, answer the keys and scores a leg would be given.
+- `recall.plan.save` keeps a plan at the place of the call. `id` is null for a new plan, or a plan's id for another
+  version of it; no version is ever changed. It answers the plan's id, the version's id and number, the record that holds
+  it, and what an ask by it costs (reads, programs, model calls).
+  - Ask by it with `plan`: `{"Saved": {"plan": "<id>", "version": null}}`. A plan's id is its newest version, a version's
+    id is exactly that one. An id that names no plan you are given is refused `recall.no_such_plan`.
+  - To have everybody who asks at a place answered by it, set `recall.effort.plans` there: a map from an effort to
+    `<plan id>` (its newest version) or `<plan id>/<version id>` (that one). Take the entry out, and the effort answers
+    as it did before.
+  - Each reply names the plan and the version that made it (`plan`, `plan_version`). Where the asker may not read the plan
+    the Setting names, or it is erased, the effort's own plan answers: the reply is `degraded` and `not_run` says why.
+  - It runs as whoever asks: what its programs and the reads of other packs in it need, the asker must hold.
+  - `recall.plan.get` reads the plans kept here (`"Here"`), one of them (`{"Saved": {"plan": "<id>", "version": null}}`),
+    or the one an effort ships with, to start from (`{"Effort": "medium"}`): each with its cost, and who saved it when.
 - `recall.step` is one step of your own loop: search, continue (the next rows), widen (twice the rows), drill (the
   rows a served row was written from), expand (the whole words of a row served as a passage), stop. Hand each step the
   handle the last one answered.
