@@ -28,7 +28,7 @@ pub mod wake_rule;
 #[cfg(test)]
 mod tests;
 
-pub use body::{RoomBody, card_id, card_key};
+pub use body::{RoomBody, StampedTurn, card_id, card_key, stamped_turn};
 pub use declaration::{VERSION, declaration};
 
 use core_pack_api::base::register::Name;
@@ -137,7 +137,9 @@ pub mod words {
 /// The names of other packs this pack leans on, spelt again (a pack's crate names no other pack's crate).
 pub mod leans_on {
     use core_pack_api::base::register::Name;
-    /// `talk`'s kind of one turn, heard. NAMES[talk]
+    /// The kind this pack hears as a turn's. `talk` declares none of this name: it keeps a turn as the core's own row
+    /// of one (`memory.turn`), which the bodies read (`body/turn.rs`). The row
+    /// a-turn-in-a-room-wakes-the-agent-it-names hears that kind and takes this name out. NAMES[talk]
     pub const TALK_TURN: Name = Name::new("talk.turn");
     /// `talk`'s two post verbs the hook guards. NAMES[talk]
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");

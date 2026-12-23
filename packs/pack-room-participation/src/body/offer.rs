@@ -3,13 +3,18 @@
 //! turn) and keyed under its agent's id: the source's readers read it, and an erase of the source or of the agent
 //! takes it. Its answers and votes are written from the card and keyed under the same agent: they go with it.
 
+use super::turn::stamped_turn;
 use super::{RoomBody, acts_for, encode, id_of_key, over_bound, unreadable, within_ceiling, write_context};
 use crate::card::{VoteMove, age_due, one_line, state, tally, vote_move};
 use crate::declaration::OFFER_IDLE_AFTER_S;
-use crate::forms::{AnswerStored, CardEnd, OFFER_LINE_CEILING, CardMoved, CardRef, CardState, OfferAnswerArgs, OfferPostArgs, OfferReopenArgs, OfferStored, OfferVoteArgs, Offered, PURPOSE_CARD, Turn, VoteStored};
-use crate::{PACK, keys, kinds, leans_on, receipts, verbs, words};
+use crate::forms::{
+    AnswerStored, CardEnd, CardMoved, CardRef, CardState, OFFER_LINE_CEILING, OfferAnswerArgs,
+    OfferPostArgs, OfferReopenArgs, OfferStored, OfferVoteArgs, Offered, PURPOSE_CARD, VoteStored,
+};
+use crate::{PACK, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::conversation::TABLE_TURN;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, armed_about};
@@ -123,18 +128,18 @@ fn moved(card: &CardRef, epoch: u32, state: CardState, batch: Batch, word: Optio
 /// The row a card is written from is the trunk turn of the thread the card names (the old rule: "an offer names
 /// its thread by the thread's root turn", old `crates/oneiron/src/workspace_roster/rooms/offers.rs`), shown at the
 /// act's place: the card's readers are then that thread's. A thread is named by its trunk turn's id, which the
-/// turn's key begins with; a turn of `talk` says its room, which must be the card's, and a thread's trunk turn
-/// stands in the trunk.
-// NEED[G50]: a row that is no turn of `talk` says no room; until `talk`'s real turns exist the room of such a row
-// is not read. NEED[ROSTER]: a room-wide card is written from the room's own row once the roster's read gives it.
+/// turn's key ends in; a turn of `talk` says its room, which must be the card's, and a thread's trunk turn
+/// stands in the trunk. A row that is no turn of `talk` says no room: the card's is then the caller's word.
+// NEED[ROSTER]: a room-wide card is written from the room's own row once the roster's read gives it.
 fn source_is_the_threads(cx: &ActContext, view: &dyn View, args: &OfferPostArgs) -> Result<(), Refusal> {
     let refuse = |what: &str| Refusal::new(words::NOT_IN_THREAD, what);
     let row = view.get(&args.source).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(|| refuse("no row is shown at the card's source at this place"))?;
     if args.thread.is_some_and(|thread| id_of_key(&args.source) != Some(thread)) {
         return Err(refuse("a thread's card is written from the trunk turn of the thread it names"));
     }
-    if row.kind == leans_on::TALK_TURN {
-        let turn = row.read_in_form::<Turn>().map_err(|_| refuse("the card's source does not read as a turn"))?;
+    if row.kind == TABLE_TURN {
+        let turn = stamped_turn(&args.source, &row)
+            .ok_or_else(|| refuse("the card's source does not read as a turn"))?;
         if turn.room != args.room || (args.thread.is_some() && turn.thread.is_some()) {
             return Err(refuse("the card's source is no trunk turn of the room the card names"));
         }

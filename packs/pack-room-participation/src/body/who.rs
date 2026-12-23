@@ -3,11 +3,12 @@
 
 use super::claim::{line_of, line_rows};
 use super::offer::{counts, engagement, state_of};
+use super::turn::stamped_turn;
 use super::{RoomBody, encode, id_of_key};
 use crate::claim_line::Line;
-use crate::forms::{AwaitedSeen, CardRef, CardSeen, OfferStored, Turn, Who, WhoArgs};
+use crate::forms::{AwaitedSeen, CardRef, CardSeen, OfferStored, Who, WhoArgs};
 use crate::turns_awaiting_answer::{ClaimHolder, RecentTurn, turns_awaiting_answer};
-use crate::{keys, kinds, leans_on};
+use crate::{keys, kinds};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::View;
@@ -33,7 +34,8 @@ pub(crate) fn who(body: &RoomBody, cx: &ActContext, view: &dyn View, args: WhoAr
             Line::Held { .. } => Some(ClaimHolder::NamesNoOne),
             Line::Free { .. } => None,
         };
-        let names_reader = row.kind == leans_on::TALK_TURN && row.read_in_form::<Turn>().is_ok_and(|turn| turn.addressed_to.contains(&reader));
+        let names_reader = stamped_turn(key, &row)
+            .is_some_and(|stands| stands.addressed_to.contains(&reader));
         // NEED[G50]: "an answer holds its slot" is read from `talk`'s turns that carry `once_for` of this turn.
         recent.push(RecentTurn { turn, answered: false, claim, names_reader });
     }

@@ -6,7 +6,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 pub use forms_dispatch::{Cause, WakeArgs};
-pub use forms_talk::{OnceFor, OnceScope, Turn, TurnPlacing};
+pub use forms_talk::{OnceFor, OnceScope, TurnPlacing};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -41,8 +41,8 @@ pub const PURPOSE_CARD: Purpose = Purpose::new("room.offer.id");
 
 // ---- the claim line ----
 
-/// `room.claim`: the agent takes the line of `turn` (the row of `talk.turn` it answers). `room` and `thread` say
-/// where the turn stands (the thread's trunk turn; `None`: the trunk).
+/// `room.claim`: the agent takes the line of `turn` (the row of the turn it answers, as `talk` keys it). `room` and
+/// `thread` say where the turn stands (the thread's trunk turn; `None`: the trunk).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimArgs {
     pub room: Id,
@@ -232,7 +232,7 @@ pub struct VoteStored {
 // ---- `room.who` ----
 
 /// `room.who`: the room, one thread of it (`None`: every thread the reader is shown), and the turns the reader asks
-/// about, newest first (the rows of `talk.turn`; at most `room.who.turns_max` are read, where it is set).
+/// about, newest first (their rows, as `talk` keys them; at most `room.who.turns_max` are read, where it is set).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhoArgs {
     pub room: Id,
@@ -276,7 +276,8 @@ pub struct Who {
     pub cards_refused: Option<core_pack_api::base::register::Name>,
 }
 
-/// The answer of the entry that hears: how many turns of the stretch it read and how many wakes it asked for.
+/// The answer of the entry that hears: how many turns of the stretch it read, whether or not they wake anyone, and how
+/// many wakes it asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wakes {
     pub turns: u32,

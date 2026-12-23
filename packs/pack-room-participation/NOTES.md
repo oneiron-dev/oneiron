@@ -35,18 +35,33 @@ the meeting. Its tests, 72 (57 in `src/`, 15 doors): 3.9 and 3.4 s in two runs o
 in one run under a load of 13. Under load the same tests take far longer: 58.7 s once at a load of 123 (other
 builds on the machine), and 33.4 s once (the doors' binary 32.1 s). Lines this run (`git diff --numstat` of the code commits): code 124 added and 54 taken out; tests 231 added and 35 taken out.
 
+THE TURNS `talk` WRITES (the row the-room-pack-hears-the-turns-talk-writes: the reading of them, not yet the hearing).
+A turn's row is the core's `TurnBody`, of the kind `memory.turn`, with `talk`'s own fields in its `kept`: `TurnKept` in the
+stored form of `core_pack_api::rows::form` (not postcard: the form leaves out an absent field). ONE place reads it,
+`body/turn.rs` (`stamped_turn`), for all four bodies that read a turn. A turn's key is its conversation's id and then its
+own, so `id_of_key` takes the LAST id of a key: the first would give all turns of a room one claim line and hide a claim
+from the hook. The entry passes over a row that is no posted turn (an imported session's turn keeps its source's own
+words and addresses nobody). `Wakes::turns` counts every turn read, whether or not it wakes anyone. Tests on the rows of
+the real `talk`: `tests/room/talk.rs`.
+WHAT STANDS OPEN (the Design's ruling 20261223-1401). The pack still HEARS `talk.turn`, a kind `talk` does not declare: no
+vault opens with the two as they are (in the tests `talk` declares that kind too), and the core runs `room.heard` for no
+turn that `talk` writes. The next row, a-turn-in-a-room-wakes-the-agent-it-names, hears `memory.turn` in its place and brings the
+core's rule that shows this pack a room's turn (need ROOM-N3), with the roster's read. The test of a private thread's
+turn makes its row with the functions `talk`'s own post makes one with; that such a post lands is proved in `talk` (its
+need TALK-N10, the row a-post-in-a-private-thread-lands).
+
 What this build is: the pack's declaration and body around the pure rules ported earlier (`PORTED.md`). It builds
 everything that needs neither the core's scoped roster read (ROSTER), nor a pack's close hook of a try (G89), nor a
-real turn of `talk` (G50), and it guesses none of the three: the roster's values enter at ONE marked place
-(`body/hear.rs`, `room_values`, `NEED[ROSTER]`), which answers "nobody is known" today.
+room's turn shown to the pack's own act (ROOM-N3), and it guesses none of the three: the roster's values enter at ONE
+marked place (`body/hear.rs`, `room_values`, `NEED[ROSTER]`), which answers "nobody is known" today.
 
 ## The gate, sentence by sentence (the brief, section 6)
 
 | # | Sentence | State | Test, or the need |
 | --- | --- | --- | --- |
-| 1 | two named agents, two wakes; the speaker none; the same feed entry twice, no third | NOT PASSED | ROSTER, G50. The rule is proved on plain values: `a_turn_that_names_two_agents_gives_two_wakes_the_speaker_none_and_the_same_entry_heard_twice_no_third`, `a_stretch_wakes_no_speaker_nobody_twice_for_one_turn_and_one_agent_once_for_a_burst` |
-| 2 | two named agents answer one after the other; a second post is not written | NOT PASSED | G50 (a real post and `talk.already_answered`), ROSTER (the hook's ground), G34 (an agent that acts through a seat is not the proved actor: its claim is refused today). Through the Gate today, the line alone, each agent calling AS ITSELF: `an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_cannot_free_it_and_takes_it_after_the_release` (a second agent and the Owner fail to free the first agent's live claim; the line stays held); the hook's rule on plain values: `the_hook_lets_only_the_holder_of_the_line_post_and_only_in_the_scope_of_its_claim`, `with_the_guard_on_an_agents_post_with_no_once_for_or_that_cannot_be_read_is_skipped`; "not addressed": through the Gate on a turn that names nobody, an agent with no task is refused, a person may, and the holder of a task made from the turn may (`an_agent_with_no_task_claims_no_turn_that_names_nobody_a_person_may_and_the_holder_of_its_task_may`); the door of a turn that NAMES agents waits for G50; the whole rule on plain values: `an_agent_claims_only_a_turn_that_names_it_or_whose_task_it_holds_and_a_person_also_one_that_names_nobody`, `an_agent_with_no_name_and_no_task_claims_no_turn_and_a_person_claims_one_that_names_nobody`; a line cannot grow by repeating: `a_line_holds_one_row_for_each_agent_however_often_it_claims_and_releases` |
-| 3 | a burst of three human turns wakes the host once; `asked_only` and `nobody` wake nobody | NOT PASSED | ROSTER, G50. On plain values: `a_burst_of_three_human_turns_that_name_nobody_wakes_the_host_once_and_nobody_under_asked_only_or_nobody` |
+| 1 | two named agents, two wakes; the speaker none; the same feed entry twice, no third | NOT PASSED | ROSTER, ROOM-N3. The rule is proved on plain values: `a_turn_that_names_two_agents_gives_two_wakes_the_speaker_none_and_the_same_entry_heard_twice_no_third`, `a_stretch_wakes_no_speaker_nobody_twice_for_one_turn_and_one_agent_once_for_a_burst` |
+| 2 | two named agents answer one after the other; a second post is not written | NOT PASSED | G50 (a real post and `talk.already_answered`), ROSTER (the hook's ground), G34 (an agent that acts through a seat is not the proved actor: its claim is refused today). Through the Gate today, the line alone, each agent calling AS ITSELF: `an_agent_takes_the_line_of_a_turn_a_second_finds_it_held_cannot_free_it_and_takes_it_after_the_release` (a second agent and the Owner fail to free the first agent's live claim; the line stays held); the hook's rule on plain values: `the_hook_lets_only_the_holder_of_the_line_post_and_only_in_the_scope_of_its_claim`, `with_the_guard_on_an_agents_post_with_no_once_for_or_that_cannot_be_read_is_skipped`; "not addressed": through the Gate on a turn that names nobody, an agent with no task is refused, a person may, and the holder of a task made from the turn may (`an_agent_with_no_task_claims_no_turn_that_names_nobody_a_person_may_and_the_holder_of_its_task_may`); the door of a turn that NAMES an agent, on `talk`'s real turns: `the_agent_a_real_turn_names_takes_the_line_of_that_turn_alone_and_answers_it`; the whole rule on plain values: `an_agent_claims_only_a_turn_that_names_it_or_whose_task_it_holds_and_a_person_also_one_that_names_nobody`, `an_agent_with_no_name_and_no_task_claims_no_turn_and_a_person_claims_one_that_names_nobody`; a line cannot grow by repeating: `a_line_holds_one_row_for_each_agent_however_often_it_claims_and_releases` |
+| 3 | a burst of three human turns wakes the host once; `asked_only` and `nobody` wake nobody | NOT PASSED | ROSTER, ROOM-N3. On plain values: `a_burst_of_three_human_turns_that_name_nobody_wakes_the_host_once_and_nobody_under_asked_only_or_nobody` |
 | 4a | when the holder's try ends, the line is free in that commit | NOT PASSED | G89 |
 | 4b | after a close, a reopen and a tick no claim comes back held | PASSED | `after_a_close_a_reopen_and_a_tick_no_released_claim_comes_back_held_and_a_held_one_stays_held_once` |
 | 4c | a card's age deadline fires once | PASSED | `a_cards_age_deadline_fires_once_after_a_close_a_reopen_and_a_tick` |
@@ -93,8 +108,8 @@ regeneration is `talk`'s `regenerates`, and this pack takes no claim for it); FI
 `talk`'s); FIX 2951, 5545, 5653, 3123 (a turn's thread and its audience: `talk`'s and Scope's); FIX 6543 and 5639
 (an erased actor's name out of turn rows: Memory's erase); FIX 3520 and 4870 (an erased actor's name out of claims:
 NOT kept for an agent's claim rows, need ROOM-N1). FIX 15647 (only the write that mints a turn stages its wakes) is
-kept in the entry, which wakes for a row told as newly written and for no change of it; no door can drive the entry
-before G50.
+kept in the entry, which wakes for a row told as newly written and for no change of it; the core runs the entry for no
+turn of a room before ROOM-N3.
 
 ## What stays after an erase, and why
 
@@ -117,8 +132,9 @@ before G50.
 ## What is NOT done, each with its reason
 
 - Whom a real turn wakes (the entry `room.heard` wakes nobody today): ROSTER for who is on the roster, who is an
-  agent, a private thread's members, the host and the companion; G50 for a turn to hear. The entry is built and
-  asks `dispatch.wake` for what `wake_plan` gives; no door proves it.
+  agent, a private thread's members, the host and the companion; ROOM-N3 for a turn to hear. The entry is built and
+  asks `dispatch.wake` for what `wake_plan` gives; its tests hand it the rows of turns and prove what it reads of them
+  (`room_heard_decodes_real_talk_turn_in_room`, `room_heard_decodes_real_talk_turn_in_private_thread`), none a wake.
 - The hook's "may not speak there" (`room.not_in_thread`, ROOM-I2): ROSTER. The hook guards the line and the
   slot's scope today, for a post whose proved actor is the agent, and FAILS CLOSED: with
   `room.claim_before_speaking` on (off by default since 23 Dec 2026), a post with no `once_for`, with arguments that do not decode, or on a line over
@@ -155,7 +171,8 @@ before G50.
   an unnamed turn, and a turn that names only people admits no unnamed agent and no unnamed person. Doors today:
   the unnamed turn and the task ground, through the Gate with a real task of `tasks`
   (`an_agent_with_no_task_claims_no_turn_that_names_nobody_a_person_may_and_the_holder_of_its_task_may`). The door
-  of a turn that NAMES agents waits for G50 (no real turn names anybody); its rule is proved on plain values.
+  of a turn that NAMES an agent, on `talk`'s real turns:
+  `the_agent_a_real_turn_names_takes_the_line_of_that_turn_alone_and_answers_it`.
 - A CLAIM IS ROWS THAT ARE NEVER CHANGED AND MEET AS A SET (the brief's REWRITE row; restored in the fourth run,
   which takes back the third run's one row for each agent). A claim and a release are each ONE NEW ROW, written
   at the act's place and expecting no row at its key: the turn's stored id, `/claim/`, the agent's stored id, the
@@ -185,10 +202,11 @@ before G50.
 - The money of `room.offer.post` (ROOM-I8) is NOT declared: the payer and Line's hold wait for the plan's subject
   controls and need ROOM-N2. A card carries NO share: a share above 0 is refused (`room.over_bound`, the text names
   the need), and none is stored or shown (`OfferStored` and `CardSeen` have no such field).
-- A card's source: a thread's card is written from the trunk turn of the thread it names (the source's key begins
-  with the thread's id), a turn of `talk` must say the card's room, else `room.not_in_thread`. A row that is no
-  turn of `talk` says no room: until G50 the room of a card whose source is such a row is the caller's word (one
-  marked place, `body/offer.rs`, `source_is_the_threads`). A room-wide card's source waits for the room's own row.
+- A card's source: a thread's card is written from the trunk turn of the thread it names (the source's key ends in the
+  thread's id), a turn of `talk` must say the card's room, else `room.not_in_thread`
+  (`a_threads_card_is_refused_on_another_rooms_turn_and_on_a_turn_in_a_thread`). A row that is no turn of `talk` says no room:
+  the room of a card whose source is such a row is the caller's word (`body/offer.rs`, `source_is_the_threads`). A
+  room-wide card's source waits for the room's own row.
 - After a yes: Scope's add of the agent (the answerer's own call; ROSTER) and the wake of the agent with the card
   as its cause (`dispatch.wake` takes a row of Memory as a cause, and a card is a plain row).
 - `room.who`: `host` and `taking_part` are `None` (ROSTER); the caller names the turns it asks about (no read of
@@ -248,9 +266,11 @@ before G50.
 - `Who` gained `cards_refused: Option<Name>` AT ITS END (third run): `Some(room.over_bound)` when the vault holds
   more cards than one read takes; `cards` is then empty. The pack's own Grant asks for `tasks.list` (third run).
 - `room.who`, the card's five verbs, the kinds, the five keys and every form: `src/forms.rs` and `src/lib.rs`.
-- It leans on: `talk` (the kind `talk.turn` and its form `Turn`; `TurnPlacing`, which both posts begin with; the verbs
-  `talk.turn.post`, `talk.stream.begin`) and `agent-dispatch` (`dispatch.wake`, `WakeArgs`), whose forms are the types of
-  the crates `forms-talk` and `forms-dispatch`; and on `tasks` (`tasks.list`, `ListArgs` with its cursor `after`; of
+- It leans on: `talk` (the turns it writes, rows of the core's kind `memory.turn`: the core's `TurnBody` and in it `talk`'s
+  `TurnKept`; the kind `talk.turn`, which it still hears; `TurnPlacing`, which both posts begin with; the verbs
+  `talk.turn.post`, `talk.stream.begin`) and
+  `agent-dispatch` (`dispatch.wake`, `WakeArgs`), whose forms are the types of the crates `forms-talk` and
+  `forms-dispatch`; and on `tasks` (`tasks.list`, `ListArgs` with its cursor `after`; of
   `TasksSeen` the length of its list and, where it is empty, `next`), whose two forms the crate `forms-tasks` does not
   hold yet: they are spelt again in `src/forms.rs`, marked `NAMES[tasks]`, and the bytes of `ListArgs` and of an empty
   `TasksSeen` are compared with `tasks`' own forms in the tests.

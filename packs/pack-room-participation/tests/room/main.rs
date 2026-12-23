@@ -1,11 +1,13 @@
 //! The room pack in a real, rooted vault through the base host: what of its gate (the brief, section 6) holds
-//! before the core's scoped roster read and `talk`'s real turns exist. Every row is written through a verb; nothing
-//! is given or lifted by hand. Where a turn of `talk` will stand (the row a claim or a card is written from), a
-//! note of the test client stands: a record of Memory's, as a turn is. Such a row names nobody, so an agent claims
-//! it on the door's second ground: it holds an open task made from that turn, a real task of the pack `tasks`.
+//! before the core's scoped roster read exists. Every row is written through a verb; nothing is given or lifted by
+//! hand. In `talk` the turns are the real ones, which the pack `talk` writes. In `cards` and `line` a note of the test
+//! client stands for the row a claim or a card is written from: a record of Memory's and no turn. Such a row names
+//! nobody, so an agent claims it on the door's second ground: it holds an open task made from that row, a real task
+//! of the pack `tasks`.
 
 mod cards;
 mod line;
+mod talk;
 
 use core_gate::CallAnswer;
 use core_gate::types::{Receipt, ReceiptEnd};
@@ -43,8 +45,8 @@ pub fn room() -> Id {
     Id::of(TEST, &[b"a room"])
 }
 
-/// A rooted vault with the test client (for the rows that stand where turns will) and this pack, each installed
-/// by the core's verb and one tick.
+/// A rooted vault with the test client (for the notes that stand for turns) and this pack, each installed by the
+/// core's verb and one tick.
 pub fn vault() -> Vault {
     let mut vault = Vault::open(Build::default().with_pack(proofs_test_client::declaration(), proofs_test_client::body()).with_pack(pack_tasks::declaration(), pack_tasks::body()).with_pack(declaration(), body()));
     vault.install(&proofs_test_client::declaration());
@@ -53,9 +55,9 @@ pub fn vault() -> Vault {
     vault
 }
 
-/// The id a turn's key begins with: the origin of a task made from that turn.
+/// The id a note's key is: the origin of a task made from that note.
 pub fn id_of(turn: &RowKey) -> Id {
-    Id::from_stored(&turn.key[..33]).expect("a turn's key begins with its id")
+    Id::from_stored(&turn.key[..33]).expect("a note's key is its id")
 }
 
 /// The Owner makes a task from `turn` and assigns it to `holder`: the holder's ground to claim that turn.
@@ -65,7 +67,7 @@ pub fn task_from(vault: &mut Vault, turn: &RowKey, holder: &LetIn) -> Id {
     made.task
 }
 
-/// A row that stands where a turn of `talk` will: a note written by the Owner at `place`.
+/// A row that stands for a turn: a note written by the Owner at `place`.
 pub fn turn_at(vault: &mut Vault, text: &str, place: Place) -> RowKey {
     let put: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: text.to_string() }, place);
     record_key(RecordId(put.note))

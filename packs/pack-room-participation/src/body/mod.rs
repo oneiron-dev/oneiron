@@ -5,16 +5,19 @@
 //!   `retry_claim.rs`: rows that are never changed and meet as a set).
 //! - [`offer`]: the offer card's five verbs and its age (REWRITE of the old `rooms/offers.rs`, `offer_settle.rs`,
 //!   `offer_activity.rs`, `offer_reopen.rs`).
-//! - [`hear`]: the entry that hears `talk.turn` and asks the wakes, and the hook before `talk`'s two post verbs
+//! - [`hear`]: the entry that hears each new turn and asks the wakes, and the hook before `talk`'s two post verbs
 //!   (REWRITE of the old `rooms/witness.rs`).
 //! - [`who`]: `room.who` (REWRITE of the old `context_board/room_verbs/projection.rs`).
+//! - [`turn`]: the one reading of a turn as `talk` writes it, for the four above.
 
 pub(crate) mod claim;
 mod hear;
 mod offer;
+mod turn;
 pub(crate) mod who;
 
 pub use offer::{card_id, card_key};
+pub use turn::{StampedTurn, stamped_turn};
 
 use crate::declaration::declaration;
 use crate::posture::{Posture, PostureBar, PostureMode};
@@ -148,9 +151,11 @@ pub(crate) fn unreadable(what: &str) -> Refusal {
     Refusal::new(words::INPUT_UNREADABLE, what)
 }
 
-/// The id a row's key begins with (a turn's row is keyed by the turn's id); `None` for a key that begins with none.
+/// The id a row's key ends in: the row's own, after the ids it hangs on (a turn's key is its conversation's id and then
+/// the turn's; a record's key is its id alone). `None` for a key that ends in none.
 pub(crate) fn id_of_key(key: &RowKey) -> Option<Id> {
-    key.key.get(..33).and_then(Id::from_stored)
+    let own = key.key.len().checked_sub(33)?;
+    Id::from_stored(&key.key[own..])
 }
 
 /// Whether this act's view still shows the row of `agent` (a person or an agent is one row of Memory's entity table):

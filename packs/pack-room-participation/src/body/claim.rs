@@ -3,16 +3,20 @@
 //! row for each claim and release, and rows written on two machines meet as a set with nothing written at the
 //! meeting. Each row is written FROM the turn it is about: the turn's readers read it and the turn's erase takes it.
 
+use super::turn::stamped_turn;
 use super::{RoomBody, acts_for, encode, id_of_key, over_bound, unreadable, within_ceiling, write_context};
 use crate::claim_line::{ClaimMove, Line, LineRow, ReleaseMove, addressed_admits, claim_move, holds_a_task_on_some_page, read_line, release_move, slot_scope};
-use crate::forms::{ClaimArgs, ClaimStored, Claimed, OnceFor, OnceScope, ReleaseArgs, Released, TASK_PAGES_CEILING, TASKS_ROLE_TASK, TasksListArgs, Turn, task_page};
+use crate::forms::{
+    ClaimArgs, ClaimStored, Claimed, OnceFor, OnceScope, ReleaseArgs, Released, TASK_PAGES_CEILING,
+    TASKS_ROLE_TASK, TasksListArgs, task_page,
+};
 use crate::posture::PostureMode;
 use crate::{keys, kinds, leans_on, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::WriterClass;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
 use std::collections::BTreeSet;
 
@@ -54,19 +58,13 @@ pub(crate) fn line_rows(view: &dyn View, place: Option<&Place>, turn: &Id) -> Re
 /// The line the stored rows settle to.
 pub(crate) fn line_of(rows: &[ClaimStored]) -> Result<Line<Id>, Refusal> {
     let rows: Vec<LineRow<Id>> = rows.iter().map(as_line_row).collect();
-    // NEED[G50]: who answered the slot is read from `talk`'s turns that carry `once_for` of this turn; until its
-    // real turns exist no answer seals a claim.
+    // NEED[G50]: who answered the slot is read from `talk`'s turns that carry `once_for` of this turn; nothing reads
+    // them for it yet, so no answer seals a claim.
     read_line(&rows, &BTreeSet::new()).map_err(|_| over_bound("the line of that turn holds more claims than one settling takes"))
 }
 
 fn as_line_row(stored: &ClaimStored) -> LineRow<Id> {
     LineRow { agent: stored.agent, generation: stored.generation, frees: stored.frees }
-}
-
-/// The turn a claim is taken on, where its row is one of `talk.turn`. A row that is no turn of `talk` names nobody,
-/// so its one slot is the turn's (one answer of anybody).
-fn turn_of(turn_row: &Row) -> Option<Turn> {
-    (turn_row.kind == leans_on::TALK_TURN).then(|| turn_row.read_in_form::<Turn>().ok()).flatten()
 }
 
 /// Whether the agent HOLDS an open task made from `origin` (the turn's thread; the turn itself where it opens
@@ -108,8 +106,10 @@ fn not_in_thread() -> Refusal {
 pub(crate) fn claim(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ClaimArgs) -> Result<Answer, Refusal> {
     let agent = acts_for(cx, args.agent)?;
     let turn_row = view.get(&args.turn).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(not_in_thread)?;
-    let turn = id_of_key(&args.turn).ok_or_else(|| unreadable("the key of the turn begins with no id"))?;
-    let stands = turn_of(&turn_row);
+    let turn = id_of_key(&args.turn)
+        .ok_or_else(|| unreadable("the key of the turn ends in no id"))?;
+    // A row that is no turn of `talk` names nobody, so its one slot is the turn's (one answer of anybody).
+    let stands = stamped_turn(&args.turn, &turn_row);
     let addressed = stands.as_ref().map_or(&[][..], |turn| turn.addressed_to.as_slice());
     // The class of the act's proved actor, as the Gate read it from the vault's own row of that person: a caller
     // whose class is not proved is no person. A task's origin is the thread the turn stands in, or the turn itself;
@@ -153,7 +153,8 @@ pub(crate) fn claim(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dy
 /// `room.release`: silence is a valid end. It frees the line and leaves the slot open.
 pub(crate) fn release(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ReleaseArgs) -> Result<Answer, Refusal> {
     let agent = acts_for(cx, args.agent)?;
-    let turn = id_of_key(&args.turn).ok_or_else(|| unreadable("the key of the turn begins with no id"))?;
+    let turn = id_of_key(&args.turn)
+        .ok_or_else(|| unreadable("the key of the turn ends in no id"))?;
     let stored_rows = line_rows(view, Some(&cx.place), &turn).map_err(naming_the_key)?;
     let rows: Vec<LineRow<Id>> = stored_rows.iter().map(as_line_row).collect();
     let released = Answer { output: encode(&Released { turn, generation: args.generation }), ends_in: Some(receipts::RELEASED), ..Answer::default() };
