@@ -88,6 +88,15 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         if !kind.document_layout_fits() {
             return Err(Refusal::new(words::DOCUMENT_LAYOUT_UNFIT, format!("the pack {pack} declares the kind {} with the layout {:?}, which does not fit its shape {:?}", kind.name, kind.document_layout, kind.shape)));
         }
+        if !kind.written_apart_fits() {
+            return Err(Refusal::new(
+                words::WRITTEN_APART_UNFIT,
+                format!(
+                    "the pack {pack} declares the kind {} with written_apart {:?},                      which fits only a travelling Table, Entity or Claim (shape {:?}, travel {:?})",
+                    kind.name, kind.written_apart, kind.shape, kind.travel
+                ),
+            ));
+        }
         // Need G50: a keeper port admits one pack as the writer of a kind of the core's; no pack sets one.
         if *pack != CORE && kind.keeper_port.is_some() {
             return Err(Refusal::new(words::KEEPER_PORT_CORE_ONLY, format!("the pack {pack} declares the kind {} with a keeper port: only the core's own kinds name one", kind.name)));
@@ -589,5 +598,62 @@ impl<'a> Seen<'a> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod written_apart_tests {
+    use super::validate;
+    use crate::words;
+    use core_base::register::Name;
+    use core_pack_api::{Declaration, Version};
+    use core_rows::store::{KindDecl, Shape};
+
+    fn with(kind: KindDecl) -> Declaration {
+        let mut d = Declaration::new(Name::new("notes"), Version::new(1, 0, 0));
+        d.kinds = vec![kind];
+        d
+    }
+
+    #[test]
+    fn refuses_both_stand_on_record_or_non_travelling_kind() {
+        let rec = KindDecl::new(
+            Name::new("notes.rec"),
+            Name::new("notes.rec"),
+            Shape::Record,
+        )
+        .both_stand();
+        assert_eq!(validate(&with(rec)).unwrap_err().word, words::WRITTEN_APART_UNFIT);
+
+        let local = KindDecl::new(
+            Name::new("notes.local"),
+            Name::new("notes.local"),
+            Shape::Table,
+        )
+        .stays_on_one_machine("only here")
+        .both_stand();
+        assert_eq!(validate(&with(local)).unwrap_err().word, words::WRITTEN_APART_UNFIT);
+
+        let ok_table = KindDecl::new(
+            Name::new("notes.tbl"),
+            Name::new("notes.tbl"),
+            Shape::Table,
+        )
+        .both_stand();
+        assert!(validate(&with(ok_table)).is_ok());
+        let ok_entity = KindDecl::new(
+            Name::new("notes.ent"),
+            core_rows::memory::TABLE_ENTITY,
+            Shape::Entity { document: None },
+        )
+        .both_stand();
+        assert!(validate(&with(ok_entity)).is_ok());
+        let ok_claim = KindDecl::new(
+            Name::new("notes.clm"),
+            core_rows::memory::TABLE_CLAIM,
+            Shape::Claim,
+        )
+        .both_stand();
+        assert!(validate(&with(ok_claim)).is_ok());
     }
 }

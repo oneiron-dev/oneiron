@@ -562,11 +562,17 @@ impl Gate {
 /// proved actor, and its reader is judged on the state as the call left it: today's, also for a repeat.
 fn as_its_caller_sees(gate: &Gate, answer: CallAnswer, times: Times) -> CallAnswer {
     let seen = |receipt: Receipt| {
+        let versions_beside = receipt.versions_beside.clone();
         let read = gate.read_state(times);
         let shown = judge::reader_at(&read, &receipt.actor, &receipt.place)
-            .and_then(|reader| commit::receipt_as_seen(&read.snapshot, &receipt.id, &reader));
+            .and_then(|reader| commit::receipt_as_seen(&read.snapshot, &receipt.id, &reader))
+            .map(|r| Receipt {
+                versions_beside: versions_beside.clone(),
+                ..r
+            });
         shown.unwrap_or(Receipt {
             changed: Vec::new(),
+            versions_beside,
             ..receipt
         })
     };
@@ -2061,6 +2067,16 @@ pub(crate) fn judge_flight(
     if !judged.verb.is_write() {
         return Ok(judged);
     }
+    if judged.verb.name == crate::core_body::part_b::replica_versions::SETTLE_VERSIONS
+        && active_cut
+            .as_ref()
+            .is_none_or(|active| !run_proposal::is_forced_proposal(active, f, &judged))
+    {
+        judged.wait = Waits::Go(GoBasis::NeverAsk {
+            bypassed_by: Vec::new(),
+        });
+        return Ok(judged);
+    }
     judged.wait = if matches!(f.origin, Origin::Outcome { .. } | Origin::Work { .. })
         || heard::is_hearing(&read.tables, &f.origin)
     {
@@ -3522,6 +3538,219 @@ fn open_held_step(
     })
 }
 
+fn versions_beside_step(read: &ReadState, judged: &Judged, f: &Flight) -> Result<BodyOut, Refusal> {
+    let frame = core_pack_api::read_input(&judged.verb, &judged.input.place, &f.input)?;
+    let args: crate::core_body::part_b::replica_versions::VersionsBesideArgs =
+        postcard::from_bytes(&frame.args).map_err(|_| {
+            Refusal::new(
+                crate::core_body::part_a::words::INPUT_UNREADABLE,
+                "the arguments of replica.versions_beside do not decode",
+            )
+        })?;
+    let active_cut = run_cut::cut_for(read, f)?;
+    let sight_view = active_cut
+        .as_ref()
+        .map(|active| run_cut::apply_sight(judged.view(read), Some(active)));
+    let all_readers: Vec<crate::view::Reader> = judged
+        .readers
+        .iter()
+        .chain(&judged.audience.readers)
+        .cloned()
+        .collect();
+    let seen = crate::core_body::part_b::replica_versions::read_versions_beside(
+        &read.snapshot,
+        &read.tables,
+        &all_readers,
+        judged.input.place,
+        &args,
+        |key, row| {
+            sight_view
+                .as_ref()
+                .is_none_or(|s| s.run_sight_admits_row(key, row))
+        },
+    );
+    let output = postcard::to_allocvec(&seen).expect("VersionsBesideSeen encodes");
+    Ok(BodyOut {
+        output,
+        exact_grants: None,
+        batch: Batch::new(),
+        acts: Vec::new(),
+        outside: Vec::new(),
+        bound: Batch::new(),
+        gate_ops: Vec::new(),
+        shown: Vec::new(),
+        sources: core_scope::reader::Sources::Proved(Vec::new()),
+        served: Vec::new(),
+        read_inside: Vec::new(),
+        asked: Vec::new(),
+        after: hands::After::Nothing,
+        staged: Default::default(),
+        read_bytes: false,
+        arms: Vec::new(),
+        work: Vec::new(),
+        work_about: Vec::new(),
+        next: Default::default(),
+        made: Default::default(),
+        ends_in: None,
+        named: Default::default(),
+        paid: Default::default(),
+        floor: None,
+        owner_access: None,
+        run_facts: Vec::new(),
+        searched: false,
+        partial: false,
+    })
+}
+
+fn settle_versions_step(
+    gate: &Gate,
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    times: Times,
+) -> Result<BodyOut, Refusal> {
+    let frame = core_pack_api::read_input(&judged.verb, &judged.input.place, &f.input)?;
+    let args: crate::core_body::part_b::replica_versions::SettleVersionsArgs =
+        postcard::from_bytes(&frame.args).map_err(|_| {
+            Refusal::new(
+                crate::core_body::part_a::words::INPUT_UNREADABLE,
+                "the arguments of replica.settle_versions do not decode",
+            )
+        })?;
+    if run_cut::spawn::is_blind_submitted(f.call) {
+        return Err(Refusal::new(
+            core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT,
+            "a bound seat fill writes no rows",
+        ));
+    }
+    let active_cut = run_cut::cut_for(read, f)?;
+    if let Some(active) = &active_cut
+        && active.is_dispatch_seat_fill(f)
+    {
+        return Err(Refusal::new(
+            core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT,
+            "a bound seat fill writes no rows",
+        ));
+    }
+    let sight_view = active_cut
+        .as_ref()
+        .map(|active| run_cut::apply_sight(judged.view(read), Some(active)));
+    let next_basis = commit::basis_of_next(gate, &f.call, ReceiptEnd::Applied);
+    let all_readers: Vec<crate::view::Reader> = judged
+        .readers
+        .iter()
+        .chain(&judged.audience.readers)
+        .cloned()
+        .collect();
+    let plan = commit::plan_settle_versions(
+        &read.snapshot,
+        &read.tables,
+        read.machine,
+        next_basis,
+        times.recording,
+        &all_readers,
+        Some(judged.power.place),
+        &args,
+        |key, row| {
+            sight_view
+                .as_ref()
+                .is_none_or(|s| s.run_sight_admits_row(key, row))
+        },
+    )?;
+    if active_cut.is_some() {
+        let mut probe = Batch::new();
+        for op in &plan.gate_ops {
+            if let core_rows::store::Op::Put { key, row } = op {
+                probe = probe.put(core_rows::store::Draft::new(
+                    key.clone(),
+                    row.kind.clone(),
+                    row.place,
+                    Vec::new(),
+                ));
+            }
+        }
+        probe = probe.and(plan.bound.clone());
+        run_cut::check_body_writes(read, f, &probe)?;
+    }
+    let output = plan.output();
+    Ok(BodyOut {
+        output,
+        exact_grants: None,
+        batch: Batch::new(),
+        acts: Vec::new(),
+        outside: Vec::new(),
+        bound: plan.bound,
+        gate_ops: plan.gate_ops,
+        shown: Vec::new(),
+        sources: core_scope::reader::Sources::Proved(Vec::new()),
+        served: Vec::new(),
+        read_inside: Vec::new(),
+        asked: Vec::new(),
+        after: hands::After::Nothing,
+        staged: Default::default(),
+        read_bytes: false,
+        arms: Vec::new(),
+        work: Vec::new(),
+        work_about: Vec::new(),
+        next: Default::default(),
+        made: Default::default(),
+        ends_in: None,
+        named: Default::default(),
+        paid: Default::default(),
+        floor: None,
+        owner_access: None,
+        run_facts: Vec::new(),
+        searched: false,
+        partial: false,
+    })
+}
+
+/// Keys among `served_keys` that currently have at least one version beside visible to `readers`.
+/// Costs ONE probe of an empty table when nothing stands beside in the vault.
+fn versions_beside_for_served(
+    snapshot: &core_store::Snapshot,
+    tables: &core_pack::Tables,
+    readers: &[crate::view::Reader],
+    judged: &Judged,
+    served_keys: &[RowKey],
+) -> Vec<RowKey> {
+    if served_keys.is_empty()
+        || snapshot
+            .scan_range(&core_replica::TABLE_VERSION_BESIDE, &[], None, 1)
+            .is_empty()
+    {
+        return Vec::new();
+    }
+    let unique: BTreeSet<&RowKey> = served_keys.iter().collect();
+    let mut marked = Vec::new();
+    for key in unique {
+        if core_replica::versions_beside::is_versions_beside_table(&key.table) {
+            continue;
+        }
+        let beside = core_replica::versions_beside::read_beside(snapshot, key);
+        if beside.iter().any(|(vb_key, _, vrow)| {
+            let pack_undeclared = tables.kinds.owner_of(&vrow.kind) == Some(&judged.owner)
+                && tables
+                    .kinds
+                    .get(&vrow.kind)
+                    .is_some_and(|k| k.readers.is_undeclared());
+            let judged_place = pack_undeclared.then_some(judged.input.place);
+            crate::view::version_readable_by(
+                snapshot,
+                tables,
+                readers,
+                key,
+                vb_key,
+                vrow,
+                judged_place,
+            )
+        }) {
+            marked.push(key.clone());
+        }
+    }
+    marked
+}
+
 /// The body, with no lock held: the view is a snapshot of its own; the Gate holds `&mut` only so
 /// that a pack's body can enter `call` again through its `CoreCalls`.
 fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Result<Ran, Refusal> {
@@ -3583,6 +3812,14 @@ fn run_body_with_input(
             }
             if *verb == crate::core_body::part_a::memory::OPEN_HELD {
                 return Ok(Ran::Answered(open_held_step(
+                    gate, &read, judged, f, times,
+                )?));
+            }
+            if *verb == crate::core_body::part_b::replica_versions::VERSIONS_BESIDE {
+                return Ok(Ran::Answered(versions_beside_step(&read, judged, f)?));
+            }
+            if *verb == crate::core_body::part_b::replica_versions::SETTLE_VERSIONS {
+                return Ok(Ran::Answered(settle_versions_step(
                     gate, &read, judged, f, times,
                 )?));
             }
@@ -5336,6 +5573,12 @@ fn write(
                 .map(|r| (k.clone(), r.version(), r.place))
         })
         .collect();
+    let served_keys_for_versions: Vec<RowKey> = out
+        .served
+        .iter()
+        .map(|s| s.key.clone())
+        .chain(out.read_inside.iter().cloned())
+        .collect();
     let measure_ctx = commit::run_measure::CallContext {
         request_digest: f.request,
         output_digest: Some(commit::run_measure::output_digest(&output)),
@@ -5380,9 +5623,25 @@ fn write(
         measure_ctx,
     );
     match committed {
-        Ok(done) => {
+        Ok(mut done) => {
             after_commit(gate, &done, times);
             session_evidence::on_commit(gate, &f.call);
+            if !served_keys_for_versions.is_empty() {
+                let post_snap = gate.store.snapshot();
+                let all_readers: Vec<crate::view::Reader> = judged
+                    .readers
+                    .iter()
+                    .chain(&judged.audience.readers)
+                    .cloned()
+                    .collect();
+                done.receipt.versions_beside = versions_beside_for_served(
+                    &post_snap,
+                    &gate.tables,
+                    &all_readers,
+                    judged,
+                    &served_keys_for_versions,
+                );
+            }
             // SE-7, SE-1: a ticket is spent only now, against the proof of this commit.
             match hands::after_commit(gate, after, output, times) {
                 Ok(output) => {

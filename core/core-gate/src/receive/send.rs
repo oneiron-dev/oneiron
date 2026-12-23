@@ -222,15 +222,21 @@ fn proved_catalogue_unit(gate: &Gate, snapshot: &Snapshot, unit: Unit) -> Option
 }
 
 fn filtered_counted(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Option<&RowKey>) -> (Vec<Unit>, usize) {
-    let asked = |u: &Unit| only.is_none_or(|key| matches!(u, Unit::Row(c) if c.key == *key));
+    let asked = |u: &Unit| {
+        only.is_none_or(|key| {
+            matches!(u, Unit::Row(c) if c.key == *key)
+                || matches!(u, Unit::DeleteMark(m) if m.key == *key && !m.with.is_empty())
+        })
+    };
     let rooted = gate.folded.rooted;
     let mut uses = BTreeMap::new();
+    let mut beside_uses = BTreeMap::new();
     let mut left_out = 0;
     let mut sent = |u: &Unit| {
         if !(asked(u) && !(rooted && is_view_of_the_fold(u)) && !carries_a_roster_row(u)) {
             return false;
         }
-        let read = uses_read(gate, snapshot, u, &mut uses);
+        let read = uses_read(gate, snapshot, u, &mut uses, &mut beside_uses);
         left_out += usize::from(!read);
         read
     };
@@ -239,19 +245,52 @@ fn filtered_counted(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Op
         .filter_map(|u| proved_catalogue_unit(gate, snapshot, u))
         .filter(|u| sent(u))
         .collect();
-    (core_replica::name_uses(units, &uses), left_out)
+    (core_replica::name_all_uses(units, &uses, &beside_uses), left_out)
 }
 
-/// Reads what the row of a row unit uses here into `uses`, each with its length. False when the length of one
-/// cannot be read: the row would arrive naming fewer bytes than it uses, and end them on the next machine.
-fn uses_read(gate: &Gate, snapshot: &Snapshot, unit: &Unit, uses: &mut BTreeMap<RowKey, Vec<CarriedUse>>) -> bool {
-    let Unit::Row(c) = unit else { return true };
-    let used = snapshot.blobs_of_row(&c.key);
-    if used.is_empty() {
-        return true;
+/// Reads what a unit's main row and any `replica.version_beside` companions use here, each with its
+/// length. False when the length of one cannot be read: the unit would arrive naming fewer bytes
+/// than it uses, and end them on the next machine.
+fn uses_read(
+    gate: &Gate,
+    snapshot: &Snapshot,
+    unit: &Unit,
+    uses: &mut BTreeMap<RowKey, Vec<CarriedUse>>,
+    beside_uses: &mut BTreeMap<RowKey, Vec<(RowKey, Vec<CarriedUse>)>>,
+) -> bool {
+    let read_one = |k: &RowKey| -> Option<Vec<CarriedUse>> {
+        let used = snapshot.blobs_of_row(k);
+        if used.is_empty() {
+            return Some(Vec::new());
+        }
+        used.into_iter()
+            .map(|hash| gate.store.blob_len(&hash).ok().flatten().map(|len| CarriedUse { hash, len }))
+            .collect()
+    };
+    let (unit_key, with) = match unit {
+        Unit::Row(c) => {
+            let Some(main_uses) = read_one(&c.key) else { return false };
+            if !main_uses.is_empty() {
+                uses.insert(c.key.clone(), main_uses);
+            }
+            (&c.key, c.with.as_slice())
+        }
+        Unit::DeleteMark(m) if !m.with.is_empty() => (&m.key, m.with.as_slice()),
+        _ => return true,
+    };
+    let mut per_beside: Vec<(RowKey, Vec<CarriedUse>)> = Vec::new();
+    for (k, _) in with {
+        if k.table == core_replica::TABLE_VERSION_BESIDE {
+            let Some(bu) = read_one(k) else { return false };
+            if !bu.is_empty() {
+                per_beside.push((k.clone(), bu));
+            }
+        }
     }
-    let lens: Option<Vec<CarriedUse>> = used.into_iter().map(|hash| gate.store.blob_len(&hash).ok().flatten().map(|len| CarriedUse { hash, len })).collect();
-    lens.map(|lens| uses.insert(c.key.clone(), lens)).is_some()
+    if !per_beside.is_empty() {
+        beside_uses.insert(unit_key.clone(), per_beside);
+    }
+    true
 }
 
 /// This machine's answer to one ask of `peer` for a piece of the large bytes of a row: the ask is judged, every

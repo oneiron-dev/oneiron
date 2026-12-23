@@ -112,6 +112,24 @@ impl ReaderRule {
     }
 }
 
+/// How two changes made apart to one row of a kind resolve when two machines meet.
+/// Left out of the stored form when set to [`WrittenApart::LaterStands`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum WrittenApart {
+    /// Today's rule: the later stamp stands.
+    #[default]
+    LaterStands,
+    /// Every version nobody has seen and replaced stands beside the later one until settled.
+    BothStand,
+}
+
+impl WrittenApart {
+    /// True when no apart-writing rule is declared: the field is then left out of the stored form.
+    pub fn is_default(&self) -> bool {
+        *self == WrittenApart::LaterStands
+    }
+}
+
 /// The term a row is born with beside the act's served floor (decision D5). One value today.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BirthTerm {
@@ -237,6 +255,11 @@ pub struct KindDecl {
     /// the stored form when absent, so a declaration written before the field keeps its bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keeper_port: Option<KeeperPort>,
+    /// How two changes made apart to one row of this kind resolve when two machines meet.
+    /// Left out of the stored form when set to the default (`LaterStands`), so declarations
+    /// written before the field keep their bytes.
+    #[serde(default, skip_serializing_if = "WrittenApart::is_default")]
+    pub written_apart: WrittenApart,
 }
 
 /// Need G50: the port whose ONE filler writes a kind of the core's, and the one operation it may do there
@@ -271,6 +294,7 @@ impl KindDecl {
             document_layout: None,
             frozen_versions: false,
             keeper_port: None,
+            written_apart: WrittenApart::LaterStands,
         }
     }
     /// This kind with its documents declared of `layout` (need G48).
@@ -338,5 +362,68 @@ impl KindDecl {
     }
     pub fn travels(&self) -> bool {
         matches!(self.travel, Travel::Travels)
+    }
+    /// This kind declared so that two changes made apart both stand until settled.
+    pub fn both_stand(mut self) -> KindDecl {
+        self.written_apart = WrittenApart::BothStand;
+        self
+    }
+    /// True when the kind's `written_apart` rule fits its shape and travel: `BothStand` fits a
+    /// Table, an Entity or a Claim that travels; a Record is already never changed.
+    pub fn written_apart_fits(&self) -> bool {
+        match self.written_apart {
+            WrittenApart::LaterStands => true,
+            WrittenApart::BothStand => {
+                self.travels()
+                    && matches!(self.shape, Shape::Table | Shape::Entity { .. } | Shape::Claim)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod written_apart_tests {
+    use super::*;
+    use crate::form::{decode, encode};
+
+    #[test]
+    fn written_apart_fits_travelling_table_entity_and_claim_only() {
+        let name = Name::new("test.item");
+        let table = KindDecl::new(name.clone(), name.clone(), Shape::Table);
+        let entity = KindDecl::new(name.clone(), name.clone(), Shape::Entity { document: None });
+        let doc_entity = KindDecl::new(
+            name.clone(),
+            name.clone(),
+            Shape::Entity { document: Some(DocumentForm::Text) },
+        );
+        let claim = KindDecl::new(name.clone(), name.clone(), Shape::Claim);
+        let record = KindDecl::new(name.clone(), name.clone(), Shape::Record);
+
+        assert!(table.clone().both_stand().written_apart_fits());
+        assert!(entity.clone().both_stand().written_apart_fits());
+        assert!(doc_entity.clone().both_stand().written_apart_fits());
+        assert!(claim.clone().both_stand().written_apart_fits());
+        assert!(!record.clone().both_stand().written_apart_fits(), "a Record is never changed");
+        assert!(
+            !table.clone().stays_on_one_machine("local").both_stand().written_apart_fits(),
+            "non-travelling Table"
+        );
+        assert!(
+            !entity.clone().stays_on_one_machine("local").both_stand().written_apart_fits(),
+            "non-travelling Entity"
+        );
+        assert!(
+            !claim.clone().stays_on_one_machine("local").both_stand().written_apart_fits(),
+            "non-travelling Claim"
+        );
+
+        let default_bytes = encode(&table).unwrap();
+        let both_bytes = encode(&table.clone().both_stand()).unwrap();
+        assert_ne!(default_bytes, both_bytes);
+        assert_eq!(
+            decode::<KindDecl>(&default_bytes).unwrap().written_apart,
+            WrittenApart::LaterStands
+        );
+        assert_eq!(decode::<KindDecl>(&both_bytes).unwrap().written_apart, WrittenApart::BothStand);
     }
 }

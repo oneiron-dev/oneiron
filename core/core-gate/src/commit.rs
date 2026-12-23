@@ -64,6 +64,7 @@ mod open_held;
 mod open_held_tests;
 mod read_wait;
 mod receipt;
+mod settle_versions;
 opened! {
 pub mod run_measure;
 }
@@ -89,6 +90,7 @@ pub use run_measure::measure_for_receipt;
 #[cfg(not(feature = "opened_for_its_tests"))]
 #[allow(unused_imports)]
 pub(crate) use run_measure::measure_for_receipt;
+pub(crate) use settle_versions::plan_settle_versions;
 
 /// A body's batch names no row's readers: the Gate alone sets them (the served floor, run 1; from run 2 the commit sets
 /// them for every put). Refused by its own word, naming the key, for a pack's body and a core body alike. The core's own
@@ -651,6 +653,20 @@ fn land_with_outcomes(
     // The one copy of a fork's change goes with the prompt, a version, the caller or the agent it was made from.
     let erased_changes = crate::call::run_cut::spawn::forks::erased_with(&before, &erased);
     batch = batch.and(erased_changes);
+    // An erase takes every concurrent version beside and version vector of each erased row (and any version beside derived from one).
+    if !erased.is_empty() {
+        let already_deleted: std::collections::BTreeSet<RowKey> = batch
+            .wants
+            .iter()
+            .filter_map(|w| match w {
+                Want::Delete(k) => Some(k.clone()),
+                _ => None,
+            })
+            .collect();
+        let erased_versions =
+            core_replica::versions_beside::erased_with(&before, &erased, &already_deleted);
+        batch = batch.and(erased_versions);
+    }
     // Need G80: the values at a row of a keyed kind leave in the commit by which the row leaves.
     let leaving = hook::values_leaving(&before, &gate.tables, &batch, &plan.arrived);
     batch = batch.and(leaving);
@@ -707,7 +723,9 @@ fn land_with_outcomes(
     // `core_replica::stamp_from`), so a row written again after its delete is not taken away on any machine.
     let mut stamp_when =
         core_replica::stamp_from(&before, &gate.tables.kinds, &batch, times.recording);
-    if plan.header.verb == crate::core_body::part_a::memory::OPEN_HELD {
+    if plan.header.verb == crate::core_body::part_a::memory::OPEN_HELD
+        || plan.header.verb == crate::core_body::part_b::replica_versions::SETTLE_VERSIONS
+    {
         for op in &ops {
             if let Op::Put { row, .. } = op {
                 stamp_when = stamp_when.max(row.stamp.when);
@@ -735,6 +753,16 @@ fn land_with_outcomes(
         when: stamp_when,
         ..stamp
     };
+    // Local `BothStand` version-vector upkeep beside `stamp_from`, so an act, a tick and an arrival stay alike.
+    let local_versions = core_replica::versions_beside::for_local_commit(
+        &before,
+        &gate.tables.kinds,
+        &batch,
+        &ops,
+        plan.end == ReceiptEnd::Received,
+        &stamp,
+    );
+    batch = batch.and(local_versions);
     // The moment and the basis of the numbers are the receipt's: by them another copy proves them. They lie before the
     // act's own rows, for from `stamped_start` on is what the act wrote: its measure is taken over that alone.
     let who = gate.machine;
@@ -786,6 +814,7 @@ fn land_with_outcomes(
         },
         cost: said.cost,
         partial: said.partial,
+        versions_beside: Vec::new(),
     };
     // A plain read leaves no receipt (DESIGN.md part 5; row plain-reads-leave-no-signed-receipt): when this commit
     // would hold the receipt alone, no row is stored, nothing is signed and no commit is made. A row beside the
@@ -1486,7 +1515,10 @@ fn commit_proves_text_witness(
         None
     };
 
-    if *verb == crate::core_body::part_a::memory::OPEN_HELD && end == ReceiptEnd::Applied {
+    if (*verb == crate::core_body::part_a::memory::OPEN_HELD
+        || *verb == crate::core_body::part_b::replica_versions::SETTLE_VERSIONS)
+        && end == ReceiptEnd::Applied
+    {
         let opened_in_commit = actually_changed.contains(row)
             || entity_id
                 .is_some_and(|id| actually_changed.iter().any(|k| is_entity_doc_change(k, id)))

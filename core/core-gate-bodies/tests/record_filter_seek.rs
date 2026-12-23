@@ -165,6 +165,7 @@ impl Bed {
             carried: None,
             cost: None,
             partial: false,
+            versions_beside: Vec::new(),
         };
         let head = Draft::in_form(
             RowKey::by_id(TABLE_RECEIPT, receipt.id.0),

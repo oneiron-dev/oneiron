@@ -165,6 +165,9 @@ pub mod words {
     /// Need G48: a kind declares a document layout that does not fit its shape (`KindDecl::document_layout_fits`):
     /// only an entity whose document is text declares one.
     pub const DOCUMENT_LAYOUT_UNFIT: Name = Name::new("pack.document_layout_unfit");
+    /// A kind declares `WrittenApart::BothStand` without fitting (`KindDecl::written_apart_fits`):
+    /// only a travelling Table, Entity or Claim declares it.
+    pub const WRITTEN_APART_UNFIT: Name = Name::new("pack.written_apart_unfit");
     /// A Setting key that takes a value at a row (`KeyDecl::rows_of`) is not declared `sync: install`, or is the
     /// core's own: a value at a row is kept on the machine it was set on and is never signed (need G80).
     pub const KEY_AT_ROW_UNFIT: Name = Name::new("pack.key_at_row_unfit");
@@ -222,8 +225,8 @@ pub mod words {
         ORGAN_NOT_STARTED, ORGAN_FRAME, FILE_NOT_DECLARED, FILE_BYTES_MISSING, FILE_BYTES_NOT_PINNED,
         TEXT_NOT_SHOWN, TEXT_UNREADABLE, TEXT_BASE_PINNED, TEXT_OWNER_ONLY,
         REQUEST_AMBIGUOUS, ROUTE_HALTED, FILLER_ENTRY, HEARING_ENTRY, WORK_ENTRY, LOGGED_READ, READER_RULE_UNFIT, KEY_AT_ROW_UNFIT,
-        BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT, KEEPER_PORT_FILLED_TWICE, KEEPER_PORT_CORE_ONLY,
-        CARRY_NOT_ADMITTED, ROOM_BINDING,
+        BLOCKING_HOOK_ASKS_NO_POWER, JOB_CALL, DOCUMENT_LAYOUT_UNFIT, WRITTEN_APART_UNFIT,
+        KEEPER_PORT_FILLED_TWICE, KEEPER_PORT_CORE_ONLY, CARRY_NOT_ADMITTED, ROOM_BINDING,
     ];
 }
 

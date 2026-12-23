@@ -30,6 +30,11 @@ pub const UNIT_FORMAT_USES_BYTES: u8 = 3;
 /// readers travels in formats 1 and 3, byte for byte what a build from before sent and reads; a build from before
 /// refuses this number by its word, so a held row never lands there as an open one.
 pub const UNIT_FORMAT_NAMES_READERS: u8 = 4;
+/// The format of a `BothStand` row unit or delete mark carrying `replica.versions_seen` /
+/// `replica.version_beside` (and any large-byte uses of those versions beside): every row is
+/// written with its readers (`RowWithReaders`). Older builds refuse this format number, so a
+/// `BothStand` row never lands there under `LaterStamp` and never loses its concurrent versions.
+pub const UNIT_FORMAT_VERSIONS_BESIDE: u8 = 5;
 
 /// One unit sent from one copy to another.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,16 +69,20 @@ pub struct CarriedRow {
     pub row: Row,
     /// The merge rule the sender's table of kinds gives this kind. A machine that knows the kind
     /// uses its own; one that does not uses this, so both end equal (RP-2).
-    // TRIAL[replica-2]: `KindDecl` has no field for the merge rule; the unit carries it for a machine that does not know the kind yet.
     pub merge: MergeRule,
     /// Rows that land with it in the same commit: its lineage ("a row leaves a machine with its
-    /// lineage, or does not leave", ARCH-0099 C4).
+    /// lineage, or does not leave", ARCH-0099 C4), holders lists, and for `BothStand` rows their
+    /// `versions_seen` and `version_beside` companions.
     pub with: Vec<(RowKey, Row)>,
     /// The large bytes the row uses on the sender ([`CarriedRow::using`]). Through
     /// `crate::receive_with_bytes` the row lands here only with them, in one commit. Not in the layout of format 1: they travel in
     /// [`UNIT_FORMAT_USES_BYTES`], and the digest covers them.
     #[serde(skip)]
     pub uses: Vec<CarriedUse>,
+    /// Large bytes used by any `replica.version_beside` rows riding in `with`, keyed by each
+    /// version beside's key. Carried in [`UNIT_FORMAT_VERSIONS_BESIDE`] and covered by `digest`.
+    #[serde(skip)]
+    pub beside_uses: Vec<(RowKey, Vec<CarriedUse>)>,
     pub digest: Id,
 }
 
@@ -84,6 +93,14 @@ pub struct MarkUnit {
     /// The key of the mark row (its table is the mark's table; its key is the marked row's key).
     pub key: RowKey,
     pub mark: Row,
+    /// Companions riding beside a `BothStand` delete mark: `versions_seen`, unseen
+    /// `version_beside` rows, and their lineage/holders. Empty for non-`BothStand` deletes and all
+    /// erase marks; carried in [`UNIT_FORMAT_VERSIONS_BESIDE`] and covered by `digest`.
+    #[serde(skip)]
+    pub with: Vec<(RowKey, Row)>,
+    /// Large bytes used by any `replica.version_beside` rows riding in `with`.
+    #[serde(skip)]
+    pub beside_uses: Vec<(RowKey, Vec<CarriedUse>)>,
     pub digest: Id,
 }
 
@@ -116,9 +133,34 @@ pub(crate) fn digest_of(rows: &[(&RowKey, &Row)]) -> Id {
     Id::of(PURPOSE_UNIT_DIGEST, &parts)
 }
 
+fn canonical_beside_uses(mut beside_uses: Vec<(RowKey, Vec<CarriedUse>)>) -> Vec<(RowKey, Vec<CarriedUse>)> {
+    for (_, uses) in &mut beside_uses {
+        uses.sort();
+        uses.dedup();
+    }
+    beside_uses.retain(|(_, uses)| !uses.is_empty());
+    beside_uses.sort_by(|(a, _), (b, _)| a.cmp(b));
+    beside_uses
+}
+
+fn beside_uses_valid(beside_uses: &[(RowKey, Vec<CarriedUse>)]) -> bool {
+    beside_uses.windows(2).all(|w| w[0].0 < w[1].0)
+        && beside_uses
+            .iter()
+            .all(|(_, uses)| !uses.is_empty() && uses.windows(2).all(|w| w[0].hash < w[1].hash))
+}
+
 impl CarriedRow {
     pub fn new(key: RowKey, row: Row, merge: MergeRule, with: Vec<(RowKey, Row)>) -> CarriedRow {
-        let mut c = CarriedRow { key, row, merge, with, uses: Vec::new(), digest: Id::of(PURPOSE_UNIT_DIGEST, &[]) };
+        let mut c = CarriedRow {
+            key,
+            row,
+            merge,
+            with,
+            uses: Vec::new(),
+            beside_uses: Vec::new(),
+            digest: Id::of(PURPOSE_UNIT_DIGEST, &[]),
+        };
         c.digest = c.expected_digest();
         c
     }
@@ -127,6 +169,12 @@ impl CarriedRow {
         uses.sort();
         uses.dedup();
         self.uses = uses;
+        self.digest = self.expected_digest();
+        self
+    }
+    /// This row naming the large bytes used by any `replica.version_beside` rows riding in `with`.
+    pub fn using_beside(mut self, beside_uses: Vec<(RowKey, Vec<CarriedUse>)>) -> CarriedRow {
+        self.beside_uses = canonical_beside_uses(beside_uses);
         self.digest = self.expected_digest();
         self
     }
@@ -140,6 +188,10 @@ impl CarriedRow {
             let uses = postcard::to_allocvec(&self.uses).expect("a use encodes");
             d = Id::of(PURPOSE_UNIT_DIGEST, &[&d.to_stored(), &uses]);
         }
+        if !self.beside_uses.is_empty() {
+            let beside = postcard::to_allocvec(&self.beside_uses).expect("a beside use encodes");
+            d = Id::of(PURPOSE_UNIT_DIGEST, &[&d.to_stored(), &beside]);
+        }
         d
     }
     /// The form's check: the digest is the digest of what the unit carries.
@@ -151,10 +203,36 @@ impl CarriedRow {
 impl MarkUnit {
     pub fn new(key: RowKey, mark: Row) -> MarkUnit {
         let digest = digest_of(&[(&key, &mark)]);
-        MarkUnit { key, mark, digest }
+        MarkUnit { key, mark, with: Vec::new(), beside_uses: Vec::new(), digest }
+    }
+    pub fn with_beside(key: RowKey, mark: Row, with: Vec<(RowKey, Row)>) -> MarkUnit {
+        let mut m = MarkUnit {
+            key,
+            mark,
+            with,
+            beside_uses: Vec::new(),
+            digest: Id::of(PURPOSE_UNIT_DIGEST, &[]),
+        };
+        m.digest = m.expected_digest();
+        m
+    }
+    pub fn using_beside(mut self, beside_uses: Vec<(RowKey, Vec<CarriedUse>)>) -> MarkUnit {
+        self.beside_uses = canonical_beside_uses(beside_uses);
+        self.digest = self.expected_digest();
+        self
+    }
+    fn expected_digest(&self) -> Id {
+        let mut rows = vec![(&self.key, &self.mark)];
+        rows.extend(self.with.iter().map(|(k, r)| (k, r)));
+        let mut d = digest_of(&rows);
+        if !self.beside_uses.is_empty() {
+            let beside = postcard::to_allocvec(&self.beside_uses).expect("a beside use encodes");
+            d = Id::of(PURPOSE_UNIT_DIGEST, &[&d.to_stored(), &beside]);
+        }
+        d
     }
     pub fn digest_holds(&self) -> bool {
-        self.digest == digest_of(&[(&self.key, &self.mark)])
+        self.digest == self.expected_digest()
     }
     /// The key of the row the mark is about, read from the mark row's key.
     pub fn marked(&self) -> Option<RowKey> {
@@ -285,7 +363,13 @@ impl<R: RowForm> UnitIn<R> {
         }
     }
     fn into_unit(self) -> Unit {
-        let mark = |m: MarkIn<R>| MarkUnit { key: m.key, mark: m.mark.into_row(), digest: m.digest };
+        let mark = |m: MarkIn<R>| MarkUnit {
+            key: m.key,
+            mark: m.mark.into_row(),
+            with: Vec::new(),
+            beside_uses: Vec::new(),
+            digest: m.digest,
+        };
         match self {
             UnitIn::Row(c) => Unit::Row(CarriedRow {
                 key: c.key,
@@ -293,6 +377,7 @@ impl<R: RowForm> UnitIn<R> {
                 merge: c.merge,
                 with: c.with.into_iter().map(|(k, r)| (k, r.into_row())).collect(),
                 uses: Vec::new(),
+                beside_uses: Vec::new(),
                 digest: c.digest,
             }),
             UnitIn::Act(a) => Unit::Act(a),
@@ -303,12 +388,42 @@ impl<R: RowForm> UnitIn<R> {
     }
 }
 
+/// Wire form of [`UNIT_FORMAT_VERSIONS_BESIDE`]: every row carries readers, row units carry
+/// `uses` + `beside_uses`, and `BothStand` delete marks carry `with` + `beside_uses`.
+#[derive(Serialize, Deserialize)]
+enum UnitV5 {
+    Row {
+        carried: CarriedIn<RowWithReaders>,
+        uses: Vec<CarriedUse>,
+        beside_uses: Vec<(RowKey, Vec<CarriedUse>)>,
+    },
+    DeleteMark {
+        key: RowKey,
+        mark: RowWithReaders,
+        with: Vec<(RowKey, RowWithReaders)>,
+        beside_uses: Vec<(RowKey, Vec<CarriedUse>)>,
+        digest: Id,
+    },
+}
+
+fn uses_versions_beside(unit: &Unit) -> bool {
+    match unit {
+        Unit::Row(c) => {
+            c.merge == MergeRule::BothStand
+                || c.with.iter().any(|(k, _)| crate::versions_beside::is_versions_beside_table(&k.table))
+                || !c.beside_uses.is_empty()
+        }
+        Unit::DeleteMark(m) => !m.with.is_empty() || !m.beside_uses.is_empty(),
+        _ => false,
+    }
+}
+
 /// True when a row the unit carries (its own, a row beside it, a mark, a catalogue row) names readers.
 fn names_readers(unit: &Unit) -> bool {
     match unit {
         Unit::Row(c) => c.row.readers.is_some() || c.with.iter().any(|(_, r)| r.readers.is_some()),
         Unit::Act(_) => false,
-        Unit::DeleteMark(m) | Unit::EraseMark(m) => m.mark.readers.is_some(),
+        Unit::DeleteMark(m) | Unit::EraseMark(m) => m.mark.readers.is_some() || m.with.iter().any(|(_, r)| r.readers.is_some()),
         Unit::Catalogue(c) => c.row.readers.is_some(),
     }
 }
@@ -317,6 +432,34 @@ fn names_readers(unit: &Unit) -> bool {
 /// format 1 in the layout a signed act had before it could name one (card T23), byte for byte what a build
 /// from before sent and reads; an act that names an actor travels in [`UNIT_FORMAT_NAMES_ACTOR`].
 pub fn encode(unit: &Unit) -> Vec<u8> {
+    if uses_versions_beside(unit) {
+        let v5 = match unit {
+            Unit::Row(c) => UnitV5::Row {
+                carried: CarriedIn {
+                    key: c.key.clone(),
+                    row: RowWithReaders::of(&c.row),
+                    merge: c.merge,
+                    with: c.with.iter().map(|(k, r)| (k.clone(), RowWithReaders::of(r))).collect(),
+                    digest: c.digest,
+                },
+                uses: c.uses.clone(),
+                beside_uses: c.beside_uses.clone(),
+            },
+            Unit::DeleteMark(m) => UnitV5::DeleteMark {
+                key: m.key.clone(),
+                mark: RowWithReaders::of(&m.mark),
+                with: m.with.iter().map(|(k, r)| (k.clone(), RowWithReaders::of(r))).collect(),
+                beside_uses: m.beside_uses.clone(),
+                digest: m.digest,
+            },
+            _ => unreachable!("uses_versions_beside holds only for Row and DeleteMark"),
+        };
+        return [
+            vec![UNIT_FORMAT_VERSIONS_BESIDE],
+            postcard::to_allocvec(&v5).expect("a v5 unit encodes"),
+        ]
+        .concat();
+    }
     let derived = || postcard::to_allocvec(&UnitIn::<RowBefore>::of(unit)).expect("a unit encodes");
     if names_readers(unit) {
         let uses = match unit {
@@ -346,7 +489,11 @@ pub fn decode(bytes: &[u8]) -> Result<Unit, Refusal> {
     match bytes.split_first() {
         Some((&UNIT_FORMAT_VERSION, rest)) => match rest.split_first() {
             Some((&ACT_VARIANT, act)) => SignedAct::from_layout_before_actor(act).map(Unit::Act).ok_or_else(unreadable),
-            _ => postcard::from_bytes::<UnitIn<RowBefore>>(rest).map(UnitIn::into_unit).map_err(|_| unreadable()),
+            _ => match postcard::from_bytes::<UnitIn<RowBefore>>(rest).map(UnitIn::into_unit) {
+                Ok(unit) if !uses_versions_beside(&unit) => Ok(unit),
+                Ok(_) => Err(not_read(UNIT_FORMAT_VERSION)),
+                Err(_) => Err(unreadable()),
+            },
         },
         Some((&UNIT_FORMAT_NAMES_ACTOR, rest)) => match postcard::from_bytes(rest) {
             Ok(Unit::Act(act)) if act.body.actor.is_some() => Ok(Unit::Act(act)),
@@ -355,7 +502,10 @@ pub fn decode(bytes: &[u8]) -> Result<Unit, Refusal> {
         Some((&UNIT_FORMAT_USES_BYTES, rest)) => match postcard::take_from_bytes::<UnitIn<RowBefore>>(rest).map(|(u, uses)| (u.into_unit(), uses)) {
             Ok((Unit::Row(c), uses)) => match postcard::from_bytes::<Vec<CarriedUse>>(uses) {
                 // Each hash once, in order, as `CarriedRow::using` writes them: no use is gathered twice.
-                Ok(uses) if !uses.is_empty() && uses.windows(2).all(|w| w[0].hash < w[1].hash) => Ok(Unit::Row(CarriedRow { uses, ..c })),
+                Ok(uses) if !uses.is_empty() && uses.windows(2).all(|w| w[0].hash < w[1].hash) => {
+                    let unit = Unit::Row(CarriedRow { uses, ..c });
+                    if uses_versions_beside(&unit) { Err(not_read(UNIT_FORMAT_USES_BYTES)) } else { Ok(unit) }
+                }
                 _ => Err(not_read(UNIT_FORMAT_USES_BYTES)),
             },
             _ => Err(not_read(UNIT_FORMAT_USES_BYTES)),
@@ -364,11 +514,43 @@ pub fn decode(bytes: &[u8]) -> Result<Unit, Refusal> {
         // this build writes it.
         Some((&UNIT_FORMAT_NAMES_READERS, rest)) => match postcard::take_from_bytes::<UnitIn<RowWithReaders>>(rest).map(|(u, after)| (u.into_unit(), after)) {
             Ok((Unit::Row(c), after)) => match postcard::take_from_bytes::<Vec<CarriedUse>>(after) {
-                Ok((uses, [])) if uses.windows(2).all(|w| w[0].hash < w[1].hash) && names_readers(&Unit::Row(c.clone())) => Ok(Unit::Row(CarriedRow { uses, ..c })),
+                Ok((uses, [])) if uses.windows(2).all(|w| w[0].hash < w[1].hash) => {
+                    let unit = Unit::Row(CarriedRow { uses, ..c });
+                    if names_readers(&unit) && !uses_versions_beside(&unit) { Ok(unit) } else { Err(not_read(UNIT_FORMAT_NAMES_READERS)) }
+                }
                 _ => Err(not_read(UNIT_FORMAT_NAMES_READERS)),
             },
-            Ok((unit, [])) if names_readers(&unit) => Ok(unit),
+            Ok((unit, [])) if names_readers(&unit) && !uses_versions_beside(&unit) => Ok(unit),
             _ => Err(not_read(UNIT_FORMAT_NAMES_READERS)),
+        },
+        Some((&UNIT_FORMAT_VERSIONS_BESIDE, rest)) => match postcard::take_from_bytes::<UnitV5>(rest) {
+            Ok((UnitV5::Row { carried, uses, beside_uses }, []))
+                if uses.windows(2).all(|w| w[0].hash < w[1].hash) && beside_uses_valid(&beside_uses) =>
+            {
+                let unit = Unit::Row(CarriedRow {
+                    key: carried.key,
+                    row: carried.row.into_row(),
+                    merge: carried.merge,
+                    with: carried.with.into_iter().map(|(k, r)| (k, r.into_row())).collect(),
+                    uses,
+                    beside_uses,
+                    digest: carried.digest,
+                });
+                if uses_versions_beside(&unit) { Ok(unit) } else { Err(not_read(UNIT_FORMAT_VERSIONS_BESIDE)) }
+            }
+            Ok((UnitV5::DeleteMark { key, mark, with, beside_uses, digest }, []))
+                if beside_uses_valid(&beside_uses) =>
+            {
+                let unit = Unit::DeleteMark(MarkUnit {
+                    key,
+                    mark: mark.into_row(),
+                    with: with.into_iter().map(|(k, r)| (k, r.into_row())).collect(),
+                    beside_uses,
+                    digest,
+                });
+                if uses_versions_beside(&unit) { Ok(unit) } else { Err(not_read(UNIT_FORMAT_VERSIONS_BESIDE)) }
+            }
+            _ => Err(not_read(UNIT_FORMAT_VERSIONS_BESIDE)),
         },
         Some((v, _)) => Err(not_read(*v)),
         None => Err(Refusal::new(words::UNIT_UNREADABLE, "an empty unit")),

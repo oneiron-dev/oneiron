@@ -280,6 +280,7 @@ fn unstored_nested_receipt(
         carried: None,
         cost: None,
         partial,
+        versions_beside: Vec::new(),
     }
 }
 

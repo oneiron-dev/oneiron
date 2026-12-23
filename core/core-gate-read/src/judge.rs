@@ -77,6 +77,7 @@ mod fork_choice;
 mod proposal;
 mod proposal_grant;
 mod rename;
+mod settle_versions;
 pub mod setting_proposal;
 
 /// The words a refusal of this module can end in (joined into `crate::words::words()` at the merge).
@@ -798,6 +799,9 @@ pub fn judge_power_of_call(
     }
     if verb.name == RENAME {
         return rename::judge_call(read, verb, actor, for_whom, input);
+    }
+    if verb.name == settle_versions::SETTLE_VERSIONS {
+        return settle_versions::judge_call(read, verb, actor, for_whom, input);
     }
     let power = match holder_itself_standing(read, verb, actor, for_whom, &input.args) {
         Some(holder) => own_grant_given_up(read, verb, holder, &input.place)?,

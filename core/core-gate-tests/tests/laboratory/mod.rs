@@ -564,11 +564,17 @@ impl Lab {
 
     /// The same for an agent, named on this machine when the vault has a root.
     pub fn let_in_agent(&mut self, label: &str, powers: &[Name]) -> Device {
+        let m = self.machine();
+        self.let_in_agent_on(label, powers, m)
+    }
+
+    /// An agent let in with these powers and named on `machine` when the vault has a root.
+    pub fn let_in_agent_on(&mut self, label: &str, powers: &[Name], machine: MachineId) -> Device {
         let device = self.let_in_as(label, PersonKind::Agent, powers);
         if self.start != Rooting::Unrooted {
             let named = AgentNamed {
                 agent: device.person,
-                machine: self.machine(),
+                machine,
                 moved_from: None,
             };
             self.owner(NAME_AGENT, &named);
@@ -750,6 +756,126 @@ impl Lab {
         peer
     }
 
+    /// A paired full-copy peer opened in memory with `packs` compiled in.
+    pub fn pair_in_full_with_packs(&mut self, packs: &[Pack]) -> Gate {
+        let t = self.next();
+        let peer = self.pair_gate(joining_with_packs(
+            StoreAt::InMemory,
+            Keystore::in_memory(),
+            packs,
+            t,
+        ));
+        let (machine, level) = (MachineId(peer.machine()), ResidenceLevel::FullCopy);
+        self.owner(SET_RESIDENCE, &ResidenceArgs { machine, level });
+        peer
+    }
+
+    /// A paired full-copy peer backed by `dir` on disk with `packs` compiled in (can be closed and reopened).
+    pub fn pair_in_full_in_folder(&mut self, dir: &TempDir, packs: &[Pack]) -> Gate {
+        let keys = Keystore::open(&dir.path().join("keys")).unwrap();
+        let t = self.next();
+        let peer = self.pair_gate(joining_with_packs(
+            StoreAt::Folder(dir.path().join("vault")),
+            keys,
+            packs,
+            t,
+        ));
+        let (machine, level) = (MachineId(peer.machine()), ResidenceLevel::FullCopy);
+        self.owner(SET_RESIDENCE, &ResidenceArgs { machine, level });
+        peer
+    }
+
+    fn pair_gate(&mut self, mut peer: Gate) -> Gate {
+        let link = ShowLinkArgs {
+            reach: Reach::Vault,
+            answer: Some(LinkAnswer {
+                owner: self.owner,
+                class: MachineClass::Yours,
+            }),
+            temporary: None,
+        };
+        let pin: ChallengeBoundPin = self.read(OWNER, SHOW_LINK, &link);
+        let t = self.next();
+        let reply = peer.answer_pairing_as(&pin, DeviceClass::Phone, t).unwrap();
+        self.owner(REDEEM, &reply);
+        peer
+    }
+
+    /// Calls `verb` on a paired peer `Gate` as `who` (or the Owner when `None`), signing acts if asked.
+    pub fn call_on_peer_at<'a, T: Serialize>(
+        &mut self,
+        peer: &mut Gate,
+        who: impl Into<Option<&'a Device>>,
+        verb: Name,
+        args: &T,
+        place: Place,
+    ) -> CallAnswer {
+        let who = who.into();
+        let t = self.next();
+        let call = CallId::of(&[
+            b"peer-call",
+            &self.clock.to_le_bytes(),
+            verb.as_str().as_bytes(),
+        ]);
+        let input = frame_on(peer, &verb, postcard::to_allocvec(args).unwrap(), place);
+        let mut req = CallReq {
+            call,
+            verb,
+            input,
+            place,
+            for_whom: None,
+            presented: Presented::OneMachine,
+        };
+        for _round in 0..8 {
+            req.presented = match who {
+                Some(device) => device.present(peer, call, t),
+                None => match self.start {
+                    Rooting::Rooted => {
+                        let key = self.gate.signing_key.unwrap();
+                        let message = peer.challenge_for(call, t).message();
+                        Presented::Key {
+                            key: self.gate.keystore.public(&key).unwrap(),
+                            signature: self
+                                .gate
+                                .keystore
+                                .sign(&key, PURPOSE_CALLER_PROOF, &message)
+                                .unwrap(),
+                        }
+                    }
+                    Rooting::Unrooted => Presented::OneMachine,
+                    Rooting::Hosted => {
+                        let challenge = peer.challenge_for(call, t);
+                        peer.vouch_for_sign_in(&challenge, self.owner, account())
+                            .unwrap()
+                    }
+                },
+            };
+            let answer = peer.call(req.clone(), t);
+            let CallAnswer::Refused { refusal, .. } = &answer else {
+                return answer;
+            };
+            if refusal.word != core_gate::words::SIGN_THIS_FIRST {
+                return answer;
+            }
+            let frames = peer.acts_to_sign(call, &req.presented, t);
+            let signed = match who {
+                Some(device) => frames
+                    .into_iter()
+                    .map(|f| SignedAct::sign(f, &device.keys, &device.key).unwrap())
+                    .collect(),
+                None => {
+                    let key = self.gate.signing_key.unwrap();
+                    frames
+                        .into_iter()
+                        .map(|f| SignedAct::sign(f, &self.gate.keystore, &key).unwrap())
+                        .collect()
+                }
+            };
+            peer.hand_signed_acts(call, signed);
+        }
+        panic!("the peer Gate asks for signatures without end")
+    }
+
     /// A second machine of the Owner's in its own folder, paired with a full copy and carrying
     /// `self.packs`, so it can be closed and reopened with another build (`reopen_with`).
     pub fn pair_in_folder(&mut self) -> Lab {
@@ -808,10 +934,22 @@ impl Lab {
 
 /// The empty copy of another machine, which joins a vault later.
 fn joining(t: Times) -> Gate {
-    OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), t)
+    joining_with_packs(StoreAt::InMemory, Keystore::in_memory(), &[], t)
+}
+
+fn joining_with_packs(store: StoreAt, keys: Keystore, packs: &[Pack], t: Times) -> Gate {
+    OpenArgs::new(store, keys, t)
+        .compiled(packs.iter().map(|p| p.0.clone()).collect())
+        .bodies(packs.iter().map(|p| p.1.clone()).collect())
         .start(Start::Joining)
         .open()
         .unwrap()
+}
+
+/// Reopens a paired peer Gate previously created in `dir` via [`Lab::pair_in_full_in_folder`].
+pub fn reopen_peer_in_folder(dir: &TempDir, packs: &[Pack], t: Times) -> Gate {
+    let keys = Keystore::open(&dir.path().join("keys")).unwrap();
+    joining_with_packs(StoreAt::Folder(dir.path().join("vault")), keys, packs, t)
 }
 
 /// [`Lab::frame`] on any machine's Gate.

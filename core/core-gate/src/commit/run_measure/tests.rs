@@ -219,6 +219,7 @@ fn old_head_without_measure_and_mismatched_head_return_none() {
         carried: None,
         cost: None,
         partial: false,
+        versions_beside: Vec::new(),
     };
     let stamp = Stamp {
         who: actor.id,
@@ -352,6 +353,7 @@ fn required_live_loss_and_sweep_invalidate_measure_and_reverse_deps() {
         carried: None,
         cost: None,
         partial: false,
+        versions_beside: Vec::new(),
     };
     let mut m = sample_measure(
         13,

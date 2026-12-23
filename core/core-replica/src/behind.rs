@@ -9,7 +9,15 @@ use crate::holding::{Carriage, follows_of};
 use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
 use crate::merge::{AnyMark, MergeRule, Merged, later, merge_rows, rule_for};
 use crate::reach::{KeptOut, MarkChain, Removal, delete_mark_here, is_mark_table, kept_out_by, kept_out_here};
-use crate::receive::{Outcome, Taken, holders_as_memory_made, index_marker, owes_index, rides_beside};
+use crate::receive::{
+    Outcome, Taken, holders_as_memory_made, index_marker, owes_index, rides_beside,
+    rides_beside_mark,
+};
+use crate::versions_beside::{
+    KeyState, TABLE_VERSION_BESIDE, TABLE_VERSIONS_SEEN, VersionId, VersionsSeen, filter_for_peer,
+    is_versions_beside_table, join_states, parse_version_beside_key, read_beside, read_local_state,
+    row_of_seen_key, seen_draft, seen_key, version_beside_key, version_beside_row, winner_and_beside,
+};
 use crate::residence::{level_row, residence_level};
 use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, mark_key_in};
 use crate::{KIND_CONFLICT, KIND_PEER, PURPOSE_HOLDING_DIGEST, TABLE_CONFLICT, TABLE_DELETE_MARK, TABLE_PEER, words};
@@ -275,24 +283,45 @@ pub fn keys_for_rows(
     let mut keys: BTreeSet<RowKey> = BTreeSet::new();
     let mut lists_of_unsent: BTreeSet<RowKey> = BTreeSet::new();
     let shallow_thin = peer.level != Level::FullCopy && peer.level != Level::Thin;
+    let insert_with_marks = |keys: &mut BTreeSet<RowKey>, about: RowKey| {
+        keys.insert(mark_key_in(TABLE_DELETE_MARK, &about));
+        keys.insert(core_memory::mark_key_of(&about));
+        keys.insert(about);
+    };
     for key in changed {
-        if key.table == TABLE_LINEAGE {
+        if key.table == TABLE_VERSIONS_SEEN {
+            if let Some(about) = row_of_seen_key(key) {
+                insert_with_marks(&mut keys, about);
+            }
+        } else if key.table == TABLE_VERSION_BESIDE {
+            if let Some((about, _)) = parse_version_beside_key(key) {
+                insert_with_marks(&mut keys, about);
+            }
+        } else if key.table == TABLE_LINEAGE {
             if let Some(about) = core_memory::row_of_lineage_key(key) {
-                if shallow_thin {
-                    lists_of_unsent.insert(about.clone());
+                if let Some((parent, _)) = parse_version_beside_key(&about) {
+                    insert_with_marks(&mut keys, parent);
+                } else {
+                    if shallow_thin {
+                        lists_of_unsent.insert(about.clone());
+                    }
+                    keys.insert(about);
                 }
-                keys.insert(about);
             }
         } else if key.table == TABLE_HOLDERS {
             if let Some(about) = core_memory::row_of_holders_key(key) {
-                keys.extend(parts_of(snapshot, &about));
-                looked += 1;
-                let row = units_at_keys(snapshot, machines, peer, catalogue_table,
-                    std::slice::from_ref(&about));
-                if !row.iter().any(|u| matches!(u, Unit::Row(c) if c.key == about)) {
-                    lists_of_unsent.insert(about.clone());
+                if let Some((parent, _)) = parse_version_beside_key(&about) {
+                    insert_with_marks(&mut keys, parent);
+                } else {
+                    keys.extend(parts_of(snapshot, &about));
+                    looked += 1;
+                    let row = units_at_keys(snapshot, machines, peer, catalogue_table,
+                        std::slice::from_ref(&about));
+                    if !row.iter().any(|u| matches!(u, Unit::Row(c) if c.key == about)) {
+                        lists_of_unsent.insert(about.clone());
+                    }
+                    keys.insert(about);
                 }
-                keys.insert(about);
             }
         } else {
             if shallow_thin
@@ -310,8 +339,14 @@ pub fn keys_for_rows(
         for (bytes, row) in snapshot.scan(&TABLE_LINEAGE, &[]) {
             looked += 1;
             let from = row.read::<core_memory::lineage::Lineage>().is_some_and(|l| l.sources.keys().any(|s| lists_of_unsent.contains(s)));
-            if from {
-                keys.extend(core_memory::row_of_lineage_key(&RowKey::new(TABLE_LINEAGE, bytes)));
+            if from
+                && let Some(about) = core_memory::row_of_lineage_key(&RowKey::new(TABLE_LINEAGE, bytes))
+            {
+                if let Some((parent, _)) = parse_version_beside_key(&about) {
+                    insert_with_marks(&mut keys, parent);
+                } else {
+                    keys.insert(about);
+                }
             }
         }
     }
@@ -369,7 +404,10 @@ pub fn row_unit_for_peer(snapshot: &dyn WholeView, machines: &MachinePart, peer:
     }
     if let Some(row) = snapshot.get(key) {
         let matched = unit_for_peer(snapshot, peer, &wants_of_one_row(snapshot, peer, key), catalogue_table, key, &row)
-            .filter(|u| matches!(u, Unit::Row(c) if c.key == *key));
+            .filter(|u| {
+                matches!(u, Unit::Row(c) if c.key == *key)
+                    || matches!(u, Unit::DeleteMark(m) if m.key == *key && !m.with.is_empty())
+            });
         if matched.is_some() || key.table != crate::TABLE_THIN_INDEX {
             return matched;
         }
@@ -405,10 +443,105 @@ pub fn row_unit_if_admitted(
     unit_for_peer(snapshot, &full, &want, catalogue_table, key, &row).filter(|u| matches!(u, Unit::Row(_)))
 }
 
+/// Builds the `with` companions for a `BothStand` row or delete mark, filtered for `peer.carriage`.
+fn both_stand_with(
+    snapshot: &dyn WholeView,
+    peer: &PeerWants,
+    target: &RowKey,
+    main_row: Option<&Row>,
+    seen_fallback_place: core_rows::scope::Place,
+    seen_fallback_stamp: core_rows::store::Stamp,
+    raw_state: &KeyState,
+) -> Vec<(RowKey, Row)> {
+    let filtered = filter_for_peer(raw_state, |p| peer.carriage.admits(p));
+    let main_id = main_row.map(VersionId::of_row);
+    let mut out: Vec<(RowKey, Row)> = Vec::new();
+    let mut beside_keys: Vec<RowKey> = Vec::new();
+    let mut extra_holders: BTreeSet<RowKey> = BTreeSet::new();
+
+    for (vid, vrow) in &filtered.versions {
+        if Some(*vid) == main_id {
+            continue;
+        }
+        let (vb_key, vb_outer) = version_beside_row(target, vrow);
+        beside_keys.push(vb_key.clone());
+        out.push((vb_key.clone(), vb_outer));
+        // Carry this version beside's own lineage and holders list (plus sources' holders lists).
+        let lk = lineage_key(&vb_key);
+        if let Some(lrow) = snapshot.get(&lk) {
+            if let Some(lin) = lrow.read::<core_memory::lineage::Lineage>() {
+                for src in lin.sources.keys() {
+                    extra_holders.insert(holders_key(src));
+                }
+            }
+            out.push((lk, lrow));
+        }
+        let hk = holders_key(&vb_key);
+        if let Some(hrow) = snapshot.get(&hk) {
+            out.push((hk, hrow));
+        }
+    }
+    for hk in extra_holders {
+        if !out.iter().any(|(k, _)| *k == hk)
+            && let Some(hrow) = snapshot.get(&hk)
+        {
+            out.push((hk, hrow));
+        }
+    }
+
+    let vs = filtered.to_versions_seen();
+    let has_beside = !beside_keys.is_empty();
+    if !(main_row.is_some() && vs.is_implicit_for(main_row, has_beside)) {
+        let sk = seen_key(target);
+        let (seen_place, seen_stamp) = snapshot
+            .get(&sk)
+            .map(|r| (r.place, r.stamp))
+            .unwrap_or((seen_fallback_place, seen_fallback_stamp));
+        let d = seen_draft(target, seen_place, &vs);
+        out.push((d.key, Row::new(d.kind, d.place, seen_stamp, d.body)));
+    }
+    out
+}
+
+/// Collects the ordinary lineage and holders list companions of a row stored at `storage_key`,
+/// remapping its own lineage/holders keys to `target` when `storage_key != target` (used when an
+/// unadmitted live version is skipped and an admitted version beside stands in as the unit's row).
+fn row_companions(snapshot: &dyn WholeView, target: &RowKey, storage_key: &RowKey) -> Vec<(RowKey, Row)> {
+    let mut out = Vec::new();
+    let lkey = lineage_key(storage_key);
+    let lineage = snapshot.get(&lkey).and_then(|row| {
+        let parsed = row.read::<core_memory::lineage::Lineage>();
+        out.push((lineage_key(target), row));
+        parsed
+    });
+    let hkey = holders_key(storage_key);
+    if let Some(hrow) = snapshot.get(&hkey) {
+        out.push((holders_key(target), hrow));
+    }
+    let subject = core_rows::memory::claim_of_key(target)
+        .map(|(entity, _)| core_memory::entity_key(entity));
+    let on_the_way = subject
+        .into_iter()
+        .chain(lineage.into_iter().flat_map(|l| l.sources.into_keys()));
+    for src in on_the_way {
+        let hk = holders_key(&src);
+        if !out.iter().any(|(k, _)| *k == hk)
+            && let Some(hrow) = snapshot.get(&hk)
+        {
+            out.push((hk, hrow));
+        }
+    }
+    out
+}
+
 /// The unit one row is sent as, or none when this peer is not sent it.
 fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catalogue_table: Option<&Name>, key: &RowKey, row: &Row) -> Option<Unit> {
     let kind = snapshot.kind(&row.kind);
-    if kind.is_some_and(|k| !k.travels()) || key.table == TABLE_LINEAGE || key.table == TABLE_HOLDERS {
+    if kind.is_some_and(|k| !k.travels())
+        || key.table == TABLE_LINEAGE
+        || key.table == TABLE_HOLDERS
+        || is_versions_beside_table(&key.table)
+    {
         return None;
     }
     if key.table == TABLE_ACT {
@@ -426,11 +559,61 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
         }
         return Some(match AnyMark::read(row, &key.table) {
             Some(m) if m.is_erase() => Unit::EraseMark(MarkUnit::new(key.clone(), row.clone())),
-            Some(m) if m.keeps_out() => Unit::DeleteMark(MarkUnit::new(key.clone(), row.clone())),
+            Some(m) if m.keeps_out() => {
+                if let Some(marked) = crate::unit::marked_by(key)
+                    && (snapshot.get(&seen_key(&marked)).is_some() || !read_beside(snapshot, &marked).is_empty())
+                {
+                    let raw_state = read_local_state(snapshot, &marked);
+                    let with = both_stand_with(
+                        snapshot, peer, &marked, None, row.place, row.stamp, &raw_state,
+                    );
+                    Unit::DeleteMark(MarkUnit::with_beside(key.clone(), row.clone(), with))
+                } else {
+                    Unit::DeleteMark(MarkUnit::new(key.clone(), row.clone()))
+                }
+            }
             _ => Unit::Row(CarriedRow::new(key.clone(), row.clone(), MergeRule::StrongerMark, Vec::new())),
         });
     }
-    if !peer.carriage.admits(&row.place) || kept_out(snapshot, key, row) {
+    let has_versions_meta = || {
+        snapshot.get(&seen_key(key)).is_some() || !read_beside(snapshot, key).is_empty()
+    };
+    let rule = match rule_for(kind, &key.table, MergeRule::LaterStamp) {
+        MergeRule::BothStand => MergeRule::BothStand,
+        _ if kind.is_none() && has_versions_meta() => MergeRule::BothStand,
+        other => other,
+    };
+    if kept_out(snapshot, key, row) {
+        return None;
+    }
+    if !peer.carriage.admits(&row.place) {
+        // For a BothStand row whose winning version sits in an unadmitted place, still send any
+        // admitted versions beside (with unadmitted versions stripped from both unit and seen).
+        if rule == MergeRule::BothStand {
+            let raw_state = read_local_state(snapshot, key);
+            let filtered = filter_for_peer(&raw_state, |p| peer.carriage.admits(p));
+            if let (Some((win_id, win_row)), _) = winner_and_beside(&filtered)
+                && level_holds(peer.level, want, key, win_row)
+            {
+                let storage = version_beside_key(key, win_id);
+                let mut with = row_companions(snapshot, key, &storage);
+                with.extend(both_stand_with(
+                    snapshot,
+                    peer,
+                    key,
+                    Some(win_row),
+                    win_row.place,
+                    win_row.stamp,
+                    &raw_state,
+                ));
+                return Some(Unit::Row(CarriedRow::new(
+                    key.clone(),
+                    win_row.clone(),
+                    MergeRule::BothStand,
+                    with,
+                )));
+            }
+        }
         return None;
     }
     if key.table == crate::TABLE_THIN_INDEX {
@@ -456,16 +639,13 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
         }
         return None;
     }
-    // A row read by its holders alone reaches a peer only with the list it is judged by (the row only named holders
-    // read, 2a "The replica"): the list rides in the row's unit, as the lineage does. So does the list of each row on
-    // its way to a reader (a claim's subject, each source of its lineage), so that a row about a held row, or written
-    // from one, is held where it lands before that row (Memory's `on_the_way`).
-    let lineage = snapshot.get(&lineage_key(key)).and_then(|row| row.read::<core_memory::lineage::Lineage>());
-    let subject = core_rows::memory::claim_of_key(key).map(|(entity, _)| core_memory::entity_key(entity));
-    let on_the_way = std::iter::once(key.clone()).chain(subject).chain(lineage.into_iter().flat_map(|l| l.sources.into_keys()));
-    let lists: Vec<RowKey> = on_the_way.map(|row| holders_key(&row)).collect();
-    let with: Vec<(RowKey, Row)> = std::iter::once(lineage_key(key)).chain(lists).filter_map(|at| snapshot.get(&at).map(|row| (at, row))).collect();
-    let rule = rule_for(kind, &key.table, MergeRule::LaterStamp);
+    let mut with = row_companions(snapshot, key, key);
+    if rule == MergeRule::BothStand {
+        let raw_state = read_local_state(snapshot, key);
+        with.extend(both_stand_with(
+            snapshot, peer, key, Some(row), row.place, row.stamp, &raw_state,
+        ));
+    }
     Some(Unit::Row(CarriedRow::new(key.clone(), row.clone(), rule, with)))
 }
 
@@ -475,19 +655,68 @@ fn unit_for_peer(snapshot: &dyn WholeView, peer: &PeerWants, want: &Wants, catal
 /// row's holders list it covers the body (who reads the row), not the stamp: each machine writes the
 /// same list under its own stamp when a person's erase arrives. A list that names readers adds them (one that names
 /// none is hashed as before).
+fn versions_digest_extra(with: &[(RowKey, Row)], main_row: Option<&Row>) -> Option<Vec<u8>> {
+    let mut beside: Vec<(&RowKey, &Row, Option<(&[u8], Option<&core_rows::readers::Readers>)>)> = with
+        .iter()
+        .filter(|(k, _)| k.table == TABLE_VERSION_BESIDE)
+        .map(|(k, r)| {
+            let hk = holders_key(k);
+            let list = with
+                .iter()
+                .find(|(lk, _)| *lk == hk)
+                .map(|(_, lr)| (lr.body.as_slice(), lr.readers.as_ref()));
+            (k, r, list)
+        })
+        .collect();
+    beside.sort_by(|(a, _, _), (b, _, _)| a.cmp(b));
+
+    let seen_body = with
+        .iter()
+        .find(|(k, _)| k.table == TABLE_VERSIONS_SEEN)
+        .and_then(|(_, r)| {
+            let vs = r.read_in_form::<VersionsSeen>().ok()?;
+            if vs.is_implicit_for(main_row, !beside.is_empty()) {
+                None
+            } else {
+                Some(r.body.as_slice())
+            }
+        });
+
+    if seen_body.is_none() && beside.is_empty() {
+        return None;
+    }
+    Some(postcard::to_allocvec(&(seen_body, beside)).expect("versions digest part encodes"))
+}
+
 pub fn holding_digest(units: &[Unit]) -> Id {
     let mut items: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     for u in units {
         let (k, v) = match u {
-            Unit::Row(c) => (postcard::to_allocvec(&c.key), match c.with.iter().find(|(k, _)| k.table == TABLE_HOLDERS) {
-                Some((_, list)) => match &list.readers {
-                    None => postcard::to_allocvec(&(&c.row, &list.body)),
-                    Some(readers) => postcard::to_allocvec(&(&c.row, &list.body, readers)),
-                },
-                None => postcard::to_allocvec(&c.row),
-            }),
+            Unit::Row(c) => {
+                let own_hkey = holders_key(&c.key);
+                let base = match c.with.iter().find(|(k, _)| *k == own_hkey || (k.table == TABLE_HOLDERS && parse_version_beside_key(&core_memory::row_of_holders_key(k).unwrap_or_else(|| c.key.clone())).is_none())) {
+                    Some((_, list)) => match &list.readers {
+                        None => postcard::to_allocvec(&(&c.row, &list.body)),
+                        Some(readers) => postcard::to_allocvec(&(&c.row, &list.body, readers)),
+                    },
+                    None => postcard::to_allocvec(&c.row),
+                };
+                let val = match versions_digest_extra(&c.with, Some(&c.row)) {
+                    Some(extra) => postcard::to_allocvec(&(base.expect("a row encodes"), extra)),
+                    None => base,
+                };
+                (postcard::to_allocvec(&c.key), val)
+            }
             Unit::Act(a) => (postcard::to_allocvec(&a.id()), Ok(Vec::new())),
-            Unit::DeleteMark(m) | Unit::EraseMark(m) => (postcard::to_allocvec(&m.key), postcard::to_allocvec(&m.mark)),
+            Unit::DeleteMark(m) => {
+                let base = postcard::to_allocvec(&m.mark);
+                let val = match versions_digest_extra(&m.with, None) {
+                    Some(extra) => postcard::to_allocvec(&(base.expect("a mark encodes"), extra)),
+                    None => base,
+                };
+                (postcard::to_allocvec(&m.key), val)
+            }
+            Unit::EraseMark(m) => (postcard::to_allocvec(&m.key), postcard::to_allocvec(&m.mark)),
             Unit::Catalogue(c) => (postcard::to_allocvec(&c.key), postcard::to_allocvec(&c.row)),
         };
         items.insert(k.expect("a key encodes"), v.expect("a row encodes"));
@@ -650,18 +879,26 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, KeptOut) {
         match u {
             // A lineage and a holders list come beside their row, never as a unit's own row or a catalogue unit's, as
             // in `receive`.
-            Unit::Row(CarriedRow { key, .. }) | Unit::Catalogue(CatalogueUnit { key, .. }) if key.table == TABLE_LINEAGE || key.table == TABLE_HOLDERS => {}
+            Unit::Row(CarriedRow { key, .. }) | Unit::Catalogue(CatalogueUnit { key, .. })
+                if key.table == TABLE_LINEAGE || key.table == TABLE_HOLDERS || is_versions_beside_table(&key.table) => {}
             Unit::Row(c) => {
                 rows.insert(c.key.clone(), c.row.clone());
-                // Beside a row only its own lineage and holders list land, by the judgement of `receive`. Where
-                // `receive` refuses the unit and seals a lineage past a removal cut, here the rest
-                // is left out and the lineage lands as it came: a fresh state is one peer's copy of
-                // the part taken whole, and no row of it is judged by a Grant or a cut.
-                for (k, r) in c.with.iter().filter(|(k, r)| rides_beside(c, k, r) && (k.table != TABLE_HOLDERS || holders_as_memory_made(None, c, None, k, r).is_ok())) {
+                for (k, r) in c.with.iter().filter(|(k, r)| {
+                    rides_beside(c, k, r)
+                        && (k.table != TABLE_HOLDERS || holders_as_memory_made(None, c, None, k, r).is_ok())
+                }) {
                     rows.insert(k.clone(), r.clone());
                 }
             }
-            Unit::DeleteMark(m) | Unit::EraseMark(m) => {
+            Unit::DeleteMark(m) => {
+                rows.insert(m.key.clone(), m.mark.clone());
+                if let Some(marked) = m.marked() {
+                    for (k, r) in m.with.iter().filter(|(k, r)| rides_beside_mark(m, &marked, k, r)) {
+                        rows.insert(k.clone(), r.clone());
+                    }
+                }
+            }
+            Unit::EraseMark(m) => {
                 rows.insert(m.key.clone(), m.mark.clone());
             }
             Unit::Catalogue(c) => {
@@ -780,9 +1017,68 @@ fn replacement_taken(
         }
         // A fresh row that a mark of the fresh state or of this machine keeps out does not replace the
         // row held: the key is treated as one the fresh state lacks.
-        match fresh.get(key).filter(|new| !marked_here(key, new)) {
-            Some(new) if new == row => {}
-            Some(new) => {
+        match fresh.get(key).filter(|new| !marked_here(key, new)).cloned() {
+            Some(ref new) if new == row => {}
+            Some(ref new) => {
+                let is_both_stand = snapshot
+                    .kind(&row.kind)
+                    .or_else(|| kinds.and_then(|ks| ks.get(&row.kind)))
+                    .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
+                    || fresh.contains_key(&seen_key(key))
+                    || snapshot.get(&seen_key(key)).is_some();
+                if own_unsent && is_both_stand && !marked_here(key, row) {
+                    // For a BothStand row with an unsent local write, keep both versions by the BothStand join
+                    // rather than displacing the losing one to TABLE_CONFLICT.
+                    let local_state = read_local_state(snapshot, key);
+                    let mut fresh_state = KeyState::default();
+                    let nid = VersionId::of_row(new);
+                    fresh_state.record(nid.machine, nid.moment);
+                    fresh_state.versions.insert(nid, new.clone());
+                    if let Some(srow) = fresh.get(&seen_key(key))
+                        && let Ok(vs) = srow.read_in_form::<VersionsSeen>()
+                    {
+                        for (m, t) in vs.seen {
+                            fresh_state.record(m, t);
+                        }
+                        for d in vs.deletes {
+                            fresh_state.record(d.machine, d.moment);
+                            fresh_state.deletes.insert(d);
+                        }
+                    }
+                    let prefix = crate::versions_beside::version_beside_prefix(key);
+                    for (fk, fr) in &fresh {
+                        if fk.table == TABLE_VERSION_BESIDE
+                            && fk.key.starts_with(&prefix)
+                            && let Ok(vb) = fr.read_in_form::<crate::versions_beside::VersionBeside>()
+                            && vb.key == *key
+                        {
+                            let vid = VersionId::of_row(&vb.row);
+                            fresh_state.record(vid.machine, vid.moment);
+                            fresh_state.versions.insert(vid, vb.row);
+                        }
+                    }
+                    let joined = join_states(&local_state, &fresh_state, |p| carriage.admits(p));
+                    let (winner, beside) = winner_and_beside(&joined);
+                    if let Some((_, win_row)) = winner
+                        && win_row != row
+                    {
+                        batch = batch.expect(key.clone(), Expected::Version(row.version()));
+                        carried.push(Op::Put { key: key.clone(), row: win_row.clone() });
+                        unindexed.push(key.clone());
+                        if owes(win_row, key) {
+                            batch = index_marker(batch, key);
+                        }
+                    }
+                    for (_, brow) in &beside {
+                        let (vb_key, vb_outer) = version_beside_row(key, brow);
+                        fresh.insert(vb_key, vb_outer);
+                    }
+                    let vs = joined.to_versions_seen();
+                    let sk = seen_key(key);
+                    let d = seen_draft(key, row.place, &vs);
+                    fresh.insert(sk, Row::new(d.kind, d.place, new.stamp, d.body));
+                    continue;
+                }
                 if own_unsent && !marked_here(key, row) && later(row, new) == Ordering::Greater {
                     // Provably wins: it stays, and a fresh exchange sends it on.
                     continue;
@@ -847,7 +1143,7 @@ fn replacement_taken(
 pub fn eviction(view: &dyn View, keys: &[RowKey]) -> Batch {
     let mut removal = Removal::new(view);
     for key in keys.iter().filter(|k| view.get(k).is_some()) {
-        removal.remove(key);
+        removal.remove_including_versions(key);
     }
     removal.finish()
 }

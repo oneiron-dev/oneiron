@@ -41,6 +41,8 @@ pub enum MergeRule {
     LaterStamp,
     /// A mark: the stronger stands; two erase marks join.
     StrongerMark,
+    /// Written apart: every version nobody has seen and replaced stands beside the later one.
+    BothStand,
 }
 
 /// What two copies of one row come to.
@@ -56,7 +58,6 @@ pub enum Merged {
 
 /// The merge rule of a kind (step 2's "a small explicit rule per shape"). A machine that has the
 /// kind's declaration uses it; one that has not uses the rule the unit carries.
-// TRIAL[replica-2]: the rule is data here, by shape and by a short list of tables, because `KindDecl` has no field for it.
 pub fn rule_for(kind: Option<&KindDecl>, table: &Name, carried: MergeRule) -> MergeRule {
     if *table == TABLE_MARK || *table == TABLE_DELETE_MARK {
         return MergeRule::StrongerMark;
@@ -65,15 +66,16 @@ pub fn rule_for(kind: Option<&KindDecl>, table: &Name, carried: MergeRule) -> Me
     if *table == TABLE_RECORD {
         return MergeRule::LaterStamp;
     }
-    match kind.map(|k| k.shape) {
-        Some(Shape::Record) => MergeRule::ByIdentity,
-        Some(Shape::Claim | Shape::Entity { .. } | Shape::Table) => MergeRule::LaterStamp,
+    match kind {
+        Some(k) if k.written_apart == core_rows::store::WrittenApart::BothStand => MergeRule::BothStand,
+        Some(k) if k.shape == Shape::Record => MergeRule::ByIdentity,
+        Some(_) => MergeRule::LaterStamp,
         None => carried,
     }
 }
 
 /// The order of the later stamp: the recording moment, then the machine, then the version.
-pub(crate) fn later(a: &Row, b: &Row) -> Ordering {
+pub fn later(a: &Row, b: &Row) -> Ordering {
     (a.stamp.when, a.stamp.machine, a.version()).cmp(&(b.stamp.when, b.stamp.machine, b.version()))
 }
 
@@ -91,7 +93,7 @@ pub fn merge_rows(rule: MergeRule, key: &RowKey, held: &Row, arriving: &Row) -> 
         return Ok(Merged::Keep);
     }
     Ok(match rule {
-        MergeRule::LaterStamp => take_unless_same(held, later_of(held, arriving).clone()),
+        MergeRule::LaterStamp | MergeRule::BothStand => take_unless_same(held, later_of(held, arriving).clone()),
         MergeRule::ByIdentity => {
             if same_content(held, &arriving.kind, &arriving.place, &arriving.body) {
                 // The same content under one identity, written twice: the later stamp, as a repeat.
@@ -309,16 +311,46 @@ pub fn stamp_from(
     use core_rows::scope::Moment;
     let past = |m: Moment| Moment(m.0.saturating_add(1));
     let mut from = at;
-    for put in batch.wants.iter().filter_map(|w| if let core_rows::store::Want::Put(d) = w { Some(d) } else { None }) {
-        if let Some(mark) = crate::reach::delete_mark_here(view, &put.key).filter(|m| m.by_stamp) {
-            from = from.max(past(mark.at));
-        }
-        let decl = kinds.get(&put.kind);
-        if decl.is_none_or(|d| d.travels())
-            && rule_for(decl, &put.key.table, MergeRule::LaterStamp) == MergeRule::LaterStamp
-            && let Some(held) = view.get(&put.key)
-        {
-            from = from.max(past(held.stamp.when));
+    for want in &batch.wants {
+        match want {
+            core_rows::store::Want::Put(put) => {
+                if let Some(mark) = crate::reach::delete_mark_here(view, &put.key).filter(|m| m.by_stamp) {
+                    from = from.max(past(mark.at));
+                }
+                let decl = kinds.get(&put.kind);
+                let rule = rule_for(decl, &put.key.table, MergeRule::LaterStamp);
+                if decl.is_none_or(|d| d.travels()) && matches!(rule, MergeRule::LaterStamp | MergeRule::BothStand) {
+                    if let Some(held) = view.get(&put.key) {
+                        from = from.max(past(held.stamp.when));
+                    }
+                    if rule == MergeRule::BothStand {
+                        from = from.max(crate::versions_beside::next_moment(view, &put.key, from));
+                    }
+                }
+                // A delete mark of a BothStand row also advances strictly past everything seen on that key,
+                // so a machine never writes and deletes one key at the same moment.
+                if put.key.table == TABLE_MARK || put.key.table == TABLE_DELETE_MARK {
+                    if let Some(marked) = crate::unit::marked_by(&put.key) {
+                        let held_decl = view.get(&marked).and_then(|r| kinds.get(&r.kind));
+                        if held_decl.is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
+                            || view.get(&crate::versions_beside::seen_key(&marked)).is_some()
+                        {
+                            from = from.max(
+                                crate::versions_beside::next_moment(view, &marked, from),
+                            );
+                        }
+                    }
+                }
+            }
+            core_rows::store::Want::Delete(key) => {
+                let held_decl = view.get(key).and_then(|r| kinds.get(&r.kind));
+                if held_decl.is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
+                    || view.get(&crate::versions_beside::seen_key(key)).is_some()
+                {
+                    from = from.max(crate::versions_beside::next_moment(view, key, from));
+                }
+            }
+            core_rows::store::Want::Owe { .. } => {}
         }
     }
     from
@@ -416,7 +448,11 @@ pub fn deletes_that_travel(
         // Ordered by stamps only where the kind is KNOWN here to be joined by its later stamp. Of a kind not known
         // here the order is not guessed: on a machine that knows it as a record, two contents are not ordered by
         // stamps, so the key stays out for good (fo-replica-32).
-        let by_stamp = decl.is_some() && rule_for(decl, &key.table, MergeRule::LaterStamp) == MergeRule::LaterStamp;
+        let by_stamp = decl.is_some()
+            && matches!(
+                rule_for(decl, &key.table, MergeRule::LaterStamp),
+                MergeRule::LaterStamp | MergeRule::BothStand
+            );
         batch = delete_mark_beside(view, &key, &row, DeleteMark { at: at.max(row.stamp.when), by_stamp }, batch);
         // ONE REMOVAL FOR BOTH SIDES (fo-replica-30): what the mark takes out beside the row on a peer that held it
         // (its lineage, its archive mark, its index entries) goes here too, so a row made again under the key

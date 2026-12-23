@@ -233,7 +233,17 @@ impl<'v> MarkChain<'v> {
             self.retire.extend(a.retire);
             // And those of the rows Memory's erase reaches with it here (each gets an erase mark of its own).
             let reached = delete_marks_erases_take(&self.pending, puts_of(&a.batch).filter(|(k, _)| *k != mark_key));
-            a.batch.and(gone).and(reached)
+            let versions_gone = if erase {
+                let erased_keys: Vec<RowKey> = a.reach.iter().map(|r| r.key.clone()).collect();
+                let already: BTreeSet<RowKey> = a.batch.wants.iter().filter_map(|w| match w {
+                    Want::Delete(k) => Some(k.clone()),
+                    _ => None,
+                }).collect();
+                crate::versions_beside::erased_with(&self.pending, &erased_keys, &already)
+            } else {
+                Batch::new()
+            };
+            a.batch.and(gone).and(reached).and(versions_gone)
         } else if self.lands.contains(&marked) || self.pending.get(&marked).is_some_and(|held| !delete_mark_of(row).keeps_out(&held.stamp)) {
             // The row at the key was written again after the mark: the mark lands, the row stands.
             Batch::new()
@@ -312,6 +322,18 @@ impl<'v> Removal<'v> {
         let first = !self.touched.contains(key);
         self.delete_if_held(key);
         self.beside(key, first);
+    }
+
+    /// [`Removal::remove`], also dropping any `replica.versions_seen` and `replica.version_beside`
+    /// rows (plus each version beside's lineage and holders list): used by eviction and erase.
+    pub(crate) fn remove_including_versions(&mut self, key: &RowKey) {
+        self.remove(key);
+        self.delete_if_held(&crate::versions_beside::seen_key(key));
+        for (vb_key, _, _) in crate::versions_beside::read_beside(self.view, key) {
+            self.delete_if_held(&vb_key);
+            self.delete_if_held(&lineage_key(&vb_key));
+            self.delete_if_held(&core_memory::holders_key(&vb_key));
+        }
     }
 
     /// Takes out what stands BESIDE a row whose own delete the caller's batch holds already (a body's plain

@@ -65,6 +65,7 @@ pub mod receive;
 pub mod residence;
 pub mod thin_index;
 pub mod unit;
+pub mod versions_beside;
 
 #[cfg(test)]
 mod tests;
@@ -136,11 +137,17 @@ pub use path::{MemoryPort, Port, jobs, predict, retry_exchange};
 pub use reach::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy};
 pub use bytes::{
     BytesBound, BytesHere, Gathered, Gathering, PIECE_FORMAT_VERSION, Piece, PieceAsk, Received, Step, decode_ask, decode_piece, encode_ask, encode_piece,
-    name_uses, piece_to_serve,
+    name_all_uses, name_uses, piece_to_serve,
 };
-pub use receive::{Handed, Outcome, RemovalCut, Taken, Then, drop_set_aside, receive, receive_with_bytes, receive_with_cuts, relink, retry_held};
+pub use receive::{
+    Handed, Outcome, RemovalCut, Taken, Then, drop_set_aside, receive, receive_with_all_bytes,
+    receive_with_bytes, receive_with_cuts, relink, retry_held,
+};
 pub use thin_index::{ThinIndexEntry, target_of_thin_index_key, thin_index_key};
 pub use unit::{CarriedRow, CarriedUse, CatalogueUnit, MarkUnit, Unit, decode, encode};
+pub use versions_beside::{
+    KIND_VERSION_BESIDE, KIND_VERSIONS_SEEN, SettleVersionsArgs, TABLE_VERSION_BESIDE, TABLE_VERSIONS_SEEN, VersionBeside, VersionId, VersionsSeen,
+};
 
 // What Run and the Gate must know of this copy (seam 11) is a plain value of `core-rows`; named here for the crates
 // that hold Replica's rules.
@@ -266,6 +273,9 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl::new(KIND_FOLLOWS, TABLE_FOLLOWS, Shape::Table),
         // Thin index entries travel to shallow/partial peers.
         KindDecl::new(KIND_THIN_INDEX, TABLE_THIN_INDEX, Shape::Table),
+        // Concurrent versions of BothStand kinds travel beside their row (or delete mark).
+        KindDecl::new(KIND_VERSIONS_SEEN, TABLE_VERSIONS_SEEN, Shape::Table),
+        KindDecl::new(KIND_VERSION_BESIDE, TABLE_VERSION_BESIDE, Shape::Table),
     ]
 }
 
@@ -340,6 +350,9 @@ pub mod words {
     /// another place than its row's, naming another than its writer, or differing from the list held here by more
     /// than a person erased here.
     pub const HOLDERS_NOT_AS_MEMORY_MADE: Name = Name::new("replica.holders_not_as_memory_made");
+    /// A `replica.versions_seen` or `replica.version_beside` row arrived as a unit's own row, or beside a row it
+    /// does not belong to: they ride in their row's unit (or its delete mark), never alone.
+    pub const NOT_ITS_VERSION_BESIDE: Name = Name::new("replica.not_its_version_beside");
 }
 
 /// Every word of [`words`] (the whole crate's: [`notion::words`]).
@@ -377,6 +390,7 @@ pub fn words() -> Vec<Name> {
         NOT_ITS_LINEAGE,
         NOT_ITS_HOLDERS,
         HOLDERS_NOT_AS_MEMORY_MADE,
+        NOT_ITS_VERSION_BESIDE,
     ]
 }
 

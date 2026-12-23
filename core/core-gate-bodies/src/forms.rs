@@ -27,6 +27,7 @@ pub fn all(w: &mut impl FormWalker) {
     part_b::line::forms(w);
     part_b::checkin::forms(w);
     part_b::replica::forms(w);
+    part_b::replica_versions::forms(w);
     part_b::vault::forms(w);
     part_b::pack_tap::forms(w);
 }

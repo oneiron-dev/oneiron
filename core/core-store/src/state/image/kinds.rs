@@ -49,6 +49,9 @@ impl Image<'_> {
             self.text("operation")?;
             self.text(keeper.operation.as_str())?;
         }
+        if !kind.written_apart.is_default() {
+            self.fixed("written_apart", &kind.written_apart)?;
+        }
         if let Some(layout) = &kind.document_layout {
             self.fixed("document_layout", layout)?;
         }
@@ -98,8 +101,39 @@ fn field_count(kind: &KindDecl) -> usize {
     9 + usize::from(!kind.readers.is_undeclared())
         + usize::from(!kind.goes_with.is_empty())
         + usize::from(kind.keeper_port.is_some())
+        + usize::from(!kind.written_apart.is_default())
         + usize::from(kind.document_layout.is_some())
         + usize::from(kind.frozen_versions)
         + usize::from(!kind.writer_admission.is_empty())
         + usize::from(kind.personal_export_setting.is_some())
+}
+
+#[cfg(test)]
+mod written_apart_image_tests {
+    use crate::state::State;
+    use core_base::register::Name;
+    use core_rows::store::{KindDecl, Shape, WrittenApart};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn streamed_image_roundtrips_written_apart_canonically() {
+        let mut kinds = BTreeMap::new();
+        let name = Name::new("test.both");
+        kinds.insert(
+            name.clone(),
+            KindDecl::new(name.clone(), name.clone(), Shape::Table).both_stand(),
+        );
+        let state = State {
+            kinds: Some(std::sync::Arc::new(kinds)),
+            ..State::default()
+        };
+        let mut streamed = Vec::new();
+        let len = state.stream_image(Some(&mut streamed)).unwrap();
+        assert_eq!(len, streamed.len());
+        let read_back = State::from_image(&streamed).unwrap();
+        assert_eq!(
+            read_back.kinds.as_ref().unwrap()[&name].written_apart,
+            WrittenApart::BothStand
+        );
+    }
 }

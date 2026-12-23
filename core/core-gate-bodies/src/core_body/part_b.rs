@@ -81,6 +81,8 @@ pub mod pack_tap;
 pub mod people;
 #[path = "replica.rs"]
 pub mod replica;
+#[path = "replica_versions.rs"]
+pub mod replica_versions;
 #[path = "secret.rs"]
 pub mod secret;
 #[path = "vault.rs"]
@@ -102,6 +104,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     all.extend(checkin::verbs());
     all.extend(opening_request::verbs());
     all.extend(replica::verbs());
+    all.extend(replica_versions::verbs());
     all.extend(vault::verbs());
     all.extend(pack_tap::verbs());
     all

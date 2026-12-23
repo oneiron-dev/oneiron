@@ -406,7 +406,111 @@ pub(crate) fn restore_opened(
     let mut puts = Vec::new();
     let mut marks = Vec::new();
     let mut acts = Vec::new();
+    // Collect BothStand target keys that exist in BOTH live and imaged (or carry versions_seen /
+    // version_beside in either) so they join by the BothStand rule rather than overwriting blindly.
+    let mut both_stand_targets: BTreeSet<RowKey> = BTreeSet::new();
+    for (k, r) in live.iter().chain(imaged.iter()) {
+        if let Some(target) = crate::versions_beside::row_of_seen_key(k) {
+            both_stand_targets.insert(target);
+        } else if let Some((target, _)) = crate::versions_beside::parse_version_beside_key(k) {
+            both_stand_targets.insert(target);
+        } else if declaration(facts.kinds, &[], &r.kind)
+            .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
+            && live.contains_key(k)
+            && imaged.contains_key(k)
+        {
+            both_stand_targets.insert(k.clone());
+        }
+    }
+    both_stand_targets
+        .retain(|k| core_memory::admit_way_in(view, k, WayIn::RestoreFromBackup).is_ok());
+
+    let mut handled_both_stand: BTreeSet<RowKey> = BTreeSet::new();
+    for target in &both_stand_targets {
+        let live_state = crate::versions_beside::read_local_state(view, target);
+        let mut img_state = crate::versions_beside::KeyState::default();
+        if let Some(ir) = imaged.get(target)
+            && !kept(target, &ir.stamp)
+        {
+            let vid = crate::versions_beside::VersionId::of_row(ir);
+            img_state.record(vid.machine, vid.moment);
+            img_state.versions.insert(vid, ir.clone());
+        }
+        let sk = crate::versions_beside::seen_key(target);
+        if let Some(sr) = imaged.get(&sk)
+            && let Ok(vs) = sr.read_in_form::<crate::versions_beside::VersionsSeen>()
+        {
+            for (m, t) in vs.seen {
+                img_state.record(m, t);
+            }
+            for d in vs.deletes {
+                img_state.record(d.machine, d.moment);
+                img_state.deletes.insert(d);
+            }
+        }
+        let prefix = crate::versions_beside::version_beside_prefix(target);
+        for (ik, ir) in &imaged {
+            if ik.table == crate::versions_beside::TABLE_VERSION_BESIDE
+                && ik.key.starts_with(&prefix)
+                && let Ok(vb) = ir.read_in_form::<crate::versions_beside::VersionBeside>()
+                && vb.key == *target
+            {
+                let vid = crate::versions_beside::VersionId::of_row(&vb.row);
+                img_state.record(vid.machine, vid.moment);
+                img_state.versions.insert(vid, vb.row);
+            }
+        }
+        if img_state.versions.is_empty() && img_state.deletes.is_empty() && img_state.seen.is_empty() {
+            continue;
+        }
+        let joined = crate::versions_beside::join_states(&live_state, &img_state, |_| true);
+        let (winner, beside) = crate::versions_beside::winner_and_beside(&joined);
+        handled_both_stand.insert(target.clone());
+        handled_both_stand.insert(sk.clone());
+        for (k, _) in live.iter().chain(imaged.iter()) {
+            if k.table == crate::versions_beside::TABLE_VERSION_BESIDE && k.key.starts_with(&prefix) {
+                handled_both_stand.insert(k.clone());
+            }
+        }
+        if let Some((_, win_row)) = winner
+            && differs(Some(win_row), live.get(target))
+        {
+            count(&mut report.taken, &win_row.kind);
+            puts.push((target.clone(), win_row.clone(), live.get(target).map(Row::version)));
+        }
+        for (_, brow) in &beside {
+            let (vb_key, vb_outer) = crate::versions_beside::version_beside_row(target, brow);
+            if live.get(&vb_key) != Some(&vb_outer) {
+                count(&mut report.taken, &vb_outer.kind);
+                let prev_ver = live.get(&vb_key).map(Row::version);
+                puts.push((vb_key, vb_outer, prev_ver));
+            }
+        }
+        let vs = joined.to_versions_seen();
+        if !vs.is_implicit_for(winner.map(|(_, r)| r), !beside.is_empty()) {
+            let place = winner
+                .map(|(_, r)| r.place)
+                .or_else(|| live.get(&sk).map(|r| r.place))
+                .or_else(|| imaged.get(&sk).map(|r| r.place))
+                .unwrap_or_else(|| live.get(target).or_else(|| imaged.get(target)).unwrap().place);
+            let stamp = winner
+                .map(|(_, r)| r.stamp)
+                .or_else(|| imaged.get(&sk).map(|r| r.stamp))
+                .or_else(|| live.get(&sk).map(|r| r.stamp))
+                .unwrap_or_else(|| live.get(target).or_else(|| imaged.get(target)).unwrap().stamp);
+            let d = crate::versions_beside::seen_draft(target, place, &vs);
+            let srow = Row::new(d.kind, d.place, stamp, d.body);
+            if live.get(&sk).and_then(|r| r.read_in_form::<crate::versions_beside::VersionsSeen>().ok()).as_ref() != Some(&vs) {
+                count(&mut report.taken, &srow.kind);
+                puts.push((sk.clone(), srow, live.get(&sk).map(Row::version)));
+            }
+        }
+    }
+
     for key in keys {
+        if handled_both_stand.contains(key) {
+            continue;
+        }
         let (i, l) = (imaged.get(key), live.get(key));
         let kind = i.or(l).map(|r| r.kind.clone()).expect("a key of the union is in one of the two");
         if key.table == TABLE_ACT {

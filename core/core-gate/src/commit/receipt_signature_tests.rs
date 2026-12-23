@@ -11,7 +11,10 @@ fn receipt(at: u64, machine: &PublicKey) -> Receipt {
     let id = Id::of(Purpose::new("test.gate.receipt_signature"), &[b"x"]);
     let holder = core_decls::grant::Holder::person(core_people::PersonId(id));
     Receipt {
-        id: ReceiptId(Id::of(Purpose::new("test.gate.receipt_signature"), &[&at.to_le_bytes()])),
+        id: ReceiptId(Id::of(
+            Purpose::new("test.gate.receipt_signature"),
+            &[&at.to_le_bytes()],
+        )),
         call: CallId::of(&[b"a call"]),
         verb: Name::new("gate.receive"),
         actor: holder,
@@ -27,9 +30,10 @@ fn receipt(at: u64, machine: &PublicKey) -> Receipt {
         outer: None,
         proved: None,
         made_with: None,
-            carried: None,
-            cost: None,
-            partial: false,
+        carried: None,
+        cost: None,
+        partial: false,
+        versions_beside: Vec::new(),
     }
 }
 
@@ -44,21 +48,71 @@ fn a_new_receipt_is_signed_ed25519_and_ml_dsa_87_and_names_its_parts() {
     let pinned = ks.signer_keys(&key).expect("kept here");
     let first = receipt(1, &pinned.classical);
     let (signed, _) = sign_receipt(&first, &[], &ks, &key).expect("kept here");
-    assert_eq!(signed.parts_named(), &[SignaturePart::Classical, SignaturePart::Lattice]);
-    assert_eq!(verify_receipt(&first, &signed, &pinned), SignatureVerdict::Dual(DualSuite::Ed25519MlDsa87));
-    assert_eq!(verify_receipt(&receipt(2, &pinned.classical), &signed, &pinned), SignatureVerdict::Refused, "another receipt");
-    let changed = Receipt { end: ReceiptEnd::Refused, ..first.clone() };
-    assert_eq!(verify_receipt(&changed, &signed, &pinned), SignatureVerdict::Refused, "a changed head");
+    assert_eq!(
+        signed.parts_named(),
+        &[SignaturePart::Classical, SignaturePart::Lattice]
+    );
+    assert_eq!(
+        verify_receipt(&first, &signed, &pinned),
+        SignatureVerdict::Dual(DualSuite::Ed25519MlDsa87)
+    );
+    assert_eq!(
+        verify_receipt(&receipt(2, &pinned.classical), &signed, &pinned),
+        SignatureVerdict::Refused,
+        "another receipt"
+    );
+    let changed = Receipt {
+        end: ReceiptEnd::Refused,
+        ..first.clone()
+    };
+    assert_eq!(
+        verify_receipt(&changed, &signed, &pinned),
+        SignatureVerdict::Refused,
+        "a changed head"
+    );
     let others = ks.signer_keys(&other).expect("kept here");
-    assert_eq!(verify_receipt(&first, &signed, &others), SignatureVerdict::Refused, "another machine's pins");
-    assert!(sign_receipt(&first, &[], &ks, &other).is_none(), "no key signs another machine's receipt");
+    assert_eq!(
+        verify_receipt(&first, &signed, &others),
+        SignatureVerdict::Refused,
+        "another machine's pins"
+    );
+    assert!(
+        sign_receipt(&first, &[], &ks, &other).is_none(),
+        "no key signs another machine's receipt"
+    );
     let of_other = receipt(1, &others.classical);
-    let hash_dual = ks.sign_for_use(&other, SignatureUse::Root, PURPOSE_RECEIPT_SIGNATURE, &head_bytes(&of_other)).expect("kept here");
-    let not_a_receipts = ReceiptSignature { receipt: of_other.id, signer: others.classical, signature: hash_dual, lines: None, place_commitments: Vec::new() };
-    assert_eq!(verify_receipt(&of_other, &not_a_receipts, &others), SignatureVerdict::Refused, "Ed25519 + SLH-DSA is no dual receipt");
-    let stamp = Stamp { who: first.machine, when: Moment(1), basis: first.machine, machine: first.machine };
+    let hash_dual = ks
+        .sign_for_use(
+            &other,
+            SignatureUse::Root,
+            PURPOSE_RECEIPT_SIGNATURE,
+            &head_bytes(&of_other),
+        )
+        .expect("kept here");
+    let not_a_receipts = ReceiptSignature {
+        receipt: of_other.id,
+        signer: others.classical,
+        signature: hash_dual,
+        lines: None,
+        place_commitments: Vec::new(),
+    };
+    assert_eq!(
+        verify_receipt(&of_other, &not_a_receipts, &others),
+        SignatureVerdict::Refused,
+        "Ed25519 + SLH-DSA is no dual receipt"
+    );
+    let stamp = Stamp {
+        who: first.machine,
+        when: Moment(1),
+        basis: first.machine,
+        machine: first.machine,
+    };
     let (_, head) = rows(&first, &[], &stamp, &Register::<KindDecl>::empty("kinds")).remove(0);
-    assert_eq!(head.body, head_bytes(&first), "the head's row holds the bytes the signature is over");
+    assert_eq!(
+        head.body,
+        head_bytes(&first),
+        "the head's row holds the bytes the signature is over"
+    );
 }
 
 /// The promise for an old receipt: an Ed25519-only signature over the same head still verifies, and its verdict is
@@ -69,12 +123,33 @@ fn an_old_ed25519_only_receipt_still_verifies_marked_legacy() {
     let key = ks.generate();
     let pinned = ks.signer_keys(&key).expect("kept here");
     let old = receipt(3, &pinned.classical);
-    let signature = ks.sign(&key, PURPOSE_RECEIPT_SIGNATURE, &head_bytes(&old)).expect("kept here");
-    let signed = ReceiptSignature { receipt: old.id, signer: pinned.classical, signature, lines: None, place_commitments: Vec::new() };
+    let signature = ks
+        .sign(&key, PURPOSE_RECEIPT_SIGNATURE, &head_bytes(&old))
+        .expect("kept here");
+    let signed = ReceiptSignature {
+        receipt: old.id,
+        signer: pinned.classical,
+        signature,
+        lines: None,
+        place_commitments: Vec::new(),
+    };
     let verdict = verify_receipt(&old, &signed, &pinned);
-    assert_eq!((verdict, signed.parts_named()), (SignatureVerdict::LegacyClassicalOnly, &[SignaturePart::Classical][..]));
+    assert_eq!(
+        (verdict, signed.parts_named()),
+        (
+            SignatureVerdict::LegacyClassicalOnly,
+            &[SignaturePart::Classical][..]
+        )
+    );
     assert!(verdict.is_legacy() && !verdict.meets(core_secret::rule_of(SignatureUse::Receipt)));
-    assert_ne!(verdict, verify_receipt(&old, &sign_receipt(&old, &[], &ks, &key).expect("kept here").0, &pinned));
+    assert_ne!(
+        verdict,
+        verify_receipt(
+            &old,
+            &sign_receipt(&old, &[], &ks, &key).expect("kept here").0,
+            &pinned
+        )
+    );
 }
 
 /// The promise of the second readings of the switch's join 4 (MED receipt.rs:53,144): what the head's place holds of a
@@ -87,22 +162,97 @@ fn the_heads_place_learns_no_other_place_of_a_receipts_lines_and_each_place_open
     let key = ks.generate();
     let pinned = ks.signer_keys(&key).expect("kept here");
     let first = receipt(5, &pinned.classical);
-    let facet = Id::of(Purpose::new("test.gate.receipt_signature"), &[b"a facet the head's place does not hold"]);
-    let elsewhere = Place { facet: core_rows::scope::Axis::One(facet), ..first.place };
-    let line = |place: Place, key: &[u8]| (place, ReceiptLine { receipt: first.id, key: RowKey::new(Name::new("test.rows"), key.to_vec()), kind: Name::new("test.row"), read_class: None });
-    let travelling = [line(first.place, b"here"), line(elsewhere, b"a guessed key"), line(elsewhere, b"another")];
-    let stamp = Stamp { who: first.machine, when: Moment(1), basis: first.machine, machine: first.machine };
+    let facet = Id::of(
+        Purpose::new("test.gate.receipt_signature"),
+        &[b"a facet the head's place does not hold"],
+    );
+    let elsewhere = Place {
+        facet: core_rows::scope::Axis::One(facet),
+        ..first.place
+    };
+    let line = |place: Place, key: &[u8]| {
+        (
+            place,
+            ReceiptLine {
+                receipt: first.id,
+                key: RowKey::new(Name::new("test.rows"), key.to_vec()),
+                kind: Name::new("test.row"),
+                read_class: None,
+            },
+        )
+    };
+    let travelling = [
+        line(first.place, b"here"),
+        line(elsewhere, b"a guessed key"),
+        line(elsewhere, b"another"),
+    ];
+    let stamp = Stamp {
+        who: first.machine,
+        when: Moment(1),
+        basis: first.machine,
+        machine: first.machine,
+    };
     let rows = signature_rows(&first, &travelling, &ks, &key, &stamp);
-    let [(_, signature), at_head, at_elsewhere] = rows.as_slice() else { panic!("a signature and one opening for each of two places: {rows:?}") };
+    let [(_, signature), at_head, at_elsewhere] = rows.as_slice() else {
+        panic!("a signature and one opening for each of two places: {rows:?}")
+    };
     assert_eq!(signature.place, first.place);
-    let holds = |bytes: &[u8]| signature.body.windows(bytes.len()).any(|window| window == bytes);
-    assert!(!holds(&facet.to_stored()), "the head's place names the other place");
+    let holds = |bytes: &[u8]| {
+        signature
+            .body
+            .windows(bytes.len())
+            .any(|window| window == bytes)
+    };
+    assert!(
+        !holds(&facet.to_stored()),
+        "the head's place names the other place"
+    );
     let others: Vec<&ReceiptLine> = travelling[1..].iter().map(|(_, line)| line).collect();
-    assert!(!holds(&lines_digest(others.clone()).to_stored()), "an unsalted digest of the other place's lines");
+    assert!(
+        !holds(&lines_digest(others.clone()).to_stored()),
+        "an unsalted digest of the other place's lines"
+    );
     let signed: ReceiptSignature = core_rows::form::decode(&signature.body).expect("a signature");
-    assert_eq!(signed.place_commitments.len(), 2, "the number of places, and nothing else of them");
-    let (place, opening) = [at_head, at_elsewhere].into_iter().map(|(_, row)| (row.place, core_rows::form::decode::<PlaceOpening>(&row.body).expect("an opening"))).find(|(place, _)| *place == elsewhere).expect("an opening at the other place");
-    assert!(signed.place_commitments.contains(&place_commitment(&opening.salt, &first.id, &place, others.clone())), "the place's copy opens its commitment");
-    assert!(!signed.place_commitments.contains(&place_commitment(&[0; 32], &first.id, &place, others.clone())), "a guess without the opening confirms nothing");
-    assert!(!signed.place_commitments.contains(&place_commitment(&opening.salt, &first.id, &first.place, others)), "an opening counts at its own place only");
+    assert_eq!(
+        signed.place_commitments.len(),
+        2,
+        "the number of places, and nothing else of them"
+    );
+    let (place, opening) = [at_head, at_elsewhere]
+        .into_iter()
+        .map(|(_, row)| {
+            (
+                row.place,
+                core_rows::form::decode::<PlaceOpening>(&row.body).expect("an opening"),
+            )
+        })
+        .find(|(place, _)| *place == elsewhere)
+        .expect("an opening at the other place");
+    assert!(
+        signed.place_commitments.contains(&place_commitment(
+            &opening.salt,
+            &first.id,
+            &place,
+            others.clone()
+        )),
+        "the place's copy opens its commitment"
+    );
+    assert!(
+        !signed.place_commitments.contains(&place_commitment(
+            &[0; 32],
+            &first.id,
+            &place,
+            others.clone()
+        )),
+        "a guess without the opening confirms nothing"
+    );
+    assert!(
+        !signed.place_commitments.contains(&place_commitment(
+            &opening.salt,
+            &first.id,
+            &first.place,
+            others
+        )),
+        "an opening counts at its own place only"
+    );
 }

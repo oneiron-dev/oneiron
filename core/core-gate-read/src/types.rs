@@ -349,6 +349,10 @@ pub struct Receipt {
     /// home machine could not be reached (`oneiron-arch-0023b:518,538`). Left out when `false`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub partial: bool,
+    /// Keys of rows given to this act that have at least one version beside visible to the caller.
+    /// Filled in the answer only, never stored, and left out when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions_beside: Vec<core_rows::store::RowKey>,
 }
 
 fn is_false(v: &bool) -> bool {

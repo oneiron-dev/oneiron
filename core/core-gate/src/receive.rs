@@ -770,12 +770,51 @@ fn unstage_each(gate: &mut Gate, staged: &[BlobHash]) {
 
 fn judge_staging(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<AskSender<'_>>, staged: &mut Vec<BlobHash>) -> Result<Option<Taken>, Refusal> {
     let h = r.handed.handed();
-    let (key, names) = match unit {
-        Unit::Row(c) => (Some(&c.key), !c.uses.is_empty()),
-        _ => (None, false),
+    let (key, used, names, used_beside) = match unit {
+        Unit::Row(c) => {
+            let mut used_beside = std::collections::BTreeMap::new();
+            let may_have_beside = c.merge == core_replica::MergeRule::BothStand
+                || !c.beside_uses.is_empty()
+                || c.with
+                    .iter()
+                    .any(|(k, _)| core_replica::versions_beside::is_versions_beside_table(&k.table))
+                || r.get(&core_replica::versions_beside::seen_key(&c.key)).is_some();
+            if may_have_beside {
+                for (k, _) in &c.with {
+                    if k.table == core_replica::TABLE_VERSION_BESIDE {
+                        used_beside.entry(k.clone()).or_insert_with(|| r.used_here(k));
+                    }
+                }
+                for (vb_key, _, _) in core_replica::versions_beside::read_beside(r, &c.key) {
+                    used_beside.entry(vb_key.clone()).or_insert_with(|| r.used_here(&vb_key));
+                }
+            }
+            (
+                Some(&c.key),
+                r.used_here(&c.key),
+                !c.uses.is_empty() || !c.beside_uses.is_empty(),
+                used_beside,
+            )
+        }
+        Unit::DeleteMark(m) if !m.with.is_empty() || !m.beside_uses.is_empty() => {
+            let marked = m.marked();
+            let used = marked.as_ref().map(|k| r.used_here(k)).unwrap_or_default();
+            let mut used_beside = std::collections::BTreeMap::new();
+            for (k, _) in &m.with {
+                if k.table == core_replica::TABLE_VERSION_BESIDE {
+                    used_beside.entry(k.clone()).or_insert_with(|| r.used_here(k));
+                }
+            }
+            if let Some(target) = &marked {
+                for (vb_key, _, _) in core_replica::versions_beside::read_beside(r, target) {
+                    used_beside.entry(vb_key.clone()).or_insert_with(|| r.used_here(&vb_key));
+                }
+            }
+            (Some(&m.key), used, !m.beside_uses.is_empty(), used_beside)
+        }
+        _ => (None, Vec::new(), false, std::collections::BTreeMap::new()),
     };
-    let used = key.map(|key| r.used_here(key)).unwrap_or_default();
-    // The two bounds are read only for a row that names bytes: no other unit gathers any. A row's sum is bounded
+    // The two bounds are read only for a unit that names bytes: no other unit gathers any. A row's sum is bounded
     // only when a Setting bounds an act's sum, so a row an act bound here lands on every machine of the vault.
     let (one_key, act_key) = (keys::LARGE_BYTES_ONE_MAX, keys::LARGE_BYTES_ACT_MAX);
     let (one_max, act_max) = match names {
@@ -786,7 +825,16 @@ fn judge_staging(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: 
         false => (0, 0),
     };
     let (one, act) = (BytesBound { max_bytes: one_max, setting: &one_key }, BytesBound { max_bytes: act_max, setting: &act_key });
-    let here = |gathered: &[Gathered]| core_replica::receive_with_bytes(r, unit, &h, &BytesHere { used: &used, gathered }, act);
+    let here = |gathered: &[Gathered]| {
+        core_replica::receive_with_all_bytes(
+            r,
+            unit,
+            &h,
+            &BytesHere { used: &used, gathered },
+            &used_beside,
+            act,
+        )
+    };
     let mut gathered = Vec::new();
     let mut received = here(&gathered)?;
     if !received.lacking.is_empty() {

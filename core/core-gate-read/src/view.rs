@@ -1748,6 +1748,174 @@ fn add_source_worlds(base: &Snapshot, key: &RowKey, into: &mut BTreeSet<Id>) {
     }
 }
 
+/// Overlay view projecting a single standing version (either live at `row_key` or beside at
+/// `storage_key`) as if it stood at `row_key` with its own lineage and holders list, and without
+/// any delete mark at `row_key` hiding it (an erase mark still denies).
+struct VersionOverlay<'a> {
+    base: &'a dyn View,
+    row_key: &'a RowKey,
+    version_row: &'a Row,
+    row_lineage: RowKey,
+    src_lineage: RowKey,
+    row_holders: RowKey,
+    src_holders: RowKey,
+    row_mark: RowKey,
+}
+
+impl View for VersionOverlay<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        if key == self.row_key {
+            return Some(self.version_row.clone());
+        }
+        if key == &self.row_lineage {
+            return self.base.get(&self.src_lineage);
+        }
+        if key == &self.row_holders {
+            return self.base.get(&self.src_holders);
+        }
+        if key == &self.row_mark {
+            return self.base.get(key).filter(|r| {
+                !matches!(
+                    r.read::<core_memory::Mark>(),
+                    Some(core_memory::Mark::Deleted { .. })
+                )
+            });
+        }
+        self.base.get(key)
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.base.scan(table, prefix)
+    }
+
+    fn seq(&self) -> u64 {
+        self.base.seq()
+    }
+}
+
+/// True when EVERY reader in `readers` may read `version_row` (belonging to `row_key`, stored
+/// either live at `storage_key == row_key` or in `replica.version_beside` at `storage_key`),
+/// respecting place, window, band, readers field, holders list, and lineage (including seals).
+///
+/// `judged_place`: when `Some(place)`, admits a plain table whose `ReaderRule` is `Undeclared`
+/// (or whose kind is unknown on this machine) at places inside `place` (used when the caller
+/// already passed the verb's own power at that place), while still enforcing `row.readers`, any
+/// holders list, and any lineage seal.
+pub fn version_readable_by(
+    snapshot: &dyn View,
+    tables: &Tables,
+    readers: &[Reader],
+    row_key: &RowKey,
+    storage_key: &RowKey,
+    version_row: &Row,
+    judged_place: Option<Place>,
+) -> bool {
+    if readers.is_empty() {
+        return false;
+    }
+    let overlay = VersionOverlay {
+        base: snapshot,
+        row_key,
+        version_row,
+        row_lineage: core_memory::lineage_key(row_key),
+        src_lineage: core_memory::lineage_key(storage_key),
+        row_holders: core_memory::holders_key(row_key),
+        src_holders: core_memory::holders_key(storage_key),
+        row_mark: core_memory::mark_key_of(row_key),
+    };
+    let mut extra_worlds = BTreeSet::new();
+    extra_worlds.insert(version_row.place.world);
+    if let Some(lineage) = core_memory::lineage_of(&overlay, row_key) {
+        for mark in lineage.sources.values() {
+            if let SourceMark::Seen { place, .. } = mark {
+                extra_worlds.insert(place.world);
+            }
+        }
+    }
+    if let Some((entity, _)) = core_rows::memory::claim_of_key(row_key)
+        && let Some(erow) = overlay.get(&core_memory::entity_key(entity))
+    {
+        extra_worlds.insert(erow.place.world);
+    }
+    let empty_worlds = BTreeSet::new();
+    let values: Vec<ScopeValue> = readers
+        .iter()
+        .map(|reader| {
+            let worlds = if reader.over_every_world() {
+                &extra_worlds
+            } else {
+                &empty_worlds
+            };
+            reader.value_over(worlds)
+        })
+        .collect();
+
+    if version_row.readers.is_some()
+        && !values
+            .iter()
+            .all(|v| core_memory::readers_field_admits(&overlay, v, version_row))
+    {
+        return false;
+    }
+    if core_memory::shapes::is_content_table(&row_key.table) {
+        return values
+            .iter()
+            .all(|v| core_memory::read_row_by_one_reader(&overlay, v, row_key).is_some());
+    }
+    if let Some(kind) = tables.kinds.get(&version_row.kind)
+        && !kind.readers.is_undeclared()
+    {
+        let refs: Vec<&ScopeValue> = values.iter().collect();
+        let packs = vec![false; values.len()];
+        return core_memory::plain_row_shown_to_with_packs(
+            &overlay,
+            kind,
+            row_key,
+            version_row,
+            &refs,
+            &packs,
+        );
+    }
+    // Plain table with undeclared reader rule (or kind unknown on this machine):
+    // still enforce any lineage seal, any holders list, and either reader scope or `judged_place`.
+    if let Some(lin) = core_memory::lineage_of(&overlay, row_key)
+        && lin.sealed.is_some()
+    {
+        return false;
+    }
+    if core_memory::holders_of(&overlay, row_key).is_some() {
+        let refs: Vec<&ScopeValue> = values.iter().collect();
+        let packs = vec![false; values.len()];
+        let synthetic = core_rows::store::KindDecl::new(
+            version_row.kind.clone(),
+            row_key.table.clone(),
+            core_rows::store::Shape::Table,
+        )
+        .read_by(core_rows::store::ReaderRule::Holders);
+        if !core_memory::plain_row_shown_to_with_packs(
+            &overlay,
+            &synthetic,
+            row_key,
+            version_row,
+            &refs,
+            &packs,
+        ) {
+            return false;
+        }
+    }
+    if judged_place.is_some_and(|p| version_row.place.is_inside(&p)) {
+        return true;
+    }
+    values.iter().all(|v| {
+        core_scope::ScopeValueRules::admits(
+            v,
+            &version_row.place,
+            version_row.stamp.when,
+            level::PUBLIC,
+        )
+    })
+}
+
 /// The band of a served row, for Scope's `Shown`. A row of a pack's plain table carries none and is
 /// handed in at the unstamped band ("absence never reads public"); a body of Memory that does not
 /// decode at the strictest.

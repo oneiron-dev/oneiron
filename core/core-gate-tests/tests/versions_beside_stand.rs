@@ -1,0 +1,1324 @@
+//! End-to-end tests for `WrittenApart::BothStand` rows through the Gate's own entries (`call`,
+//! `receive`, `exchange_until_quiet`) — never calling merge functions directly.
+
+mod laboratory;
+
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal};
+use core_checkin::classes::REVERSIBLE_WORK;
+use core_decls::grant::powers;
+use core_gate::core_body::part_a::memory::{
+    ERASE, PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput, REDACT, Redaction,
+};
+use core_gate::core_body::part_b::replica_versions::{
+    SETTLE_VERSIONS, SettleVersionsArgs, SettleVersionsDone, VERSIONS_BESIDE, VersionsBesideArgs,
+    VersionsBesideSeen,
+};
+use core_gate::receive::exchange_until_quiet;
+use core_gate::{CallAnswer, Gate};
+use core_machine::MachineId;
+use core_pack_api::{
+    Access, ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
+    EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
+};
+use core_replica::versions_beside::{TABLE_VERSION_BESIDE, TABLE_VERSIONS_SEEN, seen_key};
+use core_rows::memory::{Source, TABLE_ENTITY, TABLE_RECORD};
+use core_rows::scope::{Place, level};
+use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
+use laboratory::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const PACK_NAME: Name = Name::new("bstand");
+const KIND_BOTH: Name = Name::new("bstand.note");
+const TABLE_BOTH: Name = Name::new("bstand.note");
+const KIND_PLAIN: Name = Name::new("bstand.plain");
+const TABLE_PLAIN: Name = Name::new("bstand.plain");
+const KIND_ENTITY_BOTH: Name = Name::new("bstand.card");
+const KIND_SRC_RECORD: Name = Name::new("bstand.source_rec");
+
+const VERB_WRITE: Name = Name::new("bstand.write");
+const VERB_READ: Name = Name::new("bstand.read");
+const VERB_DELETE: Name = Name::new("bstand.delete");
+const VERB_WRITE_PLAIN: Name = Name::new("bstand.write_plain");
+const VERB_READ_PLAIN: Name = Name::new("bstand.read_plain");
+
+const EFF_NOTES: Name = Name::new("bstand.notes");
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct WriteArgs {
+    id: String,
+    text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct KeyArgs {
+    id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ReadOut {
+    text: Option<String>,
+}
+
+fn note_key(id: &str) -> RowKey {
+    RowKey::new(TABLE_BOTH, id.as_bytes().to_vec())
+}
+
+fn plain_key(id: &str) -> RowKey {
+    RowKey::new(TABLE_PLAIN, id.as_bytes().to_vec())
+}
+
+fn test_world(tag: &str) -> Place {
+    Place::whole_world(Id::of(Purpose::new("test.bstand.world"), &[tag.as_bytes()]))
+}
+
+struct BothStandPackBody(Pin);
+
+impl CompiledBody for BothStandPackBody {
+    fn pin(&self) -> Pin {
+        self.0.clone()
+    }
+
+    fn call(
+        &self,
+        verb: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        _core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let bad = || Refusal::new(Name::new("bstand.bad_input"), "bad input");
+        let frame: ActInput = postcard::from_bytes(input).map_err(|_| bad())?;
+        let args = &frame.args;
+        if *verb == VERB_WRITE {
+            let a: WriteArgs = postcard::from_bytes(args).map_err(|_| bad())?;
+            let key = note_key(&a.id);
+            let _ = view.get(&key);
+            let batch = Batch::new().put(Draft::new(key, KIND_BOTH, cx.place, a.text.into_bytes()));
+            return Ok(Answer {
+                batch,
+                ..Answer::default()
+            });
+        }
+        if *verb == VERB_READ {
+            let a: KeyArgs = postcard::from_bytes(args).map_err(|_| bad())?;
+            let text = view
+                .get(&note_key(&a.id))
+                .map(|r| String::from_utf8(r.body).unwrap());
+            return Ok(Answer {
+                output: postcard::to_allocvec(&ReadOut { text }).unwrap(),
+                ..Answer::default()
+            });
+        }
+        if *verb == VERB_DELETE {
+            let a: KeyArgs = postcard::from_bytes(args).map_err(|_| bad())?;
+            let key = note_key(&a.id);
+            let _ = view.get(&key);
+            let batch = Batch::new().delete(key);
+            return Ok(Answer {
+                batch,
+                ..Answer::default()
+            });
+        }
+        if *verb == VERB_WRITE_PLAIN {
+            let a: WriteArgs = postcard::from_bytes(args).map_err(|_| bad())?;
+            let key = plain_key(&a.id);
+            let _ = view.get(&key);
+            let batch =
+                Batch::new().put(Draft::new(key, KIND_PLAIN, cx.place, a.text.into_bytes()));
+            return Ok(Answer {
+                batch,
+                ..Answer::default()
+            });
+        }
+        if *verb == VERB_READ_PLAIN {
+            let a: KeyArgs = postcard::from_bytes(args).map_err(|_| bad())?;
+            let text = view
+                .get(&plain_key(&a.id))
+                .map(|r| String::from_utf8(r.body).unwrap());
+            return Ok(Answer {
+                output: postcard::to_allocvec(&ReadOut { text }).unwrap(),
+                ..Answer::default()
+            });
+        }
+        Err(bad())
+    }
+
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+fn both_stand_pack() -> Pack {
+    let mut d = Declaration::new(PACK_NAME, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.effects = vec![EffectDecl {
+        name: EFF_NOTES,
+        guarded: false,
+    }];
+    d.kinds = vec![
+        KindDecl::new(KIND_BOTH, TABLE_BOTH, Shape::Table)
+            .read_by(ReaderRule::AnyoneInThePlace)
+            .both_stand(),
+        KindDecl::new(KIND_PLAIN, TABLE_PLAIN, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
+        KindDecl::new(
+            KIND_ENTITY_BOTH,
+            TABLE_ENTITY,
+            Shape::Entity { document: None },
+        )
+        .both_stand(),
+        KindDecl::new(KIND_SRC_RECORD, TABLE_RECORD, Shape::Record),
+    ];
+    let f = Name::new("bstand.form");
+    let write_decl = |name: Name| VerbDecl {
+        access: Access::Write {
+            class: REVERSIBLE_WORK,
+            undo: Undo::ByVerb { verb: name.clone() },
+        },
+        effects: vec![EFF_NOTES],
+        ..VerbDecl::read(name, f.clone(), f.clone())
+    };
+    d.verbs = vec![
+        write_decl(VERB_WRITE),
+        VerbDecl::read(VERB_READ, f.clone(), f.clone()),
+        write_decl(VERB_DELETE),
+        write_decl(VERB_WRITE_PLAIN),
+        VerbDecl::read(VERB_READ_PLAIN, f.clone(), f.clone()),
+    ];
+    let body = Arc::new(BothStandPackBody(d.pin()));
+    Pack(d, body)
+}
+
+fn read_note_on_lab(
+    lab: &mut Lab,
+    who: Option<&Device>,
+    id: &str,
+    place: Place,
+) -> (Option<String>, core_gate::Receipt) {
+    let (bytes, receipt) = done(lab.call_at(who, VERB_READ, &KeyArgs { id: id.into() }, place));
+    let out: ReadOut = decode(&bytes);
+    (out.text, receipt)
+}
+
+fn read_note_on_peer(
+    lab: &mut Lab,
+    peer: &mut Gate,
+    who: Option<&Device>,
+    id: &str,
+    place: Place,
+) -> (Option<String>, core_gate::Receipt) {
+    let (bytes, receipt) =
+        done(lab.call_on_peer_at(peer, who, VERB_READ, &KeyArgs { id: id.into() }, place));
+    let out: ReadOut = decode(&bytes);
+    (out.text, receipt)
+}
+
+fn list_versions_on_lab(
+    lab: &mut Lab,
+    who: Option<&Device>,
+    row: Option<RowKey>,
+    place: Place,
+) -> VersionsBesideSeen {
+    let (bytes, _) = done(lab.call_at(who, VERSIONS_BESIDE, &VersionsBesideArgs { row }, place));
+    decode(&bytes)
+}
+
+fn list_versions_on_peer(
+    lab: &mut Lab,
+    peer: &mut Gate,
+    who: Option<&Device>,
+    row: Option<RowKey>,
+    place: Place,
+) -> VersionsBesideSeen {
+    let (bytes, _) = done(lab.call_on_peer_at(
+        peer,
+        who,
+        VERSIONS_BESIDE,
+        &VersionsBesideArgs { row },
+        place,
+    ));
+    decode(&bytes)
+}
+
+#[test]
+fn versions_beside_stand() {
+    let pack = both_stand_pack();
+    let mut lab = Lab::open(Rooting::Rooted, vec![pack.clone()]);
+    let place = test_world("shared");
+
+    // Pair machine B (with pack), C (on disk, with pack), D (with pack), and E (WITHOUT pack).
+    let mut b = lab.pair_in_full_with_packs(&[pack.clone()]);
+    let c_dir = tempfile::tempdir().unwrap();
+    let mut c = lab.pair_in_full_in_folder(&c_dir, &[pack.clone()]);
+    let mut d = lab.pair_in_full_with_packs(&[pack.clone()]);
+    let mut e_no_pack = lab.pair_in_full();
+
+    let mid_a = lab.machine();
+    let mid_b = MachineId(b.machine());
+    let mid_c = MachineId(c.machine());
+    let mid_d = MachineId(d.machine());
+    let mid_e = MachineId(e_no_pack.machine());
+
+    // Agent Bob named on machine B, holding ONLY the pack's verbs + memory.read (NO memory.write!).
+    let bob = lab.let_in_agent_on(
+        "Bob",
+        &[
+            VERB_WRITE,
+            VERB_READ,
+            VERB_DELETE,
+            VERB_WRITE_PLAIN,
+            VERB_READ_PLAIN,
+            powers::READ,
+        ],
+        mid_b,
+    );
+
+    // Bring all machines into step with each other.
+    for _ in 0..2 {
+        let t = lab.next();
+        assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+        let t = lab.next();
+        assert!(exchange_until_quiet(&mut lab.gate, &mut c, t, 12).quiet);
+        let t = lab.next();
+        assert!(exchange_until_quiet(&mut lab.gate, &mut d, t, 12).quiet);
+        // Sync vault log and machine records to E without sending the pack catalogue,
+        // so E does NOT hold the kind's declaration (`e_no_pack.tables.kinds.get(&KIND_BOTH)` is None).
+        let t = lab.next();
+        let to_e: Vec<Vec<u8>> = lab
+            .gate
+            .units_for(mid_e, t)
+            .into_iter()
+            .filter(|raw| {
+                !matches!(
+                    core_replica::decode(raw),
+                    Ok(core_replica::Unit::Catalogue(_))
+                )
+            })
+            .collect();
+        let rep = e_no_pack.receive(mid_a, to_e, t);
+        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    }
+    assert!(
+        e_no_pack.tables.kinds.get(&KIND_BOTH).is_none(),
+        "machine E must not hold bstand.note's declaration"
+    );
+
+    // -----------------------------------------------------------------------------------------
+    // 1. MUST PROVE #1: Owner on A and agent on B change one BothStand row apart; both see later
+    //    content + receipt mark + full version list; agent settles keeping EARLIER; after exchange
+    //    both read the earlier one attributed to its first writer, with nothing beside.
+    // -----------------------------------------------------------------------------------------
+    let r1 = note_key("r1");
+    done(lab.call_at(
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "r1".into(),
+            text: "owner-earlier".into(),
+        },
+        place,
+    ));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        Some(&bob),
+        VERB_WRITE,
+        &WriteArgs {
+            id: "r1".into(),
+            text: "agent-later".into(),
+        },
+        place,
+    ));
+
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+
+    let (a_text, a_rcpt) = read_note_on_lab(&mut lab, OWNER, "r1", place);
+    let (b_text, b_rcpt) = read_note_on_peer(&mut lab, &mut b, Some(&bob), "r1", place);
+    assert_eq!(a_text.as_deref(), Some("agent-later"));
+    assert_eq!(b_text.as_deref(), Some("agent-later"));
+    assert_eq!(a_rcpt.versions_beside, vec![r1.clone()]);
+    assert_eq!(b_rcpt.versions_beside, vec![r1.clone()]);
+
+    let a_list = list_versions_on_lab(&mut lab, OWNER, None, place);
+    let b_list = list_versions_on_peer(&mut lab, &mut b, Some(&bob), None, place);
+    assert_eq!(a_list, b_list);
+    assert_eq!(a_list.rows.len(), 1);
+    let row_v = &a_list.rows[0];
+    assert_eq!(row_v.key, r1);
+    assert_eq!(row_v.kind, KIND_BOTH);
+    assert!(!row_v.deleted);
+    assert_eq!(row_v.versions.len(), 2);
+    assert!(row_v.versions[0].at_key);
+    assert_eq!(row_v.versions[0].body, b"agent-later");
+    assert_eq!(row_v.versions[0].who, bob.person.0);
+    assert_eq!(row_v.versions[0].machine, mid_b.0);
+    assert!(!row_v.versions[1].at_key);
+    assert_eq!(row_v.versions[1].body, b"owner-earlier");
+    assert_eq!(row_v.versions[1].who, lab.owner.0);
+    assert_eq!(row_v.versions[1].machine, mid_a.0);
+    assert!(row_v.versions[1].moment < row_v.versions[0].moment);
+
+    let later_id = row_v.versions[0].id;
+    let earlier_id = row_v.versions[1].id;
+
+    // Agent Bob (NO memory.write, ONLY pack write verb!) settles by keeping the EARLIER one.
+    let settle_ans = lab.call_on_peer_at(
+        &mut b,
+        Some(&bob),
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: r1.clone(),
+            keep: Some(earlier_id),
+            let_go: vec![later_id],
+        },
+        place,
+    );
+    let (settle_bytes, _) = match settle_ans {
+        CallAnswer::Done { output, receipt } => (output, receipt),
+        other => panic!("agent settle must succeed immediately without waiting: {other:?}"),
+    };
+    let settled: SettleVersionsDone = decode(&settle_bytes);
+    assert_eq!(settled.row, r1);
+    assert!(settled.kept.is_some());
+    assert_eq!(settled.remaining_beside, 0);
+
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut b, &mut lab.gate, t, 12).quiet);
+
+    let (a_text2, a_rcpt2) = read_note_on_lab(&mut lab, OWNER, "r1", place);
+    let (b_text2, b_rcpt2) = read_note_on_peer(&mut lab, &mut b, Some(&bob), "r1", place);
+    assert_eq!(a_text2.as_deref(), Some("owner-earlier"));
+    assert_eq!(b_text2.as_deref(), Some("owner-earlier"));
+    assert!(a_rcpt2.versions_beside.is_empty());
+    assert!(b_rcpt2.versions_beside.is_empty());
+    let json_clean = serde_json::to_string(&a_rcpt2).unwrap();
+    assert!(
+        !json_clean.contains("versions_beside"),
+        "empty versions_beside omitted from JSON"
+    );
+    assert_eq!(
+        lab.gate.store.snapshot().get(&r1).unwrap().stamp.who,
+        lab.owner.0
+    );
+    assert_eq!(b.store.snapshot().get(&r1).unwrap().stamp.who, lab.owner.0);
+    assert!(
+        list_versions_on_lab(&mut lab, OWNER, Some(r1.clone()), place)
+            .rows
+            .is_empty()
+    );
+    assert!(
+        list_versions_on_peer(&mut lab, &mut b, Some(&bob), Some(r1.clone()), place)
+            .rows
+            .is_empty()
+    );
+
+    // -----------------------------------------------------------------------------------------
+    // 2. MUST PROVE #2: A makes 2 changes in a row, B makes 1; C takes A then B; D takes B then A
+    //    then A again; all 4 agree with EXACTLY 2 versions; C closed & reopened from log agrees;
+    //    a change made after machines met leaves no version beside.
+    // -----------------------------------------------------------------------------------------
+    let r2 = note_key("r2");
+    done(lab.call_at(
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "r2".into(),
+            text: "a-step-1".into(),
+        },
+        place,
+    ));
+    done(lab.call_at(
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "r2".into(),
+            text: "a-step-2".into(),
+        },
+        place,
+    ));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        Some(&bob),
+        VERB_WRITE,
+        &WriteArgs {
+            id: "r2".into(),
+            text: "b-only".into(),
+        },
+        place,
+    ));
+
+    // C takes in A then B.
+    let t = lab.next();
+    let units_a_for_c = lab.gate.units_for(mid_c, t);
+    let rep_ca = c.receive(mid_a, units_a_for_c, t);
+    assert!(rep_ca.refused.is_empty(), "{:?}", rep_ca.refused);
+    let t = lab.next();
+    let units_b_for_c = b.units_for(mid_c, t);
+    let rep_cb = c.receive(mid_b, units_b_for_c, t);
+    assert!(rep_cb.refused.is_empty(), "{:?}", rep_cb.refused);
+
+    // D takes in B then A, and A a SECOND time.
+    let t = lab.next();
+    let units_b_for_d = b.units_for(mid_d, t);
+    let rep_db = d.receive(mid_b, units_b_for_d, t);
+    assert!(rep_db.refused.is_empty(), "{:?}", rep_db.refused);
+    let t = lab.next();
+    let units_a_for_d = lab.gate.units_for(mid_d, t);
+    let rep_da1 = d.receive(mid_a, units_a_for_d.clone(), t);
+    assert!(rep_da1.refused.is_empty(), "{:?}", rep_da1.refused);
+    let t = lab.next();
+    let rep_da2 = d.receive(mid_a, units_a_for_d, t);
+    assert!(rep_da2.refused.is_empty(), "{:?}", rep_da2.refused);
+
+    // Machine E (no declaration of bstand.note!) takes A's pre-merge unit and B's pre-merge unit separately.
+    let t = lab.next();
+    let units_a_for_e: Vec<Vec<u8>> = lab
+        .gate
+        .units_for(mid_e, t)
+        .into_iter()
+        .filter(|raw| {
+            !matches!(
+                core_replica::decode(raw),
+                Ok(core_replica::Unit::Catalogue(_))
+            )
+        })
+        .collect();
+    let rep_ea = e_no_pack.receive(mid_a, units_a_for_e, t);
+    assert!(rep_ea.refused.is_empty(), "{:?}", rep_ea.refused);
+    let t = lab.next();
+    let units_b_for_e: Vec<Vec<u8>> = b
+        .units_for(mid_e, t)
+        .into_iter()
+        .filter(|raw| {
+            !matches!(
+                core_replica::decode(raw),
+                Ok(core_replica::Unit::Catalogue(_))
+            )
+        })
+        .collect();
+    let rep_eb = e_no_pack.receive(mid_b, units_b_for_e, t);
+    assert!(rep_eb.refused.is_empty(), "{:?}", rep_eb.refused);
+
+    // A and B also exchange with each other.
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+
+    // All four give the exact same read, receipt mark, and list with EXACTLY TWO versions.
+    let (ra, rca) = read_note_on_lab(&mut lab, OWNER, "r2", place);
+    let (rb, rcb) = read_note_on_peer(&mut lab, &mut b, OWNER, "r2", place);
+    let (rc, rcc) = read_note_on_peer(&mut lab, &mut c, OWNER, "r2", place);
+    let (rd, rcd) = read_note_on_peer(&mut lab, &mut d, OWNER, "r2", place);
+    assert_eq!(ra.as_deref(), Some("b-only"));
+    assert_eq!(rb, ra);
+    assert_eq!(rc, ra);
+    assert_eq!(rd, ra);
+    assert_eq!(rca.versions_beside, vec![r2.clone()]);
+    assert_eq!(rcb.versions_beside, vec![r2.clone()]);
+    assert_eq!(rcc.versions_beside, vec![r2.clone()]);
+    assert_eq!(rcd.versions_beside, vec![r2.clone()]);
+
+    let la = list_versions_on_lab(&mut lab, OWNER, Some(r2.clone()), place);
+    let lb = list_versions_on_peer(&mut lab, &mut b, OWNER, Some(r2.clone()), place);
+    let lc = list_versions_on_peer(&mut lab, &mut c, OWNER, Some(r2.clone()), place);
+    let ld = list_versions_on_peer(&mut lab, &mut d, OWNER, Some(r2.clone()), place);
+    assert_eq!(la, lb);
+    assert_eq!(la, lc);
+    assert_eq!(la, ld);
+    assert_eq!(la.rows.len(), 1);
+    assert_eq!(
+        la.rows[0].versions.len(),
+        2,
+        "must have exactly TWO versions, not three"
+    );
+    assert_eq!(la.rows[0].versions[0].body, b"b-only");
+    assert_eq!(la.rows[0].versions[1].body, b"a-step-2");
+
+    // Close C, reopen from disk (refolding its log), and verify it gives the exact same read & list.
+    c.keystore.save().unwrap();
+    drop(c);
+    let t = lab.next();
+    let mut c_reopened = reopen_peer_in_folder(&c_dir, &[pack.clone()], t);
+    let (rc2, rcc2) = read_note_on_peer(&mut lab, &mut c_reopened, OWNER, "r2", place);
+    let lc2 = list_versions_on_peer(&mut lab, &mut c_reopened, OWNER, Some(r2.clone()), place);
+    assert_eq!(rc2.as_deref(), Some("b-only"));
+    assert_eq!(rcc2.versions_beside, vec![r2.clone()]);
+    assert_eq!(lc2, la);
+
+    // A change made AFTER the machines met leaves no version beside.
+    done(lab.call_at(
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "r1".into(),
+            text: "after-meeting".into(),
+        },
+        place,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    let (a_after, a_after_r) = read_note_on_lab(&mut lab, OWNER, "r1", place);
+    let (b_after, b_after_r) = read_note_on_peer(&mut lab, &mut b, OWNER, "r1", place);
+    assert_eq!(a_after.as_deref(), Some("after-meeting"));
+    assert_eq!(b_after.as_deref(), Some("after-meeting"));
+    assert!(a_after_r.versions_beside.is_empty());
+    assert!(b_after_r.versions_beside.is_empty());
+    assert!(
+        list_versions_on_lab(&mut lab, OWNER, Some(r1.clone()), place)
+            .rows
+            .is_empty()
+    );
+    assert!(
+        list_versions_on_peer(&mut lab, &mut b, OWNER, Some(r1.clone()), place)
+            .rows
+            .is_empty()
+    );
+
+    // -----------------------------------------------------------------------------------------
+    // 3. MUST PROVE #3: Control kind (declares nothing) merges as today; machine E without the
+    //    pack declaration merges BothStand rows by the rule the unit carries.
+    // -----------------------------------------------------------------------------------------
+    let p1 = plain_key("p1");
+    done(lab.call_at(
+        OWNER,
+        VERB_WRITE_PLAIN,
+        &WriteArgs {
+            id: "p1".into(),
+            text: "plain-a".into(),
+        },
+        place,
+    ));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        Some(&bob),
+        VERB_WRITE_PLAIN,
+        &WriteArgs {
+            id: "p1".into(),
+            text: "plain-b".into(),
+        },
+        place,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    let (pa_bytes, pa_rcpt) =
+        done(lab.call_at(OWNER, VERB_READ_PLAIN, &KeyArgs { id: "p1".into() }, place));
+    let (pb_bytes, pb_rcpt) = done(lab.call_on_peer_at(
+        &mut b,
+        Some(&bob),
+        VERB_READ_PLAIN,
+        &KeyArgs { id: "p1".into() },
+        place,
+    ));
+    assert_eq!(
+        decode::<ReadOut>(&pa_bytes).text.as_deref(),
+        Some("plain-b")
+    );
+    assert_eq!(
+        decode::<ReadOut>(&pb_bytes).text.as_deref(),
+        Some("plain-b")
+    );
+    assert!(pa_rcpt.versions_beside.is_empty());
+    assert!(pb_rcpt.versions_beside.is_empty());
+    assert!(
+        list_versions_on_lab(&mut lab, OWNER, Some(p1.clone()), place)
+            .rows
+            .is_empty()
+    );
+    assert!(
+        list_versions_on_peer(&mut lab, &mut b, OWNER, Some(p1), place)
+            .rows
+            .is_empty()
+    );
+
+    // Machine E has NO declaration of `bstand.note` — still merged A and B by the unit's carried rule!
+    assert!(e_no_pack.tables.kinds.get(&KIND_BOTH).is_none());
+    let le = list_versions_on_peer(&mut lab, &mut e_no_pack, OWNER, Some(r2.clone()), place);
+    assert_eq!(
+        le, la,
+        "machine without kind declaration must merge by the carried BothStand rule"
+    );
+
+    // -----------------------------------------------------------------------------------------
+    // 4. BINDING DESIGN RULING (TO-THE-OPERATOR-20261223-1141):
+    //    Delete on A and edit on B apart -> after exchange both read the row as deleted, both
+    //    list B's edit words in `replica.versions_beside`, and a settle keeping B's edit makes
+    //    the row stand again on both machines! Also test letting go an edit beside a delete.
+    // -----------------------------------------------------------------------------------------
+    let r_del = note_key("r-del");
+    done(lab.call_at(
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "r-del".into(),
+            text: "before-delete".into(),
+        },
+        place,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+
+    // Apart: Owner on A deletes; Agent Bob on B edits.
+    done(lab.call_at(OWNER, VERB_DELETE, &KeyArgs { id: "r-del".into() }, place));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        Some(&bob),
+        VERB_WRITE,
+        &WriteArgs {
+            id: "r-del".into(),
+            text: "b-unseen-edit".into(),
+        },
+        place,
+    ));
+
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+
+    // Both machines read the row as DELETED, and BOTH list B's unseen edit in replica.versions_beside.
+    let (da, _) = read_note_on_lab(&mut lab, OWNER, "r-del", place);
+    let (db, _) = read_note_on_peer(&mut lab, &mut b, Some(&bob), "r-del", place);
+    assert_eq!(da, None, "hard delete outranks on A");
+    assert_eq!(db, None, "hard delete outranks on B");
+
+    let dla = list_versions_on_lab(&mut lab, OWNER, Some(r_del.clone()), place);
+    let dlb = list_versions_on_peer(&mut lab, &mut b, Some(&bob), Some(r_del.clone()), place);
+    assert_eq!(dla, dlb);
+    assert_eq!(dla.rows.len(), 1);
+    assert!(dla.rows[0].deleted);
+    assert_eq!(dla.rows[0].versions.len(), 1);
+    assert!(!dla.rows[0].versions[0].at_key);
+    assert_eq!(dla.rows[0].versions[0].body, b"b-unseen-edit");
+    assert_eq!(dla.rows[0].versions[0].who, bob.person.0);
+    assert_eq!(dla.rows[0].versions[0].machine, mid_b.0);
+
+    // Settle keeping B's edit makes the row STAND AGAIN on both machines!
+    let b_edit_id = dla.rows[0].versions[0].id;
+    let bring_back = lab.call_on_peer_at(
+        &mut b,
+        Some(&bob),
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: r_del.clone(),
+            keep: Some(b_edit_id),
+            let_go: Vec::new(),
+        },
+        place,
+    );
+    done(bring_back);
+
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut b, &mut lab.gate, t, 12).quiet);
+
+    let (ra_back, rca_back) = read_note_on_lab(&mut lab, OWNER, "r-del", place);
+    let (rb_back, rcb_back) = read_note_on_peer(&mut lab, &mut b, Some(&bob), "r-del", place);
+    assert_eq!(ra_back.as_deref(), Some("b-unseen-edit"));
+    assert_eq!(rb_back.as_deref(), Some("b-unseen-edit"));
+    assert!(rca_back.versions_beside.is_empty());
+    assert!(rcb_back.versions_beside.is_empty());
+    assert_eq!(
+        lab.gate.store.snapshot().get(&r_del).unwrap().stamp.who,
+        bob.person.0
+    );
+    assert_eq!(
+        b.store.snapshot().get(&r_del).unwrap().stamp.who,
+        bob.person.0
+    );
+    assert!(
+        list_versions_on_lab(&mut lab, OWNER, Some(r_del.clone()), place)
+            .rows
+            .is_empty()
+    );
+    assert!(
+        list_versions_on_peer(&mut lab, &mut b, Some(&bob), Some(r_del.clone()), place)
+            .rows
+            .is_empty()
+    );
+
+    // Delete on A vs edit on B again, then settle by letting B's edit go (keeping deleted).
+    done(lab.call_at(OWNER, VERB_DELETE, &KeyArgs { id: "r-del".into() }, place));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        Some(&bob),
+        VERB_WRITE,
+        &WriteArgs {
+            id: "r-del".into(),
+            text: "b-let-go".into(),
+        },
+        place,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    let dlist = list_versions_on_lab(&mut lab, OWNER, Some(r_del.clone()), place);
+    assert_eq!(dlist.rows.len(), 1);
+    let drop_id = dlist.rows[0].versions[0].id;
+    done(lab.call_at(
+        OWNER,
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: r_del.clone(),
+            keep: None,
+            let_go: vec![drop_id],
+        },
+        place,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    assert_eq!(read_note_on_lab(&mut lab, OWNER, "r-del", place).0, None);
+    assert_eq!(
+        read_note_on_peer(&mut lab, &mut b, Some(&bob), "r-del", place).0,
+        None
+    );
+    assert!(
+        list_versions_on_lab(&mut lab, OWNER, Some(r_del.clone()), place)
+            .rows
+            .is_empty()
+    );
+    assert!(
+        list_versions_on_peer(&mut lab, &mut b, Some(&bob), Some(r_del), place)
+            .rows
+            .is_empty()
+    );
+}
+
+#[test]
+fn concurrent_settles_apart_and_unnamed_arrival_stays_beside() {
+    let pack = both_stand_pack();
+    let mut lab = Lab::open(Rooting::Rooted, vec![pack.clone()]);
+    let place = test_world("settle");
+    let mut b = lab.pair_in_full_with_packs(&[pack.clone()]);
+    let mut c = lab.pair_in_full_with_packs(&[pack]);
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut c, t, 12).quiet);
+
+    let key = note_key("cs");
+    done(lab.call_at(
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "cs".into(),
+            text: "x".into(),
+        },
+        place,
+    ));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "cs".into(),
+            text: "y".into(),
+        },
+        place,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+
+    let list = list_versions_on_lab(&mut lab, OWNER, Some(key.clone()), place);
+    let y_id = list.rows[0].versions[0].id;
+    let x_id = list.rows[0].versions[1].id;
+
+    // A settles keeping x, B settles keeping y APART -> both are new writes, so both survive!
+    done(lab.call_at(
+        OWNER,
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: key.clone(),
+            keep: Some(x_id),
+            let_go: vec![y_id],
+        },
+        place,
+    ));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        OWNER,
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: key.clone(),
+            keep: Some(y_id),
+            let_go: vec![x_id],
+        },
+        place,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    let after = list_versions_on_lab(&mut lab, OWNER, Some(key.clone()), place);
+    assert_eq!(after.rows.len(), 1);
+    assert_eq!(
+        after.rows[0].versions.len(),
+        2,
+        "concurrent settles must both survive"
+    );
+
+    // Unnamed version arriving meanwhile (on C) stays beside when settling only the two old ones.
+    let key2 = note_key("unnamed");
+    done(lab.call_at(
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "unnamed".into(),
+            text: "v1".into(),
+        },
+        place,
+    ));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "unnamed".into(),
+            text: "v2".into(),
+        },
+        place,
+    ));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut c,
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "unnamed".into(),
+            text: "v3-arrived".into(),
+        },
+        place,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut c, t, 12).quiet);
+    let three = list_versions_on_lab(&mut lab, OWNER, Some(key2.clone()), place);
+    assert_eq!(three.rows[0].versions.len(), 3);
+    let v3_id = three.rows[0].versions[0].id;
+    let v2_id = three.rows[0].versions[1].id;
+    let v1_id = three.rows[0].versions[2].id;
+    let (res_bytes, _) = done(lab.call_at(
+        OWNER,
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: key2.clone(),
+            keep: Some(v1_id),
+            let_go: vec![v2_id],
+        },
+        place,
+    ));
+    let res: SettleVersionsDone = decode(&res_bytes);
+    assert_eq!(res.remaining_beside, 1, "unnamed v3 must remain beside");
+    let left = list_versions_on_lab(&mut lab, OWNER, Some(key2), place);
+    assert_eq!(left.rows[0].versions.len(), 2);
+    assert_eq!(left.rows[0].versions[1].id, v3_id);
+}
+
+#[test]
+fn reader_visibility_unauthorized_settle_and_never_waits() {
+    let pack = both_stand_pack();
+    let mut lab = Lab::open(Rooting::Rooted, vec![pack.clone()]);
+    let p_open = test_world("open-w");
+    let p_secret = test_world("secret-w");
+    let mut b = lab.pair_in_full_with_packs(&[pack]);
+    let mid_b = MachineId(b.machine());
+
+    // Reader Alice has memory.read ONLY at p_open (NOT at p_secret), and NO write power.
+    let alice = lab.let_in("Alice", &[]);
+    lab.owner(
+        core_gate::core_body::part_b::grant::GIVE,
+        &core_grant::fold::Give::new(
+            alice.holder(),
+            None,
+            [powers::READ, VERB_READ].into_iter().collect(),
+            core_grant::Reach::At(p_open),
+            core_decls::grant::GrantKind::Ordinary,
+        ),
+    );
+    // Agent Bob has write power on B AND Owner forces AlwaysAsk on REVERSIBLE_WORK for Bob!
+    let bob = lab.let_in_agent_on("Bob", &[VERB_WRITE, VERB_READ, powers::READ], mid_b);
+    lab.asks_first(bob.person, true);
+
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+
+    // Write same key at p_secret on A (earlier) and at p_open on B (later).
+    let key = note_key("split-place");
+    done(lab.call_at(
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "split-place".into(),
+            text: "secret-words".into(),
+        },
+        p_secret,
+    ));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "split-place".into(),
+            text: "open-words".into(),
+        },
+        p_open,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+
+    // Owner sees BOTH versions and receipt mark.
+    let (_, owner_rcpt) = read_note_on_lab(&mut lab, OWNER, "split-place", p_open);
+    assert_eq!(owner_rcpt.versions_beside, vec![key.clone()]);
+    let owner_list = list_versions_on_lab(&mut lab, OWNER, Some(key.clone()), p_open);
+    assert_eq!(owner_list.rows[0].versions.len(), 2);
+
+    // Alice can read p_open, NOT p_secret -> neither mark nor list reveals the p_secret version beside!
+    let (alice_text, alice_rcpt) = read_note_on_lab(&mut lab, Some(&alice), "split-place", p_open);
+    assert_eq!(alice_text.as_deref(), Some("open-words"));
+    assert!(
+        alice_rcpt.versions_beside.is_empty(),
+        "hidden version beside must not appear in receipt mark"
+    );
+    assert!(
+        list_versions_on_lab(&mut lab, Some(&alice), Some(key.clone()), p_open)
+            .rows
+            .is_empty(),
+        "hidden version beside must not appear in list"
+    );
+
+    // Alice (no write power) is refused replica.settle_versions.
+    let v_open = owner_list.rows[0].versions[0].id;
+    let v_secret = owner_list.rows[0].versions[1].id;
+    let r_unauth = refused(lab.call_at(
+        Some(&alice),
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: key.clone(),
+            keep: Some(v_open),
+            let_go: vec![v_secret],
+        },
+        p_open,
+    ));
+    assert_eq!(r_unauth.word, core_grant::words::MISSING_POWER);
+
+    // Bob on B (with wait_on_reversible = true!) settles a row at p_open immediately without waiting!
+    let key2 = note_key("no-wait");
+    done(lab.call_at(
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "no-wait".into(),
+            text: "w1".into(),
+        },
+        p_open,
+    ));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "no-wait".into(),
+            text: "w2".into(),
+        },
+        p_open,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    let l2 = list_versions_on_peer(&mut lab, &mut b, OWNER, Some(key2.clone()), p_open);
+    let ans = lab.call_on_peer_at(
+        &mut b,
+        Some(&bob),
+        SETTLE_VERSIONS,
+        &SettleVersionsArgs {
+            row: key2,
+            keep: Some(l2.rows[0].versions[1].id),
+            let_go: vec![l2.rows[0].versions[0].id],
+        },
+        p_open,
+    );
+    assert!(
+        matches!(ans, CallAnswer::Done { .. }),
+        "settle_versions must never wait for a yes: {ans:?}"
+    );
+}
+
+#[test]
+fn erase_wipes_versions_beside_and_redaction_seals_derived_version() {
+    let pack = both_stand_pack();
+    let mut lab = Lab::open(Rooting::Rooted, vec![pack.clone()]);
+    let place = test_world("mem");
+    let mut b = lab.pair_in_full_with_packs(&[pack]);
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+
+    // 1. BothStand Entity: concurrent edits on A and B -> ERASE wipes both versions and versions_seen on both machines.
+    let e_origin = b"entity-origin-1".to_vec();
+    let eid = core_memory::entity_id(&KIND_ENTITY_BOTH, &e_origin);
+    let ekey = core_memory::entity_key(eid);
+    done(lab.call_at(
+        OWNER,
+        PUT_ENTITY,
+        &PutEntityInput {
+            kind: KIND_ENTITY_BOTH,
+            origin: e_origin.clone(),
+            label: "entity-a".into(),
+            fields: BTreeMap::new(),
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+        },
+        place,
+    ));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        OWNER,
+        PUT_ENTITY,
+        &PutEntityInput {
+            kind: KIND_ENTITY_BOTH,
+            origin: e_origin,
+            label: "entity-b".into(),
+            fields: BTreeMap::new(),
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+        },
+        place,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    assert_eq!(
+        list_versions_on_lab(&mut lab, OWNER, Some(ekey.clone()), place).rows[0]
+            .versions
+            .len(),
+        2
+    );
+
+    // Erase the entity on A (confirmed by Owner; no live network path port, so exchange manually).
+    let erase_ans = lab.call_at(OWNER, ERASE, &ekey, place);
+    if let CallAnswer::Held { held, receipt } = erase_ans {
+        done(lab.answer(OWNER, held, core_checkin::Reply::ApproveOnce));
+        let report = lab.tick();
+        assert!(
+            report
+                .receipts
+                .iter()
+                .any(|r| r.call == receipt.call && r.end == core_gate::ReceiptEnd::Applied),
+            "erase must apply after owner confirm: {:?}",
+            report.receipts
+        );
+    } else {
+        done(erase_ans);
+    }
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    assert!(lab.gate.store.snapshot().get(&seen_key(&ekey)).is_none());
+    assert!(b.store.snapshot().get(&seen_key(&ekey)).is_none());
+    assert!(
+        list_versions_on_lab(&mut lab, OWNER, Some(ekey.clone()), place)
+            .rows
+            .is_empty()
+    );
+    assert!(
+        list_versions_on_peer(&mut lab, &mut b, OWNER, Some(ekey), place)
+            .rows
+            .is_empty()
+    );
+    assert!(
+        lab.gate
+            .store
+            .snapshot()
+            .scan(&TABLE_VERSION_BESIDE, &[])
+            .is_empty()
+    );
+    assert!(
+        b.store
+            .snapshot()
+            .scan(&TABLE_VERSION_BESIDE, &[])
+            .is_empty()
+    );
+
+    // 2. Source record redacted -> a version_beside derived from that source is sealed on BOTH
+    //    machines (Owner alone opens `SealCause::SourceRedacted`; a non-Owner reader is denied).
+    let member = lab.let_in("Member", &[powers::READ]);
+    let (src_bytes, _) = done(lab.call_at(
+        OWNER,
+        PUT_RECORD,
+        &PutRecordInput {
+            kind: KIND_SRC_RECORD,
+            text: "sensitive-source".into(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            origin: b"source-rec-1".to_vec(),
+        },
+        place,
+    ));
+    let src_key: RowKey = decode(&src_bytes);
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+
+    let d_origin = b"derived-origin-1".to_vec();
+    let d_id = core_memory::entity_id(&KIND_ENTITY_BOTH, &d_origin);
+    let dkey = core_memory::entity_key(d_id);
+    done(lab.call_at(
+        OWNER,
+        PUT_ENTITY,
+        &PutEntityInput {
+            kind: KIND_ENTITY_BOTH,
+            origin: d_origin.clone(),
+            label: "from-source".into(),
+            fields: BTreeMap::new(),
+            level: level::PRIVATE,
+            written_from: vec![src_key.clone()],
+        },
+        place,
+    ));
+    let _ = lab.next();
+    done(lab.call_on_peer_at(
+        &mut b,
+        OWNER,
+        PUT_ENTITY,
+        &PutEntityInput {
+            kind: KIND_ENTITY_BOTH,
+            origin: d_origin,
+            label: "independent-later".into(),
+            fields: BTreeMap::new(),
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+        },
+        place,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    assert_eq!(
+        list_versions_on_lab(&mut lab, Some(&member), Some(dkey.clone()), place).rows[0]
+            .versions
+            .len(),
+        2
+    );
+    let derived_beside_id =
+        list_versions_on_lab(&mut lab, OWNER, Some(dkey.clone()), place).rows[0].versions[1].id;
+    let derived_vb_key =
+        core_replica::versions_beside::version_beside_key(&dkey, derived_beside_id);
+
+    // Redact the source record -> the derived version beside's lineage is sealed on A and on B!
+    let redact_ans = lab.call_at(
+        OWNER,
+        REDACT,
+        &Redaction {
+            key: src_key,
+            text: "[redacted]".into(),
+        },
+        place,
+    );
+    if let CallAnswer::Held { held, receipt } = redact_ans {
+        done(lab.answer(OWNER, held, core_checkin::Reply::ApproveOnce));
+        let report = lab.tick();
+        assert!(
+            report
+                .receipts
+                .iter()
+                .any(|r| r.call == receipt.call && r.end == core_gate::ReceiptEnd::Applied),
+            "redact must apply after owner confirm: {:?}",
+            report.receipts
+        );
+    } else {
+        done(redact_ans);
+    }
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    assert_eq!(
+        core_memory::lineage_of(&lab.gate.store.snapshot(), &derived_vb_key).and_then(|l| l.sealed),
+        Some(core_memory::SealCause::SourceRedacted),
+        "derived version_beside lineage must be sealed on A"
+    );
+    assert_eq!(
+        core_memory::lineage_of(&b.store.snapshot(), &derived_vb_key).and_then(|l| l.sealed),
+        Some(core_memory::SealCause::SourceRedacted),
+        "derived version_beside lineage must be sealed on B"
+    );
+    assert!(
+        list_versions_on_lab(&mut lab, Some(&member), Some(dkey.clone()), place)
+            .rows
+            .is_empty(),
+        "sealed derived version beside must be hidden from non-Owner reader on A"
+    );
+    assert!(
+        list_versions_on_peer(&mut lab, &mut b, Some(&member), Some(dkey), place)
+            .rows
+            .is_empty(),
+        "sealed derived version beside must be hidden from non-Owner reader on B"
+    );
+}
+
+#[test]
+fn measure_real_vault_byte_cost_1_vs_2_machines() {
+    let pack = both_stand_pack();
+    let mut lab = Lab::open(Rooting::Rooted, vec![pack.clone()]);
+    let place = test_world("cost");
+    let mut b = lab.pair_in_full_with_packs(&[pack]);
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+
+    // 1 machine writes a BothStand row: zero extra `replica.versions_seen` rows!
+    let k1 = note_key("cost-row");
+    done(lab.call_at(
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "cost-row".into(),
+            text: "v1".into(),
+        },
+        place,
+    ));
+    let snap1 = lab.gate.store.snapshot();
+    assert!(
+        snap1.get(&seen_key(&k1)).is_none(),
+        "1 machine must write 0 versions_seen rows"
+    );
+    assert!(snap1.scan(&TABLE_VERSIONS_SEEN, &[]).is_empty());
+
+    // Sync to B, then B writes over it -> now 2 machines have written the key -> 1 versions_seen row.
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+    done(lab.call_on_peer_at(
+        &mut b,
+        OWNER,
+        VERB_WRITE,
+        &WriteArgs {
+            id: "cost-row".into(),
+            text: "v2".into(),
+        },
+        place,
+    ));
+    let t = lab.next();
+    assert!(exchange_until_quiet(&mut lab.gate, &mut b, t, 12).quiet);
+
+    let snap2 = lab.gate.store.snapshot();
+    let sk = seen_key(&k1);
+    let srow = snap2
+        .get(&sk)
+        .expect("2 machines write 1 versions_seen row");
+    let body_bytes = srow.body.len();
+    let key_bytes = sk.key.len();
+    let full_stored_bytes = core_rows::form::encode(&(&sk, &srow)).unwrap().len();
+    println!(
+        "REAL_VAULT_MEASURED_COST: 1_machine_extra_bytes=0 | 2_machines: body={} bytes ({:.1} bytes/machine), key={} bytes, full_stored_row={} bytes",
+        body_bytes,
+        body_bytes as f64 / 2.0,
+        key_bytes,
+        full_stored_bytes
+    );
+    assert!(body_bytes > 0 && body_bytes < 130);
+}

@@ -51,11 +51,38 @@ pub struct BytesBound<'a> {
 /// snapshot the units were made from. It names nothing for a row that is not among `units`, which
 /// were chosen for this peer (`crate::units_for_peer`): no use is named for a row the peer is not sent.
 pub fn name_uses(units: Vec<Unit>, uses: &BTreeMap<RowKey, Vec<CarriedUse>>) -> Vec<Unit> {
+    name_all_uses(units, uses, &BTreeMap::new())
+}
+
+/// [`name_uses`], also attaching large-byte uses of any `replica.version_beside` rows riding in
+/// `Row` and `DeleteMark` units (`beside_uses` maps each unit's key to `(vb_key, uses)` pairs).
+pub fn name_all_uses(
+    units: Vec<Unit>,
+    uses: &BTreeMap<RowKey, Vec<CarriedUse>>,
+    beside_uses: &BTreeMap<RowKey, Vec<(RowKey, Vec<CarriedUse>)>>,
+) -> Vec<Unit> {
     let named = |unit| match unit {
-        Unit::Row(c) => match uses.get(&c.key) {
-            Some(uses) if !uses.is_empty() => Unit::Row(c.using(uses.clone())),
-            _ => Unit::Row(c),
-        },
+        Unit::Row(mut c) => {
+            if let Some(u) = uses.get(&c.key)
+                && !u.is_empty()
+            {
+                c = c.using(u.clone());
+            }
+            if let Some(bu) = beside_uses.get(&c.key)
+                && !bu.is_empty()
+            {
+                c = c.using_beside(bu.clone());
+            }
+            Unit::Row(c)
+        }
+        Unit::DeleteMark(mut m) => {
+            if let Some(bu) = beside_uses.get(&m.key)
+                && !bu.is_empty()
+            {
+                m = m.using_beside(bu.clone());
+            }
+            Unit::DeleteMark(m)
+        }
         other => other,
     };
     units.into_iter().map(named).collect()
@@ -124,8 +151,25 @@ fn no_such_bytes() -> Refusal {
 /// units from it. It reaches no Store and no row: values only.
 /// One word for every miss, so an ask learns nothing of a row or of bytes it is not given.
 pub fn piece_to_serve(sent: &[Unit], ask: &PieceAsk, bound: BytesBound<'_>) -> Result<ByteRange, Refusal> {
-    let uses = sent.iter().find_map(|u| if let Unit::Row(c) = u { Some(&c.uses).filter(|_| c.key == ask.row) } else { None });
-    let used = uses.and_then(|uses| uses.iter().find(|u| u.hash == ask.hash)).filter(|u| ask.from < u.len).ok_or_else(no_such_bytes)?;
+    let used = sent
+        .iter()
+        .find_map(|u| match u {
+            Unit::Row(c) if c.key == ask.row => c
+                .uses
+                .iter()
+                .chain(c.beside_uses.iter().flat_map(|(_, bu)| bu.iter()))
+                .find(|u| u.hash == ask.hash)
+                .copied(),
+            Unit::DeleteMark(m) if m.key == ask.row => m
+                .beside_uses
+                .iter()
+                .flat_map(|(_, bu)| bu.iter())
+                .find(|u| u.hash == ask.hash)
+                .copied(),
+            _ => None,
+        })
+        .filter(|u| ask.from < u.len)
+        .ok_or_else(no_such_bytes)?;
     Ok(ByteRange { from: ask.from, len: ask.len.min(bound.max_bytes).min(used.len - ask.from) })
 }
 
@@ -243,15 +287,30 @@ pub struct Received {
 /// [`crate::receive_with_bytes`] binds them to the row that stands.
 pub(crate) fn bind(c: &CarriedRow, held: Option<&Row>, replaced: bool, here: Option<&BytesHere<'_>>) -> Result<Vec<Op>, Vec<CarriedUse>> {
     let Some(here) = here else { return Ok(Vec::new()) };
-    let used = here.used;
-    let at_hand = |u: &CarriedUse| here.gathered.iter().any(|g| g.hash == u.hash && g.len == u.len);
     let same_place = held.is_none_or(|held| held.place == c.row.place);
-    let new: Vec<&CarriedUse> = c.uses.iter().filter(|u| !(same_place && used.contains(&u.hash))).collect();
+    bind_key(&c.key, &c.uses, same_place, here.used, replaced, here.gathered)
+}
+
+/// General form of [`bind`] for any target row key (used for both a main row and each surviving
+/// `replica.version_beside` row).
+pub(crate) fn bind_key(
+    key: &RowKey,
+    uses: &[CarriedUse],
+    same_place: bool,
+    used: &[BlobHash],
+    replaced: bool,
+    gathered: &[Gathered],
+) -> Result<Vec<Op>, Vec<CarriedUse>> {
+    let at_hand = |u: &CarriedUse| gathered.iter().any(|g| g.hash == u.hash && g.len == u.len);
+    let new: Vec<&CarriedUse> = uses
+        .iter()
+        .filter(|u| !(same_place && used.contains(&u.hash)))
+        .collect();
     let lacking: Vec<CarriedUse> = new.iter().filter(|u| !at_hand(u)).map(|u| **u).collect();
     if !lacking.is_empty() {
         return Err(lacking);
     }
-    let ended = used.iter().filter(|h| replaced && !c.uses.iter().any(|u| u.hash == **h));
-    let ends = ended.map(|h| Op::DropBlobFor { key: c.key.clone(), hash: *h });
-    Ok(ends.chain(new.into_iter().map(|u| Op::UseBlobFor { key: c.key.clone(), hash: u.hash })).collect())
+    let ended = used.iter().filter(|h| replaced && !uses.iter().any(|u| u.hash == **h));
+    let ends = ended.map(|h| Op::DropBlobFor { key: key.clone(), hash: *h });
+    Ok(ends.chain(new.into_iter().map(|u| Op::UseBlobFor { key: key.clone(), hash: u.hash })).collect())
 }

@@ -1075,10 +1075,55 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             }
             continue;
         }
-        let stands = view.get(&r.key).is_some();
+        let live_row = view.get(&r.key);
+        let stands = live_row.is_some();
         // Someone else's archive is no backup of this vault (ME-9 speaks of a backup): a delete
         // here keeps the row out under either reading of replica-19.
         let kept = kept_out_here(view, &r.key, &r.stamp, WayIn::RestoreFromBackup).is_err() || kept_by_copy.keeps_out(&r.key, &r.stamp);
+        let is_both_stand = kinds
+            .iter()
+            .find(|d| d.name == r.kind)
+            .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand);
+        if stands && is_both_stand && !kept {
+            let local_state = crate::versions_beside::read_local_state(view, &r.key);
+            let mut arr_state = crate::versions_beside::KeyState::default();
+            let vid = crate::versions_beside::VersionId::of_row(as_row);
+            arr_state.record(vid.machine, vid.moment);
+            arr_state.versions.insert(vid, as_row.clone());
+            let joined = crate::versions_beside::join_states(&local_state, &arr_state, |_| true);
+            let (winner, beside) = crate::versions_beside::winner_and_beside(&joined);
+            if let Some((_, win_row)) = winner
+                && live_row.as_ref() != Some(win_row)
+            {
+                landed.push((r.key.clone(), win_row.kind.clone()));
+                chain.lands(&r.key);
+                first_stamps.insert(r.key.clone(), win_row.stamp);
+                b = b.expect(r.key.clone(), Expected::Version(live_row.as_ref().unwrap().version())).put(
+                    Draft::new(r.key.clone(), win_row.kind.clone(), win_row.place, win_row.body.clone())
+                        .with_readers(win_row.readers.clone()),
+                );
+            }
+            for (_, brow) in &beside {
+                let (vb_key, vb_outer) = crate::versions_beside::version_beside_row(&r.key, brow);
+                if view.get(&vb_key).as_ref() != Some(&vb_outer) {
+                    first_stamps.insert(vb_key.clone(), vb_outer.stamp);
+                    let exp = view
+                        .get(&vb_key)
+                        .map_or(Expected::Absent, |old| Expected::Version(old.version()));
+                    b = b.expect(vb_key.clone(), exp).put(
+                        Draft::new(vb_key, vb_outer.kind, vb_outer.place, vb_outer.body)
+                            .with_readers(vb_outer.readers),
+                    );
+                }
+            }
+            let vs = joined.to_versions_seen();
+            let sk = crate::versions_beside::seen_key(&r.key);
+            let exp = view
+                .get(&sk)
+                .map_or(Expected::Absent, |old| Expected::Version(old.version()));
+            b = b.expect(sk, exp).put(crate::versions_beside::seen_draft(&r.key, r.place, &vs));
+            continue;
+        }
         if stands || kept {
             continue;
         }

@@ -978,6 +978,7 @@ dependencies = [
  "core-store",
  "core-vault",
  "postcard",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",

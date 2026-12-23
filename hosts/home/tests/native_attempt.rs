@@ -74,6 +74,7 @@ fn receipt(call: CallId, end: ReceiptEnd) -> Receipt {
         carried: None,
         cost: None,
         partial: false,
+        versions_beside: Vec::new(),
     }
 }
 

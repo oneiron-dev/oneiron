@@ -447,6 +447,7 @@ mod tests {
             carried: None,
             cost: None,
             partial: false,
+            versions_beside: Vec::new(),
         };
         let head = core_rows::store::Draft::in_form(core_rows::store::RowKey::by_id(TABLE_RECEIPT, receipt.id.0), TABLE_RECEIPT, place(), &receipt).unwrap();
         let mut batch = Batch::new().put(head);
