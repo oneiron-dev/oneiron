@@ -254,6 +254,10 @@ impl SeatbeltPolicy {
     }
 }
 
+fn is_outside_paths(candidate: &Path, paths: &[PathBuf]) -> bool {
+    candidate.is_absolute() && !paths.iter().any(|allow| candidate.starts_with(allow))
+}
+
 /// Selects the first candidate directory that is neither equal to nor inside any path in
 /// `allowed`.
 ///
@@ -263,8 +267,102 @@ impl SeatbeltPolicy {
 pub fn choose_canary_base(candidates: &[PathBuf], allowed: &[PathBuf]) -> Option<PathBuf> {
     candidates
         .iter()
-        .find(|cand| cand.is_absolute() && !allowed.iter().any(|allow| cand.starts_with(allow)))
+        .find(|cand| is_outside_paths(cand, allowed))
         .cloned()
+}
+
+/// Which active filesystem denial(s) a Seatbelt probe canary directory proves for a policy.
+///
+/// Every variant requires at least one active denial (`ReadAndWrite` or `WriteOnly`), so an
+/// allow-only probe plan that proves no confinement cannot be represented.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeatbeltProbeKind {
+    /// Canary base is outside all readable, writable, and carried paths:
+    /// proves Seatbelt denies both reading a canary file and writing a new file there.
+    ReadAndWrite,
+    /// Canary base is readable (for example `--admit read:/`) but outside all writable paths:
+    /// proves Seatbelt still enforces the write fence (alongside network and same-sandbox daemon
+    /// confinement).
+    WriteOnly,
+}
+
+/// Type-enforced Seatbelt denial probe plan: can only be constructed by [`plan_seatbelt_probes`]
+/// / [`plan_seatbelt_probe`] with an absolute canary base outside the corresponding admitted
+/// paths and an active denial kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeatbeltProbePlan {
+    base: PathBuf,
+    kind: SeatbeltProbeKind,
+}
+
+impl SeatbeltProbePlan {
+    pub fn base(&self) -> &Path {
+        &self.base
+    }
+
+    pub fn kind(&self) -> SeatbeltProbeKind {
+        self.kind
+    }
+
+    pub fn proves_read_denial(&self) -> bool {
+        matches!(self.kind, SeatbeltProbeKind::ReadAndWrite)
+    }
+
+    pub fn proves_write_denial(&self) -> bool {
+        match self.kind {
+            SeatbeltProbeKind::ReadAndWrite | SeatbeltProbeKind::WriteOnly => true,
+        }
+    }
+}
+
+/// Plans every enforceable Seatbelt denial probe across `candidates` in preference order:
+/// 1. Every candidate outside both `read_allowed` and `write_allowed` as
+///    [`SeatbeltProbeKind::ReadAndWrite`] (preserving `candidates` order).
+/// 2. Every remaining candidate outside `write_allowed` as [`SeatbeltProbeKind::WriteOnly`]
+///    (for example when `--admit read:/` covers every candidate temp dir while writing stays
+///    confined to `writable`).
+///
+/// Returns an empty list (fail closed) when `write_allowed` covers every absolute candidate
+/// (for example `--admit write:/`).
+pub fn plan_seatbelt_probes(
+    candidates: &[PathBuf],
+    read_allowed: &[PathBuf],
+    write_allowed: &[PathBuf],
+) -> Vec<SeatbeltProbePlan> {
+    let mut plans = Vec::new();
+    let mut seen = BTreeSet::new();
+    for cand in candidates {
+        if is_outside_paths(cand, read_allowed)
+            && is_outside_paths(cand, write_allowed)
+            && seen.insert(cand)
+        {
+            plans.push(SeatbeltProbePlan {
+                base: cand.clone(),
+                kind: SeatbeltProbeKind::ReadAndWrite,
+            });
+        }
+    }
+    for cand in candidates {
+        if is_outside_paths(cand, write_allowed) && seen.insert(cand) {
+            plans.push(SeatbeltProbePlan {
+                base: cand.clone(),
+                kind: SeatbeltProbeKind::WriteOnly,
+            });
+        }
+    }
+    plans
+}
+
+/// Selects the strongest enforceable Seatbelt denial probe plan across `candidates`, or `None`
+/// (fail closed) when `write_allowed` covers every candidate temp directory.
+pub fn plan_seatbelt_probe(
+    candidates: &[PathBuf],
+    read_allowed: &[PathBuf],
+    write_allowed: &[PathBuf],
+) -> Option<SeatbeltProbePlan> {
+    plan_seatbelt_probes(candidates, read_allowed, write_allowed)
+        .into_iter()
+        .next()
 }
 
 /// Quotes an absolute path as a safe SBPL string literal, rejecting relative paths and control
@@ -705,6 +803,151 @@ mod tests {
         assert_eq!(choose_canary_base(&candidates, &[PathBuf::from("/")]), None);
     }
 
+    #[test]
+    fn readable_root_profile_allows_read_root_while_denying_outside_writes_and_network() {
+        let policy = SeatbeltPolicy::for_child(
+            PathBuf::from("/private/tmp/sealed-123/build"),
+            vec![PathBuf::from("/")],
+            vec![PathBuf::from("/tmp/work")],
+            Vec::new(),
+            Vec::new(),
+            true,
+            false,
+        );
+        let profile = render_profile(&policy).expect("read-root profile renders");
+        assert!(profile.starts_with("(version 1)\n(deny default)\n"));
+        assert!(profile.contains("(allow file-read* (subpath \"/\"))"));
+        assert!(profile.contains("(allow file-write* (subpath \"/tmp/work\"))"));
+        assert!(
+            !profile.contains("(allow file-write* (subpath \"/\"))"),
+            "read:/ must never grant write on /"
+        );
+        assert!(
+            !profile.contains("(allow file-write* (subpath \"/tmp\"))"),
+            "parent of writable dir must never receive file-write*"
+        );
+        let write_star_lines: Vec<&str> = profile
+            .lines()
+            .filter(|line| line.contains("file-write*"))
+            .collect();
+        assert_eq!(
+            write_star_lines,
+            vec!["(allow file-write* (subpath \"/tmp/work\"))"],
+            "only admitted writable directories may receive file-write*"
+        );
+        assert!(profile.contains("(deny network*)"));
+        assert!(!profile.contains("(allow network-"));
+        assert!(profile.contains("(allow signal (target same-sandbox))"));
+        assert!(profile.contains("(allow process-info* (target same-sandbox))"));
+
+        let with_sockets = SeatbeltPolicy::for_child(
+            PathBuf::from("/private/tmp/sealed-123/build"),
+            vec![PathBuf::from("/")],
+            vec![PathBuf::from("/tmp/work")],
+            Vec::new(),
+            Vec::new(),
+            true,
+            true,
+        );
+        let sock_profile =
+            render_profile(&with_sockets).expect("read-root sockets profile renders");
+        assert!(sock_profile.contains("(allow network-bind (subpath \"/tmp/work\"))"));
+        assert!(!sock_profile.contains("(allow network-bind (subpath \"/\"))"));
+        assert!(sock_profile.contains("(deny network-bind (local ip))"));
+        assert!(sock_profile.contains("(deny network-inbound (local ip))"));
+        assert!(sock_profile.contains("(deny network-outbound (remote ip))"));
+    }
+
+    #[test]
+    fn seatbelt_probe_plan_selects_read_write_or_write_only_and_fails_closed() {
+        let tmpdir = PathBuf::from("/private/var/folders/ab/cd/T");
+        let candidates = vec![
+            tmpdir.clone(),
+            PathBuf::from("/private/var/tmp"),
+            PathBuf::from("/private/tmp"),
+        ];
+        let writable = vec![PathBuf::from("/private/tmp/work")];
+
+        // Case 1 (normal): base exists outside both readable and writable -> ReadAndWrite.
+        let normal_readable = vec![PathBuf::from("/bin"), PathBuf::from("/usr")];
+        let normal_all: Vec<PathBuf> = normal_readable
+            .iter()
+            .chain(writable.iter())
+            .cloned()
+            .collect();
+        assert_eq!(
+            choose_canary_base(&candidates, &normal_all),
+            Some(tmpdir.clone())
+        );
+        let normal_plan =
+            plan_seatbelt_probe(&candidates, &normal_readable, &writable).expect("normal plan");
+        assert_eq!(normal_plan.base(), tmpdir.as_path());
+        assert_eq!(normal_plan.kind(), SeatbeltProbeKind::ReadAndWrite);
+        assert!(normal_plan.proves_read_denial());
+        assert!(normal_plan.proves_write_denial());
+
+        // Case 2 (`--admit read:/`): full `allowed` leaves no base, while `writable` leaves a
+        // write-denial canary base -> WriteOnly.
+        let read_root = vec![
+            PathBuf::from("/"),
+            PathBuf::from("/bin"),
+            PathBuf::from("/usr"),
+        ];
+        let read_root_all: Vec<PathBuf> =
+            read_root.iter().chain(writable.iter()).cloned().collect();
+        assert_eq!(choose_canary_base(&candidates, &read_root_all), None);
+        assert_eq!(
+            choose_canary_base(&candidates, &writable),
+            Some(tmpdir.clone())
+        );
+        let write_plan =
+            plan_seatbelt_probe(&candidates, &read_root, &writable).expect("write-only plan");
+        assert_eq!(write_plan.base(), tmpdir.as_path());
+        assert_eq!(write_plan.kind(), SeatbeltProbeKind::WriteOnly);
+        assert!(!write_plan.proves_read_denial());
+        assert!(write_plan.proves_write_denial());
+
+        // When TMPDIR itself is also writable under `--admit read:/`, skip TMPDIR and choose the
+        // next temp dir outside writable.
+        let writable_with_tmpdir = vec![PathBuf::from("/private/tmp/work"), tmpdir.clone()];
+        let next_write_plan = plan_seatbelt_probe(&candidates, &read_root, &writable_with_tmpdir)
+            .expect("fallback write-only plan");
+        assert_eq!(next_write_plan.base(), Path::new("/private/var/tmp"));
+        assert_eq!(next_write_plan.kind(), SeatbeltProbeKind::WriteOnly);
+
+        // Partial read admission (TMPDIR readable, others not): ReadAndWrite bases are tried before
+        // falling back to WriteOnly on TMPDIR.
+        let partial_plans = plan_seatbelt_probes(&candidates, &[tmpdir.clone()], &writable);
+        assert_eq!(
+            partial_plans
+                .iter()
+                .map(|p| (p.base(), p.kind()))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    Path::new("/private/var/tmp"),
+                    SeatbeltProbeKind::ReadAndWrite
+                ),
+                (Path::new("/private/tmp"), SeatbeltProbeKind::ReadAndWrite),
+                (tmpdir.as_path(), SeatbeltProbeKind::WriteOnly),
+            ]
+        );
+
+        // Case 3 (fail closed): writable covers `/` or every candidate temp dir -> None.
+        assert_eq!(
+            plan_seatbelt_probe(&candidates, &read_root, &[PathBuf::from("/")]),
+            None
+        );
+        assert!(
+            plan_seatbelt_probes(
+                &candidates,
+                &normal_readable,
+                &[PathBuf::from("/private/var"), PathBuf::from("/private/tmp")],
+            )
+            .is_empty()
+        );
+    }
+
     proptest! {
         #[test]
         fn sbpl_quote_rejects_relative_and_control_bytes_and_escapes_valid_paths(
@@ -790,6 +1033,69 @@ mod tests {
                 None => {
                     prop_assert!(candidates.iter().all(|c| !is_outside(c)));
                 }
+            }
+        }
+
+        #[test]
+        fn plan_seatbelt_probes_enforces_denial_invariants(
+            cand_names in prop::collection::vec("[a-z0-9]{1,8}(/[a-z0-9]{1,8}){0,2}", 1..6),
+            read_names in prop::collection::vec("[a-z0-9]{1,8}(/[a-z0-9]{1,8}){0,2}", 0..5),
+            write_names in prop::collection::vec("[a-z0-9]{1,8}(/[a-z0-9]{1,8}){0,5}", 0..5),
+            read_root in any::<bool>(),
+            write_root in any::<bool>(),
+        ) {
+            let candidates: Vec<PathBuf> = cand_names
+                .iter()
+                .map(|s| PathBuf::from(format!("/private/{s}")))
+                .collect();
+            let mut read_allowed: Vec<PathBuf> = read_names
+                .iter()
+                .map(|s| PathBuf::from(format!("/private/{s}")))
+                .collect();
+            if read_root {
+                read_allowed.push(PathBuf::from("/"));
+            }
+            let mut write_allowed: Vec<PathBuf> = write_names
+                .iter()
+                .map(|s| PathBuf::from(format!("/private/{s}")))
+                .collect();
+            if write_root {
+                write_allowed.push(PathBuf::from("/"));
+            }
+
+            let plans = plan_seatbelt_probes(&candidates, &read_allowed, &write_allowed);
+            let outside_read = |p: &Path| !read_allowed.iter().any(|a| p.starts_with(a));
+            let outside_write = |p: &Path| !write_allowed.iter().any(|a| p.starts_with(a));
+
+            let mut saw_write_only = false;
+            for plan in &plans {
+                prop_assert!(plan.base().is_absolute());
+                prop_assert!(outside_write(plan.base()));
+                prop_assert!(plan.proves_write_denial());
+                match plan.kind() {
+                    SeatbeltProbeKind::ReadAndWrite => {
+                        prop_assert!(!saw_write_only);
+                        prop_assert!(outside_read(plan.base()));
+                        prop_assert!(plan.proves_read_denial());
+                    }
+                    SeatbeltProbeKind::WriteOnly => {
+                        saw_write_only = true;
+                        prop_assert!(!outside_read(plan.base()));
+                        prop_assert!(!plan.proves_read_denial());
+                    }
+                }
+            }
+
+            let any_rw = candidates.iter().any(|c| outside_read(c) && outside_write(c));
+            let any_w = candidates.iter().any(|c| outside_write(c));
+            let chosen = plan_seatbelt_probe(&candidates, &read_allowed, &write_allowed);
+            if any_rw {
+                prop_assert_eq!(chosen.map(|p| p.kind()), Some(SeatbeltProbeKind::ReadAndWrite));
+            } else if any_w {
+                prop_assert_eq!(chosen.map(|p| p.kind()), Some(SeatbeltProbeKind::WriteOnly));
+            } else {
+                prop_assert_eq!(chosen, None);
+                prop_assert!(plans.is_empty());
             }
         }
     }

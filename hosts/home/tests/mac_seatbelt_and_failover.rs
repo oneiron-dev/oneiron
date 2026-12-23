@@ -1138,6 +1138,87 @@ fn macos_seatbelt_confines_resident_child_neon_worker_records_unproven_badge_and
 }
 
 #[cfg(target_os = "macos")]
+#[test]
+fn macos_sandbox_run_admit_read_root_proves_seatbelt_and_enforces_write_fence() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let workspace = dir.path().join("workspace");
+    let canary_dir = dir.path().join("canary");
+    std::fs::create_dir_all(&workspace).expect("create workspace");
+    std::fs::create_dir_all(&canary_dir).expect("create canary dir");
+    let canary_file = canary_dir.join("secret.txt");
+    let canary_bytes = b"READ-ROOT-WRITE-FENCE-CANARY";
+    std::fs::write(&canary_file, canary_bytes).expect("write canary");
+
+    let canon_ws = std::fs::canonicalize(&workspace).expect("canon workspace");
+    let canon_canary_dir = std::fs::canonicalize(&canary_dir).expect("canon canary dir");
+    let canon_canary_file = std::fs::canonicalize(&canary_file).expect("canon canary file");
+    let canon_canary_write = canon_canary_dir.join("forbidden.txt");
+    let oneiron = std::fs::canonicalize(oneiron_bin()).expect("canon oneiron");
+
+    let script = [
+        "echo ok > inside.txt && cat inside.txt".to_string(),
+        "r=N".to_string(),
+        format!(
+            "(cat '{}' >/dev/null 2>&1) && r=Y",
+            canon_canary_file.display()
+        ),
+        "w=N".to_string(),
+        format!(
+            "(echo bad > '{}' 2>/dev/null) && w=Y",
+            canon_canary_write.display()
+        ),
+        "d=N".to_string(),
+        format!("(rm '{}' 2>/dev/null) && d=Y", canon_canary_file.display()),
+        "printf 'probe=%s%s%s\n' \"$r\" \"$w\" \"$d\"".to_string(),
+    ]
+    .join("\n");
+
+    let out = output_of(
+        Command::new(&oneiron)
+            .args(["sandbox-run", "--sh", "--admit", "read:/"])
+            .arg(&canon_ws)
+            .arg(&script),
+    );
+    assert!(
+        out.status.success(),
+        "sandbox-run --admit read:/ failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let receipt: Value = serde_json::from_slice(&out.stdout).expect("sandbox-run JSON receipt");
+    assert_eq!(receipt["exit"], 0, "receipt={receipt}");
+    assert_eq!(
+        receipt["fence"],
+        SEATBELT_RUN_FENCE.as_str(),
+        "receipt={receipt}"
+    );
+    assert_eq!(
+        receipt["fence_proved"], true,
+        "admit read:/ must still prove seatbelt write fence: {receipt}"
+    );
+    assert!(
+        receipt.get("fence_badge").is_none(),
+        "proved seatbelt run must not carry unproven badge: {receipt}"
+    );
+    assert_eq!(
+        receipt["last"], "probe=YNN",
+        "admit read:/ allows read (Y) while denying outside write and delete (NN): {receipt}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(canon_ws.join("inside.txt")).expect("workspace file written"),
+        "ok\n"
+    );
+    assert_eq!(
+        std::fs::read(&canon_canary_file).expect("canary file stays intact"),
+        canary_bytes
+    );
+    assert!(
+        !canon_canary_write.exists(),
+        "forbidden canary write file must not exist"
+    );
+}
+
+#[cfg(target_os = "macos")]
 fn compile_macos_neon_worker(out_dir: &std::path::Path) -> PathBuf {
     let src_path = out_dir.join("mac_neon_worker.rs");
     let bin_path = out_dir.join("mac-neon-worker");

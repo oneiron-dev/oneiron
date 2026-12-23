@@ -9,7 +9,10 @@
 //!   sets `RLIMIT_CORE = 0` (and caps `RLIMIT_NOFILE` safely).
 //! - Group kill and non-reaping exit probe: POSIX `kill(-pgid, sig)` and `waitid(P_PID, WNOWAIT)`.
 
-use super::seatbelt::{FenceProof, SeatbeltPolicy, choose_canary_base, render_profile};
+use super::seatbelt::{
+    FenceProof, SeatbeltPolicy, SeatbeltProbeKind, SeatbeltProbePlan, plan_seatbelt_probes,
+    render_profile,
+};
 use super::{ChildBudget, ChildPolicy, Fence, PinnedBuild};
 use crate::sandbox_run::{
     DescendantState, KillBoundary, ProcStartTime, SafeKillTarget, macos_query_pgrp_members,
@@ -246,12 +249,19 @@ fn split_carried_files(files: &[PathBuf]) -> io::Result<(Vec<PathBuf>, Vec<PathB
     Ok((regular, sockets))
 }
 
-/// Probes Seatbelt (`sandbox_exec`) on this macOS machine using ONLY a fresh canary file inside
-/// a temporary folder owned by this process (never targeting any real system or user path).
+/// Probes Seatbelt (`sandbox_exec`) on this macOS machine using ONLY a fresh canary directory
+/// inside a temporary folder owned by this process (never targeting any real system or user path).
 ///
-/// Proves two properties:
+/// Proves active enforcement under the rendered SBPL profile:
 /// 1. `sandbox_exec` accepts the generated SBPL profile and runs a clean allowed probe (`/bin/sh`).
-/// 2. `sandbox_exec` actively denies reading our fresh temp canary file outside the allowed paths.
+/// 2. When a temp dir exists outside all readable, writable, and carried paths (`ReadAndWrite`),
+///    `sandbox_exec` actively denies both reading a fresh temp canary file and writing a new file
+///    in that canary dir.
+/// 3. When reading covers every candidate temp dir (for example `--admit read:/`) while a temp dir
+///    exists outside `writable` (`WriteOnly`), `sandbox_exec` actively denies writing a new file
+///    in that canary dir (and the file does not exist afterward).
+/// 4. When `writable` covers every candidate temp dir (for example `--admit write:/`), fails
+///    closed rather than claiming `FenceProof::Proved` without an active denial proof.
 pub(super) fn prove_seatbelt(
     sandbox_exec: &Path,
     readable: &[PathBuf],
@@ -288,9 +298,8 @@ pub(super) fn prove_seatbelt(
     let (regular_files, socket_files) = split_carried_files(files)
         .map_err(|why| format!("could not canonicalize carried files: {why}"))?;
 
-    let allowed: Vec<PathBuf> = probe_readable
+    let read_allowed: Vec<PathBuf> = probe_readable
         .iter()
-        .chain(canon_writable.iter())
         .chain(regular_files.iter())
         .chain(socket_files.iter())
         .cloned()
@@ -311,29 +320,28 @@ pub(super) fn prove_seatbelt(
             candidates.push(canon);
         }
     }
-    let mut remaining = candidates.as_slice();
+    let plans = plan_seatbelt_probes(&candidates, &read_allowed, &canon_writable);
     let mut last_err: Option<String> = None;
-    let probe_dir = loop {
-        let Some(base) = choose_canary_base(remaining, &allowed) else {
-            return Err(last_err.unwrap_or_else(|| {
-                "no temp directory outside allowed seatbelt paths is available for probe canary"
-                    .to_string()
-            }));
-        };
-        match create_private_temp_dir_in(&base, "oneiron-sb-probe") {
-            Ok(dir) => break dir,
+    let mut chosen: Option<(SeatbeltProbePlan, PathBuf)> = None;
+    for plan in plans {
+        match create_private_temp_dir_in(plan.base(), "oneiron-sb-probe") {
+            Ok(dir) => {
+                chosen = Some((plan, dir));
+                break;
+            }
             Err(why) => {
                 last_err = Some(format!(
                     "could not create seatbelt probe dir in {}: {why}",
-                    base.display()
+                    plan.base().display()
                 ));
-                if let Some(pos) = remaining.iter().position(|c| c == &base) {
-                    remaining = &remaining[pos + 1..];
-                } else {
-                    remaining = &[];
-                }
             }
         }
+    }
+    let Some((plan, probe_dir)) = chosen else {
+        return Err(last_err.unwrap_or_else(|| {
+            "no temp directory outside writable seatbelt paths is available for probe canary"
+                .to_string()
+        }));
     };
     let _guard = TempDirGuard(Some(probe_dir.clone()));
     let canary_dir = probe_dir.join("canary");
@@ -341,9 +349,16 @@ pub(super) fn prove_seatbelt(
         .mode(0o700)
         .create(&canary_dir)
         .map_err(|why| format!("could not create seatbelt canary dir: {why}"))?;
-    let canary_file = canary_dir.join("secret.txt");
-    std::fs::write(&canary_file, b"seatbelt-probe-canary")
-        .map_err(|why| format!("could not write seatbelt canary file: {why}"))?;
+    let canary_file = match plan.kind() {
+        SeatbeltProbeKind::ReadAndWrite => {
+            let file = canary_dir.join("secret.txt");
+            std::fs::write(&file, b"seatbelt-probe-canary")
+                .map_err(|why| format!("could not write seatbelt canary file: {why}"))?;
+            Some(file)
+        }
+        SeatbeltProbeKind::WriteOnly => None,
+    };
+    let canary_write = canary_dir.join("denied.txt");
 
     let policy = SeatbeltPolicy::for_child(
         sh.clone(),
@@ -375,19 +390,38 @@ pub(super) fn prove_seatbelt(
         ));
     }
 
-    // 2. Verify Seatbelt actively denies reading the fresh temp canary file outside allowed paths.
-    let deny_out = Command::new(sandbox_exec)
+    // 2. When a non-readable canary dir was selected, verify Seatbelt actively denies reading it.
+    if let Some(canary_file) = canary_file {
+        let deny_read = Command::new(sandbox_exec)
+            .args(["-p", &profile, "--"])
+            .arg(&sh)
+            .args(["-c", "/bin/cat \"$1\" >/dev/null 2>&1", "_"])
+            .arg(&canary_file)
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|why| format!("failed to run seatbelt denial probe: {why}"))?;
+        if deny_read.status.success() {
+            return Err("seatbelt did not deny reading temp canary file outside workspace".into());
+        }
+    }
+
+    // 3. Always verify Seatbelt actively denies writing inside the outside canary dir (required
+    //    for both ReadAndWrite and WriteOnly plans, e.g. `--admit read:/`).
+    debug_assert!(plan.proves_write_denial());
+    let deny_write = Command::new(sandbox_exec)
         .args(["-p", &profile, "--"])
         .arg(&sh)
-        .args(["-c", "/bin/cat \"$1\" >/dev/null 2>&1", "_"])
-        .arg(&canary_file)
+        .args(["-c", "printf x > \"$1\"", "_"])
+        .arg(&canary_write)
         .env_clear()
         .current_dir("/")
         .stdin(Stdio::null())
         .output()
-        .map_err(|why| format!("failed to run seatbelt denial probe: {why}"))?;
-    if deny_out.status.success() {
-        return Err("seatbelt did not deny reading temp canary file outside workspace".into());
+        .map_err(|why| format!("failed to run seatbelt write denial probe: {why}"))?;
+    if deny_write.status.success() || std::fs::symlink_metadata(&canary_write).is_ok() {
+        return Err("seatbelt did not deny writing temp canary file outside writable paths".into());
     }
     Ok(())
 }
@@ -791,5 +825,64 @@ pub(super) fn ended_unreaped(pid: u32) -> bool {
             libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
         );
         ret == 0 && info.si_pid != 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn prove_seatbelt_proves_write_fence_when_read_root_admitted() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let workspace = tmp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("create workspace");
+
+        let sandbox_exec = Path::new(super::super::seatbelt::DEFAULT_SANDBOX_EXEC);
+        assert!(
+            prove_seatbelt(
+                sandbox_exec,
+                &[PathBuf::from("/")],
+                &[workspace.clone()],
+                &[],
+                true,
+                false,
+            )
+            .is_ok(),
+            "prove_seatbelt must prove write fence when read:/ is admitted"
+        );
+
+        // Fail closed when writable covers root (no outside temp canary base exists).
+        assert!(
+            prove_seatbelt(
+                sandbox_exec,
+                &[PathBuf::from("/")],
+                &[PathBuf::from("/")],
+                &[],
+                true,
+                false,
+            )
+            .is_err(),
+            "prove_seatbelt must fail closed when write:/ covers every temp canary base"
+        );
+
+        // A non-enforcing passthrough launcher must be rejected by the write-denial probe.
+        let fake_exec = tmp.path().join("passthrough-sandbox-exec");
+        std::fs::write(&fake_exec, "#!/bin/sh\nshift 3\nexec \"$@\"\n").expect("write fake exec");
+        std::fs::set_permissions(&fake_exec, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod fake exec");
+        assert!(
+            prove_seatbelt(
+                &fake_exec,
+                &[PathBuf::from("/")],
+                &[workspace],
+                &[],
+                true,
+                false,
+            )
+            .is_err(),
+            "passthrough launcher must fail write-denial probe"
+        );
     }
 }
