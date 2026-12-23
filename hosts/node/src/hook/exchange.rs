@@ -180,12 +180,7 @@ impl Handed {
                         "the carried session exchange is incomplete or malformed",
                     );
                 };
-                let Ok(text) = String::from_utf8(bytes) else {
-                    return Self::rejected(
-                        "the carried session exchange is incomplete or malformed",
-                    );
-                };
-                Some(text)
+                Some(bytes)
             }
             Some(_) => {
                 return Self::rejected("the carried session exchange is incomplete or malformed");
@@ -217,10 +212,17 @@ impl Handed {
                 end.work.block(part);
             }
         } else if said.is_none() && !end.log.alone() {
-            if let Some(exchange) = session_exchange {
-                end.lines(&exchange);
-            } else if let Some(log) = end.log.carried() {
-                end.lines(&log);
+            match session_exchange.map(String::from_utf8) {
+                Some(Ok(exchange)) => end.lines(&exchange),
+                // It came whole: the log itself is no text there, as `transcript` says of one that lies here.
+                Some(Err(_)) => {
+                    end.unread = Some("the transcript could not be read: it is not UTF-8".into());
+                }
+                None => {
+                    if let Some(log) = end.log.carried() {
+                        end.lines(&log);
+                    }
+                }
             }
         }
         // The adapter also supplies a joined summary, empty for tool-only work.

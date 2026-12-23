@@ -1180,8 +1180,8 @@ impl Work {
         }
     }
 
-    /// Hands one carried resumable piece over to `import.session`, emitting `Settled::Next` until the snapshot lands
-    /// and every owed room link is bound.
+    /// Hands one carried resumable piece over to `import.session`: `Settled::Next` until the door has the whole
+    /// version. A call names one turn, so the piece that landed it is told again for each other turn that is owed.
     fn land_carried_piece(&mut self, hook: &Hook, file: CarriedFile) -> Result<Settled, Miss> {
         let piece = file.piece.expect("carried piece");
         let identity = piece.head.as_deref().unwrap_or(&file.bytes);
@@ -1191,13 +1191,14 @@ impl Work {
         if !file.helper && is_final && self.mark.unsure_turns.iter().any(|u| u.digest.is_some()) {
             self.reconcile(hook)?;
         }
-        let link = if !file.helper && is_final {
-            self.mark.links.first().cloned()
-        } else {
+        // With every piece, as in [`hand`]: a door that has the whole version already lands it at any of them.
+        let mut link = if file.helper {
             None
+        } else {
+            self.mark.links.first().cloned()
         };
-        let place = self.mark.place.as_deref().or(hook.place.as_deref());
-        let project = project_of(place);
+        let place = self.mark.place.clone().or_else(|| hook.place.clone());
+        let project = project_of(place.as_deref());
         let mut sub = 0_usize;
         while sub < file.bytes.len() {
             let end = file.bytes.len().min(sub + PIECE);
@@ -1212,19 +1213,16 @@ impl Work {
                     offset: sub_offset,
                     total: piece.total,
                 }),
-                link: if sub_offset + (end - sub) >= piece.total {
-                    link.as_ref()
-                } else {
-                    None
-                },
+                link: link.as_ref(),
                 project: project.as_deref(),
                 actor: self.mark.actor.as_deref(),
             };
             let args = serde_json::to_string(&args).expect("plain data");
-            let done = match tell(hook, place, SESSION_IMPORT, &args) {
+            let done = match tell(hook, place.as_deref(), SESSION_IMPORT, &args) {
                 Ok(done) => done,
                 Err(Miss::This(ref why)) if sub_offset > 0 && why.contains("input_unreadable") => {
-                    // Staged chunks on the door are behind this offset: rewind the kit to byte 0.
+                    // Staged chunks on the door are behind this offset, as when it let them go once they landed for
+                    // the turn before: rewind the kit to byte 0.
                     return Ok(Settled::Next {
                         offset: 0,
                         snapshot: piece.snapshot,
@@ -1257,64 +1255,49 @@ impl Work {
                     piece.total
                 )));
             }
-            let (graph, actor) = landed_session(&done)?;
-            return self.finish_carried_piece(
-                hook,
-                file.helper,
-                harness,
-                native,
-                graph,
-                actor,
-                link.as_ref(),
-                piece.snapshot,
-            );
+            let landed = landed_session(&done)?;
+            if file.helper {
+                return Ok(Settled::Kept);
+            }
+            link = self.finish_carried_piece(hook, harness, &native, landed, link)?;
+            if link.is_none() {
+                return Ok(Settled::Kept);
+            }
         }
         Err(Miss::This(format!(
             "{SESSION_IMPORT}: carried piece ended without confirmation"
         )))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Marks what the door acknowledged of a carried version, and `link` as bound when the call named it. Answers the
+    /// next turn that is owed: a post left unsure may be found in the room only now that the session has its name.
     fn finish_carried_piece(
         &mut self,
         hook: &Hook,
-        helper: bool,
         harness: Harness,
-        native: String,
-        graph: String,
-        actor: Option<String>,
-        link: Option<&Link>,
-        snapshot: String,
-    ) -> Result<Settled, Miss> {
-        if helper {
-            return Ok(Settled::Kept);
-        }
-        self.mark.native = Some(native);
+        native: &str,
+        (graph, actor): (String, Option<String>),
+        link: Option<Link>,
+    ) -> Result<Option<Link>, Miss> {
+        self.mark.native = Some(native.to_owned());
         self.mark.harness = Some(harness);
         self.mark.graph = Some(graph);
         self.mark.actor = actor.or_else(|| self.mark.actor.take());
         if let Some(link) = link {
-            self.mark.links.retain(|owed| owed != link);
-            self.mark.bound.push(link.clone());
+            self.mark.links.retain(|owed| *owed != link);
+            self.mark.bound.push(link);
             let old = self.mark.bound.len().saturating_sub(BOUND_KEPT);
             self.mark.bound.drain(..old);
         }
         if self.mark.has_unsure() {
             self.reconcile(hook)?;
         }
-        let done = self.mark.links.is_empty() && !self.mark.has_unsure();
-        self.mark.owed = !done;
+        let next = self.mark.links.first().cloned();
+        self.mark.owed = next.is_some();
         self.mark.misses = 0;
         self.mark.missed = None;
         self.keep();
-        Ok(if done {
-            Settled::Kept
-        } else {
-            Settled::Next {
-                offset: 0,
-                snapshot,
-            }
-        })
+        Ok(next)
     }
 
     /// Hands one carried whole helper log over without altering the main session's mark or room links.

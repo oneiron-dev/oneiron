@@ -311,7 +311,7 @@ def send_file_bytes(mark, st, data, name, helper, line, deadline=None):
                 mark["tries"] = 0
                 keep_if_same(mark)
                 continue
-            if new_offset < offset and rewinds < 8:
+            if new_offset <= offset and rewinds < 8:  # asked for the same byte again, 0 too: one more try, no end
                 rewinds += 1
                 offset = new_offset
                 progress[name] = {"snapshot": snapshot, "total": total, "offset": offset}
@@ -354,7 +354,8 @@ def hand_end(mark, event, line):
     st_own = stamp(own_path)
     own_data = own_path.read_bytes()
     turn_event = dict(event, session_log={"deferred": True})
-    if not any(event.get(k) is not None for k in SAID):
+    # An event that names the log alone ends no turn: the vault makes none of it, and the log goes in its pieces only.
+    if not set(event) <= set(IDS) and not any(event.get(k) is not None for k in SAID):
         turn_event["session_exchange"] = base64.b64encode(exchange_tail(own_data)).decode()
     code, said, _, _ = run_framed(turn_event, line)
     keep_if_same(mark)
