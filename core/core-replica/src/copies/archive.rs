@@ -1,32 +1,38 @@
 //! The vault archive: taken out from a view in an open form, and brought back in as one act of
 //! the owner, in the fixed order of step 2, 3.2 item 4.
 
-use super::open_form::{FullAsOf, 
-    ACT_LAYOUT_NAMES_ACTOR, ActLine, FileEntry, FileUse, KindEntry, Manifest, NOTE_BODY_NOT_READ, RowLine, SecretLine, blob_file_name, file_hash_hex, from_lines,
-    hex, id_hex, id_unhex, kind_file_name, to_lines, unhex,
+use super::open_form::{
+    ACT_LAYOUT_NAMES_ACTOR, ActLine, FileEntry, FileUse, FullAsOf, KindEntry, Manifest,
+    NOTE_BODY_NOT_READ, RowLine, SecretLine, blob_file_name, file_hash_hex, from_lines, hex,
+    id_hex, id_unhex, kind_file_name, to_lines, unhex,
 };
 use super::pending::Pending;
 use super::rows::{
-    ArchiveTaken, BroughtBack, CopyStateRow, RetainedRow, RetainedState, WhyRetained, archive_taken_draft, brought_back,
-    TABLE_RETAINED, brought_back_draft, brought_back_key, copy_state_draft, copy_state_expectation, retained_draft, retained_rows,
+    ArchiveTaken, BroughtBack, CopyStateRow, RetainedRow, RetainedState, TABLE_RETAINED,
+    WhyRetained, archive_taken_draft, brought_back, brought_back_draft, brought_back_key,
+    copy_state_draft, copy_state_expectation, retained_draft, retained_rows,
 };
 use super::{
-    ARCHIVE_OUT_LIFE, ArchiveOutMove, ArchiveOutState, COPY_BACK_LIFE, CopyBackMove, CopyBackState, KindOfCopy, Missing,
-    OpenForms, WORK_INDEX_OWED, WholeView, declaration, is_empty_place, is_made_again, words,
+    ARCHIVE_OUT_LIFE, ArchiveOutMove, ArchiveOutState, COPY_BACK_LIFE, CopyBackMove, CopyBackState,
+    KindOfCopy, Missing, OpenForms, WORK_INDEX_OWED, WholeView, declaration, is_empty_place,
+    is_made_again, words,
 };
 use crate::behind::Level;
 use crate::holding::Carriage;
 use crate::merge::{AnyMark, MergeRule, Merged, merge_rows};
 use crate::reach::{KeptOut, MarkChain, is_mark_table, kept_out_by, kept_out_here};
 use core_base::fingerprint::{Id, Purpose};
-use core_memory::WayIn;
 use core_base::register::{Name, Refusal};
+use core_machine::{MachineId, MachinePart};
+use core_memory::WayIn;
 use core_rows::scope::{Moment, Place};
+use core_rows::store::{
+    Batch, BlobHash, Change, Draft, Expected, FromOwnArchive, KindDecl, Op, Row, RowKey, Stamp,
+    View,
+};
 use core_secret::custody::CustodyRecord;
 use core_secret::{KeyHandle, Keystore, PublicKey};
-use core_rows::store::{Batch, BlobHash, Change, Draft, Expected, FromOwnArchive, KindDecl, Op, Row, RowKey, Stamp, View};
 use core_vault::log::{Arrival, KIND_SIGNED_ACT, TABLE_ACT};
-use core_machine::{MachineId, MachinePart};
 use core_vault::{ActId, SignedAct, VaultId, vault_id_of};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -67,13 +73,17 @@ impl VaultArchive {
     /// The archive's own id, the fingerprint of its manifest's bytes (Replica's record of the take-out names it);
     /// none for files with no manifest. What goes beside an archive is bound to it by this id.
     pub fn id(&self) -> Option<Id> {
-        self.files.get(FILE_MANIFEST).map(|manifest| Id::of(PURPOSE_ARCHIVE_ID, &[manifest]))
+        self.files
+            .get(FILE_MANIFEST)
+            .map(|manifest| Id::of(PURPOSE_ARCHIVE_ID, &[manifest]))
     }
 }
 
 impl fmt::Debug for VaultArchive {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_map().entries(self.files.iter().map(|(n, b)| (n, b.len()))).finish()
+        f.debug_map()
+            .entries(self.files.iter().map(|(n, b)| (n, b.len())))
+            .finish()
     }
 }
 
@@ -88,7 +98,11 @@ pub struct CarriedSecret {
 
 impl CarriedSecret {
     pub fn new(secret: Id, label: impl Into<String>, value: Vec<u8>) -> CarriedSecret {
-        CarriedSecret { secret, label: label.into(), value }
+        CarriedSecret {
+            secret,
+            label: label.into(),
+            value,
+        }
     }
     pub fn expose(&self) -> &[u8] {
         &self.value
@@ -97,7 +111,13 @@ impl CarriedSecret {
 
 impl fmt::Debug for CarriedSecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "CarriedSecret({}, {:?}, {} bytes)", self.secret.short(), self.label, self.value.len())
+        write!(
+            f,
+            "CarriedSecret({}, {:?}, {} bytes)",
+            self.secret.short(),
+            self.label,
+            self.value.len()
+        )
     }
 }
 
@@ -118,7 +138,14 @@ pub struct Attached {
 /// archive still verifies. Which hashes to read is the Gate's: no row says which blob it uses.
 // TRIAL[replica-28]: no row names the blob it uses (store-10), so the files an export carries are the ones handed in, each carried once, and each comes back with one use: a file two rows used comes back with one.
 pub fn attached_files(files: &BTreeMap<BlobHash, Vec<u8>>) -> Vec<Attached> {
-    files.iter().map(|(hash, bytes)| Attached { hash: *hash, bytes: (BlobHash::of(bytes) == *hash).then(|| bytes.clone()), rows: Vec::new() }).collect()
+    files
+        .iter()
+        .map(|(hash, bytes)| Attached {
+            hash: *hash,
+            bytes: (BlobHash::of(bytes) == *hash).then(|| bytes.clone()),
+            rows: Vec::new(),
+        })
+        .collect()
 }
 
 /// Whether the copy the archive is read from was proved full: the home now, or another copy as of
@@ -144,10 +171,18 @@ pub enum Fullness {
 ///
 /// `level` is this machine's level in force (the Setting `machine.residence`, capped by its Grant,
 /// as the Gate reads it for a peer) and `carries` its carriage now.
-pub fn export_fullness(view: &dyn WholeView, machines: &MachinePart, me: MachineId, level: Level, carries: &Carriage) -> Fullness {
+pub fn export_fullness(
+    view: &dyn WholeView,
+    machines: &MachinePart,
+    me: MachineId,
+    level: Level,
+    carries: &Carriage,
+) -> Fullness {
     let no = |why: String| Fullness::NotProved(why);
     if !super::copy_state(view).joined {
-        return no("this copy has not joined: what it holds came with an image or an archive".into());
+        return no(
+            "this copy has not joined: what it holds came with an image or an archive".into(),
+        );
     }
     let home = match machines.home() {
         Some(h) if h == me => return Fullness::ProvedFull,
@@ -157,14 +192,22 @@ pub fn export_fullness(view: &dyn WholeView, machines: &MachinePart, me: Machine
     };
     let row = crate::level_row(level);
     if !row.may_become_home {
-        return no(format!("this machine is set to hold \"{}\", which is not everything", row.name));
+        return no(format!(
+            "this machine is set to hold \"{}\", which is not everything",
+            row.name
+        ));
     }
     if !carries.is_whole_vault() {
         return no("this machine's Grant does not reach the whole vault unnarrowed".into());
     }
     match super::last_compare(view, me, home) {
-        Some(r) if super::judge_compare(view, machines, &r).is_ok() => Fullness::FullAsOf(r.compared),
-        _ => no("this copy keeps no record of a compare with the home machine signed by both (RP-11)".into()),
+        Some(r) if super::judge_compare(view, machines, &r).is_ok() => {
+            Fullness::FullAsOf(r.compared)
+        }
+        _ => no(
+            "this copy keeps no record of a compare with the home machine signed by both (RP-11)"
+                .into(),
+        ),
     }
 }
 
@@ -236,7 +279,9 @@ struct Judged {
 /// The kind and place a row is judged by: its own, or, for a row held retained (a row a bring-in
 /// held back whole, with its kind, place and bytes), those of the row it holds.
 fn judged_as(key: &RowKey, row: &Row) -> (Name, Place) {
-    let held = (key.table == TABLE_RETAINED).then(|| row.read_in_form::<RetainedRow>().ok()).flatten();
+    let held = (key.table == TABLE_RETAINED)
+        .then(|| row.read_in_form::<RetainedRow>().ok())
+        .flatten();
     held.map_or_else(|| (row.kind.clone(), row.place), |h| (h.kind, h.place))
 }
 
@@ -250,9 +295,18 @@ fn judged_as(key: &RowKey, row: &Row) -> (Name, Place) {
 /// exporter's own row goes out, never the member's row it hangs on (W13: the whole export is
 /// never held back from its Owner). With no facts handed in, nobody is known to be the exporter:
 /// every row of a personal kind is left out, and with them every attached file.
-fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_>, facts: Option<&PersonalRows<'_>>) -> Judged {
+fn judge_personal(
+    view: &dyn WholeView,
+    rows: &[(RowKey, Row)],
+    out: &TakeOut<'_>,
+    facts: Option<&PersonalRows<'_>>,
+) -> Judged {
     let mut j = Judged::default();
-    let personal: BTreeMap<&Name, &Name> = out.kinds.iter().filter_map(|k| Some((&k.name, k.personal_export_setting.as_ref()?))).collect();
+    let personal: BTreeMap<&Name, &Name> = out
+        .kinds
+        .iter()
+        .filter_map(|k| Some((&k.name, k.personal_export_setting.as_ref()?)))
+        .collect();
     if personal.is_empty() {
         return j;
     }
@@ -262,13 +316,21 @@ fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_
     }
     let register = register.close();
     let no_bytes = |_: &RowKey| Vec::new();
-    let large_bytes_of = facts.map_or(&no_bytes as &dyn Fn(&RowKey) -> Vec<BlobHash>, |f| f.large_bytes_of);
+    let large_bytes_of = facts.map_or(&no_bytes as &dyn Fn(&RowKey) -> Vec<BlobHash>, |f| {
+        f.large_bytes_of
+    });
     // W13: a row whose place names the person who takes the archive out is that person's own.
     let by_key: BTreeMap<&RowKey, &Row> = rows.iter().map(|(k, r)| (k, r)).collect();
-    let exporters_own = |k: &RowKey| facts.zip(by_key.get(k)).is_some_and(|(f, r)| (f.person_of)(&judged_as(k, r).1) == Some(out.by));
+    let exporters_own = |k: &RowKey| {
+        facts
+            .zip(by_key.get(k))
+            .is_some_and(|(f, r)| (f.person_of)(&judged_as(k, r).1) == Some(out.by))
+    };
     for (key, row) in rows {
         let (kind, place) = judged_as(key, row);
-        let Some(setting) = personal.get(&kind).copied() else { continue };
+        let Some(setting) = personal.get(&kind).copied() else {
+            continue;
+        };
         let person = match facts.map(|f| ((f.person_of)(&place), f.settings_on.contains(setting))) {
             None => None,
             Some((None, _)) => continue,
@@ -279,12 +341,32 @@ fn judge_personal(view: &dyn WholeView, rows: &[(RowKey, Row)], out: &TakeOut<'_
             }
             Some((Some(p), false)) => Some(p),
         };
-        let with = core_memory::erased_with(view, &register, large_bytes_of, key, core_memory::Walk::Erase(core_memory::lineage::DERIVED_ON_ERASE));
-        j.large_bytes.extend(with.large_bytes.into_iter().chain(large_bytes_of(key)));
+        let with = core_memory::erased_with(
+            view,
+            &register,
+            large_bytes_of,
+            key,
+            core_memory::Walk::Erase(core_memory::lineage::DERIVED_ON_ERASE),
+        );
+        j.large_bytes
+            .extend(with.large_bytes.into_iter().chain(large_bytes_of(key)));
         // The row itself is left out whatever the statement holds: a row an erase already reached is not in it.
-        for k in with.statement.keys().into_iter().filter(|k| !exporters_own(k)).chain([key.clone()]) {
-            for (side, counted) in [(core_memory::lineage_key(&k), false), (core_memory::archive_key_of(&k), false), (k, true)] {
-                let at = j.withheld.entry(side).or_insert_with(|| (person, setting.clone(), counted));
+        for k in with
+            .statement
+            .keys()
+            .into_iter()
+            .filter(|k| !exporters_own(k))
+            .chain([key.clone()])
+        {
+            for (side, counted) in [
+                (core_memory::lineage_key(&k), false),
+                (core_memory::archive_key_of(&k), false),
+                (k, true),
+            ] {
+                let at = j
+                    .withheld
+                    .entry(side)
+                    .or_insert_with(|| (person, setting.clone(), counted));
                 at.2 |= counted;
             }
         }
@@ -308,7 +390,10 @@ fn act_line(act: &SignedAct) -> ActLine {
     // An act that names no actor is written as every archive held it; one that names an actor says its layout.
     let (bytes, layout) = match act.to_layout_before_actor() {
         Some(bytes) => (bytes, None),
-        None => (postcard::to_allocvec(act).expect("a signed act encodes"), Some(ACT_LAYOUT_NAMES_ACTOR)),
+        None => (
+            postcard::to_allocvec(act).expect("a signed act encodes"),
+            Some(ACT_LAYOUT_NAMES_ACTOR),
+        ),
     };
     ActLine {
         id: id_hex(&act.id().0),
@@ -330,7 +415,12 @@ fn act_line(act: &SignedAct) -> ActLine {
 ///
 /// Gives the files and the batch of Replica's record that an archive was taken.
 // TRIAL[cw2-x1-export-1]: the Gate's callers still call this, which hands no fact of whose a place is, so every row of a kind that declares its rows personal is left out and named in the manifest (the exporter's own too) until they move to [`take_out_judged`].
-pub fn take_out(view: &dyn WholeView, out: &TakeOut<'_>, keystore: &Keystore, signer: &KeyHandle) -> Result<(VaultArchive, Batch), Refusal> {
+pub fn take_out(
+    view: &dyn WholeView,
+    out: &TakeOut<'_>,
+    keystore: &Keystore,
+    signer: &KeyHandle,
+) -> Result<(VaultArchive, Batch), Refusal> {
     take_out_judged(view, out, None, keystore, signer).map(|t| (t.archive, t.record))
 }
 
@@ -352,9 +442,19 @@ pub fn take_out_judged(
     keystore: &Keystore,
     signer: &KeyHandle,
 ) -> Result<TakenOut, Refusal> {
-    ARCHIVE_OUT_LIFE.go(ArchiveOutState::Vault, ArchiveOutMove::Export, ArchiveOutState::Vault)?;
-    let made_by = keystore.public(signer).ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the key that signs the manifest is not here"))?;
-    let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    ARCHIVE_OUT_LIFE.go(
+        ArchiveOutState::Vault,
+        ArchiveOutMove::Export,
+        ArchiveOutState::Vault,
+    )?;
+    let made_by = keystore.public(signer).ok_or_else(|| {
+        refuse(
+            words::SIGNER_KEY_NOT_HERE,
+            "the key that signs the manifest is not here",
+        )
+    })?;
+    let storage = core_rows::store::read_storage_id(view)
+        .ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let vault = core_vault::log::identity(view).map(|i| i.vault);
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut missing = Vec::new();
@@ -362,18 +462,29 @@ pub fn take_out_judged(
     let acts = core_vault::log::acts(view);
     let order = core_vault::fold_order(&acts, &BTreeSet::new());
     let by_id: BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
-    let lines: Vec<ActLine> = order.acts.iter().chain(&order.unresolved).filter_map(|id| by_id.get(id)).map(|a| act_line(a)).collect();
+    let lines: Vec<ActLine> = order
+        .acts
+        .iter()
+        .chain(&order.unresolved)
+        .filter_map(|id| by_id.get(id))
+        .map(|a| act_line(a))
+        .collect();
     files.insert(FILE_LOG.to_string(), to_lines(&lines));
     for (id, held) in core_vault::log::held_all(view) {
         let waits_for = held
             .reasons
             .iter()
             .flat_map(|r| match r {
-                core_vault::HeldReason::MissingParents(ps) => ps.iter().map(|p| id_hex(&p.0)).collect(),
+                core_vault::HeldReason::MissingParents(ps) => {
+                    ps.iter().map(|p| id_hex(&p.0)).collect()
+                }
                 _ => Vec::new(),
             })
             .collect();
-        missing.push(Missing::ActHeldAside { act: id_hex(&id.0), waits_for });
+        missing.push(Missing::ActHeldAside {
+            act: id_hex(&id.0),
+            waits_for,
+        });
     }
 
     files.insert(FILE_CATALOGUE.to_string(), to_lines(out.kinds));
@@ -392,19 +503,29 @@ pub fn take_out_judged(
         }
         if let Some((person, setting, counted)) = judged.withheld.get(&key) {
             if *counted {
-                *left_out.entry((judged_as(&key, &row).0, *person, setting.clone())).or_default() += 1;
+                *left_out
+                    .entry((judged_as(&key, &row).0, *person, setting.clone()))
+                    .or_default() += 1;
             }
             continue;
         }
         // An index entry of a row left out holds its words: it is left out with it.
-        if !judged.withheld.is_empty() && core_memory::index::entry_of(&key, &row).is_some_and(|e| judged.withheld.contains_key(&e.row)) {
+        if !judged.withheld.is_empty()
+            && core_memory::index::entry_of(&key, &row)
+                .is_some_and(|e| judged.withheld.contains_key(&e.row))
+        {
             continue;
         }
         // Counted here, so that a row another member's row took out with it is not said to be carried.
         if let Some((setting, person)) = judged.carried.get(&key) {
-            *carried.entry((setting.clone(), judged_as(&key, &row).0, *person)).or_default() += 1;
+            *carried
+                .entry((setting.clone(), judged_as(&key, &row).0, *person))
+                .or_default() += 1;
         }
-        let body = out.open_forms.open_form(&row.kind, &row.body).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        let body = out
+            .open_forms
+            .open_form(&row.kind, &row.body)
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
         carried_keys.insert(key.clone());
         let entry = by_kind.entry(row.kind.clone()).or_default();
         entry.1 += u64::from(body.is_some());
@@ -426,10 +547,19 @@ pub fn take_out_judged(
     for (kind, (lines, open)) in by_kind {
         let declared = out.kinds.iter().any(|k| k.name == kind);
         if !declared {
-            missing.push(Missing::KindNotDeclared { kind: kind.clone(), rows: lines.len() as u64 });
+            missing.push(Missing::KindNotDeclared {
+                kind: kind.clone(),
+                rows: lines.len() as u64,
+            });
         }
         let file = kind_file_name(&kind);
-        kinds.push(KindEntry { kind, file: file.clone(), rows: lines.len() as u64, declared, open });
+        kinds.push(KindEntry {
+            kind,
+            file: file.clone(),
+            rows: lines.len() as u64,
+            declared,
+            open,
+        });
         files.insert(file, to_lines(&lines));
     }
 
@@ -437,7 +567,11 @@ pub fn take_out_judged(
         let lines: Vec<SecretLine> = out
             .secrets
             .iter()
-            .map(|s| SecretLine { secret: id_hex(&s.secret), label: s.label.clone(), value: hex(s.expose()) })
+            .map(|s| SecretLine {
+                secret: id_hex(&s.secret),
+                label: s.label.clone(),
+                value: hex(s.expose()),
+            })
             .collect();
         files.insert(FILE_SECRETS.to_string(), to_lines(&lines));
     }
@@ -445,23 +579,47 @@ pub fn take_out_judged(
         missing.push(Missing::SecretNotOpened { secret: id_hex(s) });
     }
     for ((kind, person, setting), count) in left_out {
-        missing.push(Missing::PersonalRowsWithheld { kind, person: person.map(|p| id_hex(&p)), rows: count, setting });
+        missing.push(Missing::PersonalRowsWithheld {
+            kind,
+            person: person.map(|p| id_hex(&p)),
+            rows: count,
+            setting,
+        });
     }
     let mut attached = Vec::new();
     let mut attached_to = Vec::new();
     // With no facts nothing says which file a row left out uses: then no file goes out, and each is listed.
     let no_file = facts.is_none() && !judged.withheld.is_empty();
-    for a in out.attached.iter().filter(|a| !judged.large_bytes.contains(&a.hash)) {
+    for a in out
+        .attached
+        .iter()
+        .filter(|a| !judged.large_bytes.contains(&a.hash))
+    {
         // Bytes that are not the file of their hash would make an archive that fails its own
         // verify: they are listed as missing instead (third pass).
-        match a.bytes.as_ref().filter(|b| !no_file && BlobHash::of(b) == a.hash) {
+        match a
+            .bytes
+            .as_ref()
+            .filter(|b| !no_file && BlobHash::of(b) == a.hash)
+        {
             Some(bytes) => {
                 files.insert(blob_file_name(&a.hash), bytes.clone());
                 attached.push(a.hash.to_hex());
                 // Each carried row that uses the file, so that it comes back bound to that row.
-                attached_to.extend(a.rows.iter().filter(|k| carried_keys.contains(*k)).map(|k| FileUse { table: k.table.clone(), key: hex(&k.key), file: a.hash.to_hex() }));
+                attached_to.extend(
+                    a.rows
+                        .iter()
+                        .filter(|k| carried_keys.contains(*k))
+                        .map(|k| FileUse {
+                            table: k.table.clone(),
+                            key: hex(&k.key),
+                            file: a.hash.to_hex(),
+                        }),
+                );
             }
-            None => missing.push(Missing::AttachedFileNotHere { hash: a.hash.to_hex() }),
+            None => missing.push(Missing::AttachedFileNotHere {
+                hash: a.hash.to_hex(),
+            }),
         }
     }
     // The export is never held back for a copy that is not proved full; the manifest says so.
@@ -469,10 +627,21 @@ pub fn take_out_judged(
         missing.push(Missing::NotProvedFull { why: why.clone() });
     }
 
-    let entries = files.iter().map(|(name, b)| FileEntry { name: name.clone(), hash: file_hash_hex(b), bytes: b.len() as u64 }).collect();
+    let entries = files
+        .iter()
+        .map(|(name, b)| FileEntry {
+            name: name.clone(),
+            hash: file_hash_hex(b),
+            bytes: b.len() as u64,
+        })
+        .collect();
     let mut manifest = Manifest {
         form: ARCHIVE_FORM.to_string(),
-        version: if names_readers { ARCHIVE_VERSION_NAMES_READERS } else { ARCHIVE_VERSION },
+        version: if names_readers {
+            ARCHIVE_VERSION_NAMES_READERS
+        } else {
+            ARCHIVE_VERSION
+        },
         vault: vault.map(|v| id_hex(&v.0)),
         storage: id_hex(&storage),
         seq: view.seq(),
@@ -481,7 +650,11 @@ pub fn take_out_judged(
         made_by,
         full_copy: !matches!(out.fullness, super::Fullness::NotProved(_)),
         full_as_of: match &out.fullness {
-            super::Fullness::FullAsOf(c) => Some(FullAsOf { home: id_hex(&c.home.0), seq: c.seq, at: c.at.0 }),
+            super::Fullness::FullAsOf(c) => Some(FullAsOf {
+                home: id_hex(&c.home.0),
+                seq: c.seq,
+                at: c.at.0,
+            }),
             _ => None,
         },
         files: entries,
@@ -495,7 +668,12 @@ pub fn take_out_judged(
     manifest.signature = Some(
         keystore
             .sign(signer, PURPOSE_ARCHIVE_MANIFEST, &unsigned)
-            .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the key that signs the manifest is not here"))?,
+            .ok_or_else(|| {
+                refuse(
+                    words::SIGNER_KEY_NOT_HERE,
+                    "the key that signs the manifest is not here",
+                )
+            })?,
     );
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).expect("a manifest encodes");
     let record = ArchiveTaken {
@@ -508,11 +686,25 @@ pub fn take_out_judged(
     };
     files.insert(FILE_MANIFEST.to_string(), manifest_bytes);
     let draft = archive_taken_draft(&record);
-    let record = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft);
-    let carried_by_setting: Vec<MembersRowsCarried> =
-        carried.into_iter().map(|((setting, kind, person), rows)| MembersRowsCarried { setting, kind, person, rows }).collect();
+    let record = Batch::new()
+        .expect(draft.key.clone(), Expected::Absent)
+        .put(draft);
+    let carried_by_setting: Vec<MembersRowsCarried> = carried
+        .into_iter()
+        .map(|((setting, kind, person), rows)| MembersRowsCarried {
+            setting,
+            kind,
+            person,
+            rows,
+        })
+        .collect();
     let members_to_tell: BTreeSet<Id> = carried_by_setting.iter().map(|c| c.person).collect();
-    Ok(TakenOut { archive: VaultArchive { files }, record, carried_by_setting, members_to_tell: members_to_tell.into_iter().collect() })
+    Ok(TakenOut {
+        archive: VaultArchive { files },
+        record,
+        carried_by_setting,
+        members_to_tell: members_to_tell.into_iter().collect(),
+    })
 }
 
 /// An archive whose every file matched its manifest, whose manifest its maker signed, and whose
@@ -544,88 +736,158 @@ pub fn verify_archive(archive: &VaultArchive) -> Result<PublicKey, Refusal> {
 
 pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
     let files = &archive.files;
-    let manifest_bytes = files.get(FILE_MANIFEST).ok_or_else(|| unreadable("the archive has no manifest"))?;
-    let manifest: Manifest = serde_json::from_slice(manifest_bytes).map_err(|_| unreadable("the manifest does not read"))?;
-    if manifest.form != ARCHIVE_FORM || ![ARCHIVE_VERSION, ARCHIVE_VERSION_NAMES_READERS].contains(&manifest.version) {
+    let manifest_bytes = files
+        .get(FILE_MANIFEST)
+        .ok_or_else(|| unreadable("the archive has no manifest"))?;
+    let manifest: Manifest = serde_json::from_slice(manifest_bytes)
+        .map_err(|_| unreadable("the manifest does not read"))?;
+    if manifest.form != ARCHIVE_FORM
+        || ![ARCHIVE_VERSION, ARCHIVE_VERSION_NAMES_READERS].contains(&manifest.version)
+    {
         return Err(unreadable("the manifest is of another form or version"));
     }
-    let signature = manifest.signature.clone().ok_or_else(|| refuse(words::ARCHIVE_NOT_SIGNED, "the manifest carries no signature"))?;
+    let signature = manifest.signature.clone().ok_or_else(|| {
+        refuse(
+            words::ARCHIVE_NOT_SIGNED,
+            "the manifest carries no signature",
+        )
+    })?;
     let mut unsigned = manifest.clone();
     unsigned.signature = None;
     let unsigned = serde_json::to_vec(&unsigned).expect("a manifest encodes");
-    if !core_secret::verify(&manifest.made_by, PURPOSE_ARCHIVE_MANIFEST, &unsigned, &signature) {
-        return Err(refuse(words::ARCHIVE_NOT_SIGNED, "the manifest's signature is not its maker's"));
+    if !core_secret::verify(
+        &manifest.made_by,
+        PURPOSE_ARCHIVE_MANIFEST,
+        &unsigned,
+        &signature,
+    ) {
+        return Err(refuse(
+            words::ARCHIVE_NOT_SIGNED,
+            "the manifest's signature is not its maker's",
+        ));
     }
     let listed: BTreeSet<&str> = manifest.files.iter().map(|f| f.name.as_str()).collect();
     for f in &manifest.files {
-        let bytes = files.get(&f.name).ok_or_else(|| unreadable(format!("the file {} is missing", f.name)))?;
+        let bytes = files
+            .get(&f.name)
+            .ok_or_else(|| unreadable(format!("the file {} is missing", f.name)))?;
         if bytes.len() as u64 != f.bytes || file_hash_hex(bytes) != f.hash {
-            return Err(refuse(words::ARCHIVE_CHANGED, format!("the file {} does not match the manifest", f.name)));
+            return Err(refuse(
+                words::ARCHIVE_CHANGED,
+                format!("the file {} does not match the manifest", f.name),
+            ));
         }
     }
-    if let Some(extra) = files.keys().find(|n| n.as_str() != FILE_MANIFEST && !listed.contains(n.as_str())) {
-        return Err(unreadable(format!("the file {extra} is not in the manifest")));
+    if let Some(extra) = files
+        .keys()
+        .find(|n| n.as_str() != FILE_MANIFEST && !listed.contains(n.as_str()))
+    {
+        return Err(unreadable(format!(
+            "the file {extra} is not in the manifest"
+        )));
     }
-    let file = |name: &str| files.get(name).ok_or_else(|| unreadable(format!("the file {name} is missing")));
+    let file = |name: &str| {
+        files
+            .get(name)
+            .ok_or_else(|| unreadable(format!("the file {name} is missing")))
+    };
 
-    let catalogue: Vec<KindDecl> = from_lines(file(FILE_CATALOGUE)?, FILE_CATALOGUE, words::ARCHIVE_UNREADABLE)?;
+    let catalogue: Vec<KindDecl> = from_lines(
+        file(FILE_CATALOGUE)?,
+        FILE_CATALOGUE,
+        words::ARCHIVE_UNREADABLE,
+    )?;
     let mut acts = Vec::new();
     for line in from_lines::<ActLine>(file(FILE_LOG)?, FILE_LOG, words::ARCHIVE_UNREADABLE)? {
         // One layout for each act: the old one names no actor, the other is read only for an act that names one.
         let act: SignedAct = unhex(&line.act)
             .and_then(|b| match line.layout {
                 None => SignedAct::from_layout_before_actor(&b),
-                Some(ACT_LAYOUT_NAMES_ACTOR) => postcard::from_bytes(&b).ok().filter(|a: &SignedAct| a.body.actor.is_some()),
+                Some(ACT_LAYOUT_NAMES_ACTOR) => postcard::from_bytes(&b)
+                    .ok()
+                    .filter(|a: &SignedAct| a.body.actor.is_some()),
                 Some(_) => None,
             })
             .ok_or_else(|| unreadable("an act of the log does not read"))?;
         if id_hex(&act.id().0) != line.id {
-            return Err(refuse(words::ARCHIVE_NOT_SIGNED, "an act of the log does not verify"));
+            return Err(refuse(
+                words::ARCHIVE_NOT_SIGNED,
+                "an act of the log does not verify",
+            ));
         }
         acts.push(act);
     }
     // Each act counts as the vault's frame counts it, in the fold's order: a format-2 act by the pins an act before it
     // proved for its signer (the first act's, a root's pin act's, a hand-over's for the incoming root).
     if !core_vault::count_in_order(&order_acts(&acts)) {
-        return Err(refuse(words::ARCHIVE_NOT_SIGNED, "an act of the log does not verify"));
+        return Err(refuse(
+            words::ARCHIVE_NOT_SIGNED,
+            "an act of the log does not verify",
+        ));
     }
     let vault = match &manifest.vault {
-        Some(h) => Some(VaultId(id_unhex(h).ok_or_else(|| unreadable("the manifest's vault id does not read"))?)),
+        Some(h) => {
+            Some(VaultId(id_unhex(h).ok_or_else(|| {
+                unreadable("the manifest's vault id does not read")
+            })?))
+        }
         None => None,
     };
     let first = acts.iter().find(|a| a.body.vault.is_none());
     if first.map(vault_id_of) != vault {
-        return Err(refuse(words::ARCHIVE_WRONG_VAULT, "the log's first act does not root the vault the manifest names"));
+        return Err(refuse(
+            words::ARCHIVE_WRONG_VAULT,
+            "the log's first act does not root the vault the manifest names",
+        ));
     }
-    let storage = id_unhex(&manifest.storage).ok_or_else(|| unreadable("the manifest's storage id does not read"))?;
+    let storage = id_unhex(&manifest.storage)
+        .ok_or_else(|| unreadable("the manifest's storage id does not read"))?;
 
     let mut rows = Vec::new();
     for entry in &manifest.kinds {
-        let lines: Vec<RowLine> = from_lines(file(&entry.file)?, &entry.file, words::ARCHIVE_UNREADABLE)?;
+        let lines: Vec<RowLine> =
+            from_lines(file(&entry.file)?, &entry.file, words::ARCHIVE_UNREADABLE)?;
         if lines.len() as u64 != entry.rows {
-            return Err(unreadable(format!("{} holds another count of rows than the manifest says", entry.file)));
+            return Err(unreadable(format!(
+                "{} holds another count of rows than the manifest says",
+                entry.file
+            )));
         }
         for l in lines {
             if l.kind != entry.kind {
-                return Err(unreadable(format!("{} holds a row of another kind", entry.file)));
+                return Err(unreadable(format!(
+                    "{} holds a row of another kind",
+                    entry.file
+                )));
             }
             let key = unhex(&l.key).ok_or_else(|| unreadable("a row's key does not read"))?;
             let body = unhex(&l.bytes).ok_or_else(|| unreadable("a row's bytes do not read"))?;
             if l.readers.is_some() && manifest.version != ARCHIVE_VERSION_NAMES_READERS {
-                return Err(unreadable("a row names readers in an archive of a version that holds none"));
+                return Err(unreadable(
+                    "a row names readers in an archive of a version that holds none",
+                ));
             }
-            rows.push((RowKey::new(l.table, key), Row::new(l.kind, l.place, l.stamp, body).with_readers(l.readers)));
+            rows.push((
+                RowKey::new(l.table, key),
+                Row::new(l.kind, l.place, l.stamp, body).with_readers(l.readers),
+            ));
         }
     }
     // One way of writing: version 2 only for an archive a row of which names readers.
-    if manifest.version == ARCHIVE_VERSION_NAMES_READERS && !rows.iter().any(|(_, r)| r.readers.is_some()) {
-        return Err(unreadable("an archive of the version that holds readers names none"));
+    if manifest.version == ARCHIVE_VERSION_NAMES_READERS
+        && !rows.iter().any(|(_, r)| r.readers.is_some())
+    {
+        return Err(unreadable(
+            "an archive of the version that holds readers names none",
+        ));
     }
     let mut secrets = Vec::new();
     if let Some(bytes) = files.get(FILE_SECRETS) {
         for l in from_lines::<SecretLine>(bytes, FILE_SECRETS, words::ARCHIVE_UNREADABLE)? {
-            let secret = id_unhex(&l.secret).ok_or_else(|| unreadable("a secret's id does not read"))?;
-            let value = unhex(&l.value).ok_or_else(|| unreadable("a secret's value does not read"))?;
+            let secret =
+                id_unhex(&l.secret).ok_or_else(|| unreadable("a secret's id does not read"))?;
+            let value =
+                unhex(&l.value).ok_or_else(|| unreadable("a secret's value does not read"))?;
             secrets.push(CarriedSecret::new(secret, l.label, value));
         }
     }
@@ -634,18 +896,36 @@ pub(crate) fn verify(archive: &VaultArchive) -> Result<Verified, Refusal> {
         let bytes = file(&format!("files/{h}"))?;
         let hash = BlobHash(core_base::fingerprint::file_hash(bytes));
         if &hash.to_hex() != h {
-            return Err(refuse(words::ARCHIVE_CHANGED, "an attached file does not match its name"));
+            return Err(refuse(
+                words::ARCHIVE_CHANGED,
+                "an attached file does not match its name",
+            ));
         }
         attached.push((hash, bytes.clone()));
     }
     let mut attached_to = Vec::new();
     for u in &manifest.attached_to {
-        let key = unhex(&u.key).ok_or_else(|| unreadable("the key of a row that uses a file does not read"))?;
-        let (hash, _) = attached.iter().find(|(h, _)| h.to_hex() == u.file).ok_or_else(|| unreadable("a row uses a file the archive does not carry"))?;
+        let key = unhex(&u.key)
+            .ok_or_else(|| unreadable("the key of a row that uses a file does not read"))?;
+        let (hash, _) = attached
+            .iter()
+            .find(|(h, _)| h.to_hex() == u.file)
+            .ok_or_else(|| unreadable("a row uses a file the archive does not carry"))?;
         attached_to.push((RowKey::new(u.table.clone(), key), *hash));
     }
     let id = Id::of(PURPOSE_ARCHIVE_ID, &[manifest_bytes]);
-    Ok(Verified { manifest, id, vault, storage, catalogue, acts, rows, secrets, attached, attached_to })
+    Ok(Verified {
+        manifest,
+        id,
+        vault,
+        storage,
+        catalogue,
+        acts,
+        rows,
+        secrets,
+        attached,
+        attached_to,
+    })
 }
 
 /// What the Gate hands to the bringing in of an archive.
@@ -717,7 +997,9 @@ pub struct BroughtIn {
 impl BroughtIn {
     /// Every step's batch, joined in order. Its rows take the stamp of the act that brings them.
     pub fn batch(&self) -> Batch {
-        self.steps.iter().fold(Batch::new(), |b, (_, s)| b.and(s.clone()))
+        self.steps
+            .iter()
+            .fold(Batch::new(), |b, (_, s)| b.and(s.clone()))
     }
     /// The one change of the act, with each landed row under the stamp it had in the copy it came
     /// from and every other row under `stamp`, as [`crate::Taken::into_change`] does for a row that
@@ -736,7 +1018,11 @@ impl BroughtIn {
 
 /// The change of a batch whose landed rows keep their first stamps.
 // TRIAL[replica-copies-13]: a Batch carries no stamp; the live part kept each arriving row's stamp beside the batch (replica-1), this part had let the act's stamp replace it, and a restored row then wins every later-stamp merge against what peers wrote after the copy was taken. Joined: both halves give the Gate a change with the rows' own stamps.
-pub(crate) fn with_first_stamps(batch: Batch, stamp: &Stamp, first: &BTreeMap<RowKey, Stamp>) -> Change {
+pub(crate) fn with_first_stamps(
+    batch: Batch,
+    stamp: &Stamp,
+    first: &BTreeMap<RowKey, Stamp>,
+) -> Change {
     let mut change = Change::from_batch(batch, stamp);
     for op in &mut change.ops {
         if let Op::Put { key, row } = op
@@ -761,12 +1047,22 @@ fn standing_grant(row: &Row) -> bool {
     use core_grant::rows::GrantRow;
     matches!(
         row.read::<GrantRow>(),
-        Some(GrantRow::Vault { state: core_grant::GrantState::Standing, .. } | GrantRow::OwnData { state: core_grant::GrantState::Standing, .. })
+        Some(
+            GrantRow::Vault {
+                state: core_grant::GrantState::Standing,
+                ..
+            } | GrantRow::OwnData {
+                state: core_grant::GrantState::Standing,
+                ..
+            }
+        )
     )
 }
 
 fn bucket(key: &RowKey, row: &Row, decl: Option<&KindDecl>) -> Bucket {
-    if key.table == core_secret::custody::TABLE_CUSTODY || key.table == core_secret::custody::TABLE_LEND {
+    if key.table == core_secret::custody::TABLE_CUSTODY
+        || key.table == core_secret::custody::TABLE_LEND
+    {
         return Bucket::Custody;
     }
     if decl.is_some_and(is_made_again) {
@@ -803,7 +1099,9 @@ impl Landing<'_> {
     fn land(&mut self, batch: Batch, key: &RowKey, row: &Row) -> Batch {
         // ME-9: what an erase destroyed never comes back, by an image or an archive; and a delete
         // mark, here or in the archive itself, keeps its row out by this way in too (RP-3).
-        if kept_out_here(self.base, key, &row.stamp, WayIn::RestoreFromBackup).is_err() || self.kept_out.keeps_out(key, &row.stamp) {
+        if kept_out_here(self.base, key, &row.stamp, WayIn::RestoreFromBackup).is_err()
+            || self.kept_out.keeps_out(key, &row.stamp)
+        {
             count(&mut self.report.not_landed, &row.kind);
             return batch;
         }
@@ -812,7 +1110,8 @@ impl Landing<'_> {
         self.first_stamps.insert(key.clone(), row.stamp);
         // TRIAL[replica-copies-13]: a Batch carries no stamp, so a row brought back is stamped by this act; its first stamp stays in the archive file.
         // The row's readers come back with it; the restored stamp does not clear them (`Draft::stamped`).
-        let draft = Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone()).with_readers(row.readers.clone());
+        let draft = Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone())
+            .with_readers(row.readers.clone());
         batch.expect(key.clone(), Expected::Absent).put(draft)
     }
 
@@ -835,14 +1134,22 @@ impl Landing<'_> {
     /// The owner's own archive brings each kind back as it declared (ARCHIVE-RESTORE-LIVE = B). A
     /// kind no declaration names lands untouched: it is shown to nobody until its declaration
     /// arrives (ST-7; step 2, 4.5 item 4).
-    fn by_class(&mut self, batch: Batch, key: &RowKey, row: &Row, decl: Option<&KindDecl>) -> Batch {
+    fn by_class(
+        &mut self,
+        batch: Batch,
+        key: &RowKey,
+        row: &Row,
+        decl: Option<&KindDecl>,
+    ) -> Batch {
         // CHOICE[C69]: what a row does on the way back in is its kind's declared class.
         // TRIAL[replica-copies-11]: a kind that stays on one machine still lands from the owner's archive (his schedules come back live); RP-16 and #10250 rest on each kind's class.
         // TRIAL[replica-copies-15]: the ruling's retained rows are per row (money bound to the old host account, pending legal-hold erases); a kind can only declare per kind.
         // TRIAL[replica-copies-14]: "a compute period whose seed is still sealed stays home" has no declared form and is not carried.
         // TRIAL[replica-copies-18]: a kind no declaration names lands untouched (shown to nobody); over a live vault the same kind refuses on a difference.
         match decl.map(|d| d.from_own_archive) {
-            Some(FromOwnArchive::RetainedNotLive) => self.retain(batch, key, row, WhyRetained::KindRetainedNotLive),
+            Some(FromOwnArchive::RetainedNotLive) => {
+                self.retain(batch, key, row, WhyRetained::KindRetainedNotLive)
+            }
             Some(FromOwnArchive::LiveAgain) | None => self.land(batch, key, row),
         }
     }
@@ -856,21 +1163,44 @@ impl Landing<'_> {
 /// someone else is retained whole until the owner approves ([`approve_retained`]) or drops it.
 // CHOICE[C45]: one act of the owner through the Gate, in a fixed order, with one record of what came back.
 // TRIAL[join-civil]: the Gate's three callers build `BringIn` and call this; it hands Schedule no zone rules, so an archive holding a wall-time job refuses as a whole with `schedule.zone_not_known` until the callers move to [`bring_in_with_zones`].
-pub fn bring_in(view: &dyn WholeView, archive: &VaultArchive, cx: &BringIn<'_>) -> Result<BroughtIn, Refusal> {
+pub fn bring_in(
+    view: &dyn WholeView,
+    archive: &VaultArchive,
+    cx: &BringIn<'_>,
+) -> Result<BroughtIn, Refusal> {
     bring_in_with_zones(view, archive, cx, &core_schedule::NO_ZONE)
 }
 
 /// [`bring_in`] with the zone rules this machine knows, handed to Schedule's rebase: a stored wall
 /// time whose zone is not among them refuses the whole bringing in with Schedule's word
 /// (`schedule.zone_not_known`), and nothing is written.
-pub fn bring_in_with_zones(view: &dyn WholeView, archive: &VaultArchive, cx: &BringIn<'_>, zones: &core_schedule::KnownZones) -> Result<BroughtIn, Refusal> {
+pub fn bring_in_with_zones(
+    view: &dyn WholeView,
+    archive: &VaultArchive,
+    cx: &BringIn<'_>,
+    zones: &core_schedule::KnownZones,
+) -> Result<BroughtIn, Refusal> {
     let v = verify(archive)?;
-    let storage = core_rows::store::read_storage_id(view).ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
+    let storage = core_rows::store::read_storage_id(view)
+        .ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let here_vault = core_vault::log::identity(view).map(|i| i.vault);
     // TRIAL[replica-copies-5]: "who made it" has only the manifest's signer to go on; whether that key is the owner's is handed in.
-    let own = cx.owner_keys.contains(&v.manifest.made_by) && (here_vault.is_none() || here_vault == v.vault);
-    let id = Id::of(PURPOSE_BROUGHT_BACK, &[&v.id.to_stored(), &storage.to_stored(), &cx.now.0.to_le_bytes()]);
-    let stamp = Stamp { who: cx.by, when: cx.now, basis: Id::of(PURPOSE_PENDING_STAMP, &[&id.to_stored()]), machine: storage };
+    let own = cx.owner_keys.contains(&v.manifest.made_by)
+        && (here_vault.is_none() || here_vault == v.vault);
+    let id = Id::of(
+        PURPOSE_BROUGHT_BACK,
+        &[
+            &v.id.to_stored(),
+            &storage.to_stored(),
+            &cx.now.0.to_le_bytes(),
+        ],
+    );
+    let stamp = Stamp {
+        who: cx.by,
+        when: cx.now,
+        basis: Id::of(PURPOSE_PENDING_STAMP, &[&id.to_stored()]),
+        machine: storage,
+    };
     let report = BringInReport {
         brought_back: id,
         own,
@@ -885,16 +1215,37 @@ pub fn bring_in_with_zones(view: &dyn WholeView, archive: &VaultArchive, cx: &Br
         secrets: v.secrets.len() as u64,
     };
     let kept_out = kept_out_by(v.rows.iter().map(|(k, r)| (k, r)));
-    let mut l = Landing { base: view, id, report, landed: Vec::new(), kept_out, first_stamps: BTreeMap::new() };
+    let mut l = Landing {
+        base: view,
+        id,
+        report,
+        landed: Vec::new(),
+        kept_out,
+        first_stamps: BTreeMap::new(),
+    };
     let mut p = Pending::new(view, stamp);
     let mut steps = Vec::new();
 
     if !own {
-        COPY_BACK_LIFE.go(CopyBackState::ArchiveFromSomeoneElse, CopyBackMove::BringIn, CopyBackState::Retained)?;
+        COPY_BACK_LIFE.go(
+            CopyBackState::ArchiveFromSomeoneElse,
+            CopyBackMove::BringIn,
+            CopyBackState::Retained,
+        )?;
         let mut b = Batch::new();
         for act in &v.acts {
-            let row = Row::new(KIND_SIGNED_ACT, core_vault::log::log_place(), stamp, core_vault::log::act_row_body(act));
-            b = l.retain(b, &RowKey::by_id(TABLE_ACT, act.id().0), &row, WhyRetained::ArchiveFromSomeoneElse);
+            let row = Row::new(
+                KIND_SIGNED_ACT,
+                core_vault::log::log_place(),
+                stamp,
+                core_vault::log::act_row_body(act),
+            );
+            b = l.retain(
+                b,
+                &RowKey::by_id(TABLE_ACT, act.id().0),
+                &row,
+                WhyRetained::ArchiveFromSomeoneElse,
+            );
         }
         for (key, row) in &v.rows {
             b = l.retain(b, key, row, WhyRetained::ArchiveFromSomeoneElse);
@@ -902,15 +1253,37 @@ pub fn bring_in_with_zones(view: &dyn WholeView, archive: &VaultArchive, cx: &Br
         steps.push((BringInStep::Rows, p.take(b)));
         let record = record_of(&l, &v, cx);
         let draft = brought_back_draft(&record);
-        steps.push((BringInStep::Record, p.take(Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft))));
+        steps.push((
+            BringInStep::Record,
+            p.take(
+                Batch::new()
+                    .expect(draft.key.clone(), Expected::Absent)
+                    .put(draft),
+            ),
+        ));
         let custody = custody_of(&v);
-        return Ok(BroughtIn { report: l.report, steps, secrets: v.secrets, attached: v.attached, attached_to: v.attached_to, first_stamps: BTreeMap::new(), custody });
+        return Ok(BroughtIn {
+            report: l.report,
+            steps,
+            secrets: v.secrets,
+            attached: v.attached,
+            attached_to: v.attached_to,
+            first_stamps: BTreeMap::new(),
+            custody,
+        });
     }
 
     if !is_empty_place(view) {
-        return Err(refuse(words::NOT_AN_EMPTY_PLACE, "the owner's archive comes back into an empty store only"));
+        return Err(refuse(
+            words::NOT_AN_EMPTY_PLACE,
+            "the owner's archive comes back into an empty store only",
+        ));
     }
-    COPY_BACK_LIFE.go(CopyBackState::OwnArchiveVerified, CopyBackMove::BringIn, CopyBackState::RestoredNotJoined)?;
+    COPY_BACK_LIFE.go(
+        CopyBackState::OwnArchiveVerified,
+        CopyBackMove::BringIn,
+        CopyBackState::RestoredNotJoined,
+    )?;
 
     let mut grants = Vec::new();
     let mut plain = Vec::new();
@@ -932,7 +1305,10 @@ pub fn bring_in_with_zones(view: &dyn WholeView, archive: &VaultArchive, cx: &Br
     // Each use of a Grant at the restore with a receipt of its own (#9707) is the Gate's: it folds these acts in the commit.
     let ordered = order_acts(&v.acts);
     let (log, arrivals) = core_vault::log::append_many(&p, &ordered)?;
-    l.report.acts = arrivals.iter().filter(|(_, a)| *a == Arrival::Framed).count() as u64;
+    l.report.acts = arrivals
+        .iter()
+        .filter(|(_, a)| *a == Arrival::Framed)
+        .count() as u64;
     l.report.acts_held_aside = arrivals.len() as u64 - l.report.acts;
     let mut b = log;
     for (key, row, decl) in grants {
@@ -958,28 +1334,60 @@ pub fn bring_in_with_zones(view: &dyn WholeView, archive: &VaultArchive, cx: &Br
     // TRIAL[replica-copies-6]: a kind cannot declare that it is a link or which ends it needs; only Memory's lineage and edges are known as links.
     let mut b = Batch::new();
     for (key, row, decl) in both_ends {
-        let ends = row.read::<core_memory::shapes::EdgeBody>().is_some_and(|e| {
-            p.get(&core_memory::shapes::entity_key(e.from)).is_some() && p.get(&core_memory::shapes::entity_key(e.to)).is_some()
-        });
-        b = if ends { l.by_class(b, key, row, decl) } else { l.retain(b, key, row, WhyRetained::LinkWithoutBothEnds) };
+        let ends = row
+            .read::<core_memory::shapes::EdgeBody>()
+            .is_some_and(|e| {
+                p.get(&core_memory::shapes::entity_key(e.from)).is_some()
+                    && p.get(&core_memory::shapes::entity_key(e.to)).is_some()
+            });
+        b = if ends {
+            l.by_class(b, key, row, decl)
+        } else {
+            l.retain(b, key, row, WhyRetained::LinkWithoutBothEnds)
+        };
     }
     steps.push((BringInStep::LinksWithBothEnds, p.take(b)));
 
     // 5. The markers for what the indexes owe.
-    steps.push((BringInStep::IndexMarkers, p.take(index_markers(&l.landed, cx.kinds, &v.catalogue))));
+    steps.push((
+        BringInStep::IndexMarkers,
+        p.take(index_markers(&l.landed, cx.kinds, &v.catalogue)),
+    ));
 
     // 6. Schedules counted on from now (SC-4).
-    steps.push((BringInStep::Schedules, p.take(core_schedule::rebase_with_zones(&p, cx.now, zones)?)));
+    steps.push((
+        BringInStep::Schedules,
+        p.take(core_schedule::rebase_with_zones(&p, cx.now, zones)?),
+    ));
 
     // 7. The record, and the copy's state: restored, not joined (RP-12).
     let record = record_of(&l, &v, cx);
     let draft = brought_back_draft(&record);
-    let state = CopyStateRow { storage, joined: false, image_of: v.storage, brought_back: id, enrolment: None, joined_by: None };
+    let state = CopyStateRow {
+        storage,
+        joined: false,
+        image_of: v.storage,
+        brought_back: id,
+        enrolment: None,
+        joined_by: None,
+    };
     let (state_key, state_is) = copy_state_expectation(view);
-    let b = Batch::new().expect(draft.key.clone(), Expected::Absent).put(draft).expect(state_key, state_is).put(copy_state_draft(&state));
+    let b = Batch::new()
+        .expect(draft.key.clone(), Expected::Absent)
+        .put(draft)
+        .expect(state_key, state_is)
+        .put(copy_state_draft(&state));
     steps.push((BringInStep::Record, p.take(b)));
     let custody = custody_of(&v);
-    Ok(BroughtIn { report: l.report, steps, secrets: v.secrets, attached: v.attached, attached_to: v.attached_to, first_stamps: l.first_stamps, custody })
+    Ok(BroughtIn {
+        report: l.report,
+        steps,
+        secrets: v.secrets,
+        attached: v.attached,
+        attached_to: v.attached_to,
+        first_stamps: l.first_stamps,
+        custody,
+    })
 }
 
 /// The custody record the archive carried for each of its secrets, by the secret's id.
@@ -997,14 +1405,23 @@ fn custody_of(v: &Verified) -> BTreeMap<Id, CustodyRecord> {
 fn order_acts(acts: &[SignedAct]) -> Vec<SignedAct> {
     let order = core_vault::fold_order(acts, &BTreeSet::new());
     let by_id: BTreeMap<ActId, &SignedAct> = acts.iter().map(|a| (a.id(), a)).collect();
-    order.acts.iter().chain(&order.unresolved).filter_map(|id| by_id.get(id).map(|a| (*a).clone())).collect()
+    order
+        .acts
+        .iter()
+        .chain(&order.unresolved)
+        .filter_map(|id| by_id.get(id).map(|a| (*a).clone()))
+        .collect()
 }
 
 /// The markers for what the indexes owe for the rows a copy brought back: a row of a kind that
 /// declares an index, and an edit of an entity's document (its entity's entry holds its words).
 /// A way back in lands many rows in one commit, and Memory's `index_arrived` keeps one upkeep per
 /// call, so the entries are made at `tick`, one row per commit, from these markers.
-pub(crate) fn index_markers(landed: &[(RowKey, Name)], here: &[KindDecl], carried: &[KindDecl]) -> Batch {
+pub(crate) fn index_markers(
+    landed: &[(RowKey, Name)],
+    here: &[KindDecl],
+    carried: &[KindDecl],
+) -> Batch {
     let mut b = Batch::new();
     for (key, kind) in landed {
         if crate::receive::owes_index(declaration(here, carried, kind), &key.table) {
@@ -1026,14 +1443,21 @@ fn record_of(l: &Landing<'_>, v: &Verified, cx: &BringIn<'_>) -> BroughtBack {
         by: cx.by,
         came_back: l.report.came_back.values().sum(),
         retained,
-        retained_state: if retained > 0 { RetainedState::Open } else { RetainedState::Nothing },
+        retained_state: if retained > 0 {
+            RetainedState::Open
+        } else {
+            RetainedState::Nothing
+        },
     }
 }
 
 fn open_record(view: &dyn View, id: Id) -> Result<(Row, BroughtBack), Refusal> {
     match brought_back(view, id) {
         Some((row, rec)) if rec.retained_state == RetainedState::Open => Ok((row, rec)),
-        _ => Err(refuse(words::NOTHING_RETAINED, "no retained rows of this record wait for the owner")),
+        _ => Err(refuse(
+            words::NOTHING_RETAINED,
+            "no retained rows of this record wait for the owner",
+        )),
     }
 }
 
@@ -1050,11 +1474,23 @@ fn open_record(view: &dyn View, id: Id) -> Result<(Row, BroughtBack), Refusal> {
 /// and be served again on every machine.
 pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<Approved, Refusal> {
     let (row, mut rec) = open_record(view, id)?;
-    COPY_BACK_LIFE.go(CopyBackState::Retained, CopyBackMove::Approve, CopyBackState::InForce)?;
+    COPY_BACK_LIFE.go(
+        CopyBackState::Retained,
+        CopyBackMove::Approve,
+        CopyBackState::InForce,
+    )?;
     let mut b = Batch::new().expect(brought_back_key(id), Expected::Version(row.version()));
     let retained = retained_rows(view, id);
-    let as_rows: Vec<(RowKey, Row)> =
-        retained.iter().map(|(_, r)| (r.key.clone(), Row::new(r.kind.clone(), r.place, r.stamp, r.body.clone()).with_readers(r.readers.clone()))).collect();
+    let as_rows: Vec<(RowKey, Row)> = retained
+        .iter()
+        .map(|(_, r)| {
+            (
+                r.key.clone(),
+                Row::new(r.kind.clone(), r.place, r.stamp, r.body.clone())
+                    .with_readers(r.readers.clone()),
+            )
+        })
+        .collect();
     let kept_by_copy = kept_out_by(as_rows.iter().map(|(k, r)| (k, r)));
     let mut chain = MarkChain::new(view);
     let mut landed = Vec::new();
@@ -1090,7 +1526,9 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
                 .get(&target)
                 .and_then(|lr| kinds.iter().find(|d| d.name == lr.kind))
                 .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
-                || view.get(&crate::versions_beside::seen_key(&target)).is_some()
+                || view
+                    .get(&crate::versions_beside::seen_key(&target))
+                    .is_some()
                 || !crate::versions_beside::read_beside(view, &target).is_empty())
         {
             both_stand_targets.insert(target);
@@ -1121,8 +1559,7 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
                 Some(core_memory::Mark::Erased { .. })
             )
         });
-        if arch_erased
-            || core_memory::admit_way_in(view, target, WayIn::RestoreFromBackup).is_err()
+        if arch_erased || core_memory::admit_way_in(view, target, WayIn::RestoreFromBackup).is_err()
         {
             handled_both_stand.insert(target.clone());
             handled_both_stand.insert(core_memory::lineage_key(target));
@@ -1136,18 +1573,11 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             continue;
         }
 
-        if live_row.is_none() && live_seen.is_none() && live_beside.is_empty() {
-            if crate::versions_beside::delete_mark_row_here(view, target).is_some() {
-                handled_both_stand.insert(target.clone());
-                handled_both_stand.insert(core_memory::lineage_key(target));
-                handled_both_stand.insert(core_memory::holders_key(target));
-                handled_both_stand.insert(sk);
-                for vk in &arch_vb_keys {
-                    handled_both_stand.insert(vk.clone());
-                    handled_both_stand.insert(core_memory::lineage_key(vk));
-                    handled_both_stand.insert(core_memory::holders_key(vk));
-                }
-            }
+        if live_row.is_none()
+            && live_seen.is_none()
+            && live_beside.is_empty()
+            && crate::versions_beside::delete_mark_row_here(view, target).is_none()
+        {
             continue;
         }
 
@@ -1161,14 +1591,15 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             .collect();
         let mut arr_state = crate::versions_beside::KeyState::default();
         let mut arch_live_id: Option<crate::versions_beside::VersionId> = None;
+        let mut arch_target_kept_out = false;
         if let Some(ar) = retained_by_key.get(target) {
-            let kept = kept_out_here(view, target, &ar.stamp, WayIn::RestoreFromBackup).is_err()
-                || kept_by_copy.keeps_out(target, &ar.stamp);
-            if !kept {
+            if !kept_by_copy.keeps_out(target, &ar.stamp) {
                 let vid = crate::versions_beside::VersionId::of_row(ar);
                 arch_live_id = Some(vid);
                 arr_state.record(vid.machine, vid.moment);
                 arr_state.versions.insert(vid, ar.clone());
+            } else {
+                arch_target_kept_out = true;
             }
         }
         let rep_mk = crate::unit::mark_key_in(crate::TABLE_DELETE_MARK, target);
@@ -1183,6 +1614,7 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             .or_else(|| retained_by_key.get(&rep_mk));
         if let Some(sr) = retained_by_key.get(&sk)
             && let Ok(vs) = sr.read_in_form::<crate::versions_beside::VersionsSeen>()
+            && (!arch_target_kept_out || !vs.deletes.is_empty())
         {
             for (m, t) in vs.seen {
                 arr_state.record(m, t);
@@ -1191,7 +1623,9 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
                 arr_state.record(d.machine, d.moment);
                 arr_state.deletes.insert(d);
             }
-        } else if retained_by_key.get(target).is_none()
+        }
+        if arch_live_id.is_none()
+            && arr_state.deletes.is_empty()
             && let Some(mrow) = arch_delete_mark
         {
             let did = crate::versions_beside::VersionId::of_stamp(&mrow.stamp);
@@ -1231,74 +1665,79 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         let joined = crate::versions_beside::join_states(&local_state, &arr_state, |_| true);
         let (winner, beside) = crate::versions_beside::winner_and_beside(&joined);
 
-        let place_companions = |vid: crate::versions_beside::VersionId,
-                                dest_key: &RowKey,
-                                b: &mut Batch,
-                                first_stamps: &mut BTreeMap<RowKey, Stamp>,
-                                removed_companions: &mut Vec<RowKey>| {
-            let local_src: Option<&RowKey> = if local_live_id == Some(vid) {
-                Some(target)
-            } else {
-                local_beside_map.get(&vid)
+        let place_companions =
+            |vid: crate::versions_beside::VersionId,
+             dest_key: &RowKey,
+             b: &mut Batch,
+             first_stamps: &mut BTreeMap<RowKey, Stamp>,
+             removed_companions: &mut Vec<RowKey>| {
+                let local_src: Option<&RowKey> = if local_live_id == Some(vid) {
+                    Some(target)
+                } else {
+                    local_beside_map.get(&vid)
+                };
+                let arch_src: Option<&RowKey> = if arch_live_id == Some(vid) {
+                    Some(target)
+                } else {
+                    arch_beside_map.get(&vid)
+                };
+                let local_lin = local_src.and_then(|src| view.get(&core_memory::lineage_key(src)));
+                let arch_lin =
+                    arch_src.and_then(|src| retained_by_key.get(&core_memory::lineage_key(src)));
+                let dest_lk = core_memory::lineage_key(dest_key);
+                let live_dest_lin = view.get(&dest_lk);
+                match crate::versions_beside::resolve_version_lineage(
+                    view,
+                    local_lin.as_ref(),
+                    arch_lin,
+                ) {
+                    Some(resolved) => {
+                        if live_dest_lin.as_ref() != Some(&resolved) {
+                            first_stamps.insert(dest_lk.clone(), resolved.stamp);
+                            let exp = live_dest_lin
+                                .as_ref()
+                                .map_or(Expected::Absent, |old| Expected::Version(old.version()));
+                            *b = std::mem::take(b).expect(dest_lk.clone(), exp).put(
+                                Draft::new(dest_lk, resolved.kind, resolved.place, resolved.body)
+                                    .with_readers(resolved.readers),
+                            );
+                        }
+                    }
+                    None => {
+                        if live_dest_lin.is_some() {
+                            removed_companions.push(dest_lk);
+                        }
+                    }
+                }
+                let local_h = local_src.and_then(|src| view.get(&core_memory::holders_key(src)));
+                let arch_h =
+                    arch_src.and_then(|src| retained_by_key.get(&core_memory::holders_key(src)));
+                let dest_hk = core_memory::holders_key(dest_key);
+                let live_dest_h = view.get(&dest_hk);
+                match crate::versions_beside::resolve_version_holders(
+                    view,
+                    local_h.as_ref(),
+                    arch_h,
+                ) {
+                    Some(resolved) => {
+                        if live_dest_h.as_ref() != Some(&resolved) {
+                            first_stamps.insert(dest_hk.clone(), resolved.stamp);
+                            let exp = live_dest_h
+                                .as_ref()
+                                .map_or(Expected::Absent, |old| Expected::Version(old.version()));
+                            *b = std::mem::take(b).expect(dest_hk.clone(), exp).put(
+                                Draft::new(dest_hk, resolved.kind, resolved.place, resolved.body)
+                                    .with_readers(resolved.readers),
+                            );
+                        }
+                    }
+                    None => {
+                        if live_dest_h.is_some() {
+                            removed_companions.push(dest_hk);
+                        }
+                    }
+                }
             };
-            let arch_src: Option<&RowKey> = if arch_live_id == Some(vid) {
-                Some(target)
-            } else {
-                arch_beside_map.get(&vid)
-            };
-            let local_lin = local_src.and_then(|src| view.get(&core_memory::lineage_key(src)));
-            let arch_lin =
-                arch_src.and_then(|src| retained_by_key.get(&core_memory::lineage_key(src)));
-            let dest_lk = core_memory::lineage_key(dest_key);
-            let live_dest_lin = view.get(&dest_lk);
-            match crate::versions_beside::resolve_version_lineage(
-                view,
-                local_lin.as_ref(),
-                arch_lin,
-            ) {
-                Some(resolved) => {
-                    if live_dest_lin.as_ref() != Some(&resolved) {
-                        first_stamps.insert(dest_lk.clone(), resolved.stamp);
-                        let exp = live_dest_lin
-                            .as_ref()
-                            .map_or(Expected::Absent, |old| Expected::Version(old.version()));
-                        *b = std::mem::take(b).expect(dest_lk.clone(), exp).put(
-                            Draft::new(dest_lk, resolved.kind, resolved.place, resolved.body)
-                                .with_readers(resolved.readers),
-                        );
-                    }
-                }
-                None => {
-                    if live_dest_lin.is_some() {
-                        removed_companions.push(dest_lk);
-                    }
-                }
-            }
-            let local_h = local_src.and_then(|src| view.get(&core_memory::holders_key(src)));
-            let arch_h =
-                arch_src.and_then(|src| retained_by_key.get(&core_memory::holders_key(src)));
-            let dest_hk = core_memory::holders_key(dest_key);
-            let live_dest_h = view.get(&dest_hk);
-            match crate::versions_beside::resolve_version_holders(view, local_h.as_ref(), arch_h) {
-                Some(resolved) => {
-                    if live_dest_h.as_ref() != Some(&resolved) {
-                        first_stamps.insert(dest_hk.clone(), resolved.stamp);
-                        let exp = live_dest_h
-                            .as_ref()
-                            .map_or(Expected::Absent, |old| Expected::Version(old.version()));
-                        *b = std::mem::take(b).expect(dest_hk.clone(), exp).put(
-                            Draft::new(dest_hk, resolved.kind, resolved.place, resolved.body)
-                                .with_readers(resolved.readers),
-                        );
-                    }
-                }
-                None => {
-                    if live_dest_h.is_some() {
-                        removed_companions.push(dest_hk);
-                    }
-                }
-            }
-        };
 
         if let Some((win_id, win_row)) = winner {
             if live_row.as_ref() != Some(win_row) {
@@ -1336,18 +1775,29 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             // Stale delete mark already observed & lifted by the BothStand join: skip in mark loop.
             // Genuine Erase and Redacted marks are never suppressed.
             handled_both_stand.insert(rep_mk.clone());
-            if retained_by_key.get(&mem_mk).is_some_and(|r| {
-                matches!(
+            let arch_non_deleted_mark = retained_by_key.get(&mem_mk).is_some_and(|r| {
+                !matches!(
                     r.read::<core_memory::Mark>(),
                     Some(core_memory::Mark::Deleted { .. })
                 )
-            }) {
+            });
+            if !arch_non_deleted_mark && retained_by_key.contains_key(&mem_mk) {
                 handled_both_stand.insert(mem_mk.clone());
             }
-            if winner.is_some()
-                && let Some((mk, _)) = crate::versions_beside::delete_mark_row_here(view, target)
-            {
-                removed_companions.push(mk);
+            if winner.is_some() {
+                if !arch_non_deleted_mark
+                    && view.get(&mem_mk).is_some_and(|r| {
+                        matches!(
+                            r.read::<core_memory::Mark>(),
+                            Some(core_memory::Mark::Deleted { .. })
+                        )
+                    })
+                {
+                    removed_companions.push(mem_mk.clone());
+                }
+                if view.get(&rep_mk).is_some() {
+                    removed_companions.push(rep_mk.clone());
+                }
             }
         }
 
@@ -1407,8 +1857,7 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
                 .or_else(|| live_row.as_ref().map(|r| r.place))
                 .or_else(|| retained_by_key.get(target).map(|r| r.place))
                 .or_else(|| {
-                    crate::versions_beside::delete_mark_row_here(view, target)
-                        .map(|(_, r)| r.place)
+                    crate::versions_beside::delete_mark_row_here(view, target).map(|(_, r)| r.place)
                 })
                 .or_else(|| arch_delete_mark.map(|r| r.place));
             if let Some(place) = seen_place {
@@ -1472,7 +1921,10 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         }))
         .and(index_markers(&landed, kinds, &[]))
         .put(brought_back_draft(&rec));
-    Ok(Approved { batch, first_stamps })
+    Ok(Approved {
+        batch,
+        first_stamps,
+    })
 }
 
 /// What the owner's approval of retained rows lands ([`approve_retained`]).
@@ -1509,23 +1961,38 @@ pub(crate) fn take_mark_of_copy(
     // Replica's delete mark of a row whose erase stands (here, or by an erase mark of the copy taken before it in key
     // order): the erase takes the mark held here with it and the copy's does not land beside it. The key is given, so
     // the chain's own removal of it is dropped and this one stands alone.
-    if key.table == crate::TABLE_DELETE_MARK && crate::unit::marked_by(key).is_some_and(|row| chain.erase_stands(&row)) {
+    if key.table == crate::TABLE_DELETE_MARK
+        && crate::unit::marked_by(key).is_some_and(|row| chain.erase_stands(&row))
+    {
         chain.given(key);
         if let Some(held) = view.get(key) {
-            b = b.expect(key.clone(), Expected::Version(held.version())).delete(key.clone());
+            b = b
+                .expect(key.clone(), Expected::Version(held.version()))
+                .delete(key.clone());
         }
         return Ok((b, None));
     }
     let mark = match view.get(key) {
         None => {
-            b = b.expect(key.clone(), Expected::Absent).put(Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone()).with_readers(row.readers.clone()));
+            b = b.expect(key.clone(), Expected::Absent).put(
+                Draft::new(key.clone(), row.kind.clone(), row.place, row.body.clone())
+                    .with_readers(row.readers.clone()),
+            );
             row.clone()
         }
         Some(held) => match merge_rows(MergeRule::StrongerMark, key, &held, row)? {
             Merged::Take(joined) => {
-                b = b.expect(key.clone(), Expected::Version(held.version())).put(
-                    Draft::new(key.clone(), joined.kind.clone(), joined.place, joined.body.clone()).with_readers(joined.readers.clone()),
-                );
+                b = b
+                    .expect(key.clone(), Expected::Version(held.version()))
+                    .put(
+                        Draft::new(
+                            key.clone(),
+                            joined.kind.clone(),
+                            joined.place,
+                            joined.body.clone(),
+                        )
+                        .with_readers(joined.readers.clone()),
+                    );
                 joined
             }
             _ => return Ok((b, None)),
@@ -1541,7 +2008,11 @@ pub(crate) fn take_mark_of_copy(
 /// The owner drops what a copy brought back holds retained: the rows are removed.
 pub fn drop_retained(view: &dyn View, id: Id) -> Result<Batch, Refusal> {
     let (row, mut rec) = open_record(view, id)?;
-    COPY_BACK_LIFE.go(CopyBackState::Retained, CopyBackMove::Drop, CopyBackState::Gone)?;
+    COPY_BACK_LIFE.go(
+        CopyBackState::Retained,
+        CopyBackMove::Drop,
+        CopyBackState::Gone,
+    )?;
     let mut b = Batch::new().expect(brought_back_key(id), Expected::Version(row.version()));
     for (key, _) in retained_rows(view, id) {
         b = b.delete(key);

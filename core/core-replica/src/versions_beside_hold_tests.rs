@@ -1399,3 +1399,307 @@ fn replacement_taken_isolates_and_migrates_both_stand_lineage_and_holders() {
             .contains(&VersionId::of_stamp(&del_stamp))
     );
 }
+
+/// Finding 4 (HOLD-3): `replacement_taken` must NOT exclude unsent `BothStand` rows from
+/// `both_stand_unsent` when `fresh` holds `Mark::Deleted` (Entity/Claim at any timestamp) or
+/// `TABLE_DELETE_MARK` (`when <= del_mark.at`) — migrating unseen local writes to `version_beside`
+/// with sealed lineage/holders intact (or keeping settled-alive rows alive cleanly) and NEVER
+/// routing them into unsealed `keep_conflict`.
+#[test]
+fn replacement_taken_handles_unsent_both_stand_against_entity_delete_and_older_plain_delete() {
+    use core_memory::Body;
+
+    let v = Vault::of(&["a", "b"]);
+    let mut b = copy_with_both_stand("b");
+    let w = world("w1");
+
+    let secret_src = RowKey::by_id(TABLE_RECORD, id("h3-f4-secret-src"));
+    let sealed_lin = Lineage {
+        written_from: BTreeSet::from([secret_src.clone()]),
+        sources: BTreeMap::from([(secret_src, SourceMark::Unknown)]),
+        sealed: Some(SealCause::SourceRedacted),
+        kept_levels: BTreeMap::new(),
+    };
+    let sealed_readers = Some(Readers::named([id("alice")]));
+    let holders_alice = Holders {
+        named: vec![Holder::Person(id("alice"))],
+    };
+
+    // (a) BothStand Entity where fresh holds Mark::Deleted at (a, 20) and local holds an unseen
+    //     unsent sealed write at (b, 30).
+    let k_ent_del = entity_key(EntityId::of(&[b"h3-f4-ent-deleted"]));
+    let ent_del_body =
+        postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "local-sealed-ent")).unwrap();
+
+    // (a2) BothStand Entity where local ALREADY observed fresh's stale Mark::Deleted at (a, 20)
+    //      and settled back alive at (b, 35) (unsent, sealed).
+    let k_ent_settled = entity_key(EntityId::of(&[b"h3-f4-ent-settled"]));
+    let ent_settled_body =
+        postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "local-settled-alive-ent")).unwrap();
+    let mut settled_vs = VersionsSeen::default();
+    settled_vs.record(id("a"), Moment(20));
+    settled_vs.record(id("b"), Moment(35));
+
+    // (b) Plain-table BothStand row where fresh holds TABLE_DELETE_MARK at t=20 and local holds
+    //     an unsent sealed write stamped when = 15 <= 20.
+    let k_plain_older = RowKey::new(BS_TASK, b"h3-f4-plain-older-15".to_vec());
+
+    let s_b30 = stamp_of("b", "alice", 30, "act-h3-f4-b30");
+    let s_b35 = stamp_of("b", "alice", 35, "act-h3-f4-b35");
+    let s_b15 = stamp_of("b", "alice", 15, "act-h3-f4-b15");
+
+    b.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    k_ent_del.clone(),
+                    BS_ENTITY,
+                    w,
+                    ent_del_body.clone(),
+                ))
+                .put(
+                    Draft::of(lineage_key(&k_ent_del), KIND_LINEAGE, w, &sealed_lin)
+                        .with_readers(sealed_readers.clone()),
+                )
+                .put(Draft::of(
+                    holders_key(&k_ent_del),
+                    KIND_HOLDERS,
+                    w,
+                    &holders_alice,
+                )),
+            &s_b30,
+        ))
+        .unwrap();
+    b.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    k_ent_settled.clone(),
+                    BS_ENTITY,
+                    w,
+                    ent_settled_body.clone(),
+                ))
+                .put(
+                    Draft::of(lineage_key(&k_ent_settled), KIND_LINEAGE, w, &sealed_lin)
+                        .with_readers(sealed_readers.clone()),
+                )
+                .put(Draft::of(
+                    holders_key(&k_ent_settled),
+                    KIND_HOLDERS,
+                    w,
+                    &holders_alice,
+                ))
+                .put(seen_draft(&k_ent_settled, w, &settled_vs)),
+            &s_b35,
+        ))
+        .unwrap();
+    b.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    k_plain_older.clone(),
+                    BS_TASK,
+                    w,
+                    b"local-older-plain-15".to_vec(),
+                ))
+                .put(
+                    Draft::of(lineage_key(&k_plain_older), KIND_LINEAGE, w, &sealed_lin)
+                        .with_readers(sealed_readers.clone()),
+                )
+                .put(Draft::of(
+                    holders_key(&k_plain_older),
+                    KIND_HOLDERS,
+                    w,
+                    &holders_alice,
+                )),
+            &s_b15,
+        ))
+        .unwrap();
+
+    let fill = move_copy(
+        &b.view(),
+        mid("a"),
+        BehindMove::Fill,
+        BehindState::Behind,
+        None,
+    )
+    .unwrap();
+    b.write(51, fill);
+    let behind = move_copy(
+        &b.view(),
+        mid("a"),
+        BehindMove::FallBehindErase,
+        BehindState::BehindErase,
+        None,
+    )
+    .unwrap();
+    b.write(52, behind);
+
+    // Home A's fresh state:
+    let del_stamp = stamp_of("a", "bob", 20, "act-h3-f4-a20-del");
+    let mut del_vs = VersionsSeen::default();
+    del_vs.record(id("a"), Moment(20));
+    del_vs.deletes.insert(VersionId::of_stamp(&del_stamp));
+
+    let mk_entity_del_unit = |ekey: &RowKey| {
+        let mem_mk = mark_key_of(ekey);
+        let md = Draft::of(
+            mem_mk.clone(),
+            MEM_KIND_DELETE_MARK,
+            w,
+            &Mark::Deleted {
+                at: Moment(20),
+                by_retention: false,
+                parts: Vec::new(),
+                kind: Some(BS_ENTITY),
+            },
+        );
+        let mrow = Row::new(md.kind, md.place, del_stamp, md.body);
+        let sd = seen_draft(ekey, w, &del_vs);
+        let srow = Row::new(sd.kind, sd.place, del_stamp, sd.body);
+        Unit::DeleteMark(MarkUnit::with_beside(
+            mem_mk,
+            mrow,
+            vec![(seen_key(ekey), srow)],
+        ))
+    };
+
+    let u_ent_del = mk_entity_del_unit(&k_ent_del);
+    let u_ent_settled = mk_entity_del_unit(&k_ent_settled);
+
+    let rep_mk = mark_key_in(TABLE_DELETE_MARK, &k_plain_older);
+    let rep_md = draft_in_form(
+        rep_mk.clone(),
+        KIND_DELETE_MARK,
+        w,
+        &crate::merge::DeleteMark {
+            at: Moment(20),
+            by_stamp: true,
+        },
+    );
+    let rep_mrow = Row::new(rep_md.kind, rep_md.place, del_stamp, rep_md.body);
+    let rep_sd = seen_draft(&k_plain_older, w, &del_vs);
+    let rep_srow = Row::new(rep_sd.kind, rep_sd.place, del_stamp, rep_sd.body);
+    let u_plain_older = Unit::DeleteMark(MarkUnit::with_beside(
+        rep_mk.clone(),
+        rep_mrow,
+        vec![(seen_key(&k_plain_older), rep_srow)],
+    ));
+
+    let fresh_units = vec![u_ent_del, u_ent_settled, u_plain_older];
+    let unsent = BTreeSet::from([
+        k_ent_del.clone(),
+        k_ent_settled.clone(),
+        k_plain_older.clone(),
+    ]);
+    let taken = take_replacement_with(
+        &b.view(),
+        &b.kinds,
+        &BTreeMap::new(),
+        mid("a"),
+        &v.carries[&mid("b")],
+        &fresh_units,
+        &unsent,
+    )
+    .expect("replacement succeeds");
+    b.handle
+        .apply(taken.into_change(&b.stamp(60)))
+        .expect("replacement applies");
+
+    let after = b.view();
+
+    // Zero unsealed keep_conflict entries across all three cases!
+    assert!(
+        after.scan(&crate::TABLE_CONFLICT, b"").is_empty(),
+        "unsent BothStand writes against fresh delete marks MUST NOT fall through to keep_conflict"
+    );
+
+    // (a) BothStand Entity against fresh Mark::Deleted: target & companions removed, Mark::Deleted
+    //     stands, and unsent sealed write migrates cleanly into version_beside with seal intact.
+    assert!(after.get(&k_ent_del).is_none());
+    assert!(after.get(&lineage_key(&k_ent_del)).is_none());
+    assert!(after.get(&holders_key(&k_ent_del)).is_none());
+    assert!(after.get(&mark_key_of(&k_ent_del)).is_some());
+    let vb_ent = version_beside_key(&k_ent_del, VersionId::of_stamp(&s_b30));
+    assert!(
+        after.get(&vb_ent).is_some(),
+        "unseen local BothStand Entity must migrate to version_beside"
+    );
+    let vb_ent_lin = after
+        .get(&lineage_key(&vb_ent))
+        .expect("migrated BothStand Entity MUST keep its sealed lineage");
+    assert_eq!(vb_ent_lin.read::<Lineage>(), Some(sealed_lin.clone()));
+    assert_eq!(vb_ent_lin.readers, sealed_readers);
+    assert_eq!(
+        after
+            .get(&holders_key(&vb_ent))
+            .and_then(|r| r.body::<Holders>()),
+        Some(holders_alice.clone())
+    );
+    let ent_vs = read_seen(&after, &k_ent_del).expect("entity versions_seen stands");
+    assert_eq!(ent_vs.seen.get(&id("a")), Some(&Moment(20)));
+    assert_eq!(ent_vs.seen.get(&id("b")), Some(&Moment(30)));
+    assert_eq!(
+        ent_vs.deletes,
+        BTreeSet::from([VersionId::of_stamp(&del_stamp)])
+    );
+
+    // (a2) Settled-alive BothStand Entity against stale fresh Mark::Deleted: stays alive cleanly,
+    //      stale Mark::Deleted is NOT written and did NOT delete the live row or its seal.
+    assert_eq!(
+        after.get(&k_ent_settled).map(|r| r.body),
+        Some(ent_settled_body),
+        "settled-alive BothStand Entity must stay alive over stale fresh Mark::Deleted"
+    );
+    assert!(
+        after.get(&mark_key_of(&k_ent_settled)).is_none(),
+        "stale Mark::Deleted must NOT land over settled-alive BothStand Entity"
+    );
+    let settled_lin = after
+        .get(&lineage_key(&k_ent_settled))
+        .expect("settled-alive entity keeps its sealed lineage");
+    assert_eq!(settled_lin.read::<Lineage>(), Some(sealed_lin.clone()));
+    assert_eq!(settled_lin.readers, sealed_readers);
+    assert_eq!(
+        after
+            .get(&holders_key(&k_ent_settled))
+            .and_then(|r| r.body::<Holders>()),
+        Some(holders_alice.clone())
+    );
+    assert!(read_beside(&after, &k_ent_settled).is_empty());
+    let settled_after_vs = read_seen(&after, &k_ent_settled).expect("versions_seen stands");
+    assert_eq!(settled_after_vs.seen.get(&id("a")), Some(&Moment(20)));
+    assert_eq!(settled_after_vs.seen.get(&id("b")), Some(&Moment(35)));
+    assert!(settled_after_vs.deletes.is_empty());
+
+    // (b) Plain-table BothStand row with unsent when = 15 <= 20 against fresh TABLE_DELETE_MARK
+    //     at t = 20: target & companions removed, TABLE_DELETE_MARK stands, unsent sealed write
+    //     migrates to version_beside with seal & holders intact, merged versions_seen stands.
+    assert!(after.get(&k_plain_older).is_none());
+    assert!(after.get(&lineage_key(&k_plain_older)).is_none());
+    assert!(after.get(&holders_key(&k_plain_older)).is_none());
+    assert!(after.get(&rep_mk).is_some());
+    let vb_plain = version_beside_key(&k_plain_older, VersionId::of_stamp(&s_b15));
+    assert!(
+        after.get(&vb_plain).is_some(),
+        "unsent plain-table BothStand row with when <= del_mark.at must migrate to version_beside"
+    );
+    let vb_plain_lin = after
+        .get(&lineage_key(&vb_plain))
+        .expect("migrated plain-table version_beside MUST keep its sealed lineage");
+    assert_eq!(vb_plain_lin.read::<Lineage>(), Some(sealed_lin));
+    assert_eq!(vb_plain_lin.readers, sealed_readers);
+    assert_eq!(
+        after
+            .get(&holders_key(&vb_plain))
+            .and_then(|r| r.body::<Holders>()),
+        Some(holders_alice)
+    );
+    let plain_vs = read_seen(&after, &k_plain_older).expect("plain versions_seen stands");
+    assert_eq!(plain_vs.seen.get(&id("a")), Some(&Moment(20)));
+    assert_eq!(plain_vs.seen.get(&id("b")), Some(&Moment(15)));
+    assert_eq!(
+        plain_vs.deletes,
+        BTreeSet::from([VersionId::of_stamp(&del_stamp)])
+    );
+}
