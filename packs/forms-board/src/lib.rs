@@ -238,7 +238,8 @@ pub struct DeltaLine {
 pub struct Cut {
     /// The steps of the collapse order that were applied, in order, by their names in `board.collapse_order`.
     pub collapsed: Vec<String>,
-    /// Rows below a pinned floor cut from the end, by section key, last rendered first.
+    /// Rows below a pinned floor cut from the end, by section key, last rendered first. No pin's row is cut: under
+    /// `pins` it is how many of them carry fewer of their words than their reader asks for.
     pub rows_cut: Vec<RowsCut>,
     /// The shares of `board.budget.section` summed past the cap and were scaled down in proportion.
     pub shares_scaled: bool,

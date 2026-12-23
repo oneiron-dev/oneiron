@@ -171,6 +171,10 @@ impl Section {
     pub fn pinned_rows(&self) -> &[String] {
         &self.pinned_rows
     }
+    /// Draws the rows of the floor again, one for one: a pin's line keeps its place and has fewer of its words.
+    pub(crate) fn set_pinned_rows(&mut self, rows: Vec<String>) {
+        self.pinned_rows = rows;
+    }
     pub fn detail_rows(&self) -> &[String] {
         &self.detail_rows
     }
@@ -636,7 +640,7 @@ fn section_lines(lines: &mut Vec<String>, section: &Section, view: &View, rules:
 }
 
 /// A row's text as the frame draws it: escaped as one leaf, or as it is when the Owner switched the fence off.
-fn drawn_row(row: &str, rules: &RenderRules<'_>) -> String {
+pub(crate) fn drawn_row(row: &str, rules: &RenderRules<'_>) -> String {
     if rules.fenced_as_data { escape_text(row) } else { row.to_owned() }
 }
 

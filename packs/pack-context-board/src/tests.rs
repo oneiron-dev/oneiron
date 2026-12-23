@@ -55,10 +55,14 @@ fn a_frame_and_a_pin_are_shown_to_readers_of_their_sources_and_the_one_risky_key
     assert_eq!(risky, vec![keys::START_JUDGE, keys::OUTSIDE_TEXT_FENCED_AS_DATA]);
     // The twelve keys a preset holds now, and the one bound there is, an ordinary Setting: absent until somebody sets it
     // for the vault, a Project or a person.
-    assert_eq!((decl.keys.len(), decl.retired_keys.len()), (6, 12));
+    assert_eq!((decl.keys.len(), decl.retired_keys.len()), (7, 12));
     let bound = decl.keys.iter().find(|key| key.name == keys::CONTEXT_CEILING).expect("declared");
     assert_eq!((&bound.default, bound.rule), (&Value::Absent, CompareRule::SmallerIsStricter));
     assert_eq!(bound.places, [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]);
+    // How much of its row a pin's line carries is set on the same terms: absent, the whole of it.
+    let text = decl.keys.iter().find(|key| key.name == keys::PINS_TEXT_BYTES).expect("declared");
+    assert_eq!((&text.default, &text.rule), (&bound.default, &bound.rule));
+    assert_eq!(text.places, bound.places);
 }
 
 #[test]

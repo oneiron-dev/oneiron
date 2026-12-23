@@ -6,12 +6,12 @@
 //! word, and two children of one agent may name one run.
 
 use super::layout_rows::{self, LayoutRow};
-use super::{Call, explain, unreadable};
+use super::{Call, assembly, explain, unreadable};
 use crate::forms::{
-    Cut, Dropped, ExpandArgs, Expanded, Explain, FoldArgs, Folded, Frame, FrameAnswer, FrameMore,
-    FrameReadCall, FrameRef, Part,
+    Cut, Dropped, ExpandArgs, Expanded, Explain, FoldArgs, Folded, Frame, FrameAnswer, FrameLine,
+    FrameMore, FrameReadCall, FrameRef, Part,
 };
-use crate::{kinds, words};
+use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Place;
@@ -279,7 +279,8 @@ pub(crate) fn fold(call: &Call<'_>, asked: FoldArgs) -> Result<(Folded, Batch), 
     Ok((Folded { frames }, batch))
 }
 
-/// `board.expand`: one line of the reader's last frame of a run; of a dispatch child's, that child's last frame.
+/// `board.expand`: one line of the reader's last frame of a run; of a dispatch child's, that child's last frame. A pin
+/// whose line has a part of its row's words is opened with all of them, as they are now.
 pub(crate) fn expand(call: &Call<'_>, asked: ExpandArgs) -> Result<Expanded, Refusal> {
     let Found { key, row, kept, .. } = found(call, asked.run, asked.frame).ok_or_else(gone)?;
     if kept.folded {
@@ -292,7 +293,13 @@ pub(crate) fn expand(call: &Call<'_>, asked: ExpandArgs) -> Result<Expanded, Ref
     }) {
         return Err(Refusal::new(words::STALE_FRAME, "the line is of an older frame than the reader's last"));
     }
-    let line = kept.frame.sections.into_iter().flat_map(|section| section.lines).find(|line| line.row.as_ref() == Some(&asked.row));
+    let lines = kept.frame.sections.into_iter().flat_map(|section| section.lines);
+    let of_row = lines.filter(|line| line.row.as_ref() == Some(&asked.row));
+    let lines: Vec<FrameLine> = of_row.collect();
+    let is_a_part = |line: &FrameLine| line.pinned && line.verbs.contains(&verbs::EXPAND);
+    let part = lines.iter().any(is_a_part);
+    let whole = part.then(|| assembly::whole_pin(call, &asked.row)).flatten();
+    let line = whole.or_else(|| lines.into_iter().next());
     let line = line.filter(|_| call.view.get(&asked.row).is_some()).ok_or_else(|| Refusal::new(words::SOURCE_HIDDEN, "the frame shows no such row to today's reader"))?;
     Ok(Expanded { line })
 }

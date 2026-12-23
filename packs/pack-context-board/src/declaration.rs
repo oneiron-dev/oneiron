@@ -196,6 +196,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         .risky(),
         // The one limit on what a view may take. Nobody has set it: then nothing is cut for it.
         smaller(keys::CONTEXT_CEILING, Value::Absent, 0).absent(AbsentEnd::Loosest, ValueType::Int),
+        // How much of a pinned row a pin's line carries. Nobody has set it: then the whole.
+        smaller(keys::PINS_TEXT_BYTES, Value::Absent, 0).absent(AbsentEnd::Loosest, ValueType::Int),
     ]
 }
 

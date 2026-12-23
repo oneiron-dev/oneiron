@@ -6,6 +6,7 @@ mod explain;
 mod kept;
 mod layout_rows;
 pub(crate) mod legacy_shape;
+mod pin_lines;
 mod pins;
 mod start;
 mod view;

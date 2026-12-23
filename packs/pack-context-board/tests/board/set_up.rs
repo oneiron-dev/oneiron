@@ -4,13 +4,20 @@
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::powers;
-use core_pack_api::rows::memory::{Filter, RecordBody, RecordId, TABLE_RECORD, record_key};
-use core_pack_api::rows::scope::{Place, Window};
+use core_gate::core_body::part_a::memory::{
+    EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY, PutEntityInput,
+};
+use core_pack_api::rows::memory::{
+    EntityId, Filter, KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, RecordId, Source, TABLE_ENTITY,
+    TABLE_RECORD, record_key,
+};
+use core_pack_api::rows::scope::{Place, Window, level};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::rows::store::{Batch, DocumentForm, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version};
 use pack_context_board::forms::{BuildArgs, Cell, CellValue, Count, FoldArgs, Folded, Frame, Part, SectionAnswer, SectionRequest, TypedRow, names as form};
+use pack_context_board::forms::{PinArgs, Pinned};
 use pack_context_board::port;
 use proofs_test_client::forms::{PutArgs, PutOutput};
 use core_gate::types::CallAnswer;
@@ -207,6 +214,69 @@ fn vault_of(fillers: &[(Name, Fills)], folds: bool) -> Vault {
         vault.install(declaration);
     }
     vault
+}
+
+/// A stand-in pack that has pages, each an entity with a document of text, and no body: the Owner writes them with the
+/// core's own verbs of Memory.
+fn pages() -> Declaration {
+    let text = Shape::Entity { document: Some(DocumentForm::Text) };
+    let mut page = KindDecl::new(Name::new("pages.page"), TABLE_ENTITY, text);
+    page.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    let mut d = Declaration::new(Name::new("pages"), Version::new(0, 1, 0));
+    d.kinds = vec![page];
+    d
+}
+
+/// The vault of [`vault`] with no filler, and with the stand-in pack that has pages.
+pub fn vault_with_pages() -> Vault {
+    let (board, notes) = (pack_context_board::declaration(), proofs_test_client::declaration());
+    let build = Build::default()
+        .with_pack(board.clone(), pack_context_board::body())
+        .with_pack(notes.clone(), proofs_test_client::body())
+        .with_declaration(pages());
+    let mut vault = Vault::open(build);
+    for declaration in [board, notes, pages()] {
+        vault.install(&declaration);
+    }
+    vault
+}
+
+/// The Owner puts a page with no words yet at home, named by the act that puts it; its row.
+pub fn page(vault: &mut Vault, label: &str) -> RowKey {
+    let page = PutEntityInput {
+        kind: Name::new("pages.page"),
+        origin: Vec::new(),
+        label: label.into(),
+        fields: Default::default(),
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+    };
+    vault.owner_at(PUT_ENTITY, &page, home())
+}
+
+/// The Owner writes `words` into a page after its first `offset` characters, from the rows `written_from`.
+pub fn writes(
+    vault: &mut Vault,
+    page: &RowKey,
+    offset: usize,
+    words: &str,
+    written_from: &[RowKey],
+) {
+    let edit = EditDocumentInput {
+        entity: EntityId(Id::from_stored(&page.key).expect("an entity's key is its id")),
+        offset,
+        remove: 0,
+        insert: words.into(),
+        source: Source::UserStated,
+        written_from: written_from.to_vec(),
+    };
+    let _: RowKey = vault.owner_at(EDIT_DOCUMENT, &edit, home());
+}
+
+/// The Owner pins `row` at `place`.
+pub fn pin(vault: &mut Vault, row: &RowKey, reason: &str, place: Place) {
+    let pin = PinArgs { row: row.clone(), reason: reason.into() };
+    let _: Pinned = vault.owner(pack_context_board::verbs::PIN_PUT, &pin, place);
 }
 
 /// The Owner's call of a verb that may wait for his own confirm (a one-way verb): its output when it was done at

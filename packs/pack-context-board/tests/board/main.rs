@@ -3,5 +3,6 @@
 
 mod gate;
 mod owed;
+mod pins;
 mod set_up;
 mod views;

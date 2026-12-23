@@ -14,9 +14,9 @@ no other crate of the core.
 | # | Sentence (short) | State | Test, or the need |
 | --- | --- | --- | --- |
 | 1 | A build of the state part returns typed sections and their text, makes no ranked search, keeps its row before the model call; nothing to read gives `board.none` and no row | PASSED | `gate::a_build_of_the_state_part_returns_typed_sections_and_their_text_and_keeps_its_row_and_a_caller_with_nothing_to_read_gets_board_none_and_no_row`. The place is a world (a room is another pack's row); the pack calls no ranked search anywhere yet; `board.none` is the flag `Frame::none` of the answer (see board-8) |
-| 2 | Two readers with different Grants at one place: no line, label or count from a world only the other may read | PASSED | `gate::two_readers_with_different_grants_at_one_place_get_no_line_no_label_and_no_count_from_a_world_only_the_other_may_read` (each first sees her own world's pinned row; and the other's kept frame reads as gone) |
-| 3 | The query part renders the reply of the ranked search with the stamp the core holds; a fake heading or a closing fence changes no structure | NOT PASSED | waits for the pack that ranks (no forms published). The second half is proved for a row of another pack's section: `gate::a_row_whose_text_holds_a_fake_heading_a_closing_fence_or_a_new_line_changes_no_structure_of_the_frame` |
-| 4 | With the total at 200 the frame fits: rows below each pinned floor are cut, last rendered first, no pinned row is cut, the frame names the cut, no frame is refused | PASSED | `gate::with_the_total_budget_at_200_the_frame_fits_rows_below_the_pinned_floor_are_cut_last_rendered_first_no_pinned_row_is_cut_the_frame_names_the_cut_and_no_frame_is_refused`. On the board's own count of tokens: BOARD-N1 is filed |
+| 2 | Two readers with different Grants at one place: no line, label or count from a world only the other may read | PASSED | `gate::two_readers_with_different_grants_at_one_place_get_no_line_no_label_and_no_count_from_a_world_only_the_other_may_read` (each first sees her own world's pinned row; and the other's kept frame reads as gone). For a row pinned in a room that one member may not read: `pins::a_reader_who_may_not_read_a_pinned_row_gets_no_line_no_word_and_no_count_of_it` |
+| 3 | The query part renders the reply of the ranked search with the stamp the core holds; a fake heading or a closing fence changes no structure | NOT PASSED | waits for the pack that ranks (no forms published). The second half is proved for a row of another pack's section: `gate::a_row_whose_text_holds_a_fake_heading_a_closing_fence_or_a_new_line_changes_no_structure_of_the_frame`, and for a pinned text: `pins::a_pinned_text_with_a_fake_heading_a_closing_fence_or_a_new_line_changes_no_structure` |
+| 4 | With the total at 200 the frame fits: rows below each pinned floor are cut, last rendered first, no pinned row is cut, the frame names the cut, no frame is refused | PASSED | `gate::with_the_total_budget_at_200_the_frame_fits_rows_below_the_pinned_floor_are_cut_last_rendered_first_no_pinned_row_is_cut_the_frame_names_the_cut_and_no_frame_is_refused`. On the board's own count of tokens: BOARD-N1 is filed. Of pins whose words are more than the cap: `pins::pins_with_more_words_than_the_cap_keep_their_lines_the_longest_as_passages_that_open_whole` (part 13) |
 | 5 | After a close, a reopen and a tick a read of an earlier step returns the same lines at the served versions; a repeat returns the first frame; one row for each step | PASSED | `gate::after_a_close_a_reopen_and_a_tick_a_read_of_an_earlier_step_returns_the_same_lines_and_a_repeat_returns_the_first_frame_and_one_row_stands_for_each_step`, and for a step that builds both parts `gate::a_query_build_of_a_step_keeps_a_row_of_its_own_and_a_repeat_of_the_state_build_answers_the_first_state_frame`: the part is in a frame's id, so ONE ROW STANDS FOR EACH PART OF A STEP. The lines are kept as the bytes served; a source EDITED since is G28 |
 | 6 | An erase of one source seals the frame row in the same commit and the read refuses the whole frame; after a fold the read refuses with `board.beyond_fold` | first half PASSED as TAKEN; second half NOT PASSED: G10 | First half: `gate::an_erase_of_one_source_takes_the_frame_row_in_the_same_commit_and_the_read_answers_board_frame_gone`. The core TAKES a row that names an erased source; it does not seal it. The lead's ruling: taken stands (a row that is gone is stricter than a sealed one), so ruling (e), the Owner opens a sealed frame, has nothing to open here. Second half: `gate::a_fold_called_by_a_pack_from_its_own_job_is_held_for_the_owner_and_the_frame_is_not_folded` runs the fold on the path of its real caller and states the hold as it stands (see part 5, "the fold waits for a person"). The fold itself is proved on the Owner's own confirmed call: `gate::after_a_fold_the_frame_row_holds_no_served_word_and_the_read_and_a_repeat_of_the_build_refuse_board_beyond_fold_and_write_nothing` |
 | 7 | A staged layout edit applies on the first keeping build of the next turn; a peek writes no row and applies none; an absent or refused filler leaves its section out | PASSED | `gate::a_staged_layout_edit_applies_on_the_first_keeping_build_of_the_next_turn_a_peek_writes_no_row_and_applies_none_and_an_absent_or_refused_filler_leaves_its_section_out` |
@@ -80,6 +80,7 @@ Old paths are in the old repository at commit fc850abbb26; lines are `wc -l`.
 | `src/body/kept.rs` | 152 | the kept frame and its replay (`context_board/history/`, `api/context_board/history.rs`, `chat_emit.rs`) | 2,946 | REWRITE |
 | `src/body/layout_rows.rs` | 136 | the layout's rows (`context_board/layout_store.rs`, `api/context_board/layout.rs`) | 579 | REWRITE |
 | `src/body/pins.rs` | 55 | pins (`context_board/memory_pins.rs`) | 349 | PORT in part |
+| `src/body/pin_lines.rs` | 208 | what a pin's line shows (part 13); no old file was read for it | none | NEW |
 | `src/fork_layout.rs` | 42 | the layout a dispatch child starts with (part 12); no old file was read for it | none | NEW |
 | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs`, `src/body/mod.rs` | 678 | the declaration (`context_board/setting_keys.rs`, `tables.rs`) | 179 | REWRITE |
 
@@ -127,7 +128,9 @@ one-part `render` (see part 5, "cut until a caller exists").
 - A `board.pin` row names the pinned row as its source, and a `board.frame` row names EVERY row its build was served
   (shown in the end, or folded, collapsed or cut) and the step's turn, by Memory's move for a table row with sources.
   An erase of any one source takes the row in the same commit, with the served lines and the pin's reason. Proved for
-  both, with the body switched off, by a scan of every stored row for the note's words and the pin's reason.
+  both, with the body switched off, by a scan of every stored row for the note's words and the pin's reason. The words of
+  a pinned row are among the served lines: `pins::an_erase_of_a_pinned_row_takes_its_line_and_every_kept_frame_that_holds_a_word_of_it`;
+  what a frame with a page's words names beside the page is in part 13.
 - A `board.layout` row holds shares, section keys, state tokens (short lower-case tokens), the keys of the rows a fold
   keeps open, and the views its reader made with the words of their blocks. It goes with its reader's erase (below).
   The first view a dispatch child makes has in it what its start changed of the view: its document and the row name
@@ -203,7 +206,8 @@ one-part `render` (see part 5, "cut until a caller exists").
 - A fork starts from its parent's LAYOUT (part 12), and from nothing else of it: no frame, no pin, no waiting edit and
   no count of a fold comes along, and the board is still not told which run the parent is (G83, closed for the
   layout only).
-- `board.expand` answers the kept line; "in full" beyond the served line needs a row at an earlier version (G28).
+- `board.expand` answers the kept line; "in full" beyond the served line needs a row at an earlier version (G28). A pin
+  that was served as a passage is opened with all of its row's words as they are NOW (part 13).
 - A peek does not show the waiting layout edits; it renders under the layout in force and applies none.
 - The frame's id on a step's receipt (G114): the caller keeps the id it is answered.
 - The epoch of a frame is a constant: the old counter with a frontier for each owner is gone, and a delta is made
@@ -341,3 +345,42 @@ so no put again of it drops one.
   Owner's default in force there, and lay their own edits over it.
 - A row a fold keeps open goes along by key and is named to a section's filler only when the child's own view gives it.
 - The tests are `tests/fork_layout.rs`: children opened by the real `dispatch.spawn`, in a real vault, with a stand-in seat.
+
+## 13. What a pin shows
+
+A person pins a note so that the agent sees the note.
+- THE LINE is `<handle> text="<the row's words>" reason="<why it was pinned>"`. The words are read at the build through
+  the reader's own view, as every served row is: the text of a record, a message or a turn, the predicate and the value
+  of a claim, the label of an entity and after it the document. A link and a row of a pack's own table have no words the
+  board can read: a pin on one keeps the line without them. The words are a stranger's: one quoted leaf on one physical
+  line, escaped inside the fence. A line break in a note is a space in its line. A frame made at a room's place has only
+  what everyone in the room may read, the Gate's rule for an audience: there a pin on another row has no line, for the
+  one who pinned it too.
+- HOW MANY WORDS is the Setting `board.pins.text_bytes`, in bytes, at the vault, a project or a person. Nobody has set
+  it: all of them. 0: none are read, and the frame is byte for byte the one there was before pins had words
+  (`pins::how_many_words_a_pin_shows_is_set_at_a_vault_a_project_or_a_person_and_0_shows_none`).
+- WORDS THAT ARE MORE THAN THE CAP. The words are of the pinned floor, so every other section collapses and is cut before
+  a word of a pin is. Where the floor is over the cap still, the longest words are cut to one length, the greatest that
+  fits; words no longer than that stay whole, and no pin loses its line (`pin_lines::shorten` and its property
+  `the_longest_words_of_the_pins_give_way_and_no_more_of_them_than_must`). With no room for a word the lines are those
+  of 0 and the floor is over the cap, as it could be before. The render runs again with the shorter lines; the line that
+  names the cut is counted in it, so up to some 40 tokens can be left over when a shorter one takes its place.
+- THE FRAME NAMES IT: `cut: 2 texts of pins shortened` in the text, and in the typed cut the number under `pins` in
+  `rows_cut`, where no pin's row is ever counted for being cut (the form is as it was). What the reader's own Setting
+  leaves out is no cut and is not named: the line ends in `…`.
+- THE ROW CEILING (16 KiB) holds for a pin's line as for any row. A longer text is a passage, and named as shortened.
+- A PASSAGE OPENS by the handle at the head of its line. The typed line offers `board.expand`, which answers the pin with
+  all the words as they are now. The text does not name that verb: a window is made of a peek, which keeps no frame that
+  a line could be opened of.
+- THE FINGERPRINT and `rendered_tokens` are of the text, the words of the pins in it: an edit of a pinned row gives
+  another at the next build. An edit behind the end of a passage changes no word that is served, and the fingerprint is
+  the same.
+- WHAT AN ERASE TAKES. The frame row names the pinned row. The words of a page can come from more: an edit of its
+  document names the rows IT was written from, and the page's row does not. So the frame names each such edit too, and
+  goes with the erase of what it was written from
+  (`pins::an_edit_of_a_pinned_page_gives_another_fingerprint_and_its_words_go_with_what_they_came_from`).
+- LIMITS. An edit with sources that an Engine from before text operations stored cannot be named by a body (need
+  DOCED-OP-SOURCES): an erase of its source takes the edit, and a frame kept with its words stays. The last limit of
+  part 5 holds for the edits that are named: a frame that shows a row, and a page with an edit written from an OLDER
+  state of that row, is read by nobody after it is kept. A row that its reader pinned and a room pinned too has a line,
+  with its words, for each. A pins block with a size of its own takes nothing from a pin's line, as before.

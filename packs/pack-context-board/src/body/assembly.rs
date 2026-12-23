@@ -2,6 +2,7 @@
 //! sections through the port `board.section`, any other read, words and programs), the reader's layout, the render
 //! under the cap, and the kept row.
 
+use super::pin_lines::{self, PinLine};
 use super::view::View;
 use super::view::sources::{self, Read};
 use super::{Call, done, explain, kept, layout_rows, legacy_shape, pins, start, unreadable, view};
@@ -91,9 +92,17 @@ struct OfBlock {
     authored: bool,
     /// The rows it was made from beside those its lines name.
     behind: Vec<RowKey>,
+    /// The pins its lines are, one a line; none of any other section.
+    pins: Vec<PinLine>,
 }
 
 impl Drafted {
+    /// How many of its pins carry fewer of their words than their reader asks for, for want of room.
+    fn shortened(&self) -> usize {
+        let pins = self.of.pins.iter();
+        pins.filter(|pin| pin.is_shortened()).count()
+    }
+
     /// The section to lay out, kept to its block's own size or folded as its block says, and the tokens it counts
     /// shown whole.
     fn section(&self, rules: &RenderRules<'_>, attention_rows: usize) -> Option<(Section, usize)> {
@@ -120,6 +129,12 @@ impl Drafted {
             None => section,
         })
     }
+}
+
+/// Whether the text of a row is escaped, as quoted data. An unreadable value reads as the strictest: it is.
+fn fenced(call: &Call<'_>) -> bool {
+    let fenced = call.cx.settings.get(&keys::OUTSIDE_TEXT_FENCED_AS_DATA);
+    fenced.and_then(Value::as_bool).unwrap_or(true)
 }
 
 /// What one build is drawn by, read once from its view (and, for the fence, from the act's Settings).
@@ -150,7 +165,6 @@ impl Settings {
             Some(ranks.collect())
         };
         let listed = view.value("collapse_order").and_then(order);
-        let fenced = call.cx.settings.get(&keys::OUTSIDE_TEXT_FENCED_AS_DATA);
         let shares = ints("budget.section").into_iter();
         let rows = ints("rows.section").into_iter();
         let attention = int("fold.attention_rows", &keys::FOLD_ATTENTION_ROWS);
@@ -164,8 +178,7 @@ impl Settings {
             order: listed
                 .or_else(|| order(&shipped(&keys::COLLAPSE_ORDER)))
                 .unwrap_or_default(),
-            // An unreadable value reads as the strictest: fenced.
-            fenced: fenced.and_then(Value::as_bool).unwrap_or(true),
+            fenced: fenced(call),
             attention_rows: usize::try_from(attention).unwrap_or(0),
         }
     }
@@ -174,10 +187,61 @@ impl Settings {
     }
 }
 
-/// The reader's pins: a pinned section, never collapsed and never cut.
-fn pins_section(call: &Call<'_>) -> Option<Drafted> {
-    let lines: Vec<Line> = pins::shown(call).into_iter().map(|(pin, row)| Line { text: format!("{} reason={}", handle(&pin.row), frame::quoted_leaf(&pin.reason)), version: Some(row.version()), row: Some(pin.row), verbs: Vec::new(), pinned: true }).collect();
-    (!lines.is_empty()).then(|| Drafted { key: "pins".into(), heading: "PINS".into(), part: Part::State, total: lines.len() as u64, policy: SectionPolicy { pinned: true, rank: None }, lines, undrawn: Vec::new(), count_rows: Vec::new(), summary: None, of: OfBlock::default() })
+/// The reader's pins: a pinned section, never collapsed and never cut, of at most the `most` lines its block asks for.
+/// Each line has the words of the row it pins, as many of them as the reader's Setting says.
+fn pins_section(call: &Call<'_>, most: Option<usize>) -> Option<Drafted> {
+    let shown = pins::shown(call);
+    let total = shown.len();
+    let asked = pin_lines::asked(call);
+    let (mut lines, mut of) = (Vec::new(), OfBlock::default());
+    for (pin, row) in shown.into_iter().take(most.unwrap_or(total)) {
+        let (line, from) = PinLine::of(call, handle(&pin.row), (&pin, &row), asked);
+        let line = line.within_the_row_ceiling();
+        lines.push(Line {
+            text: line.text(),
+            version: Some(row.version()),
+            row: Some(pin.row),
+            verbs: line.verbs(),
+            pinned: true,
+        });
+        of.behind.extend(from);
+        of.pins.push(line);
+    }
+    (total > 0).then(|| Drafted { key: "pins".into(), heading: "PINS".into(), part: Part::State, total: total as u64, policy: SectionPolicy { pinned: true, rank: None }, lines, undrawn: Vec::new(), count_rows: Vec::new(), summary: None, of })
+}
+
+/// The line of the reader's pin on `row` as a frame would have it now, with all of the row's words.
+pub(super) fn whole_pin(call: &Call<'_>, row: &RowKey) -> Option<FrameLine> {
+    let mut shown = pins::shown(call).into_iter();
+    let (pin, stands) = shown.find(|(pin, _)| pin.row == *row)?;
+    let (line, _) = PinLine::of(call, handle(row), (&pin, &stands), usize::MAX);
+    let text = line.text();
+    Some(FrameLine {
+        row: Some(pin.row),
+        version: Some(stands.version()),
+        text: if fenced(call) { frame::escape_text(&text) } else { text },
+        verbs: line.verbs(),
+        pinned: true,
+    })
+}
+
+/// Cuts the longest words of a frame's pins until their lines count more than `less` tokens fewer, and draws those
+/// lines again. False: no pin has a word left.
+fn shorten_pins(drafted: &mut [Drafted], sections: &mut [Section], less: usize, rules: &RenderRules<'_>) -> bool {
+    let pins = drafted.iter_mut().flat_map(|draft| &mut draft.of.pins);
+    if !pin_lines::shorten(&mut pins.collect::<Vec<_>>(), less, rules) {
+        return false;
+    }
+    for (draft, section) in drafted.iter_mut().zip(sections) {
+        if draft.of.pins.is_empty() {
+            continue;
+        }
+        for (line, pin) in draft.lines.iter_mut().zip(&draft.of.pins) {
+            (line.text, line.verbs) = (pin.text(), pin.verbs());
+        }
+        section.set_pinned_rows(draft.lines.iter().map(|line| line.text.clone()).collect());
+    }
+    true
 }
 
 /// The worlds the reader's scope reaches, as the Gate made it for this act: a world the reader may not see is in
@@ -290,10 +354,15 @@ fn filled_section(call: &Call<'_>, filler: &Name, request: &SectionRequest) -> R
 }
 
 /// The line that names what the cap cost a frame: the steps of the collapse that were taken, the rows cut below a
-/// pinned floor by section, shares that were scaled, a floor that is over the cap. No line when nothing was cut.
+/// pinned floor by section, the pins that were shortened, shares that were scaled, a floor that is over the cap. No line
+/// when nothing was cut.
 fn cut_line(settled: &Settled, drafted: &[Drafted], shares_scaled: bool) -> Vec<String> {
     let mut said: Vec<String> = settled.applied.iter().map(|rank| format!("collapsed {}", rank.as_str())).collect();
     said.extend(drafted.iter().zip(&settled.sections).map(|(draft, section)| (draft, section.rows_cut + draft.undrawn.len())).filter(|(_, rows)| *rows > 0).map(|(draft, rows)| format!("{rows} rows of {} cut", draft.key)));
+    for draft in drafted {
+        let texts = draft.shortened();
+        said.extend((texts > 0).then(|| format!("{texts} texts of {} shortened", draft.key)));
+    }
     said.extend(shares_scaled.then(|| "shares scaled to the cap".to_owned()));
     said.extend(settled.floor_exceeds_cap.then(|| "the pinned floor is over the cap".to_owned()));
     if said.is_empty() { Vec::new() } else { vec![format!("cut: {}", said.join(" · "))] }
@@ -432,11 +501,7 @@ fn draft(call: &Call<'_>, block: &PlannedBlock, asked: &Asked<'_>, cut: &mut Cut
     };
     let said = query.rows.map(|rows| usize::try_from(rows).unwrap_or(usize::MAX));
     if query.read == reads::PINS {
-        let mut pins = pins_section(call);
-        if let (Some(pins), Some(most)) = (&mut pins, said) {
-            pins.lines.truncate(most);
-        }
-        own(pins)
+        own(pins_section(call, said))
     } else if query.read == reads::WORLDS {
         // As of any section: more where the reader's own layout gives it a share.
         let most = said.unwrap_or_else(|| asked.settings.rows_of("worlds"));
@@ -481,6 +546,69 @@ fn rendered(header: &Header, sections: &[Section], drafted: &[Drafted], shares_s
         renders += 1;
     }
     (split, renders)
+}
+
+/// The texts of one frame, each with how often it was rendered: of the blocks of the prefix, where its view has any, and
+/// of the others.
+struct Texts {
+    head: Option<(SplitRender, u32)>,
+    tail: (SplitRender, u32),
+}
+
+impl Texts {
+    fn drawn(header: &Header, sections: &[Section], drafted: &[Drafted], shares_scaled: bool, request: BudgetRequest, rules: &RenderRules<'_>) -> Texts {
+        // The blocks of the prefix are a text of their own, and come first in the plan: what they take is not there
+        // for the others.
+        let ahead = drafted.iter().take_while(|draft| draft.of.prefix).count();
+        let (prefix, tail) = (drafted.split_at(ahead), sections.split_at(ahead));
+        let head = (ahead > 0).then(|| rendered(header, tail.0, prefix.0, false, request, rules));
+        let spent = head.as_ref().map(|(head, _)| head.render.settled.rendered_tokens);
+        let cap = frame::resolve_budget(request).cap_tokens;
+        let request = spent.map_or(request, |spent| BudgetRequest {
+            default_tokens: cap.saturating_sub(spent),
+            caller_limit_tokens: None,
+        });
+        let tail = rendered(header, tail.1, prefix.1, shares_scaled, request, rules);
+        Texts { head, tail }
+    }
+    fn each(&self) -> impl Iterator<Item = &(SplitRender, u32)> {
+        self.head.iter().chain([&self.tail])
+    }
+    fn settled(&self) -> impl Iterator<Item = &Settled> {
+        self.each().map(|(text, _)| &text.render.settled)
+    }
+    fn tokens(&self) -> usize {
+        self.settled().map(|settled| settled.rendered_tokens).sum()
+    }
+}
+
+/// The texts of a frame as `draw` draws them, and how often it was rendered before in vain. The words of the pins are of
+/// the pinned floor: every other section gives way to them first. Where that floor is over the cap still, no pin loses
+/// its line and the longest words are cut: of lines that are over by themselves before the first render, and then by
+/// what a render is over, for as long as it is and there are words.
+fn drawn_to_fit(
+    draw: impl Fn(&[Section], &[Drafted]) -> Texts,
+    drafted: &mut [Drafted],
+    sections: &mut [Section],
+    cap: usize,
+    rules: &RenderRules<'_>,
+) -> (Texts, u32) {
+    let pins = drafted.iter().flat_map(|draft| &draft.of.pins);
+    let alone = pin_lines::tokens(pins, usize::MAX, rules);
+    if alone > cap {
+        shorten_pins(drafted, sections, alone - cap - 1, rules);
+    }
+    let mut texts = draw(sections, drafted);
+    let mut before = 0;
+    while texts.tokens() > cap {
+        let over = texts.tokens() - cap;
+        if !shorten_pins(drafted, sections, over, rules) {
+            break;
+        }
+        before += texts.each().map(|(_, renders)| renders).sum::<u32>();
+        texts = draw(sections, drafted);
+    }
+    (texts, before)
 }
 
 /// A section as the frame shows it, and how many of its drafted lines that is.
@@ -665,37 +793,26 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
         }
     });
 
-    let laid = layout::apply_layout(&sections, &layout, cap, settings.attention_rows, &rules);
+    let mut laid = layout::apply_layout(&sections, &layout, cap, settings.attention_rows, &rules);
     let header = Header { epoch: 0, scope: call.cx.place.world.short() };
-    // The blocks of the prefix are a text of their own, and come first in the plan; what they take is not there for
-    // the others.
-    let ahead = drafted.iter().take_while(|draft| draft.of.prefix).count();
-    let (prefix, tail) = (drafted.split_at(ahead), laid.sections.split_at(ahead));
-    let head = (ahead > 0).then(|| rendered(&header, tail.0, prefix.0, false, request, &rules));
-    let spent = head.as_ref().map(|(head, _)| head.render.settled.rendered_tokens);
-    let request = spent.map_or(request, |spent| BudgetRequest {
-        default_tokens: cap.saturating_sub(spent),
-        caller_limit_tokens: None,
-    });
-    let (split, renders) = rendered(&header, tail.1, prefix.1, shares_scaled, request, &rules);
-
-    let texts = || {
-        head.iter()
-            .map(|(head, _)| head)
-            .chain([&split])
-            .map(|text| &text.render.settled)
+    let draw = |sections: &[Section], drafted: &[Drafted]| {
+        Texts::drawn(&header, sections, drafted, shares_scaled, request, &rules)
     };
-    cut.collapsed = texts()
+    let (texts, drawn_before) = drawn_to_fit(draw, &mut drafted, &mut laid.sections, cap, &rules);
+
+    cut.collapsed = texts
+        .settled()
         .flat_map(|settled| &settled.applied)
         .map(|rank| rank.as_str().to_owned())
         .collect();
-    cut.floor_exceeds_cap = texts().any(|settled| settled.floor_exceeds_cap);
-    let settled = texts().flat_map(|settled| &settled.sections);
+    cut.floor_exceeds_cap = texts.settled().any(|settled| settled.floor_exceeds_cap);
+    let settled = texts.settled().flat_map(|settled| &settled.sections);
     let mut frame_sections = Vec::new();
     for (((draft, settled), laid), whole) in drafted.iter().zip(settled).zip(&laid.sections).zip(&whole) {
-        // Rows cut below a pinned floor, and rows read whose line is over the row ceiling.
-        if settled.rows_cut + draft.undrawn.len() > 0 {
-            cut.rows_cut.push(RowsCut { section: draft.key.clone(), rows: (settled.rows_cut + draft.undrawn.len()) as u32 });
+        // Rows cut below a pinned floor, rows read whose line is over the row ceiling, and pins that were shortened.
+        let rows = settled.rows_cut + draft.undrawn.len() + draft.shortened();
+        if rows > 0 {
+            cut.rows_cut.push(RowsCut { section: draft.key.clone(), rows: rows as u32 });
         }
         let (section, drawn) = shown_section(draft, settled, laid, settings.fenced);
         let text = settled.rows.iter().fold(laid.header_line(), |text, row| text + "\n" + row);
@@ -703,8 +820,11 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
         frame_sections.push(section);
     }
 
+    let rendered_tokens = texts.tokens() as u32;
+    let Texts { head, tail: (split, renders) } = texts;
     let prefix_text = head.as_ref().map(|(head, _)| head.state.clone()).unwrap_or_default();
-    let texts: Vec<&[u8]> = (ahead > 0)
+    let texts: Vec<&[u8]> = head
+        .is_some()
         .then_some(prefix_text.as_bytes())
         .into_iter()
         .chain([split.render.text.as_bytes()])
@@ -718,7 +838,7 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
         query_text: split.query,
         delta: None,
         budget_tokens: cap as u32,
-        rendered_tokens: (split.render.settled.rendered_tokens + spent.unwrap_or_default()) as u32,
+        rendered_tokens,
         cut,
     };
     // What this build was served: every row a drafted section holds, shown in the end or folded, collapsed or cut.
@@ -756,7 +876,7 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
     // A view of the reader's own, a template and what a reference names are its sources too: an erase of one takes the
     // frame.
     served.extend(view.made_from.iter().cloned());
-    let renders = renders + head.map_or(0, |(_, renders)| renders);
+    let renders = drawn_before + renders + head.map_or(0, |(_, renders)| renders);
     let render = RenderSeen {
         renders,
         text_hash: built.text_hash,

@@ -111,3 +111,24 @@ fn board_change_keeps_prefix_and_kept_steps_byte_identical() {
         .collect();
     assert_eq!(sent, [bytes(&opening.messages), bytes(&after.messages)]);
 }
+
+/// A person pins a note, with no word of why: the window of the agent's next call holds the note, and so does the
+/// request that is sent.
+#[test]
+fn the_words_of_a_pinned_note_are_in_the_window_of_the_next_call() {
+    let note = "Never open the sluice on a Friday. Ask Mira first, she has the key.";
+    let mut l = Loop::open(goes_on);
+    let cause = l.message("wakes", ASKS);
+    let mut run = woken_by(&cause);
+    let (row, reason) = (l.message("pinned", note), String::new());
+    let _: Pinned = l.v.owner(PIN_PUT, &PinArgs { row, reason }, home());
+
+    let board = |messages: &[Message]| {
+        let mut words = said(messages).into_iter().map(|(_, words)| words);
+        words.find(|words| words.contains("PINS")).expect("a board")
+    };
+    let window = board(&l.window(&run).messages);
+    assert!(window.contains(note), "{window}");
+    l.drive(&mut run);
+    assert_eq!(board(&l.sent()[0].messages), window);
+}

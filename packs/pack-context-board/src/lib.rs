@@ -102,6 +102,9 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// The most tokens a view may take, and any block of it. Unset: there is no such limit.
     pub const CONTEXT_CEILING: Name = Name::new("board.context.ceiling");
+    /// The most bytes of a pinned row's own words that a pin's line carries. Unset: all of them. 0: none, the line is
+    /// the row's handle and the pin's reason.
+    pub const PINS_TEXT_BYTES: Name = Name::new("board.pins.text_bytes");
     pub const RECALL_PUSH_FLOOR: Name = Name::new("board.recall.push_floor");
     pub const START_COUNT: Name = Name::new("board.start.count");
     pub const START_BYTES: Name = Name::new("board.start.bytes");
