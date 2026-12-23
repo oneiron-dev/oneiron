@@ -34,7 +34,7 @@ use pack_model_training::{
 };
 use pack_skills::forms::{FilePart, SaveArgs, Saved};
 use proofs_host::models::decision_worker::{DecisionWorker, END, NO, Refuses, YES};
-use proofs_host::{Build, Vault, decode, done, log_place};
+use proofs_host::{Build, Vault, decode, done, log_place, refused};
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
@@ -78,6 +78,17 @@ fn train_paired_result() {
     scene.the_score_is_read_back_with_all_it_was_made_from();
     scene.cases_that_were_scored_before_are_only_measured_again();
     scene.a_discard_of_the_run_takes_its_tests_and_their_records();
+}
+
+/// MUST PROVE: a run that a stop left `Testing` is the Owner's to discard when its test can never go on, since an erase
+/// took a case of its set. All that the run holds goes with it, and what an earlier test of it wrote.
+#[test]
+fn testing_run_with_erased_part_can_exit_and_discard() {
+    let mut scene = Scene::open();
+    let scored = scene.args(Metric::Answers, None);
+    scene.tests(Refuses::Nothing, &scored);
+    scene.a_stopped_test_never_goes_on_after_an_erase_of_a_case();
+    scene.the_owners_discard_leaves_nothing_of_the_run();
 }
 
 /// Home's evaluator, over a worker that refuses this. `None`: the machine stops when it is asked.
@@ -613,6 +624,43 @@ impl Scene {
         let answer = self.vault.owner_answer(train::DISCARD, &run, home());
         self.vault.done_or_confirmed(answer, &train::DISCARD);
         assert_eq!(stand(&mut self.vault), 0);
+    }
+
+    /// The machine stops in another test of the run, and a held-out row is erased before that test is asked for again.
+    fn a_stopped_test_never_goes_on_after_an_erase_of_a_case(&mut self) {
+        let args = self.args(Metric::Error, None);
+        *self.evaluator.refuses.lock().unwrap() = None;
+        let call = AssertUnwindSafe(|| self.vault.owner_answer(train::TEST, &args, home()));
+        assert!(catch_unwind(call).is_err());
+        let order = self.reads().tests[1].key;
+        let case = &self.rows[HELD_OUT.start as usize];
+        self.vault.erase(case, home());
+        let again = self.vault.owner_answer(train::TEST, &args, home());
+        assert_eq!(refused(again).word, words::PART_GONE);
+        assert_eq!(self.reads().row.state, RunState::Testing { order });
+    }
+
+    /// Before it stand the run, the part it trained on, the two files of its result, its score and both its tests, and
+    /// of what the first of them wrote the answers of the two versions to the eleven cases that are left.
+    fn the_owners_discard_leaves_nothing_of_the_run(&mut self) {
+        let of_the_run = [
+            kinds::RUN,
+            kinds::SET,
+            kinds::RESULT,
+            kinds::SCORE,
+            kinds::TEST,
+            kinds::TEST_OUTPUT,
+        ];
+        let stand = |vault: &mut Vault| {
+            let rows = vault.rows_and_reopen();
+            let of = |kind: &Name| rows.iter().filter(|(_, row)| row.kind == *kind).count();
+            of_the_run.each_ref().map(of)
+        };
+        assert_eq!(stand(&mut self.vault), [1, 1, 2, 1, 2, 2 * 11]);
+        let run = RunRef { run: self.run };
+        let answer = self.vault.owner_answer(train::DISCARD, &run, home());
+        self.vault.done_or_confirmed(answer, &train::DISCARD);
+        assert_eq!(stand(&mut self.vault), [0; 6]);
     }
 }
 

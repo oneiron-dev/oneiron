@@ -108,6 +108,10 @@ erase with the body switched off is not tried yet).
   `take::a_returned_run_discarded_leaves_no_result_row_and_no_large_bytes_of_its_files` and
   `take::a_discard_takes_a_part_the_owner_archived_and_leaves_no_byte_of_it`. NOT proved: a resumption after a real
   stop between two inner commits (no door makes the core stop there in a test).
+- A run that a stop left `Testing` is discarded as one whose test has ended is: `train.test` evaluates inside its own
+  act, so nothing runs behind that state. No other verb ends it while the test is refused `train.part_gone`: for good
+  once an erase took a part of its set, else for as long as the row of a held-out case is not shown. After an erase:
+  `testing_run_with_erased_part_can_exit_and_discard` (Home's tests, `train_paired_result.rs`).
 - The parts of a set are written at `level::SEALED` from the person's own act (the lead's answer of 23:23 on the second
   reading): another member reads none of them; the Owner reads them; the person herself waits for OWN-SEALED.
 - `train.set` stays on the machine that cut it (`KindDecl::stays_on_one_machine`): the brief does not say that it

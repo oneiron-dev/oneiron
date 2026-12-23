@@ -1383,6 +1383,9 @@ impl TrainBody {
         Ok(parts)
     }
 
+    /// Whether something goes on behind the run once the act that wrote its state is over. Nothing does behind
+    /// `Testing`: a test is evaluated inside one act, which holds the Gate to its end, so no other act finds one under
+    /// way. One that was stopped can never go on once an erase took a part or a case of its set: a discard ends it.
     fn running(state: &RunState) -> bool {
         matches!(
             state,
@@ -1393,7 +1396,6 @@ impl TrainBody {
                 | RunState::Ticketed { .. }
                 | RunState::SentOut { .. }
                 | RunState::SentUnconfirmed { .. }
-                | RunState::Testing { .. }
         )
     }
 
