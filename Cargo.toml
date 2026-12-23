@@ -106,3 +106,9 @@ opt-level = 1
 # to the same code for a test as for a build.
 [profile.dev.package."*"]
 opt-level = 3
+
+# hosts/home links every pack's generic `forms` table into one crate: at opt-level 1 that single crate took 310 s to
+# build on the builders' host against 67 s unoptimized (measured 23 Dec 2026), while every library it calls (core/*,
+# packs/*, hosts/node, outside crates) keeps its opt-level above. Release builds are unchanged.
+[profile.dev.package.host-home]
+opt-level = 0
