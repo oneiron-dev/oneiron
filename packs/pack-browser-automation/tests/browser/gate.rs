@@ -8,9 +8,10 @@ use core_gate::host::CallAnswer;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::base::register::Name;
 use core_pack_api::base::fingerprint::{Id};
+use core_pack_api::decls::setting::Value;
 use core_secret::KeyHandle;
 use pack_browser_automation::forms::{Act, OfferArgs, PictureArgs, PictureTrigger, ReleaseArgs, SeatRef, SeatSeen, SiteAction};
-use pack_browser_automation::{verbs, words};
+use pack_browser_automation::{keys, verbs, words};
 
 fn row<'p>(page: &'p pack_browser_automation::forms::Observed, name: &str) -> &'p pack_browser_automation::forms::ObservedRow {
     page.rows.iter().find(|row| row.name == name).expect("the page shows the row")
@@ -198,6 +199,42 @@ fn the_vault_is_closed_while_a_press_is_still_unknown_and_after_the_reopen_nothi
 
 fn seat_seen(answer: CallAnswer, verb: &Name) -> SeatSeen {
     decode(&done(answer, verb).0)
+}
+
+/// A press that did leave, settled by its receipt after a person took the guest: the press is made at the far
+/// side and its answer is never heard; its receipt is found by the look-up; before the outcome is told a
+/// person takes the guest. The step is then settled as pressed.
+fn a_press_in_flight_settled_while_a_person_holds_the_guest(keeps_screen: bool) -> (Vault, pack_browser_automation::forms::StepSeen) {
+    let mut vault = Vault::installed();
+    if keeps_screen {
+        let set = vault.set(None, keys::PERSON_HOLDS_KEEPS_SCREEN, Value::Bool(true));
+        vault.done_or_confirmed(set, &Name::new("setting.set"));
+    }
+    let member = vault.let_in("member-a", Some(home())).key;
+    let seat = vault.open_seat(Some(member)).seat;
+    started(vault.press(None, verbs::PRESS_SEND, seat, "e5"), &verbs::PRESS_SEND);
+    vault.service.set_for_next(proofs_host::Mode::AnswerTooLate);
+    vault.ticks_and_refusals(1);
+    let looked_up = |vault: &Vault| vault.service.seen().iter().filter(|seen| seen.path.starts_with("/receipt?")).count();
+    assert_eq!((vault.presses_seen(), looked_up(&vault), vault.steps(None, seat)[0].state.clone()), (1, 1, words::UNKNOWN), "the press was made, its answer was not heard, its receipt was found, and its outcome is not told yet");
+    seat_seen(vault.call_with(Some(member), verbs::TAKEOVER_TAKE, &SeatRef { seat }, home()), &verbs::TAKEOVER_TAKE);
+    vault.ticks_and_refusals(6);
+    let step = vault.all_steps(Some(member), seat).remove(0);
+    assert_eq!((step.state.clone(), vault.presses_seen(), looked_up(&vault)), (words::PRESSED, 1, 1), "settled by its receipt while a person holds the guest: {step:?}");
+    vault.reopen();
+    (vault, step)
+}
+
+// A screenshot of a screen a person was using could be staged with the step.
+#[test]
+#[ignore = "takes 22 s: a guard of the Five-Loss Guard List in NOTES.md, run by name with --include-ignored"]
+fn nothing_of_the_screen_is_kept_while_a_person_holds_the_guest_unless_the_owner_said_so() {
+    let (mut vault, step) = a_press_in_flight_settled_while_a_person_holds_the_guest(false);
+    assert_eq!((step.picture, step.picture_not_kept.clone()), (None, Some(words::HELD_BY_PERSON)), "no picture is kept, and the step says why: {step:?}");
+    assert!(vault.large_bytes_holding(PICTURE).is_empty(), "nothing of the screen is in the large bytes");
+    let (mut vault, step) = a_press_in_flight_settled_while_a_person_holds_the_guest(true);
+    assert!(step.picture.is_some() && step.picture_not_kept.is_none(), "with the owner's setting on the picture is kept: {step:?}");
+    assert!(!vault.large_bytes_holding(PICTURE).is_empty(), "the picture's bytes are kept as large bytes");
 }
 
 /// What the pack `workflow-replay` asked of the recorded trail: each step carries its act's operands (the control's

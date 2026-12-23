@@ -968,4 +968,64 @@ mod tests {
         drop(conn);
         server.join().unwrap();
     }
+
+    // A write that left and whose answer never comes must be told not confirmed, never not sent.
+    #[test]
+    #[ignore = "takes 10 s: a guard of the Five-Loss Guard List in NOTES.md, run by name with --include-ignored"]
+    fn a_write_whose_answer_goes_silent_is_told_not_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let door = door_in(dir.path());
+        let listener = UnixListener::bind(&door).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let request_left = Arc::new(AtomicBool::new(false));
+        let server = {
+            let stop = stop.clone();
+            let request_left = request_left.clone();
+            std::thread::spawn(move || {
+                let mut first = true;
+                while !stop.load(Ordering::SeqCst) {
+                    let mut stream = match listener.accept() {
+                        Ok((stream, _)) => stream,
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(20));
+                            continue;
+                        }
+                        Err(_) => break,
+                    };
+                    let request_left = request_left.clone();
+                    let answer_first = std::mem::replace(&mut first, false);
+                    std::thread::spawn(move || {
+                        let mut reader = BufReader::new(stream.try_clone().unwrap());
+                        let mut line = String::new();
+                        if answer_first {
+                            // The beat before the request: answered, so the request is written.
+                            if reader.read_line(&mut line).is_ok() {
+                                let _ = writeln!(
+                                    stream,
+                                    "{{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{{}}}}"
+                                );
+                                let _ = stream.flush();
+                            }
+                        } else if reader.read_line(&mut line).is_ok() && line.contains("\"call\"") {
+                            request_left.store(true, Ordering::SeqCst);
+                        }
+                        // Held open and never answered: silence under the request and its beats.
+                        line.clear();
+                        while matches!(reader.read_line(&mut line), Ok(n) if n > 0) {
+                            line.clear();
+                        }
+                    });
+                }
+            })
+        };
+        let err = ask_raw(&door, "call", "{\"call\":\"x\"}").unwrap_err();
+        stop.store(true, Ordering::SeqCst);
+        let _ = server.join();
+        assert!(request_left.load(Ordering::SeqCst), "the request had left");
+        let said = err.to_string();
+        assert!(said.contains("not confirmed"), "{said}");
+        assert!(said.contains("read back before you send again"), "{said}");
+        assert!(!said.contains("not sent"), "{said}");
+    }
 }
