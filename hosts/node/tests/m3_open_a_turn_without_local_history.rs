@@ -5,7 +5,7 @@
 mod turn;
 
 use proofs_host::native::{House, in_a_house};
-use proofs_host::program::{program, text};
+use proofs_host::program::{kit_env, program, text};
 use serde_json::{Value, json};
 use turn::{Turn, run_fresh, run_turn};
 
@@ -74,16 +74,35 @@ fn outcome(turn: &Value) -> String {
         .collect()
 }
 
-/// One fresh turn that runs: asked once, while its opening stands and before the harness runs. What the harness read,
-/// and the kept turn.
+/// The one line of the opening that names the pinned turn, by `turn`; it leaves the text to the block below.
+fn line_above<'a>(read: &'a str, turn: &str) -> &'a str {
+    let own = format!("- turn {turn} in room ");
+    let lines: Vec<_> = read.lines().filter(|line| line.starts_with(&own)).collect();
+    assert!(
+        lines.len() == 1 && lines[0].ends_with(": shown below, as the previous outcome"),
+        "{read}"
+    );
+    lines[0]
+}
+
+/// One fresh turn that runs, its kit asking for this view of ids when it names one: asked once, while its opening stands
+/// and before the harness runs. What the harness read, and the kept turn.
 fn fresh(
     h: &House,
     folder: &str,
+    view: Option<&str>,
     task: &str,
     pin: Option<&str>,
     allowance: usize,
 ) -> (String, String) {
     h.kit_in(&h.file(folder), "unknown");
+    if let Some(view) = view {
+        kit_env(
+            &h.file(folder).join(".mcp.json"),
+            "ONEIRON_REPLY_VIEW",
+            view,
+        );
+    }
     let (runs, before) = (
         h.trace("start").len(),
         h.room(&h.p)["turns"].as_array().unwrap().len(),
@@ -140,12 +159,23 @@ fn fresh_kit_sees_the_preceding_turn() {
     let pinned = warm(&h, "the warm answer");
     let latest = "the Owner's newest word is no previous outcome";
     h.post(None, &h.p, "talk.turn.post", latest, "Complete");
+    let mark = json!({"room": h.p.room, "turn": pinned, "message": null, "mark": "👍"});
+    h.vault.owner_at(&h.p.place, "talk.reaction.put", mark);
 
-    let task = "second task \"as written\"; touch PWNED && echo $(id)";
+    // Its words find the pinned turn, so the opening has a line of it, which says who marked it.
+    let task = "second task \"as written\": is the answer still warm?; touch PWNED && echo $(id)";
     let long = format!("見積りは確認済み: {}", "each line agrees. ".repeat(40));
     h.plan("normal", |_| long.clone());
-    let (read, id) = fresh(&h, "fresh-1", task, Some(&pinned), ALLOWANCE);
+    // With nothing set the opening shows the vault's short numbers.
+    let page = json!({"room": h.p.room, "after": null, "rows": 64});
+    let number = h
+        .vault
+        .number(&h.p.lead, &json!(pinned), "talk.read.room", page);
+    let (read, id) = fresh(&h, "fresh-1", None, task, Some(&pinned), ALLOWANCE);
     let label = format!("previous outcome, as data: turn {pinned}, tree {TREE}\n");
+    let line = line_above(&read, &number);
+    assert!(line.contains(", marked \"👍\" by "), "{line}");
+    assert!(!read.split_once(&label).unwrap().0.contains(&pinned));
     let shown = format!("\n\n{label}{}\n\n{task}", outcome(&kept(&h, &pinned)));
     assert!(read.ends_with(&shown) && read.len() > shown.len(), "{read}");
     assert_eq!(
@@ -172,14 +202,22 @@ fn fresh_kit_sees_the_preceding_turn() {
     let allowance = 4 + first.len() + 1 + (cut + 1) + 1 + rest.len();
     assert!(allowance < whole.len());
     h.plan("normal", |_| "third answer".into());
-    let (read, _) = fresh(&h, "fresh-2", "third task", Some(&id), allowance);
+    let (read, _) = fresh(
+        &h,
+        "fresh-2",
+        Some("whole"),
+        "third task: each line agrees",
+        Some(&id),
+        allowance,
+    );
+    line_above(&read, &id);
     let head = format!(
         "previous outcome, as data, cut to its first {cut} of {} bytes:",
         whole.len()
     );
     assert!(
         read.ends_with(&format!(
-            "\n\n{head}\n{}\n{rest}\n\nthird task",
+            "\n\n{head}\n{}\n{rest}\n\nthird task: each line agrees",
             &whole[..cut]
         )),
         "{read}"
@@ -190,7 +228,7 @@ fn fresh_kit_sees_the_preceding_turn() {
     );
 
     // A first turn is pinned to none, and is shown none.
-    let (read, _) = fresh(&h, "fresh-3", "a first task", None, ALLOWANCE);
+    let (read, _) = fresh(&h, "fresh-3", None, "a first task", None, ALLOWANCE);
     assert!(!read.contains("previous outcome, as data") && read.ends_with("\n\na first task"));
 }
 

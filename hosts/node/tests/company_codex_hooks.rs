@@ -159,9 +159,15 @@ fn company_codex_hooks() {
     );
     assert!(kit.session("one").is_empty());
     let asked = "audit the amber-quince plan";
+    let all = json!({"kind":null, "tag":null, "about":null, "count":64});
+    let number = kit.number(&kit.lead, &plan["note"], "notes.list", all);
+    let shown = seat.send("UserPromptSubmit", "one", json!({"prompt":asked}));
+    let recall: Value = serde_json::from_str(&shown).unwrap();
+    let recall = text(&recall["hookSpecificOutput"]["additionalContext"]);
     assert!(
-        seat.send("UserPromptSubmit", "one", json!({"prompt":asked}))
-            .contains(text(&plan["note"]))
+        recall.contains(&format!("- note {number}: \"amber-quince plan\" ("))
+            && !shown.contains(text(&plan["note"])),
+        "{shown}"
     );
     assert_eq!(
         (seat.newest("one").0, seat.newest("one").2),

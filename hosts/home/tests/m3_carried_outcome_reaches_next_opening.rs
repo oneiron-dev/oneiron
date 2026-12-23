@@ -1,7 +1,7 @@
 //! What became of a lead's requests, jobs and asks wakes that lead and stands in its next opening, once: carried
 //! into the room by the carrier, never as the Owner's word, and shown again until a turn of the lead's is complete.
 use host_node::clock::handoff::{Outcome, Request, Status};
-use proofs_host::program::text;
+use proofs_host::program::{kit_env, text};
 use proofs_host::seats::clock::{Carrying, Clock};
 use proofs_host::seats::key_of;
 use proofs_host::shows;
@@ -12,6 +12,14 @@ const ANSWER: &str = "an answer in the room";
 /// A lead that keeps its opening and ends its turn, or breaks off while the test says so.
 const HARNESS: &str = "cat > \"../prompt-$ONEIRON_SESSION\"
 if test -f ../interrupt; then exit 1; fi; echo 'Read the outcome.'\n";
+
+/// The lead's kit asks for full ids, and so do the starts the clock runs with it: an opening is held against the ids
+/// of the items and of the turns.
+fn carrying(kinds: &[&str]) -> Carrying {
+    let l = Carrying::to(kinds, HARNESS);
+    kit_env(&l.home.file("new/.mcp.json"), "ONEIRON_REPLY_VIEW", "whole");
+    l
+}
 
 /// One that works on until the test lets it go.
 const BUSY: &str =
@@ -84,7 +92,7 @@ fn carried(l: &Carrying, opening: &str, outcome: &Outcome) {
 /// A job that ended comes back by the carrier's one named call, and a second clock brings it no second time.
 #[test]
 fn job_outcome_returns_once_by_named_h7_call() {
-    let l = Carrying::to(&[], HARNESS);
+    let l = carrying(&[]);
     let (home, team) = (&l.home, &l.team);
     let machine = json!({"kind": "Machine", "id": home.status["machine"]});
     home.give(machine, &["gpu.result.finish"]);
@@ -126,7 +134,7 @@ fn job_outcome_returns_once_by_named_h7_call() {
 /// to the same request is.
 #[test]
 fn carried_answers_return_once_each_to_entry_lead() {
-    let l = Carrying::to(&KINDS, HARNESS);
+    let l = carrying(&KINDS);
     let (mut clock, requests) = accepted(&l);
     for (i, status) in [Status::Done, Status::Failed].into_iter().enumerate() {
         let words = format!("Result {i}: keep <literal> & $words");
@@ -149,7 +157,7 @@ fn carried_answers_return_once_each_to_entry_lead() {
 /// says so once and comes with the next; and what a complete turn read is not shown a third time.
 #[test]
 fn answer_reappears_until_complete_lead_turn_ends() {
-    let l = Carrying::to(&KINDS, HARNESS);
+    let l = carrying(&KINDS);
     l.home.wake_limits(1, 1);
     let interrupt = l.home.file("interrupt");
     std::fs::write(&interrupt, "").unwrap();
@@ -181,7 +189,7 @@ fn answer_reappears_until_complete_lead_turn_ends() {
 /// to its words and to the rule; and a carrier whose key is gone hands over nothing more.
 #[test]
 fn open_items_go_to_the_one_handler_the_rule_names() {
-    let l = Carrying::to(&KINDS, HARNESS);
+    let l = carrying(&KINDS);
     let (home, team) = (&l.home, &l.team);
     let ask = l.ask_owner();
     let words = "Handle this new request";
@@ -212,7 +220,7 @@ fn open_items_go_to_the_one_handler_the_rule_names() {
 /// What finishes while the clock is paused stays open and wakes nobody; after the resume each outcome comes once.
 #[test]
 fn outcomes_of_a_pause_come_once_after_the_resume() {
-    let l = Carrying::to(&KINDS, HARNESS);
+    let l = carrying(&KINDS);
     let (mut clock, requests) = accepted(&l);
     l.home.wakes("paused");
     clock.idles();

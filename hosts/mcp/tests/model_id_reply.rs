@@ -1,6 +1,6 @@
-//! The model's view of a tool's reply: a call that asks for it, or a session that has it, shows the vault's short
-//! numbers, and the session's own note of what it wrote keeps the full id. The door is a stand-in that gives the
-//! model's output beside the full one to a call that asks for it.
+//! The model's view of a tool's reply, which a session has with nothing set: it shows the vault's short numbers, and the
+//! session's own note of what it wrote keeps the full id. Full ids are for a session or a call that asks for them. The
+//! door is a stand-in that gives the model's output beside the full one to a call that asks for it.
 
 use host_mcp::Server;
 use host_node::forms::Forms;
@@ -135,31 +135,35 @@ fn an_unread_output_keeps_its_bytes_in_both_views() {
 }
 
 #[test]
-fn a_sessions_view_is_its_flag_then_its_environment_then_whole() {
+fn a_sessions_view_is_its_flag_then_its_environment_then_the_models() {
     if served() {
         return;
     }
-    let name = "a_sessions_view_is_its_flag_then_its_environment_then_whole";
+    let name = "a_sessions_view_is_its_flag_then_its_environment_then_the_models";
     // Each request in the revision its session decides, and in the one it names itself.
     let mut requests = [
         json!({}),
         json!({"view": "whole"}),
+        json!({"view": "full"}),
         json!({"view": "model"}),
     ]
     .map(|view| call(VIEW, view))
     .to_vec();
-    for n in 0..3 {
+    for n in 0..4 {
         let mut current = requests[n].clone();
         current["params"]["_meta"] = json!({"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}});
         requests.push(current);
     }
     for (flag, variable, model) in [
-        (None, None, false),
+        (None, None, true),
         (Some("model"), None, true),
         (None, Some("model"), true),
         (Some("whole"), Some("model"), false),
+        (Some("full"), Some("model"), false),
         (Some("model"), Some("whole"), true),
-        (None, Some("short"), false),
+        (None, Some("whole"), false),
+        (None, Some("full"), false),
+        (None, Some("short"), true),
     ] {
         let door = door();
         let words = [
@@ -175,9 +179,9 @@ fn a_sessions_view_is_its_flag_then_its_environment_then_whole() {
             &requests,
         );
         let told = told(&door, VIEW);
-        assert_eq!((replies.len(), told.len()), (6, 6), "{errors}");
-        for ((reply, params), model) in replies.iter().zip(told).zip([model, false, true].repeat(2))
-        {
+        assert_eq!((replies.len(), told.len()), (8, 8), "{errors}");
+        let views = [model, false, false, true].repeat(2);
+        for ((reply, params), model) in replies.iter().zip(told).zip(views) {
             let shown = if model { short(VIEW) } else { whole(VIEW) };
             assert_eq!(params["id_view"] == "model", model, "{flag:?} {variable:?}");
             assert_eq!(

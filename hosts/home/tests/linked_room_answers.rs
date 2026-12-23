@@ -31,7 +31,8 @@ fn headers(home: &Home, seat: &Seat, room: &Value) -> Value {
 
 #[test]
 fn linked_room_answers() {
-    let home = Home::with(&["notes", "talk"]);
+    // Its starts are asked for full ids, which are held against the turns' own.
+    let home = Home::with_env(&["notes", "talk"], &[("ONEIRON_REPLY_VIEW", "whole")]);
     home.never_ask();
     let [lead, late] = ["lead", "late"].map(|label| {
         let seat = home.seat(label);

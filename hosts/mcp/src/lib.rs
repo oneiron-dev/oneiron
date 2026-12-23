@@ -40,10 +40,11 @@
 //! byte for byte (a part ends on a character's edge), and the line of each part is within the budget. The cursors are this process's own and name the eight newest
 //! long replies; an older cursor is refused with the word to call the tool again. A reply within the budget is unchanged.
 //!
-//! THE MODEL VIEW (row mcp-shows-vault-ids-for-models): with `--reply-view model` (else `ONEIRON_REPLY_VIEW`) a tool's
+//! THE MODEL VIEW (rows mcp-shows-vault-ids-for-models, mcp-and-start-show-the-model-view): with nothing set, a tool's
 //! reply shows the vault's short IDs where the door gives them, in its text, its structured copy and its parts alike,
-//! and so does the start at the door; a call that names a `view` beside its args has that one. The view is `whole`
-//! where nothing says otherwise: a reply holds full IDs, and the door is asked nothing more (`model_reply`).
+//! and so does the start at the door. Full IDs are for whoever asks: `--reply-view whole` (else `ONEIRON_REPLY_VIEW`;
+//! `full` says the same) gives them to a session, and the door is asked nothing more; a call that names a `view` beside
+//! its args has that one (`model_reply`).
 //!
 //! THE START AT THE DOOR (row m3-start-at-the-door-with-no-hook): a harness with no start hook (prime-agent has none)
 //! gives its seat no start: no charter, no carried words, no asks. So the server started from the command line gives
@@ -171,7 +172,7 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
                     "usage: [--as <key folder>] mcp [{FULL_WORD}] [{START_WORD}] [--place <json>] \
                      [--door <path>] [--reply-budget <bytes>] [--reply-view model|whole] (the door \
                      is {} unless --door names it. The budget is {BUDGET_VAR}, else \
-                     {DEFAULT_BUDGET}. 0 turns it off. The view is {REPLY_VIEW_VAR}, else whole)",
+                     {DEFAULT_BUDGET}. 0 turns it off. The view is {REPLY_VIEW_VAR}, else model)",
                     door::DOOR_VAR,
                 );
                 return Some(ExitCode::from(2));
@@ -2489,19 +2490,27 @@ mod tests {
     }
 
     /// Row mcp-shows-vault-ids-for-models: the start at the door is told the view of its session's replies, whatever
-    /// this server's own environment says (its command line wins over that).
+    /// this server's own environment says (its command line wins over that). Row mcp-and-start-show-the-model-view:
+    /// that is the model's with nothing set, and the word told for full IDs is one the start reads so.
     #[test]
     fn the_start_at_the_door_is_told_the_sessions_view() {
-        for view in [View::Whole, View::Model] {
-            let mut replies = Replies::new(0);
-            replies.view = view;
-            let start = server().hook_start("oneiron".into(), &replies);
+        let told = |replies: &Replies| {
+            let start = server().hook_start("oneiron".into(), replies);
             let told = start
                 .get_envs()
                 .find(|(name, _)| *name == REPLY_VIEW_VAR)
                 .and_then(|(_, word)| word?.to_str());
-            assert_eq!(told, Some(view.word()));
+            told.map(str::to_owned)
+        };
+        for view in [View::Whole, View::Model] {
+            let mut replies = Replies::new(0);
+            replies.view = view;
+            assert_eq!(told(&replies).as_deref(), Some(view.word()));
+            assert_eq!(View::named(view.word()), Some(view));
+            let full = host_node::hook::FULL_VIEWS.contains(&view.word());
+            assert_eq!(full, view == View::Whole);
         }
+        assert_eq!(told(&Replies::new(0)).as_deref(), Some("model"));
     }
 
     /// Row hole-reply-budget-with-the-door-start: a first reply over the budget with the start comes in parts whose
