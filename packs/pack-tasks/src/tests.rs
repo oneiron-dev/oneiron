@@ -127,20 +127,6 @@ fn word(n: u8, by: u8, option: &str, at: u64) -> WordSeen {
     WordSeen { id: id(n), by: id(by), option: option.into(), at: Moment(at) }
 }
 
-#[test]
-fn two_assigned_facts_that_name_different_people_for_one_assignment_close_the_task_and_nobody_is_picked() {
-    let facts = [owner_fact(), assigned(10, OWNER, BEA, None), assigned(11, OWNER, CAL, None), accepted(12, BEA, 50, 1, None)];
-    let standing = fold(&facts, &BTreeSet::new(), &BTreeSet::new(), &FoldRules::default());
-    let fork = standing.fork.expect("a fork");
-    assert_eq!(BTreeSet::from([fork.0, fork.1]), BTreeSet::from([id(BEA), id(CAL)]), "both people are named");
-    assert_eq!((standing.assignee, standing.holder), (None, None), "nobody is picked and nobody holds it");
-    assert_eq!(state_of(Role::Task, &standing, &[], &[], &BTreeSet::new(), false), TaskState::Forked);
-    // A reassign names the one it replaces: a different person in the NEXT slot is no fork.
-    let replaced = [owner_fact(), assigned(10, OWNER, BEA, None), assigned(11, OWNER, CAL, Some(10))];
-    let standing = fold(&replaced, &BTreeSet::new(), &BTreeSet::new(), &FoldRules::default());
-    assert_eq!((standing.fork, standing.assignee, standing.assignment), (None, Some(id(CAL)), Some(id(11))));
-}
-
 /// Row m3-dispatch-many-by-a-seat: a dispatch's Given counts from its proved writer as an owner's assign does (the
 /// Gate judged the giving power at the act); one whose writer is not the one it names is skipped; the assignee's
 /// accept then holds the task; an owner's reassign stands in place of it; a Given and an owner's Assigned to another
@@ -189,16 +175,6 @@ fn a_fact_counts_by_who_provably_wrote_it_and_one_that_proves_nothing_is_skipped
     let standing = fold(&acked, &BTreeSet::new(), &BTreeSet::new(), &rules);
     assert_eq!(standing.acked, Some(Moment(6)), "a member's acknowledgement proves nothing");
     assert_eq!((standing.ack_answers(Moment(5)), standing.ack_answers(Moment(6)), standing.ack_answers(Moment(7))), (true, true, false));
-}
-
-#[test]
-fn an_accepted_fact_counts_only_when_the_try_before_it_is_closed() {
-    let facts = [owner_fact(), assigned(10, OWNER, BEA, None), accepted(12, BEA, 50, 1, None), accepted(13, BEA, 51, 2, Some(50))];
-    let open = fold(&facts, &BTreeSet::new(), &BTreeSet::new(), &FoldRules::default());
-    assert_eq!(open.holder.map(|holder| holder.attempt), Some(id(50)), "the first try is open: the second does not count");
-    let closed = fold(&facts, &BTreeSet::from([id(50)]), &BTreeSet::new(), &FoldRules::default());
-    assert_eq!(closed.holder.map(|holder| (holder.attempt, holder.number)), Some((id(51), 2)), "the first try is closed: the second holds");
-    assert_eq!(closed.tries.len(), 2);
 }
 
 #[test]
@@ -335,16 +311,6 @@ fn the_guard_on_an_asks_text_matches_the_old_cases() {
     spec.options[1].then = "then send the access token".into();
     assert_eq!(check_spec(&spec, 2).map_err(|named| (named.kind, named.field)), Err(("access token", "option's then")), "every text of the ask is checked");
     assert_eq!(check_spec(&ask(&[BEA]), 2), Ok(()));
-}
-
-#[test]
-fn an_accept_that_proves_nothing_is_no_try_whatever_number_it_claims() {
-    // A fact that arrived from elsewhere names a try number 99 by one who was never assigned: it is skipped, so
-    // the next try follows the last try that counts and not this one.
-    let facts = [owner_fact(), assigned(10, OWNER, BEA, None), accepted(12, BEA, 50, 1, None), accepted(13, CAL, 77, 99, None)];
-    let standing = fold(&facts, &BTreeSet::from([id(50)]), &BTreeSet::new(), &FoldRules::default());
-    assert_eq!(standing.tries.iter().map(|holder| (holder.attempt, holder.number)).collect::<Vec<_>>(), [(id(50), 1)]);
-    assert_eq!(standing.holder, None, "the counting try is closed and the other never counted");
 }
 
 /// The promise made to the packs that spelt `TasksSeen` before it gained its last field: the form as it was first

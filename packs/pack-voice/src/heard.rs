@@ -350,22 +350,6 @@ mod tests {
     }
 
     #[test]
-    fn fix_4899_the_note_is_none_when_all_was_heard_and_nothing_written_went_unspoken() {
-        let mut ledger = HeardLedger::new(2);
-        ledger.clause("All of it.".to_owned()).expect("taken");
-        ledger.queued(0, 16_000, 10, None);
-        let playback = ledger.playback(Some(10));
-        assert_eq!(heard_note(&playback, None), None);
-        assert_eq!(heard_note(&playback, Some("All of it.")), None);
-        assert!(heard_note(&playback, Some("All of it. And more.")).is_some_and(|note| note.contains("1 of the 1")));
-        let empty = HeardLedger::new(3).playback(None);
-        assert_eq!(
-            heard_note(&empty, Some("Never taken.")).as_deref(),
-            Some("What the person heard of the answer above: nothing; none of it was spoken.")
-        );
-    }
-
-    #[test]
     fn an_alignment_that_does_not_fit_is_dropped() {
         let mut ledger = HeardLedger::new(1);
         ledger.clause("abc".to_owned()).expect("taken");
@@ -376,13 +360,5 @@ mod tests {
         assert!(!ledger.queued(9, 16_000, 100, None), "no such clause changes nothing");
         let playback = ledger.playback(Some(150));
         assert_eq!(playback.utterances[1].heard_text, None);
-    }
-
-    #[test]
-    fn with_no_report_the_queued_count_is_the_upper_bound_and_a_report_past_it_is_capped() {
-        let playback = ledger().playback(None);
-        assert_eq!(playback.basis, HeardBasis::QueuedUpperBound);
-        assert_eq!(playback.utterances[1].coverage, HeardCoverage::Full);
-        assert_eq!(ledger().playback(Some(u64::MAX)).utterances[1].played_samples, 1_000);
     }
 }

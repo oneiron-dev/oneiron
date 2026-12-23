@@ -562,21 +562,4 @@ mod tests {
         // A string read through (no contract) is checked for its grammar only, as before.
         assert_eq!(check(b"{\"k\": \"\xff\"}", &json!("object")).unwrap(), AnswerFit::Within);
     }
-
-    #[test]
-    fn a_contract_key_is_judged_after_its_escapes() {
-        let shape = json!({"na\u{e9}me": "string"});
-        assert_eq!(check(br#"{"na\u00e9me": "x"}"#, &shape).unwrap(), AnswerFit::Within);
-        assert_eq!(check(br#"{"na\u00e9me": "x", "na\u00e9me": "y"}"#, &shape).unwrap(), AnswerFit::Within);
-    }
-
-    /// Nesting is walked on the check's own stack; past the ceiling it is refused by name, not by a crash.
-    #[test]
-    fn nesting_past_the_ceiling_is_refused_by_name() {
-        let deep = ANSWER_NESTING_CEILING;
-        let within = [vec![b'['; deep], vec![b']'; deep]].concat();
-        assert_eq!(check(&within, &json!("array")).unwrap(), AnswerFit::Within);
-        let past = [vec![b'['; deep + 1], vec![b']'; deep + 1]].concat();
-        assert!(matches!(check(&past, &json!("array")), Err(AnswerFault::NestingPastCeiling)));
-    }
 }

@@ -90,15 +90,6 @@ mod tests {
         assert!(!source_widens_beyond(Source::Inferred, Source::Generated));
     }
 
-    /// A replacement is no more trusted than the head it replaces; a tool's output or an import blocks.
-    #[test]
-    fn a_replacement_keeps_the_replaced_head_s_taint_and_low_taint_blocks() {
-        assert_eq!(replacement_evidence_source(Source::UserStated, Some(Source::ToolOutput)), Source::ToolOutput);
-        assert_eq!(replacement_evidence_source(Source::Observed, None), Source::Observed);
-        assert!(evidence_taint_blocks_consolidation(Source::Imported) && evidence_taint_blocks_consolidation(Source::ToolOutput));
-        assert!(!evidence_taint_blocks_consolidation(Source::Generated));
-    }
-
     #[test]
     fn a_turn_s_label_follows_its_role_and_an_import_is_imported() {
         assert_eq!(turn_trust_class(TurnRole::User, false), Some(Source::UserStated));

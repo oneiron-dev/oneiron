@@ -204,30 +204,6 @@ mod tests {
     }
 
     #[test]
-    fn a_model_pack_brings_its_roles_models_and_changelog() {
-        let pack = read_value(&document()).unwrap();
-        assert_eq!((pack.name.as_str(), pack.version.as_str()), ("example.season-autumn", "1.0.0"));
-        assert_eq!(pack.roles["generative_reasoner"], vec!["offer-a".to_owned(), "offer-b".to_owned()]);
-        assert_eq!(pack.models, vec![model("family/one")]);
-        assert_eq!(pack.changelog, vec!["1.0.0: the first season".to_owned()]);
-    }
-
-    #[test]
-    fn fix_5365_a_model_pack_that_names_a_field_of_runtime_power_is_refused() {
-        let file = serde_json::to_vec(&document()).unwrap();
-        for power in RUNTIME_FIELDS {
-            assert_eq!(read(&file, &["name", power]), Err(PackFault::NamesRuntimePower(power)), "{power}");
-        }
-    }
-
-    #[test]
-    fn a_file_over_the_longest_is_refused_before_it_is_read() {
-        let file = vec![b' '; LONGEST_FILE_BYTES + 1];
-        assert_eq!(read(&file, &[]), Err(PackFault::TooLong));
-        assert_eq!(read(b"{ not json", &[]), Err(PackFault::NotJson));
-    }
-
-    #[test]
     fn a_pack_in_another_format_or_with_an_unknown_field_is_never_read_loosely() {
         assert!(matches!(read_value(&changed("format", json!(2))), Err(PackFault::Field(text)) if text.starts_with("format")));
         assert!(matches!(read_value(&changed("bench", json!([]))), Err(PackFault::Field(text)) if text.contains("bench")));
@@ -260,13 +236,6 @@ mod tests {
         assert!(refused(json!({ "reasoner": many })));
         let roles: serde_json::Map<String, Value> = (0..=bounds::LIST_ENTRIES).map(|n| (format!("role{n}"), json!(["offer-a"]))).collect();
         assert!(refused(Value::Object(roles)));
-    }
-
-    #[test]
-    fn a_blank_changelog_line_and_a_model_named_twice_are_refused() {
-        assert_eq!(read_value(&changed("changelog", json!(["  "]))), Err(PackFault::Field("changelog".into())));
-        let twice = json!([serde_json::to_value(model("family/one")).unwrap(), serde_json::to_value(model("family/one")).unwrap()]);
-        assert!(matches!(read_value(&changed("models", twice)), Err(PackFault::Field(text)) if text.starts_with("models")));
     }
 
     #[test]

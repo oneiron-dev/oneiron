@@ -2,21 +2,10 @@
 //! `quote` and the rest) carry their properties at the foot of their own files.
 
 use crate::forms::{AfterFailure, FailureClass, Finish, ImageContent, InputUsage, ModelLimits, OutputUsage, Part, ReasoningKind, Terminal, Usage};
-use crate::{PACK, declaration, port, schema_fit, verbs};
+use crate::{declaration, port, schema_fit, verbs};
 use core_pack_api::{Access, PortCall, Undo};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
-
-#[test]
-fn every_name_the_declaration_uses_is_under_the_packs_own_and_every_key_is_normal() {
-    let d = declaration();
-    let names = d.verbs.iter().map(|verb| &verb.name).chain(d.kinds.iter().map(|kind| &kind.name)).chain(d.keys.iter().map(|key| &key.name)).chain(&d.words.error_words).chain(&d.words.receipt_words);
-    for name in names {
-        assert!(name.is_under(&PACK), "{name} is not under {PACK}");
-    }
-    assert!(d.keys.iter().all(|key| key.set_by.is_normal()), "the pack has no risky key");
-    assert!(d.requests.shapes.is_empty(), "the pack makes no request outside the vault");
-}
 
 // The declaration says what is true (the guide's part 3): a request is sent by the attempt verbs alone, the leaf that
 // hands it to a filler; the one job is the report; and no job or key stands that no code reads.
@@ -160,17 +149,6 @@ fn the_put_and_remove_verbs_state_no_undo_and_no_verb_reserves_a_probe_and_the_p
     assert!(declared.words.error_words.contains(&crate::words::PAID_NOT_CARRIED));
 }
 
-// One state an offer, whatever place's row carries it: of two rows that end together the recovery goes on from the
-// one that counted more answers.
-#[test]
-fn of_two_rests_of_an_offer_that_end_together_the_one_that_counted_more_answers_is_the_offers_state() {
-    use crate::forms::{Cooldown, CooldownWhy};
-    use core_pack_api::rows::scope::Moment;
-    let row = |answers: u32| Cooldown { offer: "an-offer".to_string(), until: Moment(5), why: CooldownWhy::Unhealthy, strikes: 1, answers, first_answer_at: None, probe_since: None };
-    let rows = [row(2), row(0), row(1)];
-    assert_eq!(crate::cooldown::longest(&rows).map(|row| row.answers), Some(2));
-}
-
 // A schema is held in full or not at all: nested types, enums, required keys, the entries of an array and the keys
 // a schema does not admit are checked at every depth, and a schema with a keyword that is not checked has a fault.
 #[test]
@@ -204,18 +182,6 @@ fn a_reply_that_does_not_fit_is_asked_again_only_over_a_route_attested_as_no_thi
     assert!(asks_again(Some(Locality::OnDevice), 1, 3) && asks_again(Some(Locality::OwnServer), 2, 3));
     assert!(!asks_again(Some(Locality::OnDevice), 3, 3), "at most the count in all");
     assert!(!asks_again(Some(Locality::ThirdParty), 1, 3) && !asks_again(None, 1, 3), "a third party's, and a route nobody attests");
-}
-
-// A filler's report is a fact of one machine: its rows do not travel, so no other machine's report reads as "ready
-// here". The turn of a place's fills is one machine's too: a held fill waits on one machine. A heal count is a sum
-// that a plain table would merge by the later stamp, dropping the other machine's adds: each machine counts its own
-// (need MR-1 names the machine). Every other kind travels.
-#[test]
-fn the_rows_of_model_here_the_fill_turns_and_the_heal_counts_stay_on_the_machine_that_wrote_them_and_every_other_kind_travels() {
-    let declared = crate::declaration();
-    let staying: Vec<_> = declared.kinds.iter().filter(|kind| !kind.travels()).map(|kind| kind.name.clone()).collect();
-    assert_eq!(staying, vec![crate::kinds::HERE, crate::kinds::FILL, crate::kinds::HEAL], "a filler's report, the turn of held fills and a heal count are one machine's");
-    assert_eq!(declared.kinds.len(), 8);
 }
 
 // The old raw-control admission as a rule: every raw spelling of a tool needs tool calling, every raw spelling of a

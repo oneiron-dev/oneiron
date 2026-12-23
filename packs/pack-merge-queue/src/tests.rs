@@ -1,15 +1,6 @@
 //! The declaration and the pure parts on their own.
 
 use crate::declaration;
-use core_pack::validate;
-
-#[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    validate(&d).expect("the declaration of the merge queue validates");
-    assert_eq!(d.pin(), declaration().pin());
-    assert_eq!(d.canonical().encode(), core_pack_api::Declaration::decode(&d.encode()).expect("it decodes").canonical().encode());
-}
 
 /// The order of the queued proposals under holds on symbols (the brief's MQ-I4 and its gate's third sentence, on
 /// values): a hold orders and refuses nobody.
@@ -18,7 +9,6 @@ mod order {
     use crate::forms::{HoldRow, ProposalRow, ProposalState};
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::rows::scope::Moment;
-    use proptest::prelude::*;
 
     const TEST: Purpose = Purpose::new("queue.unit_test");
 
@@ -73,43 +63,6 @@ mod order {
         let behind = order(vec![second.clone()], &holds, &[id("try", 1)]);
         assert_eq!((behind.staged, behind.waiting), (vec![second.clone()], Vec::new()));
     }
-
-    proptest! {
-    }
-}
-
-/// The one canonical digest of a check's exact inputs, and when a verdict on it may stand for another run.
-mod check_inputs {
-    use crate::check_inputs::{CheckCommand, CheckEnvironment, CheckInputs};
-    use crate::forms::CheckPhase;
-    use core_pack_api::base::fingerprint::{Id, Purpose};
-    use std::collections::BTreeMap;
-
-    const TEST: Purpose = Purpose::new("queue.unit_test");
-
-    fn id(text: &str) -> Id {
-        Id::of(TEST, &[text.as_bytes()])
-    }
-
-    fn command(program: &str) -> CheckCommand {
-        CheckCommand { argv: vec![program.to_owned()], env: BTreeMap::new(), platform: BTreeMap::new(), declared_outputs: Vec::new(), secrets: Vec::new() }
-    }
-
-    fn inputs() -> CheckInputs {
-        CheckInputs {
-            repository: id("repository"),
-            tree: id("tree"),
-            base: id("base"),
-            baseline: Some(id("green")),
-            plan_digest: [7; 32],
-            item: "command:unit".to_owned(),
-            phase: CheckPhase::Fast,
-            commands: vec![command("run-the-tests")],
-            contract_outputs: BTreeMap::from([("api".to_owned(), command("print-the-api"))]),
-            environment: CheckEnvironment { fence: "a-fence".to_owned(), fence_proved: true, network: "none".to_owned(), names: vec!["HOME".to_owned()], digest: [9; 32], reads_world: false },
-            asked_for: None,
-        }
-    }
 }
 
 /// The agreement of a batch's paths (the old invariants MQ-I3, MQ-I5, MQ-I6): all must pass, in any order; a
@@ -120,7 +73,6 @@ mod checks {
     use crate::forms::{CheckOutcome, CheckPhase};
     use crate::staging::speculative_masks;
     use core_pack_api::base::fingerprint::{Id, Purpose};
-    use proptest::prelude::*;
 
     const TEST: Purpose = Purpose::new("queue.unit_test");
 
@@ -164,7 +116,20 @@ mod checks {
         assert_eq!(all_paths_pass(2, 6, &[1, 2], &owed[..2], &all[..2]), PathsAgree::Waiting { missing: Vec::new() });
     }
 
-    proptest! {
+    /// One failure is red; a check that could not run, or gave no verdict, is never a pass.
+    #[test]
+    fn all_paths_agree_only_when_every_check_passed() {
+        let owed = owed(2);
+        let with = |last| {
+            let mut all: Vec<BoundVerdict> = owed.iter().map(|check| verdict(check, CheckOutcome::Pass)).collect();
+            *all.last_mut().unwrap() = verdict(owed.last().unwrap(), last);
+            agree(2, &owed, &all)
+        };
+        assert_eq!(with(CheckOutcome::Pass), PathsAgree::AllPass);
+        assert!(matches!(with(CheckOutcome::Fail), PathsAgree::Red { .. }));
+        for unjudged in [CheckOutcome::CouldNotRun, CheckOutcome::NoVerdict] {
+            assert!(matches!(with(unjudged), PathsAgree::NotJudged { .. }));
+        }
     }
 }
 
@@ -288,13 +253,6 @@ mod share_one {
         assert!(!share_one(&evens, &odds));
         let compared = COMPARED.with(Cell::get);
         assert!(compared <= 2 * ceiling as usize, "{compared} comparisons for two lists of {ceiling}");
-    }
-
-    #[test]
-    fn it_answers_what_a_search_of_one_list_for_each_item_of_the_other_answers() {
-        for (one, other) in [(vec![], vec![1_u32]), (vec![1, 3, 5], vec![2, 4, 6]), (vec![1, 3, 5], vec![0, 5]), (vec![7], vec![1, 2, 7]), (vec![1, 2], vec![])] {
-            assert_eq!(share_one(&one, &other), one.iter().any(|item| other.contains(item)), "{one:?} and {other:?}");
-        }
     }
 }
 

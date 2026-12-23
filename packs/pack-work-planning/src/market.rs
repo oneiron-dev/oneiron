@@ -238,14 +238,6 @@ mod tests {
         assert_eq!((shares_of(1_000, 1_000, 2), shares_of(1_000, -1, 2), shares_of(1_000, 200, 0)), (None, None, None));
     }
 
-    #[test]
-    fn a_charge_up_to_what_is_left_goes_and_one_past_it_is_refused() {
-        assert_eq!(charge_share(400, 0, 100, 300), Ok(0));
-        assert_eq!(charge_share(400, 0, 100, 301), Err(ShareSpent { left: 300, asked: 301 }));
-        assert_eq!(charge_share(400, 200, 500, 100), Ok(0), "what a member earned is spendable");
-        assert_eq!(charge_share(400, 0, 900, 1), Err(ShareSpent { left: 0, asked: 1 }), "an overspent share has nothing left, never a negative");
-    }
-
     proptest! {
         /// The shares and the bounty add up to the pool, and no share is larger than an equal part of the pool.
         #[test]

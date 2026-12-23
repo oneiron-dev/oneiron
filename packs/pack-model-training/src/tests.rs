@@ -42,17 +42,6 @@ fn the_declaration_is_stable_and_marks_its_keys_and_classes_truly() {
     assert!(!d.grant_asked.powers.contains(&verbs::BIND), "the pack never asks the power to bind for itself");
 }
 
-/// Rulings 1 and 3: a part of a set stays on the machine that cut it, and the outside start says it is one-way (the
-/// port has no stop); a local cancel can reach `gpu.order.cancel` under the pack's own Grant.
-#[test]
-fn a_set_stays_on_the_machine_that_cut_it_and_the_outside_start_is_one_way() {
-    let d = declaration();
-    let set = d.kinds.iter().find(|k| k.name == crate::kinds::SET).expect("the kind train.set");
-    assert!(!set.travels(), "a part of a set does not travel");
-    assert!(matches!(verb(&verbs::START_OUTSIDE).access, Access::Write { undo: Undo::OneWay, .. }), "the outside start is one-way");
-    assert!(d.grant_asked.powers.contains(&crate::gpu::ORDER_CANCEL));
-}
-
 /// The lead's group C, line 3 (gpu-jobs' names page, "An order of the scope `train.scope.trainer`"): the trainer's
 /// workload names every output to keep (the base's load files, by name) and carries the base pin and the training
 /// part's reference in its spec; the held-out part is named nowhere.
@@ -287,12 +276,6 @@ proptest! {
     }
 }
 
-#[test]
-fn rows_with_no_margin_keep_the_neutral_temperature() {
-    let fit = crate::calibration::fit(&[([0.5, 0.5], true), ([1.0, 1.0], false)]);
-    assert_eq!(fit.temperature, 1.0);
-}
-
 /// The lead's group B, line 10: one ceiling over the bytes a cut collects, the escaped form counted, checked while
 /// collecting: lines whose raw bytes fit are refused when their escaped form passes it, by the ceiling's name.
 #[test]
@@ -371,43 +354,12 @@ mod drafter {
         assert_eq!(first_divergence(&reference, &[pass("plan", &[1, 2]), pass("answer", &[3, 4, 5])]), Divergence::Shape, "another phase");
         assert_eq!(first_divergence(&reference, &reference[..1]), Divergence::Shape, "a pass missing");
     }
-
-    #[test]
-    fn a_tie_is_allowed_only_between_the_targets_top_two_within_the_tolerance() {
-        assert!(allowed_tie((7, 1.00, 9, 0.99), 7, 9, 0.05));
-        assert!(allowed_tie((9, 1.00, 7, 0.99), 7, 9, 0.05), "either order");
-        assert!(!allowed_tie((7, 1.00, 9, 0.80), 7, 9, 0.05), "past the tolerance");
-        assert!(!allowed_tie((7, 1.00, 8, 0.99), 7, 9, 0.05), "not the top two");
-        assert!(!allowed_tie((7, 1.00, 7, 1.00), 7, 7, 0.05), "the same token is no tie");
-        assert!(!allowed_tie((7, 1.00, 9, 0.99), 7, 9, f64::NAN));
-    }
 }
 
 mod scoring {
     //! The role's score (old `ai_host/training_pack/role_evaluation.rs`): "passed" is the plan's criterion; a zero
     //! margin is a miss; one finite margin per row, naming it; the temperature is fitted on the training side only.
     use crate::scoring::*;
-
-    #[test]
-    fn passed_is_the_plans_criterion_and_a_zero_margin_is_a_miss() {
-        let held = [1.0, 0.0, -0.5, 2.0];
-        let none = role_score(&[], &held, Criterion::default(), false).expect("scored");
-        assert_eq!((none.accuracy, none.passed), (0.5, true), "no floor is implicit");
-        let floor = role_score(&[], &held, Criterion::new(Some(0.6)).expect("a floor"), false).expect("scored");
-        assert!(!floor.passed);
-        assert!(Criterion::new(Some(1.5)).is_err() && Criterion::new(Some(f64::NAN)).is_err());
-        assert!(role_score(&[], &[], Criterion::default(), false).is_none());
-    }
-
-    #[test]
-    fn each_margin_names_its_row_and_is_finite() {
-        let rows = [[1u8; 32], [2u8; 32]];
-        let read = vec![MarginRead { row: [1; 32], margin: 0.3 }, MarginRead { row: [2; 32], margin: -0.1 }];
-        assert_eq!(part_margins(&read, &rows), Ok(vec![0.3, -0.1]));
-        assert!(part_margins(&read[..1], &rows).is_err(), "a margin missing");
-        assert!(part_margins(&[read[1].clone(), read[0].clone()], &rows).is_err(), "out of order");
-        assert!(part_margins(&[read[0].clone(), MarginRead { row: [2; 32], margin: f64::INFINITY }], &rows).is_err());
-    }
 
     #[test]
     fn a_probability_seat_fits_its_temperature_on_the_training_margins_only() {

@@ -348,14 +348,6 @@ mod tests {
     }
 
     #[test]
-    fn floors_out_of_range_are_refused_never_clamped() {
-        assert!(EvidenceFloors::checked(0.3, 0.5).is_ok());
-        for (floor, strong) in [(-0.1, 0.5), (0.3, 1.1), (0.6, 0.5), (f32::NAN, 0.5)] {
-            assert!(EvidenceFloors::checked(floor, strong).is_err());
-        }
-    }
-
-    #[test]
     fn a_control_character_or_a_long_run_makes_the_question_anomalous() {
         assert!(text_is_anomalous("a\u{7}b", 32));
         assert!(!text_is_anomalous("line one\nline two\tand\r", 32));

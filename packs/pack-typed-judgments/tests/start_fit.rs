@@ -3,7 +3,6 @@ use pack_typed_judgments::{
     values::*,
     walk::*,
 };
-use proptest::prelude::*;
 
 #[derive(Default)]
 struct Count(Vec<Rung>);
@@ -58,8 +57,6 @@ fn disabled_or_escalated_once() {
     assert_eq!(w.answer, DecisionAnswer::Noul(false));
     assert_eq!(w.chance_permille, Some(23));
 }
-
-proptest! {}
 
 const WINDOWS: Windows = Windows {
     calibration_from: 4,

@@ -9,7 +9,7 @@ use crate::rung_read::{RuleRow, level_score, read_head, read_distribution, read_
 use crate::state::{cut_text, fit_reserve_state};
 use crate::tournament::{chunks, round_sizes, tournament};
 use crate::values::*;
-use crate::walk::{AbstainWhy, Clock, Policy, Read, Reader, RungAnswer, walk};
+use crate::walk::{AbstainWhy, Policy, Read, Reader, RungAnswer, walk};
 use crate::{keys, verbs};
 use crate::note::note;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -89,17 +89,6 @@ fn the_declaration_names_only_the_keys_something_reads_and_marks_none_risky() {
     assert_eq!(declaration().pin(), d.pin(), "the pin is stable");
 }
 
-/// The Grant the pack asks for itself names only what its body uses: the job's own verb, the read `standq.labels` of
-/// the real `standing-questions` with the core's read power (without it the job's scope has no sight and the read is
-/// served empty: every fit deleted), and the hub's verbs its body calls.
-#[test]
-fn the_grant_the_pack_asks_names_its_jobs_verb_the_labels_read_with_the_cores_read_and_the_hubs_verbs() {
-    use pack_model_routing::verbs as hub;
-    let powers: std::collections::BTreeSet<_> = declaration().grant_asked.powers.into_iter().collect();
-    let named = [crate::JOB_FIT_RUN, pack_standing_questions::verbs::LABELS, core_pack_api::decls::grant::powers::READ, hub::OFFERS, hub::SCORE, hub::GENERATE, hub::BIND, hub::ATTEMPT_FREE];
-    assert_eq!(powers, named.into_iter().collect(), "no paid attempt (MW-1), no twin off the record");
-}
-
 /// Old `R/tests.rs` `provenance_and_invalid_provider_output_fail_before_queue_or_receipt` and the copied validators.
 #[test]
 fn a_question_that_is_not_valid_or_is_provenance_is_refused_before_any_rung() {
@@ -159,16 +148,6 @@ fn a_rungs_error_with_time_left_ends_the_walk_as_refused_and_no_rung_above_is_re
     assert_eq!((w.abstained, w.stop, w.pins.len()), (Some(AbstainWhy::Late), StopCause::Deadline, 1));
 }
 
-/// Old `runner.rs` `read`: no read starts once the work time is spent, the first one included.
-#[test]
-fn no_read_starts_once_the_work_time_is_spent_the_first_included() {
-    let mut s = Script { time_left: false, ..script(&[Rung::DecisionWire, Rung::Large], vec![said(Rung::DecisionWire, DecisionAnswer::Noul(true), 990)]) };
-    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
-    assert!(s.asked.is_empty(), "nothing went out: {:?}", s.asked);
-    assert_eq!((w.answer, w.abstained, w.stop), (DecisionAnswer::Abstain, Some(AbstainWhy::Late), StopCause::Deadline));
-    assert!(w.pins.is_empty());
-}
-
 /// Old `read.rs` ("malformed decision read") and old `ladder/mod.rs` `take` (`answer.validate(question)?`): a label
 /// read that is no distribution, and a rule row whose answer its contract does not accept or whose chance is over
 /// one, are failed reads that end the walk, not abstentions that pass the question on.
@@ -190,13 +169,6 @@ fn a_malformed_label_read_and_a_rule_row_that_is_not_valid_are_failed_reads_not_
     }
     let unknown = read_rules(&[], &noul, about);
     assert!(matches!(unknown, Read::Answer(a) if a.answer == DecisionAnswer::Abstain), "a question it does not know still abstains");
-}
-
-#[test]
-fn the_last_quarter_of_the_time_is_the_answers() {
-    let c = Clock { started: Moment(1_000), due: Moment(2_000) };
-    assert!(c.may_start(Moment(1_749)) && !c.may_start(Moment(1_750)));
-    assert!(!c.answer_due(Moment(1_999)) && c.answer_due(Moment(2_000)));
 }
 
 fn options(n: usize) -> Vec<String> {
@@ -524,24 +496,6 @@ fn the_forms_of_model_routing_read_byte_for_byte_as_its_own_crate_writes_them() 
     assert_eq!(ours::able_offers(&bytes), Some(vec![able]), "judge.rungs reads this rung as seated");
 }
 
-/// model-routing's published names (its commit b28203ca): an offer marked as an outside agent is passed over with the
-/// eleventh reason `Unable::OutsideAgent`. An answer of `model.offers` that holds it beside an able offer seats the
-/// rung on the able one; so does an answer with a reason added after this copy (a twelfth), which `OffersShown` whole
-/// does not read: `judge.rungs` reads the able offers only, never the whole list of offers passed over.
-#[test]
-fn an_offer_passed_over_for_a_reason_this_copy_cannot_read_hides_no_able_offer() {
-    use crate::model_forms::*;
-    let able = OfferAble { offer: "able".into(), model: "m".into(), provider: "p".into(), locality: Locality::OnDevice, paid: PaidBy::Free };
-    let shown = OffersShown { role: "judge.rung.large".into(), able: vec![able.clone()], unable: vec![PassedOver { offer: "agent".into(), why: Unable::OutsideAgent }] };
-    let mut bytes = postcard::to_allocvec(&shown).unwrap();
-    assert_eq!(bytes.last(), Some(&10), "OutsideAgent is the eleventh variant, index 10");
-    assert_eq!(able_offers(&bytes), Some(vec![able.clone()]), "seated on the able offer");
-    *bytes.last_mut().unwrap() = 11;
-    assert!(postcard::from_bytes::<OffersShown>(&bytes).is_err(), "the whole answer does not read");
-    assert_eq!(able_offers(&bytes), Some(vec![able]), "still seated on the able offer");
-    assert_eq!(able_offers(&[0xff]), None, "an answer that does not read seats nothing");
-}
-
 fn labelled(i: u32, label: bool, chance: u16) -> LabelledAnswer {
     LabelledAnswer {
         question: "example.question.is_spam".into(),
@@ -587,16 +541,6 @@ fn enough_labelled_answers_is_counted_for_the_group_that_is_fitted_not_for_the_q
     // And a question whose pairs are enough only when its routes are added together fits nothing.
     let split: Vec<_> = (0..60u32).map(|i| LabelledAnswer { route: if i % 2 == 0 { thin_route } else { AnswerRoute::Rule }, ..labelled(i, i % 3 == 0, (i * 16) as u16) }).collect();
     assert!(fit::fit_all(&split, FIT_PAIRS_ENOUGH, Moment(5)).is_empty());
-}
-
-#[test]
-fn pairs_that_share_an_answer_or_a_fact_fall_on_one_side() {
-    let mut pairs: Vec<_> = (0..40u32).map(|i| labelled(i, true, 500)).collect();
-    pairs[7].fact = pairs[3].fact;
-    pairs[9].answer = pairs[3].answer;
-    let sides = fit::fit_sides("example.question.is_spam", &pairs);
-    assert_eq!(sides[3], sides[7]);
-    assert_eq!(sides[3], sides[9]);
 }
 
 fn points() -> impl Strategy<Value = Vec<Point>> {

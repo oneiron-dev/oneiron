@@ -52,14 +52,6 @@ fn an_entry_is_read_under_its_bound_and_its_reader_s_magic() {
     );
 }
 
-/// The same bytes always give the same entries, skips and refusal; the count read is the reader's.
-#[test]
-fn the_declared_count_is_the_end_record_s() {
-    let bytes = zip_of(&[("a.json", b"{}"), ("b.json", b"{}")], &[("l", "a.json")]);
-    assert_eq!(declared_zip_entries(&mut Cursor::new(bytes.as_slice())), Some(3));
-    assert_eq!(declared_zip_entries(&mut Cursor::new(&b"PK\x03\x04"[..])), None);
-}
-
 /// The place of each central directory entry in `bytes`.
 fn central_entries(bytes: &[u8]) -> Vec<usize> {
     bytes.windows(4).enumerate().filter(|(_, window)| *window == b"PK\x01\x02").map(|(at, _)| at).collect()

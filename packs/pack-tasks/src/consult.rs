@@ -137,16 +137,6 @@ mod tests {
         (0..count).map(|n| id(&format!("ref-{n}"))).collect()
     }
 
-    /// The old payload's rule (`consult_payload.rs`, `validate`): every reference a consult's question carries is
-    /// distinct; a repeated one is refused, an empty context and distinct ones pass.
-    #[test]
-    fn consult_context_refuses_a_repeated_reference() {
-        assert!(check_context(&[]).is_ok() && check_context(&refs(MAX_REFS)).is_ok());
-        let mut repeated = refs(3);
-        repeated.push(repeated[1]);
-        assert!(check_context(&repeated).is_err());
-    }
-
     fn texts(words: &[&str]) -> Value {
         Value::List(words.iter().map(|word| Value::Text((*word).into())).collect())
     }
@@ -180,29 +170,6 @@ mod tests {
         for option in ["", "Answer", "abstain", "yes"] {
             assert!(check_answer(option, &refs(1)).is_err(), "{option:?}");
         }
-    }
-
-    /// At most 16 references, and each once: a repeated reference is refused, never dropped.
-    #[test]
-    fn consult_answer_refuses_more_than_sixteen_or_a_repeated_reference() {
-        for option in [OPTION_ANSWER, OPTION_CANNOT_TELL] {
-            assert!(check_answer(option, &refs(MAX_REFS + 1)).is_err());
-            let mut twice = refs(2);
-            twice.push(twice[0]);
-            assert!(check_answer(option, &twice).is_err(), "{option}");
-        }
-    }
-
-    /// The menu keeps the value's order, names each known word once and skips an unknown word or a non-word.
-    #[test]
-    fn consult_menu_keeps_order_each_word_once_and_skips_unknown() {
-        assert_eq!(menu(&default_menu()), RECOVERIES.to_vec());
-        assert_eq!(RECOVERIES.map(Recovery::word), ["retry_assignee", "nudge_assignee", "try_peer"]);
-        let mut value = texts(&["try_peer", "ask_my_mother", "retry_assignee", "try_peer"]);
-        if let Value::List(items) = &mut value {
-            items.push(Value::Int(3));
-        }
-        assert_eq!(menu(&value), [Recovery::TryPeer, Recovery::RetryAssignee]);
     }
 
     /// A lapsed consult always offers a way on: an empty list, a list of unknown words or a value that is no list

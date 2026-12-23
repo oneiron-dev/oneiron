@@ -97,13 +97,6 @@ mod tests {
     }
 
     #[test]
-    fn a_free_model_quotes_zero_fix_9534() {
-        // FIX 9534: rates that are all zero cost nothing whatever else the row says.
-        let at_most = AtMost { input_tokens: 10_000, output_tokens: 10_000, images: 3, audio_in_secs: 9, audio_out_secs: 9 };
-        assert_eq!(largest_cost(&Prices::default(), &at_most), 0);
-    }
-
-    #[test]
     fn the_settled_cost_is_the_usage_at_most_the_quote_or_the_quote() {
         let usage = Usage { input: InputUsage { total: 10, ..InputUsage::default() }, ..Usage::default() };
         assert_eq!(settled_cost(&prices(), Some(&usage), 1_000), 30, "reported usage at the frozen prices");

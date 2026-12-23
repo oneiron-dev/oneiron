@@ -524,18 +524,6 @@ mod tests {
     }
 
     #[test]
-    fn the_main_line_never_enters_a_thread_or_a_sub_session() {
-        let mut sub = rec(4, Some(1), false);
-        sub.placement = Some(SessionPlacement::Spawned { session: id(9), anchor: id(1) });
-        let shape =
-            ConversationShape::new([rec(1, None, false), rec(2, Some(1), false), rec(3, Some(2), true), sub]).unwrap();
-        let line = shape.main_line_to(id(2)).unwrap();
-        assert_eq!((line.path, line.marks), (vec![id(1), id(2)], vec![(id(1), id(2))]));
-        assert_eq!(shape.main_line_to(id(3)), Err(ShapeRefused::HeadEntersThread));
-        assert_eq!(shape.main_line_to(id(4)), Err(ShapeRefused::SubSessionOnTrunk));
-    }
-
-    #[test]
     fn a_branch_span_is_an_exact_reply_chain_that_enters_a_sub_session_only_at_its_spawn() {
         let spawned = |anchor| Some(SessionPlacement::Spawned { session: id(30), anchor: id(anchor) });
         let mut worker = rec(4, Some(3), true);

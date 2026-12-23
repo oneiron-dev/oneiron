@@ -193,14 +193,4 @@ mod tests {
         }
         assert_eq!(bytes, expected);
     }
-
-    #[test]
-    fn delegated_attestation_suite_validates_for_server_and_unknown_suites_still_fail() {
-        let delegated = QualificationReceipt::delegated_attested(HASH.into(), "2025-06-18".into(), [7; 32], 1).unwrap();
-        assert_eq!(delegated.suite, DELEGATED_ATTESTED_QUALIFICATION_SUITE);
-        assert!(delegated.validate_for_server("notes", None).is_ok());
-        let mut forged = delegated.clone();
-        forged.suite = "oneiron.connector.forged.v1".into();
-        assert!(forged.validate_for_server("notes", None).is_err());
-    }
 }

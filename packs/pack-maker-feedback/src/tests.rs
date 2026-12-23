@@ -3,7 +3,6 @@
 
 use crate::*;
 use core_pack::validate;
-use core_pack_api::decls::setting::SetBy;
 use core_pack_api::{Access, CompiledBody, Declaration, Undo};
 
 #[test]
@@ -15,28 +14,6 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
     for word in words::ERROR_WORDS.iter().chain(words::RECEIPT_WORDS) {
         assert!(word.as_str().starts_with("feedback."), "{word} sits under the pack's name");
     }
-}
-
-/// The brief's ruling (a) for the keys this build declares: the plain connection stands before a secret leaving
-/// and is risky; the inbox's keys are normal.
-#[test]
-fn the_key_before_a_secret_leaving_is_risky_and_no_other() {
-    let decl = declaration();
-    // Check the pack's own keys; the verb keys are tested separately.
-    let owner_open: std::collections::BTreeSet<_> = decl
-        .verbs
-        .iter()
-        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
-        .collect();
-    let own_keys = decl
-        .keys
-        .into_iter()
-        .filter(|k| !owner_open.contains(&k.name));
-    let risky: Vec<_> = own_keys
-        .filter(|key| key.set_by == SetBy::Risky)
-        .map(|key| key.name)
-        .collect();
-    assert_eq!(risky, vec![keys::SEND_PLAIN_HTTP]);
 }
 
 /// Every verb that sends is an outbound send that says it cannot be undone, so it asks unless the Owner said

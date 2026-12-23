@@ -2,6 +2,7 @@
 
 use crate::laboratory::*;
 use core_gate::core_body::part_a::scope::{ADD_TO_THREAD, History, START_THREAD, ThreadAdd};
+use core_pack_api::ActInput;
 use core_pack_api::rows::conversation::TurnBody;
 use pack_talk::forms::*;
 use pack_talk::kept_forms::turn_row_key;
@@ -162,6 +163,21 @@ fn while_a_once_for_answer_this_act_is_not_shown_stands_a_second_is_refused_nami
     lab.post_with(Some(b.key), verbs::TURN_POST, &second);
 }
 
+/// The head moved by `who`: the child this machine's line then names under each of these turns.
+fn moved<const N: usize>(
+    lab: &mut Lab,
+    who: Who,
+    from: Option<Id>,
+    to: Id,
+    under: [Id; N],
+) -> [Option<Id>; N] {
+    let room = lab.room.id;
+    let _: HeadMoved = lab.done(who, verbs::HEAD_MOVE, &HeadMoveArgs { room, from, to });
+    let rows = lab.rows(&kinds::LINE);
+    let child = |parent| rows.get(&pack_talk::turn_plan::line_key(room, parent));
+    under.map(|parent| child(parent).map(|row| decode::<Id>(&row.body)))
+}
+
 /// A move of the head writes only the marks that differ, from the first turn both lines share down, and leaves the
 /// line a whole write would leave. The head goes from R, A, A1 to B beside A, to A2 under A1, and back.
 #[test]
@@ -173,18 +189,74 @@ fn a_head_move_writes_the_marks_from_the_turn_it_shares_with_the_head_down_and_t
     let a = after(&mut lab, Some(r), "a");
     let a1 = after(&mut lab, Some(a), "a1");
     let b = after(&mut lab, Some(r), "b");
-    let mut line = |lab: &mut Lab, from: Option<Id>, to: Id| {
-        let room = lab.room.id;
-        let _: HeadMoved = lab.done(None, verbs::HEAD_MOVE, &HeadMoveArgs { room, from, to });
-        let rows = lab.rows(&kinds::LINE);
-        let under = |parent| rows.get(&pack_talk::turn_plan::line_key(room, parent));
-        [r, a, a1].map(|parent| under(parent).map(|row| decode::<Id>(&row.body)))
-    };
+    let line = |lab: &mut Lab, from, to| moved(lab, None, from, to, [r, a, a1]);
     assert_eq!(line(&mut lab, Some(a1), b), [Some(b), Some(a1), None]);
     let a2 = after(&mut lab, Some(a1), "a2");
     assert_eq!(line(&mut lab, Some(b), a2), [Some(a), Some(a1), Some(a2)]);
     assert_eq!(line(&mut lab, Some(a2), b), [Some(b), Some(a1), Some(a2)]);
     assert_eq!(lab.page(None).head, Some(b));
+}
+
+/// Turns of another machine carry the head on and leave no mark here: the next move writes the whole line to its new
+/// head, above the turn the two ends share as well.
+#[test]
+fn a_head_move_after_another_machines_turns_carried_the_head_writes_the_line_whole() {
+    let mut lab = a_room();
+    let member = Some(reader(&mut lab, "member").key);
+    let r = lab.post(None, on(&lab, None), "r").turn;
+    let a = lab.post(None, on(&lab, Some(r)), "a").turn;
+    moved(&mut lab, None, Some(a), r, []);
+    assert_eq!(moved(&mut lab, None, Some(r), a, [r]), [Some(a)]);
+    let mut second = lab.vault.pair_a_second_machine();
+    lab.vault.give_a_full_copy(&mut second);
+    second.reopen();
+    lab.vault.machine.later(1_000);
+    let (place, mut there) = (lab.room.place, vec![a]);
+    for words in ["b", "c"] {
+        let args = turn(on(&lab, there.last().copied()), words);
+        let frame = ActInput {
+            place: Some(place),
+            args: raw(&args),
+            ..ActInput::default()
+        };
+        let posted = done(
+            second.call(member, verbs::TURN_POST, frame, place),
+            &verbs::TURN_POST,
+        );
+        there.push(decode::<Posted>(&posted.0).turn);
+    }
+    lab.vault.exchange_with(&mut second);
+    lab.vault.machine.later(1_000);
+    let [_, b, c] = there[..] else { panic!() };
+    assert_eq!(lab.page(None).head, Some(c));
+    let fork = lab.post(None, on(&lab, Some(b)), "a fork at b");
+    assert!(!fork.head_moved && lab.rows(&kinds::LINE).len() == 1);
+    let line = |lab: &mut Lab, from, to| moved(lab, None, Some(from), to, [r, a, b]);
+    let fork = fork.turn;
+    assert_eq!(line(&mut lab, c, fork), [Some(a), Some(b), Some(fork)]);
+    assert_eq!(line(&mut lab, fork, c), [Some(a), Some(b), Some(c)]);
+}
+
+/// A move by one who is not shown a turn of the line leaves the mark under it as it stood, and the line is owed: the
+/// next move of one who is shown it writes the line whole and puts that mark right.
+#[test]
+fn a_head_move_pays_the_mark_an_earlier_move_left_owed_under_a_turn_its_mover_is_not_shown() {
+    let mut lab = a_room();
+    let held = lab.post(None, on(&lab, None), "held from the member").turn;
+    let x = lab.post(None, on(&lab, Some(held)), "held too").turn;
+    lab.vault.machine.later(1_000);
+    let late = lab.vault.let_in("late", Some(world("home")));
+    lab.join_with(late.person.0, History::FromNow);
+    lab.vault.machine.later(1_000);
+    moved(&mut lab, None, Some(x), held, []);
+    let shown = lab.post(None, on(&lab, None), "shown").turn;
+    let next = lab.post(None, on(&lab, Some(shown)), "shown too").turn;
+    let line = |lab: &mut Lab, who, from, to| moved(lab, who, from, to, [held, shown]);
+    let stood = [Some(x), Some(next)];
+    assert_eq!(line(&mut lab, None, Some(next), x), stood);
+    assert_eq!(line(&mut lab, Some(late.key), None, shown), stood);
+    let whole = [Some(shown), Some(next)];
+    assert_eq!(line(&mut lab, None, Some(shown), next), whole);
 }
 
 /// A stream's begin reads no turn, so one begun with no head goes on from the room's head at its finish.

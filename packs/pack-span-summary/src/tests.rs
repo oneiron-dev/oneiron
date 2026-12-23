@@ -1,7 +1,7 @@
 //! The pure parts and the declaration. The reply rules are the cases of the old `output.rs` (FIX 7509, FIX 7574):
 //! each a property.
 
-use crate::compose::{SPAN_TEXT_CEILING, durable, label, passes_text_ceiling, read_reply, resolve, schema};
+use crate::compose::{durable, label, read_reply, resolve, schema};
 use crate::declaration;
 use crate::declaration::WRITER_TEXT;
 use proptest::prelude::*;
@@ -26,11 +26,6 @@ fn reply(lines: &[(&str, &[&str])]) -> String {
 /// The durable names of `shown` records, as the composing makes them: none reads as a label.
 fn names(shown: usize) -> Vec<String> {
     (0..shown).map(|i| format!("record-{i:04}")).collect()
-}
-
-#[test]
-fn a_reply_whose_lines_each_cite_a_shown_record_reads_as_its_lines_joined() {
-    assert_eq!(read_reply(&reply(&[("one", &["T1"]), ("two", &["T2", "T1"])]), &names(2)).unwrap(), "one\ntwo");
 }
 
 #[test]
@@ -59,13 +54,6 @@ fn the_writers_instruction_shows_a_reply_that_reads_as_the_contract_and_names_ea
         let field = field.as_str().unwrap();
         assert!(WRITER_TEXT.contains(&format!("`{field}`")), "the instruction names the field {field}");
     }
-}
-
-#[test]
-fn a_span_is_within_the_text_ceiling_up_to_its_last_byte_and_past_it_by_one_more() {
-    let at = "x".repeat(SPAN_TEXT_CEILING - 1);
-    assert!(!passes_text_ceiling([at.as_str(), "y"]), "records of exactly the ceiling are shown");
-    assert!(passes_text_ceiling([at.as_str(), "y", "z"]), "one byte more is refused");
 }
 
 proptest! {

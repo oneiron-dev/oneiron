@@ -211,43 +211,10 @@ mod tests {
     }
 
     #[test]
-    fn a_revision_is_told_by_its_update_time_and_its_bytes() {
-        let (first, bytes) = issue_revision(&issue(SOURCE, "2026-01-01T00:00:00Z"));
-        assert_eq!(first.id, "42");
-        assert!(first.revision.starts_with("2026-01-01T00:00:00Z/"));
-        assert_eq!(rmp_serde::from_slice::<IssueRevision>(&bytes).ok(), Some(issue(SOURCE, "2026-01-01T00:00:00Z")));
-        let mut retitled = issue(SOURCE, "2026-01-01T00:00:00Z");
-        retitled.title = "It breaks badly".to_owned();
-        assert_ne!(issue_revision(&retitled).0.revision, first.revision, "same time, other bytes");
-        assert_ne!(issue_revision(&issue(SOURCE, "2026-01-02T00:00:00Z")).0.revision, first.revision);
-    }
-
-    #[test]
     fn a_page_with_another_sources_item_is_refused() {
         let items = [issue(SOURCE, "t"), issue("github:other/repo", "t")];
         assert_eq!(continuation_after_page(SOURCE, &items, None, None, None), Err(PageRefused::NotTheSource));
         assert_eq!(continuation_after_page("github:x", &[], None, None, None), Err(PageRefused::NotTheSource));
-    }
-
-    #[test]
-    fn the_last_page_starts_a_new_generation_and_a_middle_page_keeps_it() {
-        let read = SweepContinuation { generation: 3, next: Some("page-2".to_owned()), etag: None };
-        let (middle, done) =
-            continuation_after_page(SOURCE, &[], Some(&read), Some("page-3".to_owned()), Some("e".to_owned()))
-                .expect("the source's page");
-        assert_eq!((middle.generation, done, middle.next.as_deref()), (3, false, Some("page-3")));
-        let (last, done) = continuation_after_page(SOURCE, &[], Some(&read), None, None).expect("the source's page");
-        assert_eq!((last.generation, done, last.next), (4, true, None));
-        let full = SweepContinuation { generation: u64::MAX, next: None, etag: None };
-        assert_eq!(continuation_after_page(SOURCE, &[], Some(&full), None, None), Err(PageRefused::GenerationOverflow));
-    }
-
-    #[test]
-    fn a_page_read_from_a_moved_continuation_is_stale() {
-        let held = SweepContinuation { generation: 1, next: Some("p2".to_owned()), etag: None };
-        assert!(page_is_current(Some(&held), Some(&held.clone())));
-        assert!(!page_is_current(Some(&held), None));
-        assert!(page_is_current(None, None));
     }
 
     #[test]

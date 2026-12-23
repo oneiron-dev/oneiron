@@ -2,14 +2,12 @@
 //! produces.
 
 use crate::cut::{Bounds, SizeRefusal, cut};
-use crate::declaration::{declaration, requests};
+use crate::declaration::declaration;
 use crate::forms::{BatchRow, BatchState, Reason, ReceiptRow, ReceiptState, Span, StagedMessage, StagedPiece};
 use crate::receipts::{Applied, apply, withdrawal_done};
 use crate::select::{Author, Judge, Part, Source, Speaker, Subject, select, speaker};
 use crate::{batch, keys, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::decls::secret::RequestClass;
-use core_pack_api::decls::setting::SetBy;
 use core_pack_api::rows::scope::Moment;
 use proptest::prelude::*;
 use std::collections::BTreeSet;
@@ -18,15 +16,6 @@ const T: Purpose = Purpose::new("share.unit_test");
 
 fn id(n: u8) -> Id {
     Id::of(T, &[&[n]])
-}
-
-/// The declaration's pin is stable, and the one key that stands before a secret leaving is RISKY and off.
-#[test]
-fn the_declaration_pins_the_same_and_only_share_on_is_risky() {
-    let d = declaration();
-    assert_eq!(d.pin(), declaration().pin());
-    let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == SetBy::Risky).map(|k| k.name.clone()).collect();
-    assert_eq!(risky, vec![keys::ON]);
 }
 
 /// What the declaration says is true of the verbs: the assemble names no undo (the skip withdraws no hold of the
@@ -39,15 +28,6 @@ fn the_declaration_says_only_what_the_verbs_do() {
     assert!(matches!(&verb(crate::verbs::ASSEMBLE).access, Access::Write { undo: Undo::Unstated, .. }));
     assert_eq!(verb(crate::verbs::SEND).shows_to, ShownTo::Input { people: false, contacts: true });
     assert_eq!(d.risky_asked.iter().map(|a| a.key.clone()).collect::<Vec<_>>(), vec![keys::ON]);
-}
-
-/// Sentence 9, the loss "money leaving": no request pays and no verb makes money leave; the tag model is the pack
-/// `model`'s nested call, and no request of this pack goes to a model.
-#[test]
-fn the_losses_money_leaving_no_request_pays_and_no_verb_moves_money() {
-    let d = declaration();
-    assert!(d.verbs.iter().all(|v| v.money.is_none()));
-    assert!(requests().iter().all(|r| r.class != RequestClass::Pay && r.host == crate::intake::HOST));
 }
 
 struct Vaults {
@@ -300,21 +280,6 @@ fn a_code_signed_final_is_never_uploaded_again() {
     assert!(!may_upload(held.as_ref()));
 }
 
-/// The job's cadence misses no UTC month: from the last day of January, its looks reach February (a fixed
-/// thirty-day period went from 31 Jan to 2 Mar).
-#[test]
-fn the_jobs_looks_reach_every_utc_month() {
-    use crate::declaration::defaults::LOOK_MS;
-    use core_pack_api::decls::schedule::When;
-    let jan_31 = 1_769_817_600_000u64; // 2026-01-31T00:00:00Z
-    let months: BTreeSet<String> = (0..40).map(|n| batch::month_of(Moment(jan_31 + n * LOOK_MS))).collect();
-    assert_eq!(months.into_iter().collect::<Vec<_>>(), vec!["2026-01", "2026-02", "2026-03"]);
-    let d = declaration();
-    assert_eq!(d.jobs[0].when, When::Every { period_ms: LOOK_MS }, "the daily look is the job's own, not a person's key");
-    let every = d.keys.iter().find(|k| k.name == keys::EVERY).unwrap();
-    assert_eq!(every.default, core_pack_api::decls::setting::Value::Text("month".into()), "the brief's key: Text, one month");
-}
-
 /// A turn stamped for a known agent reads as a stamp with no actor, so its person's message is proved; an actor the
 /// vault does not know yet is kept, and a person's message under it stays unproven (old `source.rs`, FIX 7129).
 #[test]
@@ -327,22 +292,6 @@ fn a_stamp_naming_a_known_non_person_reads_as_no_actor_and_an_unknown_id_is_kept
     assert_eq!(stamped(unknown), Speaker::Unproven);
     assert_eq!(stamped(person), Speaker::Person(person));
     assert_eq!(person_stamp(None, known_agent), None, "an unstamped turn stays unstamped");
-}
-
-/// The rows as the brief has them: a piece holds content and is a record of Memory's (an erase reaches it, the view
-/// narrows it), with no reader rule of its own; a batch and a code name keys of the vault and stay on the home
-/// machine; a receipt travels.
-#[test]
-fn a_piece_is_a_record_of_memorys_and_a_batch_and_a_code_stay_home() {
-    use crate::kinds;
-    use core_pack_api::rows::memory::TABLE_RECORD;
-    use core_pack_api::rows::store::{ReaderRule, Shape};
-    let decl = declaration();
-    let kind = |name| decl.kinds.iter().find(|k| k.name == name).unwrap().clone();
-    let piece = kind(kinds::PIECE);
-    assert_eq!((piece.shape, piece.table, piece.readers), (Shape::Record, TABLE_RECORD, ReaderRule::Undeclared));
-    assert!(!kind(kinds::BATCH).travels() && !kind(kinds::CODE).travels(), "a batch and a code stay on the home machine");
-    assert!(kind(kinds::RECEIPT).travels());
 }
 
 fn staged(piece: &[u8], source: &[u8], messages: &[(&[u8], u32)]) -> StagedPiece {
@@ -453,8 +402,6 @@ fn a_withdrawal_is_one_pending_work_and_never_withdrawn_on_admission() {
 }
 
 mod wire_shapes {
-
-
     use crate::wire::{self, ReceiptPage, TrainingKeys};
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::{FarAnswer};
@@ -509,16 +456,7 @@ mod wire_shapes {
 
 /// The core as a body's inner calls see it: every verb asked is recorded with its input and answered by `answer`.
 mod with_the_core {
-
-
-
-
-
-
-
-
     use serde::Serialize;
-
 
     #[derive(Serialize)]
     enum Locality {

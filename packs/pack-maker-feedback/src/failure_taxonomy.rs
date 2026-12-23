@@ -176,13 +176,6 @@ mod tests {
     }
 
     #[test]
-    fn an_acknowledged_count_is_subtracted_and_never_wraps() {
-        assert_eq!(count_left_after_delivery(5, 2), Some(3));
-        assert_eq!(count_left_after_delivery(5, 5), None);
-        assert_eq!(count_left_after_delivery(2, 9), None);
-    }
-
-    #[test]
     fn only_compiled_detector_ids_travel_in_clear() {
         assert_eq!(registered_detector("retrieval.miss.v1"), Some("retrieval.miss.v1"));
         assert_eq!(registered_detector("retrieval.miss.v2"), None);

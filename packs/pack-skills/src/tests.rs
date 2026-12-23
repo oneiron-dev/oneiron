@@ -105,17 +105,6 @@ fn the_hash_of_one_file_is_the_hash_the_core_pins_a_declared_file_by_and_a_chang
     assert_ne!(content_hash(TRIAGE, &[a]), content_hash(TRIAGE, &[part("c.txt", b"one")]), "a file's path is part of the tree");
 }
 
-mod properties {
-
-
-
-
-    use proptest::prelude::*;
-
-    proptest! {
-    }
-}
-
 /// The hook `skills.admit.ask_on_more_needs`, on a bench: through the base host its ask and Check-in's own hold of
 /// an agent's write are one ask, so the hook's own answer is proved here, over rows as the body stores them.
 mod hook_bench {

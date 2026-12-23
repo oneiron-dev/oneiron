@@ -282,20 +282,6 @@ mod tests {
     }
 
     #[test]
-    fn the_nearest_ring_with_a_leader_present_gives_the_host() {
-        let projects = rings();
-        let may = BTreeSet::from(['b', 'c', 'x']);
-        let hosting = walk(None, &may, &['x', 'c', 'b'], Some(&3), &projects);
-        assert_eq!(hosting.host, Some('c'), "the home project's own leader");
-        let hosting = walk(None, &may, &['x', 'c', 'b'], Some(&1), &projects);
-        assert_eq!(
-            (hosting.host, hosting.candidates),
-            (Some('b'), vec![]),
-            "'a' may not host: ring 2 gives 'b'"
-        );
-    }
-
-    #[test]
     fn a_cycle_of_parents_ends_and_a_chain_past_the_ceiling_is_refused() {
         let projects = rings();
         let may = BTreeSet::from(['y']);

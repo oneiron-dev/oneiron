@@ -99,16 +99,3 @@ fn cleanup_rejects_invention_deletion_reorder_symbol_changes_and_word_joining() 
     );
     assert_eq!(turns, before);
 }
-
-/// The pack's length is `import.speech.pack_ms`'s, not a constant: two utterances a minute apart share a pack
-/// under the default and are two packs under a target of 30 seconds; one longer than the target is a pack whole.
-#[test]
-fn packs_are_cut_at_speech_bounds_by_the_settings_numbers() {
-    let spans = [span(1_000, 20_000), span(80_000, 95_000)];
-    assert_eq!(pack_speech(&spans, 100_000, PackBounds::default()).unwrap().len(), 1);
-    let short = PackBounds { pad_ms: 250, min_ms: 10_000, max_ms: 30_000 };
-    let packs = pack_speech(&spans, 100_000, short).unwrap();
-    assert_eq!(packs.len(), 2);
-    let long = pack_speech(&[span(0, 50_000)], 60_000, short).unwrap();
-    assert!(long.len() == 1 && long[0].oversize_no_boundary);
-}

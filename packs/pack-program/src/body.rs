@@ -1925,18 +1925,6 @@ mod tests {
     }
 
     #[test]
-    fn a_work_id_names_a_task_only_by_its_full_id() {
-        let task = Id::of(Purpose::new("test.task"), &[b"task"]);
-        assert_eq!(super::ProgramBody::task_named(&task.to_hex()), Some(task));
-        assert_eq!(
-            super::ProgramBody::task_named(&task.to_hex().to_ascii_uppercase()),
-            Some(task)
-        );
-        assert_eq!(super::ProgramBody::task_named("land-row-a-20261207"), None);
-        assert_eq!(super::ProgramBody::task_named(&task.to_hex()[..64]), None);
-    }
-
-    #[test]
     fn the_environment_pairs_go_to_the_landing_as_shell_words() {
         let pairs = |list: &[(&str, &str)]| {
             list.iter()

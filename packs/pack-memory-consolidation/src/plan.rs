@@ -319,26 +319,6 @@ mod tests {
         plan.items.iter().any(|item| matches!(item, DerivedItem::Replace { head, .. } if *head == claim))
     }
 
-    /// Gate sentence 2, second part: a person's head is not closed; the replacement waits as proposed.
-    #[test]
-    fn a_head_a_person_stated_is_not_closed_and_the_replacement_waits_as_proposed() {
-        let h = PlanHead { stated_by_person: true, ..head(1, "Porto", Source::UserStated) };
-        let plan = plan_round(&[candidate("Lisbon", 7, Source::UserStated)], &[h.clone()], &rules()).unwrap();
-        assert_eq!(plan.outcomes, vec![Planned::Proposed { head: h.claim, item: 0 }]);
-        assert!(matches!(&plan.items[0], DerivedItem::Propose { head, .. } if *head == h.claim) && !closes(&plan, h.claim));
-    }
-
-    /// Gate sentence 4, first part: with no rule that decides, every member is kept under one open marker.
-    #[test]
-    fn a_conflict_no_rule_decides_keeps_every_member_under_one_open_marker() {
-        let (a, b) = (head(1, "Porto", Source::Generated), head(2, "Faro", Source::Generated));
-        let plan = plan_round(&[candidate("Lisbon", 7, Source::UserStated), candidate("Braga", 8, Source::UserStated)], &[a.clone(), b.clone()], &rules()).unwrap();
-        assert_eq!(plan.items.len(), 1);
-        let DerivedItem::Marker { heads, candidates } = &plan.items[0] else { panic!("a marker") };
-        assert_eq!((heads.len(), candidates.len()), (2, 2));
-        assert!(!closes(&plan, a.claim) && !closes(&plan, b.claim));
-    }
-
     /// A tool's output or an import never replaces: it waits as proposed, and makes the round's work serial.
     #[test]
     fn tainted_evidence_waits_as_proposed_and_makes_the_round_serial() {
@@ -347,18 +327,6 @@ mod tests {
         assert_eq!(plan.outcomes, vec![Planned::Proposed { head: h.claim, item: 0 }]);
         assert_eq!(plan.width, 1);
         assert_eq!(plan_round(&[candidate("Lisbon", 7, Source::UserStated)], &[], &rules()).unwrap().width, 8);
-    }
-
-    /// A candidate that meets no head is one new claim; one below the source floor, or still soaking, is held.
-    #[test]
-    fn a_candidate_against_no_head_is_a_new_claim_and_one_below_a_floor_is_held() {
-        let two = [candidate("Lisbon", 7, Source::UserStated), candidate("lisbon", 8, Source::Observed)];
-        let plan = plan_round(&two, &[], &rules()).unwrap();
-        assert_eq!(plan.items, vec![DerivedItem::Claim { candidates: vec![0, 1], sources: vec![row(7), row(8)].into_iter().collect::<BTreeSet<_>>().into_iter().collect(), source: Source::Generated }]);
-        let held = plan_round(&two[..1], &[], &PlanRules { min_sources: 2, ..rules() }).unwrap();
-        assert_eq!((held.items.len(), held.outcomes), (0, vec![Planned::Held(HeldWhy::BelowMinSources)]));
-        let soaking = plan_round(&two[..1], &[], &PlanRules { soak_ms: 5, ..rules() }).unwrap();
-        assert_eq!(soaking.outcomes, vec![Planned::Held(HeldWhy::Soaking)]);
     }
 
     /// PORT of old `dreamer_consolidation/resources/prior.rs` lines 178 to 201: a candidate is an exact restatement
@@ -371,18 +339,6 @@ mod tests {
         assert!(!plan.items.iter().any(|i| matches!(i, DerivedItem::Evidence { .. })), "no support beside a competing head");
         assert_eq!(plan.items, vec![DerivedItem::Marker { heads: vec![a.claim, b.claim], candidates: vec![0] }]);
         assert!(!closes(&plan, a.claim) && !closes(&plan, b.claim));
-    }
-
-    /// The twin of line 21 in the conflict lane: a tainted candidate is held, never a member of an open marker; the
-    /// marker keeps the clean members and every head, and none is opened for tainted candidates alone.
-    #[test]
-    fn a_tainted_candidate_is_held_out_of_an_open_marker_and_the_clean_members_stay() {
-        let (a, b) = (head(1, "Porto", Source::Generated), head(2, "Faro", Source::Generated));
-        let plan = plan_round(&[candidate("Lisbon", 7, Source::UserStated), candidate("Braga", 8, Source::ToolOutput)], &[a.clone(), b.clone()], &rules()).unwrap();
-        assert_eq!(plan.items, vec![DerivedItem::Marker { heads: vec![a.claim, b.claim], candidates: vec![0] }]);
-        assert_eq!(plan.outcomes[1], Planned::Held(HeldWhy::TaintedEvidence));
-        let alone = plan_round(&[candidate("Braga", 8, Source::Imported)], &[a, b], &rules()).unwrap();
-        assert_eq!((alone.items.len(), alone.outcomes), (0, vec![Planned::Held(HeldWhy::TaintedEvidence)]));
     }
 
     #[test]

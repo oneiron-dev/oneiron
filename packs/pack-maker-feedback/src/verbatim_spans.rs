@@ -237,7 +237,6 @@ fn is_cjk(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     fn spans(sources: &[&str], example: &str) -> BTreeSet<String> {
         verbatim_spans(sources, example, DEFAULT_SPAN_WORDS, DEFAULT_LINE_WORDS).expect("in range")
@@ -269,8 +268,5 @@ mod tests {
         let big = "word ".repeat(MAX_EXAMPLE_BYTES / 5 + 1);
         assert_eq!(verbatim_spans(&["a"], &big, 5, 3), Err(VerbatimCheckRefused::InputTooLarge));
         assert_eq!(verbatim_spans(&[&big, &big, &big, &big, &big], "a", 5, 3), Err(VerbatimCheckRefused::InputTooLarge));
-    }
-
-    proptest! {
     }
 }

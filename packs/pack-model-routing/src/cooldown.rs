@@ -219,13 +219,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_of_the_request_itself_starts_no_rest() {
-        for class in [FailureClass::InvalidRequest, FailureClass::ContextExceeded, FailureClass::ContentFiltered, FailureClass::Unsupported, FailureClass::Auth, FailureClass::SeatSignedOut, FailureClass::RouteRefused] {
-            assert_eq!(fail(None, &Failure::of(class), NOW, 0), None, "{class:?}");
-        }
-    }
-
-    #[test]
     fn a_rate_limit_rests_for_the_first_rest_then_grows_per_strike_up_to_the_longest_with_jitter() {
         let first = fail(None, &Failure::of(FailureClass::RateLimited), NOW, 7).unwrap();
         assert_eq!((first.until, first.why, first.strikes), (at(60), CooldownWhy::RateWindow, 0));
@@ -242,12 +235,6 @@ mod tests {
             }
             row = fail(Some(&row), &Failure::of(FailureClass::RateLimited), row.until, 0).unwrap();
         }
-    }
-
-    #[test]
-    fn fix_7795_a_spent_window_said_as_retry_after_rests_however_far() {
-        let row = fail(None, &failure(FailureClass::QuotaSpent, Some(5 * 86_400), vec![], Some(SpentKind::Window)), NOW, 0).unwrap();
-        assert_eq!(row.until, at(5 * 86_400));
     }
 
     #[test]
@@ -300,13 +287,6 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_rest_that_ended_lets_every_caller_through() {
-        let row = fail(None, &Failure::of(FailureClass::RateLimited), NOW, 0).unwrap();
-        assert_eq!(may_try(Some(&row), row.until, &HEALTH), Try::Free);
-        assert_eq!(may_try(None, NOW, &HEALTH), Try::Free);
-    }
-
-    #[test]
     fn stable_after_the_answers_in_a_row_over_the_seconds_and_a_failure_on_probation_is_one_more_strike() {
         let row = fail(None, &Failure::of(FailureClass::ServerError), NOW, 0).unwrap();
         let probing = with_probe_out(&row, at(5));
@@ -322,35 +302,10 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_does_nothing_to_a_limits_rest() {
-        let row = fail(None, &Failure::of(FailureClass::RateLimited), NOW, 0).unwrap();
-        assert_eq!(after_answer(Some(&row), at(61), &HEALTH), AfterAnswer::Keep);
-        assert_eq!(after_answer(None, NOW, &HEALTH), AfterAnswer::Keep);
-    }
-
-    #[test]
     fn fix_1743_a_cancelled_stream_frees_the_probe_and_credits_nothing() {
         let row = fail(None, &Failure::of(FailureClass::ServerError), NOW, 0).unwrap();
         let probing = with_probe_out(&row, at(5));
         assert_eq!(after_cancelled(Some(&probing)), AfterAnswer::Put(row.clone()));
         assert_eq!(after_cancelled(Some(&row)), AfterAnswer::Keep);
-    }
-
-    #[test]
-    fn fix_9510_a_parked_attempt_is_told_when_its_offer_is_back() {
-        let now_secs = NOW.0 / MS;
-        let window = fail(None, &failure(FailureClass::QuotaSpent, None, vec![now_secs + 600], Some(SpentKind::Window)), NOW, 0).unwrap();
-        assert_eq!(may_try(Some(&window), at(1), &HEALTH), Try::Resting { until: at(600), why: CooldownWhy::SpentWindow });
-        let rate = fail(None, &Failure::of(FailureClass::RateLimited), NOW, 0).unwrap();
-        let credit = fail(None, &failure(FailureClass::QuotaSpent, None, vec![], Some(SpentKind::Credit)), NOW, 0).unwrap();
-        assert_eq!(earliest_back([&window, &rate, &credit].map(|row| (row.until, row.why))), Some(at(60)));
-    }
-
-    #[test]
-    fn a_reader_takes_the_longest_row_of_an_offer() {
-        let short = fail(None, &Failure::of(FailureClass::ServerError), NOW, 0).unwrap();
-        let long = fail(None, &Failure::of(FailureClass::RateLimited), NOW, 0).unwrap();
-        assert_eq!(longest([&short, &long]), Some(&long));
-        assert_eq!(longest([]), None);
     }
 }

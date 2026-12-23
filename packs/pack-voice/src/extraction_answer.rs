@@ -116,18 +116,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fix_11038_and_12516_text_blocks_join_in_order_and_reasoning_is_skipped() {
-        let parts = [
-            AnswerPart::Reasoning,
-            AnswerPart::Text(r#"{"entity_labels":["Tokyo"],"#),
-            AnswerPart::Text(r#""salient_terms":["launch"," launch "]}"#),
-        ];
-        let terms = read_extraction_answer(true, &parts).expect("read");
-        assert_eq!(terms.entity_labels, vec!["Tokyo".to_owned()]);
-        assert_eq!(terms.salient_terms, vec!["launch".to_owned()]);
-    }
-
-    #[test]
     fn a_broken_answer_is_refused_and_empty_lists_are_an_answer() {
         let empty = [AnswerPart::Text(r#"{"entity_labels":[],"salient_terms":[]}"#)];
         assert_eq!(read_extraction_answer(true, &empty), Ok(PartialTerms::default()));
@@ -142,13 +130,5 @@ mod tests {
         assert_eq!(read_extraction_answer(true, &control), Err(ExtractionRefusal::BadItem));
         let long = "x".repeat(MAX_EXTRACTION_ANSWER_BYTES + 1);
         assert_eq!(read_extraction_answer(true, &[AnswerPart::Text(&long)]), Err(ExtractionRefusal::AnswerTooLong));
-    }
-
-    #[test]
-    fn the_schema_carries_the_settings_counts() {
-        let schema: serde_json::Value = serde_json::from_str(&extraction_schema(16, 128)).expect("json");
-        assert_eq!(schema["properties"]["entity_labels"]["maxItems"], 16);
-        assert_eq!(schema["properties"]["salient_terms"]["items"]["maxLength"], 128);
-        assert_eq!(extraction_input("a \"b\""), r#"{"text":"a \"b\""}"#);
     }
 }

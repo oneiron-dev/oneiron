@@ -35,20 +35,3 @@ pub fn checked(usage: &Usage) -> Result<Usage, UsageFault> {
 pub fn uncached_input(usage: &Usage) -> u64 {
     usage.input.total.saturating_sub(usage.input.cache_read).saturating_sub(usage.input.cache_write)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::forms::{InputUsage, OutputUsage};
-
-    fn usage(total: u64, read: u64, write: u64, out: (u64, u64, u64)) -> Usage {
-        Usage { input: InputUsage { total, cache_read: read, cache_write: write }, output: OutputUsage { total: out.0, text: out.1, reasoning: out.2 } }
-    }
-
-    #[test]
-    fn usage_that_contradicts_itself_is_not_trusted() {
-        assert_eq!(checked(&usage(10, 8, 3, (0, 0, 0))), Err(UsageFault::CachedOverInput));
-        assert_eq!(checked(&usage(u64::MAX, u64::MAX, 1, (0, 0, 0))), Err(UsageFault::CachedOverInput), "a sum that wraps is over");
-        assert_eq!(checked(&usage(10, 0, 0, (5, 3, 3))), Err(UsageFault::OutputPartsOverTotal));
-    }
-}

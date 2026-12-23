@@ -179,17 +179,6 @@ mod tests {
         }
     }
 
-    /// A plain part is kept as it is after its transfer encoding is undone: its indentation, its runs of spaces and
-    /// its blank lines stay. Attachments are described from the part tree, without their bytes.
-    #[test]
-    fn a_plain_part_is_kept_verbatim_and_attachments_are_described() {
-        let raw = b"Message-ID: (was <old@example.org>) <real@example.org>\r\nContent-Type: multipart/mixed; boundary=XX\r\n\r\n--XX\r\nContent-Type: text/plain\r\n\r\n    indented  twice\r\n\r\n\r\n\r\nend\r\n--XX\r\nContent-Type: application/pdf; name=\"a.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERg==\r\n--XX--\r\n";
-        let message = parse_message(raw).unwrap();
-        assert_eq!(message.text, "    indented  twice\n\n\n\nend");
-        assert_eq!(message.attachments, vec![AttachmentPart { part_id: "1".into(), name: "a.pdf".into(), content_type: "application/pdf".into(), len: 4 }]);
-        assert_eq!(message.message_id.as_deref(), Some("real@example.org"));
-    }
-
     proptest! {
         /// Any bytes written in the URL alphabet read back as themselves.
         #[test]

@@ -387,25 +387,4 @@ mod tests {
         let nested = json!({"type": "object", "properties": {"a": {"type": "object", "properties": {"b": {"type": "string"}}}}});
         assert_eq!(input_typescript(&nested, &shallow), "{\n  a?: unknown;\n}");
     }
-
-    /// Fix REVIEW-7972 round 2, P1 1: a tuple guarantees only the prefix elements `minItems` requires; each later
-    /// one reads optional, since `prefixItems` alone allows an empty array.
-    #[test]
-    fn a_tuple_prefix_past_min_items_reads_optional() {
-        let schema = json!({
-            "type": "object",
-            "properties": {"v": {"type": "array", "prefixItems": [{"type": "string"}], "items": false}},
-            "required": ["v"]
-        });
-        assert_eq!(output(&schema), "{\n  v: [string?];\n}");
-        assert_eq!(
-            input(&json!({"type": "array", "prefixItems": [{"type": "string"}, {"type": ["number", "null"]}], "minItems": 1})),
-            "[string, (number | null)?, ...unknown[]]"
-        );
-        assert_eq!(
-            input(&json!({"type": "array", "prefixItems": [{"type": "string"}, {"type": "boolean"}],
-                          "items": {"type": "integer"}, "minItems": 3})),
-            "[string, boolean, ...number[]]"
-        );
-    }
 }

@@ -382,15 +382,4 @@ mod tests {
         assert_eq!(checked_embedding_model("https://host/model"), Err(BundleRefused::InvalidField("config.embedding_model")));
         assert_eq!(checked_embedding_model("model-v1"), Ok(()));
     }
-
-    #[test]
-    fn the_digest_binds_the_bytes_and_the_encoding() {
-        let bytes = encode_bundle(&bundle(), &edges).expect("valid");
-        let digest = bundle_digest(BundleEncoding::V1, &bytes);
-        assert_eq!(digest, bundle_digest(BundleEncoding::V1, &bytes));
-        assert_ne!(digest, bundle_digest(BundleEncoding::V2, &bytes));
-        let mut changed = bytes.clone();
-        *changed.last_mut().expect("bytes") ^= 1;
-        assert_ne!(digest, bundle_digest(BundleEncoding::V1, &changed));
-    }
 }

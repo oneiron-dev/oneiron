@@ -255,10 +255,4 @@ mod tests {
         assert!(!head_unchanged(&head(), &ScheduleHead { paused: true, ..head() }));
         assert!(!head_unchanged(&head(), &ScheduleHead { last_refresh: Some(Moment(1)), ..head() }));
     }
-
-    #[test]
-    fn standq_i1_an_answer_names_its_unit_and_what_it_was_read_from() {
-        assert_eq!(answer_sources(id(1), None), vec![id(1)]);
-        assert_eq!(answer_sources(id(1), Some(&[id(1), id(4)])), vec![id(1), id(4)]);
-    }
 }

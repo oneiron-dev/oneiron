@@ -1,6 +1,5 @@
 use pack_model_wire::forms::{FailureClass, Finish, Role, StreamEvent, Terminal};
 use pack_model_wire::messages::{MessagesStream, parse_response};
-use proptest::prelude::*;
 use serde_json::{Value, json};
 
 fn check_done(events: impl IntoIterator<Item = Value>, whole: Value) -> Terminal {
@@ -32,8 +31,6 @@ fn check_done(events: impl IntoIterator<Item = Value>, whole: Value) -> Terminal
     }
     expected
 }
-
-proptest! {}
 
 #[test]
 fn signed_thinking_and_fragmented_tool_input_match_the_whole_reply() {

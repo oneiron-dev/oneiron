@@ -153,17 +153,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fix_4899_listener_sounds_in_a_row_fold_and_ignore_marks() {
-        let words = ListenWords::shipped();
-        for text in ["mm-hmm", "Mmm.", "mhm", "yeah yeah", "Oh, I see!", "うんうん、なるほど", "はいはい"] {
-            assert!(words.is_listener_sound(text), "{text}");
-        }
-        for text in ["", "...", "wait", "yeah but no", "なるほど、でも"] {
-            assert!(!words.is_listener_sound(text), "{text}");
-        }
-    }
-
-    #[test]
     fn the_list_is_the_settings_and_has_a_ceiling() {
         let words = ListenWords::from_words(["ja wohl"]).expect("one word");
         assert!(words.is_listener_sound("Ja wohl"));

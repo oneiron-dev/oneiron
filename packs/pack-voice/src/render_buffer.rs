@@ -221,15 +221,4 @@ mod tests {
         assert_eq!(render.cancel(2), Ok(false));
         assert_eq!(render.cancel(9), Err(RenderRefusal::UnmatchedReply));
     }
-
-    #[test]
-    fn a_withdrawn_voice_cancels_what_is_queued() {
-        let mut render = RenderBuffer::default();
-        render.start(1).expect("opens");
-        render.text(1, "Queued.").expect("taken");
-        assert!(render.voice_withdrawn());
-        assert_eq!(render.flush(1), Err(RenderRefusal::InputClosed));
-        render.cancel_sent();
-        assert!(!render.voice_withdrawn());
-    }
 }

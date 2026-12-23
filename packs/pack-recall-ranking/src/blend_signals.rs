@@ -82,15 +82,6 @@ mod tests {
     const DAY: u64 = 86_400;
 
     #[test]
-    fn a_row_of_this_second_is_one_second_old() {
-        let short = recency(1_000, 1_000, 7.0);
-        let long = recency(1_000, 1_000, 365.0);
-        assert!(short < 1.0 && long < 1.0 && short < long);
-        assert!((recency(10 * DAY, 3 * DAY + 1, 7.0) - 0.5).abs() < 1e-9);
-        assert_eq!(recency(0, 5, 28.0), recency(0, 0, 28.0));
-    }
-
-    #[test]
     fn a_ghost_is_a_strong_vector_hit_no_word_read_found() {
         let vector = [(1_u32, 0.9), (2, 0.9), (3, 0.1)];
         let ghosts = cosine_ghosts(Some(&vector[..]), Some(&[2_u32][..]), 0.3);

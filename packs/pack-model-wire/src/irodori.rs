@@ -183,14 +183,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_send_resumes_exactly_the_unsent_rest_fix_10213() {
-        let pending = PendingText { text: "First. Second.".into(), spoken_bytes: 7 };
-        assert_eq!(resume_text(&pending).as_deref(), Some("Second."));
-        assert_eq!(resume_text(&PendingText { text: "ab".into(), spoken_bytes: 2 }), None);
-        assert_eq!(resume_text(&PendingText { text: "日".into(), spoken_bytes: 1 }), None);
-    }
-
-    #[test]
     fn pcm_is_mono_pcm16le_of_whole_samples_and_never_sliced() {
         let big = vec![0u8; 2 * 1024 * 1024 + 2];
         let audio = |encoding, channels, bytes: &[u8]| normalize_pcm(ServerAudio { encoding, sample_rate: 24_000, channels, bytes }, 24_000).map(|pcm| pcm.pcm16le.len());

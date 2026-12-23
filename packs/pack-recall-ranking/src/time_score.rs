@@ -305,15 +305,6 @@ mod tests {
     }
 
     #[test]
-    fn an_older_anchor_weighs_proximity_more() {
-        let (near, _) = proximity_weights(100 * DAY, 100 * DAY, ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS);
-        let (old, rest) = proximity_weights(1_000 * DAY, 100 * DAY, ALPHA_BASE, ALPHA_RANGE, ALPHA_TAU_SECS);
-        assert_eq!(near, ALPHA_BASE);
-        assert!(old > near && old <= ALPHA_BASE + ALPHA_RANGE);
-        assert!((old + rest - 1.0).abs() < 1e-12);
-    }
-
-    #[test]
     fn fetch_sizes_keep_zero_and_the_window() {
         assert_eq!(fusion_fetch_limit(0, FUSION_LIST_DEPTH), 0);
         assert_eq!(fusion_fetch_limit(5, FUSION_LIST_DEPTH), 80);

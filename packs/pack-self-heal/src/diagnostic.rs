@@ -419,7 +419,6 @@ pub fn run_detectors(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     const P: Purpose = Purpose::new("heal.test.source");
 
@@ -630,6 +629,4 @@ mod tests {
         assert_eq!(two.len(), 2);
         assert!(two[0].0 < two[1].0);
     }
-
-    proptest! {}
 }

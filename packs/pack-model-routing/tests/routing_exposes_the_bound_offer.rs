@@ -387,4 +387,11 @@ fn the_kept_fragments_of_a_call_are_joined_in_the_plans_order_or_not_at_all() {
         conflict(&mut left, &mut right);
         assert_eq!(joined(&[left, right], &[]), None, "conflict {n}");
     }
+    // a parameter that is for one's own server alone is named by the fragment that carries it, or the call is none
+    for (named, joins) in [("a", true), ("b", false)] {
+        let mut parts = parts.clone();
+        let names = format!("[\"{named}\"]");
+        parts[0].params.insert(OWN_SERVER_ONLY_PARAM.into(), names);
+        assert_eq!(joined(&parts, &[]).is_some(), joins, "{named}");
+    }
 }

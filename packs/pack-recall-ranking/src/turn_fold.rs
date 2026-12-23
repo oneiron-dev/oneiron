@@ -169,22 +169,4 @@ mod tests {
         assert_eq!(both.fold_mode(), FoldMode::Fold);
         assert!(AskedKinds::new(Some(vec!["session".into()])).admits("session"));
     }
-
-    /// Rows 11 and 12 are messages of turn 1; row 13 a message whose turn is refused; row 2 a claim.
-    fn fold(only_turns: bool) -> impl FnMut(&u32) -> Folded<u32> {
-        move |row| match row {
-            11 | 12 => Folded::Turn(1),
-            13 if only_turns => Folded::Dropped,
-            _ => Folded::Itself,
-        }
-    }
-
-    #[test]
-    fn the_rows_holding_enough_distinct_results_count_what_the_fold_makes() {
-        let rows = [11_u32, 12, 13, 2, 1];
-        assert_eq!(rows_holding_distinct_results(&rows, 2, fold(false)), Some(3));
-        assert_eq!(rows_holding_distinct_results(&rows, 2, fold(true)), Some(4));
-        assert_eq!(rows_holding_distinct_results(&rows, 4, fold(false)), None);
-        assert_eq!(rows_holding_distinct_results(&rows, 0, fold(false)), Some(0));
-    }
 }

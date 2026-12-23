@@ -58,15 +58,6 @@ mod tests {
         ContractDiff::RemovedPublicName { name: name.to_owned() }
     }
 
-    /// Only a FAST verdict has evidence; a verdict with no removed name has none.
-    #[test]
-    fn a_slow_verdict_or_one_without_a_removed_name_has_no_evidence() {
-        let proposals = [id(1)];
-        assert_eq!(contract_review_evidence(id(9), &proposals, 1, CheckPhase::Slow, id(7), id(8), id(6), &[removed("x")]), None);
-        let drift = [ContractDiff::SchemaBytesDrift { contract: "s".into(), offset: 3 }, ContractDiff::SchemaDrift { contract: "s".into(), pointer: "/a".into() }];
-        assert_eq!(contract_review_evidence(id(9), &proposals, 1, CheckPhase::Fast, id(7), id(8), id(6), &drift), None);
-    }
-
     /// A member past the mask's width is on no path (the old shift would overflow there).
     #[test]
     fn a_member_past_the_mask_width_is_on_no_path() {

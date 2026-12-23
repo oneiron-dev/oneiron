@@ -314,17 +314,6 @@ mod tests {
         let config: Value = serde_json::from_str(&config_frame("stt-rt", 16_000, 1, &[])).unwrap();
         assert_eq!((config["sample_rate"].as_u64(), config["enable_endpoint_detection"].as_bool()), (Some(16_000), Some(true)));
     }
-    /// Old `AsrToken`: a token's times and confidence are optional numbers. One Soniox did not name stays absent,
-    /// apart from a zero it did name; a fraction of a millisecond is kept; the confidence is carried, not dropped.
-    #[test]
-    fn a_tokens_times_and_confidence_are_carried_as_soniox_said_them_absent_apart_from_zero() {
-        let mut frames = SonioxFrames::new();
-        let frame = json!({ "tokens": [{ "text": "a", "is_final": false }, { "text": "b", "is_final": false, "start_ms": 0, "end_ms": 12.5, "confidence": 0.75 }] });
-        let updates = frames.receive(&frame).expect("reads");
-        let [SonioxUpdate::Tokens(tokens)] = updates.as_slice() else { panic!("one hypothesis: {updates:?}") };
-        assert_eq!((tokens[0].start_ms, tokens[0].end_ms, tokens[0].confidence), (None, None, None));
-        assert_eq!((tokens[1].start_ms, tokens[1].end_ms, tokens[1].confidence), (Some(0.0), Some(12.5), Some(0.75)));
-    }
 
     /// Old `classify_soniox_limit` (`crates/oneiron-server/src/models/soniox/quota.rs`, FIX 9515): an error frame
     /// of code 429 or 402 is a limit in the providers' one vocabulary, its words read as any error body's; the

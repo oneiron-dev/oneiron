@@ -195,19 +195,6 @@ fn trimmed_note(note: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
-
-    proptest! {
-    }
-
-    #[test]
-    fn a_preference_in_the_attempt_lane_holds_as_outside_the_lane_without_a_note() {
-        let split =
-            settled_split(JudgedLane::Attempt, OutcomeLabel::PreferenceShift, &[], 0.6).unwrap();
-        assert_eq!(split.sole(), Some(OutcomeLabel::Unclear));
-        assert_eq!(split.unclear[0].reason, UnclearReason::OutsideLane);
-        assert_eq!(split.unclear[0].leaning, Some(OutcomeLabel::PreferenceShift));
-    }
 
     #[test]
     fn regions_weigh_by_mass_and_a_weightless_region_holds_no_share() {

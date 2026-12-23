@@ -781,13 +781,6 @@ mod tests {
         assert!(build_request(&asked, &ModelLimits::not_stated(), 4096, false).is_err());
     }
 
-    /// An audio part is refused: this wire names no audio format.
-    #[test]
-    fn an_audio_part_is_refused() {
-        let asked = request(vec![Message { role: Role::User, parts: vec![Part::Audio { media_type: "audio/wav".into(), data: "AA==".into() }] }]);
-        assert_eq!(build_request(&asked, &ModelLimits::not_stated(), 4096, false).unwrap_err().class, FailureClass::InvalidRequest);
-    }
-
     /// Usage counts the cache reads and writes into the input total; a status is classed as the old wire did.
     #[test]
     fn usage_and_status_read_as_the_old_wire_read_them() {

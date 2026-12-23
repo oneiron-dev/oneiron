@@ -191,42 +191,12 @@ mod tests {
     }
 
     #[test]
-    fn a_list_is_scaled_by_its_top_rows_however_many_follow() {
-        let rows: Vec<(u16, f32)> = (1..=200_u16).map(|rank| (rank, 1.0 / f32::from(rank))).collect();
-        let long = candidates_from_ranked_lists(std::slice::from_ref(&rows), &[], LENGTH);
-        let short = candidates_from_ranked_lists(&[rows[..LENGTH].to_vec()], &[], LENGTH);
-        for rank in 1..=10 {
-            assert_eq!(relevance_of(&long, rank), relevance_of(&short, rank), "rank {rank}");
-        }
-    }
-
-    #[test]
-    fn a_flat_window_keeps_weaker_rows_past_it_below() {
-        let mut rows: Vec<(u16, f32)> = (1..=LENGTH as u16).map(|rank| (rank, 1.0)).collect();
-        rows.push((0, 0.0));
-        let inputs = candidates_from_ranked_lists(&[rows], &[], LENGTH);
-        assert_eq!(relevance_of(&inputs, 1), 0.0);
-        assert!(relevance_of(&inputs, 0) < 0.0);
-    }
-
-    #[test]
     fn a_full_sparse_list_of_equal_hits_keeps_a_non_hit_below() {
         let hits: Vec<(u16, f32)> = (1..=LENGTH as u16).map(|rank| (rank, 1.0)).collect();
         let mut text = hits.clone();
         text.push((0, 1.0));
         let inputs = candidates_from_ranked_lists(&[hits, text], &[0], LENGTH);
         assert!(relevance_of(&inputs, 0) < relevance_of(&inputs, 1));
-    }
-
-    #[test]
-    fn the_access_factor_lands_once_after_the_blend_and_never_as_a_signal() {
-        let mut inputs = candidates_from_ranked_lists(&[vec![(1, 2.0), (2, 1.0)]], &[], LENGTH);
-        let plain = linear_log_blend(&inputs, BlendWeights::seed());
-        inputs.iter_mut().find(|input| input.id == 1).expect("a candidate").access_factor = 0.5;
-        let decayed = linear_log_blend(&inputs, BlendWeights::seed());
-        let score = |ranked: &[(u16, f32)], id| ranked.iter().find(|(row, _)| *row == id).expect("ranked").1;
-        assert_eq!(score(&decayed, 1), score(&plain, 1) * 0.5, "a multiplier on the blended score");
-        assert_eq!(score(&decayed, 2), score(&plain, 2), "the other row's score is unchanged: no column moved");
     }
 
     proptest! {

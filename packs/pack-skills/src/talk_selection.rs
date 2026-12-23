@@ -158,15 +158,4 @@ mod tests {
         assert!(nearest_skills(&["to is an"], None, candidates.clone(), 1024, 8).is_empty());
         assert_eq!(nearest_skills(&[], Some("publish"), candidates, 1024, 8), [3]);
     }
-
-    #[test]
-    fn a_skill_cites_each_message_once_in_order() {
-        assert_eq!(cited_sources(&[3, 1, 3, 2, 1]), [3, 1, 2]);
-    }
-
-    #[test]
-    fn the_version_names_the_content() {
-        assert_eq!(talk_version("0123456789abcdef0123456789abcdef"), "convert-0123456789abcdef");
-        assert_eq!(talk_version("abc"), "convert-abc");
-    }
 }

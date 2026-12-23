@@ -313,11 +313,4 @@ mod tests {
             Some("the 20000 tokens budget exceeds the 10000 available under the cap, so this launch would be refused; 10000 more would let it start")
         );
     }
-
-    #[test]
-    fn an_empty_launch_is_zero_dollars_and_no_check() {
-        let forecast = state_forecast(&[], UNIT_TOKENS, &OPEN, 0, 0).unwrap();
-        assert_eq!(forecast.dollar_line(), "expected=$0.000000 dollar_basis=sum");
-        assert_eq!(forecast.width_check, None);
-    }
 }

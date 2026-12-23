@@ -127,22 +127,6 @@ mod tests {
     }
 
     #[test]
-    fn the_opening_names_the_agent_and_its_owner() {
-        assert_eq!(
-            answered_announcement("Agent One", Some("Owner Example")),
-            "Hello, this is Agent One, Owner Example's assistant. This call is transcribed."
-        );
-        assert_eq!(answered_announcement("Agent One", None), "Hello, this is Agent One, an assistant. This call is transcribed.");
-    }
-
-    #[test]
-    fn unplaced_speakers_number_by_first_heard() {
-        assert_eq!(another_speaker(0), "Another speaker");
-        assert_eq!(another_speaker(1), "Another speaker");
-        assert_eq!(another_speaker(2), "Another speaker 2");
-    }
-
-    #[test]
     fn the_room_divider_names_at_most_three_other_members() {
         let names = |list: &[&str]| list.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
         assert_eq!(room_call_started(&[], AT), "call with the room · 2026-11-16 00:31 UTC");

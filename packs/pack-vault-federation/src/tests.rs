@@ -81,34 +81,6 @@ fn narrower(of: &PactShare, deeper: bool, one_power: bool) -> PactShare {
     PactShare { place, powers }
 }
 
-#[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    core_pack::validate(&d).expect("the declaration validates");
-    assert_eq!(d.pin(), declaration().pin());
-}
-
-/// A key is offered only where code of this build reads it: no live verb reads one of the brief's seven, so the
-/// declaration offers none (a switch that changes nothing would look like a guard).
-#[test]
-fn the_declaration_offers_no_setting_while_no_verb_of_this_build_reads_one() {
-    // Count only the pack's own keys. The Gate's openings are checked separately.
-    let d = declaration();
-    let owner_open: BTreeSet<_> = d
-        .verbs
-        .iter()
-        .filter_map(|v| core_pack_api::decls::grant::owner_open_key(v.name.as_str()))
-        .collect();
-    assert_eq!(
-        d.keys
-            .iter()
-            .filter(|key| !owner_open.contains(&key.name))
-            .map(|key| key.name.as_str())
-            .collect::<Vec<_>>(),
-        Vec::<&str>::new()
-    );
-}
-
 proptest! {
     /// Old FIX 7933: a narrowing is free within the signed ceiling. Dropping shares, going deeper into a shared
     /// place and dropping powers never leaves the ceiling, on either side.

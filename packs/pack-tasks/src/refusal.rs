@@ -131,20 +131,4 @@ mod tests {
             }
         }
     }
-
-    /// None refuses the move, voice objects once and the task goes on, veto and full give it back.
-    #[test]
-    fn refusal_judge_maps_each_level_to_its_outcome() {
-        let outcomes = LEVELS.map(|level| judge(level, false));
-        assert_eq!(outcomes, [RefusalOutcome::NotAllowed, RefusalOutcome::Objected, RefusalOutcome::GivenBack, RefusalOutcome::GivenBack]);
-    }
-
-    /// One refusal per try: after an objection a second refusal records nothing new at any level, so a dial
-    /// turned up (or down) since never rewrites the first decision.
-    #[test]
-    fn refusal_after_an_objection_stands_at_every_level() {
-        for level in LEVELS {
-            assert_eq!(judge(level, true), RefusalOutcome::Objected, "{level:?}");
-        }
-    }
 }

@@ -460,8 +460,6 @@ fn compare(wire: Wire, n: u64, width: usize, amount: Option<u64>) {
     );
 }
 
-proptest::proptest! {}
-
 #[test]
 fn zero_is_a_report_and_fractions_are_not_rounded() {
     for wire in WIRES {

@@ -2,7 +2,7 @@
 //! the wire's body itself then sends, byte for byte; nothing of a withheld part is in one; and a plan the body
 //! would not serve names none.
 
-use core_pack_api::base::register::Name;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::leave::{Input, Plan, Selection};
 use core_pack_api::rows::scope::{Moment, Place};
@@ -472,5 +472,27 @@ fn chat_drops_empty_wrapper_and_keeps_selected_text() {
         (Wire::Embed, embed, &result_alone, &[1]),
     ] {
         assert_eq!(joined(wire, &base, runs, withheld), None, "{runs:?}");
+    }
+}
+
+/// A send the Gate refused left nothing, and another offer may take the call; of one whose end nobody can tell, none may.
+#[test]
+fn a_refused_send_says_whether_anything_may_have_left() {
+    let body = body(Wire::Chat);
+    let request = SlotRequest {
+        messages: vec![text("a question")],
+        ..chat()
+    };
+    for (word, class) in [
+        ("gate.no_room", FailureClass::NotSent),
+        ("gate.send_not_confirmed", FailureClass::CutAfterSend),
+    ] {
+        let refusal = PortAnswer::Refused(Refusal::new(Name::new(word), "refused"));
+        let alone = BodyAlone::new(&body, cx(100), Rows::default(), [refusal]);
+        let answer = alone.call(&Wire::Chat.serve(), encode(&request)).unwrap();
+        let SlotAnswer::Failed(failure) = decode(&answer.output) else {
+            panic!("{word}")
+        };
+        assert_eq!((failure.class, failure.detail.as_str()), (class, word));
     }
 }

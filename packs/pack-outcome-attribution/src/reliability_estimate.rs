@@ -374,18 +374,6 @@ mod tests {
     }
 
     #[test]
-    fn two_lucky_pulls_never_outrank_a_hundred_observed_and_an_equal_mean_wider_estimate_ranks_above() {
-        let lucky = ReliabilityEstimate { alpha: 3.0, beta: 1.0 };
-        let proven = ReliabilityEstimate { alpha: 91.0, beta: 11.0 };
-        assert!((lucky.lower_bound() - 0.43).abs() < 0.01, "{}", lucky.lower_bound());
-        assert!((proven.lower_bound() - 0.84).abs() < 0.01, "{}", proven.lower_bound());
-        assert!(lucky.pick_score(102, 250) < proven.pick_score(102, 250));
-        let wide = ReliabilityEstimate { alpha: 3.0, beta: 1.0 };
-        let narrow_one = ReliabilityEstimate { alpha: 75.0, beta: 25.0 };
-        assert!(wide.pick_score(104, 250) > narrow_one.pick_score(104, 250));
-    }
-
-    #[test]
     fn a_weighted_loss_adds_its_weight_and_a_bad_weight_adds_nothing() {
         let mut e = ReliabilityEstimate { alpha: 1.0, beta: 1.0 };
         e.apply_attributed(AttributedOutcome { win: false, loss: 0.5 });

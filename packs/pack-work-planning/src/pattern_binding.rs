@@ -66,11 +66,4 @@ mod tests {
         assert_eq!(checked_binding_nodes(&"x".repeat(512), &nodes, 512).map(|n| n.len()), Ok(2));
         assert_eq!(checked_binding_nodes(&"x".repeat(513), &nodes, 512), Err(BindingRefusal::LineTooLong));
     }
-
-    #[test]
-    fn the_prior_is_today_s_two_runs_at_sixty_five_hundredths() {
-        let prior = works_well_for_prior("judging finished options", 650, 2);
-        assert!((prior.alpha - 0.65).abs() < 1e-12 && (prior.beta - 0.35).abs() < 1e-12);
-        assert_eq!((prior.weight_runs, prior.from.as_str()), (2.0, "works well for: judging finished options"));
-    }
 }

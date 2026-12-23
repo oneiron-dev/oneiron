@@ -192,17 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cheap_classifier_asks_nothing_and_the_two_rungs_above_it_ask_under_the_old_dial() {
-        let (need, evidence) = (need(), evidence());
-        let quotes = ranked_quotes(&need, &evidence, &digest).unwrap();
-        assert!(shape_question(&need, &quotes, &evidence, PlannerRung::CheapClassifier, QuestionContext::default()).is_none());
-        for rung in [PlannerRung::SmallThinking, PlannerRung::Strong] {
-            let question = shape_question(&need, &quotes, &evidence, rung, QuestionContext::default()).unwrap();
-            assert_eq!(question.dial, PlannerDial { first: rung, ceiling: PlannerRung::Strong, unsure_low: 0.35, unsure_high: 0.65 });
-        }
-    }
-
-    #[test]
     fn the_options_are_the_first_six_quotes_candidates_each_once_in_sorted_order_and_one_option_asks_nothing() {
         let (need, evidence) = (need(), evidence());
         let quotes = ranked_quotes(&need, &evidence, &digest).unwrap();

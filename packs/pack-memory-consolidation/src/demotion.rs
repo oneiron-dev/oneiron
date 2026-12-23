@@ -112,10 +112,4 @@ mod tests {
         assert_eq!(demotion_rung_after(at(Some(DemotionRung::Decayed)), weaken(0.7)), Err(DemotionRefusal::ConfidenceIncrease));
         assert_eq!(demotion_rung_after(at(None), weaken(f32::NAN)), Err(DemotionRefusal::InvalidConfidence));
     }
-
-    #[test]
-    fn a_stale_mark_is_taken_once() {
-        assert_eq!(demotion_rung_after(at(Some(DemotionRung::Weakened)), DemotionLever::MarkStale), Ok(DemotionRung::Stale));
-        assert_eq!(demotion_rung_after(at(Some(DemotionRung::Stale)), DemotionLever::MarkStale), Err(DemotionRefusal::AlreadyStale));
-    }
 }

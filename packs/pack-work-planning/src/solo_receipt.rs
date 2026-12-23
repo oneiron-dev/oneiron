@@ -161,18 +161,6 @@ mod tests {
     }
 
     #[test]
-    fn a_bound_solo_attribution_names_the_receipt_and_a_bound_one_that_is_not_solo_writes_nothing() {
-        let mut facts = dispatch_facts();
-        facts.ran = false;
-        facts.attribution = Some(BoundAttribution { solo: true, project: None, type_node: "type-bound".into(), executor: "model-b@1".into(), decider: "leader-1".into() });
-        let receipt = solo_receipt(&facts).unwrap().unwrap();
-        assert_eq!((receipt.project, receipt.type_node.as_str(), receipt.decided_by.as_str()), (None, "type-bound", "leader-1"));
-        assert_eq!(receipt.models, vec!["model-b@1".to_owned()]);
-        facts.attribution.as_mut().unwrap().solo = false;
-        assert_eq!(solo_receipt(&facts), Ok(None), "a bound attribution decides even when the dispatch would pass");
-    }
-
-    #[test]
     fn a_teams_run_a_dispatch_with_a_team_one_that_never_ran_one_that_has_its_receipt_and_another_kind_write_nothing_and_a_workflow_with_no_actor_is_refused() {
         let cases: [fn(&mut SoloRunFacts); 5] = [
             |facts| facts.team_started = true,

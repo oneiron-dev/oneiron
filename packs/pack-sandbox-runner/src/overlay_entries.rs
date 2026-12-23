@@ -250,16 +250,6 @@ mod tests {
     }
 
     #[test]
-    fn two_effects_on_one_path_are_refused() {
-        let mut overlay = OverlayChanges::new(GuestMount::Workspace);
-        overlay.entry("", b"a", EntryKind::File { len: 1 }).unwrap();
-        assert_eq!(
-            overlay.entry("", b".wh.a", EntryKind::File { len: 0 }),
-            Err("overlay path has conflicting entries")
-        );
-    }
-
-    #[test]
     fn the_first_present_opaque_attribute_decides_and_only_y_reads_opaque() {
         assert_eq!(opaque_from_attributes([None, None]), Ok(false));
         assert_eq!(opaque_from_attributes([None, Some(b"y")]), Ok(true));

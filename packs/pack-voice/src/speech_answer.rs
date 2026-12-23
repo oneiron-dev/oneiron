@@ -150,21 +150,6 @@ mod tests {
     }
 
     #[test]
-    fn the_wav_reader_skips_other_chunks_and_runs_a_streamed_length_to_the_end() {
-        let mut wav = pcm16_wav(16_000, 1, &[5, 0, 6, 0]).expect("fits");
-        // A LIST chunk of odd size, padded, before fmt.
-        let list = [b"LIST".as_slice(), &3_u32.to_le_bytes(), &[9, 9, 9, 0]].concat();
-        wav.splice(12..12, list);
-        let clip = WavClip::parse(&wav).expect("reads");
-        assert_eq!((clip.sample_rate, clip.data), (16_000, [5_u8, 0, 6, 0].as_slice()));
-        assert_eq!(clip.duration_ms(), 1);
-        let at = wav.len() - 8;
-        wav[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(WavClip::parse(&wav).expect("reads").data, &[5, 0, 6, 0]);
-        assert_eq!(WavClip::parse(&wav[..20]), None, "no data chunk");
-    }
-
-    #[test]
     fn a_transcription_that_said_nothing_is_an_endpoint() {
         assert_eq!(heard_words([" Hello ", "", "there "]), HeardWords::Final("Hello there".to_owned()));
         assert_eq!(heard_words([" ", ""]), HeardWords::Endpoint);

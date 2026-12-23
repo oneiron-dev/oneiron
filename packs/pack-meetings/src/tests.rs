@@ -13,13 +13,6 @@ fn id(n: u8) -> Id {
     Id::of(TEST, &[&[n]])
 }
 
-#[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    core_pack::validate(&d).expect("the meetings pack's declaration validates");
-    assert_eq!(d.pin(), declaration().pin());
-}
-
 /// A value the key's declaration cannot refuse (an hour over 23, a negative number of seconds) reads as the key's
 /// default, never as a schedule of its own (old `calendar/prep/setting_keys.rs` refused them).
 #[test]

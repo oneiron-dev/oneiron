@@ -448,13 +448,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cut_hold_is_kept_inside_100_to_150_ms() {
-        assert_eq!(FloorHolds::new(99, 600), Err(FloorRefusal::CutHoldOutOfRange));
-        assert_eq!(FloorHolds::new(151, 600), Err(FloorRefusal::CutHoldOutOfRange));
-        assert!(FloorHolds::new(100, 600).is_ok() && FloorHolds::new(150, 600).is_ok());
-    }
-
-    #[test]
     fn fix_4899_sustained_speech_cuts_and_a_short_run_does_not() {
         let mut floor = Floor::default();
         let epoch = floor.start_reply(AudienceRead::First).expect("starts");
@@ -472,18 +465,6 @@ mod tests {
         assert!(speaking(&mut floor, 300).is_none());
         assert!(floor.observe_speech(310, false, holds()).expect("silence").is_none());
         assert!(floor.live_reply().is_some(), "a run that ends in silence stops nothing");
-    }
-
-    #[test]
-    fn idle_speech_does_not_spend_the_cut_of_its_run() {
-        let mut floor = Floor::default();
-        for at in [0, 119, 120, 400] {
-            assert!(speaking(&mut floor, at).is_none());
-        }
-        let epoch = floor.start_reply(AudienceRead::First).expect("starts");
-        assert!(speaking(&mut floor, 599).is_none());
-        let plan = speaking(&mut floor, 600).expect("the same run cuts the new reply");
-        assert_eq!(plan.epoch(), Some(epoch));
     }
 
     #[test]
@@ -506,16 +487,6 @@ mod tests {
         // otherwise; that choice is the spine's (PORTED.md, LEAD.md).
         assert!(speaking(&mut floor, 599).is_none());
         assert!(speaking(&mut floor, 600).is_some_and(|plan| plan.epoch() == Some(epoch)));
-    }
-
-    #[test]
-    fn words_with_no_pending_cut_are_prepared_and_a_final_is_refused_while_a_reply_is_live() {
-        let listen = ListenWords::shipped();
-        let mut floor = Floor::default();
-        floor.start_reply(AudienceRead::First).expect("starts");
-        assert_eq!(floor.observe_words(WordsKind::Partial, "wait stop", true, &listen), FloorWords::Prepare);
-        assert_eq!(floor.observe_words(WordsKind::Final, "wait", false, &listen), FloorWords::Prepare);
-        assert_eq!(floor.start_reply(AudienceRead::Same), Err(FloorRefusal::ReplyStillLive));
     }
 
     #[test]

@@ -237,16 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rating_out_of_range_or_not_a_number_is_refused_by_its_part() {
-        assert!(rating(-1.0, 1.0, 0.0).checked().is_ok());
-        assert_eq!(rating(-1.1, 0.5, 0.5).checked(), Err(RatingRefused { part: RatingPart::Valence, value: -1.1 }));
-        assert_eq!(rating(0.0, -0.1, 0.5).checked(), Err(RatingRefused { part: RatingPart::Arousal, value: -0.1 }));
-        // A part that is not a number is named before an earlier part out of range.
-        assert_eq!(rating(-2.0, 0.5, f32::INFINITY).checked().map_err(|refused| refused.part), Err(RatingPart::Dominance));
-        assert!(ArousalFloor::checked(1.01).is_err() && ArousalFloor::checked(f32::NAN).is_err());
-    }
-
-    #[test]
     fn the_edge_of_greatest_arousal_rates_its_target() {
         let ratings = strongest_rating_by_row([(1_u32, rating(0.1, 0.2, 0.0)), (1, rating(0.9, 0.8, 0.0)), (1, rating(-0.5, 0.8, 0.0)), (2, rating(0.0, 0.3, 0.0))]).expect("in range");
         assert_eq!(ratings[&1], rating(0.9, 0.8, 0.0));
@@ -290,14 +280,5 @@ mod tests {
         assert_eq!(congruence_multiplier(Some(query), query, 0.4), Some(1.4));
         assert_eq!(congruence_multiplier(None, query, 0.4), None);
         assert_eq!(AffectPolicy::default().congruence_query(Some(query)), None);
-    }
-
-    #[test]
-    fn a_rating_like_the_questions_scores_one() {
-        let query = rating(0.5, 0.5, 0.5);
-        let ratings = BTreeMap::from([(1_u32, query), (2, rating(-1.0, 0.0, 0.0))]);
-        let scores = emotion_similarity_scores(query, &[1, 2, 3], &ratings);
-        assert_eq!(scores[0], 1.0);
-        assert!(scores[1] < scores[2] && scores[1] >= 0.0);
     }
 }

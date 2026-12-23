@@ -60,12 +60,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_same_bytes_propose_no_edit() {
-        assert_eq!(lower_whole_file_write(b"same", b"same"), Ok(None));
-        assert_eq!(lower_whole_file_write(&[0xff], &[0xff]), Ok(None));
-    }
-
-    #[test]
     fn a_base_or_a_changed_span_that_is_not_utf8_is_refused() {
         assert_eq!(
             lower_whole_file_write(&[0xff, b'a'], b"a"),

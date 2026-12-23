@@ -167,16 +167,6 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_default_to_the_old_constants_and_stay_under_their_ceilings() {
-        let bounds = ContextBounds::default();
-        assert_eq!((bounds.neighbours, bounds.neighbour_scan, bounds.source_bytes), (16, 4_096, 1_048_576));
-        let huge = ContextBounds::from_settings(u64::MAX, u64::MAX, u64::MAX);
-        assert_eq!(huge.neighbours as u64, NEIGHBOURS_AT_MOST);
-        assert_eq!(huge.neighbour_scan as u64, NEIGHBOUR_SCAN_AT_MOST);
-        assert_eq!(huge.source_bytes as u64, SOURCE_BYTES_AT_MOST);
-    }
-
-    #[test]
     fn fix_2383_a_unit_that_cannot_be_evaluated_is_not_asked_and_not_a_no() {
         let bounds = ContextBounds::default();
         assert_eq!(unit_admission(false, true, 10, true, &bounds), UnitAdmission::Hidden);

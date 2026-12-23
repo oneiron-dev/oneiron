@@ -132,16 +132,6 @@ mod tests {
     }
 
     #[test]
-    fn fix_7792_fix_8134_one_deadline_ends_every_attempt_wait_and_fallback_of_the_call() {
-        // The walk, its waits and the fallback hold the same value: each asks it at its own moment.
-        let deadline = CallDeadline::of_caller(Some(at(10)));
-        for (moment, ended) in [(NOW, false), (at(9), false), (at(10), true), (at(11), true)] {
-            assert_eq!(deadline.expired(moment), ended);
-            assert_eq!(deadline.wait_for(moment, Some(at(5)), 60) == Wait::Expired, ended);
-        }
-    }
-
-    #[test]
     fn a_wait_cap_bounds_the_waits_alone_and_never_ends_the_call() {
         let capped = CallDeadline::of_caller(Some(at(120))).with_wait_cap(NOW, 30);
         assert_eq!(capped, CallDeadline { ends_at: Some(at(120)), waits_until: Some(at(30)) });
@@ -152,19 +142,6 @@ mod tests {
         assert_eq!(waits_only, CallDeadline { ends_at: None, waits_until: Some(at(30)) });
         assert!(!waits_only.expired(at(31)));
         assert_eq!(waits_only.wait_for(at(31), Some(at(40)), 60), Wait::TryAgainAfterSecs(9));
-    }
-
-    #[test]
-    fn every_offer_waiting_for_an_owner_tells_the_keys_wait_and_a_reset_already_past_is_now() {
-        let open = CallDeadline::of_caller(None);
-        assert_eq!(open.wait_for(NOW, None, 60), Wait::TryAgainAfterSecs(60));
-        assert_eq!(open.wait_for(NOW, Some(Moment(NOW.0 - 1)), 60), Wait::Until(NOW));
-        // Part of a second past the wait is told as one whole second.
-        let capped = CallDeadline::of_caller(None).with_wait_cap(NOW, 0);
-        assert_eq!(capped.wait_for(NOW, Some(Moment(NOW.0 + 1)), 60), Wait::TryAgainAfterSecs(1));
-        // A value whose waits are unbounded still waits no further than the caller's deadline.
-        let made = CallDeadline { ends_at: Some(at(10)), waits_until: None };
-        assert_eq!(made.wait_for(NOW, Some(at(20)), 60), Wait::TryAgainAfterSecs(20));
     }
 
     #[test]

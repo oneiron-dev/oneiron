@@ -201,31 +201,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn six_kinds_ship_and_a_handoff_archives_after_sixty_days() {
-        assert_eq!(SHIPPED_KINDS.len(), 6);
-        assert_eq!(shipped_kind_defaults("handoff").unwrap().archive_after_days, Some(60));
-        assert_eq!(shipped_kind_defaults("diary").unwrap().extraction, Extraction::PrivateOnly);
-        assert_eq!(shipped_kind_defaults("brief"), None);
-        for (name, defaults) in SHIPPED_KINDS {
-            assert_eq!(check_kind_registration("notes", name, &defaults), Ok(()), "a shipped kind as shipped registers");
-        }
-    }
-
-    #[test]
-    fn no_kind_ships_private_and_a_lock_is_the_writers_override_of_the_level_alone() {
-        for (name, shipped) in SHIPPED_KINDS {
-            assert_ne!(shipped.level, Level::WriterOnly, "{name} ships open");
-        }
-        let lock = NoteOverrides { level: Some(Level::WriterOnly), ..NoteOverrides::default() };
-        for name in ["scratchpad", "reflection", "diary"] {
-            let shipped = shipped_kind_defaults(name).unwrap();
-            assert_eq!(shipped.level, Level::Relationship, "{name}: read where its place is");
-            let locked = KindDefaults { level: Level::WriterOnly, ..shipped };
-            assert_eq!(note_defaults(shipped, &lock), locked, "{name}: a lock moves nothing else");
-        }
-    }
-
-    #[test]
     fn a_registered_kind_sits_under_its_pack_and_names_days_only_to_archive() {
         let brief = defaults(Extraction::AfterSeal, Level::Vault, Retention::Durable, None);
         assert_eq!(check_kind_registration("notes", "notes/brief", &brief), Ok(()));

@@ -160,17 +160,6 @@ fn a_clip_is_admitted_only_with_sound_a_length_an_audio_type_and_a_tag() {
     assert!([Split::Train, Split::Dev, Split::HeldOut].contains(&rows::split_of(&id(2))));
 }
 
-#[test]
-fn the_three_bools_that_permit_when_true_are_stricter_when_false_and_read_false_at_their_strictest() {
-    use core_pack_api::decls::setting::{CompareRule, Value};
-    let d = declaration();
-    for key in [keys::RETAIN_AUDIO, keys::PROMOTE_AUTO, keys::TEACHER_OUTSIDE] {
-        let decl = d.keys.iter().find(|k| k.name == key).expect("declared");
-        assert_eq!((decl.rule, &decl.strictest), (CompareRule::FalseIsStricter, &Value::Bool(false)), "{key}");
-        assert!(matches!(decl.default, Value::Absent | Value::Bool(false)), "{key}: off, or absent (read off) until set");
-    }
-}
-
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

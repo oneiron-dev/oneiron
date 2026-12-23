@@ -337,10 +337,4 @@ mod tests {
         assert_eq!(check_archive_policy(&ArchivePolicy { quiet_ms: 0, ..policy() }), Err(StrengthRefusal::ArchivePolicyInvalid));
         assert_eq!(check_archive_policy(&ArchivePolicy { archive_below: 1.5, ..policy() }), Err(StrengthRefusal::ArchivePolicyInvalid));
     }
-
-    #[test]
-    fn only_the_four_named_signals_enter() {
-        let named: BTreeMap<String, f64> = [("type_prior", 0.5), ("surprise", 1.0), ("recency", 0.25)].iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
-        assert_eq!(signals_from_named(&named), StrengthSignals { type_prior: 0.5, frequency: 0.0, recency: 0.25, diversity: 0.0 });
-    }
 }

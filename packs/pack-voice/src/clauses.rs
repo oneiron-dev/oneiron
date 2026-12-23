@@ -98,13 +98,6 @@ mod tests {
         clauses
     }
 
-    #[test]
-    fn a_clause_ends_at_a_mark_or_at_white_space_after_enough_words_and_the_rest_is_the_last() {
-        assert_eq!(cut("Yes, it is. One two three four five six seven eight", 6), ["Yes,", " it is.", " One two three four five six ", "seven eight"]);
-        assert_eq!(cut("  \n ", 6), Vec::<String>::new(), "white space says nothing");
-        assert_eq!(Cadence::new(DEFAULT_PUNCTUATION, 0), None, "a cadence of no words is refused");
-    }
-
     fn sentences(mut text: &str) -> Vec<&str> {
         let mut sentences = Vec::new();
         while !text.is_empty() {

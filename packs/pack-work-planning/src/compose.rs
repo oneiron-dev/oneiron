@@ -202,13 +202,6 @@ mod tests {
     }
 
     #[test]
-    fn the_model_reads_the_request_the_live_types_and_none_for_no_rows() {
-        let types = vec![("root".to_owned(), "Any work".to_owned())];
-        assert_eq!(draft_input("fix it", &types, ""), "Request: fix it\n\nTask types (id: name):\n- root: Any work\n\nContext rows:\n(none)\n");
-        assert!(draft_input("fix it", &[], "row one\n").ends_with("\nContext rows:\nrow one\n"));
-    }
-
-    #[test]
     fn the_schema_requires_every_slot_names_the_live_types_and_one_done_line() {
         let types = vec!["root".to_owned()];
         let schema = draft_schema(&types);

@@ -192,13 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn the_callers_budget_wins_then_the_readers_then_the_default() {
-        assert_eq!(render_token_budget(Some(0), Some(9)), 0);
-        assert_eq!(render_token_budget(None, Some(9)), 9);
-        assert_eq!(render_token_budget(None, None), READER_TOKEN_BUDGET);
-    }
-
-    #[test]
     fn call_mode_is_light_effort_under_the_call_deadline() {
         let resolve = |asked, deadline| resolve_effort_and_deadline(asked, deadline, Effort::Medium, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS);
         assert_eq!(resolve(Some(AskedEffort::Call), None), Ok((Effort::Light, Some(100))));

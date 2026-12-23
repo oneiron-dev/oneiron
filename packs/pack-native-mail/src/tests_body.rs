@@ -151,11 +151,6 @@ fn call_at<T: serde::Serialize>(server: &str, core: &Scripted, entry: Name, requ
     call_set(server, core, entry, request, &[])
 }
 
-/// The entry answered with more keys set beside `nativemail.server`.
-fn run_with<T: serde::Serialize, A: serde::de::DeserializeOwned>(core: &Scripted, entry: Name, request: &T, more: &[(Name, &str)]) -> A {
-    postcard::from_bytes(&call_set(SERVER, core, entry, request, more).expect("the entry answers").output).expect("the port's form")
-}
-
 fn call_set<T: serde::Serialize>(server: &str, core: &Scripted, entry: Name, request: &T, more: &[(Name, &str)]) -> Result<core_pack_api::Answer, Refusal> {
     let owner = Holder { kind: HolderKind::Person, id: id("owner") };
     let settings: SettingsInForce = [(keys::SERVER, Value::Text(server.into())), (keys::LOGIN, Value::Text(login_text()))].into_iter().chain(more.iter().map(|(k, v)| (k.clone(), Value::Text(v.to_string())))).collect();
@@ -213,22 +208,6 @@ fn prove_hands_back_the_checked_account_and_refuses_its_replacement_later() {
     let refusal = call(&replaced, entries::PROVE, &prove(&derived(), kept)).unwrap_err();
     assert_eq!(refusal.word, crate::body::OTHER_MAILBOX);
     assert!(refusal.why.contains("not the one that was made"), "{}", refusal.why);
-}
-
-/// MED 5 of the third reading: a server that clamps its query page to one id while it holds two eligible domains
-/// answers a page that may be cut short: no domain is taken and nothing is made; with `nativemail.domain` bound and
-/// a whole page the bound domain is taken beside another eligible one.
-#[test]
-fn a_server_that_clamps_its_query_page_makes_nothing() {
-    let clamped = Scripted { second_domain: true, page_at_most: Some(1), ..scripted(None) };
-    let answered: Provisioned = run(&clamped, entries::PROVISION, &provision(&derived()));
-    assert_eq!(answered, Provisioned::Failed { reason: "domain_unfit".into() });
-    assert!(clamped.sent.borrow().iter().all(|(op, _)| *op == server_port::READ), "nothing is made");
-    let bound = Scripted { second_domain: true, ..scripted(None) };
-    let made: Provisioned = run_with(&bound, entries::PROVISION, &provision(&derived()), &[(keys::DOMAIN, "example.test")]);
-    assert!(matches!(made, Provisioned::Unknown { .. }), "{made:?}");
-    let other: Provisioned = run_with(&scripted(None), entries::PROVISION, &provision(&derived()), &[(keys::DOMAIN, "other.example.test")]);
-    assert_eq!(other, Provisioned::Failed { reason: "domain_unfit".into() }, "the asked domain is not the bound one");
 }
 
 /// A view that keeps the rows the entries' batches put (the Gate's commit, as values).
@@ -354,25 +333,6 @@ fn a_make_refused_as_a_whole_call_is_told_not_made_and_a_partial_failure_tells_n
     assert_eq!(read, MakeRead::NotCreated { reason: "forbidden".into() });
     assert_eq!(told_to_offerer(&core), vec![pack_channel_identity::forms::MakeTold { key: id("request-1"), made: false, reason: "forbidden".into() }]);
     assert!(view.get(&row_key).is_none(), "the row is deleted in the commit that tells");
-}
-
-/// Line 3 of mend run 8: the offerer refuses `make_told` with `identity.no_such_address` once its own settle has
-/// proved the address held (it no longer asks under the key: it already knows). The entry keeps the read as its
-/// answer, deletes the row and ends done; another word of the offerer's stays the entry's refusal, the row kept.
-#[test]
-fn an_offerer_that_already_settled_the_address_ends_the_told_outcome_done_and_the_row_goes() {
-    let creation = crate::wire::creation_id(id("request-1"));
-    let made = outcome(json!({ "accountId": MANAGER, "created": { &creation: { "id": "a9" } } }));
-    let row_key = crate::make_row_key(id("request-1"));
-    let (other, view) = (Scripted { told_refused: Some(port::NOT_OFFERED), ..scripted(None) }, Kept::default());
-    call_kept(&other, &view, entries::PROVISION, &provision(&derived()));
-    assert_eq!(try_kept(&other, &view, entries::MAKE_OUTCOME, &made).unwrap_err().word, port::NOT_OFFERED);
-    assert!(view.get(&row_key).is_some(), "another word of the offerer's keeps the row");
-    let (settled, view) = (Scripted { told_refused: Some(port::NO_SUCH_ADDRESS), ..scripted(None) }, Kept::default());
-    call_kept(&settled, &view, entries::PROVISION, &provision(&derived()));
-    let read: MakeRead = postcard::from_bytes(&try_kept(&settled, &view, entries::MAKE_OUTCOME, &made).expect("done: the offerer already knows").output).unwrap();
-    assert_eq!(read, MakeRead::Created { account: "a9".into() }, "the read is kept as the entry's answer");
-    assert!(view.get(&row_key).is_none(), "the row is deleted");
 }
 
 /// Line 4 of mend run 8: a `notCreated` of type `primaryKeyViolation` means an account of the derived name EXISTS

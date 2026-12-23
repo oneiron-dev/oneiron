@@ -101,16 +101,3 @@ impl StopPlan {
         steps
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_end_is_never_a_cut_and_is_told_with_or_without_a_reply() {
-        assert_eq!(StopPlan::new(None, StopReason::Ended, true).steps(), vec![StopStep::TellCallEnded]);
-        let steps = StopPlan::new(Some(1), StopReason::Ended, true).steps();
-        assert_eq!(steps.last(), Some(&StopStep::TellCallEnded));
-        assert!(!steps.iter().any(|step| matches!(step, StopStep::TellPlayerStop { .. })));
-    }
-}

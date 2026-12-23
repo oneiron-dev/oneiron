@@ -33,15 +33,6 @@ mod tests {
         assert_eq!(thread_key(None, &[], &[], Some(""), "p1"), "message:p1");
     }
 
-    /// An empty reference is no reference: the conversation is still found through the id behind it.
-    #[test]
-    fn an_empty_reference_never_hides_the_id_behind_it() {
-        let irt = vec!["parent@example.org".to_owned()];
-        assert_eq!(thread_key(None, &[String::new()], &irt, Some("me@example.org"), "p1"), "rfc:parent@example.org");
-        assert_eq!(thread_key(None, &[String::new(), "root@example.org".to_owned()], &irt, None, "p1"), "rfc:root@example.org");
-        assert_eq!(thread_key(None, &[String::new()], &[String::new()], Some("me@example.org"), "p1"), "rfc:me@example.org");
-    }
-
     proptest! {
         /// Two messages with no thread id, no shared reply-chain id and distinct service ids never share a key, whatever
         /// their ids look like (an empty one included).

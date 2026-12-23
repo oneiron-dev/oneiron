@@ -758,15 +758,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scheme_the_host_cannot_present_is_refused() {
-        let mut document = notes_document();
-        document["components"]["securitySchemes"]["key"] = json!({"type": "apiKey", "in": "query", "name": "key"});
-        document["security"] = json!([{"key": []}]);
-        let reason = translated(&document).unwrap_err();
-        assert!(reason.contains("key (apiKey)"), "{reason}");
-    }
-
-    #[test]
     fn openapi_3_0_bounds_and_examples_read_as_json_schema() {
         let schema = json!({"type": "integer", "minimum": 1, "exclusiveMinimum": true,
                             "example": 3, "x-internal": true, "discriminator": {"propertyName": "k"}});

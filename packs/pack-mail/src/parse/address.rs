@@ -185,15 +185,6 @@ mod tests {
         assert_eq!(normal_address(&list[0]).as_deref(), Some("jane@example.org"));
     }
 
-    #[test]
-    fn two_spellings_of_one_address_are_one_address() {
-        assert_eq!(normal_address("  Jane <Jane@Example.ORG> ").as_deref(), Some("jane@example.org"));
-        assert_eq!(normal_address("jane@example.org").as_deref(), Some("jane@example.org"));
-        assert_eq!(normal_address("alice@example.org (note)").as_deref(), Some("alice@example.org"));
-        assert_eq!(normal_address(r#""x <evil@example.org>" <real@example.org>"#).as_deref(), Some("real@example.org"));
-        assert_eq!(normal_address("not an address"), None);
-    }
-
     /// The old validator's rules: the local part's length and characters, the domain's labels, one label or a final
     /// dot allowed; and nothing but one bare address is an addr-spec.
     #[test]

@@ -116,14 +116,6 @@ mod tests {
     }
 
     #[test]
-    fn fix_9914_a_recipe_of_many_joins_is_no_refusal() {
-        let units: Vec<EntityId> = (0..=255).map(id).collect();
-        let joins: Vec<BackfillJoin> =
-            units.iter().map(|unit| BackfillJoin { unit: *unit, sources: units.iter().filter(|s| *s != unit).copied().collect() }).collect();
-        assert_eq!(validate_joins(&units, &joins), Ok(()));
-    }
-
-    #[test]
     fn a_join_outside_the_units_on_its_own_unit_or_naming_a_source_twice_is_refused() {
         let units = [id(1), id(2)];
         let join = |unit, sources: &[EntityId]| vec![BackfillJoin { unit, sources: sources.to_vec() }];

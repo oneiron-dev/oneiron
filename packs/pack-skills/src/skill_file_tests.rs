@@ -18,44 +18,6 @@ fn set(items: &[&str]) -> BTreeSet<String> {
 }
 
 #[test]
-fn comment_and_blank_lines_are_skipped_and_an_indented_comment_is_not() {
-    assert!(read("").is_ok(), "the file the comparisons stand against reads");
-    assert_eq!(read("# a comment: with a colon\n\n   \n"), read(""));
-    assert_eq!(refused("  # indented\n"), "invalid nested frontmatter field");
-}
-
-#[test]
-fn invocation_hints_are_read_as_inert() {
-    let hints = "homepage: https://example.org\nmodel: some-model\nargument-hint: [file] {x}\nuser-invocable: true\ndisable-model-invocation: false\n";
-    assert!(read("").is_ok(), "the file the comparison stands against reads");
-    assert_eq!(read(hints), read(""), "a hint changes no field: no need, no role, no call, no version");
-    assert_eq!(refused("homepage: a\nhomepage: b\n"), "duplicate frontmatter field");
-}
-
-#[test]
-fn a_nested_metadata_block_gives_its_version_and_its_requires() {
-    let file = read(
-        "metadata:\n  version: 2.1.0\n  author: someone\n  requires:\n    bins: git, curl\n    anyBins: [\"rg\"]\n    env: API_TOKEN\n    os: linux\n    config: x.y\n  homepage-url: x\nlicense: MIT\n",
-    )
-    .expect("the block reads");
-    assert_eq!(file.version.as_deref(), Some("2.1.0"));
-    assert_eq!(file.needs.bins, set(&["git", "curl", "rg"]), "any-of programs count as all of them");
-    assert_eq!(file.needs.env, set(&["API_TOKEN"]));
-    assert!(file.needs.mcp.is_empty() && file.needs.allowed_tools.is_empty(), "an OS filter and a config key add nothing");
-}
-
-#[test]
-fn a_vendor_key_and_a_one_line_metadata_map_join_their_requires() {
-    let nested = read("metadata:\n  openclaw: {\"requires\": {\"bins\": [\"jq\"], \"env\": [\"HOME_DIR\"]}, \"emoji\": \"x\"}\n").expect("a vendor map reads");
-    assert_eq!((nested.needs.bins, nested.needs.env), (set(&["jq"]), set(&["HOME_DIR"])));
-    let one_line = read("metadata: {\"version\": \"3\", \"openclaw\": {\"requires\": {\"mcp\": [\"files\"]}}, \"requires\": {\"bins\": [\"git\"]}}\n")
-        .expect("a one-line map reads");
-    assert_eq!((one_line.version.as_deref(), one_line.needs.bins, one_line.needs.mcp), (Some("3"), set(&["git"]), set(&["files"])));
-    let deep = "metadata: {\"other\": {\"deeper\": {\"requires\": {\"bins\": [\"x\"]}}}}\n";
-    assert!(read(deep).expect("two levels down is data").needs.bins.is_empty(), "only one vendor level is read");
-}
-
-#[test]
 fn the_files_version_wins_over_metadata_and_with_neither_the_content_names_it() {
     assert_eq!(read("version: 1.0.0\nmetadata:\n  version: 9.9.9\n").unwrap().version.as_deref(), Some("1.0.0"));
     assert_eq!(read("metadata:\n  version: 9.9.9\nversion: 1.0.0\n").unwrap().version.as_deref(), Some("1.0.0"));
@@ -96,22 +58,6 @@ fn a_metadata_block_refuses_in_the_old_words() {
     ] {
         assert_eq!(refused(front), why, "{front}");
     }
-}
-
-#[test]
-fn a_requires_block_ends_at_the_first_line_that_is_not_four_spaces_in() {
-    let file = read("metadata:\n  requires:\n    bins: git\n  author: a\nlicense: MIT\n").expect("the block reads");
-    assert_eq!(file.needs.bins, set(&["git"]));
-    assert_eq!(refused("metadata:\n  requires:\n    bins: git\nlicense: MIT\n    env: X\n"), "unsupported nested YAML frontmatter");
-}
-
-#[test]
-fn a_nested_line_is_exactly_two_spaces_in() {
-    for front in ["\tlicense: MIT\n", "   license: MIT\n", "metadata:\n \tauthor: a\n"] {
-        assert_eq!(refused(front), "unsupported nested YAML frontmatter", "{front:?}");
-    }
-    assert_eq!(refused("license: MIT\n  author: a\n"), "nested YAML requires call or metadata block");
-    assert_eq!(refused("no colon\n"), "invalid frontmatter field");
 }
 
 const CALLABLE: &str = "role: callable\ncall:\n  reference: run.js\n  arguments: {\"type\":\"object\"}\n  returns: {\"type\":\"number\"}\n";

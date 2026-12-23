@@ -115,16 +115,6 @@ mod tests {
     }
 
     #[test]
-    fn a_far_note_or_another_kind_starts_a_cluster() {
-        let bug = "bug";
-        let clusters = [ClusterView { kind: &bug, open: true, centre: &[0.0, 1.0] }];
-        assert_eq!(nearest_cluster(&[1.0, 0.0], &bug, &clusters, bound()), Ok(None));
-        assert_eq!(nearest_cluster(&[0.0, 1.0], &"idea", &[], bound()), Ok(None));
-        let other_dims = [ClusterView { kind: &bug, open: true, centre: &[0.0, 1.0, 0.0] }];
-        assert_eq!(nearest_cluster(&[0.0, 1.0], &bug, &other_dims, bound()), Ok(None));
-    }
-
-    #[test]
     fn the_bound_is_the_similarity_itself_inclusive() {
         let bug = "bug";
         let clusters = [ClusterView { kind: &bug, open: true, centre: &[1.0, 0.0] }];

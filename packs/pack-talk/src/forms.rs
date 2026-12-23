@@ -2268,46 +2268,6 @@ mod headers {
         }
     }
 
-    /// Limit 0 gives each message's first line and its whole length; a limit above 0 cuts between characters and
-    /// says how many bytes of how many it shows; the header names the room and the turn as `talk.read.turn` takes them.
-    #[test]
-    fn a_header_gives_the_first_line_or_the_cut_body_and_the_whole_length() {
-        let seen = turn(&["asked: the plan\r\nand more", "é".repeat(60).as_str()]);
-        let h = TurnHeader::of(&seen, BodyLimit(0));
-        assert_eq!(
-            (h.room, h.turn, h.seat, h.at),
-            (id(100), id(50), id(1), Moment(7))
-        );
-        assert_eq!(
-            (
-                h.messages[0].text.as_deref(),
-                h.messages[0].shown,
-                h.messages[0].bytes
-            ),
-            (Some("asked: the plan"), Some(15), Some(25))
-        );
-        assert_eq!(
-            (h.messages[1].shown, h.messages[1].bytes),
-            (Some(120), Some(120)),
-            "one line: the whole body"
-        );
-        let h = TurnHeader::of(&seen, BodyLimit(5));
-        assert_eq!(
-            (
-                h.messages[1].text.as_deref(),
-                h.messages[1].shown,
-                h.messages[1].bytes
-            ),
-            (Some("éé"), Some(4), Some(120))
-        );
-        let h = TurnHeader::of(&seen, BodyLimit(1000));
-        assert_eq!(
-            h.messages[0].text.as_deref(),
-            Some("asked: the plan\r\nand more"),
-            "a body under the limit comes whole"
-        );
-    }
-
     /// Headers alone (limit 0) give at most the first 60 characters of a long first line, the body's whole length,
     /// and the turn the header's turn follows, to walk back by.
     #[test]

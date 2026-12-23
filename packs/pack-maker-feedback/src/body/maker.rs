@@ -165,7 +165,4 @@ mod tests {
             assert!(!address_taken(host, path), "{host}{path}");
         }
     }
-
-    proptest::proptest! {
-    }
 }

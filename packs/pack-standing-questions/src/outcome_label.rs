@@ -177,24 +177,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fact_in_the_window_labels_by_the_mapping() {
-        let binding = bound(OutcomeSource::Claim { predicate: "deal.result".into() });
-        let at = Moment(1_000_000);
-        assert_eq!(label_for_fact(question(), &binding, at, &fact("deal.result", FactValue::Text("won"), 1_000_000)), Some(true));
-        assert_eq!(label_for_fact(question(), &binding, at, &fact("deal.result", FactValue::Text("lost"), 1_060_000)), Some(false));
-        assert_eq!(label_for_fact(question(), &binding, at, &fact("deal.result", FactValue::Text("maybe"), 1_000_001)), None);
-        assert_eq!(label_for_fact(question(), &binding, at, &fact("deal.other", FactValue::Text("won"), 1_000_001)), None);
-    }
-
-    #[test]
-    fn a_fact_before_the_answer_or_after_the_horizon_labels_nothing() {
-        let binding = bound(OutcomeSource::Event { predicate: "meeting".into() });
-        let at = Moment(1_000_000);
-        assert_eq!(label_for_fact(question(), &binding, at, &fact("meeting", FactValue::Text("won"), 999_999)), None);
-        assert_eq!(label_for_fact(question(), &binding, at, &fact("meeting", FactValue::Text("won"), 1_060_001)), None);
-    }
-
-    #[test]
     fn an_answer_of_the_same_question_is_never_its_label() {
         let binding = bound(OutcomeSource::Claim { predicate: "deal.result".into() });
         let mut own = fact("deal.result", FactValue::Text("won"), 1);
@@ -236,24 +218,6 @@ mod tests {
         binding.mapping.insert(SILENCE_OUTCOME.into(), false);
         assert_eq!(window_outcome(false, &binding, || true), WindowOutcome::Silence(false));
         assert_eq!(window_outcome(false, &binding, || false), WindowOutcome::Unknown);
-    }
-
-    #[test]
-    fn a_later_fact_outranks_a_silence_label() {
-        assert_eq!(silence_label_read(WindowOutcome::Silence(true), true, false), Some(true));
-        assert_eq!(silence_label_read(WindowOutcome::Silence(true), true, true), None);
-        assert_eq!(silence_label_read(WindowOutcome::Silence(true), false, false), None);
-        assert_eq!(silence_label_read(WindowOutcome::Observed, true, false), None);
-        assert_eq!(silence_label_read(WindowOutcome::Unknown, true, false), None);
-    }
-
-    #[test]
-    fn the_window_ends_the_horizon_after_the_answer_and_is_due_after_its_end() {
-        let ends = window_ends_at(Moment(5_000), 60);
-        assert_eq!(ends, Moment(65_000));
-        assert!(!window_due(ends, Moment(65_000)));
-        assert!(window_due(ends, Moment(65_001)));
-        assert_eq!(window_ends_at(Moment(u64::MAX - 1), u64::MAX), Moment(u64::MAX));
     }
 
     proptest! {

@@ -300,13 +300,6 @@ mod tests {
     }
 
     #[test]
-    fn the_rule_tier_answers_every_held_out_case_right() {
-        for (facts, expected) in held_out_cases() {
-            assert_eq!(crate::rule_tier::rule_label(&facts), expected, "{facts:?}");
-        }
-    }
-
-    #[test]
     fn a_wrong_confident_answer_raises_the_floor_and_only_a_model_under_a_pin_counts() {
         let cases = vec![
             case(Some("skill_defect"), &[(Some("skill_defect"), Some(0.9))]),

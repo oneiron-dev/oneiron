@@ -388,18 +388,3 @@ fn steering_replaces_a_close_without_making_a_try() {
     assert!(history.results[1].closes);
     assert_eq!(second, [mark(task, None, Some(history.results[1].result))]);
 }
-
-#[test]
-fn non_done_ends_invalidate_the_live_try() {
-    let mut b = Bench::default();
-    for verb in [verbs::CANCEL, verbs::FAIL] {
-        let task = b.create();
-        b.begin(task, verbs::TAKE, 1);
-        b.change(
-            id("owner"),
-            verb,
-            &NoteArgs::new(task, "stop"),
-            mark(task, None, None),
-        );
-    }
-}

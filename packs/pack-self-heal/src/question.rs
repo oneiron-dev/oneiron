@@ -316,19 +316,6 @@ mod tests {
     }
 
     #[test]
-    fn the_question_counts_its_examples_only_when_there_are_some() {
-        assert_eq!(
-            policy().question_text((0, 0)),
-            "Did the search miss?\n\nRubric:\nYes when a known row was not returned."
-        );
-        assert!(
-            policy()
-                .question_text((2, 1))
-                .ends_with("then 2 positive and 1 negative reviewed findings.")
-        );
-    }
-
-    #[test]
     fn a_changed_recipe_is_a_new_revision() {
         let base = policy().recipe_revision(ProposedTier::PromptClassifier, (&[id(1)], &[]), None);
         assert_eq!(

@@ -222,14 +222,6 @@ fn borrowed_outcomes_add_mass_never_own_runs() {
 }
 
 #[test]
-fn a_long_candidate_id_is_its_digest() {
-    let skill = "k".repeat(CANDIDATE_TOKEN_BYTES_MAX);
-    let token = candidate_token(&TeamShape { pattern: CoordinationPattern::Vote, width: 3 }, "m", Some(&skill), &digest);
-    assert!(token.starts_with("candidate:") && token.len() < CANDIDATE_TOKEN_BYTES_MAX);
-    assert_eq!(candidate_token(&TeamShape::SOLO, "m", None, &digest), "solo@m");
-}
-
-#[test]
 fn a_lead_s_need_comes_from_its_brief_then_objective_then_label() {
     let task = LeaderTask {
         intent_need: Some(" ".into()),

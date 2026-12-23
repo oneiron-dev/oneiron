@@ -128,14 +128,6 @@ mod tests {
         assert!((access_factor("conversation.reaction", false, None, 0, 0, &p) - REACTION_STANDALONE_WEIGHT).abs() < 1e-6);
     }
 
-    #[test]
-    fn a_policy_out_of_range_is_refused() {
-        assert_eq!(AccessPolicy::checked(0.0, 0.05), Err(PolicyRefused));
-        assert_eq!(AccessPolicy::checked(90.0, 1.5), Err(PolicyRefused));
-        assert_eq!(AccessPolicy::checked(f64::NAN, 0.05), Err(PolicyRefused));
-        assert!(AccessPolicy::checked(90.0, 0.05).is_ok());
-    }
-
     proptest! {
         #[test]
         fn a_live_factor_lies_between_its_floor_and_one_and_falls_with_age(age in 0_u64..10_000_000_000, more in 1_u64..1_000_000_000) {

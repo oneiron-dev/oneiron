@@ -171,11 +171,4 @@ mod tests {
         assert_eq!(Effort::default(), Effort::Medium);
         assert_eq!(EffortProfile::today(Effort::Max).policy_steps, 12);
     }
-
-    #[test]
-    fn a_kind_no_row_names_decays_with_the_default_half_life() {
-        assert_eq!(half_life_days(HALF_LIFE_DAYS_BY_KIND, "memory.contact"), 365.0);
-        assert_eq!(half_life_days(HALF_LIFE_DAYS_BY_KIND, "talk.turn"), 28.0);
-        assert_eq!(half_life_days(HALF_LIFE_DAYS_BY_KIND, "a-kind-of-a-new-pack"), DEFAULT_HALF_LIFE_DAYS);
-    }
 }

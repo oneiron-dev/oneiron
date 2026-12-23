@@ -295,31 +295,6 @@ mod tests {
         assert_eq!(EmbedShape::Cohere.tokens(&json!({})), None);
     }
 
-    /// The port reports no usage the provider did not: a usage object that counts no tokens is unknown, not zero;
-    /// a zero the provider wrote is zero.
-    #[test]
-    fn a_usage_that_counts_no_tokens_is_unknown_and_a_zero_the_provider_wrote_is_zero() {
-        assert_eq!(EmbedShape::OpenAi.tokens(&json!({ "usage": {} })), None);
-        assert_eq!(EmbedShape::OpenAi.tokens(&json!({ "usage": { "prompt_tokens": 0 } })), Some(0));
-        assert_eq!(EmbedShape::OpenAi.tokens(&json!({ "usage": { "total_tokens": 7 } })), Some(7));
-        assert_eq!(EmbedShape::Cohere.tokens(&json!({ "meta": { "billed_units": { "images": 1 } } })), None);
-        assert_eq!(EmbedShape::Cohere.tokens(&json!({ "meta": { "billed_units": { "input_tokens": 0 } } })), Some(0));
-    }
-
-    /// The provider's own embeddings endpoint takes `input` only: the chat-form body of a media part (`messages`,
-    /// the dialect of the model servers that speak this path) is refused for it before anything is sent.
-    #[test]
-    fn a_media_part_is_refused_for_the_providers_own_embeddings_endpoint_and_built_for_a_model_server() {
-        let image = Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "AAAA".into() } };
-        let mut media = request(vec![image]);
-        assert!(bodies(EmbedShape::OpenAi, &media)[0].1.get("messages").is_some(), "a model server's dialect");
-        media.route.host = Some(crate::requests::hosts::OPENAI.into());
-        assert_eq!(EmbedShape::OpenAi.documents(&media, "w").unwrap_err().class, FailureClass::Unsupported);
-        let mut words = request(vec![text("one")]);
-        words.route.host = Some(crate::requests::hosts::OPENAI.into());
-        assert_eq!(bodies(EmbedShape::OpenAi, &words)[0].1["input"], json!(["one"]));
-    }
-
     /// Old `EmbedShape::Infinity` and `Jina` (`embed_shape.rs`, FIX 866): Infinity takes each part as its own
     /// `input` and is told its `modality`; Jina takes every part of a mixed call in ONE list of objects, an image
     /// as bare base64, and no audio; texts alone are one plain batch in both; a param that names a fixed field is

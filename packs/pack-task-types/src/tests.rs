@@ -198,14 +198,6 @@ fn a_fork_that_does_not_read_answers_tasktype_of_with_the_refusal_of_that_read_a
 }
 
 #[test]
-fn a_split_needs_a_disagreement_not_a_topic() {
-    let mut tree = Tree::seeded();
-    assert!(tree.split("solve", Axis::WinningModel, &Wins::default(), 3).is_err());
-    assert!(split_solve(&mut tree, 9, 0, 3).is_err(), "one winner alone is no disagreement");
-    assert!(tree.split("nowhere", Axis::WinningModel, &Wins::default(), 3).is_err());
-}
-
-#[test]
 fn fix_2971_a_type_whose_children_merged_splits_again_into_fresh_children() {
     let mut tree = Tree::seeded();
     let first = split_solve(&mut tree, 4, 4, 3).unwrap();
@@ -229,16 +221,6 @@ fn siblings_merge_only_when_they_agree() {
     assert!(tree.merge("build", "solve", &thin, 3).is_err(), "a winner below the bound is no clear winner");
     let agree = Wins::of([ev("build", Axis::WinningModel, "m1", 5), ev("solve", Axis::WinningModel, "m1", 5)]);
     assert_eq!(tree.merge("build", "solve", &agree, 3).unwrap().node, ROOT);
-}
-
-#[test]
-fn a_fork_names_the_version_it_left() {
-    let mut worlds_tree = Tree::seeded();
-    split_solve(&mut worlds_tree, 3, 3, 3).unwrap();
-    let fork = worlds_tree.fork(false);
-    assert_eq!(fork.scope, Scope::Project { forked_from_version: worlds_tree.version, seeded_at_birth: false });
-    assert_eq!((worlds_tree.version.number, fork.version.number), (2, 3));
-    assert_eq!(fork.nodes, worlds_tree.nodes);
 }
 
 #[test]

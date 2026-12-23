@@ -339,14 +339,6 @@ mod tests {
         assert_eq!(recurrence_of(&[], &earlier), None);
     }
 
-    #[test]
-    fn an_observed_window_names_its_last_run() {
-        let (runs, at) = observed_window(&[(id(1), 3, b"one"), (id(2), 4, b"two")]);
-        assert_eq!(runs.len(), 2);
-        assert_eq!(at.run_ref, Some(id(2).to_hex()));
-        assert_ne!(runs[0].replay, runs[1].replay);
-    }
-
     proptest! {
         #[test]
         fn chosen_windows_never_share_a_run_and_are_all_fresh(

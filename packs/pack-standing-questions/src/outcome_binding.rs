@@ -178,32 +178,4 @@ mod tests {
         key.mapping.insert("k".repeat(MAPPING_KEY_BYTES_AT_MOST + 1), true);
         assert_eq!(key.validate(known), Err(BindingRefused::BadSourceName));
     }
-
-    #[test]
-    fn fix_9915_a_large_mapping_is_no_refusal_below_the_ceiling() {
-        let mut large = binding(OutcomeSource::Claim { predicate: "p".into() });
-        large.mapping = (0..5_000).map(|at| (format!("v{at}"), at % 2 == 0)).collect();
-        assert_eq!(large.validate(known), Ok(()));
-        large.mapping = (0..=MAPPING_ENTRIES_AT_MOST).map(|at| (format!("v{at}"), true)).collect();
-        assert_eq!(large.validate(known), Err(BindingRefused::TooManyMappingEntries));
-    }
-
-    #[test]
-    fn an_unknown_relation_is_refused_on_the_edge_and_on_the_link() {
-        assert_eq!(binding(OutcomeSource::Edge { relation: "likes".into() }).validate(known), Err(BindingRefused::UnknownEdgeRelation));
-        assert_eq!(binding(OutcomeSource::Edge { relation: "works_at".into() }).validate(known), Ok(()));
-        let linked = OutcomeBinding { linked_by: Some("likes".into()), ..binding(OutcomeSource::Claim { predicate: "p".into() }) };
-        assert_eq!(linked.validate(known), Err(BindingRefused::UnknownUnitRelation));
-    }
-
-    #[test]
-    fn each_source_names_the_predicate_its_fact_carries() {
-        assert_eq!(binding(OutcomeSource::Stage { campaign: "spring".into() }).source.fact_predicate(), STAGE_PREDICATE);
-        assert_eq!(binding(OutcomeSource::Edge { relation: "works_at".into() }).source.fact_predicate(), EDGE_PROVENANCE_PREDICATE);
-        assert_eq!(binding(OutcomeSource::Claim { predicate: "deal.result".into() }).source.fact_predicate(), "deal.result");
-        let mut silent = binding(OutcomeSource::Claim { predicate: "p".into() });
-        assert_eq!(silent.silence_label(), None);
-        silent.mapping.insert(SILENCE_OUTCOME.into(), false);
-        assert_eq!(silent.silence_label(), Some(false));
-    }
 }

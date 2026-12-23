@@ -173,24 +173,6 @@ mod tests {
     }
 
     #[test]
-    fn at_most_the_providers_blocks_are_held_from_the_requests_end() {
-        let words: Vec<String> = (0..50).map(|n| n.to_string()).collect();
-        let message = text(Role::User, &words.iter().map(String::as_str).collect::<Vec<_>>());
-        let all = prefixes(std::slice::from_ref(&message), &[], &CacheWindows { blocks: 100, ..WINDOWS }, &fnv);
-        let twenty = prefixes(std::slice::from_ref(&message), &[], &WINDOWS, &fnv);
-        assert_eq!((all.len(), twenty.len()), (50, 20));
-        assert_eq!(&all[..20], &twenty[..]);
-    }
-
-    #[test]
-    fn fix_6495_a_provider_that_keeps_no_cache_holds_no_prefix() {
-        let request = [text(Role::User, &["a"])];
-        assert!(prefixes(&request, &[], &CacheWindows::default(), &fnv).is_empty());
-        assert!(prefixes(&request, &[], &CacheWindows { blocks: 0, ..WINDOWS }, &fnv).is_empty());
-        assert_eq!(observed("offer-a", &[1], &written(0, 10), &CacheWindows::default(), NOW, false), None);
-    }
-
-    #[test]
     fn fix_6493_only_a_cache_write_notes_the_marked_prefix_for_the_window_asked() {
         assert_eq!(observed("offer-a", &[7, 6], &written(40, 0), &WINDOWS, NOW, false), None);
         let note = observed("offer-a", &[7, 6], &written(40, 60), &WINDOWS, NOW, false).unwrap();

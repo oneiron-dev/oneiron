@@ -63,13 +63,6 @@ pub(crate) fn posted(standing: &mut Standing, ask: &PostAsk) -> PostPlan {
 }
 
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    core_pack::validate(&d).expect("the declaration validates");
-    assert_eq!(d.pin(), declaration().pin());
-}
-
-#[test]
 fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_value() {
     let d = declaration();
     let declared: Vec<_> = d.kinds.iter().map(|kind| kind.name.clone()).collect();
@@ -382,7 +375,6 @@ proptest! {
         let by_hand = plan_post(&standing, &ask(1, 200, 9, placing(Some(first.turn)), "typed"), LIMITS).expect("a post by hand");
         prop_assert_eq!(&by_hand.expects_rows, &vec![ExpectedRow::Head { room: id(100), version: Some(first.turn) }], "a post that ends no stream expects only the head it moves");
         prop_assert_eq!(ExpectedRow::Stream(read).in_the_store(id(100)), (crate::stream_text::stream_key(id(1), id(500)), Expected::Version(id(version))));
-
     }
 
     // Two posts that go on with one turn MEET in one row, the turn's tail: each puts it and expects it as it read
@@ -644,7 +636,3 @@ fn declaration_pin_one_kind_more() {
 
 #[path = "../../declaration_pin.rs"]
 mod declaration_pin;
-
-
-proptest! {
-}

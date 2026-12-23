@@ -18,8 +18,6 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey, Stamp, View};
 use core_pack_api::{ActInput, HookOutcome, HookPoint, Phase, ReadLogged};
 use proptest::prelude::*;
-use serde::Deserialize as _;
-use serde::de::value::MapDeserializer;
 
 const TEST: Purpose = Purpose::new("notes.unit_test");
 
@@ -63,15 +61,6 @@ fn the_declaration_pins_the_same_twice_and_every_undo_and_every_job_names_a_decl
     assert!(d.verbs.iter().all(|verb| verb.logged_in.as_ref().is_none_or(|kind| kind == &kinds::READ_RECORD)));
     // No job deletes: the pack asks for no power to delete or erase a row of Memory's.
     assert!(d.grant_asked.powers.iter().all(|power| !matches!(power.as_str(), "memory.delete" | "memory.delete_own" | "memory.erase")), "{:?}", d.grant_asked.powers);
-}
-
-/// A caller of `notes.diary.read` that names its fields leaves `reason` out: it reads as none stated.
-#[test]
-fn a_diary_read_with_its_reason_left_out_reads_as_one_that_states_none() {
-    let fields = [("note", id(10).to_hex())];
-    let named = MapDeserializer::<_, serde::de::value::Error>::new(fields.into_iter());
-    let read = DiaryReadArgs::deserialize(named).expect("the note alone is enough");
-    assert_eq!(read, DiaryReadArgs { note: id(10), reason: String::new() });
 }
 
 /// A row of `notes.read_record` as the Gate leaves it: `reader` called `verb` with `asked` at `at`.

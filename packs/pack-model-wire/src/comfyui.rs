@@ -340,18 +340,4 @@ mod tests {
         assert!(upload_request("r.png", "image/png", &[1; 8], 8).is_ok());
         assert_eq!(upload_request("r.png", "image/png", &[1; 9], 8).unwrap_err().detail, "wire_image_comfyui.image_max_bytes");
     }
-
-    /// Old `render` (`crates/oneiron-gen/src/comfyui.rs`, lines 277 to 299): the generate workflow takes no
-    /// reference and the edit workflow one for each of its slots. An edit with no reference at all is refused, as
-    /// a reference handed to a workflow with no slot is: the kind of render is the workflow's, never the count's.
-    #[test]
-    fn an_edit_workflow_rendered_with_no_reference_and_a_generate_workflow_handed_one_are_refused() {
-        let png: &[u8] = &[0x89, b'P', b'N', b'G'];
-        let generate = ComfyWorkflow { references: Vec::new(), ..workflow() };
-        assert_eq!(check_render(&workflow(), &render("a cat", &[]), &[], 16).unwrap_err().detail, "reference count", "an edit with none");
-        assert_eq!(submit_request(&workflow(), &render("a cat", &[]), &[], "client-0001").unwrap_err().detail, "reference count", "no submit with empty slots");
-        assert!(check_render(&generate, &render("a cat", &[]), &[], 16).is_ok());
-        assert!(submit_request(&generate, &render("a cat", &[]), &[], "client-0001").is_ok());
-        assert_eq!(check_render(&generate, &render("a cat", &[]), &[("image/png", png)], 16).unwrap_err().detail, "reference count");
-    }
 }

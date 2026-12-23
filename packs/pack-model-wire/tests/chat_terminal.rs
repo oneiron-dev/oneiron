@@ -1,6 +1,5 @@
 use pack_model_wire::chat::{ChatStream, parse_response};
 use pack_model_wire::forms::{FailureClass, Finish, Role, StreamEvent, Terminal, Usage};
-use proptest::prelude::*;
 use serde_json::{Value, json};
 
 fn compare(whole: Value, chunks: impl IntoIterator<Item = Value>) -> Terminal {
@@ -27,8 +26,6 @@ fn compare(whole: Value, chunks: impl IntoIterator<Item = Value>) -> Terminal {
     assert!(stream.finish_eof().unwrap().is_empty());
     terminal
 }
-
-proptest! {}
 
 #[test]
 fn an_echo_on_the_trailer_supersedes_the_earlier_one_and_zero_is_reported() {

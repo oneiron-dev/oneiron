@@ -17,7 +17,7 @@ use core_pack_api::{
 };
 use core_vault::log::log_place;
 use pack_vault_federation::delivery_ledger::{
-    Delivery, guest_actor_id, guest_entity_body, project_delivery_origin,
+    Delivery, guest_actor_id, guest_entity_body, parse_guest_entity, project_delivery_origin,
 };
 use pack_vault_federation::forms::{
     GuestActorSeen, GuestOrigin, InviteAnswer, InviteRef, LinkAnswer, LinkArgs, OfferAnswer,
@@ -25,7 +25,6 @@ use pack_vault_federation::forms::{
 };
 use pack_vault_federation::{EFFECT_ROWS, FedBody, body, declaration, kinds, verbs};
 use proofs_host::{Build, Vault};
-use proptest::prelude::*;
 
 type Admitted = Delivery<Place, Id, Id>;
 const DELIVER: Name = Name::new("fed.fixture.deliver");
@@ -190,4 +189,44 @@ fn shipped_pin_and_the_three_original_read_fields_stay_intact() {
     assert!(shown.guests.is_empty());
 }
 
-proptest! {}
+/// Who made a delivery is kept as its facts say, one guest for each vault, epoch and record, and shown at its place.
+#[test]
+fn a_guest_is_the_facts_of_a_delivery_and_is_shown_at_its_place() {
+    let mut v = vault();
+    let [garden, orchard] =
+        ["garden", "orchard"].map(|name| v.start_project(name, log_place().world));
+    let east = delivery(id("east"), garden);
+    let later = Delivery {
+        epoch: 2,
+        ..east.clone()
+    };
+    let west = delivery(id("west"), garden);
+    let elsewhere = delivery(id("east"), orchard);
+    for d in [&east, &later, &west] {
+        deliver(&mut v, d);
+    }
+    v.reopen();
+    let mut here = [&east, &later, &west].map(expected).to_vec();
+    here.sort_by_key(|guest| (guest.origin, guest.actor_id));
+    assert_eq!(read(&mut v, garden).guests, here);
+    assert_eq!(read(&mut v, log_place()).guests, here);
+    assert!(read(&mut v, orchard).guests.is_empty());
+
+    // A body speaks for the guest of its own key alone, with every fact as it was delivered.
+    let guest = project_delivery_origin(&elsewhere, "Sam");
+    let body = guest_entity_body(&guest);
+    let seen = |id, body: &_| parse_guest_entity(id, orchard, body);
+    assert_eq!(seen(guest.actor_id, &body), Some(expected(&elsewhere)));
+    assert_eq!(seen(expected(&west).actor_id, &body), None);
+    for (fact, other) in [
+        ("grant_epoch", "2".to_string()),
+        ("record", id("another").to_hex()),
+        ("pact", "not hex".into()),
+    ] {
+        let changed = body.clone().with(fact, other);
+        assert_eq!(seen(guest.actor_id, &changed), None, "{fact}");
+    }
+    let mut renamed = body.clone();
+    renamed.label = "Robin".into();
+    assert_eq!(seen(guest.actor_id, &renamed), None);
+}

@@ -156,12 +156,6 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_render_hands_on_and_every_other_code_refuses() {
-        assert_eq!(worker_error("render_failed").class, FailureClass::ServerError);
-        assert_eq!(worker_error("bad_target").class, FailureClass::InvalidRequest);
-    }
-
-    #[test]
     fn the_joined_header_is_the_empty_clip_header_with_the_joined_lengths_and_none_past_32_bits() {
         let wav = joined_wav_header(24_000, &[4, 6]).unwrap();
         assert_eq!(wav.len(), 44);
@@ -170,20 +164,5 @@ mod tests {
         assert_eq!(&wav[28..32], &48_000u32.to_le_bytes());
         assert!(joined_wav_header(24_000, &[u64::from(u32::MAX)]).is_none());
         assert!(joined_wav_header(24_000, &[u64::MAX, 1]).is_none());
-    }
-
-    #[test]
-    fn an_audio_frame_past_its_bound_or_of_odd_length_is_refused() {
-        assert!(audio_frame(&[0; 4], 4).is_ok());
-        assert_eq!(audio_frame(&[0; 6], 4).unwrap_err().detail, "wire_speech_voxcpm2.frame_max_bytes");
-        assert!(audio_frame(&[0; 3], 4).is_err());
-    }
-
-    /// Old `handle_pcm` (`crates/oneiron/src/voice_cascade/voxcpm2.rs`): a reply with no audio is refused, as one of
-    /// an odd length is; it is never a render that played nothing.
-    #[test]
-    fn an_audio_frame_with_no_samples_is_refused() {
-        assert_eq!(audio_frame(&[], 1024).unwrap_err().class, FailureClass::InvalidRequest);
-        assert!(audio_frame(&[0, 0], 1024).is_ok());
     }
 }

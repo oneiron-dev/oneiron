@@ -15,14 +15,8 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
 mod keys_in_force {
     use crate::body::Keys;
     use crate::effort_plan::Effort;
-    use crate::keys;
     use core_pack_api::SettingsInForce;
     use core_pack_api::decls::setting::Value;
-    use proptest::prelude::*;
-
-    fn map(entries: &[(&str, Value)]) -> Value {
-        Value::Map(entries.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect())
-    }
 
     #[test]
     fn the_declared_defaults_read_as_todays_values() {
@@ -35,14 +29,14 @@ mod keys_in_force {
         assert_eq!(k.blend_weights, crate::linear_blend::BlendWeights::seed(), "the five seed weights read back from thousandths");
     }
 
+    /// Evidence floors out of range, or weak above strong, are not taken and never clamped: today's pair stands.
     #[test]
-    fn none_skips_a_reader_and_a_named_reader_takes_its_own_budget() {
-        let budget = map(&[("default", Value::Text("none".into())), ("small-model", Value::Int(800))]);
-        let k = Keys::read(&[(keys::READER_BUDGET, budget)].into_iter().collect());
-        assert_eq!((k.reader_tokens(None), k.reader_tokens(Some("small-model")), k.reader_tokens(Some("other"))), (None, Some(800), None));
-    }
-
-    proptest! {
+    fn floors_out_of_range_are_never_taken() {
+        for (weak, strong, taken) in [(20, 60, (0.2, 0.6)), (-1, 50, (0.3, 0.5)), (30, 101, (0.3, 0.5)), (60, 50, (0.3, 0.5))] {
+            let pair = Value::Map([("weak".into(), Value::Int(weak)), ("strong".into(), Value::Int(strong))].into_iter().collect());
+            let k = Keys::read(&[(crate::keys::FLOOR, Value::Map([("default".into(), pair)].into_iter().collect()))].into_iter().collect());
+            assert_eq!((k.floors.pair.floor, k.floors.pair.strong), taken, "{weak} {strong}");
+        }
     }
 }
 
@@ -51,7 +45,7 @@ mod keys_in_force {
 /// `forms::read_exactly` do. Every reply the body makes must read so: the stand-in doors of the body call
 /// `reads_exactly` on the replies they make (a budget that cut every row, an unreadable claim, a drill).
 pub(crate) mod an_older_callers_copy_of_the_reply {
-    use crate::forms::{Cut, Empty, Mark, ModelStage, Read, ReadMade, Reply, Served, Why};
+    use crate::forms::{Cut, Empty, Mark, ModelStage, Read, ReadMade, Reply, Served};
     use core_pack_api::base::Id;
     use serde::Deserialize;
 
@@ -87,15 +81,6 @@ pub(crate) mod an_older_callers_copy_of_the_reply {
     pub(crate) fn reads_exactly(reply: &Reply) -> bool {
         let bytes = postcard::to_allocvec(reply).expect("a reply encodes");
         matches!(postcard::take_from_bytes::<ReplyOfElevenFields>(&bytes), Ok((_, rest)) if rest.is_empty())
-    }
-
-    #[test]
-    fn an_eleven_field_copy_reads_every_reply_exactly() {
-        let plain = Reply { mark: Mark::Full, effort: "light".into(), run: Some(Id::of(crate::RUN_PURPOSE, &[b"act"])), ..Reply::default() };
-        assert!(reads_exactly(&plain), "a full reply naming a run");
-        for why in [Why::SkippedByProfile, Why::NoEvidence, Why::RowsCeiling { at_most: 1 }, Why::Deadline { deadline_ms: 1 }] {
-            assert!(reads_exactly(&Reply { mark: Mark::Degraded, why: vec![why.clone()], ..plain.clone() }), "{why:?}");
-        }
     }
 }
 

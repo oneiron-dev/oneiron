@@ -7,7 +7,6 @@ use pack_model_routing::forms::{
     AttemptAsked, Bind, CallAsked, CallKind, ImageContent, LoginHandle, Message, ModelLimits, Part,
     ReasoningKind, Role, Route, SlotRequest, SlotRequestOnRoute, ToolSpec,
 };
-use proptest::prelude::*;
 use std::collections::BTreeMap;
 
 fn sample_id(label: &str) -> Id {
@@ -289,5 +288,3 @@ fn call_asked_and_attempt_asked_round_trip_byte_for_byte() {
         ends_when_held: false,
     });
 }
-
-proptest! {}

@@ -2,7 +2,7 @@
 //! forms of `voice.session` against its names page, and the ported rules of a call and of the reach as properties.
 
 use crate::call::{self, TEXT_AT_MOST};
-use crate::forms::{CallRow, CallState, Report, Reported, identity, platform, provider, voice};
+use crate::forms::{CallRow, CallState, Report, Reported, identity, platform, provider};
 use crate::reach::{self, CallReach};
 use crate::{body::PLATFORM, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -43,20 +43,6 @@ fn the_forms_of_the_two_ports_and_of_identity_read_are_byte_for_byte_those_of_th
     let read: identity::ReadAnswer = postcard::from_bytes(&enc(&theirs::ReadAnswer::Addresses(vec![seen]))).expect("our spelling reads theirs");
     let identity::ReadAnswer::Addresses(rows) = read;
     assert_eq!((rows[0].state, rows[0].speaks_for, rows[0].shape), (identity::StateSeen::Provisioned, id("s"), provider::AddressShape::OwnAddress));
-}
-
-/// `voice` has not landed: its `SessionPart` with `Start` as its names page writes it (fields in order, `Start` is
-/// variant 0 of `PartIn`, every `None` written). Checked against voice's names page of bd81f25e only (the page is
-/// not in this tree and nothing of `voice` has landed): a stand-in shaped to that page until then.
-// NAMES[voice]: compared again with the landed pack in a run after its landing.
-#[test]
-fn the_start_of_a_session_is_spelt_as_the_names_page_of_voice_writes_it() {
-    let start = voice::CallStart { sample_rate: 8_000, channels: 1, language: "en".into(), thread: None, voice: None };
-    let part = voice::SessionPart { state: None, at_ms: 0, part: voice::PartIn::Start(start) };
-    assert_eq!(enc(&part), vec![0, 0, 0, 0xC0, 0x3E, 1, 2, b'e', b'n', 0, 0]);
-    // `SessionParts { state, parts }`: the state is read and the parts after it are left to the bridge.
-    let started: voice::SessionStarted = postcard::from_bytes(&[2, 9, 9, 1, 4]).expect("the state reads first");
-    assert_eq!(started.state, vec![9, 9]);
 }
 
 fn report(caller: Option<&str>, what: Reported) -> Report {

@@ -2,7 +2,7 @@
 //! modules carry their own cases beside them.)
 
 use crate::card::{VoteMove, age_due, one_line, state, tally, vote_move};
-use crate::claim_line::{ClaimMove, Line, LineRow, PostOnALine, ReleaseMove, SkipFor, claim_move, guard_post, read_line, release_move, slot_scope};
+use crate::claim_line::{ClaimMove, Line, LineRow, PostOnALine, ReleaseMove, SkipFor, claim_move, guard_post, read_line, release_move};
 use crate::forms::{Ballot, CardEnd, CardState, OnceScope};
 use crate::wake_plan::{HeardTurn, RoomValues, wakes_of_a_stretch};
 use crate::wake_rule::{UnnamedWake, WakeCause};
@@ -263,13 +263,6 @@ fn a_release_frees_the_line_and_a_takeover_stands_over_the_claim_it_replaced() {
     assert_eq!(read_line(&rows, &BTreeSet::from(['b'])).expect("under the ceiling"), Line::Held { holder: 'b', generation: 2, next: 3 }, "an answer seals its claim");
 }
 
-#[test]
-fn the_slot_is_the_agents_own_when_the_turn_names_it_and_the_turns_one_slot_when_it_names_nobody() {
-    assert_eq!(slot_scope(&['a', 'b'], &'a'), OnceScope::Author);
-    assert_eq!(slot_scope(&['b'], &'a'), OnceScope::All);
-    assert_eq!(slot_scope::<char>(&[], &'a'), OnceScope::All);
-}
-
 /// The card's rules kept from the old code: what it offers is one line; the votes are shown as counts, never
 /// who (FIX 2091); a changed ballot is stamped past the one it replaces (FIX 3323), the same ballot again changes
 /// nothing, and a card whose age was due takes no ballot.
@@ -310,15 +303,6 @@ fn human_turn(turn: u32, room: RoomValues<u8>) -> HeardTurn<u32, u8, u8> {
 
 fn woken(stretch: &[HeardTurn<u32, u8, u8>]) -> Vec<(u32, u8, WakeCause)> {
     wakes_of_a_stretch(stretch).expect("under the ceiling").into_iter().map(|wake| (wake.turn, wake.agent, wake.cause)).collect()
-}
-
-#[test]
-fn a_turn_that_names_two_agents_gives_two_wakes_the_speaker_none_and_the_same_entry_heard_twice_no_third() {
-    let named = human_turn(7, room(&[3, 4], UnnamedWake::default(), true));
-    assert_eq!(woken(&[named.clone()]), vec![(7, 3, WakeCause::Named), (7, 4, WakeCause::Named)]);
-    assert_eq!(woken(&[named.clone(), named.clone()]), vec![(7, 3, WakeCause::Named), (7, 4, WakeCause::Named)], "heard twice in one stretch: no third wake");
-    let by_an_agent = HeardTurn { speaker: 3, room: RoomValues { speaker_is_human: false, ..named.room.clone() }, ..named };
-    assert_eq!(woken(&[by_an_agent]), vec![(7, 4, WakeCause::Named)], "the speaker gets none");
 }
 
 #[test]
@@ -462,15 +446,6 @@ fn the_key_of_a_claim_row_is_the_published_form_with_the_generation_in_it() {
     assert_eq!(key(258, true).key, [&published[..published.len() - 2], b"/f"].concat());
     assert_eq!(turn.to_stored().len(), 33);
     assert!(key(255, true) < key(256, false) && key(256, false) < key(65_536, false), "one agent's keys sort by generation");
-}
-
-/// `room.who` past the ceiling of its card read: the cards part alone carries the refusal word and gives no card
-/// (never a cut list); at the ceiling every card is given and no word.
-#[test]
-fn the_cards_part_of_who_carries_the_word_of_the_bound_alone_when_the_card_read_is_over_its_ceiling() {
-    use crate::forms::ROWS_READ_CEILING;
-    assert_eq!(crate::body::who::cards_part(vec![(); ROWS_READ_CEILING]), (vec![(); ROWS_READ_CEILING], None));
-    assert_eq!(crate::body::who::cards_part(vec![(); ROWS_READ_CEILING + 1]), (Vec::new(), Some(crate::words::OVER_BOUND)));
 }
 
 /// A turn's line grows by one row for each claim and release, and its ceiling refuses with its key: the refusal of

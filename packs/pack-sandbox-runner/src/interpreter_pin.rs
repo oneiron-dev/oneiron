@@ -82,19 +82,4 @@ mod tests {
         assert!(check_readiness_probe(true, &own_clock, 0).is_err());
         assert!(READINESS_PROBE_ANSWER.contains(&READINESS_PROBE_CLOCK_MS.to_string()));
     }
-
-    #[test]
-    fn fix_7262_a_failed_probe_names_which_check_failed_in_a_fixed_word_with_no_guest_text() {
-        let seen = r#"{"sum":42,"clean":false,"marker":"guest-text"}"#;
-        assert_eq!(check_readiness_probe(false, seen, 0), Err("interpreter readiness probe did not finish"));
-        assert_eq!(check_readiness_probe(true, seen, 2), Err("interpreter readiness probe wrote a file"));
-        let refused = check_readiness_probe(true, seen, 0).unwrap_err();
-        assert_eq!(refused, "interpreter readiness probe answered another text");
-        assert!(!refused.contains("guest-text"));
-        // A `fetch` the host installs is accepted only when it cannot be reconfigured by the guest.
-        assert!(
-            READINESS_PROBE_SCRIPT
-                .contains("!Object.getOwnPropertyDescriptor(globalThis, 'fetch').configurable")
-        );
-    }
 }

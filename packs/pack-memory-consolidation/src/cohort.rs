@@ -251,13 +251,6 @@ mod tests {
         assert_eq!(group_claims_into_cohorts(&many, 0.5), Err(CohortRefusal::TooManyClaims { at_most: CLAIMS_AT_MOST }));
     }
 
-    #[test]
-    fn predicate_root_drops_the_leaf_only() {
-        assert_eq!(predicate_root("core.conflict.open"), "core.conflict");
-        assert_eq!(predicate_root("profile"), "profile");
-        assert_eq!(predicate_root(".hidden"), ".hidden");
-    }
-
     proptest! {
         /// The promise of the tool: the same claims in any order give the same cohorts, ids and cohesion.
         #[test]

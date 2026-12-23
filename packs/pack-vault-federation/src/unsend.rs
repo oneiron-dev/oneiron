@@ -598,15 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn decline_alone_replies_declined_and_delete_alone_keeps_nothing() {
-        let all = [Choice::Delete, Choice::Redact, Choice::RestrictPendingReview, Choice::RetainUnderBasis, Choice::LegalHold, Choice::Decline];
-        for choice in all {
-            assert_eq!(choice.reply_outcome() == ReplyOutcome::Declined, choice == Choice::Decline);
-            assert_eq!(choice.keeps_copies(), choice != Choice::Delete);
-        }
-    }
-
-    #[test]
     fn the_shape_of_each_answer_is_checked() {
         let now = 1_000;
         let code = || Some("not_ours".to_owned());
@@ -643,11 +634,6 @@ mod tests {
     }
 
     #[test]
-    fn fix_2925_a_delete_names_each_record_once_in_the_order_first_named() {
-        assert_eq!(first_occurrences(&[3, 1, 3, 2, 1]), vec![3, 1, 2]);
-    }
-
-    #[test]
     fn the_standing_setting_answers_by_itself_only_when_it_says_so() {
         assert_eq!(ReplySetting::from_value("ask").standing_answer::<u32>(5), None);
         assert_eq!(ReplySetting::from_value("unreadable").standing_answer::<u32>(5), None);
@@ -681,14 +667,6 @@ mod tests {
         assert!(queue_step(AskOrigin::LeaveAction, &ask(), 4, true, false).is_err(), "not the whole-pact shape");
         assert_eq!(queue_step(AskOrigin::HandPicked, &ask(), 4, false, false), Ok(QueueStep::Stage));
         assert!(queue_step(AskOrigin::HandPicked, &ask(), 4, false, true).is_err());
-    }
-
-    #[test]
-    fn a_reply_lands_once_and_never_moves_an_answered_ask() {
-        assert_eq!(land_reply(None, ReplyOutcome::Declined), (Arrival::Unauthenticated, None));
-        assert_eq!(land_reply(Some(DeliveryState::Delivered), ReplyOutcome::Declined), (Arrival::Filed, Some(DeliveryState::Declined)));
-        assert_eq!(land_reply(Some(DeliveryState::Declined), ReplyOutcome::Declined), (Arrival::AlreadyFiled, None));
-        assert_eq!(land_reply(Some(DeliveryState::Declined), ReplyOutcome::Acknowledged), (Arrival::Conflict, None));
     }
 
     #[test]

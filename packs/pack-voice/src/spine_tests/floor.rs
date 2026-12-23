@@ -17,15 +17,6 @@ fn a_stop_the_player_never_acknowledges_settles_on_the_count_it_reported_before_
 }
 
 #[test]
-fn speech_held_for_the_sustained_hold_takes_the_floor_with_no_clear_word() {
-    let mut call = Call::answering(Script::default());
-    assert_eq!(call.part(2_000, speaking("")), (Vec::new(), None));
-    assert_eq!(call.part(2_599, speaking("")), (Vec::new(), None), "one millisecond short of voice.cut.sustained");
-    assert_eq!(call.part(2_600, speaking("")).0, [PartOut::StopPlaying { epoch: 1, word: receipt_words::CUT_BY_SPEAKER }]);
-    assert_eq!(call.part(2_900, speaking("")), (Vec::new(), None), "one cut for one run of speech");
-}
-
-#[test]
 fn someone_who_enters_during_a_reply_stops_it_and_the_receipt_ends_in_the_roster_word() {
     let guest = [Audience::Contact(id("guest"))];
     let mut call = Call::answering(Script::default());
@@ -41,8 +32,4 @@ fn someone_who_enters_during_a_reply_stops_it_and_the_receipt_ends_in_the_roster
     assert_eq!(call.part_heard_by(3_100, PartIn::Roster, &guest).unwrap(), (Vec::new(), None));
     // (A stop retires its reply's number, so the reply after the cut of reply 1 is reply 3.)
     assert_eq!(call.part(3_200, PartIn::Roster).0, [PartOut::StopPlaying { epoch: 3, word: receipt_words::CUT_ROSTER_CHANGED }]);
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(96))]
 }

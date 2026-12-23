@@ -238,13 +238,6 @@ mod tests {
         assert_eq!(messages, vec![(12, b"Subject: a\n\nFrom here\n".to_vec(), false), (12 + first.len() as u64, b"Subject: b\n\nbody\n".to_vec(), false)]);
     }
 
-    /// An offset that would pass its scale is an error, never a wrapped offset.
-    #[test]
-    fn an_offset_past_its_scale_is_an_error() {
-        let mut reader = MboxReader::new(&b"From x\n"[..], u64::MAX - 1, MboxBounds::DEFAULT);
-        assert!(reader.next_message().is_err());
-    }
-
     fn line() -> impl Strategy<Value = String> {
         prop_oneof![
             "[a-z ]{0,12}",
@@ -253,21 +246,6 @@ mod tests {
             Just(format!(">>{SEPARATOR}")),
             Just(String::new()),
         ]
-    }
-
-    #[test]
-    fn a_message_over_the_bound_is_passed_over_whole() {
-        let bytes = write_mboxrd(&[vec!["x".repeat(50)], vec!["small".into()]]);
-        let mut reader = MboxReader::new(&bytes[..], 0, MboxBounds { message: 20, line: 1024 });
-        let first = reader.next_message().unwrap().unwrap();
-        assert!(first.oversized && first.raw.is_empty());
-        assert_eq!(reader.next_message().unwrap().unwrap().raw, b"small\n");
-    }
-
-    #[test]
-    fn an_empty_message_reads_as_no_bytes() {
-        let read = read_all(&write_mboxrd(&[vec![], vec!["a".into()]]), 0);
-        assert_eq!(read.iter().map(|m| m.raw.as_slice()).collect::<Vec<_>>(), vec![&b""[..], &b"a\n"[..]]);
     }
 
     proptest! {

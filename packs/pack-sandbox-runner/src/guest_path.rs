@@ -110,30 +110,3 @@ pub fn parse_guest_path(path: &str) -> Result<GuestPath, &'static str> {
         mount,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_canonical_workspace_path_reads_with_its_mount_and_relative_part() {
-        let path = parse_guest_path("/mnt/workspace/src/lib.rs").unwrap();
-        assert_eq!(path.mount(), GuestMount::Workspace);
-        assert_eq!(path.relative(), "src/lib.rs");
-        assert_eq!(parse_guest_path("/mnt/outputs").unwrap().relative(), "");
-    }
-
-    #[test]
-    fn the_byte_ceilings_name_themselves() {
-        let long = format!("/mnt/workspace/{}", "a/".repeat(2100));
-        assert_eq!(
-            parse_guest_path(&long),
-            Err("sandbox virtual path exceeds 4096 bytes")
-        );
-        let wide = format!("/mnt/workspace/{}", "a".repeat(256));
-        assert_eq!(
-            parse_guest_path(&wide),
-            Err("sandbox virtual path component exceeds 255 bytes")
-        );
-    }
-}

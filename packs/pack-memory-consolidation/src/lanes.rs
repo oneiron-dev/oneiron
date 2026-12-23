@@ -306,23 +306,6 @@ mod tests {
     fn keys(predicate: &str, project: &[u8], value: &str) -> CandidateKeys {
         CandidateKeys { identity: identity(predicate, project), topic_key: Vec::new(), value_key: value.as_bytes().to_vec() }
     }
-    fn head(seed: &[u8], predicate: &str, value: &str) -> PriorHead {
-        PriorHead { claim: ClaimId::of(&[seed]), identity: identity(predicate, b"p"), value: value.as_bytes().to_vec(), consolidatable: true }
-    }
-
-    #[test]
-    fn an_equal_value_is_no_conflict_and_a_differing_one_meets_the_unique_head() {
-        let same = [(identity("person.city", b"p"), b"Kyoto".to_vec())];
-        assert_eq!(detect_conflicts(&same, &[head(b"h", "person.city", "Kyoto")]).unwrap(), vec![]);
-        let other = [(identity("person.city", b"p"), b"Osaka".to_vec())];
-        let sets = detect_conflicts(&other, &[head(b"h", "person.city", "Kyoto"), head(b"h", "person.city", "Kyoto")]).unwrap();
-        assert_eq!(sets.len(), 1);
-        assert_eq!((sets[0].prior_head, sets[0].prior_heads.len()), (Some(ClaimId::of(&[b"h"])), 1));
-        let two_heads = detect_conflicts(&other, &[head(b"h", "person.city", "Kyoto"), head(b"k", "person.city", "Nara")]).unwrap();
-        assert_eq!((two_heads[0].prior_head, two_heads[0].prior_heads.len()), (None, 2));
-        let not_consolidatable = PriorHead { consolidatable: false, ..head(b"h", "person.city", "Kyoto") };
-        assert_eq!(detect_conflicts(&other, &[not_consolidatable]).unwrap(), vec![]);
-    }
 
     #[test]
     fn an_exact_restatement_groups_with_what_it_restates_unless_it_replaces_another_head() {

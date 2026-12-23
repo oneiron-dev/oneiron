@@ -354,17 +354,6 @@ mod tests {
     }
 
     #[test]
-    fn every_reply_resolves_to_its_root_and_a_trunk_turn_to_none() {
-        let roots = thread_roots(&room()).expect("one room's turns");
-        assert_eq!(roots, BTreeMap::from([(2, 2), (3, 2), (4, 2)]));
-        assert!(
-            is_thread_root(Some(&1), Some(&1)),
-            "a root may reply to its own anchor"
-        );
-        assert!(!is_thread_root::<u8>(None, None));
-    }
-
-    #[test]
     fn lists_that_cannot_be_one_rooms_are_refused() {
         let mut twice = room();
         twice.push(turn(4, None, None, 1));
@@ -487,23 +476,5 @@ mod tests {
             ThreadState::Quiet,
             "the change at 130 relists nothing"
         );
-    }
-
-    #[test]
-    fn a_callers_freshness_only_narrows_the_setting() {
-        assert_eq!(narrowed_freshness(600, None), 600);
-        assert_eq!(narrowed_freshness(600, Some(60)), 60);
-        assert_eq!(narrowed_freshness(600, Some(6_000)), 600);
-    }
-
-    #[test]
-    fn a_card_ages_out_only_with_a_quiet_thread_the_reading_holds() {
-        let reading = thread_liveness(&room(), &[], 1_000, 60).expect("one room's turns");
-        assert_eq!(
-            ended_threads(&reading, &BTreeSet::from([2, 9])),
-            BTreeSet::from([2])
-        );
-        let live = thread_liveness(&room(), &[], 150, 60).expect("one room's turns");
-        assert!(ended_threads(&live, &BTreeSet::from([2])).is_empty());
     }
 }

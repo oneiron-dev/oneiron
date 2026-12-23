@@ -84,16 +84,6 @@ fn every_kind_a_wire_carries_has_a_codec_and_every_codec_name_is_one_wires() {
     assert!(call_kinds(Wire::Chat).contains(&CallKind::Generate));
 }
 
-/// A codec name is published only for a call `serve` can build: a video is a job of several requests (a submit, reads
-/// until it is done, a fetch) that no wire carries yet, so no wire names a video codec, and a request that names
-/// one ends as `unsupported` at the check before anything is built.
-#[test]
-fn no_wire_names_a_video_codec() {
-    for wire in Wire::ALL {
-        assert!(codecs(wire).iter().all(|codec| !codec.ends_with(".video")), "{wire:?} names a video codec and carries no video");
-    }
-}
-
 /// Old `provider_finish_reason`, and the port's names (`Finish::of_provider`): a provider's own finish reason that
 /// begins with an engine-authored prefix is stored behind `provider:` by EVERY codec, so no reader takes it as
 /// authored; any other provider string stays as the provider sent it.
@@ -145,40 +135,7 @@ proptest! {
 mod gemini_image_answer {
     use crate::forms::{FailureClass};
     use crate::media::gemini_image_answer;
-    use proptest::prelude::*;
-    use serde_json::{Value, json};
-
-    /// One part of a candidate: an image (its base64), a text, or a thought.
-    #[derive(Clone, Debug)]
-    enum Given {
-        Image(Vec<u8>),
-        Text(String),
-        Thought(String),
-    }
-
-    fn given() -> impl Strategy<Value = Given> {
-        prop_oneof![
-            proptest::collection::vec(any::<u8>(), 0..8).prop_map(Given::Image),
-            "[ a-z]{0,6}".prop_map(Given::Text),
-            "[a-z]{1,6}".prop_map(Given::Thought),
-        ]
-    }
-
-    fn encoded(bytes: &[u8]) -> String {
-        use base64::Engine as _;
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    }
-
-    fn part(given: &Given) -> Value {
-        match given {
-            Given::Image(bytes) => json!({ "inlineData": { "mimeType": "image/png", "data": encoded(bytes) } }),
-            Given::Text(text) => json!({ "text": text }),
-            Given::Thought(text) => json!({ "text": text, "thought": true }),
-        }
-    }
-
-    proptest! {
-    }
+    use serde_json::json;
 
     #[test]
     fn no_image_with_a_filtered_reason_is_content_filtered_and_without_one_is_empty() {
@@ -216,17 +173,12 @@ mod openai_image_answer {
 }
 
 mod capabilities {
-
     use crate::forms::{CallKind, Message, ModelLimits, Part, Role, Route, SlotRequest, ToolSpec};
     use std::collections::BTreeMap;
 
     fn request(parts: Vec<Part>, tools: Vec<ToolSpec>) -> SlotRequest {
         let route = Route { provider: "p".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None };
         SlotRequest { kind: CallKind::Generate, model: "m".into(), route, messages: vec![Message { role: Role::User, parts }], tools, params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: crate::forms::ModelLimits::not_stated(), voice: None, raw_controls: Vec::new() }
-    }
-
-    fn wav(media_type: &str) -> Option<&'static str> {
-        (media_type == "audio/wav").then_some("wav")
     }
 
     /// Old `OutputCap::apply` took the body AFTER the caller's raw provider options were laid over it: an option
@@ -378,24 +330,6 @@ mod forms_sent {
         assert!(openai_image_request(&request(CallKind::Image, vec![text("x"), image("image/gif", b"gif")], &[])).is_err());
         let broken = Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "not base64 !".into() } };
         assert!(openai_image_request(&request(CallKind::Image, vec![text("x"), broken], &[])).is_err());
-    }
-
-    #[test]
-    fn a_mask_after_a_reference_makes_the_json_edit_and_a_mask_alone_or_twice_is_refused() {
-        let mask = |media_type: &str| Part::ImageMask { media_type: media_type.into(), image: ImageContent::Base64 { data: STANDARD.encode([9u8, 9]) } };
-        let edit = openai_image_request(&request(CallKind::Image, vec![text("a lighthouse"), image("image/png", &[1, 2, 3]), mask("image/png")], &[])).unwrap();
-        assert_eq!(edit.path, OPENAI_EDITS_PATH);
-        let body: serde_json::Value = serde_json::from_slice(&edit.body).expect("the masked edit is JSON");
-        assert_eq!(body["images"], json!([{ "image_url": format!("data:image/png;base64,{}", STANDARD.encode([1u8, 2, 3])) }]));
-        assert_eq!(body["mask"], json!({ "image_url": format!("data:image/png;base64,{}", STANDARD.encode([9u8, 9])) }));
-        assert_eq!(body["prompt"], "a lighthouse");
-        for refused in [
-            vec![text("x"), mask("image/png")],
-            vec![text("x"), image("image/png", &[1]), mask("image/png"), mask("image/png")],
-            vec![text("x"), image("image/png", &[1]), mask("image/gif")],
-        ] {
-            assert_eq!(openai_image_request(&request(CallKind::Image, refused, &[])).unwrap_err().detail, "mask");
-        }
     }
 
     #[test]

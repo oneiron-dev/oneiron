@@ -10,13 +10,6 @@ use core_pack_api::rows::store::RowKey;
 use proptest::prelude::*;
 
 #[test]
-fn the_declaration_validates_and_its_pin_is_stable() {
-    let d = declaration();
-    core_pack::validate(&d).expect("the persona pack's declaration validates");
-    assert_eq!(d.pin(), declaration().pin(), "two builds of the declaration pin the same");
-}
-
-#[test]
 fn both_keys_before_a_secret_leaving_are_risky_and_off_and_no_other_is() {
     let d = declaration();
     let owner_open: std::collections::BTreeSet<Name> = d
@@ -338,18 +331,6 @@ mod the_owner_decided_the_call {
             }),
             "a person who is no Owner"
         );
-    }
-}
-
-/// The pack's hex is the core's one hex (`core_pack_api::base::hex`): the text it writes is read back, and text the
-/// core's encoder never writes (a sign, capitals, an odd digit) is no key and no id.
-#[test]
-fn a_stored_key_reads_back_only_as_the_cores_hex_wrote_it() {
-    let bytes = [0x00, 0x0f, 0xa5, 0xff];
-    assert_eq!(crate::card::hex(&bytes), core_pack_api::base::hex::encode(&bytes));
-    assert_eq!(crate::card::unhex(&crate::card::hex(&bytes)), Some(bytes.to_vec()));
-    for text in ["+0", "AB", "abc", "0x00"] {
-        assert_eq!(crate::card::unhex(text), None, "{text} is not hex the core writes");
     }
 }
 

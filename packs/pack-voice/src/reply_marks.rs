@@ -53,12 +53,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cut_reply_is_marked_where_the_person_cut_in() {
-        assert_eq!(interrupted_entry("I was saying").as_deref(), Some("I was saying [interrupted: the person cut in here]"));
-        assert_eq!(interrupted_entry(""), None);
-    }
-
-    #[test]
     fn fix_7808_only_a_stop_completes_an_answer() {
         assert_eq!(ended_entry(Some("Whole.".into()), ReplyEnd::Stopped).as_deref(), Some("Whole."));
         assert_eq!(

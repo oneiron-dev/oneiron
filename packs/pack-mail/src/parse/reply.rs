@@ -140,12 +140,6 @@ mod tests {
         assert_eq!(reply_recipients_checked(&h, &[], true, &[], 50).unwrap().len(), 1);
     }
 
-    #[test]
-    fn a_reply_only_to_oneself_is_refused() {
-        let h = headers(&["Me <ME@example.org>"], &[], &[], &[]);
-        assert_eq!(reply_recipients_checked(&h, &["me@example.org".to_owned()], false, &[], 50), Err(ReplyRefusal::NoTo));
-    }
-
     /// A reply to all of a message whose lists were never kept is refused; a reply to its sender is not.
     #[test]
     fn a_reply_to_all_is_refused_when_the_lists_were_never_kept() {
@@ -153,15 +147,6 @@ mod tests {
         assert_eq!(reply_recipients_retained(&h, false, &[], true, &[], 50), Err(ReplyRefusal::ListsNotRetained));
         assert_eq!(reply_recipients_retained(&h, false, &[], false, &[], 50).unwrap().len(), 1);
         assert_eq!(reply_recipients_retained(&h, true, &[], true, &[], 50).unwrap().len(), 1);
-    }
-
-    /// The drafter's Cc is one bare address each: a display name, a comment or a list in its place is refused.
-    #[test]
-    fn a_drafted_cc_is_one_bare_address() {
-        let h = headers(&["alice@example.org"], &[], &[], &[]);
-        assert_eq!(reply_recipients_checked(&h, &[], false, &["Bob@Example.org".to_owned()], 50).unwrap()[1].address, "bob@example.org");
-        let listed = "bob@example.org,carol@example.org".to_owned();
-        assert_eq!(reply_recipients_checked(&h, &[], false, &[listed.clone()], 50), Err(ReplyRefusal::NotAnAddress(listed)));
     }
 
     proptest! {

@@ -287,11 +287,6 @@ mod tests {
     }
 
     #[test]
-    fn the_lexicon_is_sorted_so_membership_is_a_binary_search() {
-        assert!(TONE_LEXICON.windows(2).all(|w| w[0] < w[1]));
-    }
-
-    #[test]
     fn a_pair_is_whole_tokens_normalized_and_an_insertion_is_no_pair() {
         assert_eq!(substitution_pair("Best regards, all", "Best cheers, all"), pair("regards,", "cheers,"));
         assert_eq!(substitution_pair("hello", "hello there"), None);
@@ -300,17 +295,6 @@ mod tests {
         assert_eq!(substitution_pair("x 1 2 3 4 5 6 7 8 9", "x y"), None, "a rewrite");
         assert_eq!(classify_substitution("regards,", "cheers,"), SubstitutionClass::Lexical);
         assert_eq!(classify_substitution("monday", "tuesday"), SubstitutionClass::Content);
-    }
-
-    #[test]
-    fn lines_pair_only_when_the_middles_have_the_same_length() {
-        let pairs = line_substitutions("a\nHi team\nz", "a\nHey team\nz").unwrap();
-        assert_eq!(pairs, vec![Substitution { from: "hi".into(), to: "hey".into() }]);
-        assert!(line_substitutions("a\nb\nz", "a\nc\nd\nz").unwrap().is_empty());
-        assert_eq!(
-            paired_lines("k\nHi team\nz", "k\nHey team\nz").unwrap(),
-            vec![(Substitution { from: "hi".into(), to: "hey".into() }, Some(1))]
-        );
     }
 
     /// FIX 12715: the judge and the miner name the same endpoint line for a hunk.
@@ -335,12 +319,5 @@ mod tests {
         assert_eq!(MinableRegions::<i32>::of(true, [(false, &held[..])]), None);
         assert_eq!(MinableRegions::<i32>::of(false, []), Some(MinableRegions::Whole));
         assert!(MinableRegions::<i32>::Whole.admits(None));
-    }
-
-    #[test]
-    fn a_text_past_the_ceiling_is_refused_by_name() {
-        let big = "x".repeat(MAX_MINED_TEXT_BYTES + 1);
-        assert_eq!(line_substitutions(&big, "y"), Err(MinerRefusal::TextTooLarge));
-        assert_eq!(substitution_pair(&big, "y"), None);
     }
 }

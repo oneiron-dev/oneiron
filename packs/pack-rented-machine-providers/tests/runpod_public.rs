@@ -474,6 +474,8 @@ fn no_policy_but_a_whole_one_and_no_snapshot_but_a_fresh_one_rents() {
         ("public_model", Set::Absent, words::NOT_PUBLIC),
         ("reproducible", Set::Bool(false), words::NOT_REPRODUCIBLE),
         ("stream", Set::Bool(false), words::NOT_REPRODUCIBLE),
+        ("stream", Set::Int(1), words::BAD_POLICY),
+        ("model", Set::Int(1), words::BAD_POLICY),
         ("grant_until", Set::Int(1), words::GRANT_ENDED),
         (
             "package",
@@ -502,6 +504,14 @@ fn no_policy_but_a_whole_one_and_no_snapshot_but_a_fresh_one_rents() {
     for run in [599_999, 3_600_001] {
         assert_eq!(b.up("a run", &terms, run), Err(words::RUN_OUT_OF_BOUNDS));
     }
+    // nor does a price the vault was not quoted
+    let unquoted = Moment(terms.quoted_at.0 - 1);
+    let made_up = RentTerms {
+        quoted_at: unquoted,
+        ..terms.clone()
+    };
+    let refused = b.up("made up", &made_up, HALF_HOUR);
+    assert_eq!(refused, Err(words::TERMS_NOT_HANDED));
     assert!(b.far().made.is_empty());
     for (key, run) in [("shortest", 600_000), ("longest", 3_600_000)] {
         b.up(key, &terms, run).unwrap();

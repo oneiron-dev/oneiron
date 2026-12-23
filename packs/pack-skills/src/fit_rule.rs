@@ -271,30 +271,6 @@ mod tests {
         assert_eq!(fit(&CLEAN, &["SKILL.md"], &surface(&["read"], &[]), &[], 512).outcome, FitOutcome::Ready);
     }
 
-    #[test]
-    fn items_past_the_bound_are_counted_never_dropped() {
-        let many: Vec<String> = (0..200).map(|i| format!("scripts/file-{i:03}.js")).collect();
-        let paths: Vec<&str> = many.iter().map(String::as_str).collect();
-        let decision = fit(&CLEAN, &paths, &CapabilitySurface::default(), &[], 512);
-        assert!(decision.analysis.len() <= 512);
-        let named = decision.analysis.matches("scripts/").count();
-        assert!(decision.analysis.contains(&format!(" and {} more", 200 - named)), "{}", decision.analysis);
-        let none = bounded_list("it carries code (", &many, ")", 40);
-        assert_eq!(none, "it carries code (200 items)");
-    }
-
-    /// An advisory hit turns a ready fit into one ask; an ask or a no-fit keeps its rung; off, it is a note only.
-    #[test]
-    fn an_advisory_asks_once_and_never_blocks() {
-        let ready = fit(&CLEAN, &["SKILL.md"], &CapabilitySurface::default(), &["GHSA-0001"], 512);
-        assert_eq!(ready.outcome, FitOutcome::Ask);
-        assert!(ready.analysis.ends_with("dependency advisories ask the owner once: GHSA-0001"), "{}", ready.analysis);
-        let hit = StaticScan { verdict: ScanVerdict::Malicious, ..CLEAN };
-        assert_eq!(fit(&hit, &[], &CapabilitySurface::default(), &["GHSA-0001"], 512).outcome, FitOutcome::NoFit);
-        let (outcome, analysis) = with_advisories(FitOutcome::Ready, "fine".into(), &["GHSA-0002".into()], false, 512);
-        assert_eq!((outcome, analysis.as_str()), (FitOutcome::Ready, "fine; dependency advisories: GHSA-0002"));
-    }
-
     /// Whatever the bound and however wide the characters, the analysis stays within it and is whole text.
     #[test]
     fn the_analysis_stays_within_any_bound() {

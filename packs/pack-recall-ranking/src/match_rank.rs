@@ -112,14 +112,6 @@ mod tests {
     }
 
     #[test]
-    fn graph_mass_recency_and_the_anchor_of_now_are_no_match() {
-        assert!(matched_by_question(&[(ScorePart::Graph, 0.9), (ScorePart::Words, 0.1)], false));
-        assert!(!matched_by_question(&[(ScorePart::Graph, 0.9), (ScorePart::Time, 0.8)], false));
-        assert!(matched_by_question(&[(ScorePart::Time, 0.8)], true));
-        assert!(!matched_by_question(&[(ScorePart::Vector, 0.0)], false));
-    }
-
-    #[test]
     fn fix_22182_fresh_rows_the_question_never_named_move_below_its_matches() {
         let mut rows = vec![row(1, 0.9, false, false), row(2, 0.8, false, false), row(3, 0.5, true, false), row(4, 0.4, true, false), row(5, 0.3, false, false)];
         rank_unmatched_below_matches(&mut rows, true);

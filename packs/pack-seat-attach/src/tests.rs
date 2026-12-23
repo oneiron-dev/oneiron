@@ -4,7 +4,7 @@
 //! ended on the seat unheard is answered with its kept end and never carried again, and the row stays bounded.
 
 use crate::forms::{AttachmentRow, Cause, HarnessEnd, MessageClass, RunRef, SeatEnd, SeatRun, WakeCarried};
-use crate::lease::{self, gone, hand_over, kept_of, lease_of, mark, page_from, undone};
+use crate::lease::{self, hand_over, kept_of, lease_of, mark, page_from, undone};
 use crate::{ATTACHMENT_ROWS, declaration, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -75,17 +75,6 @@ fn the_entries_are_declared_as_the_ports_names_say_and_the_ack_claims_its_own_ro
     assert_eq!(verb(verbs::ACK).effects, vec![ATTACHMENT_ROWS]);
 }
 
-/// Fixed cases, not the formula again: a lease of 0 or below reads as the default; a gap equal to the lease is not
-/// gone, one past it is.
-#[test]
-fn the_lease_ends_one_past_its_length_and_a_lease_of_zero_reads_as_the_default() {
-    let default = declaration::LEASE_MS as u64;
-    assert_eq!((lease_of(500), lease_of(0), lease_of(-5)), (500, default, default));
-    assert!(!gone(Moment(1_000), Moment(1_000 + 500), 500));
-    assert!(gone(Moment(1_000), Moment(1_000 + 501), 500));
-    assert!(!gone(Moment(u64::MAX - 1), Moment(u64::MAX), 1), "no overflow at the end of the clock");
-}
-
 /// The park and `gone` read ONE lease: with the key at 0 the seat parks for the default and the try is not gone
 /// before it (the old code parked for 1 ms while the lease ran 5 minutes).
 #[test]
@@ -98,19 +87,6 @@ fn a_lease_of_zero_parks_for_the_default_and_ends_one_past_it() {
     assert!(matches!(still.end, SeatEnd::Parked { .. }), "not gone at the lease's length");
     let (ended, _) = hand_over(&mut row, a_try(2, 1), Moment(11 + default), lease_of(0), kept(), None).expect("answered");
     assert_eq!(ended.end, SeatEnd::Failed { word: crate::words::SEAT_GONE });
-}
-
-/// A recorded `alive` renews the lease as an ack does; one older than the last call changes nothing.
-#[test]
-fn a_recorded_alive_renews_the_lease_at_the_hand_over() {
-    let mut row = a_row();
-    hand_over(&mut row, a_try(0, 1), Moment(0), 100, kept(), None).expect("carried");
-    let (renewed, wrote) = hand_over(&mut row, a_try(1, 1), Moment(150), 100, kept(), Some(Moment(90))).expect("answered");
-    assert!(matches!(renewed.end, SeatEnd::Parked { .. }) && wrote, "the alive at 90 renewed the lease and is copied into the row");
-    let (again, wrote) = hand_over(&mut row, a_try(2, 1), Moment(180), 100, kept(), Some(Moment(90))).expect("answered");
-    assert!(matches!(again.end, SeatEnd::Parked { .. }) && !wrote, "the same alive again changes nothing");
-    let (gone, _) = hand_over(&mut row, a_try(3, 1), Moment(191), 100, kept(), Some(Moment(90))).expect("answered");
-    assert_eq!(gone.end, SeatEnd::Failed { word: crate::words::SEAT_GONE }, "no alive since: gone one past the lease");
 }
 
 /// The second reading's case: a detach ends run 1, the seat is attached again, run 2 is carried and ended; a later

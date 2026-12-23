@@ -130,7 +130,6 @@ pub fn filter_bundle(bundle: FeedbackBundle, mut filter: impl FnMut(&str) -> Res
 mod tests {
     use super::*;
     use crate::bundle_codec::{FeedbackCategory, FeedbackPlatform};
-    use proptest::prelude::*;
 
     fn span(start: usize, end: usize, label: &str) -> RecognisedSpan {
         RecognisedSpan { message: 0, start, end, label: label.to_string() }
@@ -201,8 +200,5 @@ mod tests {
         // A bundle with no free text needs no filter.
         let never = |_: &str| -> Result<String, FilterRefused> { panic!("no free text is filtered") };
         assert!(filter_bundle(bundle(None, None), never).is_ok());
-    }
-
-    proptest! {
     }
 }

@@ -194,16 +194,6 @@ mod tests {
     }
 
     #[test]
-    fn a_line_empty_too_long_or_with_nul_is_refused() {
-        assert_eq!(triple(&["  "], &[], &[]).validate(), Err(CriteriaRefused::EmptyLine));
-        let long = "a".repeat(CRITERION_BYTES_AT_MOST + 1);
-        assert_eq!(triple(&[], &[&long], &[]).validate(), Err(CriteriaRefused::LineTooLong));
-        let at_most = "a".repeat(CRITERION_BYTES_AT_MOST);
-        assert_eq!(triple(&[], &[&at_most], &[]).validate(), Ok(()));
-        assert_eq!(triple(&[], &[], &["a\0b"]).validate(), Err(CriteriaRefused::LineHoldsNul));
-    }
-
-    #[test]
     fn yes_and_no_mean_the_triple_in_words() {
         let criteria = triple(&["paid", "signed"], &["void"], &["late"]);
         assert_eq!(

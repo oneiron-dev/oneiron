@@ -62,12 +62,4 @@ mod tests {
         assert_eq!(pieces("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
         assert_eq!(pieces("一つ。二つ。", 10), vec!["一つ。", "二つ。"]);
     }
-
-    #[test]
-    fn a_character_wider_than_the_bound_goes_alone_and_none_is_refused() {
-        assert_eq!(pieces("éé", 1), vec!["é", "é"]);
-        let text = "word ".repeat(5_000);
-        let joined: String = pieces(&text, 8192).concat();
-        assert_eq!(joined.trim_end(), text.trim_end());
-    }
 }

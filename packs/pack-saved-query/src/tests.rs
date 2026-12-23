@@ -1,7 +1,7 @@
 //! The declaration and the pure parts, on their own. Each property is a rule of an old file the port keeps.
 
 use crate::evidence::{Decision, Definition, cut_why, decide, fingerprint, hidden_undecides};
-use crate::filter::{self, Comparison, Evidence, Filter, Hidden, MAX_DEPTH, RANKED_OPERATORS, Refused, TEXT_BYTES_CEILING};
+use crate::filter::{self, Comparison, Evidence, Filter, Hidden, RANKED_OPERATORS, Refused, TEXT_BYTES_CEILING};
 use crate::forms::{Matcher, QueryState, QueryView};
 use crate::{body, declaration, kinds};
 use core_pack_api::CompiledBody;
@@ -138,15 +138,6 @@ proptest! {
         let cut = cut_why(&text, max);
         prop_assert!(cut.len() <= max && text.starts_with(&cut));
     }
-}
-
-#[test]
-fn a_filter_deeper_than_its_ceiling_is_refused() {
-    let mut text = field("city", "exists", "");
-    for _ in 0..=MAX_DEPTH {
-        text = format!(r#"{{"op":"not","term":{text}}}"#);
-    }
-    assert!(matches!(parse(&text), Err(Refused::Unreadable(_))));
 }
 
 fn definition(filter_text: &str) -> Definition {

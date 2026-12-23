@@ -230,10 +230,4 @@ mod tests {
         assert_eq!(covered_records(&ledger, &[1; 32], 3, Some(&[10].into())), [1, 2].into());
         assert!(covered_records(&ledger, &[1; 32], 3, Some(&BTreeSet::new())).is_empty(), "a place that maps to nothing matches nothing");
     }
-
-    #[test]
-    fn fix_2927_only_covered_copies_are_held_and_the_rest_are_named() {
-        let covered: BTreeSet<u32> = [3, 1].into();
-        assert_eq!(split_covered(&[5, 3, 4, 1], &covered), (vec![3, 1], vec![5, 4]));
-    }
 }

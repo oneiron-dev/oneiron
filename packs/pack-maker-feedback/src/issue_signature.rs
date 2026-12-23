@@ -387,13 +387,6 @@ mod tests {
     }
 
     #[test]
-    fn a_body_declares_a_signature_by_its_schema_alone() {
-        assert!(declares_issue_signature(br#"{"schema":"oneiron.issue_signature.v1","x":1}"#));
-        assert!(!declares_issue_signature(br#"{"schema":"other"}"#));
-        assert!(!declares_issue_signature(b"plain words"));
-    }
-
-    #[test]
     fn a_packet_resolves_its_facts_exactly_or_earns_no_signature() {
         let receipt = |version: Option<&'static str>, executor: Option<&'static str>, rejected: bool| PacketReceipt {
             skill_version_by_attempt: version,

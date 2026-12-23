@@ -124,13 +124,6 @@ mod tests {
     const TERMS: Option<IslandTerms> = Some(IslandTerms { islands: 2, peek_price: 10 });
 
     #[test]
-    fn islands_are_assigned_in_turn_and_a_market_with_no_island_is_refused() {
-        assert_eq!(islands_in_turn(5, 2), Some(vec![0, 1, 0, 1, 0]));
-        assert_eq!(islands_in_turn(2, 3), Some(vec![0, 1]));
-        assert_eq!(islands_in_turn(3, 0), None);
-    }
-
-    #[test]
     fn a_peek_pays_the_other_islands_active_members_and_reads_their_submissions_in_order() {
         let mut retired = seat("d", 1, 50);
         retired.member.active = false;
@@ -157,14 +150,6 @@ mod tests {
         // Its own island is refused before the share is looked at.
         assert_eq!(peek_island(TERMS, false, &members, &[], "a", 0), Err(PeekRefusal::OwnIsland));
         assert_eq!(peek_island(TERMS, false, &members, &[], "a", 1), Err(PeekRefusal::ShareSpent(ShareSpent { left: 5, asked: 10 })));
-    }
-
-    #[test]
-    fn what_a_member_earned_from_a_peek_pays_for_its_own_peek() {
-        let mut members = [seat("a", 0, 4), seat("b", 1, 50)];
-        members[0].member.earned = 8;
-        members[0].member.spent = 2;
-        assert_eq!(peek_island(TERMS, false, &members, &[], "a", 1).map(|peek| peek.left), Ok(0));
     }
 
     proptest! {

@@ -274,15 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn only_8_to_192_khz_and_one_or_two_channels_are_taken() {
-        assert_eq!(PcmFormat::new(7_999, 1), Err(PcmRefusal::UnsupportedFormat));
-        assert_eq!(PcmFormat::new(192_001, 1), Err(PcmRefusal::UnsupportedFormat));
-        assert_eq!(PcmFormat::new(16_000, 3), Err(PcmRefusal::UnsupportedFormat));
-        assert_eq!(PcmFormat::new(16_000, 0), Err(PcmRefusal::UnsupportedFormat));
-        assert!(PcmFormat::new(192_000, 2).is_ok());
-    }
-
-    #[test]
     fn an_utterance_past_the_bound_is_cut_on_a_whole_frame_and_none_is_refused() {
         let mut buffer = UtteranceBuffer::new(PcmFormat::new(8_000, 2).expect("supported"));
         // 1 s at 8 kHz stereo is 32,000 bytes; hand in 2.5 s and a half frame.

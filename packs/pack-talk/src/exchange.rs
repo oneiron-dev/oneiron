@@ -155,7 +155,6 @@ mod tests {
     use crate::forms::{MessageSeen, PartArgs};
     use crate::tests::{LIMITS, ask, placing, room};
     use crate::turn_plan::{Limits, plan_post};
-    use proptest::prelude::*;
 
     fn split(question: &str, answer: &str, split_at: usize) -> TurnSeen {
         let source = format!(
@@ -187,7 +186,14 @@ mod tests {
         }
     }
 
-    proptest! {}
+    #[test]
+    fn literal_fields_survive_talk_splits() {
+        let answer = "🌊\nend 0:\nlead text 9:the answer";
+        for split_at in [1, 7, 1000] {
+            let [external, lead] = project(&split("the prompt", answer, split_at)).unwrap();
+            assert_eq!((external.parts, lead.parts), (vec![simple(ExchangeKind::Text, "the prompt")], vec![simple(ExchangeKind::Text, answer)]));
+        }
+    }
 
     #[test]
     fn no_exchange_from_one_message_or_a_cut_or_unfinished_record() {

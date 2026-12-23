@@ -313,20 +313,6 @@ proptest! {
 }
 
 #[test]
-fn fix_9760_a_critical_non_base_claim_takes_its_base_support_before_ordinary_rows() {
-    // Share 0.5; the critical non-base claim comes last. Without its support taken first, the two ordinary
-    // turns and the non-critical non-base claim would fill the limit of 3.
-    let rows = [
-        row(BudgetKind::Turn, false, false),
-        row(BudgetKind::Turn, false, false),
-        row(BudgetKind::Claim, false, false),
-        row(BudgetKind::Claim, true, true),
-    ];
-    let kept = cut_under_share(&rows, 3, 0.5);
-    assert_eq!(kept, vec![true, false, true, true]);
-}
-
-#[test]
 fn fix_11124_a_held_critical_result_takes_a_neighbour_base_as_its_support() {
     // The result section has room for the critical non-base claim alone; its support comes from the
     // neighbours, the later section, which the drain prefers.

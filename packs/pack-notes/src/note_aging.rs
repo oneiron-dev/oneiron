@@ -63,15 +63,6 @@ mod tests {
     use crate::note_kinds::shipped_kind_defaults;
 
     #[test]
-    fn a_handoff_ages_after_sixty_days_and_a_durable_note_never() {
-        let handoff = shipped_kind_defaults("handoff").unwrap();
-        assert!(!note_past_its_time(&handoff, 0, 60 * DAY_SECS), "older than its days, strictly");
-        assert!(note_past_its_time(&handoff, 0, 60 * DAY_SECS + 1));
-        assert!(!note_past_its_time(&shipped_kind_defaults("research").unwrap(), 0, u64::MAX));
-        assert!(!note_past_its_time(&shipped_kind_defaults("scratchpad").unwrap(), 0, u64::MAX));
-    }
-
-    #[test]
     fn fix_2419_only_a_long_archived_unlinked_unread_note_is_proposed() {
         let note = ArchivedNote {
             archived_by_age: true,

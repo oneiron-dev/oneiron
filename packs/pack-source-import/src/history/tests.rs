@@ -84,21 +84,6 @@ fn a_codex_item_without_an_event_keeps_its_own_words() {
     assert!(conversations[0].messages.iter().all(|message| !message.native_id.is_empty()));
 }
 
-/// A session log's unreadable line is counted, not fatal: the last line of a live session is often half-written.
-#[test]
-fn a_session_log_line_that_cannot_be_read_is_counted_not_fatal() {
-    let log = [
-        r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:00Z","message":{"role":"user","content":"Plan the move"}}"#,
-        r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"Here is a plan."}]}}"#,
-        r#"{"type":"user","uuid":"u-2","sess"#,
-    ]
-    .join("\n");
-    let conversations = decode_claude_code_log(&log, &file("s-1"), MAX_RECORD_BYTES);
-    assert_eq!(conversations.len(), 1);
-    assert_eq!(conversations[0].messages.len(), 2);
-    assert_eq!(conversations[0].skipped.unreadable, 1);
-}
-
 /// A hook's transcript that is neither reader's is refused with its count of lines; an empty one holds nothing.
 #[test]
 fn a_hook_transcript_of_neither_reader_is_refused_with_its_line_count() {

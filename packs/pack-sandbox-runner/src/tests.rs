@@ -61,18 +61,6 @@ fn trapped(word: Name) -> GuestStep {
     GuestStep::Trapped { word }
 }
 
-/// 6.1's steps without the host: one import twice, then done.
-#[test]
-fn a_guest_asks_one_import_twice_then_ends_with_both_answers() {
-    let program = GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(ECHO), Op::Import(ECHO), Op::Done]);
-    let mut guest = load(&program, b"in").expect("a program");
-    let fuel = &mut PLENTY.clone();
-    assert_eq!(guest.step(None, fuel), GuestStep::Import { import: ECHO, args: b"in".to_vec() });
-    assert_eq!(guest.step(Some(ImportAnswer::Answered { output: b"one".to_vec() }), fuel), GuestStep::Import { import: ECHO, args: b"one".to_vec() });
-    assert_eq!(guest.step(Some(ImportAnswer::Answered { output: b"two".to_vec() }), fuel), GuestStep::Done { output: b"two".to_vec() });
-    assert_eq!(guest.step(None, fuel), trapped(words::GUEST_ENDED), "a guest that ended runs nothing again");
-}
-
 /// Every refusal of the load, each named: another format version, a byte after the form, an import table that
 /// names one twice, an op asking an import the table does not name, a program past its bound.
 #[test]

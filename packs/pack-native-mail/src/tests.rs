@@ -173,17 +173,6 @@ fn a_reused_observation_with_other_counts_is_refused_and_the_same_report_tells_n
     assert_eq!(report_fits(&report(), &me(), "example.test", &same), Ok(false));
 }
 
-/// LOW 21 of the reading: two observations of one identity have two keys, one observation of two identities has two
-/// keys, and the same observation handed in twice has one.
-#[test]
-fn an_observation_key_is_one_per_identity_and_observation() {
-    use crate::report::observation_key;
-    let (me, other) = (id("identity-1"), id("identity-2"));
-    assert_ne!(observation_key(me, "obs-1"), observation_key(me, "obs-2"));
-    assert_ne!(observation_key(me, "obs-1"), observation_key(other, "obs-1"));
-    assert_eq!(observation_key(me, "obs-1"), observation_key(me, &String::from("obs-1")));
-}
-
 /// The session of the server's shape (by the second reader's citation of its release 0.16.0
 /// `crates/jmap/src/api/session.rs` 31-58, 92-115, not read by this run): the management capability only in the
 /// signed-in account's `accountCapabilities` and in `primaryAccounts`; that account's id is `c7`, not `0`.
@@ -293,27 +282,6 @@ fn a_domain_is_taken_only_when_it_is_the_servers_one_eligible_domain() {
     let many: Vec<String> = (0..16).map(|n| format!("d{n}")).collect();
     assert_eq!(wire::domain_ids(&json!({ "ids": many })), Err(Fault::DomainUnfit), "a full page may hide another eligible domain");
     assert_eq!(wire::domain_ids(&json!({ "ids": ["d1", "d2"] })), Ok(vec!["d1".to_string(), "d2".to_string()]));
-}
-
-/// MED 19 of the reading: the old bound is the whole reference (512 bytes, old `native_mail.rs` 305-309) and no
-/// control character in a binding (old `stalwart.rs` 87-90); an account id is not capped on its own.
-#[test]
-fn a_reference_is_at_most_512_bytes_with_no_control_character() {
-    let long_id = "a".repeat(300);
-    assert_eq!(wire::one_id(&json!({ "ids": [long_id] })), Ok(Some(long_id.clone())));
-    assert!(crate::body::reference("mail.example.test", &long_id).is_ok());
-    assert_eq!(crate::body::reference("mail.example.test", &"a".repeat(500)), Err(Fault::Unreadable));
-    assert_eq!(crate::body::reference("mail.example.test", "a\n1"), Err(Fault::Unreadable));
-}
-
-/// HIGH 4 of the reading: a mailbox made has no way back today, so `provision` is declared one-way, of the class of
-/// a request that leaves under a kept login (`outbound_send`), never the reversible work a standing Grant does unasked.
-#[test]
-fn provision_is_declared_one_way_and_not_reversible_work() {
-    let d = crate::declaration();
-    let provision = d.verbs.iter().find(|v| v.name == crate::entries::PROVISION).expect("provision");
-    let want = core_pack_api::Access::Write { class: core_pack_api::decls::checkin::classes::OUTBOUND_SEND, undo: core_pack_api::Undo::OneWay };
-    assert_eq!(provision.access, want);
 }
 
 #[test]

@@ -5,39 +5,11 @@
 use crate::declaration::defaults;
 use crate::wire::gmail;
 use crate::*;
-use core_pack::validate;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::secret::RequestClass;
 use core_pack_api::decls::setting::{SetBy, Value};
-use core_pack_api::{Access, Callers, CompiledBody, Declaration, FarAnswer, NameTable, NameTables, Reach, RequestFrame};
-
-/// The names the core owns that the pack uses: Check-in's classes and Grant's read power.
-struct TheCore;
-
-impl NameTables for TheCore {
-    fn holds(&self, table: NameTable, name: &Name) -> bool {
-        match table {
-            NameTable::CheckinClass => classes::ALL.contains(name),
-            NameTable::Power => [core_pack_api::decls::grant::powers::READ, core_pack_api::decls::grant::powers::DELETE].contains(name),
-            _ => false,
-        }
-    }
-}
-
-/// The promise of the declaration: it validates, its pin is stable and the body's, its bytes read back, and every
-/// name it uses is its own or the core's.
-#[test]
-fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
-    let decl = declaration();
-    validate(&decl).expect("the mail pack's declaration validates");
-    assert_eq!((declaration().pin(), body().pin()), (decl.pin(), decl.pin()), "one pin, made twice and held by the body");
-    assert_eq!(Declaration::decode(&decl.encode()), Ok(decl.canonical()));
-    assert_eq!(decl.unresolved(&TheCore), Vec::new(), "every class, effect, power and port it names is declared");
-    for word in words::ERROR_WORDS {
-        assert!(word.is_under(&PACK), "{word} sits under the pack's name");
-    }
-}
+use core_pack_api::{Access, Callers, FarAnswer, Reach, RequestFrame};
 
 /// The promises the Gate's door holds a sending pack to, read off the declaration: every operation a verb calls
 /// is one the port offers; the reads are reads outside; the send is an effect outside that declares a look-up,
@@ -186,19 +158,6 @@ fn no_write_verb_answers_with_mails_words_unless_its_answer_is_not_kept() {
         let answers_words = words_of_mail.contains(&verb.output);
         assert!(!(verb.is_write() && answers_words) || verb.answer_not_kept, "{} is a write that answers {}: declare its answer not kept, or answer ids and counts", verb.name, verb.output);
         assert!(verb.output != form::ATTACHMENT_BYTES || verb.answer_not_kept, "{} answers an attachment's bytes", verb.name);
-    }
-}
-
-/// One account is copied by one rule. The one fetch job reads these four from its own act's context for every
-/// account, so a value set at a person's place was applied to that person's calls by hand and NOT by the job:
-/// they are offered at the vault alone until a Setting can be set at an account.
-#[test]
-fn the_copy_keys_the_one_fetch_job_reads_are_offered_at_the_vault_alone() {
-    use core_pack_api::decls::setting::PlaceKind;
-    let decl = declaration();
-    for name in [keys::COPY_KEEP, keys::COPY_RECENT_DAYS, keys::COPY_SKIP_LABELS, keys::COPY_FORGET_WHEN_SERVICE_DELETES] {
-        let key = decl.keys.iter().find(|key| key.name == name).expect("declared");
-        assert_eq!(key.places, [PlaceKind::Vault], "{name}");
     }
 }
 

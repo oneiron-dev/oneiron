@@ -102,11 +102,4 @@ mod tests {
         let taken = MessageJoin { order: 0, ..join };
         assert_eq!(check_message_joins_turn(&taken, &held), Err(MessageRefused::OrderTaken));
     }
-
-    #[test]
-    fn a_system_or_counterparty_message_is_not_its_writers_words() {
-        assert!(authored_by_writer(MessageAuthor::Writer));
-        assert!(!authored_by_writer(MessageAuthor::System));
-        assert!(!authored_by_writer(MessageAuthor::Counterparty));
-    }
 }

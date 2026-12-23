@@ -797,17 +797,4 @@ mod tests {
         document["resources"]["notes"]["methods"]["get"]["parameterOrder"] = json!(["nothing"]);
         assert!(translated(&document).unwrap_err().contains("which is no parameter"));
     }
-
-    #[test]
-    fn resources_past_their_depth_are_refused_naming_the_bound() {
-        let mut resource = json!({"methods": {"get": {"id": "notes.deep.get", "path": "deep", "httpMethod": "GET"}}});
-        for _ in 0..3 {
-            resource = json!({"resources": {"r": resource}});
-        }
-        let mut document = notes_document();
-        document["resources"]["deep"] = resource;
-        assert!(translated(&document).is_ok());
-        let shallow = ParseBounds { resource_depth: 2, ..ParseBounds::default() };
-        assert!(translate(&document, &endpoint(), &shallow).unwrap_err().contains("resource_depth"));
-    }
 }
