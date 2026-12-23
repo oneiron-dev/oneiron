@@ -78,10 +78,15 @@ enum Incoming {
 
 impl Rx {
     pub(super) fn new() -> Self {
+        Self::with_buffered(Vec::new())
+    }
+
+    pub(super) fn with_buffered(pre_buffered: Vec<u8>) -> Self {
+        let filled = pre_buffered.len();
         Self {
-            buf: Vec::new(),
+            buf: pre_buffered,
             pos: 0,
-            filled: 0,
+            filled,
             frame: FrameState::Header {
                 bytes: [0; 14],
                 len: 0,
@@ -93,16 +98,26 @@ impl Rx {
         }
     }
 
-    fn fill(&mut self, stream: &mut impl Read) -> io::Result<()> {
-        debug_assert_eq!(self.pos, self.filled);
-        if self.buf.is_empty() {
+    fn reset_buf(&mut self) {
+        self.pos = 0;
+        self.filled = 0;
+        if self.buf.len() == READ_CHUNK {
+            return;
+        }
+        if self.buf.capacity() > READ_CHUNK {
+            self.buf = vec![0; READ_CHUNK];
+        } else {
             self.buf.resize(READ_CHUNK, 0);
         }
+    }
+
+    fn fill(&mut self, stream: &mut impl Read) -> io::Result<()> {
+        debug_assert_eq!(self.pos, self.filled);
+        self.reset_buf();
         loop {
             match stream.read(&mut self.buf) {
                 Ok(0) => return Err(closed()),
                 Ok(n) => {
-                    self.pos = 0;
                     self.filled = n;
                     return Ok(());
                 }

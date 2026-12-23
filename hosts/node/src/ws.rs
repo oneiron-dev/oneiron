@@ -22,6 +22,7 @@ use rmpv::ValueRef;
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use tungstenite::WebSocket;
+use tungstenite::protocol::{Role, WebSocketConfig};
 use write::Tx;
 
 pub use route::{Answer, Complete, Socket};
@@ -72,10 +73,33 @@ pub struct Wire<S> {
 
 impl<S: Read + Write> Wire<S> {
     /// Takes an admitted, upgraded socket and the decoders its peer advertised upstream.
+    ///
+    /// Expects an unbuffered `WebSocket` (such as one built with [`WebSocket::from_raw_socket`])
+    /// whose internal read buffer holds no unread post-upgrade bytes. Upgraded or pre-buffered
+    /// streams must use [`upgrade::accept`] or [`Wire::from_buffered`] so pipelined bytes are
+    /// preserved.
     pub fn new(socket: WebSocket<S>, limits: Limits, peer: Vec<String>) -> Self {
         Self {
             tx: Tx::new(socket),
             rx: Rx::new(),
+            limits,
+            peer,
+        }
+    }
+
+    /// Wraps an upgraded `stream` together with any post-upgrade `pre_buffered` bytes already read
+    /// from it, draining `pre_buffered` before reading further bytes from `stream`.
+    pub fn from_buffered(
+        stream: S,
+        config: WebSocketConfig,
+        pre_buffered: Vec<u8>,
+        limits: Limits,
+        peer: Vec<String>,
+    ) -> Self {
+        let socket = WebSocket::from_raw_socket(stream, Role::Server, Some(config));
+        Self {
+            tx: Tx::new(socket),
+            rx: Rx::with_buffered(pre_buffered),
             limits,
             peer,
         }
@@ -508,5 +532,79 @@ mod tests {
                 io::ErrorKind::InvalidData
             );
         }
+    }
+
+    #[test]
+    fn from_buffered_drains_pre_buffered_frames_then_reads_stream() {
+        let first = frame("rpc.request", 21, 0, None, b"from-pre-buffered");
+        let second = frame("rpc.request", 22, 0, Some(true), b"split-across-boundary");
+        let third = frame("rpc.request", 23, 1, Some(false), b"from-underlying-stream");
+
+        let encode_masked = |envelope: &Frame| {
+            let mut client =
+                WebSocket::from_raw_socket(io::Cursor::new(Vec::new()), Role::Client, None);
+            client.send(Message::binary(written(envelope))).unwrap();
+            client.into_inner().into_inner()
+        };
+
+        let first_raw = encode_masked(&first);
+        let second_raw = encode_masked(&second);
+        let split = 5;
+        let mut pre_buffered = first_raw;
+        pre_buffered.extend_from_slice(&second_raw[..split]);
+
+        let (mut raw_client, server) = UnixStream::pair().unwrap();
+        for end in [&raw_client, &server] {
+            end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        }
+        let limits = Limits::default();
+        let config = WebSocketConfig::default()
+            .max_frame_size(limits.decoded)
+            .max_message_size(limits.decoded);
+        let mut wire = Wire::from_buffered(server, config, pre_buffered, limits, Vec::new());
+
+        // First frame is read directly from `pre_buffered` before anything is written to the stream.
+        assert_eq!(wire.receive().unwrap(), first);
+
+        // Remaining bytes of `second` followed by `third` come from the underlying stream.
+        raw_client.write_all(&second_raw[split..]).unwrap();
+        let mut client = WebSocket::from_raw_socket(raw_client, Role::Client, None);
+        client.send(Message::binary(written(&third))).unwrap();
+
+        assert_eq!(wire.receive().unwrap(), second);
+        assert_eq!(wire.receive().unwrap(), third);
+
+        client.close(None).unwrap();
+        assert_eq!(
+            wire.receive().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+
+        // Every byte split across `pre_buffered` and the stream reassembles identically.
+        for cut in 0..=second_raw.len() {
+            let stream = io::Cursor::new(second_raw[cut..].to_vec());
+            let mut split_wire = Wire::from_buffered(
+                stream,
+                config,
+                second_raw[..cut].to_vec(),
+                limits,
+                Vec::new(),
+            );
+            assert_eq!(split_wire.receive().unwrap(), second);
+        }
+
+        // A pre-buffered 1 PiB header followed by EOF never reserves memory and returns UnexpectedEof.
+        let (raw_client, server) = UnixStream::pair().unwrap();
+        drop(raw_client);
+        let mut header = vec![0u8; 14];
+        header[0] = 0x82;
+        header[1] = 0xff;
+        header[2..10].copy_from_slice(&(1u64 << 50).to_be_bytes());
+        header[10..14].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        let mut wire = Wire::from_buffered(server, config, header, limits, Vec::new());
+        assert_eq!(
+            wire.receive().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
     }
 }

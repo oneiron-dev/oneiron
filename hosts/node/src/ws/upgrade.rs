@@ -20,9 +20,8 @@ use std::error::Error;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
-use tungstenite::accept_hdr_with_config;
-use tungstenite::handshake::HandshakeError;
-use tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tungstenite::handshake::machine::{HandshakeMachine, RoundResult, StageResult};
+use tungstenite::handshake::server::{ErrorResponse, Request, create_response, write_response};
 use tungstenite::http::{Response as HttpResponse, StatusCode};
 use tungstenite::protocol::WebSocketConfig;
 
@@ -194,7 +193,8 @@ where
 /// Invokes `verifier` before writing HTTP `101 Switching Protocols`, with no local-address
 /// exemption, no peer IP allowlist, and no Origin allowlist. A caller whose proof verifies is
 /// admitted from any address regardless of `Origin`; every unverified upgrade receives HTTP 401
-/// and never produces a WebSocket or [`Admitted`].
+/// and never produces a WebSocket or [`Admitted`]. Any post-upgrade frame bytes pipelined after
+/// the HTTP upgrade request are preserved in the admitted [`Wire`].
 pub fn accept<S, A, F>(
     stream: S,
     peer: SocketAddr,
@@ -208,49 +208,66 @@ where
     let config = WebSocketConfig::default()
         .max_frame_size(limits.decoded)
         .max_message_size(limits.decoded);
-    let mut verified: Option<A> = None;
-    let mut refusal: Option<AuthDenied> = None;
-    let handshake = accept_hdr_with_config(
-        stream,
-        |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
-            let context = UpgradeRequest { request, peer };
-            match verifier(context) {
-                Ok(actor) => {
-                    verified = Some(actor);
-                    Ok(response)
-                }
-                Err(denied) => {
-                    refusal = Some(denied);
-                    Err(unauthorized_response())
-                }
+    let (stream, request, tail) = read_upgrade_request(stream)?;
+    let response =
+        create_response(&request).map_err(|error| UpgradeError::Handshake(socket_error(error)))?;
+
+    let context = UpgradeRequest {
+        request: &request,
+        peer,
+    };
+    let actor = match verifier(context) {
+        Ok(actor) => actor,
+        Err(denied) => {
+            let mut output = Vec::new();
+            if write_response(&mut output, &unauthorized_response()).is_ok() {
+                let _ = write_handshake_response(stream, &output);
             }
-        },
-        Some(config),
-    );
-    match handshake {
-        Ok(socket) => {
-            let Some(actor) = verified else {
-                return Err(UpgradeError::Handshake(io::Error::other(
-                    "WebSocket upgrade completed without host verification",
-                )));
-            };
-            Ok(Admitted {
-                wire: Wire::new(socket, limits, Vec::new()),
-                actor,
-            })
+            return Err(UpgradeError::Unauthorized(denied));
         }
-        Err(HandshakeError::Failure(error)) => match refusal {
-            Some(denied) => Err(UpgradeError::Unauthorized(denied)),
-            None => Err(UpgradeError::Handshake(socket_error(error))),
-        },
-        Err(HandshakeError::Interrupted(_)) => match refusal {
-            Some(denied) => Err(UpgradeError::Unauthorized(denied)),
-            None => Err(UpgradeError::Handshake(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "WebSocket upgrade would block",
-            ))),
-        },
+    };
+
+    let mut output = Vec::new();
+    write_response(&mut output, &response)
+        .map_err(|error| UpgradeError::Handshake(socket_error(error)))?;
+    let stream = write_handshake_response(stream, &output)?;
+
+    Ok(Admitted {
+        wire: Wire::from_buffered(stream, config, tail, limits, Vec::new()),
+        actor,
+    })
+}
+
+fn read_upgrade_request<S: Read + Write>(stream: S) -> Result<(S, Request, Vec<u8>), UpgradeError> {
+    let mut machine = HandshakeMachine::start_read(stream);
+    loop {
+        match machine.single_round::<Request>() {
+            Ok(RoundResult::Incomplete(next)) => machine = next,
+            Ok(RoundResult::WouldBlock(_)) => {
+                return Err(UpgradeError::Handshake(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "WebSocket upgrade would block",
+                )));
+            }
+            Ok(RoundResult::StageFinished(StageResult::DoneReading {
+                stream,
+                result,
+                tail,
+            })) => return Ok((stream, result, tail)),
+            Ok(RoundResult::StageFinished(StageResult::DoneWriting(_))) => {
+                unreachable!("read stage never finishes as write")
+            }
+            Err(error) => return Err(UpgradeError::Handshake(socket_error(error))),
+        }
     }
+}
+
+fn write_handshake_response<S: Write>(mut stream: S, response: &[u8]) -> Result<S, UpgradeError> {
+    stream
+        .write_all(response)
+        .map_err(UpgradeError::Handshake)?;
+    stream.flush().map_err(UpgradeError::Handshake)?;
+    Ok(stream)
 }
 
 /// Spends one challenge previously issued by [`Host::challenge`] from `host.asked` and binds
@@ -306,7 +323,9 @@ mod tests {
     use std::thread;
     use std::time::Duration;
     use tungstenite::client::IntoClientRequest;
-    use tungstenite::{Error as WsError, Message, client};
+    use tungstenite::handshake::HandshakeError;
+    use tungstenite::protocol::Role;
+    use tungstenite::{Error as WsError, Message, WebSocket, client};
 
     const TEST_PROOF_HEADER: &str = "X-Test-Proof";
 
@@ -1201,6 +1220,250 @@ mod tests {
             prop_assert!(matches!(outcome, Err(UpgradeError::Unauthorized(_))));
             prop_assert_eq!(called.load(Ordering::SeqCst), 1);
             prop_assert!(written.starts_with("HTTP/1.1 401 "));
+        }
+    }
+
+    fn encode_masked_client_frame(frame: &ClientFrame) -> Vec<u8> {
+        let bytes = frame.encode().expect("encode client frame");
+        let mut client = WebSocket::from_raw_socket(Cursor::new(Vec::new()), Role::Client, None);
+        client
+            .send(Message::binary(bytes))
+            .expect("write masked binary frame");
+        client.into_inner().into_inner()
+    }
+
+    fn read_http_head(stream: &mut TcpStream) -> String {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).expect("read HTTP header byte");
+            head.push(byte[0]);
+        }
+        String::from_utf8(head).expect("utf-8 HTTP response head")
+    }
+
+    #[test]
+    fn accept_preserves_pipelined_full_frame_after_upgrade() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut host = open_host(&dir);
+        let handshake_call = CallId::of(&[b"ws-pipelined-full"]);
+        let presented = sign_for_host_challenge(&mut host, handshake_call);
+        let expected_key = match &presented {
+            Presented::Key { key, .. } => *key,
+            _ => unreachable!(),
+        };
+        let proof_hex = encode_proof(&presented);
+
+        let pipelined = ClientFrame {
+            kind: "rpc.request".into(),
+            id: 9,
+            seq: 0,
+            last: None,
+            payload: b"pipelined-full-rpc".to_vec(),
+        };
+        let after_101 = ClientFrame {
+            kind: "rpc.request".into(),
+            id: 10,
+            seq: 0,
+            last: Some(true),
+            payload: b"sent-after-101".to_vec(),
+        };
+        let pipelined_raw = encode_masked_client_frame(&pipelined);
+
+        let (mut client_stream, server_stream, peer) = loopback_pair();
+        let server = thread::spawn(move || {
+            let mut admitted = accept_with(
+                server_stream,
+                peer,
+                limits(None),
+                HostKeyVerifier {
+                    host: &mut host,
+                    call: handshake_call,
+                },
+            )
+            .expect("verified pipelined upgrade succeeds");
+            assert_eq!(admitted.actor().key(), expected_key);
+            let first = admitted
+                .wire_mut()
+                .receive()
+                .expect("receive pipelined frame");
+            let second = admitted
+                .wire_mut()
+                .receive()
+                .expect("receive subsequent frame");
+            (first, second)
+        });
+
+        let mut combined =
+            raw_upgrade_request(&format!("{TEST_PROOF_HEADER}: {proof_hex}\r\n")).into_bytes();
+        combined.extend_from_slice(&pipelined_raw);
+        client_stream
+            .write_all(&combined)
+            .expect("write upgrade + pipelined frame in one write_all");
+        client_stream.flush().expect("flush pipelined write");
+
+        let head = read_http_head(&mut client_stream);
+        assert!(head.starts_with("HTTP/1.1 101 "), "got: {head:?}");
+        assert!(
+            head.to_ascii_lowercase().contains("sec-websocket-accept:"),
+            "got: {head:?}"
+        );
+
+        let mut ws = WebSocket::from_raw_socket(client_stream, Role::Client, None);
+        ws.send(Message::binary(
+            after_101.encode().expect("encode second frame"),
+        ))
+        .expect("send second frame");
+        let _ = ws.close(None);
+
+        let (first, second) = server.join().expect("server thread");
+        assert_eq!(first.kind, pipelined.kind);
+        assert_eq!(first.id, pipelined.id);
+        assert_eq!(first.seq, pipelined.seq);
+        assert_eq!(first.last, pipelined.last);
+        assert_eq!(first.payload, pipelined.payload);
+        assert_eq!(second.kind, after_101.kind);
+        assert_eq!(second.id, after_101.id);
+        assert_eq!(second.seq, after_101.seq);
+        assert_eq!(second.last, after_101.last);
+        assert_eq!(second.payload, after_101.payload);
+    }
+
+    #[test]
+    fn accept_preserves_pipelined_partial_frame_after_upgrade() {
+        for split in [1usize, 3, 6, 12] {
+            let expected = ClientFrame {
+                kind: "rpc.request".into(),
+                id: 100 + split as u64,
+                seq: 0,
+                last: Some(true),
+                payload: b"pipelined-partial-frame-payload".to_vec(),
+            };
+            let raw_frame = encode_masked_client_frame(&expected);
+            assert!(split < raw_frame.len());
+
+            let (mut client_stream, server_stream, peer) = loopback_pair();
+            let server = thread::spawn(move || {
+                let mut admitted = accept(server_stream, peer, limits(None), |_req| {
+                    Ok::<_, AuthDenied>("verified-actor")
+                })
+                .expect("verified upgrade with partial pipelined frame succeeds");
+                admitted
+                    .wire_mut()
+                    .receive()
+                    .expect("reassemble partial pipelined frame")
+            });
+
+            let mut first_write = raw_upgrade_request("").into_bytes();
+            first_write.extend_from_slice(&raw_frame[..split]);
+            client_stream
+                .write_all(&first_write)
+                .expect("write upgrade + partial frame");
+            client_stream.flush().expect("flush partial write");
+
+            let head = read_http_head(&mut client_stream);
+            assert!(head.starts_with("HTTP/1.1 101 "), "got: {head:?}");
+
+            client_stream
+                .write_all(&raw_frame[split..])
+                .expect("write remaining frame bytes");
+            client_stream.flush().expect("flush remaining bytes");
+
+            let received = server.join().expect("server thread");
+            assert_eq!(received.kind, expected.kind);
+            assert_eq!(received.id, expected.id);
+            assert_eq!(received.seq, expected.seq);
+            assert_eq!(received.last, expected.last);
+            assert_eq!(received.payload, expected.payload);
+        }
+    }
+
+    #[test]
+    fn accept_refuses_unverified_and_oversized_pipelined_upgrades_before_101() {
+        let pipelined_raw = encode_masked_client_frame(&ClientFrame {
+            kind: "rpc.request".into(),
+            id: 77,
+            seq: 0,
+            last: None,
+            payload: b"must-never-dispatch".to_vec(),
+        });
+
+        // 1. Unverified upgrade with a pipelined binary RPC frame gets HTTP 401 and never admits.
+        {
+            let (mut client_stream, server_stream, peer) = loopback_pair();
+            let server = thread::spawn(move || {
+                let outcome = accept(server_stream, peer, Limits::default(), |_req| {
+                    Err::<(), _>(AuthDenied::new("denied"))
+                });
+                assert!(matches!(outcome, Err(UpgradeError::Unauthorized(_))));
+            });
+            let mut combined = raw_upgrade_request("").into_bytes();
+            combined.extend_from_slice(&pipelined_raw);
+            client_stream
+                .write_all(&combined)
+                .expect("write unverified pipelined upgrade");
+            client_stream.flush().expect("flush unverified write");
+
+            let raw = read_to_eof(&mut client_stream);
+            let lower = raw.to_ascii_lowercase();
+            assert!(raw.starts_with("HTTP/1.1 401 "), "got: {raw:?}");
+            assert!(!raw.contains("101"), "got: {raw:?}");
+            assert!(!lower.contains("sec-websocket-accept"), "got: {raw:?}");
+            server.join().expect("server thread");
+        }
+
+        // 2. Oversized (> 64 KiB) upgrade request is rejected before verifier or 101.
+        {
+            let mut oversized = b"GET /door HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: ".to_vec();
+            oversized.resize(70 * 1024, b'a');
+            oversized.extend_from_slice(b"\r\n\r\n");
+            let (stream, outgoing) = MemoryStream::new(oversized);
+            let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 50_100);
+            let called = Arc::new(AtomicUsize::new(0));
+            let called_cb = Arc::clone(&called);
+            let outcome = accept(stream, peer, Limits::default(), |_req| {
+                called_cb.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, AuthDenied>(())
+            });
+            match outcome {
+                Err(UpgradeError::Handshake(err)) => {
+                    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+                }
+                Err(other) => panic!("expected Handshake(InvalidData), got: {other:?}"),
+                Ok(_) => panic!("expected Handshake(InvalidData), got Ok(Admitted)"),
+            }
+            assert_eq!(called.load(Ordering::SeqCst), 0);
+            assert!(outgoing.lock().unwrap().is_empty());
+        }
+
+        // 3. Malformed upgrade (missing Sec-WebSocket-Key) with pipelined bytes is rejected
+        // before verifier or 101.
+        {
+            let mut malformed = b"GET /door HTTP/1.1\r\n\
+                Host: 127.0.0.1\r\n\
+                Upgrade: websocket\r\n\
+                Connection: Upgrade\r\n\
+                Sec-WebSocket-Version: 13\r\n\
+                \r\n"
+                .to_vec();
+            malformed.extend_from_slice(&pipelined_raw);
+            let (stream, outgoing) = MemoryStream::new(malformed);
+            let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 50_101);
+            let called = Arc::new(AtomicUsize::new(0));
+            let called_cb = Arc::clone(&called);
+            let outcome = accept(stream, peer, Limits::default(), |_req| {
+                called_cb.fetch_add(1, Ordering::SeqCst);
+                Ok::<_, AuthDenied>(())
+            });
+            match outcome {
+                Err(UpgradeError::Handshake(err)) => {
+                    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+                }
+                Err(other) => panic!("expected Handshake(InvalidData), got: {other:?}"),
+                Ok(_) => panic!("expected Handshake(InvalidData), got Ok(Admitted)"),
+            }
+            assert_eq!(called.load(Ordering::SeqCst), 0);
+            assert!(outgoing.lock().unwrap().is_empty());
         }
     }
 }
