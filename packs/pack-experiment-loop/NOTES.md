@@ -433,6 +433,11 @@ position, and one without it (an output the nested act is not shown) ended every
 `trained_target::an_agent_opens_a_campaign_and_its_axes_are_read_back` for (2),
 `trained_target::a_sealed_output_is_graded_for_the_person_who_wrote_it_and_for_no_other_member` for (3) and (4).
 
+CHANGED FOR A CALLER FOR A SEARCH PLAN (the row `two-plans-answer-and-the-better-is-kept`), no form of a port or of a
+verb, no new kind, verb, Setting or port: the loop's Grant asks for `codemode.view`, the read a program runs through,
+so a filler's run may run the programs of a saved plan of the pack `recall` inside a campaign. They only read. Its axes
+come from the runs (`AxisFrom::Run`). In a vault from before, the wider Grant waits for the Owner's yes to the upgrade.
+
 ## No cap until somebody sets one
 
 `experiment.pass.max_steps`, `experiment.pass.max_roots` and `experiment.cases.authoring_max_candidates` are not set:

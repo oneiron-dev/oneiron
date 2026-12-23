@@ -1,6 +1,6 @@
 //! The body of the ranked search. It runs only after the Gate judged the call; it reads through the act's view
 //! and `core.memory()`, ranks what it is handed and never widens. A search, a step and each arm are reads and write
-//! nothing; the one write a caller makes is a saved plan (`plan_versions`).
+//! nothing; what a caller writes is a saved plan (`plan_versions`) and a question to judge plans by (`two_plans`).
 
 mod arms;
 mod ask;
@@ -10,6 +10,7 @@ mod program_step;
 mod render;
 mod run_plan;
 mod step;
+mod two_plans;
 mod walk;
 #[cfg(test)]
 mod floor_tests;
@@ -19,6 +20,8 @@ mod replies_of_today;
 mod run_plan_tests;
 #[cfg(test)]
 mod stand_in_tests;
+
+pub(crate) use program_step::CODE_VIEW;
 
 use crate::time_score::MAX_SEARCH_LIMIT;
 use crate::declaration::{CAPTURE_RUNS, DEFAULT_ENTRY, FUSION_LIST_DEPTH, NO_SEARCH, ROWS_DEFAULT};
@@ -56,6 +59,18 @@ impl CompiledBody for RecallBody {
         }
         if *name == verbs::PLAN_GET {
             return plan_versions::get(cx, view, core, &decode(&frame.args)?);
+        }
+        if *name == verbs::QUESTION_PUT {
+            return two_plans::keep_question(cx, view, core, decode(&frame.args)?);
+        }
+        if *name == verbs::PLAN_MAKE {
+            return two_plans::make(view, core, &decode(&frame.args)?);
+        }
+        if *name == verbs::PLAN_RUN {
+            return two_plans::run(cx, view, core, &decode(&frame.args)?);
+        }
+        if *name == verbs::PLAN_COMPARE {
+            return two_plans::compare(view, core, &decode(&frame.args)?);
         }
         if crate::arms::ALL.contains(name) {
             let found = arms::arm(cx, view, core, name, decode(&frame.args)?)?;

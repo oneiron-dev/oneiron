@@ -130,6 +130,26 @@ const spanOf = (text, part) => {
   - It runs as whoever asks: what its programs and the reads of other packs in it need, the asker must hold.
   - `recall.plan.get` reads the plans kept here (`"Here"`), one of them (`{"Saved": {"plan": "<id>", "version": null}}`),
     or the one an effort ships with, to start from (`{"Effort": "medium"}`): each with its cost, and who saved it when.
+- To know which of two versions of a plan answers better, keep questions with the rows that answer them and let both
+  answer all of them. `recall.question.put` keeps a `question` with the keys of the `rows` that bear on it, as a reply
+  names them, and answers the record that holds it. A kept question is served by no ask, is shown to nobody who may not
+  read all its rows, and goes when one of them goes. The pack `experiment` then asks both versions and writes one
+  verdict:
+  - `experiment.open` takes the filler `recall`; as the `thing`, the record (`row`) of the plan's first version; as the
+    `incumbent`, the `hash` of the version to beat. `recall.plan.save` and `recall.plan.get` tell both. Its axis is
+    `found`, `Primary`, from the `Run`: the share of the question's rows that the version served. `speed` is an axis
+    too; a goal that names it accepts that a clock is read.
+  - The kept questions are the cases (`experiment.cases.author`), and the `change` of `experiment.fork` is the record
+    of the other version.
+  - Each version is asked a question as anybody asks it where it is kept, at effort `medium` for what the plan leaves
+    out, and is handed its words alone: no plan and no program is told which rows were kept with it.
+  - A version is not measured on a question where one of its steps did not run: the call is refused
+    `recall.step_not_run`, which names the step and its word, and no verdict is written. The packs `experiment` and
+    `recall` stand between you and the reads of the plan. Both hold `codemode.view`, so its programs run; another
+    pack's read that a leg names, and each read that a program calls itself, the Owner must give to both
+    (`grant.give`).
+  - A verdict puts nothing in use. Name the version that won in `recall.effort.plans`, and the next ask is answered by
+    it.
 - `recall.step` is one step of your own loop: search, continue (the next rows), widen (twice the rows, or twice your
   budget where that is what cut them), drill (the rows a served row was written from), expand (the whole words of a row
   served as a passage), stop. Hand each step the handle the last one answered.

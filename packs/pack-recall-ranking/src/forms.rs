@@ -4,12 +4,17 @@
 //! the core never reads them. `AskArgs` and `Reply` each end in a TAIL, the fields added since, in the order they came: it
 //! is written up to the last of them that says something (`ends_in_a_tail`), so an ask or reply that says nothing there
 //! is the bytes of the form before it, and one that ends before a field of its tail is read as saying nothing there
-//! (`read_tail`). The step, the run's two forms and those of the saved plans are this pack's own.
+//! (`read_tail`). The step, the run's two forms and those of the saved plans and the kept questions are this pack's
+//! own; those of the port `experiment.target` are published in the crate `forms-experiment-loop`.
 
+use crate::experiment;
 use crate::plan::{Plan, Price};
 use core_pack_api::base::Id;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
+use forms_experiment_loop::{
+    CompareBytes, CompareRequest, Made, MakeRequest, Ran, RunRequest, VersionHash,
+};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use forms_recall_ranking::{ends_in_a_tail, read_tail};
@@ -31,6 +36,17 @@ pub mod names {
     pub const PLAN_SAVED: Name = Name::new("recall.form.plan_saved");
     pub const PLAN_GET_ARGS: Name = Name::new("recall.form.plan_get_args");
     pub const PLANS: Name = Name::new("recall.form.plans");
+    pub const QUESTION_PUT_ARGS: Name = Name::new("recall.form.question_put_args");
+    pub const QUESTION_KEPT: Name = Name::new("recall.form.question_kept");
+}
+
+/// What a run of a plan on a kept question measures, by the names a goal's axes have, each in parts of a million.
+pub mod axes {
+    /// The share of the rows that bear on the question that were served.
+    pub const FOUND: &str = "found";
+    /// How fast the plan answered: a million at once, half of it after 100 ms. A goal that names it accepts that a
+    /// clock is read.
+    pub const SPEED: &str = "speed";
 }
 
 /// The bytes of one piece of the work `recall.run.record`, made by the hook after `recall.ask`: the id of the ask's
@@ -95,6 +111,8 @@ pub struct VersionNamed {
     pub number: u32,
     /// The record that holds it.
     pub row: RowKey,
+    /// What a campaign of the experiment loop names it by: the hash of its text.
+    pub hash: VersionHash,
 }
 
 /// What `recall.plan.save` answers: the version that is now the newest, and what an ask by it costs.
@@ -137,10 +155,26 @@ pub struct Kept {
     pub at: Moment,
 }
 
+/// `recall.question.put`: a question kept at the place of the call, to judge plans by.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionPutArgs {
+    pub question: String,
+    /// The rows that bear on it, by the keys a reply serves them under (a message is served as its turn). The question
+    /// goes when one of them goes, and is given to nobody who is not given them all.
+    pub rows: Vec<RowKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionKept {
+    /// The record that holds it: what a cohort of the experiment loop names as the source of a case.
+    pub question: RowKey,
+}
+
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): the ask's and the step's arguments inside the core's frame and their reply; what an arm is
 /// asked and answers, as the longer form, of which the answer of an arm that says no span is a whole one; the run
-/// record's work, inside the core's frame of a try, and the run row it answers; what saves and reads a plan.
+/// record's work, inside the core's frame of a try, and the run row it answers; what saves and reads a plan; what keeps
+/// a question; the port the experiment loop calls.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<AskArgs>(names::ASK_ARGS);
     w.form::<StepArgs>(names::STEP_ARGS);
@@ -153,6 +187,14 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<PlanSaved>(names::PLAN_SAVED);
     w.form::<PlanGetArgs>(names::PLAN_GET_ARGS);
     w.form::<Plans>(names::PLANS);
+    w.form::<QuestionPutArgs>(names::QUESTION_PUT_ARGS);
+    w.form::<QuestionKept>(names::QUESTION_KEPT);
+    w.form::<MakeRequest>(experiment::MAKE_REQUEST);
+    w.form::<Made>(experiment::MADE);
+    w.form::<RunRequest>(experiment::RUN_REQUEST);
+    w.form::<Ran>(experiment::RAN);
+    w.form::<CompareRequest>(experiment::COMPARE_REQUEST);
+    w.form::<CompareBytes>(experiment::COMPARE_BYTES);
 }
 
 #[cfg(test)]

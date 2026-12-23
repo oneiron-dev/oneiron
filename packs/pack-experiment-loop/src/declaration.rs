@@ -20,6 +20,9 @@ pub const VERSION: Version = Version::new(0, 6, 0);
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
+/// The read of the pack `codemode` a program runs through.
+const CODE_VIEW: Name = Name::new("codemode.view");
+
 /// One hour in milliseconds: the default cadence of the pack's own job.
 pub const ADVANCE_EVERY_MS: u64 = 3_600_000;
 /// A sealed held-out cohort serves once, then serves no more (design choice 4: a served cohort retires).
@@ -84,7 +87,8 @@ pub fn declaration() -> Declaration {
     // target's run over a model seat asks under a measure or a confirm (the loop is a holder on its way); the free
     // attempt SENDS the run's request (the case) to the model's filler. No paid attempt, no kept answer, no walk
     // (`model.generate` and its kin). And the two reads of the pack `train`, by which a target's run over a trained
-    // version finds what its test measured.
+    // version finds what its test measured. And the read a program runs through, for a target whose version holds a
+    // program: a search plan of the pack `recall`.
     d.grant_asked.powers = [
         verbs::ADVANCE,
         verbs::HEARD,
@@ -96,6 +100,7 @@ pub fn declaration() -> Declaration {
         powers::READ,
         crate::tasks_forms::ASK,
         crate::tasks_forms::GET,
+        CODE_VIEW,
     ]
     .into_iter()
     .chain(crate::model::RUN_POWERS)

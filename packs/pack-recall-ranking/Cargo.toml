@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-experiment-loop = { path = "../forms-experiment-loop" }
 forms-recall-ranking = { path = "../forms-recall-ranking" }
 serde = { workspace = true }
 postcard = { workspace = true }
@@ -33,7 +34,12 @@ core-vault = { workspace = true }
 # A step of a plan that is a program is run by Code Mode with the host's own JavaScript guest.
 host-node = { workspace = true }
 pack-code-mode = { path = "../pack-code-mode" }
+# Two versions of a plan are compared by the real experiment loop; the loop asks the pack `tasks`, and a note of the
+# test client stands for a goal.
+pack-experiment-loop = { path = "../pack-experiment-loop" }
+pack-tasks = { path = "../pack-tasks" }
 proofs-host = { workspace = true }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proptest = { workspace = true }
 
 [[test]]

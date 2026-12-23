@@ -14,7 +14,8 @@ use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use serde::{Deserialize, Serialize};
 
-const CODE_VIEW: Name = Name::new("codemode.view");
+/// The read of Code Mode a program runs through.
+pub(crate) const CODE_VIEW: Name = Name::new("codemode.view");
 
 impl Run<'_> {
     /// What the program of a round decided over the set as it stands, of each row shown the first `characters` of its

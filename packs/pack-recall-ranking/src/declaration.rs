@@ -1,16 +1,19 @@
 //! The declaration of the ranked search: everything the core carries it by. Data only.
 
+use crate::body::CODE_VIEW;
 use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, HALF_LIFE_DAYS_BY_KIND};
 use crate::forms::names as form;
 use crate::reply_presentation::READER_TOKEN_BUDGET;
 use crate::{
-    EFFECT_PLAN_ROWS, EFFECT_RUN_ROWS, HOOK_KEEP_RUN, PACK, arms, keys, kinds, verbs, words,
+    EFFECT_PLAN_ROWS, EFFECT_QUESTION_ROWS, EFFECT_RUN_ROWS, HOOK_KEEP_RUN, PACK, arms, experiment,
+    keys, kinds, verbs, words,
 };
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{Callers, EffectDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, Undo, VerbPattern, VerbSelector, WorkDecl};
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::{BodyForm, Declaration, FileDecl, PlaceFrom, RolePreset, ShownTo, VerbDecl, Version, Words};
@@ -56,7 +59,8 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.verbs = declared_verbs();
     // A plan names another pack's read, and holds programs: both are asked as the asker, never under this pack's Grant.
-    d.runs_caller_program = vec![verbs::ASK, verbs::STEP];
+    // In a run the experiment loop makes, the asker is everybody on its way, this pack too (`grant_asked`, below).
+    d.runs_caller_program = vec![verbs::ASK, verbs::STEP, verbs::PLAN_RUN];
     d.keys = declared_keys();
     // The run rows (RANK-N1, answered by the core: a hook after a read may enqueue its own work). A plain table of
     // its own, no reader rule: the rows go to this pack's body only. The hook after `recall.ask` enqueues one piece
@@ -70,8 +74,10 @@ pub fn declaration() -> Declaration {
         // No reader rule: the rows go to this pack's body only, which answers a read by the record they name or not at
         // all.
         KindDecl::new(kinds::PLAN_INDEX, kinds::TABLE_PLAN_INDEX, Shape::Table),
+        question_kind(kinds::QUESTION),
+        question_kind(kinds::QUESTION_ANSWER),
     ];
-    d.effects = [EFFECT_RUN_ROWS, EFFECT_PLAN_ROWS]
+    d.effects = [EFFECT_RUN_ROWS, EFFECT_PLAN_ROWS, EFFECT_QUESTION_ROWS]
         .map(|name| EffectDecl { name, guarded: false })
         .to_vec();
     d.work = vec![WorkDecl { may_be_taken_again: true, ..WorkDecl::new(verbs::RUN_RECORD) }];
@@ -82,16 +88,34 @@ pub fn declaration() -> Declaration {
         priority: 0,
         outcomes: vec![OutcomeKind::Enqueue],
     }];
-    d.grant_asked = GrantAsked { powers: [verbs::RUN_RECORD].into_iter().collect() };
+    d.ports_filled = vec![experiment::TARGET];
+    // Its one kind of work. And what a run of a plan on a kept question is judged by, for everybody on the way of a run
+    // holds what it asks: the three entries; the core's read power, under which they are given the versions and the
+    // question; the read a program of a plan runs through. A read of another pack that a plan names is the Owner's to
+    // give.
+    d.grant_asked = GrantAsked {
+        powers: [
+            verbs::RUN_RECORD,
+            verbs::PLAN_MAKE,
+            verbs::PLAN_RUN,
+            verbs::PLAN_COMPARE,
+            READ,
+            CODE_VIEW,
+        ]
+        .into(),
+    };
     d.words = Words {
         purposes: [crate::RUN_PURPOSE, crate::PLAN_PURPOSE, crate::PLAN_VERSION_PURPOSE]
             .map(|purpose| Name::new(purpose.as_str()))
             .to_vec(),
         receipt_words: words::RECEIPT.to_vec(),
         error_words: words::ERRORS.to_vec(),
-        // Whoever may ask may keep a plan to ask by.
+        // Whoever may ask may keep a plan to ask by, and a question to judge plans by.
         role_presets: [MEMBER, STEWARD]
-            .map(|role| RolePreset { role, powers: [reads(), vec![verbs::PLAN_SAVE]].concat() })
+            .map(|role| RolePreset {
+                role,
+                powers: [reads(), vec![verbs::PLAN_SAVE, verbs::QUESTION_PUT]].concat(),
+            })
             .to_vec(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
@@ -107,6 +131,15 @@ pub(crate) fn plan_kind() -> KindDecl {
     }
 }
 
+/// A kept question, or what a plan served for one: a record written once. No index holds it: it is no answer to a
+/// question.
+pub(crate) fn question_kind(kind: Name) -> KindDecl {
+    KindDecl {
+        erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK],
+        ..KindDecl::new(kind, TABLE_RECORD, Shape::Record)
+    }
+}
+
 /// What a person of the vault may ask: a search, a step, the saved plans, and each arm by itself.
 fn reads() -> Vec<Name> {
     [verbs::ASK, verbs::STEP, verbs::PLAN_GET].into_iter().chain(arms::ALL).collect()
@@ -115,7 +148,8 @@ fn reads() -> Vec<Name> {
 /// The reads: two searches, the saved plans, and the arms. Each acts at the place its input names and shows to the caller
 /// and the audience the frame lists: the view then narrows to what each of them may read. A repeat reads again (a read
 /// keeps no answer). And a save, at the place its input names, undone by a save: the version before it, saved again, is
-/// the newest again.
+/// the newest again. A question is kept at the place its input names and goes with its rows. The three entries of the
+/// port `experiment.target` act at the campaign's place: the place is the call's.
 fn declared_verbs() -> Vec<VerbDecl> {
     let read = |name, input, output| VerbDecl {
         place: PlaceFrom::Input,
@@ -138,7 +172,38 @@ fn declared_verbs() -> Vec<VerbDecl> {
     );
     let save = VerbDecl { place: PlaceFrom::Input, ..save };
     let plans = read(verbs::PLAN_GET, form::PLAN_GET_ARGS, form::PLANS);
-    searches.into_iter().chain(arms).chain([record, save, plans]).collect()
+    let of_questions = |name, input, output| {
+        let (class, effects) = (REVERSIBLE_WORK, &[EFFECT_QUESTION_ROWS]);
+        VerbDecl::write(name, input, output, class, Undo::Unstated, effects)
+    };
+    let question = of_questions(
+        verbs::QUESTION_PUT,
+        form::QUESTION_PUT_ARGS,
+        form::QUESTION_KEPT,
+    );
+    let question = VerbDecl {
+        place: PlaceFrom::Input,
+        ..question
+    };
+    let target = |verb: VerbDecl, operation| verb.filling(experiment::TARGET, operation);
+    let make = VerbDecl::read(verbs::PLAN_MAKE, experiment::MAKE_REQUEST, experiment::MADE);
+    let run = of_questions(verbs::PLAN_RUN, experiment::RUN_REQUEST, experiment::RAN);
+    let compare = VerbDecl::read(
+        verbs::PLAN_COMPARE,
+        experiment::COMPARE_REQUEST,
+        experiment::COMPARE_BYTES,
+    );
+    let entries = [
+        target(make, experiment::MAKE),
+        target(run, experiment::RUN),
+        target(compare, experiment::COMPARE),
+    ];
+    searches
+        .into_iter()
+        .chain(arms)
+        .chain([record, save, plans, question])
+        .chain(entries)
+        .collect()
 }
 
 /// The keys. Each is NORMAL: a preference that refuses nothing (the brief's ruling (a)). Each is honoured by the

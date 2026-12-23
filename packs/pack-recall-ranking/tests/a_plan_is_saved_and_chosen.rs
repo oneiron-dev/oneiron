@@ -489,12 +489,22 @@ fn a_vault_from_before_keeps_plans_from_its_owners_yes_on_and_answers_as_it_did(
 /// This pack as a program linked it before it kept plans.
 fn keeps_no_plan(d: &mut Declaration) {
     d.version = Version::new(0, 0, 1);
-    let of_plans = [verbs::PLAN_SAVE, verbs::PLAN_GET];
-    d.verbs.retain(|verb| !of_plans.contains(&verb.name));
+    let since = [
+        verbs::PLAN_SAVE,
+        verbs::PLAN_GET,
+        verbs::QUESTION_PUT,
+        verbs::PLAN_MAKE,
+        verbs::PLAN_RUN,
+        verbs::PLAN_COMPARE,
+    ];
+    d.verbs.retain(|verb| !since.contains(&verb.name));
+    d.runs_caller_program.retain(|verb| !since.contains(verb));
+    d.ports_filled.clear();
+    d.grant_asked.powers = [verbs::RUN_RECORD].into();
     d.kinds.retain(|kind| kind.name == kinds::RUN);
     d.effects.retain(|effect| effect.name == EFFECT_RUN_ROWS);
     d.keys.retain(|key| key.name != keys::EFFORT_PLANS);
     for preset in &mut d.words.role_presets {
-        preset.powers.retain(|power| !of_plans.contains(power));
+        preset.powers.retain(|power| !since.contains(power));
     }
 }

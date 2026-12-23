@@ -234,6 +234,38 @@ said, and one the Setting holds at a vault, a project or a person, cuts as it di
   refused a save (`gate.not_available_here`, as is all else of the pack), and one that links the version in force answers
   every ask as before.
 
+## Two plans answer, and one verdict says which is better (row two-plans-answer-and-the-better-is-kept)
+`recall.question.put` keeps a question with the rows that bear on it, and three entries fill the port
+`experiment.target` of the pack `experiment` for a saved plan: `recall.plan.make`, `recall.plan.run` and
+`recall.plan.compare` (`body/two_plans.rs`). The campaign, the cases, the exposure and the verdict are that pack's, and
+no form of it changed.
+- A kept question is a record of the kind `recall.question` written from its rows. So an erase of one of them takes it,
+  and nobody is given it who is not given them all; one that names a row its writer is not given is refused, for nobody
+  would be given it. What a version served for it is a record of the kind `recall.question.answer` written from the
+  question: the keys of the rows, one a line, each as the reference of a passage names it. No index holds either kind.
+- A version is named to the loop by the hash of its text (`VersionNamed::hash`). The thing of a campaign is the record
+  of the plan's first version. A plan has one: every later version is saved under the plan's id, whose row in the index
+  gives it a higher number, while two of those may share one (above).
+- A run is an ask at medium effort, with the version as its plan, at the place the question is kept and under the
+  Settings in force there. WHAT STAYS AT THE CAMPAIGN'S PLACE: the programs of the plan, and another pack's read that
+  takes its place from its frame, for the core makes both at the place of the act. The core reads no Setting outside
+  that place, so a run on a question kept elsewhere is refused (`setting.outside_the_judged_place`).
+- THE MEASURES come from the run (`AxisFrom::Run`), in parts of a million, and fixed code takes them: `found`, the
+  share of the question's rows among the rows served, and `speed`, `100 / (100 + ms)` of the time the ask took. The
+  loop's one scorer, a digest that must equal a label, is not used: many answers are right, and some are right in part.
+  A row counts by the key a reply serves it under, so a message counts as its turn.
+- HALF A PLAN IS NOT MEASURED. `measure` and `confirm` are handed the measures of a `Whole` alone, and there is none of
+  a reply that names a step that did not run, that says a model stage was not started (`Rerank`, G41: a plan that asks
+  for one waits for it), or that made no search (`recall.reader_budget` is `none`). `recall.no_exact_hit` and
+  `recall.span_unfit` name steps that ran. A leg with nothing to read by (a vector and no embedder, a walk and no row
+  to start from) is not made and not named, as in every ask.
+- WHO HOLDS WHAT. A run is judged for whoever measures or confirms, for `experiment` and for this pack, as its filler.
+  So both ask for `codemode.view`, and this pack for the core's read power beside its three entries. Another pack's
+  read that a leg names, and each read a program calls itself, the Owner gives to both packs; until then the refusal
+  names it.
+- The update asks for more in both packs, so in a vault from before each waits for the Owner's yes, as the ones above
+  do.
+
 ## A space nobody measured gets no floor (row a-space-nobody-measured-gets-no-floor)
 `recall.floor` ships empty. The pair it shipped with, 0.30 and 0.50, was measured for the old engine's own embedder. In
 the space of a home embedder, which nobody had measured, it withheld 45.9% of the rows the vector found, and the gap
@@ -412,7 +444,8 @@ reads, and the old files it stands for are only partly carried (the rest is list
 ## What stays after an erase
 Of an erased row, nothing of the pack's: its run rows (a run id, the ask's act id, a moment) name no served row and hold
 no word; a read keeps no answer. An erased version of a saved plan takes its row of the index with it; the plan's own row
-stays, ids and numbers alone. The erase test scans every stored
+stays, ids and numbers alone. A kept question goes with any row it was written from, and what a version served for it
+goes with the question. The erase test scans every stored
 row for the erased row's words, after the pack was switched off. A `recall.step` handle is the caller's own data (it
 holds the caller's question and the keys of the rows served to it); it is never stored by the pack.
 
@@ -508,5 +541,7 @@ A served row (`Served`) has eleven fields: `occurred` and `learned` came at its 
 `recall-reads-a-claims-occurred-clock`. A caller of nine fields misreads a reply that holds a row; no reply is stored.
 `Signal`, inside a served row, has a sixth value since the walk (`Walk`, added at the end): a caller without it cannot
 read a reply that serves a walked row.
-The names of its kinds stand in `forms_recall_ranking::kinds`; no port is offered or filled. The pack READS two kinds by
-name: `talk.message` (its field `turn`) and `talk.turn` (NAMES[talk], as `tagging`'s published names read them).
+The names of its kinds stand in `forms_recall_ranking::kinds`. It offers no port, and fills one for a saved plan:
+`experiment.target` of the pack `experiment` (its names in `src/lib.rs`, its forms from the crate
+`forms-experiment-loop`). The pack READS two kinds by name: `talk.message` (its field `turn`) and `talk.turn`
+(NAMES[talk], as `tagging`'s published names read them).

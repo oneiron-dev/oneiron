@@ -15,14 +15,16 @@ use crate::forms::{Kept, PlanGetArgs, PlanSaveArgs, PlanSaved, PlanSeen, Plans, 
 use crate::plan::{Plan, of_effort, price};
 use crate::reply_presentation::AskedEffort;
 use crate::{PLAN_PURPOSE, PLAN_VERSION_PURPOSE, kinds, words};
+use core_pack_api::base::fingerprint::file_hash;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::base::{Id, hex};
 use core_pack_api::rows::memory::{
     NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key,
 };
 use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
+use forms_experiment_loop::VersionHash;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -40,6 +42,8 @@ struct Indexed {
 /// One version of a saved plan, as the act is given it.
 pub(super) struct Found {
     pub(super) plan: Plan,
+    /// The plan as its record holds it.
+    pub(super) text: String,
     pub(super) kept: Kept,
 }
 
@@ -48,9 +52,10 @@ pub(super) struct Found {
 pub(super) fn find(view: &dyn View, core: &dyn CoreCalls, id: Id) -> Result<Found, Refusal> {
     let read = || {
         let (indexed, _) = indexed(view, id)?;
-        let version = named(indexed);
-        let record = core.memory().read_row(view, &version.row)?;
+        let row = record_key(RecordId(indexed.version));
+        let record = core.memory().read_row(view, &row)?;
         let text = record.read::<RecordBody>()?.text;
+        let version = named(indexed, file_hash(text.as_bytes()));
         let as_saved = version_of(version.plan, &text) == version.version;
         let (by, at) = (record.stamp.who, record.stamp.when);
         as_saved.then_some((text, Kept { version, by, at }))
@@ -60,7 +65,7 @@ pub(super) fn find(view: &dyn View, core: &dyn CoreCalls, id: Id) -> Result<Foun
         let why = format!("{} is a plan this build does not read", id.to_hex());
         refused(words::PLAN_UNFIT, why)
     })?;
-    Ok(Found { plan, kept })
+    Ok(Found { plan, text, kept })
 }
 
 /// The version an entry of `recall.effort.plans` names: `<plan id>` the plan's newest, `<plan id>/<version id>` that one.
@@ -95,6 +100,23 @@ fn of_plan(
     }
 }
 
+/// The version of a plan whose text has this hash.
+pub(super) fn of_hash(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    plan: Id,
+    hash: &VersionHash,
+) -> Result<Found, Refusal> {
+    let rows = view.scan(&kinds::TABLE_PLAN_INDEX, &[]).into_iter();
+    let mut versions = rows.filter_map(|(key, row)| {
+        let at: Indexed = row.read_in_form().ok()?;
+        let of_plan = at.plan == plan && key == at.version.to_stored();
+        of_plan.then(|| find(view, core, at.version).ok()).flatten()
+    });
+    let found = versions.find(|found| found.kept.version.hash == *hash);
+    found.ok_or_else(|| no_such_plan(&hex::encode(hash)))
+}
+
 /// `recall.plan.save`. A version is written once: a plan saved again as a version of it already stands moves only which
 /// one is the newest.
 pub(super) fn save(
@@ -114,6 +136,7 @@ pub(super) fn save(
     let of_this_act = || Id::of(PLAN_PURPOSE, &[&cx.act.to_stored()]);
     let plan = args.id.unwrap_or_else(of_this_act);
     let version = version_of(plan, &text);
+    let hash = file_hash(text.as_bytes());
     let last = before.as_ref().map_or(0, |(newest, _)| newest.last);
     // Whether the version stands is read off the index: who saves a plan may hold no power to read its record.
     let (number, batch) = match indexed(view, version) {
@@ -126,7 +149,8 @@ pub(super) fn save(
                 number,
                 last: number,
             };
-            let record = put_version(cx, view, core, plan, text)?;
+            let origin = origin_of(plan, &text).to_vec();
+            let (_, record) = put_own(cx, view, core, &plan_kind(), text, Vec::new(), origin)?;
             let row = put_indexed(cx, version, Expected::Absent, &own)?;
             (number, record.and(row))
         }
@@ -145,7 +169,7 @@ pub(super) fn save(
             batch.and(put_indexed(cx, plan, is, &newest)?)
         }
     };
-    let saved = named(newest);
+    let saved = named(newest, hash);
     let price = price(&args.plan);
     answer(&PlanSaved { saved, price }, batch)
 }
@@ -189,7 +213,7 @@ pub(super) fn get(
     answer(&Plans { plans }, Batch::new())
 }
 
-fn answer<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
+pub(super) fn answer<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
     let output = postcard::to_allocvec(output).map_err(|e| {
         let why = format!("the answer does not encode: {e}");
         refused(words::INPUT_REFUSED, why)
@@ -201,19 +225,20 @@ fn answer<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
     })
 }
 
-fn no_such_plan(named: &str) -> Refusal {
+pub(super) fn no_such_plan(named: &str) -> Refusal {
     let why = format!(
         "{named:?} names no saved plan that is given here: never saved, erased, not shown or kept elsewhere"
     );
     refused(words::NO_SUCH_PLAN, why)
 }
 
-fn named(indexed: Indexed) -> VersionNamed {
+fn named(indexed: Indexed, hash: VersionHash) -> VersionNamed {
     VersionNamed {
         plan: indexed.plan,
         version: indexed.version,
         number: indexed.number,
         row: record_key(RecordId(indexed.version)),
+        hash,
     }
 }
 
@@ -238,13 +263,16 @@ fn version_of(plan: Id, text: &str) -> Id {
     RecordId::of(&[kinds::PLAN.as_str().as_bytes(), &origin_of(plan, text)]).0
 }
 
-fn put_version(
+/// Puts one record of a kind of this pack's own, at the place of the act.
+pub(super) fn put_own(
     cx: &ActContext,
     view: &dyn View,
     core: &dyn CoreCalls,
-    plan: Id,
+    kind: &KindDecl,
     text: String,
-) -> Result<Batch, Refusal> {
+    written_from: Vec<RowKey>,
+    origin: Vec<u8>,
+) -> Result<(RowKey, Batch), Refusal> {
     let memory = core.memory();
     let outside = Writer {
         id: cx.actor.id,
@@ -256,7 +284,7 @@ fn put_version(
     };
     let new = NewRecord {
         place: cx.place,
-        origin: origin_of(plan, &text).to_vec(),
+        origin,
         text,
         fields: BTreeMap::new(),
         source: match by.writer.class {
@@ -265,11 +293,11 @@ fn put_version(
             _ => Source::Imported,
         },
         level: level::PRIVATE,
-        written_from: Vec::new(),
+        written_from,
         occurred: None,
     };
-    let (_, batch) = memory.put_record(view, &plan_kind(), &by, new)?;
-    Ok(batch)
+    let (id, batch) = memory.put_record(view, kind, &by, new)?;
+    Ok((record_key(id), batch))
 }
 
 fn index_key(id: Id) -> RowKey {

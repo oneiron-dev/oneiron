@@ -7,7 +7,7 @@ use super::{Keys, refused};
 use crate::effort_plan::Effort;
 use crate::forms::{AskArgs, Reply, VersionNamed};
 use crate::plan::{
-    self, Decision, Leg, Next, NotRun, Plan, PlanAsked, PlanRan, PlanVersion, Process,
+    self, Decision, Leg, Next, NotRun, Plan, PlanAsked, PlanRan, PlanVersion, Process, Round,
 };
 use crate::{keys, words};
 use core_pack_api::CoreCalls;
@@ -138,6 +138,18 @@ fn not_given(entry: String, word: Name) -> PlanRan {
     }
 }
 
+/// The legs a round names: its own, and those a fixed process there has the next round make.
+pub(super) fn legs_of(round: &Round) -> impl Iterator<Item = &Leg> {
+    let again = match &round.process {
+        Process::Fixed(Decision {
+            next: Next::Again { gather: Some(legs) },
+            ..
+        }) => legs.as_slice(),
+        _ => &[],
+    };
+    round.gather.iter().chain(again)
+}
+
 /// Refuses a plan that does not hold together, with the round and the reason, before anything is read.
 pub(super) fn check_plan(plan: &Plan) -> Result<(), Refusal> {
     let unfit = |why: String| {
@@ -146,14 +158,7 @@ pub(super) fn check_plan(plan: &Plan) -> Result<(), Refusal> {
     };
     plan.check().map_err(unfit)?;
     for (n, round) in (1..).zip(&plan.rounds) {
-        let again = match &round.process {
-            Process::Fixed(Decision {
-                next: Next::Again { gather: Some(legs) },
-                ..
-            }) => legs.as_slice(),
-            _ => &[],
-        };
-        for leg in round.gather.iter().chain(again) {
+        for leg in legs_of(round) {
             check_leg(leg).map_err(|refusal| {
                 if refusal.word != words::PLAN_UNFIT {
                     return refusal;

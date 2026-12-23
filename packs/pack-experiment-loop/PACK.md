@@ -29,6 +29,8 @@ the goal. It admits nothing: the pack that owns the thing reads the verdict (`ex
   attempt SENDS the run's request (the case) to the model's filler, outside the vault when the filler is a
   provider's. It asks for no paid attempt, no kept answer and no walk (`model.generate` and its kin): a run that
   needs one is refused. Of the pack `train` it asks for two reads, `train.list` and `train.read`, by which a run over a
-  trained version finds what its test measured.
+  trained version finds what its test measured. Of the pack `codemode` it asks for the read `codemode.view`, by which a
+  run over a search plan (the pack `recall`) runs the programs in it. Any other read a run makes the Owner gives to the
+  loop, and to the filler (`grant.give`); without it the run is refused.
 - An output sealed from others is scored in the act of a person who may open it, its writer or the Owner. The pack's
   own job is given none: confirm such a candidate by hand.

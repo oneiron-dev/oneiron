@@ -3,8 +3,8 @@
 //!
 //! One agent works in one Project, through the real `oneiron` program, the real Gate and the real home packs. The one
 //! stand-in is the filler of `model.slot`: it keeps each request it is handed and answers a text of its own, so no model
-//! and no network is reached. The second test is of what such a request recalls. The third opens one vault with two
-//! builds, the board's before its shape was a definition and today's.
+//! and no network is reached. The second test and the third are of what such a request recalls. The fourth opens one
+//! vault with two builds, the board's before its shape was a definition and today's.
 
 mod seat_window_support;
 
@@ -31,8 +31,8 @@ use pack_context_board::forms::{
 };
 use pack_context_board::{keys, kinds, verbs};
 use pack_model_routing::forms::Role;
-use pack_recall_ranking::forms::{AskArgs, Reply};
-use pack_recall_ranking::plan::PlanAsked;
+use pack_recall_ranking::forms::{AskArgs, Mark, PlanSaveArgs, PlanSaved, Reply};
+use pack_recall_ranking::plan::{PlanAsked, PlanVersion};
 use pack_tasks::forms::{
     CreateArgs, Created, FinishArgs, Moved, NoteArgs, ReviseArgs, Revised, TaskRef, WaitArgs,
 };
@@ -506,12 +506,15 @@ fn an_agent_edits_its_view_by_id_and_every_request_says_why_it_was_so() {
 // What a run recalls
 // ---------------------------------------------------------------------------------------------
 
-/// Recall's own body, where an ask that names no plan runs by `plan`: a stand-in for the Setting that will name one, for
-/// no vault keeps plans yet. It keeps what each such ask was answered.
+/// What each ask of recall was answered.
+type Answered = Arc<Mutex<Vec<Reply>>>;
+
+/// Recall's own body, where an ask that names no plan runs by `plan`: a stand-in for the Setting that names one. With
+/// `None` it runs as it was asked. It keeps what each ask was answered.
 struct ByAPlan {
     body: Arc<dyn CompiledBody + Send + Sync>,
-    plan: PlanAsked,
-    answered: Arc<Mutex<Vec<Reply>>>,
+    plan: Option<PlanAsked>,
+    answered: Answered,
 }
 
 impl CompiledBody for ByAPlan {
@@ -532,7 +535,7 @@ impl CompiledBody for ByAPlan {
         }
         let mut frame: ActInput = decode(input);
         let mut asked: AskArgs = decode(&frame.args);
-        asked.plan.get_or_insert_with(|| self.plan.clone());
+        asked.plan = asked.plan.or_else(|| self.plan.clone());
         frame.args = postcard::to_allocvec(&asked).expect("plain data");
         let answer = self.body.call(verb, cx, view, &frame.encode(), core)?;
         let mut answered = self.answered.lock().expect("one ask at a time");
@@ -551,19 +554,21 @@ impl CompiledBody for ByAPlan {
     }
 }
 
-/// In a vault as it is made, where nobody gave a pack a power by hand, what the window of a run recalls is gathered by a
-/// plan with its program: the agent, the pack that runs it and the loop between them all hold Code Mode's read.
-#[test]
-fn what_a_run_recalls_is_gathered_by_a_plan_with_its_program_in_a_vault_as_it_is_made() {
+/// A plan whose program serves of the rows the words find those that tell of a gate.
+fn gates() -> Value {
     let gates = "const { rows } = JSON.parse(input);
         const gates = rows.filter((row) => row.text.includes('gate'));
         const order = { Order: { rows: gates.map((row) => ({ row: row.n, score: 1 })) } };
         finish(JSON.stringify({ operations: [order], next: 'Return' }));";
-    let plan = json!({"Written": {"name": "gates", "rounds": [{
+    json!({"name": "gates", "rounds": [{
         "gather": [{"read": "recall.arm.words"}], "process": {"Program": {"code": gates}},
-    }]}});
-    let plan: PlanAsked = serde_json::from_value(plan).expect("a plan reads");
-    let answered: Arc<Mutex<Vec<Reply>>> = Arc::default();
+    }]})
+}
+
+/// An agent at work where two notes stand, one of a gate and one of a door, and what recall is asked there
+/// ([`ByAPlan`]).
+fn recalling(plan: Option<PlanAsked>) -> (Desk, Answered) {
+    let answered = Answered::default();
     let kept = answered.clone();
     let mut desk = Desk::open_with(|opening| {
         let pin = pack_recall_ranking::declaration().pin();
@@ -593,6 +598,42 @@ fn what_a_run_recalls_is_gathered_by_a_plan_with_its_program_in_a_vault_as_it_is
         };
         desk.owner(PUT_RECORD.as_str(), json!(new));
     }
+    (desk, answered)
+}
+
+/// In a vault as it is made, where nobody gave a pack a power by hand, what the window of a run recalls is gathered by a
+/// plan with its program: the agent, the pack that runs it and the loop between them all hold Code Mode's read.
+#[test]
+fn what_a_run_recalls_is_gathered_by_a_plan_with_its_program_in_a_vault_as_it_is_made() {
+    let plan = serde_json::from_value(json!({"Written": gates()}));
+    let (mut desk, answered) = recalling(Some(plan.expect("a plan reads")));
+    let sent = desk.turn("first").sent.all_text();
+    assert!(sent.contains("the orchard gate"), "{sent}");
+    assert!(!sent.contains("the barn door"), "{sent}");
+    let answered = answered.lock().expect("no ask runs");
+    let reply = answered.last().expect("the loop asked recall");
+    let ran = reply.plan.as_ref().expect("the reply names its plan");
+    assert_eq!((&*ran.name, &ran.not_run), ("gates", &vec![]), "{reply:?}");
+    desk.host.close();
+}
+
+/// The same with no stand-in: the Owner saves the plan and names it for the effort at the Project, and gives nobody a
+/// power. The loop's ask names no plan, and its reply says which version of the saved one made it, every step run.
+#[test]
+fn what_a_run_recalls_is_gathered_by_the_plan_saved_and_named_where_it_works() {
+    let (mut desk, answered) = recalling(None);
+    let plan = serde_json::from_value(gates()).expect("a plan reads");
+    let save = json!(PlanSaveArgs { id: None, plan });
+    let saved = desk.owner("recall.plan.save", save);
+    let saved: PlanSaved = serde_json::from_value(saved).expect("a saved plan");
+    let saved = saved.saved;
+    let Axis::One(project) = desk.project.project else {
+        unreachable!("a Project's place names it")
+    };
+    let key = pack_recall_ranking::keys::EFFORT_PLANS;
+    let medium = map(&[("medium", Said::Text(saved.plan.to_hex()))]);
+    let named = json!({"key": key, "place": {"Project": project}, "value": medium});
+    desk.owner("setting.set", named);
 
     let sent = desk.turn("first").sent.all_text();
     assert!(sent.contains("the orchard gate"), "{sent}");
@@ -601,6 +642,14 @@ fn what_a_run_recalls_is_gathered_by_a_plan_with_its_program_in_a_vault_as_it_is
     let reply = answered.last().expect("the loop asked recall");
     let ran = reply.plan.as_ref().expect("the reply names its plan");
     assert_eq!((&*ran.name, &ran.not_run), ("gates", &vec![]), "{reply:?}");
+    let version = PlanVersion {
+        plan: saved.plan,
+        version: saved.number,
+        row: saved.row,
+    };
+    assert_eq!(ran.version, Some(version));
+    let said = (reply.mark, reply.plan_version);
+    assert_eq!(said, (Mark::Full, Some(saved.version)), "{reply:?}");
     desk.host.close();
 }
 

@@ -67,6 +67,12 @@ pub mod verbs {
     pub const PLAN_SAVE: Name = Name::new("recall.plan.save");
     /// The plans kept here, one of them, or the one an effort ships with: `forms::PlanGetArgs` in, `forms::Plans` out.
     pub const PLAN_GET: Name = Name::new("recall.plan.get");
+    /// A question kept with the rows that bear on it: `forms::QuestionPutArgs` in, `forms::QuestionKept` out.
+    pub const QUESTION_PUT: Name = Name::new("recall.question.put");
+    /// The three entries that fill the port `experiment.target` for a saved plan: only the experiment loop calls them.
+    pub const PLAN_MAKE: Name = Name::new("recall.plan.make");
+    pub const PLAN_RUN: Name = Name::new("recall.plan.run");
+    pub const PLAN_COMPARE: Name = Name::new("recall.plan.compare");
 }
 
 /// The pack's own ARMS, by the names a leg of a plan calls them (`plan::Leg::read`): reads that take `forms::ArmAsked`
@@ -90,6 +96,21 @@ pub mod arms {
     pub const ALL: [Name; 6] = [WORDS, VECTOR, TIME, WALK, SOURCES, RANKED];
 }
 
+/// The port this pack fills for a saved plan, spelt as the pack `experiment` publishes it. NAMES[experiment-loop]
+pub mod experiment {
+    use core_pack_api::base::register::Name;
+    pub const TARGET: Name = Name::new("experiment.target");
+    pub const MAKE: Name = Name::new("experiment.target.make");
+    pub const RUN: Name = Name::new("experiment.target.run");
+    pub const COMPARE: Name = Name::new("experiment.target.compare");
+    pub const MAKE_REQUEST: Name = Name::new("experiment.form.make_request");
+    pub const MADE: Name = Name::new("experiment.form.made");
+    pub const RUN_REQUEST: Name = Name::new("experiment.form.run_request");
+    pub const RAN: Name = Name::new("experiment.form.ran");
+    pub const COMPARE_REQUEST: Name = Name::new("experiment.form.compare_request");
+    pub const COMPARE_BYTES: Name = Name::new("experiment.form.compare_bytes");
+}
+
 /// The kinds of rows the pack keeps, published with its forms.
 pub use forms_recall_ranking::kinds;
 
@@ -100,6 +121,9 @@ pub const EFFECT_RUN_ROWS: Name = Name::new("recall.run_rows");
 /// The effect of `recall.plan.save`: a record of the kind `recall.plan`, and rows of the pack's own table
 /// `recall.plan_index`.
 pub const EFFECT_PLAN_ROWS: Name = Name::new("recall.plan_rows");
+/// The effect of `recall.question.put` and of a run of a plan: one record, of the kind `recall.question` or
+/// `recall.question.answer`.
+pub const EFFECT_QUESTION_ROWS: Name = Name::new("recall.question_rows");
 /// The purpose of a saved plan's id, made from the act that saved its first version.
 pub const PLAN_PURPOSE: core_pack_api::base::fingerprint::Purpose =
     core_pack_api::base::fingerprint::Purpose::new("recall.plan");
@@ -171,17 +195,19 @@ pub mod words {
     pub const UNKNOWN_FORM: Name = Name::new("recall.unknown_form");
     /// A step's handle that does not read, or a step that needs one with none.
     pub const NO_SUCH_HANDLE: Name = Name::new("recall.no_such_handle");
-    /// A deadline of zero milliseconds, an input past a ceiling of the code, or an entry of `recall.floor` that does
-    /// not read.
+    /// A deadline of zero milliseconds, an input past a ceiling of the code, an entry of `recall.floor` that does not
+    /// read, or a question to keep that asks nothing or names no row that is given here.
     pub const INPUT_REFUSED: Name = Name::new("recall.input_refused");
     /// A plan that does not hold together; the refusal says the round and the reason, and nothing was read. In a reply
     /// (`plan::NotRun`): what a program of the plan decided does not.
     pub const PLAN_UNFIT: Name = Name::new("recall.plan_unfit");
     /// A step of a plan that was not run: no verb of its name stands in this vault, or what it answered is not what such
     /// a step answers. A reply names it (`plan::NotRun`) and stands without it. A step that was refused, or a program
-    /// that failed, is named with that word.
+    /// that failed, is named with that word. It refuses only the run of a plan on a kept question, whatever word the
+    /// step has, and says both: half a plan is not measured.
     pub const STEP_NOT_RUN: Name = Name::new("recall.step_not_run");
-    /// A saved plan the asker is not given: never saved, erased or not shown, and the answer does not say which.
+    /// A saved plan the asker is not given: never saved, erased or not shown, and the answer does not say which. In a
+    /// campaign also a row that is no version of the plan it is over.
     pub const NO_SUCH_PLAN: Name = Name::new("recall.no_such_plan");
     /// No row the plan's program was shown holds what was asked for to the letter (`plan::Next::NoExactHit`): the
     /// effort's own plan answers, and the reply says this under `plan::NotRun`. It refuses nothing.

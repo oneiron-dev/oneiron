@@ -32,6 +32,12 @@ pub mod kinds {
     /// Where the versions of the saved plans stand, and which is the newest of each: ids and numbers, no word of a plan.
     pub const PLAN_INDEX: Name = Name::new("recall.plan_index");
     pub const TABLE_PLAN_INDEX: Name = PLAN_INDEX;
+    /// One question kept with the rows that bear on it: a record of Memory's whose text is the question, written from
+    /// those rows and found by no word of it.
+    pub const QUESTION: Name = Name::new("recall.question");
+    /// What one version of a plan served for a kept question: a record of Memory's written from the question, whose
+    /// text is the keys of those rows, one a line.
+    pub const QUESTION_ANSWER: Name = Name::new("recall.question.answer");
 }
 
 /// What makes a read an ARM, of any pack: its declaration says that it takes [`ArmAsked`] and answers [`ArmRows`], or

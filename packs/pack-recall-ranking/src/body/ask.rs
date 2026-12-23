@@ -376,7 +376,7 @@ pub(super) fn check_places(places: &[Place]) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn over<T>(what: &str, ceiling: usize) -> Result<T, Refusal> {
+pub(super) fn over<T>(what: &str, ceiling: usize) -> Result<T, Refusal> {
     Err(refused(words::INPUT_REFUSED, format!("{what} passes the ceiling of {ceiling}")))
 }
 
