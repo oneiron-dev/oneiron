@@ -700,6 +700,86 @@ fn project_auto_landed_preserves_base_give_and_staged_upgrade_across_local_verdi
         assert_eq!(off_body.gives, saved_body.gives);
         assert_eq!(off_body.held, saved_body.held);
     }
+
+    // Case C (fix-hold-3 Finding 1): Peer B auto-lands `v2` (`1.2.0`) over `v1` (`1.0.0`),
+    // receives Peer A's legal widening `v1_1` (`1.1.0 <= 1.2.0`) staged via `pack.upgrade`
+    // (copied onto Peer B's `v2` row by `apply_proved_to_auto_landed`), and the Owner runs
+    // `drop_upgrade` (`previous.upgrade == Some(v1_1)` -> `current.upgrade == None`).
+    // `project_auto_landed_commit` must trust `previous` and project `upgrade: None` rather than
+    // swallowing the drop because `1.1.0 <= 1.2.0`.
+    {
+        let (store, mut w) = store_with_core();
+        let v1 = mail(Version::new(1, 0, 0));
+        let (_, b) = install_given(&store.snapshot(), &v1, false, place()).unwrap();
+        apply(&mut w, carry_give(b, &v1, installer(), true));
+
+        let v1_row = store.snapshot().get(&key).unwrap();
+        let v1_body = read_body(&v1_row.body).unwrap();
+
+        let v2 = mail(Version::new(1, 2, 0));
+        let (_, al_b) = auto_land_upgrade(&store.snapshot(), &v2, place()).unwrap();
+        apply(&mut w, al_b);
+
+        // Simulate Peer A staging widening `v1_1` (`1.1.0 > 1.0.0`) on `v1`.
+        let (peer_store, mut peer_w) = store_with_core();
+        let (_, pb) = install_given(&peer_store.snapshot(), &v1, false, place()).unwrap();
+        apply(&mut peer_w, carry_give(pb, &v1, installer(), true));
+        let mut v1_1 = mail(Version::new(1, 1, 0));
+        v1_1.grant_asked
+            .powers
+            .insert(Name::new("mail.message.send"));
+        let (_, up_b) = upgrade(&peer_store.snapshot(), &v1_1, place()).unwrap();
+        apply(&mut peer_w, carry_give(up_b, &v1_1, installer(), true));
+        let saved_proved = peer_store.snapshot().get(&key).unwrap();
+        let saved_body = read_body(&saved_proved.body).unwrap();
+        assert_eq!(
+            saved_body.upgrade.as_ref().map(|u| &u.pin),
+            Some(&v1_1.pin())
+        );
+
+        let local_row = store.snapshot().get(&key).unwrap();
+        let local_body = read_body(&local_row.body).unwrap();
+        let merged_local =
+            apply_proved_to_auto_landed(&local_body, local_row.stamp, &saved_body, &v1_body)
+                .expect("apply_proved_to_auto_landed copies v1_1 onto v2");
+        assert_eq!(
+            merged_local.upgrade.as_ref().map(|u| &u.pin),
+            Some(&v1_1.pin())
+        );
+        apply(
+            &mut w,
+            Batch::new()
+                .expect(key.clone(), Expected::Version(local_row.version()))
+                .put(Draft::of(
+                    key.clone(),
+                    super::KIND_CATALOGUE,
+                    place(),
+                    &merged_local,
+                )),
+        );
+
+        let pins = BTreeSet::from([v1.content_hash().0, v1_1.content_hash().0]);
+        let before_drop = store.snapshot().get(&key).unwrap();
+        apply(
+            &mut w,
+            drop_upgrade(&store.snapshot(), &v1.name, place()).unwrap(),
+        );
+        let after_drop = store.snapshot().get(&key).unwrap();
+        let dropped =
+            project_auto_landed_commit(&key, Some(&before_drop), &after_drop, &saved_proved, &pins)
+                .expect("explicit drop_upgrade of <=v2 staged upgrade must project");
+        let dropped_body = read_body(&dropped.body).unwrap();
+        assert!(
+            dropped_body.upgrade.is_none(),
+            "projected proved_catalogue must clear upgrade"
+        );
+        assert_eq!(
+            dropped_body.gives.get(&v1.content_hash()),
+            saved_body.gives.get(&v1.content_hash())
+        );
+        assert!(!dropped_body.gives.contains_key(&v1_1.content_hash()));
+        assert!(!dropped_body.held.contains_key(&v1_1.content_hash()));
+    }
 }
 
 fn apply_merge_result(local: &Row, arriving: &Row) -> Row {

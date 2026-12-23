@@ -1454,13 +1454,13 @@ fn project_auto_landed_inner(
     }
     let base_hash = saved_body.choice.pin.hash;
     let curr_hash = curr_body.choice.pin.hash;
-    let previous_had_no_upgrade = previous
-        .and_then(|r| read_body(&r.body))
-        .is_some_and(|b| b.upgrade.is_none());
     let preserve_saved_upgrade = curr_body.state != S::Removed
         && curr_body.upgrade.is_none()
         && saved_body.upgrade.as_ref().is_some_and(|up| {
-            up.pin.version <= curr_body.choice.pin.version || previous_had_no_upgrade
+            match previous.and_then(|r| read_body(&r.body)) {
+                Some(b) => b.upgrade.is_none(),
+                None => up.pin.version <= curr_body.choice.pin.version,
+            }
         });
     let upgrade = if preserve_saved_upgrade {
         saved_body.upgrade.clone()

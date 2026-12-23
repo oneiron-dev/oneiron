@@ -1116,3 +1116,281 @@ fn reinstall_after_forget_cleans_stale_proved_catalogue_and_allows_auto_land() {
         Some(v3.0.pin())
     );
 }
+
+/// Fix-hold-3 Finding 1: Peer B auto-lands non-widening `1.2.0` over `1.0.0`, receives Peer A's
+/// legal widening `1.1.0` staged via `pack.upgrade`, and Owner runs `drop_upgrade` on Peer B.
+/// `proved_catalogue/<pack>` must update with `upgrade: None`, the drop must replicate to Peer A,
+/// and re-syncing must NOT resurrect `1.1.0`.
+#[test]
+fn drop_upgrade_on_auto_landed_peer_replicates_for_lower_version_staged_upgrade() {
+    let v1 = lantern(0, &[]); // 1.0.0
+    let v1_1 = lantern(1, &[powers::WORK]); // 1.1.0 (widening over 1.0.0, <= 1.2.0)
+    let v2 = lantern(2, &[]); // 1.2.0 (non-widening over 1.0.0)
+
+    let mut first = Lab::with_packs(vec![v1.clone()]);
+    let mina = first.let_in("Mina", &[LIT, powers::READ]);
+    let peer_b = first.pair_in_folder();
+
+    // Peer B auto-lands `1.2.0` over Owner-proved `1.0.0`.
+    let mut peer_b = peer_b.reopen_with(vec![v2.clone()]);
+    assert_eq!(lit(&mut peer_b, &mina), Some(2));
+    let initial_proved = read_proved_catalogue_row(&peer_b, &LANTERN).unwrap();
+    assert_eq!(
+        core_pack::read_body(&initial_proved.body)
+            .unwrap()
+            .choice
+            .pin,
+        v1.0.pin()
+    );
+
+    // Peer A stages legal widening `1.1.0` (`1.1.0 > 1.0.0`) via `pack.upgrade` and syncs to Peer B.
+    let up_req = upgrade_req(&mut first, &v1_1);
+    let up_answer = first.tell(OWNER, &up_req);
+    first.settled(up_answer);
+    first.exchange(&mut peer_b.gate);
+
+    let (_, b_with_up) = read_row(&peer_b.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    assert_eq!(b_with_up.pin_in_force(), Some(v2.0.pin()));
+    assert_eq!(
+        b_with_up.upgrade.as_ref().map(|u| &u.pin),
+        Some(&v1_1.0.pin()),
+        "apply_proved_to_auto_landed must copy v1_1 onto Peer B's v2 row"
+    );
+    let proved_with_up = read_proved_catalogue_row(&peer_b, &LANTERN).unwrap();
+    assert_eq!(
+        core_pack::read_body(&proved_with_up.body)
+            .unwrap()
+            .upgrade
+            .as_ref()
+            .map(|u| &u.pin),
+        Some(&v1_1.0.pin())
+    );
+
+    // Owner runs `drop_upgrade` on Peer B (`previous.upgrade == Some(v1_1)` -> `None`).
+    let drop_batch = core_pack::drop_upgrade(
+        &peer_b.gate.store.snapshot(),
+        &LANTERN,
+        core_gate::open::vault_place(),
+    )
+    .unwrap();
+    let owner_person = peer_b.gate.folded.people.first_person().unwrap();
+    let t_drop = peer_b.next();
+    core_gate::commit::commit_at(
+        &mut peer_b.gate,
+        core_gate::open::plan_of(
+            core_gate::types::CallId::of(&[b"owner-drop-upgrade-peer-b"]),
+            Name::new("pack.drop_upgrade"),
+            core_decls::grant::Holder::person(owner_person),
+            core_gate::types::Origin::Host,
+            core_gate::types::ReceiptEnd::Applied,
+            drop_batch,
+        ),
+        t_drop,
+    )
+    .unwrap();
+
+    // `proved_catalogue/lantern` on Peer B must update with `upgrade: None`.
+    let proved_after_drop = read_proved_catalogue_row(&peer_b, &LANTERN).unwrap();
+    let proved_after_body = core_pack::read_body(&proved_after_drop.body).unwrap();
+    assert!(
+        proved_after_body.upgrade.is_none(),
+        "drop_upgrade must project upgrade: None onto proved_catalogue even when 1.1.0 <= 1.2.0"
+    );
+    assert!(
+        proved_after_drop.stamp.when > proved_with_up.stamp.when,
+        "projected drop_upgrade must advance stamp past staged winner"
+    );
+
+    // Replicate to Peer A and re-sync in both directions: `1.1.0` must stay dropped and never resurrect.
+    deliver_one_way(&mut peer_b, &mut first);
+    let (_, a_after_drop) = read_row(&first.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    assert!(
+        a_after_drop.upgrade.is_none(),
+        "drop_upgrade must replicate to Peer A"
+    );
+
+    first.exchange(&mut peer_b.gate);
+    deliver_one_way(&mut first, &mut peer_b);
+    first.exchange(&mut peer_b.gate);
+
+    let (_, a_final) = read_row(&first.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    let (_, b_final) = read_row(&peer_b.gate.store.snapshot(), &LANTERN)
+        .unwrap()
+        .unwrap();
+    let b_proved_final =
+        core_pack::read_body(&read_proved_catalogue_row(&peer_b, &LANTERN).unwrap().body).unwrap();
+    assert!(
+        a_final.upgrade.is_none(),
+        "re-sync must not resurrect v1_1 on Peer A"
+    );
+    assert!(
+        b_final.upgrade.is_none(),
+        "re-sync must not resurrect v1_1 on Peer B"
+    );
+    assert!(
+        b_proved_final.upgrade.is_none(),
+        "re-sync must not resurrect v1_1 in proved_catalogue"
+    );
+    assert_eq!(lit(&mut first, &mina), Some(0));
+    assert_eq!(lit(&mut peer_b, &mina), Some(2));
+}
+
+/// Fix-hold-3 Finding 2: on an auto-landed peer (`v4` over `v3`), same-pin arriving rows with
+/// differing `choice.saw` sets MUST take the union of `choice.saw` in BOTH stamp-order directions
+/// (arriving `v3 {v1}` newer than `saved = v3 {v1, v2}`, AND `saved = v3 {v1}` newer than arriving
+/// `v3 {v1, v2}`) while keeping `v4` in force, so later sync with a peer holding `v2 {v1}` never
+/// re-opens split-pin `(v3, v2)`.
+#[test]
+fn auto_landed_peer_preserves_choice_saw_union_in_both_stamp_directions() {
+    let v1 = lantern(1, &[]);
+    let v2 = lantern(2, &[powers::WORK]);
+    let v3 = lantern(3, &[powers::WORK, powers::DERIVE]);
+    let v4 = lantern(4, &[powers::WORK, powers::DERIVE]);
+
+    for arriving_is_smaller_and_newer in [true, false] {
+        let mut first = Lab::with_packs(vec![v1.clone()]);
+        let mina = first.let_in("Mina", &[LIT, powers::READ]);
+        let owner_a = first.next_owner_device();
+        let owner_c = first.next_owner_device();
+        let owner_d = first.next_owner_device();
+        let mut peer_a = first.pair_in_folder();
+        let mut peer_b = first.pair_in_folder();
+        let mut peer_c = first.pair_in_folder();
+        let mut peer_d = first.pair_in_folder();
+        // Sync vault membership so every peer knows every other peer's machine carriage.
+        for peer in [&mut peer_a, &mut peer_b, &mut peer_c, &mut peer_d] {
+            first.exchange(&mut peer.gate);
+        }
+
+        // Peer D upgrades `v1 -> v2` (`v2 {v1}`).
+        let mut peer_d = peer_d.reopen_with(vec![v2.clone()]);
+        let req_v2 = accept(&mut peer_d, &v2);
+        accepted(peer_d.tell(&owner_d, &req_v2));
+
+        // Peer C receives `v2 {v1}` and accepts `v3`, producing `v3 {v1, v2}` at an earlier stamp.
+        deliver_one_way(&mut peer_d, &mut peer_c);
+        let mut peer_c = peer_c.reopen_with(vec![v3.clone()]);
+        let req_v3_c = accept(&mut peer_c, &v3);
+        accepted(peer_c.tell(&owner_c, &req_v3_c));
+
+        // Peer A (never saw `v2`) accepts `v3` at a strictly LATER stamp, producing `v3 {v1}`.
+        let mut peer_a = peer_a.reopen_with(vec![v3.clone()]);
+        peer_a.clock = peer_c.clock + 10_000;
+        let req_v3_a = accept(&mut peer_a, &v3);
+        accepted(peer_a.tell(&owner_a, &req_v3_a));
+
+        let cat_key = core_pack::row_key(&LANTERN);
+        let a_stamp = peer_a.gate.store.snapshot().get(&cat_key).unwrap().stamp;
+        let c_stamp = peer_c.gate.store.snapshot().get(&cat_key).unwrap().stamp;
+        assert!(a_stamp.when > c_stamp.when);
+
+        if arriving_is_smaller_and_newer {
+            // Direction 1: Peer B holds `saved = v3 {v1, v2}` (older), auto-lands `v4`, then
+            // receives newer `v3 {v1}` from Peer A.
+            deliver_one_way(&mut peer_c, &mut peer_b);
+            let mut peer_b = peer_b.reopen_with(vec![v4.clone()]);
+            assert_eq!(lit(&mut peer_b, &mina), Some(4));
+
+            let proved_before = read_proved_catalogue_row(&peer_b, &LANTERN).unwrap();
+            assert_eq!(proved_before.stamp, c_stamp);
+
+            deliver_one_way(&mut peer_a, &mut peer_b);
+
+            let proved_after = read_proved_catalogue_row(&peer_b, &LANTERN).unwrap();
+            assert_eq!(
+                proved_after.stamp, a_stamp,
+                "Direction 1: newer arriving v3 {{v1}} must actually arrive and advance proved stamp"
+            );
+            let proved = core_pack::read_body(&proved_after.body).unwrap();
+            assert!(proved.apart.is_none());
+            assert_eq!(proved.choice.pin, v3.0.pin());
+            assert!(
+                proved.choice.saw.contains(&v2.0.pin()),
+                "Direction 1: v2 must stay in proved_catalogue choice.saw"
+            );
+            assert_eq!(
+                lit(&mut peer_b, &mina),
+                Some(4),
+                "Direction 1: v4 must stay in force"
+            );
+
+            // Now sync with Peer D (`v2 {v1}`): no split-pin re-opens and `v4` stays in force.
+            peer_b.exchange(&mut peer_d.gate);
+            let (_, b_row) = read_row(&peer_b.gate.store.snapshot(), &LANTERN)
+                .unwrap()
+                .unwrap();
+            let (_, d_row) = read_row(&peer_d.gate.store.snapshot(), &LANTERN)
+                .unwrap()
+                .unwrap();
+            let b_proved =
+                core_pack::read_body(&read_proved_catalogue_row(&peer_b, &LANTERN).unwrap().body)
+                    .unwrap();
+            assert!(b_row.apart.is_none(), "Direction 1: no split-pin on Peer B");
+            assert_eq!(b_row.pin_in_force(), Some(v4.0.pin()));
+            assert!(b_proved.choice.saw.contains(&v2.0.pin()));
+            assert_eq!(lit(&mut peer_b, &mina), Some(4));
+            assert!(d_row.apart.is_none(), "Direction 1: no split-pin on Peer D");
+            assert_eq!(d_row.pin_in_force(), Some(v3.0.pin()));
+        } else {
+            // Direction 2: Peer B holds `saved = v3 {v1}` (newer), auto-lands `v4`, then receives
+            // older `v3 {v1, v2}` from Peer C.
+            deliver_one_way(&mut peer_a, &mut peer_b);
+            let mut peer_b = peer_b.reopen_with(vec![v4.clone()]);
+            assert_eq!(lit(&mut peer_b, &mina), Some(4));
+
+            let proved_before = read_proved_catalogue_row(&peer_b, &LANTERN).unwrap();
+            assert_eq!(proved_before.stamp, a_stamp);
+            assert!(
+                !core_pack::read_body(&proved_before.body)
+                    .unwrap()
+                    .choice
+                    .saw
+                    .contains(&v2.0.pin())
+            );
+
+            deliver_one_way(&mut peer_c, &mut peer_b);
+
+            let proved_after = read_proved_catalogue_row(&peer_b, &LANTERN).unwrap();
+            assert_eq!(
+                proved_after.stamp, a_stamp,
+                "Direction 2: newer saved stamp must stand while joining arriving choice.saw"
+            );
+            let proved = core_pack::read_body(&proved_after.body).unwrap();
+            assert!(proved.apart.is_none());
+            assert_eq!(proved.choice.pin, v3.0.pin());
+            assert!(
+                proved.choice.saw.contains(&v2.0.pin()),
+                "Direction 2: v2 must be joined into proved_catalogue choice.saw"
+            );
+            assert_eq!(
+                lit(&mut peer_b, &mina),
+                Some(4),
+                "Direction 2: v4 must stay in force"
+            );
+
+            // Now sync with Peer D (`v2 {v1}`): no split-pin re-opens and `v4` stays in force.
+            peer_b.exchange(&mut peer_d.gate);
+            let (_, b_row) = read_row(&peer_b.gate.store.snapshot(), &LANTERN)
+                .unwrap()
+                .unwrap();
+            let (_, d_row) = read_row(&peer_d.gate.store.snapshot(), &LANTERN)
+                .unwrap()
+                .unwrap();
+            let b_proved =
+                core_pack::read_body(&read_proved_catalogue_row(&peer_b, &LANTERN).unwrap().body)
+                    .unwrap();
+            assert!(b_row.apart.is_none(), "Direction 2: no split-pin on Peer B");
+            assert_eq!(b_row.pin_in_force(), Some(v4.0.pin()));
+            assert!(b_proved.choice.saw.contains(&v2.0.pin()));
+            assert_eq!(lit(&mut peer_b, &mina), Some(4));
+            assert!(d_row.apart.is_none(), "Direction 2: no split-pin on Peer D");
+            assert_eq!(d_row.pin_in_force(), Some(v3.0.pin()));
+        }
+    }
+}

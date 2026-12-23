@@ -1068,14 +1068,65 @@ fn settle_catalogue(
         return Ok(taken);
     };
 
+    let apply_same_pin_winner = |taken: &mut Taken, winner: core_rows::store::Row| {
+        let Some(winner_body) = core_pack::read_body(&winner.body) else {
+            take_arriving(taken);
+            return;
+        };
+        let Some(merged_local) = core_pack::apply_proved_to_auto_landed(
+            &local,
+            local_row.stamp,
+            &winner_body,
+            &saved_body,
+        ) else {
+            take_arriving(taken);
+            return;
+        };
+        clear_key(taken);
+        let mut batch = std::mem::take(&mut taken.batch)
+            .expect(c.key.clone(), Expected::Version(local_row.version()))
+            .put(Draft::of(
+                c.key.clone(),
+                core_pack::KIND_CATALOGUE,
+                winner.place,
+                &merged_local,
+            ))
+            .expect(proved_key.clone(), Expected::Version(saved_entry.version()))
+            .put(crate::open::proved_catalogue_draft(&pack, &winner));
+        if merged_local.state == core_pack::PackState::Active
+            && local.state != core_pack::PackState::Active
+            && !core_pack::pins_owed_a_test_run(&merged_local).is_empty()
+        {
+            batch = batch.owe(core_pack::WORK_TEST_RUN, pack.as_str().as_bytes());
+        }
+        taken.batch = batch;
+        taken.outcome = Outcome::Applied;
+        taken.then.push(Then::RebuildTables);
+    };
+
     if saved_body.apart.is_some()
         || arriving.apart.is_some()
         || saved_body.choice.pin != arriving.choice.pin
+        || saved_body.choice.saw != arriving.choice.saw
     {
         match core_pack::merge_catalogue_rows(&saved_row, &c.row) {
             Some(core_pack::CatalogueMerge::KeepLocal) => keep_local(&mut taken),
-            Some(core_pack::CatalogueMerge::TakeArriving) => take_arriving(&mut taken),
-            Some(core_pack::CatalogueMerge::Merged(merged)) => take_merged(&mut taken, merged),
+            Some(core_pack::CatalogueMerge::TakeArriving) => {
+                if arriving.apart.is_none() && arriving.choice.pin == saved_body.choice.pin {
+                    apply_same_pin_winner(&mut taken, c.row.clone());
+                } else {
+                    take_arriving(&mut taken);
+                }
+            }
+            Some(core_pack::CatalogueMerge::Merged(merged)) => {
+                if core_pack::read_body(&merged.body)
+                    .is_some_and(|b| b.apart.is_none() && b.choice.pin == saved_body.choice.pin)
+                {
+                    apply_same_pin_winner(&mut taken, merged);
+                } else {
+                    take_merged(&mut taken, merged);
+                }
+            }
             None => take_arriving(&mut taken),
         }
         return Ok(taken);
@@ -1090,37 +1141,7 @@ fn settle_catalogue(
         core_replica::Merged::Keep | core_replica::Merged::SetAside { .. } => {
             keep_local(&mut taken);
         }
-        core_replica::Merged::Take(winner) => {
-            let Some(merged_local) = core_pack::apply_proved_to_auto_landed(
-                &local,
-                local_row.stamp,
-                &arriving,
-                &saved_body,
-            ) else {
-                take_arriving(&mut taken);
-                return Ok(taken);
-            };
-            clear_key(&mut taken);
-            let mut batch = std::mem::take(&mut taken.batch)
-                .expect(c.key.clone(), Expected::Version(local_row.version()))
-                .put(Draft::of(
-                    c.key.clone(),
-                    core_pack::KIND_CATALOGUE,
-                    c.row.place,
-                    &merged_local,
-                ))
-                .expect(proved_key.clone(), Expected::Version(saved_entry.version()))
-                .put(crate::open::proved_catalogue_draft(&pack, &winner));
-            if merged_local.state == core_pack::PackState::Active
-                && local.state != core_pack::PackState::Active
-                && !core_pack::pins_owed_a_test_run(&merged_local).is_empty()
-            {
-                batch = batch.owe(core_pack::WORK_TEST_RUN, pack.as_str().as_bytes());
-            }
-            taken.batch = batch;
-            taken.outcome = Outcome::Applied;
-            taken.then.push(Then::RebuildTables);
-        }
+        core_replica::Merged::Take(winner) => apply_same_pin_winner(&mut taken, winner),
     }
     Ok(taken)
 }
