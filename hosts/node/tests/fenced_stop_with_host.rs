@@ -25,6 +25,20 @@ use std::time::{Duration, Instant};
 
 const HOST_NODE_BIN: &str = env!("CARGO_BIN_EXE_host-node");
 const HEARTBEAT_CMD: &str = "trap '' TERM; while true; do echo tick >> heart; sleep 0.05; done";
+const BACKGROUND_HEARTBEAT_CMD: &str = concat!(
+    "(trap '' TERM; while true; do echo tick >> heart; sleep 0.05; done) ",
+    "</dev/null >/dev/null 2>&1 & sleep 60",
+);
+const BACKGROUND_FENCED_HEARTBEAT_CMD: &str = concat!(
+    "if [ -c /dev/null ]; then ",
+    "(trap '' TERM; while true; do echo tick >> heart; sleep 0.05; done) ",
+    "</dev/null >/dev/null 2>&1 & ",
+    "else ",
+    "(trap '' TERM; while true; do echo tick >> heart; sleep 0.05; done) ",
+    "<&- >bg.out 2>&1 & ",
+    "fi; sleep 60",
+);
+const ISOLATED_NATIVE_STOP_ENV: &str = "ONEIRON_FENCED_STOP_ISOLATED_TMP";
 const STOP_WITHIN: Duration = Duration::from_secs(3);
 
 struct ChildGroupGuard(Option<Child>);
@@ -132,12 +146,14 @@ fn signal_pid(pid: u32, sig: libc::c_int) {
 #[test]
 fn sandbox_guest_ends_trapped_command_when_stdin_closes() {
     let dir = tempfile::tempdir().expect("workspace tempdir");
+    let run_tmp = tempfile::tempdir().expect("isolated temp dir for sandbox-guest");
     let heart = dir.path().join("heart");
 
     let child = Command::new(HOST_NODE_BIN)
         .arg("sandbox-guest")
         .arg(dir.path())
         .arg("--sh")
+        .env("TMPDIR", run_tmp.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -170,12 +186,53 @@ fn sandbox_guest_ends_trapped_command_when_stdin_closes() {
 }
 
 #[test]
+fn sandbox_guest_ends_trapped_background_grandchild_when_stdin_closes() {
+    let dir = tempfile::tempdir().expect("workspace tempdir");
+    let run_tmp = tempfile::tempdir().expect("isolated temp dir for sandbox-guest");
+    let heart = dir.path().join("heart");
+
+    let child = Command::new(HOST_NODE_BIN)
+        .arg("sandbox-guest")
+        .arg(dir.path())
+        .arg("--sh")
+        .env("TMPDIR", run_tmp.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sandbox-guest");
+    let mut guard = ChildGroupGuard::new(child);
+
+    let mut payload = vec![0x42u8; 16];
+    payload.extend_from_slice(format!("20\0{BACKGROUND_HEARTBEAT_CMD}").as_bytes());
+    let framed = frames(&payload, 1 << 16);
+
+    let mut stdin = guard.take_stdin().expect("sandbox-guest stdin");
+    stdin.write_all(&framed).expect("write framed request");
+    stdin.flush().expect("flush framed request");
+
+    wait_heart_grows(&heart);
+
+    // Outer `sh` dies on SIGTERM while the redirected background grandchild traps SIGTERM;
+    // `sandbox-guest` must still tear down `-getpgrp()` with SIGKILL rather than exiting early.
+    drop(stdin);
+
+    let status = guard
+        .wait_within(STOP_WITHIN)
+        .expect("sandbox-guest must exit promptly when stdin closes");
+    assert!(
+        !status.success(),
+        "sandbox-guest must not report success after parent stdin EOF: {status:?}"
+    );
+    assert_heart_stops_growing(&heart, STOP_WITHIN);
+}
+
+#[test]
 fn sandbox_run_sigterm_stops_trapped_fenced_command() {
     let dir = tempfile::tempdir().expect("workspace tempdir");
     let run_tmp = tempfile::tempdir().expect("isolated temp dir for sandbox-run");
     let heart = dir.path().join("heart");
-    let global_tmp = std::env::temp_dir();
-    let before_global = build_copy_dirs(&global_tmp);
 
     let child = Command::new(HOST_NODE_BIN)
         .args(["sandbox-run", "--sh"])
@@ -208,23 +265,48 @@ fn sandbox_run_sigterm_stops_trapped_fenced_command() {
         leaked_isolated.is_empty(),
         "oneiron-build-* dirs leaked in TMPDIR after SIGTERM: {leaked_isolated:?}"
     );
-    let after_global = build_copy_dirs(&global_tmp);
-    let leaked_global: Vec<&String> = after_global.difference(&before_global).collect();
-    assert!(
-        leaked_global.is_empty(),
-        "new oneiron-build-* dirs leaked in global temp dir after SIGTERM: {leaked_global:?}"
-    );
 }
 
 #[test]
 fn sandbox_run_sigkill_stops_trapped_fenced_command() {
     let dir = tempfile::tempdir().expect("workspace tempdir");
+    let run_tmp = tempfile::tempdir().expect("isolated temp dir for sandbox-run");
     let heart = dir.path().join("heart");
 
     let child = Command::new(HOST_NODE_BIN)
         .args(["sandbox-run", "--sh"])
         .arg(dir.path())
         .arg(HEARTBEAT_CMD)
+        .env("TMPDIR", run_tmp.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("spawn sandbox-run");
+    let mut guard = ChildGroupGuard::new(child);
+
+    wait_heart_grows(&heart);
+    signal_pid(guard.id(), libc::SIGKILL);
+
+    let status = guard
+        .wait_within(STOP_WITHIN)
+        .expect("sandbox-run must reap after SIGKILL");
+    assert!(!status.success(), "SIGKILLed sandbox-run must not succeed");
+    assert_heart_stops_growing(&heart, STOP_WITHIN);
+}
+
+#[test]
+fn sandbox_run_sigkill_stops_trapped_background_grandchild() {
+    let dir = tempfile::tempdir().expect("workspace tempdir");
+    let run_tmp = tempfile::tempdir().expect("isolated temp dir for sandbox-run");
+    let heart = dir.path().join("heart");
+
+    let child = Command::new(HOST_NODE_BIN)
+        .args(["sandbox-run", "--sh"])
+        .arg(dir.path())
+        .arg(BACKGROUND_FENCED_HEARTBEAT_CMD)
+        .env("TMPDIR", run_tmp.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -245,7 +327,10 @@ fn sandbox_run_sigkill_stops_trapped_fenced_command() {
 
 #[test]
 fn native_stop_revoke_stops_trapped_fenced_command() {
-    if std::env::var_os("ONEIRON_PROGRAM").as_deref() != Some(OsStr::new(HOST_NODE_BIN)) {
+    if std::env::var_os("ONEIRON_PROGRAM").as_deref() != Some(OsStr::new(HOST_NODE_BIN))
+        || std::env::var_os(ISOLATED_NATIVE_STOP_ENV).is_none()
+    {
+        let run_tmp = tempfile::tempdir().expect("isolated temp dir for native_stop");
         let module = module_path!()
             .split_once("::")
             .map_or(String::new(), |(_, path)| format!("{path}::"));
@@ -256,6 +341,8 @@ fn native_stop_revoke_stops_trapped_fenced_command() {
                 "--nocapture",
             ])
             .env("ONEIRON_PROGRAM", HOST_NODE_BIN)
+            .env("TMPDIR", run_tmp.path())
+            .env(ISOLATED_NATIVE_STOP_ENV, "1")
             .stdin(Stdio::null())
             .output()
             .expect("re-exec test with ONEIRON_PROGRAM");

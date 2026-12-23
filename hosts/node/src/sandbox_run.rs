@@ -60,9 +60,9 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The folders of the system a command behind the fence reads and runs from (its programs and their libraries).
 pub const READABLE: [&str; 3] = ["/usr", "/lib", "/lib64"];
@@ -394,7 +394,6 @@ impl CliSignalGuard {
                             if let Some(SignalTarget { supervisor, grant }) = active {
                                 let _ = supervisor.revoke(&grant);
                             }
-                            return;
                         }
                     } else if n == 0 {
                         return;
@@ -635,7 +634,7 @@ fn fenced_shell_carrying_inner(
         Purpose::new("host.sandbox_run"),
         &[run.as_os_str().as_encoded_bytes()],
     );
-    if let Some(sig) = signals.and_then(|s| s.bind(Arc::clone(&supervisor), grant)) {
+    if let Some(sig) = signals.and_then(CliSignalGuard::caught) {
         return Err(ShellRunError::Signaled(sig));
     }
     let spec = ChildSpec {
@@ -654,6 +653,11 @@ fn fenced_shell_carrying_inner(
             return Err(ShellRunError::Refused(refusal));
         }
     };
+    if let Some(sig) = signals.and_then(|s| s.bind(Arc::clone(&supervisor), grant)) {
+        let _ = supervisor.revoke(&grant);
+        drop(lease);
+        return Err(ShellRunError::Signaled(sig));
+    }
     let fence_record = lease.fence_record().clone();
     let keep = keep.to_string();
     let message = [keep.as_str(), line]
@@ -842,7 +846,7 @@ fn program_main(
         Purpose::new("host.sandbox_run"),
         &[run.as_os_str().as_encoded_bytes()],
     );
-    if let Some(sig) = signals.bind(Arc::clone(&supervisor), grant) {
+    if let Some(sig) = signals.caught() {
         return signal_exit_code(sig);
     }
     let spec = ChildSpec {
@@ -861,6 +865,11 @@ fn program_main(
             return refused(&refusal);
         }
     };
+    if let Some(sig) = signals.bind(Arc::clone(&supervisor), grant) {
+        let _ = supervisor.revoke(&grant);
+        drop(lease);
+        return signal_exit_code(sig);
+    }
     let fence_record = lease.fence_record().clone();
     let message = std::iter::once(command)
         .chain(args.iter().copied())
@@ -908,20 +917,52 @@ fn plain(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
 }
 
+const GUEST_RUNNING: u8 = 0;
+const GUEST_DONE: u8 = 1;
+const GUEST_PARENT_GONE: u8 = 2;
+
 /// Shared state between `sandbox-guest` and its `stdin`-EOF parent-death watchdog.
+///
+/// The single atomic `state` enforces mutually exclusive `RUNNING -> DONE` vs
+/// `RUNNING -> PARENT_GONE` transitions so clean completion can never mask a parent-death
+/// teardown of `PGID_2`.
 struct GuestWatch {
     child_pid: AtomicU32,
-    done: AtomicBool,
-    parent_gone: AtomicBool,
+    state: AtomicU8,
 }
 
 impl GuestWatch {
     fn new() -> Self {
         Self {
             child_pid: AtomicU32::new(0),
-            done: AtomicBool::new(false),
-            parent_gone: AtomicBool::new(false),
+            state: AtomicU8::new(GUEST_RUNNING),
         }
+    }
+
+    fn mark_parent_gone(&self) -> bool {
+        self.state
+            .compare_exchange(
+                GUEST_RUNNING,
+                GUEST_PARENT_GONE,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+
+    fn finish_cleanly(&self) -> bool {
+        self.state
+            .compare_exchange(
+                GUEST_RUNNING,
+                GUEST_DONE,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+
+    fn parent_gone(&self) -> bool {
+        self.state.load(Ordering::SeqCst) == GUEST_PARENT_GONE
     }
 }
 
@@ -941,14 +982,54 @@ fn ensure_own_process_group() {
     }
 }
 
+fn guest_group_target() -> Option<libc::pid_t> {
+    #[allow(unsafe_code)]
+    // SAFETY: `getpid` and `getpgrp` have no preconditions or side effects.
+    let (my_pid, pgid) = unsafe { (libc::getpid(), libc::getpgrp()) };
+    if pgid > 0 && pgid == my_pid {
+        Some(-pgid)
+    } else if my_pid == 1 {
+        Some(if pgid > 0 { -pgid } else { 0 })
+    } else {
+        None
+    }
+}
+
+/// Tears down the entire guest process group (`PGID_2`) with `SIGKILL` before any individual
+/// child kill or exit can race past it, and never returns.
+fn kill_guest_group_and_exit(watch: &GuestWatch) -> ! {
+    if let Some(target) = guest_group_target() {
+        #[allow(unsafe_code)]
+        // SAFETY: atomically kills our own process group (`PGID_2`) and all descendants
+        // (or all group members in our private PID namespace when `my_pid == 1`).
+        unsafe {
+            let _ = libc::kill(target, libc::SIGKILL);
+        }
+    }
+    let pid = watch.child_pid.load(Ordering::SeqCst);
+    if pid != 0 {
+        #[allow(unsafe_code)]
+        // SAFETY: `pid` is our live unreaped child while non-zero.
+        unsafe {
+            let _ = libc::kill(pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
+    #[allow(unsafe_code)]
+    // SAFETY: immediate fallback exit if self-`SIGKILL` did not terminate this process
+    // (e.g., PID 1 in a private Linux PID namespace, where exiting destroys the namespace).
+    unsafe {
+        libc::_exit(137);
+    }
+}
+
 /// Spawns a background watchdog reading `stdin` until EOF or error.
 ///
 /// `Pipe::start` in `sandbox-run` keeps `ChildStdin` open for the entire `lease.step(...)`
 /// duration and closes it immediately if `sandbox-run` dies (even by un-catchable `SIGKILL`).
-/// If `stdin` hits EOF while `!done`, the watchdog ignores `SIGTERM` in `sandbox-guest`, signals
-/// `-getpgrp()` and the direct `child_pid` with `SIGTERM`, waits briefly, and escalates to
-/// `SIGKILL` (plus `_exit(137)` fallback) so neither the fenced command nor `sandbox-guest`
-/// outlives its host.
+/// If `stdin` hits EOF before clean completion, the watchdog ignores `SIGTERM` in `sandbox-guest`,
+/// signals `-getpgrp()` and the direct `child_pid` with `SIGTERM`, waits `GRACE`, and always
+/// escalates to `SIGKILL` on `-getpgrp()` first (plus `child_pid` and `_exit(137)` fallback) so
+/// neither the fenced command nor redirected descendants in `PGID_2` outlive their host.
 fn start_guest_stdin_watchdog(watch: Arc<GuestWatch>) {
     let _ = std::thread::Builder::new()
         .name("sandbox-guest stdin watchdog".into())
@@ -971,10 +1052,9 @@ fn start_guest_stdin_watchdog(watch: Arc<GuestWatch>) {
                 }
                 break;
             }
-            if watch.done.load(Ordering::SeqCst) {
+            if !watch.mark_parent_gone() {
                 return;
             }
-            watch.parent_gone.store(true, Ordering::SeqCst);
             #[allow(unsafe_code)]
             // SAFETY: ignoring `SIGTERM` via `sigaction` prevents `-getpgrp()` signaling from
             // killing this watchdog before `SIGKILL` escalation.
@@ -984,16 +1064,7 @@ fn start_guest_stdin_watchdog(watch: Arc<GuestWatch>) {
                 libc::sigemptyset(&mut sa.sa_mask);
                 let _ = libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
             }
-            #[allow(unsafe_code)]
-            // SAFETY: `getpid` and `getpgrp` have no preconditions or side effects.
-            let (my_pid, pgid) = unsafe { (libc::getpid(), libc::getpgrp()) };
-            let group_target = if pgid > 0 && pgid == my_pid {
-                Some(-pgid)
-            } else if my_pid == 1 {
-                Some(if pgid > 0 { -pgid } else { 0 })
-            } else {
-                None
-            };
+            let group_target = guest_group_target();
             let pid = watch.child_pid.load(Ordering::SeqCst);
             if let Some(target) = group_target {
                 #[allow(unsafe_code)]
@@ -1005,43 +1076,14 @@ fn start_guest_stdin_watchdog(watch: Arc<GuestWatch>) {
             }
             if pid != 0 {
                 #[allow(unsafe_code)]
-                // SAFETY: `pid` is our live unreaped child while `!done`.
+                // SAFETY: `pid` is our live unreaped child while non-zero.
                 unsafe {
                     let _ = libc::kill(pid as libc::pid_t, libc::SIGTERM);
                 }
             }
             const GRACE: Duration = Duration::from_millis(400);
-            const POLL: Duration = Duration::from_millis(10);
-            let deadline = Instant::now() + GRACE;
-            while Instant::now() < deadline {
-                if watch.done.load(Ordering::SeqCst) {
-                    return;
-                }
-                std::thread::sleep(POLL);
-            }
-            if watch.done.load(Ordering::SeqCst) {
-                return;
-            }
-            let pid = watch.child_pid.load(Ordering::SeqCst);
-            if pid != 0 {
-                #[allow(unsafe_code)]
-                // SAFETY: `pid` is our live unreaped child while `!done`.
-                unsafe {
-                    let _ = libc::kill(pid as libc::pid_t, libc::SIGKILL);
-                }
-            }
-            if let Some(target) = group_target {
-                #[allow(unsafe_code)]
-                // SAFETY: atomically kills our own process group (`PGID_2`) and all descendants.
-                unsafe {
-                    let _ = libc::kill(target, libc::SIGKILL);
-                }
-            }
-            #[allow(unsafe_code)]
-            // SAFETY: immediate fallback exit if self-`SIGKILL` did not terminate this process.
-            unsafe {
-                libc::_exit(137);
-            }
+            std::thread::sleep(GRACE);
+            kill_guest_group_and_exit(&watch);
         });
 }
 
@@ -1049,29 +1091,21 @@ fn spawn_watched(
     command: &mut std::process::Command,
     watch: &GuestWatch,
 ) -> std::io::Result<std::process::Output> {
-    if watch.parent_gone.load(Ordering::SeqCst) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::BrokenPipe,
-            "sandbox parent ended before child start",
-        ));
+    if watch.parent_gone() {
+        kill_guest_group_and_exit(watch);
     }
     let mut child = command.spawn()?;
     let pid = child.id();
     watch.child_pid.store(pid, Ordering::SeqCst);
-    if watch.parent_gone.load(Ordering::SeqCst) {
-        let _ = child.kill();
-        let _ = child.wait();
-        watch.child_pid.store(0, Ordering::SeqCst);
-        watch.done.store(true, Ordering::SeqCst);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::BrokenPipe,
-            "sandbox parent ended during child start",
-        ));
+    if watch.parent_gone() {
+        kill_guest_group_and_exit(watch);
     }
     drop(child.stdin.take());
     let output = child.wait_with_output();
     watch.child_pid.store(0, Ordering::SeqCst);
-    watch.done.store(true, Ordering::SeqCst);
+    if watch.parent_gone() {
+        kill_guest_group_and_exit(watch);
+    }
     output
 }
 
@@ -1111,9 +1145,8 @@ pub fn guest(run: &str, shell: bool) -> ExitCode {
     } else {
         run_one(Path::new(run), &words, &watch)
     };
-    watch.done.store(true, Ordering::SeqCst);
-    if watch.parent_gone.load(Ordering::SeqCst) {
-        return ExitCode::from(143);
+    if !watch.finish_cleanly() {
+        kill_guest_group_and_exit(&watch);
     }
     let mut out = std::io::stdout().lock();
     let sent = out.write_all(&frames(&[tag, receipt.to_string().as_bytes()].concat(), FRAME_BYTES)).and_then(|()| out.flush());
@@ -1193,5 +1226,83 @@ fn run_one(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Valu
             json!({"exit": exit, "last": line})
         }
         Err(e) => json!({"exit": null, "last": format!("{command} was not started: {e}")}),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_signal_guard_handles_signal_before_and_after_bind() {
+        // 1. Signal arriving before `bind` (e.g. during `supervisor.start`): watcher must NOT
+        // exit prematurely when `target` is still `None`, and subsequent `bind` must report it.
+        let guard = CliSignalGuard::install();
+        let supervisor = Arc::new(Supervisor::new(vec![], vec![]));
+        let grant = Id::of(
+            Purpose::new("test.sandbox_run.signal_before_bind"),
+            &[b"1"],
+        );
+
+        handle_termination_signal(libc::SIGTERM);
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(
+            guard.watcher.as_ref().is_some_and(|w| !w.is_finished()),
+            "signal watcher must not exit permanently when signal arrives before bind"
+        );
+        assert_eq!(guard.caught(), Some(libc::SIGTERM));
+        assert_eq!(
+            guard.bind(Arc::clone(&supervisor), grant),
+            Some(libc::SIGTERM)
+        );
+        drop(guard);
+
+        // 2. Signal arriving after `bind`: watcher revokes `grant` on `supervisor` before `drop`
+        // finishes joining it.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dummy = dir.path().join("prog");
+        std::fs::write(&dummy, b"test").expect("write dummy");
+        let runner = PinnedBuild {
+            hash: ContentHash::of(b"test"),
+            program: dummy,
+            args: vec![],
+        };
+        let supervisor = Arc::new(Supervisor::new(
+            vec![runner.clone()],
+            vec![Fence::process()],
+        ));
+        let grant = Id::of(
+            Purpose::new("test.sandbox_run.signal_after_bind"),
+            &[b"2"],
+        );
+        let guard = CliSignalGuard::install();
+        assert_eq!(guard.bind(Arc::clone(&supervisor), grant), None);
+        handle_termination_signal(libc::SIGTERM);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while guard
+            .target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "signal watcher did not consume bound target"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(guard);
+        let spec = ChildSpec {
+            policy: ChildPolicy::Organ,
+            build: runner.hash,
+            fence: PROCESS_FENCE,
+            grant,
+            budget: budget(),
+        };
+        let err = match supervisor.start(&spec) {
+            Ok(_) => panic!("grant must already be revoked after bound signal"),
+            Err(err) => err,
+        };
+        assert_eq!(err.word, crate::child::CHILD_REVOKED);
     }
 }
