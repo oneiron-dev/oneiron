@@ -82,6 +82,24 @@ impl Kept {
         is_written(mark, &is_read::<Form>(mark, &bytes, text), &bytes);
     }
 
+    /// As `holds`, for a publisher's type whose text is not its form's: `Form` is held both ways, `Published` to the
+    /// line's bytes alone, read from them and written as them again. Gives the value it read.
+    pub fn holds_postcard_of_publisher<
+        Form: Serialize + DeserializeOwned,
+        Published: Serialize + DeserializeOwned,
+    >(
+        &mut self,
+        mark: &str,
+    ) -> Published {
+        let (bytes, text) = self.line(mark);
+        both_ways::<Form>(mark, &bytes, text);
+        let what = std::any::type_name::<Published>();
+        let published = postcard::from_bytes::<Published>(&bytes)
+            .unwrap_or_else(|e| panic!("{mark} as {what}: {e}"));
+        is_written(mark, &published, &bytes);
+        published
+    }
+
     /// The line is a form as it was before it grew: today's `Form` still reads it, as the value its text says.
     pub fn still_reads<Form: Serialize + DeserializeOwned>(&mut self, mark: &str) {
         let (bytes, text) = self.line(mark);

@@ -5,6 +5,7 @@
 mod kept_bytes;
 
 use forms_talk as forms;
+use pack_talk::forms::RoomFrom;
 
 #[test]
 fn kept_bytes_read_and_write_the_same() {
@@ -25,7 +26,26 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::ReadTurnArgs, pack_talk::forms::ReadTurnArgs>("ReadTurnArgs");
     kept.holds::<forms::RelaySource, pack_talk::forms::RelaySource>("RelaySource");
     kept.holds::<forms::RoomAfter, pack_talk::forms::RoomAfter>("RoomAfter");
-    kept.holds::<Vec<forms::RoomFromBytes>, Vec<forms::RoomFromBytes>>("RoomFromBytes, every case");
+    // The publisher's type is `RoomFrom`: it is this enum in its bytes alone, and as text the value or the id itself.
+    let published = kept
+        .holds_postcard_of_publisher::<Vec<forms::RoomFromBytes>, Vec<pack_talk::forms::RoomFrom>>(
+            "RoomFromBytes, every case",
+        );
+    let [RoomFrom::Read(after), RoomFrom::Turn(turn)] = published[..] else {
+        panic!("a read's value, then a turn's id: {published:?}");
+    };
+    let bytes = postcard::to_allocvec(&published).expect("plain data");
+    assert_eq!(
+        postcard::from_bytes::<Vec<forms::RoomFromBytes>>(&bytes).expect("the line's bytes"),
+        [
+            forms::RoomFromBytes::Read(forms::RoomAfter {
+                at: after.at,
+                turn: after.turn,
+            }),
+            forms::RoomFromBytes::Turn(turn),
+        ],
+        "each case is read as the same case, with the same value"
+    );
     kept.holds::<Vec<forms::RoomOrder>, Vec<pack_talk::forms::RoomOrder>>("RoomOrder, every case");
     kept.holds::<forms::Turn, pack_talk::forms::Turn>("Turn");
     kept.holds::<forms::TurnKept, pack_talk::kept_forms::TurnKept>("TurnKept");
