@@ -138,14 +138,22 @@ impl Default for Machine {
     }
 }
 
+/// A temporary folder whose path is short: a door's socket stands in it, and the system takes 107 bytes for the path of one.
+/// Where the runner's own temporary folder is deep, `/tmp` holds it.
+pub(crate) fn a_folder() -> tempfile::TempDir {
+    let own = std::env::temp_dir();
+    let short = if own.as_os_str().len() > 40 { Path::new("/tmp") } else { &own };
+    tempfile::tempdir_in(short).expect("a temporary folder")
+}
+
 impl Machine {
     pub fn new() -> Machine {
-        Machine { dir: tempfile::tempdir().expect("a temporary folder"), clock: Arc::new(SetClock(AtomicU64::new(1_000))) }
+        Machine { dir: a_folder(), clock: Arc::new(SetClock(AtomicU64::new(1_000))) }
     }
 
     /// Another machine with folders of its own that reads the same clock: one test's time for both.
     pub fn beside(other: &Machine) -> Machine {
-        Machine { dir: tempfile::tempdir().expect("a temporary folder"), clock: other.clock.clone() }
+        Machine { dir: a_folder(), clock: other.clock.clone() }
     }
 
     /// The temporary directory that holds the two folders.

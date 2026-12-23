@@ -14,7 +14,7 @@
 //! world, and the tools give a company a project.
 
 use crate::output_of;
-use crate::program::{Home, Seat, output, program, script, wait_for, with};
+use crate::program::{Home, Seat, counters, output, program, script, wait_for, with};
 use core_gate::core_body::part_b::vault::{ReceiptsOrder, ReceiptsPage, ReceiptsRecordAsk};
 use core_pack_api::base::hex;
 use core_pack_api::rows::scope::Moment;
@@ -98,7 +98,7 @@ pub fn in_a_house(module: &str, test: &str, env: &[(&str, &str)]) -> Option<Hous
             std::env::var_os("HOME").map(PathBuf::from),
         ));
     }
-    let home = tempfile::tempdir().expect("a home folder");
+    let home = crate::a_folder();
     let name = module
         .split_once("::")
         .map_or(test.to_string(), |(_, path)| format!("{path}::{test}"));
@@ -385,6 +385,7 @@ impl House {
         command
             .env_clear()
             .env("HOME", &self.home)
+            .envs(counters())
             .args(["host", "clock"])
             .arg(profile);
         command
@@ -412,7 +413,7 @@ impl StandInDoor {
     /// `reply` is told the method and its params, and gives the `result` or the `error` in an object; `null` hangs up
     /// without an answer.
     pub fn new(reply: impl Fn(&str, &Value) -> Value + Send + Sync + 'static) -> StandInDoor {
-        let folder = tempfile::tempdir().expect("a temporary folder");
+        let folder = crate::a_folder();
         let door = folder.path().join("door");
         let listener = UnixListener::bind(&door).expect("the door opens");
         let heard = Arc::new(Mutex::new(Vec::new()));

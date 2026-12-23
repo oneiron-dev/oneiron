@@ -144,7 +144,10 @@ fn pause_guards_and_replays() {
         waits_on: None,
     });
     assert_eq!(t.no(None, verbs::STEER, &change), WRONG_STATE);
-    let resume = SteerArgs::Resume { task, pause: id };
+    let resume = |pause| SteerArgs::Resume { task, pause };
+    let another = t.no(None, verbs::STEER, &resume(first));
+    assert_eq!(another, words::MOVED_SINCE_READ);
+    let resume = resume(id);
     t.steer(&resume);
     assert_eq!(t.no(None, verbs::STEER, &resume), WRONG_STATE);
     let attempt = take(&mut t, &one, task);
@@ -431,4 +434,30 @@ fn old_bytes_and_upgrade() {
     }
     assert_eq!(bytes(&tags[7]), bytes(&(7u8, task, attempt, kind, "go")));
     assert_eq!(bytes(&tags[10]), bytes(&(10u8, task, 2u32, "go")));
+}
+
+/// A list asked for in an earlier form, which ended where a later field begins, is answered as if that field were left
+/// out; one that is cut inside a field, or goes on after the last, is no request.
+#[test]
+fn an_earlier_form_of_a_list_reads_on_and_a_broken_one_does_not() {
+    let mut t = Tasks::open();
+    let after = t.create(None, &CreateArgs::line("mend the fence"));
+    let first = bytes(&ListArgsFirst::default());
+    let ready_only = true;
+    let with_after = ListArgs {
+        after: Some(after),
+        ready_only,
+        ..ListArgs::default()
+    };
+    let whole = bytes(&with_after);
+    let mut answered = |raw: &[u8]| {
+        let answer = t.v.owner_frame(verbs::LIST, frame(raw.to_vec()), project());
+        matches!(answer, core_gate::types::CallAnswer::Done { .. })
+    };
+    let ends: Vec<_> = (0..=whole.len())
+        .filter(|n| answered(&whole[..*n]))
+        .collect();
+    assert_eq!(ends, [first.len(), whole.len() - 1, whole.len()]);
+    assert!(answered(&[&whole[..], &[0, 0]].concat()));
+    assert!(!answered(&[&whole[..], &[0; 8]].concat()));
 }

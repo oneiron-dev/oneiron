@@ -60,7 +60,7 @@ pub fn in_a_home_of_its_own(module: &str, name: &str, test: impl FnOnce(&Path)) 
     if let Some(home) = std::env::var_os(HOME) {
         return test(Path::new(&home));
     }
-    let folder = tempfile::tempdir().expect("a home folder");
+    let folder = crate::a_folder();
     let inside = module.split_once("::").map(|(_, inside)| inside);
     let name = inside.map_or(name.to_string(), |inside| format!("{inside}::{name}"));
     let own = said(output_of(
@@ -70,6 +70,13 @@ pub fn in_a_home_of_its_own(module: &str, name: &str, test: impl FnOnce(&Path)) 
             .env(HOME, folder.path()),
     ));
     assert!(own.contains(&format!("test {name} ... ok")), "{own}");
+}
+
+/// Where a build with coverage counters writes them, handed on to the program a test starts: else what only the
+/// program reaches counts as reached by no test.
+pub(crate) fn counters() -> Option<(&'static str, std::ffi::OsString)> {
+    const FILE: &str = "LLVM_PROFILE_FILE";
+    std::env::var_os(FILE).map(|file| (FILE, file))
 }
 
 /// Waits until `there` gives a value, at most [`PATIENCE`].
@@ -271,7 +278,11 @@ pub struct Home {
 impl Drop for Home {
     fn drop(&mut self) {
         if let Some(mut host) = self.host.take() {
-            let _ = host.kill();
+            // Counters are written where a program ends by itself, and never by one that is killed.
+            let stops = counters().is_some() && door::ask(&self.door, "stop", &json!({})).is_ok();
+            if !stops {
+                let _ = host.kill();
+            }
             let _ = host.wait();
         }
     }
@@ -395,6 +406,7 @@ impl Home {
             .env("TMPDIR", self.machine.folder())
             .env("PATH", "/usr/bin:/bin")
             .env(door::DOOR_VAR, &self.door)
+            .envs(counters())
             .envs(self.env.iter().cloned());
         command
     }

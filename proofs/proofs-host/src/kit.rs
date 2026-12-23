@@ -11,7 +11,7 @@
 //! ```
 
 use crate::program::{
-    Home, Seat, fed, note, now_ms, output, program, read, said, script, text, with, world,
+    Home, Seat, counters, fed, note, now_ms, output, program, read, said, script, text, with, world,
 };
 use host_node::door;
 use serde_json::{Value, json};
@@ -121,13 +121,15 @@ impl Kit {
     pub fn over(home: Home, piece: &'static str, program: &Path) -> Kit {
         let at = |name: &str| home.file(name).display().to_string();
         let (real, log, when, filter) = (program, at("calls"), at("when"), at("filter"));
+        let instead = at("instead");
         let wrapper = script(
             home.machine.folder(),
             "program.sh",
             &format!(
                 "#!/bin/sh\nprintf 'call %s\\n' \"$*\" >> '{log}'\n\
                  case \"$(env)\" in *ONEIRON_AS=*|*ONEIRON_KIT_PROFILE=*) echo leaked >> '{log}';; esac\n\
-                 read -r when < '{when}'\ncase \"$*\" in\n\
+                 read -r when < '{when}'\nread -r instead < '{instead}'\ncase \"$*\" in\n\
+                 $instead) exec /bin/sh '{filter}';;\n\
                  $when) '{real}' \"$@\" 2> /dev/null | /bin/sh '{filter}'; exit;;\nesac\nexec '{real}' \"$@\"\n",
                 real = real.display()
             ),
@@ -148,6 +150,12 @@ impl Kit {
         std::fs::write(self.file("when"), format!("{calls}\n")).unwrap();
     }
 
+    /// Calls that match the pattern are not made: this shell line, given what the call was given, answers them.
+    pub fn instead(&self, calls: &str, answer: &str) {
+        self.when("", answer);
+        std::fs::write(self.file("instead"), format!("{calls}\n")).unwrap();
+    }
+
     /// Calls that match the pattern land and their answer is lost.
     pub fn lose(&self, calls: &str) {
         self.when(calls, "cat > /dev/null; exit 1");
@@ -155,7 +163,9 @@ impl Kit {
 
     /// Every answer comes as the program gave it again.
     pub fn plainly(&self) {
-        std::fs::write(self.file("when"), "\n").unwrap();
+        for calls in ["when", "instead"] {
+            std::fs::write(self.file(calls), "\n").unwrap();
+        }
     }
 
     /// A seat that is a member of the home's world.
@@ -356,7 +366,8 @@ impl Kit {
             .env("ONEIRON_PROGRAM", &self.wrapper)
             .env("ONEIRON_DOOR", &self.seats)
             .env("ONEIRON_AS", &seat.folder)
-            .env("ONEIRON_CONTROL_FD", "2");
+            .env("ONEIRON_CONTROL_FD", "2")
+            .envs(counters());
         if !profile.is_null() {
             command.env("ONEIRON_KIT_PROFILE", self.read_only(profile));
         }

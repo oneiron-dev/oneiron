@@ -89,7 +89,8 @@ fn lead_wake_marks() {
     }
 }
 
-/// A mark names at most 64 of the turns it took, and its cursor still stands after the last it read.
+/// A mark names at most 64 of the turns it took, and its cursor still stands after the last it read; of all it
+/// took, the Owner's own words are named first.
 #[test]
 fn a_take_reads_past_what_its_mark_names() {
     let mut lab = Lab::open();
@@ -103,7 +104,7 @@ fn a_take_reads_past_what_its_mark_names() {
     let tail = lab.post_with(None, verbs::TURN_POST, &part).turn;
     assert_eq!(
         told(lab.take(by, lead)),
-        is("taken: a job's end in the room", true, 1)
+        is("taken: the Owner's words in the room", true, 1)
     );
     let taken = mark(&mut lab, lead);
     assert_eq!((taken.took.len(), taken.read_on.unwrap().turn), (64, tail));
