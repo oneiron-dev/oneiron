@@ -129,6 +129,20 @@ fn system_draw() -> impl FnMut(&mut [u8]) -> leaf_crypto::Result<()> {
     }
 }
 
+/// A draw a test can hand in twice: block `n` of its stream is a digest of `seed` and `n`.
+fn repeatable_draw(seed: u8) -> impl FnMut(&mut [u8]) -> leaf_crypto::Result<()> {
+    let mut block = 0u64;
+    move |bytes| {
+        for chunk in bytes.chunks_mut(32) {
+            block += 1;
+            chunk.copy_from_slice(
+                &Id::of(PURPOSE_KEYSTORE_FILE, &[&[seed], &block.to_be_bytes()]).as_bytes()
+                    [..chunk.len()],
+            );
+        }
+        Ok(())
+    }
+}
 /// The promise to every vault that exists: its keystore file opens, generation 1 of its two parts
 /// is the receiving seed it already holds, and this build writes the file's contents as they were.
 #[test]
@@ -188,6 +202,43 @@ fn a_part_key_that_could_not_be_saved_is_not_kept() {
     assert!(*contents_of(folder.path()) == *contents_before, "the next save writes no part key");
 }
 
+/// The door of a provider that gives a key the keystore already holds: it is refused before anything is put in
+/// its place, so the held key stays, also when the save that would have followed could not have been written.
+#[test]
+fn a_part_key_the_keystore_already_holds_is_not_made_again_and_the_held_one_stays() {
+    let folder = old_keystore_folder();
+    let mut ks = Keystore::open(folder.path()).unwrap();
+    let part = test_part(&CARRIED, 32);
+    let (held, public) = ks.make_part_key_of(&part, &mut repeatable_draw(1)).unwrap();
+    let sealed_before = std::fs::read(folder.path().join(SEALED_FILE)).unwrap();
+    // The place of the next file is taken by a folder: a save would fail for every user.
+    let in_the_way = folder.path().join(crate::keystore::SEALED_NEXT_FILE);
+    std::fs::create_dir(&in_the_way).unwrap();
+    let again = ks
+        .make_part_key_of(&part, &mut repeatable_draw(1))
+        .unwrap_err();
+    assert_eq!(again.word, words::PART_KEY_NOT_MADE);
+    assert!(again.why.contains("already holds"), "{}", again.why);
+    std::fs::remove_dir(&in_the_way).unwrap();
+    assert_eq!(
+        ks.part_key(TEST_PART, &public),
+        Some(held),
+        "the held key is still held"
+    );
+    assert!(
+        ks.is_saved() && std::fs::read(folder.path().join(SEALED_FILE)).unwrap() == sealed_before,
+        "and its file is as it was"
+    );
+    ks.save().unwrap();
+    drop(ks);
+    assert_eq!(
+        Keystore::open(folder.path())
+            .unwrap()
+            .part_key(TEST_PART, &public),
+        Some(held),
+        "after a later save and a new open"
+    );
+}
 /// A whole entry of the keystore's tail as it is written: the algorithm, the public half, the private half.
 fn tail_entry(algorithm: u16, public: &[u8], private: &[u8]) -> Vec<u8> {
     [&algorithm.to_be_bytes()[..], &(public.len() as u32).to_le_bytes(), public, &(private.len() as u32).to_le_bytes(), private].concat()

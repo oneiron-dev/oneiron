@@ -989,4 +989,21 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn of_two_secrets_that_overlap_both_are_covered_to_their_last_byte() {
+        let candidate = |start, end| Candidate {
+            start,
+            end,
+            decoded: None,
+            outer_decoded: None,
+            from_json: false,
+            depth: 0,
+        };
+        let spans = merge_candidates(b"0123456789", &[], vec![candidate(1, 5), candidate(3, 9)]);
+        assert_eq!(
+            spans.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(),
+            [(1, 9)]
+        );
+    }
 }

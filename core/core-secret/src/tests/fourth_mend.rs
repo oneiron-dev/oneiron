@@ -2,7 +2,7 @@
 //! bytes that would leave, and fails closed; a mark never breaks text. Each line with the test that shows it.
 
 use super::*;
-use crate::broker::{OutsideSend, PlacedRequest, place, use_through};
+use crate::broker::{OutsideSend, PlacedRequest, place, release, use_through};
 use core_base::register::Refusal;
 
 fn owner_puts() -> PutAsk {
@@ -23,6 +23,29 @@ fn placed_beside_a_kept_byte(ks: &mut Keystore, byte: u8) -> (CustodyRecord, Pla
     (record, placed)
 }
 
+/// MED (`gmail.rs:253`, the wire of a pack): a kept value that is the second byte of a two-byte character, and an
+/// answer of valid text with that character. The mask never cuts a character of valid text, so the answer is not
+/// broken; its final bytes still hold the kept byte, so it is WITHHELD WHOLE (the promise is on the bytes that
+/// leave, and a byte inside a character is a byte that leaves).
+#[test]
+fn an_answer_of_valid_text_is_never_broken_by_a_kept_value_inside_one_of_its_characters() {
+    let mut ks = Keystore::in_memory();
+    put(&mut ks, SecretValue::new(vec![0xa9]), owner_puts()).unwrap();
+    let answer = "{\"name\":\"caf\u{e9}\"}".as_bytes();
+    let out = release(&ks, None, answer);
+    assert!(
+        std::str::from_utf8(&out).is_ok() && !contains(&out, b"\xa9"),
+        "{}",
+        String::from_utf8_lossy(&out)
+    );
+    assert_eq!(out, crate::broker::WITHHELD);
+    assert_eq!(ks.mask_known_bytes(answer), crate::broker::WITHHELD);
+    // An answer of valid text without the byte is handed on unchanged.
+    assert_eq!(
+        release(&ks, None, b"{\"name\":\"cafe \xe2\x82\xac\"}"),
+        b"{\"name\":\"cafe \xe2\x82\xac\"}"
+    );
+}
 /// A port that refuses with a sentence of its own.
 struct Refuses(&'static str);
 

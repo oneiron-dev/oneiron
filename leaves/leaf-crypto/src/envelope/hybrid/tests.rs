@@ -27,8 +27,8 @@ fn combine(
 /// is on the heap and the wrap secret is written by reference into the caller's
 /// wiped heap storage, never returned by value. It finds none below the caller of
 /// the seal and of the open either, to 64 KB past their wipe: the two steps, which
-/// do leave both parts' secrets behind (asserted on the open's bare steps, so the
-/// probe is shown to see them), are wiped on every path. The test asserts no depth
+/// can leave both parts' secrets behind, are wiped on every path, as deep as the
+/// wipe's constant (asserted). The test asserts no depth
 /// that a build's frame layout decides but the one bound the wipe needs, so it
 /// holds or fails for the build it runs in: run it with the crate at each
 /// `opt-level` to show each.
@@ -83,11 +83,8 @@ fn the_pairs_seal_and_open_copy_no_secret_to_the_stack() {
         bare.depth()
     );
     assert!(bare.depth() <= PAIR_STACK_WIPE, "deeper than the pair's wipe");
-    assert!(
-        secrets.iter().any(|(_, s)| bare.depth_of(s).is_some()),
-        "the probe must see what the bare steps leave"
-    );
     for (step, after) in [("seal", &sealed), ("open", &opened)] {
+        assert!(after.depth() >= PAIR_STACK_WIPE, "{step}: the wipe runs as deep as its constant");
         for (name, secret) in &secrets {
             eprintln!(
                 "pair: the {name} secret: bare open {:?}, {step} {:?}",

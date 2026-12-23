@@ -67,3 +67,25 @@ fn a_part_under_a_rows_id_that_is_not_the_row_is_refused_on_both_sides() {
         PAYLOAD
     );
 }
+
+/// The door: a part its maker built under an id that no row of the catalogue has seals nothing and opens nothing, and
+/// its code is never run. (The parts of the other tests are stand-ins, which only a test build lets through.)
+#[test]
+fn a_callers_own_part_under_an_id_of_no_row_is_refused_on_both_sides() {
+    let stepping: &'static Stepping = Box::leak(Box::new(Stepping::new(false)));
+    let class = CapsuleClass::KeptForYears;
+    let stand_in = Algorithm::stand_in(Stepping::facts(0x7f01), stepping);
+    let keys = keys_of(&[&stand_in], b"its own id");
+    let envelope = seal_list(&keys.sealing(), class, &mut rng()).expect("seal");
+    let own = Algorithm::new(Stepping::facts(0x7f01), stepping);
+    let refusal = Some(Error::UnknownAlgorithm(0x7f01));
+    stepping.steps();
+
+    let mut to = keys.sealing();
+    to[0].part = &own;
+    assert_eq!(seal_list(&to, class, &mut rng()).err(), refusal);
+    let mut with = keys.opening();
+    with[0].part = &own;
+    assert_eq!(open_list(&envelope, &with, class).err(), refusal);
+    assert_eq!(stepping.steps(), 0, "the caller's code ran");
+}

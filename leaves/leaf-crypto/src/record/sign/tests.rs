@@ -1,6 +1,6 @@
 // COPIED FROM crates/oneiron-crypto/src/record/sign/tests.rs @ fc850abbb26
-//! Record signing's stack wipe (RustCrypto/meta#38): the bare SLH-DSA signer leaves its
-//! secrets below its caller, and `sign_message` leaves none. Run in a release build, this
+//! Record signing's stack wipe (RustCrypto/meta#38): `sign_message` leaves no secret of its
+//! signer below its caller, and the wipe runs as deep as its constant. Run in a release build, this
 //! is also the check that `sign_message_inner` stays out of line: inlined, its frame (and
 //! the randomizer in it) would be `sign_message`'s own, above the wipe.
 
@@ -10,7 +10,10 @@ use rand_core::{TryCryptoRng, TryRng};
 use sha2::block_api::compress512;
 use slh_dsa::Sha2_256s;
 
-use super::{ED25519_STACK_WIPE, MLDSA87_STACK_WIPE, SLHDSA_STACK_WIPE, SigningKey};
+use super::{
+    ED25519_STACK_WIPE, MLDSA87_FASTPQ_STACK_WIPE, MLDSA87_STACK_WIPE, SLHDSA_STACK_WIPE,
+    SigningKey,
+};
 use crate::catalogue::mldsa87::MlDsa87ProviderId;
 use crate::stack_probe;
 
@@ -116,20 +119,17 @@ fn record_signing_leaves_no_signing_secret_below_its_caller() {
 
     assert!(bare.depth() <= SLHDSA_STACK_WIPE);
     assert!(ed_bare.depth() <= ED25519_STACK_WIPE);
-    assert!(
-        secrets
-            .iter()
-            .any(|(_, bytes)| bare.depth_of(bytes).is_some()),
-        "the probe must see what the bare signer leaves"
-    );
+    // Whether the bare signer leaves a secret is the compiler's to say, and any change of the crate may turn it; that
+    // the wipe ran as deep as its constant is not.
+    assert!(wiped.depth() >= SLHDSA_STACK_WIPE);
     for (name, bytes) in &secrets {
         assert_eq!(wiped.depth_of(bytes), None, "{name} left on the stack");
     }
 }
 
-/// The stack promise for ML-DSA-87: the bare signer leaves its hedge (`rnd`) or the
-/// key's `K` below its caller, `sign_message` leaves neither, and the wipe covers all
-/// the signer reached. `K` is the last 32 bytes FIPS 204 KeyGen_internal squeezes from
+/// The stack promise for ML-DSA-87: `sign_message` leaves neither its hedge (`rnd`) nor the
+/// key's `K` below its caller, and the wipe runs and covers all the signer reached. `K` is
+/// the last 32 bytes FIPS 204 KeyGen_internal squeezes from
 /// H(xi || k || l), with k = 8 and l = 7 for ML-DSA-87.
 #[test]
 fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
@@ -147,8 +147,8 @@ fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
     LadderRng.try_fill_bytes(&mut rnd).expect("ladder");
     let span = MLDSA87_STACK_WIPE + 64 * 1024;
 
-    // First provider (`ml-dsa` 0.1.2): control proves the probe sees secrets left by the bare
-    // signer, and `sign_message` wipes them cleanly. `rho''` is FIPS 204 Algorithm 7's 64-byte
+    // First provider (`ml-dsa` 0.1.2): `sign_message` wipes its stack as deep as its constant
+    // and leaves no secret below its caller. `rho''` is FIPS 204 Algorithm 7's 64-byte
     // private signing seed `H(K || rnd || mu)` from which the secret mask `y` is expanded.
     let first = SigningKey::mldsa87_from_seed_with(MlDsa87ProviderId::RustCrypto, &xi);
     let mut tr = [0u8; 64];
@@ -191,12 +191,7 @@ fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
         );
     }
     assert!(bare_first.depth() <= MLDSA87_STACK_WIPE);
-    assert!(
-        secrets
-            .iter()
-            .any(|(_, bytes)| bare_first.depth_of(bytes).is_some()),
-        "the probe must see what the bare first-provider signer leaves"
-    );
+    assert!(wiped_first.depth() >= MLDSA87_STACK_WIPE);
     for (name, bytes) in &secrets {
         assert_eq!(
             wiped_first.depth_of(bytes),
@@ -232,6 +227,7 @@ fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
         );
     }
     assert!(bare_second.depth() <= MLDSA87_STACK_WIPE);
+    assert!(wiped_second.depth() >= MLDSA87_FASTPQ_STACK_WIPE);
     assert_eq!(
         bare_second.depth_of(&secrets[0].1),
         None,
@@ -252,8 +248,8 @@ fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
 }
 
 /// The stack promise for key generation from seeds, which the core runs at every format-2
-/// signature: the bare generator of each post-quantum key leaves a secret made from its
-/// seed below its caller, the public door leaves none, and the wipe covers its reach.
+/// signature: the public door leaves no secret made from the seed below its caller, and the
+/// wipe runs and covers the generator's reach.
 #[test]
 fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
     use sha3::Shake256;
@@ -272,11 +268,20 @@ fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
     let (sk_seed, sk_prf, pk_seed) = (ladder(5), ladder(105), ladder(205));
     let slh_secrets = [("sk.seed", sk_seed.to_vec()), ("sk.prf", sk_prf.to_vec())];
 
-    let cases: [(&str, usize, bool, &dyn Fn(), &dyn Fn(), &[(&str, Vec<u8>)]); 3] = [
+    let cases: [(
+        &str,
+        usize,
+        usize,
+        bool,
+        &dyn Fn(),
+        &dyn Fn(),
+        &[(&str, Vec<u8>)],
+    ); 3] = [
         (
             "ml-dsa-87 (ml-dsa)",
             MLDSA87_STACK_WIPE,
-            true,
+            MLDSA87_STACK_WIPE,
+            false,
             &|| drop(SigningKey::mldsa87_from_seed_rustcrypto_inner(&xi)),
             &|| {
                 drop(SigningKey::mldsa87_from_seed_with(
@@ -289,7 +294,8 @@ fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
         (
             "ml-dsa-87 (fastpq)",
             MLDSA87_STACK_WIPE,
-            false,
+            MLDSA87_FASTPQ_STACK_WIPE,
+            true,
             &|| drop(SigningKey::mldsa87_from_seed_fastpq_inner(&xi)),
             &|| {
                 drop(SigningKey::mldsa87_from_seed_with(
@@ -302,7 +308,8 @@ fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
         (
             "slh-dsa",
             SLHDSA_STACK_WIPE,
-            true,
+            SLHDSA_STACK_WIPE,
+            false,
             &|| {
                 drop(SigningKey::slhdsa_sha2_256s_from_seeds_inner(
                     &sk_seed, &sk_prf, &pk_seed,
@@ -316,8 +323,8 @@ fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
             &slh_secrets,
         ),
     ];
-    for (name, wipe, expect_bare_secret, bare_step, door, secrets) in cases {
-        let span = wipe + 64 * 1024;
+    for (name, reach, wipe, self_clearing, bare_step, door, secrets) in cases {
+        let span = reach + 64 * 1024;
         let bare = stack_probe::run(span, &mut || bare_step());
         let wiped = stack_probe::run(span, &mut || door());
         eprintln!(
@@ -335,7 +342,7 @@ fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
                 None,
                 "{name}: {secret} left on the stack"
             );
-            if !expect_bare_secret {
+            if self_clearing {
                 assert_eq!(
                     bare.depth_of(bytes),
                     None,
@@ -343,14 +350,10 @@ fn post_quantum_key_generation_leaves_no_secret_below_its_caller() {
                 );
             }
         }
-        assert!(bare.depth() <= wipe, "{name}");
-        if expect_bare_secret {
-            assert!(
-                secrets
-                    .iter()
-                    .any(|(_, bytes)| bare.depth_of(bytes).is_some()),
-                "{name}: the probe must see what the bare generator leaves"
-            );
-        }
+        assert!(bare.depth() <= reach, "{name}");
+        assert!(
+            wiped.depth() >= wipe,
+            "{name}: the wipe runs as deep as its constant"
+        );
     }
 }

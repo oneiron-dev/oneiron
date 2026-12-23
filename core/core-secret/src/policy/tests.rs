@@ -983,3 +983,269 @@ fn a_policy_list_with_nine_algorithms_reads_cleanly() {
     assert_eq!(decoded.classes[0].written, nine_ids);
     assert_eq!(decoded.classes[0].read[0].list, nine_ids);
 }
+
+/// Condition 6: points leave the coverage only from "leaving", in an act that says it closes the window.
+#[test]
+fn condition_6_a_point_leaves_the_coverage_only_in_an_act_that_closes_the_window() {
+    let (default, open) = (
+        Policy::default_of_the_build(),
+        Chain::new().then("window", window()),
+    );
+    open.refuses(
+        &Policy {
+            closes: None,
+            ..closed()
+        },
+        true,
+        words::POLICY_LEAVES_WITHOUT_CLOSE,
+    );
+    open.counts(&closed(), true);
+    // A close that says every machine acknowledged rests on acts this check is not handed yet: it lets no point
+    // leave, for the Owner as for a Grant, until the acknowledgements reach the check.
+    for by_owner in [true, false] {
+        open.refuses(
+            &Policy {
+                closes: Some(Close::Acknowledged),
+                ..closed()
+            },
+            by_owner,
+            words::POLICY_LEAVES_WITHOUT_CLOSE,
+        );
+    }
+    // A point under "read" does not vanish in one act, close or no close: it passes through "leaving" first.
+    let others = next(&default).classes[1].clone();
+    let dropped = policy(2, class(three(), F, &[(F, 2, 2)], &[]), others);
+    Chain::new().refuses(&dropped, true, words::POLICY_LEAVES_WITHOUT_CLOSE);
+    Chain::new().refuses(
+        &Policy {
+            closes: Some(Close::Anyway),
+            ..dropped
+        },
+        true,
+        words::POLICY_LEAVES_WITHOUT_CLOSE,
+    );
+}
+
+/// Condition 5: a point that left never returns, whatever a later rule says. After the window closed, the Owner's
+/// looser rule writes today's list again at a new epoch; the old point A@1 comes back neither through "read" nor
+/// through "leaving", and no act puts under "leaving" a point the revision before did not cover.
+#[test]
+fn condition_5_a_point_that_left_comes_back_neither_through_read_nor_through_leaving() {
+    let chain = Chain::new()
+        .then("window", window())
+        .then("closed", closed());
+    let others = next(&closed()).classes[1].clone();
+    let looser =
+        |read: Points, leaving: Points| policy(4, class(two(), A, read, leaving), others.clone());
+    chain.refuses(
+        &looser(&[(F, 2, 3), (A, 1, 1), (A, 4, 4)], &[]),
+        true,
+        words::POLICY_POINT_RETURNS,
+    );
+    chain.refuses(
+        &looser(&[(F, 2, 3), (A, 4, 4)], &[(A, 1, 1)]),
+        true,
+        words::POLICY_POINT_RETURNS,
+    );
+    chain.refuses(
+        &looser(&[(F, 2, 3), (A, 3, 4)], &[]),
+        true,
+        words::POLICY_POINT_RETURNS,
+    );
+    chain.refuses(
+        &looser(&[(F, 2, 3), (A, 4, 4)], &[(H, 2, 2)]),
+        true,
+        words::POLICY_POINT_RETURNS,
+    );
+    // The looser rule itself counts: A is written at epoch 4, FrodoKEM's points are kept, A@1 stays out.
+    chain.counts(&looser(&[(F, 2, 3), (A, 4, 4)], &[]), true);
+    // A turn back: while the window is open, a point may move from "leaving" back under "read".
+    Chain::new().then("window", window()).counts(
+        &policy(
+            3,
+            class(two(), F, &[(A, 1, 1), (F, 2, 3)], &[]),
+            next(&window()).classes[1].clone(),
+        ),
+        true,
+    );
+}
+
+/// Condition 3: in every class, also one with no capsule, the written list and every list under "read" meet the
+/// rule, with what is counted as nothing struck, and name no withdrawn algorithm.
+#[test]
+fn condition_3_a_written_or_read_list_that_fails_its_rule_or_names_a_withdrawn_algorithm_has_no_effect()
+ {
+    let (default, start) = (Policy::default_of_the_build(), Chain::new());
+    // ML-KEM counted as nothing with the written lists unchanged (the drill's step 7, offer a).
+    start.refuses(
+        &Policy {
+            counted_as_nothing: vec![ML_KEM],
+            ..next(&default)
+        },
+        true,
+        words::POLICY_LIST_FAILS,
+    );
+    // The same with two classes moved to HQC and the third, which has no capsule, left at today's list (offer b).
+    let moved = class(two(), H, &[(H, 2, 2)], &[(A, 1, 1)]);
+    let mut offer = Policy {
+        counted_as_nothing: vec![ML_KEM],
+        ..policy(2, moved.clone(), moved.clone())
+    };
+    offer.classes[2] = next(&default).classes[2].clone();
+    start.refuses(&offer, true, words::POLICY_LIST_FAILS);
+    // Every class moved, as ONE act (offer c): it counts.
+    start.counts(
+        &Policy {
+            counted_as_nothing: vec![ML_KEM],
+            ..policy(2, moved.clone(), moved.clone())
+        },
+        true,
+    );
+    // A stricter rule while today's list stays under "read"; and a written list that names a withdrawn algorithm.
+    start.refuses(
+        &policy(
+            2,
+            class(three(), F, &[(A, 1, 1), (F, 2, 2)], &[]),
+            next(&default).classes[1].clone(),
+        ),
+        true,
+        words::POLICY_LIST_FAILS,
+    );
+    start.refuses(
+        &Policy {
+            withdrawn: vec![AlgorithmId::HQC_5],
+            ..policy(
+                2,
+                class(two(), H, &[(A, 1, 1), (H, 2, 2)], &[]),
+                next(&default).classes[1].clone(),
+            )
+        },
+        true,
+        words::POLICY_LIST_FAILS,
+    );
+}
+
+/// Condition 4: "read" holds the written list at the revision's own epoch, so that what is sealed now can be opened.
+#[test]
+fn condition_4_a_written_list_that_is_not_under_read_at_its_own_epoch_has_no_effect() {
+    let (default, start) = (Policy::default_of_the_build(), Chain::new());
+    let others = next(&default).classes[1].clone();
+    start.refuses(
+        &policy(2, class(two(), F, &[(A, 1, 2)], &[]), others.clone()),
+        true,
+        words::POLICY_WRITTEN_NOT_READ,
+    );
+    start.refuses(
+        &policy(2, class(two(), A, &[(A, 1, 1)], &[]), others.clone()),
+        true,
+        words::POLICY_WRITTEN_NOT_READ,
+    );
+    start.counts(
+        &policy(2, class(two(), F, &[(A, 1, 1), (F, 2, 2)], &[]), others),
+        true,
+    );
+}
+
+/// The door of the payload cipher (the second reading of piece 5): a capsule opens only when the policy in force
+/// still reads the cipher its payload is sealed with, asked before any key, as its list and its epoch are.
+#[test]
+fn a_capsule_whose_payload_cipher_the_policy_no_longer_reads_does_not_open() {
+    let mut ks = Keystore::in_memory();
+    let to = ks.receiving_key().unwrap();
+    let sealed = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain")
+        .unwrap()
+        .sealed()
+        .unwrap()
+        .into_parts()
+        .0;
+    let under = |read: Vec<SuiteId>| {
+        let policy = Policy {
+            payload_cipher: PayloadCipher {
+                written: SuiteId::AES256GCM_V1,
+                read,
+            },
+            ..next(&Policy::default_of_the_build())
+        };
+        PolicyRead {
+            value: policy.to_value(),
+            standing: PolicyStanding::Settled,
+            restored_copy: false,
+            heads: Vec::new(),
+        }
+    };
+    let both = under(vec![SuiteId::XCHACHA20POLY1305_V1, SuiteId::AES256GCM_V1]);
+    assert_eq!(
+        ks.open_sealed_for_this_machine(&both, T, b"thing", &sealed)
+            .unwrap(),
+        b"plain",
+        "its cipher is still read"
+    );
+    let other_only = under(vec![SuiteId::AES256GCM_V1]);
+    assert_eq!(
+        ks.open_sealed_for_this_machine(&other_only, T, b"thing", &sealed)
+            .unwrap_err()
+            .word,
+        words::CAPSULE_POINT_NOT_READ
+    );
+    assert_eq!(
+        Keystore::in_memory()
+            .open_sealed_for_this_machine(&other_only, T, b"thing", &sealed)
+            .unwrap_err()
+            .word,
+        words::CAPSULE_POINT_NOT_READ,
+        "before any key"
+    );
+}
+
+/// The door of an unreadable head (the second readings of the switch's join 2): a head of the policy whose value
+/// states no line this build reads (a malformed value, the absent value a clear or an unreadable row reads as) never
+/// falls to the default format 1; it asks the strictest line this build makes, so a legacy mark and a dual record
+/// that is not hash-based are refused, and a dual record of the policy's rule counts.
+#[test]
+fn an_unreadable_head_of_the_policy_asks_the_strictest_line_not_the_default() {
+    let mut ks = Keystore::in_memory();
+    let key = ks.generate();
+    let keys = ks.signer_keys(&key).expect("kept here");
+    let purpose = Purpose::new("test.policy.act");
+    let verdict = |signature: Option<crate::Signature>| {
+        crate::verify_verdict(&keys, purpose, b"an act", &signature.expect("kept here"))
+    };
+    let classical = verdict(ks.sign(&key, purpose, b"an act"));
+    let lattice = verdict(ks.sign_for_use(&key, crate::SignatureUse::Receipt, purpose, b"an act"));
+    let hash = verdict(ks.sign_for_use(&key, crate::SignatureUse::PolicyAct, purpose, b"an act"));
+    let malformed = Value::Map(BTreeMap::from([("revision".to_string(), Value::Int(2))]));
+    for head in [Value::Absent, malformed, Value::Int(7)] {
+        for below in [classical, lattice] {
+            assert_eq!(
+                signed_at_least(std::slice::from_ref(&head), below)
+                    .unwrap_err()
+                    .word,
+                words::POLICY_SIGNED_BELOW,
+                "{head:?} {below:?}"
+            );
+        }
+        assert_eq!(
+            signed_at_least(
+                &[head.clone(), Policy::default_of_the_build().to_value()],
+                classical
+            )
+            .unwrap_err()
+            .word,
+            words::POLICY_SIGNED_BELOW
+        );
+        assert_eq!(signed_at_least(&[head], hash), Ok(()));
+    }
+}
+
+/// What is sealed under a policy can be opened under it.
+#[test]
+fn a_policy_that_does_not_read_the_cipher_it_writes_does_not_stand() {
+    let blind = Policy {
+        payload_cipher: PayloadCipher {
+            written: SuiteId::AES256GCM_V1,
+            read: vec![SuiteId::XCHACHA20POLY1305_V1],
+        },
+        ..Policy::default_of_the_build()
+    };
+    assert!(blind.stands_alone(&rule::catalogue_facts()).is_err());
+}

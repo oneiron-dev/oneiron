@@ -313,4 +313,23 @@ mod tests {
         assert!(found(&v12.replace("about", "abandon")).is_empty(), "a wrong checksum is no wallet");
         assert!(found(&words[..11].join(" ")).is_empty());
     }
+
+    /// A letter that stands right after a phrase and makes its last word another word of the list hides nothing.
+    #[test]
+    fn a_phrase_is_named_also_where_a_letter_after_it_makes_a_longer_word() {
+        let glued = (0..=u16::MAX)
+            .map(|n| phrase_of(&n.to_be_bytes().repeat(8)))
+            .find_map(|phrase| {
+                let last = phrase.rsplit(' ').next()?;
+                let longer = WORDS
+                    .iter()
+                    .find(|word| word.len() == last.len() + 1 && word.starts_with(last))?;
+                Some(format!("{phrase}{}", &longer[last.len()..]))
+            })
+            .expect("one of these phrases ends so");
+        assert_eq!(
+            crate::scan::first_pattern_in(glued.as_bytes(), None),
+            Some(crate::scan::RECOVERY_PHRASE)
+        );
+    }
 }

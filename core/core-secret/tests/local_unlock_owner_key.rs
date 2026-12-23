@@ -49,6 +49,41 @@ fn a_second_device_has_its_own_choice_and_cannot_replace_the_first_key() {
     signs(&keys, &second, owner_b);
 }
 
+#[test]
+fn save_never_adds_the_bound_key_to_an_existing_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Keystore::open(dir.path()).unwrap();
+    let old = open().try_generate().unwrap();
+    let device = MemoryKeystore::with_counted_auth_bound(3, 60);
+    let mut keys = open();
+    let original = keys.public(&old).unwrap();
+    signs(&keys, &old, original);
+    let handle = keys
+        .bind_new_owner_key_to_local_unlock(&device, PHRASE)
+        .unwrap();
+    keys.save().unwrap();
+    drop(keys);
+
+    let mut keys = open();
+    locked(&keys, &handle);
+    let public = keys
+        .reopen_local_unlock_owner_key(&device, &handle, PHRASE)
+        .unwrap();
+    keys.lock_local_unlock_owner_key(&old);
+    keys.save().unwrap();
+    signs(&keys, &handle, public);
+    drop(keys);
+
+    let mut keys = open();
+    signs(&keys, &old, original);
+    locked(&keys, &handle);
+    assert_eq!(
+        keys.reopen_local_unlock_owner_key(&device, &handle, PHRASE),
+        Ok(public)
+    );
+    signs(&keys, &handle, public);
+}
+
 // The other unsupported combination: a counter but no sealed-bytes store.
 struct AuthOnly(MemoryKeystore);
 
@@ -111,4 +146,59 @@ fn empty_secret_or_either_missing_capability_writes_nothing() {
             .is_none()
     );
     locked(&keys, &handle);
+}
+
+/// A device that keeps the counted secret and fails to store the sealed key.
+struct StoresNothing(MemoryKeystore);
+
+impl SealedBytesStore for StoresNothing {
+    fn get_sealed(&self, _: &SealedBytesName) -> leaf_keystore::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    fn put_sealed(&self, _: &SealedBytesName, _: &[u8]) -> leaf_keystore::Result<()> {
+        Err(leaf_keystore::KeystoreError::Unsupported(
+            "nothing is stored",
+        ))
+    }
+
+    fn delete_sealed(&self, _: &SealedBytesName) -> leaf_keystore::Result<()> {
+        Ok(())
+    }
+}
+
+impl DeviceKeystore for StoresNothing {
+    fn get(&self, slot: &KeystoreSlot) -> leaf_keystore::Result<Option<Zeroizing<[u8; 32]>>> {
+        self.0.get(slot)
+    }
+
+    fn create(&self, slot: &KeystoreSlot, secret: &[u8; 32]) -> leaf_keystore::Result<()> {
+        self.0.create(slot, secret)
+    }
+
+    fn delete(&self, slot: &KeystoreSlot) -> leaf_keystore::Result<()> {
+        self.0.delete(slot)
+    }
+
+    fn locality(&self) -> KeystoreLocality {
+        self.0.locality()
+    }
+
+    fn sealed_bytes(&self) -> Option<&dyn SealedBytesStore> {
+        Some(self)
+    }
+
+    fn auth_bound_secret(&self) -> Option<&dyn AuthBoundSecretStore> {
+        self.0.auth_bound_secret()
+    }
+}
+
+#[test]
+fn a_key_the_device_did_not_store_is_never_named() {
+    let mut keys = Keystore::in_memory();
+    let device = StoresNothing(MemoryKeystore::with_counted_auth_bound(3, 60));
+    assert!(
+        keys.bind_new_owner_key_to_local_unlock(&device, PIN)
+            .is_err()
+    );
 }

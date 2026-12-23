@@ -1,13 +1,15 @@
 use core_base::fingerprint::Purpose;
-use core_secret::OwnerActClass::Ordinary;
-use core_secret::OwnerConfirmError::Presence;
+use core_secret::OwnerActClass::{Identity, Ordinary};
+use core_secret::OwnerConfirmError::{MissingKey, Presence};
 use core_secret::SignatureUse::FrequentAct;
-use core_secret::{ConfirmedOwnerSignature, KeyHandle, Keystore, OwnerActClass, OwnerConfirmError};
-use leaf_keystore::PresenceConfirmation::Prompted;
-use leaf_keystore::PresenceError::{TooManyTries, WrongPin};
+use core_secret::{
+    ConfirmedOwnerSignature, KeyHandle, Keystore, OwnerActClass, OwnerConfirmError, verify,
+};
+use leaf_keystore::PresenceConfirmation::{Prompted, WithinWindow};
+use leaf_keystore::PresenceError::{NoPrompt, PinRequired, ScreenLocked, TooManyTries, WrongPin};
 use leaf_keystore::{
     DEVICE_PIN_WAIT_SECS, DEVICE_PIN_WRONG_TRIES, ManualPresenceClock, MemoryKeystore,
-    PresenceGate, PresenceWindow, ScriptedPresence,
+    PresenceCapability, PresenceGate, PresenceWindow, ScriptedPresence,
 };
 use std::sync::Arc;
 
@@ -66,4 +68,73 @@ fn wrong_pins_end_the_window_and_lockout_blocks_even_the_right_pin() {
     assert_eq!(sign(PIN), locked);
     clock.advance(DEVICE_PIN_WAIT_SECS * 1000);
     assert_eq!(sign(PIN).unwrap().confirmation, Prompted);
+}
+
+#[test]
+fn confirmation_precedes_key_lookup() {
+    let (mut keys, handle) = owner();
+    keys.lock_local_unlock_owner_key(&handle);
+    let device = Arc::new(ScriptedPresence::new([Ok(())]));
+    let gate = PresenceGate::new(device.clone(), PresenceWindow::system());
+    let sign = || {
+        keys.confirm_and_sign_owner_act(
+            &gate,
+            &handle,
+            Ordinary,
+            "Approve",
+            FrequentAct,
+            PURPOSE,
+            MESSAGE,
+        )
+    };
+    device.set_screen_locked(true);
+    assert_eq!(sign(), Err(Presence(ScreenLocked)));
+    device.set_screen_locked(false);
+    assert!(matches!(
+        with_pin(&keys, &gate, &handle, Ordinary, PIN),
+        Err(Presence(NoPrompt(_)))
+    ));
+    assert_eq!(sign(), Err(MissingKey));
+    assert_eq!(device.prompts(), 1);
+
+    let pin = Arc::new(ScriptedPresence::with_device_pin(Some(PIN)));
+    let gate = PresenceGate::new(pin, PresenceWindow::system());
+    assert_eq!(
+        with_pin(&keys, &gate, &handle, Ordinary, PIN),
+        Err(MissingKey)
+    );
+}
+
+#[test]
+fn an_identity_act_requires_a_fresh_pin_even_after_a_correct_pin() {
+    let (keys, handle) = owner();
+    let device = Arc::new(ScriptedPresence::with_device_pin(Some(PIN)));
+    let gate = PresenceGate::new(device.clone(), PresenceWindow::system());
+    assert_eq!(
+        gate.capability(),
+        PresenceCapability::DevicePin { set: true }
+    );
+    let sign = |act| {
+        keys.confirm_and_sign_owner_act(
+            &gate,
+            &handle,
+            act,
+            "Confirm act",
+            FrequentAct,
+            PURPOSE,
+            MESSAGE,
+        )
+    };
+    assert_eq!(sign(Ordinary), Err(Presence(PinRequired)));
+    let first = with_pin(&keys, &gate, &handle, Ordinary, PIN).unwrap();
+    assert_eq!(first.confirmation, Prompted);
+    let public = keys.public(&handle).unwrap();
+    assert!(verify(&public, PURPOSE, MESSAGE, &first.signature));
+    assert_eq!(sign(Ordinary).unwrap().confirmation, WithinWindow);
+    assert_eq!(sign(Identity), Err(Presence(PinRequired)));
+    let switch = with_pin(&keys, &gate, &handle, Identity, PIN).unwrap();
+    assert_eq!(switch.confirmation, Prompted);
+    assert!(verify(&public, PURPOSE, MESSAGE, &switch.signature));
+    assert_eq!(device.secrets_checked(), 2);
+    assert_eq!(sign(Identity), Err(Presence(PinRequired)));
 }

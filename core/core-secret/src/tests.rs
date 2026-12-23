@@ -995,3 +995,5 @@ fn the_rules_of_secrets_signed_acts() {
 }
 /// The encryption switch, piece 6, the part that lives in Secret: the algorithm id, the split of the receiving key, key handles.
 mod part_keys;
+/// The small guards of the Five-Loss Guard List that stand nowhere else.
+mod named_guards;

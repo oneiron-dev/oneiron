@@ -106,6 +106,29 @@ fn a_dual_record_with_one_signature_stripped_is_refused() {
     );
 }
 
+/// One signature of a record, checked alone against the key it names, is refused over another subject.
+#[test]
+fn one_signature_checked_alone_is_refused_when_it_does_not_hold() {
+    let key = SigningKey::generate_ed25519(&mut getrandom::SysRng).expect("ed25519");
+    let record = sign(
+        ED,
+        SigPurpose::ReleaseManifest,
+        2,
+        SIGNER,
+        SUBJECT,
+        &[(ED_ID, &key)],
+        &mut getrandom::SysRng,
+    )
+    .expect("sign");
+    let checked =
+        |subject: &[u8]| record.verify_one(subject, &policy(ED), ED_ID, &key.verifying_key());
+    assert_eq!(checked(SUBJECT), Ok(()));
+    assert_eq!(
+        checked(b"another subject"),
+        Err(Error::SignatureInvalid("sig-ed25519-v1"))
+    );
+}
+
 /// Cross-provider record compatibility: a dual `Ed25519 + ML-DSA-87` (`0x0205`) receipt signed
 /// under the first provider (`ml-dsa` 0.1.2) verifies under the second provider (`fastpq`), and
 /// a receipt signed under the second provider verifies under the first.

@@ -13,7 +13,7 @@ use core_secret::broker::{
     AdmittedUse, Binding, Destination, OutsideRequest, PlacedRequest, Placement, ReleasePrefix,
     RequestTable, STRIPPED, UseAsk, admit_use, percent_encoded, place_renewed, release_all,
 };
-use core_secret::custody::{PutAsk, PutBy, put, sweep_deposits};
+use core_secret::custody::{PutAsk, PutBy, prepare_erase, put, resume_erases, sweep_deposits};
 use core_secret::{CustodyRecord, Keystore, SecretId, SecretValue, words};
 use std::collections::BTreeSet;
 
@@ -29,6 +29,7 @@ const KNOWN: &[u8] = b"known-only-value-0004";
 const LATIN: &[u8] = b"p\xeache-disk-0012";
 /// A kept value kept after the keystore was read back from disk ([`read_back`]).
 const FRESH: &[u8] = b"fresh-kept-value-0011";
+
 /// Every value no reply may give away; the last one only the keystore knows.
 const SECRETS: [&[u8]; 4] = [ACCESS, KEPT, EXTRA, KNOWN];
 /// What the stream of [`Custody`] is checked against.
@@ -465,6 +466,33 @@ fn a_value_beyond_ascii_waits_through_surrogate_escapes_cut_characters_and_per_b
     }
 }
 
+#[test]
+fn the_beginnings_of_a_kept_value_go_with_the_last_kept_value_that_holds_it() {
+    let mut keystore = Keystore::in_memory();
+    let holders = [
+        keep(&mut keystore, KNOWN, Placement::BearerHeader),
+        keep(&mut keystore, KNOWN, Placement::BearerHeader),
+    ];
+    let reply = [&b"data: "[..], &KNOWN[..10]].concat();
+    let fed = |keystore: &Keystore| {
+        ReleasePrefix::new(keystore, None, &[])
+            .feed(&reply)
+            .unwrap()
+    };
+    assert_eq!(
+        fed(&keystore),
+        b"data: ",
+        "a beginning of a kept value waits"
+    );
+    // Erased (SE-6): while another kept value holds the same bytes, a beginning of them still
+    // waits; with the last one, nothing of them is left to tell one, and the bytes leave as sent.
+    for (holder, left) in holders.iter().zip([&b"data: "[..], &reply]) {
+        let erased = prepare_erase(holder, &[]).unwrap().closed.record;
+        resume_erases(&mut keystore, &[erased]).unwrap();
+        assert_eq!(fed(&keystore), left, "{}", show(left));
+    }
+}
+
 /// A keystore read back from a temporary folder, as a process that starts again reads it: it
 /// knows [`KNOWN`] and [`LATIN`], kept before it was read, and [`FRESH`], kept after it was read,
 /// by its beginnings as well. The deposits of the first two are still pending when it is read, so
@@ -598,4 +626,20 @@ fn random_replies<'k>(
             assert_eq!(total, reply, "{what}: {}", show(&total));
         }
     }
+}
+
+/// A kept value whose bytes are no text, known only from disk: a far side that writes each of its bytes as a character
+/// shows none of it, in parts of one byte.
+#[test]
+fn a_value_read_from_disk_shows_nothing_where_its_bytes_are_written_as_characters() {
+    let (_folder, keystore, _) = read_back(true);
+    let mut stream = ReleasePrefix::new(&keystore, None, &[]);
+    let mut shown = Vec::new();
+    for byte in "data: p\u{ea}che-disk-0012 and more\n".as_bytes() {
+        match stream.feed(&[*byte]) {
+            Ok(left) => shown.extend(left),
+            Err(_) => break,
+        }
+    }
+    assert!(b"data: ".starts_with(&shown[..]), "{}", show(&shown));
 }
