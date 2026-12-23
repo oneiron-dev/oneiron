@@ -11,6 +11,7 @@
 //! (the walk abstains with its reason and the core asks), the run admission and the borrowed deadline type.
 
 use crate::values::{AnswerContract, DecisionAnswer, DecisionBand, DecisionQuestion, ProviderPin, Reasoning, ReasoningCause, Rung, StopCause};
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +91,15 @@ pub struct Policy {
     pub ask_up_permille: u16,
     /// The act the question is about cannot be taken back: at a cut it never takes an unfinished answer.
     pub one_way: bool,
+}
+
+/// The threshold [`Policy::ask_up_permille`] under the value in force of `judge.side.ask_up_permille`. Below zero is zero,
+/// and a number above 1000 is one no reading reaches: nobody is asked up. A value that is no number asks at every
+/// reading, as the key's strictest does.
+pub fn ask_up_permille(in_force: &Value) -> u16 {
+    in_force
+        .as_int()
+        .map_or(0, |permille| permille.clamp(0, i64::from(u16::MAX)) as u16)
 }
 
 /// The rungs as the walk reads them.

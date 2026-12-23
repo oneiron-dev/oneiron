@@ -8,6 +8,7 @@
 //! falls back to a cloud model silently. Replaced: the host config and the manifest reader.
 
 use crate::forms::{Bind, CallKind, FailureClass, Locality, Model, Offer, PassedOver, Season, Unable, bounds};
+use core_pack_api::decls::setting::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What the binding is made from: the Settings in force for the act and the rows its view gives.
@@ -90,9 +91,21 @@ fn unable_by_rows(offer: &str, kind: CallKind, from: &BindingFrom<'_>) -> Option
     (!list_admits(from.callers_models, &row.model)).then_some(Unable::OutsideCallersModels)
 }
 
+/// Whether a role is kept on this machine under the value in force of [`crate::keys::LOCAL_ONLY`]: the list names it.
+/// A value that is no list is the key's strictest one (a row that cannot be read) and keeps every role.
+pub fn kept_here(in_force: &Value, role: &str) -> bool {
+    in_force.as_list().is_none_or(|roles| {
+        roles.iter().any(|named| match named {
+            Value::Text(text) => text == role,
+            Value::Name(name) => name.as_str() == role,
+            _ => false,
+        })
+    })
+}
+
 /// A binding for a call that must not leave this device (old `role_route/on_device.rs`): every offer that is not
-/// on the device is passed over as a refused route, never tried and never dropped silently. The spine calls it when
-/// the call is kept on the device; the binding's fields do not say so (see the hand-in). A first bound offer that
+/// on the device is passed over as a refused route, never tried and never dropped silently. The binding of a role
+/// that is [`kept_here`] goes through it (`body/catalogue.rs`). A first bound offer that
 /// is moved away is the first bound offer no longer: the first offer on the device is, so that a voice that names
 /// no provider is never taken as a voice of a provider the call may not reach.
 pub fn kept_on_device(mut binding: Binding, localities: &BTreeMap<String, Locality>) -> Binding {
@@ -124,6 +137,7 @@ pub fn locality_rank(locality: Locality) -> u8 {
 mod tests {
     use super::*;
     use crate::forms::Prices;
+    use proptest::prelude::*;
 
     fn offer(name: &str, model: &str) -> Offer {
         Offer { name: name.into(), model: model.into(), provider: "p".into(), wire_model: name.into(), kinds: vec![CallKind::Generate], paid: crate::forms::PaidBy::Free }
@@ -202,6 +216,59 @@ mod tests {
         assert_eq!(binding.able, ["here"]);
         assert_eq!(binding.first.as_deref(), Some("here"), "the first bound offer is no longer the cloud offer that was passed over: a voice that names no provider is never a cloud provider's in a call kept on the device");
         assert!(binding.unable.contains(&PassedOver { offer: "cloud".into(), why: Unable::Failed(FailureClass::RouteRefused) }));
+    }
+
+    proptest! {
+        /// The law of a role kept on this machine, for every order of offers and every place they run at (an offer
+        /// with no locality too): what can still be tried is on this device, in the role's order; every other offer
+        /// is told as a refused route; none is lost; and the first bound offer is never one that was moved away.
+        #[test]
+        fn a_kept_binding_tries_offers_on_this_device_alone_and_tells_every_other_as_a_refused_route(
+            at in proptest::collection::vec(0..4usize, 0..12),
+        ) {
+            let places = [Locality::OnDevice, Locality::OwnServer, Locality::ThirdParty];
+            let able: Vec<String> = (0..at.len()).map(|n| format!("offer-{n}")).collect();
+            let localities: BTreeMap<String, Locality> = able
+                .iter()
+                .zip(&at)
+                .filter_map(|(offer, at)| Some((offer.clone(), *places.get(*at)?)))
+                .collect();
+            let role = Binding {
+                role: "chat".into(),
+                able: able.clone(),
+                unable: Vec::new(),
+                first: able.first().cloned(),
+            };
+            let kept = kept_on_device(role, &localities);
+            let here = |offer: &String| localities.get(offer) == Some(&Locality::OnDevice);
+            let (stay, away): (Vec<String>, Vec<String>) = able.into_iter().partition(here);
+            prop_assert_eq!(kept.first.as_ref(), stay.first());
+            prop_assert_eq!(kept.able, stay);
+            let why = Unable::Failed(FailureClass::RouteRefused);
+            let told = |offer| PassedOver { offer, why: why.clone() };
+            prop_assert_eq!(kept.unable, away.into_iter().map(told).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_role_is_kept_here_when_the_list_names_it_and_a_value_that_is_no_list_keeps_every_role() {
+        let names = |roles: &[&str]| {
+            Value::List(
+                roles
+                    .iter()
+                    .map(|role| Value::Text(role.to_string()))
+                    .collect(),
+            )
+        };
+        assert!(!kept_here(&names(&[]), "chat"), "the default keeps none");
+        assert!(
+            kept_here(&names(&["asr", "chat"]), "chat")
+                && !kept_here(&names(&["chat.hard"]), "chat")
+        );
+        assert!(
+            kept_here(&Value::Absent, "chat"),
+            "a limit that cannot be read is never read as no limit"
+        );
     }
 
     #[test]

@@ -5,6 +5,7 @@ use core_pack_api::base::{fingerprint::Id, hex};
 use host_home::linked::linked;
 use host_node::detached::Selection;
 use pack_model_routing::forms::{CallKind, OfferRow, PaidBy};
+use pack_model_routing::keys;
 use proofs_host::program::{now_ms, read, text, with, world};
 use proofs_host::seats::{Company, id, key_of, raw, shows};
 use proofs_host::shows;
@@ -141,6 +142,29 @@ fn later_house_order_change_keeps_dispatched_choice() {
     let redeem = json!({"ticket": second["ticket"], "request": second["target"]["request"], "expected": null});
     let refused = c.refused(&c.team.carrier, "gpu.order.place_bound", redeem);
     assert_eq!(refused, "gpu.invalid_binding");
+}
+
+/// A role kept on this machine since its ticket was frozen: the job placed for an offer elsewhere is given up and
+/// never started, and the job of a role the Setting does not name runs.
+#[test]
+fn a_role_kept_on_this_machine_starts_no_job_that_was_placed_for_an_offer_elsewhere() {
+    let (c, _) = company();
+    c.execution("off");
+    let build = ticket(&c, &dispatch(&c, "kept", "Result", json!({})));
+    let review = dispatch(&c, "not kept", "Review", json!({"role": "review"}));
+    let review = ticket(&c, &review);
+    let (kept, free) = (c.placed(&c.team, &build), c.placed(&c.team, &review));
+    let roles = json!({"List": [{"Text": "build.hard"}]});
+    c.set_at(keys::LOCAL_ONLY.as_str(), "Vault", roles);
+    c.execution("on");
+    let started = c.running(&free);
+    let why = c.until("the end of the kept role's job", || {
+        let state = c.read(&kept)["state"]["state"].take();
+        (!state["GivenUp"].is_null()).then(|| state["GivenUp"]["why"].clone())
+    });
+    assert_eq!(why, "gpu.invalid_binding");
+    let launched = c.unit.launches().into_iter().map(|plan| plan.request.key);
+    assert_eq!(launched.collect::<Vec<_>>(), [started]);
 }
 
 /// The carrier can only redeem the very ticket. The worker's word "complete" ends nothing while it lives, and a

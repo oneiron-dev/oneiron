@@ -639,6 +639,16 @@ pub(crate) fn validate_live_selection(read: &ReadState, ticket: &JobTicket, now:
     {
         return false;
     }
+    // The role was put on this machine alone since the ticket was frozen: its job starts at no other. A Setting that
+    // does not stand settled keeps every role. A vault whose hub is still in force from before the key has no such
+    // Setting, so none of its roles is kept.
+    let local_only = &model_keys::LOCAL_ONLY;
+    let kept = read.tables.keys.get(local_only).is_some()
+        && core_gate::effective_setting_value(read, local_only, place, Some(lead))
+            .is_none_or(|(value, _)| role_binding::kept_here(&value, &role_key));
+    if kept && derived_locality != Locality::OnDevice {
+        return false;
+    }
     let Some((_, model)) = models.get(&offer.model) else {
         return false;
     };

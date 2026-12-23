@@ -214,6 +214,11 @@ impl Act<'_> {
         // offer: what is able below is in the scope's order, and an offer outside it is never told as resting.
         let bound = role_binding::bind(bind, kind, &from)?;
         let mut binding = fork::scoped(bound, bind, &catalogue.offers);
+        // A role kept on this machine is bound to no offer whose provider names a host: each is told as a refused
+        // route. Every attempt binds again, so a role kept since a walk was bound sends that walk's next rung nowhere.
+        if role_binding::kept_here(&self.body.value(self.cx, &keys::LOCAL_ONLY), &binding.role) {
+            binding = role_binding::kept_on_device(binding, &localities);
+        }
         let health = self.health_bounds();
         let (bound, mut unable) = (std::mem::take(&mut binding.able), std::mem::take(&mut binding.unable));
         for offer in bound.into_iter().take(bounds::LIST_ENTRIES) {

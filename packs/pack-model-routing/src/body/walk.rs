@@ -12,8 +12,12 @@
 use super::{Act, bounded_name, encode, read, read_with_last_flag};
 use crate::call_deadline::{CallDeadline, Wait};
 use super::catalogue::{ATTESTED_ROUTE, fill_turn_key};
-use crate::forms::{AfterFailure, AttemptAnswered, Bind, Bound, CallAnswered, CallAsked, CallKind, ChooseAsked, CooldownWhy, FailureClass, Locality, OffersAsked, PassedOver, RungAsked, ServedBy, SlotAnswer, Unable, bounds};
-use crate::{cooldown, keys, model_facts, schema_fit, verbs, words};
+use crate::forms::{
+    AfterFailure, AttemptAnsweredWithHost, Bind, Bound, CallAnsweredWithHost, CallAsked, CallKind,
+    ChooseAsked, Chosen, ChosenWithHost, CooldownWhy, FailureClass, Locality, OffersAsked,
+    PassedOver, RungAsked, ServedBy, SlotAnswer, Unable, bounds,
+};
+use crate::{cooldown, keys, model_facts, role_binding, schema_fit, verbs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{ActInput, Answer, InnerCall};
@@ -71,7 +75,13 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     }
     let schema_attempts = schema_attempts.max(1);
     let mut passed = bound.unable.clone();
-    let mut met = Met::default();
+    // Whether the role is kept on this machine NOW says only why a call ended: which offer is asked is judged by the
+    // binding, and again by each attempt.
+    let kept = role_binding::kept_here(&act.body.value(act.cx, &keys::LOCAL_ONLY), &bound.role);
+    let mut met = Met {
+        kept: kept.then(|| bound.role.clone()),
+        ..Met::default()
+    };
     // A call that names a voice stays at the voice's OWN provider, by the walk itself, and the provider is read from
     // the binding this walk KEPT, never from the rows as they stand at a run again: the rungs a walk calls are a
     // function of its act alone. A voice written `<provider>/<voice>` is that provider's. A voice with no `/` is
@@ -83,6 +93,8 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let voice_at: Option<&str> = match asked.voice.as_deref().map(|voice| voice.split_once('/')) {
         None => None,
         Some(Some((provider, _))) => Some(provider),
+        // A role kept on this machine with no offer here to ask: the call ends below for that, whosever the voice is.
+        Some(None) if kept && bound.able.is_empty() => None,
         Some(None) => {
             let first = first_provider.as_deref().ok_or_else(|| voice_not_served("the voice names no provider and the binding does not say whose the role's first bound offer is: nothing is sent"))?;
             if bound.able.first().is_some_and(|able| able.provider != first) {
@@ -106,8 +118,9 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
         // One offer is asked again only for a reply that does not fit its schema, at most `model.schema.attempts`
         // times in all, and only over a route the Gate attests is no third party's: none is today (need G35).
         for asking in 1..=schema_attempts {
-            let answered: AttemptAnswered = match act.core.call_verb(&attempt_verb, &input) {
-                InnerCall::Done(bytes) => read(&bytes, "the attempt's answer")?,
+            let answered: AttemptAnsweredWithHost = match act.core.call_verb(&attempt_verb, &input)
+            {
+                InnerCall::Done(bytes) => read_with_last_flag(&bytes, "the attempt's answer")?,
                 // The attempt waits on its filler's held entry: this act waits on the attempt and runs again after
                 // the ask is answered. An earlier attempt's kept answer is found again, in the same order.
                 InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
@@ -128,6 +141,14 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                 // and it is passed over as every marked offer is.
                 InnerCall::Refused(refusal) if refusal.word == words::OFFER_OUTSIDE_AGENT => {
                     pass(&mut passed, Unable::OutsideAgent);
+                    break;
+                }
+                // The role was put on this machine alone after this walk was bound (it waited on an earlier rung): the
+                // rung handed this offer nothing, and it is passed over as the binding would have it now.
+                InnerCall::Refused(refusal)
+                    if refusal.word == FailureClass::RouteRefused.word() =>
+                {
+                    pass(&mut passed, Unable::Failed(FailureClass::RouteRefused));
                     break;
                 }
                 // The rung's fill was dropped before its entry ran (the row it was bound to changed while it was
@@ -156,9 +177,20 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                     }
                     let served = ServedBy { offer: name.clone(), model: answered.model, locality: answered.locality, passed_over: passed, cost: answered.cost, attempt: answered.attempt, model_answered: terminal.model_answered };
                     // The receipt of a served call ends in the pack's word and names the catalogue's model; who served,
-                    // and the model the provider said answered, are in the answer (`super::served_by`).
+                    // the model the provider said answered and where the call ran are in the answer (`super::served_by`).
                     let model = served.model.clone();
-                    let done = Answer { output: encode(&CallAnswered { parts, finish: terminal.finish, usage: terminal.usage, served, partial: terminal.partial }), ..Answer::default() }.ending_in(words::SERVED);
+                    let done = Answer {
+                        output: encode(&CallAnsweredWithHost {
+                            parts,
+                            finish: terminal.finish,
+                            usage: terminal.usage,
+                            served,
+                            partial: terminal.partial,
+                            host: answered.host,
+                        }),
+                        ..Answer::default()
+                    }
+                    .ending_in(words::SERVED);
                     return Ok(super::served_by(done, &model));
                 }
                 SlotAnswer::Failed(failure) => match failure.class.after() {
@@ -214,20 +246,48 @@ struct Met {
     last: Option<FailureClass>,
     /// A rung of this walk ended `model.offer_changed`: its fill was dropped, and nothing was sent to its offer.
     changed: bool,
+    /// The role of the call, when it is kept on this machine.
+    kept: Option<String>,
 }
 
 /// The end of a call no offer served (old `models/walk.rs`: `route_refused_only`, `parked`, `outage`, `limited`;
 /// `ladder/call_deadline.rs`: `ended`). In this order: every offer met was refused for its route, which a client may
 /// try again; every offer that could serve rests, by an outage (the provider's own failure)
 /// or by a limit (when the first is back, or a timeout when the caller's deadline is sooner); else the last failure.
-/// Before all of these: a rung's fill was dropped (`model.offer_changed`) and no request of this walk failed.
+/// Before all of these: a rung's fill was dropped (`model.offer_changed`) and no request of this walk failed; then a
+/// role kept on this machine, which ends in the ONE word of a refused route whatever became of its offers here.
 fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], met: &Met) -> Refusal {
-    let tried: Vec<String> = passed.iter().take(8).map(|passed| format!("{}: {:?}", passed.offer, passed.why)).collect();
+    let told = |passed: &PassedOver| format!("{}: {:?}", passed.offer, passed.why);
+    let tried: Vec<String> = passed.iter().take(8).map(told).collect();
     // A rung's fill was dropped and no offer left was asked: nothing was sent under the rows as they were.
     if met.changed && met.last.is_none() {
         return Refusal::new(words::OFFER_CHANGED, "an offer was changed while its filler's entry was held and no other offer of the role served: nothing was sent, and the call may be made again");
     }
     let route_refused = |why: &Unable| why == &Unable::Failed(FailureClass::RouteRefused);
+    if let Some(role) = met
+        .kept
+        .as_ref()
+        .filter(|_| passed.iter().any(|passed| route_refused(&passed.why)))
+    {
+        let here: Vec<String> = passed
+            .iter()
+            .filter(|passed| !route_refused(&passed.why))
+            .take(8)
+            .map(told)
+            .collect();
+        let here = if here.is_empty() {
+            "it has no other".to_string()
+        } else {
+            format!("no other served ({})", here.join("; "))
+        };
+        return Refusal::new(
+            FailureClass::RouteRefused.word(),
+            format!(
+                "the role {role} is kept on this machine ({}): an offer elsewhere is sent nothing, and {here}",
+                keys::LOCAL_ONLY
+            ),
+        );
+    }
     if !passed.is_empty() && passed.iter().all(|passed| route_refused(&passed.why)) {
         return Refusal::new(FailureClass::RouteRefused.word(), "no route of the role's offers is admitted here: the call was not sent, and may be tried again");
     }
@@ -260,19 +320,40 @@ fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], me
 }
 
 /// `model.choose`: one typed question, asked of the role `choose`: task and model descriptions in, one model and
-/// its effort out. The answer is a name and a state, never the reply's words.
+/// its effort out, and where the question was answered. The answer is a name and a state, never the reply's words.
 pub(super) fn choose(act: &Act<'_>) -> Result<Answer, Refusal> {
     let asked: ChooseAsked = read(&act.input.args, "the choice")?;
     if asked.models.is_empty() || asked.models.len() > bounds::LIST_ENTRIES {
         return Err(Refusal::new(words::OVER_BOUND, format!("a choice is among 1 to {} models", bounds::LIST_ENTRIES)));
     }
     let call = CallAsked { bind: Bind::Role("choose".to_string()), messages: model_facts::choice_messages(&asked.task, &asked.models), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: None, nobody_waits: false, voice: None };
-    let answered: CallAnswered = match act.core.call_verb(&verbs::GENERATE, &ActInput { args: encode(&call), ..ActInput::default() }.encode()) {
-        InnerCall::Done(bytes) => read(&bytes, "the model's answer")?,
+    let answered: CallAnsweredWithHost = match act.core.call_verb(
+        &verbs::GENERATE,
+        &ActInput {
+            args: encode(&call),
+            ..ActInput::default()
+        }
+        .encode(),
+    ) {
+        InnerCall::Done(bytes) => read_with_last_flag(&bytes, "the model's answer")?,
         InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
         InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "the question was asked before and its answer is not at hand")),
         InnerCall::Refused(refusal) => return Err(refusal),
     };
-    let chosen = model_facts::read_choice(&schema_fit::text_of(&answered.parts), &asked.models).ok_or_else(|| Refusal::new(words::SCHEMA_NOT_MET, "the reply names none of the models put to the choice"))?;
+    let Chosen { model, effort } =
+        model_facts::read_choice(&schema_fit::text_of(&answered.parts), &asked.models).ok_or_else(
+            || {
+                Refusal::new(
+                    words::SCHEMA_NOT_MET,
+                    "the reply names none of the models put to the choice",
+                )
+            },
+        )?;
+    let chosen = ChosenWithHost {
+        model,
+        effort,
+        locality: answered.served.locality,
+        host: answered.host,
+    };
     Ok(Answer { output: encode(&chosen), ..Answer::default() })
 }

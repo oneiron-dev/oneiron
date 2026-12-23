@@ -75,9 +75,17 @@ fn script(seated: &[Rung], reads: Vec<Read>) -> Script {
 #[test]
 fn the_declaration_names_only_the_keys_something_reads_and_marks_none_risky() {
     let d = declaration();
-    // A key that nothing reads is not declared (the guide, part 3): the walk's keys wait for the filler's entry.
+    // A key that nothing reads is not declared (the guide, part 3): the walk's other keys wait for the filler's entry.
     let declared: Vec<&str> = d.keys.iter().map(|k| k.name.as_str()).collect();
-    assert_eq!(declared, [keys::RUNGS.as_str(), keys::HEAD.as_str(), keys::FIT_EVERY.as_str()]);
+    assert_eq!(
+        declared,
+        [
+            keys::RUNGS.as_str(),
+            keys::HEAD.as_str(),
+            keys::FIT_EVERY.as_str(),
+            keys::SIDE_ASK_UP_PERMILLE.as_str()
+        ]
+    );
     assert!(d.keys.iter().all(|k| k.set_by == core_pack_api::decls::setting::SetBy::Normal));
     assert!(!crate::declaration::defaults::BAND_ENFORCED, "today's band mode is shadow");
     // Brief section 2: a fit stays on the machine that fitted it.

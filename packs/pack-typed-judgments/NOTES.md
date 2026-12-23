@@ -77,12 +77,14 @@ no) reach `read_head` through `model.score`, so a head read there keeps the old 
   `generated::{generate_request, read_generated}`, `fit::chance_in_use`, `state::fit_reserve_state`, `note::note`.
   A next run writes the entry, a `Reader` over `core.call_verb(model.score | model.generate)`, and declares the port in
   `ports_filled`.
-- The Settings the walk reads (`judge.band.*`, `judge.side.*`, `judge.options.max`, `judge.tournament.chunk_min`,
-  `judge.question.text_max_bytes`, `judge.state.max_bytes`, `judge.score_level.max_bytes`, `judge.note.*`,
-  `judge.fit.use`) are NOT declared: a key that nothing reads is not declared (the guide, part 3). Their names
+- The Settings the walk reads (`judge.band.*`, `judge.side.more_thought_permille`, `judge.options.max`,
+  `judge.tournament.chunk_min`, `judge.question.text_max_bytes`, `judge.state.max_bytes`, `judge.score_level.max_bytes`,
+  `judge.note.*`, `judge.fit.use`) are NOT declared: a key that nothing reads is not declared (the guide, part 3). Their names
   (`keys`) and today's numbers (`defaults`) stand in the crate, and the pure functions take them as values; the entry
   that reads them from `cx.settings` declares them (G1). Declared today: `judge.rungs`, `judge.head` (the body reads
-  them) and `judge.fit.every` (the core's Schedule reads it).
+  them), `judge.fit.every` (the core's Schedule reads it) and `judge.side.ask_up_permille`: the walk of a start's
+  judgment weighs by it (`walk::ask_up_permille`; the home host hands it the value in force,
+  `hosts/home/src/start_judgment.rs`). A value it cannot read is 0, the strictest: a person is asked at every reading.
 - The clock: G176. `walk::Clock` keeps the old rule (the last quarter of the time is the answer's).
 - The fit from real labels: the job reads them through `standq.labels` (landed); `standing-questions` writes a label
   only for an answer its ask got from the core's typed decision, so none exists until G9 lands, and the job fits
@@ -137,7 +139,8 @@ Old rules the port had changed, each carried as the old file has it, each with a
   route, model, policy), not for the question over every route.
 - The person question "ask a person?" is asked by the generating rung, last, as a yes/no question of its own, and its
   P(yes) is the answer's ask-up reading (old `ladder/mod.rs`, `asked`, `joined`, `asks_person`). So
-  `AbstainWhy::AskUp` is reached by a real reading. The key `judge.side.ask_up_permille` waits with the others (G1).
+  `AbstainWhy::AskUp` is reached by a real reading, at the threshold `judge.side.ask_up_permille` holds (900 until one
+  is set; `tests/typed_judgments/ask_up.rs`).
 - `judge.tournament.chunk_min` has the old floor of 2 in code (`tournament::CHUNK_FLOOR`, a ceiling of the fifth
   rule's kind: a round of chunks of one option never narrows the field, a loop a Setting could make endless).
 - The label read's tolerance is the old 1e-6, and nothing is divided back to one. The wire's f32 scores do not force

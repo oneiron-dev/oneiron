@@ -9,8 +9,9 @@
 //! What it declares:
 //! - the kind [`kinds::FIT`]: one row per question, version, answer route, model and policy revision; numbers only;
 //! - the verbs [`verbs::RUNGS`], [`verbs::FIT_READ`] and the job's verb [`verbs::FIT_RUN`];
-//! - the Setting keys of [`keys`] that something reads today (`judge.rungs`, `judge.head`, `judge.fit.every`), every
-//!   one NORMAL; the others are named there and declared when the entry that reads them exists;
+//! - the Setting keys of [`keys`] that something reads today (`judge.rungs`, `judge.head`, `judge.fit.every`,
+//!   `judge.side.ask_up_permille`), every one NORMAL; the others are named there and declared when the entry that reads
+//!   them exists;
 //! - the words [`words::ANSWERED`] and [`words::ABSTAINED`] (receipts) and its refusals.
 //!
 //! The pure parts: [`values`] (the value types, copied), [`walk`] (the order of the rungs and the one step up),
@@ -64,9 +65,10 @@ pub mod verbs {
     pub const STANDQ_LABELS: Name = Name::new("standq.labels");
 }
 
-/// Its Setting keys. Every one NORMAL (brief section 9, ruling (a)). DECLARED today: [`keys::RUNGS`], [`keys::HEAD`]
-/// and [`keys::FIT_EVERY`], the three something reads. The others are the names the brief gives; each is declared, with
-/// today's number as its default, when the entry that fills `checkin.sure_model` reads it (need G1).
+/// Its Setting keys. Every one NORMAL (brief section 9, ruling (a)). DECLARED today: [`keys::RUNGS`], [`keys::HEAD`],
+/// [`keys::FIT_EVERY`] and [`keys::SIDE_ASK_UP_PERMILLE`], the four something reads. The others are the names the brief
+/// gives; each is declared, with today's number as its default, when the entry that fills `checkin.sure_model` reads it
+/// (need G1).
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// List of rung names (see [`super::rungs`]): the rungs tried, in order.

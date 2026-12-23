@@ -9,8 +9,12 @@ use super::catalogue::{ATTESTED_ROUTE, Catalogue, cooldown_key, fill_turn_key, n
 use super::{Act, bounded_name, encode, read_with_last_flag, unreadable};
 use crate::call_deadline::CallDeadline;
 use crate::cooldown::{self, AfterAnswer};
-use crate::forms::{AttemptAnswered, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality, ModelLimits, Route, RungAsked, SlotAnswer, SlotRequest, SlotRequestOnRoute, Terminal, Unable, bounds, raw_control_needs, raw_controls_admitted, wire_params};
-use crate::{kinds, port, verbs, words};
+use crate::forms::{
+    AttemptAnsweredWithHost, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality,
+    ModelLimits, Route, RungAsked, SlotAnswer, SlotRequest, SlotRequestOnRoute, Terminal, Unable,
+    bounds, raw_control_needs, raw_controls_admitted, wire_params,
+};
+use crate::{keys, kinds, port, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft};
 use core_pack_api::{Answer, BoundEnvelope, PortAnswer, PortCall};
@@ -148,6 +152,15 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
             return Err(match passed {
                 Some(Unable::Cooling { until, .. }) => Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR)),
                 Some(Unable::PaidNotCarried) => Refusal::new(words::OFFER_PAID_BY_USE, format!("this offer is paid by use, and a paid request cannot be sent and answered inside its act yet ({})", words::PAID_NOT_CARRIED)),
+                // The one failure a BINDING tells: the role is kept on this machine (`role_binding::kept_on_device`).
+                Some(Unable::Failed(FailureClass::RouteRefused)) => Refusal::new(
+                    FailureClass::RouteRefused.word(),
+                    format!(
+                        "the role {} is kept on this machine ({}) and this offer is not on it: nothing is sent",
+                        binding.role,
+                        keys::LOCAL_ONLY
+                    ),
+                ),
                 _ => Refusal::new(words::OFFER_NOT_BOUND, "this offer is not among those the caller's role is bound to here"),
             });
         }
@@ -197,10 +210,22 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let limits = ModelLimits { provider_max_output_tokens: provider.max_output_tokens, ..catalogue.models.get(&offer.model).map(ModelLimits::of).unwrap_or_default() };
     // No route is attested: the parameters kept for an own server are stripped for every filler.
     let params = wire_params(&call.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty)).unwrap_or_default();
-    // A served answer names the catalogue's model on the receipt (`super::served_by`); a failure names none.
+    // A served answer names the catalogue's model on the receipt (`super::served_by`); a failure names none. Both say
+    // the host of the offer that was asked: none for one on this machine.
     let answered = |answer: SlotAnswer, batch: Batch| {
         let served = matches!(answer, SlotAnswer::Served { .. });
-        let done = Answer { output: encode(&AttemptAnswered { answer, model: offer.model.clone(), locality, cost: None, attempt: act.cx.act }), batch, ..Answer::default() };
+        let done = Answer {
+            output: encode(&AttemptAnsweredWithHost {
+                answer,
+                model: offer.model.clone(),
+                locality,
+                cost: None,
+                attempt: act.cx.act,
+                host: provider.host.clone(),
+            }),
+            batch,
+            ..Answer::default()
+        };
         Ok(if served { super::served_by(done, &offer.model) } else { done })
     };
     // A raw spelling of a typed control needs the ability the typed field needs (old `admit_raw_controls`): a

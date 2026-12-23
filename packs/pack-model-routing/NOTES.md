@@ -206,7 +206,7 @@ named below passes at the merged tip.
 | --- | --- | --- | --- |
 | 1 | a member's generate past a rate limit; the second offer serves | PART, G114 (its rest). PASSED: the walk, the answer (it names the offer served, the model and the one passed over) and the walk's real receipt, which ends in `model.served`. NOT PASSED: "the receipt names the offer served and the one passed over". The test reads the stored receipts: each attempt has a receipt of its own under the walk's, and none names an offer (a receipt carries a word and no record of a pack's) | `gate::a_member_calls_generate_for_a_role_bound_to_two_offers_...` |
 | 2 | a cooldown row; close, reopen; the next call skips; tried again past the reset; the here report ran | PART. PASSED on one machine, and the test now proves the RESET: the stored row rests until the whole second the provider named (one hour), a call after the default first rest (600 s) and before that reset is still skipped with that same moment, one a second past it is tried, and the report's job is counted by the applied receipts of the pack's own act (one in one day, no ask). "On every machine": NOT PASSED, MR-1 (filed): a rest is one row for a place, not for a machine | `gate::after_that_call_a_cooldown_row_exists_...` |
-| 3 | local-only world: the first offer refused before a byte leaves, the second serves | NOT PASSED, G35. NO TEST: the Gate binds no route, and a test whose filler answers `route_refused` by its own script proves nothing of a route (the test of the walk's end after refused routes is a rule of the old walk, not this sentence). When the Gate admits routes: assert no intent names the first host, no request at its filler, and the second serves | none |
+| 3 | local-only world: the first offer refused before a byte leaves, the second serves | PART. PASSED for a ROLE kept on this machine by its Setting, by the rows: its offers whose provider names a host are handed no request, and an offer here serves (the last section of this page). NOT PASSED, G35: the Gate binds no route, so that an offer whose provider names no host stays on this machine is its row's word; a test whose filler answers `route_refused` by its own script proves nothing of a route. When the Gate admits routes: assert no intent names the first host | `kept_here::a_role_kept_here_whose_offer_here_is_down_...`, `kept_here::the_answer_of_every_model_call_names_the_host_...` |
 | 4 | an agent's own list narrows its attempts; `model.offers` shows it why and no other agent's list | PASSED (the seventh run), for a MEMBER's own list: the Owner gives her the two setting powers, her own device signs her set at her own place, her attempt outside the list is refused with no request, `model.offers` shows her why, her walk is served by her one model, and another member and the Owner are bound to both offers | `gate::a_member_whose_own_list_holds_one_model_is_refused_an_attempt_at_an_offer_outside_it_and_model_offers_shows_her_why_and_another_member_and_the_owner_are_bound_to_both_offers` |
 | 5 | the paid attempt holds the quote before the request; a line at its cap refuses; unpaid; paid by use refused on the free verb | NOT PASSED, MW-1 (with MR-5, MR-6): THE PAID PATH IS CLOSED. `model.attempt.paid` and its unkept twin refuse with `model.paid_not_carried` before anything is sent; the Gate gives the refused act's hold back (held and spent stay 0 on the line); a walk passes an offer paid by use over and `model.offers` says why. PASSED of the sentence: an offer paid by use is refused on `model.attempt.free` | `gate::model_attempt_paid_and_its_unkept_twin_refuse_with_model_paid_not_carried_...`, `gate::an_offer_paid_by_use_is_refused_on_model_attempt_free_and_no_request_leaves` |
 | 6 | `invalid_request` ends; `auth` and `empty` hand on; `cut_after_send` on the paid verb is not confirmed, nothing again | PART. PASSED for the three classes and for `cut_after_send` on offers that are not paid by use. ALSO NOT KNOWN, with nothing sent to a next offer: an answer over the bound, a terminal marked incomplete, and EVERY refusal of a filler's act but a word of the Gate from before the filler's entry, listed by name (`forms::FILL_REFUSED_BEFORE_ITS_ENTRY`, `FILL_ROUTE_REFUSED_BEFORE_ITS_ENTRY`): a filler's own word through the door, `secret.answer_withheld` and the rest by the rule's unit test. LIMIT, need MR-7: a word alone cannot tell a refusal at the door from the same word handed up by a filler's body. The paid verb: NOT PASSED, MW-1 | `gate::invalid_request_ends_the_call_...`, `gate::a_fillers_refusal_with_a_word_of_its_own_ends_the_call_as_not_confirmed_...`, `gate::an_answer_whose_terminal_is_marked_incomplete_...`, `gate::a_served_answer_over_the_bound_...`, `tests::only_a_refusal_of_the_gate_from_before_the_fillers_entry_hands_on_...` |
@@ -469,7 +469,9 @@ Second reading (its line number):
 - 11, sentence 4 is proved for the Owner; an agent that signs its own slot under a Grant of the set-up power: not built.
 - 12, 13, 14, sentences 5, 6 (paid) and 9: MW-1 and G103; the paid path stays closed.
 - 15, PORT 1, the stop after a first shown part: needs an answer in parts (G42); no live part is advertised.
-- 16, PORT 2, the locality ceiling of a role (FIX 5366): not built; it belongs with attested routes (G35).
+- 16, PORT 2, the locality ceiling of a role (FIX 5366): its lowest step alone is built, "this machine", by the rows
+  (the Setting `model.roles.local_only`, the last section of this page). A ceiling at the owner's own server is not,
+  and one that holds against a row that says too little belongs with attested routes (G35).
 - 17, PORT 3, score snapshots and evidence: `model.model.put` still replaces all scores.
 - 18, PORT 4, the tag's typed forms: `model.tag` is a generic call.
 - 19, PORT 5, the rest: a report's age is not read for "ready here" (its kinds are); one report a machine needs MR-1.
@@ -606,7 +608,8 @@ hub name's ceiling is 200, the old one 256).
   `role_binding::compaction_model` and `role_binding::model_family` (nothing read them; a body cannot wait, and an
   agent's compaction model is a value of `model.roles` at the person's place for the role `compaction`).
 - STILL NOT CALLED, not taken out: `cache_warmth.rs` (229 lines) and `model_pack.rs` (292 lines), two ported modules
-  with their numbered fixes, and `role_binding::kept_on_device` (sentence 3, G35). Wiring the first needs a row for an
+  with their numbered fixes. (`role_binding::kept_on_device` stood here too; it is called since the Setting
+  `model.roles.local_only`, the last section of this page.) Wiring the first needs a row for an
   observation, the second a verb that brings a pack of values in; taking 520 lines of ported rules out is the lead's
   to rule. The word `model.cut` (an answer in parts) is declared and not given yet; `model.served` is given now.
 - NOT DONE: the attempt still reads the whole catalogue (it binds again itself, which needs the role's whole list; a
@@ -629,7 +632,7 @@ hub name's ceiling is 200, the old one 256).
 | Cooldown and health (`cooldown.rs`, `cooldown/offer_core.rs`, `account_park.rs`, `ladder/step_quota.rs`, `stream_health.rs`, `soniox/quota.rs`) | 1,532 | `cooldown.rs`: 199 of code; the rows are written by `body/attempt.rs` | DONE by group A. Not kept: the limit state and the health state are one row here (a limit refusal on probation replaces the health row and its strikes); the Owner's quota question (G167); a quota spent with no kind is read as a window. Not wired by the spine yet: the mark of a probe that is out (`with_probe_out`), a cancelled stream (`after_cancelled`) |
 | One deadline for a call (`ladder/call_deadline.rs`, `rung_hours.rs`, `outbound_wait.rs`) | 516 | `call_deadline.rs`: 118 of code | DONE by group A. Not kept: the old second kind of deadline (a rest past it as a rate refusal); hours with minutes and an offset. The spine calls `of_caller`, `expired`, `wait_for`; hours of an offer have no field on its row |
 | Who served, on the receipt | 226 | `forms::ServedBy`, in the answer; the receipt ends in `model.served` | DONE as far as a receipt carries it: a word |
-| Kept on the device | 136 | none | NOT DONE: G35 |
+| Kept on the device | 136 | `role_binding::kept_here`, `role_binding::kept_on_device`, called by `Act::binding` | PART: a ROLE is kept here by the Setting `model.roles.local_only`, by the rows (the last section of this page). Not built: a CALL that says of itself that it stays here; a route the Gate attests (G35) |
 | The free route to an own server (`llm/run_admission/host.rs`: a keyless offer, its route and origin bound by the host) | 494 | a `model.provider` row with a host and no login, a free offer, the Setting `model.roles` | DONE as rows: `own_server::a_provider_row_that_names_an_own_server_...` routes `model.generate` to it through one wire with no key and no cost. Not kept: the old host account's allocations, residents and payer (money is the core's line), the `offer_id` of model and place (the offer's name is the id) |
 | The quote and the usage read back (`launch_price.rs`, `token_ratio.rs`, `cache_usage.rs`) | 739 | `quote.rs`, `token_ratio.rs`, `cache_usage.rs`: 177 of code | DONE by group B: the quote is every token at the highest rate, rounded up once; cached tokens are lines of their own; usage that cannot be true is counted by its quote. Not kept: a local worker's own evidence (a filler's); the provider's counting calls; the two calibration passages. The spine quotes at the cautious ratio (one token a byte): a model's measured ratio has no field on its row yet |
 | The cache warmth hint (`ladder/cache_warmth.rs`) | 576 | `cache_warmth.rs`: 134 of code | DONE by group A as rules; NOT CALLED by the spine: no row keeps an observation. Not kept: the model, parameters and reply format in the fingerprint; the single marked block |
@@ -661,7 +664,7 @@ CORE'S ERASE of the model's row leaves it today, holding the model's id, until n
 
 ## Not done, each with its reason
 - Of the ported rules, the spine does not call yet: the cache warmth hint, the model pack's reader, the hours of an
-  offer, `kept_on_device`. Each is one line in the table above.
+  offer. Each is one line in the table above.
 - `model.retire.notify` passes no list of what was told (it keeps none): with MR-2 it needs a row for that. A model
   past the day it retires is passed over by the walk (`gate::an_offer_whose_model_has_retired_is_passed_over_...`).
 - A filler that is not installed or is switched off is read as class `not_sent`, which the ported cooldown rests for
@@ -712,7 +715,8 @@ CORE'S ERASE of the model's row leaves it today, holding the model's id, until n
 - The kinds of call `model.generate`, `model.embed`, `model.rerank`, `model.tag`, `model.score`,
   `model.transcribe`, `model.speak`, `model.image` and the three off the record (`model.generate.unkept`,
   `model.transcribe.unkept`, `model.speak.unkept`): `forms::CallAsked` in,
-  `forms::CallAnswered` out. `model.offers`, `model.choose`, the four attempt verbs, the catalogue's puts.
+  `forms::CallAnsweredWithHost` out: the five fields of `forms::CallAnswered`, which other packs read and write in
+  full, then the host the call ran at. `model.offers`, `model.choose`, the four attempt verbs, the catalogue's puts.
 - Every form is postcard, fields in the order of `forms.rs`; JSON travels as text. A field added to a form is added
   at its END, and a filler or a caller must add it too: postcard has no default for a field that is not there.
 - The third mend run's names (the bound fill and `AttemptAsked::ends_when_held`, the contract of the verbs off the
@@ -1158,3 +1162,30 @@ Tests and words only; no body changed.
   common `bind`/`deadline`/`nobody_waits`, ordered `messages`/`tools`, disjoint `params`, at most
   one `schema` and one `voice`, and atomic tool pairs and `own_server_only` controls per fragment;
   rerenders surviving fragments in original plan order and returns `None` without payload.
+
+## A role kept on this machine, and where a call ran (`model-role-kept-on-this-machine`)
+- THE SETTING `model.roles.local_only` (`keys::LOCAL_ONLY`; NORMAL; at the vault, a project or a machine) is the list of
+  the roles that are kept on this machine, by name. Empty, its default, keeps none. CHOICE[local-only-name]: the row
+  that asked for it gives no name; this one stands in until one is ruled. It is a list of names and not one key a role
+  because the roles are the values of `model.roles`, and a pack declares its keys before any role is named.
+- ON THIS MACHINE is an offer whose provider names no host (`Locality::OnDevice`), as `hosts/home/src/native/pick.rs`
+  and `model.offers` read it. A server of the owner's own has a host (`127.0.0.1:8080`): it is not "this machine".
+- WHERE IT HOLDS: `Act::binding`, the one binding under `model.offers`, `model.bind` and every attempt. Each offer
+  elsewhere is told as `Failed(RouteRefused)` and is handed no request. An attempt binds again, so an attempt that names
+  such an offer by hand is refused, and a walk that waited while its role was put on the list sends its next offer
+  nothing. The law is a property of `role_binding::kept_on_device`; the doors are `tests/model_routing/kept_here.rs`.
+- HOW IT ENDS: an offer elsewhere is in the role's list and no offer here serves (down, resting, not ready, or none at
+  all): `model.failure.route_refused`, whatever became of the offers here. The text names the role, the Setting and why
+  each offer here did not serve. A role with offers here alone ends as the call of any role does.
+- A DETACHED JOB whose ticket was frozen before its role was put on the list starts at no offer elsewhere
+  (`host_node::detached`, the live check of a launch): it is given up as `gpu.invalid_binding`.
+- WHERE A CALL RAN is in the ANSWER of every kind of call, attempt and choice, whether the Setting names the role or not:
+  `host`, the host of the offer's provider, after the bytes of the answer as it was (`forms::CallAnsweredWithHost`,
+  `AttemptAnsweredWithHost`, `ChosenWithHost`); no host beside `OnDevice` is this machine. A reader of the old form that
+  allows bytes after it reads the same as before. The Gate's receipt of the act has no field for a host.
+- LIMITS, each as it stands: (1) by the rows, no proof of where a filler sends (G35). (2) A request to an offer
+  elsewhere that already waited for a person's yes when the Setting was put still goes by that yes: a Setting puts no
+  fill turn again. (3) `gpu.order.place_bound` does not read the Setting: such a job is placed, and given up before it
+  starts. (4) The nearest place's list stands in place of a wider one, as for every NORMAL key: a project's or a
+  machine's own list can leave out a role the vault's names. (5) An answer the Gate kept from before this change has no
+  host: a walk reads it as none beside its locality, and a door shows its bytes and no text.

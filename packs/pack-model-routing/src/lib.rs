@@ -84,9 +84,10 @@ pub mod verbs {
     /// The binding of one walk, made ONCE for its act: the same question and answer as [`OFFERS`], as a write whose
     /// answer the Gate keeps. A walk calls it first, so a walk that runs again tries the offers of its first run.
     pub const BIND: Name = Name::new("model.bind");
-    /// One typed question: task and model descriptions in, one model and its effort out.
+    /// One typed question: task and model descriptions in, one model and its effort out, and where it was answered.
     pub const CHOOSE: Name = Name::new("model.choose");
-    /// The kinds of call: bind, then walk. Input [`crate::forms::CallAsked`], output [`crate::forms::CallAnswered`].
+    /// The kinds of call: bind, then walk. Input [`crate::forms::CallAsked`], output
+    /// [`crate::forms::CallAnsweredWithHost`]: a [`crate::forms::CallAnswered`], then where the call ran.
     pub const GENERATE: Name = Name::new("model.generate");
     /// `model.generate` whose answer the Gate does not keep.
     pub const GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
@@ -165,6 +166,12 @@ pub mod keys {
     pub const SEASON: Name = Name::new("model.season");
     /// Moves local offers to the front and hides none.
     pub const PREFER_LOCAL: Name = Name::new("model.prefer_local");
+    /// The roles kept on this machine, by name; empty (the default) keeps none. A call of a role in the list goes to
+    /// offers whose provider names no host and to no other: where none of those serves, it ends
+    /// `model.failure.route_refused` and nothing leaves ([`crate::role_binding::kept_here`]).
+    // CHOICE[local-only-name]: the row gives this key no name. This spelling stands in until one is ruled: it is
+    // written here and in the pack's `NOTES.md` and `PACK.md`, and nowhere else (code and tests use the constant).
+    pub const LOCAL_ONLY: Name = Name::new("model.roles.local_only");
     pub const COOLDOWN_FIRST_SECS: Name = Name::new("model.cooldown.first_secs");
     pub const COOLDOWN_GROWTH: Name = Name::new("model.cooldown.growth");
     pub const COOLDOWN_LONGEST_SECS: Name = Name::new("model.cooldown.longest_secs");

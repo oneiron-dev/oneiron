@@ -28,11 +28,11 @@ pub mod names {
     pub const SLOT_DESCRIBED: Name = Name::new("model.form.slot_described");
     /// [`super::CallAsked`].
     pub const CALL_ASKED: Name = Name::new("model.form.call_asked");
-    /// [`super::CallAnswered`].
+    /// [`super::CallAnsweredWithHost`]; its first bytes are a [`super::CallAnswered`].
     pub const CALL_ANSWERED: Name = Name::new("model.form.call_answered");
     /// [`super::AttemptAsked`].
     pub const ATTEMPT_ASKED: Name = Name::new("model.form.attempt_asked");
-    /// [`super::AttemptAnswered`].
+    /// [`super::AttemptAnsweredWithHost`]; its first bytes are an [`super::AttemptAnswered`].
     pub const ATTEMPT_ANSWERED: Name = Name::new("model.form.attempt_answered");
     /// [`super::OffersAsked`].
     pub const OFFERS_ASKED: Name = Name::new("model.form.offers_asked");
@@ -42,7 +42,7 @@ pub mod names {
     pub const BOUND: Name = Name::new("model.form.bound");
     /// [`super::ChooseAsked`].
     pub const CHOOSE_ASKED: Name = Name::new("model.form.choose_asked");
-    /// [`super::Chosen`].
+    /// [`super::ChosenWithHost`]; its first bytes are a [`super::Chosen`].
     pub const CHOSEN: Name = Name::new("model.form.chosen");
     /// [`super::Provider`].
     pub const PROVIDER: Name = Name::new("model.form.provider");
@@ -670,6 +670,24 @@ pub struct CallAnswered {
     pub partial: Option<Failure>,
 }
 
+/// The output of every kind of call as its verb gives it: the five fields of [`CallAnswered`], which other packs read and
+/// write in full, then where the call ran. Its bytes are the `CallAnswered`'s with the host after them: a reader of that
+/// form alone reads the same.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CallAnsweredWithHost {
+    pub parts: Vec<Part>,
+    pub finish: Finish,
+    pub usage: Option<Usage>,
+    pub served: ServedBy,
+    /// As [`CallAnswered::partial`].
+    pub partial: Option<Failure>,
+    /// Where the call ran, whether its role is kept on this machine or not: the host the offer's provider names, or none
+    /// beside [`Locality::OnDevice`], which is this machine. None beside another locality: an answer the Gate kept from
+    /// before the host was said. It is the row's word at the run that answered, as the locality is, and no proof of a
+    /// route (need G35).
+    pub host: Option<String>,
+}
+
 /// The input of `model.attempt.free` and `model.attempt.paid`: one attempt at one offer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AttemptAsked {
@@ -712,6 +730,21 @@ pub struct AttemptAnswered {
     pub attempt: Id,
 }
 
+/// The output of an attempt as its verb gives it: the five fields of [`AttemptAnswered`], then the host of the offer that
+/// was asked. Its bytes are the `AttemptAnswered`'s with the host after them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AttemptAnsweredWithHost {
+    pub answer: SlotAnswer,
+    pub model: String,
+    pub locality: Locality,
+    /// As [`ServedBy::cost`].
+    pub cost: Option<u64>,
+    /// As [`AttemptAnswered::attempt`].
+    pub attempt: Id,
+    /// As [`CallAnsweredWithHost::host`].
+    pub host: Option<String>,
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The read of offers, and the choice
 // ---------------------------------------------------------------------------------------------------------------
@@ -740,7 +773,8 @@ pub enum Unable {
     Retired,
     /// It is paid by use and the payer's line refused the hold.
     Unpaid,
-    /// An attempt at it failed with this class.
+    /// An attempt at it failed with this class. `RouteRefused` is also said of an offer nothing was sent to: its role is
+    /// kept on this machine and its provider names a host ([`crate::keys::LOCAL_ONLY`]).
     Failed(FailureClass),
     /// It is paid by use, and a paid request cannot be sent and answered inside its act yet (`model.paid_not_carried`).
     PaidNotCarried,
@@ -872,6 +906,19 @@ pub struct Chosen {
     pub effort: Option<String>,
 }
 
+/// The output of `model.choose` as its verb gives it: the two fields of [`Chosen`], then where its question was answered. Its
+/// bytes are the `Chosen`'s with the two after them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChosenWithHost {
+    pub model: String,
+    /// As [`Chosen::effort`].
+    pub effort: Option<String>,
+    /// As [`ServedBy::locality`].
+    pub locality: Locality,
+    /// As [`CallAnsweredWithHost::host`].
+    pub host: Option<String>,
+}
+
 mod rows;
 pub use rows::*;
 
@@ -883,14 +930,14 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<SlotAnswer>(names::SLOT_ANSWER);
     w.form::<SlotDescribed>(names::SLOT_DESCRIBED);
     w.form::<CallAsked>(names::CALL_ASKED);
-    w.form::<CallAnswered>(names::CALL_ANSWERED);
+    w.form::<CallAnsweredWithHost>(names::CALL_ANSWERED);
     w.form::<AttemptAsked>(names::ATTEMPT_ASKED);
-    w.form::<AttemptAnswered>(names::ATTEMPT_ANSWERED);
+    w.form::<AttemptAnsweredWithHost>(names::ATTEMPT_ANSWERED);
     w.form::<OffersAsked>(names::OFFERS_ASKED);
     w.form::<OffersShown>(names::OFFERS_SHOWN);
     w.form::<Bound>(names::BOUND);
     w.form::<ChooseAsked>(names::CHOOSE_ASKED);
-    w.form::<Chosen>(names::CHOSEN);
+    w.form::<ChosenWithHost>(names::CHOSEN);
     w.form::<Provider>(names::PROVIDER);
     w.form::<Model>(names::MODEL);
     w.form::<Offer>(names::OFFER);
@@ -913,6 +960,91 @@ mod walked {
         crate::forms(&mut walked);
         let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
         println!("forms walked: {count}");
+    }
+}
+
+#[cfg(test)]
+mod host_of_an_answer {
+    use super::*;
+    use core_pack_api::base::fingerprint::Purpose;
+
+    fn bytes<T: Serialize>(form: &T) -> Vec<u8> {
+        postcard::to_allocvec(form).expect("plain data")
+    }
+
+    /// Other packs keep copies of these answers as they were: where a call ran stands after those very bytes.
+    #[test]
+    fn the_host_follows_the_bytes_of_the_answer_before_it() {
+        let (attempt, model) = (
+            Id::of(Purpose::new("model.test"), &[b"attempt"]),
+            "family/one".to_string(),
+        );
+        for (locality, host) in [
+            (Locality::OnDevice, None),
+            (Locality::ThirdParty, Some("p.example.com".to_string())),
+        ] {
+            let served = ServedBy {
+                offer: "offer".into(),
+                model: model.clone(),
+                locality,
+                passed_over: Vec::new(),
+                cost: None,
+                attempt,
+                model_answered: None,
+            };
+            let (parts, finish, usage) = (
+                vec![Part::Vector { values: vec![0.5] }],
+                Finish::Stop,
+                Some(Usage::default()),
+            );
+            let partial = Some(Failure::of(FailureClass::Empty));
+            let before = CallAnswered {
+                parts: parts.clone(),
+                finish: finish.clone(),
+                usage,
+                served: served.clone(),
+                partial: partial.clone(),
+            };
+            let after = CallAnsweredWithHost {
+                parts,
+                finish,
+                usage,
+                served,
+                partial,
+                host: host.clone(),
+            };
+            assert_eq!(bytes(&after), bytes(&(before, &host)));
+
+            let answer = SlotAnswer::Failed(Failure::of(FailureClass::Empty));
+            let before = AttemptAnswered {
+                answer: answer.clone(),
+                model: model.clone(),
+                locality,
+                cost: None,
+                attempt,
+            };
+            let after = AttemptAnsweredWithHost {
+                answer,
+                model: model.clone(),
+                locality,
+                cost: None,
+                attempt,
+                host: host.clone(),
+            };
+            assert_eq!(bytes(&after), bytes(&(before, &host)));
+
+            let before = Chosen {
+                model: model.clone(),
+                effort: Some("high".into()),
+            };
+            let after = ChosenWithHost {
+                model: model.clone(),
+                effort: Some("high".into()),
+                locality,
+                host: host.clone(),
+            };
+            assert_eq!(bytes(&after), bytes(&(before, locality, &host)));
+        }
     }
 }
 

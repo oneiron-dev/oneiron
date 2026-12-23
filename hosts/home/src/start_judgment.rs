@@ -1,12 +1,13 @@
 //! Admission comes from a seated score service, not from the Board switch.
 //! A catalogue entry alone cannot attest the M4 state, destination or lease.
-use host_node::hook::stream::{self, Hit, Judgment, Profile, Request, fields};
+use core_pack_api::decls::setting::Value;
+use host_node::hook::stream::{self, Hit, Judgment, Profile, Request, Settings, fields};
 use pack_typed_judgments::{
     defaults,
     start::{self, Accepted, Group, Tier},
     state::cut_text,
     values::{DecisionAnswer, DecisionBand, DecisionQuestion, Rung},
-    walk::{Policy, Read, Reader},
+    walk::{Policy, Read, Reader, ask_up_permille},
 };
 use std::{sync::OnceLock, time::Instant};
 
@@ -200,6 +201,20 @@ pub fn pin(scope: &Profile, fit: &Accepted) -> Option<String> {
     Some(stream::fit_pin(scope, &postcard::to_allocvec(fit).ok()?))
 }
 
+/// The thresholds of a start's judgment: today's numbers, and for "ask a person?" the Setting a person sets, or its
+/// default where the host read none.
+fn policy(settings: &Settings) -> Policy {
+    let set = settings.ask_up.clone();
+    let set = set.and_then(|value| stream::from_value(value).ok());
+    Policy {
+        band: DecisionBand::default(),
+        band_enforced: defaults::BAND_ENFORCED,
+        more_thought_permille: defaults::MORE_THOUGHT_PERMILLE as u16,
+        ask_up_permille: ask_up_permille(&set.unwrap_or(Value::Int(defaults::ASK_UP_PERMILLE))),
+        one_way: false,
+    }
+}
+
 pub fn judge(req: &Request<'_>, hit: &Hit) -> Option<Judgment> {
     let seat = *SCORE_SEAT.get()?;
     let started = Instant::now();
@@ -209,13 +224,7 @@ pub fn judge(req: &Request<'_>, hit: &Hit) -> Option<Judgment> {
         return None;
     }
     let mut group = admission.group();
-    let policy = Policy {
-        band: DecisionBand::default(),
-        band_enforced: defaults::BAND_ENFORCED,
-        more_thought_permille: defaults::MORE_THOUGHT_PERMILLE as u16,
-        ask_up_permille: defaults::ASK_UP_PERMILLE as u16,
-        one_way: false,
-    };
+    let policy = policy(req.settings);
     let quote = |s: &str| cut_text(s, Some(defaults::NOTE_TASK_MAX_BYTES as usize)).to_owned();
     let state =
         fields!({"quoted_data":{"task":quote(req.task),"candidate":quote(&hit.text)}}).to_string();
@@ -278,4 +287,25 @@ pub fn judge(req: &Request<'_>, hit: &Hit) -> Option<Judgment> {
         calls: reader.calls,
         target,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_starts_judgment_asks_a_person_at_the_threshold_that_was_set() {
+        let threshold = |ask_up: Option<Profile>| {
+            let (mode, fit, minimum) = ("shadow", fields!({}), 1);
+            policy(&Settings {
+                mode,
+                fit,
+                minimum,
+                ask_up,
+            })
+            .ask_up_permille
+        };
+        assert_eq!(threshold(Some(fields!({"Int": 700}))), 700);
+        assert_eq!(threshold(None), 900);
+    }
 }

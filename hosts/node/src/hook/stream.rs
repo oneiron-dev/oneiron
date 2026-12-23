@@ -74,6 +74,8 @@ const LABELS: &str = "board.start.labels_min";
 const BOARD: [&str; 9] = [
     FLOOR, COUNT, BYTES, LIMIT, RANK, PROFILE, JUDGE, FIT, LABELS,
 ];
+/// Of the pack `judge`: the reading of "ask a person?" at which a start's judgment abstains.
+const ASK_UP: &str = "judge.side.ask_up_permille";
 const RECALL: [&str; 3] = [
     "recall.fusion.list_depth",
     "recall.decay.half_life",
@@ -94,6 +96,7 @@ pub(super) fn calls() -> impl Iterator<Item = (&'static str, &'static str, Strin
     std::iter::once(("pack.list_catalogue", "pack.list_catalogue", "null".into())).chain(
         BOARD
             .into_iter()
+            .chain([ASK_UP])
             .chain(RECALL)
             .chain(std::iter::once(super::START_SHOWN_KEY))
             .map(|key| (key, "setting.read", json!(key).to_string())),
@@ -113,6 +116,12 @@ pub(super) fn active(answers: &Answers, name: &str) -> bool {
         .into_iter()
         .flatten()
         .any(|p| p["name"] == name && p["state"] == "Active")
+}
+
+/// What [`ASK_UP`] holds while the pack that declares it is Active; otherwise the judge keeps its own default.
+fn ask_up(answers: &Answers) -> Option<Value> {
+    let setting = answers.get(ASK_UP)?.as_ref().ok()?;
+    active(answers, "judge").then(|| setting["output"]["value"].clone())
 }
 
 pub(super) struct Policy {
@@ -176,7 +185,12 @@ impl Policy {
             start_shown: super::start_shown_from_setting(read(super::START_SHOWN_KEY)),
             deadline,
             profile,
-            judging: (|| Settings::read(read(JUDGE)?, read(FIT)?, read(LABELS)?))(),
+            judging: (|| Settings::read(read(JUDGE)?, read(FIT)?, read(LABELS)?))().map(
+                |settings| Settings {
+                    ask_up: ask_up(answers),
+                    ..settings
+                },
+            ),
             sources,
         })
     }
@@ -202,6 +216,8 @@ pub struct Settings {
     pub mode: &'static str,
     pub fit: Value,
     pub minimum: usize,
+    /// The value in force of `judge.side.ask_up_permille`; none where the host read none.
+    pub ask_up: Option<Value>,
 }
 
 impl Settings {
@@ -216,7 +232,12 @@ impl Settings {
         };
         let minimum = usize::try_from(labels["value"]["Int"].as_u64()?).ok()?;
         let fit = fit["value"]["Map"].clone();
-        (minimum > 0 && fit.is_object()).then_some(Self { mode, fit, minimum })
+        (minimum > 0 && fit.is_object()).then_some(Self {
+            mode,
+            fit,
+            minimum,
+            ask_up: None,
+        })
     }
 }
 
@@ -617,5 +638,28 @@ impl Policy {
                 .then(a.id.cmp(&b.id))
         });
         Ok(ranked)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_threshold_a_person_set_reaches_the_judgment_while_the_judge_pack_is_active() {
+        let asked = (ASK_UP, "setting.read", json!(ASK_UP).to_string());
+        assert!(calls().any(|call| call == asked));
+        let answered = |state: &str| {
+            let packs = json!([{"name": "judge", "state": state}]);
+            BTreeMap::from([
+                (
+                    "pack.list_catalogue",
+                    Ok(json!({"output": {"packs": packs}})),
+                ),
+                (ASK_UP, Ok(json!({"output": {"value": {"Int": 700}}}))),
+            ])
+        };
+        assert_eq!(ask_up(&answered("Active")), Some(json!({"Int": 700})));
+        assert_eq!(ask_up(&answered("Halted")), None);
     }
 }

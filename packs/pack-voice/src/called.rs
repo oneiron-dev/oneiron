@@ -180,7 +180,7 @@ pub enum PaidBy {
     Free,
 }
 
-// NAMES[model-routing]: `model.form.call_answered`.
+// NAMES[model-routing]: `model.form.call_answered`, less the host the call ran at, which stands after these fields.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallAnswered {
     pub parts: Vec<Part>,

@@ -148,7 +148,7 @@ impl At<'_> {
     /// Calls a verb of another pack with the frame given: one that reads its place or its audience from it.
     fn call_framed<O: DeserializeOwned>(&self, verb: &Name, input: ActInput) -> Result<Inner<O>, Refusal> {
         match self.core.call_verb(verb, &input.encode()) {
-            InnerCall::Done(bytes) => read_exactly(&bytes)
+            InnerCall::Done(bytes) => read_answer(verb, &bytes)
                 .map(Inner::Done)
                 .ok_or_else(|| Refusal::new(words::CALL_REFUSED, format!("the answer of {verb} does not read as its output form"))),
             InnerCall::Held(held) => Ok(Inner::Held(held)),
@@ -173,7 +173,38 @@ impl At<'_> {
     }
 }
 
+/// The answer of `verb`, read whole. A kind of call of the hub says after its form where it ran (the host of the offer
+/// that served, or none): that is read past, an answer without it reads as before, and any other end is refused.
+fn read_answer<O: DeserializeOwned>(verb: &Name, bytes: &[u8]) -> Option<O> {
+    let with_host =
+        || read_exactly::<(O, Option<String>)>(bytes).filter(|_| names::HUB_CALLS.contains(verb));
+    read_exactly(bytes).or_else(|| with_host().map(|(answered, _)| answered))
+}
+
 /// This body's refusal for a nested call that was refused: it names the verb and the inner word.
 fn refused(verb: &Name, inner: &Refusal) -> Refusal {
     Refusal::new(words::CALL_REFUSED, format!("{verb} was refused ({}): {}", inner.word, inner.why))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_answer_of_the_hub_reads_with_where_it_ran_and_without_it_and_with_no_other_end() {
+        let words = "what was heard".to_string();
+        let old = postcard::to_allocvec(&words).unwrap();
+        let ran = |host: Option<&str>| postcard::to_allocvec(&(&words, host)).unwrap();
+        let hub = &names::MODEL_TRANSCRIBE_UNKEPT;
+        for answer in [&old, &ran(None), &ran(Some("a.example.com"))] {
+            assert_eq!(read_answer(hub, answer), Some(words.clone()));
+        }
+        let and_a_byte = [ran(None), vec![0]].concat();
+        assert_eq!(read_answer::<String>(hub, &and_a_byte), None);
+        assert_eq!(
+            read_answer::<String>(&names::VOICE_FOR, &ran(None)),
+            None,
+            "another pack's answer ends at its form"
+        );
+    }
 }

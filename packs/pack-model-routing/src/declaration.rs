@@ -7,7 +7,9 @@ use core_pack_api::body::EFFECT_A_MODEL_ANSWERS;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::schedule::{DAY_MS, JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value};
+use core_pack_api::decls::setting::{
+    AbsentEnd, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
+};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
@@ -162,6 +164,16 @@ fn declared_keys() -> Vec<KeyDecl> {
         same(keys::AGENT_MODELS, Value::List(Vec::new()), CompareRule::NotComparable).at(&[Person]),
         text(keys::SEASON, SEASON),
         KeyDecl::new(keys::PREFER_LOCAL, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).at(&[Vault, Project, Machine]),
+        // The roles kept on this machine. Empty: none is. More roles are stricter, so of two machines' lists that
+        // conflict the union holds; a value that cannot be read is absent, which keeps EVERY role: never "no limit".
+        KeyDecl::new(
+            keys::LOCAL_ONLY,
+            Value::List(Vec::new()),
+            Value::Absent,
+            CompareRule::SupersetIsStricter,
+        )
+        .absent(AbsentEnd::Strictest, ValueType::List)
+        .at(&[Vault, Project, Machine]),
         int(keys::COOLDOWN_FIRST_SECS, COOLDOWN_FIRST_SECS),
         int(keys::COOLDOWN_GROWTH, COOLDOWN_GROWTH),
         int(keys::COOLDOWN_LONGEST_SECS, COOLDOWN_LONGEST_SECS),

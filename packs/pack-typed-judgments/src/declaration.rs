@@ -19,8 +19,9 @@ pub const DAY_MS: u64 = 86_400_000;
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
 /// Today's numbers (old `crates/oneiron-store/src/model_decision/`, `R/ladder/`, `D/notes.rs`), each the default its
-/// key gets when the filler's entry reads it. None of these keys is declared yet: a key that nothing reads is not
-/// declared (the guide, part 3), and what reads them is the entry that fills `checkin.sure_model` (need G1).
+/// key gets when something reads it. Of these keys `judge.side.ask_up_permille` is declared: the walk of a start's
+/// judgment weighs by it. The others are not: a key that nothing reads is not declared (the guide, part 3), and what
+/// reads them is the entry that fills `checkin.sure_model` (need G1).
 pub mod defaults {
     /// `judge.side.more_thought_permille` (old threshold row of the "think more" side reading, 0.277).
     pub const MORE_THOUGHT_PERMILLE: i64 = 277;
@@ -102,8 +103,9 @@ pub fn declaration() -> Declaration {
 }
 
 /// The Setting keys that something reads today, every one NORMAL (ruling (a)): the list of rungs and the heads
-/// (`judge.rungs`), and the job's cadence (the core's Schedule). The other keys of the brief's section 2 wait for the
-/// filler's entry (need G1), with the numbers of [`defaults`].
+/// (`judge.rungs`), the job's cadence (the core's Schedule), and the reading at which the walk asks a person
+/// ([`crate::walk::ask_up_permille`]). The other keys of the brief's section 2 wait for the filler's entry (need G1),
+/// with the numbers of [`defaults`].
 fn declared_keys() -> Vec<KeyDecl> {
     let vault = [PlaceKind::Vault];
     let rung_list = Value::List(DEFAULT_RUNGS.iter().map(|r| Value::Text((*r).to_string())).collect());
@@ -116,6 +118,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::FIT_EVERY, daily.clone(), daily, CompareRule::NotComparable)
             .at(&vault)
             .on_change(ChangeHook { jobs_armed_again: vec![JOB_FIT_RUN], waits_cleared: Vec::new() }),
+        // The lower, the more often a person is asked: a row that cannot be read asks at every reading.
+        KeyDecl::new(
+            keys::SIDE_ASK_UP_PERMILLE,
+            Value::Int(defaults::ASK_UP_PERMILLE),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Machine]),
     ]
 }
 
