@@ -105,18 +105,6 @@ impl Cards {
         }
     }
 
-    /// Asks the tool using the default `machine.card_tool_wait_ms` wait.
-    fn asked() -> Option<Cards> {
-        Cards::asked_within(Some(Duration::from_millis(
-            core_machine::CARD_TOOL_WAIT_DEFAULT_MS as u64,
-        )))
-    }
-
-    /// Asks the tool within `limit` (`None`: wait with no deadline).
-    fn asked_within(limit: Option<Duration>) -> Option<Cards> {
-        Cards::asked_of(|| Command::new(CARD_TOOL), limit)
-    }
-
     /// Asks the tool that `tool` starts, each question within `limit` (`None`: no deadline).
     fn asked_of(tool: impl Fn() -> Command, limit: impl Into<Option<Duration>>) -> Option<Cards> {
         let limit = limit.into();
@@ -166,15 +154,20 @@ pub struct Sampler {
 }
 
 impl Sampler {
-    /// The sampler of this machine: its cgroup tree and the tool of its cards.
-    pub fn of_this_machine() -> Sampler {
-        Sampler::reading(CGROUPS, Cards::asked)
+    /// The sampler of this machine, whose Gate is `gate`: its cgroup tree and the tool of its cards.
+    pub fn of_this_machine_for(gate: &core_gate::Gate) -> Sampler {
+        Sampler::asking(CGROUPS, || Command::new(CARD_TOOL), gate)
     }
 
-    /// The sampler of this machine with an explicit card tool wait from `machine.card_tool_wait_ms`
-    /// (`None`: no deadline).
-    pub fn of_this_machine_with_wait(limit: Option<Duration>) -> Sampler {
-        Sampler::reading(CGROUPS, move || Cards::asked_within(limit))
+    /// A sampler of another tree and another tool. It asks each question within the
+    /// `machine.card_tool_wait_ms` that is in force on `gate`'s machine as the sampler is made.
+    pub fn asking(
+        cgroups: impl Into<PathBuf>,
+        tool: impl Fn() -> Command + Send + 'static,
+        gate: &core_gate::Gate,
+    ) -> Sampler {
+        let wait = card_tool_wait_in_force(gate);
+        Sampler::reading(cgroups, move || Cards::asked_of(&tool, wait))
     }
 
     /// A sampler of another tree and another answer about the cards.
@@ -419,6 +412,30 @@ mod tests {
         ));
         let told = Cards::asked_of(answers, Duration::from_secs(20));
         assert_eq!(told, Some(Cards::of(cards, processes)));
+    }
+
+    /// The Owner's `machine.card_tool_wait_ms` is what a real tool is asked within: slower than the
+    /// wait in force it is no answer, the same tool is read once the wait is raised past it, and 0
+    /// waits with no deadline.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_tool_is_waited_for_as_long_as_the_setting_in_force_says() {
+        use core_pack_api::decls::setting::{SettingPlace, Value};
+        let mut vault = proofs_host::Vault::open(proofs_host::Build::default());
+        let machine = SettingPlace::Machine(vault.host().gate().machine());
+        let slow = proofs_host::cards::card_tool(Duration::from_millis(500), 7, 4_000);
+        let told = Cards::of("card-a, 250.5, 61", "card-a, 7, 4000");
+        for (set, wait, read) in [
+            (50, Some(Duration::from_millis(50)), None),
+            (20_000, Some(Duration::from_secs(20)), Some(&told)),
+            (0, None, Some(&told)),
+        ] {
+            let key = core_machine::KEY_CARD_TOOL_WAIT_MS;
+            vault.put_setting_at(key, machine, Value::Int(set));
+            let in_force = card_tool_wait_in_force(vault.host().gate());
+            assert_eq!(in_force, wait);
+            assert_eq!(Cards::asked_of(&slow, in_force).as_ref(), read, "{set} ms");
+        }
     }
 
     /// A child of the tool that holds its output open keeps nobody waiting: not when the tool hangs with it, and not

@@ -31,6 +31,7 @@
 mod archive;
 pub mod between;
 pub mod calling_pack;
+pub mod cards;
 mod kept_login;
 pub mod kit;
 mod large_bytes;
@@ -88,11 +89,16 @@ use std::time::{Duration, Instant};
 /// the copies are closed, so the lock is kept until the process has ended: an open that waits here starts after.
 static NO_STARTED_PROCESS_RUNS: RwLock<()> = RwLock::new(());
 
+/// Does `work`, which starts programs; no test of this process opens a keystore or a vault before it is done.
+pub fn while_none_opens<T>(work: impl FnOnce() -> T) -> T {
+    let _it_runs = NO_STARTED_PROCESS_RUNS.write().unwrap_or_else(PoisonError::into_inner);
+    work()
+}
+
 /// Runs `program` to its end, as `Command::output` does; no test of this process opens a keystore or a vault
 /// before it has ended.
 pub fn output_of(program: &mut Command) -> Output {
-    let _it_runs = NO_STARTED_PROCESS_RUNS.write().unwrap_or_else(PoisonError::into_inner);
-    program.output().expect("the program runs")
+    while_none_opens(|| program.output().expect("the program runs"))
 }
 
 /// How long the open of a CLOSED vault's folder waits for a started process to let go of its copy of their lock.

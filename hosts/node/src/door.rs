@@ -176,19 +176,30 @@ const ACCEPT_LOOK: Duration = Duration::from_millis(10);
 
 /// How long a connection of a supplied door must have been quiet at the stop before the door ends
 /// it: a caller between two lines of one act (a challenge, then the call it proves) tells the
-/// second one here too.
+/// second one here too, on the same connection or on another ([`Host::awaits_proof`]).
 const TALK_QUIET: Duration = Duration::from_millis(250);
 
-/// Reads `machine.door_stop_wait_ms` in force on this machine: `None` when absent (no deadline
-/// cutting live work or proved calls), `Some(duration)` when the Owner configured a cap.
+/// Reads `machine.door_stop_wait_ms` in force on this machine: `None` when absent, and never else
+/// (no deadline cutting live work or proved calls), `Some(duration)` when the Owner configured a
+/// cap. A cap of zero or below is the strictest one: no wait.
 fn door_stop_wait_from_value(value: &core_pack_api::decls::setting::Value) -> Option<Duration> {
     match value {
         core_pack_api::decls::setting::Value::Absent => None,
-        core_pack_api::decls::setting::Value::Int(ms) => {
-            u64::try_from(*ms).ok().map(Duration::from_millis)
-        }
+        core_pack_api::decls::setting::Value::Int(ms) if *ms <= 0 => Some(Duration::ZERO),
+        core_pack_api::decls::setting::Value::Int(ms) => Some(Duration::from_millis(*ms as u64)),
         _ => Some(Duration::ZERO),
     }
+}
+
+/// Whether the proof of a challenge handed out behind the stop may still come to a door that last
+/// looked at its listeners at `looked`. `handed_out` is each one that is still out, oldest first,
+/// with when: it lapses [`TALK_QUIET`] behind that. One handed out after another had lapsed is not
+/// waited for, so callers that prove nothing, one after the other, hold no stop up.
+fn proof_may_come(handed_out: &[(CallId, Instant)], looked: Instant) -> bool {
+    let first_lapses = handed_out.first().map(|(_, at)| *at + TALK_QUIET);
+    handed_out
+        .iter()
+        .any(|(_, at)| looked < *at + TALK_QUIET && Some(*at) < first_lapses)
 }
 
 /// The flag is shared with outside ports. Even an early return from bind must
@@ -752,8 +763,8 @@ impl Host {
     /// The end of a door on supplied listeners, whose queue the next host serves: every line that
     /// came on a connection this door took is answered, and each connection is ended without a line
     /// being lost on it ([`Talks::end`]). Left open are the callers of `stops`, answered after this,
-    /// and any live line or outstanding challenge (bounded only when `machine.door_stop_wait_ms` is
-    /// set).
+    /// and any live line (bounded only when `machine.door_stop_wait_ms` is set). A challenge that
+    /// is out holds the stop up only while its proof may still come ([`Host::awaits_proof`]).
     fn drain(
         &mut self,
         asked: &mpsc::Receiver<Asked>,
@@ -766,16 +777,17 @@ impl Host {
         let grace = self.door_stop_wait_in_force();
         let began = Instant::now();
         let mut until = grace.map(|limit| began + 2 * limit);
+        let mut looked = began;
+        self.asked_behind_stop = Some(Vec::new());
         while until.is_none_or(|u| Instant::now() < u) {
             // `call_as` may send the proof of a challenge on a second connection.
             // Only this process can check it. While one is outstanding, look for
             // its continuation, even for a challenge taken just behind the stop.
-            if self.started_as.is_some()
-                && !self.asked.is_empty()
-                && grace.is_none_or(|limit| began.elapsed() < limit)
-            {
+            // An abandoned challenge must not keep the old program alive.
+            if self.started_as.is_some() && self.awaits_proof(began, looked, grace) {
+                looked = Instant::now();
                 for side in sides {
-                    side.take_one();
+                    while side.take_one() && looked.elapsed() < ACCEPT_LOOK {}
                 }
             } else if talks.end(began, grace) <= stops.len() {
                 break;
@@ -790,6 +802,31 @@ impl Host {
                     until = until.map(|u| u.max(Instant::now() + limit));
                 }
             }
+        }
+        self.asked_behind_stop = None;
+        // Nobody this door took is left who could prove what is still out: it was abandoned. None
+        // is dropped before that for its age alone: its call may stand behind a slow line, and
+        // would be refused as badly proved.
+        if self.started_as.is_some() {
+            self.asked.clear();
+        }
+    }
+
+    /// Whether a supplied door whose stop `began` then looks at its listeners again, after its last
+    /// look at `looked`, for the proof of a challenge that is out: for as long as `grace` when
+    /// `machine.door_stop_wait_ms` is set. When it is not, a challenge that was out at the stop
+    /// lapses [`TALK_QUIET`] behind it, and one handed out since as long behind its hand-out
+    /// ([`proof_may_come`]). That is measured at the last look and not now: a proof that came in
+    /// time, while a slow line was answered, is still taken.
+    fn awaits_proof(&mut self, began: Instant, looked: Instant, grace: Option<Duration>) -> bool {
+        let Some(handed_out) = &mut self.asked_behind_stop else {
+            return false;
+        };
+        handed_out.retain(|(call, _)| self.asked.contains_key(call));
+        match grace {
+            Some(limit) => !self.asked.is_empty() && began.elapsed() < limit,
+            None if looked < began + TALK_QUIET => !self.asked.is_empty(),
+            None => proof_may_come(handed_out, looked),
         }
     }
 
@@ -2574,8 +2611,8 @@ struct Talks {
 /// Where an open connection stands.
 #[derive(Clone, Copy)]
 enum Stands {
-    /// No line came on it yet.
-    Silent,
+    /// No line came on it yet, since it was taken then.
+    Silent(Instant),
     /// A line that came on it is being answered.
     Busy,
     /// Its last answer was written then.
@@ -2592,7 +2629,8 @@ impl Talks {
     /// Counts `stream` among the open connections, for as long as what this gives is kept.
     fn take(self: &Arc<Self>, stream: UnixStream) -> Talk {
         let (number, stream) = (self.taken.fetch_add(1, Ordering::Relaxed), Arc::new(stream));
-        self.open().insert(number, (stream.clone(), Stands::Silent));
+        let silent = Stands::Silent(Instant::now());
+        self.open().insert(number, (stream.clone(), silent));
         let talks = self.clone();
         Talk {
             talks,
@@ -2602,10 +2640,11 @@ impl Talks {
     }
 
     /// Ends the connections that were quiet for [`TALK_QUIET`], idle silent connections after
-    /// [`TALK_QUIET`] when `grace` is absent (no deadline cutting live `Busy` work), and every one
-    /// once `grace` has elapsed when `machine.door_stop_wait_ms` is configured; returns how many
-    /// are still open. Shutting the reading side is one step for both ends: a line that came whole
-    /// before it is still read and answered, and of a later one nothing is taken.
+    /// [`TALK_QUIET`] (from the stop, or from when they were taken behind it) when `grace` is
+    /// absent (no deadline cutting live `Busy` work), and every one once `grace` has elapsed when
+    /// `machine.door_stop_wait_ms` is configured; returns how many are still open. Shutting the
+    /// reading side is one step for both ends: a line that came whole before it is still read and
+    /// answered, and of a later one nothing is taken.
     fn end(&self, began: Instant, grace: Option<Duration>) -> usize {
         let late = grace.is_some_and(|limit| began.elapsed() >= limit);
         let mut open = self.open();
@@ -2613,7 +2652,10 @@ impl Talks {
             let ends = match stands {
                 Stands::Ended => false,
                 Stands::Quiet(since) => late || since.elapsed() >= TALK_QUIET,
-                Stands::Silent => late || (grace.is_none() && began.elapsed() >= TALK_QUIET),
+                Stands::Silent(taken) => {
+                    let since = began.max(*taken);
+                    late || (grace.is_none() && since.elapsed() >= TALK_QUIET)
+                }
                 Stands::Busy => late,
             };
             if ends {
@@ -3143,6 +3185,48 @@ mod tests {
             door_stop_wait_from_value(&SettingValue::Int(0)),
             Some(Duration::ZERO)
         );
+    }
+
+    /// Smaller is stricter to the end: a wait below zero is no wait, and only an absent one has no
+    /// deadline.
+    #[test]
+    fn a_door_stop_wait_below_zero_is_no_wait_and_never_no_deadline() {
+        use super::{Duration, door_stop_wait_from_value};
+        use core_pack_api::decls::setting::Value as SettingValue;
+        for (set, wait) in [
+            (SettingValue::Int(-10), Some(Duration::ZERO)),
+            (SettingValue::Int(0), Some(Duration::ZERO)),
+            (SettingValue::Int(250), Some(Duration::from_millis(250))),
+            (SettingValue::Absent, None),
+        ] {
+            assert_eq!(door_stop_wait_from_value(&set), wait, "{set:?}");
+        }
+    }
+
+    /// Behind its stop a door looks for a proof for as long as it may still come, however long ago
+    /// the stop began; callers that prove nothing, one after the other, do not keep it looking.
+    #[test]
+    fn a_proof_is_looked_for_while_it_may_come_and_not_behind_a_lapsed_one() {
+        use super::{CallId, Duration, Instant, proof_may_come};
+        let stop = Instant::now();
+        let behind = |ms| stop + Duration::from_millis(ms);
+        for (handed_out, looked, may_come) in [
+            (vec![], 300, false),
+            (vec![3_000], 3_249, true),
+            (vec![3_000], 3_250, false),
+            (vec![0, 240], 489, true),
+            (vec![0, 240, 260], 490, false),
+        ] {
+            let out: Vec<_> = handed_out
+                .iter()
+                .map(|ms| (CallId::of(&[b"call"]), behind(*ms)))
+                .collect();
+            assert_eq!(
+                proof_may_come(&out, behind(looked)),
+                may_come,
+                "handed out at {handed_out:?}, last looked at {looked}"
+            );
+        }
     }
 }
 

@@ -11,6 +11,9 @@
 //!    (b) on -> the same ordinary imported claim is held Proposed until the Owner admits that account
 //!        via `<pack>.import.settles`, while critical claims stay Proposed.
 //! 4. Core and machine Setting defaults match `LIMITS-LIST.md` and STAYS items remain intact.
+//! 5. `machine.card_tool_wait_ms` is what a machine's sampler waits for a real cards' tool.
+//! 6. With `machine.door_stop_wait_ms` not set, the stop of a supplied door waits for no abandoned
+//!    challenge, and still answers a proved call that comes behind it.
 
 use core_gate::core_body::part_a::setting::{
     CLEAR, READ, RowSlot, RowSlotValue, SET, SET_AT_ROW, Slot, ValueInForce,
@@ -31,15 +34,21 @@ use core_pack_api::rows::memory::{
     ApprovalState, ClaimBody, EntityId, NewClaim, NewEntity, Source, Stake, TABLE_CLAIM,
     WriteContext, Writer, WriterClass,
 };
-use core_pack_api::rows::scope::{Place, Window, level};
+use core_pack_api::rows::scope::{Moment, Place, Window, level};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
     GrantAsked, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, armed_about,
 };
-use proofs_host::{Build, Vault, done, refused};
+use host_node::door;
+use host_node::outside::peaks::{Sampler, card_tool_wait_in_force};
+use proofs_host::cards::{card_tool, cgroups_of};
+use proofs_host::program::{Home, output};
+use proofs_host::{Build, Vault, done, refused, while_none_opens};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 const PACK: Name = Name::new("probe");
 const KIND_FILE: Name = Name::new("probe.file");
@@ -738,4 +747,82 @@ fn core_and_machine_defaults_match_the_list_and_stays_remain_untouched() {
         read_setting(&mut vault, start_shown).value,
         Value::Int(10_000)
     );
+}
+
+/// 5. A machine's sampler asks its cards' tool within the `machine.card_tool_wait_ms` in force:
+///    lowered under what a real tool takes, the look reads nothing of the card; raised past it,
+///    that same tool is read; and 0 waits with no deadline.
+#[test]
+fn a_sampler_waits_for_a_real_card_tool_as_long_as_the_setting_in_force_says() {
+    let mut vault = open_probe_vault();
+    let machine = SettingPlace::Machine(vault.host().gate().machine());
+    let attempt = Id::of(Purpose::new("test.limits.core_and_hosts"), &[b"attempt"]);
+    let cgroups = cgroups_of(attempt, 7);
+    for (set, wait, held) in [
+        (50, Some(Duration::from_millis(50)), None),
+        (20_000, Some(Duration::from_secs(20)), Some(4_000)),
+        (0, None, Some(4_000)),
+    ] {
+        let key = Name::new("machine.card_tool_wait_ms");
+        vault.put_setting_at(key, machine, Value::Int(set));
+        let gate = vault.host().gate();
+        assert_eq!(card_tool_wait_in_force(gate), wait);
+        let slow = card_tool(Duration::from_millis(500), 7, 4_000);
+        let mut sampler = Sampler::asking(cgroups.path(), slow, gate);
+        assert!(while_none_opens(|| sampler.look(Moment(1), 0, &[attempt])));
+        let read = sampler.take().first().and_then(|one| one.peaks.vram_mib);
+        assert_eq!(
+            read, held,
+            "a tool that takes 500 ms, asked within {set} ms"
+        );
+    }
+}
+
+/// What a stop of a supplied door is answered within, whatever a caller left behind there.
+const PROMPTLY: Duration = Duration::from_secs(2);
+
+const DOOR_STOP_WAIT: &str = "machine.door_stop_wait_ms";
+
+/// 6a. With no wait set, a caller that asked for a challenge and never told its call does not keep
+///     a supplied door from stopping.
+#[test]
+fn a_supplied_door_stops_promptly_behind_an_abandoned_challenge() {
+    let mut home = Home::supplied();
+    assert_eq!(home.setting(DOOR_STOP_WAIT), "Absent");
+    let call = json!({"call": door::fresh_name()});
+    let asked = door::ask(&home.seats, "challenge", &call).unwrap();
+    assert!(asked["result"]["challenge"].is_object(), "{asked}");
+
+    let stopped = door::ask_waiting(&home.door, "stop", &json!({}), PROMPTLY)
+        .expect("the stop is answered, and waits for no proof that never comes");
+    assert_eq!(stopped["result"]["stopping"], true, "{stopped}");
+    home.ended();
+}
+
+/// 6b. The same door still looks for the proof of a challenge that is in flight as it stops: the
+///     call comes behind the stop on a connection of its own, and this program alone can check it.
+#[test]
+fn a_supplied_door_answers_a_proved_call_that_comes_behind_its_stop() {
+    let mut home = Home::supplied();
+    assert_eq!(home.setting(DOOR_STOP_WAIT), "Absent");
+    let lead = home.seat("lead");
+    home.member(&lead);
+    let name = door::fresh_name();
+    let names = std::slice::from_ref(&name);
+    let proof = door::proofs_as(&home.seats, &lead.key(), names).unwrap();
+    let call = json!({
+        "verb": "setting.read", "args": DOOR_STOP_WAIT, "place": home.place,
+        "call": name, "as": proof[0],
+    });
+
+    let owners = home.door.clone();
+    let stop = std::thread::spawn(move || door::ask_waiting(&owners, "stop", &json!({}), PROMPTLY));
+    // Long enough for the door to have taken the stop.
+    std::thread::sleep(Duration::from_millis(50));
+    let read = door::ask_waiting(&home.seats, "call", &call, PROMPTLY)
+        .expect("the door that gave the challenge takes its call");
+    assert_eq!(output(read)["value"], "Absent");
+    let stopped = stop.join().unwrap().expect("the stop is answered");
+    assert_eq!(stopped["result"]["stopping"], true, "{stopped}");
+    home.ended();
 }

@@ -432,6 +432,9 @@ pub struct Host {
     path: SharedPath,
     /// The moment each challenge handed out was made for, until its call comes in.
     asked: BTreeMap<CallId, Times>,
+    /// While a door stops, and at no other time: the challenges it handed out behind its stop, oldest first, each
+    /// with when. A supplied door waits a while for their proofs (`Host::awaits_proof` of [`door`]).
+    asked_behind_stop: Option<Vec<(CallId, Instant)>>,
     /// The verbs whose place is read from their input (`PlaceFrom::Input`), from the core's declaration and the
     /// ones handed in: the door puts the call's place in such a call's frame, as the core's own calls do.
     place_from_input: BTreeSet<Name>,
@@ -709,6 +712,7 @@ impl Host {
             path,
             started_as: None,
             asked: BTreeMap::new(),
+            asked_behind_stop: None,
             place_from_input,
             linked,
             forms,
@@ -818,6 +822,9 @@ impl Host {
     pub fn challenge(&mut self, call: CallId) -> Challenge {
         let times = self.clock.now();
         self.asked.insert(call, times);
+        if let Some(handed_out) = &mut self.asked_behind_stop {
+            handed_out.push((call, Instant::now()));
+        }
         self.gate.challenge_for(call, times)
     }
 

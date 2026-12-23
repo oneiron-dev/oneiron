@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -372,6 +372,34 @@ impl Home {
         home
     }
 
+    /// A vault of its own with no pack installed, served at both doors on listeners the program is handed, as the
+    /// trusted host that swaps a serving program starts each one (`host update --now`). No copy of them is kept
+    /// here: a connection the program leaves in their queue ends when the program does.
+    pub fn supplied() -> Home {
+        let mut home = Home::unmade(&[]);
+        home.make();
+        let listeners = [&home.door, &home.seats].map(|at| {
+            let listener = UnixListener::bind(at).expect("a door's socket");
+            let private = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(at, private).expect("the socket is private");
+            listener
+        });
+        home.status = crate::while_none_opens(|| {
+            let host = door::inherited::spawn(home.serving(), &listeners);
+            let host = home.host.insert(host.expect("the program starts"));
+            drop(listeners);
+            // The sockets take a connection before the program does: only its answer says that it serves.
+            wait_for("the doors", || {
+                let ended = host.try_wait().expect("the host's state");
+                assert!(ended.is_none(), "the host ended early");
+                let wait = Duration::from_secs(5);
+                door::ask_waiting(&home.door, "status", &json!({}), wait).ok()
+            })
+        })["result"]
+            .take();
+        home
+    }
+
     fn serve(mut self) -> Home {
         self.open();
         self.status = self.ask("status", json!({}))["result"].take();
@@ -459,11 +487,11 @@ impl Home {
         self.machine.folder().join(name)
     }
 
-    /// Serves the vault at both doors.
-    pub fn open(&mut self) {
+    /// The program told to serve the vault at both doors, not yet started.
+    fn serving(&self) -> Command {
         let said = std::fs::File::create(self.file(SAID)).expect("a file for what it says");
-        let mut host = self
-            .program()
+        let mut program = self.program();
+        program
             .arg("run")
             .arg(self.machine.data())
             .arg(self.machine.keys())
@@ -471,9 +499,13 @@ impl Home {
             .arg(&self.seats)
             .args(&self.flags)
             .stdout(Stdio::null())
-            .stderr(said)
-            .spawn()
-            .expect("the program starts");
+            .stderr(said);
+        program
+    }
+
+    /// Serves the vault at both doors.
+    pub fn open(&mut self) {
+        let mut host = self.serving().spawn().expect("the program starts");
         wait_for("the doors", || {
             assert!(
                 host.try_wait().expect("the host's state").is_none(),
@@ -496,6 +528,16 @@ impl Home {
                 .expect("the host ends")
                 .success()
         );
+    }
+
+    /// The program ends by itself and well, behind a `stop` the test told it in a way of its own.
+    pub fn ended(&mut self) {
+        let host = self.host.as_mut().expect("the host runs");
+        let ended = wait_for("the host's end", || {
+            host.try_wait().expect("the host's state")
+        });
+        assert!(ended.success(), "{ended}");
+        self.host = None;
     }
 
     pub fn restart(&mut self) {

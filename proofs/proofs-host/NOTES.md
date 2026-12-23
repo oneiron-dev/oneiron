@@ -35,6 +35,8 @@ or of a pack names it outside its tests.
 | `archive` (the Owner's `replica.export`), `restore_on_a_new_machine(archive)` (a new machine's empty copy takes it in by the bring-in, proved by the Owner's key; read it by the scan) | `src/archive.rs` | need TASK-RESTORE (tasks), `tests/asked_by_packs/` |
 | `call_signed` (a person's device signs each act the Gate asks of it, `gate.sign_this_first`, and the same call is told again), `set_signed` (a Setting set by the Owner or signed by a person; the Gate's answer as it is, its refusal included), `setting_key_power` (of `core-grant`: the power a Grant names a key by) | `src/vault.rs`, `src/lib.rs` | need PROOFS-SIGNED-SET (training-share), `tests/asked_by_packs/` |
 | `open_line_with_cap(payer, unit, place, cap)` (`line.open` with this machine as its issuer, then `line.cap` at the line's item by `setting.set`), `LineId`, `Unit`, `UnitClass` of `core-line`, joined in | `src/vault.rs`, `src/lib.rs` | need CRIT-LINE-ROOM (critic-review), `tests/asked_by_packs/` |
+| `Home::supplied()` (a vault the program serves on listeners it is handed, as `host update --now` starts one), `ended` (the program ended well behind a stop the test told itself), `while_none_opens(work)` (starts programs while no test of the process opens a vault, ph-10) | `src/program.rs`, `src/lib.rs` | `hosts/home/tests/limits_core_and_hosts.rs` |
+| `cards::card_tool(nap, pid, mib)` (the cards' tool as a program that takes its time), `cards::cgroups_of(key, pid)` (one attempt's cgroup tree) | `src/cards.rs` | `hosts/node/src/outside/peaks.rs`, `hosts/home/tests/limits_core_and_hosts.rs` |
 
 ## The example packs (`tests/example_packs/`): the living examples of a port between packs and of a heard change
 
