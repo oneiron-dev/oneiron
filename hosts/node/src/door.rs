@@ -176,9 +176,17 @@ const ACCEPT_LOOK: Duration = Duration::from_millis(10);
 /// second one here too.
 const TALK_QUIET: Duration = Duration::from_millis(250);
 
-/// How long the stop of a supplied door waits for a connection that does not move: one whose caller
-/// said nothing yet, or takes no answer.
-const TALK_GRACE: Duration = Duration::from_secs(1);
+/// Reads `machine.door_stop_wait_ms` in force on this machine: `None` when absent (no deadline
+/// cutting live work or proved calls), `Some(duration)` when the Owner configured a cap.
+fn door_stop_wait_from_value(value: &core_pack_api::decls::setting::Value) -> Option<Duration> {
+    match value {
+        core_pack_api::decls::setting::Value::Absent => None,
+        core_pack_api::decls::setting::Value::Int(ms) => {
+            u64::try_from(*ms).ok().map(Duration::from_millis)
+        }
+        _ => Some(Duration::ZERO),
+    }
+}
 
 /// The flag is shared with outside ports. Even an early return from bind must
 /// put the host back into synchronous, whole-turn mode.
@@ -646,10 +654,17 @@ impl Host {
         None
     }
 
+    fn door_stop_wait_in_force(&self) -> Option<Duration> {
+        self.gate
+            .machine_setting_in_force(&core_machine::KEY_DOOR_STOP_WAIT_MS)
+            .and_then(|value| door_stop_wait_from_value(&value))
+    }
+
     /// The end of a door on supplied listeners, whose queue the next host serves: every line that
     /// came on a connection this door took is answered, and each connection is ended without a line
     /// being lost on it ([`Talks::end`]). Left open are the callers of `stops`, answered after this,
-    /// and those that take no answer, which hold the stop up for [`TALK_GRACE`] at most.
+    /// and any live line or outstanding challenge (bounded only when `machine.door_stop_wait_ms` is
+    /// set).
     fn drain(
         &mut self,
         asked: &mpsc::Receiver<Asked>,
@@ -659,18 +674,21 @@ impl Host {
         pending: &mpsc::Sender<()>,
         sides: &[Acceptor],
     ) {
+        let grace = self.door_stop_wait_in_force();
         let began = Instant::now();
-        let mut until = began + 2 * TALK_GRACE;
-        while Instant::now() < until {
+        let mut until = grace.map(|limit| began + 2 * limit);
+        while until.is_none_or(|u| Instant::now() < u) {
             // `call_as` may send the proof of a challenge on a second connection.
             // Only this process can check it. While one is outstanding, look for
             // its continuation, even for a challenge taken just behind the stop.
-            // An abandoned challenge must not keep the old program alive.
-            if self.started_as.is_some() && !self.asked.is_empty() && began.elapsed() < TALK_GRACE {
+            if self.started_as.is_some()
+                && !self.asked.is_empty()
+                && grace.is_none_or(|limit| began.elapsed() < limit)
+            {
                 for side in sides {
                     side.take_one();
                 }
-            } else if talks.end(began) <= stops.len() {
+            } else if talks.end(began, grace) <= stops.len() {
                 break;
             }
             if let Ok(one) = asked.recv_timeout(ACCEPT_LOOK) {
@@ -679,7 +697,9 @@ impl Host {
                     Some((one, stop)) if stop.if_idle => one.answer_if_idle(stop, false, pending),
                     stop => stops.extend(stop),
                 }
-                until = until.max(Instant::now() + TALK_GRACE);
+                if let Some(limit) = grace {
+                    until = until.map(|u| u.max(Instant::now() + limit));
+                }
             }
         }
     }
@@ -2438,19 +2458,20 @@ impl Talks {
         }
     }
 
-    /// Ends the connections that were quiet for [`TALK_QUIET`], and every one once the stop that
-    /// `began` then is [`TALK_GRACE`] old; how many are still open. Shutting the reading side is
-    /// one step for both ends: a line that came whole before it is still read and answered, and of
-    /// a later one nothing is taken. Its caller's write fails, so the caller knows that line did
-    /// not go, and tells it again at the door's next host.
-    fn end(&self, began: Instant) -> usize {
-        let late = began.elapsed() >= TALK_GRACE;
+    /// Ends the connections that were quiet for [`TALK_QUIET`], idle silent connections after
+    /// [`TALK_QUIET`] when `grace` is absent (no deadline cutting live `Busy` work), and every one
+    /// once `grace` has elapsed when `machine.door_stop_wait_ms` is configured; returns how many
+    /// are still open. Shutting the reading side is one step for both ends: a line that came whole
+    /// before it is still read and answered, and of a later one nothing is taken.
+    fn end(&self, began: Instant, grace: Option<Duration>) -> usize {
+        let late = grace.is_some_and(|limit| began.elapsed() >= limit);
         let mut open = self.open();
         for (stream, stands) in open.values_mut() {
             let ends = match stands {
                 Stands::Ended => false,
                 Stands::Quiet(since) => late || since.elapsed() >= TALK_QUIET,
-                Stands::Silent | Stands::Busy => late,
+                Stands::Silent => late || (grace.is_none() && began.elapsed() >= TALK_QUIET),
+                Stands::Busy => late,
             };
             if ends {
                 let _ = stream.shutdown(Shutdown::Read);
@@ -2905,6 +2926,21 @@ mod tests {
         let data = data.expect("a refused call has data");
         assert_eq!(data.get("opening_key"), None);
         assert_eq!(data["word"], "gate.stale");
+    }
+
+    #[test]
+    fn door_stop_wait_decodes_absent_as_unbounded_and_int_as_duration() {
+        use super::{Duration, door_stop_wait_from_value};
+        use core_pack_api::decls::setting::Value as SettingValue;
+        assert_eq!(door_stop_wait_from_value(&SettingValue::Absent), None);
+        assert_eq!(
+            door_stop_wait_from_value(&SettingValue::Int(1_500)),
+            Some(Duration::from_millis(1_500))
+        );
+        assert_eq!(
+            door_stop_wait_from_value(&SettingValue::Int(0)),
+            Some(Duration::ZERO)
+        );
     }
 }
 

@@ -23,7 +23,13 @@ fn each_refusal_of_a_constraint_names_the_risky_setting_that_lets_it_through() {
     let keys = setting_keys();
     assert_eq!(keys.len(), 3);
     for k in &keys {
-        assert_eq!((k.set_by, &k.default), (SetBy::Risky, &Value::Bool(true)), "{}", k.name);
+        let expected_default = Value::Bool(k.name != KEY_REFUSE_A_SECOND_OPEN);
+        assert_eq!(
+            (k.set_by, &k.default, &k.strictest),
+            (SetBy::Risky, &expected_default, &Value::Bool(true)),
+            "{}",
+            k.name
+        );
     }
     let dir = tempfile::tempdir().unwrap();
     let fk = Arc::new(FileKey::generate());

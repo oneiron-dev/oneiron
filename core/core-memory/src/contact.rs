@@ -4,13 +4,15 @@
 //! contact is not a person: People keeps the people of the vault. The scope the owner gave a
 //! contact is Scope's, keyed by the contact's id.
 
-use crate::stored::Body;
+use crate::index::Upkeep;
 use crate::life::{ApprovalState, BeliefState, PresenceState};
 use crate::marks::presence;
-use crate::moves::{NewClaim, claim_row};
-use crate::index::Upkeep;
 use crate::moves::put_entity_in;
-use crate::shapes::{ClaimBody, Source, Stake, TABLE_CLAIM, WriteContext, claim_id, claim_key, entity_id, entity_key};
+use crate::moves::{NewClaim, claim_row};
+use crate::shapes::{
+    ClaimBody, Source, Stake, TABLE_CLAIM, WriteContext, claim_id, claim_key, entity_id, entity_key,
+};
+use crate::stored::Body;
 use crate::{EntityBody, EntityId, read_entity};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Place, Window};
@@ -61,7 +63,17 @@ pub fn add_contact(
     let mut body = EntityBody::new(KIND_CONTACT, new.label);
     body.level = new.level;
     let mut ix = Upkeep::new(view);
-    let entity = put_entity_in(view, &mut ix, contact_kind, cx, id, new.place, &body, &[], None)?;
+    let entity = put_entity_in(
+        view,
+        &mut ix,
+        contact_kind,
+        cx,
+        id,
+        new.place,
+        &body,
+        &[],
+        None,
+    )?;
     let claim = NewClaim {
         subject: id,
         predicate: PREDICATE_ADDRESS,
@@ -76,7 +88,16 @@ pub fn add_contact(
     };
     // The entity is in the same batch, so the claim does not ask the view for its subject. One
     // upkeep indexes both.
-    let (_, _, claim_batch) = crate::moves::claim_batch_for_new_subject(view, &mut ix, claim_kind, cx, claim, &crate::moves::admits_none, &std::collections::BTreeSet::new())?;
+    let (_, _, claim_batch) = crate::moves::claim_batch_for_new_subject(
+        view,
+        &mut ix,
+        claim_kind,
+        cx,
+        claim,
+        &crate::moves::admits_none,
+        false,
+        &std::collections::BTreeSet::new(),
+    )?;
     Ok((id, entity.and(claim_batch).and(ix.finish())))
 }
 
@@ -115,5 +136,12 @@ pub fn address_claim(view: &dyn View, contact: EntityId, origin: &[u8]) -> Optio
     if contact_id(origin) != contact {
         return None;
     }
-    claim_row(view, &claim_key(contact, claim_id(contact, &PREDICATE_ADDRESS, &first_address_origin(contact)))).map(|(_, b)| b)
+    claim_row(
+        view,
+        &claim_key(
+            contact,
+            claim_id(contact, &PREDICATE_ADDRESS, &first_address_origin(contact)),
+        ),
+    )
+    .map(|(_, b)| b)
 }

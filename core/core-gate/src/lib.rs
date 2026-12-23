@@ -459,6 +459,25 @@ impl Gate {
         self.store.snapshot()
     }
 
+    /// Value in force of a machine-level Setting key on this Gate's machine (using Setting's own
+    /// fail-closed strictest value on unreadable or conflicted rows); `None` when the key is not
+    /// declared in this build's tables.
+    pub fn machine_setting_in_force(
+        &self,
+        key: &core_base::register::Name,
+    ) -> Option<core_decls::setting::Value> {
+        if self.tables.keys.get(key).is_none() {
+            return None;
+        }
+        let at = core_setting::ReadAt {
+            machine: Some(self.machine),
+            ..core_setting::ReadAt::vault()
+        };
+        core_setting::value_in_force(&self.store.snapshot(), &self.tables.keys, key, &at)
+            .ok()
+            .map(|in_force| in_force.value)
+    }
+
     /// Deciding revision of one Setting slot on this Gate.
     pub fn setting_slot_revision(
         &self,

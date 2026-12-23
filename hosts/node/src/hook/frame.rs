@@ -456,12 +456,13 @@ impl Frame {
         let long = |u: &Unit| view::Opening::default().chars(&u.lines) > START_WHOLE;
         let separate = shared && self.shown().any(|u| u.group == "charter" && long(u));
         let made = lines.len();
-        let (lines, mut map, mut names) = with_map_layout(
+        let (lines, mut map, mut names) = with_map_layout_within(
             lines,
             &parts,
             !prefix.is_empty(),
             &format!("{MAP_TOOL} {{}}"),
             separate,
+            self.policy.start_shown,
         );
         map.extend(names.lines(&omitted));
         // Each unit's bytes as they are shown: its lines stand together, after a head when the

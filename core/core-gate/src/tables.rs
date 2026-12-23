@@ -128,6 +128,8 @@ pub mod keys {
     pub const AWAITED_SEND_WAIT_MS: Name = Name::new("gate.awaited_send_wait_ms");
     /// Vault-level map of per-scope model routes.
     pub const MODEL_ROUTES: Name = Name::new("scope.model_routes");
+    /// Whether claims written by an outside writer are held as Proposed unless admitted.
+    pub const HOLD_OUTSIDE_CLAIMS: Name = core_memory::KEY_HOLD_OUTSIDE_CLAIMS;
 }
 
 /// The jobs the Gate declares for notions that sit below Schedule and cannot name `JobDecl`
@@ -295,21 +297,25 @@ fn invitation_lasts_key() -> KeyDecl {
         .risky()
 }
 
-/// The default bound on one staging of large bytes: 64 MiB.
-// TRIAL[cw2-g3-bounds]: neither the design nor today's engine gives a bound on large bytes in a body's hands (the design's 8 MiB is where a body moves to the file tier, not a limit), and the Store has none; built: 64 MiB for one staging, as the working memory it takes; an act's sum has none unless a Setting sets one.
-pub const LARGE_BYTES_ONE_DEFAULT: i64 = 64 * 1024 * 1024;
-
-/// The two bounds on large bytes in a body's hands: the smaller is the stricter. One staging is held in this
-/// machine's working memory while it is sealed to the disk, so its bound refuses work by default and names that. What
-/// one act stages in all waits on the disk, part by part: its key's default is the absent value, no bound, and a
-/// Setting may set one (disk space is the only limit until then).
+/// The two bounds on large bytes in a body's hands: the smaller is the stricter. Both start absent (no bound by
+/// default; a Setting may set one at the vault or on a machine).
 pub(crate) fn large_bytes_keys() -> [KeyDecl; 2] {
-    use core_decls::setting::{AbsentEnd, Carrier, ValueType, WorkBound};
-    let carrier = Carrier::ProofOrFact { what: "one staging of large bytes is held in this machine's working memory while it is sealed to the disk; the bound is what one staging may hold there".into() };
+    use core_decls::setting::{AbsentEnd, ValueType};
     let at = [PlaceKind::Vault, PlaceKind::Machine];
-    let one = KeyDecl::new(keys::LARGE_BYTES_ONE_MAX, Value::Int(LARGE_BYTES_ONE_DEFAULT), Value::Int(1), CompareRule::SmallerIsStricter).at(&at).refuses_work(WorkBound::Cap, Some(carrier));
-    let act = KeyDecl::new(keys::LARGE_BYTES_ACT_MAX, Value::Absent, Value::Int(1), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int).at(&at);
+    let one = KeyDecl::new(keys::LARGE_BYTES_ONE_MAX, Value::Absent, Value::Int(1), CompareRule::SmallerIsStricter)
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+        .at(&at);
+    let act = KeyDecl::new(keys::LARGE_BYTES_ACT_MAX, Value::Absent, Value::Int(1), CompareRule::SmallerIsStricter)
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+        .at(&at);
     [one, act]
+}
+
+/// Vault-level switch for holding claims written by `WriterClass::Outside` as Proposed: off by default,
+/// `TrueIsStricter`, strictest `true`.
+fn hold_outside_claims_key() -> KeyDecl {
+    KeyDecl::new(keys::HOLD_OUTSIDE_CLAIMS, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter)
+        .at(&[PlaceKind::Vault])
 }
 
 /// The rules the core's notions supply for keys they own (Setting's seam 2), handed to the table of keys beside the
@@ -430,7 +436,8 @@ fn memory_part() -> NotionPart {
     let mut p = empty("memory");
     // Memory's two builders: the rows' kinds and the index's kinds are two lists.
     p.part.kinds = core_memory::kinds(); // the index kinds are in it since Memory's second pass
-    p.part.keys = owner_open::keys_for("memory");
+    p.part.keys = vec![hold_outside_claims_key()];
+    p.part.keys.extend(owner_open::keys_for("memory"));
     p.part.jobs = vec![deadline_job(jobs::ERASE_SWEEP)];
     p.part.effects = vec![effect(effects::MEMORY)];
     // Need G50: the keeper port; the one pack that fills it writes the four kinds of a conversation.

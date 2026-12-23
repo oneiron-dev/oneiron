@@ -82,7 +82,7 @@ pub use sudo::{
 };
 
 use core_base::register::{Invariant, Name};
-use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_rows::store::{KindDecl, OverLive, Shape};
 
 /// The words a refusal of Check-in can end in. A missing power ends in Grant's own word.
@@ -312,7 +312,7 @@ pub mod keys {
     /// The threshold of the model's calibrated chance of "go", in thousandths.
     pub const SURE_AT_PERMILLE: Name = Name::new("checkin.sure_at_permille");
     /// The wait of a rung on which everyone is an agent, in milliseconds. "No wait is ruled for an
-    /// agent rung" (ARCH-0082 R2): the default is the person rung's.
+    /// agent rung" (ARCH-0082 R2): absent by default (no wait runs out on an agent rung).
     pub const AGENT_RUNG_WAIT_MS: Name = Name::new("checkin.agent_rung_wait_ms");
     /// How many distinct live holders make a quorum (the act table's Q); 0 or 1: no quorum wanted.
     pub const QUORUM_HOLDERS: Name = Name::new("checkin.quorum_holders");
@@ -356,6 +356,17 @@ pub fn quorum_of(value: &Value) -> Option<u32> {
     (n >= 2).then(|| u32::try_from(n).unwrap_or(u32::MAX))
 }
 
+/// The wait of an agent-only rung from `checkin.agent_rung_wait_ms`: `None` when absent (no wait
+/// runs out, so silence never skips the agent before it can answer), else the configured wait in
+/// milliseconds (an unreadable or negative value fails closed to `u64::MAX`, never climbing).
+pub fn agent_rung_wait_of(value: &Value) -> Option<u64> {
+    match value {
+        Value::Absent => None,
+        Value::Int(n) => Some(u64::try_from(*n).unwrap_or(u64::MAX)),
+        _ => Some(u64::MAX),
+    }
+}
+
 /// The declarations of Check-in's Setting keys. A longer wait and a higher threshold are stricter;
 /// an unreadable row reads as the strictest value, which never climbs, never lets a window pass on
 /// silence, and is never sure.
@@ -375,7 +386,15 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         .risky(),
         // TRIAL[checkin-10]: the page gives every class a threshold "stricter for one-way acts" and no number; built as one key, default 950.
         KeyDecl::new(keys::SURE_AT_PERMILLE, Value::Int(950), Value::Int(1001), CompareRule::LargerIsStricter).at(&at).risky(),
-        KeyDecl::new(keys::AGENT_RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at).risky(),
+        KeyDecl::new(
+            keys::AGENT_RUNG_WAIT_MS,
+            Value::Absent,
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int)
+        .at(&at)
+        .risky(),
         // TRIAL[checkin-12]: the act table marks Q "yes" or "optional" and gives no number and no rule for when a quorum is wanted; built: a key whose default 0 wants none, and whose unreadable value is never met (it holds).
         KeyDecl::new(keys::QUORUM_HOLDERS, Value::Int(0), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at).risky(),
         // Card T23-FIRST-KEY: the shorter mode is the stricter, and 0 asks a fresh login for every risky change. Risky:

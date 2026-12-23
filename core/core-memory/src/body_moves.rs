@@ -160,6 +160,7 @@ pub fn put_entity_with_claims_over(
         shown,
         &|_, _| true,
         &admits_none,
+        false,
         kind,
         cx,
         new,
@@ -196,6 +197,7 @@ pub fn put_entity_with_claims_admitted(
         shown,
         could_see,
         admits,
+        false,
         kind,
         cx,
         new,
@@ -215,6 +217,7 @@ pub(crate) fn entity_with_claims(
     shown: IsShown<'_>,
     could_see: &dyn Fn(Option<&Name>, &Place) -> bool,
     admits: AdmitsImport<'_>,
+    hold_outside: bool,
     kind: &KindDecl,
     cx: &WriteContext,
     new: NewEntity,
@@ -236,8 +239,16 @@ pub(crate) fn entity_with_claims(
         )?;
         let (reading, plain) =
             claim_sources(view, accounts, &claim_kind.name, &claim.written_from)?;
-        let (claim_id, _, claim_batch) =
-            claim_batch_for_new_subject(&reading, &mut ix, claim_kind, cx, claim, admits, &plain)?;
+        let (claim_id, _, claim_batch) = claim_batch_for_new_subject(
+            &reading,
+            &mut ix,
+            claim_kind,
+            cx,
+            claim,
+            admits,
+            hold_outside,
+            &plain,
+        )?;
         if stated.contains(&claim_id) {
             return Err(Refusal::new(
                 words::ROW_EXISTS,
@@ -355,6 +366,7 @@ pub fn state_claim_from_shown(
         shown,
         &|_, _| true,
         &admits_none,
+        false,
         kind,
         cx,
         new,
@@ -383,6 +395,7 @@ pub fn state_claim_from_shown_admitted(
         shown,
         &|_, _| true,
         admits,
+        false,
         kind,
         cx,
         new,
@@ -405,12 +418,31 @@ pub fn state_claim_from_shown_for(
     cx: &WriteContext,
     new: NewClaim,
 ) -> Result<(ClaimId, Batch), Refusal> {
+    state_claim_from_shown_for_holding_outside(
+        view, side, shown, could_see, admits, false, kind, cx, new,
+    )
+}
+
+/// [`state_claim_from_shown_for`] with [`crate::KEY_HOLD_OUTSIDE_CLAIMS`] (`hold_outside`).
+#[allow(clippy::too_many_arguments)]
+pub fn state_claim_from_shown_for_holding_outside(
+    view: &dyn View,
+    side: SideRows<'_>,
+    shown: IsShown<'_>,
+    could_see: &dyn Fn(Option<&Name>, &Place) -> bool,
+    admits: AdmitsImport<'_>,
+    hold_outside: bool,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    new: NewClaim,
+) -> Result<(ClaimId, Batch), Refusal> {
     claim_from_shown(
         view,
         Some(side),
         shown,
         could_see,
         admits,
+        hold_outside,
         kind,
         cx,
         new,
@@ -418,7 +450,6 @@ pub fn state_claim_from_shown_for(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Need CHAN-R3: [`state_claim_from_shown`] about the RECORD at `record` (a reaction is a claim about a turn). The
 /// claim is stated under [`core_rows::memory::record_subject`] of the record, with the record named among its
 /// sources, so only a reader of the record reads the claim and an erase of the record takes it. One answer,
@@ -432,6 +463,25 @@ pub fn state_claim_about_record(
     shown: IsShown<'_>,
     could_see: &dyn Fn(Option<&Name>, &Place) -> bool,
     admits: AdmitsImport<'_>,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    record: &RowKey,
+    new: NewClaim,
+) -> Result<(ClaimId, Batch), Refusal> {
+    state_claim_about_record_holding_outside(
+        view, side, shown, could_see, admits, false, kind, cx, record, new,
+    )
+}
+
+/// [`state_claim_about_record`] with [`crate::KEY_HOLD_OUTSIDE_CLAIMS`] (`hold_outside`).
+#[allow(clippy::too_many_arguments)]
+pub fn state_claim_about_record_holding_outside(
+    view: &dyn View,
+    side: SideRows<'_>,
+    shown: IsShown<'_>,
+    could_see: &dyn Fn(Option<&Name>, &Place) -> bool,
+    admits: AdmitsImport<'_>,
+    hold_outside: bool,
     kind: &KindDecl,
     cx: &WriteContext,
     record: &RowKey,
@@ -460,6 +510,7 @@ pub fn state_claim_about_record(
         shown,
         could_see,
         admits,
+        hold_outside,
         kind,
         cx,
         new,
@@ -474,6 +525,7 @@ fn claim_from_shown(
     shown: IsShown<'_>,
     could_see: &dyn Fn(Option<&Name>, &Place) -> bool,
     admits: AdmitsImport<'_>,
+    hold_outside: bool,
     kind: &KindDecl,
     cx: &WriteContext,
     new: NewClaim,
@@ -495,7 +547,16 @@ fn claim_from_shown(
         &key,
     )?;
     let (reading, plain) = claim_sources(view, accounts, &kind.name, &new.written_from)?;
-    crate::moves::state_claim_admitted(&reading, kind, cx, new, admits, &plain, about_entity)
+    crate::moves::state_claim_admitted(
+        &reading,
+        kind,
+        cx,
+        new,
+        admits,
+        hold_outside,
+        &plain,
+        about_entity,
+    )
 }
 
 /// The ONE answer for a claim a body's move may not change: none stands at the key, the key is no claim's, or the
@@ -559,6 +620,19 @@ pub fn supersede_claim_shown(
     old: &RowKey,
     new: NewClaim,
 ) -> Result<(ClaimId, Batch), Refusal> {
+    supersede_claim_shown_holding_outside(view, shown, kind, cx, old, new, false)
+}
+
+/// [`supersede_claim_shown`] with [`crate::KEY_HOLD_OUTSIDE_CLAIMS`] (`hold_outside`).
+pub fn supersede_claim_shown_holding_outside(
+    view: &dyn View,
+    shown: IsShown<'_>,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    old: &RowKey,
+    new: NewClaim,
+    hold_outside: bool,
+) -> Result<(ClaimId, Batch), Refusal> {
     let of_kind = view.get(old).is_some_and(|row| row.kind == kind.name);
     let (subject, id) = claim_of_key(old)
         .filter(|(subject, _)| of_kind && shown(old) && *subject == new.subject)
@@ -574,7 +648,7 @@ pub fn supersede_claim_shown(
         &|_, _| true,
         &claim_key(subject, claim_id(subject, &new.predicate, &new.origin)),
     )?;
-    crate::moves::supersede_claim(view, kind, cx, id, new)
+    crate::moves::supersede_claim_holding_outside(view, kind, cx, id, new, hold_outside)
 }
 
 /// How the readers stand to the rows that the row at `row` names as its sources (`Lineage::written_from`, the keys

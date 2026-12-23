@@ -10,7 +10,7 @@ use core_pack_api::decls::grant::Holder;
 use core_people::PersonId;
 use proofs_host::{Build, Vault, done, refused};
 
-const SIX_MONTHS: u64 = core_pack_api::decls::grant::AGENT_ACCESS_PAUSES_AFTER_UNUSED_DEFAULT_MS as u64;
+const SIX_MONTHS: u64 = 183 * core_pack_api::decls::schedule::DAY_MS;
 
 /// The Standing Grant of `person`, by id, as the Owner reads it.
 fn grant_of(vault: &mut Vault, person: PersonId) -> core_grant::GrantId {

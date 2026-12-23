@@ -61,8 +61,7 @@ use core_memory::index;
 use core_base::register::{Name, Refusal};
 use core_replica::{BytesBound, BytesHere, Gathered, Gathering, MemoryPort, Outcome, Port, Step, Taken, Then, Unit};
 use core_rows::store::{Batch, BlobHash, Draft, Expected, Marker, Op, View, Want};
-use crate::tables::{LARGE_BYTES_ONE_DEFAULT, keys};
-use crate::tick::number_in_force;
+use crate::tables::keys;
 use core_vault::SignedAct;
 use core_vault::log::{self, TABLE_ACT};
 use handed::HandedValues;
@@ -696,7 +695,10 @@ fn judge_staging(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: 
     // only when a Setting bounds an act's sum, so a row an act bound here lands on every machine of the vault.
     let (one_key, act_key) = (keys::LARGE_BYTES_ONE_MAX, keys::LARGE_BYTES_ACT_MAX);
     let (one_max, act_max) = match names {
-        true => (number_in_force(gate, &one_key, LARGE_BYTES_ONE_DEFAULT)?, crate::tick::bound_in_force(gate, &act_key)?.unwrap_or(u64::MAX)),
+        true => (
+            crate::tick::bound_in_force(gate, &one_key)?.unwrap_or(u64::MAX),
+            crate::tick::bound_in_force(gate, &act_key)?.unwrap_or(u64::MAX),
+        ),
         false => (0, 0),
     };
     let (one, act) = (BytesBound { max_bytes: one_max, setting: &one_key }, BytesBound { max_bytes: act_max, setting: &act_key });

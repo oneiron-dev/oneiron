@@ -11,7 +11,7 @@ use crate::Gate;
 use core_machine::MachineId;
 use core_pack::TABLE_CATALOGUE;
 use core_replica::behind::{StoredBehind, peer_copy};
-use crate::tables::{LARGE_BYTES_ONE_DEFAULT, keys};
+use crate::tables::keys;
 use core_base::register::{Name, Refusal};
 use core_replica::{BytesBound, CarriedUse, Piece, Unit};
 use core_rows::store::RowKey;
@@ -206,7 +206,7 @@ pub(super) fn piece_for(gate: &Gate, peer: MachineId, ask: &[u8], times: Times) 
 
 /// The bound of a piece and of the bytes of one use: the Setting for the bytes of one staging.
 pub(super) fn bound_of_one<'a>(gate: &Gate, setting: &'a Name) -> Result<BytesBound<'a>, Refusal> {
-    Ok(BytesBound { max_bytes: crate::tick::number_in_force(gate, setting, LARGE_BYTES_ONE_DEFAULT)?, setting })
+    Ok(BytesBound { max_bytes: crate::tick::bound_in_force(gate, setting)?.unwrap_or(u64::MAX), setting })
 }
 
 /// Scope's two roster tables (a room's, a private thread's). A roster is made on every machine from counted acts,

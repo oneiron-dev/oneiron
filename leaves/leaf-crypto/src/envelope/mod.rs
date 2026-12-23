@@ -8,7 +8,7 @@ mod parts;
 mod seal;
 
 use self::list::Extra;
-pub use self::list::{CapsuleClass, CapsuleList, CapsulePart, KEY_RECORD_REFERENCE_LEN, MAX_PARTS};
+pub use self::list::{CapsuleClass, CapsuleList, CapsulePart, KEY_RECORD_REFERENCE_LEN};
 pub use self::parts::{PartKey, PartRecipient};
 
 pub use self::seal::{

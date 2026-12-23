@@ -241,8 +241,11 @@ pub use pairing::{
 pub use removal::{ProvedFullCopies, grants_ended_by_removal, job_end_drafts, removal_leaves_a_full_copy, removal_plan};
 pub use signature::{check_statement, sign_statement};
 pub use settings::{
-    HomeCandidate, KEY_HOME_PICK, KEY_REMOVE_LAST_FULL_COPY, KEY_RESIDENCE, RESIDENCE_LEVELS, ResidenceLevel,
-    ResidenceLevelRow, home_candidate, home_keeps_everything, residence_draft, residence_from_setting, residence_within_grant,
+    CARD_TOOL_WAIT_DEFAULT_MS, HomeCandidate, KEY_CARD_TOOL_WAIT_MS, KEY_DOOR_STOP_WAIT_MS,
+    KEY_HOME_PICK, KEY_REMOVE_LAST_FULL_COPY, KEY_RESIDENCE, KEY_START_SHOWN_CHARS,
+    RESIDENCE_LEVELS, ResidenceLevel, ResidenceLevelRow, START_SHOWN_DEFAULT_CHARS,
+    home_candidate, home_keeps_everything, residence_draft, residence_from_setting,
+    residence_within_grant,
 };
 
 use core_base::fingerprint::{Id, Purpose};

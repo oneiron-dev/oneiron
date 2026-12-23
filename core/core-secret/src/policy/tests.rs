@@ -953,3 +953,33 @@ fn the_rule_judged_by_verdict_lets_a_vault_enter_format_2_and_holds_the_next_act
     assert_eq!((line_met(hash), line_met(classical)), (2, 1), "the line is the verdict's own, never a format a caller names");
     assert_eq!(check_at_line(&[], Some(&restated), Owner.signed_in(line_met(hash))), Ok(()));
 }
+
+/// Without an artificial MAX_PARTS=8 cap, a policy with more than 8 algorithms in a written/span
+/// list reads cleanly against a catalogue holding those algorithms.
+#[test]
+fn a_policy_list_with_nine_algorithms_reads_cleanly() {
+    let mut catalogue = rule::catalogue_facts();
+    let nine_ids: Vec<AlgorithmId> = (0..9u16).map(|i| AlgorithmId(0x9100 + i)).collect();
+    for id in &nine_ids {
+        catalogue.push(AlgorithmFacts {
+            id: *id,
+            name: "nine-test-alg",
+            kind: leaf_crypto::PartKind::PostQuantum,
+            family: leaf_crypto::Family::ModuleLattice,
+            sizes: leaf_crypto::PartSizes {
+                public_key: 32,
+                secret_key: 32,
+                encapsulation: 32,
+                shared_secret: 32,
+            },
+            combiner_key: leaf_crypto::CombinerKey::Whole,
+        });
+    }
+    let mut policy = Policy::default_of_the_build();
+    policy.classes[0].written = nine_ids.clone();
+    policy.classes[0].read = vec![Span { list: nine_ids.clone(), from: 1, to: 1 }];
+    let encoded = policy.to_value();
+    let decoded = Policy::read(&encoded, &catalogue).expect("9-algorithm policy reads");
+    assert_eq!(decoded.classes[0].written, nine_ids);
+    assert_eq!(decoded.classes[0].read[0].list, nine_ids);
+}

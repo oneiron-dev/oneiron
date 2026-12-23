@@ -264,7 +264,7 @@ impl Span {
     fn check<'v>(value: &'v Value, catalogue: &[AlgorithmFacts]) -> Result<(&'v [Value], u64, u64), Unreadable> {
         let map = entries(value, &[LIST, FROM, TO], "a span")?;
         let stored = list(map, LIST)?;
-        checked_algorithms(stored, leaf_crypto::MAX_PARTS, "a span's list", catalogue)?;
+        checked_algorithms(stored, usize::MAX, "a span's list", catalogue)?;
         let (from, to) = (whole(map, FROM, 1)?, whole(map, TO, 1)?);
         if from > to { Err(shape("a span's epochs rise")) } else { Ok((stored, from, to)) }
     }
@@ -310,7 +310,7 @@ impl ClassPolicy {
             Unreadable::GrammarVersion(version) => shape(format!("a class's rule states grammar {version} inside a policy of grammar {}", rule::GRAMMAR_V1)),
             other => other,
         })?;
-        checked_algorithms(list(map, WRITTEN)?, leaf_crypto::MAX_PARTS, "a written list", catalogue)?;
+        checked_algorithms(list(map, WRITTEN)?, usize::MAX, "a written list", catalogue)?;
         checked_spans(list(map, READ)?, catalogue, last_epoch)?;
         checked_spans(list(map, LEAVING)?, catalogue, last_epoch)?;
         Ok(())

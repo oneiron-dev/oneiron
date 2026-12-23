@@ -134,16 +134,16 @@ pub fn ladder(
     chain: &ParentChain,
     rung_wait_ms: u64,
 ) -> Ladder {
-    ladder_with_waits(to, values, act, never, rows, defaults, chain, RungWaits { person_ms: rung_wait_ms, agent_ms: rung_wait_ms })
+    ladder_with_waits(to, values, act, never, rows, defaults, chain, RungWaits { person_ms: rung_wait_ms, agent_ms: Some(rung_wait_ms) })
 }
 
 /// The waits of the rungs, from the Settings in force: a person rung's (`checkin.rung_wait_ms`) and
-/// an agent rung's (`checkin.agent_rung_wait_ms`). A rung on which everyone is an agent is an agent
-/// rung; a rung with a human on it is a person rung.
+/// an agent rung's (`checkin.agent_rung_wait_ms`; `None` when absent: no wait runs out). A rung on
+/// which everyone is an agent is an agent rung; a rung with a human on it is a person rung.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RungWaits {
     pub person_ms: u64,
-    pub agent_ms: u64,
+    pub agent_ms: Option<u64>,
 }
 
 /// [`ladder`] with an agent rung's wait apart from a person rung's (checkin-17).
@@ -228,10 +228,10 @@ pub fn ladder_with_waits(
             continue;
         }
         seen.extend(people.iter().copied());
-        // TRIAL[checkin-17]: "No wait is ruled for an agent rung" (R2); an agent rung waits `checkin.agent_rung_wait_ms`, whose default is the person rung's 24 hours.
+        // ARCH-0082 R2: "No wait is ruled for an agent rung": `checkin.agent_rung_wait_ms` defaults to absent (`None`, no wait runs out).
         let agents_only = people.iter().all(|p| values.candidates.get(p).is_some_and(|c| c.actor.kind == PersonKind::Agent));
-        let wait = if agents_only { waits.agent_ms } else { waits.person_ms };
-        out.rungs.push(Rung { kind, people, waits_ms: Some(wait) });
+        let waits_ms = if agents_only { waits.agent_ms } else { Some(waits.person_ms) };
+        out.rungs.push(Rung { kind, people, waits_ms });
     }
     out
 }

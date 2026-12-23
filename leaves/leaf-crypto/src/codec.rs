@@ -18,6 +18,10 @@ impl<'a> Reader<'a> {
         self.pos
     }
 
+    pub(crate) fn slice_from(&self, start: usize) -> &'a [u8] {
+        &self.bytes[start..self.pos]
+    }
+
     pub(crate) fn take(&mut self, len: usize, field: &'static str) -> Result<&'a [u8]> {
         let end = self
             .pos

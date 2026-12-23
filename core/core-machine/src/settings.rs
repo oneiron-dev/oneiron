@@ -11,7 +11,7 @@ use core_people::{ActDraft, PeoplePart};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_scope::ParentChain;
-use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
+use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Sync, Value, ValueType};
 use core_setting::{ACT_SET, KeyTable, SettingActPayload, SettingPart, SettingPlace, SlotId, SlotRead, SlotWrite};
 use core_vault::ActId;
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,20 @@ pub const KEY_HOME_PICK: Name = Name::new("machine.home_pick");
 /// Whether a machine may be removed while no other machine that is in keeps everything. Off by
 /// default; the guard is [`crate::removal::removal_leaves_a_full_copy`].
 pub const KEY_REMOVE_LAST_FULL_COPY: Name = Name::new("machine.remove_last_full_copy");
+/// How long the stop of a supplied door waits for an in-flight connection or challenge before
+/// forcing stop, in milliseconds. Absent (the default): no timeout (the drain waits for live lines
+/// and proved calls).
+pub const KEY_DOOR_STOP_WAIT_MS: Name = Name::new("machine.door_stop_wait_ms");
+/// How long one query to the GPU card tool (`nvidia-smi`) may wait for a first answer, in
+/// milliseconds. Knob starting at 4,000 ms; 0 means no deadline.
+pub const KEY_CARD_TOOL_WAIT_MS: Name = Name::new("machine.card_tool_wait_ms");
+/// Default wait for [`KEY_CARD_TOOL_WAIT_MS`]: 4 seconds.
+pub const CARD_TOOL_WAIT_DEFAULT_MS: i64 = 4_000;
+/// How many characters of a start the door/hook shows inline before its map names the reads for
+/// the rest. Knob starting at 2,000 characters; 0 means show the whole start.
+pub const KEY_START_SHOWN_CHARS: Name = Name::new("machine.start_shown_chars");
+/// Default inline preview length for [`KEY_START_SHOWN_CHARS`]: 2,000 characters.
+pub const START_SHOWN_DEFAULT_CHARS: i64 = 2_000;
 
 /// The six residence levels (CROSS-ARCH-0024 `#my-network`, item 02: "Thin, shallow (the default),
 /// follow worlds, recent N months, predicted, full copy"), in the page's order.
@@ -174,6 +188,26 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         KeyDecl::new(KEY_REMOVE_LAST_FULL_COPY, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable)
             .at(&[PlaceKind::Vault])
             .risky(),
+        // Door stop wait: absent (no deadline cutting live work) by default; any explicit ms cap is stricter.
+        KeyDecl::new(KEY_DOOR_STOP_WAIT_MS, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter)
+            .absent(AbsentEnd::Loosest, ValueType::Int)
+            .at(&[PlaceKind::Machine]),
+        // First-answer wait for the GPU card tool: knob starting at 4,000 ms (unordered so the machine row may raise or lower it, or set 0 for no deadline).
+        KeyDecl::new(
+            KEY_CARD_TOOL_WAIT_MS,
+            Value::Int(CARD_TOOL_WAIT_DEFAULT_MS),
+            Value::Int(CARD_TOOL_WAIT_DEFAULT_MS),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Machine]),
+        // Inline preview length of a start: knob starting at 2,000 chars (unordered so the machine row may raise or lower it, or set 0 for the whole start).
+        KeyDecl::new(
+            KEY_START_SHOWN_CHARS,
+            Value::Int(START_SHOWN_DEFAULT_CHARS),
+            Value::Int(START_SHOWN_DEFAULT_CHARS),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Machine]),
     ]
 }
 

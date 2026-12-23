@@ -9,7 +9,7 @@ macro_rules! slot_stage_blob {
             return Err(refusal);
         }
         self.no_carried_answer_held()?;
-        use crate::tables::{LARGE_BYTES_ONE_DEFAULT, keys};
+        use crate::tables::keys;
         let mut gate = self.gate.try_borrow_mut().map_err(|_| {
             Refusal::new(
                 super::words::NESTED_TOO_DEEP,
@@ -17,16 +17,12 @@ macro_rules! slot_stage_blob {
             )
         })?;
         let (one, act) = (
-            crate::tick::number_in_force(
-                &gate,
-                &keys::LARGE_BYTES_ONE_MAX,
-                LARGE_BYTES_ONE_DEFAULT,
-            )?,
+            crate::tick::bound_in_force(&gate, &keys::LARGE_BYTES_ONE_MAX)?,
             crate::tick::bound_in_force(&gate, &keys::LARGE_BYTES_ACT_MAX)?,
         );
         // Both bounds are judged on the length alone, before a byte is hashed or copied.
         let size = bytes.len() as u64;
-        if size > one {
+        if let Some(one) = one.filter(|one| size > *one) {
             return Err(Refusal::new(
                 super::words::LARGE_BYTES_OVER_BOUND,
                 format!(

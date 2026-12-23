@@ -97,6 +97,13 @@ fn an_enrolment_proposed_from_an_entry_into_the_query_that_has_ended_since_is_no
     use pack_crm::kinds::MEMBER;
     use pack_saved_query::forms::{EvaluateAnswer, Matcher, PutAnswer, PutArgs, SweepArgs};
     let mut crm = Crm::opened();
+    // Configure outside claim hold explicitly (starts off by default) so the job's enrolment lands proposed.
+    let hold = crm.vault.set(
+        None,
+        core_pack_api::base::register::Name::new("memory.hold_outside_claims"),
+        core_pack_api::decls::setting::Value::Bool(true),
+    );
+    crm.vault.done_or_confirmed(hold, &core_pack_api::base::register::Name::new("setting.set"));
     let query: PutAnswer = crm.owner(pack_saved_query::verbs::PUT, &PutArgs { query: None, seen_version: 0, label: "gold tier".into(), entity_kind: core_memory::contact::KIND_CONTACT, filter: r#"{"op":"claim","predicate":"tier","cmp":"eq","value":"gold"}"#.into(), matcher: Matcher::Hard { expression: r#"{"op":"field","name":"city","cmp":"exists"}"#.into() } });
     let (campaign, _) = crm.campaign(Some(query.query), 3_600, true);
     crm.launch(campaign);

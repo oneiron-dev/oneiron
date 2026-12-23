@@ -344,7 +344,26 @@ pub const READ_AGAIN: &str = "; read it again: ";
 /// when the head with each part's call does not fit, each part's line is shortened to its number, length and name
 /// (no part goes unnamed) and the head's first line names the ONE call that prints the whole map, each part with
 /// its call: the kit's own tool [`MAP_TOOL`], which reads the map the start left in the key folder ([`START_MAP`]).
-pub const START_SHOWN: usize = 2_000;
+/// Setting key that controls how many characters of a start are shown inline (0 or Absent = whole start).
+pub const START_SHOWN_KEY: &str = "machine.start_shown_chars";
+pub const START_SHOWN: usize = core_machine::START_SHOWN_DEFAULT_CHARS as usize;
+
+/// Decodes a `setting.read` answer for `machine.start_shown_chars`: `None` means no inline cap
+/// (show the whole start), `Some(n)` is the character bound, and a missing/unreadable answer keeps
+/// the default [`START_SHOWN`].
+pub fn start_shown_from_setting(setting: Option<&Value>) -> Option<usize> {
+    let Some(value) = setting.and_then(|s| s.get("value")) else {
+        return Some(START_SHOWN);
+    };
+    if value.as_str() == Some("Absent") {
+        return None;
+    }
+    match value.get("Int").and_then(Value::as_i64) {
+        Some(n) if n <= 0 => None,
+        Some(n) => usize::try_from(n).ok().or(Some(START_SHOWN)),
+        None => Some(START_SHOWN),
+    }
+}
 /// Where a long start's head ends at the latest when it can (row m3-start-cut-by-a-harness-still-whole): its first
 /// 1,000 characters name its length and its parts; a part's call printed on every line (row
 /// m3-cut-start-every-part-has-a-read) does not move it past them: the lines are shortened and the map named instead.
@@ -462,13 +481,24 @@ fn cut_name(what: &str, most: usize) -> String {
 /// shows; before a longer one, so the map stays inside it whatever that line's length.
 /// A shortened head's first line names `map_call`, printed as it is run, after [`READ_AGAIN`] (row
 /// m3-short-start-map-read-at-the-door: the read of the map note at the vault's door, else the kit's [`MAP_TOOL`]).
+#[cfg(test)]
 fn with_map(
     out: Vec<String>,
     parts: &[Part],
     partial: bool,
     map_call: &str,
 ) -> (Vec<String>, Vec<String>) {
-    let (shown, map, _) = with_map_layout(out, parts, partial, map_call, false);
+    with_map_within(out, parts, partial, map_call, Some(START_SHOWN))
+}
+
+fn with_map_within(
+    out: Vec<String>,
+    parts: &[Part],
+    partial: bool,
+    map_call: &str,
+    shown_limit: Option<usize>,
+) -> (Vec<String>, Vec<String>) {
+    let (shown, map, _) = with_map_layout_within(out, parts, partial, map_call, false, shown_limit);
     (shown, map)
 }
 
@@ -485,12 +515,13 @@ struct Laid {
 
 // A long sessionless Board charter needs a separate recovery map even when
 // its only other part is the plan and both calls would fit in the head.
-fn with_map_layout(
+fn with_map_layout_within(
     out: Vec<String>,
     parts: &[Part],
     partial: bool,
     map_call: &str,
     separate: bool,
+    shown_limit: Option<usize>,
 ) -> (Vec<String>, Vec<String>, view::Opening) {
     // Lines are found as they were made; every length is of the lines as they are shown.
     let mut names = view::Opening::default();
@@ -503,7 +534,8 @@ fn with_map_layout(
     let mut used = vec![false; parts.len()];
     let mut other = 0;
     let mut i = 0;
-    let head_first = partial && out[0].chars().count() + 1 > START_SHOWN / 2;
+    let head_first =
+        shown_limit.is_some_and(|limit| partial && out[0].chars().count() + 1 > limit / 2);
     let at = usize::from(partial && !head_first);
     if partial {
         let what = "what the vault could not read (the next start says it again)";
@@ -626,10 +658,13 @@ fn with_map_layout(
             .iter()
             .map(|&cap| settle(Some(cap)))
             .find(|s| before + s.0 <= START_HEAD_WITHIN);
-        if fitted.is_none() && before + head_len > START_SHOWN {
+        if fitted.is_none()
+            && let Some(limit) = shown_limit
+            && before + head_len > limit
+        {
             for cap in CAPS {
                 let s = settle(Some(cap));
-                let fits = before + s.0 <= START_SHOWN;
+                let fits = before + s.0 <= limit;
                 fitted = Some(s);
                 if fits {
                     break;
@@ -5739,11 +5774,20 @@ impl Hook {
         let shown = out.iter().map(String::as_str);
         let read_by = parts.iter().flat_map(|p| [&*p.name, &*p.call]);
         self.read_names(shown.chain(read_by));
+        let start_shown = start_shown_from_setting(
+            answered
+                .get(START_SHOWN_KEY)
+                .and_then(|res| res.as_ref().ok())
+                .and_then(|v| v.get("output")),
+        );
         let partial = !unread.is_empty();
         let quick = format!("{MAP_TOOL} {{}}");
-        let (mut shown_lines, mut map) = with_map(out.clone(), &parts, partial, &quick);
+        let (mut shown_lines, mut map) =
+            with_map_within(out.clone(), &parts, partial, &quick, start_shown);
         if !map.is_empty() && self.place.is_some() {
-            match self.keep_map(&whom, |call| with_map(out.clone(), &parts, partial, call)) {
+            match self.keep_map(&whom, |call| {
+                with_map_within(out.clone(), &parts, partial, call, start_shown)
+            }) {
                 Ok((shown, kept)) => (shown_lines, map) = (shown, kept),
                 Err(e) => eprintln!(
                     "oneiron hook: the whole map of this start is not kept in the vault, the head names the key folder's copy: {e}"
@@ -7271,5 +7315,26 @@ mod tests {
             let keeper = format!("{KEPT_BY}999999999/1 {of}\n");
             assert_eq!(kept_by_live_on(&keeper, &seen_from), !told, "{of}");
         }
+    }
+
+    #[test]
+    fn start_shown_setting_decodes_default_custom_and_unbounded() {
+        assert_eq!(
+            START_SHOWN_KEY,
+            core_machine::KEY_START_SHOWN_CHARS.as_str()
+        );
+        assert_eq!(start_shown_from_setting(None), Some(START_SHOWN));
+        assert_eq!(
+            start_shown_from_setting(Some(&json!({"value": {"Int": 6_000}}))),
+            Some(6_000)
+        );
+        assert_eq!(
+            start_shown_from_setting(Some(&json!({"value": {"Int": 0}}))),
+            None
+        );
+        assert_eq!(
+            start_shown_from_setting(Some(&json!({"value": "Absent"}))),
+            None
+        );
     }
 }

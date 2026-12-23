@@ -24,6 +24,28 @@ from typing import Any
 
 
 PLACE_AXES = ("world", "facet", "relationship", "project")
+
+DEFAULT_SSH_CONNECT_TIMEOUT = 10
+DEFAULT_SSH_SERVER_ALIVE_INTERVAL: int | None = None
+DEFAULT_SSH_SERVER_ALIVE_COUNT_MAX: int | None = None
+
+
+def ssh_limit_options(
+    *,
+    connect_timeout: int | None = DEFAULT_SSH_CONNECT_TIMEOUT,
+    server_alive_interval: int | None = DEFAULT_SSH_SERVER_ALIVE_INTERVAL,
+    server_alive_count_max: int | None = DEFAULT_SSH_SERVER_ALIVE_COUNT_MAX,
+) -> list[str]:
+    opts: list[str] = []
+    for name, value in (
+        ("ConnectTimeout", connect_timeout),
+        ("ServerAliveInterval", server_alive_interval),
+        ("ServerAliveCountMax", server_alive_count_max),
+    ):
+        if value is None or value <= 0:
+            continue
+        opts.extend(["-o", f"{name}={value}"])
+    return opts
 HEX_ID_RE = re.compile(r"^[0-9a-f]{66}$")
 
 # Record keys whose first whitespace-separated token is a vault note or turn id.
@@ -97,7 +119,7 @@ def hook(event, said):
     host = SEAT.get("host")
     if host:
         far = "env " + " ".join(shlex.quote(f"{k}={v}") for k, v in SEAT["env"].items()) + " " + shlex.quote(SEAT["program"]) + " hook " + event
-        line, env, where = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, far], os.environ, f"the vault's host {host} through ssh"
+        line, env, where = ["ssh", "-o", "BatchMode=yes", *SEAT.get("ssh_options", ["-o", "ConnectTimeout=10"]), host, far], os.environ, f"the vault's host {host} through ssh"
     else:
         line, env, where = [SEAT["program"], "hook", event], hook_env, "the vault"
     try:
@@ -743,6 +765,9 @@ def render_kit(
     asks_script: str = "",
     work_place: dict[str, Any] | None = None,
     work_room: str | None = None,
+    ssh_connect_timeout: int | None = DEFAULT_SSH_CONNECT_TIMEOUT,
+    ssh_server_alive_interval: int | None = DEFAULT_SSH_SERVER_ALIVE_INTERVAL,
+    ssh_server_alive_count_max: int | None = DEFAULT_SSH_SERVER_ALIVE_COUNT_MAX,
 ) -> str:
     """Render an `attach.sh`-compatible kit text for the seat or owner.
 
@@ -876,7 +901,12 @@ def render_kit(
         ]
     company = company[:-2] + table_export + company[-2:]
 
-    ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", vault_host] if vault_host else []
+    ssh_opts = ssh_limit_options(
+        connect_timeout=ssh_connect_timeout,
+        server_alive_interval=ssh_server_alive_interval,
+        server_alive_count_max=ssh_server_alive_count_max,
+    )
+    ssh = ["ssh", "-o", "BatchMode=yes", *ssh_opts, vault_host] if vault_host else []
     on = (
         "for a harness on A"
         if not vault_host
@@ -886,7 +916,16 @@ def render_kit(
         )
     )
     seat_of = lambda own, hook_env: json.dumps(
-        {"program": program, "env": hook_env, "harness": own, **({"host": vault_host} if vault_host else {})}
+        {
+            "program": program,
+            "env": hook_env,
+            "harness": own,
+            **(
+                {"host": vault_host, **({"ssh_options": ssh_opts} if ssh_opts != ["-o", "ConnectTimeout=10"] else {})}
+                if vault_host
+                else {}
+            ),
+        }
     )
 
     if harness == "antigravity":

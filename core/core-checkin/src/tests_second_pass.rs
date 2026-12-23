@@ -67,6 +67,14 @@ fn the_quorum_and_an_agent_rungs_wait_are_settings() {
     }
     let quorum = decls.iter().find(|d| d.name == keys::QUORUM_HOLDERS).expect("declared");
     assert_eq!(quorum_of(&quorum.default), None, "by default no quorum is wanted");
+    let agent_wait = decls.iter().find(|d| d.name == keys::AGENT_RUNG_WAIT_MS).expect("declared");
+    assert_eq!(
+        (&agent_wait.default, agent_wait.absent),
+        (&Value::Absent, Some(core_decls::setting::AbsentEnd::Loosest)),
+        "agent rung wait starts absent"
+    );
+    assert_eq!(agent_rung_wait_of(&agent_wait.default), None);
+    assert_eq!(agent_rung_wait_of(&Value::Int(50)), Some(50));
 
     let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
     let candidate = |name: &str, kind: PersonKind, role: Name| (person(name), Candidate { actor: actor(name, kind, role), holds_power: true });
@@ -74,7 +82,28 @@ fn the_quorum_and_an_agent_rungs_wait_are_settings() {
         [candidate("bot", PersonKind::Agent, roles::OWNER), candidate("parent1", PersonKind::Human, roles::OWNER)].into_iter().collect();
     let mut values = owners_values(&["parent1"], &candidates);
     values.spawn_parent = Some(SpawnParent { agent: person("kid").0, parent: person("bot").0, work: WorkId(id("work")) });
-    let waits = RungWaits { person_ms: 1_000, agent_ms: 50 };
+    let no_agent_wait = RungWaits {
+        person_ms: 1_000,
+        agent_ms: agent_rung_wait_of(&agent_wait.default),
+    };
+    let free = ladder_with_waits(
+        AskTo::Ladder,
+        &values,
+        &a,
+        &BTreeSet::new(),
+        &ModeRows::default(),
+        &shipped_role_defaults(),
+        &chain_of("p1", None),
+        no_agent_wait,
+    );
+    assert_eq!(
+        free.rungs
+            .iter()
+            .map(|r| (r.kind, r.waits_ms))
+            .collect::<Vec<_>>(),
+        vec![(RungKind::Grantor, None), (RungKind::Owners, Some(1_000))]
+    );
+    let waits = RungWaits { person_ms: 1_000, agent_ms: Some(50) };
     let l = ladder_with_waits(AskTo::Ladder, &values, &a, &BTreeSet::new(), &ModeRows::default(), &shipped_role_defaults(), &chain_of("p1", None), waits);
     assert_eq!(l.rungs.iter().map(|r| (r.kind, r.waits_ms)).collect::<Vec<_>>(), vec![(RungKind::Grantor, Some(50)), (RungKind::Owners, Some(1_000))]);
     let same = ladder(AskTo::Ladder, &values, &a, &BTreeSet::new(), &ModeRows::default(), &shipped_role_defaults(), &chain_of("p1", None), 1_000);

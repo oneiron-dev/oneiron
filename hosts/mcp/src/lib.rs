@@ -334,9 +334,9 @@ pub enum DoorStart {
     Done,
 }
 
-/// How many characters of the start the door gives (the first ones; a longer start's head is in them): every harness
+/// Default inline preview length for the start the door gives (`machine.start_shown_chars`): every harness
 /// measured shows a start whole this far (HOOK-START-LENGTH.md of the lane: Claude Code's preview of a long one).
-pub const START_SHOWN: usize = 2000;
+pub const START_SHOWN: usize = host_node::hook::START_SHOWN;
 
 /// The first words of the line before the start the door gives.
 pub const DOOR_START: &str = "THE START AT THE DOOR";
@@ -1122,7 +1122,15 @@ impl Server {
                 ),
             };
         }
-        door_start_text(&start, twice)
+        let limit = if twice {
+            let setting = self
+                .read_at("setting.read", json!(host_node::hook::START_SHOWN_KEY))
+                .ok();
+            host_node::hook::start_shown_from_setting(setting.as_ref())
+        } else {
+            None
+        };
+        door_start_text_within(&start, twice, limit)
     }
 
     /// The `hook start` of `program` as this server's seat (its key folder, door, place; the room and the table as
@@ -1656,18 +1664,18 @@ fn ends_on_signal() {
 #[cfg(not(target_os = "linux"))]
 fn ends_on_signal() {}
 
-/// The start as the door gives it (`start`, what `hook start` printed): one line that says how many of its characters
-/// follow, of how many, then they: in the instructions (`twice`) the first [`START_SHOWN`], or all of a start no
-/// longer, and the Code Mode guide whole ([`cut_start`]); in a tool reply alone, all of it.
-pub fn door_start_text(start: &str, twice: bool) -> String {
+/// The start as the door gives it (`start`, what `hook start` printed), using `limit` from
+/// `machine.start_shown_chars` (`None`: show the whole start even in the instructions), keeping the
+/// Code Mode guide whole ([`cut_start`]).
+pub fn door_start_text_within(start: &str, twice: bool, limit: Option<usize>) -> String {
     let whole = start.chars().count();
     // THE NOTICE WHOLE (row hole-own-live-start-mark-is-not-closed): a start given in a tool reply alone is given whole
     // (a reply over the budget carries on what does not stand in its first part by reply_more, [`start_carried`]); the
-    // instructions, which nothing reads on, hold its first START_SHOWN characters, and the first reply after them the same
-    let (first, guide) = if twice {
-        cut_start(start)
-    } else {
-        (start, None)
+    // instructions, which nothing reads on, hold its first `limit` characters (or all when `limit` is `None`).
+    let cut = limit.filter(|_| twice);
+    let (first, guide) = match cut {
+        Some(max) => cut_start(start, max),
+        None => (start, None),
     };
     let mut shown = first.to_string();
     let mut then = "";
@@ -1678,13 +1686,12 @@ pub fn door_start_text(start: &str, twice: bool) -> String {
         shown += &guide;
         then = ", then the Code Mode guide whole";
     }
-    let said = if whole <= START_SHOWN || !twice {
-        format!("its {whole} characters, whole")
-    } else {
-        format!(
+    let said = match cut {
+        Some(max) if whole > max => format!(
             "its first {} of {whole} characters{then}, cut here by the door; the head in them names every part with its length and the ONE call that reads it: read each part past them by its call",
             first.chars().count()
-        )
+        ),
+        _ => format!("its {whole} characters, whole"),
     };
     let given = if twice {
         "once in the instructions and once in the first tool reply"
@@ -1696,11 +1703,18 @@ pub fn door_start_text(start: &str, twice: bool) -> String {
     )
 }
 
-/// THE GUIDE IS NEVER CUT (row code-mode-guide-fix-hold): the first [`START_SHOWN`] characters of a longer `start`, and
+/// The start as the door gives it (`start`, what `hook start` printed): one line that says how many of its characters
+/// follow, of how many, then they: in the instructions (`twice`) the first [`START_SHOWN`], or all of a start no
+/// longer, and the Code Mode guide whole ([`cut_start`]); in a tool reply alone, all of it.
+pub fn door_start_text(start: &str, twice: bool) -> String {
+    door_start_text_within(start, twice, Some(START_SHOWN))
+}
+
+/// THE GUIDE IS NEVER CUT (row code-mode-guide-fix-hold): the first `max` characters of a longer `start`, and
 /// the Code Mode guide to follow them when they do not hold it whole: behind a long charter, or behind the head of a
 /// start of many parts. A cut that falls inside the guide falls before it instead, so it stands there once.
-fn cut_start(start: &str) -> (&str, Option<String>) {
-    let cut = start.char_indices().nth(START_SHOWN);
+fn cut_start(start: &str, max: usize) -> (&str, Option<String>) {
+    let cut = start.char_indices().nth(max);
     let cut = cut.map_or(start.len(), |(at, _)| at);
     let guide = host_node::code_mode_guide::lines().join("\n") + "\n";
     match start.find(&guide) {
@@ -2329,6 +2343,10 @@ mod tests {
         let long: String = (0..400)
             .map(|i| format!("- note {i}: 設計の行 \"quoted\"\n"))
             .collect();
+        let raised = door_start_text_within(&long, true, Some(5_000));
+        assert!(raised.contains("first 5000 of"), "{raised}");
+        let unlimited = door_start_text_within(&long, true, None);
+        assert!(unlimited.contains("characters, whole"), "{unlimited}");
         let start = door_start_text(&long, true);
         for budget in [4000, 8000] {
             let replies = Replies::new(budget);

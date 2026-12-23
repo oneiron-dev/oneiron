@@ -1056,6 +1056,22 @@ fn edit_document(
     ))
 }
 
+fn hold_outside_claims(view: &dyn View, facts: &CoreFacts<'_>) -> bool {
+    let keys = &facts.tables.keys;
+    if keys.get(&core_memory::KEY_HOLD_OUTSIDE_CLAIMS).is_none() {
+        return false;
+    }
+    match core_setting::value_in_force(
+        view,
+        keys,
+        &core_memory::KEY_HOLD_OUTSIDE_CLAIMS,
+        &core_setting::ReadAt::vault(),
+    ) {
+        Ok(in_force) => in_force.value.as_bool().unwrap_or(true),
+        Err(_) => true,
+    }
+}
+
 fn state_claim(
     cx: &ActContext,
     view: &dyn View,
@@ -1069,11 +1085,12 @@ fn state_claim(
     let kind = kind_decl(facts, &a.kind)?;
     let wcx = write_context(cx, facts)?;
     let subject = a.subject;
-    let (id, batch) = core_memory::state_claim(
+    let (id, batch) = core_memory::state_claim_holding_outside(
         &ClaimsShownToCaller { view, cx },
         kind,
         &wcx,
         new_claim(a, cx),
+        hold_outside_claims(view, facts),
     )?;
     Ok(answer(&claim_key(subject, id), batch))
 }
@@ -1092,12 +1109,13 @@ fn supersede_claim(
     let kind = kind_decl(facts, &a.claim.kind)?;
     let wcx = write_context(cx, facts)?;
     let subject = a.claim.subject;
-    let (id, batch) = core_memory::supersede_claim(
+    let (id, batch) = core_memory::supersede_claim_holding_outside(
         &ClaimsShownToCaller { view, cx },
         kind,
         &wcx,
         a.old,
         new_claim(a.claim, cx),
+        hold_outside_claims(view, facts),
     )?;
     Ok(answer(&claim_key(subject, id), batch))
 }

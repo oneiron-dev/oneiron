@@ -507,7 +507,7 @@ pub(crate) struct WrittenUnder {
 /// settled and the policy standing by itself (each written list meets its class's rule, names no withdrawn
 /// algorithm, and is read at the revision's own epoch); so on that answer alone the value is read again here, and
 /// the list the class writes is sealed in the list form where the leaf can seal it: today's payload cipher, 1 to
-/// [`leaf_crypto::MAX_PARTS`] rows of the catalogue in rising order of id. Anything else still waits (`NotBuilt`).
+/// 1 to 255 rows of the catalogue in rising order of id (one wire count byte). Anything else still waits (`NotBuilt`).
 fn written_under(policy: &PolicyRead, class: CapsuleClass) -> Result<WrittenUnder, WaitsFor> {
     match policy.seal_under(class) {
         Ok(under) => return Ok(WrittenUnder { under, list: leaf_crypto::parts_of(under.exchange).map_err(|_| WaitsFor::NotBuilt)?.to_vec() }),
@@ -517,7 +517,11 @@ fn written_under(policy: &PolicyRead, class: CapsuleClass) -> Result<WrittenUnde
     let read = policy::Policy::read(&policy.value, &crate::rule::catalogue_facts()).map_err(|_| WaitsFor::Unreadable)?;
     let list = read.class(class).written.clone();
     let rising = list.windows(2).all(|pair| pair[0] < pair[1]);
-    let sealable = read.payload_cipher.written == policy::REVISION_1_PAYLOAD_CIPHER && (1..=leaf_crypto::MAX_PARTS).contains(&list.len()) && rising && policy::exchange_of(&list).is_none() && list.iter().all(|id| leaf_crypto::algorithm(*id).is_ok());
+    let sealable = read.payload_cipher.written == policy::REVISION_1_PAYLOAD_CIPHER
+        && (1..=usize::from(u8::MAX)).contains(&list.len())
+        && rising
+        && policy::exchange_of(&list).is_none()
+        && list.iter().all(|id| leaf_crypto::algorithm(*id).is_ok());
     let under = SealUnder { cipher: read.payload_cipher.written, exchange: leaf_crypto::CapsuleList::EXCHANGE, epoch: read.revision };
     sealable.then_some(WrittenUnder { under, list }).ok_or(WaitsFor::NotBuilt)
 }

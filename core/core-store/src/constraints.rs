@@ -10,11 +10,11 @@ use core_base::register::{Name, Refusal};
 use core_decls::setting::{CompareRule, KeyDecl, Value};
 use serde::{Deserialize, Serialize};
 
-/// True (the default): a second open of one data folder of one machine, while a store holds its
-/// writer lock, is refused (ST-1). False: the journal engine opens the second store as a READER of
-/// the moment on disk, which writes nothing. A second WRITER is refused whatever this says (two
-/// writers would number their records alike), and the LMDB engine refuses the second open too:
-/// its map is sound only under its own lock, so its refusal names no Setting.
+/// False (the default): the journal engine opens a second open of one data folder as a READER of
+/// the moment on disk, which writes nothing. True: a second open while a store holds its writer
+/// lock is refused (ST-1). A second WRITER is refused whatever this says (two writers would number
+/// their records alike), and the LMDB engine refuses the second open too: its map is sound only
+/// under its own lock, so its refusal names no Setting.
 pub const KEY_REFUSE_A_SECOND_OPEN: Name = Name::new("store.refuse_a_second_open_while_a_writer_holds_the_folder");
 /// True (the default): a change made from a view that is no longer the newest, whose expectations
 /// no longer hold, is refused (a stale batch; a lost update when let through).
@@ -23,13 +23,15 @@ pub const KEY_REFUSE_A_STALE_CHANGE: Name = Name::new("store.refuse_a_change_who
 /// a token used twice clears nothing (ST-3; work owed since is lost when let through).
 pub const KEY_REFUSE_A_TOKEN_USED_TWICE: Name = Name::new("store.refuse_a_marker_cleared_with_a_token_used_before");
 
-/// The Store's own part of the declaration: its three constraints, each a risky Setting that is
-/// on by default and whose unreadable value reads as on.
+/// The Store's own part of the declaration: its three constraints, each a risky Setting whose
+/// unreadable value reads as on; a second open becomes a reader by default while the two write
+/// constraints stay on.
 pub fn setting_keys() -> Vec<KeyDecl> {
-    [KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE]
-        .into_iter()
-        .map(|key| KeyDecl::new(key, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky())
-        .collect()
+    vec![
+        KeyDecl::new(KEY_REFUSE_A_SECOND_OPEN, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+        KeyDecl::new(KEY_REFUSE_A_STALE_CHANGE, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+        KeyDecl::new(KEY_REFUSE_A_TOKEN_USED_TWICE, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
+    ]
 }
 
 /// Which constraints of the store are relaxed: the value the Gate hands in at the door, at open

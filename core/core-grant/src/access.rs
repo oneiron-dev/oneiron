@@ -14,7 +14,7 @@ use crate::rows::{draft, read_body};
 use crate::types::{Grant, GrantId, Holder, HolderKind};
 use crate::words;
 use core_base::register::{Name, Refusal};
-use core_decls::grant::{AGENT_ACCESS_PAUSES_AFTER_UNUSED_DEFAULT_MS, DELEGATE_ENDS_AFTER_DEFAULT_MS, EndChoice, GrantKind, SHARE_LINK_LASTS_DEFAULT_MS, keys};
+use core_decls::grant::{EndChoice, GrantKind, SHARE_LINK_LASTS_DEFAULT_MS, keys};
 use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, Value, ValueType};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_rows::scope::{Moment, Place};
@@ -67,14 +67,14 @@ pub fn paused(grant: &Grant, last_use: Option<Moment>, pause_after: &Value, peop
 }
 
 /// The declarations of Grant's Setting keys. Each is risky: the Owner changes it. The shorter is the stricter; the
-/// absent value of the first two (no end, no pause) is the loosest.
+/// absent value (no end, no pause) is the loosest.
 pub fn setting_keys() -> Vec<KeyDecl> {
     let int = |name: Name, default: Value| KeyDecl::new(name, default, Value::Int(0), CompareRule::SmallerIsStricter).risky();
     vec![
         int(keys::PERSON_ACCESS_ENDS_AFTER_MS, Value::Absent).absent(AbsentEnd::Loosest, ValueType::Int),
-        int(keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS, Value::Int(AGENT_ACCESS_PAUSES_AFTER_UNUSED_DEFAULT_MS)).absent(AbsentEnd::Loosest, ValueType::Int),
+        int(keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS, Value::Absent).absent(AbsentEnd::Loosest, ValueType::Int),
         int(keys::SHARE_LINK_LASTS_MS, Value::Int(SHARE_LINK_LASTS_DEFAULT_MS)),
-        int(keys::DELEGATE_ENDS_AFTER_MS, Value::Int(DELEGATE_ENDS_AFTER_DEFAULT_MS)).absent(AbsentEnd::Loosest, ValueType::Int),
+        int(keys::DELEGATE_ENDS_AFTER_MS, Value::Absent).absent(AbsentEnd::Loosest, ValueType::Int),
     ]
 }
 

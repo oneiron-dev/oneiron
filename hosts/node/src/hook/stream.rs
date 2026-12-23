@@ -95,6 +95,7 @@ pub(super) fn calls() -> impl Iterator<Item = (&'static str, &'static str, Strin
         BOARD
             .into_iter()
             .chain(RECALL)
+            .chain(std::iter::once(super::START_SHOWN_KEY))
             .map(|key| (key, "setting.read", json!(key).to_string())),
     )
 }
@@ -120,6 +121,7 @@ pub(super) struct Policy {
     pub bytes: usize,
     pub deadline_ms: u64,
     pub rank_ms: u64,
+    pub start_shown: Option<usize>,
     pub sources: Value,
     pub deadline: Instant,
     profile: Value,
@@ -171,6 +173,7 @@ impl Policy {
             bytes: positive(BYTES, 327680) as usize,
             deadline_ms,
             rank_ms: positive(RANK, 250),
+            start_shown: super::start_shown_from_setting(read(super::START_SHOWN_KEY)),
             deadline,
             profile,
             judging: (|| Settings::read(read(JUDGE)?, read(FIT)?, read(LABELS)?))(),

@@ -12,16 +12,63 @@ import sys
 
 # These small adapters travel with the registration. No dependency on a checkout
 # at hook time, and no shell code from the kit (including its bash -c) is run.
-# With LIMITS ssh gives up on a host that it cannot reach or that falls silent.
-LIMITS = '"-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", '
-SSH = f"""import os, shlex, sys
-host, *words = sys.argv[1:]
-session = os.environ.get("ONEIRON_SESSION")
-if session:
-    words.insert(0, "ONEIRON_SESSION=" + session)
-os.execvp("ssh", ["ssh", "-o", "BatchMode=yes", {LIMITS}host, shlex.join(["env", *words])])"""
-# Earlier kits wrote the adapter without them. It is known only to be replaced.
-ADAPTERS = (SSH, SSH.replace(LIMITS, ""))
+# Default ssh first-answer knobs; each is an install option (0 omits that option).
+DEFAULT_CONNECT_TIMEOUT = 10
+DEFAULT_SERVER_ALIVE_INTERVAL = 5
+DEFAULT_SERVER_ALIVE_COUNT_MAX = 3
+
+
+def ssh_limits(
+    connect_timeout=DEFAULT_CONNECT_TIMEOUT,
+    server_alive_interval=DEFAULT_SERVER_ALIVE_INTERVAL,
+    server_alive_count_max=DEFAULT_SERVER_ALIVE_COUNT_MAX,
+):
+    parts = []
+    for name, value in (
+        ("ConnectTimeout", connect_timeout),
+        ("ServerAliveInterval", server_alive_interval),
+        ("ServerAliveCountMax", server_alive_count_max),
+    ):
+        if value is None or value == 0:
+            continue
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer")
+        parts.append(f'"-o", "{name}={value}", ')
+    return "".join(parts)
+
+
+def ssh_adapter(
+    connect_timeout=DEFAULT_CONNECT_TIMEOUT,
+    server_alive_interval=DEFAULT_SERVER_ALIVE_INTERVAL,
+    server_alive_count_max=DEFAULT_SERVER_ALIVE_COUNT_MAX,
+):
+    limits = ssh_limits(connect_timeout, server_alive_interval, server_alive_count_max)
+    return (
+        "import os, shlex, sys\n"
+        "host, *words = sys.argv[1:]\n"
+        'session = os.environ.get("ONEIRON_SESSION")\n'
+        "if session:\n"
+        '    words.insert(0, "ONEIRON_SESSION=" + session)\n'
+        f'os.execvp("ssh", ["ssh", "-o", "BatchMode=yes", {limits}host, shlex.join(["env", *words])])'
+    )
+
+
+LIMITS = ssh_limits()
+SSH = ssh_adapter()
+# Earlier kits wrote the adapter without limits; the pattern matches any kit adapter written by ssh_adapter().
+ADAPTERS = (SSH, ssh_adapter(0, 0, 0))
+_SSH_ADAPTER_RE = re.compile(
+    r'^import os, shlex, sys\n'
+    r'host, \*words = sys\.argv\[1:\]\n'
+    r'session = os\.environ\.get\("ONEIRON_SESSION"\)\n'
+    r'if session:\n'
+    r'    words\.insert\(0, "ONEIRON_SESSION=" \+ session\)\n'
+    r'os\.execvp\("ssh", \["ssh", "-o", "BatchMode=yes", '
+    r'(?:"-o", "ConnectTimeout=\d+", )?'
+    r'(?:"-o", "ServerAliveInterval=\d+", )?'
+    r'(?:"-o", "ServerAliveCountMax=\d+", )?'
+    r'host, shlex\.join\(\["env", \*words\]\)\]\)$'
+)
 
 FAILURE = """import json, subprocess, sys
 session = json.load(sys.stdin)["session_id"]
@@ -107,8 +154,8 @@ def far_host(far, local):
     return host
 
 
-def command(host, env, *args):
-    run = ["python3", "-I", "-c", SSH, host] if host else ["env"]
+def command(host, env, *args, adapter=SSH):
+    run = ["python3", "-I", "-c", adapter, host] if host else ["env"]
     return [*run, *(f"{k}={v}" for k, v in env.items()), *args]
 
 
@@ -160,7 +207,7 @@ def invocation(line):
             named.extend(bindings)
         elif words[:4] == ["python3", "-I", "-c", FAILURE]:
             words = words[4:]
-        elif words[:3] == ["python3", "-I", "-c"] and len(words) >= 5 and words[3] in ADAPTERS:
+        elif words[:3] == ["python3", "-I", "-c"] and len(words) >= 5 and (words[3] in ADAPTERS or _SSH_ADAPTER_RE.fullmatch(words[3])):
             host = words[4]
             named, words = split_bindings(words[5:])
         else:
@@ -295,7 +342,14 @@ def write(path, content):
         path.write_bytes(content)
 
 
-def install(kit, seat, mode):
+def install(
+    kit,
+    seat,
+    mode,
+    ssh_connect_timeout=DEFAULT_CONNECT_TIMEOUT,
+    ssh_server_alive_interval=DEFAULT_SERVER_ALIVE_INTERVAL,
+    ssh_server_alive_count_max=DEFAULT_SERVER_ALIVE_COUNT_MAX,
+):
     if not seat.is_dir():
         raise ValueError("--seat must name an existing copy")
     home = Path(os.environ["HOME"])
@@ -313,10 +367,15 @@ def install(kit, seat, mode):
 
     program, binding, server, host = read_kit(kit)
     mine = host, [binding[key] for key in SEAT]
+    adapter = ssh_adapter(
+        ssh_connect_timeout,
+        ssh_server_alive_interval,
+        ssh_server_alive_count_max,
+    )
     if mode == "local":
         host = None
     else:
-        run = command(host, server["env"], program, *server["args"])
+        run = command(host, server["env"], program, *server["args"], adapter=adapter)
         server = {"command": run[0], "args": run[1:]}
     mcp = config(mcp_path)
     servers = mcp.setdefault("mcpServers", {})
@@ -325,7 +384,7 @@ def install(kit, seat, mode):
         if name == "oneiron" or invokes(line, program, "mcp"):
             claim("MCP registration", line, {**inherited, **old.get("env", {})}, mine, program)
     servers["oneiron"] = server
-    run = command(host, binding, program, "hook")
+    run = command(host, binding, program, "hook", adapter=adapter)
     set_hooks(settings.setdefault("hooks", {}), {
         "UserPromptSubmit": hook_group([*run, "start"]),
         "Stop": hook_group([*run, "end"]),
@@ -339,11 +398,21 @@ def install(kit, seat, mode):
         write(path, (json.dumps(data, indent=2) + "\n").encode())
 
 
+def _non_negative_int(raw):
+    value = int(raw)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return value
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kit", required=True, type=Path)
     parser.add_argument("--seat", required=True, type=Path)
     parser.add_argument("--mode", required=True, choices=("local", "far"))
+    parser.add_argument("--ssh-connect-timeout", type=_non_negative_int, default=DEFAULT_CONNECT_TIMEOUT)
+    parser.add_argument("--ssh-server-alive-interval", type=_non_negative_int, default=DEFAULT_SERVER_ALIVE_INTERVAL)
+    parser.add_argument("--ssh-server-alive-count-max", type=_non_negative_int, default=DEFAULT_SERVER_ALIVE_COUNT_MAX)
     try:
         install(**vars(parser.parse_args()))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:

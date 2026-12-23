@@ -61,13 +61,14 @@ impl ActMemory<'_> {
         new: NewClaim,
     ) -> Result<(ClaimId, Batch), Refusal> {
         self.kept(
-            core_memory::supersede_claim_shown(
+            core_memory::supersede_claim_shown_holding_outside(
                 self.0,
                 &|key| self.shown(key),
                 self.own_kind(kind)?,
                 &self.proved(cx),
                 old,
                 new,
+                self.hold_outside_claims(),
             ),
             |(_, batch)| batch,
         )
@@ -263,6 +264,24 @@ impl ActMemory<'_> {
                 None,
                 &|_, _| Ok(()),
             ) == Ok(core_setting::Value::Bool(true))
+    }
+
+    /// Whether `memory.hold_outside_claims` is on at the vault: false by default (absent key in minimal tables),
+    /// fail-closed true when declared and unreadable.
+    fn hold_outside_claims(&self) -> bool {
+        let keys = &self.0.tables().keys;
+        if keys.get(&core_memory::KEY_HOLD_OUTSIDE_CLAIMS).is_none() {
+            return false;
+        }
+        match core_setting::value_in_force(
+            &self.0.whole(),
+            keys,
+            &core_memory::KEY_HOLD_OUTSIDE_CLAIMS,
+            &core_setting::ReadAt::vault(),
+        ) {
+            Ok(in_force) => in_force.value.as_bool().unwrap_or(true),
+            Err(_) => true,
+        }
     }
 
     /// The erase's word at a key an erase closed is told only for a row of the calling pack's own kind that every
@@ -476,8 +495,9 @@ impl MemoryCalls for ActMemory<'_> {
         };
         let sees_reading =
             |place: &core_rows::scope::Place, at, band| self.0.sees_reading(place, at, band);
+        let hold_outside = self.hold_outside_claims();
         self.kept_keyed(
-            core_memory::put_entity_with_claims_from_own_rows(
+            core_memory::put_entity_with_claims_from_own_rows_holding_outside(
                 self.0,
                 SideRows(&self.0.whole()),
                 &|key| self.shown(key),
@@ -485,6 +505,7 @@ impl MemoryCalls for ActMemory<'_> {
                 &sees_reading,
                 &own,
                 &|key| self.import_admitted(key),
+                hold_outside,
                 kind,
                 &self.proved(cx),
                 new,
@@ -500,13 +521,15 @@ impl MemoryCalls for ActMemory<'_> {
         cx: &WriteContext,
         new: NewClaim,
     ) -> Result<(ClaimId, Batch), Refusal> {
+        let hold_outside = self.hold_outside_claims();
         self.kept(
-            core_memory::state_claim_from_shown_for(
+            core_memory::state_claim_from_shown_for_holding_outside(
                 self.0,
                 SideRows(&self.0.whole()),
                 &|key| self.shown(key),
                 &|kind, place| self.erase_word_seen(kind, place),
                 &|key| self.import_admitted(key),
+                hold_outside,
                 self.own_kind(kind)?,
                 &self.proved(cx),
                 new,
@@ -524,13 +547,15 @@ impl MemoryCalls for ActMemory<'_> {
         record: &RowKey,
         new: NewClaim,
     ) -> Result<(ClaimId, Batch), Refusal> {
+        let hold_outside = self.hold_outside_claims();
         self.kept(
-            core_memory::state_claim_about_record(
+            core_memory::state_claim_about_record_holding_outside(
                 self.0,
                 SideRows(&self.0.whole()),
                 &|key| self.shown(key),
                 &|kind, place| self.erase_word_seen(kind, place),
                 &|key| self.import_admitted(key),
+                hold_outside,
                 self.own_kind(kind)?,
                 &self.proved(cx),
                 record,

@@ -75,9 +75,6 @@ pub struct CapsulePart {
     pub encapsulation: Vec<u8>,
 }
 
-/// The most parts one capsule may carry.
-pub const MAX_PARTS: usize = 8;
-
 /// Bytes of framing before each part's encapsulation: the algorithm id, the key
 /// record reference and the length.
 const PART_FRAMING_LEN: usize = 2 + KEY_RECORD_REFERENCE_LEN + 4;
@@ -86,7 +83,10 @@ const PART_FRAMING_LEN: usize = 2 + KEY_RECORD_REFERENCE_LEN + 4;
 /// the engine's catalogue once, since a list names an id at most once.
 pub(super) const LIST_FIELD_MAX: usize = {
     let rows = &catalogue::ROWS;
-    assert!(rows.len() <= MAX_PARTS, "more rows than a list has places");
+    assert!(
+        rows.len() <= u8::MAX as usize,
+        "more rows than a list count byte holds"
+    );
     let mut len = 2 + 1 + 1 + 4;
     let mut i = 0;
     while i < rows.len() {
@@ -100,7 +100,7 @@ pub(super) const LIST_FIELD_MAX: usize = {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapsuleList {
     pub class: CapsuleClass,
-    /// 1 to [`MAX_PARTS`] parts, in rising order of algorithm id, each id once.
+    /// Non-empty list of parts, in rising order of algorithm id, each id once.
     pub parts: Vec<CapsulePart>,
 }
 
@@ -115,7 +115,7 @@ impl CapsuleList {
         require_class(self.class, expected)
     }
 
-    /// The count and the law of the list: 1 to [`MAX_PARTS`] parts, every id known,
+    /// The count and the law of the list: 1 to 255 parts (one wire count byte), every id known,
     /// in rising order, none twice, every encapsulation of its row's length. `extra`
     /// are stand-ins of this crate's own tests beside the engine's catalogue; a row
     /// is never replaced by one, and a part a caller made is not looked at.
@@ -178,22 +178,22 @@ impl CapsuleList {
         let count = usize::from(r.u8("part count")?);
         check_count(count)?;
         let mut left = r.u32("part list extent")? as usize;
-        let mut parts = [(AlgorithmId(0), &[][..], &[][..]); MAX_PARTS];
+        let start = r.position();
         let mut before = None;
-        for part in &mut parts[..count] {
+        for _ in 0..count {
             if left < PART_FRAMING_LEN {
                 return Err(Error::PartListExtent);
             }
             let algorithm = AlgorithmId(r.u16("part algorithm")?);
             let facts = known(algorithm, extra)?;
             check_order(before.replace(algorithm), algorithm)?;
-            let key_record = r.take(KEY_RECORD_REFERENCE_LEN, "part key record")?;
+            let _key_record = r.take(KEY_RECORD_REFERENCE_LEN, "part key record")?;
             let len = r.u32("part length")? as usize;
             facts.check_encapsulation(len)?;
             left = (left - PART_FRAMING_LEN)
                 .checked_sub(len)
                 .ok_or(Error::PartListExtent)?;
-            *part = (algorithm, key_record, r.take(len, "part encapsulation")?);
+            let _encapsulation = r.take(len, "part encapsulation")?;
         }
         if left != 0 {
             return Err(Error::PartListExtent);
@@ -201,7 +201,7 @@ impl CapsuleList {
         Ok(AcceptedList {
             class,
             count,
-            parts,
+            bytes: r.slice_from(start),
         })
     }
 }
@@ -212,33 +212,58 @@ impl CapsuleList {
 pub(super) struct AcceptedList<'a> {
     class: CapsuleClass,
     count: usize,
-    parts: [(AlgorithmId, &'a [u8], &'a [u8]); MAX_PARTS],
+    /// Verified bytes of the `count` parts (length equals the list's extent).
+    bytes: &'a [u8],
 }
 
-impl AcceptedList<'_> {
+impl<'a> AcceptedList<'a> {
     pub(super) fn class(&self) -> CapsuleClass {
         self.class
     }
 
+    fn entries(&self) -> impl Iterator<Item = (AlgorithmId, &'a [u8], &'a [u8])> + 'a {
+        let mut rest = self.bytes;
+        let mut left = self.count;
+        std::iter::from_fn(move || {
+            if left == 0 {
+                return None;
+            }
+            left -= 1;
+            let algorithm = AlgorithmId(u16::from_be_bytes([rest[0], rest[1]]));
+            let len_at = 2 + KEY_RECORD_REFERENCE_LEN;
+            let key_record = &rest[2..len_at];
+            let len = u32::from_be_bytes([
+                rest[len_at],
+                rest[len_at + 1],
+                rest[len_at + 2],
+                rest[len_at + 3],
+            ]) as usize;
+            let encap_end = PART_FRAMING_LEN + len;
+            let encapsulation = &rest[PART_FRAMING_LEN..encap_end];
+            rest = &rest[encap_end..];
+            Some((algorithm, key_record, encapsulation))
+        })
+    }
+
     /// The algorithm of each part, in the order the bytes carry them.
     pub(super) fn algorithms(&self) -> impl Iterator<Item = AlgorithmId> + '_ {
-        self.parts[..self.count].iter().map(|part| part.0)
+        self.entries().map(|(algorithm, _, _)| algorithm)
     }
 
     /// The accepted list as a value of its own.
     pub(super) fn copy(&self) -> CapsuleList {
-        let part = |(algorithm, key_record, encapsulation): &(AlgorithmId, &[u8], &[u8])| {
+        let part = |(algorithm, key_record, encapsulation): (AlgorithmId, &[u8], &[u8])| {
             let mut reference = [0u8; KEY_RECORD_REFERENCE_LEN];
             reference.copy_from_slice(key_record);
             CapsulePart {
-                algorithm: *algorithm,
+                algorithm,
                 key_record: reference,
                 encapsulation: encapsulation.to_vec(),
             }
         };
         CapsuleList {
             class: self.class,
-            parts: self.parts[..self.count].iter().map(part).collect(),
+            parts: self.entries().map(part).collect(),
         }
     }
 }
@@ -252,13 +277,11 @@ fn require_class(found: CapsuleClass, expected: CapsuleClass) -> Result<()> {
 }
 
 pub(super) fn check_count(count: usize) -> Result<()> {
-    if (1..=MAX_PARTS).contains(&count) {
+    let max = usize::from(u8::MAX);
+    if (1..=max).contains(&count) {
         Ok(())
     } else {
-        Err(Error::PartCount {
-            count,
-            max: MAX_PARTS,
-        })
+        Err(Error::PartCount { count, max })
     }
 }
 

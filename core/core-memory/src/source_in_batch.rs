@@ -248,6 +248,38 @@ pub fn put_entity_with_claims_from_own_rows(
     new: crate::NewEntity,
     claims: Vec<(&KindDecl, crate::NewClaim)>,
 ) -> Result<(crate::EntityId, Vec<crate::ClaimId>, Batch), Refusal> {
+    put_entity_with_claims_from_own_rows_holding_outside(
+        view,
+        side,
+        shown,
+        could_see,
+        sees_reading,
+        own_kind,
+        admits,
+        false,
+        kind,
+        cx,
+        new,
+        claims,
+    )
+}
+
+/// [`put_entity_with_claims_from_own_rows`] with [`crate::KEY_HOLD_OUTSIDE_CLAIMS`] (`hold_outside`).
+#[allow(clippy::too_many_arguments)]
+pub fn put_entity_with_claims_from_own_rows_holding_outside(
+    view: &dyn View,
+    side: SideRows<'_>,
+    shown: IsShown<'_>,
+    could_see: &dyn Fn(Option<&Name>, &Place) -> bool,
+    sees_reading: SeesReading<'_>,
+    own_kind: &dyn Fn(&Name) -> bool,
+    admits: crate::moves::AdmitsImport<'_>,
+    hold_outside: bool,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    new: crate::NewEntity,
+    claims: Vec<(&KindDecl, crate::NewClaim)>,
+) -> Result<(crate::EntityId, Vec<crate::ClaimId>, Batch), Refusal> {
     let key = crate::entity_key(crate::entity_id(&kind.name, &new.origin));
     let (reading, _, plain) = read_in_batch(
         view,
@@ -267,6 +299,7 @@ pub fn put_entity_with_claims_from_own_rows(
         shown,
         could_see,
         admits,
+        hold_outside,
         kind,
         cx,
         new,

@@ -11,7 +11,13 @@
 use crate::life::ApprovalMove;
 use crate::shapes::{Source, Stake, WriterClass};
 use crate::words;
-use core_base::register::Refusal;
+use core_base::register::{Name, Refusal};
+
+/// Vault-level Bool Setting (`TrueIsStricter`, default `false`): on, claims written by
+/// [`WriterClass::Outside`] are held as Proposed unless admitted by `<pack>.import.settles`.
+/// Off (the default): ordinary claims written by an outside writer are approved at birth while
+/// critical claims stay held.
+pub const KEY_HOLD_OUTSIDE_CLAIMS: Name = Name::new("memory.hold_outside_claims");
 
 /// Refuses a source label that does not fit the writer. The label follows the writer
 /// (ARCH-0040 `#source-follows-writer`): only a human states, only an agent generates or speaks as
@@ -68,22 +74,16 @@ pub fn states_beliefs(writer: WriterClass) -> Result<(), Refusal> {
 ///
 /// The source label stays on the claim, but does not decide its default approval.
 ///
-/// - A writer outside the vault is held unless an import is admitted ([`approval_at_birth_admitted`]).
+/// - A writer outside the vault with an ordinary stake is approved at birth by default
+///   (`memory.hold_outside_claims` off); critical claims stay held. When `memory.hold_outside_claims`
+///   is on ([`approval_at_birth_with`]), outside claims are held unless an import is admitted.
 /// - A human's own word is approved: the person is the one who would answer the ask.
 /// - An agent's claim is approved when nothing critical hangs on it, and held when something does
 ///   ("a reversible, non-critical claim lands at once ...; a claim in a criticality class lands
 ///   Proposed", his words of 2026-09-22 on ARCH-0040).
 /// - A machine and the core state no claim ([`states_beliefs`]); were one handed in, it is held.
-pub fn approval_at_birth(writer: WriterClass, _source: Source, stake: Stake) -> ApprovalMove {
-    match (writer, stake) {
-        (WriterClass::Human, _) | (WriterClass::Agent, Stake::Ordinary) => {
-            ApprovalMove::ApproveAtBirth
-        }
-        (WriterClass::Agent, Stake::Critical)
-        | (WriterClass::Outside | WriterClass::Machine | WriterClass::Core, _) => {
-            ApprovalMove::HoldForApproval
-        }
-    }
+pub fn approval_at_birth(writer: WriterClass, source: Source, stake: Stake) -> ApprovalMove {
+    approval_at_birth_with(writer, source, stake, false, false)
 }
 
 /// [`approval_at_birth`] under a pack's import Setting (`core_decls::setting::import_settles_key`): `admitted` is true
@@ -97,14 +97,32 @@ pub fn approval_at_birth_admitted(
     stake: Stake,
     admitted: bool,
 ) -> ApprovalMove {
-    let settles = admitted
-        && source == Source::Imported
-        && stake == Stake::Ordinary
-        && !matches!(writer, WriterClass::Machine | WriterClass::Core);
-    if settles {
-        ApprovalMove::ApproveAtBirth
-    } else {
-        approval_at_birth(writer, source, stake)
+    approval_at_birth_with(writer, source, stake, admitted, false)
+}
+
+/// [`approval_at_birth_admitted`] with the vault Setting [`KEY_HOLD_OUTSIDE_CLAIMS`] (`hold_outside`).
+/// When `hold_outside` is false (the default), an ordinary claim of [`WriterClass::Outside`] is
+/// approved at birth while critical claims stay held. When `hold_outside` is true, outside claims
+/// are held unless `admitted` settles an ordinary [`Source::Imported`] claim.
+pub fn approval_at_birth_with(
+    writer: WriterClass,
+    source: Source,
+    stake: Stake,
+    admitted: bool,
+    hold_outside: bool,
+) -> ApprovalMove {
+    match (writer, stake) {
+        (WriterClass::Human, _) | (WriterClass::Agent, Stake::Ordinary) => {
+            ApprovalMove::ApproveAtBirth
+        }
+        (WriterClass::Outside, Stake::Ordinary) if !hold_outside => ApprovalMove::ApproveAtBirth,
+        (WriterClass::Outside, Stake::Ordinary) if admitted && source == Source::Imported => {
+            ApprovalMove::ApproveAtBirth
+        }
+        (WriterClass::Agent, Stake::Critical)
+        | (WriterClass::Outside | WriterClass::Machine | WriterClass::Core, _) => {
+            ApprovalMove::HoldForApproval
+        }
     }
 }
 
@@ -154,12 +172,33 @@ mod tests {
         ] {
             assert_eq!(approval_at_birth(Agent, source, Ordinary), ApproveAtBirth);
             assert_eq!(approval_at_birth(Agent, source, Critical), HoldForApproval);
+            assert_eq!(approval_at_birth(Outside, source, Ordinary), ApproveAtBirth);
+            assert_eq!(
+                approval_at_birth(Outside, source, Critical),
+                HoldForApproval
+            );
+            assert_eq!(
+                approval_at_birth_with(Outside, source, Ordinary, false, true),
+                HoldForApproval
+            );
             for stake in [Ordinary, Critical] {
                 assert_eq!(approval_at_birth(Human, source, stake), ApproveAtBirth);
-                for writer in [Outside, Machine, Core] {
+                for writer in [Machine, Core] {
                     assert_eq!(approval_at_birth(writer, source, stake), HoldForApproval);
                 }
             }
         }
+        assert_eq!(
+            approval_at_birth_with(Outside, Imported, Ordinary, true, true),
+            ApproveAtBirth
+        );
+        assert_eq!(
+            approval_at_birth_with(Outside, Imported, Critical, true, true),
+            HoldForApproval
+        );
+        assert_eq!(
+            approval_at_birth_with(Outside, ToolOutput, Ordinary, true, true),
+            HoldForApproval
+        );
     }
 }

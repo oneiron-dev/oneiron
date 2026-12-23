@@ -24,8 +24,29 @@ const CGROUPS: &str = "/sys/fs/cgroup";
 const JOBS: &str = "oneiron.slice/oneiron-job.slice";
 /// The tool that comes with the cards' driver. A machine without it has no measure of a card.
 const CARD_TOOL: &str = "nvidia-smi";
-/// The longest one question to the tool may take: a card that hangs must not hold up the machine's report.
-const CARD_TOOL_LIMIT: Duration = Duration::from_secs(4);
+
+/// The first-answer wait for one query to the GPU card tool (`machine.card_tool_wait_ms`), in force
+/// on `gate`'s machine: default 4,000 ms; `0` or `Absent` means no deadline (`None`).
+pub fn card_tool_wait_in_force(gate: &core_gate::Gate) -> Option<Duration> {
+    match gate.machine_setting_in_force(&core_machine::KEY_CARD_TOOL_WAIT_MS) {
+        Some(value) => card_tool_wait_from_value(&value),
+        None => Some(Duration::from_millis(
+            core_machine::CARD_TOOL_WAIT_DEFAULT_MS as u64,
+        )),
+    }
+}
+
+/// Decodes a `machine.card_tool_wait_ms` Setting value into an optional deadline (`None` = no deadline).
+pub fn card_tool_wait_from_value(value: &core_pack_api::decls::setting::Value) -> Option<Duration> {
+    match value {
+        core_pack_api::decls::setting::Value::Absent => None,
+        core_pack_api::decls::setting::Value::Int(ms) if *ms <= 0 => None,
+        core_pack_api::decls::setting::Value::Int(ms) => Some(Duration::from_millis(*ms as u64)),
+        _ => Some(Duration::from_millis(
+            core_machine::CARD_TOOL_WAIT_DEFAULT_MS as u64,
+        )),
+    }
+}
 
 /// One card at one look.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -84,13 +105,21 @@ impl Cards {
         }
     }
 
-    /// Asks the tool. `None`: it is not here, it failed or it did not answer in time.
+    /// Asks the tool using the default `machine.card_tool_wait_ms` wait.
     fn asked() -> Option<Cards> {
-        Cards::asked_of(|| Command::new(CARD_TOOL), CARD_TOOL_LIMIT)
+        Cards::asked_within(Some(Duration::from_millis(
+            core_machine::CARD_TOOL_WAIT_DEFAULT_MS as u64,
+        )))
     }
 
-    /// Asks the tool that `tool` starts, each question within `limit`.
-    fn asked_of(tool: impl Fn() -> Command, limit: Duration) -> Option<Cards> {
+    /// Asks the tool within `limit` (`None`: wait with no deadline).
+    fn asked_within(limit: Option<Duration>) -> Option<Cards> {
+        Cards::asked_of(|| Command::new(CARD_TOOL), limit)
+    }
+
+    /// Asks the tool that `tool` starts, each question within `limit` (`None`: no deadline).
+    fn asked_of(tool: impl Fn() -> Command, limit: impl Into<Option<Duration>>) -> Option<Cards> {
+        let limit = limit.into();
         let ask = |query: &str| {
             let mut tool = tool();
             tool.args([query, "--format=csv,noheader,nounits"]);
@@ -140,6 +169,12 @@ impl Sampler {
     /// The sampler of this machine: its cgroup tree and the tool of its cards.
     pub fn of_this_machine() -> Sampler {
         Sampler::reading(CGROUPS, Cards::asked)
+    }
+
+    /// The sampler of this machine with an explicit card tool wait from `machine.card_tool_wait_ms`
+    /// (`None`: no deadline).
+    pub fn of_this_machine_with_wait(limit: Option<Duration>) -> Sampler {
+        Sampler::reading(CGROUPS, move || Cards::asked_within(limit))
     }
 
     /// A sampler of another tree and another answer about the cards.
@@ -238,10 +273,12 @@ fn processes_under(cgroup: &Path) -> BTreeSet<u32> {
     pids
 }
 
-/// What `program` prints, when it ends well and closes its output within `limit`. Nothing past `limit` is waited for
-/// here: a thread of its own reads the output, and stays behind alone when another process still holds it open.
-fn answer_within(mut program: Command, limit: Duration) -> Option<String> {
-    let until = Instant::now() + limit;
+/// What `program` prints, when it ends well and closes its output within `limit` (`None`: no deadline).
+/// Nothing past `limit` is waited for here: a thread of its own reads the output, and stays behind alone
+/// when another process still holds it open.
+fn answer_within(mut program: Command, limit: impl Into<Option<Duration>>) -> Option<String> {
+    let limit = limit.into();
+    let until = limit.map(|d| Instant::now() + d);
     let program = program.stdin(Stdio::null()).stderr(Stdio::null());
     let mut child = program.stdout(Stdio::piped()).spawn().ok()?;
     let mut printed = child.stdout.take()?;
@@ -252,11 +289,21 @@ fn answer_within(mut program: Command, limit: Duration) -> Option<String> {
         let read = printed.read_to_string(&mut text).ok().map(|_| text);
         tell.send(read)
     });
-    if !ends_well_by(child, until) {
-        return None;
+    match until {
+        Some(until) => {
+            if !ends_well_by(child, until) {
+                return None;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            told.recv_timeout(left).ok().flatten()
+        }
+        None => {
+            if !child.wait().is_ok_and(|status| status.success()) {
+                return None;
+            }
+            told.recv().ok().flatten()
+        }
     }
-    let left = until.saturating_duration_since(Instant::now());
-    told.recv_timeout(left).ok().flatten()
 }
 
 /// Whether `child` ends well by `until`. One that does not is killed and handed to a thread of its own that waits for
@@ -334,6 +381,22 @@ mod tests {
         );
         let hung = answer_within(shell("exec sleep 600"), Duration::from_millis(50));
         assert_eq!(hung, None);
+        assert_eq!(
+            answer_within(shell("echo told"), None).as_deref(),
+            Some("told\n")
+        );
+        assert_eq!(
+            card_tool_wait_from_value(&core_pack_api::decls::setting::Value::Int(12_000)),
+            Some(Duration::from_secs(12))
+        );
+        assert_eq!(
+            card_tool_wait_from_value(&core_pack_api::decls::setting::Value::Int(0)),
+            None
+        );
+        assert_eq!(
+            card_tool_wait_from_value(&core_pack_api::decls::setting::Value::Absent),
+            None
+        );
     }
 
     /// A tool that runs `script`, which finds the question in `$0`.

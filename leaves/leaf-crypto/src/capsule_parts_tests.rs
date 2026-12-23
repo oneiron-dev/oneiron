@@ -10,10 +10,10 @@ use shared::replay;
 
 use leaf_crypto::{
     Algorithm, AlgorithmFacts, AlgorithmId, Argon2Cost, CapsuleClass, CapsuleList, CapsulePart,
-    CombinerKey, Draw, Envelope, Error, Family, Header, HybridSecretKey, MAX_PARTS,
-    ONEV_HEADER_PREFIX_MAX, OpenKey, OpenPolicy, PartEncapsulation, PartKeyPair, PartKind,
-    PartProvider, PartSecret, PartSizes, Purpose, SealKey, SealParams, SuiteId, WrapParams,
-    WrapType, algorithm, catalogue, draw_from, facts_of, seal,
+    CombinerKey, Draw, Envelope, Error, Family, Header, HybridSecretKey, ONEV_HEADER_PREFIX_MAX,
+    OpenKey, OpenPolicy, PartEncapsulation, PartKeyPair, PartKind, PartProvider, PartSecret,
+    PartSizes, Purpose, SealKey, SealParams, SuiteId, WrapParams, WrapType, algorithm, catalogue,
+    draw_from, facts_of, seal,
 };
 use proptest::prelude::*;
 use sha3::digest::{ExtendableOutput, Update, XofReader};
@@ -683,19 +683,19 @@ fn a_list_with_a_wrong_count_is_refused() {
     let count = |count| {
         Some(Error::PartCount {
             count,
-            max: MAX_PARTS,
+            max: usize::from(u8::MAX),
         })
     };
-    assert_eq!(MAX_PARTS, 8);
+    let extent = Some(Error::PartListExtent);
     assert_eq!(refusal(1, 0, &[]), count(0));
     assert_eq!(refusal(1, 0, &parts), count(0));
-    assert_eq!(refusal(1, 9, &parts), count(9));
-    assert_eq!(refusal(1, 255, &parts), count(255));
+    // Counts above the parts present do not allocate by count and are refused on extent mismatch.
+    assert_eq!(refusal(1, 9, &parts), extent);
+    assert_eq!(refusal(1, 255, &parts), extent);
     assert_eq!(refusal(1, 3, &parts), None);
 
     // A count over or under the parts present, each with the extent of the parts
     // present: four over three, two over three, one over three, one over two.
-    let extent = Some(Error::PartListExtent);
     assert_eq!(refusal(1, 4, &parts), extent);
     assert_eq!(refusal(1, 2, &parts), extent);
     assert_eq!(refusal(1, 1, &parts), extent);
@@ -900,7 +900,74 @@ proptest! {
         }
         if let Ok((header, taken)) = Header::parse_prefix(&bytes) {
             prop_assert!(taken <= ONEV_HEADER_PREFIX_MAX);
-            prop_assert!(header.wrap_params.encapsulations().len() <= MAX_PARTS);
+            prop_assert!(header.wrap_params.encapsulations().len() <= usize::from(u8::MAX));
         }
     }
+}
+
+/// Without an artificial MAX_PARTS=8 cap, a capsule list with more than 8 parts parses and
+/// re-encodes canonically when all part algorithms are known.
+#[test]
+fn a_list_with_nine_parts_parses_and_stays_canonical() {
+    struct NineProvider;
+    impl PartProvider for NineProvider {
+        fn sizes(&self) -> PartSizes {
+            PartSizes {
+                public_key: 32,
+                secret_key: 32,
+                encapsulation: 32,
+                shared_secret: 32,
+            }
+        }
+        fn generate_key(&self, _: &mut Draw<'_>) -> leaf_crypto::Result<PartKeyPair> {
+            Ok(PartKeyPair {
+                public_key: vec![0; 32],
+                secret_key: PartSecret::from_slice(&[0; 32]),
+            })
+        }
+        fn encapsulate(
+            &self,
+            _: &[u8],
+            _: &mut Draw<'_>,
+        ) -> leaf_crypto::Result<PartEncapsulation> {
+            Ok(PartEncapsulation {
+                encapsulation: vec![0; 32],
+                shared_secret: PartSecret::from_slice(&[0; 32]),
+            })
+        }
+        fn decapsulate(&self, _: &[u8], _: &[u8]) -> leaf_crypto::Result<PartSecret> {
+            Ok(PartSecret::from_slice(&[0; 32]))
+        }
+        fn self_test(&self) -> leaf_crypto::Result<()> {
+            Ok(())
+        }
+    }
+    let provider = NineProvider;
+    let extra: Vec<Algorithm<'_>> = (0..9u16)
+        .map(|i| {
+            Algorithm::stand_in(
+                AlgorithmFacts {
+                    id: AlgorithmId(0x9000 + i),
+                    name: "stand-in-nine",
+                    kind: PartKind::PostQuantum,
+                    family: Family::ModuleLattice,
+                    sizes: provider.sizes(),
+                    combiner_key: CombinerKey::Whole,
+                },
+                &provider,
+            )
+        })
+        .collect();
+    let raw: Vec<RawPart> = (0..9u16)
+        .map(|i| RawPart {
+            id: 0x9000 + i,
+            key_record: [i as u8; 16],
+            length: 32,
+            encapsulation: vec![i as u8; 32],
+        })
+        .collect();
+    let bytes = list_envelope([KEY_ID, RECIPIENT, VAULT], 1, 9, &raw, 32);
+    let parsed = Envelope::parse_for_inspection(&bytes, &extra).expect("9-part list parses");
+    assert_eq!(parsed.to_bytes(), bytes);
+    assert_eq!(parsed.header().wrap_params.encapsulations().len(), 9);
 }

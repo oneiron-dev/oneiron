@@ -48,7 +48,7 @@ pub use crate::catalogue::{
 };
 pub use crate::envelope::{
     CapsuleClass, CapsuleList, CapsulePart, Envelope, Header, HeaderRef, KEY_RECORD_REFERENCE_LEN,
-    Kdf, MAX_PARTS, ONEV_HEADER_PREFIX_MAX, ONEV_HEADER_PREFIX_MIN, OpenKey, OpenPolicy, PartKey,
+    Kdf, ONEV_HEADER_PREFIX_MAX, ONEV_HEADER_PREFIX_MIN, OpenKey, OpenPolicy, PartKey,
     PartRecipient, Purpose, SealKey, SealParams, WrapParams, WrapType, seal, seal_with_aad,
     seal_with_aad_into,
 };

@@ -654,9 +654,22 @@ fn words_kinds_and_purposes_are_declared_once() {
     check_purposes_distinct(&purposes()).unwrap();
     let keys = setting_keys();
     use core_decls::setting::PlaceKind;
-    // The level and the home pick sit at a machine; the switch for the removal of the last full copy is the vault's.
+    // The level, the home pick, and the host knobs sit at a machine; the switch for the removal of the last full copy is the vault's.
     assert!(keys.iter().all(|k| k.places == vec![if k.name == KEY_REMOVE_LAST_FULL_COPY { PlaceKind::Vault } else { PlaceKind::Machine }]));
-    KeyTable::build(keys.into_iter().map(|k| (Name::new("machine"), k))).unwrap();
+    let table = KeyTable::build(keys.into_iter().map(|k| (Name::new("machine"), k))).unwrap();
+    let stop_wait = table.require(&KEY_DOOR_STOP_WAIT_MS).expect("door_stop_wait_ms");
+    assert_eq!(
+        (&stop_wait.default, stop_wait.absent),
+        (&Value::Absent, Some(core_decls::setting::AbsentEnd::Loosest))
+    );
+    assert_eq!(
+        table.require(&KEY_CARD_TOOL_WAIT_MS).expect("card_tool_wait_ms").default,
+        Value::Int(CARD_TOOL_WAIT_DEFAULT_MS)
+    );
+    assert_eq!(
+        table.require(&KEY_START_SHOWN_CHARS).expect("start_shown_chars").default,
+        Value::Int(START_SHOWN_DEFAULT_CHARS)
+    );
 }
 
 #[test]

@@ -453,21 +453,17 @@ pub mod keys {
     /// a person keeps what they are given until it is taken back (GR-7). Set: written into the Grant at the give
     /// as `GrantKind::OrdinaryEnding`; a Grant given before it was set keeps no end.
     pub const PERSON_ACCESS_ENDS_AFTER_MS: Name = Name::new("grant.person_access_ends_after_ms");
-    /// The end a Delegate's Grant gets when its giver writes none, in ms after the give. Default 90 days; absent:
+    /// The end a Delegate's Grant gets when its giver writes none, in ms after the give. Absent (the default):
     /// no default end. The giver may write any end, or none (S19-DELEGATE).
     pub const DELEGATE_ENDS_AFTER_MS: Name = Name::new("grant.delegate_ends_after_ms");
     /// How long a Grant of an APP OR AGENT (a machine, a pack, a person of the agent kind) may go unused before it
-    /// pauses, in ms. Absent: no pause. Paused is not ended: the Owner resumes it with one act.
+    /// pauses, in ms. Absent (the default): no pause. Paused is not ended: the Owner resumes it with one act.
     pub const AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS: Name = Name::new("grant.agent_access_pauses_after_unused_ms");
     /// How long a ONE-OFF SHARE LINK lasts after it is made, in ms.
     pub const SHARE_LINK_LASTS_MS: Name = Name::new("grant.share_link_lasts_ms");
 }
 
 const DAY_MS: i64 = crate::schedule::DAY_MS as i64;
-/// The default of [`keys::DELEGATE_ENDS_AFTER_MS`]: 90 days.
-pub const DELEGATE_ENDS_AFTER_DEFAULT_MS: i64 = 90 * DAY_MS;
-/// The default of [`keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS`]: six months, as 183 days.
-pub const AGENT_ACCESS_PAUSES_AFTER_UNUSED_DEFAULT_MS: i64 = 183 * DAY_MS;
 /// The default of [`keys::SHARE_LINK_LASTS_MS`]: seven days.
 pub const SHARE_LINK_LASTS_DEFAULT_MS: i64 = 7 * DAY_MS;
 
