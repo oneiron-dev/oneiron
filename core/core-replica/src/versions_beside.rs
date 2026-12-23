@@ -25,7 +25,10 @@ use crate::{TABLE_DELETE_MARK, draft_in_form};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Register};
 use core_memory::shapes::TABLE_MARK;
-use core_memory::{Mark, holders_key, lineage_key, lineage_of, mark_key_of};
+use core_memory::{
+    Body, Lineage, Mark, SourceMark, holders_key, lineage_key, lineage_of, mark_key_of,
+    seal_arrival,
+};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, KindDecl, Op, Row, RowKey, Stamp, View, Want};
 use serde::{Deserialize, Serialize};
@@ -778,6 +781,172 @@ pub fn table_has_settleable_kind(kinds: &Register<KindDecl>, table: &Name) -> bo
             && d.what.shape != core_rows::store::Shape::Record
             && d.what.written_apart_fits()
     })
+}
+
+fn grow_lineage(mut held: Lineage, arriving: Lineage) -> Lineage {
+    held.written_from.extend(arriving.written_from);
+    for (key, read) in arriving.sources {
+        let arr_kept = arriving.kept_levels.get(&key).copied();
+        let now = held.sources.entry(key.clone()).or_insert(read);
+        *now = match (*now, read) {
+            (
+                SourceMark::Seen {
+                    place,
+                    written,
+                    level,
+                },
+                SourceMark::Seen {
+                    place: there,
+                    level: other,
+                    ..
+                },
+            ) if place == there => SourceMark::Seen {
+                place,
+                written,
+                level: level.max(other),
+            },
+            _ => SourceMark::Unknown,
+        };
+        if let Some(level) = arr_kept {
+            held.kept_levels
+                .entry(key)
+                .and_modify(|cur| *cur = (*cur).max(level))
+                .or_insert(level);
+        }
+    }
+    held.sealed = held.sealed.max(arriving.sealed);
+    held
+}
+
+/// Resolves the isolated `memory.lineage` companion row for ONE surviving `BothStand` version
+/// from that version's own local and remote lineage rows (never another version's).
+/// Applies `seal_arrival` against `view`, monotonically preserves seals and sources, and takes
+/// the meet of `readers` floors when both sides carry lineage for the same version.
+pub(crate) fn resolve_version_lineage(
+    view: &dyn View,
+    local_lin: Option<&Row>,
+    remote_lin: Option<&Row>,
+) -> Option<Row> {
+    match (local_lin, remote_lin) {
+        (None, None) => None,
+        (Some(local), None) => Some(local.clone()),
+        (None, Some(remote)) => {
+            if let Some(carried) = remote.read::<Lineage>() {
+                let sealed = seal_arrival(view, &carried);
+                if sealed == carried {
+                    Some(remote.clone())
+                } else {
+                    Some(
+                        Row::new(
+                            remote.kind.clone(),
+                            remote.place,
+                            remote.stamp,
+                            core_memory::stored::bytes(&sealed),
+                        )
+                        .with_readers(remote.readers.clone()),
+                    )
+                }
+            } else {
+                Some(remote.clone())
+            }
+        }
+        (Some(local), Some(remote)) => {
+            if let (Some(own_held), Some(carried)) =
+                (local.read::<Lineage>(), remote.read::<Lineage>())
+            {
+                let arr_sealed = seal_arrival(view, &carried);
+                let merged = grow_lineage(own_held.clone(), arr_sealed);
+                let readers = core_rows::readers::Readers::meet_fields(
+                    local.readers.as_ref(),
+                    remote.readers.as_ref(),
+                );
+                if merged == own_held && readers == local.readers {
+                    Some(local.clone())
+                } else if merged == carried && readers == remote.readers {
+                    Some(remote.clone())
+                } else {
+                    let stamp = if later(local, remote) == Ordering::Less {
+                        remote.stamp
+                    } else {
+                        local.stamp
+                    };
+                    Some(
+                        Row::new(
+                            local.kind.clone(),
+                            local.place,
+                            stamp,
+                            core_memory::stored::bytes(&merged),
+                        )
+                        .with_readers(readers),
+                    )
+                }
+            } else {
+                Some(local.clone())
+            }
+        }
+    }
+}
+
+/// Resolves the isolated `memory.holders` companion row for ONE surviving `BothStand` version
+/// from that version's own local and remote holders rows (never another version's), stripping
+/// any person whose erase stands in `view`.
+pub(crate) fn resolve_version_holders(
+    view: &dyn View,
+    local_holders: Option<&Row>,
+    remote_holders: Option<&Row>,
+) -> Option<Row> {
+    match (local_holders, remote_holders) {
+        (None, None) => None,
+        (Some(local), None) => Some(local.clone()),
+        (None, Some(remote)) => {
+            if let Some(arrived) = remote.body::<core_rows::memory::Holders>() {
+                let filtered = crate::receive::without_the_erased(view, &arrived);
+                if filtered == arrived {
+                    Some(remote.clone())
+                } else {
+                    Some(
+                        Row::new(
+                            remote.kind.clone(),
+                            remote.place,
+                            remote.stamp,
+                            core_memory::stored::bytes(&filtered),
+                        )
+                        .with_readers(remote.readers.clone()),
+                    )
+                }
+            } else {
+                Some(remote.clone())
+            }
+        }
+        (Some(local), Some(remote)) => {
+            if later(local, remote) != Ordering::Less {
+                Some(local.clone())
+            } else if let Some(arrived) = remote.body::<core_rows::memory::Holders>() {
+                let filtered = crate::receive::without_the_erased(view, &arrived);
+                if local.body::<core_rows::memory::Holders>().as_ref() == Some(&filtered) {
+                    Some(local.clone())
+                } else if filtered == arrived {
+                    Some(remote.clone())
+                } else {
+                    let readers = core_rows::readers::Readers::meet_fields(
+                        local.readers.as_ref(),
+                        remote.readers.as_ref(),
+                    );
+                    Some(
+                        Row::new(
+                            remote.kind.clone(),
+                            remote.place,
+                            remote.stamp,
+                            core_memory::stored::bytes(&filtered),
+                        )
+                        .with_readers(readers),
+                    )
+                }
+            } else {
+                Some(local.clone())
+            }
+        }
+    }
 }
 
 #[cfg(test)]

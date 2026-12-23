@@ -10,13 +10,14 @@ use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
 use crate::merge::{AnyMark, MergeRule, Merged, later, merge_rows, rule_for};
 use crate::reach::{KeptOut, MarkChain, Removal, delete_mark_here, is_mark_table, kept_out_by, kept_out_here};
 use crate::receive::{
-    Outcome, Taken, holders_as_memory_made, index_marker, owes_index, rides_beside,
-    rides_beside_mark,
+    Outcome, Taken, holders_as_memory_made, index_marker, is_lineage_of_beside, owes_index,
+    rides_beside, rides_beside_mark,
 };
 use crate::versions_beside::{
-    KeyState, TABLE_VERSION_BESIDE, TABLE_VERSIONS_SEEN, VersionId, VersionsSeen, filter_for_peer,
-    is_versions_beside_table, join_states, parse_version_beside_key, read_beside, read_local_state,
-    row_of_seen_key, seen_draft, seen_key, version_beside_key, version_beside_row, winner_and_beside,
+    KeyState, TABLE_VERSION_BESIDE, TABLE_VERSIONS_SEEN, VersionBeside, VersionId, VersionsSeen,
+    filter_for_peer, is_versions_beside_table, join_states, parse_version_beside_key, read_beside,
+    read_local_state, resolve_version_holders, resolve_version_lineage, row_of_seen_key,
+    seen_draft, seen_key, version_beside_key, version_beside_row, winner_and_beside,
 };
 use crate::residence::{level_row, residence_level};
 use crate::unit::{CarriedRow, CatalogueUnit, MarkUnit, Unit, mark_key_in};
@@ -27,7 +28,7 @@ use core_memory::index;
 use core_rows::memory::{TABLE_CLAIM, TABLE_HOLDERS};
 use core_memory::shapes::{TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_MARK};
 use core_rows::memory::TABLE_ENTITY;
-use core_memory::{Mark, WayIn, holders_key, lineage_key, mark_of, parts_of};
+use core_memory::{Lineage, Mark, WayIn, holders_key, lineage_key, mark_of, parts_of};
 use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, Op, Row, RowKey, View};
@@ -874,6 +875,55 @@ pub(crate) fn keep_conflict(batch: Batch, snapshot: &dyn WholeView, key: &RowKey
 }
 
 /// The rows a replacement brings, by key, with the marks among them.
+fn replacement_holders_ok(
+    with: &[(RowKey, Row)],
+    main: Option<&CarriedRow>,
+    target: &RowKey,
+    k: &RowKey,
+    r: &Row,
+) -> bool {
+    let Some(about) = core_memory::row_of_holders_key(k) else {
+        return false;
+    };
+    if let Some((t, _)) = parse_version_beside_key(&about)
+        && t == *target
+    {
+        let Some((_, vb_outer)) = with.iter().find(|(vk, _)| *vk == about) else {
+            return false;
+        };
+        let Ok(vb) = vb_outer.read_in_form::<VersionBeside>() else {
+            return false;
+        };
+        let synth = CarriedRow::new(about, vb.row, MergeRule::BothStand, Vec::new());
+        return holders_as_memory_made(None, &synth, None, k, r).is_ok();
+    }
+    if let Some(c) = main
+        && holders_as_memory_made(None, c, None, k, r).is_ok()
+    {
+        return true;
+    }
+    let found = with.iter().find_map(|(lk, lr)| {
+        if !is_lineage_of_beside(with, target, lk, lr) {
+            return None;
+        }
+        if !lr
+            .read::<Lineage>()
+            .is_some_and(|l| l.sources.contains_key(&about))
+        {
+            return None;
+        }
+        let vb_key = core_memory::row_of_lineage_key(lk)?;
+        let (_, vb_outer) = with.iter().find(|(vk, _)| *vk == vb_key)?;
+        let vb = vb_outer.read_in_form::<VersionBeside>().ok()?;
+        Some((vb_key, vb.row, lk.clone(), lr.clone()))
+    });
+    let Some((vb_key, vb_row, lk, lr)) = found else {
+        return false;
+    };
+    let synth = CarriedRow::new(vb_key, vb_row, MergeRule::BothStand, vec![(lk, lr)]);
+    holders_as_memory_made(None, &synth, None, k, r).is_ok()
+}
+
 fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, KeptOut) {
     let mut rows = BTreeMap::new();
     for u in units {
@@ -886,7 +936,8 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, KeptOut) {
                 rows.insert(c.key.clone(), c.row.clone());
                 for (k, r) in c.with.iter().filter(|(k, r)| {
                     rides_beside(c, k, r)
-                        && (k.table != TABLE_HOLDERS || holders_as_memory_made(None, c, None, k, r).is_ok())
+                        && (k.table != TABLE_HOLDERS
+                            || replacement_holders_ok(&c.with, Some(c), &c.key, k, r))
                 }) {
                     rows.insert(k.clone(), r.clone());
                 }
@@ -894,7 +945,11 @@ fn replacement_rows(units: &[Unit]) -> (BTreeMap<RowKey, Row>, KeptOut) {
             Unit::DeleteMark(m) => {
                 rows.insert(m.key.clone(), m.mark.clone());
                 if let Some(marked) = m.marked() {
-                    for (k, r) in m.with.iter().filter(|(k, r)| rides_beside_mark(m, &marked, k, r)) {
+                    for (k, r) in m.with.iter().filter(|(k, r)| {
+                        rides_beside_mark(m, &marked, k, r)
+                            && (k.table != TABLE_HOLDERS
+                                || replacement_holders_ok(&m.with, None, &marked, k, r))
+                    }) {
                         rows.insert(k.clone(), r.clone());
                     }
                 }
@@ -1037,6 +1092,7 @@ fn replacement_taken(
 
     for (key, row) in both_stand_unsent {
         let sk = seen_key(&key);
+        let rep_mk = mark_key_in(TABLE_DELETE_MARK, &key);
         let prefix = crate::versions_beside::version_beside_prefix(&key);
         let fresh_live = fresh
             .get(&key)
@@ -1054,7 +1110,15 @@ fn replacement_taken(
             .collect();
 
         let local_state = read_local_state(snapshot, &key);
+        let local_live_id = VersionId::of_row(&row);
+        let local_beside = read_beside(snapshot, &key);
+        let local_beside_map: BTreeMap<VersionId, RowKey> = local_beside
+            .iter()
+            .map(|(vk, vid, _)| (*vid, vk.clone()))
+            .collect();
+
         let mut fresh_state = KeyState::default();
+        let fresh_live_id = fresh_live.as_ref().map(VersionId::of_row);
         if let Some(ref new) = fresh_live {
             let nid = VersionId::of_row(new);
             fresh_state.record(nid.machine, nid.moment);
@@ -1070,27 +1134,132 @@ fn replacement_taken(
                 fresh_state.record(d.machine, d.moment);
                 fresh_state.deletes.insert(d);
             }
+        } else if fresh_live.is_none()
+            && let Some(mrow) = fresh.get(&rep_mk)
+        {
+            let did = VersionId::of_stamp(&mrow.stamp);
+            fresh_state.record(did.machine, did.moment);
+            fresh_state.deletes.insert(did);
         }
+        let fresh_target_lin = fresh.get(&lineage_key(&key)).cloned();
+        let fresh_target_holders = fresh.get(&holders_key(&key)).cloned();
+        let mut fresh_beside_lin: BTreeMap<VersionId, Row> = BTreeMap::new();
+        let mut fresh_beside_holders: BTreeMap<VersionId, Row> = BTreeMap::new();
         for fk in &fresh_beside_keys {
             if let Some(fr) = fresh.get(fk)
-                && let Ok(vb) = fr.read_in_form::<crate::versions_beside::VersionBeside>()
+                && let Ok(vb) = fr.read_in_form::<VersionBeside>()
                 && vb.key == key
             {
                 let vid = VersionId::of_row(&vb.row);
                 fresh_state.record(vid.machine, vid.moment);
                 fresh_state.versions.insert(vid, vb.row);
+                if let Some(lin) = fresh.get(&lineage_key(fk)) {
+                    fresh_beside_lin.insert(vid, lin.clone());
+                }
+                if let Some(h) = fresh.get(&holders_key(fk)) {
+                    fresh_beside_holders.insert(vid, h.clone());
+                }
             }
         }
 
         let joined = join_states(&local_state, &fresh_state, |p| carriage.admits(p));
         let (winner, beside) = winner_and_beside(&joined);
 
+        let target_lk = lineage_key(&key);
+        let target_hk = holders_key(&key);
         handled_both_stand.insert(key.clone());
+        handled_both_stand.insert(target_lk.clone());
+        handled_both_stand.insert(target_hk.clone());
         handled_both_stand.insert(sk.clone());
         fresh.remove(&key);
+        fresh.remove(&target_lk);
+        fresh.remove(&target_hk);
         fresh.remove(&sk);
+        if joined.deletes.is_empty() {
+            handled_both_stand.insert(rep_mk.clone());
+            fresh.remove(&rep_mk);
+        }
 
-        if let Some((_, win_row)) = winner {
+        let place_companions = |vid: VersionId,
+                                dest_key: &RowKey,
+                                batch: &mut Batch,
+                                carried: &mut Vec<Op>| {
+            let local_src: Option<&RowKey> = if local_live_id == vid {
+                Some(&key)
+            } else {
+                local_beside_map.get(&vid)
+            };
+            let local_lin = local_src.and_then(|src| snapshot.get(&lineage_key(src)));
+            let fresh_lin = if fresh_live_id == Some(vid) {
+                fresh_target_lin.as_ref()
+            } else {
+                fresh_beside_lin.get(&vid)
+            };
+            let dest_lk = lineage_key(dest_key);
+            match resolve_version_lineage(snapshot, local_lin.as_ref(), fresh_lin) {
+                Some(resolved) => match snapshot.get(&dest_lk) {
+                    Some(ref old) if old == &resolved => {}
+                    Some(old) => {
+                        *batch = std::mem::take(batch)
+                            .expect(dest_lk.clone(), Expected::Version(old.version()));
+                        carried.push(Op::Put {
+                            key: dest_lk,
+                            row: resolved,
+                        });
+                    }
+                    None => {
+                        *batch = std::mem::take(batch).expect(dest_lk.clone(), Expected::Absent);
+                        carried.push(Op::Put {
+                            key: dest_lk,
+                            row: resolved,
+                        });
+                    }
+                },
+                None => {
+                    if let Some(old) = snapshot.get(&dest_lk) {
+                        *batch = std::mem::take(batch)
+                            .expect(dest_lk.clone(), Expected::Version(old.version()))
+                            .delete(dest_lk);
+                    }
+                }
+            }
+            let local_h = local_src.and_then(|src| snapshot.get(&holders_key(src)));
+            let fresh_h = if fresh_live_id == Some(vid) {
+                fresh_target_holders.as_ref()
+            } else {
+                fresh_beside_holders.get(&vid)
+            };
+            let dest_hk = holders_key(dest_key);
+            match resolve_version_holders(snapshot, local_h.as_ref(), fresh_h) {
+                Some(resolved) => match snapshot.get(&dest_hk) {
+                    Some(ref old) if old == &resolved => {}
+                    Some(old) => {
+                        *batch = std::mem::take(batch)
+                            .expect(dest_hk.clone(), Expected::Version(old.version()));
+                        carried.push(Op::Put {
+                            key: dest_hk,
+                            row: resolved,
+                        });
+                    }
+                    None => {
+                        *batch = std::mem::take(batch).expect(dest_hk.clone(), Expected::Absent);
+                        carried.push(Op::Put {
+                            key: dest_hk,
+                            row: resolved,
+                        });
+                    }
+                },
+                None => {
+                    if let Some(old) = snapshot.get(&dest_hk) {
+                        *batch = std::mem::take(batch)
+                            .expect(dest_hk.clone(), Expected::Version(old.version()))
+                            .delete(dest_hk);
+                    }
+                }
+            }
+        };
+
+        if let Some((win_id, win_row)) = winner {
             if win_row != &row {
                 batch = batch.expect(key.clone(), Expected::Version(row.version()));
                 carried.push(Op::Put {
@@ -1105,54 +1274,56 @@ fn replacement_taken(
                     batch = index_marker(batch, &key);
                 }
             }
+            place_companions(win_id, &key, &mut batch, &mut carried);
         } else {
             removed_with_holders.push(key.clone());
         }
 
         let mut kept_beside_keys: BTreeSet<RowKey> = BTreeSet::new();
-        for (_, brow) in &beside {
+        for (vid, brow) in &beside {
             let (vb_key, vb_outer) = version_beside_row(&key, brow);
             kept_beside_keys.insert(vb_key.clone());
             handled_both_stand.insert(vb_key.clone());
+            handled_both_stand.insert(lineage_key(&vb_key));
+            handled_both_stand.insert(holders_key(&vb_key));
             match snapshot.get(&vb_key) {
                 Some(ref old_vb) if old_vb == &vb_outer => {}
                 Some(old_vb) => {
                     batch = batch.expect(vb_key.clone(), Expected::Version(old_vb.version()));
                     carried.push(Op::Put {
-                        key: vb_key,
+                        key: vb_key.clone(),
                         row: vb_outer,
                     });
                 }
                 None => {
                     batch = batch.expect(vb_key.clone(), Expected::Absent);
                     carried.push(Op::Put {
-                        key: vb_key,
+                        key: vb_key.clone(),
                         row: vb_outer,
                     });
                 }
             }
+            place_companions(*vid, &vb_key, &mut batch, &mut carried);
         }
-        // Remove all fresh version_beside keys for `key` so superseded ones are never written
-        // back, along with companions of superseded fresh version_beside keys.
+        // Remove all fresh version_beside keys (and their companions) for `key` so the generic
+        // loops never overwrite or restore them unisolated.
         for fk in &fresh_beside_keys {
+            let lk = lineage_key(fk);
+            let hk = holders_key(fk);
             handled_both_stand.insert(fk.clone());
+            handled_both_stand.insert(lk.clone());
+            handled_both_stand.insert(hk.clone());
             fresh.remove(fk);
-            if !kept_beside_keys.contains(fk) {
-                let lk = lineage_key(fk);
-                let hk = holders_key(fk);
-                fresh.remove(&lk);
-                fresh.remove(&hk);
-                handled_both_stand.insert(lk);
-                handled_both_stand.insert(hk);
-            }
+            fresh.remove(&lk);
+            fresh.remove(&hk);
         }
         // Remove superseded local version_beside keys (with their lineage and holders).
-        for (old_vb_key, _, _) in read_beside(snapshot, &key) {
+        for (old_vb_key, _, _) in &local_beside {
             handled_both_stand.insert(old_vb_key.clone());
-            if !kept_beside_keys.contains(&old_vb_key) {
-                handled_both_stand.insert(lineage_key(&old_vb_key));
-                handled_both_stand.insert(holders_key(&old_vb_key));
-                removed_with_holders.push(old_vb_key);
+            handled_both_stand.insert(lineage_key(old_vb_key));
+            handled_both_stand.insert(holders_key(old_vb_key));
+            if !kept_beside_keys.contains(old_vb_key) {
+                removed_with_holders.push(old_vb_key.clone());
             }
         }
 

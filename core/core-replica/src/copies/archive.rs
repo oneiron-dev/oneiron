@@ -1057,17 +1057,15 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         retained.iter().map(|(_, r)| (r.key.clone(), Row::new(r.kind.clone(), r.place, r.stamp, r.body.clone()).with_readers(r.readers.clone()))).collect();
     let kept_by_copy = kept_out_by(as_rows.iter().map(|(k, r)| (k, r)));
     let mut chain = MarkChain::new(view);
-    for (k, _) in as_rows.iter().filter(|(k, _)| is_mark_table(k)) {
-        chain.given(k);
-    }
     let mut landed = Vec::new();
     let mut first_stamps = BTreeMap::new();
     let mut handled_both_stand: BTreeSet<RowKey> = BTreeSet::new();
     let mut removed_both_stand: Vec<RowKey> = Vec::new();
+    let mut removed_companions: Vec<RowKey> = Vec::new();
 
-    // Pre-pass: join live BothStand rows atomically with the archive's `versions_seen` and
-    // `version_beside` entries so the main loop never emits raw unmerged puts that clobber the
-    // joined `versions_seen` or restore superseded `version_beside` rows.
+    // Pre-pass: join live BothStand rows atomically with the archive's `versions_seen`,
+    // `version_beside`, delete marks, and isolated lineage/holders companions so the main loop
+    // never emits raw unmerged puts, re-applies stale delete marks, or cross-wires companions.
     let retained_by_key: BTreeMap<RowKey, Row> = as_rows.iter().cloned().collect();
     let mut both_stand_targets: BTreeSet<RowKey> = BTreeSet::new();
     for (rk, rr) in &retained_by_key {
@@ -1081,6 +1079,21 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
         {
             both_stand_targets.insert(rk.clone());
+        } else if is_mark_table(rk)
+            && let Some(target) = crate::unit::marked_by(rk)
+            && (rk.table == crate::TABLE_DELETE_MARK
+                || matches!(
+                    rr.read::<core_memory::Mark>(),
+                    Some(core_memory::Mark::Deleted { .. })
+                ))
+            && (view
+                .get(&target)
+                .and_then(|lr| kinds.iter().find(|d| d.name == lr.kind))
+                .is_some_and(|d| d.written_apart == core_rows::store::WrittenApart::BothStand)
+                || view.get(&crate::versions_beside::seen_key(&target)).is_some()
+                || !crate::versions_beside::read_beside(view, &target).is_empty())
+        {
+            both_stand_targets.insert(target);
         }
     }
 
@@ -1112,6 +1125,8 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             || core_memory::admit_way_in(view, target, WayIn::RestoreFromBackup).is_err()
         {
             handled_both_stand.insert(target.clone());
+            handled_both_stand.insert(core_memory::lineage_key(target));
+            handled_both_stand.insert(core_memory::holders_key(target));
             handled_both_stand.insert(sk);
             for vk in &arch_vb_keys {
                 handled_both_stand.insert(vk.clone());
@@ -1124,6 +1139,8 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         if live_row.is_none() && live_seen.is_none() && live_beside.is_empty() {
             if crate::versions_beside::delete_mark_row_here(view, target).is_some() {
                 handled_both_stand.insert(target.clone());
+                handled_both_stand.insert(core_memory::lineage_key(target));
+                handled_both_stand.insert(core_memory::holders_key(target));
                 handled_both_stand.insert(sk);
                 for vk in &arch_vb_keys {
                     handled_both_stand.insert(vk.clone());
@@ -1135,12 +1152,21 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         }
 
         let local_state = crate::versions_beside::read_local_state(view, target);
+        let local_live_id = live_row
+            .as_ref()
+            .map(crate::versions_beside::VersionId::of_row);
+        let local_beside_map: BTreeMap<crate::versions_beside::VersionId, RowKey> = live_beside
+            .iter()
+            .map(|(vk, vid, _)| (*vid, vk.clone()))
+            .collect();
         let mut arr_state = crate::versions_beside::KeyState::default();
+        let mut arch_live_id: Option<crate::versions_beside::VersionId> = None;
         if let Some(ar) = retained_by_key.get(target) {
             let kept = kept_out_here(view, target, &ar.stamp, WayIn::RestoreFromBackup).is_err()
                 || kept_by_copy.keeps_out(target, &ar.stamp);
             if !kept {
                 let vid = crate::versions_beside::VersionId::of_row(ar);
+                arch_live_id = Some(vid);
                 arr_state.record(vid.machine, vid.moment);
                 arr_state.versions.insert(vid, ar.clone());
             }
@@ -1172,36 +1198,109 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             arr_state.record(did.machine, did.moment);
             arr_state.deletes.insert(did);
         }
+        let mut arch_beside_map: BTreeMap<crate::versions_beside::VersionId, RowKey> =
+            BTreeMap::new();
         for vk in &arch_vb_keys {
             if let Some(vr) = retained_by_key.get(vk)
                 && let Ok(vb) = vr.read_in_form::<crate::versions_beside::VersionBeside>()
                 && vb.key == *target
             {
                 let vid = crate::versions_beside::VersionId::of_row(&vb.row);
+                arch_beside_map.insert(vid, vk.clone());
                 arr_state.record(vid.machine, vid.moment);
                 arr_state.versions.insert(vid, vb.row);
             }
         }
 
         handled_both_stand.insert(target.clone());
+        handled_both_stand.insert(core_memory::lineage_key(target));
+        handled_both_stand.insert(core_memory::holders_key(target));
         handled_both_stand.insert(sk.clone());
         for vk in &arch_vb_keys {
             handled_both_stand.insert(vk.clone());
+            handled_both_stand.insert(core_memory::lineage_key(vk));
+            handled_both_stand.insert(core_memory::holders_key(vk));
         }
         if arr_state.versions.is_empty()
             && arr_state.deletes.is_empty()
             && arr_state.seen.is_empty()
         {
-            for vk in &arch_vb_keys {
-                handled_both_stand.insert(core_memory::lineage_key(vk));
-                handled_both_stand.insert(core_memory::holders_key(vk));
-            }
             continue;
         }
 
         let joined = crate::versions_beside::join_states(&local_state, &arr_state, |_| true);
         let (winner, beside) = crate::versions_beside::winner_and_beside(&joined);
-        if let Some((_, win_row)) = winner {
+
+        let place_companions = |vid: crate::versions_beside::VersionId,
+                                dest_key: &RowKey,
+                                b: &mut Batch,
+                                first_stamps: &mut BTreeMap<RowKey, Stamp>,
+                                removed_companions: &mut Vec<RowKey>| {
+            let local_src: Option<&RowKey> = if local_live_id == Some(vid) {
+                Some(target)
+            } else {
+                local_beside_map.get(&vid)
+            };
+            let arch_src: Option<&RowKey> = if arch_live_id == Some(vid) {
+                Some(target)
+            } else {
+                arch_beside_map.get(&vid)
+            };
+            let local_lin = local_src.and_then(|src| view.get(&core_memory::lineage_key(src)));
+            let arch_lin =
+                arch_src.and_then(|src| retained_by_key.get(&core_memory::lineage_key(src)));
+            let dest_lk = core_memory::lineage_key(dest_key);
+            let live_dest_lin = view.get(&dest_lk);
+            match crate::versions_beside::resolve_version_lineage(
+                view,
+                local_lin.as_ref(),
+                arch_lin,
+            ) {
+                Some(resolved) => {
+                    if live_dest_lin.as_ref() != Some(&resolved) {
+                        first_stamps.insert(dest_lk.clone(), resolved.stamp);
+                        let exp = live_dest_lin
+                            .as_ref()
+                            .map_or(Expected::Absent, |old| Expected::Version(old.version()));
+                        *b = std::mem::take(b).expect(dest_lk.clone(), exp).put(
+                            Draft::new(dest_lk, resolved.kind, resolved.place, resolved.body)
+                                .with_readers(resolved.readers),
+                        );
+                    }
+                }
+                None => {
+                    if live_dest_lin.is_some() {
+                        removed_companions.push(dest_lk);
+                    }
+                }
+            }
+            let local_h = local_src.and_then(|src| view.get(&core_memory::holders_key(src)));
+            let arch_h =
+                arch_src.and_then(|src| retained_by_key.get(&core_memory::holders_key(src)));
+            let dest_hk = core_memory::holders_key(dest_key);
+            let live_dest_h = view.get(&dest_hk);
+            match crate::versions_beside::resolve_version_holders(view, local_h.as_ref(), arch_h) {
+                Some(resolved) => {
+                    if live_dest_h.as_ref() != Some(&resolved) {
+                        first_stamps.insert(dest_hk.clone(), resolved.stamp);
+                        let exp = live_dest_h
+                            .as_ref()
+                            .map_or(Expected::Absent, |old| Expected::Version(old.version()));
+                        *b = std::mem::take(b).expect(dest_hk.clone(), exp).put(
+                            Draft::new(dest_hk, resolved.kind, resolved.place, resolved.body)
+                                .with_readers(resolved.readers),
+                        );
+                    }
+                }
+                None => {
+                    if live_dest_h.is_some() {
+                        removed_companions.push(dest_hk);
+                    }
+                }
+            }
+        };
+
+        if let Some((win_id, win_row)) = winner {
             if live_row.as_ref() != Some(win_row) {
                 landed.push((target.clone(), win_row.kind.clone()));
                 chain.lands(target);
@@ -1219,39 +1318,69 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
                     .with_readers(win_row.readers.clone()),
                 );
             }
-        } else if live_row.is_some() {
+            place_companions(
+                win_id,
+                target,
+                &mut b,
+                &mut first_stamps,
+                &mut removed_companions,
+            );
+        } else if live_row.is_some()
+            || view.get(&core_memory::lineage_key(target)).is_some()
+            || view.get(&core_memory::holders_key(target)).is_some()
+        {
             removed_both_stand.push(target.clone());
-            handled_both_stand.insert(core_memory::lineage_key(target));
-            handled_both_stand.insert(core_memory::holders_key(target));
+        }
+
+        if joined.deletes.is_empty() {
+            // Stale delete mark already observed & lifted by the BothStand join: skip in mark loop.
+            // Genuine Erase and Redacted marks are never suppressed.
+            handled_both_stand.insert(rep_mk.clone());
+            if retained_by_key.get(&mem_mk).is_some_and(|r| {
+                matches!(
+                    r.read::<core_memory::Mark>(),
+                    Some(core_memory::Mark::Deleted { .. })
+                )
+            }) {
+                handled_both_stand.insert(mem_mk.clone());
+            }
+            if winner.is_some()
+                && let Some((mk, _)) = crate::versions_beside::delete_mark_row_here(view, target)
+            {
+                removed_companions.push(mk);
+            }
         }
 
         let mut kept_vb_keys: BTreeSet<RowKey> = BTreeSet::new();
-        for (_, brow) in &beside {
+        for (vid, brow) in &beside {
             let (vb_key, vb_outer) = crate::versions_beside::version_beside_row(target, brow);
             kept_vb_keys.insert(vb_key.clone());
             handled_both_stand.insert(vb_key.clone());
+            handled_both_stand.insert(core_memory::lineage_key(&vb_key));
+            handled_both_stand.insert(core_memory::holders_key(&vb_key));
             if view.get(&vb_key).as_ref() != Some(&vb_outer) {
                 first_stamps.insert(vb_key.clone(), vb_outer.stamp);
                 let exp = view
                     .get(&vb_key)
                     .map_or(Expected::Absent, |old| Expected::Version(old.version()));
                 b = b.expect(vb_key.clone(), exp).put(
-                    Draft::new(vb_key, vb_outer.kind, vb_outer.place, vb_outer.body)
+                    Draft::new(vb_key.clone(), vb_outer.kind, vb_outer.place, vb_outer.body)
                         .with_readers(vb_outer.readers),
                 );
             }
-        }
-        for vk in &arch_vb_keys {
-            if !kept_vb_keys.contains(vk) {
-                handled_both_stand.insert(core_memory::lineage_key(vk));
-                handled_both_stand.insert(core_memory::holders_key(vk));
-            }
+            place_companions(
+                *vid,
+                &vb_key,
+                &mut b,
+                &mut first_stamps,
+                &mut removed_companions,
+            );
         }
         for (old_vb_key, _, _) in &live_beside {
             handled_both_stand.insert(old_vb_key.clone());
+            handled_both_stand.insert(core_memory::lineage_key(old_vb_key));
+            handled_both_stand.insert(core_memory::holders_key(old_vb_key));
             if !kept_vb_keys.contains(old_vb_key) {
-                handled_both_stand.insert(core_memory::lineage_key(old_vb_key));
-                handled_both_stand.insert(core_memory::holders_key(old_vb_key));
                 removed_both_stand.push(old_vb_key.clone());
             }
         }
@@ -1293,9 +1422,19 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         }
     }
 
+    for (k, _) in as_rows
+        .iter()
+        .filter(|(k, _)| is_mark_table(k) && !handled_both_stand.contains(k))
+    {
+        chain.given(k);
+    }
+
     for ((key, r), (_, as_row)) in retained.into_iter().zip(&as_rows) {
         b = b.delete(key);
         if r.kind == KIND_SIGNED_ACT {
+            continue;
+        }
+        if handled_both_stand.contains(&r.key) {
             continue;
         }
         if is_mark_table(&r.key) {
@@ -1304,9 +1443,6 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
             if let Some(stamp) = written {
                 first_stamps.insert(r.key.clone(), stamp);
             }
-            continue;
-        }
-        if handled_both_stand.contains(&r.key) {
             continue;
         }
         let stands = view.get(&r.key).is_some();
@@ -1329,6 +1465,9 @@ pub fn approve_retained(view: &dyn View, id: Id, kinds: &[KindDecl]) -> Result<A
         .and(chain.finish(|r| {
             for k in &removed_both_stand {
                 r.remove_with_holders(k);
+            }
+            for k in &removed_companions {
+                r.delete_row(k);
             }
         }))
         .and(index_markers(&landed, kinds, &[]))

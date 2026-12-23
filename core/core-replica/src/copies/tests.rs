@@ -1325,3 +1325,1067 @@ fn approve_retained_joins_archive_versions_seen_and_drops_superseded_beside() {
     assert_eq!(merged_vs.seen.get(&id("c")), Some(&Moment(10)));
     assert_eq!(merged_vs.seen.get(&id("d")), Some(&Moment(15)));
 }
+
+/// Finding 1: `restore_opened` must resolve a deleted plain-table `BothStand` row standing with
+/// `TABLE_DELETE_MARK` + `replica.versions_seen` (no live target row and no `version_beside`), as
+/// well as a legacy `Mark::Deleted { kind: None, .. }`, via `facts.kinds` instead of spuriously
+/// aborting with `RESTORE_REFUSED`, while keeping `OverLive::Refuse` and unknown kinds fail-closed.
+#[test]
+fn restore_opened_deleted_plain_table_both_stand_with_versions_seen() {
+    use crate::merge::DeleteMark;
+    use crate::unit::mark_key_in;
+    use crate::versions_beside::{VersionId, VersionsSeen, read_seen, seen_draft};
+    use core_memory::shapes::KIND_DELETE_MARK as MEM_KIND_DELETE_MARK;
+    use core_memory::{Mark, entity_key, mark_key_of};
+    use core_rows::memory::TABLE_ENTITY;
+
+    const BS_PLAIN: Name = Name::new("test.bs_deleted_plain");
+    const BS_REFUSE_PLAIN: Name = Name::new("test.bs_deleted_refuse");
+    const BS_ENTITY: Name = Name::new("test.bs_deleted_entity");
+    const UNKNOWN_TABLE: Name = Name::new("test.undeclared_unknown");
+
+    let mut kinds = kinds_here();
+    kinds.extend(crate::kinds());
+    kinds.push(KindDecl::new(BS_PLAIN, BS_PLAIN, Shape::Table).both_stand());
+    let mut bs_refuse = KindDecl::new(BS_REFUSE_PLAIN, BS_REFUSE_PLAIN, Shape::Table).both_stand();
+    bs_refuse.over_live = OverLive::Refuse;
+    kinds.push(bs_refuse);
+    kinds.push(
+        KindDecl::new(BS_ENTITY, TABLE_ENTITY, Shape::Entity { document: None }).both_stand(),
+    );
+
+    let mk_stamp = |m: &str, when: u64| Stamp {
+        who: id("owner"),
+        when: Moment(when),
+        basis: id(&format!("act-f1-{m}-{when}")),
+        machine: id(m),
+    };
+    let custody = KeyCustody::default();
+    let facts = RestoreFacts {
+        kinds: &kinds,
+        custody: &custody,
+        now: Moment(100),
+        by: id("owner"),
+        zones: &core_schedule::NO_ZONE,
+    };
+    let fkey = FileKey::generate();
+
+    // --- 1a. Earlier backup (lacking the row) over live vault with deleted plain-table row ---
+    {
+        let k = RowKey::new(BS_PLAIN, b"del-in-live".to_vec());
+        let rep_mk = mark_key_in(crate::TABLE_DELETE_MARK, &k);
+        let (live_store, mut lwh) = new_store("f1-live-a");
+        let mut vs_live = VersionsSeen::default();
+        vs_live.record(id("a"), Moment(15));
+        vs_live.deletes.insert(VersionId {
+            machine: id("a"),
+            moment: Moment(15),
+        });
+        land(
+            &mut lwh,
+            Batch::new()
+                .put(crate::draft_in_form(
+                    rep_mk.clone(),
+                    crate::KIND_DELETE_MARK,
+                    place(),
+                    &DeleteMark {
+                        at: Moment(15),
+                        by_stamp: true,
+                    },
+                ))
+                .put(seen_draft(&k, place(), &vs_live)),
+            &mk_stamp("a", 15),
+        );
+
+        let (img_store, _iwh) = new_store("f1-img-a");
+        let image = seal_image(
+            &img_store.snapshot(),
+            ImageForm::Backup,
+            &kinds,
+            &fkey,
+            None,
+            Moment(10),
+        )
+        .expect("image");
+
+        let restored = restore_over_live(&live_store.snapshot(), &image, &fkey, &facts)
+            .expect("earlier backup over live deleted plain-table BothStand row must succeed");
+        lwh.apply(restored.into_change(&mk_stamp("a", 30)))
+            .expect("applies");
+        let after = live_store.snapshot();
+        assert!(after.get(&k).is_none());
+        assert!(after.get(&rep_mk).is_some(), "live delete mark stands");
+        assert_eq!(
+            read_seen(&after, &k),
+            Some(vs_live),
+            "live versions_seen stands intact"
+        );
+    }
+
+    // --- 1b. Backup with deleted plain-table row over live vault lacking it ---
+    {
+        let k = RowKey::new(BS_PLAIN, b"del-in-img".to_vec());
+        let rep_mk = mark_key_in(crate::TABLE_DELETE_MARK, &k);
+        let (img_store, mut iwh) = new_store("f1-img-b");
+        let mut vs_img = VersionsSeen::default();
+        vs_img.record(id("a"), Moment(15));
+        vs_img.deletes.insert(VersionId {
+            machine: id("a"),
+            moment: Moment(15),
+        });
+        land(
+            &mut iwh,
+            Batch::new()
+                .put(crate::draft_in_form(
+                    rep_mk.clone(),
+                    crate::KIND_DELETE_MARK,
+                    place(),
+                    &DeleteMark {
+                        at: Moment(15),
+                        by_stamp: true,
+                    },
+                ))
+                .put(seen_draft(&k, place(), &vs_img)),
+            &mk_stamp("a", 15),
+        );
+        let image = seal_image(
+            &img_store.snapshot(),
+            ImageForm::Backup,
+            &kinds,
+            &fkey,
+            None,
+            Moment(16),
+        )
+        .expect("image");
+
+        let (live_store, mut lwh) = new_store("f1-live-b");
+        let restored = restore_over_live(&live_store.snapshot(), &image, &fkey, &facts)
+            .expect("backup with deleted plain-table BothStand row over empty live must succeed");
+        lwh.apply(restored.into_change(&mk_stamp("b", 30)))
+            .expect("applies");
+        let after = live_store.snapshot();
+        assert!(after.get(&k).is_none());
+        assert!(after.get(&rep_mk).is_some(), "delete mark restored");
+        assert_eq!(
+            read_seen(&after, &k),
+            Some(vs_img),
+            "versions_seen restored cleanly"
+        );
+    }
+
+    // --- 1c. Both sides hold distinct deletes -> exact merged versions_seen & delete mark ---
+    {
+        let k = RowKey::new(BS_PLAIN, b"del-both".to_vec());
+        let rep_mk = mark_key_in(crate::TABLE_DELETE_MARK, &k);
+        let (img_store, mut iwh) = new_store("f1-img-c");
+        let mut vs_img = VersionsSeen::default();
+        vs_img.record(id("a"), Moment(15));
+        vs_img.deletes.insert(VersionId {
+            machine: id("a"),
+            moment: Moment(15),
+        });
+        land(
+            &mut iwh,
+            Batch::new()
+                .put(crate::draft_in_form(
+                    rep_mk.clone(),
+                    crate::KIND_DELETE_MARK,
+                    place(),
+                    &DeleteMark {
+                        at: Moment(15),
+                        by_stamp: true,
+                    },
+                ))
+                .put(seen_draft(&k, place(), &vs_img)),
+            &mk_stamp("a", 15),
+        );
+        let image = seal_image(
+            &img_store.snapshot(),
+            ImageForm::Backup,
+            &kinds,
+            &fkey,
+            None,
+            Moment(16),
+        )
+        .expect("image");
+
+        let (live_store, mut lwh) = new_store("f1-live-c");
+        let mut vs_live = VersionsSeen::default();
+        vs_live.record(id("b"), Moment(20));
+        vs_live.deletes.insert(VersionId {
+            machine: id("b"),
+            moment: Moment(20),
+        });
+        land(
+            &mut lwh,
+            Batch::new()
+                .put(crate::draft_in_form(
+                    rep_mk.clone(),
+                    crate::KIND_DELETE_MARK,
+                    place(),
+                    &DeleteMark {
+                        at: Moment(20),
+                        by_stamp: true,
+                    },
+                ))
+                .put(seen_draft(&k, place(), &vs_live)),
+            &mk_stamp("b", 20),
+        );
+
+        let restored = restore_over_live(&live_store.snapshot(), &image, &fkey, &facts)
+            .expect("merged deletes must succeed");
+        lwh.apply(restored.into_change(&mk_stamp("b", 30)))
+            .expect("applies");
+        let after = live_store.snapshot();
+        assert!(after.get(&k).is_none());
+        assert!(after.get(&rep_mk).is_some());
+        let merged = read_seen(&after, &k).expect("merged versions_seen");
+        assert_eq!(merged.seen.get(&id("a")), Some(&Moment(15)));
+        assert_eq!(merged.seen.get(&id("b")), Some(&Moment(20)));
+        assert_eq!(
+            merged.deletes,
+            BTreeSet::from([
+                VersionId {
+                    machine: id("a"),
+                    moment: Moment(15),
+                },
+                VersionId {
+                    machine: id("b"),
+                    moment: Moment(20),
+                },
+            ])
+        );
+    }
+
+    // --- 1d. Legacy Mark::Deleted { kind: None } on a BothStand Entity with versions_seen ---
+    {
+        let ekey = entity_key(EntityId::of(&[b"legacy-del-entity"]));
+        let mem_mk = mark_key_of(&ekey);
+        let (img_store, mut iwh) = new_store("f1-img-d");
+        let mut vs_img = VersionsSeen::default();
+        vs_img.record(id("a"), Moment(18));
+        vs_img.deletes.insert(VersionId {
+            machine: id("a"),
+            moment: Moment(18),
+        });
+        land(
+            &mut iwh,
+            Batch::new()
+                .put(Draft::of(
+                    mem_mk.clone(),
+                    MEM_KIND_DELETE_MARK,
+                    place(),
+                    &Mark::Deleted {
+                        at: Moment(18),
+                        by_retention: false,
+                        parts: Vec::new(),
+                        kind: None,
+                    },
+                ))
+                .put(seen_draft(&ekey, place(), &vs_img)),
+            &mk_stamp("a", 18),
+        );
+        let image = seal_image(
+            &img_store.snapshot(),
+            ImageForm::Backup,
+            &kinds,
+            &fkey,
+            None,
+            Moment(19),
+        )
+        .expect("image");
+
+        let (live_store, mut lwh) = new_store("f1-live-d");
+        let restored = restore_over_live(&live_store.snapshot(), &image, &fkey, &facts)
+            .expect("legacy Mark::Deleted with kept_kind == None must resolve via BothStand table");
+        lwh.apply(restored.into_change(&mk_stamp("b", 30)))
+            .expect("applies");
+        let after = live_store.snapshot();
+        assert!(after.get(&ekey).is_none());
+        assert!(after.get(&mem_mk).is_some());
+        assert_eq!(read_seen(&after, &ekey), Some(vs_img));
+    }
+
+    // --- 1e. OverLive::Refuse & unknown table MUST still refuse with RESTORE_REFUSED ---
+    for table in [BS_REFUSE_PLAIN, UNKNOWN_TABLE] {
+        let k = RowKey::new(table.clone(), b"must-refuse".to_vec());
+        let rep_mk = mark_key_in(crate::TABLE_DELETE_MARK, &k);
+        let (img_store, mut iwh) = new_store(&format!("f1-refuse-img-{}", table.as_str()));
+        let mut vs_img = VersionsSeen::default();
+        vs_img.record(id("a"), Moment(15));
+        vs_img.deletes.insert(VersionId {
+            machine: id("a"),
+            moment: Moment(15),
+        });
+        land(
+            &mut iwh,
+            Batch::new()
+                .put(crate::draft_in_form(
+                    rep_mk,
+                    crate::KIND_DELETE_MARK,
+                    place(),
+                    &DeleteMark {
+                        at: Moment(15),
+                        by_stamp: true,
+                    },
+                ))
+                .put(seen_draft(&k, place(), &vs_img)),
+            &mk_stamp("a", 15),
+        );
+        let image = seal_image(
+            &img_store.snapshot(),
+            ImageForm::Backup,
+            &kinds,
+            &fkey,
+            None,
+            Moment(16),
+        )
+        .expect("image");
+        let (live_store, _lwh) = new_store(&format!("f1-refuse-live-{}", table.as_str()));
+        let err = restore_over_live(&live_store.snapshot(), &image, &fkey, &facts)
+            .expect_err("OverLive::Refuse / unknown kind must still refuse restore");
+        assert_eq!(err.word, words::RESTORE_REFUSED);
+    }
+}
+
+/// Finding 2: when a live vault already observed a delete and settled a `BothStand` row back
+/// alive, restoring an older image or approving a retained archive holding the stale delete mark
+/// MUST leave the live row alive with NO stale `Mark::Deleted` or `TABLE_DELETE_MARK` written
+/// back, for both Entity/Claim and plain-table `BothStand` kinds, while genuine `Mark::Erased`
+/// marks still erase the target, its `version_beside` rows, and its metadata.
+#[test]
+fn restore_and_approve_retained_skip_stale_both_stand_delete_marks_and_keep_erases() {
+    use crate::merge::DeleteMark;
+    use crate::unit::mark_key_in;
+    use crate::versions_beside::{
+        VersionId, VersionsSeen, read_beside, read_seen, seen_draft, seen_key, version_beside_row,
+    };
+    use core_memory::shapes::{
+        KIND_DELETE_MARK as MEM_KIND_DELETE_MARK, KIND_ERASE_MARK, KIND_LINEAGE,
+    };
+    use core_memory::{
+        Lineage, Mark, PresenceState, entity_key, holders_key, lineage_key, mark_key_of,
+    };
+    use core_rows::memory::{Holder, Holders, KIND_HOLDERS, TABLE_ENTITY};
+    use core_rows::store::Row;
+
+    const BS_PLAIN: Name = Name::new("test.bs_stale_plain");
+    const BS_ENTITY: Name = Name::new("test.bs_stale_entity");
+
+    let mut kinds = kinds_here();
+    kinds.extend(crate::kinds());
+    kinds.push(KindDecl::new(BS_PLAIN, BS_PLAIN, Shape::Table).both_stand());
+    kinds.push(
+        KindDecl::new(BS_ENTITY, TABLE_ENTITY, Shape::Entity { document: None }).both_stand(),
+    );
+
+    let mk_stamp = |m: &str, when: u64| Stamp {
+        who: id("owner"),
+        when: Moment(when),
+        basis: id(&format!("act-f2-{m}-{when}")),
+        machine: id(m),
+    };
+    let custody = KeyCustody::default();
+    let facts = RestoreFacts {
+        kinds: &kinds,
+        custody: &custody,
+        now: Moment(100),
+        by: id("owner"),
+        zones: &core_schedule::NO_ZONE,
+    };
+    let fkey = FileKey::generate();
+
+    let ekey = entity_key(EntityId::of(&[b"settled-alive-entity"]));
+    let emk = mark_key_of(&ekey);
+    let pkey = RowKey::new(BS_PLAIN, b"settled-alive-plain".to_vec());
+    let pmk = mark_key_in(crate::TABLE_DELETE_MARK, &pkey);
+    let erased_key = entity_key(EntityId::of(&[b"genuinely-erased-entity"]));
+    let erased_mk = mark_key_of(&erased_key);
+
+    // Live settled-alive versions_seen: observed A's delete at 15, settled back alive on B.
+    // Plain-table live row has stamp moment 12 < delete mark moment 15 so even a by_stamp mark
+    // would delete it if mistakenly routed through `take_mark_of_copy`.
+    let mut settled_vs_ent = VersionsSeen::default();
+    settled_vs_ent.record(id("a"), Moment(15));
+    settled_vs_ent.record(id("b"), Moment(30));
+    let mut settled_vs_plain = VersionsSeen::default();
+    settled_vs_plain.record(id("a"), Moment(15));
+    settled_vs_plain.record(id("b"), Moment(12));
+
+    let ent_alive_body = postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "alive-again")).unwrap();
+    let erased_body = postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "must-be-erased")).unwrap();
+    let erased_beside_row = Row::new(
+        BS_ENTITY,
+        place(),
+        mk_stamp("c", 8),
+        postcard::to_allocvec(&EntityBody::new(BS_ENTITY, "beside-must-go")).unwrap(),
+    );
+    let (erased_vb_key, erased_vb_outer) = version_beside_row(&erased_key, &erased_beside_row);
+    let mut erased_vs = VersionsSeen::default();
+    erased_vs.record(id("b"), Moment(10));
+    erased_vs.record(id("c"), Moment(8));
+
+    let mut del_vs = VersionsSeen::default();
+    del_vs.record(id("a"), Moment(15));
+    del_vs.deletes.insert(VersionId {
+        machine: id("a"),
+        moment: Moment(15),
+    });
+
+    let setup_live = |name: &str| {
+        let (store, mut wh) = new_store(name);
+        land(
+            &mut wh,
+            Batch::new()
+                .put(Draft::new(
+                    ekey.clone(),
+                    BS_ENTITY,
+                    place(),
+                    ent_alive_body.clone(),
+                ))
+                .put(seen_draft(&ekey, place(), &settled_vs_ent)),
+            &mk_stamp("b", 30),
+        );
+        land(
+            &mut wh,
+            Batch::new()
+                .put(Draft::new(
+                    pkey.clone(),
+                    BS_PLAIN,
+                    place(),
+                    b"plain-settled-alive".to_vec(),
+                ))
+                .put(seen_draft(&pkey, place(), &settled_vs_plain)),
+            &mk_stamp("b", 12),
+        );
+        land(
+            &mut wh,
+            Batch::new()
+                .put(Draft::new(
+                    erased_key.clone(),
+                    BS_ENTITY,
+                    place(),
+                    erased_body.clone(),
+                ))
+                .put(seen_draft(&erased_key, place(), &erased_vs)),
+            &mk_stamp("b", 10),
+        );
+        land(
+            &mut wh,
+            Batch::new()
+                .put(Draft::new(
+                    erased_vb_key.clone(),
+                    erased_vb_outer.kind.clone(),
+                    erased_vb_outer.place,
+                    erased_vb_outer.body.clone(),
+                ))
+                .put(Draft::of(
+                    lineage_key(&erased_vb_key),
+                    KIND_LINEAGE,
+                    place(),
+                    &Lineage::default(),
+                ))
+                .put(Draft::of(
+                    holders_key(&erased_vb_key),
+                    KIND_HOLDERS,
+                    place(),
+                    &Holders {
+                        named: vec![Holder::Person(id("owner"))],
+                    },
+                )),
+            &mk_stamp("c", 8),
+        );
+        (store, wh)
+    };
+
+    let populate_older_copy = |wh: &mut WriteHandle| {
+        land(
+            wh,
+            Batch::new()
+                .put(Draft::of(
+                    emk.clone(),
+                    MEM_KIND_DELETE_MARK,
+                    place(),
+                    &Mark::Deleted {
+                        at: Moment(15),
+                        by_retention: false,
+                        parts: Vec::new(),
+                        kind: Some(BS_ENTITY),
+                    },
+                ))
+                .put(seen_draft(&ekey, place(), &del_vs))
+                .put(crate::draft_in_form(
+                    pmk.clone(),
+                    crate::KIND_DELETE_MARK,
+                    place(),
+                    &DeleteMark {
+                        at: Moment(15),
+                        by_stamp: true,
+                    },
+                ))
+                .put(seen_draft(&pkey, place(), &del_vs)),
+            &mk_stamp("a", 15),
+        );
+        land(
+            wh,
+            Batch::new().put(Draft::of(
+                erased_mk.clone(),
+                KIND_ERASE_MARK,
+                place(),
+                &Mark::Erased {
+                    at: Moment(40),
+                    case: erased_key.clone(),
+                    stage: PresenceState::ErasedCompleteOnMachine,
+                    detail: None,
+                    kind: Some(BS_ENTITY),
+                },
+            )),
+            &mk_stamp("a", 40),
+        );
+    };
+
+    // --- 2a. restore_over_live ---
+    {
+        let (live_store, mut lwh) = setup_live("f2-img-live");
+        let (img_store, mut iwh) = new_store("f2-img-old");
+        populate_older_copy(&mut iwh);
+        let image = seal_image(
+            &img_store.snapshot(),
+            ImageForm::Backup,
+            &kinds,
+            &fkey,
+            None,
+            Moment(41),
+        )
+        .expect("image");
+
+        let restored = restore_over_live(&live_store.snapshot(), &image, &fkey, &facts)
+            .expect("restore succeeds");
+        lwh.apply(restored.into_change(&mk_stamp("b", 50)))
+            .expect("restore applies");
+        let after = live_store.snapshot();
+
+        assert_eq!(
+            after.get(&ekey).map(|r| r.body),
+            Some(ent_alive_body.clone()),
+            "restore: settled-alive BothStand Entity must stay alive"
+        );
+        assert!(
+            after.get(&emk).is_none(),
+            "restore: stale Mark::Deleted must NOT be written back"
+        );
+        assert_eq!(
+            read_seen(&after, &ekey).map(|v| v.deletes),
+            Some(BTreeSet::new())
+        );
+
+        assert_eq!(
+            after.get(&pkey).map(|r| r.body),
+            Some(b"plain-settled-alive".to_vec()),
+            "restore: settled-alive plain-table BothStand row must stay alive"
+        );
+        assert!(
+            after.get(&pmk).is_none(),
+            "restore: stale TABLE_DELETE_MARK must NOT be written back"
+        );
+        assert_eq!(
+            read_seen(&after, &pkey).map(|v| v.deletes),
+            Some(BTreeSet::new())
+        );
+
+        assert!(
+            after.get(&erased_key).is_none(),
+            "restore: erase took target"
+        );
+        assert!(
+            after.get(&erased_mk).is_some(),
+            "restore: erase mark stands"
+        );
+        assert!(
+            read_beside(&after, &erased_key).is_empty(),
+            "restore: erase removed version_beside"
+        );
+        assert!(
+            after.get(&lineage_key(&erased_vb_key)).is_none()
+                && after.get(&holders_key(&erased_vb_key)).is_none(),
+            "restore: erase removed version_beside companions"
+        );
+        assert!(
+            after.get(&seen_key(&erased_key)).is_none(),
+            "restore: erase removed versions_seen"
+        );
+    }
+
+    // --- 2b. approve_retained ---
+    {
+        let (live_store, mut lwh) = setup_live("f2-arch-live");
+        let mut s = source();
+        populate_older_copy(&mut s.wh);
+        let out = TakeOut {
+            kinds: &kinds,
+            open_forms: &NoteForm,
+            secrets: &[],
+            secrets_not_opened: &[],
+            attached: &[],
+            fullness: Fullness::ProvedFull,
+            at: Moment(45),
+            by: id("owner"),
+        };
+        let archive = take_out(&s.store.snapshot(), &out, &s.ks, &s.owner)
+            .expect("archive exports")
+            .0;
+
+        let nobody = BTreeSet::new();
+        let cx = BringIn {
+            kinds: &kinds,
+            owner_keys: &nobody,
+            now: Moment(46),
+            by: id("owner"),
+        };
+        let brought = bring_in(&live_store.snapshot(), &archive, &cx).expect("retained");
+        land(&mut lwh, brought.batch(), &mk_stamp("b", 46));
+        let approved =
+            approve_retained(&live_store.snapshot(), brought.report.brought_back, &kinds)
+                .expect("approve retained");
+        lwh.apply(approved.into_change(&mk_stamp("b", 47)))
+            .expect("approved applies");
+        let after = live_store.snapshot();
+
+        assert_eq!(
+            after.get(&ekey).map(|r| r.body),
+            Some(ent_alive_body),
+            "approve_retained: settled-alive BothStand Entity must stay alive"
+        );
+        assert!(
+            after.get(&emk).is_none(),
+            "approve_retained: stale Mark::Deleted must NOT be written back"
+        );
+        assert_eq!(
+            read_seen(&after, &ekey).map(|v| v.deletes),
+            Some(BTreeSet::new())
+        );
+
+        assert_eq!(
+            after.get(&pkey).map(|r| r.body),
+            Some(b"plain-settled-alive".to_vec()),
+            "approve_retained: settled-alive plain-table BothStand row must stay alive"
+        );
+        assert!(
+            after.get(&pmk).is_none(),
+            "approve_retained: stale TABLE_DELETE_MARK must NOT be written back"
+        );
+        assert_eq!(
+            read_seen(&after, &pkey).map(|v| v.deletes),
+            Some(BTreeSet::new())
+        );
+
+        assert!(
+            after.get(&erased_key).is_none(),
+            "approve_retained: erase took target"
+        );
+        assert!(
+            after.get(&erased_mk).is_some(),
+            "approve_retained: erase mark stands"
+        );
+        assert!(
+            read_beside(&after, &erased_key).is_empty(),
+            "approve_retained: erase removed version_beside"
+        );
+        assert!(
+            after.get(&lineage_key(&erased_vb_key)).is_none()
+                && after.get(&holders_key(&erased_vb_key)).is_none(),
+            "approve_retained: erase removed version_beside companions"
+        );
+        assert!(
+            after.get(&seen_key(&erased_key)).is_none(),
+            "approve_retained: erase removed versions_seen"
+        );
+    }
+}
+
+/// Finding 3 (SECURITY): `restore_opened` and `approve_retained` must isolate and migrate
+/// `lineage_key` and `holders_key` with the specific `BothStand` version they belong to — never
+/// unsealing a sealed version, leaking a seal onto an unsealed version, or swapping holders lists
+/// across concurrent versions, in both winner directions and when a winning version has no
+/// companions of its own.
+#[test]
+fn restore_and_approve_retained_isolate_and_migrate_both_stand_lineage_and_holders() {
+    use crate::versions_beside::{VersionId, version_beside_key};
+    use core_memory::shapes::KIND_LINEAGE;
+    use core_memory::{Body, Lineage, SealCause, SourceMark, holders_key, lineage_key};
+    use core_rows::memory::{Holder, Holders, KIND_HOLDERS, TABLE_RECORD};
+    use core_rows::readers::Readers;
+
+    const BS_DOC: Name = Name::new("test.bs_companion_doc");
+
+    let mut kinds = kinds_here();
+    kinds.extend(crate::kinds());
+    kinds.push(KindDecl::new(BS_DOC, BS_DOC, Shape::Table).both_stand());
+
+    let mk_stamp = |m: &str, who: &str, when: u64| Stamp {
+        who: id(who),
+        when: Moment(when),
+        basis: id(&format!("act-f3-{m}-{who}-{when}")),
+        machine: id(m),
+    };
+    let custody = KeyCustody::default();
+    let facts = RestoreFacts {
+        kinds: &kinds,
+        custody: &custody,
+        now: Moment(100),
+        by: id("owner"),
+        zones: &core_schedule::NO_ZONE,
+    };
+    let fkey = FileKey::generate();
+
+    let secret_src = RowKey::by_id(TABLE_RECORD, id("secret-src"));
+    let sealed_lin = Lineage {
+        written_from: BTreeSet::from([secret_src.clone()]),
+        sources: BTreeMap::from([(secret_src, SourceMark::Unknown)]),
+        sealed: Some(SealCause::SourceRedacted),
+        kept_levels: BTreeMap::new(),
+    };
+    let sealed_readers = Some(Readers::named([id("alice")]));
+    let unsealed_lin = Lineage::default();
+    let holders_alice = Holders {
+        named: vec![Holder::Person(id("alice"))],
+    };
+    let holders_bob = Holders {
+        named: vec![Holder::Person(id("bob"))],
+    };
+
+    let k_live_wins = RowKey::new(BS_DOC, b"live-wins".to_vec());
+    let k_remote_wins = RowKey::new(BS_DOC, b"remote-wins".to_vec());
+    let k_remote_clean_wins = RowKey::new(BS_DOC, b"remote-clean-wins".to_vec());
+
+    let populate_live = |wh: &mut WriteHandle| {
+        land(
+            wh,
+            Batch::new()
+                .put(Draft::new(
+                    k_live_wins.clone(),
+                    BS_DOC,
+                    place(),
+                    b"live-sealed-a".to_vec(),
+                ))
+                .put(
+                    Draft::of(
+                        lineage_key(&k_live_wins),
+                        KIND_LINEAGE,
+                        place(),
+                        &sealed_lin,
+                    )
+                    .with_readers(sealed_readers.clone()),
+                )
+                .put(Draft::of(
+                    holders_key(&k_live_wins),
+                    KIND_HOLDERS,
+                    place(),
+                    &holders_alice,
+                )),
+            &mk_stamp("a", "alice", 30),
+        );
+        land(
+            wh,
+            Batch::new()
+                .put(Draft::new(
+                    k_remote_wins.clone(),
+                    BS_DOC,
+                    place(),
+                    b"live-sealed-a2".to_vec(),
+                ))
+                .put(
+                    Draft::of(
+                        lineage_key(&k_remote_wins),
+                        KIND_LINEAGE,
+                        place(),
+                        &sealed_lin,
+                    )
+                    .with_readers(sealed_readers.clone()),
+                )
+                .put(Draft::of(
+                    holders_key(&k_remote_wins),
+                    KIND_HOLDERS,
+                    place(),
+                    &holders_alice,
+                )),
+            &mk_stamp("a", "alice", 10),
+        );
+        land(
+            wh,
+            Batch::new()
+                .put(Draft::new(
+                    k_remote_clean_wins.clone(),
+                    BS_DOC,
+                    place(),
+                    b"live-sealed-a3".to_vec(),
+                ))
+                .put(
+                    Draft::of(
+                        lineage_key(&k_remote_clean_wins),
+                        KIND_LINEAGE,
+                        place(),
+                        &sealed_lin,
+                    )
+                    .with_readers(sealed_readers.clone()),
+                )
+                .put(Draft::of(
+                    holders_key(&k_remote_clean_wins),
+                    KIND_HOLDERS,
+                    place(),
+                    &holders_alice,
+                )),
+            &mk_stamp("a", "alice", 10),
+        );
+    };
+
+    let populate_remote = |wh: &mut WriteHandle| {
+        land(
+            wh,
+            Batch::new()
+                .put(Draft::new(
+                    k_live_wins.clone(),
+                    BS_DOC,
+                    place(),
+                    b"remote-unsealed-b".to_vec(),
+                ))
+                .put(Draft::of(
+                    lineage_key(&k_live_wins),
+                    KIND_LINEAGE,
+                    place(),
+                    &unsealed_lin,
+                ))
+                .put(Draft::of(
+                    holders_key(&k_live_wins),
+                    KIND_HOLDERS,
+                    place(),
+                    &holders_bob,
+                )),
+            &mk_stamp("b", "bob", 20),
+        );
+        land(
+            wh,
+            Batch::new()
+                .put(Draft::new(
+                    k_remote_wins.clone(),
+                    BS_DOC,
+                    place(),
+                    b"remote-unsealed-b2".to_vec(),
+                ))
+                .put(Draft::of(
+                    lineage_key(&k_remote_wins),
+                    KIND_LINEAGE,
+                    place(),
+                    &unsealed_lin,
+                ))
+                .put(Draft::of(
+                    holders_key(&k_remote_wins),
+                    KIND_HOLDERS,
+                    place(),
+                    &holders_bob,
+                )),
+            &mk_stamp("b", "bob", 25),
+        );
+        land(
+            wh,
+            Batch::new().put(Draft::new(
+                k_remote_clean_wins.clone(),
+                BS_DOC,
+                place(),
+                b"remote-bare-b3".to_vec(),
+            )),
+            &mk_stamp("b", "bob", 25),
+        );
+    };
+
+    let assert_isolated = |label: &str, after: &dyn View| {
+        assert_eq!(
+            after.get(&k_live_wins).unwrap().body,
+            b"live-sealed-a",
+            "{label}: live wins at k_live_wins"
+        );
+        let lw_lin = after
+            .get(&lineage_key(&k_live_wins))
+            .expect("live winner keeps lineage");
+        assert_eq!(
+            lw_lin.read::<Lineage>(),
+            Some(sealed_lin.clone()),
+            "{label}: live winner MUST keep its exact sealed lineage"
+        );
+        assert_eq!(
+            lw_lin.readers, sealed_readers,
+            "{label}: live winner MUST keep its lineage readers floor"
+        );
+        assert_eq!(
+            after
+                .get(&holders_key(&k_live_wins))
+                .and_then(|r| r.body::<Holders>()),
+            Some(holders_alice.clone()),
+            "{label}: live winner MUST keep alice's holders list"
+        );
+        let vb_b = version_beside_key(
+            &k_live_wins,
+            VersionId {
+                machine: id("b"),
+                moment: Moment(20),
+            },
+        );
+        assert!(after.get(&vb_b).is_some(), "{label}: remote moved to vb_b");
+        let vb_b_lin = after
+            .get(&lineage_key(&vb_b))
+            .expect("migrated remote vb_b keeps its lineage");
+        assert_eq!(
+            vb_b_lin.read::<Lineage>(),
+            Some(unsealed_lin.clone()),
+            "{label}: remote vb_b keeps its unsealed lineage"
+        );
+        assert_eq!(vb_b_lin.readers, None);
+        assert_eq!(
+            after
+                .get(&holders_key(&vb_b))
+                .and_then(|r| r.body::<Holders>()),
+            Some(holders_bob.clone()),
+            "{label}: remote vb_b keeps bob's holders list"
+        );
+
+        assert_eq!(
+            after.get(&k_remote_wins).unwrap().body,
+            b"remote-unsealed-b2",
+            "{label}: remote wins at k_remote_wins"
+        );
+        let rw_lin = after
+            .get(&lineage_key(&k_remote_wins))
+            .expect("remote winner keeps its lineage");
+        assert_eq!(
+            rw_lin.read::<Lineage>(),
+            Some(unsealed_lin.clone()),
+            "{label}: remote winner keeps its unsealed lineage (no seal leak)"
+        );
+        assert_eq!(rw_lin.readers, None);
+        assert_eq!(
+            after
+                .get(&holders_key(&k_remote_wins))
+                .and_then(|r| r.body::<Holders>()),
+            Some(holders_bob.clone()),
+            "{label}: remote winner keeps bob's holders list"
+        );
+        let vb_a = version_beside_key(
+            &k_remote_wins,
+            VersionId {
+                machine: id("a"),
+                moment: Moment(10),
+            },
+        );
+        assert!(after.get(&vb_a).is_some(), "{label}: live moved to vb_a");
+        let vb_a_lin = after
+            .get(&lineage_key(&vb_a))
+            .expect("migrated live vb_a MUST keep its sealed lineage");
+        assert_eq!(
+            vb_a_lin.read::<Lineage>(),
+            Some(sealed_lin.clone()),
+            "{label}: migrated live vb_a MUST stay sealed"
+        );
+        assert_eq!(
+            vb_a_lin.readers, sealed_readers,
+            "{label}: migrated live vb_a MUST keep its readers floor"
+        );
+        assert_eq!(
+            after
+                .get(&holders_key(&vb_a))
+                .and_then(|r| r.body::<Holders>()),
+            Some(holders_alice.clone()),
+            "{label}: migrated live vb_a MUST keep alice's holders list"
+        );
+
+        assert_eq!(
+            after.get(&k_remote_clean_wins).unwrap().body,
+            b"remote-bare-b3"
+        );
+        assert!(
+            after.get(&lineage_key(&k_remote_clean_wins)).is_none(),
+            "{label}: bare winner must NOT inherit old target's lineage"
+        );
+        assert!(
+            after.get(&holders_key(&k_remote_clean_wins)).is_none(),
+            "{label}: bare winner must NOT inherit old target's holders"
+        );
+        let vb_a3 = version_beside_key(
+            &k_remote_clean_wins,
+            VersionId {
+                machine: id("a"),
+                moment: Moment(10),
+            },
+        );
+        let vb_a3_lin = after
+            .get(&lineage_key(&vb_a3))
+            .expect("migrated live vb_a3 MUST keep its sealed lineage");
+        assert_eq!(vb_a3_lin.read::<Lineage>(), Some(sealed_lin.clone()));
+        assert_eq!(vb_a3_lin.readers, sealed_readers);
+        assert_eq!(
+            after
+                .get(&holders_key(&vb_a3))
+                .and_then(|r| r.body::<Holders>()),
+            Some(holders_alice.clone())
+        );
+    };
+
+    // --- 3a. restore_over_live ---
+    {
+        let (live_store, mut lwh) = new_store("f3-img-live");
+        populate_live(&mut lwh);
+        let (img_store, mut iwh) = new_store("f3-img-remote");
+        populate_remote(&mut iwh);
+        let image = seal_image(
+            &img_store.snapshot(),
+            ImageForm::Backup,
+            &kinds,
+            &fkey,
+            None,
+            Moment(40),
+        )
+        .expect("image");
+
+        let restored = restore_over_live(&live_store.snapshot(), &image, &fkey, &facts)
+            .expect("restore succeeds");
+        lwh.apply(restored.into_change(&mk_stamp("a", "owner", 50)))
+            .expect("restore applies");
+        assert_isolated("restore_over_live", &live_store.snapshot());
+    }
+
+    // --- 3b. approve_retained ---
+    {
+        let (live_store, mut lwh) = new_store("f3-arch-live");
+        populate_live(&mut lwh);
+        let mut s = source();
+        populate_remote(&mut s.wh);
+        let out = TakeOut {
+            kinds: &kinds,
+            open_forms: &NoteForm,
+            secrets: &[],
+            secrets_not_opened: &[],
+            attached: &[],
+            fullness: Fullness::ProvedFull,
+            at: Moment(40),
+            by: id("owner"),
+        };
+        let archive = take_out(&s.store.snapshot(), &out, &s.ks, &s.owner)
+            .expect("archive exports")
+            .0;
+
+        let nobody = BTreeSet::new();
+        let cx = BringIn {
+            kinds: &kinds,
+            owner_keys: &nobody,
+            now: Moment(45),
+            by: id("owner"),
+        };
+        let brought = bring_in(&live_store.snapshot(), &archive, &cx).expect("retained");
+        land(&mut lwh, brought.batch(), &mk_stamp("a", "owner", 45));
+        let approved =
+            approve_retained(&live_store.snapshot(), brought.report.brought_back, &kinds)
+                .expect("approve retained");
+        lwh.apply(approved.into_change(&mk_stamp("a", "owner", 46)))
+            .expect("approved applies");
+        assert_isolated("approve_retained", &live_store.snapshot());
+    }
+}

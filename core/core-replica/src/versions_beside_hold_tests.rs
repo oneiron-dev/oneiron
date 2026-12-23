@@ -999,3 +999,403 @@ fn both_stand_lineage_isolates_independent_versions_and_applies_migrated_seals()
         "arriving seal MUST apply when v_A migrates marked -> version_beside on delete mark"
     );
 }
+
+/// Finding 3 (SECURITY): `replacement_taken` must isolate and migrate `lineage_key` and
+/// `holders_key` per surviving `BothStand` version in both winner directions, when the winner has
+/// no companions, and when `winner.is_none()` (deleted-with-beside) — never stripping seals or
+/// swapping holders lists across concurrent versions.
+#[test]
+fn replacement_taken_isolates_and_migrates_both_stand_lineage_and_holders() {
+    use core_memory::Body;
+
+    let v = Vault::of(&["a", "b"]);
+    let mut b = copy_with_both_stand("b");
+    let w = world("w1");
+
+    let secret_src = RowKey::by_id(TABLE_RECORD, id("secret-repl-src"));
+    let sealed_lin = Lineage {
+        written_from: BTreeSet::from([secret_src.clone()]),
+        sources: BTreeMap::from([(secret_src, SourceMark::Unknown)]),
+        sealed: Some(SealCause::SourceRedacted),
+        kept_levels: BTreeMap::new(),
+    };
+    let sealed_readers = Some(Readers::named([id("alice")]));
+    let unsealed_lin = Lineage::default();
+    let holders_alice = Holders {
+        named: vec![Holder::Person(id("alice"))],
+    };
+    let holders_bob = Holders {
+        named: vec![Holder::Person(id("bob"))],
+    };
+
+    // Use BS_TASK ("tasks.item"), which also sorts after "replica.*"!
+    let k_local_wins = RowKey::new(BS_TASK, b"repl-local-wins".to_vec());
+    let k_home_wins = RowKey::new(BS_TASK, b"repl-home-wins".to_vec());
+    let k_bare_wins = RowKey::new(BS_TASK, b"repl-bare-wins".to_vec());
+    let k_deleted = RowKey::new(BS_TASK, b"repl-deleted-beside".to_vec());
+
+    // Local copy B holds unsent sealed writes by alice for all four keys.
+    let s_b30 = stamp_of("b", "alice", 30, "act-b-30");
+    let s_b10 = stamp_of("b", "alice", 10, "act-b-10");
+    b.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    k_local_wins.clone(),
+                    BS_TASK,
+                    w,
+                    b"local-sealed-win".to_vec(),
+                ))
+                .put(
+                    Draft::of(lineage_key(&k_local_wins), KIND_LINEAGE, w, &sealed_lin)
+                        .with_readers(sealed_readers.clone()),
+                )
+                .put(Draft::of(
+                    holders_key(&k_local_wins),
+                    KIND_HOLDERS,
+                    w,
+                    &holders_alice,
+                ))
+                .put(Draft::new(
+                    k_deleted.clone(),
+                    BS_TASK,
+                    w,
+                    b"local-sealed-beside-del".to_vec(),
+                ))
+                .put(
+                    Draft::of(lineage_key(&k_deleted), KIND_LINEAGE, w, &sealed_lin)
+                        .with_readers(sealed_readers.clone()),
+                )
+                .put(Draft::of(
+                    holders_key(&k_deleted),
+                    KIND_HOLDERS,
+                    w,
+                    &holders_alice,
+                )),
+            &s_b30,
+        ))
+        .unwrap();
+    b.handle
+        .apply(Change::from_batch(
+            Batch::new()
+                .put(Draft::new(
+                    k_home_wins.clone(),
+                    BS_TASK,
+                    w,
+                    b"local-sealed-lose".to_vec(),
+                ))
+                .put(
+                    Draft::of(lineage_key(&k_home_wins), KIND_LINEAGE, w, &sealed_lin)
+                        .with_readers(sealed_readers.clone()),
+                )
+                .put(Draft::of(
+                    holders_key(&k_home_wins),
+                    KIND_HOLDERS,
+                    w,
+                    &holders_alice,
+                ))
+                .put(Draft::new(
+                    k_bare_wins.clone(),
+                    BS_TASK,
+                    w,
+                    b"local-sealed-lose-bare".to_vec(),
+                ))
+                .put(
+                    Draft::of(lineage_key(&k_bare_wins), KIND_LINEAGE, w, &sealed_lin)
+                        .with_readers(sealed_readers.clone()),
+                )
+                .put(Draft::of(
+                    holders_key(&k_bare_wins),
+                    KIND_HOLDERS,
+                    w,
+                    &holders_alice,
+                )),
+            &s_b10,
+        ))
+        .unwrap();
+
+    let fill = move_copy(
+        &b.view(),
+        mid("a"),
+        BehindMove::Fill,
+        BehindState::Behind,
+        None,
+    )
+    .unwrap();
+    b.write(51, fill);
+    let behind = move_copy(
+        &b.view(),
+        mid("a"),
+        BehindMove::FallBehindErase,
+        BehindState::BehindErase,
+        None,
+    )
+    .unwrap();
+    b.write(52, behind);
+
+    // Home A's fresh state:
+    // 1. k_local_wins: home has earlier v_home (20) with unsealed lineage + bob holders stamped
+    //    LATER (35 > 30) so an unisolated loop would clobber local's sealed companions!
+    let vh_lw = Row::new(
+        BS_TASK,
+        w,
+        stamp_of("a", "bob", 20, "act-a-lw"),
+        b"home-unsealed-lose".to_vec(),
+    );
+    let u_local_wins = Unit::Row(CarriedRow::new(
+        k_local_wins.clone(),
+        vh_lw.clone(),
+        MergeRule::BothStand,
+        vec![
+            (
+                lineage_key(&k_local_wins),
+                lineage_row(
+                    w,
+                    stamp_of("a", "bob", 35, "act-a-lw-l"),
+                    &unsealed_lin,
+                    None,
+                ),
+            ),
+            (
+                holders_key(&k_local_wins),
+                holders_row(
+                    w,
+                    stamp_of("a", "bob", 35, "act-a-lw-h"),
+                    vec![Holder::Person(id("bob"))],
+                ),
+            ),
+        ],
+    ));
+
+    // 2. k_home_wins: home has later v_home (25 > 10) with unsealed lineage + bob holders.
+    let vh_hw = Row::new(
+        BS_TASK,
+        w,
+        stamp_of("a", "bob", 25, "act-a-hw"),
+        b"home-unsealed-win".to_vec(),
+    );
+    let u_home_wins = Unit::Row(CarriedRow::new(
+        k_home_wins.clone(),
+        vh_hw.clone(),
+        MergeRule::BothStand,
+        vec![
+            (
+                lineage_key(&k_home_wins),
+                lineage_row(w, vh_hw.stamp, &unsealed_lin, None),
+            ),
+            (
+                holders_key(&k_home_wins),
+                holders_row(w, vh_hw.stamp, vec![Holder::Person(id("bob"))]),
+            ),
+        ],
+    ));
+
+    // 3. k_bare_wins: home has later v_home (25 > 10) with NO lineage and NO holders.
+    let vh_bw = Row::new(
+        BS_TASK,
+        w,
+        stamp_of("a", "bob", 25, "act-a-bw"),
+        b"home-bare-win".to_vec(),
+    );
+    let u_bare_wins = Unit::Row(CarriedRow::new(
+        k_bare_wins.clone(),
+        vh_bw.clone(),
+        MergeRule::BothStand,
+        Vec::new(),
+    ));
+
+    // 4. k_deleted: home deleted at (a, 20) with versions_seen.deletes (winner.is_none(); local's
+    //    unseen sealed write at (b, 30) moves to version_beside with its sealed companions!).
+    let del_stamp = stamp_of("a", "bob", 20, "act-a-del");
+    let del_mark_d = draft_in_form(
+        mark_key_in(TABLE_DELETE_MARK, &k_deleted),
+        KIND_DELETE_MARK,
+        w,
+        &crate::merge::DeleteMark {
+            at: Moment(20),
+            by_stamp: true,
+        },
+    );
+    let del_mark_row = Row::new(
+        del_mark_d.kind,
+        del_mark_d.place,
+        del_stamp,
+        del_mark_d.body,
+    );
+    let mut del_vs = VersionsSeen::default();
+    del_vs.record(id("a"), Moment(20));
+    del_vs.deletes.insert(VersionId::of_stamp(&del_stamp));
+    let del_sk_d = seen_draft(&k_deleted, w, &del_vs);
+    let del_sk_row = Row::new(del_sk_d.kind, del_sk_d.place, del_stamp, del_sk_d.body);
+    let u_deleted = Unit::DeleteMark(MarkUnit::with_beside(
+        mark_key_in(TABLE_DELETE_MARK, &k_deleted),
+        del_mark_row,
+        vec![(seen_key(&k_deleted), del_sk_row)],
+    ));
+
+    let fresh_units = vec![u_local_wins, u_home_wins, u_bare_wins, u_deleted];
+    let unsent = BTreeSet::from([
+        k_local_wins.clone(),
+        k_home_wins.clone(),
+        k_bare_wins.clone(),
+        k_deleted.clone(),
+    ]);
+    let taken = take_replacement_with(
+        &b.view(),
+        &b.kinds,
+        &BTreeMap::new(),
+        mid("a"),
+        &v.carries[&mid("b")],
+        &fresh_units,
+        &unsent,
+    )
+    .expect("replacement succeeds");
+    b.handle
+        .apply(taken.into_change(&b.stamp(60)))
+        .expect("replacement applies");
+
+    let after = b.view();
+
+    // 1. k_local_wins: local sealed version keeps its exact seal, readers, and alice holders;
+    //    home version moved to vb_home keeps its unsealed lineage and bob holders.
+    assert_eq!(after.get(&k_local_wins).unwrap().body, b"local-sealed-win");
+    let lw_lin = after
+        .get(&lineage_key(&k_local_wins))
+        .expect("local winner keeps lineage");
+    assert_eq!(lw_lin.read::<Lineage>(), Some(sealed_lin.clone()));
+    assert_eq!(lw_lin.readers, sealed_readers);
+    assert_eq!(
+        after
+            .get(&holders_key(&k_local_wins))
+            .and_then(|r| r.body::<Holders>()),
+        Some(holders_alice.clone())
+    );
+    let vb_home = version_beside_key(&k_local_wins, VersionId::of_row(&vh_lw));
+    assert!(after.get(&vb_home).is_some());
+    let vb_home_lin = after
+        .get(&lineage_key(&vb_home))
+        .expect("vb_home keeps its unsealed lineage");
+    assert_eq!(vb_home_lin.read::<Lineage>(), Some(unsealed_lin.clone()));
+    assert_eq!(vb_home_lin.readers, None);
+    assert_eq!(
+        after
+            .get(&holders_key(&vb_home))
+            .and_then(|r| r.body::<Holders>()),
+        Some(holders_bob.clone())
+    );
+
+    // 2. k_home_wins: home winner gets its own unsealed lineage + bob holders;
+    //    local sealed version moved to vb_local keeps its exact seal, readers, and alice holders.
+    assert_eq!(after.get(&k_home_wins), Some(vh_hw));
+    let hw_lin = after
+        .get(&lineage_key(&k_home_wins))
+        .expect("home winner keeps its unsealed lineage");
+    assert_eq!(hw_lin.read::<Lineage>(), Some(unsealed_lin.clone()));
+    assert_eq!(hw_lin.readers, None);
+    assert_eq!(
+        after
+            .get(&holders_key(&k_home_wins))
+            .and_then(|r| r.body::<Holders>()),
+        Some(holders_bob.clone())
+    );
+    let vb_local = version_beside_key(
+        &k_home_wins,
+        VersionId {
+            machine: id("b"),
+            moment: Moment(10),
+        },
+    );
+    assert!(after.get(&vb_local).is_some());
+    let vb_local_lin = after
+        .get(&lineage_key(&vb_local))
+        .expect("migrated local vb keeps its sealed lineage");
+    assert_eq!(vb_local_lin.read::<Lineage>(), Some(sealed_lin.clone()));
+    assert_eq!(vb_local_lin.readers, sealed_readers);
+    assert_eq!(
+        after
+            .get(&holders_key(&vb_local))
+            .and_then(|r| r.body::<Holders>()),
+        Some(holders_alice.clone())
+    );
+
+    // 3. k_bare_wins: bare home winner has NO lineage/holders at key;
+    //    local sealed version migrated to vb_local_bare keeps its exact sealed lineage & holders.
+    assert_eq!(after.get(&k_bare_wins), Some(vh_bw));
+    assert!(
+        after.get(&lineage_key(&k_bare_wins)).is_none(),
+        "bare winner must not inherit stale lineage"
+    );
+    assert!(
+        after.get(&holders_key(&k_bare_wins)).is_none(),
+        "bare winner must not inherit stale holders"
+    );
+    let vb_local_bare = version_beside_key(
+        &k_bare_wins,
+        VersionId {
+            machine: id("b"),
+            moment: Moment(10),
+        },
+    );
+    let vb_lb_lin = after
+        .get(&lineage_key(&vb_local_bare))
+        .expect("migrated local vb keeps its sealed lineage");
+    assert_eq!(vb_lb_lin.read::<Lineage>(), Some(sealed_lin.clone()));
+    assert_eq!(vb_lb_lin.readers, sealed_readers);
+    assert_eq!(
+        after
+            .get(&holders_key(&vb_local_bare))
+            .and_then(|r| r.body::<Holders>()),
+        Some(holders_alice.clone())
+    );
+
+    // 4. k_deleted (winner.is_none()): key, lineage_key(&key), holders_key(&key) all deleted;
+    //    local sealed version migrated to vb_del keeps its exact sealed lineage & holders!
+    assert!(
+        after.get(&k_deleted).is_none(),
+        "deleted key must not stand at key"
+    );
+    assert!(
+        after.get(&lineage_key(&k_deleted)).is_none(),
+        "deleted key must not leave stale lineage at key"
+    );
+    assert!(
+        after.get(&holders_key(&k_deleted)).is_none(),
+        "deleted key must not leave stale holders at key"
+    );
+    assert!(
+        after
+            .get(&mark_key_in(TABLE_DELETE_MARK, &k_deleted))
+            .is_some(),
+        "delete mark stands"
+    );
+    let vb_del = version_beside_key(
+        &k_deleted,
+        VersionId {
+            machine: id("b"),
+            moment: Moment(30),
+        },
+    );
+    assert!(
+        after.get(&vb_del).is_some(),
+        "unseen local version stands beside delete"
+    );
+    let vb_del_lin = after
+        .get(&lineage_key(&vb_del))
+        .expect("migrated beside-delete version MUST keep its sealed lineage");
+    assert_eq!(vb_del_lin.read::<Lineage>(), Some(sealed_lin));
+    assert_eq!(vb_del_lin.readers, sealed_readers);
+    assert_eq!(
+        after
+            .get(&holders_key(&vb_del))
+            .and_then(|r| r.body::<Holders>()),
+        Some(holders_alice)
+    );
+    let del_merged_vs = read_seen(&after, &k_deleted).expect("versions_seen stands");
+    assert_eq!(del_merged_vs.seen.get(&id("a")), Some(&Moment(20)));
+    assert_eq!(del_merged_vs.seen.get(&id("b")), Some(&Moment(30)));
+    assert!(
+        del_merged_vs
+            .deletes
+            .contains(&VersionId::of_stamp(&del_stamp))
+    );
+}

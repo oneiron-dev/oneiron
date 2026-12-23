@@ -330,6 +330,12 @@ impl<'v> Removal<'v> {
         self.delete_if_held(&core_memory::holders_key(key));
     }
 
+    /// Deletes a single row key (such as an isolated companion lineage, holders list, or lifted
+    /// delete mark) if it is still held.
+    pub(crate) fn delete_row(&mut self, key: &RowKey) {
+        self.delete_if_held(key);
+    }
+
     /// [`Removal::remove`], also dropping any `replica.versions_seen` and `replica.version_beside`
     /// rows (plus each version beside's lineage and holders list): used by eviction and erase.
     pub(crate) fn remove_including_versions(&mut self, key: &RowKey) {
