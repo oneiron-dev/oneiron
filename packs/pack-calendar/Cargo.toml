@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-calendar = { path = "../forms-calendar" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The calendar text and the zone arithmetic (brief section 3, COPY): the old code's parser, zone database and

@@ -4,7 +4,10 @@ use super::{Run, address_id, done, normal, passport_key, refuse, secs};
 use crate::address_form::AddressKey;
 use crate::address_life::Inbound;
 use crate::assignment::{KeyHolder, route_inbound};
-use crate::forms::{AddressRow, AddressSeen, PassportRow, PassportSeen, PinArgs, PinState, Pinned, ReadAnswer, ReadArgs, SelectArgs, Selected, SignalSeen, StateSeen};
+use crate::forms::{
+    AddressRow, AddressSeen, PassportRow, PassportSeen, PinArgs, PinState, Pinned, ReadAnswer,
+    ReadArgs, SelectArgs, Selected, SignalSeen,
+};
 use crate::rule_rows::rules_from_value;
 use crate::selection::{Candidate, SelectionRefusal, ThreadPin, compile_rules, select_address};
 use crate::address_life::AddressState;
@@ -44,7 +47,7 @@ impl Run<'_> {
             speaks_for: row.speaks_for,
             facet: row.facet,
             provider: row.provider.clone(),
-            state: StateSeen::of_row(row),
+            state: row.state_seen(),
             held_back_until,
             standing: self.standing(identity, None),
             start_mode: row.start_mode.clone(),

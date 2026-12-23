@@ -297,7 +297,8 @@ impl CompiledBody for CalendarStandIn {
             let (start, end) = seen.span_utc.ok_or_else(gone)?;
             let instant = |utc| InstantSeen { utc, wall: wall(utc), offset_minutes: 0 };
             let items = vec![OccurrenceSeen { event: seen.event, start: instant(start), end: instant(end), all_day: false }];
-            return Ok(Answer { output: out(&Occurrences { zone: "UTC".into(), items, next: None }), ..Answer::default() });
+            let listed = Occurrences { zone: "UTC".into(), items, next: None, civil: vec![] };
+            return Ok(Answer { output: out(&listed), ..Answer::default() });
         }
         let EventRef { event } = postcard::from_bytes(&args).map_err(|_| gone())?;
         Ok(Answer { output: out(&self.seen(cx, view, core, event)?), ..Answer::default() })

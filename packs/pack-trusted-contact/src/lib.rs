@@ -52,7 +52,7 @@ pub const EFFECT_ROWS: Name = Name::new("trust.rows");
 pub mod others {
     use core_pack_api::base::register::Name;
     /// `egress-policy`'s plain table, heard. Key `RowKey::by_id(egress.help, <judged act>)`.
-    pub const EGRESS_HELP: Name = Name::new("egress.help");
+    pub use forms_egress_policy::kinds::HELP as EGRESS_HELP;
     /// The core's kind of a person or an agent, and Memory's kind of a contact: a relation goes with either's erase.
     pub const PERSON: Name = Name::new("people.person");
     pub const CONTACT: Name = Name::new("memory.contact");

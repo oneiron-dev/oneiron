@@ -1,5 +1,6 @@
 //! The pack's input and output forms, encoded with postcard, fields in the order written. The names of the forms
-//! are [`names`]. The forms of `board.section` are the board's, from the crate `forms-board`.
+//! are [`names`]. The forms of `board.section` are the board's, from the crate `forms-board`; the input of
+//! `views.activity.add` is written in `forms-browser`, with the forms of the pack that calls it.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -9,6 +10,7 @@ pub use forms_board::{
     Cell, CellValue, Count, Part, SectionAnswer, SectionLayoutState, SectionRequest, TypedRow,
     WhoFilter,
 };
+pub use forms_browser::ActivityAddArgs;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -61,23 +63,6 @@ pub struct Marked {
     pub mark: Mark,
     pub before: Mark,
     pub before_until: Option<Moment>,
-}
-
-/// `views.activity.add`: one event of the calling pack. The item is written at the call's place (call it at the
-/// place of the row it is about) and shown to those who may read that row there.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActivityAddArgs {
-    /// The row the item is about; the caller's act must be shown it. An erase of it takes the item.
-    pub about: RowKey,
-    /// What happened, as a word of the calling pack (`browser.takeover_asked`, `federation.outbox_copy_kept`).
-    pub what: Name,
-    /// The producer's id of the event: the same event added again at the same place about the same row finds its
-    /// item and changes no mark; at another place, or about another row, it is another item.
-    pub event: Id,
-    /// One line for a reader; content of the row it is about only.
-    pub line: String,
-    /// The people it concerns (an owner who should see it); empty: everyone who may read the row.
-    pub concerns: Vec<Id>,
 }
 
 /// What `views.activity.add` answers: the item's key, and whether this call wrote it (false: it was there).

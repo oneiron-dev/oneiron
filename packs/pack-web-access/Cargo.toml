@@ -13,6 +13,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-browser = { path = "../forms-browser" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # Reads the search providers' JSON answers and writes the JSON of their requests. Already in the workspace.

@@ -1,16 +1,25 @@
-//! Every form the pack reads or writes. Three groups:
-//! - the forms of the port `channels.platform` it fills, spelled again from the channels pack's published names
-//!   (`// NAMES[channels]`; a test compares them byte for byte with that pack's own);
-//! - the forms of the verbs of the box it calls, spelled again from the browser-automation pack's published names
-//!   (`// NAMES[browser-automation]`; that pack has not landed: a later run compares them);
+//! Every form the pack reads or writes. Two groups:
+//! - those other packs publish, each written once in its publisher's crate, their path in this pack being this module:
+//!   of the port `channels.platform` it fills (`forms-channels`), of the verbs of the box it calls (`forms-browser`)
+//!   and of the read that says who speaks (`forms-channel-identity`);
 //! - its own: the seat a LinkedIn address is signed in at, and the journal of one send.
 //!
 //! Every form is postcard, fields in the order written; an enum by the index of its variant.
 
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{BlobHash, RowKey};
+use core_pack_api::rows::store::RowKey;
+pub use forms_browser::{
+    Act, ActArgs, ObserveArgs, Observed, ObservedRow, Picture, PressArgs, PressStep, RowQuote,
+    ScrollDirection, SeatHolder, SeatRef, SeatSeen, StepSeen, StepStarted, Steps,
+};
+pub use forms_channel_identity::{
+    AddressSeen, AddressShape, Face, ReadAnswer, ReadArgs, Standing, StateSeen,
+};
+pub use forms_channels::{
+    AfterSend, DecodeRequest, Decoded, Described, EncodeRequest, Encoded, EventIn, EventSort,
+    LookedUp, LookupRequest, PullRequest, Pulled, Repeat, WordCarried,
+};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration lists them.
@@ -38,145 +47,7 @@ pub mod names {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The port `channels.platform` (NAMES[channels], the names file of the channels pack, fifth mend run)
-// ---------------------------------------------------------------------------------------------
-
-/// The answer of `describe`: what the platform carries.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Described {
-    pub platform: Name,
-    pub pushes: bool,
-    pub words: Vec<WordCarried>,
-}
-
-/// One word the platform carries, with what it carries.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WordCarried {
-    pub word: String,
-    pub platform_call: String,
-    pub interrupts: bool,
-    pub after: AfterSend,
-    pub repeat: Repeat,
-    pub carries_text: bool,
-    pub about_a_message: bool,
-    pub creates_a_message: bool,
-    pub terms: Option<String>,
-    pub metered: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AfterSend {
-    FireAndForget,
-    Editable,
-    Retractable,
-    Replaceable,
-    ReactionTarget,
-    Ephemeral,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Repeat {
-    IdempotentNative,
-    IdempotentEmulated,
-    ReplaceIdempotent,
-    NonIdempotentInterrupt,
-}
-
-/// The request of `encode`: one word of one send.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EncodeRequest {
-    pub word: String,
-    /// The act id of `channels.send`: one send under it.
-    pub key: Id,
-    pub identity: Id,
-    pub from: String,
-    /// The platform's own id of the conversation (for `connect`: the profile's own key).
-    pub thread: String,
-    pub text: String,
-    pub about: Option<String>,
-    pub mark: Option<String>,
-    pub take_back: bool,
-    /// The turn's row and its version as the send read it.
-    pub source: RowKey,
-    pub source_revision: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Encoded {
-    Delivered { service_id: String },
-    Leaving,
-    Unknown,
-    Failed { reason: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DecodeRequest {
-    pub identity: Id,
-    pub bytes: Vec<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Decoded {
-    pub events: Vec<EventIn>,
-}
-
-/// One event that came in, keyed by the platform's own ids.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EventIn {
-    pub id: String,
-    pub thread: String,
-    pub from: String,
-    pub sort: EventSort,
-    pub text: String,
-    pub about: Option<String>,
-    pub mark: Option<String>,
-    pub taken_back: bool,
-    pub at: Moment,
-    pub reaction_id: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum EventSort {
-    Message,
-    Reaction,
-    CardDone,
-    Dwell,
-    Tap,
-    OptOut,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PullRequest {
-    pub identity: Id,
-    pub from: String,
-    pub cursor: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pulled {
-    pub bytes: Vec<u8>,
-    pub cursor: Option<String>,
-    pub more: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LookupRequest {
-    pub identity: Id,
-    pub key: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum LookedUp {
-    Taken { service_id: String },
-    Refused { reason: String },
-    NotThere,
-    CannotTell,
-    StillLeaving,
-    WaitsForAPerson,
-}
-
-// ---------------------------------------------------------------------------------------------
-// The box (NAMES[browser-automation], its names file of Thu 03:31 and its later changes)
+// The box (NAMES[browser-automation], its names file of Thu 03:31 and its later changes: the names alone)
 // ---------------------------------------------------------------------------------------------
 
 /// The names of the browser-automation pack this pack calls.
@@ -203,225 +74,15 @@ pub mod browser {
     pub const NOT_MADE: &str = "browser.not_made";
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatRef {
-    pub seat: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatSeen {
-    pub seat: Id,
-    pub state: Name,
-    pub holder: SeatHolder,
-    pub engine: Name,
-    pub steps: u64,
-    /// CHANGED 100289f6: whether the guest of the seat is fresh (false for every seat today).
-    pub guest_fresh: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SeatHolder {
-    Agent,
-    Awaited,
-    Person(Id),
-    Nobody,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObserveArgs {
-    pub seat: Id,
-    pub full: bool,
-    pub cursor: Option<String>,
-}
-
-/// The look at a seat's page: its rows as the accessibility tree gives them.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Observed {
-    pub address: String,
-    pub title: String,
-    pub origin: Option<String>,
-    pub rows: Vec<ObservedRow>,
-    pub next: Option<String>,
-    pub masked_here: u32,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObservedRow {
-    /// The handle a click names.
-    pub target: String,
-    pub locator: String,
-    pub role: String,
-    pub name: String,
-    pub value: Option<String>,
-    pub states: Vec<String>,
-    pub depth: u16,
-    pub href: Option<String>,
-    pub secret: Option<Name>,
-    /// The verb a click of this row goes under; `None` is `browser.act`.
-    pub press: Option<Name>,
-    /// CHANGED 1f2ae4db (BA-1): the id the page gives the item the row shows (a message's), and who it is from, as
-    /// the driver read them; none where the page gives none; `[secret]` where the box masked it.
-    pub item_id: Option<String>,
-    pub item_from: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActArgs {
-    pub seat: Id,
-    pub act: Act,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Act {
-    Open { address: String },
-    Click { target: String },
-    Type { target: String, text: String, clear: bool },
-    Select { target: String, option: String },
-    Scroll { direction: ScrollDirection, amount: u32, target: Option<String> },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ScrollDirection {
-    Up,
-    Down,
-    Left,
-    Right,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PressArgs {
-    pub seat: Id,
-    pub target: String,
-}
-
-/// The input of a press verb (CHANGED 7a933a93): the step `browser.press.prepare` answered.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PressStep {
-    pub seat: Id,
-    pub step: Id,
-}
-
-/// The answer of `browser.step.list`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Steps {
-    pub steps: Vec<StepSeen>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StepSeen {
-    pub step: Id,
-    pub sequence: u64,
-    pub verb: Name,
-    pub class: Option<Name>,
-    pub origin: Option<String>,
-    pub control: Option<String>,
-    pub state: Name,
-    pub picture: Option<Picture>,
-    pub at: Moment,
-    pub quote: Option<RowQuote>,
-    pub picture_not_kept: Option<Name>,
-    pub counterparty: Option<String>,
-    pub flagged: Option<Name>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Picture {
-    pub hash: BlobHash,
-    pub len: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RowQuote {
-    pub amount: u64,
-    pub currency: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StepStarted {
-    pub step: Id,
-    pub seat: Id,
-    pub sequence: u64,
-    pub state: Name,
-}
-
 // ---------------------------------------------------------------------------------------------
-// Who speaks (NAMES[channel-identity], its names file; that pack has landed: a test compares the bytes)
+// Who speaks (NAMES[channel-identity], its names file: the verb's name alone)
 // ---------------------------------------------------------------------------------------------
 
 /// The verb of the channel-identity pack this pack calls: the addresses that speak for the person the act is for.
+/// `ReadArgs::Address` is answered `ReadAnswer::Addresses` with one row or none; the act is refused at any other.
 pub mod identity {
     use core_pack_api::base::register::Name;
     pub const READ_OWN: Name = Name::new("identity.read.own");
-}
-
-/// The input of `identity.read.own`; this pack asks only `Address` (the first variant stands for its index).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReadArgs {
-    Addresses,
-    Address { identity: Id },
-}
-
-/// The answer of `identity.read.own`; `Address` is answered `Addresses` with one row or none. The later variants
-/// are not read here: an answer of another variant does not read, and the act is refused.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ReadAnswer {
-    Addresses(Vec<AddressSeen>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AddressSeen {
-    pub identity: Id,
-    pub platform: Name,
-    pub address: String,
-    pub shape: AddressShape,
-    pub face: Face,
-    pub speaks_for: Id,
-    pub facet: Option<Id>,
-    pub provider: Option<Name>,
-    pub state: StateSeen,
-    pub held_back_until: Option<Moment>,
-    pub standing: Standing,
-    pub start_mode: Option<Name>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AddressShape {
-    OwnAddress,
-    OwnHandle,
-    SharedPresence,
-    Delegated,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Face {
-    OwnerAccount,
-    AgentNamedAddress,
-    SideDomainAddress,
-    HouseIdentity,
-    CompanionIdentity,
-    NamedGroupParticipant,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StateSeen {
-    Requested,
-    Provisioned,
-    Bound,
-    Rotating,
-    Released,
-    HeldBack,
-    Ended,
-    Unresolved,
-    NotMade,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Standing {
-    New,
-    Warming,
-    Good,
-    Constrained,
-    Degraded,
 }
 
 // ---------------------------------------------------------------------------------------------

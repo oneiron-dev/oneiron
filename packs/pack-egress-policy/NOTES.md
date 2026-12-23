@@ -155,7 +155,9 @@ they are his, not the judged content.
 `.text_too_long`, `.no_such_entry`, `.rules_not_handed`, `.source_required`, `.no_person_concerned`; the kind
 `egress.help` (`HelpRow { act, rule, tier, person }`, `Tier { Concern, Imminent }`, key `RowKey::by_id(egress.help,
 <act>)`, stored by name); the keys `egress.on`, `egress.rules`, `egress.patterns`, `egress.reach` (RISKY) and the form of
-one entry (`src/rules.rs`, its header). A `voice` that calls `egress.judge` asks its power in its own Grant; the verb's
+one entry (`src/rules.rs`, its header). `JudgeArgs`, `Verdict`, `HelpRow`, `Tier` and the kind's name are written once, in
+the crate `forms-egress-policy`, where a field or a case is added at the end and the bytes from before stay in
+`kept_bytes.tsv`. A `voice` that calls `egress.judge` asks its power in its own Grant; the verb's
 undo is one-way, so a call that is not the Owner's may be held.
 
 ## Points (`id | kind | weight | one line`)

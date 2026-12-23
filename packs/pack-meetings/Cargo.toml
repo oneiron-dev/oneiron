@@ -10,6 +10,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-calendar = { path = "../forms-calendar" }
 serde = { workspace = true }
 postcard = { workspace = true }
 
@@ -20,7 +21,7 @@ core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
-# The real pack `calendar` (landed), for the tests alone: its forms are compared byte for byte with this crate's copies
-# of them, and the gate's doors run with it installed beside this pack.
+# The real pack `calendar` (landed), for the tests alone: its forms are compared byte for byte with those this crate
+# names, and the gate's doors run with it installed beside this pack.
 pack-calendar = { path = "../pack-calendar" }
 proptest = { workspace = true }

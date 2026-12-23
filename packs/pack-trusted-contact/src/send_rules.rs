@@ -4,23 +4,11 @@
 //! code of this crate sends; NOTES.md, "What the open send must do", says what the send needs before it is built.
 
 use core_pack_api::rows::scope::Moment;
-use serde::{Deserialize, Serialize};
+/// The state of a delivery, as `channels` publishes it (`channels.delivery`).
+pub use forms_channels::DeliveryState;
 
 /// The least wait before a notice proved not delivered is tried again: the 60 seconds of old `retry_edge.rs`.
 pub const RETRY_AFTER_SECONDS: u64 = 60;
-
-/// `channels`' delivery state as published (`channels.delivery`, variants 0 to 6 in this order; `Waiting` is
-/// gone): a copy in another order reads a real `Failed` as `Delivered`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum DeliveryState {
-    Sending,
-    Delivered,
-    Failed,
-    Unknown,
-    Cancelled,
-    Held,
-    Suppressed,
-}
 
 /// What a notice is once its send has a delivery state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

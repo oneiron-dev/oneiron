@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-compliance = { path = "../forms-compliance" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # Reads the shipped seed rows (`seed_v1.json`, the old code's own JSON file) and writes the claims' values as JSON

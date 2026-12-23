@@ -339,7 +339,9 @@ the list above stand as they were: the second run had the three lines and nothin
 ## The names other packs lean on
 `linkedin` and `workflow-replay` call the verbs; the pack `web` calls the entry `browser.web_render` through its port
 `web.render` (name this pack, `browser`, in `web.render.order`). Every name with its form: `src/lib.rs`,
-`src/forms.rs`, and the names page of the fan-out. The driver's forms: `src/forms.rs`, module `driver`.
+`src/forms.rs`, and the names page of the fan-out. The driver's forms: `src/forms.rs`, module `driver`. The forms of the
+box, of `web.render` and of `views.activity.add`'s input, and the names of the kinds, are written once, in the crate
+`forms-browser`, where a field or a case is added at the end and the bytes from before stay in `kept_bytes.tsv`.
 A pack whose body calls a verb on a seat (`browser.seat.read`, `browser.observe`, `browser.act`, a press, ...) asks
 the core's `read` in its own Grant beside the verbs' powers: without it the seat is answered `browser.no_such_seat`,
 and the step's record its press names in `binds` is shown on the ask as a row not there for it.

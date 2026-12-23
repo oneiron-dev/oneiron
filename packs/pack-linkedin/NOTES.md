@@ -172,7 +172,7 @@ The four every pack owes:
 | REWRITE the pull: `inbox_sync.rs`, `served_inbox_sync.rs`, `connector_call_transport.rs` | 757 + 158 + 328 | `pull_plan`, `decode` in `src/body.rs` | about 60 |
 | REWRITE the seat: `sandbox_host.rs` | 310 | `linkedin.seat.set`, `.unset`; PACK.md | about 40 |
 | DROP the seat's caps and kill switch | 608 + 56 + 191 | none: the pace is `delivery.pace`'s rows; the kill switch is the pack switched off | 0 |
-| (new) the forms of the port, the box and the identity read, spelled again | none | `src/forms.rs` | 541 |
+| (new) the forms of the port, the box and the identity read, each from its publisher's crate (`forms-channels`, `forms-browser`, `forms-channel-identity`) | none | `src/forms.rs` | 211 |
 
 Rules of the old files kept, and where: LI-I1 (one new message of this seat with the words proves a send; text,
 an older id, two new ones do not) in `proof::judge_send`, now fed by the box's attributed rows; FIX 12329 in
@@ -234,6 +234,7 @@ process alive on a hostile page (`MAX_ROWS_READ`, 100,000 rows; `MAX_PULLED_MESS
 
 ## Names others lean on
 None (no pack leans on this one). The port's entries, the verbs, the kinds, the key and the words are in the job's
-`NAMES.md`; the forms are `src/forms.rs`, compared byte for byte with the channels pack's in
+`NAMES.md`; the forms are `src/forms.rs`, other packs' among them the types of their crates (`forms-channels`,
+`forms-browser`, `forms-channel-identity`), compared byte for byte with the channels pack's in
 `the_forms_of_the_port_read_byte_for_byte_as_the_channels_packs_own` and with the channel-identity pack's in
 `the_forms_of_the_identity_read_read_byte_for_byte_as_the_channel_identity_packs_own`.

@@ -1,0 +1,4 @@
+HelpRow	21012f7319b8f2ec3dd0c32682ff645634c4a274ef16d7648986355822f99c9fa95a0472756c6501210172575a229df20047caa8ce47f8f6d3e3b05f718dcf748eee6d5410a05107c18e	{"act":"012f7319b8f2ec3dd0c32682ff645634c4a274ef16d7648986355822f99c9fa95a","rule":"rule","tier":"Imminent","person":"0172575a229df20047caa8ce47f8f6d3e3b05f718dcf748eee6d5410a05107c18e"}
+JudgeArgs	0474657874010a6b6570742e61626f75740561626f7574	{"text":"text","about":{"table":"kept.about","key":[97,98,111,117,116]}}
+Tier, every case	020001	["Concern","Imminent"]
+Verdict	096b6570742e776f7264010472756c650101076d617463686564010a6e6f745f6a756467656401096b6570742e68656c700468656c70	{"word":"kept.word","rule":"rule","deliver":true,"matched":["matched"],"not_judged":["not_judged"],"help":{"table":"kept.help","key":[104,101,108,112]}}

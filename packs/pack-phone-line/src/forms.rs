@@ -1,6 +1,7 @@
 //! The forms: this pack's verbs (postcard, fields in the order written here, an enum by the index of its variant),
-//! the row of a call (a stored form by name), and the forms of the ports it fills and of the verb it calls, spelt
-//! again from those packs' names pages (a test compares them byte for byte with the landed packs).
+//! the row of a call (a stored form by name), and the paths in this pack of the forms of the ports it fills and of the
+//! verbs it calls: `channels`' and `identity`'s are written once, in `forms-channels` and `forms-channel-identity`;
+//! `voice`'s are spelt again from its names page.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -137,54 +138,19 @@ pub struct CallRow {
 /// The forms of the port `channels.platform` (the names page of `channels`): `describe` only.
 pub mod platform {
     use super::*;
+    pub use forms_channels::{AfterSend, Described, Repeat, WordCarried};
     pub const PORT: Name = Name::new("channels.platform");
     pub const DESCRIBE: Name = Name::new("channels.platform.describe");
     pub const NOTHING: Name = Name::new("channels.form.nothing");
     pub const DESCRIBED: Name = Name::new("channels.form.described");
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Described {
-        pub platform: Name,
-        pub pushes: bool,
-        pub words: Vec<WordCarried>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct WordCarried {
-        pub word: String,
-        pub platform_call: String,
-        pub interrupts: bool,
-        pub after: AfterSend,
-        pub repeat: Repeat,
-        pub carries_text: bool,
-        pub about_a_message: bool,
-        pub creates_a_message: bool,
-        pub terms: Option<String>,
-        pub metered: bool,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum AfterSend {
-        FireAndForget,
-        Editable,
-        Retractable,
-        Replaceable,
-        ReactionTarget,
-        Ephemeral,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Repeat {
-        IdempotentNative,
-        IdempotentEmulated,
-        ReplaceIdempotent,
-        NonIdempotentInterrupt,
-    }
 }
 
 /// The forms of the port `identity.provider` (the names page of `identity`).
 pub mod provider {
     use super::*;
+    pub use forms_channel_identity::{
+        AddressShape, Described, ProveRequest, Proved, ProvisionRequest,
+    };
     pub const PORT: Name = Name::new("identity.provider");
     pub const DESCRIBE: Name = Name::new("identity.provider.describe");
     pub const PROVISION: Name = Name::new("identity.provider.provision");
@@ -205,119 +171,16 @@ pub mod provider {
     pub const NOT_OFFERED: Name = Name::new("identity.not_offered");
     /// The port's word for an input out of form.
     pub const UNREADABLE: Name = Name::new("identity.unreadable");
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum AddressShape {
-        OwnAddress,
-        OwnHandle,
-        SharedPresence,
-        Delegated,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Described {
-        pub platform: Name,
-        pub shapes: Vec<AddressShape>,
-        pub rotates: bool,
-        pub price_minor: Option<u64>,
-        pub currency: Option<String>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ProvisionRequest {
-        pub key: Id,
-        pub identity: Id,
-        pub platform: Name,
-        pub address: String,
-        pub shape: AddressShape,
-        pub speaks_for: Id,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ProveRequest {
-        pub key: Id,
-        pub identity: Id,
-        pub platform: Name,
-        pub address: String,
-        pub reference: Vec<u8>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Proved {
-        Held { login: Option<Id>, reference: Vec<u8> },
-        NotHeld,
-        CannotTell,
-        StillLeaving,
-    }
 }
 
-/// The forms of `identity.read` this pack hands in and reads (the names page of `identity`): the line's address.
+/// The forms of `identity.read` this pack hands in and reads (the names page of `identity`): the line's address. The
+/// answer to `ReadArgs::Address` is `ReadAnswer::Addresses` with one row or none.
 pub mod identity {
     use super::*;
+    pub use forms_channel_identity::{AddressSeen, Face, ReadAnswer, ReadArgs, Standing, StateSeen};
     pub const READ: Name = Name::new("identity.read");
     /// The same reads, answered only for the addresses that speak for the person the act is for.
     pub const READ_OWN: Name = Name::new("identity.read.own");
-
-    /// Only the first two variants are spelt: the read of one address is variant 1.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum ReadArgs {
-        Addresses,
-        Address { identity: Id },
-    }
-
-    /// Only the first variant is spelt: the answer to `Address` is `Addresses` with one row or none.
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum ReadAnswer {
-        Addresses(Vec<AddressSeen>),
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct AddressSeen {
-        pub identity: Id,
-        pub platform: Name,
-        pub address: String,
-        pub shape: provider::AddressShape,
-        pub face: Face,
-        pub speaks_for: Id,
-        pub facet: Option<Id>,
-        pub provider: Option<Name>,
-        pub state: StateSeen,
-        pub held_back_until: Option<Moment>,
-        pub standing: Standing,
-        pub start_mode: Option<Name>,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Face {
-        OwnerAccount,
-        AgentNamedAddress,
-        SideDomainAddress,
-        HouseIdentity,
-        CompanionIdentity,
-        NamedGroupParticipant,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum StateSeen {
-        Requested,
-        Provisioned,
-        Bound,
-        Rotating,
-        Released,
-        HeldBack,
-        Ended,
-        Unresolved,
-        NotMade,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Standing {
-        New,
-        Warming,
-        Good,
-        Constrained,
-        Degraded,
-    }
 }
 
 /// The core's item read, keyed by the answering line's identity.

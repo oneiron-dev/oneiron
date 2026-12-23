@@ -1,0 +1,24 @@
+[package]
+name = "forms-channels"
+description = "The forms of the port `channels.platform` (what a platform carries, a send it encodes, what it pulls, reads and looks up) and of the row `channels.delivery`; and the names of the kinds of `channels`."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-channels"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+
+# The kept bytes are read as this crate's form and as the publisher's own.
+[dev-dependencies]
+postcard = { workspace = true }
+serde_json = { workspace = true }
+pack-channels = { path = "../pack-channels" }

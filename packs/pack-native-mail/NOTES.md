@@ -49,9 +49,9 @@
   installs it and drives this filler through its `identity.request`).
 
 ## What it is
-It fills ONE port, `identity.provider` (offered by `identity`, on `rebuild` since landing 58: its forms are spelt
-again in `src/forms.rs`, a pack names no other pack as a normal dependency; `make_told` is compared byte for byte with
-the offerer's own type). It keeps ONE row per make whose outcome is not known yet (`nativemail.make`, keyed by the
+It fills ONE port, `identity.provider` (offered by `identity`, on `rebuild` since landing 58: its forms are the types of
+`forms-channel-identity`, the crate `identity` publishes them in; `make_told` is compared byte for byte with the
+offerer's own type). It keeps ONE row per make whose outcome is not known yet (`nativemail.make`, keyed by the
 make key: the journalled request and the reference naming the server only; no account, no address, no name), deleted
 in the commit that tells the outcome; it has no verb a person calls, no job. Its wire's door is the port it offers, `nativemail.server_api` (read outside; make: effect outside, NO look-up),
 which the base host fills: no pack calls it. One entry only the core calls: `nativemail.make_outcome`, where the make's

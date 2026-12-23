@@ -49,27 +49,12 @@ pub fn body() -> ChannelsBody {
 /// Its kinds of row.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// One event that came in: the platform, the platform's own id of it, the identity that received it, its sort
-    /// and the turn it became. A record of Memory's.
-    pub const EVENT: Name = Name::new("channels.event");
-    /// One thread of an exchange with contacts outside, at a place: a record of Memory's with no words and no
-    /// field. What it is bound to, and the contacts of that destination, is its [`BINDING`] row.
-    pub const THREAD: Name = Name::new("channels.thread");
-    /// What a thread is bound to: the platform and the platform's own id of the conversation. A row of the pack's
-    /// own table under the thread's stored id (`<id>/binding`): it changes in place and goes with the thread's erase.
-    pub const BINDING: Name = Name::new("channels.binding");
-    /// The table of [`BINDING`].
-    pub const TABLE_BINDING: Name = Name::new("channels.binding");
+    pub use forms_channels::kinds::*;
     /// A mark on a turn, put or taken back: one entry of the chain of a turn, a reactor and a mark. NOT this pack's:
     /// the claim kind `pack-talk` declares, whether the mark was put in the room or mirrored from a platform (one
     /// kind, one list). This pack declares none of its own beside it.
     // NAMES[talk]: the kind `talk.reaction`; its name is spelled here because no pack names another pack's crate.
     pub const REACTION: Name = Name::new("talk.reaction");
-    /// One send: its turn, its thread, its identity, its state and the service's id of the message. A row of the
-    /// pack's own table that names its turn as a source, so the turn's readers read it and the turn's erase takes it.
-    pub const DELIVERY: Name = Name::new("channels.delivery");
-    /// The table of [`DELIVERY`].
-    pub const TABLE_DELIVERY: Name = Name::new("channels.delivery");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -99,8 +84,8 @@ pub mod verbs {
 
 /// The names of the pack `identity` (the crate `pack-channel-identity`) that this pack calls: who speaks in a thread
 /// is that pack's answer, never data a binder wrote.
-// NAMES[channel-identity]: built against section 2 of its brief; its names file is not published yet. The real
-// selector (the thread's passport first, then the rule rows) is not built; the tests answer with a stand-in.
+// NAMES[channel-identity]: the verb's name; its forms are the types of `forms-channel-identity`. The tests answer with a
+// stand-in of the selector (the thread's passport first, then the rule rows).
 pub mod identity {
     use core_pack_api::base::register::Name;
     /// Which address speaks here: input [`crate::forms::SelectArgs`], answer [`crate::forms::Selected`]. A read;

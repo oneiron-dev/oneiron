@@ -1,9 +1,14 @@
 //! The pack's forms: the stored row of a rule, the claims' values, and each verb's input and output (postcard
-//! inside the core's frame). Every name another pack calls with is here; `NOTES.md` lists them.
+//! inside the core's frame). Those that another pack sends or reads are written in the crate `forms-compliance`, which
+//! every such pack names. Every name another pack calls with is here; `NOTES.md` lists them.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::memory::{ClaimId, EntityId, RecordId};
 use core_pack_api::rows::store::RowKey;
+pub use forms_compliance::{
+    AskReason, BasisFacts, BasisValue, Finding, JudgeArgs, PlaceObservation, PlaceValue,
+    PublicationFacts, ReceiverFacts, RuleKind, RuleRef, SenderFacts, Verdict, Verdicts,
+};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -34,43 +39,6 @@ pub const CHANNEL_ANY: &str = "*";
 // ---------------------------------------------------------------------------------------------
 // The rule row (held as JSON in the record of `compliance.rule`; also the input of tighten and loosen)
 // ---------------------------------------------------------------------------------------------
-
-/// What a row governs. Spelt as the seed spells it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuleKind {
-    /// What lawful basis the send needs.
-    LawfulBasis,
-    /// The sender's identity must be present and not concealed.
-    SenderId,
-    /// A postal address must appear in the message.
-    PhysicalAddress,
-    /// A working way out must appear in the message.
-    OptoutMechanism,
-    /// How fast a way out must be honoured: after the send, so it never decides a send.
-    OptoutDeadline,
-    /// The commercial nature of the message must be identifiable.
-    ContentMarking,
-    /// What evidence must be kept: after the send, so it never decides a send.
-    Records,
-    /// How the address entered the list.
-    SourceHygiene,
-}
-
-impl RuleKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::LawfulBasis => "lawful_basis",
-            Self::SenderId => "sender_id",
-            Self::PhysicalAddress => "physical_address",
-            Self::OptoutMechanism => "optout_mechanism",
-            Self::OptoutDeadline => "optout_deadline",
-            Self::ContentMarking => "content_marking",
-            Self::Records => "records",
-            Self::SourceHygiene => "source_hygiene",
-        }
-    }
-}
 
 /// Whether a row's requirement admits a business receiver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,14 +222,6 @@ impl RuleInForce {
     }
 }
 
-/// A row named by its identity.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct RuleRef {
-    pub place: String,
-    pub channel: String,
-    pub kind: RuleKind,
-}
-
 impl RuleRow {
     pub fn rule_ref(&self) -> RuleRef {
         RuleRef { place: self.place.clone(), channel: self.channel.clone(), kind: self.kind }
@@ -283,146 +243,9 @@ pub struct GovernedValue {
     pub worked_by: String,
 }
 
-/// `compliance.basis`: the lawful-basis facts of one person for one channel.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct BasisValue {
-    pub channel: String,
-    pub facts: BasisFacts,
-    #[serde(default)]
-    pub legal_form: Option<String>,
-    /// The list source's class, as its evidence row confirms it.
-    #[serde(default)]
-    pub list_source: Option<String>,
-    #[serde(default)]
-    pub publication: Option<PublicationFacts>,
-}
-
-/// `compliance.place`: the place of law observed, and how sure, per mille.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlaceValue {
-    pub place: String,
-    pub per_mille: u16,
-}
-
-// ---------------------------------------------------------------------------------------------
-// The facts a verdict reads
-// ---------------------------------------------------------------------------------------------
-
-/// A person's basis record, as the evaluator may see it: all false with no record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct BasisFacts {
-    /// A basis record resolved for this person (its evidence row exists).
-    pub recorded: bool,
-    pub explicit_opt_in: bool,
-    pub obtained_in_sale: bool,
-    pub obtained_in_sale_negotiation: bool,
-    pub similar_offering: bool,
-    pub no_objection: bool,
-    pub optout_offered_at_collection: bool,
-    pub charitable_purpose: bool,
-    pub expressed_support: bool,
-}
-
-/// A publication context's three facts (old Art. 3(1)(iv) facts).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublicationFacts {
-    pub published_by_receiver: bool,
-    pub in_course_of_business: bool,
-    pub no_marketing_statement_attached: bool,
-}
-
-impl PublicationFacts {
-    pub const fn exemption_holds(&self) -> bool {
-        self.published_by_receiver && self.in_course_of_business && self.no_marketing_statement_attached
-    }
-}
-
-/// One observation of a receiver's place (from a `compliance.place` claim).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PlaceObservation {
-    pub place: String,
-    /// When it was observed (Unix seconds): the newest wins.
-    pub observed_at: u64,
-    /// How sure, per mille; over 1000 is no confidence at all.
-    pub per_mille: u16,
-}
-
-/// The sender's facts of one message (the elements it carries).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct SenderFacts {
-    pub sender_identity_present: bool,
-    pub physical_address_present: bool,
-    pub optout_mechanism_present: bool,
-    pub commercial_marking_present: bool,
-}
-
-/// What the evaluator knows of one receiver.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct ReceiverFacts {
-    pub places: Vec<PlaceObservation>,
-    pub legal_form: Option<String>,
-    pub list_source: Option<String>,
-    pub publication: Option<PublicationFacts>,
-    pub basis: BasisFacts,
-}
-
 // ---------------------------------------------------------------------------------------------
 // The verbs' inputs and outputs
 // ---------------------------------------------------------------------------------------------
-
-/// `compliance.judge`: receivers, one channel, the sender's facts. At most `judge::MOST_RECEIVERS` receivers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JudgeArgs {
-    pub channel: String,
-    pub sender: SenderFacts,
-    pub receivers: Vec<ReceiverFacts>,
-}
-
-/// Why a send asks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum AskReason {
-    UnknownLegalForm,
-    UnknownListSource,
-    MissingPublicationContext,
-    MissingMessageElement,
-    MissingLawfulBasis,
-    BasisEvidenceMissing,
-    StaleRule,
-    /// A row is violated on its own terms, or no lawful-basis row covers the place and channel.
-    RuleViolation,
-    /// `compliance.contact_without_recorded_objection` is off and the person has no recorded opt-in.
-    NoRecordedOptIn,
-}
-
-/// One reason, and the row it came from (none when no row covers the place and channel at all).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Finding {
-    pub reason: AskReason,
-    pub rule: Option<RuleRef>,
-}
-
-/// The verdict for one receiver: it passes when `asks` is empty. `asks[0]` is the old evaluator's first block.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Verdict {
-    /// The place whose rows judged (the observed one, or `compliance.strict_place`).
-    pub place_judged: String,
-    /// Every row that binds the send, in one order.
-    pub bound: Vec<RuleRef>,
-    /// Every reason it asks, in the order the rows are judged.
-    pub asks: Vec<Finding>,
-}
-
-impl Verdict {
-    pub fn passes(&self) -> bool {
-        self.asks.is_empty()
-    }
-}
-
-/// What `compliance.judge` answers: one verdict per receiver, in the order handed in.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Verdicts {
-    pub verdicts: Vec<Verdict>,
-}
 
 /// `compliance.rules.read`: the rows of one place of law (and its parents) and one channel; `None` for all.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]

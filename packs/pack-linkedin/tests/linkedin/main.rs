@@ -171,7 +171,14 @@ impl CompiledBody for Selector {
         if args.platform != pack_linkedin::PACK {
             return Err(none());
         }
-        Ok(Answer { output: postcard::to_allocvec(&Selected { identity: identity(), address: the_box::MEMBER.1.to_string() }).expect("plain data"), ..Answer::default() })
+        let chosen = Selected {
+            identity: identity(),
+            address: the_box::MEMBER.1.to_string(),
+            face: Face::OwnerAccount,
+            facet: None,
+            pinned: false,
+        };
+        Ok(Answer { output: postcard::to_allocvec(&chosen).expect("plain data"), ..Answer::default() })
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

@@ -156,7 +156,7 @@ search's, `web.search` with no money quote (until WEB-N7) and its cost on the re
 `web.keep` (`KeepArgs` -> `Kept`),
 `web.crawl` (`CrawlArgs` -> `Walked`); `web.search` at a shipped provider other than Tavily and Exa refuses
 `web.paid_search_not_sent`; the port `web.exit` (`web.exit.page`: a read outside; `web.exit.search`: a paid read
-outside, sent once for its act); the port `web.render` (operation `web.render.render`: `RenderRequest` -> `RenderAnswer`) that
+outside, sent once for its act); the port `web.render` (operation `web.render.render`: `RenderRequest` -> `RenderAnswer`, both of the crate `forms-browser`) that
 `browser-automation` fills, named by its pack name in `web.render.order`; the port `web.source`
 (`web.source.describe`: `Nothing` -> `SourceDescribed`; `web.source.query`: `SourceQuery` -> `Hits`), named by
 `web.search.provider`; the kind `web.page`; the effects `web.page_request`, `web.search_request`, `web.page_rows`,

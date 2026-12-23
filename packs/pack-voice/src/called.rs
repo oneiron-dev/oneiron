@@ -1,6 +1,6 @@
-//! The verbs of OTHER packs this body calls, by name, and the forms its calls carry in and out. The hub's are the
-//! hub's own, from the crate of the forms the pack `model-routing` publishes. The other packs' have no crate yet: they
-//! are spelt again exactly as each pack's names file gives them (a pack's crate cannot name another pack's crate;
+//! The verbs of OTHER packs this body calls, by name, and the forms its calls carry in and out. The hub's and
+//! `egress-policy`'s are those packs' own, from their crates of published forms. The other packs' have no crate yet:
+//! they are spelt again exactly as each pack's names file gives them (a pack's crate cannot name another pack's crate;
 //! postcard, fields in the order written, variants numbered in the order written).
 
 use core_pack_api::base::fingerprint::Id;
@@ -10,6 +10,7 @@ use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub use forms_egress_policy::{JudgeArgs, Verdict};
 pub use forms_model_call::{
     Bind, CallAnswered, CallAsked, CallKind, CooldownWhy, Failure, FailureClass, Finish,
     ImageContent, InputUsage, Locality, Message, OfferAble, OffersAsked, OffersShown, OutputUsage,
@@ -130,24 +131,6 @@ pub struct Clip {
     pub media_type: String,
     pub audio: Vec<u8>,
     pub words: String,
-}
-
-// NAMES[egress-policy]: `egress.form.judge_args`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JudgeArgs {
-    pub text: String,
-    pub about: Option<RowKey>,
-}
-
-// NAMES[egress-policy]: `egress.form.verdict`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Verdict {
-    pub word: Name,
-    pub rule: Option<String>,
-    pub deliver: bool,
-    pub matched: Vec<String>,
-    pub not_judged: Vec<String>,
-    pub help: Option<RowKey>,
 }
 
 // NAMES[talk]: the input of `talk.turn.post`, built against section 2 of its brief (the head the writer read, the

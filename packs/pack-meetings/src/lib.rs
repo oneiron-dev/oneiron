@@ -88,17 +88,17 @@ pub mod jobs {
 pub mod calendar {
     use core_pack_api::base::register::Name;
     /// The event: an Entity of Memory's.
-    pub const EVENT: Name = Name::new("calendar.event");
+    pub use forms_calendar::kinds::EVENT;
     /// `calendar.read`: in `EventRef { event: Id }`, out `EventSeen`.
     pub const READ: Name = Name::new("calendar.read");
     /// `calendar.occurrences`: in `OccurrencesQuery`, out `Occurrences`; asked for the zone's offset (BOOK-N1).
     pub const OCCURRENCES: Name = Name::new("calendar.occurrences");
-    /// A claim per attendee, counted: `<n>:<role><m>:<partstat><address as said>` (`AttendeeSaid::claim_value`).
-    pub const ATTENDEE: Name = Name::new("calendar.attendee");
+    /// A claim per attendee, counted: `<n>:<role><m>:<partstat><address as said>` (`calendar_forms::claim_value`).
+    pub use forms_calendar::kinds::ATTENDEE;
     /// `<confirmed|cancelled>;<basis>;<UNIX seconds>`.
-    pub const STATUS: Name = Name::new("calendar.status");
+    pub use forms_calendar::kinds::STATUS;
     /// `<absolute|zoned|floating|all_day>;<busy|free>`.
-    pub const TIME_KIND: Name = Name::new("calendar.time_kind");
+    pub use forms_calendar::kinds::TIME_KIND;
 }
 
 /// Its Setting keys, each with today's number from the old code.

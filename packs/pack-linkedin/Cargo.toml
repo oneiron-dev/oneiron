@@ -6,14 +6,17 @@ edition.workspace = true
 publish.workspace = true
 
 # A pack names `core-pack-api` and nothing else of the core. The channels pack whose port it fills and the
-# browser-automation pack whose verbs it calls are reached only at run time, through the contract: their forms are
-# spelled again in `src/forms.rs`.
+# browser-automation pack whose verbs it calls are reached only at run time, through the contract: their forms are the
+# types of the crates they publish them in (`packs/forms-*`).
 
 [package.metadata.order]
 layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-browser = { path = "../forms-browser" }
+forms-channel-identity = { path = "../forms-channel-identity" }
+forms-channels = { path = "../forms-channels" }
 serde = { workspace = true }
 postcard = { workspace = true }
 
@@ -29,7 +32,7 @@ core-store = { workspace = true }
 core-vault = { workspace = true }
 pack-delivery-policy = { path = "../pack-delivery-policy" }
 pack-channels = { path = "../pack-channels" }
-# Landed: its forms of `identity.read.own` are compared byte for byte with this pack's spelling (`tests/`).
+# Landed: its forms of `identity.read.own` are compared byte for byte with those this pack reads (`tests/`).
 pack-channel-identity = { path = "../pack-channel-identity" }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
 # Landed (landing 70): the box itself, in place of the stand-in, for the doors against the real box (`tests/`);

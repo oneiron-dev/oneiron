@@ -53,7 +53,9 @@ Three numbers (on the builders' machine, shared; `tools/crate_seconds.sh pack-sa
   `savedquery.entered` (a sweep that reported only "entered"), `savedquery.paused` (a pause). The counts are in the
   answer. A resume, a put, an archive, a watch and the firing that evaluates nothing (G12) name none.
 
-Every other name with its form: `NAMES.md` of the job (published by the lead); the forms are in `src/forms.rs`.
+Every other name with its form: `NAMES.md` of the job (published by the lead); the forms are in `src/forms.rs`. `Change`,
+`ChangesArgs` and the names of the kinds are written once, in the crate `forms-saved-query`, where a field or a case is
+added at the end and the bytes from before stay in `kept_bytes.tsv`.
 
 ## The verdict's carrier, and why (the lead's line)
 

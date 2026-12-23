@@ -5,17 +5,7 @@
 //! warm-up by deliveries and replies). The marks and the counts are the values of two Settings; the four daily
 //! caps the old file held are pace rows of another pack and are not here. The standing refuses nothing.
 
-use serde::{Deserialize, Serialize};
-
-/// How an address stands with the services it sends to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Standing {
-    New,
-    Warming,
-    Good,
-    Constrained,
-    Degraded,
-}
+pub use forms_channel_identity::Standing;
 
 /// The signals of one address, counted by sort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

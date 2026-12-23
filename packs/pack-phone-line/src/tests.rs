@@ -41,7 +41,7 @@ fn the_forms_of_the_two_ports_and_of_identity_read_are_byte_for_byte_those_of_th
     assert_eq!(enc(&identity::ReadArgs::Address { identity: id("i") }), enc(&theirs::ReadArgs::Address { identity: id("i") }));
     let seen = theirs::AddressSeen { identity: id("i"), platform: PLATFORM, address: "+15550100".into(), shape: theirs::AddressShape::OwnAddress, face: theirs::Face::AgentNamedAddress, speaks_for: id("s"), facet: None, provider: Some(Name::new("numbers")), state: theirs::StateSeen::Provisioned, held_back_until: Some(Moment(3)), standing: theirs::Standing::Good, start_mode: None };
     let read: identity::ReadAnswer = postcard::from_bytes(&enc(&theirs::ReadAnswer::Addresses(vec![seen]))).expect("our spelling reads theirs");
-    let identity::ReadAnswer::Addresses(rows) = read;
+    let identity::ReadAnswer::Addresses(rows) = read else { panic!("addresses") };
     assert_eq!((rows[0].state, rows[0].speaks_for, rows[0].shape), (identity::StateSeen::Provisioned, id("s"), provider::AddressShape::OwnAddress));
 }
 

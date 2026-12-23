@@ -160,7 +160,9 @@ Changed in the port, and why:
 
 ## The names others lean on
 
-See `src/lib.rs` (every name) and `src/forms.rs` (every form): the verbs `compliance.judge` (`JudgeArgs` to
+What another pack sends or reads (the judge's forms, `BasisValue`, `PlaceValue`), and the names of the kinds, is written
+once, in the crate `forms-compliance`, where a field or a case is added at the end and the bytes from before stay in
+`kept_bytes.tsv`. See `src/lib.rs` (every name) and `src/forms.rs` (every form): the verbs `compliance.judge` (`JudgeArgs` to
 `Verdicts`), `compliance.rules.read`, `compliance.coverage`, `compliance.rules.tighten`, `.loosen` (`RulesChange` to
 `Changed`), `compliance.rules.verify` (`VerifyArgs` of `RowVerification` to `Verified`), `compliance.governed.mark` (`MarkArgs`),
 `.unmark` (`UnmarkArgs`: the subject and the claim `mark` answered), `compliance.basis.put` (`BasisArgs`), `compliance.place.observe` (`PlaceArgs`), each to

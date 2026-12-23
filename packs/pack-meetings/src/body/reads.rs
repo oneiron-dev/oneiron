@@ -2,7 +2,7 @@
 
 use super::{MeetingsBody, done, event_key, facts_of, outcomes, own_claims, read_event};
 use crate::brief::{self, Item, Section};
-use crate::calendar_forms::EventSeen;
+use crate::calendar_forms::{EventSeen, claim_value};
 use crate::forms::{BriefSeen, EventRef, MeetingSeen, OutcomeClaimSeen, OutcomeSeen};
 use crate::{calendar, keys, ladder, meeting_test};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -50,7 +50,7 @@ impl MeetingsBody {
             .attendees
             .iter()
             .filter_map(|a| {
-                let said = a.claim_value();
+                let said = claim_value(a);
                 let at = shown.iter().position(|(_, value)| value == &said)?;
                 Some((a.who.as_str(), shown.swap_remove(at).0))
             })

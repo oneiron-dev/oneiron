@@ -31,29 +31,31 @@ pub(super) fn add(
     memory: &dyn MemoryCalls,
     args: ActivityAddArgs,
 ) -> Result<Answer, Refusal> {
-    if args.line.len() > MAX_LINE_BYTES {
+    // Taken apart whole: a field added to the form stops this build.
+    let ActivityAddArgs {
+        about,
+        what,
+        event,
+        line,
+        concerns,
+    } = args;
+    if line.len() > MAX_LINE_BYTES {
         return Err(Refusal::new(
             words::TOO_LARGE,
             format!("a line holds at most {MAX_LINE_BYTES} bytes"),
         ));
     }
-    if args.concerns.len() > MAX_CONCERNS {
+    if concerns.len() > MAX_CONCERNS {
         return Err(Refusal::new(
             words::TOO_LARGE,
             format!("an item names at most {MAX_CONCERNS} people"),
         ));
     }
     // The row it is about must be shown to this act: its readers are the item's readers.
-    if memory.read_row(view, &args.about).is_none() {
+    if memory.read_row(view, &about).is_none() {
         return Err(no_such_item());
     }
-    let key = item_key(
-        &cx.place,
-        &args.about,
-        &cx.actor.id,
-        &args.what,
-        &args.event,
-    );
+    let key = item_key(&cx.place, &about, &cx.actor.id, &what, &event);
     if view.get(&key).is_some() {
         return done(
             &ActivityAdded {
@@ -65,11 +67,11 @@ pub(super) fn add(
     }
     let row = ItemRow {
         producer: cx.actor.id,
-        what: args.what,
-        event: args.event,
-        line: args.line,
-        concerns: args.concerns,
-        about: args.about,
+        what,
+        event,
+        line,
+        concerns,
+        about,
     };
     let about = row.about.clone();
     let draft =

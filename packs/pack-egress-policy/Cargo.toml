@@ -13,6 +13,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-egress-policy = { path = "../forms-egress-policy" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The owner's patterns are regular expressions, read with the library the old pattern rules used

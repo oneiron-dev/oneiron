@@ -32,21 +32,7 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("browser");
 
 /// Its kinds of row.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// One guest for one run: a row of the pack's own table, keyed by its run's opening step (`<id>/seat`), so an
-    /// erase of that step takes it.
-    pub const SEAT: Name = Name::new("browser.seat");
-    pub const TABLE_SEAT: Name = Name::new("browser.seat");
-    /// One effect, or the opening of a seat: a record of Memory's (evidence). A seat's first step is its run.
-    pub const STEP: Name = Name::new("browser.step");
-    /// A known control of one site and its class: a record of Memory's.
-    pub const SITE_ACTION: Name = Name::new("browser.site_action");
-    /// The state of one step: a row of the pack's own table, keyed under its seat's run (`<id>/step/<n>`). It
-    /// holds ids, a state and moments, and the step's picture is bound to it.
-    pub const STEP_STATE: Name = Name::new("browser.step_state");
-    pub const TABLE_STEP_STATE: Name = Name::new("browser.step_state");
-}
+pub use forms_browser::kinds;
 
 /// The purposes of the ids the pack makes.
 pub mod purposes {

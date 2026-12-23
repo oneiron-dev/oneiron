@@ -12,6 +12,9 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-calendar = { path = "../forms-calendar" }
+forms-compliance = { path = "../forms-compliance" }
+forms-saved-query = { path = "../forms-saved-query" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # A claim's value is JSON text, as the packs that read claims on a person write theirs.
@@ -27,7 +30,7 @@ core-people = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
-# The landed packs this one calls or hears: their forms are compared byte for byte with this crate's copies, and
+# The landed packs this one calls or hears: their forms are compared byte for byte with those this crate reads, and
 # the doors run beside the real packs.
 pack-compliance = { path = "../pack-compliance" }
 pack-mail = { path = "../pack-mail" }

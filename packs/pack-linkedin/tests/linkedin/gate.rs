@@ -93,7 +93,7 @@ fn the_forms_of_the_identity_read_read_byte_for_byte_as_the_channel_identity_pac
     };
     let bytes = postcard::to_allocvec(&theirs::ReadAnswer::Addresses(vec![seen])).unwrap();
     let read: mine::ReadAnswer = postcard::from_bytes(&bytes).expect("this pack reads the channel-identity pack's answer");
-    let mine::ReadAnswer::Addresses(read) = &read;
+    let mine::ReadAnswer::Addresses(read) = &read else { panic!("addresses: {read:?}") };
     assert_eq!((read[0].shape, read[0].state, read[0].address.as_str()), (mine::AddressShape::Delegated, mine::StateSeen::Bound, "mo-member"));
     assert_eq!(postcard::to_allocvec(&mine::ReadAnswer::Addresses(read.clone())).unwrap(), bytes, "byte for byte");
 }

@@ -1,10 +1,12 @@
 //! The forms of the pack: every verb's input and output, and the stored rows. Values are postcard; a stored row of
-//! the pack's own table is written by name (`Draft::in_form`) so a field can be added later with a default.
+//! the pack's own table is written by name (`Draft::in_form`) so a field can be added later with a default. A change,
+//! which another pack hears and reads, is written in the crate `forms-saved-query`, which every such pack names.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
+pub use forms_saved_query::{Cause, Change, ChangesArgs, Transition};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration names them.
@@ -175,63 +177,8 @@ pub struct VerdictsArgs {
     pub limit: u32,
 }
 
-/// The direction of a change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Transition {
-    Entered,
-    Left,
-}
-
-/// Why it changed (old `MembershipCause`, a closed set).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Cause {
-    /// The entity's own evidence moved.
-    Data,
-    /// The reader's reach moved.
-    Scope,
-    /// The query's definition moved (a new version).
-    Definition,
-}
-
-/// A change of membership: the stored row of `savedquery.change`, the kind `crm` hears.
-/// Key: table `savedquery.change`, bytes `<query id, stored><entity id, stored>/<epoch, stored><id, stored>`.
-/// `id` is the change's own: of an "entered" it is its epoch; of a "left" it is made from the epoch and the id of
-/// the act that wrote it. A repeat of one act is one row.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Change {
-    pub id: Id,
-    pub query: Id,
-    pub entity: Id,
-    /// One entry of the pair, an opaque id: an "entered" opens it and the "left" that ends it carries the same one.
-    /// A re-entry is a new epoch, never one the pair held before. It is no count and holds no order: two epochs say
-    /// "another entry than that one" and nothing else. A pair is a member while an epoch holds no "left".
-    pub epoch: Id,
-    pub transition: Transition,
-    pub cause: Cause,
-    /// The query's version it was worked out at.
-    pub version: u64,
-    /// When it was detected (the act's moment, milliseconds).
-    pub detected_at: u64,
-    /// For an "entered": every row it was decided by since it was written (the entity and its claim and edge rows;
-    /// ids, levels and places, no word). The "left" that ends it names each of them as a source, so it is read by
-    /// no one the "entered" was hidden from. Empty for a "left". (A plain field, as `Verdict::judge`: this form is
-    /// also a postcard answer, which skips nothing, and a stored row is read back only as the one way it is written.)
-    pub decided_by: Vec<DecidedBy>,
-}
-
 /// A row a verdict or a change was decided by, as a source's mark keeps it: its key, its sensitivity level, its place.
 pub type DecidedBy = (RowKey, u8, Place);
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangesArgs {
-    pub query: Id,
-    /// Only the changes of one entity; `None`: every one.
-    pub entity: Option<Id>,
-    /// The entity, the epoch and the id of the last change read.
-    pub after: Option<(Id, Id, Id)>,
-    /// 0 asks for `PAGE_ROWS_CEILING`; more is refused.
-    pub limit: u32,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Health {

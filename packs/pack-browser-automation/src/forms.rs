@@ -1,7 +1,8 @@
 //! The pack's forms. Two groups.
 //!
 //! (1) The arguments and outputs of its verbs, encoded with postcard, fields in the order written. A write
-//! answers ids, counts and states; only a read answers words of a page.
+//! answers ids, counts and states; only a read answers words of a page. Those that another pack sends or reads are
+//! written in the crate `forms-browser`, which every such pack names.
 //!
 //! (2) [`driver`]: what the client and the driver of a guest exchange, in JSON, with the field names of the old
 //! contract (`crates/oneiron-browser/src/verbs.rs` in the old repository), so a driver copied from it answers
@@ -10,8 +11,11 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::BlobHash;
 pub use crate::row::RowQuote;
+pub use forms_browser::{
+    Act, ActArgs, ObserveArgs, Observed, ObservedRow, Picture, PressArgs, PressStep,
+    ScrollDirection, SeatHolder, SeatRef, SeatSeen, StepSeen, StepStarted, Steps,
+};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration gives them.
@@ -55,94 +59,9 @@ pub struct OpenArgs {
     pub engine: Option<Name>,
 }
 
-/// A seat by its id (the id of its run's opening step): `browser.close`, `browser.takeover.take`,
-/// `browser.step.list`, `browser.recorded.read`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatRef {
-    pub seat: Id,
-}
-
-/// Who has the guest now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SeatHolder {
-    /// The agent of the run.
-    Agent,
-    /// The agent asked for a person and waits: its calls are refused.
-    Awaited,
-    /// This person holds it: the agent's calls are refused.
-    Person(Id),
-    /// The seat has ended.
-    Nobody,
-}
-
-/// What every verb on a seat answers: its id, state and holder. No word of a page.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SeatSeen {
-    pub seat: Id,
-    /// `browser.opened`, `browser.needs_person`, `browser.taken_over` or `browser.ended`.
-    pub state: Name,
-    pub holder: SeatHolder,
-    /// `light` or `full`.
-    pub engine: Name,
-    /// How many steps the seat has.
-    pub steps: u64,
-    /// Whether the seat's guest is PROMISED to hold no cookie and no storage of an earlier run. `false` for every
-    /// seat today: `browser.open` writes the seat's rows and starts no guest (the guest's start and end are the
-    /// driver's host's), so nothing here can promise it. A caller that needs a fresh guest reads this and does
-    /// not take a new seat for one.
-    pub guest_fresh: bool,
-}
-
-/// `browser.observe`: the page of a seat. `full` asks for every row; `cursor` reads on where `Observed::next` ended.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObserveArgs {
-    pub seat: Id,
-    pub full: bool,
-    pub cursor: Option<String>,
-}
-
-/// One row of a page as an agent is shown it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ObservedRow {
-    /// The live handle a click or a type names.
-    pub target: String,
-    pub locator: String,
-    pub role: String,
-    pub name: String,
-    /// A secret field's value is its mark, never the secret.
-    pub value: Option<String>,
-    pub states: Vec<String>,
-    pub depth: u16,
-    pub href: Option<String>,
-    /// The kind of secret the field holds: `card`, `cvv`, `otp` or `password`.
-    pub secret: Option<Name>,
-    /// The verb a click of this row goes under: `None` is `browser.act`.
-    pub press: Option<Name>,
-    /// The id the page gives the item this row shows (a message's, a post's); none where the page gives none. At
-    /// most `ITEM_ATTRIBUTE_BYTES_CEILING` bytes, and masked by the rule of a field's value. With `item_from` it
-    /// is what a caller reads back to prove that what it sent is there.
-    pub item_id: Option<String>,
-    /// Who the item is from, as the page names them; the same bounds and the same mask.
-    pub item_from: Option<String>,
-}
-
 /// The most bytes of an item's id and of its sender in an observed row. Set high: it keeps a row small; an
 /// attribute past it refuses the observation with `browser.too_large`.
 pub const ITEM_ATTRIBUTE_BYTES_CEILING: usize = 512;
-
-/// What `browser.observe` answers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Observed {
-    pub address: String,
-    pub title: String,
-    /// The page's origin (`scheme://host:port`); none for a page that has none.
-    pub origin: Option<String>,
-    pub rows: Vec<ObservedRow>,
-    /// The cursor of the next page of rows; none on the last.
-    pub next: Option<String>,
-    /// How many values the client masked itself because the driver had left them readable.
-    pub masked_here: u32,
-}
 
 /// Why a picture may be taken (the old `ScreenshotTrigger`). There is no picture by default: a step reads the
 /// rows, and a picture needs one of these named reasons. The picture of an effect is the pack's own and is asked
@@ -187,53 +106,6 @@ pub struct Pictured {
     pub bytes: Vec<u8>,
 }
 
-/// The direction of a scroll.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ScrollDirection {
-    Up,
-    Down,
-    Left,
-    Right,
-}
-
-/// One act of no class.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Act {
-    /// Open an address (http or https).
-    Open { address: String },
-    /// Click a row of no class. A classed row is refused with `browser.use_press_verb`.
-    Click { target: String },
-    /// Type plain text. Text that reads as a secret is refused with `browser.use_fill_secret`.
-    Type { target: String, text: String, clear: bool },
-    /// Pick an option of a select.
-    Select { target: String, option: String },
-    Scroll { direction: ScrollDirection, amount: u32, target: Option<String> },
-}
-
-/// `browser.act`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ActArgs {
-    pub seat: Id,
-    pub act: Act,
-}
-
-/// `browser.press.prepare`: the row a press will click. The answer names the step that froze what was seen.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PressArgs {
-    pub seat: Id,
-    pub target: String,
-}
-
-/// The five press verbs: the prepared step to press. The caller names the step's record in the frame of the call,
-/// `ActInput::binds = vec![record_key(RecordId(step))]`: an ask then freezes it, and a yes is for that step as it
-/// was. `browser.press.pay` names its amount and its payer in the frame as well (`ActInput::amount`, in the
-/// smallest unit of the page's currency, and `ActInput::payer`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PressStep {
-    pub seat: Id,
-    pub step: Id,
-}
-
 /// `browser.fill_secret`: the kept login by its handle, the field, and the origin the login is bound to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FillArgs {
@@ -242,19 +114,6 @@ pub struct FillArgs {
     pub login: Id,
     /// `scheme://host:port`: the fill is refused with `browser.origin_differs` on a page of another origin.
     pub origin: String,
-}
-
-/// What an act, a press and a fill answer: the step that was started. Its outcome is on the step
-/// (`browser.step.list`) once the driver has answered.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StepStarted {
-    pub step: Id,
-    pub seat: Id,
-    /// The step's place in the seat's one sequence, from 1.
-    pub sequence: u64,
-    /// `browser.prepared` for a press that was prepared and has not left; `browser.unknown` once it left, until
-    /// the outcome is told.
-    pub state: Name,
 }
 
 /// `browser.takeover.offer`: the agent asks a person to take the guest, and says why in one line.
@@ -286,46 +145,6 @@ pub struct SiteAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SiteActionPut {
     pub action: Id,
-}
-
-/// The picture of the page a step kept: large bytes bound to the step's row.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Picture {
-    pub hash: BlobHash,
-    pub len: u64,
-}
-
-/// One step as `browser.step.list` answers it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StepSeen {
-    pub step: Id,
-    pub sequence: u64,
-    /// The verb the step ran under: it is what set its press.
-    pub verb: Name,
-    /// The class the client read from the control: `browser.send` ...; none for an act of no class.
-    pub class: Option<Name>,
-    pub origin: Option<String>,
-    /// The control's name; none for an act with no target.
-    pub control: Option<String>,
-    /// `browser.prepared`, `browser.unknown`, `browser.acted`, `browser.pressed` or `browser.not_made`.
-    pub state: Name,
-    pub picture: Option<Picture>,
-    pub at: Moment,
-    /// The quote the driver read for the control when a pay press was prepared: what the press may charge at most.
-    pub quote: Option<RowQuote>,
-    /// Why the step keeps no picture although the driver took one (`StepStateRow::picture_not_kept`).
-    pub picture_not_kept: Option<Name>,
-    /// Whom a press reaches, resolved when it was prepared: the recipient a `mailto:` or `tel:` link names
-    /// (`mailto:pat@example.org`), else the origin of the page. None for an act of no class.
-    pub counterparty: Option<String>,
-    /// The step is flagged for the Owner, and the word of why (`StepStateRow::flagged`):
-    /// `browser.receipt_of_another_act`. None for a step nothing is to be said about.
-    pub flagged: Option<Name>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct Steps {
-    pub steps: Vec<StepSeen>,
 }
 
 /// `browser.recorded.read`: the recorder's trail, as the JSON of `driver::RecordedTrail` (`{"steps":[step, ..]}`,
@@ -399,59 +218,14 @@ pub struct StepStateRow {
     pub left_under: Option<Id>,
 }
 
-// NAMES[web-access]: the forms of `web.render.render`, spelt again from that pack's names page.
+/// The forms of `web.render.render`, the operation of `web`'s port this pack fills.
 pub mod web {
-    use core_pack_api::base::register::Name;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct RenderRequest {
-        pub address: String,
-        /// `scheme://host:port` every navigation must stay in.
-        pub pinned_origin: Option<String>,
-        pub max_bytes: u64,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Rendered {
-        pub text: String,
-        pub title: String,
-        pub address: String,
-        pub final_address: Option<String>,
-        pub links: Vec<String>,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum RenderFailure {
-        Transport,
-        Extraction,
-        InvalidResponse,
-        DestinationRefused,
-        OtherSite,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum RenderAnswer {
-        Rendered(Rendered),
-        Failed { failure: RenderFailure, word: Name },
-    }
+    pub use forms_browser::{RenderAnswer, RenderFailure, RenderRequest, Rendered};
 }
 
-// NAMES[vault-views]: the input of `views.activity.add`, spelt again from that pack's names page.
+/// The input of `views.activity.add`, the verb of `views` a takeover's ask is shown through.
 pub mod views {
-    use core_pack_api::base::fingerprint::Id;
-    use core_pack_api::base::register::Name;
-    use core_pack_api::rows::store::RowKey;
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ActivityAddArgs {
-        pub about: RowKey,
-        pub what: Name,
-        pub event: Id,
-        pub line: String,
-        pub concerns: Vec<Id>,
-    }
+    pub use forms_browser::ActivityAddArgs;
 }
 
 /// One piece of the work `browser.takeover.ask`: ids and a moment, no word of the reason.

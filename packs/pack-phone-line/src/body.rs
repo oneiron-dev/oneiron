@@ -105,7 +105,9 @@ fn address_of(core: &dyn CoreCalls, read: &Name, line: Id) -> Result<Option<Addr
     match core.call_verb(read, &ActInput { args, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => match postcard::from_bytes::<ReadAnswer>(&bytes) {
             Ok(ReadAnswer::Addresses(rows)) => Ok(rows.into_iter().find(|row| row.identity == line)),
-            Err(_) => Err("identity's answer does not read".into()),
+            Ok(ReadAnswer::Signals(_) | ReadAnswer::Passport(_) | ReadAnswer::Route(_)) | Err(_) => {
+                Err("identity's answer does not read".into())
+            }
         },
         InnerCall::Refused(refusal) => Err(format!("{read} refused ({})", refusal.word)),
         InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => Err(format!("{read} gave no answer at hand")),

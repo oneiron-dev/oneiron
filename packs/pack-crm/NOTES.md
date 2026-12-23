@@ -251,7 +251,8 @@ No pack leans on this one. `offer` reads that a campaign names the note that is 
 names this pack as `crm`; the pack does not call `compliance.governed.mark` yet (its hook judges no receiver today, so
 the pack asks `compliance.judge` itself before every send).
 
-What this pack leans on, copied from the landed packs' pages and compared byte for byte in
+What this pack leans on. The forms of `saved-query` and `compliance` and the names of their kinds are those of the crates
+`forms-saved-query` and `forms-compliance`; mail's forms are copied from its page and compared byte for byte in
 `the_copies_of_saved_querys_mails_and_compliances_forms_write_the_bytes_those_packs_write`:
 - `saved-query`: the kind `savedquery.change` and its stored form `Change`; the read verb `savedquery.changes`.
 - `compliance`: `compliance.judge` with `JudgeArgs` and `Verdicts`; the JSON values of its claims `compliance.basis`

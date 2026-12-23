@@ -1,11 +1,13 @@
 //! The pack's forms: the arguments and outputs of its verbs (inside the core's frame, `core_pack_api::ActInput::args`)
 //! and the requests and answers of its ports, encoded with postcard. The core never reads them; [`names`] are their
-//! names in the declaration. Another pack that fills `web.render` or `web.source`, or calls a verb, spells these.
+//! names in the declaration. Those of `web.render` are written in the crate `forms-browser`, with the forms of the pack
+//! that fills the port; another pack that fills `web.source`, or calls a verb, spells the others.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{FarAnswer, FormWalker, RequestFrame};
+pub use forms_browser::{RenderAnswer, RenderFailure, RenderRequest, Rendered};
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -151,50 +153,6 @@ pub struct Walked {
     pub failed: Vec<PageFailed>,
     /// Addresses found and not tried because the tries were spent; 0 when the walk is complete.
     pub not_tried: u32,
-}
-
-/// The request of `web.render.render`: one address, and what the renderer must hold to.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RenderRequest {
-    pub address: String,
-    /// The origin (`scheme://host:port`) every navigation must stay inside; `None`: a single page, its redirects
-    /// free of an origin.
-    pub pinned_origin: Option<String>,
-    /// The most bytes of one page the renderer reads (`web.fetch.max_bytes`); `u64::MAX` while that is not set.
-    pub max_bytes: u64,
-}
-
-/// A page as a renderer gives it: more than the six fields, for the walk.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Rendered {
-    pub text: String,
-    pub title: String,
-    /// The address the page names as its own.
-    pub address: String,
-    /// The address the renderer really reached after its redirects; `None` when it cannot witness it (a walk then
-    /// does not take the page).
-    pub final_address: Option<String>,
-    /// The links the page holds, absolute, in the order they stand.
-    pub links: Vec<String>,
-}
-
-/// How a renderer failed. The ladder goes on to the next renderer on any of these but `DestinationRefused`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RenderFailure {
-    Transport,
-    Extraction,
-    InvalidResponse,
-    /// A hop reached an address of `web.destinations.floor`: the ladder ends on it.
-    DestinationRefused,
-    /// A hop left the pinned origin.
-    OtherSite,
-}
-
-/// The answer of `web.render.render`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RenderAnswer {
-    Rendered(Rendered),
-    Failed { failure: RenderFailure, word: Name },
 }
 
 /// The request of `web.source.query`.

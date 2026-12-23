@@ -186,7 +186,7 @@ content: VIEWS-N1, what is left of it). A delete of an item alone leaves the mar
 ## The names other packs lean on
 `views.activity.add` (write, reversible work, acts at the call's place; call it at the place of the row the item is
 about; `about` must be a row of Memory's that the caller's act is shown, VIEWS-N3): `ActivityAddArgs { about: RowKey, what: Name, event: Id, line: String, concerns: Vec<Id> }` ->
-`ActivityAdded { item: RowKey, written: bool }` (the form is unchanged; the item's key is now 66 bytes: the thread,
+`ActivityAdded { item: RowKey, written: bool }` (the input stands in `forms-browser`, for its one caller; it is unchanged; the item's key is now 66 bytes: the thread,
 then the item). The same event added again at the same place about the same row answers `written: false`. Kinds:
 `views.activity_item` (reader rule ReadersOfSources), `views.mark` (plain; goes with its reader's erase). The role
 presets (member, guest): `views.needs_you`, `views.activity`, `views.mark`; `views.agent_inbox` is in no preset

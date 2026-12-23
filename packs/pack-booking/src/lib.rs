@@ -170,7 +170,7 @@ pub mod mail {
 pub mod calendar {
     use core_pack_api::base::register::Name;
     /// The event: an Entity of Memory's.
-    pub const EVENT: Name = Name::new("calendar.event");
+    pub use forms_calendar::kinds::EVENT;
     /// `calendar.busy`: in `BusyQuery`, out `Busy`.
     pub const BUSY: Name = Name::new("calendar.busy");
     /// `calendar.event.put`: in `EventPut`, out `EventPutOutput`.
@@ -184,9 +184,9 @@ pub mod calendar {
     /// `calendar.read`: in `EventRef`, out `EventSeen`.
     pub const READ: Name = Name::new("calendar.read");
     /// Heard: `<confirmed|cancelled>;<basis>;<UNIX seconds>`, a claim on the event.
-    pub const STATUS: Name = Name::new("calendar.status");
+    pub use forms_calendar::kinds::STATUS;
     /// Heard: the wall time as said, a claim on the event.
-    pub const WALL_TIME: Name = Name::new("calendar.wall_time");
+    pub use forms_calendar::kinds::WALL_TIME;
 }
 
 /// Its Setting keys, each with today's number from the old code.

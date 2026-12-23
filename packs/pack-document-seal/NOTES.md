@@ -2,8 +2,8 @@
 
 ## The three numbers (on the builders' machine, shared)
 - Lines of Rust: 965 of code (`src/` without `src/tests.rs`), 591 of tests (`src/tests.rs`, `tests/document_seal/`).
-  Of the code, 201 lines are the forms of the port `esign.seal`, copied from its offerer's published names. The mend
-  run: code 34 lines added, 58 taken out; tests 68 added, 13 taken out.
+  Of the code, 201 lines were the forms of the port `esign.seal`: since then they are the types of `forms-e-sign`, the
+  crate `esign` publishes them in. The mend run: code 34 lines added, 58 taken out; tests 68 added, 13 taken out.
 - `tools/crate_seconds.sh pack-document-seal` (median of 3, 4 jobs, a shared machine): check after a one-line edit
   0.32 s, the workspace's check after it 0.56 s, the tests 2.25 s; 1,556 lines of which 596 are tests
   (`tools/check_budget.py`, under the 40,000 budget). `tools/test_change.py`: 22 tests, 22 passed.
@@ -53,7 +53,7 @@ is erased with nothing BY DESIGN (below), and no other row of the pack exists; a
 | the level (`level.rs`) | 48 | `crates/oneiron-server/src/api/esign/seal_worker.rs` lines 194 to 260 (67) | PORT |
 | the listed origins (`origins.rs`) | 48 | `crates/oneiron-seal/src/native/fetch.rs` (688) rule 1 and the redirect loop; `crates/oneiron-organ-host/src/seal/fetch.rs` (53). Address classes, pinned names and the cache of 64 answers for 300 s are the broker's and the core's | REWRITE |
 | the binding (`binding.rs`) | 305 | `crates/oneiron-organ-host/src/seal/binding.rs` (544): all its rules, the record before the key runs kept as a mark of the place asked (a property: `..._a_key_that_signs_and_still_fails_spends_its_place_and_is_not_used_again_for_it`); its mutexes, the key's trait and the receipt itself are Secret's now (G5, SEAL-I1) | PORT |
-| the port's forms (`seal_port.rs`) | 201 | copied from `esign`'s published names (34b5806e) | COPY of a name |
+| the port's forms (`seal_port.rs`) | 8 | `esign`'s own types, from `forms-e-sign` | USE of a crate |
 
 Numbered fixes of the ported files: binding FIX 6270 (one place per rung, or one larger place) is a property
 (`..._once_for_each_place`, two rungs); FIX 6271 (a bounded alias of a long operation id) has nothing to bound, the

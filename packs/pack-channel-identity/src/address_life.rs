@@ -10,39 +10,8 @@
 //! (CHID-I3). A step is taken only along an edge of the table; the moment of a step never goes back; the length
 //! of the hold is handed in from the Setting `identity.release.hold` when the step is taken.
 
+pub use forms_channel_identity::AddressShape;
 use serde::{Deserialize, Serialize};
-
-/// The four shapes of an address.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum AddressShape {
-    /// An address of the agent's own.
-    OwnAddress,
-    /// A handle of its own.
-    OwnHandle,
-    /// A name inside a shared presence.
-    SharedPresence,
-    /// The owner's own account under a login he gave.
-    Delegated,
-}
-
-impl AddressShape {
-    /// Whether the vault itself holds the account (every shape but [`Self::Delegated`]).
-    #[must_use]
-    pub const fn is_vault_held(self) -> bool {
-        !matches!(self, Self::Delegated)
-    }
-
-    /// The shape's word.
-    #[must_use]
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::OwnAddress => "own_address",
-            Self::OwnHandle => "own_handle",
-            Self::SharedPresence => "shared_presence",
-            Self::Delegated => "delegated",
-        }
-    }
-}
 
 /// How a pending address is being made ready.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

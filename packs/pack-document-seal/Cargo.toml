@@ -12,6 +12,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-e-sign = { path = "../forms-e-sign" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The URL reader the old seal fetcher used (`crates/oneiron-seal/Cargo.toml`: url 2), for the listed origins.

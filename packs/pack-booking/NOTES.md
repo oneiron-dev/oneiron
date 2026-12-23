@@ -329,8 +329,8 @@ private receipts and side tables; the hand-over by lists; the private list of du
   payment's reference and says what the far side holds NOW; `Unknown` when it cannot tell. The test filler
   (`tests/booking/teller.rs`) is shaped on the old payment wire
   (`crates/oneiron-server/src/booking_deposit/stripe.rs`, `stripe/refund.rs`).
-- Calendar's names this pack calls, copied in `src/calendar_forms.rs` and compared byte for byte with calendar's
-  crate (`tests/booking/real_calendar.rs`, `tests/booking/invite.rs`): `calendar.busy`, `calendar.read`,
+- Calendar's names this pack calls (`tests/booking/real_calendar.rs`, `tests/booking/invite.rs`), their forms the types
+  of `forms-calendar`, the crate calendar publishes them in: `calendar.busy`, `calendar.read`,
   `calendar.event.put`, `calendar.event.cancel`, `calendar.invite.send`; heard: `calendar.event`, `calendar.status`,
   `calendar.wall_time`. The pack's own Grant names the five verbs and the six of mail's that `calendar.invite.send`
   calls inside it (`mail.account.list`, `mail.draft.put`, `mail.draft.put_parts`, `mail.draft.read`,

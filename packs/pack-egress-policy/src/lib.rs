@@ -29,12 +29,7 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("egress");
 
 /// Its one kind of row.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// One row per verdict that routes to help: the judged act's id, the rule's name, the tier, the person concerned.
-    /// No text. Heard by `trusted-contact` and `companion-care`. The kind's name is also its table's name.
-    pub const HELP: Name = Name::new("egress.help");
-}
+pub use forms_egress_policy::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {

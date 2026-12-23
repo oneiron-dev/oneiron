@@ -30,27 +30,7 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("compliance");
 
 /// Its kinds of row.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// The WORDS of one row of outreach law, a Record of Memory's: its text is the requirement, the penalty note
-    /// and the source's citation, found by the core's search and reached by an erase; its field
-    /// `forms::FIELD_WORDS` holds them as `forms::RuleWords` (JSON). A change or a verification is a new record
-    /// that names the one it replaces as its source. A record decides no send.
-    pub const RULE: Name = Name::new("compliance.rule");
-    /// The row in force of one identity (place of law, channel, kind) at a place, in the pack's own table, which
-    /// only the pack's verbs write: every field the judge reads and the id of the record of its words
-    /// (`forms::RuleInForce`; tokens, states, numbers and moments, no free text).
-    pub const RULE_IN_FORCE: Name = Name::new("compliance.rule_in_force");
-    pub const TABLE_RULE_IN_FORCE: Name = Name::new("compliance.rule_in_force");
-    /// A claim on a person's entity: this person is being worked, by which pack, since when
-    /// (`forms::GovernedValue` as the claim's value).
-    pub const GOVERNED: Name = Name::new("compliance.governed");
-    /// A claim on a person's entity: the lawful-basis facts for one channel, with its evidence rows as sources
-    /// (`forms::BasisValue`).
-    pub const BASIS: Name = Name::new("compliance.basis");
-    /// A claim on a person's entity: the place of law observed, with how sure (`forms::PlaceValue`).
-    pub const PLACE: Name = Name::new("compliance.place");
-}
+pub use forms_compliance::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {

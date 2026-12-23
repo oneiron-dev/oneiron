@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use forms_channel_identity::{Face, Relationship};
 use serde::{Deserialize, Serialize};
 
 /// The longest rule id, brief or space name, or thread key a selection reads.
@@ -24,34 +25,6 @@ pub const MAX_SELECTION_RULES: usize = 10_000;
 pub const MAX_SELECTION_CANDIDATES: usize = 10_000;
 /// Ceiling in code on the scopes a selection is asked at.
 pub const MAX_SELECTION_SCOPES: usize = 1_000;
-
-/// What a thread is about, which the rules are kept by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Relationship {
-    WorkDeal,
-    SchedulingLogistics,
-    CampaignOutreach,
-    TransactionalSystem,
-    PersonalFriends,
-    GroupSpace,
-}
-
-/// The face an address wears.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub enum Face {
-    /// The owner's own account.
-    OwnerAccount,
-    /// The agent's own named address.
-    AgentNamedAddress,
-    /// An address on a side domain.
-    SideDomainAddress,
-    /// The house's address.
-    HouseIdentity,
-    /// The companion's address.
-    CompanionIdentity,
-    /// A named participant in a group.
-    NamedGroupParticipant,
-}
 
 /// Where a rule applies, from the farthest to the nearest.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

@@ -1,8 +1,8 @@
 # pack-trusted-contact (`trust`): notes after the mend run of the put-out ruling (landing 56)
 
 Three numbers, on the builders' machine: 678 lines of Rust, tests apart (659 before this run: the body's
-`reads_input` and its one decoder; about 40 copy other packs' published forms field by field; 562 lines of tests,
-492 before), against 2,258 old lines of the row; `cargo check -p pack-trusted-contact` after a one-line edit and its
+`reads_input` and its one decoder; other packs' published forms are types of `forms-egress-policy` and `forms-channels`;
+562 lines of tests, 492 before), against 2,258 old lines of the row; `cargo check -p pack-trusted-contact` after a one-line edit and its
 tests: see the job's hand-in (`test_change.py`: 24 passed, the binary 1.9 s). 24 tests: 6 unit; 18 in the one binary
 under `tests/`, of which 17 open a vault through the base host and one
 (`the_heard_kind_is_egress_policys_and_its_stored_form_reads_byte_for_byte`) compares forms and opens none.
@@ -106,7 +106,7 @@ address byte cap is not carried: the reach is an id.
 | the notice (`T/trusted_contact_notice.rs`) | PORT of the rules only; the send DEFERRED | 697 | 45 + 53 (`body/notice.rs`, `send_rules.rs`) |
 | the fixed words (`outbound/served_sink/content.rs` lines 12 to 54) | PORT | 43 | 16 + two files |
 | the declaration (`T/mod.rs`, `T/tables.rs`, `verbs/trusted_contact.rs`, `trusted_contact_doors.rs`, `retry_edge.rs`) | REWRITE | 706 | 71 + 109 (`declaration.rs`, `lib.rs`) |
-| forms (own and copied), shared helpers | new | - | 121 + 82 (`forms.rs`, `body/mod.rs`) |
+| forms (its own), shared helpers | new | - | 121 + 82 (`forms.rs`, `body/mod.rs`) |
 | the credential (`T/trusted_contact_credential.rs`), the policy calling the notice | DROP | 277 | 0 |
 
 ## What stays after an erase, and why

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Check that a published form is written once: no pack spells again a type that a crate of published forms holds.
+"""Check that a published form is written once: no pack spells again a type, or a kind's name, that a crate of
+published forms holds.
 
 What it does
-  A crate of published forms (`packs/forms-*`, layer `forms`) holds the values one pack publishes to others. Every
-  other crate that sends or reads them names that crate. This check reads the types of those crates and finds, in the
+  A crate of published forms (`packs/forms-*`, layer `forms`) holds the values one pack publishes to others, and the
+  names of that pack's kinds. Every other crate that sends, reads or hears them names that crate. This check finds, in the
   code of every pack that ships (no test), a type with `Serialize` or `Deserialize` derived that is one of them again:
   (same)     the same members in the same order: under the same name; or, in a pack that does not publish it, under
              another name, when it has three members or more (five, for an enum whose cases hold nothing);
   (drifted)  the same name, and one list of members is the beginning of the other: two members at least are shared.
              The bytes of a form carry places and no names, so such a copy reads a new value wrongly or not at all.
+  It also finds (spelled) `Name::new("<name>")` of a name such a crate holds, in the publisher's own code too.
   Members are compared with the types inside them, across files and crates, so a copy that also renames what it holds
   is found. A type that is a pack's own and only looks the same says so in the comment above it: `OWN FORM: <why>`.
 
@@ -21,7 +23,7 @@ Exit codes
 
 Limits
   A text scan, not the compiler's view: a type made by a macro, a tuple in place of a form, and a form taken apart by
-  hand are not seen; nor is a small type under another name.
+  hand are not seen; nor is a small type under another name, or a kind's name that is a plain string.
 """
 import argparse, bisect, hashlib, os, re, sys
 from dataclasses import dataclass, field
@@ -31,6 +33,7 @@ import rust_workspace as rw
 
 _TYPE = re.compile(r"^[ \t]*(pub(?:\([^)]*\))?[ \t]+)?(struct|enum)[ \t]+([A-Z]\w*)\s*([{(])", re.M)
 _DERIVE = re.compile(r"\bderive\s*\(([^)]*)\)")
+_NAME = re.compile(r'\bName::new\(\s*"([^"\n]+)"')
 
 
 # What the scan must not read as code: comments, strings, characters.
@@ -64,14 +67,24 @@ class Source:
         return not self.whole and not any(a <= offset < b for a, b in self.spans)
 
 
-def sources_of(member, root):
-    """The files under the crate's `src` that ship and declare a wire type or may hold one."""
+def sources_of(member, root, holds):
+    """The files under the crate's `src` that ship and whose text `holds` what is looked for."""
     for path in sorted((member.folder / "src").rglob("*.rs")):
         if re.fullmatch(r"tests.*\.rs", path.name) or "tests" in path.relative_to(member.folder / "src").parts[:-1]:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        if "erialize" in text:
+        if holds(text):
             yield Source(member.name, path.relative_to(root).as_posix(), text)
+
+
+def names_of(member, root, wanted=None):
+    """(file, line, name) of every `Name::new("<name>")` in the crate's code that ships; `wanted`: of these alone."""
+    def said(text):
+        return [m for m in _NAME.finditer(text) if wanted is None or m.group(1) in wanted]
+    for f in sources_of(member, root, said):
+        for m in said(f.text):
+            if f.ships(m.start()) and f.code.startswith("Name::new", m.start()):
+                yield f, f.line_of(m.start()), m.group(1)
 
 
 @dataclass
@@ -161,9 +174,11 @@ def is_wire(t):
 
 
 class Forms:
-    """The types of the workspace's packs and of its crates of published forms, each with its shape."""
+    """The types of the workspace's packs and of its crates of published forms, each with its shape, and the names
+    those crates hold."""
 
     def __init__(self, ws):
+        self.ws = ws
         self.publisher = {}
         for m in ws.members:
             if m.name.startswith("forms-"):
@@ -172,13 +187,15 @@ class Forms:
         self.by_crate, self.types = {}, []
         for m in ws.members:
             if m.is_pack or m.name in self.publisher:
-                for f in sources_of(m, ws.root):
+                for f in sources_of(m, ws.root, lambda text: "erialize" in text):
                     for t in types_of(f):
                         self.types.append(t)
                         self.by_crate.setdefault(t.crate, {}).setdefault(t.name, []).append(t)
         self.published = [t for t in self.types if t.crate in self.publisher]
         for t in self.types:
             t.shape = self._shape(t, ())
+        # Its publisher's kinds: the name -> the crate that holds it.
+        self.names = {name: m.name for m in ws.members if m.name in self.publisher for _, _, name in names_of(m, ws.root)}
 
     def _held(self, t, name):
         """The type `name` as `t`'s file means it: of a crate of forms it takes the name from, of the file, of the
@@ -223,6 +240,12 @@ class Forms:
             elif drifted:
                 yield t, drifted[0], "drifted"
 
+    def spelled(self):
+        """(the pack's file, the line, the name) of every name of a crate of forms that a pack writes out again."""
+        for m in self.ws.members:
+            if m.is_pack:
+                yield from names_of(m, self.ws.root, self.names)
+
     @staticmethod
     def _telling(t):
         """The members it takes for two types of different names to be no chance."""
@@ -252,14 +275,18 @@ def main():
         return 2
     found = {}
     for t, published, how in forms.copies():
-        found.setdefault(t.crate, []).append((t.file.relative, t.line, t.name, published, how))
+        said = f"{t.name} is {published.name} of {published.crate} again ({how})"
+        found.setdefault(t.crate, []).append((t.file.relative, t.line, said))
+    for file, line, name in forms.spelled():
+        said = f"`{name}` is a name of {forms.names[name]} again (spelled)"
+        found.setdefault(file.crate, []).append((file.relative, line, said))
     shown = wanted or sorted(found)
     for pack in shown:
-        for path, line, name, published, how in sorted(found.get(pack, []), key=lambda c: c[:2]):
+        for path, line, said in sorted(found.get(pack, [])):
             if wanted:
-                print(f"  {path}:{line} {name} is {published.name} of {published.crate} again ({how})")
+                print(f"  {path}:{line} {said}")
     count = sum(len(found.get(p, [])) for p in shown)
-    print(f"published forms: {len(forms.published)} types in {len(forms.publisher)} crates; "
+    print(f"published forms: {len(forms.published)} types and {len(forms.names)} names in {len(forms.publisher)} crates; "
           f"{count} copies in {len([p for p in shown if found.get(p)])} of {len(shown)} packs looked at")
     if not wanted:
         for pack in shown:

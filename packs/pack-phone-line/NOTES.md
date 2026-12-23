@@ -1,7 +1,8 @@
 # pack-phone-line (`phone`): the first build and its first mend run
 
 - Lines of Rust: 1,029 of code (`src/` without `tests.rs`), 784 of tests (`src/tests.rs`, `tests/gate/`); the old code it
-  stands for: 1,536 lines (and 430 dropped); `forms.rs` holds 232 lines of other packs' forms spelt again.
+  stands for: 1,536 lines (and 430 dropped); `forms.rs` held 232 lines of other packs' forms spelt again: those of
+  `channels` and `identity` are types of `forms-channels` and `forms-channel-identity` now, `voice`'s are spelt still.
 - `cargo check -p pack-phone-line` after a one-line edit: 0.25 s (two runs); `cargo test -p pack-phone-line` (build and
   run): 3.9 s, on the builders' machine while other builds ran. 24 tests.
 - Files opened outside this folder: about 45 (the guide, the briefs and names pages, core sources for the API, the example packs, the old files).

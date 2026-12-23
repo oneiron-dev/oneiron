@@ -23,18 +23,7 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("savedquery");
 
 /// Its kinds of row.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// A standing question: an Entity of Memory's, its definition in the entity's fields.
-    pub const QUERY: Name = Name::new("savedquery.query");
-    /// A kept verdict for one entity under one query: a row of a table of the pack's own, read by the readers of
-    /// its sources (the query, the entity and its evidence rows), erased with any, kept on the machine that worked it out.
-    pub const VERDICT: Name = Name::new("savedquery.verdict");
-    /// A change of membership: "entered" or "left", once for each epoch. It travels; `crm` hears it.
-    pub const CHANGE: Name = Name::new("savedquery.change");
-    /// A watch: who watches which row.
-    pub const WATCH: Name = Name::new("savedquery.watch");
-}
+pub use forms_saved_query::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {

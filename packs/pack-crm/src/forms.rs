@@ -552,154 +552,19 @@ pub struct StepStored {
     pub reviewed_with: Option<Id>,
 }
 
-/// The forms of the packs this pack calls or hears, copied from their published pages (`NOTES.md` says which);
-/// a test compares each with the landed pack's own bytes.
+/// The forms of the packs this pack calls or hears. `compliance`'s and `saved-query`'s are written once, in
+/// `forms-compliance` and `forms-saved-query`; mail's are copied from its published page (`NOTES.md` says which), and a
+/// test compares each with that pack's own bytes.
 pub mod leans {
     use core_pack_api::Recipient;
     use core_pack_api::base::fingerprint::Id;
     use core_pack_api::base::register::Name;
-    use core_pack_api::rows::scope::Place;
-    use core_pack_api::rows::store::RowKey;
+    pub use forms_compliance::{
+        AskReason, BasisFacts, BasisValue, Finding, JudgeArgs, PlaceObservation, PlaceValue,
+        PublicationFacts, ReceiverFacts, RuleKind, RuleRef, SenderFacts, Verdict, Verdicts,
+    };
+    pub use forms_saved_query::{Cause, Change, ChangesArgs, Transition};
     use serde::{Deserialize, Serialize};
-
-    // --- saved-query: the change record this pack hears ---
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Transition {
-        Entered,
-        Left,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Cause {
-        Data,
-        Scope,
-        Definition,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Change {
-        pub id: Id,
-        pub query: Id,
-        pub entity: Id,
-        pub epoch: Id,
-        pub transition: Transition,
-        pub cause: Cause,
-        pub version: u64,
-        pub detected_at: u64,
-        pub decided_by: Vec<(RowKey, u8, Place)>,
-    }
-
-    /// `savedquery.changes`: one page of a query's changes, after the entity, the epoch and the id of the last read.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ChangesArgs {
-        pub query: Id,
-        pub entity: Option<Id>,
-        pub after: Option<(Id, Id, Id)>,
-        pub limit: u32,
-    }
-
-    // --- compliance: the judge ---
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-    #[serde(rename_all = "snake_case")]
-    pub enum RuleKind {
-        LawfulBasis,
-        SenderId,
-        PhysicalAddress,
-        OptoutMechanism,
-        OptoutDeadline,
-        ContentMarking,
-        Records,
-        SourceHygiene,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-    pub struct RuleRef {
-        pub place: String,
-        pub channel: String,
-        pub kind: RuleKind,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-    pub struct BasisFacts {
-        pub recorded: bool,
-        pub explicit_opt_in: bool,
-        pub obtained_in_sale: bool,
-        pub obtained_in_sale_negotiation: bool,
-        pub similar_offering: bool,
-        pub no_objection: bool,
-        pub optout_offered_at_collection: bool,
-        pub charitable_purpose: bool,
-        pub expressed_support: bool,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct PublicationFacts {
-        pub published_by_receiver: bool,
-        pub in_course_of_business: bool,
-        pub no_marketing_statement_attached: bool,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct PlaceObservation {
-        pub place: String,
-        pub observed_at: u64,
-        pub per_mille: u16,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-    pub struct SenderFacts {
-        pub sender_identity_present: bool,
-        pub physical_address_present: bool,
-        pub optout_mechanism_present: bool,
-        pub commercial_marking_present: bool,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-    pub struct ReceiverFacts {
-        pub places: Vec<PlaceObservation>,
-        pub legal_form: Option<String>,
-        pub list_source: Option<String>,
-        pub publication: Option<PublicationFacts>,
-        pub basis: BasisFacts,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct JudgeArgs {
-        pub channel: String,
-        pub sender: SenderFacts,
-        pub receivers: Vec<ReceiverFacts>,
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-    pub enum AskReason {
-        UnknownLegalForm,
-        UnknownListSource,
-        MissingPublicationContext,
-        MissingMessageElement,
-        MissingLawfulBasis,
-        BasisEvidenceMissing,
-        StaleRule,
-        RuleViolation,
-        NoRecordedOptIn,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Finding {
-        pub reason: AskReason,
-        pub rule: Option<RuleRef>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Verdict {
-        pub place_judged: String,
-        pub bound: Vec<RuleRef>,
-        pub asks: Vec<Finding>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Verdicts {
-        pub verdicts: Vec<Verdict>,
-    }
 
     // --- mail: the account list, a draft, its head and the send ---
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -771,24 +636,5 @@ pub mod leans {
         pub outgoing: Id,
         pub version: Id,
         pub draft_version: Id,
-    }
-
-    // --- compliance: the values of its claims on a person (JSON text), which the judge's facts are read from ---
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct BasisValue {
-        pub channel: String,
-        pub facts: BasisFacts,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub legal_form: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub list_source: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pub publication: Option<PublicationFacts>,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct PlaceValue {
-        pub place: String,
-        pub per_mille: u16,
     }
 }

@@ -1,9 +1,10 @@
-//! The pack's forms (postcard, fields in the order written), its two stored rows, and the forms of the packs it
-//! leans on, copied field by field from their published names (a pack's crate cannot name another's).
+//! The pack's forms (postcard, fields in the order written), its two stored rows, and the row of `egress-policy` it
+//! hears, which is written in the crate `forms-egress-policy`.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
+pub use forms_egress_policy::{HelpRow, Tier};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -104,21 +105,4 @@ pub enum Party {
     /// Not a party: the pack ended the relation when it heard that its person or its contact was put out of the
     /// vault (the chief's ruling of 3 Dec 2026). A word, no content. Added last, so the older bytes read as before.
     PutOut,
-}
-
-// ---- egress-policy (shared/names/egress-policy.md) ----
-
-/// `egress.help`'s stored form, read with `read_in_form`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HelpRow {
-    pub act: Id,
-    pub rule: String,
-    pub tier: Tier,
-    pub person: Id,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Tier {
-    Concern,
-    Imminent,
 }

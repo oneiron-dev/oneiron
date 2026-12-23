@@ -215,8 +215,8 @@ about a message names the delivery that created it, and a bare or misfit word is
 
 ## What a second reader should look at first
 1. THE STAND-IN OF `identity.select` (`tests/channels/identity.rs`) answers by the thread's platform from a list
-   its test gives it. The forms `SelectArgs` and `Selected` are this pack's reading of the channel-identity brief,
-   section 2 (`NAMES[channel-identity]`): when that pack publishes its names, the call changes to them.
+   its test gives it. The forms `SelectArgs` and `Selected` are that pack's own, of `forms-channel-identity`; the call
+   names no relationship (`relationship: None`), so a real selector answers from the thread's passport alone.
 2. A member's one send asks the Owner once (CHAN-R1, built by the core). One request leaves.
 3. The contacts of a thread are addresses the binder wrote. They decide who the Gate is TOLD the send reaches;
    the Gate does not yet judge a source against them (CHAN-R4). Until it does, a turn kept at a narrower place
@@ -304,7 +304,9 @@ bound thread as `Thread` and lists no unbound one); `channels.thread.bind`
 (input `BindArgs { thread, to, contacts }`: a new thread, a bind again, an unbind); the key
 `channels.lookup.after_ms`; the job `channels.look_up`; the receipt word `channels.delivered_to_channel`; the port
 `channels.platform` with `describe`, `encode`, `decode`, `sender_check`, `pull_plan`, `lookup`. Every form is in
-`src/forms.rs`, postcard, fields in the order written, every field always written. A platform pack: one verb per
+`src/forms.rs`, postcard, fields in the order written, every field always written; those of the port and of
+`channels.delivery`, and the names of the kinds, are written once, in the crate `forms-channels`, where a field or a case
+is added at the end and the bytes from before stay in `kept_bytes.tsv`. A platform pack: one verb per
 operation it fills; its `encode` entry is a write of the class of a send that sends once under one key, BINDS its
 request outside to `EncodeRequest::source` at `source_revision`, and keeps what became of it for `lookup`
 (`tests/channels/wire.rs` is a model of such a pack with a request on loopback).

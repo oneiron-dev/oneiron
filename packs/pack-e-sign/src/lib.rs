@@ -57,31 +57,7 @@ pub mod port {
 }
 
 /// Its kinds of row, each in a table of its own of the same name.
-pub mod kinds {
-    use core_pack_api::base::register::Name;
-    /// One signing request: its state, the count of its events and the hash of the last one. Ids, states and
-    /// moments, no word of content.
-    pub const REQUEST: Name = Name::new("esign.request");
-    /// One event of a request's chain: a record of Memory's (in Memory's own table), written once. It holds what
-    /// the event says: names, addresses, values, evidence. The first event's record is the request's root (the
-    /// request's id is that record's id); every later one is written from it, and all go with the request.
-    pub const EVENT: Name = Name::new("esign.event");
-    /// The place of one event in its request's chain: keyed by the request, the event's sequence and its hash; it
-    /// holds the id of the event's record and no word of it. It goes with its request.
-    pub const EVENT_REF: Name = Name::new("esign.event_ref");
-    /// One frozen item of a request: the hash and length of its bytes; the row uses the bytes. It goes with its
-    /// request.
-    pub const ITEM: Name = Name::new("esign.item");
-    /// One signature image of one recipient: PNG bytes this pack decoded and wrote again; the row uses them. It
-    /// goes with its request.
-    pub const SIGNATURE_IMAGE: Name = Name::new("esign.signature_image");
-    /// One sealed copy of one item of a request: its hash, length and level; the row uses the sealed bytes. It
-    /// goes with its request.
-    pub const SEALED: Name = Name::new("esign.sealed");
-    /// One link of an outsider (a recipient who names no person of the vault): the hash of the link, its recipient
-    /// and how long it lives. It holds no link. It goes with its request.
-    pub const LINK: Name = Name::new("esign.link");
-}
+pub use forms_e_sign::kinds;
 
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {

@@ -291,8 +291,9 @@ carried; its invariant is a test of yours). The new tree never names the old one
     (`packs/forms-<port>`), and a form that changes there stops the build of every pack that uses it, where a copy
     reads a new value wrongly while the Engine runs. No crate holds the form yet: make it in the publisher's name,
     move the publisher's own type into it, and keep the bytes of each form (`kept_bytes.tsv`, `packs/kept_bytes.rs`).
-    A form grows at its END alone. `python3 -I tools/check_forms.py --packs pack-<name>` finds a copy. A port or a
-    kind is still named from its owner's `NOTES.md`: the build resolves each such name.
+    A form grows at its END alone. `python3 -I tools/check_forms.py --packs pack-<name>` finds a copy. A kind is
+    named by the constant that crate holds (`forms_calendar::kinds::EVENT`); a port, and a kind no crate holds yet, is
+    still named from its owner's `NOTES.md`: the build resolves each such name.
 16. Arming a job for a row the caller named, at a place the act may not write to: the firing would run there under
     your Grant. It is refused: arm for a row your batch puts, or one inside the act's place.
 17. Counting on a second machine. A value at a row stays where it was set; a job for the home machine armed on

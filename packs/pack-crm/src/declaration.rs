@@ -36,7 +36,7 @@ pub mod defaults {
 pub mod leans {
     use core_pack_api::base::register::Name;
     /// `saved-query`'s change record: an Entered or a Left of one entity for one query.
-    pub const SAVEDQUERY_CHANGE: Name = Name::new("savedquery.change");
+    pub use forms_saved_query::kinds::CHANGE as SAVEDQUERY_CHANGE;
     /// `compliance`'s read verb: one verdict for each receiver.
     /// `saved-query`'s read of a query's changes, in key order (by entity, then by epoch).
     pub const SAVEDQUERY_CHANGES: Name = Name::new("savedquery.changes");
@@ -50,7 +50,7 @@ pub mod leans {
     /// The kinds a class of evidence names as its source: a message of mail's, an event of calendar's, and the
     /// outcome of a meeting (a claim about its event whose value begins with the outcome's word).
     pub const MAIL_MESSAGE: Name = Name::new("mail.message");
-    pub const CALENDAR_EVENT: Name = Name::new("calendar.event");
+    pub use forms_calendar::kinds::EVENT as CALENDAR_EVENT;
     pub const MEETINGS_OUTCOME: Name = Name::new("meetings.outcome");
     /// The kind of a note of the notes pack: what a campaign's house guide names.
     pub const NOTES_NOTE: Name = Name::new("notes.note");

@@ -96,10 +96,14 @@ fn writer(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
 /// Who speaks in the thread at `key`: the answer of `identity.select`, asked at the thread's own place. Never data
 /// a binder wrote: an admitted binding does not prove that an account may speak in a conversation. No answer (none
 /// fits, the pack is not installed, the caller may not ask) is no identity: nothing is sent.
-// NAMES[channel-identity]: the verb and its forms as its brief's section 2 describes them.
+// NAMES[channel-identity]: the verb's name; its forms are `identity`'s own (`forms-channel-identity`).
 fn speaker(core: &dyn CoreCalls, place: Place, key: &RowKey, thread: &Thread) -> Result<Selected, Refusal> {
     let none = |why: &str| Refusal::new(words::NO_IDENTITY, format!("no identity speaks in this thread: {} answered {why}", identity::SELECT));
-    let args = encode(&SelectArgs { thread: key.clone(), platform: thread.platform.clone() });
+    let args = encode(&SelectArgs {
+        thread: key.clone(),
+        platform: thread.platform.clone(),
+        relationship: None,
+    });
     let selected: Selected = match core.call_verb(&identity::SELECT, &ActInput { place: Some(place), args, ..ActInput::default() }.encode()) {
         InnerCall::Done(bytes) => decode(&bytes, "the answer of identity.select")?,
         InnerCall::Refused(refusal) => return Err(none(refusal.word.as_str())),

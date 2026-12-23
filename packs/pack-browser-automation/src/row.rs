@@ -12,6 +12,7 @@
 //! `item_from`): the three are new with this pack.
 
 use crate::secret_fields::RowSecret;
+pub use forms_browser::RowQuote;
 use serde::{Deserialize, Serialize};
 
 /// One element a program can read or act on.
@@ -69,13 +70,6 @@ pub struct Row {
     /// Who the item is from, as the page names them (a sender's name or address); absent where it names nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_from: Option<String>,
-}
-
-/// A price as a page shows it: the amount in the smallest unit of its currency, and the currency's code.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RowQuote {
-    pub amount: u64,
-    pub currency: String,
 }
 
 /// The protocol-level recipient a `mailto:`/`tel:` link row's href names

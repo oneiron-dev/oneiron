@@ -175,7 +175,7 @@ impl Run<'_> {
             AddressState::HeldBack { until } => Some(Moment(until.saturating_mul(1000))),
             _ => None,
         };
-        Changed { identity, state: StateSeen::of_row(row), held_back_until }
+        Changed { identity, state: row.state_seen(), held_back_until }
     }
 
     /// May the person `claimant` hold the address `text` now, with a life of `life`, from `provider`? Every row
@@ -604,7 +604,9 @@ impl Run<'_> {
             let Some(delivery) = self.view.get(&change.key).and_then(|row| row.read_in_form::<heard::Delivery>().ok()) else { continue };
             // The entry runs at the vault's level as the pack's own act: the address is read wherever it stands.
             let address = self.view.get(&address_key(delivery.identity)).filter(|row| row.read_in_form::<AddressRow>().is_ok());
-            let (Some(sort), Some(address)) = (delivery.signal(), address) else { continue };
+            let (Some(sort), Some(address)) = (heard::signal_of(&delivery), address) else {
+                continue;
+            };
             let key = signal_key(delivery.identity, sort, &change.key);
             if self.view.get(&key).is_none() {
                 batch = batch.put(Draft::in_form(key, kinds::SIGNAL, address.place, &SignalRow { sort, at: self.cx.at }).map_err(|_| unreadable("the signal row"))?);

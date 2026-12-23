@@ -45,12 +45,10 @@ use core_pack_api::rows::memory::{EntityId, RecordId, record_key};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, RowKey};
 use core_pack_api::{ActInput, Answer, InnerCall, Recipient, RecipientRole, armed_about};
+// `compliance`'s claims on a person: what the judge's facts are read from.
+use forms_compliance::kinds::{BASIS as COMPLIANCE_BASIS, PLACE as COMPLIANCE_PLACE};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-
-/// `compliance`'s claims on a person, by their published names: what the judge's facts are read from.
-const COMPLIANCE_BASIS: Name = Name::new("compliance.basis");
-const COMPLIANCE_PLACE: Name = Name::new("compliance.place");
 
 pub(crate) fn entry_id(campaign: Id, person: EntityId, enrollment: Id, step: Id) -> Id {
     Id::of(purposes::ENTRY, &[&campaign.to_stored(), &person.0.to_stored(), &enrollment.to_stored(), &step.to_stored()])

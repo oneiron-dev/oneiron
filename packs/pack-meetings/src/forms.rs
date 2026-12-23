@@ -4,6 +4,8 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::RowKey;
+/// One event of `calendar`, by its entity id: the input of `calendar.read`, and of each verb here about one event.
+pub use forms_calendar::EventRef;
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration lists them.
@@ -31,12 +33,6 @@ pub mod names {
     pub const CORE_FRAME: Name = Name::new("meetings.form.core_frame");
     /// The output of the entry that hears: how many rows it wrote.
     pub const COUNT: Name = Name::new("meetings.form.count");
-}
-
-/// One event of `calendar`, by its entity id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EventRef {
-    pub event: Id,
 }
 
 /// Why an event is a meeting (the old `MeetingClassSignals`, one word for each signal that holds).

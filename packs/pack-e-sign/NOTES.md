@@ -284,6 +284,10 @@ machine still holds is never read or listed again.
 
 ## The names others lean on
 
+The forms of the port `esign.seal` and the names of the kinds are written once, in the crate `forms-e-sign`; this pack is
+their publisher (`seal_port`, `request_forms`, `kinds`). A field or a case is added THERE, at the end; the bytes from
+before stay in its `kept_bytes.tsv`.
+
 CHANGED by the second mend run (the port is not touched): `ReviewShown` gained a LAST field `values_sha256: [u8; 32]`
 (`pack_e_sign::values_hash` of the signer's own values by field id; purpose `esign.review_values`);
 `RequestShown` gained a LAST field `fork: Option<ForkShown>`, `ForkShown { word: String, events: Vec<EsignEventRow> }`;

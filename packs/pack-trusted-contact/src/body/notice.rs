@@ -33,13 +33,14 @@ pub fn heard(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     }
     let (mut routes, mut live) = (0u32, 0u32);
     for change in heard.changes.iter().filter(|change| change.kind == others::EGRESS_HELP && matches!(change.how, HeardHow::Written | HeardHow::Changed)) {
-        // NAMES[egress-policy]: the heard row as the view gives it, in its published stored form; `egress.help.read`
-        // answers a second pack no row today (EGRESS-CR-4).
-        let Some(help) = view.get(&change.key).and_then(|row| row.read_in_form::<HelpRow>().ok()) else { continue };
+        // The heard row as the view gives it, in its published stored form; `egress.help.read` answers a second pack
+        // no row today (EGRESS-CR-4). It is taken apart whole: a field added to it stops this build.
+        let help = view.get(&change.key).and_then(|row| row.read_in_form::<HelpRow>().ok());
+        let Some(HelpRow { act: _, rule: _, tier: _, person }) = help else { continue };
         routes += 1;
-        for (_, row) in view.scan(&kinds::RELATION, &help.person.to_stored()) {
+        for (_, row) in view.scan(&kinds::RELATION, &person.to_stored()) {
             let relation = row.read_in_form::<Relation>().map_err(|_| unreadable("a stored relation"))?;
-            if relation.person == help.person && is_live(view, &relation) {
+            if relation.person == person && is_live(view, &relation) {
                 live += 1;
                 break;
             }

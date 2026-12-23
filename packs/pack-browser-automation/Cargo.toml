@@ -13,6 +13,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-browser = { path = "../forms-browser" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # A page's address parsed for its path (the class of a control on a payment page), as the old crate did; the version

@@ -46,37 +46,9 @@ pub const PACK: Name = Name::new("calendar");
 /// Its kinds of row. A claim's kind and its predicate are one name.
 pub mod kinds {
     use core_pack_api::base::register::Name;
-    /// An event: an Entity of Memory's with a text document (the summary, then the description).
-    pub const EVENT: Name = Name::new("calendar.event");
-    /// Where the event came from: `dreamer`, `native` or `imported`. Written in the commit that makes the event.
-    pub const ORIGIN: Name = Name::new("calendar.origin");
-    pub const TIME_KIND: Name = Name::new("calendar.time_kind");
-    pub const WALL_TIME: Name = Name::new("calendar.wall_time");
-    pub const TZ: Name = Name::new("calendar.tz");
-    pub const RRULE: Name = Name::new("calendar.rrule");
-    pub const SERIES_MASTER: Name = Name::new("calendar.series_master");
-    pub const SERIES_EXCEPTION: Name = Name::new("calendar.series_exception");
-    pub const SUCCESSOR: Name = Name::new("calendar.successor");
-    pub const ATTENDEE: Name = Name::new("calendar.attendee");
-    pub const MEETING_LINK: Name = Name::new("calendar.meeting_link");
-    /// Confirmed or cancelled, with its basis: said by the organiser, absent from a whole view, or changed here.
-    pub const STATUS: Name = Name::new("calendar.status");
-    /// How one system knows the event: system, UID, revision, content hash, direction, when seen, present or not.
-    pub const PASSPORT: Name = Name::new("calendar.passport");
+    pub use forms_calendar::kinds::*;
     /// The claims of an event, in the order a read folds them.
     pub const CLAIMS: [Name; 12] = [ORIGIN, TIME_KIND, WALL_TIME, TZ, RRULE, SERIES_MASTER, SERIES_EXCEPTION, SUCCESSOR, ATTENDEE, MEETING_LINK, STATUS, PASSPORT];
-    /// The calendar text of one event as it came or as it was sent, byte for byte: a row keyed by the event's
-    /// stored id, then `/text/`, then the system; it goes with the event's erase.
-    pub const SOURCE_TEXT: Name = Name::new("calendar.source_text");
-    /// One calendar at one service: the connector pack that speaks to it, its mode, its cursor.
-    pub const ACCOUNT: Name = Name::new("calendar.account");
-    /// One push of one event to one account's calendar: ids, a state and moments, no word of the event. Keyed by
-    /// the event's stored id, then the account's; written from the event, so it goes with the event's erase.
-    pub const PUSH_STATE: Name = Name::new("calendar.push_state");
-    /// One invitation of one event through one mail account: mail's outgoing message, the SEQUENCE and the content
-    /// hash of the text, the version of the event it was written from, a moment. No word of the event. Keyed by
-    /// the event's stored id, then the mail account's; written from the event, so it goes with the event's erase.
-    pub const INVITE_STATE: Name = Name::new("calendar.invite_state");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.

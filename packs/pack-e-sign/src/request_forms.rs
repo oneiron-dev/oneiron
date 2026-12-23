@@ -5,6 +5,8 @@
 //!
 //! A draft refuses what it cannot be, and the format bound of a mail address (RFC 5321 section 4.5.3.1). The
 //! ceilings below bound what a caller can choose, so that no check here grows without end.
+// What the port `esign.seal` carries of a field too: written with the port's forms.
+pub use forms_e_sign::{FieldGeometry, FieldMeta};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -99,28 +101,6 @@ pub struct EsignRecipient {
     /// The law that keeps this signature with a natural person, when one does; such a recipient is never automated.
     #[serde(default)]
     pub natural_person: Option<String>,
-}
-
-/// A field's place on its page, in parts of a hundred of the page.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FieldGeometry {
-    pub page: u32,
-    pub x_percent: f64,
-    pub y_percent: f64,
-    pub width_percent: f64,
-    pub height_percent: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FieldMeta {
-    Signature,
-    Initials,
-    Name,
-    Email,
-    Date,
-    Text { max_bytes: u32 },
-    Checkbox,
-    Select { options: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

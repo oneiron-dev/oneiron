@@ -14,6 +14,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-saved-query = { path = "../forms-saved-query" }
 serde = { workspace = true }
 postcard = { workspace = true }
 serde_json = { workspace = true }

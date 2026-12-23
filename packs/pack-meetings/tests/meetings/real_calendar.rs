@@ -98,8 +98,8 @@ fn event_seen(seen: &real::EventSeen) -> copy::EventSeen {
 
 /// Calendar's `EventSeen`, `AttendeeSaid`, `EventRef` (the asked form of `calendar.read`), `OccurrencesQuery` (the
 /// asked form of `calendar.occurrences`) and every enum they hold encode byte for byte as this pack's copies of
-/// them; calendar's `Occurrences` begins with the copy's bytes (its `civil`, added at its end, is not read here:
-/// the pack takes an item's offset alone). Fails when either side changes a field, an order or a variant.
+/// them; so does calendar's `Occurrences`, to its `civil` at the end (the pack takes an item's offset alone). The
+/// copies are calendar's own types now (`forms-calendar`): what their bytes are is kept in that crate's `kept_bytes.tsv`.
 #[test]
 fn calendars_own_forms_encode_byte_for_byte_as_the_packs_copies() {
     let id = |b: &[u8]| Id::of(core_pack_api::base::fingerprint::Purpose::new("meetings.real_vault_test"), &[b]);
@@ -166,6 +166,7 @@ fn calendars_own_forms_encode_byte_for_byte_as_the_packs_copies() {
             })
             .collect(),
         next: answer.next.clone(),
+        civil: answer.civil.clone(),
     };
     assert!(bytes(&answer).starts_with(&bytes(&copied)), "calendar.occurrences' answer begins with the copy's bytes");
     let read: copy::Occurrences = postcard::from_bytes(&bytes(&answer)).expect("calendar's answer reads in the copy");

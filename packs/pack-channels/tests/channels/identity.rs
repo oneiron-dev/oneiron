@@ -11,6 +11,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PlaceFrom, RolePreset, VerbDecl, Version};
+use forms_channel_identity::Face;
 use pack_channels::forms::{SelectArgs, Selected};
 use pack_channels::identity::SELECT;
 
@@ -47,7 +48,14 @@ impl CompiledBody for Selector {
         let frame: ActInput = postcard::from_bytes(input).map_err(|_| none_fits())?;
         let args: SelectArgs = postcard::from_bytes(&frame.args).map_err(|_| none_fits())?;
         let (_, identity) = self.speaks.iter().find(|(platform, _)| platform == args.platform.as_str()).ok_or_else(none_fits)?;
-        Ok(Answer { output: postcard::to_allocvec(&Selected { identity: *identity, address: ADDRESS.to_string() }).expect("plain data"), ..Answer::default() })
+        let chosen = Selected {
+            identity: *identity,
+            address: ADDRESS.to_string(),
+            face: Face::AgentNamedAddress,
+            facet: None,
+            pinned: false,
+        };
+        Ok(Answer { output: postcard::to_allocvec(&chosen).expect("plain data"), ..Answer::default() })
     }
 
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {

@@ -1996,11 +1996,88 @@ dependencies = [
 ]
 
 [[package]]
+name = "forms-browser"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-browser-automation",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-calendar"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-calendar",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-channel-identity"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-channel-identity",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-channels"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-channels",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-compliance"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-compliance",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "forms-dispatch"
 version = "0.0.1"
 dependencies = [
  "core-pack-api",
  "pack-agent-dispatch",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-e-sign"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-e-sign",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-egress-policy"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-egress-policy",
  "postcard",
  "serde",
  "serde_json",
@@ -2035,6 +2112,17 @@ dependencies = [
  "core-pack-api",
  "forms-model-call",
  "pack-model-routing",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-saved-query"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-saved-query",
  "postcard",
  "serde",
  "serde_json",
@@ -4370,6 +4458,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "forms-calendar",
  "pack-calendar",
  "pack-mail",
  "postcard",
@@ -4389,6 +4478,7 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "forms-browser",
  "pack-vault-views",
  "pack-web-access",
  "postcard",
@@ -4439,6 +4529,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "forms-calendar",
  "icalendar",
  "jiff-tzdb",
  "pack-linear",
@@ -4480,6 +4571,8 @@ dependencies = [
  "core-pack-api",
  "core-setting",
  "core-vault",
+ "forms-channel-identity",
+ "forms-channels",
  "pack-channels",
  "pack-native-mail",
  "postcard",
@@ -4500,6 +4593,8 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "forms-channel-identity",
+ "forms-channels",
  "postcard",
  "proofs-host",
  "proofs-test-client",
@@ -4710,6 +4805,7 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "forms-compliance",
  "pack-mail",
  "postcard",
  "proofs-host",
@@ -4807,6 +4903,9 @@ dependencies = [
  "core-people",
  "core-secret",
  "core-vault",
+ "forms-calendar",
+ "forms-compliance",
+ "forms-saved-query",
  "pack-compliance",
  "pack-mail",
  "pack-saved-query",
@@ -4881,6 +4980,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "der 0.7.10",
+ "forms-e-sign",
  "postcard",
  "proofs-host",
  "proptest",
@@ -4927,6 +5027,7 @@ dependencies = [
  "core-vault",
  "dom_query",
  "encoding_rs",
+ "forms-e-sign",
  "image",
  "lopdf",
  "pack-document-seal",
@@ -4947,6 +5048,7 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "forms-egress-policy",
  "pack-mail",
  "postcard",
  "proofs-host",
@@ -5208,6 +5310,9 @@ dependencies = [
  "core-pack-api",
  "core-store",
  "core-vault",
+ "forms-browser",
+ "forms-channel-identity",
+ "forms-channels",
  "pack-browser-automation",
  "pack-channel-identity",
  "pack-channels",
@@ -5312,6 +5417,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "forms-calendar",
  "pack-calendar",
  "postcard",
  "proofs-host",
@@ -5450,6 +5556,7 @@ dependencies = [
  "core-secret",
  "core-setting",
  "core-vault",
+ "forms-channel-identity",
  "pack-channel-identity",
  "postcard",
  "proofs-host",
@@ -5585,6 +5692,8 @@ dependencies = [
  "core-grant",
  "core-pack-api",
  "core-vault",
+ "forms-channel-identity",
+ "forms-channels",
  "pack-channel-identity",
  "pack-channels",
  "postcard",
@@ -5706,6 +5815,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "forms-saved-query",
  "postcard",
  "proofs-host",
  "proptest",
@@ -5999,6 +6109,8 @@ dependencies = [
  "core-pack-api",
  "core-people",
  "core-vault",
+ "forms-channels",
+ "forms-egress-policy",
  "pack-egress-policy",
  "postcard",
  "proofs-host",
@@ -6047,6 +6159,7 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "forms-board",
+ "forms-browser",
  "host-node",
  "pack-lens",
  "postcard",
@@ -6070,6 +6183,7 @@ dependencies = [
  "core-setting",
  "core-store",
  "core-vault",
+ "forms-egress-policy",
  "forms-model-call",
  "pack-agent-voices",
  "pack-egress-policy",
@@ -6096,6 +6210,7 @@ dependencies = [
  "core-vault",
  "dom_smoothie",
  "encoding_rs",
+ "forms-browser",
  "postcard",
  "proofs-host",
  "proptest",
@@ -8708,10 +8823,12 @@ dependencies = [
 name = "workspace-hack"
 version = "0.0.1"
 dependencies = [
+ "aes",
  "aho-corasick",
  "allocator-api2",
  "base64ct",
  "bit-set 0.8.0",
+ "bitflags 2.13.2",
  "block-buffer 0.12.1",
  "block2",
  "bstr",
@@ -8750,6 +8867,7 @@ dependencies = [
  "objc2-foundation",
  "once_cell",
  "oxc_data_structures",
+ "percent-encoding",
  "phf 0.13.1",
  "phf_shared 0.13.1",
  "postcard",
@@ -8757,6 +8875,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rand 0.10.4",
+ "regex",
  "regex-automata",
  "regex-syntax",
  "rmpv",

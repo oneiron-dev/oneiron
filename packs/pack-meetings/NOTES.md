@@ -13,13 +13,13 @@
 - THE FORMS: `calendars_own_forms_encode_byte_for_byte_as_the_packs_copies` builds calendar's own `EventSeen` (to its
   end, `attendee_outside` and `status_said_at`), `AttendeeSaid`, `EventRef` (asked by `calendar.read`),
   `OccurrencesQuery` (asked by `calendar.occurrences`) and every enum they hold, destructured whole on both sides (a
-  field added or taken out on either side does not compile), and compares their postcard bytes with the pack's copies
-  in `src/calendar_forms.rs` (a change of type, order or variant fails). Calendar's `Occurrences` ends with `civil`,
-  added at its end: the copy reads its prefix (the bytes begin with the copy's) and takes an item's offset alone. Run
-  red: the copy's `StatusSaid` with its two variants swapped.
+  field added or taken out on either side does not compile), and compares their postcard bytes with those of the pack's
+  own paths (`src/calendar_forms.rs`). SINCE THEN both are one type, of the crate `forms-calendar`: a form that changes
+  there stops this pack's build, and the bytes are kept there, in `kept_bytes.tsv`. Calendar's `Occurrences` ends with
+  `civil`: the pack takes an item's offset alone.
 - THE COUNTED VALUE: `the_counted_attendee_value_is_read_from_a_claim_the_real_calendar_wrote`: the `calendar.attendee`
   claims the real pack wrote at `calendar.event.put` hold `<n>:<role><m>:<partstat><address as said>`, each equal to
-  the copy's `AttendeeSaid::claim_value` of what `calendar.read` answers. Run red: `claim_value` in the old `;` form.
+  `calendar_forms::claim_value` of what `calendar.read` answers. Run red: `claim_value` in the old `;` form.
 - THE DOORS: every door through the base host runs with the real pack installed beside this one (`vault`), events
   written with calendar's own `EventPut` through `calendar.event.put`, cancels through `calendar.event.cancel`, the
   erase through the core's erase of calendar's event row. The pack's own Grant names `calendar.read` and
@@ -55,7 +55,7 @@
 
 ## What the pack reads of other packs
 - Calendar's forms as the REAL pack writes them (landed, landing 64; compared byte for byte above): an attendee's claim value is
-  the COUNTED form `<n>:<role><m>:<partstat><address as said>` (`AttendeeSaid::claim_value`; the brief cites each line
+  the COUNTED form `<n>:<role><m>:<partstat><address as said>` (`calendar_forms::claim_value`; the brief cites each line
   against it: `the_brief_cites_each_attendees_claim_in_calendars_counted_form`, blank before the mend); `EventSeen` ends
   with `attendee_outside: Vec<bool>` and `status_said_at: Option<u64>`, nothing added inside `AttendeeSaid`; "external
   only" and the attendee reason read `attendee_outside`. Every door runs against the real pack but the four the stand-in
@@ -181,7 +181,7 @@ the pack's body switched off (sentence 8's test).
 | the card table with its re-ask state | DROP | `calendar/inbox_card.rs` 785 | its invariant: the watch row's `asks` and `settled` (sentence 5's test) |
 | the approval and scheduled send of a follow-up | DROP | `calendar/follow_up.rs` 776 | not built (the follow-up waits) |
 | the follow-up draft's rule | PORT | `follow_up/producer.rs` 266, `producer/source.rs` 730, `producer/reply.rs` 117 | NOT STARTED |
-| `calendar`'s forms this pack reads | copy of published names | none | `calendar_forms.rs` 128 |
+| `calendar`'s forms this pack reads | use of `forms-calendar` | none | `calendar_forms.rs` 14 |
 
 Rules each port kept (each a property or a case in `src/tests.rs`): the Owner's answer only from the end plus the grace
 (old `calendar/meeting/mod.rs`, `CalendarCheckInDue`); a heard cancel over silence or an older `unknown`, never over

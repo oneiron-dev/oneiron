@@ -679,7 +679,9 @@ zone data stays in this pack alone until the contract shows civil time (BOOK-N1)
   mend run 6; `PushOutput { event, account, sequence, state }`, `PushState`: asked, settled, not there, differs,
   withdrawn), `calendar.push.settle` (`forms::PushRef { event, account }` since mend run 6) and `calendar.invite.send`
   (`forms::InviteArgs { event, version, mail_account, cancel }`, the recipients in the frame; `InviteOutput { event,
-  sequence, outgoing }`). Forms: `forms.rs`, field by field. Every verb acts at the call's place; a pull, a push
+  sequence, outgoing }`). Forms: `forms.rs`, field by field; those another pack sends or reads, and the names of the
+  kinds, are written once, in the crate `forms-calendar`, where a field or a case is added at the end and the bytes from
+  before stay in `kept_bytes.tsv`. Every verb acts at the call's place; a pull, a push
   and their look-up run at the account's own place.
 - The Setting `calendar.import.settles` at an account's row (kind `calendar.account`, the row's key is the account's
   id): the Owner's own `setting.set_at_row` gives the account its standing admission. `calendar.invite.requires_agreement`

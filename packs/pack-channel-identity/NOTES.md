@@ -166,11 +166,11 @@ elsewhere, and a second member of the same place); an erase with the body switch
 - THE ENTRY THAT HEARS. `d.hears = [channels.delivery]`, one job `JobDecl::hearing(identity.heard)` under the power
   of that name (in the Grant the pack asks), and the verb as a write of class standing-grant work that only the
   core calls; the body runs it only as the pack's own act. For each change of that kind it reads the row through
-  its own act's view in the publisher's form (`src/heard.rs`: the form of `channels`, spelt a second time, read
+  its own act's view in the publisher's form (`src/heard.rs`: the form of `channels`, from `forms-channels`, read
   whole by the strict reader) and writes one `identity.signal` row at the ADDRESS'S place, under the key of the
   address, the sort and the delivery row: told again, or the row put again in the same state, it is the same row.
   A row that is gone, does not read, or names an id no address row stands under writes nothing.
-- WHAT A STATE PROVES (`Delivery::signal`). `Delivered`: a delivery. `Failed`: a bounce, but not with the reason
+- WHAT A STATE PROVES (`heard::signal_of`). `Delivered`: a delivery. `Failed`: a bounce, but not with the reason
   `not_there` (the service holds nothing under the send's key: nothing was sent). `Sending`, `Unknown`, `Held`,
   `Cancelled`, `Suppressed`: nothing yet. `// CHOICE[chid-heard-failed]`: `channels` publishes one failed state
   and a one-word reason; the old code counted a mail service's bounce. A row heard as leaving and heard again as
@@ -357,12 +357,15 @@ none, and then only the thread's passport answers), `identity.pin`, `identity.re
 (with `identity.reserve`, `identity.make.open` and `identity.make` inside it), `identity.withdraw`, `identity.release`, `identity.read` and
 `identity.read.own` (the standing a sender reads: `ReadArgs::Address`, field `standing`). The job
 `identity.settle`; the entry that hears, `identity.heard` (only the core calls it). It HEARS `channels.delivery`
-(the publisher's form, spelt in `src/heard.rs`). Kinds: `identity.address`, `identity.address_text`, `identity.passport`, `identity.signal`.
+(the publisher's form, from `forms-channels`). Kinds: `identity.address`, `identity.address_text`, `identity.passport`, `identity.signal`.
 Keys: `identity.select.rules`, `identity.release.hold` (risky), `identity.delegated.start_mode` (risky),
 `identity.standing.marks`, `identity.standing.warmup`, `identity.settle.after_ms`, `identity.settle.reads`. The port
 `identity.provider`: `describe`, `provision`, `prove`, `release`, `signals`, filled by the pack that provides a kind
 of address; `make_told` and `signal_told`, filled by this pack and CALLED by a provider from an act of its own.
-The forms are in `src/forms.rs`, postcard, fields in the order written; the provider's reference is the last field
+WHERE THE FORMS STAND: a form another pack sends or reads, and the name of a kind, is written once, in the crate
+`forms-channel-identity`; this pack is its publisher and names it by its own path (`forms::AddressSeen`,
+`kinds::ADDRESS`). A field or a case is added THERE, at the end; the bytes from before stay in its `kept_bytes.tsv`.
+The other forms are in `src/forms.rs`, postcard, fields in the order written; the provider's reference is the last field
 of `Provisioned::Held`, `Provisioned::Unknown`, `Proved::Held`, `ProveRequest` and `ReleaseRequest`, always
 written, and an answer is read in that exact form. Ids: `address_id(platform, address)` for a bound account,
 `own_address_id(speaks_for, key)` for an address of the vault's own, `make_key(identity, key)` for a make,
