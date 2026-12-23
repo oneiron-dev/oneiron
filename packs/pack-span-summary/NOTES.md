@@ -109,11 +109,9 @@ an erase reaches everything with the body switched off
   (a form of this build's, marked `NAMES[talk]`).
 - NOT DONE: the self-model summary; the rule of parts; the per-line citations are checked and not stored; the
   writer's own keep line is read and not stored; the vector index.
-- `model_forms.rs` is this crate's own spelling of model-routing's forms as of 862e2857: `CallAsked` ends in `voice`,
-  `ServedBy` in `model_answered`, `CallAnswered` in `partial` (`Failure`), `Part` has nine variants, `CooldownWhy`
-  five, `Unable` ELEVEN (`OutsideAgent` is byte 10). One request and one answer are compared byte for byte with the
-  landed hub (`tests/span_summary/model_forms.rs`), and an answer that passed over a marked offer reads with the able
-  offer found. The pack reads no `Offer` row, so `outside_agent` has no place in its copy. Until MW-1 the hub
+- `model_forms.rs` names the crate of model-routing's published forms (`forms-model-call`); their bytes are kept there
+  (`kept_bytes.tsv`). An answer that passed over a marked offer reads with the able offer found
+  (`tests/span_summary/model_forms.rs`). The pack reads no `Offer` row, so `outside_agent` has no place in its copy. Until MW-1 the hub
   refuses every paid attempt (`model.paid_not_carried`).
 - AFTER AN ERASE (SUM-ERASED-KEY, tried again in this run): a request for the span of an erased cover is still
   refused `summary.withheld` with Memory's word before the writer is called (the last lines of sentence 6's test,

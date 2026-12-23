@@ -1,0 +1,209 @@
+//! The forms of the port `context.section` (what the board asks a section of, and the section's typed rows), and those
+//! of `board.build` and `board.fold`. Every other crate that sends or reads one names this crate: `pack-context-board`
+//! is the publisher, and no other crate spells a type of it. Postcard, the fields and the cases in the order written
+//! here.
+//!
+//! A field is added at the end of a form and a case at the end of an enum; nothing is taken out or moved. A form that
+//! grew keeps its earlier bytes in `kept_bytes.tsv`, where each line is one value of one form: a line is added there and
+//! none is ever changed (`tests/kept_bytes.rs`).
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::RowKey;
+use serde::{Deserialize, Serialize};
+
+/// Which part of a frame is asked for. The state part reads no new message and makes no ranked search; the query
+/// part holds what was read for the new message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Part {
+    State,
+    Query,
+}
+
+/// The request a filler's entry is handed as the `args` of its frame. The READER and the PLACE are not in it: they
+/// are the entry's own `cx.for_whom` and `cx.place`, which the Gate judged; a request names neither.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionRequest {
+    /// The part the frame is built for. A section that rides the other part answers no rows.
+    pub part: Part,
+    /// The new message, on the query part only (`None` on the state part).
+    pub message: Option<String>,
+    /// The tokens this section may take: its share of the frame's cap. A filler need not count tokens: the board
+    /// cuts what does not fit. It is told so that a filler sends no more than is of use.
+    pub budget_tokens: u32,
+    /// The most rows to answer (`board.rows.section` for this section). The board drops rows past it.
+    pub rows_max: u32,
+    /// `None`: the section's first rows. `Some(key)`: the rows that follow that row in the section's own order.
+    pub after: Option<RowKey>,
+    /// The reader's layout for this section.
+    pub layout: SectionLayoutState,
+}
+
+/// The reader's layout for one section, as a filler needs it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionLayoutState {
+    /// The section is folded to one line: answer the counts, and of the rows only those in `keep`.
+    pub folded: bool,
+    /// The rows a fold keeps open, by key.
+    pub keep: Vec<RowKey>,
+    /// Show only rows of these people.
+    pub who: Option<WhoFilter>,
+    /// Show only rows in one of these states (tokens of the section's own, as its counts label them); empty: all.
+    pub status: Vec<String>,
+}
+
+/// Whose rows a section shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WhoFilter {
+    /// The reader's own.
+    Mine,
+    /// One person's or one agent's, by id.
+    Actor(Id),
+    /// Every human's, every agent's, or the system's.
+    Class(ActorClass),
+    /// The members of a group, by the group's id.
+    Group(Id),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActorClass {
+    Human,
+    Agent,
+    System,
+}
+
+/// The answer of a filler's entry: typed rows, never text lines. The board draws them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SectionAnswer {
+    /// The rows, in the section's own order, at most `rows_max`. Empty with a zero `total`: the reader has nothing
+    /// in this section, and the frame shows no heading for it.
+    pub rows: Vec<TypedRow>,
+    /// How many rows the section holds for this reader before the window and the filters.
+    pub total: u64,
+    /// Counts by state or sort, in the order to show them (a folded or collapsed section shows these alone).
+    pub counts: Vec<Count>,
+}
+
+/// One count of a section, with the few rows that need attention.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Count {
+    /// What is counted, a token: `running`, `failed`, `open`.
+    pub label: String,
+    pub count: u64,
+    /// The rows that need attention among the counted, by key (the board names the first few).
+    pub rows: Vec<RowKey>,
+}
+
+/// One typed row of a section: a row of the vault, by its key, and the cells to show of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypedRow {
+    /// The row this line is about: a row the filler's own view gave it. The board reads it again through the
+    /// caller's view; a row that view does not give is left out with no count, and the row's stamp (writer, place,
+    /// version) is read from the core, never from a cell.
+    pub key: RowKey,
+    /// What to show of the row, in order.
+    pub cells: Vec<Cell>,
+    /// The verbs this line offers: full names of declared verbs of the filler's own pack (`<pack>.…`), each
+    /// callable with this row's key. A name under another pack's name leaves the whole section out.
+    pub verbs: Vec<Name>,
+    /// The row is part of the section's pinned floor: it stays when the section collapses or is cut.
+    pub pinned: bool,
+}
+
+/// One cell of a typed row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cell {
+    /// The cell's label, a token (lower case letters, digits, `_`, `-`, `.`; at most 32 bytes).
+    pub label: String,
+    pub value: CellValue,
+}
+
+/// A cell's value. `Text` is content of the row: the board escapes it and draws it as quoted data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CellValue {
+    Text(String),
+    Int(i64),
+    Flag(bool),
+    At(Moment),
+    /// Another row, by key (the board shows its handle only if the caller's view gives it).
+    Row(RowKey),
+    /// A person or an agent, by id (the board shows the person's handle).
+    Person(Id),
+    /// A declared word: a state, a sort.
+    Word(Name),
+}
+
+/// The arguments of `board.frame.build` and of `board.frame.peek`. The place is the call's place; the reader is
+/// the one the call is for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildArgs {
+    /// The run the frame is built for.
+    pub run: Id,
+    /// The step of that run (one model call). One frame row stands for one step.
+    pub step: Id,
+    /// The row of the turn this step answers, when there is one: the frame goes with it.
+    pub turn: Option<RowKey>,
+    pub part: Part,
+    /// The new message: `Some` on the query part, `None` on the state part.
+    pub message: Option<String>,
+    /// A cap of the caller's own, in tokens; the smaller of it and `board.budget.total` holds.
+    pub budget_tokens: Option<u32>,
+    /// An earlier frame of this run to answer a delta against; unknown, folded or sealed: a full frame.
+    pub base: Option<Id>,
+    /// The ONE pack whose section is asked through the port `board.section` for this frame; `None`: no section
+    /// of another pack. (Calling every installed filler waits for the core.)
+    pub filler: Option<Name>,
+}
+
+/// One section of a frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameSection {
+    /// The section's key, as a layout names it (`worlds`, `memories`; a filler's section: the filler's pack name).
+    pub key: String,
+    /// The heading line as rendered.
+    pub heading: String,
+    pub part: Part,
+    pub view: SectionView,
+    pub lines: Vec<FrameLine>,
+    /// How many rows the section holds for this reader.
+    pub total: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SectionView {
+    /// Every row of the window.
+    Full,
+    /// Collapsed under the cap: the pinned floor and the counts.
+    Counts,
+    /// Folded by the reader's layout: one line, and the rows kept open.
+    Folded,
+}
+
+/// One line of a section.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameLine {
+    /// The row the line shows, and the version served; `None` for a line with no address (a count, a cut mark).
+    pub row: Option<RowKey>,
+    pub version: Option<Id>,
+    /// The line as rendered, escaped.
+    pub text: String,
+    /// The verbs the line offers.
+    pub verbs: Vec<Name>,
+    pub pinned: bool,
+}
+
+/// The arguments of `board.frame.fold`: the turns an epoch folded, by the keys of their rows, in one reader's run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoldArgs {
+    /// The reader whose kept frames are folded; `None`: the reader the call is for.
+    pub reader: Option<Id>,
+    pub run: Id,
+    pub turns: Vec<RowKey>,
+}
+
+/// What `board.frame.fold` answers: how many kept frames it marked folded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folded {
+    pub frames: u32,
+}

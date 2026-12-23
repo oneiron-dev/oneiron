@@ -5,19 +5,24 @@ What it does
   Every member says its own place in its manifest, so no list of crates is kept by hand:
 
       [package.metadata.order]
-      layer = "values" | "notion" | "gate" | "leaf" | "pack" | "proof" | "host" | "import"
+      layer = "values" | "notion" | "gate" | "leaf" | "forms" | "pack" | "proof" | "host" | "import"
       row = 7        # core crates only: a crate names only crates of a lower row
+      publisher = "pack-tasks"    # crates of published forms only: the pack whose forms it holds
 
   The dependencies are Cargo's own (`cargo metadata`, the resolved graph). Faults:
   (1) a member without `layer`, or a core crate (`core-*`) without `row`, or two core crates with one row;
   (2) a core crate with a normal or build dependency on a core crate whose row is not lower;
   (3) a `values` crate that names a crate of another layer (values stand on values only);
-  (4) a `notion` crate that names a `gate` crate; any core crate that names a pack, a proof, a host or an importer;
+  (4) a `notion` crate that names a `gate` crate; any core crate that names a crate of forms, a pack, a proof, a host or an
+      importer;
   (5) a `leaf` crate that names a crate of the core other than `core-base`;
-  (6) a `pack` crate with a normal or build dependency on any workspace crate other than `core-pack-api`, or
-      whose resolved closure of normal dependencies holds a workspace crate that is not of layer `values`
-      (a pack reaches no crate that holds rules);
-  (7) a `proof` crate that is a normal dependency of a core crate or a pack.
+  (6) a `pack` crate with a normal or build dependency on any workspace crate other than `core-pack-api` and the
+      crates of published forms, or whose resolved closure of normal dependencies holds a workspace crate that is
+      neither of layer `values` nor of layer `forms` (a pack reaches no crate that holds rules);
+  (7) a `proof` crate that is a normal dependency of a core crate, a crate of forms or a pack;
+  (8) a `forms` crate that is not named `forms-<port>`, whose publisher is no pack of the workspace, or that names a
+      workspace crate other than `core-pack-api` and crates of its own layer. `tools/check_forms.py` holds that no
+      pack spells one of its types again.
   Dev-dependencies are free (a notion tests on a real Store, a pack in a real vault) and are listed with --verbose.
 
 Arguments
@@ -55,7 +60,7 @@ def main():
     for i in members:
         p = by_id[i]
         order = ((p.get("metadata") or {}).get("order") or {})
-        info[p["name"]] = {"layer": order.get("layer"), "row": order.get("row"), "normal": set(), "dev": set(), "id": i}
+        info[p["name"]] = {"layer": order.get("layer"), "row": order.get("row"), "publisher": order.get("publisher"), "normal": set(), "dev": set(), "id": i}
     resolve = {n["id"]: n for n in meta["resolve"]["nodes"]}
     for i in members:
         me = name_of[i]
@@ -67,7 +72,7 @@ def main():
     faults = []
     rows = {}
     for name, m in sorted(info.items()):
-        if m["layer"] not in ("values", "notion", "gate", "leaf", "pack", "proof", "host", "import"):
+        if m["layer"] not in ("values", "notion", "gate", "leaf", "forms", "pack", "proof", "host", "import"):
             faults.append((1, name, "its manifest has no [package.metadata.order] layer (or an unknown one)")); continue
         if name.startswith("core-"):
             if not isinstance(m["row"], int):
@@ -77,6 +82,11 @@ def main():
             rows[m["row"]] = name
     def layer(n): return info[n]["layer"]
     for name, m in sorted(info.items()):
+        if layer(name) == "forms" or name.startswith("forms-"):
+            if layer(name) != "forms" or not name.startswith("forms-"):
+                faults.append((8, name, "a crate of published forms is named `forms-<port>` and is of layer `forms`"))
+            elif info.get(m["publisher"], {}).get("layer") != "pack":
+                faults.append((8, name, f"its publisher {m['publisher']} is no pack of the workspace"))
         for dep in sorted(m["normal"]):
             d = info[dep]
             if name.startswith("core-"):
@@ -86,13 +96,15 @@ def main():
                     faults.append((3, name, f"a crate of values names {dep}, a crate of layer {layer(dep)}"))
                 if layer(name) == "notion" and layer(dep) == "gate":
                     faults.append((4, name, f"a notion names the Gate's crate {dep}"))
-                if layer(dep) in ("pack", "proof", "host", "import"):
+                if layer(dep) in ("forms", "pack", "proof", "host", "import"):
                     faults.append((4, name, f"a core crate names {dep}, a crate of layer {layer(dep)}"))
             if layer(name) == "leaf" and dep != "core-base":
                 faults.append((5, name, f"a copied leaf names {dep}; a leaf may name core-base only"))
-            if layer(name) == "pack" and dep != "core-pack-api":
-                faults.append((6, name, f"a pack names {dep}; a pack names core-pack-api and nothing else of the workspace"))
-            if layer(dep) == "proof" and layer(name) in ("values", "notion", "gate", "pack", "leaf"):
+            if layer(name) == "pack" and dep != "core-pack-api" and layer(dep) != "forms":
+                faults.append((6, name, f"a pack names {dep}; a pack names core-pack-api and crates of published forms, nothing else of the workspace"))
+            if layer(name) == "forms" and dep != "core-pack-api" and layer(dep) != "forms":
+                faults.append((8, name, f"a crate of published forms names {dep}; it names core-pack-api and crates of its own layer"))
+            if layer(dep) == "proof" and layer(name) in ("values", "notion", "gate", "forms", "pack", "leaf"):
                 faults.append((7, name, f"names the proof crate {dep} as a normal dependency"))
         if layer(name) == "pack":
             seen, todo = set(), [m["id"]]
@@ -103,7 +115,7 @@ def main():
                     if not (kinds & {"normal", "build"}) or d["pkg"] in seen: continue
                     seen.add(d["pkg"]); todo.append(d["pkg"])
             for i in sorted(seen & members):
-                if layer(name_of[i]) != "values":
+                if layer(name_of[i]) not in ("values", "forms"):
                     faults.append((6, name, f"reaches {name_of[i]} (layer {layer(name_of[i])}) through its normal dependencies"))
     if a.json:
         print(json.dumps({"faults": [{"rule": r, "crate": c, "what": w} for r, c, w in faults],

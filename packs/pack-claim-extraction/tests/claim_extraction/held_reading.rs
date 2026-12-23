@@ -11,7 +11,7 @@ use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowK
 use core_pack_api::{ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
 use pack_claim_extraction::forms::{CandidatesAsked, CandidatesFound, LeftOutWhy, SourceAt};
 use pack_claim_extraction::verbs;
-use pack_model_routing::forms::{CallAnswered, Finish, Locality, Part, ServedBy};
+use pack_model_routing::forms::{CallAnswered, Finish, Locality, Part, PassedOver, ServedBy, Unable};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -62,11 +62,12 @@ impl MemoryCalls for NoMemory {
 }
 
 /// The core as the model's verb meets it: the reading numbered `held_at` (from 1) is held (its ask stands), every
-/// other one served with `reply`.
+/// other one served with `reply` after the offers of `passed_over`.
 struct ModelStandIn {
     reply: &'static str,
     held_at: usize,
     readings: RefCell<Vec<Vec<RowKey>>>,
+    passed_over: Vec<PassedOver>,
 }
 
 impl CoreCalls for ModelStandIn {
@@ -79,7 +80,15 @@ impl CoreCalls for ModelStandIn {
         if self.readings.borrow().len() == self.held_at {
             return InnerCall::Held(HeldAct(id("the held reading")));
         }
-        let served = ServedBy { offer: "offer".into(), model: "m".into(), locality: Locality::ThirdParty, passed_over: Vec::new(), cost: None, attempt: id("attempt"), model_answered: None };
+        let served = ServedBy {
+            offer: "offer".into(),
+            model: "m".into(),
+            locality: Locality::ThirdParty,
+            passed_over: self.passed_over.clone(),
+            cost: None,
+            attempt: id("attempt"),
+            model_answered: None,
+        };
         let answered = CallAnswered { parts: vec![Part::Text { text: self.reply.into(), signature: None }], finish: Finish::Stop, usage: None, served, partial: None };
         InnerCall::Done(postcard::to_allocvec(&answered).expect("plain"))
     }
@@ -128,8 +137,26 @@ fn read(notes: &Notes, sources: &[SourceAt], core: &ModelStandIn) -> (core_pack_
 fn a_models_candidate_with_an_empty_predicate_is_left_out_with_its_reason() {
     const EMPTY: &str = r#"{"candidates":[{"subject":"new:P1","predicate":" ","value":"the heron survey","confidence":0.7,"evidence_refs":[{"source":"S1","quote":"Ingrid moved the heron survey"}]},{"subject":"new:P1","predicate":"moved","value":"the heron survey","confidence":0.7,"evidence_refs":[{"source":"S1","quote":"Ingrid moved the heron survey"}]}],"persons":[{"id":"new:P1","name":"Ingrid","evidence_turn_refs":["S1"]}]}"#;
     let (notes, sources) = notes(&["n1"]);
-    let core = ModelStandIn { reply: EMPTY, held_at: 0, readings: RefCell::default() };
+    let core = ModelStandIn {
+        reply: EMPTY,
+        held_at: 0,
+        readings: RefCell::default(),
+        passed_over: Vec::new(),
+    };
     let (_, found) = read(&notes, &sources, &core);
     assert_eq!(found.candidates.iter().map(|c| c.predicate.as_str()).collect::<Vec<_>>(), vec!["moved"], "{found:?}");
     assert_eq!(found.left_out.iter().map(|l| l.why).collect::<Vec<_>>(), vec![LeftOutWhy::Unstated]);
+}
+
+/// The role also names an outside agent, which no walk hands a call to: the hub says so in the answer
+/// (`Unable::OutsideAgent`, the last case of the form). The answer is read and its candidate stands.
+#[test]
+fn an_answer_that_passed_over_an_outside_agent_is_read() {
+    let (notes, sources) = notes(&["n1"]);
+    let passed_over = vec![PassedOver { offer: "outside".into(), why: Unable::OutsideAgent }];
+    let core = ModelStandIn { reply: REPLY, held_at: 0, readings: RefCell::default(), passed_over };
+    let (_, found) = read(&notes, &sources, &core);
+    assert!(found.unread.is_empty(), "the answer was read: {found:?}");
+    let predicates: Vec<_> = found.candidates.iter().map(|c| c.predicate.as_str()).collect();
+    assert_eq!(predicates, ["moved"], "{found:?}");
 }

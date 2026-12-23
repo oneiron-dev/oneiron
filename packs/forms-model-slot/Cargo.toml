@@ -1,0 +1,25 @@
+[package]
+name = "forms-model-slot"
+description = "The forms of the port `model.slot`, which a filler that speaks to a model reads and answers beside those of `forms-model-call`: the request on its route, what the filler serves, an answer in parts, a continuation."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-model-routing"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+forms-model-call = { path = "../forms-model-call" }
+serde = { workspace = true }
+
+# The kept bytes are read as this crate's form and as the publisher's own.
+[dev-dependencies]
+postcard = { workspace = true }
+serde_json = { workspace = true }
+pack-model-routing = { path = "../pack-model-routing" }

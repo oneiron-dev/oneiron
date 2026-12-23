@@ -1,0 +1,24 @@
+[package]
+name = "forms-tools"
+description = "The forms of `tools`' catalogue of servers and tools, and of the port `tools.module` a pack with tools of its own fills."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-tool-connectors"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+
+# The kept bytes are read as this crate's form and as the publisher's own.
+[dev-dependencies]
+postcard = { workspace = true }
+serde_json = { workspace = true }
+pack-tool-connectors = { path = "../pack-tool-connectors" }

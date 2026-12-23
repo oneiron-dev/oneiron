@@ -13,6 +13,8 @@ bytes, a Setting at a row). Where this page and the code differ, the code wins, 
   workspace). It gives you the contract and, named again, the values it is made of (`core_pack_api::base`, `rows`,
   `decls`). Dev-dependencies may name what your tests open: `proofs-host` (part 6), the core crates whose forms your
   tests name, `proptest`, and a pack whose port you fill or whose kind you hear.
+- What ANOTHER PACK PUBLISHES you name by its crate of forms (`packs/forms-*`, one a port): `forms-tasks = { path =
+  "../forms-tasks" }`, a normal dependency. Its types are the forms; you spell none of them again.
 - NOT YOURS, ever: `core/`, `hosts/`, `proofs/`, `tools/`, the root manifest, another pack. You copy no type of the
   core, name no second crate of the core to reach a type, and keep no table of your own in place of Memory's rows.
 - A library the old code leaned on for parsing or encoding (charsets, base64, dates, an HTML tree) is BROUGHT, in your
@@ -285,8 +287,12 @@ carried; its invariant is a test of yours). The new tree never names the old one
     asked at EVERY stretch. One refusal stops the whole stretch: refuse only when nothing of it may be acknowledged.
 14. Calling a filler otherwise when the act runs again: the n-th call of an operation in an act is bound to its first
     filler and request. And declaring a filler's entry that counts, sends or reserves as a read: it is a write.
-15. Spelling another pack's port, kind and forms from memory: your crate cannot name its crate. Copy them from its
-    `NOTES.md` and compare one request and one answer, byte for byte, in a test with that pack as a dev-dependency.
+15. Spelling another pack's form again. Its crate you cannot name; the crate of its published forms you can
+    (`packs/forms-<port>`), and a form that changes there stops the build of every pack that uses it, where a copy
+    reads a new value wrongly while the Engine runs. No crate holds the form yet: make it in the publisher's name,
+    move the publisher's own type into it, and keep the bytes of each form (`kept_bytes.tsv`, `packs/kept_bytes.rs`).
+    A form grows at its END alone. `python3 -I tools/check_forms.py --packs pack-<name>` finds a copy. A port or a
+    kind is still named from its owner's `NOTES.md`: the build resolves each such name.
 16. Arming a job for a row the caller named, at a place the act may not write to: the firing would run there under
     your Grant. It is refused: arm for a row your batch puts, or one inside the act's place.
 17. Counting on a second machine. A value at a row stays where it was set; a job for the home machine armed on

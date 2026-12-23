@@ -1,7 +1,8 @@
 # The engine's new workspace (branch `rebuild`). It started empty: no file of the old engine is in it.
 # core/    the 23 crates of the core, one notion's rules each, values apart from logic
 # leaves/  leaf crates: three copied from the old engine as they are, and leaf-fixed-shape-runtime (new)
-# packs/   packs; a pack names `core-pack-api` and nothing else of the core
+# packs/   packs; a pack names `core-pack-api` and nothing else of the core. `forms-*`: the published forms of one port
+#          each, the one crate every pack that sends or reads them names
 # proofs/  the harnesses and the Store pilot
 # hosts/   the base host: the one program that carries calls to the Gate
 # tools/   the order check, the boundary lint, the budget check, the timing scripts (tools/README.md)

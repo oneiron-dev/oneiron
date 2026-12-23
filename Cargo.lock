@@ -1971,6 +1971,117 @@ dependencies = [
 ]
 
 [[package]]
+name = "forms-agentdef"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-agent-definitions",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-board"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-context-board",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-dispatch"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-agent-dispatch",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-gpu"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-gpu-jobs",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-model-call"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-model-routing",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-model-slot"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "forms-model-call",
+ "pack-model-routing",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-tag"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-tagging",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-talk"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-talk",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-tasks"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-tasks",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "forms-tools"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-tool-connectors",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "fraction"
 version = "0.15.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4389,6 +4500,8 @@ dependencies = [
  "core-pack-api",
  "core-setting",
  "core-vault",
+ "forms-model-call",
+ "forms-tag",
  "icu_casemap",
  "icu_normalizer",
  "pack-entity-resolution",
@@ -5647,6 +5760,7 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "forms-model-call",
  "pack-model-routing",
  "postcard",
  "proofs-host",

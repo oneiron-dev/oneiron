@@ -12,6 +12,8 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-model-call = { path = "../forms-model-call" }
+forms-tag = { path = "../forms-tag" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The old reply wire (`executor/extraction/wire.rs`) read the model's reply with serde_json.

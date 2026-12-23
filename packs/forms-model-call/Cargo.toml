@@ -1,0 +1,24 @@
+[package]
+name = "forms-model-call"
+description = "The forms of a call of a model, as `model-routing` publishes them: the parts of a message, a call and its answer, the offers that can serve it, an attempt and its answer."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-model-routing"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+
+# The kept bytes are read as this crate's form and as the publisher's own.
+[dev-dependencies]
+postcard = { workspace = true }
+serde_json = { workspace = true }
+pack-model-routing = { path = "../pack-model-routing" }

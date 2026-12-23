@@ -1,0 +1,24 @@
+[package]
+name = "forms-talk"
+description = "The forms of a room's turns, as `talk` publishes them: a turn and its messages, how one is posted, the reads of a room, a turn and a span."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Values one pack publishes to others (`tools/check_order.py`, rules 6 and 8): no body, no declaration, no version of its own.
+[package.metadata.order]
+layer = "forms"
+publisher = "pack-talk"
+
+[lib]
+doctest = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+
+# The kept bytes are read as this crate's form and as the publisher's own.
+[dev-dependencies]
+postcard = { workspace = true }
+serde_json = { workspace = true }
+pack-talk = { path = "../pack-talk" }

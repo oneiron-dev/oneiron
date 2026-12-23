@@ -10,6 +10,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-model-call = { path = "../forms-model-call" }
 serde = { workspace = true }
 postcard = { workspace = true }
 serde_json = { workspace = true }
