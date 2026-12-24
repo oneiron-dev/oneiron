@@ -10,12 +10,14 @@ use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const A_BEAT: Duration = Duration::from_millis(4_300);
 const FREE: [&str; 5] = [
@@ -87,20 +89,45 @@ impl Drop for Until<'_> {
 }
 
 /// Runs the clock until it delivered once.
-fn deliver(profile: &Path, mut on: impl FnMut(&Delivery) -> Outcome) -> Delivery {
+fn deliver(profile: &Path, on: impl FnMut(&Delivery) -> Outcome) -> Delivery {
+    deliver_within(profile, PATIENCE, on)
+}
+
+/// The same, but a clock that delivered nothing within `patience` is stopped: one that gave up the wake it took looks on
+/// for ever. Once a wake came it is left alone: this stop ends the wake's permission too, and would hide a clock that
+/// does not.
+fn deliver_within(
+    profile: &Path,
+    patience: Duration,
+    mut on: impl FnMut(&Delivery) -> Outcome,
+) -> Delivery {
     let stop = Arc::new(AtomicBool::new(false));
     let mut got = vec![];
-    let mut host = |d: Delivery| {
-        let outcome = on(&d);
-        stop.store(true, Ordering::Release);
-        got.push(d);
-        outcome
-    };
-    let code = main_with_native(
-        &[profile.to_str().unwrap()],
-        Some(NativeHost::with_stop(&mut host, stop.clone())),
+    let code = thread::scope(|scope| {
+        let (woken, no_wake) = channel::<()>();
+        let ends = stop.clone();
+        scope.spawn(move || {
+            if no_wake.recv_timeout(patience) == Err(RecvTimeoutError::Timeout) {
+                ends.store(true, Ordering::Release);
+            }
+        });
+        let mut host = |d: Delivery| {
+            let _ = woken.send(());
+            let outcome = on(&d);
+            stop.store(true, Ordering::Release);
+            got.push(d);
+            outcome
+        };
+        main_with_native(
+            &[profile.to_str().unwrap()],
+            Some(NativeHost::with_stop(&mut host, stop.clone())),
+        )
+    });
+    assert_eq!(
+        (code, got.len()),
+        (ExitCode::SUCCESS, 1),
+        "one wake is delivered within {patience:?}"
     );
-    assert_eq!((code, got.len()), (ExitCode::SUCCESS, 1));
     got.pop().unwrap()
 }
 
@@ -265,6 +292,25 @@ fn native_wake() {
             .carried_holds
             .is_empty()
     );
+}
+
+/// A clock that has nothing to deliver is stopped when the patience is over, and the failure says what it got.
+#[test]
+fn a_delivery_that_never_comes_fails_within_its_patience() {
+    let name = "a_delivery_that_never_comes_fails_within_its_patience";
+    let Some(h) = armed(module_path!(), name) else {
+        return;
+    };
+    let path = profile(&h, &h.vault.seats);
+    let began = Instant::now();
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        deliver_within(&path, A_BEAT, |_| panic!("no wake is due"))
+    }));
+    let took = began.elapsed();
+    let why = failed.expect_err("nothing is delivered");
+    let why = why.downcast_ref::<String>().expect("what it got");
+    let got = format!("{:?}", (ExitCode::SUCCESS, 0));
+    assert!(why.contains(&got) && took < PATIENCE, "{took:?}: {why}");
 }
 
 /// Whose files are not protected, or whose grants reach further than this place, gets no clock.

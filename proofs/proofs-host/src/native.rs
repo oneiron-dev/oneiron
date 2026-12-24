@@ -15,7 +15,7 @@
 
 use crate::output_of;
 use crate::program::{
-    Home, Seat, counters, definition, now_ms, output, program, script, wait_for, with,
+    Home, PATIENCE, Seat, counters, definition, now_ms, output, program, script, wait_for, with,
 };
 use core_gate::core_body::part_b::vault::{ReceiptsOrder, ReceiptsPage, ReceiptsRecordAsk};
 use core_pack_api::base::hex;
@@ -27,8 +27,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tempfile::NamedTempFile;
 
 /// What the carrier may do: the powers of `tools/m3/carrier.sh`.
 const CARRIES: [&str; 3] = ["talk.wake.read", "talk.wake.take", "talk.turn.job_end"];
@@ -90,11 +92,26 @@ pub struct House {
     home: PathBuf,
 }
 
+/// How long a test may take in a process of its own ([`in_a_house`]). What it waits for there ends by itself after
+/// [`PATIENCE`] and says what it was: this is for a wait that does not, and wide enough for a loaded machine.
+const RUN_AGAIN_DEADLINE: Duration = Duration::from_secs(10 * PATIENCE.as_secs());
+
 /// Runs the test `test` of the module `module` in a process of its own with this environment, whose HOME is a house's:
 /// the clock and the turn read HOME from their process. In that process it gives the house; in the one that started
 /// it, `None` once the test passed there, and each line of that process that begins with `told: ` (a time it measured)
 /// is printed again. The house's host has the step profile on where this environment has (`door::STEP_PROFILE_VAR`).
+/// A process that has not ended after `RUN_AGAIN_DEADLINE` is killed, and the test fails with what it printed.
 pub fn in_a_house(module: &str, test: &str, env: &[(&str, &str)]) -> Option<House> {
+    in_a_house_within(module, test, env, RUN_AGAIN_DEADLINE)
+}
+
+/// [`in_a_house`] with a deadline of the test's own.
+pub fn in_a_house_within(
+    module: &str,
+    test: &str,
+    env: &[(&str, &str)],
+    deadline: Duration,
+) -> Option<House> {
     const HERE: &str = "PROOFS_HOUSE";
     if std::env::var_os(HERE).is_some() {
         return Some(House::with_home(
@@ -111,17 +128,48 @@ pub fn in_a_house(module: &str, test: &str, env: &[(&str, &str)]) -> Option<Hous
         .envs(env.iter().copied())
         .env(HERE, "1")
         .env("HOME", home.path());
-    let ran = again.output().expect("the test starts again");
-    let said = String::from_utf8_lossy(&ran.stdout);
+    let (ended, said, erred) = ended_within(&mut again, deadline);
+    let Some(ended) = ended else {
+        panic!("{name} did not end within {deadline:?}: killed. It printed:\n{said}{erred}");
+    };
     assert!(
-        ran.status.success() && said.contains("1 passed"),
-        "{said}{}",
-        String::from_utf8_lossy(&ran.stderr)
+        ended.success() && said.contains("1 passed"),
+        "{said}{erred}"
     );
     for told in said.lines().filter(|line| line.starts_with("told: ")) {
         println!("{told}");
     }
     None
+}
+
+/// Runs `program` to its end, as `Command::output` does, and kills it when it has not ended after `deadline`: how it
+/// ended (`None`: it was killed), its standard output and its standard error. Both go to files: a pipe stays open while
+/// anything that the program started lives, and whoever reads it to its end would wait on after the kill.
+fn ended_within(program: &mut Command, deadline: Duration) -> (Option<ExitStatus>, String, String) {
+    let [out, err] = [(); 2].map(|()| NamedTempFile::new().expect("a file for what it prints"));
+    let mut child = program
+        .stdin(Stdio::null())
+        .stdout(out.reopen().expect("the file opens"))
+        .stderr(err.reopen().expect("the file opens"))
+        .spawn()
+        .expect("the program starts");
+    let started = Instant::now();
+    let ended = loop {
+        let ended = child.try_wait().expect("the program's state");
+        if ended.is_some() || started.elapsed() >= deadline {
+            break ended;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if ended.is_none() {
+        child.kill().expect("the program is killed");
+        child.wait().expect("the program ends");
+    }
+    let printed = |file: NamedTempFile| {
+        let bytes = fs::read(file).expect("what it printed");
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    (ended, printed(out), printed(err))
 }
 
 /// A file only its owner reads: how the clock wants its profile.
