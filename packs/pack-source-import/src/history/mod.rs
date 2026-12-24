@@ -13,7 +13,7 @@
 mod agent;
 mod chatgpt;
 mod claude;
-mod claude_code;
+pub mod claude_code;
 mod codex;
 mod copilot;
 mod cursor;

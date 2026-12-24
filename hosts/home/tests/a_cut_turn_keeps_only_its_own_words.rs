@@ -4,7 +4,7 @@
 use host_node::door::DOOR_VAR;
 use host_node::hook::{
     CUT, DIED, HARNESS_DIED, INTERRUPTED_TURNS, NOT_KEPT_WHOLE, OPEN_TURNS, PLACE_VAR,
-    REPLY_VIEW_VAR, ROOM_VAR, SESSION_VAR, UNREAD, WROTE, utc_text,
+    REPLY_VIEW_VAR, ROOM_VAR, SESSION_VAR, TRANSCRIPT_UNREAD, UNREAD, WROTE, utc_text,
 };
 use proofs_host::program::{Home, Seat, fed, note, program, said, text, with};
 use serde_json::{Value, json};
@@ -2577,4 +2577,659 @@ fn the_place_a_start_writes_points_at_its_own_ask_for_each_harness() {
         done_agy.words
     );
     assert!(!desk.mark_path(agy_session).exists());
+}
+
+fn turn_id_from(text: &str) -> String {
+    for line in text.lines() {
+        for prefix in ["kept turn ", ": turn "] {
+            if let Some((_, rest)) = line.split_once(prefix)
+                && let Some(id) = rest.split_whitespace().next()
+                && id.len() == 66
+                && id.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return id.to_owned();
+            }
+        }
+    }
+    panic!("expected 66-hex turn id in: {text:?}");
+}
+
+/// Finding 1a & 1b: a `SessionEnd` with a readable transcript and no spoken text (`unread` set for
+/// the closing line) is still tied by its transcript place — never bypassed onto `words_allow_plain`.
+#[test]
+fn an_end_with_no_spoken_text_is_tied_by_its_place_when_its_log_is_read() {
+    let desk = Desk::new();
+
+    // 1a: late `SessionEnd` of an earlier cut turn standing strictly before the open turn's place,
+    // carrying equal words ("go on") and no spoken text: neither completes nor cuts the open turn.
+    let log_a = desk.log("session-end-before");
+    let (_, turn_a1) = desk.start("s-se-1a", log_a.named(json!({"prompt": "go on"})));
+    log_a.asks("go on");
+    log_a.row(
+        "assistant",
+        json!([{"type": "tool_use", "id": "call-1", "name": "read", "input": {"file": "gate.md"}}]),
+    );
+    let (_, turn_b1) = desk.start("s-se-1a", log_a.named(json!({"prompt": "go on"})));
+    let mark_b1 = fs::read_to_string(desk.mark_path("s-se-1a")).unwrap();
+
+    let (out_se1, err_se1) = desk.hook(
+        "end",
+        "s-se-1a",
+        log_a.named(json!({"hook_event_name": "SessionEnd", "reason": "interrupted"})),
+    );
+    assert!(
+        out_se1.is_empty() && err_se1.contains(TRANSCRIPT_UNREAD),
+        "{out_se1} {err_se1}"
+    );
+    let se_turn1 = turn_id_from(&err_se1);
+    assert_ne!(se_turn1, turn_a1);
+    assert_ne!(se_turn1, turn_b1);
+    assert_eq!(
+        fs::read_to_string(desk.mark_path("s-se-1a")).unwrap(),
+        mark_b1,
+        "late SessionEnd before B's place must leave B's open mark untouched"
+    );
+    let still_b1 = desk.turn(&turn_b1);
+    assert_eq!(still_b1.end, "Incomplete", "{}", still_b1.words);
+    assert!(!still_b1.words.contains(UNREAD), "{}", still_b1.words);
+
+    log_a.asks("go on");
+    log_a.says("second go-on finished cleanly");
+    let (kept_b1, err_b1) = desk.hook("end", "s-se-1a", log_a.named(json!({})));
+    assert_eq!(err_b1, "");
+    assert_eq!(turn_id_from(&kept_b1), turn_b1);
+    let done_b1 = desk.turn(&turn_b1);
+    assert_eq!(done_b1.end, "Complete", "{}", done_b1.words);
+    assert!(done_b1.words.contains("second go-on finished cleanly"));
+
+    // 1b: dropped-start `SessionEnd` standing AFTER the open turn's place, carrying equal words
+    // ("go on") and no spoken text: cuts the open turn and posts as its own UNREAD turn.
+    let log_b = desk.log("session-end-after");
+    let (_, turn_a2) = desk.start("s-se-1b", log_b.named(json!({"prompt": "go on"})));
+    log_b.asks_at(&now_rfc3339_ms(), "go on");
+    log_b.says("first go-on work");
+    let note_a2 = desk.note("s-se-1b", "First go-on note");
+    thread::sleep(Duration::from_millis(4));
+    let b_at = now_rfc3339_ms();
+    thread::sleep(Duration::from_millis(4));
+    log_b.asks_at(&b_at, "go on");
+    log_b.row(
+        "assistant",
+        json!([{"type": "tool_use", "id": "call-2", "name": "read", "input": {"file": "lock.md"}}]),
+    );
+    let note_b2 = desk.note("s-se-1b", "Dropped SessionEnd note");
+
+    let (out_se2, err_se2) = desk.hook(
+        "end",
+        "s-se-1b",
+        log_b.named(json!({"hook_event_name": "SessionEnd", "reason": "interrupted"})),
+    );
+    assert!(
+        out_se2.is_empty() && err_se2.contains(TRANSCRIPT_UNREAD),
+        "{out_se2} {err_se2}"
+    );
+    let se_turn2 = turn_id_from(&err_se2);
+    assert_ne!(se_turn2, turn_a2);
+    assert_eq!(
+        desk.turn(&se_turn2).wrote(),
+        BTreeSet::from([note_b2.clone()])
+    );
+    let mark_a2 = fs::read_to_string(desk.mark_path("s-se-1b")).unwrap();
+    assert!(
+        mark_a2.contains("cut ") && mark_a2.contains("cut-log "),
+        "{mark_a2}"
+    );
+    let open_a2 = desk.turn(&turn_a2);
+    assert_eq!(open_a2.end, "Incomplete", "{}", open_a2.words);
+    assert!(!open_a2.words.contains(UNREAD), "{}", open_a2.words);
+
+    let (shown_c2, _) = desk.start("s-se-1b", log_b.named(json!({"prompt": "finish up"})));
+    assert!(told(&shown_c2, &turn_a2).is_some(), "{shown_c2}");
+    let closed_a2 = desk.turn(&turn_a2);
+    assert_eq!(closed_a2.end, "Incomplete", "{}", closed_a2.words);
+    assert!(closed_a2.says(CUT), "{}", closed_a2.words);
+    assert!(closed_a2.words.contains("first go-on work"));
+    assert_eq!(closed_a2.wrote(), BTreeSet::from([note_a2]));
+    assert!(!closed_a2.words.contains(&note_b2) && !closed_a2.words.contains(UNREAD));
+
+    // Own `SessionEnd` at the open turn's place still closes that turn as UNREAD.
+    let log_c = desk.log("session-end-own");
+    let (_, turn_a3) = desk.start("s-se-own", log_c.named(json!({"prompt": "go on"})));
+    log_c.asks("go on");
+    let (out_se3, err_se3) = desk.hook(
+        "end",
+        "s-se-own",
+        log_c.named(json!({"hook_event_name": "SessionEnd", "reason": "interrupted"})),
+    );
+    assert!(
+        out_se3.is_empty() && err_se3.contains(TRANSCRIPT_UNREAD),
+        "{out_se3} {err_se3}"
+    );
+    assert_eq!(turn_id_from(&err_se3), turn_a3);
+    assert!(!desk.mark_path("s-se-own").exists());
+    let unread_a3 = desk.turn(&turn_a3);
+    assert_eq!(unread_a3.end, "Incomplete", "{}", unread_a3.words);
+    assert!(unread_a3.words.contains(UNREAD) && unread_a3.words.contains("SessionEnd"));
+}
+
+/// Finding 1 (failure end): a failure event (`StopFailure`) carrying `transcript_path` is tied by
+/// its transcript place rather than skipping transcript scanning and closing the open turn as UNREAD.
+#[test]
+fn a_failure_end_with_a_log_is_tied_by_its_place() {
+    let desk = Desk::new();
+
+    // Arm 1: late `StopFailure` before the open turn's place neither completes nor cuts it.
+    let log1 = desk.log("stop-failure-before");
+    let (_, turn_a1) = desk.start("s-sf-1", log1.named(json!({"prompt": "mend the gate"})));
+    log1.asks("mend the gate");
+    log1.says("gate started");
+    let (_, turn_b1) = desk.start("s-sf-1", log1.named(json!({"prompt": "paint the fence"})));
+    let mark_b1 = fs::read_to_string(desk.mark_path("s-sf-1")).unwrap();
+
+    let (out_sf1, err_sf1) = desk.hook(
+        "end",
+        "s-sf-1",
+        log1.named(json!({"hook_event_name": "StopFailure", "error": "rate_limit"})),
+    );
+    assert!(
+        out_sf1.is_empty() && err_sf1.contains(TRANSCRIPT_UNREAD),
+        "{out_sf1} {err_sf1}"
+    );
+    let sf_turn1 = turn_id_from(&err_sf1);
+    assert_ne!(sf_turn1, turn_a1);
+    assert_ne!(sf_turn1, turn_b1);
+    assert_eq!(
+        fs::read_to_string(desk.mark_path("s-sf-1")).unwrap(),
+        mark_b1
+    );
+    assert!(!desk.turn(&turn_b1).words.contains(UNREAD));
+
+    log1.asks("paint the fence");
+    log1.says("fence painted cleanly");
+    let (kept_b1, _) = desk.hook("end", "s-sf-1", log1.named(json!({})));
+    assert_eq!(turn_id_from(&kept_b1), turn_b1);
+    assert_eq!(desk.turn(&turn_b1).end, "Complete");
+
+    // Arm 2: dropped-start `StopFailure` after the open turn's place cuts the open turn and posts
+    // as its own UNREAD turn (leaving the open turn's words and notes intact).
+    let log2 = desk.log("stop-failure-after");
+    let (_, turn_a2) = desk.start("s-sf-2", log2.named(json!({"prompt": "mend the gate"})));
+    log2.asks_at(&now_rfc3339_ms(), "mend the gate");
+    log2.says("gate half mended");
+    let note_a2 = desk.note("s-sf-2", "Gate half mended");
+    thread::sleep(Duration::from_millis(4));
+    let b_at = now_rfc3339_ms();
+    thread::sleep(Duration::from_millis(4));
+    log2.asks_at(&b_at, "paint the fence");
+    let note_b2 = desk.note("s-sf-2", "Failed fence note");
+
+    let (out_sf2, err_sf2) = desk.hook(
+        "end",
+        "s-sf-2",
+        log2.named(json!({"hook_event_name": "StopFailure", "error": "overloaded"})),
+    );
+    assert!(
+        out_sf2.is_empty() && err_sf2.contains(TRANSCRIPT_UNREAD),
+        "{out_sf2} {err_sf2}"
+    );
+    let sf_turn2 = turn_id_from(&err_sf2);
+    assert_ne!(sf_turn2, turn_a2);
+    let mark_a2 = fs::read_to_string(desk.mark_path("s-sf-2")).unwrap();
+    assert!(
+        mark_a2.contains("cut ") && mark_a2.contains("cut-log "),
+        "{mark_a2}"
+    );
+    assert!(!desk.turn(&turn_a2).words.contains(UNREAD));
+
+    let (shown_c2, _) = desk.start("s-sf-2", log2.named(json!({"prompt": "sweep the hall"})));
+    assert!(told(&shown_c2, &turn_a2).is_some(), "{shown_c2}");
+    let closed_a2 = desk.turn(&turn_a2);
+    assert_eq!(closed_a2.end, "Incomplete", "{}", closed_a2.words);
+    assert!(closed_a2.says(CUT), "{}", closed_a2.words);
+    assert!(closed_a2.words.contains("gate half mended"));
+    assert_eq!(closed_a2.wrote(), BTreeSet::from([note_a2]));
+    assert!(!closed_a2.words.contains(&note_b2) && !closed_a2.words.contains(UNREAD));
+
+    // Arm 3: own `StopFailure` at the open turn's place closes that turn as UNREAD.
+    let log3 = desk.log("stop-failure-own");
+    let (_, turn_a3) = desk.start("s-sf-3", log3.named(json!({"prompt": "mend the gate"})));
+    log3.asks("mend the gate");
+    let (out_sf3, err_sf3) = desk.hook(
+        "end",
+        "s-sf-3",
+        log3.named(json!({"hook_event_name": "StopFailure", "error": "rate_limit"})),
+    );
+    assert!(
+        out_sf3.is_empty() && err_sf3.contains(TRANSCRIPT_UNREAD),
+        "{out_sf3} {err_sf3}"
+    );
+    assert_eq!(turn_id_from(&err_sf3), turn_a3);
+    assert!(!desk.mark_path("s-sf-3").exists());
+    let unread_a3 = desk.turn(&turn_a3);
+    assert_eq!(unread_a3.end, "Incomplete", "{}", unread_a3.words);
+    assert!(unread_a3.words.contains(UNREAD) && unread_a3.words.contains("StopFailure"));
+}
+
+/// Finding 2 (promptless opening): a promptless `SessionStart` opening cut by a later ask of equal
+/// words ("go on") — via either a dropped-start end or a normal start — keeps its own words and
+/// notes and never lets the cutting turn steal them.
+#[test]
+fn a_promptless_opening_cut_by_an_ask_of_equal_words_keeps_its_words_and_its_notes() {
+    let desk = Desk::new();
+
+    // Arm 1: cut by a dropped-start ask of equal words ("go on").
+    let log1 = desk.log("promptless-open-dropped");
+    let (_, turn_a1) = desk.start(
+        "s-po-drop",
+        log1.named(json!({"hook_event_name": "SessionStart", "source": "startup"})),
+    );
+    log1.asks_at(&now_rfc3339_ms(), "go on");
+    log1.says("promptless first work");
+    let note_a1 = desk.note("s-po-drop", "Promptless first note");
+    thread::sleep(Duration::from_millis(4));
+    let b_at = now_rfc3339_ms();
+    thread::sleep(Duration::from_millis(4));
+    log1.asks_at(&b_at, "go on");
+    log1.says("dropped equal-words answer");
+    let note_b1 = desk.note("s-po-drop", "Dropped equal-words note");
+
+    let (kept_b1, _) = desk.hook("end", "s-po-drop", log1.named(json!({})));
+    let turn_b1 = turn_id_from(&kept_b1);
+    assert_ne!(turn_b1, turn_a1);
+    let done_b1 = desk.turn(&turn_b1);
+    assert_eq!(done_b1.end, "Complete", "{}", done_b1.words);
+    assert!(done_b1.words.contains("dropped equal-words answer"));
+    assert_eq!(
+        done_b1.wrote(),
+        BTreeSet::from([note_b1.clone()]),
+        "cutting turn must not steal note_a1: {}",
+        done_b1.words
+    );
+
+    let (shown_c1, _) = desk.start("s-po-drop", log1.named(json!({"prompt": "finish up"})));
+    assert!(told(&shown_c1, &turn_a1).is_some(), "{shown_c1}");
+    let closed_a1 = desk.turn(&turn_a1);
+    assert_eq!(closed_a1.end, "Incomplete", "{}", closed_a1.words);
+    assert!(closed_a1.says(CUT), "{}", closed_a1.words);
+    assert!(
+        closed_a1.words.contains("promptless first work")
+            && !closed_a1.words.contains("dropped equal-words answer"),
+        "{}",
+        closed_a1.words
+    );
+    assert_eq!(closed_a1.wrote(), BTreeSet::from([note_a1]));
+
+    // Arm 2: cut by a normal start carrying equal words ("go on").
+    let log2 = desk.log("promptless-open-start");
+    let (_, turn_a2) = desk.start(
+        "s-po-start",
+        log2.named(json!({"hook_event_name": "SessionStart", "source": "startup"})),
+    );
+    log2.asks_at(&now_rfc3339_ms(), "go on");
+    log2.says("promptless start-cut work");
+    let note_a2 = desk.note("s-po-start", "Promptless start-cut note");
+    thread::sleep(Duration::from_millis(4));
+    let (shown_b2, turn_b2) = desk.start("s-po-start", log2.named(json!({"prompt": "go on"})));
+    assert_ne!(turn_b2, turn_a2);
+    assert!(told(&shown_b2, &turn_a2).is_some(), "{shown_b2}");
+    let closed_a2 = desk.turn(&turn_a2);
+    assert_eq!(closed_a2.end, "Incomplete", "{}", closed_a2.words);
+    assert!(closed_a2.says(CUT), "{}", closed_a2.words);
+    assert!(
+        closed_a2.words.contains("promptless start-cut work"),
+        "{}",
+        closed_a2.words
+    );
+    assert_eq!(closed_a2.wrote(), BTreeSet::from([note_a2]));
+}
+
+/// Finding 2 (promptless goes-on): a turn with a promptless `--goes-on` continuation (both placed
+/// `SessionStart source=resume` recording `went on log ` and unplaced `--goes-on` like the door's)
+/// cut by a later ask repeating the resumed ask's exact words keeps all of its words and notes.
+#[test]
+fn a_promptless_goes_on_cut_by_an_ask_of_equal_words_keeps_its_words_and_its_notes() {
+    let desk = Desk::new();
+
+    for (kind, with_resume_log) in [("placed-resume", true), ("unplaced-door-shape", false)] {
+        let session = format!("s-pgo-{kind}");
+        let log = desk.log(&format!("pgo-{kind}"));
+        let (_, turn_a) = desk.start(&session, log.named(json!({"prompt": "mend the gate"})));
+        log.asks_at(&now_rfc3339_ms(), "mend the gate");
+        log.says("opening process words");
+        let note_1 = desk.note(&session, &format!("Opening note {kind}"));
+
+        let resume_event = if with_resume_log {
+            log.named(json!({"hook_event_name": "SessionStart", "source": "resume"}))
+        } else {
+            json!({"goes_on": true})
+        };
+        let (_, wrong) = desk.hook("start", &session, resume_event);
+        assert_eq!(wrong, "", "{kind}");
+        let mark_after_resume = fs::read_to_string(desk.mark_path(&session)).unwrap();
+        assert_eq!(
+            mark_after_resume.contains("went on log "),
+            with_resume_log,
+            "{kind}:\n{mark_after_resume}"
+        );
+
+        log.asks_at(&now_rfc3339_ms(), "go on");
+        log.says("resumed process words");
+        let note_2 = desk.note(&session, &format!("Resumed note {kind}"));
+
+        thread::sleep(Duration::from_millis(4));
+        let cut_at = now_rfc3339_ms();
+        thread::sleep(Duration::from_millis(4));
+        log.asks_at(&cut_at, "go on");
+        log.says("cutting equal-words answer");
+        let note_3 = desk.note(&session, &format!("Cutting note {kind}"));
+
+        let (kept_b, _) = desk.hook("end", &session, log.named(json!({})));
+        let turn_b = turn_id_from(&kept_b);
+        assert_ne!(turn_b, turn_a, "{kind}");
+        let done_b = desk.turn(&turn_b);
+        assert_eq!(done_b.end, "Complete", "{kind}: {}", done_b.words);
+        assert!(done_b.words.contains("cutting equal-words answer"));
+        assert_eq!(
+            done_b.wrote(),
+            BTreeSet::from([note_3.clone()]),
+            "{kind}: cutting turn must not steal resumed note_2: {}",
+            done_b.words
+        );
+
+        let (shown_c, _) = desk.start(&session, log.named(json!({"prompt": "finish up"})));
+        assert!(told(&shown_c, &turn_a).is_some(), "{kind}: {shown_c}");
+        let closed_a = desk.turn(&turn_a);
+        assert_eq!(closed_a.end, "Incomplete", "{kind}: {}", closed_a.words);
+        assert!(closed_a.says(CUT), "{kind}: {}", closed_a.words);
+        assert!(
+            closed_a.words.contains("opening process words")
+                && closed_a.words.contains("resumed process words"),
+            "{kind}: {}",
+            closed_a.words
+        );
+        assert!(
+            !closed_a.words.contains("cutting equal-words answer"),
+            "{kind}: {}",
+            closed_a.words
+        );
+        assert_eq!(
+            closed_a.wrote(),
+            BTreeSet::from([note_1, note_2]),
+            "{kind}: {}",
+            closed_a.words
+        );
+    }
+}
+
+/// Finding 3: Rule B holds for went-on turns too — when the first input at the opening's place
+/// contradicts the opening ask, the turn is NOT completed (for both promptless and named goes-on).
+#[test]
+fn a_turn_that_went_on_whose_first_ask_contradicts_its_opening_is_not_completed() {
+    let desk = Desk::new();
+
+    for (kind, goes_on_event, second_ask) in [
+        (
+            "promptless-resume",
+            json!({"hook_event_name": "SessionStart", "source": "resume"}),
+            "sweep the hall",
+        ),
+        (
+            "named-goes-on",
+            json!({"prompt": "go on", "goes_on": true}),
+            "go on",
+        ),
+    ] {
+        let session = format!("s-f3-{kind}");
+        let log = desk.log(&format!("f3-{kind}"));
+        let (_, turn_a) = desk.start(&session, log.named(json!({"prompt": "mend the gate"})));
+        // First ask at `begins` contradicts "mend the gate".
+        log.asks("paint the fence");
+        log.says("wrong opening answer");
+        let (_, wrong) = desk.hook("start", &session, log.named(goes_on_event));
+        assert_eq!(wrong, "", "{kind}");
+        log.asks(second_ask);
+        log.says("second unrelated answer");
+
+        let mark_before = fs::read_to_string(desk.mark_path(&session)).unwrap();
+        let (kept_own, _) = desk.hook("end", &session, log.named(json!({})));
+        let own_turn = turn_id_from(&kept_own);
+        assert_ne!(
+            own_turn, turn_a,
+            "{kind}: contradicting went-on must not complete open turn"
+        );
+        assert_eq!(
+            fs::read_to_string(desk.mark_path(&session)).unwrap(),
+            mark_before,
+            "{kind}: Rule B refusal leaves the open mark untouched"
+        );
+        let still_a = desk.turn(&turn_a);
+        assert_eq!(still_a.end, "Incomplete", "{kind}: {}", still_a.words);
+        assert!(
+            !still_a.words.contains("wrong opening answer")
+                && !still_a.words.contains("second unrelated answer"),
+            "{kind}: {}",
+            still_a.words
+        );
+        assert_eq!(desk.turn(&own_turn).end, "Complete", "{kind}");
+    }
+}
+
+/// Fix-hold-4's case (Design 00:58, 61y): turn A cut by start B, then dropped-start ask X stands
+/// in the log after B's place; A's late end carrying the log cuts B at X (or leaves B's existing
+/// cut untouched when X's end already ran) and names no notes (steals neither B's nor X's notes).
+#[test]
+fn a_late_end_of_a_cut_turn_with_another_ask_after_the_open_turns_place_cuts_and_names_nothing() {
+    let desk = Desk::new();
+
+    for x_end_ran_first in [true, false] {
+        let label = if x_end_ran_first {
+            "x-ran"
+        } else {
+            "x-not-ran"
+        };
+        let session = format!("s-61y-{label}");
+        let log = desk.log(&format!("61y-{label}"));
+
+        let (_, turn_a) = desk.start(&session, log.named(json!({"prompt": "mend the gate"})));
+        log.asks_at(&now_rfc3339_ms(), "mend the gate");
+        log.says("gate half mended");
+        let note_a = desk.note(&session, &format!("Gate A {label}"));
+
+        let (shown_b, turn_b) =
+            desk.start(&session, log.named(json!({"prompt": "paint the fence"})));
+        assert!(told(&shown_b, &turn_a).is_some(), "{label}: {shown_b}");
+        assert_eq!(desk.turn(&turn_a).wrote(), BTreeSet::from([note_a]));
+
+        log.asks_at(&now_rfc3339_ms(), "paint the fence");
+        log.says("fence half painted");
+        let note_b = desk.note(&session, &format!("Fence B {label}"));
+        thread::sleep(Duration::from_millis(4));
+        let x_at = now_rfc3339_ms();
+        thread::sleep(Duration::from_millis(4));
+
+        // Dropped-start ask X stands after B's place.
+        log.asks_at(&x_at, "sweep the hall");
+        log.says("hall swept cleanly");
+        let note_x = desk.note(&session, &format!("Hall X {label}"));
+
+        let turn_x_early = if x_end_ran_first {
+            let (kept_x, _) = desk.hook("end", &session, log.named(json!({})));
+            let tx = turn_id_from(&kept_x);
+            assert_ne!(tx, turn_b, "{label}");
+            assert_eq!(desk.turn(&tx).wrote(), BTreeSet::from([note_x.clone()]));
+            Some((tx, fs::read_to_string(desk.mark_path(&session)).unwrap()))
+        } else {
+            None
+        };
+
+        // A's late end arrives carrying the log.
+        let (out_late, err_late) = desk.hook(
+            "end",
+            &session,
+            log.named(json!({"asked": "mend the gate", "died": "interrupted"})),
+        );
+        assert!(
+            out_late.is_empty() && err_late.contains(HARNESS_DIED),
+            "{label}: {out_late} {err_late}"
+        );
+        let late_turn = turn_id_from(&err_late);
+        assert_ne!(late_turn, turn_a, "{label}");
+        assert_ne!(late_turn, turn_b, "{label}");
+        assert!(
+            desk.turn(&late_turn).wrote().is_empty(),
+            "{label}: A's late end must name no notes: {}",
+            desk.turn(&late_turn).words
+        );
+        assert_eq!(desk.turn(&turn_b).end, "Incomplete", "{label}");
+
+        let mark_after_late = fs::read_to_string(desk.mark_path(&session)).unwrap();
+        assert!(
+            mark_after_late.contains("cut ") && mark_after_late.contains("cut-log "),
+            "{label}: {mark_after_late}"
+        );
+        assert!(
+            !mark_after_late.contains(&ask_digest("mend the gate")),
+            "{label}: B's cut must not name A's ask digest:\n{mark_after_late}"
+        );
+        if let Some((_, mark_after_x)) = &turn_x_early {
+            assert_eq!(
+                &mark_after_late, mark_after_x,
+                "{label}: when X already cut B, A's late end leaves B's mark untouched"
+            );
+        }
+
+        // In arm 2, X's own end runs after A's late end and still keeps X's words and note_x.
+        if !x_end_ran_first {
+            let (kept_x, _) = desk.hook("end", &session, log.named(json!({})));
+            let tx = turn_id_from(&kept_x);
+            assert_ne!(tx, turn_b, "{label}");
+            let done_x = desk.turn(&tx);
+            assert_eq!(done_x.end, "Complete", "{label}: {}", done_x.words);
+            assert!(done_x.words.contains("hall swept cleanly"));
+            assert_eq!(
+                done_x.wrote(),
+                BTreeSet::from([note_x.clone()]),
+                "{label}: X must still keep note_x: {}",
+                done_x.words
+            );
+        }
+
+        // Start C reconciles B as CUT with B's own words and note_b alone.
+        let (shown_c, _) = desk.start(&session, log.named(json!({"prompt": "water the beds"})));
+        assert!(told(&shown_c, &turn_b).is_some(), "{label}: {shown_c}");
+        let closed_b = desk.turn(&turn_b);
+        assert_eq!(closed_b.end, "Incomplete", "{label}: {}", closed_b.words);
+        assert!(closed_b.says(CUT), "{label}: {}", closed_b.words);
+        assert!(
+            closed_b.words.contains("fence half painted")
+                && !closed_b.words.contains("hall swept cleanly")
+                && !closed_b.words.contains(&ask_digest("mend the gate")),
+            "{label}: {}",
+            closed_b.words
+        );
+        assert_eq!(
+            closed_b.wrote(),
+            BTreeSet::from([note_b]),
+            "{label}: {}",
+            closed_b.words
+        );
+        assert!(
+            !closed_b.words.contains(&note_x),
+            "{label}: {}",
+            closed_b.words
+        );
+    }
+}
+
+/// Design 02:51 1d: a PLAIN (non-went-on) turn whose ask Claude Code wrapped with `<command-name>`
+/// (with or without `<command-args>`) completes its open turn; a wrapper NOT on the closed list
+/// refuses and stays a turn of its own.
+#[test]
+fn a_plain_turn_whose_ask_the_harness_wrapped_completes() {
+    let desk = Desk::new();
+
+    for (name, typed, wrapped, answer) in [
+        (
+            "bare-command",
+            "/mend",
+            "<command-name>/mend</command-name>",
+            "the gate is mended",
+        ),
+        (
+            "command-with-args",
+            "/mend the gate",
+            "<command-message>mend</command-message>\n<command-name>/mend</command-name>\n<command-args>the gate</command-args>",
+            "the gate hinge is mended",
+        ),
+    ] {
+        let session = format!("s-wrap-{name}");
+        let log = desk.log(&format!("wrap-{name}"));
+        let (_, turn) = desk.start(&session, log.named(json!({"prompt": typed})));
+        log.asks(wrapped);
+        log.says(answer);
+        let (kept, wrong) = desk.hook("end", &session, log.named(json!({})));
+        assert_eq!(wrong, "", "{name}: {kept}");
+        assert_eq!(turn_id_from(&kept), turn, "{name}: {kept}");
+        assert!(!desk.mark_path(&session).exists(), "{name}");
+        let done = desk.turn(&turn);
+        assert_eq!(done.end, "Complete", "{name}: {}", done.words);
+        assert!(done.words.contains(answer), "{name}: {}", done.words);
+        assert!(
+            !done.words.contains("<command-name>"),
+            "{name}: kept turn should hold typed words, not wrapper tags: {}",
+            done.words
+        );
+    }
+
+    // Closed list: an unknown wrapper is read as its literal words and refuses under Rule B.
+    let log_unk = desk.log("wrap-unknown");
+    let (_, turn_unk) = desk.start("s-wrap-unk", log_unk.named(json!({"prompt": "/mend"})));
+    let mark_before = fs::read_to_string(desk.mark_path("s-wrap-unk")).unwrap();
+    log_unk.asks("<other-wrapper>/mend</other-wrapper>");
+    log_unk.says("refused wrapper reply");
+    let (kept_unk, _) = desk.hook("end", "s-wrap-unk", log_unk.named(json!({})));
+    assert_ne!(turn_id_from(&kept_unk), turn_unk);
+    assert_eq!(
+        fs::read_to_string(desk.mark_path("s-wrap-unk")).unwrap(),
+        mark_before
+    );
+    assert_eq!(desk.turn(&turn_unk).end, "Incomplete");
+}
+
+/// Design 02:51 K2: host-injected user rows (`<task-notification>`, `[Request interrupted by user`)
+/// from the import's closed list are left out of transcript inputs so they neither cut an open
+/// turn nor drop assistant words said before them.
+#[test]
+fn host_injected_user_rows_do_not_cut_a_turn_or_drop_its_words() {
+    let desk = Desk::new();
+
+    for (name, injected) in [
+        (
+            "task-notification",
+            "<task-notification><task-id>t-1</task-id><status>completed</status></task-notification>",
+        ),
+        (
+            "interruption-marker",
+            "[Request interrupted by user for tool use]",
+        ),
+    ] {
+        let session = format!("s-k2-{name}");
+        let log = desk.log(&format!("k2-{name}"));
+        let (_, turn) = desk.start(&session, log.named(json!({"prompt": "mend the gate"})));
+        log.asks("mend the gate");
+        log.says("before injected row");
+        log.asks(injected);
+        log.says("after injected row");
+        let (kept, wrong) = desk.hook("end", &session, log.named(json!({})));
+        assert_eq!(wrong, "", "{name}: {kept}");
+        assert_eq!(turn_id_from(&kept), turn, "{name}: {kept}");
+        assert!(!desk.mark_path(&session).exists(), "{name}");
+        let done = desk.turn(&turn);
+        assert_eq!(done.end, "Complete", "{name}: {}", done.words);
+        assert!(
+            done.words.contains("before injected row") && done.words.contains("after injected row"),
+            "{name}: {}",
+            done.words
+        );
+    }
 }

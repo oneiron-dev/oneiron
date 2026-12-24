@@ -2,8 +2,10 @@
 //! a transcript row or the hook object itself, even when it has no recognized fields.
 use super::closing::{Broken, NO_WORDS, Transcript};
 use super::live_import::SessionLog;
-use super::resumed::{AskDigest, BoundAsk, OpenMark, consume_went_on};
+use super::resumed::OpenMark;
+use super::turn_walk::{self, TranscriptInput, TranscriptScan};
 use super::{ASKED, Handed, Hook, completion_text, flat, one_line, session_of};
+use pack_source_import::history::claude_code;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -24,21 +26,24 @@ enum Part {
     Image(String),
 }
 
-/// One user ask input in a transcript, recorded in order with its starting byte offset so
-/// `OpenMark::tie` can decide by transcript order without depending on mutated `Work` state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct TranscriptInput {
-    pub(super) row: u64,
-    pub(super) asked: Option<String>,
-    pub(super) image_only: bool,
+/// A classified user ask row from a harness transcript: typed words (after undoing any known
+/// harness wrapper in the reader) and/or image references.
+struct ParsedUserAsk {
+    asked: Option<String>,
+    image_only: bool,
+    images: Vec<String>,
 }
 
-fn transcript_input_of(line: &str, row: u64) -> Option<TranscriptInput> {
-    let Value::Object(entry) = serde_json::from_str(line).ok()? else {
-        return None;
-    };
-    if entry.get("isMeta") == Some(&Value::Bool(true))
-        || entry.get("type").and_then(Value::as_str) != Some("user")
+/// THE ONE user-ask row classifier for a harness transcript:
+/// - skips host-written rows (`isMeta`, `isCompactSummary`, `isVisibleInTranscriptOnly`, foreign `origin`)
+/// - skips `tool_result` rows (work, not asks)
+/// - undoes Claude Code's command wrapper (`<command-name>` + optional `<command-args>`) and
+///   leaves host-injected rows (`INJECTED_PREFIXES`) out of the inputs via the import pack's
+///   shared function (`pack_source_import::history::claude_code::user_ask_text`)
+/// - keeps image-only rows as ask boundaries (`asked: None, image_only: true`).
+fn parse_user_ask(entry: &Map<String, Value>) -> Option<ParsedUserAsk> {
+    if entry.get("type").and_then(Value::as_str) != Some("user")
+        || claude_code::host_wrote_user_map(entry)
     {
         return None;
     }
@@ -46,12 +51,13 @@ fn transcript_input_of(line: &str, row: u64) -> Option<TranscriptInput> {
     if tool_result(content) {
         return None;
     }
-    let text = user_text(content);
-    let has_image = !user_images(content).is_empty() || has_user_image(content);
-    (text.is_some() || has_image).then(|| TranscriptInput {
-        row,
+    let text = raw_user_text(content).and_then(|s| claude_code::user_ask_text(&s));
+    let images = user_images(content);
+    let has_image = !images.is_empty() || has_user_image(content);
+    (text.is_some() || has_image).then(|| ParsedUserAsk {
         image_only: text.is_none(),
         asked: text,
+        images,
     })
 }
 
@@ -127,8 +133,8 @@ fn public_text(block: &Value) -> Option<&str> {
     block["text"].as_str().or_else(|| block["content"].as_str())
 }
 
-/// The text of what a user's row holds, when it holds any non-whitespace words.
-fn user_text(content: &Value) -> Option<String> {
+/// The raw text of what a user's row holds, when it holds any non-whitespace words.
+fn raw_user_text(content: &Value) -> Option<String> {
     let texts: Vec<_> = blocks(content).iter().filter_map(public_text).collect();
     let joined = (!texts.is_empty()).then(|| texts.join("\n"));
     content
@@ -306,36 +312,74 @@ fn timestamp_ms(value: &Value) -> Option<u64> {
     (ms < u64::MAX as f64).then_some(ms as u64)
 }
 
-/// The timestamp (epoch milliseconds) of a transcript JSONL row, when present.
-pub(super) fn row_timestamp_ms(row: &[u8]) -> Option<u64> {
-    let row: Value = serde_json::from_slice(row).ok()?;
-    row.get("timestamp")
-        .or_else(|| row.pointer("/message/timestamp"))
+/// The timestamp (epoch milliseconds) of a parsed JSONL transcript row object, when present.
+fn row_timestamp_ms_map(entry: &Map<String, Value>) -> Option<u64> {
+    entry
+        .get("timestamp")
+        .or_else(|| entry.get("message").and_then(|m| m.get("timestamp")))
         .and_then(timestamp_ms)
 }
 
-/// What a row of a transcript asks: a user's words (or empty for an image-only prompt), where they
-/// are no tool's result.
-pub(super) fn asks(row: &[u8]) -> Option<String> {
-    let row: Value = serde_json::from_slice(row).ok()?;
-    let content = &row["message"]["content"];
-    let asks = row["type"] == "user" && row["isMeta"] != true && !tool_result(content);
-    if !asks {
-        return None;
+/// Whether a parsed JSONL row is work within a turn (assistant output or a tool's result).
+fn is_work_entry(entry: &Map<String, Value>) -> bool {
+    if entry.get("isMeta") == Some(&Value::Bool(true)) {
+        return false;
     }
-    user_text(content).or_else(|| has_user_image(content).then(String::new))
+    match entry.get("type").and_then(Value::as_str) {
+        Some("assistant") => true,
+        Some("user") => entry
+            .get("message")
+            .is_some_and(|m| tool_result(&m["content"])),
+        _ => false,
+    }
 }
 
-/// Whether a row of a transcript is work within a turn (assistant output or a tool's result).
-pub(super) fn is_work(row: &[u8]) -> bool {
-    let Ok(row) = serde_json::from_slice::<Value>(row) else {
-        return false;
+/// Scans raw JSONL transcript bytes into a [`TranscriptScan`] in one pass using
+/// [`parse_user_ask`]. Half-written lines are skipped; returns `None` when the input holds
+/// non-whitespace bytes with zero valid JSON object lines.
+pub(super) fn scan_transcript_bytes(bytes: &[u8]) -> Option<TranscriptScan> {
+    let mut scan = TranscriptScan {
+        bytes: bytes.len() as u64,
+        ..TranscriptScan::default()
     };
-    if row["isMeta"] == true {
-        return false;
+    let mut saw_non_empty = false;
+    let mut saw_valid = false;
+    let mut pos = 0u64;
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        let row = pos;
+        let end = pos + line.len() as u64;
+        pos = end;
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        saw_non_empty = true;
+        let Ok(Value::Object(entry)) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        saw_valid = true;
+        let timestamp_ms = row_timestamp_ms_map(&entry);
+        if let Some(parsed) = parse_user_ask(&entry) {
+            scan.inputs.push(TranscriptInput {
+                row,
+                end,
+                asked: parsed.asked,
+                image_only: parsed.image_only,
+                timestamp_ms,
+            });
+        } else if is_work_entry(&entry) {
+            scan.work_rows.push((row, timestamp_ms));
+        }
     }
-    let content = &row["message"]["content"];
-    row["type"] == "assistant" || (row["type"] == "user" && tool_result(content))
+    if saw_non_empty && !saw_valid {
+        return None;
+    }
+    Some(scan)
+}
+
+/// Scans a transcript file on disk into a [`TranscriptScan`] without touching `Work` or `unread`.
+pub(super) fn scan_transcript_file(path: &str) -> Option<TranscriptScan> {
+    let bytes = std::fs::read(path).ok()?;
+    scan_transcript_bytes(&bytes)
 }
 
 impl Work {
@@ -418,34 +462,10 @@ impl Work {
     }
 }
 
-/// Which of a transcript's inputs, each its words and its work, the turn of the mark `open` began
-/// with: with a place (`begins`), order decides directly (the first input at or after `begins`);
-/// with no place, the row matching the turn's first named ask counting back past its continuations.
-/// None where nothing tells it: an earlier turn's words are never taken for this one's.
-fn first_of(
-    open: &OpenMark,
-    inputs: &[(Option<String>, Work)],
-    begins: Option<u64>,
-) -> Option<usize> {
-    if let Some(begins) = begins {
-        return inputs.iter().position(|(_, work)| work.row >= Some(begins));
-    }
-    let mut named = open.asks.iter().chain(&open.went_on);
-    let first = named.find(|ask| **ask != BoundAsk::Promptless)?;
-    // A later start that asked the same words has a row of its own, after the first.
-    let again = named.filter(|ask| *ask == first).count();
-    let asks = |(asked, work): &(Option<String>, Work)| {
-        let asked = asked.as_deref().filter(|_| work.row.is_some());
-        asked.is_some_and(|asked| !first.contradicts_ask(asked))
-    };
-    let rows: Vec<usize> = (0..inputs.len()).filter(|at| asks(&inputs[*at])).collect();
-    rows.get(rows.len().saturating_sub(again + 1)).copied()
-}
-
 impl Handed {
     /// WHAT WAS SAID IN A TURN THAT WENT ON (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn) is all that
     /// stands in the transcript since the turn's FIRST ask, not since the last input: the inputs after the first went on
-    /// with the turn, and begin no exchange of their own. A turn that no start went on with is read as it always was.
+    /// with the turn, and begin no exchange of their own. Asks the one walker (`turn_walk::walk_turn_inputs`).
     pub(super) fn said_since_its_first_ask(&mut self, hook: &Hook, session: Option<&str>) {
         // The part of a turn that was broken off is told by its mark alone.
         if self.broken.is_some() {
@@ -461,10 +481,16 @@ impl Handed {
                     && open.matches_end(self, hook.room.as_deref())
             });
         let Some(open) = open else { return };
+        let first = self
+            .transcript
+            .as_ref()
+            .zip(self.transcript_scan.as_ref())
+            .and_then(|(log, scan)| {
+                turn_walk::walk_turn_inputs(&open, log, scan, None, self.asked.as_deref())
+                    .first_input_index()
+            });
         let mut inputs = std::mem::take(&mut self.before);
         inputs.push((self.asked.take(), std::mem::take(&mut self.work)));
-        let begins = self.transcript.as_ref().and_then(|log| open.begins_in(log));
-        let first = first_of(&open, &inputs, begins);
         let last = inputs.len() - 1;
         let mut turn = inputs.drain(first.unwrap_or(last)..);
         if let Some(input) = turn.next() {
@@ -474,11 +500,6 @@ impl Handed {
             }
         }
         turn.for_each(|(_, later)| self.work.goes_on(later));
-        // Where a harness wrote the first ask in other words than its start was told, those of the opening stand.
-        if let (Some(_), Some(bound)) = (first, &open.asks) {
-            let asked = self.asked.take();
-            self.asked = asked.filter(|asked| !bound.contradicts_ask(asked));
-        }
     }
 
     pub(super) fn event(o: Map<String, Value>) -> Self {
@@ -524,7 +545,10 @@ impl Handed {
         // part is its own, and a differing end uses it to record the cut.
         end.transcript = field("transcript_path").and_then(Transcript::now);
         if died && let Some(path) = field("transcript_path") {
-            end.scan_transcript_inputs(path);
+            end.transcript_scan = scan_transcript_file(path);
+            if let (Some(t), Some(scan)) = (end.transcript.as_mut(), end.transcript_scan.as_ref()) {
+                t.set_bytes(scan.bytes);
+            }
         }
         if let Some(path) = field("transcript_path").filter(|_| !died) {
             end.transcript(path, said.is_some() || silent);
@@ -573,34 +597,32 @@ impl Handed {
             }
         };
         self.lines(&log);
-    }
-
-    /// Scans user ask row positions from a `died` end's transcript without touching `asked`,
-    /// `work`, or `unread` (a broken turn may leave a half-written trailing line).
-    fn scan_transcript_inputs(&mut self, path: &str) {
-        let Ok(log) = std::fs::read_to_string(path) else {
-            return;
-        };
-        let mut next = 0u64;
-        for line in log.split_inclusive('\n') {
-            let row = next;
-            next += line.len() as u64;
-            if let Some(inp) = transcript_input_of(line, row) {
-                self.transcript_inputs.push(inp);
-            }
+        if let (Some(t), Some(scan)) = (self.transcript.as_mut(), self.transcript_scan.as_ref()) {
+            t.set_bytes(scan.bytes);
         }
     }
 
     pub(super) fn lines(&mut self, log: &str) {
-        self.lines_allowing(log, &[]);
+        self.read_lines(log, false);
     }
 
-    pub(super) fn lines_allowing(&mut self, log: &str, went_on: &[BoundAsk]) {
-        let mut remaining = went_on;
-        let mut next = 0;
+    /// Reads assistant work and tool results from a transcript stretch already bounded by the one
+    /// walker (`turn_walk::walk_turn_inputs`): any user ask rows inside are this turn's own
+    /// continuations, so no ask-ownership decision happens here.
+    pub(super) fn lines_of_stretch(&mut self, log: &str) {
+        self.read_lines(log, true);
+    }
+
+    fn read_lines(&mut self, log: &str, bounded_stretch: bool) {
+        let mut scan = TranscriptScan {
+            bytes: log.len() as u64,
+            ..TranscriptScan::default()
+        };
+        let mut next = 0u64;
         for line in log.split_inclusive('\n') {
             let row = next;
-            next += line.len() as u64;
+            let end = next + line.len() as u64;
+            next = end;
             if line.trim().is_empty() {
                 continue;
             }
@@ -619,13 +641,29 @@ impl Handed {
                 continue;
             };
             let content = &message["content"];
+            let timestamp_ms = row_timestamp_ms_map(&entry);
             match entry.get("type").and_then(Value::as_str) {
                 Some("user") => {
-                    if !self.user(content, row, &mut remaining) {
+                    if tool_result(content) {
+                        scan.work_rows.push((row, timestamp_ms));
+                        for block in blocks(content) {
+                            self.work.block(block);
+                        }
+                        continue;
+                    }
+                    let Some(parsed) = parse_user_ask(&entry) else {
+                        continue;
+                    };
+                    if bounded_stretch {
+                        continue;
+                    }
+                    if self.broken.is_some() {
                         break;
                     }
+                    self.record_user_ask(parsed, row, end, timestamp_ms, &mut scan);
                 }
                 Some("assistant") => {
+                    scan.work_rows.push((row, timestamp_ms));
                     if let Some(s) = content.as_str() {
                         self.work.text(s);
                     }
@@ -636,56 +674,37 @@ impl Handed {
                 _ => {}
             }
         }
+        if !bounded_stretch && self.transcript.is_some() {
+            self.transcript_scan = Some(scan);
+        }
     }
 
-    // A user-role result is part of the lead's work, not a change of speaker.
-    // Returns false when a broken-off turn meets a user ask row that is not one of its own
-    // `--goes-on` continuations, so nothing after it is read.
-    fn user(&mut self, content: &Value, row: u64, went_on: &mut &[BoundAsk]) -> bool {
-        let items = blocks(content);
-        if tool_result(content) {
-            for block in items {
-                self.work.block(block);
-            }
-            return true;
-        }
-        let text = user_text(content);
-        let images = user_images(content);
-        let has_image = !images.is_empty() || has_user_image(content);
-        if text.is_none() && !has_image {
-            return true;
-        }
-        // A broken-off turn's stretch starts after its own opening ask; a continuation row whose
-        // digest is in `went_on` belongs to this turn, and any other user ask row belongs to a
-        // later turn so stop reading before its answer.
-        if let Some(broken) = &self.broken {
-            let cut_by = match broken {
-                Broken::Cut(by) => by.as_ref(),
-                Broken::Died(_) => None,
-            };
-            let digest = AskDigest::of(text.as_deref().unwrap_or_default());
-            return consume_went_on(went_on, &digest, cut_by);
-        }
-        let image_only = text.is_none() && has_image;
-        if self.transcript.is_some() {
-            self.transcript_inputs.push(TranscriptInput {
-                row,
-                asked: text.clone(),
-                image_only,
-            });
-        }
+    fn record_user_ask(
+        &mut self,
+        parsed: ParsedUserAsk,
+        row: u64,
+        end: u64,
+        timestamp_ms: Option<u64>,
+        scan: &mut TranscriptScan,
+    ) {
+        scan.inputs.push(TranscriptInput {
+            row,
+            end,
+            asked: parsed.asked.clone(),
+            image_only: parsed.image_only,
+            timestamp_ms,
+        });
         let work = Work {
-            images,
+            images: parsed.images,
             row: Some(row),
             ..Work::default()
         };
         let work = std::mem::replace(&mut self.work, work);
-        let asked = std::mem::replace(&mut self.asked, text);
-        self.asked_image = image_only;
+        let asked = std::mem::replace(&mut self.asked, parsed.asked);
+        self.asked_image = parsed.image_only;
         if work.row.is_some() {
             self.before.push((asked, work));
         }
-        true
     }
 }
 

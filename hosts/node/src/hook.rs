@@ -257,6 +257,7 @@ mod resumed;
 mod standing;
 pub mod start_blocks;
 pub mod stream;
+mod turn_walk;
 pub use closing::{CUT, DIED, HARNESS_DIED, NO_WORDS, closes};
 pub use late_end::{END_NOT_KEPT, NOT_KEPT_IN_TIME};
 pub use live_import::{LOG_KEPT, LOG_NEXT, SESSION_LOGS, TRANSCRIPT};
@@ -7036,10 +7037,10 @@ struct Handed {
     broken: Option<Broken>,
     /// The transcript the end names, until it is known which part of it is the open turn's.
     transcript: Option<Transcript>,
-    /// User ask rows parsed from `transcript` in chronological order (byte offset, words,
-    /// image-only flag), kept immutable across `said_since_its_first_ask` so `OpenMark::tie`
-    /// always sees the exact transcript order.
-    transcript_inputs: Vec<exchange::TranscriptInput>,
+    /// Single-pass scan of `transcript` (user ask rows with byte offsets/timestamps and work
+    /// timestamps), kept immutable across `said_since_its_first_ask` so the one walker always
+    /// sees the exact transcript order.
+    transcript_scan: Option<turn_walk::TranscriptScan>,
     /// The log of the whole session, whatever of its last exchange stands above.
     log: live_import::SessionLog,
     /// Fail-closed reason when the hook received a cut/damaged carried envelope, truncated JSON,

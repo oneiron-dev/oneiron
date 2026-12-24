@@ -1,8 +1,9 @@
 //! Resumed-session opening binding, interrupted-opening reconciliation, and whole-ask end matching
 //! (row m3-resume-keeps-the-right-opening).
 
-use super::closing::{self, Broken, Closing, CutMoment, CutStretch, Stretch, Transcript};
+use super::closing::{self, Broken, Closing, CutMoment, Stretch, Transcript};
 use super::live_import::SessionLog;
+use super::turn_walk::{self, PlacedWalk, TurnWalk};
 use super::{
     DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, HARNESS, HOOK_SESSION, Handed, Hook,
     KEPT_BY, MACHINE, NOT_KEPT_WHOLE, OPEN_TURNS, OPENED, POST_AGAIN, Part, READ_TURN, ROOM_LINE,
@@ -41,6 +42,10 @@ const CUT_LOG_LINE: &str = "cut-log ";
 const BOOKED_LINE: &str = "booked ";
 /// Mark file line of a start that went on with the open turn in a new process: the digest of what it was asked.
 const WENT_ON: &str = "went on ";
+/// Mark file line recording where the transcript stood when the preceding `went on ` start ran.
+/// Shares the `went on ` prefix so older programs classify it as metadata (`is_mark_meta`) and
+/// ignore it cleanly while keeping the preceding `went on <digest>` line.
+const WENT_ON_LOG: &str = "went on log ";
 
 /// The fields of an interruption record beside its own: the transcript stretch until the cut, the
 /// cutting ask's digest alone, notes already booked by later turns, and whether an empty promptless
@@ -122,44 +127,14 @@ impl BoundAsk {
             Self::Named(digest) => digest.as_str().to_string(),
         }
     }
-
-    pub(super) fn contradicts_ask(&self, asked: &str) -> bool {
-        let Self::Named(bound) = self else {
-            return false;
-        };
-        AskDigest::of(asked) != *bound
-    }
-
-    /// Whether a transcript user ask row is taken in by this bound continuation ask.
-    pub(super) fn accepts_input(&self, inp: &exchange::TranscriptInput) -> bool {
-        match self {
-            Self::Promptless => true,
-            Self::Named(bound) => match inp.asked.as_deref().map(flat).filter(|a| !a.is_empty()) {
-                Some(asked) => AskDigest::of(&asked) == *bound,
-                None => false,
-            },
-        }
-    }
 }
 
-/// Consumes one matching continuation ask from `remaining` (preserving chronological order) when a
-/// user row belongs to this turn's own `--goes-on` continuations rather than a later ask.
-/// A `BoundAsk::Named` entry matches only its exact digest; a `BoundAsk::Promptless` entry (from
-/// `SessionStart source=resume` or `mcp --goes-on`) matches any ask other than the known cutting
-/// ask `next`.
-pub(super) fn consume_went_on(
-    remaining: &mut &[BoundAsk],
-    digest: &AskDigest,
-    next: Option<&AskDigest>,
-) -> bool {
-    let Some(pos) = remaining.iter().position(|ask| match ask {
-        BoundAsk::Named(named) => named == digest,
-        BoundAsk::Promptless => next != Some(digest),
-    }) else {
-        return false;
-    };
-    *remaining = &remaining[pos + 1..];
-    true
+/// One continuation start (`--goes-on`) recorded on an open mark: its bound ask digest and, when
+/// that start named a transcript, the transcript place where it went on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct WentOn {
+    pub(super) ask: BoundAsk,
+    pub(super) log: Option<Transcript>,
 }
 
 /// Content-free record of a cut recorded on an open mark when an end of another ask found it
@@ -197,8 +172,9 @@ pub(super) struct OpenMark {
     pub(super) log: Option<Transcript>,
     pub(super) cut: Option<RecordedCut>,
     pub(super) booked: BTreeSet<String>,
-    /// What each start was asked that went on with the turn in a new process, the first of them first.
-    pub(super) went_on: Vec<BoundAsk>,
+    /// Each start that went on with the turn in a new process (ask digest and optional log place),
+    /// the first of them first.
+    pub(super) went_on: Vec<WentOn>,
 }
 
 impl OpenMark {
@@ -214,7 +190,7 @@ impl OpenMark {
         let mut cut_at: Option<(u64, AskDigest)> = None;
         let mut cut_said: Option<Stretch> = None;
         let mut booked = BTreeSet::new();
-        let mut went_on = Vec::new();
+        let mut went_on: Vec<WentOn> = Vec::new();
         for line in lines {
             if let Some(v) = line.strip_prefix(PLACE_LINE).filter(|v| !v.is_empty()) {
                 place = Some(v.to_string());
@@ -241,8 +217,14 @@ impl OpenMark {
                 }
             } else if let Some(v) = line.strip_prefix(BOOKED_LINE).filter(|v| !v.is_empty()) {
                 booked.insert(v.to_string());
+            } else if let Some(v) = line.strip_prefix(WENT_ON_LOG) {
+                if let Some(last) = went_on.last_mut().filter(|w| w.log.is_none()) {
+                    last.log = Transcript::marked(v);
+                }
             } else if let Some(v) = line.strip_prefix(WENT_ON) {
-                went_on.extend(BoundAsk::parse(v));
+                if let Some(ask) = BoundAsk::parse(v) {
+                    went_on.push(WentOn { ask, log: None });
+                }
             }
         }
         let cut = cut_at.map(|(at, by)| RecordedCut {
@@ -300,12 +282,9 @@ impl OpenMark {
     /// - A recorded cut wins over everything (`OwnTurnOnly`).
     /// - Killed-start closing closes the killed mark (`CompletesOpen`).
     /// - Different room is never tied (`OwnTurnOnly`).
-    /// - A (with a place: same transcript, not shorter than at start, readable user inputs):
-    ///   order decides every tie; no digest ties anything.
-    /// - B (words only refuse): where the place says this turn and words contradict, fall back to
-    ///   C (`OwnTurnOnly`).
-    /// - C (with no place): only the plain case ties; anything else is `OwnTurnOnly` and changes
-    ///   nothing on the open mark.
+    /// - Whenever the log was read (regardless of `unread`, `SessionEnd`, or failure events), asks
+    ///   the one walker (`turn_walk::walk_turn_inputs`).
+    /// - Without a readable log, uses Rule C (`turn_walk::words_allow_plain`).
     pub(super) fn tie(&self, handed: &Handed, room: Option<&str>) -> EndTie {
         if self.cut.is_some() {
             return EndTie::OwnTurnOnly;
@@ -318,101 +297,16 @@ impl OpenMark {
         {
             return EndTie::OwnTurnOnly;
         }
-        if handed.unread.is_none()
-            && !handed.transcript_inputs.is_empty()
-            && let Some(begins) = handed
-                .transcript
-                .as_ref()
-                .and_then(|log| self.begins_in(log))
+        if let (Some(log), Some(scan)) =
+            (handed.transcript.as_ref(), handed.transcript_scan.as_ref())
         {
-            return self.tie_by_place(handed, begins);
+            return turn_walk::walk_turn_inputs(self, log, scan, None, handed.asked.as_deref())
+                .end_tie(self, handed);
         }
-        if self.words_allow_plain(handed) {
+        if turn_walk::words_allow_plain(self, handed) {
             EndTie::CompletesOpen
         } else {
             EndTie::OwnTurnOnly
-        }
-    }
-
-    fn tie_by_place(&self, handed: &Handed, begins: u64) -> EndTie {
-        let inputs = &handed.transcript_inputs;
-        let Some(first) = inputs.iter().position(|inp| inp.row >= begins) else {
-            // The end's ask stands before the turn's place: late end of an earlier turn.
-            return EndTie::OwnTurnOnly;
-        };
-        let last = inputs.len() - 1;
-        if last == first {
-            // First input at or after the turn's place: place says this turn; words only refuse.
-            return if self.opening_words_contradict(&inputs[first], handed) {
-                EndTie::OwnTurnOnly
-            } else {
-                EndTie::CompletesOpen
-            };
-        }
-        let mut remaining = self.went_on.as_slice();
-        let mut last_matched: Option<&BoundAsk> = None;
-        for inp in &inputs[first + 1..=last] {
-            let Some(pos) = remaining.iter().position(|ask| ask.accepts_input(inp)) else {
-                // A later input the turn did not take in: its start was dropped.
-                return EndTie::CutsOpen;
-            };
-            last_matched = Some(&remaining[pos]);
-            remaining = &remaining[pos + 1..];
-        }
-        if handed.broken.is_some()
-            && let Some(asked) = handed.asked.as_deref().map(flat).filter(|a| !a.is_empty())
-        {
-            let allowed = self
-                .asks
-                .as_ref()
-                .is_none_or(|b| !b.contradicts_ask(&asked))
-                || self.went_on.iter().any(|b| !b.contradicts_ask(&asked))
-                || last_matched.is_some_and(|b| !b.contradicts_ask(&asked));
-            if !allowed {
-                return EndTie::OwnTurnOnly;
-            }
-        }
-        EndTie::CompletesOpen
-    }
-
-    fn opening_words_contradict(
-        &self,
-        opening_input: &exchange::TranscriptInput,
-        handed: &Handed,
-    ) -> bool {
-        let Some(BoundAsk::Named(bound)) = &self.asks else {
-            return false;
-        };
-        if handed.broken.is_some()
-            && let Some(asked) = handed.asked.as_deref().map(flat).filter(|a| !a.is_empty())
-        {
-            let allowed = AskDigest::of(&asked) == *bound
-                || self.went_on.iter().any(|b| !b.contradicts_ask(&asked));
-            if !allowed {
-                return true;
-            }
-        }
-        match opening_input
-            .asked
-            .as_deref()
-            .map(flat)
-            .filter(|a| !a.is_empty())
-        {
-            Some(asked) => AskDigest::of(&asked) != *bound,
-            None => opening_input.image_only,
-        }
-    }
-
-    fn words_allow_plain(&self, handed: &Handed) -> bool {
-        let Some(bound) = &self.asks else {
-            return true;
-        };
-        let asked = handed.asked.as_deref().map(flat).filter(|a| !a.is_empty());
-        let mut asks = std::iter::once(bound).chain(&self.went_on);
-        match asked {
-            None if handed.asked_image => asks.any(|bound| matches!(bound, BoundAsk::Promptless)),
-            None => true,
-            Some(asked) => asks.any(|bound| !bound.contradicts_ask(&asked)),
         }
     }
 
@@ -532,6 +426,7 @@ pub(super) struct EndMatcher<'a> {
     bound_turn: Option<String>,
     bound_asks: Option<AskDigest>,
     booked: BTreeSet<String>,
+    may_book_without_turn: bool,
     interrupted_turns: BTreeSet<String>,
     scan_saw_own: Cell<bool>,
 }
@@ -570,6 +465,8 @@ impl<'a> EndMatcher<'a> {
         // transcript place, or contradicting words), never fall through to complete any open turn
         // in the room by words.
         let mark_rejects = tie.is_some_and(|t| t != EndTie::CompletesOpen);
+        let may_book_without_turn =
+            turn_walk::may_book_without_turn(mark.as_ref(), handed, Some(room));
         if let Some(turn) = mark
             .as_ref()
             .filter(|m| m.cut.is_some())
@@ -587,6 +484,7 @@ impl<'a> EndMatcher<'a> {
             bound_turn,
             bound_asks,
             booked,
+            may_book_without_turn,
             interrupted_turns,
             scan_saw_own: Cell::new(false),
         }
@@ -594,6 +492,10 @@ impl<'a> EndMatcher<'a> {
 
     pub(super) fn booked(&self) -> &BTreeSet<String> {
         &self.booked
+    }
+
+    pub(super) fn may_book_without_turn(&self) -> bool {
+        self.may_book_without_turn
     }
 
     /// Page-scan stopping predicate for `Hook::room_turns` (called newest-first).
@@ -716,7 +618,7 @@ pub(super) fn run_start(
     transcript: Option<&Transcript>,
     goes_on: bool,
 ) -> ExitCode {
-    let went_on = goes_on && go_on(hook, words, session);
+    let went_on = goes_on && go_on(hook, words, session, transcript);
     if exchange::sensitive(words) {
         if !went_on && let (Some(folder), Some(s)) = (&hook.folder, session) {
             let next = AskDigest::of(words);
@@ -759,7 +661,7 @@ pub(super) fn run_start(
 /// A SESSION GOES ON IN A NEW PROCESS (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn): the turn that
 /// `session` holds open is bound to the process of this start ([`bind_anew`]). Whether there was such a turn: one the
 /// vault says has ended is none.
-fn go_on(hook: &Hook, words: &str, session: Option<&str>) -> bool {
+fn go_on(hook: &Hook, words: &str, session: Option<&str>, transcript: Option<&Transcript>) -> bool {
     let Some((folder, session)) = hook.folder.as_deref().zip(session) else {
         return false;
     };
@@ -777,7 +679,7 @@ fn go_on(hook: &Hook, words: &str, session: Option<&str>) -> bool {
     } else {
         words
     };
-    bind_anew(folder, session, &text, asked);
+    bind_anew(folder, session, &text, asked, transcript);
     true
 }
 
@@ -832,7 +734,7 @@ pub fn go_on_at_door(
     if !stands_open(&open, read) {
         return not("its turn has ended, or is not this person's");
     }
-    bind_anew(folder, &session, &text, "");
+    bind_anew(folder, &session, &text, "", None);
     keep_mark(folder, &session, &mine);
     Ok(())
 }
@@ -858,13 +760,22 @@ fn ran_here(text: &str, mine: &[String]) -> bool {
 /// The mark `text` of `session` is bound to this process, as [`adopt_door_mark`] binds a door's: it names this process
 /// and those above it, so the new harness's door finds the turn there and nobody takes the session for gone; it keeps
 /// what it held (the room, the FIRST ask, where the transcript began), and what this process was `asked` beside it.
-fn bind_anew(folder: &Path, session: &str, text: &str, asked: &str) {
-    let asked = format!("{WENT_ON}{}", BoundAsk::of(asked).digest_str());
+fn bind_anew(
+    folder: &Path,
+    session: &str,
+    text: &str,
+    asked: &str,
+    transcript: Option<&Transcript>,
+) {
+    let mut added = vec![format!("{WENT_ON}{}", BoundAsk::of(asked).digest_str())];
+    if let Some(log) = transcript {
+        added.push(format!("{WENT_ON_LOG}{}", log.line()));
+    }
     let kept = text
         .lines()
         .map(str::trim)
         .filter(|line| is_mark_meta(line));
-    let bound: Vec<String> = kept.map(str::to_owned).chain([asked]).collect();
+    let bound: Vec<String> = kept.map(str::to_owned).chain(added).collect();
     write_open_mark(folder, session, &bound);
 }
 
@@ -968,7 +879,9 @@ pub(super) fn run_end(hook: &Hook, handed: &Handed, session: Option<&str>) -> Ex
         (Some(folder), Some(session)) => {
             if kept && should_close_mark(folder, session, handed, hook.room.as_deref()) {
                 mark_closed(folder, session);
-            } else if cut_open {
+            } else if !booked.is_empty()
+                && (cut_open || OpenMark::read(folder, session).is_some_and(|m| m.cut.is_some()))
+            {
                 record_booked_on_mark(folder, session, &booked);
             }
         }
@@ -992,22 +905,22 @@ fn record_cut_lines(
     session: &str,
     at: u64,
     cut_by: &AskDigest,
-    cut_stretch: Option<&CutStretch>,
+    said: Option<&Stretch>,
 ) {
     mark_line(
         folder,
         session,
         &format!("{CUT_LINE}{at} {}", cut_by.as_str()),
     );
-    if let Some(said) = cut_stretch.map(|c| &c.stretch) {
+    if let Some(said) = said {
         mark_line(folder, session, &format!("{CUT_LOG_LINE}{}", said.line()));
     }
 }
 
-/// Records the cut on `session`'s standing open mark ONLY when `OpenMark::tie` judges this end to
-/// be `EndTie::CutsOpen` (Rule A: same transcript, not shorter than at start, and the end's ask is
-/// a later input the open turn did not take in). Under Rule C (no place, shorter/other transcript,
-/// or Rule B refusal) and Rule A3 (late end before the place), changes nothing on the open mark.
+/// Records the cut on `session`'s standing open mark ONLY when the one walker
+/// (`turn_walk::walk_turn_inputs`) judges that a later non-own input stands in the log after the
+/// open turn's place. Uses the cutting ask row's digest, timestamp, and stretch directly from that
+/// one walk. Under Rule C, Rule B refusal, or a late end before the place, changes nothing.
 fn record_cut_before_end(
     folder: &Path,
     session: &str,
@@ -1023,24 +936,36 @@ fn record_cut_before_end(
     let Some(mark) = OpenMark::read(folder, session) else {
         return false;
     };
-    if mark.tie(handed, room) != EndTie::CutsOpen {
+    if mark.cut.is_some() {
         return false;
     }
-    let asked = handed.asked.as_deref().map(flat).filter(|a| !a.is_empty());
-    let cut_by = AskDigest::of(asked.as_deref().unwrap_or_default());
-    let cut_stretch = handed
-        .transcript
-        .as_ref()
-        .and_then(|log| log.stretch_and_cut_at(&mark, Some(&cut_by)));
+    if let (Some(mark_room), Some(end_room)) = (mark.room.as_deref(), room)
+        && mark_room != end_room
+    {
+        return false;
+    }
+    let (Some(log), Some(scan)) = (handed.transcript.as_ref(), handed.transcript_scan.as_ref())
+    else {
+        return false;
+    };
+    let TurnWalk::ByPlace(PlacedWalk::AtPlace {
+        contradicted_at,
+        cut: Some(cut),
+        stretch,
+        ..
+    }) = turn_walk::walk_turn_inputs(&mark, log, scan, None, handed.asked.as_deref())
+    else {
+        return false;
+    };
     // The cut of the open turn is where the later ask BEGAN (from its transcript row's timestamp,
     // or the last timestamped row of the open turn before it), never where it ended; without a
     // timestamp, record 0 (fail-closed) so no note written after it can ever be booked onto the cut
     // turn.
-    let at = match cut_stretch.as_ref().map(|c| c.cut_at) {
-        Some(CutMoment::At(ms)) => ms,
-        _ => 0,
+    let at = match contradicted_at.unwrap_or(cut.at) {
+        CutMoment::At(ms) => ms,
+        CutMoment::NotInLog => 0,
     };
-    record_cut_lines(folder, session, at, &cut_by, cut_stretch.as_ref());
+    record_cut_lines(folder, session, at, &cut.by, Some(&stretch));
     true
 }
 
@@ -1323,10 +1248,18 @@ pub(super) fn handed_from_event(event: serde_json::Map<String, Value>) -> Handed
             .find_map(|k| event.get(*k).and_then(Value::as_str))
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned);
+        let transcript_path = event.get("transcript_path").and_then(Value::as_str);
+        let mut transcript = transcript_path.and_then(Transcript::now);
+        let transcript_scan = transcript_path.and_then(exchange::scan_transcript_file);
+        if let (Some(t), Some(scan)) = (transcript.as_mut(), transcript_scan.as_ref()) {
+            t.set_bytes(scan.bytes);
+        }
         return Handed {
             asked,
             session: session_of(&event),
             unread: explicit.or(Some(reason)),
+            transcript,
+            transcript_scan,
             log,
             ..Handed::default()
         };
@@ -1644,7 +1577,7 @@ fn persist_cut(
     said: Option<&Stretch>,
     cut_by: Option<&AskDigest>,
     booked: &BTreeSet<String>,
-    went_on: &[BoundAsk],
+    went_on: &[WentOn],
     close_empty: bool,
 ) -> Result<(), String> {
     let dir = folder.join(INTERRUPTED_TURNS);
@@ -1660,7 +1593,7 @@ fn persist_cut(
         kept[BOOKED] = json!(booked);
     }
     if !went_on.is_empty() {
-        let digests: Vec<String> = went_on.iter().map(BoundAsk::digest_str).collect();
+        let digests: Vec<String> = went_on.iter().map(|w| w.ask.digest_str()).collect();
         kept[WENT_ON_FIELD] = json!(digests);
     }
     if close_empty {
@@ -1823,18 +1756,11 @@ fn retry_interrupted(hook: &Hook, folder: &Path) -> Vec<ReconciledNotice> {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        let went_on: Vec<BoundAsk> = kept[WENT_ON_FIELD]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter_map(BoundAsk::parse)
-            .collect();
         let close_empty = kept[CLOSE_EMPTY].as_bool().unwrap_or(false);
         match reconcile_record(
             hook,
             &record,
-            &Handed::cut_went_on(said.as_ref(), cut_by, &went_on),
+            &Handed::cut(said.as_ref(), cut_by),
             record.until(),
             &booked,
             close_empty,
@@ -1898,7 +1824,7 @@ fn reconcile_prior_opening(
         .then(|| log.and_then(|log| log.stretch_and_cut_at(&old_mark, Some(&cut_by))))
         .flatten();
     let said = recorded_said.or_else(|| cut_stretch.as_ref().map(|c| c.stretch.clone()));
-    let cut = Handed::cut_went_on(said.as_ref(), Some(cut_by.clone()), &old_mark.went_on);
+    let cut = Handed::cut(said.as_ref(), Some(cut_by.clone()));
     let old_asks = match old_mark.asks {
         Some(BoundAsk::Named(asks)) => asks,
         _ => AskDigest::of(""),
@@ -2372,18 +2298,22 @@ mod tests {
                     break;
                 }
                 let row = (i as u64).min(begins - 1);
-                inputs.push(exchange::TranscriptInput {
+                inputs.push(turn_walk::TranscriptInput {
                     row,
+                    end: row + 1,
                     asked: Some(end_ask.into()),
                     image_only: false,
+                    timestamp_ms: None,
                 });
             }
             for i in 0..after_count {
                 let row = begins + (i as u64) * 20;
-                inputs.push(exchange::TranscriptInput {
+                inputs.push(turn_walk::TranscriptInput {
                     row,
+                    end: row + 10,
                     asked: Some(end_ask.into()),
                     image_only: false,
+                    timestamp_ms: None,
                 });
             }
             let max_end_bytes = inputs.last().map_or(begins, |inp| inp.row + 10).max(begins);
@@ -2407,14 +2337,23 @@ mod tests {
                     said: None,
                 }),
                 booked: BTreeSet::new(),
-                went_on: (0..went_on_count).map(|_| BoundAsk::of(open_ask)).collect(),
+                went_on: (0..went_on_count)
+                    .map(|_| WentOn {
+                        ask: BoundAsk::of(open_ask),
+                        log: None,
+                    })
+                    .collect(),
             };
             let handed = Handed {
                 asked: Some(end_ask.into()),
                 session: Some("s".into()),
                 transcript: has_log
                     .then(|| Transcript::marked(&format!("{end_bytes} {end_path}")).unwrap()),
-                transcript_inputs: inputs.clone(),
+                transcript_scan: has_log.then(|| turn_walk::TranscriptScan {
+                    bytes: end_bytes,
+                    inputs: inputs.clone(),
+                    work_rows: Vec::new(),
+                }),
                 ..Handed::default()
             };
 

@@ -50,6 +50,7 @@ pack-model-training = { path = "../../packs/pack-model-training" }
 pack-model-wire = { path = "../../packs/pack-model-wire" }
 pack-sandbox-runner = { path = "../../packs/pack-sandbox-runner" }
 pack-skills = { path = "../../packs/pack-skills" }
+pack-source-import = { path = "../../packs/pack-source-import" }
 postcard = { workspace = true }
 ring = "0.17"
 rmpv = { workspace = true }

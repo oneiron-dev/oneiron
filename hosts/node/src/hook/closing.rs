@@ -7,7 +7,8 @@
 //! The last two are not Complete, and no loss: the message that closes the turn keeps what the session wrote in it and
 //! what was said until then, and the next start shows that ([`Closing`]). [`UNREAD`] stays beside them and means what it
 //! meant: nobody could read how the turn ended.
-use super::resumed::{AskDigest, BoundAsk, OpenMark, consume_went_on};
+use super::resumed::{AskDigest, OpenMark};
+use super::turn_walk::{self, TranscriptScan};
 use super::{
     ASKED, DONE, Handed, READ_TURN, SEAT_END, TRANSCRIPT, UNREAD, WROTE, exchange, flat_chars,
     one_line, shown_whole, turn_args, unkept, view,
@@ -135,6 +136,17 @@ impl Transcript {
         self.bytes
     }
 
+    /// Updates the recorded byte length to match the exact bytes read from disk.
+    pub(super) fn set_bytes(&mut self, bytes: u64) {
+        self.bytes = bytes;
+    }
+
+    /// Scans the transcript bytes up to `self.bytes` into a [`TranscriptScan`].
+    pub(super) fn scan(&self) -> Option<TranscriptScan> {
+        let whole = Stretch::new(&self.path, 0, self.bytes).read()?;
+        exchange::scan_transcript_bytes(&whole)
+    }
+
     /// The one such a line is of.
     pub(super) fn marked(line: &str) -> Option<Self> {
         let (bytes, path) = line.split_once(' ')?;
@@ -145,131 +157,16 @@ impl Transcript {
         })
     }
 
-    /// The part of it that is the turn `open` marks: from where it ended when that turn was opened
-    /// (past its own opening ask row, when present), else after the last row that asks that turn's
-    /// words; past its own `--goes-on` continuation rows (`open.went_on`); until the first user row
-    /// of any later ask (or `next`), or now when none stands in it yet. None where nothing tells
-    /// its beginning: an earlier turn's words are never taken for this one's. Accepts only `next`'s
-    /// digest, never raw prompt words.
-    pub(super) fn stretch(&self, open: &OpenMark, next: Option<&AskDigest>) -> Option<Stretch> {
-        self.stretch_and_cut_at(open, next).map(|cut| cut.stretch)
-    }
-
-    /// Like [`Self::stretch`], also yielding [`CutMoment`]: [`CutMoment::At`] when a boundary user
-    /// ask row was found (strictly before that row's timestamp, else the last timestamped row of
-    /// the open turn before it, else `0` to fail closed), or [`CutMoment::NotInLog`] when no
-    /// boundary row stood in the transcript.
+    /// Like [`Self::stretch`], also yielding [`CutMoment`]: delegates directly to the one walker
+    /// (`turn_walk::walk_turn_inputs`).
     pub(super) fn stretch_and_cut_at(
         &self,
         open: &OpenMark,
         next: Option<&AskDigest>,
     ) -> Option<CutStretch> {
-        let own = match &open.asks {
-            Some(BoundAsk::Named(own)) => Some(own),
-            _ => None,
-        };
-        let was = open.log.as_ref();
-        let opened = was
-            .filter(|was| was.path == self.path && was.bytes <= self.bytes)
-            .map(|was| was.bytes);
-        // Without an opening byte offset, repeating the same ask words cannot be told apart.
-        if opened.is_none() && own.is_some() && own == next {
-            return None;
-        }
-        let rest = Stretch {
-            path: self.path.clone(),
-            from: opened.unwrap_or(0),
-            until: self.bytes,
-        };
-        let log = rest.read()?;
-        let limit = rest.from + log.len() as u64;
-        let (mut from, mut saw_own_ask, mut saw_work, mut last_own_ts) = match opened {
-            Some(at) => (at, false, false, None),
-            None => {
-                let (found, found_ts) = find_own_ask_end(&log, limit, own?, &open.went_on)?;
-                (found, true, true, found_ts)
-            }
-        };
-        let mut pos = from;
-        let offset = (from - rest.from) as usize;
-        let mut until = limit;
-        let mut cut_at = CutMoment::NotInLog;
-        let mut remaining_went_on = open.went_on.as_slice();
-        for row in log[offset..].split_inclusive(|byte| *byte == b'\n') {
-            let end = pos + row.len() as u64;
-            let row_ts = exchange::row_timestamp_ms(row);
-            if let Some(asked) = exchange::asks(row) {
-                let digest = AskDigest::of(&asked);
-                let is_own_opening = !saw_own_ask
-                    && !saw_work
-                    && match own {
-                        Some(own) => digest == *own,
-                        None => next != Some(&digest),
-                    };
-                if is_own_opening {
-                    from = end;
-                    saw_own_ask = true;
-                    if row_ts.is_some() {
-                        last_own_ts = row_ts;
-                    }
-                } else if consume_went_on(&mut remaining_went_on, &digest, next) {
-                    saw_own_ask = true;
-                    if row_ts.is_some() {
-                        last_own_ts = row_ts;
-                    }
-                } else {
-                    until = pos;
-                    cut_at = CutMoment::At(
-                        row_ts
-                            .map(|ms| ms.saturating_sub(1))
-                            .or(last_own_ts)
-                            .unwrap_or(0),
-                    );
-                    break;
-                }
-            } else if exchange::is_work(row) {
-                saw_work = true;
-                if row_ts.is_some() {
-                    last_own_ts = row_ts;
-                }
-            }
-            pos = end;
-        }
-        Some(CutStretch {
-            stretch: Stretch {
-                path: rest.path,
-                from,
-                until,
-            },
-            cut_at,
-        })
+        let scan = self.scan()?;
+        turn_walk::walk_turn_inputs(open, self, &scan, next, None).into_cut_stretch()
     }
-}
-
-/// Finds the end byte offset (and timestamp, if present) of the turn's own opening ask row when
-/// `start` omitted `transcript_path`, skipping any later `--goes-on` rows with the same digest.
-fn find_own_ask_end(
-    log: &[u8],
-    limit: u64,
-    own: &AskDigest,
-    went_on: &[BoundAsk],
-) -> Option<(u64, Option<u64>)> {
-    let mut skip = went_on
-        .iter()
-        .filter(|ask| matches!(ask, BoundAsk::Named(d) if d == own))
-        .count();
-    let mut end = limit;
-    for row in log.split_inclusive(|byte| *byte == b'\n').rev() {
-        let start = end - row.len() as u64;
-        if exchange::asks(row).is_some_and(|asked| AskDigest::of(&asked) == *own) {
-            if skip == 0 {
-                return Some((end, exchange::row_timestamp_ms(row)));
-            }
-            skip -= 1;
-        }
-        end = start;
-    }
-    None
 }
 
 /// When a transcript says an open turn was cut: either no later ask row stood in the log yet, or
@@ -298,6 +195,14 @@ pub(super) struct Stretch {
 }
 
 impl Stretch {
+    pub(super) fn new(path: &str, from: u64, until: u64) -> Self {
+        Self {
+            path: path.to_owned(),
+            from,
+            until: until.max(from),
+        }
+    }
+
     /// What an open mark's cut-log line says of it.
     pub(super) fn line(&self) -> String {
         format!("{} {} {}", self.from, self.until, self.path)
@@ -328,31 +233,21 @@ impl Stretch {
 }
 
 impl Handed {
-    /// What closes a turn that the next ask of its session cut, `said` its part of the transcript
-    /// and `by` the cutting ask's digest alone (never its words).
+    /// What closes a turn that the next ask of its session cut: `said` is already bounded by the
+    /// one walker (`turn_walk::walk_turn_inputs`), and `by` is the cutting ask's digest alone.
     pub(super) fn cut(said: Option<&Stretch>, by: Option<AskDigest>) -> Self {
-        Self::cut_went_on(said, by, &[])
-    }
-
-    /// [`Self::cut`] for a turn whose session went on in new processes (`went_on`): continuation
-    /// ask rows whose digests are in `went_on` belong to this turn, not a later one.
-    pub(super) fn cut_went_on(
-        said: Option<&Stretch>,
-        by: Option<AskDigest>,
-        went_on: &[BoundAsk],
-    ) -> Self {
         let mut cut = Self {
             broken: Some(Broken::Cut(by)),
             ..Self::default()
         };
         if let Some(said) = said {
-            cut.takes(said, went_on);
+            cut.takes(said);
         }
         cut
     }
 
-    /// Of a harness that died, whose end names its transcript and gives no word: what was said stands in the part of it
-    /// that is the open turn of `session`.
+    /// Of a harness that died, whose end names its transcript and gives no word: what was said
+    /// stands in the part of it that is the open turn of `session`, as the one walker gives it.
     pub(super) fn said_until_it_died(&mut self, folder: Option<&Path>, session: Option<&str>) {
         if self.broken.is_none() {
             return;
@@ -366,15 +261,20 @@ impl Handed {
             .as_ref()
             .filter(|_| self.work.spoken().is_empty())
             .zip(open.as_ref())
-            .and_then(|(log, open)| log.stretch(open, None));
-        if let (Some(said), Some(open)) = (said, open) {
-            self.takes(&said, &open.went_on);
+            .and_then(|(log, open)| {
+                let scan = self.transcript_scan.as_ref()?;
+                turn_walk::walk_turn_inputs(open, log, scan, None, self.asked.as_deref())
+                    .into_cut_stretch()
+                    .map(|c| c.stretch)
+            });
+        if let Some(said) = said {
+            self.takes(&said);
         }
     }
 
-    fn takes(&mut self, said: &Stretch, went_on: &[BoundAsk]) {
+    fn takes(&mut self, said: &Stretch) {
         if let Some(log) = said.read() {
-            self.lines_allowing(&String::from_utf8_lossy(&log), went_on);
+            self.lines_of_stretch(&String::from_utf8_lossy(&log));
         }
     }
 }

@@ -24,7 +24,7 @@ use super::{
 
 /// User-side text the host wrote rather than the person: command wrappers and
 /// their output, shell escapes, notifications, interruption markers.
-const INJECTED_PREFIXES: [&str; 8] = [
+pub const INJECTED_PREFIXES: [&str; 8] = [
     "<command-",
     "<local-command-",
     "<bash-",
@@ -323,7 +323,7 @@ impl Queue<'_> {
         let handed = match str_field(value, "operation") {
             Some("enqueue") => {
                 match content {
-                    Some(text) if !text.starts_with('<') && !injected(text) => {
+                    Some(text) if !text.starts_with('<') && !is_injected(text) => {
                         thread.skipped().other += 1;
                         self.queued.push_back(Queued {
                             text: text.to_owned(),
@@ -406,9 +406,15 @@ fn first_session_id<V: Borrow<Value>>(
     rows.find_map(|(_, value)| str_field(value?.borrow(), "sessionId").map(str::to_owned))
 }
 
-/// A slash command the person typed with arguments, as they typed it. Without
-/// arguments (`/cost`, `/clear`) it is a command, not words.
-fn typed_command(text: &str) -> Option<String> {
+/// Claude Code's command wrapper (`<command-name>NAME</command-name>`, and
+/// `<command-args>ARGS</command-args>` when given), parsed into `(name, args)`.
+/// Closed list: only text starting with `<command-` is unwrapped; any other
+/// harness-injected row (such as a task notification mentioning `<command-name>`)
+/// returns `None`.
+pub fn wrapped_command(text: &str) -> Option<(&str, Option<&str>)> {
+    if !text.trim_start().starts_with("<command-") {
+        return None;
+    }
     let field = |tag: &str| {
         let open = format!("<{tag}>");
         let close = format!("</{tag}>");
@@ -416,8 +422,26 @@ fn typed_command(text: &str) -> Option<String> {
         let end = start + text[start..].find(&close)?;
         Some(text[start..end].trim())
     };
-    let name = field("command-name")?;
-    let arguments = field("command-args").filter(|arguments| !arguments.is_empty())?;
+    let name = field("command-name").filter(|name| !name.is_empty())?;
+    let arguments = field("command-args").filter(|arguments| !arguments.is_empty());
+    Some((name, arguments))
+}
+
+/// What the person typed for a Claude Code command wrapper: `NAME`, or
+/// `NAME ARGS` with one space when `<command-args>` is non-empty.
+pub fn unwrapped_command(text: &str) -> Option<String> {
+    let (name, arguments) = wrapped_command(text)?;
+    Some(match arguments {
+        Some(arguments) => format!("{name} {arguments}"),
+        None => name.to_owned(),
+    })
+}
+
+/// A slash command the person typed with arguments, as they typed it. Without
+/// arguments (`/cost`, `/clear`) it is a command, not words.
+fn typed_command(text: &str) -> Option<String> {
+    let (name, arguments) = wrapped_command(text)?;
+    let arguments = arguments?;
     Some(format!("{name} {arguments}"))
 }
 
@@ -435,11 +459,24 @@ fn message(value: &Value, fallback_id: &str, role: HistoryRole, text: String) ->
     }
 }
 
-fn injected(text: &str) -> bool {
+/// Whether `text` begins with one of Claude Code's host-injected prefixes.
+pub fn is_injected(text: &str) -> bool {
     let text = text.trim_start();
     INJECTED_PREFIXES
         .iter()
         .any(|prefix| text.starts_with(prefix))
+}
+
+/// User-side text of a Claude Code log row as typed by the person: unwraps
+/// Claude Code's command wrapper (`<command-name>` + optional `<command-args>`),
+/// returns `None` for any other host-injected row (`INJECTED_PREFIXES`), and
+/// leaves every other text (including unrecognized wrappers) verbatim.
+pub fn user_ask_text(text: &str) -> Option<String> {
+    if is_injected(text) {
+        unwrapped_command(text)
+    } else {
+        Some(text.to_owned())
+    }
 }
 
 /// A user-side origin other than a person typing: a task notification, a
@@ -468,16 +505,23 @@ fn user_text(content: Option<&Value>, skipped: &mut HistorySkips) -> String {
     }
 }
 
-/// Whether a user line says of itself that the person did not type it.
-fn host_wrote(value: &Value) -> bool {
+/// Whether a JSON object of a user line says of itself that the person did not
+/// type it (`isMeta`, `isCompactSummary`, `isVisibleInTranscriptOnly`, or a
+/// non-human `origin`).
+pub fn host_wrote_user_map(entry: &serde_json::Map<String, Value>) -> bool {
     let flagged = ["isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"]
         .iter()
-        .any(|flag| value.get(*flag).and_then(Value::as_bool) == Some(true));
-    flagged || foreign_origin(value.get("origin"))
+        .any(|flag| entry.get(*flag).and_then(Value::as_bool) == Some(true));
+    flagged || foreign_origin(entry.get("origin"))
+}
+
+/// Whether a user line says of itself that the person did not type it.
+pub fn host_wrote_user_row(value: &Value) -> bool {
+    value.as_object().is_some_and(host_wrote_user_map)
 }
 
 fn user_line(thread: &mut Thread, value: &Value, fallback_id: &str, said_by: Option<&'static str>) {
-    if host_wrote(value) {
+    if host_wrote_user_row(value) {
         thread.skipped().injected += 1;
         return;
     }
@@ -494,7 +538,7 @@ fn user_line(thread: &mut Thread, value: &Value, fallback_id: &str, said_by: Opt
         }
         return;
     }
-    let text = if injected(&text) {
+    let text = if is_injected(&text) {
         match typed_command(&text) {
             Some(command) => command,
             None => {
@@ -569,7 +613,7 @@ fn attachment_line(
         return;
     }
     let text = user_text(attachment.get("prompt"), thread.skipped());
-    if text.is_empty() || injected(&text) {
+    if text.is_empty() || is_injected(&text) {
         thread.skipped().injected += 1;
         return;
     }
@@ -635,7 +679,7 @@ fn unsaid(
         at_ms: time_field(&row.value, "timestamp"),
         ..Message::default()
     };
-    let host_wrote = host_wrote(&row.value);
+    let host_wrote = host_wrote_user_row(&row.value);
     let mut fields = row.fields();
     let system = || "system".to_owned();
     (message.role, message.parts) = match kind.as_str() {

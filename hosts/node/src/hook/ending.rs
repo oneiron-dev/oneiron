@@ -142,16 +142,20 @@ impl Hook {
         if mine.is_empty() {
             return String::new();
         }
-        let since = turns
+        let cut = resumed::interrupted_until(folder, session);
+        let newest = turns
             .iter()
             .filter(|t| t["row"]["author"] == *person && !opened_at_door(t))
             .filter_map(|t| t["row"]["at"].as_u64())
             .max();
+        let since = match (newest, cut) {
+            (Some(newest), Some(cut)) => Some(newest.min(cut)),
+            (newest, _) => newest,
+        };
         let asked = json!({"kind": null, "tag": null, "about": null, "count": null, "order": "edited", "since": since});
         let Ok(listed) = self.call("notes.list", &asked.to_string()) else {
             return String::new();
         };
-        let cut = resumed::interrupted_until(folder, session);
         let mut wrote: Vec<(u64, String)> = listed["output"]
             .as_array()
             .into_iter()
@@ -280,7 +284,7 @@ impl Hook {
             Some(open) => {
                 self.wrote_since(&person, &open["row"]["at"], session, took, matcher.booked())
             }
-            None if read == RoomRead::Done => {
+            None if read == RoomRead::Done && matcher.may_book_without_turn() => {
                 self.wrote_without_turn(&person, session, asked.as_deref(), took, &turns)
             }
             None => String::new(),
