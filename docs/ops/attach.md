@@ -205,6 +205,11 @@ These are `text` (`text`), `tool_call` (`id`, `name`, `input`), `tool_result` (`
 `image_ref` (`ref`). The recorder keeps public fields only. The existing Talk limits and scan apply to the whole
 post; a refusal is not a shorter successful recording.
 
+Antigravity's calls are the entries of `tool_calls` in its `PLANNER_RESPONSE` rows, and their results its `GENERIC`
+rows. It writes no call id, so the adapter names a call `<step_index>/<place>` and gives the rows after a step to its
+calls in order. Each call has one result, the last: a `RUNNING` row gives way to the row that ends it. An `ERROR` row is
+a result too, with its `error` as the content where it has none.
+
 Neither asks a model. Both also read `ONEIRON_ROOM` (the person's room), or `--place` and `--room`. A hook that cannot
 reach the door, or is refused, says one line on the standard error and exits 0: it never blocks the harness.
 
