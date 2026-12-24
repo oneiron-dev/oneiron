@@ -108,6 +108,7 @@ impl Reader<'_> {
             state.blob_rows.insert(key.clone(), used);
             Ok(())
         })?;
+        state.count_row_uses();
         self.field("blob_uses")?;
         self.ordered(BlobHash::cmp, Self::blob, |r, hash| {
             let uses = r.uint()?;

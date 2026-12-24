@@ -89,6 +89,9 @@ zerofrom = { version = "0.1.8", default-features = false, features = ["alloc", "
 zeroize = { version = "1.9.0", features = ["alloc", "derive", "zeroize_derive"] }
 zerotrie = { version = "0.2.5", default-features = false, features = ["alloc", "yoke", "zerofrom"] }
 zerovec = { version = "0.11.8", default-features = false, features = ["alloc", "derive", "yoke"] }
+zstd = { version = "0.13.6", default-features = false, features = ["zdict_builder"] }
+zstd-safe = { version = "7.4.2", default-features = false, features = ["std", "zdict_builder"] }
+zstd-sys = { version = "2.2.0+zstd.1.6.0", default-features = false, features = ["std", "zdict_builder"] }
 
 [target.aarch64-apple-darwin.dev-dependencies]
 block2 = { version = "0.6.2", features = ["alloc", "std"] }

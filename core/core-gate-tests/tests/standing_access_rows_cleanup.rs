@@ -39,15 +39,6 @@ fn rows(lab: &Lab) -> (usize, BTreeMap<RowKey, Row>) {
     (left.len(), others)
 }
 
-/// The one image file of the store, once there is one: each image has another name.
-fn image(lab: &Lab) -> Option<String> {
-    let files = std::fs::read_dir(lab.store_folder()).unwrap();
-    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
-    let images: Vec<_> = names.filter(|n| n.starts_with("oneiron.image.")).collect();
-    assert!(images.len() <= 1);
-    images.into_iter().next()
-}
-
 fn lived_in() -> Lab {
     let mut lab = Lab::rooted();
     for day in 0..5 {
@@ -72,7 +63,7 @@ fn fifty_thousand_records_and_their_lines_leave_a_page_a_tick_and_the_last_tick_
     let (stood, others) = rows(&lab);
     assert_eq!(stood, 2 * RECORDS, "a record and a line for each");
     lab = lab.reopen();
-    let (mut left, mut ticks, before) = (stood, 0, image(&lab));
+    let (mut left, mut ticks, before) = (stood, 0, lab.pages());
     while left > 0 {
         // Stopped halfway, the next open goes on with what is left.
         if ticks == 1 {
@@ -83,19 +74,19 @@ fn fifty_thousand_records_and_their_lines_leave_a_page_a_tick_and_the_last_tick_
         let now = rows(&lab).0;
         assert!(left - now <= PAGE, "{} rows in one tick", left - now);
         assert!(more || now == 0, "the host is told to tick again at once");
-        assert!(now == 0 || image(&lab) == before, "none while a row stands");
+        assert!(now == 0 || lab.pages() == before, "none while a row stands");
         left = now;
         assert!(ticks < 20);
     }
     assert!(ticks > 1);
-    let after = image(&lab);
+    let after = lab.pages();
     assert_ne!(after, before, "the tick that took the last row compacted");
     let still = rows(&lab).1;
     let as_it_was = |(key, row): (&RowKey, &Row)| still.get(key) == Some(row);
     assert!(others.iter().all(as_it_was), "every other row is as it was");
     // At rest a tick writes nothing.
     while lab.tick().more {}
-    let (seq, rest) = (lab.gate.seq(), image(&lab));
+    let (seq, rest) = (lab.gate.seq(), lab.pages());
     lab.tick();
-    assert_eq!((lab.gate.seq(), image(&lab)), (seq, rest));
+    assert_eq!((lab.gate.seq(), lab.pages()), (seq, rest));
 }

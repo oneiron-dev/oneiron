@@ -17,7 +17,9 @@ use core_rows::form::FORM_V1;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::Row;
 use core_secret::FileKey;
-use core_store::{Batch, Change, Draft, RowKey, Stamp, Store, View, WriteHandle};
+use core_store::{
+    Batch, Change, Draft, FolderFiles, RowKey, Stamp, Store, UnpackedFile, View, WriteHandle, unpack,
+};
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
@@ -26,9 +28,6 @@ use tempfile::{TempDir, tempdir};
 
 const TEST: Purpose = Purpose::new("test.store_compression");
 const JOURNAL: &str = "oneiron.journal";
-const FRAME_HEAD: usize = 40;
-/// The first byte under the seal of compressed bytes.
-const COMPRESSED: u8 = 0xff;
 
 // ---------------------------------------------------------------------------------------------
 // The fill
@@ -275,39 +274,23 @@ impl Kept {
         Store::open(self.dir.path(), self.key.clone(), "test-build")
     }
 
-    /// The one image file and its generation.
-    fn image(&self) -> (std::path::PathBuf, u64) {
-        let names = files(self.dir.path());
-        let mut images = names
-            .iter()
-            .filter_map(|(name, _)| name.strip_prefix("oneiron.image."));
-        let generation = images.next().expect("an image").parse().unwrap();
-        assert!(images.next().is_none(), "one image is kept");
-        (
-            self.dir.path().join(format!("oneiron.image.{generation}")),
-            generation,
-        )
+    /// The files of pages that the journal's head names, each opened with the key: the first is the file the last
+    /// compaction wrote.
+    fn listed(&self) -> Vec<UnpackedFile> {
+        let unpacked = unpack(&FolderFiles::new(self.dir.path()), &self.key).unwrap();
+        assert_eq!(unpacked.unopened, 0, "every piece opens under the key");
+        assert!(!unpacked.listed.is_empty(), "a file of pages");
+        unpacked.listed
     }
 
-    /// The bytes of the images and of the journal on the disk.
+    /// The bytes of the files of pages and of the journal on the disk.
     fn on_disk(&self) -> u64 {
-        let kept = |name: &str| name == JOURNAL || name.starts_with("oneiron.image.");
+        let kept = |name: &str| name == JOURNAL || name.starts_with("oneiron.pages.");
         files(self.dir.path())
             .iter()
             .filter(|(name, _)| kept(name))
             .map(|(_, len)| len)
             .sum()
-    }
-
-    /// What the key opens in the image.
-    fn image_payload(&self) -> Vec<u8> {
-        let (path, generation) = self.image();
-        self.key
-            .open(
-                image_piece(generation),
-                &fs::read(path).unwrap()[FRAME_HEAD..],
-            )
-            .unwrap()
     }
 }
 
@@ -321,11 +304,6 @@ fn files(dir: &Path) -> Vec<(String, u64)> {
             )
         })
         .collect()
-}
-
-/// The number an image is sealed under.
-fn image_piece(generation: u64) -> u64 {
-    1 << 62 | generation
 }
 
 /// Every row, byte for byte: its key, kind, place, stamp and body.
@@ -367,12 +345,14 @@ fn the_image_that_the_tick_writes_beside_the_writer_is_compressed_too() {
                 None => std::thread::sleep(std::time::Duration::from_millis(1)),
             }
         };
-        let payload = kept.image_payload();
-        assert_eq!(payload[0], if on { COMPRESSED } else { FORM_V1 });
-        assert_eq!(
-            (done.image_bytes, w.image_bytes()),
-            (payload.len() as u64, payload.len() as u64)
-        );
+        // What the compaction wrote is the files of pages the journal's head names now: the head of each says
+        // whether its pages are compressed before they are sealed, and a page that compression makes smaller is.
+        let listed = kept.listed();
+        assert!(listed.iter().all(|file| file.compresses == on));
+        let compressed: u32 = listed.iter().map(|file| file.compressed_pages).sum();
+        assert_eq!(compressed > 0, on, "{compressed} pages compressed");
+        let written: u64 = listed.iter().map(|file| file.bytes).sum();
+        assert_eq!((done.image_bytes, w.image_bytes()), (written, written));
         let read = rows(&store);
         drop((store, w));
         assert!(

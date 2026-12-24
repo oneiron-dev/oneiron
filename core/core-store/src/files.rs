@@ -40,6 +40,29 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     fn read_in_blocks(&self, name: &str) -> io::Result<Option<Box<dyn Read + Send>>> {
         Ok(self.read(name)?.map(|bytes| Box::new(io::Cursor::new(bytes)) as Box<dyn Read + Send>))
     }
+    /// A read at a place: the `len` bytes of the file `name` from its byte `from`, and no other
+    /// byte of it; `None` when the file is not there. A file that ends before the stretch does is
+    /// an error ([`ErrorKind::UnexpectedEof`]). By default the whole file, read first.
+    fn read_at(&self, name: &str, from: u64, len: usize) -> io::Result<Option<Vec<u8>>> {
+        match self.read(name)? {
+            Some(bytes) => stretch_of(&bytes, from, len).map(Some),
+            None => Ok(None),
+        }
+    }
+    /// [`StoreFiles::read_at`] for several stretches of one file, asked for together and given in
+    /// the order asked. By default one after another.
+    fn read_each_at(
+        &self,
+        name: &str,
+        stretches: &[(u64, usize)],
+    ) -> io::Result<Option<Vec<Vec<u8>>>> {
+        stretches.iter().map(|(from, len)| self.read_at(name, *from, *len)).collect()
+    }
+    /// The length of the file `name` in bytes, or `None` when it is not there. By default the
+    /// whole file, read first.
+    fn len_of(&self, name: &str) -> io::Result<Option<u64>> {
+        Ok(self.read(name)?.map(|bytes| bytes.len() as u64))
+    }
     /// True when the file `name` is there.
     fn exists(&self, name: &str) -> io::Result<bool>;
     /// The names of the files in the store's folder (`under` empty) or in its folder `under`.
@@ -120,6 +143,16 @@ pub trait StoreFiles: std::any::Any + Send + Sync {
     }
     /// Told when a call that commits or compacts has ended, by any path.
     fn call_ended(&self) {}
+}
+
+/// The stretch of `bytes` that begins at `from` and is `len` long.
+fn stretch_of(bytes: &[u8], from: u64, len: usize) -> io::Result<Vec<u8>> {
+    let from = usize::try_from(from).ok();
+    let end = from.and_then(|from| from.checked_add(len));
+    match (from, end) {
+        (Some(from), Some(end)) if end <= bytes.len() => Ok(bytes[from..end].to_vec()),
+        _ => Err(io::Error::from(ErrorKind::UnexpectedEof)),
+    }
 }
 
 /// What the one call that takes the writer lock gives: the value that holds it for the life of
@@ -244,6 +277,44 @@ impl StoreFiles for FolderFiles {
     fn read_in_blocks(&self, name: &str) -> io::Result<Option<Box<dyn Read + Send>>> {
         match File::open(self.path(name)) {
             Ok(file) => Ok(Some(Box::new(file))),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    fn read_at(&self, name: &str, from: u64, len: usize) -> io::Result<Option<Vec<u8>>> {
+        // Opened by its name for each read and held no longer: a file removed since is not there.
+        let mut file = match File::open(self.path(name)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        file.seek(SeekFrom::Start(from))?;
+        let mut bytes = vec![0; len];
+        file.read_exact(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+    fn read_each_at(
+        &self,
+        name: &str,
+        stretches: &[(u64, usize)],
+    ) -> io::Result<Option<Vec<Vec<u8>>>> {
+        let read = |(from, len): &(u64, usize)| self.read_at(name, *from, *len);
+        if stretches.len() < 2 {
+            return stretches.iter().map(read).collect();
+        }
+        // Side by side: each stretch is asked of the disk on a thread of its own.
+        let beside = |asked: std::thread::ScopedJoinHandle<'_, io::Result<Option<Vec<u8>>>>| {
+            let ended_badly = |_| Err(io::Error::other("a read beside the others panicked"));
+            asked.join().unwrap_or_else(ended_badly)
+        };
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = stretches.iter().map(|at| scope.spawn(move || read(at))).collect();
+            asked.into_iter().map(beside).collect()
+        })
+    }
+    fn len_of(&self, name: &str) -> io::Result<Option<u64>> {
+        match fs::metadata(self.path(name)) {
+            Ok(file) => Ok(Some(file.len())),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
@@ -612,7 +683,7 @@ pub(crate) fn check_format_stamp(files: &dyn StoreFiles, engine_format: &str, be
     }
 }
 
-fn unhex(text: &str) -> Option<BlobHash> {
+pub(crate) fn unhex(text: &str) -> Option<BlobHash> {
     if text.len() != 64 {
         return None;
     }

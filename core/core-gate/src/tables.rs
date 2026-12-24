@@ -107,6 +107,15 @@ pub mod keys {
     /// Whether this machine's Store compresses each record and each image before it seals them
     /// (`WriteHandle::keep_compressed`). Off, it writes them as it did before there was compression.
     pub const COMPRESSION: Name = Name::new("store.compression");
+    /// The one number of memory of this machine's Store (`WriteHandle::hold_pages_under`): the most bytes it holds
+    /// of its files of pages (the opened pages, and the first keys and the filter of each file). A number of bytes
+    /// in digits, or "free": every page read stays. By default a quarter of the memory the process may use. It
+    /// refuses nothing and changes no answer.
+    pub const MEMORY_BYTES: Name = Name::new("store.memory_bytes");
+    /// The room of this machine's Store (`WriteHandle::keep_within_room`): the most bytes its journal and its files
+    /// of pages take at their place. A number of bytes in digits, or "free", the default: the disk's own end. A
+    /// write that would pass it is refused with `store.no_room`.
+    pub const ROOM_BYTES: Name = Name::new("store.room_bytes");
     /// How long a worker holds a try before another may take it over, in milliseconds of the
     /// recording clock (`tick` and `effect` used 60 s: `tick/due.rs` `LEASE_MS`, `effect/step.rs`
     /// `SEND_LEASE_MS`).
@@ -249,6 +258,52 @@ fn compaction_threshold_key() -> KeyDecl {
 fn compression_key() -> KeyDecl {
     let (on, rule) = (Value::Bool(COMPRESSION_DEFAULT), CompareRule::NotComparable);
     KeyDecl::new(keys::COMPRESSION, on.clone(), on, rule).at(&[PlaceKind::Machine])
+}
+
+/// What `store.memory_bytes` says by default, in the words of its help.
+pub const MEMORY_DEFAULT: &str = "a quarter of the memory the process may use";
+/// What a Setting of bytes says when it names no number: every page stays, the disk's own end.
+pub const FREE: &str = "free";
+
+/// The one number of memory of one machine's Store: a choice about that machine, so its only place is the machine.
+/// It refuses no work and changes no answer: with any value the Store reads the same rows.
+fn memory_key() -> KeyDecl {
+    let (quarter, rule) = (Value::Text(MEMORY_DEFAULT.into()), CompareRule::NotComparable);
+    KeyDecl::new(keys::MEMORY_BYTES, quarter.clone(), quarter, rule).at(&[PlaceKind::Machine])
+}
+
+/// The room of one machine's Store, at that machine alone. Free by default: a row that cannot be read refuses no
+/// write that the disk would take.
+fn room_key() -> KeyDecl {
+    let (free, rule) = (Value::Text(FREE.into()), CompareRule::NotComparable);
+    KeyDecl::new(keys::ROOM_BYTES, free.clone(), free, rule).at(&[PlaceKind::Machine])
+}
+
+/// What a Setting of bytes says: so many, "free", or its default (also for a value that is neither and for a row
+/// that cannot be read).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bytes {
+    Most(u64),
+    Free,
+    Default,
+}
+
+/// `key` ([`keys::MEMORY_BYTES`], [`keys::ROOM_BYTES`]) in force at `machine`: that machine's row, else the default.
+pub(crate) fn bytes_in_force(
+    view: &dyn View,
+    keys: &KeyTable,
+    key: &Name,
+    machine: core_base::fingerprint::Id,
+) -> Bytes {
+    let at = core_setting::ReadAt {
+        machine: Some(machine),
+        ..core_setting::ReadAt::vault()
+    };
+    match core_setting::value_in_force(view, keys, key, &at).map(|in_force| in_force.value) {
+        Ok(Value::Text(text)) if text == FREE => Bytes::Free,
+        Ok(Value::Text(text)) => text.parse().map_or(Bytes::Default, Bytes::Most),
+        _ => Bytes::Default,
+    }
 }
 
 /// [`keys::COMPRESSION`] in force at `machine`: that machine's row, else the default.
@@ -434,7 +489,8 @@ fn store_part() -> NotionPart {
     p.part.kinds = core_rows::store::kinds();
     // The Store's own keys (its three constraints, each a risky Setting), then the two of its upkeep that the tick
     // reads, then the form its files are written in.
-    let upkeep = [feed_retention_key(), compaction_threshold_key(), compression_key()];
+    let kept = [compression_key(), memory_key(), room_key()];
+    let upkeep = [feed_retention_key(), compaction_threshold_key()].into_iter().chain(kept);
     p.part.keys = core_store::setting_keys().into_iter().chain(upkeep).collect();
     // Objective 52: the port that names which copies a thing is kept as; a pack fills it, the core asks it.
     p.part.ports_offered = vec![core_pack_api::tier_of::port_decl()];

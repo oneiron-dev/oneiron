@@ -20,7 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod image;
+pub(crate) mod over;
 pub(crate) use image::read::Unread;
+use over::{BlobRowUses, BlobRows, BlobUses, Indexed, Lower, Markers};
 
 pub(crate) type MarkerKey = (Name, Vec<u8>);
 
@@ -71,6 +73,17 @@ pub(crate) struct State {
     /// Each such use is also counted in `blob_uses`; a delete of the row drops them (store-10,
     /// replica-28, fourth pass).
     pub blob_rows: SharedMap<RowKey, BTreeSet<BlobHash>>,
+    /// How many of a blob's uses were written with a row's key: what `blob_rows` sums to for each blob, kept beside
+    /// it so that a drop asks one entry and not every row's.
+    pub blob_row_uses: SharedMap<BlobHash, u64>,
+    /// What this moment reads below the maps above, on the journal: what was taken out and a layer below may still
+    /// hold, the changes a compaction is writing, and the files of pages ([`over`]). With nothing below, the maps
+    /// are the whole moment.
+    pub lower: Lower,
+    /// The indexes whose entries the files hold whole and that were not handed in since the open, each with its
+    /// table; `unfiled` are the rows of those tables changed since the files were written. In memory only.
+    pub pending: Arc<Vec<(Name, Name)>>,
+    pub unfiled: SharedMap<RowKey, ()>,
     /// For each table, the mark of the last change that put or deleted a row of it since this state was opened
     /// or read from an image ([`crate::kept::change_mark`], [`State::mark_changed`]). In memory only.
     pub changed: SharedMap<Name, u64>,
@@ -159,9 +172,17 @@ impl State {
     /// `relaxed` is the Gate's word on the constraints of the store: a relaxed stale change skips
     /// the expectations, a relaxed token lets a clear take the marker whatever its token.
     pub fn build(&self, change: &Change, staged: &dyn Fn(&BlobHash) -> bool, relaxed: Relaxed) -> Result<Built, Refusal> {
-        self.expects_hold(&change.expects, relaxed)?;
-        // The copy shares every map with this moment; a map is copied only when a step changes it.
-        State::steps(self.clone(), change, staged, relaxed.token_used_twice)
+        // The copy shares every map with this moment; a map is copied only when a step changes it. It has a cell of
+        // its own for a read of the files that fails while the change is checked and built: such a change is refused
+        // whole, whatever the rows it could not read would have said.
+        let own = self.with_own_fault();
+        let built = own
+            .expects_hold(&change.expects, relaxed)
+            .and_then(|()| State::steps(own.clone(), change, staged, relaxed.token_used_twice));
+        match own.lower.fault() {
+            Some(unread) => Err(unread.to_a_writer()),
+            None => built,
+        }
     }
 
     /// Refused with the first of `expects` that does not hold at this moment; a relaxed stale change skips them all.
@@ -192,6 +213,7 @@ impl State {
         let last = next.seq;
         let seq = last + 1;
         next.seq = seq;
+        next.rows.at(seq);
         let mark = crate::kept::change_mark();
         let mut owes = false;
         let mut dropped = BTreeSet::new();
@@ -203,8 +225,14 @@ impl State {
                     // Card T8 (PF-1, form 1, widened): a reader that was told of the row under its old kind or
                     // place must hear that it left there, so a put that changes either is told as a removal
                     // under the old, then the put under the new, in this one commit.
-                    let moved = next.rows.get(key).filter(|old| old.kind != row.kind || old.place != row.place).map(std::borrow::Cow::into_owned);
-                    if let Some(old) = moved {
+                    let moves = |old: &Row| old.kind != row.kind || old.place != row.place;
+                    let indexed = next.files_under(key);
+                    let old = next
+                        .rows
+                        .get(key)
+                        .filter(|old| indexed || moves(old))
+                        .map(std::borrow::Cow::into_owned);
+                    if let Some(old) = old.as_ref().filter(|old| moves(old)) {
                         let gone = FeedItem {
                             entry: FeedEntry { seq, key: key.clone(), kind: old.kind.clone(), deleted: true },
                             place: old.place,
@@ -217,13 +245,17 @@ impl State {
                         place: row.place,
                         written: row.stamp.when,
                     });
-                    next.refile(key, Some(row));
+                    if indexed {
+                        next.refile(key, old.as_ref(), Some(row), seq);
+                    }
                     next.rows.put(next.kinds.as_deref(), key, row.clone(), seq);
                     next.mark_changed(&key.table, mark);
                 }
                 Op::Delete { key } => {
-                    next.refile(key, None);
                     let old = next.rows.get(key).map(std::borrow::Cow::into_owned);
+                    if next.files_under(key) {
+                        next.refile(key, old.as_ref(), None, seq);
+                    }
                     if let Some(old) = old {
                         next.rows.remove(next.kinds.as_deref(), key);
                         next.mark_changed(&key.table, mark);
@@ -234,23 +266,23 @@ impl State {
                         });
                     }
                     // The uses written with the row's key go with the row (fourth pass).
-                    if next.blob_rows.contains_key(key)
-                        && let Some(used) = next.blob_rows.remove(key)
-                    {
+                    if let Some(used) = next.lower.take::<BlobRows>(&mut next.blob_rows, key, seq) {
                         for hash in used {
-                            next.drop_one_use(&hash, &mut dropped);
+                            next.drop_row_use(&hash, seq);
+                            next.drop_one_use(&hash, &mut dropped, seq);
                         }
                     }
                 }
                 Op::Owe { work, key } => {
                     let token = marker_token(work, key, seq, n as u64);
-                    next.markers
-                        .insert((work.clone(), key.clone()), Marker { work: work.clone(), key: key.clone(), token });
+                    let marker = Marker { work: work.clone(), key: key.clone(), token };
+                    let at = (work.clone(), key.clone());
+                    next.lower.put::<Markers>(&mut next.markers, at, marker);
                     owes = true;
                 }
                 Op::Clear { work, key, token } => {
                     let at = (work.clone(), key.clone());
-                    match next.markers.get(&at) {
+                    match next.lower.get::<Markers>(&next.markers, &at) {
                         Some(m) if &m.token == token => {}
                         _ if any_token => {}
                         _ => {
@@ -259,7 +291,7 @@ impl State {
                         }
                     }
                     CHANGE_LIFE.go(ChangeState::CommittedWorkOwed, ChangeMove::Drain, ChangeState::CommittedClean)?;
-                    next.markers.remove(&at);
+                    next.lower.take::<Markers>(&mut next.markers, &at, seq);
                 }
                 Op::Acknowledge { reader, through, at } => {
                     match next.place_of(reader) {
@@ -306,25 +338,26 @@ impl State {
                     next.cursors.insert(reader.clone(), Cursor { through: *through, at: *at });
                 }
                 Op::UseBlob { hash } => {
-                    if !next.blob_uses.contains_key(hash) && !staged(hash) {
+                    let uses = next.lower.get::<BlobUses>(&next.blob_uses, hash).unwrap_or(0);
+                    if uses == 0 && !staged(hash) {
                         return Err(Refusal::new(
                             words::BLOB_MISSING,
                             format!("the large bytes {} were not staged", &hash.to_hex()[..12]),
                         ));
                     }
-                    *next.blob_uses.get_or_insert_with(*hash, || 0) += 1;
+                    next.lower.put::<BlobUses>(&mut next.blob_uses, *hash, uses + 1);
                 }
                 Op::DropBlob { hash } => {
                     // A use written with a row's key goes only with that row (its delete or
                     // `DropBlobFor`), so a use without a key cannot take it away.
-                    let uses = next.blob_uses.get(hash).copied().unwrap_or(0);
-                    if uses <= next.row_uses_of(hash) {
+                    let uses = next.lower.get::<BlobUses>(&next.blob_uses, hash).unwrap_or(0);
+                    if uses <= next.lower.get::<BlobRowUses>(&next.blob_row_uses, hash).unwrap_or(0) {
                         return Err(Refusal::new(
                             words::BLOB_NOT_IN_USE,
                             format!("no use without a row's key holds the large bytes {}", &hash.to_hex()[..12]),
                         ));
                     }
-                    next.drop_one_use(hash, &mut dropped);
+                    next.drop_one_use(hash, &mut dropped, seq);
                 }
                 Op::UseBlobFor { key, hash } => {
                     if !next.rows.contains(key) {
@@ -333,57 +366,101 @@ impl State {
                             format!("a use of large bytes names the row {:?}, which is not there", key.table),
                         ));
                     }
-                    if next.blob_rows.get(key).is_some_and(|used| used.contains(hash)) {
+                    let mut used = next
+                        .lower
+                        .get::<BlobRows>(&next.blob_rows, key)
+                        .unwrap_or_default();
+                    if used.contains(hash) {
                         continue;
                     }
-                    if !next.blob_uses.contains_key(hash) && !staged(hash) {
+                    let uses = next.lower.get::<BlobUses>(&next.blob_uses, hash).unwrap_or(0);
+                    if uses == 0 && !staged(hash) {
                         return Err(Refusal::new(
                             words::BLOB_MISSING,
                             format!("the large bytes {} were not staged", &hash.to_hex()[..12]),
                         ));
                     }
-                    next.blob_rows.get_or_insert_with(key.clone(), BTreeSet::new).insert(*hash);
-                    *next.blob_uses.get_or_insert_with(*hash, || 0) += 1;
+                    used.insert(*hash);
+                    next.lower.put::<BlobRows>(&mut next.blob_rows, key.clone(), used);
+                    next.lower.put::<BlobUses>(&mut next.blob_uses, *hash, uses + 1);
+                    let with_a_row = next
+                        .lower
+                        .get::<BlobRowUses>(&next.blob_row_uses, hash)
+                        .unwrap_or(0);
+                    next.lower.put::<BlobRowUses>(&mut next.blob_row_uses, *hash, with_a_row + 1);
                 }
                 Op::DropBlobFor { key, hash } => {
-                    let rows = &mut next.blob_rows;
-                    let held = rows.get_mut(key).is_some_and(|used| used.remove(hash));
-                    if !held {
+                    let mut used = next
+                        .lower
+                        .get::<BlobRows>(&next.blob_rows, key)
+                        .unwrap_or_default();
+                    if !used.remove(hash) {
                         return Err(Refusal::new(
                             words::BLOB_NOT_IN_USE,
                             format!("the row {:?} does not use the large bytes {}", key.table, &hash.to_hex()[..12]),
                         ));
                     }
-                    if rows.get(key).is_some_and(BTreeSet::is_empty) {
-                        rows.remove(key);
+                    if used.is_empty() {
+                        next.lower.take::<BlobRows>(&mut next.blob_rows, key, seq);
+                    } else {
+                        next.lower.put::<BlobRows>(&mut next.blob_rows, key.clone(), used);
                     }
-                    next.drop_one_use(hash, &mut dropped);
+                    next.drop_row_use(hash, seq);
+                    next.drop_one_use(hash, &mut dropped, seq);
                 }
             }
         }
-        let freed = dropped.into_iter().filter(|h| !next.blob_uses.contains_key(h)).collect();
+        let freed = dropped
+            .into_iter()
+            .filter(|h| !next.lower.has::<BlobUses>(&next.blob_uses, h))
+            .collect();
         let outcome = if owes { ChangeState::CommittedWorkOwed } else { ChangeState::CommittedClean };
         Ok(Built { next, freed, outcome })
     }
 
-    /// How many of a blob's uses were written with a row's key.
-    fn row_uses_of(&self, hash: &BlobHash) -> u64 {
-        self.blob_rows.values().filter(|used| used.contains(hash)).count() as u64
+    /// One use fewer among those written with a row's key.
+    fn drop_row_use(&mut self, hash: &BlobHash, seq: u64) {
+        match self.lower.get::<BlobRowUses>(&self.blob_row_uses, hash) {
+            Some(uses) if uses > 1 => self.lower.put::<BlobRowUses>(&mut self.blob_row_uses, *hash, uses - 1),
+            Some(_) => {
+                self.lower.take::<BlobRowUses>(&mut self.blob_row_uses, hash, seq);
+            }
+            None => {}
+        }
     }
 
     /// One use fewer of a blob that has one; at none its file goes after the commit.
-    fn drop_one_use(&mut self, hash: &BlobHash, dropped: &mut BTreeSet<BlobHash>) {
-        let counts = &mut self.blob_uses;
-        match counts.get(hash).copied() {
-            Some(uses) if uses > 1 => {
-                counts.insert(*hash, uses - 1);
-            }
+    fn drop_one_use(&mut self, hash: &BlobHash, dropped: &mut BTreeSet<BlobHash>, seq: u64) {
+        match self.lower.get::<BlobUses>(&self.blob_uses, hash) {
+            Some(uses) if uses > 1 => self.lower.put::<BlobUses>(&mut self.blob_uses, *hash, uses - 1),
             Some(_) => {
-                counts.remove(hash);
+                self.lower.take::<BlobUses>(&mut self.blob_uses, hash, seq);
                 dropped.insert(*hash);
             }
             None => {}
         }
+    }
+
+    /// How many uses the blob `hash` has at this moment.
+    pub fn uses_of(&self, hash: &BlobHash) -> u64 {
+        self.lower.get::<BlobUses>(&self.blob_uses, hash).unwrap_or(0)
+    }
+
+    /// The blobs the row at `key` uses by a use that names it.
+    pub fn blobs_of(&self, key: &RowKey) -> Option<BTreeSet<BlobHash>> {
+        self.lower.get::<BlobRows>(&self.blob_rows, key)
+    }
+
+    /// The count of the uses written with a row's key, for each blob, as `blob_rows` says them: what a moment read
+    /// from an image starts with.
+    pub fn count_row_uses(&mut self) {
+        let mut counts: BTreeMap<BlobHash, u64> = BTreeMap::new();
+        for used in self.blob_rows.values() {
+            for hash in used {
+                *counts.entry(*hash).or_default() += 1;
+            }
+        }
+        self.blob_row_uses = counts.into();
     }
 
     /// Marks the table of a row just put or deleted. The three tables of the words are marked as one: the postings
@@ -400,32 +477,83 @@ impl State {
         }
     }
 
+    /// True when a put or a delete of the row at `key` has entries of an index to file again, or is to be remembered
+    /// for an index the files hold and nobody handed in yet.
+    fn files_under(&self, key: &RowKey) -> bool {
+        self.indexes.iter().any(|index| index.table == key.table) || self.pending.iter().any(|(_, table)| *table == key.table)
+    }
+
     /// Files the row at `key` again in each index of its table, before the step changes it: out from under the keys
-    /// its row there now gives, in under those `new` gives (a delete gives none).
-    fn refile(&mut self, key: &RowKey, new: Option<&Row>) {
-        for index in self.indexes.iter().filter(|index| index.table == key.table) {
-            let was = self.rows.get(key).map(|row| (index.keys)(&row)).unwrap_or_default();
+    /// `old`, its row there now, gives, in under those `new` gives (a delete gives none).
+    fn refile(&mut self, key: &RowKey, old: Option<&Row>, new: Option<&Row>, seq: u64) {
+        if self.pending.iter().any(|(_, table)| *table == key.table) {
+            self.unfiled.insert(key.clone(), ());
+        }
+        let indexes = self.indexes.clone();
+        for index in indexes.iter().filter(|index| index.table == key.table) {
+            let was = old.map(index.keys).unwrap_or_default();
             let now = new.map(index.keys).unwrap_or_default();
+            let entry = |filed: &Vec<u8>| (index.name.clone(), filed.clone(), key.key.clone());
             for gone in was.difference(&now) {
-                self.filed.remove(&(index.name.clone(), gone.clone(), key.key.clone()));
+                self.lower.take::<Indexed>(&mut self.filed, &entry(gone), seq);
             }
             for came in now.difference(&was) {
-                self.filed.insert((index.name.clone(), came.clone(), key.key.clone()), ());
+                self.lower.put::<Indexed>(&mut self.filed, entry(came), ());
             }
         }
     }
 
-    /// The moment with `index` kept, its entries made from the rows of its table this moment holds. An index already
-    /// kept under its name stays as it is.
+    /// The moment with `index` kept. An index already kept under its name stays as it is. Its entries are made from
+    /// the rows of its table this moment holds; where the files hold them whole as of the moment they were written
+    /// (`pending`), only the rows changed since are filed again, and no other row of the table is read.
     pub fn with_index(&self, index: RowIndex) -> State {
         if self.indexes.iter().any(|kept| kept.name == index.name) {
             return self.clone();
         }
         let mut next = self.clone();
-        let first = RowKey { table: index.table.clone(), key: Vec::new() };
-        for (key, kept) in self.rows.kept().range_from(&first).take_while(|(key, _)| key.table == index.table) {
-            for filed in (index.keys)(&kept.row) {
-                next.filed.insert((index.name.clone(), filed, key.key.clone()), ());
+        let entry =
+            |filed: &Vec<u8>, key: &RowKey| (index.name.clone(), filed.clone(), key.key.clone());
+        if self.pending.iter().any(|(name, table)| *name == index.name && *table == index.table) {
+            let changed = self
+                .unfiled
+                .iter()
+                .map(|(key, _)| key)
+                .filter(|key| key.table == index.table);
+            for key in changed {
+                let was = self.rows.in_files(key).map(|row| (index.keys)(&row)).unwrap_or_default();
+                let now = self.rows.get(key).map(|row| (index.keys)(&row)).unwrap_or_default();
+                for gone in was.difference(&now) {
+                    next.lower.take::<Indexed>(&mut next.filed, &entry(gone, key), self.seq);
+                }
+                for came in now.difference(&was) {
+                    next.lower.put::<Indexed>(&mut next.filed, entry(came, key), ());
+                }
+            }
+            let pending: Vec<(Name, Name)> = self
+                .pending
+                .iter()
+                .filter(|(name, _)| *name != index.name)
+                .cloned()
+                .collect();
+            if pending.is_empty() {
+                next.unfiled = SharedMap::default();
+            }
+            next.pending = Arc::new(pending);
+        } else {
+            // Entries the files hold under its name from an open before this one are of rows as they were then.
+            let first: Filed = (index.name.clone(), Vec::new(), Vec::new());
+            let stale: Vec<Filed> = match self.lower.under {
+                Some(_) => self.lower.from::<Indexed>(&self.filed, Some(&first)).map(|(entry, ())| entry).take_while(|entry| entry.0 == index.name).collect(),
+                None => Vec::new(),
+            };
+            for entry in &stale {
+                next.lower.take::<Indexed>(&mut next.filed, entry, self.seq);
+            }
+            let first = RowKey { table: index.table.clone(), key: Vec::new() };
+            for (key, kept) in self.rows.kept_from(Some(&first), true).take_while(|(key, _)| key.table == index.table) {
+                for filed in (index.keys)(&kept.row) {
+                    next.lower.put::<Indexed>(&mut next.filed, entry(&filed, &key), ());
+                }
             }
         }
         Arc::make_mut(&mut next.indexes).push(index);
@@ -531,7 +659,7 @@ impl State {
         let mut items = Vec::new();
         let mut through = self.seq;
         let mut last = None;
-        for item in self.feed.after(|i| i.entry.seq <= cursor.through) {
+        for item in self.feed_after(cursor.through) {
             if last != Some(item.entry.seq) {
                 if let Some(previous) = last
                     && items.len() >= limit
@@ -541,8 +669,11 @@ impl State {
                 }
                 last = Some(item.entry.seq);
             }
-            items.push(item.clone());
+            items.push(item);
         }
-        Ok(FeedPage { items, through })
+        match self.lower.fault() {
+            Some(unread) => Err(unread.to_a_writer()),
+            None => Ok(FeedPage { items, through }),
+        }
     }
 }

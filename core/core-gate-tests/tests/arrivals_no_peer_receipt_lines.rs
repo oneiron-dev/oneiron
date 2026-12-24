@@ -70,10 +70,10 @@ fn owes_the_compaction(lab: &Lab) -> bool {
 /// Nothing is left to do: further ticks write no commit and no image.
 #[track_caller]
 fn stays_at_rest(lab: &mut Lab) {
-    let stood = (lab.gate.seq(), lab.image());
+    let stood = (lab.gate.seq(), lab.pages());
     for _ in 0..3 {
         assert!(!lab.tick().more);
-        assert_eq!((lab.gate.seq(), lab.image()), stood);
+        assert_eq!((lab.gate.seq(), lab.pages()), stood);
     }
 }
 
@@ -111,12 +111,12 @@ impl Pair {
     /// a receipt the vault holds, of all six tables. Opened again: lines are looked for once after an open.
     fn with_lines(mut self, most: usize) -> Pair {
         let rows = self.lab.rows();
-        let of_receipts = |(key, _): &(&RowKey, &Row)| RECEIPTS.contains(&key.table);
-        let named: Vec<(&RowKey, &Row)> = rows.raw_rows().filter(of_receipts).collect();
+        let of_receipts = |(key, _): &(RowKey, Row)| RECEIPTS.contains(&key.table);
+        let named: Vec<(RowKey, Row)> = rows.raw_rows().filter(of_receipts).collect();
         let tables: BTreeSet<&Name> = named.iter().map(|(key, _)| &key.table).collect();
         assert_eq!(tables.len(), RECEIPTS.len(), "rows of {tables:?}");
         let line = |n: usize| {
-            let (key, row) = named[n % named.len()];
+            let (key, row) = &named[n % named.len()];
             let receipt = id(&format!("arrival {}", n / named.len()));
             let own = id(&format!("line {n}")).to_stored();
             let at = [receipt.to_stored(), own].concat();
@@ -159,12 +159,12 @@ fn an_arrival_names_every_row_that_came_in_but_those_of_a_receipt() {
         let came_in = rows.raw_rows().filter(|(key, row)| {
             row.stamp.machine == other.machine() && !key.table.is_under(&INDEX_PREFIX)
         });
-        let (receipts, others): (Vec<&RowKey>, Vec<&RowKey>) = came_in
+        let (receipts, others): (Vec<RowKey>, Vec<RowKey>) = came_in
             .map(|(key, _)| key)
             .partition(|key| RECEIPTS.contains(&key.table));
         let tables: BTreeSet<&Name> = receipts.iter().map(|key| &key.table).collect();
         assert_eq!(tables.len(), 4, "receipts came in: {tables:?}");
-        let unnamed: Vec<_> = others.iter().filter(|key| !named.contains(**key)).collect();
+        let unnamed: Vec<_> = others.iter().filter(|key| !named.contains(*key)).collect();
         assert!(unnamed.is_empty(), "came in unnamed: {unnamed:?}");
     }
 
@@ -184,7 +184,7 @@ fn an_arrival_names_every_row_that_came_in_but_those_of_a_receipt() {
 #[test]
 fn the_lines_that_stand_leave_a_page_a_tick_and_the_last_tick_compacts() {
     let Pair { mut lab, .. } = Pair::new().with_lines(9_000);
-    let (before, seq, image) = (others(&lab.gate), lab.gate.seq(), lab.image());
+    let (before, seq, image) = (others(&lab.gate), lab.gate.seq(), lab.pages());
     let (mut left, mut ticks) = (9_000, 0);
     while left > 0 {
         let more = lab.tick().more;
@@ -193,11 +193,11 @@ fn the_lines_that_stand_leave_a_page_a_tick_and_the_last_tick_compacts() {
         let taken_out = left - now;
         assert!((1..=PAGE).contains(&taken_out), "{taken_out} in one tick");
         assert!(more || now == 0, "the host is told to tick again at once");
-        assert!(now == 0 || lab.image() == image, "none while a line stands");
+        assert!(now == 0 || lab.pages() == image, "none while a line stands");
         left = now;
     }
     assert!(ticks > 1);
-    assert_ne!(lab.image(), image, "the tick that took the last compacted");
+    assert_ne!(lab.pages(), image, "the tick that took the last compacted");
     assert!(!owes_the_compaction(&lab));
     let commits = usize::try_from(lab.gate.seq() - seq).unwrap();
     assert_eq!(commits, ticks + 2, "one for each page, two at the end");
@@ -227,9 +227,9 @@ fn a_vault_stopped_on_the_way_goes_on_after_the_next_open() {
 
     lab.plant(Batch::new().owe(WORK_PEER_RECEIPT_LINES, Vec::new()));
     let mut lab = lab.reopen();
-    let image = lab.image();
+    let image = lab.pages();
     lab.tick();
-    assert_ne!(lab.image(), image, "it compacted");
+    assert_ne!(lab.pages(), image, "it compacted");
     assert!(!owes_the_compaction(&lab));
     stays_at_rest(&mut lab);
 }
@@ -308,18 +308,18 @@ fn a_machine_that_is_behind_has_the_image_written_once_more_when_it_caught_up() 
         let behind = MachineId(id("a machine that is behind"));
         lab.gate.hold_feed_for(behind, Some(seq), now);
     };
-    let first = lab.image();
+    let first = lab.pages();
     caught_up(&mut lab);
     lab.tick();
     assert_eq!(left_over(&lab.gate), 0);
-    let with_the_feed = lab.image();
+    let with_the_feed = lab.pages();
     assert_ne!(with_the_feed, first);
     assert!(owes_the_compaction(&lab));
     stays_at_rest(&mut lab);
 
     caught_up(&mut lab);
     lab.tick();
-    assert_ne!(lab.image(), with_the_feed);
+    assert_ne!(lab.pages(), with_the_feed);
     assert!(!owes_the_compaction(&lab));
     stays_at_rest(&mut lab);
 }

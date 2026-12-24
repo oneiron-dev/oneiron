@@ -239,9 +239,9 @@ impl WriteHandle {
 
     /// True when a step of `ops` may take the last use of large bytes: a delete of a row that uses some, or a drop.
     fn may_free_bytes(&self, ops: &[Op]) -> bool {
-        let state = hold(&self.inner.state);
+        let state = hold(&self.inner.state).clone();
         ops.iter().any(|op| match op {
-            Op::Delete { key } => state.blob_rows.contains_key(key),
+            Op::Delete { key } => state.blobs_of(key).is_some(),
             Op::DropBlob { .. } | Op::DropBlobFor { .. } => true,
             _ => false,
         })

@@ -8,9 +8,14 @@
 //! holds the crash seam of ST-2.
 
 use crate::files::StoreFiles;
+use crate::journal::paged::{Erase, Erased, Flush, Flushed, ListHead};
+use crate::pages::cache::{Counted as PagesCounted, Memory};
+use crate::pages::file::FileName;
+use crate::pages::stand::{Fault, Stand};
+use crate::state::over::Under;
 use crate::state::{State, Unread};
 use crate::{BlobHash, words};
-use core_base::register::Refusal;
+use core_base::register::{Name, Refusal};
 use core_rows::time::StepObserver;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -55,32 +60,54 @@ pub(crate) trait Engine: Send + Sync {
     fn keeps_compressed(&self) -> bool {
         false
     }
-    /// True when this engine writes its image apart from the cut of its log (q178): [`Engine::begin_image`] on the
-    /// writer's thread, [`Engine::write_image`] and [`Engine::cut_log`] on a thread beside it. Otherwise only whole.
-    fn splits_image(&self) -> bool {
+    /// True when this engine stands a moment on files of pages (the journal): a compaction then writes one new file
+    /// with what changed since the last ([`Engine::flush`]), on the writer's thread or beside it, and an erase writes
+    /// files again without the older versions ([`Engine::erase`]). An engine that says false keeps the whole moment
+    /// in memory and one image of it ([`Engine::compact`]).
+    fn keeps_pages(&self) -> bool {
         false
+    }
+    /// One compaction of an engine that keeps pages.
+    fn flush(&self, job: Flush<'_>) -> Result<Flushed, Refusal> {
+        let _ = job;
+        Err(Refusal::new(words::STOPPED, "this engine keeps no files of pages".to_string()))
+    }
+    /// The files that hold an older version of a slot changed since a commit, each written again without them.
+    fn erase(&self, job: Erase<'_>) -> Result<Erased, Refusal> {
+        let _ = job;
+        Err(Refusal::new(words::STOPPED, "this engine keeps no files of pages".to_string()))
+    }
+    /// A name for a file of pages, when the caller of a compaction handed in no source of names.
+    fn fresh_name(&self) -> Option<FileName> {
+        None
+    }
+    /// The one number of memory: no more than this is held of the files of pages.
+    fn hold_under(&self, memory: Memory) {
+        let _ = memory;
+    }
+    /// The most bytes the engine's records and files may take at their place; `None`: the disk's own end.
+    fn keep_within(&self, room: Option<u64>) {
+        let _ = room;
+    }
+    /// What is held of the files of pages now, and what was done, by part; `None` for an engine that keeps none.
+    fn pages_counted(&self) -> Option<PagesCounted> {
+        None
+    }
+    /// The image a build of before format 8 wrote, for the proofs of the carrying over.
+    #[cfg(test)]
+    fn image_of_before(&self, first_record: u64, image: &State) -> Result<u64, Refusal> {
+        let _ = (first_record, image);
+        Err(Refusal::new(words::STOPPED, "this engine never wrote such an image".to_string()))
     }
     /// True when a plain read's commit may wait here for the next record that must be durable, and go to the disk
     /// in one frame with it (the journal). An engine that says false (in memory, LMDB) commits every change at once.
     fn groups(&self) -> bool {
         false
     }
-    /// On the writer's thread, at the moment the image will hold: every record appended from here is kept for the
-    /// fresh log as well, so the cut carries it after the new image.
+    /// On the writer's thread, at the moment a compaction beside it will hold: every record appended from here is
+    /// kept for the fresh log as well, so the cut carries it after the new head.
     fn begin_image(&self) -> Result<(), Refusal> {
-        Err(Refusal::new(words::STOPPED, "this engine writes its image only whole".to_string()))
-    }
-    /// Beside the writer: writes the image of the next generation whole on the disk (written, synced, in place). The
-    /// log is not touched: interrupted here, the store opens to the old image and its whole log.
-    fn write_image(&self, image: &State) -> Result<ImageWritten, Refusal> {
-        let _ = image;
-        Err(Refusal::new(words::STOPPED, "this engine writes its image only whole".to_string()))
-    }
-    /// Beside the writer, after [`Engine::write_image`]: the fresh log (the new head and every record appended since
-    /// [`Engine::begin_image`]) takes the log's name, then the old image goes. Appends wait only for this step.
-    fn cut_log(&self, written: ImageWritten, first_record: u64) -> Result<(), Refusal> {
-        let _ = (written, first_record);
-        Err(Refusal::new(words::STOPPED, "this engine writes its image only whole".to_string()))
+        Err(Refusal::new(words::STOPPED, "this engine compacts only whole".to_string()))
     }
     /// An image begun and not cut (a failed step): the records kept for the fresh log are dropped.
     fn drop_image(&self) {}
@@ -107,20 +134,6 @@ pub(crate) trait Engine: Send + Sync {
     fn facts(&self) -> EngineFacts;
 }
 
-/// An image written whole beside the writer and not yet followed by its log ([`Engine::write_image`]).
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ImageWritten {
-    /// Length of the plain image, before the envelope and frame.
-    pub plain_bytes: u64,
-    /// Length of what was sealed for it: the compressed image, or the plain one where it was not compressed.
-    pub kept_bytes: u64,
-    pub generation: u64,
-    /// The BLAKE3 hash of its sealed bytes, as the fresh head names it.
-    pub hash: [u8; 32],
-    /// The generation of the image the log follows now (0: none), removed after the cut.
-    pub old_generation: u64,
-}
-
 /// What an engine says of its own files, for [`crate::Store::old_carriers`] (fourth pass).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EngineFacts {
@@ -128,6 +141,10 @@ pub(crate) struct EngineFacts {
     pub on_disk: bool,
     /// The generation of the image the log follows (0: no image yet).
     pub image_generation: u64,
+    /// How many files of pages the moment stands on (0: none, or an engine that keeps none).
+    pub pages: u64,
+    /// True while one of those files may hold a version of a slot that a newer file has again or marks as gone.
+    pub superseded: bool,
     /// LMDB only: the bytes of its file that are not in use by its trees (free pages, which keep
     /// what they held until LMDB reuses them).
     pub free_page_bytes: Option<u64>,
@@ -154,11 +171,13 @@ pub(crate) struct Opening<'s> {
     steps: Option<&'s StepObserver>,
     records: u64,
     record_bytes: u64,
+    /// The moment was read from the one image of a folder of before: its first compaction carries it over.
+    carried: bool,
 }
 
 impl<'s> Opening<'s> {
     pub fn new(steps: Option<&'s StepObserver>) -> Opening<'s> {
-        Opening { state: State::default(), steps, records: 0, record_bytes: 0 }
+        Opening { state: State::default(), steps, records: 0, record_bytes: 0, carried: false }
     }
 
     /// The image `generation` as `plain` gives it, to its last byte. A moment read before it is dropped.
@@ -174,6 +193,38 @@ impl<'s> Opening<'s> {
         Ok(())
     }
 
+    /// The moment read so far stands on files of pages from here: on `stand`, which names none for a new store and
+    /// for a folder of before. `carried`: it was read from the one image of such a folder.
+    pub fn on_files(&mut self, stand: Stand, carried: bool) {
+        let under = Under { written: None, stand: Arc::new(stand), fault: Fault::default() };
+        self.state.set_under(Some(Arc::new(under)));
+        self.carried = carried;
+    }
+
+    /// The moment the head of a journal of format 8 names: what it says itself (the commit, the cursors, the table
+    /// of kinds), standing on the files of `stand`, and the words read whole from their own file. No page of rows
+    /// is read but those of the word tables kept as rows, which a vault of today has none of.
+    pub fn list(&mut self, head: &ListHead, stand: Stand) -> Result<(), Refusal> {
+        phase(self.steps, "store_image");
+        let mut state = State {
+            seq: head.seq,
+            pruned_through: head.pruned_through,
+            ..State::default()
+        };
+        state.cursors = head.cursors.iter().cloned().collect::<BTreeMap<_, _>>().into();
+        let by_name = |kind: crate::kinds::KindDecl| (kind.name.clone(), kind);
+        let kinds = head.kinds()?;
+        state.kinds = kinds.map(|kinds| Arc::new(kinds.into_iter().map(by_name).collect()));
+        let named = |(index, table): &(String, String)| {
+            Some((Name::parse(index).ok()?, Name::parse(table).ok()?))
+        };
+        state.pending = Arc::new(head.indexes.iter().filter_map(named).collect());
+        self.state = state;
+        self.on_files(stand, false);
+        phase(self.steps, "store_index");
+        self.state.rows.read_words().map_err(|unread| unread.to_a_writer())
+    }
+
     /// The next record, numbered `number`.
     pub fn record(&mut self, number: u64, plain: &[u8]) -> Result<(), Refusal> {
         if self.records == 0 {
@@ -185,14 +236,18 @@ impl<'s> Opening<'s> {
         Ok(())
     }
 
-    /// Everything is read: the store's moment, given to the engine's open.
-    pub fn end(mut self, image_bytes: u64, next_record: u64) -> Opened {
+    /// Everything is read: the store's moment, given to the engine's open. Refused when a read of the files of pages
+    /// failed on the way: a record applied on a row that could not be read made a moment that is not the store's.
+    pub fn end(mut self, image_bytes: u64, next_record: u64) -> Result<Opened, Refusal> {
         // A vault of before the lists held the words: its postings are packed, and the next image holds none.
         let State { rows, kinds, .. } = &mut self.state;
-        let image_due = rows.pack_lists(kinds.as_deref());
+        let image_due = rows.pack_lists(kinds.as_deref()) || self.carried;
         phase_count(self.steps, "journal_records", self.records);
         phase_count(self.steps, "journal_bytes", self.record_bytes);
-        Opened { state: self.state, image_bytes, next_record, image_due }
+        match self.state.lower.fault() {
+            Some(unread) => Err(unread.to_a_writer()),
+            None => Ok(Opened { state: self.state, image_bytes, next_record, image_due }),
+        }
     }
 }
 
@@ -293,7 +348,11 @@ pub enum CommitStep {
     BlobsFreed,
 }
 
-/// The steps of one compaction, in order: each a crash point like a commit's.
+/// The steps of one compaction, in order: each a crash point like a commit's. They are named for the one image the
+/// engine in memory and LMDB keep. On the journal "the image" is what the compaction writes: one new file of pages
+/// with what changed since the last (and the files of the index entries and of the words beside it), and "the old
+/// image" is what the new list no longer names (files taken along into the new one, the old file of the words, the
+/// one image of a folder of before that this compaction carries over).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompactionStep {
     /// The image is encoded and sealed. Nothing is written.
@@ -527,6 +586,6 @@ impl Engine for MemoryEngine {
         Ok(hold(&self.blobs).keys().copied().collect())
     }
     fn facts(&self) -> EngineFacts {
-        EngineFacts { on_disk: false, image_generation: 0, free_page_bytes: None }
+        EngineFacts { on_disk: false, image_generation: 0, pages: 0, superseded: false, free_page_bytes: None }
     }
 }

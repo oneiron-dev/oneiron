@@ -1,13 +1,8 @@
 //! The two temporary files of a background compaction. Only the journal
 //! switch needs to exclude appends; writing and syncing the image never do.
 
-use super::{
-    Engine, FRAME_HEAD, JOURNAL_FILE, JOURNAL_TMP, JournalEngine, LENGTH_HEAD, LogHead, Refusal,
-    compression, hold, image_piece, length_check, words,
-};
-use crate::state::State;
-use core_base::fingerprint::FileHasher;
-use std::io::{self, Read, Write};
+use super::{Engine, Head, JOURNAL_FILE, JOURNAL_TMP, JournalEngine, Refusal, hold, words};
+use std::io::{self, Read};
 use std::sync::atomic::Ordering;
 
 const BLOCK: usize = 64 * 1024;
@@ -50,78 +45,88 @@ impl Disk {
     }
 }
 
-struct Sealed<'a> {
-    out: &'a mut dyn Write,
-    hash: FileHasher,
-    len: u32,
-}
+/// The image of a folder of before format 8, as that form wrote it: what the proofs of the carrying over open.
+#[cfg(test)]
+mod of_before {
+    use super::super::{FRAME_HEAD, JournalEngine, LENGTH_HEAD, compression, length_check};
+    use crate::engine::{Engine, image_piece};
+    use crate::state::State;
+    use core_base::fingerprint::FileHasher;
+    use std::io::{self, Write};
 
-impl Write for Sealed<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        let n = self.out.write(bytes)?;
-        self.len = u32::try_from(u64::from(self.len) + n as u64)
-            .map_err(|_| io::Error::other("sealed image too large for a frame"))?;
-        self.hash.update(&bytes[..n]);
-        Ok(n)
+    struct Sealed<'a> {
+        out: &'a mut dyn Write,
+        hash: FileHasher,
+        len: u32,
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        self.out.flush()
+    impl Write for Sealed<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let n = self.out.write(bytes)?;
+            self.len = u32::try_from(u64::from(self.len) + n as u64)
+                .map_err(|_| io::Error::other("sealed image too large for a frame"))?;
+            self.hash.update(&bytes[..n]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.out.flush()
+        }
+    }
+
+    impl JournalEngine {
+        /// Gives the length of the plain image, the length of what was sealed for it (the two
+        /// are one where it is not compressed) and the hash of the sealed bytes.
+        pub(in crate::journal) fn stream_frame(
+            &self,
+            image: &State,
+            generation: u64,
+            tmp: &str,
+        ) -> io::Result<(u64, u64, [u8; 32])> {
+            let plain_len = image.stream_image(None)?;
+            let compress = |out: &mut dyn Write| {
+                compression::compress_into(out, plain_len, |plain| {
+                    image.stream_image(Some(plain)).map(|_| ())
+                })
+            };
+            let smaller = match self.keeps_compressed() {
+                true => Some(compress(&mut io::sink())?).filter(|len| *len < plain_len),
+                false => None,
+            };
+            let len = smaller.unwrap_or(plain_len);
+            let mut header = [0; FRAME_HEAD];
+            let mut hash = [0; 32];
+            self.files
+                .stream_new_beside(tmp, &mut header, &mut |out, prefix| {
+                    let mut sealed = Sealed {
+                        out,
+                        hash: FileHasher::new(),
+                        len: 0,
+                    };
+                    self.key
+                        .seal_stream(
+                            image_piece(generation),
+                            len,
+                            &mut sealed,
+                            |out| match smaller {
+                                Some(_) => compress(out).map(|_| ()),
+                                None => image.stream_image(Some(out)).map(|_| ()),
+                            },
+                        )?;
+                    hash = sealed.hash.finish();
+                    let length = sealed.len.to_le_bytes();
+                    prefix[..4].copy_from_slice(&length);
+                    prefix[4..LENGTH_HEAD].copy_from_slice(&length_check(&length));
+                    prefix[LENGTH_HEAD..].copy_from_slice(&hash);
+                    Ok(())
+                })?;
+            Ok((plain_len as u64, len as u64, hash))
+        }
     }
 }
 
 impl JournalEngine {
-    /// Gives the length of the plain image, the length of what was sealed for it (the two
-    /// are one where it is not compressed) and the hash of the sealed bytes.
-    pub(super) fn stream_frame(
-        &self,
-        image: &State,
-        generation: u64,
-        tmp: &str,
-    ) -> io::Result<(u64, u64, [u8; 32])> {
-        let plain_len = image.stream_image(None)?;
-        let compress = |out: &mut dyn Write| {
-            compression::compress_into(out, plain_len, |plain| {
-                image.stream_image(Some(plain)).map(|_| ())
-            })
-        };
-        // The seal authenticates the number of its parts, so it needs the length first. An
-        // image is compressed once to count and once to write: held whole, it would cost
-        // the memory that streaming it saves.
-        let smaller = match self.keeps_compressed() {
-            true => Some(compress(&mut io::sink())?).filter(|len| *len < plain_len),
-            false => None,
-        };
-        let len = smaller.unwrap_or(plain_len);
-        let mut header = [0; FRAME_HEAD];
-        let mut hash = [0; 32];
-        self.files
-            .stream_new_beside(tmp, &mut header, &mut |out, prefix| {
-                let mut sealed = Sealed {
-                    out,
-                    hash: FileHasher::new(),
-                    len: 0,
-                };
-                self.key.seal_stream(
-                    image_piece(generation),
-                    len,
-                    &mut sealed,
-                    |out| match smaller {
-                        Some(_) => compress(out).map(|_| ()),
-                        None => image.stream_image(Some(out)).map(|_| ()),
-                    },
-                )?;
-                hash = sealed.hash.finish();
-                let length = sealed.len.to_le_bytes();
-                prefix[..4].copy_from_slice(&length);
-                prefix[4..LENGTH_HEAD].copy_from_slice(&length_check(&length));
-                prefix[LENGTH_HEAD..].copy_from_slice(&hash);
-                Ok(())
-            })?;
-        Ok((plain_len as u64, len as u64, hash))
-    }
-
-    pub(super) fn replace_log(&self, head: LogHead, mut frame: Vec<u8>) -> Result<(), Refusal> {
+    pub(super) fn replace_log(&self, head: Head, mut frame: Vec<u8>) -> Result<(), Refusal> {
         self.seam.alive()?;
         // Only the disk reader can detach before taking `writing`. A whole-file
         // adapter continues collecting frames right up to the switch.
@@ -145,7 +150,7 @@ impl JournalEngine {
         self.switch(head, bytes.len() as u64)
     }
 
-    fn copy_and_switch(&self, head: LogHead, frame: &[u8], mut disk: Disk) -> Result<(), Refusal> {
+    fn copy_and_switch(&self, head: Head, frame: &[u8], mut disk: Disk) -> Result<(), Refusal> {
         let mut block = [0; BLOCK];
         let fresh = self
             .files
@@ -186,7 +191,7 @@ impl JournalEngine {
 
     // Called with `writing` held through the folder sync: an acknowledged
     // commit must never be lost with a journal rename that wasn't durable.
-    fn switch(&self, head: LogHead, carried: u64) -> Result<(), Refusal> {
+    fn switch(&self, head: Head, carried: u64) -> Result<(), Refusal> {
         let renamed = self.files.rename(JOURNAL_TMP, JOURNAL_FILE);
         self.wrote("put the fresh journal in place", renamed)?;
         *hold(&self.head) = head;

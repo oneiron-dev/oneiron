@@ -196,7 +196,7 @@ pub(super) fn compact_behind_the_last(gate: &mut Gate, pass: &mut Pass<'_>) {
         Left::FeedInTheImage if let_go => {}
         _ => return,
     }
-    if let Err(r) = crate::commit::compact_when_larger(gate, 0) {
+    if let Err(r) = crate::commit::compact_leaving_no_older(gate) {
         return pass.refuse(r);
     }
     if !let_go {

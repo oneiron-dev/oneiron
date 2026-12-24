@@ -114,10 +114,13 @@ pub(super) fn dispatch_host_call(
     let call = req.call;
     gate.steps_now = steps.clone().map(|steps| (call, steps));
     gate.own_key.runs(call);
+    // What this call reads is asked for before its answer; what was read before it is not its own.
+    gate.unread_asked = gate.store.unread_so_far();
     let answer = match bound {
         Some(bound) => run_bound(gate, bound, req, times),
         None => super::run(gate, req, Origin::Host, times),
     };
+    let answer = read_whole(gate, answer);
     let still_asked = matches!(
         &answer,
         CallAnswer::Refused { refusal, receipt: None }
@@ -132,6 +135,20 @@ pub(super) fn dispatch_host_call(
         gate.notify_observing_ports(times);
     }
     seen
+}
+
+/// The ask before an answer: `answer` as it is when every read of the call was given; the Store's refusal in its
+/// place (with the receipt of what landed, if a commit landed before the read) when a page could not be read, so
+/// that "could not be read" is never answered as "no such row".
+fn read_whole(gate: &mut Gate, answer: CallAnswer) -> CallAnswer {
+    let Err(refusal) = crate::commit::nothing_unread(gate) else {
+        return answer;
+    };
+    let receipt = match answer {
+        CallAnswer::Done { receipt, .. } | CallAnswer::Held { receipt, .. } => Some(receipt),
+        CallAnswer::Refused { receipt, .. } => receipt,
+    };
+    CallAnswer::Refused { refusal, receipt }
 }
 
 /// The most plain reads [`ReadsAnswered`] keeps.

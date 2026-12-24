@@ -26,7 +26,8 @@ impl State {
     /// The whole moment as the plain bytes of one image.
     pub fn image(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        self.stream_image(Some(&mut out)).expect("a moment of the store encodes");
+        let whole = self.gathered();
+        whole.stream_image(Some(&mut out)).expect("a moment of the store encodes");
         out
     }
 

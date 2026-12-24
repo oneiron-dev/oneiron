@@ -42,6 +42,16 @@ const DISCLAIM_SAYS: &str = "`sandbox.unproven_fence.disclaim_responsibility` (B
     permissions in the program's own name, and grants given to the Engine do not reach the \
     program.";
 
+/// Said of `setting.set` alone: the two numbers of one machine's store (row
+/// a-vault-is-larger-than-its-memory), each with its default in the words of that row.
+const STORE_SAYS: &str = "`store.memory_bytes` (a Text, at Machine) is how much memory the store \
+    may take for what it holds of its files: a number of bytes written in digits, or \"free\" \
+    (every page read stays). Its default is a quarter of the memory the process may use. It \
+    refuses nothing and changes no answer. `store.room_bytes` (a Text, at Machine) is how many \
+    bytes the vault's folder may take: a number of bytes written in digits, or \"free\". Its \
+    default is the disk's own end (\"free\"). A write that would pass it is refused with \
+    store.no_room and nothing of it is written; with room again the same write lands.";
+
 const SET_AT_ROW_SAYS: &str = "The level of one row as a source of claims is set here, by a key of \
     the row's own pack: `tools.source.level`, `calendar.source.level`, `mail.source.level`, \
     `linear.source.level`, `rented.gce.source.level` or `import.source.level`. The example is one \
@@ -63,7 +73,7 @@ const IN_FORCE: &str = "Naming a key here does not mean that it is in force, or 
 /// came.
 pub(super) fn annotated(form: &Name, mut schema: Value) -> Value {
     let says = match form.as_str() {
-        SLOT_VALUE => format!("{SET_SAYS} {FLOOR_SAYS} {DISCLAIM_SAYS}"),
+        SLOT_VALUE => format!("{SET_SAYS} {FLOOR_SAYS} {DISCLAIM_SAYS} {STORE_SAYS}"),
         ROW_SLOT_VALUE => {
             schema["examples"] = json!([one_tool_trusted()]);
             SET_AT_ROW_SAYS.into()
@@ -115,6 +125,25 @@ mod tests {
         ] {
             assert!(of_floors.contains(word), "{word}: {says}");
         }
+    }
+
+    /// Row a-vault-is-larger-than-its-memory: whoever asks for the schema of `setting.set`'s input reads the
+    /// default of the store's number of memory and of its room, each in the words the Setting itself gives.
+    #[test]
+    fn the_schema_of_a_set_says_the_defaults_of_the_stores_memory_and_of_its_room() {
+        use core_gate::tables::{FREE, MEMORY_DEFAULT, keys};
+        let forms = Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[]);
+        let schema = forms.schema(&Name::new(SLOT_VALUE)).unwrap();
+        let says = schema["description"].as_str().unwrap();
+        let (_, of_memory) = says.split_once(keys::MEMORY_BYTES.as_str()).unwrap();
+        let (of_memory, of_room) = of_memory.split_once(keys::ROOM_BYTES.as_str()).unwrap();
+        assert!(
+            of_memory.contains(&format!("Its default is {MEMORY_DEFAULT}.")),
+            "{says}"
+        );
+        let room_default = format!("Its default is the disk's own end (\"{FREE}\").");
+        assert!(of_room.contains(&room_default), "{says}");
+        assert!(of_room.contains("store.no_room"), "{says}");
     }
 
     #[test]

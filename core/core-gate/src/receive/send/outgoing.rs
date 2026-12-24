@@ -65,7 +65,7 @@ impl Gate {
             .any(|(key, _)| self.owes_key(snapshot, peer, &RowKey::new(TABLE_ACT, key)))
             || snapshot
                 .rows_kept()
-                .any(|(key, _)| self.owes_key(snapshot, peer, key))
+                .any(|(key, _)| self.owes_key(snapshot, peer, &key))
     }
 
     /// True when the next pass for `machine` is over the changes since `base` alone and the

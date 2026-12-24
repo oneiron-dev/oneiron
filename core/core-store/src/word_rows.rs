@@ -17,8 +17,8 @@
 
 use crate::held::key_heap;
 use crate::kinds::{KindDecl, ReaderRule};
-use crate::rows::Kept;
-use crate::shared::{Chunks, Held, SharedMap, TableMap};
+use crate::rows::{Kept, KeptRows};
+use crate::shared::{Chunks, Held, SharedMap};
 use crate::{Row, RowKey, Stamp};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
@@ -308,12 +308,13 @@ struct Guard {
 
 impl Guard {
     /// What the rows of the moment say of the row at `key` now.
-    fn read(key: &RowKey, kinds: Option<&Kinds>, rows: &TableMap<Kept>) -> Self {
-        let get = |at: &RowKey| rows.get(at).map(|kept| &kept.row);
-        let row = get(key);
-        let bytes = bytes_of(key);
-        let holders = get(&RowKey::new(TABLE_HOLDERS, bytes.clone()));
-        let lineage = get(&RowKey::new(TABLE_LINEAGE, bytes));
+    fn read(key: &RowKey, kinds: Option<&Kinds>, rows: &KeptRows) -> Self {
+        let (row_kept, bytes) = (rows.get(key), bytes_of(key));
+        let holders_kept = rows.get(&RowKey::new(TABLE_HOLDERS, bytes.clone()));
+        let lineage_kept = rows.get(&RowKey::new(TABLE_LINEAGE, bytes));
+        let row = row_kept.as_deref().map(|kept| &kept.row);
+        let holders = holders_kept.as_deref().map(|kept| &kept.row);
+        let lineage = lineage_kept.as_deref().map(|kept| &kept.row);
         // A row whose kind declares `Holders` is held with no list too (Memory's
         // `is_held`): filed by its writer, as a listed row is, never open.
         let held = holders.or(row.filter(|r| rule_of(kinds, &r.kind) == Some(ReaderRule::Holders)));
@@ -559,7 +560,7 @@ impl Words {
     // --- the writes
 
     /// Takes an index row in: called before the row is kept, with the rows of the moment beside it.
-    pub fn put(&mut self, rows: &mut TableMap<Kept>, kinds: Option<&Kinds>, key: &RowKey, row: &Row, seq: u64) -> Taken {
+    pub fn put(&mut self, rows: &mut KeptRows, kinds: Option<&Kinds>, key: &RowKey, row: &Row, seq: u64) -> Taken {
         if key.table == TABLE_LIST {
             let Some(doc) = self.list_read(key, row, seq) else {
                 // Words packed in the list this one replaces go with it. Those of a vault of before were packed too
@@ -613,7 +614,7 @@ impl Words {
     }
 
     /// Takes the index row at `key` out. `kept`: the row as it was kept, when it was.
-    pub fn remove(&mut self, rows: &mut TableMap<Kept>, kinds: Option<&Kinds>, key: &RowKey, kept: Option<&Row>) {
+    pub fn remove(&mut self, rows: &mut KeptRows, kinds: Option<&Kinds>, key: &RowKey, kept: Option<&Row>) {
         if key.table == TABLE_LIST {
             self.remove_words(rows, &key.key);
         } else if key.table == TABLE_DOCUMENT {
@@ -622,7 +623,7 @@ impl Words {
             } else if self.get(key).is_some() {
                 self.unfold(rows, row_of_document_key(&key.key));
                 self.forget_document(rows, key);
-                rows.remove(key);
+                rows.drop_key(key);
             }
         } else if kept.is_some() {
             self.unusable -= 1;
@@ -650,17 +651,17 @@ impl Words {
 
     /// Everything the word index holds of `row` goes: its list says all of it, so a whole list put in its place, or
     /// the list's delete, takes out also what was written before a list held the words.
-    fn remove_words(&mut self, rows: &mut TableMap<Kept>, row: &[u8]) {
+    fn remove_words(&mut self, rows: &mut KeptRows, row: &[u8]) {
         for number in self.docs_of(row).to_vec() {
             if let Some(document) = self.doc(number).and_then(|doc| doc.document.clone()) {
-                rows.remove(&document);
+                rows.drop_key(&document);
             }
             self.kill(number);
         }
     }
 
     /// Takes one posting out; the last one takes its document with it.
-    fn remove_posting(&mut self, rows: &mut TableMap<Kept>, kinds: Option<&Kinds>, key: &[u8]) {
+    fn remove_posting(&mut self, rows: &mut KeptRows, kinds: Option<&Kinds>, key: &[u8]) {
         let Some((term, row)) = posting_parts(key) else { return };
         let Some(term) = self.dictionary.number(&term) else { return };
         if self.posting_of(row, term).is_some_and(|(_, doc, _)| doc.list.is_some()) {
@@ -678,7 +679,7 @@ impl Words {
     /// stand alone. The list is kept without the words (`counted: None`): the rows beside it say them now, and with them
     /// it would be packed whole again from the next image, what was taken out since with it. Only a write of one of the
     /// rows it stands for asks it; Memory writes the list alone.
-    fn unfold(&mut self, rows: &mut TableMap<Kept>, row: Option<&[u8]>) {
+    fn unfold(&mut self, rows: &mut KeptRows, row: Option<&[u8]>) {
         let Some((number, doc)) = row.and_then(|row| self.list_of(row)) else { return };
         let doc = doc.clone();
         let list = doc.list_holding(&self.dictionary, None).expect("a whole list");
@@ -702,7 +703,7 @@ impl Words {
     }
 
     /// The count of a word document kept as a row goes, or the mark that it read as none.
-    fn forget_document(&mut self, rows: &TableMap<Kept>, key: &RowKey) {
+    fn forget_document(&mut self, rows: &KeptRows, key: &RowKey) {
         let Some(kept) = rows.get(key) else { return };
         let of = whole::<(Header, ByChannel)>(&kept.row.body).filter(|_| kept.row.kind == TABLE_DOCUMENT);
         let counted = of.and_then(|(of, _)| {
@@ -717,7 +718,7 @@ impl Words {
 
     // --- documents by number
 
-    fn add(&mut self, rows: &TableMap<Kept>, kinds: Option<&Kinds>, doc: Doc) {
+    fn add(&mut self, rows: &KeptRows, kinds: Option<&Kinds>, doc: Doc) {
         let facet = Guard::read(&doc.of.0, kinds, rows).facet(&doc);
         self.add_to(doc, facet);
     }
@@ -769,7 +770,7 @@ impl Words {
 
     /// Changes the terms of a document. One a segment holds is never changed in place: it goes, and comes again under
     /// a new number.
-    fn change(&mut self, rows: &TableMap<Kept>, kinds: Option<&Kinds>, number: u32, change: impl FnOnce(&mut Doc)) {
+    fn change(&mut self, rows: &KeptRows, kinds: Option<&Kinds>, number: u32, change: impl FnOnce(&mut Doc)) {
         if number < self.through {
             let mut doc = (**self.doc(number).expect("a document to change")).clone();
             self.kill(number);
@@ -853,7 +854,7 @@ impl Words {
     }
 
     /// The documents of `row` move to the facet its rows say now, when it is another.
-    fn recount(&mut self, rows: &TableMap<Kept>, kinds: Option<&Kinds>, row: &RowKey) {
+    fn recount(&mut self, rows: &KeptRows, kinds: Option<&Kinds>, row: &RowKey) {
         let docs = self.docs_of(&encoded(row));
         if docs.is_empty() {
             return;
@@ -873,7 +874,7 @@ impl Words {
     }
 
     /// A row of another table changed from `old` to `new`; `rows` hold it as it is now.
-    pub fn row_changed(&mut self, rows: &TableMap<Kept>, kinds: Option<&Kinds>, key: &RowKey, old: Option<&Row>, new: Option<&Row>) {
+    pub fn row_changed(&mut self, rows: &KeptRows, kinds: Option<&Kinds>, key: &RowKey, old: Option<&Row>, new: Option<&Row>) {
         if CONTENT.contains(&key.table) {
             self.kinds_changed(key, old, new);
             self.recount(rows, kinds, key);
@@ -888,7 +889,7 @@ impl Words {
 
     /// The table of kinds goes from `was` to `now`: the documents of every row whose kind's reader rule changed move
     /// in this same moment, and no word row or side row is written again for it.
-    pub fn kinds_replaced(&mut self, rows: &TableMap<Kept>, was: Option<&Kinds>, now: &Kinds) {
+    pub fn kinds_replaced(&mut self, rows: &KeptRows, was: Option<&Kinds>, now: &Kinds) {
         let turned = |kind: &Name| rule_of(was, kind) != rule_of(Some(now), kind);
         let facets: BTreeSet<u32> = self.sums.iter().filter(|(_, (facet, _))| facet.kind.as_ref().is_some_and(turned)).map(|(n, _)| *n).collect();
         if facets.is_empty() {
@@ -1115,7 +1116,7 @@ impl WordIndex for Words {
 }
 
 mod image;
-pub(crate) use image::Written;
+pub(crate) use image::{Sides, Written};
 
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,207 @@
+//! The files of pages a moment stands on: sorted runs on the disk, read a page at a time and
+//! held in memory under one number (row `a-vault-is-larger-than-its-memory`).
+//!
+//! Three small doors, each a module of its own, so that a later row changes one without the
+//! others:
+//! - [`file`]: one file. Write a sorted run, read at a key, read ahead.
+//! - [`cache`]: what is held of the files in memory. Hold under the number.
+//! - the list, here: which files a moment stands on, newest first, with the copies of each.
+//!
+//! [`merge`] reads several runs as one: what a merge of files writes, and what a file written
+//! again for an erase leaves out.
+//!
+//! The journal engine stands every moment on them (`crate::journal::paged`): a compaction writes
+//! one new file with what changed since the last, the head of the fresh journal names the list,
+//! and [`stand`] is the list opened, which a moment reads below its newest changes.
+//! [`carry_over`] reads a folder of before, which held one image of the whole state.
+
+pub(crate) mod cache;
+pub(crate) mod carry_over;
+pub(crate) mod file;
+pub(crate) mod merge;
+pub(crate) mod stand;
+#[cfg(test)]
+mod tests;
+
+use crate::files::StoreFiles;
+use cache::Cache;
+use core_secret::FileKey;
+use file::{Entry, FileName, Page, PageFile, Slot, TOGETHER, Unread, Written};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// The part of a slot ([`Slot::part`]) for a row of the vault.
+pub(crate) const PART_ROWS: u8 = 1;
+/// The part for an entry of a kept index. Its file is made from rows ([`file::Head`]).
+pub(crate) const PART_INDEX: u8 = 2;
+/// The part for a marker of work owed.
+pub(crate) const PART_MARKERS: u8 = 3;
+/// The part for a use of large bytes.
+pub(crate) const PART_BLOB_USES: u8 = 4;
+/// The part for an item of the feed, filed by its commit's number.
+pub(crate) const PART_FEED: u8 = 5;
+/// The part for the blobs one row uses.
+pub(crate) const PART_BLOB_ROWS: u8 = 6;
+/// The part for the count of a blob's uses that were written with a row's key.
+pub(crate) const PART_BLOB_ROW_USES: u8 = 7;
+/// In the file of the words: what the rows of the vault say of one indexed row.
+pub(crate) const PART_WORD_GUARD: u8 = 8;
+/// In the file of the words: how many rows of a kind stand in a table at a place.
+pub(crate) const PART_WORD_KINDS: u8 = 9;
+
+/// Where a copy of a file lies. Here always this folder; a later row adds other places.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Site {
+    /// In the store's own folder.
+    Here,
+}
+
+/// One copy of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CopyAt {
+    pub site: Site,
+}
+
+/// One file as the list names it: its name, what its head says of it, and its copies, each a
+/// place. Here always one copy; a later row adds packings, copies and places.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Listed {
+    pub name: FileName,
+    pub made_from_rows: bool,
+    /// The bytes of the file on the disk.
+    pub bytes: u64,
+    pub entries: u64,
+    /// The oldest and the newest commit of its entries.
+    pub oldest: u64,
+    pub newest: u64,
+    pub copies: Vec<CopyAt>,
+}
+
+impl Listed {
+    /// A file just written, with its one copy here.
+    pub fn here(written: &Written) -> Listed {
+        Listed {
+            name: written.name,
+            made_from_rows: written.made_from_rows,
+            bytes: written.bytes,
+            entries: written.entries,
+            oldest: written.oldest,
+            newest: written.newest,
+            copies: vec![CopyAt { site: Site::Here }],
+        }
+    }
+}
+
+const LIST_TEXT: &[u8] = b"core-store list of pages";
+
+/// The files a moment stands on, newest first: of the entries of one slot, the one of the file
+/// named first is the slot's. A list is never changed: a compaction or a merge makes the next.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct List {
+    files: Vec<Listed>,
+}
+
+impl List {
+    /// The list of `files`, newest first.
+    pub fn of(files: impl Iterator<Item = Listed>) -> List {
+        List {
+            files: files.collect(),
+        }
+    }
+
+    /// The files, newest first.
+    pub fn files(&self) -> &[Listed] {
+        &self.files
+    }
+
+    /// True when the list names the file `name`: a file of pages no list names is what a write
+    /// cut short left behind.
+    pub fn names(&self, name: &FileName) -> bool {
+        self.files.iter().any(|file| file.name == *name)
+    }
+
+    /// The bytes of all its files on the disk.
+    pub fn bytes(&self) -> u64 {
+        self.files.iter().map(|file| file.bytes).sum()
+    }
+
+    /// The list after a compaction wrote `written` with what changed since the last.
+    pub fn with_newest(&self, written: &Written) -> List {
+        let mut files = vec![Listed::here(written)];
+        files.extend(self.files.iter().cloned());
+        List { files }
+    }
+
+    /// The list after the files `merged` became `into` (none, when nothing of them was left).
+    /// The files merged lie side by side in the list, in its order: the new file takes their
+    /// place, so what was newer than all of them stays newer. `None` when they do not.
+    pub fn with_merged(&self, merged: &[FileName], into: Option<&Written>) -> Option<List> {
+        let first = self
+            .files
+            .iter()
+            .position(|file| Some(&file.name) == merged.first())?;
+        let stretch = self.files.get(first..first + merged.len())?;
+        if !stretch.iter().map(|file| &file.name).eq(merged.iter()) {
+            return None;
+        }
+        let mut files = self.files[..first].to_vec();
+        files.extend(into.map(Listed::here));
+        files.extend_from_slice(&self.files[first + merged.len()..]);
+        Some(List { files })
+    }
+
+    /// The list as the head of a journal holds it.
+    pub fn plain(&self) -> Vec<u8> {
+        let mut out = LIST_TEXT.to_vec();
+        out.extend(postcard::to_allocvec(self).expect("a list of files encodes"));
+        out
+    }
+
+    /// Reads what [`List::plain`] wrote. `None` when the bytes are not a list.
+    pub fn read(plain: &[u8]) -> Option<List> {
+        postcard::from_bytes(plain.strip_prefix(LIST_TEXT)?).ok()
+    }
+}
+
+/// What `file` holds under `slot`, read at the key through the cache: `None` is "not here".
+pub(crate) fn entry_at(
+    files: &dyn StoreFiles,
+    key: &FileKey,
+    cache: &Cache,
+    file: &PageFile,
+    slot: &Slot,
+) -> Result<Option<Entry>, Unread> {
+    let Some(number) = file.page_of(slot) else {
+        return Ok(None);
+    };
+    let page = cache.page(file.name(), number, || file.read_page(files, key, number))?;
+    Ok(page.get(slot).cloned())
+}
+
+/// What `file` holds under each of `slots`, in the order asked (the hits of a search, the rows
+/// an index names): the pages the cache does not hold are asked of the disk together,
+/// [`TOGETHER`] at a time.
+pub(crate) fn entries_at(
+    files: &dyn StoreFiles,
+    key: &FileKey,
+    cache: &Cache,
+    file: &PageFile,
+    slots: &[Slot],
+) -> Result<Vec<Option<Entry>>, Unread> {
+    let wanted: Vec<Option<u32>> = slots.iter().map(|slot| file.page_of(slot)).collect();
+    let mut numbers: Vec<u32> = wanted.iter().flatten().copied().collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    let mut pages: HashMap<u32, Arc<Page>> = HashMap::with_capacity(numbers.len());
+    for together in numbers.chunks(TOGETHER) {
+        let open = |missing: &[u32]| file.read_pages(files, key, missing);
+        let read = cache.pages(file.name(), together, open)?;
+        pages.extend(together.iter().copied().zip(read));
+    }
+    let held = |(slot, number): (&Slot, Option<u32>)| {
+        let page = pages.get(&number?)?;
+        page.get(slot).cloned()
+    };
+    Ok(slots.iter().zip(wanted).map(held).collect())
+}

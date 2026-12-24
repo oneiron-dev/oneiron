@@ -96,6 +96,9 @@ fn made_up() -> Id {
     Id::of(P, &[b"a token or a version the Store never gave"])
 }
 
+/// What the pilot's journal store may hold of its files of pages: less than any page.
+const TINY_MEMORY: u64 = 1024;
+
 /// The engine on disk the run goes through: `STORE_PILOT_ENGINE=lmdb` (with the feature `lmdb`)
 /// for `Store::open_lmdb`; else the journal, `Store::open`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +118,14 @@ impl DiskEngine {
 
     fn open(self, folder: &Path, key: Arc<FileKey>, build: &str) -> Result<(Store, WriteHandle), Refusal> {
         match self {
-            DiskEngine::Journal => Store::open_on(Arc::new(StepFiles::new(folder)), key, build),
+            DiskEngine::Journal => {
+                let files = Arc::new(StepFiles::new(folder));
+                let (store, mut handle) = Store::open_on(files, key, build)?;
+                // The one number of memory, far under one page: no page read stays, and every answer is as the
+                // reference model says.
+                handle.hold_pages_under(Some(TINY_MEMORY));
+                Ok((store, handle))
+            }
             #[cfg(feature = "lmdb")]
             DiskEngine::Lmdb => Store::open_lmdb_on(Arc::new(StepFiles::new(folder)), key, build),
             #[cfg(not(feature = "lmdb"))]
@@ -491,9 +501,19 @@ impl Pilot {
             Call::Scrub => {
                 let log_before = self.log_bytes();
                 let next = self.model.scrubbed();
+                // A scrub writes when the log holds a record, or when a file of pages may hold a version of a row
+                // that a newer file has again: the store says so itself among its old carriers.
+                let carriers = self
+                    .store()
+                    .old_carriers()
+                    .map_err(|r| format!("old_carriers: {r}"))?;
+                let files_owed = carriers.iter().any(|c| matches!(c, Carrier::Pages { .. }));
                 let done = self.handle().scrub().map_err(|r| format!("scrub: {r}"))?;
-                if done.compacted.is_some() != (log_before > 0) {
-                    return Err(format!("scrub with a log of {log_before} bytes compacted: {:?}", done.compacted));
+                if done.compacted.is_some() != (log_before > 0 || files_owed) {
+                    let did = done.compacted;
+                    return Err(format!(
+                        "scrub with a log of {log_before} bytes compacted: {did:?}"
+                    ));
                 }
                 if let Some(c) = done.compacted
                     && c.seq != self.model.seq
@@ -506,6 +526,9 @@ impl Pilot {
                 }
                 if let Some(c) = done.left.iter().find(|c| c.removed_by() != Removal::RetireTheFileKey) {
                     return Err(format!("scrub left {c:?}, which it removes"));
+                }
+                if done.compacted.is_some() {
+                    self.held_let_go()?;
                 }
                 count(|t| {
                     t.scrubs += 1;
@@ -547,7 +570,13 @@ impl Pilot {
                     ExpectPlan::Present => Expected::Present,
                     ExpectPlan::Current => Expected::Version(self.model.rows.get(&key).map(|r| r.version()).unwrap_or_else(made_up)),
                     ExpectPlan::Old => Expected::Version(
-                        self.held.iter().find_map(|(s, _)| s.raw_rows().find(|(k, _)| **k == key).map(|(_, r)| r.version())).unwrap_or_else(made_up),
+                        self.held
+                            .iter()
+                            .find_map(|(s, _)| {
+                                let held = s.raw_rows().find(|(k, _)| *k == key);
+                                held.map(|(_, r)| r.version())
+                            })
+                            .unwrap_or_else(made_up),
                     ),
                 };
                 Expectation { key, is }
@@ -1193,14 +1222,43 @@ impl Pilot {
         Ok(binds)
     }
 
+    /// A scrub compacted. On the journal it wrote the files of pages again and removed the old ones at once, whoever
+    /// read them: a snapshot taken before it either reads its whole moment still or its read ends
+    /// `store.moment_gone`, never as "no such row" with nothing said. Those that let go are held no longer.
+    fn held_let_go(&mut self) -> Result<(), String> {
+        let mut still = Vec::new();
+        for (s, m) in std::mem::take(&mut self.held) {
+            let read = s.raw_rows().count();
+            match s.fault() {
+                None => still.push((s, m)),
+                Some(r) if r.word == words::MOMENT_GONE => {}
+                Some(r) => {
+                    let seq = m.seq;
+                    return Err(format!(
+                        "the snapshot of commit {seq} read {read} rows and ended {r}"
+                    ));
+                }
+            }
+        }
+        self.held = still;
+        Ok(())
+    }
+
     /// ST-5: a snapshot keeps one moment, whatever was written, compacted, closed or crashed since.
     fn held_moments_hold(&self) -> Result<(), String> {
         for (s, m) in &self.held {
             let moment = |why: String| format!("ST-5: the snapshot of commit {} no longer shows its moment: {why}", m.seq);
+            if let Some(refusal) = s.fault() {
+                return Err(moment(format!("a read of it ended {refusal}")));
+            }
             if s.seq() != m.seq {
                 return Err(moment(format!("it says commit {}", s.seq())));
             }
             let rows: BTreeMap<RowKey, Row> = s.raw_rows().map(|(k, r)| (k.clone(), r.clone())).collect();
+            // A read that could not be given says so: it is never told as rows that are not there.
+            if let Some(refusal) = s.fault() {
+                return Err(moment(format!("a read of it ended {refusal}")));
+            }
             if rows != m.rows {
                 return Err(moment(rows_differ(&rows, &m.rows)));
             }

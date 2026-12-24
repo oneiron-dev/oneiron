@@ -237,7 +237,7 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
     // The log is compacted BEFORE a refused drop is answered: this erase's old carriers leave at this tick, also
     // while an act bound to another row will not drop. The sweep is not written done until every drop landed.
     if stage == S::ErasedSweepOwed {
-        crate::commit::compact_when_larger(gate, 0)?;
+        crate::commit::compact_leaving_no_older(gate)?;
     }
     fills_dropped?;
     let mut batch = core_rows::store::Batch::new();
@@ -295,7 +295,7 @@ pub(super) fn sweep_after_redactions(gate: &mut Gate, pass: &mut Pass<'_>) {
         return;
     }
     // One compaction for every marker of this tick, also while a drop refuses; a marker is cleared after it.
-    let compacted = crate::commit::compact_when_larger(gate, 0).map(|_| ());
+    let compacted = crate::commit::compact_leaving_no_older(gate).map(|_| ());
     for (marker, dropped) in swept {
         let done = dropped.and_then(|receipts| {
             compacted.clone()?;

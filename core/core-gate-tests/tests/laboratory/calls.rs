@@ -226,13 +226,25 @@ impl Lab {
         self.dir.path().join("vault")
     }
 
-    /// The one image file of the store, once there is one: each image has another name.
-    pub fn image(&self) -> Option<String> {
+    /// The files of pages of the store, by their names in its folder (none before the first compaction): a
+    /// compaction writes what changed as one new file under a name no file had, so the names are others after it.
+    pub fn pages(&self) -> Option<String> {
         let files = std::fs::read_dir(self.store_folder()).unwrap();
         let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
-        let images: Vec<_> = names.filter(|n| n.starts_with("oneiron.image.")).collect();
-        assert!(images.len() <= 1, "one image at most: {images:?}");
-        images.into_iter().next()
+        let mut pages: Vec<_> = names.filter(|n| n.starts_with("oneiron.pages.")).collect();
+        assert!(
+            !pages.iter().any(|n| n.ends_with(".tmp")),
+            "none half written: {pages:?}"
+        );
+        pages.sort();
+        (!pages.is_empty()).then(|| pages.join(" "))
+    }
+
+    /// Every file of the store's folder, opened with the folder's file key and unpacked.
+    pub fn unpacked(&mut self) -> core_store::Unpacked {
+        let folder = self.store_folder();
+        let (_, key) = self.gate.keystore.file_key_for_folder(&folder).unwrap();
+        core_store::unpack(&core_store::FolderFiles::new(&folder), &key).unwrap()
     }
 
     /// This vault and a paired machine hold the same after it.

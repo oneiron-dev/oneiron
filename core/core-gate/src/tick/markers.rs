@@ -491,7 +491,7 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
         }
         let (answer, told) = crate::call::run_again(gate, inner, vec![marker.clone()], pass.times);
         // The row left with the commit that ended the wait: the log's old carrier of the handed answer leaves here.
-        if handed_over && let Err(r) = crate::commit::compact_when_larger(gate, 0) {
+        if handed_over && let Err(r) = crate::commit::compact_leaving_no_older(gate) {
             pass.refuse(r);
         }
         let how = match answer {

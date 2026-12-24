@@ -1,5 +1,6 @@
 use super::*;
 use crate::state::{Record, State};
+use crate::step_files::StopAfter;
 use crate::tests::{BUILD, K, T, WORK, key, place, stamp};
 use crate::{
     FolderFiles, KeeperPort, KindDecl, Op, ReaderRule, Row, RowKey, Shape, Store, Travel, View,
@@ -9,6 +10,8 @@ use core_base::register::Name;
 use core_rows::form::encode;
 use core_rows::layout::DocumentLayout;
 use core_rows::readers::Readers;
+use crate::pages::PART_ROWS;
+use crate::pages::file::PageFile;
 use core_rows::scope::{Axis, Moment};
 
 /// The counting pass and the writing pass agree, and the strict reader takes the bytes for the one form of the moment
@@ -111,32 +114,46 @@ fn append(engine: &JournalEngine, seq: u64, name: &str, len: usize) -> Vec<u8> {
 #[test]
 fn only_the_cut_switches_the_head_and_it_carries_every_durable_frame() {
     let dir = tempfile::tempdir().unwrap();
-    let files = Arc::new(FolderFiles::new(dir.path()));
+    let files: Arc<dyn StoreFiles> = Arc::new(FolderFiles::new(dir.path()));
     let fk = Arc::new(FileKey::generate());
-    let (engine, _) = JournalEngine::open(files.clone(), fk.clone(), BUILD, false, None).unwrap();
-    let mut state = State::default();
+    let (engine, opened) =
+        JournalEngine::open(files.clone(), fk.clone(), BUILD, false, None).unwrap();
+    let mut state = opened.state;
     for (seq, name) in [(1, "short"), (2, "b"), (3, "b")] {
         state = state.replay(&append(&engine, seq, name, 10), seq).unwrap();
     }
     engine.begin_image().unwrap();
     append(&engine, 4, "large", 200_000);
     let old = files.read(JOURNAL_FILE).unwrap().unwrap();
-    let written = engine.write_image(&state).unwrap();
-    assert_eq!(files.read(JOURNAL_FILE).unwrap().unwrap(), old);
-    let bytes = files.read(&image_file(1)).unwrap().unwrap();
-    let Frame::Whole { sealed, end } = frame_at(&bytes, 0) else {
-        panic!("incomplete image")
+    let (_, written) = state.frozen().unwrap();
+    let stand = state.stand().unwrap().clone();
+    let names = [1, 2, 3].map(|n| FileName([n; 16]));
+    let job = Flush {
+        written: &written,
+        words: &state.rows.words,
+        stand: &stand,
+        facts: paged::HeadFacts::of(&state),
+        first_record: 4,
+        names,
+        beside: true,
+        at_once: false,
+        all: false,
     };
-    let expected = state.image();
-    assert_eq!(end, bytes.len());
-    assert_eq!(written.plain_bytes, expected.len() as u64);
-    assert_eq!(sealed.len(), fk.seal(image_piece(1), &expected).len());
-    assert_eq!(fk.open(image_piece(1), sealed).unwrap(), expected);
-    assert_eq!(written.hash, core_base::fingerprint::file_hash(sealed));
+    let wrote = engine.write_files(&job).unwrap();
+    assert_eq!(files.read(JOURNAL_FILE).unwrap().unwrap(), old);
+    // The file of what changed lies whole under its name: each page opens under the file's
+    // name and its own number, and they hold the rows of the moment, each with its commit.
+    let file = PageFile::open(&*files, &fk, names[0]).unwrap();
+    let on_disk = files.read(&names[0].on_disk()).unwrap().unwrap();
+    assert_eq!(file.bytes(), on_disk.len() as u64);
+    let held: Vec<_> = file.ahead(&*files, &fk, None).map(Result::unwrap).collect();
+    let rows = held.iter().filter(|(slot, _)| slot.part == PART_ROWS);
+    let rows: Vec<_> = rows.map(|(slot, entry)| (slot.key.clone(), entry.seq)).collect();
+    assert_eq!(rows, [(key("b").key, 3), (key("short").key, 1)]);
     append(&engine, 5, "late", 4);
-    engine.cut_log(written, 4).unwrap();
+    engine.switch_files(job, wrote).unwrap();
     assert_eq!(plain_records(&*files, &fk).unwrap().len(), 2);
-    drop(engine);
+    drop((engine, state, stand, written));
     let (store, _) = Store::open(dir.path(), fk, BUILD).unwrap();
     let now = store.snapshot();
     assert_eq!(now.seq(), 5);
@@ -166,7 +183,7 @@ fn an_image_file_that_is_not_the_one_named_refuses_the_open() {
         for name in ["a", "b", "c"] {
             crate::tests::commit(&mut w, crate::tests::put(name, &"tea ".repeat(40)));
         }
-        w.compact().unwrap();
+        w.compact_as_before().unwrap();
         drop((store, w));
         let path = dir.path().join(image_file(1));
         let whole = std::fs::read(&path).unwrap();
@@ -188,5 +205,77 @@ fn an_image_file_that_is_not_the_one_named_refuses_the_open() {
         std::fs::write(&path, &whole).unwrap();
         let (store, _w) = Store::open(dir.path(), fk, BUILD).unwrap();
         assert_eq!(crate::tests::value(&store.snapshot(), "b"), Some("tea ".repeat(40)));
+    }
+}
+
+/// A folder as a build of before format 8 left it: three rows in its one image, a fourth in the journal after it,
+/// and the stamp of format 7. Gives the moment it holds.
+fn folder_of_before(dir: &std::path::Path, fk: &Arc<FileKey>) -> Vec<u8> {
+    let (store, mut w) = Store::open(dir, fk.clone(), BUILD).unwrap();
+    for name in ["a", "b", "c"] {
+        crate::tests::commit(&mut w, crate::tests::put(name, &"tea ".repeat(40)));
+    }
+    w.compact_as_before().unwrap();
+    crate::tests::commit(&mut w, crate::tests::put("d", "in the journal after the image"));
+    let moment = store.now().image();
+    drop((store, w));
+    let stamp = format!("core-store journal 7\nbuild {BUILD}\n");
+    std::fs::write(dir.join(crate::files::FORMAT_FILE), stamp).unwrap();
+    moment
+}
+
+#[test]
+fn a_folder_of_before_stopped_at_any_step_of_its_carrying_over_opens_with_every_committed_row() {
+    let fk = Arc::new(FileKey::generate());
+    for n in 0..=crate::WriteHandle::COMPACTION_STEPS {
+        let what = format!("stopped after step {n}");
+        let dir = tempfile::tempdir().unwrap();
+        let moment = folder_of_before(dir.path(), &fk);
+        let old = dir.path().join(image_file(1));
+        let pages = || {
+            let names = std::fs::read_dir(dir.path()).unwrap();
+            let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+            names.filter(|name| name.starts_with("oneiron.pages.")).collect::<Vec<String>>()
+        };
+        assert!(old.exists() && pages().is_empty(), "{what}: the one image, and no file of pages");
+        {
+            let files = Arc::new(crate::StepFiles::new(dir.path()));
+            let (store, mut w) = Store::open_on(files, fk.clone(), BUILD).unwrap();
+            assert!(store.now().image() == moment, "{what}: read once by the reader of before");
+            let stamp = std::fs::read(dir.path().join(crate::files::FORMAT_FILE)).unwrap();
+            assert_eq!(stamp, format!("{ENGINE_FORMAT}\nbuild {BUILD}\n").as_bytes(), "{what}");
+            // A program of before reads that stamp and refuses the folder.
+            let files = FolderFiles::new(dir.path());
+            let of_before = ("core-store journal 7", ["core-store journal 6"]);
+            let refusal = check_format_stamp(&files, of_before.0, &of_before.1, BUILD, true, false);
+            assert_eq!(refusal.unwrap_err().word, words::FORMAT_MISMATCH, "{what}");
+            if n == 0 {
+                w.compact().unwrap();
+                assert!(!old.exists(), "{what}: the image goes when the list is in place");
+            } else {
+                assert!(w.stop_after_compaction_step(n));
+                assert_eq!(w.compact().unwrap_err().word, words::STOPPED, "{what}");
+            }
+            assert!(store.now().image() == moment, "{what}");
+        }
+        let (store, mut w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+        assert!(store.now().image() == moment, "{what}: every committed row");
+        let switched = n == 0 || n >= 6;
+        assert_eq!(old.exists(), !switched, "{what}: the image whole, or the list in its place");
+        let left = pages();
+        assert!(!left.iter().any(|name| name.ends_with(".tmp")), "{what}: {left:?}");
+        assert_eq!(left.is_empty(), !switched, "{what}: no file that no head names: {left:?}");
+        // The store goes on: the carrying over begun again ends, and the image is gone.
+        crate::tests::commit(&mut w, crate::tests::put("e", "5"));
+        w.compact().unwrap();
+        assert!(!old.exists() && !pages().is_empty(), "{what}");
+        let moment = store.now().image();
+        drop((store, w));
+        let (store, _w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+        assert!(store.now().image() == moment, "{what}");
+        assert_eq!(
+            crate::tests::value(&store.snapshot(), "d").as_deref(),
+            Some("in the journal after the image")
+        );
     }
 }

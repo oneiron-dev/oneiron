@@ -131,7 +131,11 @@ fn all(store: &Store) -> Vec<(RowKey, Row, Option<u64>)> {
         }
         row
     };
-    view.raw_rows().map(|(key, row)| (key.clone(), as_now(key, row), view.written_at(key))).collect()
+    let with_commit = |(key, row): (RowKey, Row)| {
+        let (now, at) = (as_now(&key, &row), view.written_at(&key));
+        (key, now, at)
+    };
+    view.raw_rows().map(with_commit).collect()
 }
 
 fn found(store: &Store) -> Vec<Vec<Hit>> {

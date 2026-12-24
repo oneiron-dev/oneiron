@@ -499,7 +499,7 @@ fn attached_at(
     let mut users: std::collections::BTreeMap<core_rows::store::BlobHash, Vec<RowKey>> =
         std::collections::BTreeMap::new();
     for (key, _) in core_rows::store::WholeView::raw_rows(&read.snapshot) {
-        for hash in read.snapshot.blobs_of_row(key) {
+        for hash in read.snapshot.blobs_of_row(&key) {
             users.entry(hash).or_default().push(key.clone());
         }
     }

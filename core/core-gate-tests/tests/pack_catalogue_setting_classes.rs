@@ -19,7 +19,10 @@ fn an_unreadable_declaration_is_not_an_empty_request_or_an_unreadable_row() {
         key: key.clone(),
         row: row.clone(),
     };
-    let mut ops: Vec<Op> = held.raw_rows().map(put).collect();
+    let mut ops: Vec<Op> = held
+        .raw_rows()
+        .map(|(key, row)| put((&key, &row)))
+        .collect();
     let (mut row, mut pack) = core_pack::read_row(&held, &PLAIN).unwrap().unwrap();
     pack.held.get_mut(&plain.0.pin().hash).unwrap().clear();
     row.body = encode(&pack);

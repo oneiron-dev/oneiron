@@ -37,7 +37,7 @@ impl<V: WholeView> View for CountingScans<'_, V> {
 }
 
 impl<V: WholeView> WholeView for CountingScans<'_, V> {
-    fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a> {
+    fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (RowKey, Row)> + 'a> {
         self.inner.raw_rows()
     }
     fn kind(&self, kind: &Name) -> Option<&KindDecl> {

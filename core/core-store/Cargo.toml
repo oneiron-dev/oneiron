@@ -20,9 +20,10 @@ core-rows = { workspace = true }
 core-secret = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
-# Records and images are compressed before they are sealed (`store.compression`): the crate and the features
-# that `host-node` already links.
-zstd = { version = "0.13", default-features = false }
+# Records and pages are compressed before they are sealed (`store.compression`): the crate that `host-node`
+# already links, and its dictionary builder (C sources of the same crate, no crate more): a file of many
+# compressed pages trains one dictionary from its own pages.
+zstd = { version = "0.13", default-features = false, features = ["zdict_builder"] }
 # LMDB, only with the feature `lmdb` (a C library built by `lmdb-master-sys`).
 heed = { version = "0.20.5", optional = true, default-features = false }
 

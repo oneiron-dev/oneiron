@@ -276,7 +276,7 @@ impl LmdbEngine {
             _map_lock: map_lock,
             _lock: lock,
         };
-        Ok((engine, opening.end(image_bytes, next_record)))
+        Ok((engine, opening.end(image_bytes, next_record)?))
     }
 }
 
@@ -419,6 +419,6 @@ impl Engine for LmdbEngine {
             Some(length.saturating_sub(used).saturating_sub(2 * page))
         });
         let free = free.unwrap_or(0);
-        EngineFacts { on_disk: true, image_generation: hold(&self.head).generation, free_page_bytes: Some(free) }
+        EngineFacts { on_disk: true, image_generation: hold(&self.head).generation, pages: 0, superseded: false, free_page_bytes: Some(free) }
     }
 }

@@ -695,6 +695,9 @@ impl Gate {
         gate.reads_answered = crate::call::connection::ReadsAnswered::since(times.authority);
         // The form the Store writes in is this machine's choice from the first record of this open on.
         commit::compress_store(&mut gate, machine);
+        // And so are its number of memory, its room, and the names of the files it writes.
+        commit::size_store(&mut gate, machine);
+        commit::name_store_files(&mut gate);
 
         // 4. The first commit, the same in all three starts.
         if empty {
@@ -748,6 +751,9 @@ impl Gate {
                 port.on_open(&read)?;
             }
         }
+        // What this open read of the Store's files was read whole: a page that could not be read never opens a vault
+        // as if its rows were not there.
+        commit::nothing_unread(&mut gate)?;
         Ok(gate)
     }
 

@@ -902,6 +902,8 @@ fn land_with_outcomes(
             _ => None,
         })
         .collect();
+    // What this commit was planned on was read whole: a page that could not be read ends it here, nothing written.
+    nothing_unread(gate)?;
     // The step profile: the write path carries the handle of the host's call this commit is for.
     let steps = gate.steps_of(&plan.header.call);
     let landed = if leaves_nothing {
@@ -931,6 +933,7 @@ fn land_with_outcomes(
             if changed_under(&done, &SETTING) {
                 relax_store(gate);
                 compress_store(gate, gate.machine);
+                size_store(gate, gate.machine);
                 sync_mldsa87_provider(gate, gate.machine);
             }
             Ok((done, outcomes))
@@ -986,6 +989,71 @@ pub(crate) fn compress_store(gate: &mut Gate, machine: Id) {
     let view = gate.store.snapshot();
     let on = crate::tables::compression_in_force(&view, &gate.tables.keys, machine);
     gate.writer.handle.keep_compressed(on);
+}
+
+/// Hands the Store the Gate's word on its two Settings of size, as they are in force at `machine` (this one): the
+/// one number of memory (`store.memory_bytes`; by default a quarter of the memory the process may use, "free" for
+/// every page) and the room (`store.room_bytes`; by default "free", the disk's own end). At `open`, and after every
+/// commit that changed a row of Setting's. A value that cannot be read reads as the default.
+pub(crate) fn size_store(gate: &mut Gate, machine: Id) {
+    use crate::tables::{Bytes, bytes_in_force, keys};
+    let view = gate.store.snapshot();
+    let memory = match bytes_in_force(&view, &gate.tables.keys, &keys::MEMORY_BYTES, machine) {
+        Bytes::Most(bytes) => Some(bytes),
+        Bytes::Free => None,
+        Bytes::Default => Some(memory_the_process_may_use() / 4),
+    };
+    let room = match bytes_in_force(&view, &gate.tables.keys, &keys::ROOM_BYTES, machine) {
+        Bytes::Most(bytes) => Some(bytes),
+        Bytes::Free | Bytes::Default => None,
+    };
+    drop(view);
+    gate.writer.handle.hold_pages_under(memory);
+    gate.writer.handle.keep_within_room(room);
+}
+
+/// The memory the process may use: the smaller of what its control group allows and of what the machine has, as
+/// Linux tells them (`/sys/fs/cgroup/memory.max`, `MemTotal` of `/proc/meminfo`); 1 GiB where neither is told.
+fn memory_the_process_may_use() -> u64 {
+    const NOT_TOLD: u64 = 1 << 30;
+    let told = |path: &str, begins: &str, unit: u64| {
+        let text = std::fs::read_to_string(path).ok()?;
+        let line = text.lines().find(|line| line.starts_with(begins))?;
+        let digits = line[begins.len()..].trim().trim_end_matches("kB").trim();
+        digits.parse::<u64>().ok().map(|n| n.saturating_mul(unit))
+    };
+    let group = told("/sys/fs/cgroup/memory.max", "", 1);
+    let machine = told("/proc/meminfo", "MemTotal:", 1024);
+    [group, machine]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(NOT_TOLD)
+}
+
+/// The names of the Store's files of pages are drawn here, by the Gate, and handed in: 16 bytes of
+/// [`crate::open::fresh_bytes`] for each file (Secret's door to the machine's randomness). The Store draws none.
+pub(crate) fn name_store_files(gate: &mut Gate) {
+    let drawn = || {
+        let fresh = crate::open::fresh_bytes(b"the name of a file of pages");
+        let mut name = [0u8; 16];
+        name.copy_from_slice(&fresh[..16]);
+        name
+    };
+    gate.writer.handle.name_files_by(Box::new(drawn));
+}
+
+/// The ask before a commit and before an answer: a read of the Store's files that could not be given since the
+/// last ask (a page that does not open) answered its reader as if nothing were there, so what was planned or is
+/// about to be answered on it does not stand. Gives the Store's refusal (`store.damaged`) once for each such read.
+pub(crate) fn nothing_unread(gate: &mut Gate) -> Result<(), Refusal> {
+    let so_far = gate.store.unread_so_far();
+    if so_far == gate.unread_asked {
+        return Ok(());
+    }
+    let unread = gate.store.unread_since(gate.unread_asked);
+    gate.unread_asked = so_far;
+    unread.map_or(Ok(()), Err)
 }
 
 /// Syncs this Gate's per-instance ML-DSA-87 provider from `machine.crypto.mldsa87_provider` at
@@ -1064,6 +1132,13 @@ pub(crate) fn compact_when_larger(
     limit: u64,
 ) -> Result<Option<Compacted>, Refusal> {
     gate.writer.handle.compact_when_larger(limit)
+}
+
+/// The compaction of a sweep (after an erase, a redaction, a cleanup of rows the Gate kept): when it is done no
+/// file of the Store holds an older version of a row (`WriteHandle::compact_leaving_no_older`).
+// TRIAL[paged-erase-since]: the Store's door takes the commit at which an erase began (`compact_erasing`); the Gate hands the first commit, because a row redacted or deleted BEFORE its erase began has versions older than that commit, which a later one would leave in their file.
+pub(crate) fn compact_leaving_no_older(gate: &mut Gate) -> Result<Option<Compacted>, Refusal> {
+    gate.writer.handle.compact_leaving_no_older()
 }
 
 /// The tick's compaction: when the log holds more than the larger of `floor` (the Setting) and the last image's

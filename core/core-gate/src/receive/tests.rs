@@ -284,7 +284,12 @@ fn index_bodies(g: &Gate) -> BTreeMap<RowKey, Vec<u8>> {
     let snapshot = g.store.snapshot();
     // The row that says this machine's order by time is built is the machine's own, as Memory's erase marks' row is
     // (row hole-list-index): the first commit writes it, a copy that joined writes it at an open after.
-    snapshot.raw_rows().filter(|(k, _)| k.table.is_under(&index::INDEX_PREFIX) && **k != index::order_built_key()).map(|(k, r)| (k.clone(), r.body.clone())).collect()
+    snapshot
+        .raw_rows()
+        .filter(|(k, _)| k.table.is_under(&index::INDEX_PREFIX))
+        .filter(|(k, _)| *k != index::order_built_key())
+        .map(|(k, r)| (k.clone(), r.body.clone()))
+        .collect()
 }
 
 /// The rows that travel, as this machine holds them. Left out: the authority log (Vault stamps an

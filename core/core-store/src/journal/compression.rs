@@ -58,7 +58,7 @@ fn compressed(plain: &[u8]) -> Option<Vec<u8>> {
 /// The stored form in what the key opened. `None` when it says it is compressed and does
 /// not decompress to exactly the length it names. Any other first byte is left to the
 /// reader of the stored form, which refuses a version it does not know.
-pub(super) fn stored_form(opened: Vec<u8>) -> Option<Vec<u8>> {
+pub(crate) fn stored_form(opened: Vec<u8>) -> Option<Vec<u8>> {
     let Some((&COMPRESSED, frame)) = opened.split_first() else {
         return Some(opened);
     };
@@ -74,7 +74,7 @@ pub(super) fn stored_form(opened: Vec<u8>) -> Option<Vec<u8>> {
 
 /// The stored form in the bytes the key opens, as they come: what [`stored_form`] gives, never held whole. A frame that
 /// does not decompress to exactly the length it names fails the read.
-pub(super) fn stored_stream<'r>(mut opened: impl Read + 'r) -> io::Result<Box<dyn Read + 'r>> {
+pub(crate) fn stored_stream<'r>(mut opened: impl Read + 'r) -> io::Result<Box<dyn Read + 'r>> {
     let mut first = [0; 1];
     let n = opened.read(&mut first)?;
     if first[..n] != [COMPRESSED] {

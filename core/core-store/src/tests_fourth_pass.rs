@@ -227,6 +227,15 @@ fn journal_pieces(dir: &Path, fk: &FileKey) -> (Vec<Vec<u8>>, usize) {
                 }
                 at += 40 + len;
             }
+        } else if let Some(file) = crate::pages::file::FileName::of_file(&name) {
+            // A file of pages: every piece is sealed under the file's own name and its number.
+            let files = crate::FolderFiles::new(dir);
+            let pieces = match crate::pages::file::PageFile::open(&files, fk, file) {
+                Ok(file) => file.plain_pieces(&files, fk),
+                Err(_) => vec![None],
+            };
+            unopened += pieces.iter().filter(|piece| piece.is_none()).count();
+            plain.extend(pieces.into_iter().flatten().map(|piece| piece.0));
         } else {
             plain.push(std::fs::read(&path).unwrap());
         }
@@ -260,8 +269,18 @@ fn memory_19_after_an_erase_s_ops_and_scrub_the_journal_holds_the_erased_bytes_i
     // The blob's file went with its last use, in the delete's commit.
     assert_eq!(store.blob(&b).unwrap(), None);
     let carriers = store.old_carriers().unwrap();
-    assert!(matches!(carriers[..], [Carrier::Log { .. }, Carrier::Image { generation: 1 }, Carrier::FreedFileBlocks]), "{carriers:?}");
-    // Before the scrub the erased bytes are in the image and in the log, sealed: never plain.
+    assert!(
+        matches!(
+            carriers[..],
+            [
+                Carrier::Log { .. },
+                Carrier::Pages { files: 1 },
+                Carrier::FreedFileBlocks
+            ]
+        ),
+        "{carriers:?}"
+    );
+    // Before the scrub the erased bytes are in the file of pages and in the log, sealed: never plain.
     assert!(!any_file_holds(dir.path(), ERASED), "every piece is sealed");
     let (plain, unopened) = journal_pieces(dir.path(), &fk);
     assert_eq!(unopened, 0);

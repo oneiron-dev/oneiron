@@ -7,6 +7,11 @@ use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
 use crate::rows::{Made, Rows};
 use crate::shared::SharedMap;
+use crate::journal::paged::{Erase, Flush, HeadFacts};
+use crate::pages::cache::{Counted as PagesHeld, Memory};
+use crate::pages::file::FileName;
+use crate::pages::stand::{Fault, Stand};
+use crate::state::over::{BlobRows, BlobUses, Indexed, Lower, Markers};
 use crate::state::{Cursor, Filed, MarkerKey, Record, State};
 use crate::carriers::{Carrier, Scrubbed};
 use crate::constraints::Relaxed;
@@ -34,6 +39,17 @@ struct Inner {
     state: Mutex<State>,
     engine: Box<dyn Engine>,
     tail: Mutex<Tail>,
+    /// The commit of the last erase that wrote files again (0: none): a moment of before it has let go.
+    erased: Arc<std::sync::atomic::AtomicU64>,
+    /// The reads of the files that could not be given, of every snapshot this store lent ([`Store::unread_since`]).
+    unread: Arc<crate::pages::stand::Unreads>,
+}
+
+impl Inner {
+    /// The moment readers see now. The lock is held for the copy alone: a read of the files never waits under it.
+    fn now(&self) -> State {
+        hold(&self.state).clone()
+    }
 }
 
 impl Drop for Inner {
@@ -73,7 +89,8 @@ pub enum OpenedAs {
 pub struct WriteHandle {
     inner: Arc<Inner>,
     /// The bytes of the last image this handle wrote or its store opened from, as kept: compressed where it was
-    /// compressed (0: none yet). The tick's compaction waits until the log after the image holds at least as many
+    /// compressed (0: none yet). On the journal: the bytes of the files the last compaction wrote (the file of what
+    /// changed, with the files it took along, and the file of the words), or of the file of the words at the open. The tick's compaction waits until the log after the image holds at least as many
     /// bytes as the image itself, so the bytes a compaction writes for each byte of log stay flat however large
     /// the vault grows. The log's bytes are counted as kept too.
     image_bytes: u64,
@@ -91,8 +108,12 @@ pub struct WriteHandle {
     pub(crate) folders: BTreeMap<Id, crate::folder::Laid>,
     /// What the folders of this store still owe (need G38), boxed: most stores hold none.
     pub(crate) folder_bytes: Box<crate::folder::FolderBytes>,
-    /// The image written beside the writer's thread, while one is (q178): one at a time.
-    beside: Option<std::thread::JoinHandle<Result<Compacted, Refusal>>>,
+    /// The image written beside the writer's thread, while one is (q178): one at a time. On the journal it is the
+    /// file of what changed, and the thread gives the list of files the moment stands on from then.
+    beside: Option<std::thread::JoinHandle<Result<(Compacted, Option<Beside>), Refusal>>>,
+    /// What draws the random name of each file of pages, handed in by whoever holds this handle
+    /// ([`WriteHandle::name_files_by`]): the Store draws no randomness of its own.
+    names: Option<NameSource>,
     /// The step profile's handle of the call whose commit is next ([`WriteHandle::carry_steps`]), until
     /// [`WriteHandle::apply_proved`] takes it.
     steps: Option<StepHandle>,
@@ -106,6 +127,30 @@ impl Drop for WriteHandle {
         let _ = self.drain_waiting();
         let _ = self.finish_beside();
     }
+}
+
+/// Draws the 16 random bytes a file of pages is named by ([`WriteHandle::name_files_by`]).
+pub type NameSource = Box<dyn FnMut() -> [u8; 16] + Send>;
+
+/// What a compaction beside the writer hands back: the files the moment stands on from here.
+struct Beside {
+    stand: Arc<Stand>,
+}
+
+/// How a compaction of the journal treats the files its list names.
+#[derive(Clone, Copy, PartialEq)]
+enum Taking {
+    /// The newest changes become one file; a few of the newest files may go into it.
+    Few,
+    /// As `Few`, and what the new list no longer names goes at once, whoever reads it (an erase).
+    FewAtOnce,
+    /// Every file goes into the new one, and the old ones at once (a scrub).
+    All,
+}
+
+/// The refusal of a compaction while the changes of one that failed beside the writer are still set apart.
+fn not_ended() -> Refusal {
+    Refusal::new(words::STOPPED, "a compaction of this store did not end".to_string())
 }
 
 static TRACE_IMAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -161,6 +206,12 @@ pub struct Snapshot {
     kept: Arc<crate::kept::Kept>,
     indexes: Arc<Vec<RowIndex>>,
     filed: SharedMap<Filed, ()>,
+    /// What this moment reads below its maps, with a cell of this snapshot and its copies for a read of the files
+    /// that could not be given ([`Snapshot::fault`]).
+    lower: Lower,
+    /// The store's mark of its last erase that wrote files again ([`WriteHandle::compact_erasing`]): a snapshot of
+    /// a commit before it has let go.
+    erased: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// The tables read from this snapshot since [`Snapshot::note_reads`]; `None`: reads are not noted.
     reads: Option<Arc<Mutex<crate::kept::Reads>>>,
     /// Optional subscription read trace (`None` for ordinary calls).
@@ -171,10 +222,45 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The snapshot as a store lends it: it lets go when the store erases ([`Snapshot::fault`]).
+    fn of_store(mut self, inner: &Inner) -> Snapshot {
+        self.erased = Some(inner.erased.clone());
+        if self.lower.under.is_some() {
+            let fault = crate::pages::stand::Fault::telling(&inner.unread);
+            self.lower = self.lower.with_fault(&fault);
+            self.rows.stand_under(self.lower.under.clone());
+        }
+        self
+    }
+
+    /// True when an erase that wrote files again came after this snapshot's commit: the snapshot has let go, reads
+    /// nothing more, and says so in [`Snapshot::fault`].
+    fn let_go(&self) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.erased.as_ref().is_some_and(|mark| mark.load(SeqCst) > self.seq)
+    }
+
+    /// What a read of this snapshot or of a copy of it could not give, if one could not: a page that cannot be read
+    /// ([`words::DAMAGED`]), or a moment that an erase let go since it was taken ([`words::MOMENT_GONE`]). Such a read
+    /// answered as if nothing were there; whoever answers or commits on what was read asks here first, so "could
+    /// not be read" never ends as "no such row".
+    pub fn fault(&self) -> Option<Refusal> {
+        if self.let_go() {
+            return Some(crate::pages::file::Unread::LetGo.to_a_reader());
+        }
+        self.lower.fault().map(|unread| unread.to_a_reader())
+    }
+
     fn of(state: &State, mode: SnapshotMode) -> Snapshot {
+        let (mut rows, mut lower) = (state.rows.clone(), state.lower.clone());
+        if lower.under.is_some() {
+            lower = lower.with_fault(&Fault::default());
+            rows.stand_under(lower.under.clone());
+        }
         Snapshot {
             seq: state.seq,
-            rows: state.rows.clone(),
+            rows,
+            lower,
             made: Made::new(),
             markers: state.markers.clone(),
             kinds: state.kinds.clone(),
@@ -185,6 +271,7 @@ impl Snapshot {
             kept: state.kept.clone(),
             indexes: state.indexes.clone(),
             filed: state.filed.clone(),
+            erased: None,
             reads: None,
             trace: None,
             steps: None,
@@ -330,7 +417,7 @@ impl Snapshot {
     /// (replica-28: what an archive carries, and how many uses each file comes back with).
     pub fn blobs_in_use(&self) -> Vec<(BlobHash, u64)> {
         self.note_whole();
-        self.blob_uses.iter().map(|(h, n)| (*h, *n)).collect()
+        self.lower.from::<BlobUses>(&self.blob_uses, None).collect()
     }
 
     /// The blobs the row at `key` uses by a use that names it ([`Op::UseBlobFor`]): the files an
@@ -340,7 +427,7 @@ impl Snapshot {
         if self.rows.get(key).is_some_and(|r| !self.admits(&r)) {
             return Vec::new();
         }
-        self.blob_rows.get(key).map(|used| used.iter().copied().collect()).unwrap_or_default()
+        self.lower.get::<BlobRows>(&self.blob_rows, key).map(|used| used.into_iter().collect()).unwrap_or_default()
     }
 
     pub fn mode(&self) -> SnapshotMode {
@@ -372,16 +459,19 @@ impl Snapshot {
     /// Every row of this moment whatever its kind and whatever the mode, in key order, bytes
     /// untouched: what export writes (ST-7). The rows that follow from a list of the word index are made
     /// for it, about 170 a long turn, and stay with this snapshot: a reader of a vault that needs none of them
-    /// reads [`Snapshot::rows_kept`].
-    pub fn raw_rows(&self) -> impl Iterator<Item = (&RowKey, &Row)> {
+    /// reads [`Snapshot::rows_kept`]. Each row is owned by the reader it is given to: nothing of
+    /// the pass stays lent from the moment.
+    pub fn raw_rows(&self) -> impl Iterator<Item = (RowKey, Row)> + '_ {
         self.note_whole();
         let made = self.made.get_or_init(|| {
             let mut made = self.rows.of_words();
             made.sort_unstable_by(|a, b| a.0.cmp(&b.0));
             Arc::new(made)
         });
-        let (mut kept, mut made) = (self.rows.kept().iter().map(|(k, kept)| (k, &kept.row)).peekable(), made.iter().map(|(k, r)| (k, r)).peekable());
+        let kept = self.rows.kept_from(None, true).map(|(key, kept)| (key, kept.row));
+        let (mut kept, mut made) = (kept.peekable(), made.iter().cloned().peekable());
         std::iter::from_fn(move || match (kept.peek(), made.peek()) {
+            _ if self.let_go() => None,
             (Some(a), Some(b)) if b.0 < a.0 => made.next(),
             (None, _) => made.next(),
             _ => kept.next(),
@@ -389,10 +479,12 @@ impl Snapshot {
     }
 
     /// Every row but those that follow from the lists of the word index (a list, its word document, its postings),
-    /// which stay on one machine and are made again on each: what Replica looks through.
-    pub fn rows_kept(&self) -> impl Iterator<Item = (&RowKey, &Row)> {
+    /// which stay on one machine and are made again on each: what Replica looks through. Owned
+    /// rows, as [`Snapshot::raw_rows`] gives them.
+    pub fn rows_kept(&self) -> impl Iterator<Item = (RowKey, Row)> + '_ {
         self.note_whole();
-        self.rows.kept().iter().map(|(key, kept)| (key, &kept.row))
+        let kept = self.rows.kept_from(None, true).map(|(key, kept)| (key, kept.row));
+        kept.take_while(|_| !self.let_go())
     }
 
     /// The markers of work owed for `work` at this moment, in key order.
@@ -400,20 +492,20 @@ impl Snapshot {
         self.note_whole();
         // They lie together: the markers of other work, however many, are not passed over.
         let first: MarkerKey = (work.clone(), Vec::new());
-        self.markers.range_from(&first).take_while(|((of, _), _)| of == work).map(|(_, marker)| marker.clone()).collect()
+        self.lower.from::<Markers>(&self.markers, Some(&first)).take_while(|((of, _), _)| of == work).map(|(_, marker)| marker).collect()
     }
 
     /// Whether any work of `work` is owed at this moment.
     pub fn owes(&self, work: &Name) -> bool {
         self.note_whole();
         let first: MarkerKey = (work.clone(), Vec::new());
-        self.markers.range_from(&first).next().is_some_and(|((of, _), _)| of == work)
+        self.lower.from::<Markers>(&self.markers, Some(&first)).next().is_some_and(|((of, _), _)| of == *work)
     }
 
     /// Whether `work` is owed for `key` at this moment.
     pub fn owes_for(&self, work: &Name, key: &[u8]) -> bool {
         self.note_whole();
-        self.markers.contains_key(&(work.clone(), key.to_vec()))
+        self.lower.has::<Markers>(&self.markers, &(work.clone(), key.to_vec()))
     }
 
     fn admits(&self, row: &Row) -> bool {
@@ -425,10 +517,10 @@ impl Snapshot {
 }
 
 impl WholeView for Snapshot {
-    fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a> {
+    fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (RowKey, Row)> + 'a> {
         Box::new(Snapshot::raw_rows(self))
     }
-    fn rows_kept<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a> {
+    fn rows_kept<'a>(&'a self) -> Box<dyn Iterator<Item = (RowKey, Row)> + 'a> {
         Box::new(Snapshot::rows_kept(self))
     }
     fn kind(&self, kind: &Name) -> Option<&KindDecl> {
@@ -539,26 +631,26 @@ fn filed_split(low: &Filed, high: Option<&Filed>) -> Filed {
 impl Snapshot {
     fn filed_between<'a>(
         &'a self,
-        start: &Filed,
-        end: Option<&Filed>,
-    ) -> impl Iterator<Item = &'a Filed> {
-        self.filed
-            .range_from(start)
-            .map(|(entry, _)| entry)
-            .take_while(move |entry| entry.0 == start.0 && end.is_none_or(|stop| *entry < stop))
+        start: &'a Filed,
+        end: Option<&'a Filed>,
+    ) -> impl Iterator<Item = Filed> + 'a {
+        self.lower
+            .from::<Indexed>(&self.filed, Some(start))
+            .map(|(entry, ())| entry)
+            .take_while(move |entry| entry.0 == start.0 && end.is_none_or(|stop| entry < stop))
     }
 
     // SharedMap seeks forward only. Bisect to find the last `limit` entries, probing at
     // most one page plus one key at a time, never loading rows for probes. An overfull
     // probe leaves a known lower bound; a fitting suffix is consumed backwards.
-    fn filed_tail<'a>(
-        &'a self,
+    fn filed_tail(
+        &self,
         start: &Filed,
         end: Option<&Filed>,
         limit: usize,
-    ) -> Vec<&'a Filed> {
+    ) -> Vec<Filed> {
         let mut tail = Vec::new();
-        let mut low = None;
+        let mut low: Option<Filed> = None;
         let mut probe = start.clone();
         let mut high = end.cloned();
         while tail.len() < limit {
@@ -568,12 +660,12 @@ impl Snapshot {
                 .take(needed.saturating_add(1))
                 .collect();
             if block.len() > needed {
-                low = Some(block[0]);
+                low = block.into_iter().next();
             } else {
                 tail.extend(block.into_iter().rev());
                 high = Some(probe);
             }
-            match low {
+            match &low {
                 Some(first) if tail.len() < limit => probe = filed_split(first, high.as_ref()),
                 _ => break,
             }
@@ -598,6 +690,9 @@ impl View for Snapshot {
         let _span = self.read_span();
         self.note(&key.table);
         self.trace_key(key);
+        if self.let_go() {
+            return None;
+        }
         let row = self.rows.get(key).filter(|r| self.admits(r)).map(std::borrow::Cow::into_owned);
         if row.is_some() {
             ROWS_READ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -611,6 +706,9 @@ impl View for Snapshot {
         let _span = self.read_span();
         self.note(table);
         self.trace_prefix(table, prefix);
+        if self.let_go() {
+            return Vec::new();
+        }
         counted(self.rows.scan(table, prefix, &|_| true, &|row| self.admits(row), usize::MAX))
     }
     /// A real range read: it starts at `from` and stops at `to` or after `limit` rows shown,
@@ -619,6 +717,9 @@ impl View for Snapshot {
         let _span = self.read_span();
         self.note(table);
         self.trace_range(table, from, to);
+        if self.let_go() {
+            return Vec::new();
+        }
         counted(self.rows.range(table, from, to, &|row| self.admits(row), limit))
     }
     /// The rows an index kept at this moment ([`WriteHandle::keep_index`]) files under `key`, in key order: only those
@@ -628,17 +729,24 @@ impl View for Snapshot {
         if !self.indexes.iter().any(kept) {
             return None;
         }
+        if self.let_go() {
+            return Some(Vec::new());
+        }
         let _span = self.read_span();
         self.note(&index.table);
         self.trace_table(&index.table);
         let first: Filed = (index.name.clone(), key.to_vec(), Vec::new());
-        let ours = |(name, filed, _): &&Filed| *name == index.name && filed.as_slice() == key;
-        let filed = self.filed.range_from(&first).map(|(entry, _)| entry).take_while(ours);
+        let ours = |(name, filed, _): &Filed| *name == index.name && filed.as_slice() == key;
+        let filed = self
+            .lower
+            .from::<Indexed>(&self.filed, Some(&first))
+            .map(|(entry, ())| entry)
+            .take_while(ours);
         let mut rows = Vec::new();
         for (_, _, at) in filed {
             let row = self.rows.get(&RowKey::new(index.table.clone(), at.clone()));
             if let Some(row) = row.filter(|row| self.admits(row)) {
-                rows.push((at.clone(), row.into_owned()));
+                rows.push((at, row.into_owned()));
             }
         }
         Some(counted(rows))
@@ -652,6 +760,9 @@ impl View for Snapshot {
         newest: bool,
     ) -> Option<Vec<(Vec<u8>, Row)>> {
         let index = self.indexes.iter().find(|index| &index.name == name)?;
+        if self.let_go() {
+            return Some(Vec::new());
+        }
         let _span = self.read_span();
         self.note(&index.table);
         self.trace_table(&index.table);
@@ -664,19 +775,22 @@ impl View for Snapshot {
         };
         if !newest {
             let entries = self.filed_between(&first, end.as_ref());
-            return Some(counted(entries.filter_map(read).take(limit).collect()));
+            return Some(counted(entries.filter_map(|entry| read(&entry)).take(limit).collect()));
         }
         let mut rows = Vec::new();
         while rows.len() < limit {
             let tail = self.filed_tail(&first, end.as_ref(), limit - rows.len());
             let Some(last) = tail.last() else { break };
-            end = Some((*last).clone());
-            rows.extend(tail.into_iter().filter_map(read));
+            end = Some(last.clone());
+            rows.extend(tail.iter().filter_map(read));
         }
         Some(counted(rows))
     }
     fn seq(&self) -> u64 {
         self.seq
+    }
+    fn fault(&self) -> Option<Refusal> {
+        Snapshot::fault(self)
     }
     /// Kept beside the store ([`Snapshot::kept`]) under `what` and this snapshot's mode, which decides the rows it gives.
     /// The tables are noted as read all the same, so a sum kept over this read hangs on them too.
@@ -708,11 +822,14 @@ impl Snapshot {
 impl Store {
     fn over(engine: Box<dyn Engine>, state: State, next_record: u64) -> (Store, WriteHandle) {
         let tail = Mutex::new(Tail::new(next_record));
-        let inner = Arc::new(Inner { state: Mutex::new(state), engine, tail });
+        let erased = Arc::default();
+        let unread = Arc::default();
+        let inner = Arc::new(Inner { state: Mutex::new(state), engine, tail, erased, unread });
         let handle = WriteHandle {
             inner: inner.clone(),
             image_bytes: 0,
             image_due: false,
+            names: None,
             witness: None,
             relaxed: Relaxed::default(),
             open_stagings: BTreeMap::new(),
@@ -836,7 +953,7 @@ impl Store {
         // A reader beside the writer removes nothing: a blob it sees unused may be staged by the writer.
         let writes = !engine.seam().reads_only();
         if writes {
-            engine.sweep_blobs(&|h| state.blob_uses.contains_key(h))?;
+            engine.sweep_blobs(&|h| state.uses_of(h) > 0)?;
         }
         let (store, mut w) = Store::over(engine, state, next_record);
         w.image_bytes = image_bytes;
@@ -848,7 +965,7 @@ impl Store {
     }
 
     pub(crate) fn now(&self) -> State {
-        hold(&self.inner.state).clone()
+        self.inner.now()
     }
 
     /// What the store's moment now holds in memory, by holder (row m3-an-act-is-small-in-memory): one line a holder,
@@ -863,14 +980,14 @@ impl Store {
     /// One moment of the store, for reading: every row, of any kind ([`SnapshotMode::Raw`]).
     // TRIAL[store-4]: the fixed snapshot stays raw, as other crates were built on it; ST-7 holds only where the Gate hands out `shown()`.
     pub fn snapshot(&self) -> Snapshot {
-        Snapshot::of(&self.now(), SnapshotMode::Raw)
+        Snapshot::of(&self.now(), SnapshotMode::Raw).of_store(&self.inner)
     }
 
     /// One moment of the store showing only rows of known kinds ([`SnapshotMode::Shown`]): the
     /// view the Gate narrows further for a body or a reader (ST-7).
     // CHOICE[C74]: undeclared kinds are hidden, not refused or dropped.
     pub fn shown(&self) -> Snapshot {
-        Snapshot::of(&self.now(), SnapshotMode::Shown)
+        Snapshot::of(&self.now(), SnapshotMode::Shown).of_store(&self.inner)
     }
 
     /// The markers of work owed for `work`, in key order.
@@ -882,21 +999,21 @@ impl Store {
     /// order. A reader with a cursor uses [`Store::read_feed`], which tells it of a gap.
     pub fn feed_since(&self, after: u64) -> Vec<FeedEntry> {
         let s = self.now();
-        s.feed.after(|i| i.entry.seq <= after).map(|i| i.entry.clone()).collect()
+        s.feed_after(after).map(|i| i.entry).collect()
     }
 
     /// The feed items (carrying each changed row's place and write moment beside its [`FeedEntry`])
     /// with a commit number above `after` that the feed still keeps, in commit order.
     pub fn feed_items_since(&self, after: u64) -> Vec<crate::FeedItem> {
         let s = self.now();
-        s.feed.after(|i| i.entry.seq <= after).cloned().collect()
+        s.feed_after(after).collect()
     }
 
     /// True when the feed keeps more than `most` entries with a commit number above `after`.
     /// It passes over `most` of them and one more, however many there are.
     pub fn feed_names_more(&self, after: u64, most: usize) -> bool {
         let s = self.now();
-        s.feed.after(|i| i.entry.seq <= after).nth(most).is_some()
+        s.feed_after(after).nth(most).is_some()
     }
 
     /// The next page of one reader's feed, from its cursor (ST-8). Refused with
@@ -947,7 +1064,7 @@ impl Store {
 
     /// How many rows use the large bytes with this hash.
     pub fn blob_uses(&self, hash: &BlobHash) -> u64 {
-        self.now().blob_uses.get(hash).copied().unwrap_or(0)
+        self.now().uses_of(hash)
     }
 
     /// Every blob in use now, with its count of uses ([`Snapshot::blobs_in_use`]).
@@ -968,10 +1085,32 @@ impl Store {
         if snapshot.mode != SnapshotMode::Raw {
             return Err(Refusal::new(words::RAW_VIEW_ONLY, "the bytes of a blob are read from a raw snapshot only"));
         }
-        if !snapshot.blob_uses.contains_key(hash) {
+        if !snapshot.lower.has::<BlobUses>(&snapshot.blob_uses, hash) {
             return Ok(None);
         }
         self.inner.engine.read_blob(hash)
+    }
+
+    /// How many reads of this store's files could not be given since the open, whichever snapshot of it asked. The
+    /// mark for [`Store::unread_since`].
+    pub fn unread_so_far(&self) -> u64 {
+        self.inner.unread.so_far()
+    }
+
+    /// The refusal of the last read that could not be given, when one came after the mark `so_far`
+    /// ([`Store::unread_so_far`]): [`words::DAMAGED`] for a page that does not open, [`words::MOMENT_GONE`] for a
+    /// file an erase removed under a reader. Such a read answered as if nothing were there. The Gate reads through
+    /// many short snapshots; it takes the mark when an act begins and asks here before it commits and before it
+    /// answers, so "could not be read" never ends as "no such row".
+    pub fn unread_since(&self, so_far: u64) -> Option<Refusal> {
+        self.inner.unread.since(so_far).map(|unread| unread.to_a_reader())
+    }
+
+    /// What the store holds of its files of pages in memory now, and what it did since the open: pages read from the
+    /// disk, asks answered from memory, pages let go, the most bytes ever held at once. Counted, by no clock. `None`
+    /// for an engine that keeps no pages.
+    pub fn pages_held(&self) -> Option<PagesHeld> {
+        self.inner.engine.pages_counted()
     }
 
     /// What may still hold, on this machine, bytes that a delete or a write over a row took out
@@ -989,10 +1128,17 @@ impl Store {
                 out.push(Carrier::Image { generation: facts.image_generation });
             }
         }
+        if facts.superseded || (facts.pages > 0 && log > 0) {
+            out.push(Carrier::Pages { files: facts.pages });
+        }
         if let Some(bytes) = facts.free_page_bytes.filter(|b| *b > 0) {
             out.push(Carrier::FreePages { bytes });
         }
-        let unused: Vec<BlobHash> = engine.blob_files()?.into_iter().filter(|h| !state.blob_uses.contains_key(h)).collect();
+        let unused: Vec<BlobHash> = engine
+            .blob_files()?
+            .into_iter()
+            .filter(|h| state.uses_of(h) == 0)
+            .collect();
         if !unused.is_empty() {
             out.push(Carrier::UnusedBlobFiles { hashes: unused });
         }
@@ -1194,6 +1340,9 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         // TRIAL[store-16]: step 3's table has no move for compaction; it is the added row "open, compact, open".
         STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
+        if self.inner.engine.keeps_pages() {
+            return self.flush(Taking::Few);
+        }
         // The commits that wait go to the disk before the image captures the moment that holds them.
         let mut tail = hold(&self.inner.tail);
         self.inner.write_waiting(&mut tail)?;
@@ -1207,6 +1356,135 @@ impl WriteHandle {
         Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes })
     }
 
+    /// A folder as a build of before format 8 left it after a compaction: the whole moment as one image, and a
+    /// journal whose head names it. For the proofs of the carrying over, on a store that stands on no file yet.
+    #[cfg(test)]
+    pub(crate) fn compact_as_before(&mut self) -> Result<Compacted, Refusal> {
+        let mut tail = hold(&self.inner.tail);
+        self.inner.write_waiting(&mut tail)?;
+        let current = self.inner.now();
+        let on_files = current
+            .stand()
+            .is_some_and(|stand| !stand.rows.is_empty() || !stand.made.is_empty());
+        assert!(!on_files, "an image of before holds a moment that stands on no file");
+        let log_bytes_before = self.inner.engine.log_bytes();
+        let image_bytes = self.inner.engine.image_of_before(tail.next_record, &current)?;
+        Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes })
+    }
+
+    /// Takes the Gate's word on the Setting `store.memory_bytes`, the one number of memory: no more than `bytes` are
+    /// held of the files of pages (the opened pages, and the first keys and the filter of each file), and the page
+    /// used longest ago goes first. `None`: every page read stays. It refuses nothing and changes no answer. An
+    /// engine that keeps no pages (in memory, LMDB) holds its whole moment whatever the number.
+    pub fn hold_pages_under(&mut self, bytes: Option<u64>) {
+        let memory = bytes.map_or(Memory::Free, Memory::Most);
+        self.inner.engine.hold_under(memory);
+    }
+
+    /// Takes the Gate's word on the Setting `store.room_bytes`: the most bytes the journal and the files of pages may
+    /// take at their place. `None`: the disk's own end. A commit whose record would pass it is refused with
+    /// [`words::NO_ROOM`] and nothing of it is written; what was written before reads, and an erase runs, without a
+    /// new open: room is kept back from ordinary writes for it (the bytes of the journal's records, of the file of
+    /// the words and of the largest file of pages, and 64 KiB). A merge of files that has no room does not begin.
+    pub fn keep_within_room(&mut self, bytes: Option<u64>) {
+        self.inner.engine.keep_within(bytes);
+    }
+
+    /// Hands in what draws the random names of the files of pages (the Gate, from Secret's keystore). Until one is
+    /// handed in, a name is the first bytes of the hash of a seal Secret makes for it, which draws fresh randomness
+    /// there: the Store draws none itself either way.
+    pub fn name_files_by(&mut self, source: NameSource) {
+        self.names = Some(source);
+    }
+
+    fn fresh_name(&mut self) -> Result<FileName, Refusal> {
+        if let Some(source) = &mut self.names {
+            return Ok(FileName(source()));
+        }
+        let why = "this engine names no file of pages";
+        let none = || Refusal::new(words::STOPPED, why.to_string());
+        self.inner.engine.fresh_name().ok_or_else(none)
+    }
+
+    /// One compaction of the journal, on the writer's thread: the newest changes of the moment become one new file
+    /// of pages, the fresh journal's head names the list with it, and the moment stands on that list.
+    fn flush(&mut self, taking: Taking) -> Result<Compacted, Refusal> {
+        let names = [self.fresh_name()?, self.fresh_name()?, self.fresh_name()?];
+        let inner = self.inner.clone();
+        // The commits that wait go to the disk before the file captures the moment that holds them.
+        let mut tail = hold(&inner.tail);
+        inner.write_waiting(&mut tail)?;
+        let current = inner.now();
+        let log_bytes_before = inner.engine.log_bytes();
+        let frozen = current.frozen().zip(current.stand().cloned());
+        let Some(((mut live, written), stand)) = frozen else {
+            return Err(not_ended());
+        };
+        let job = Flush {
+            written: &written,
+            words: &current.rows.words,
+            stand: &stand,
+            facts: HeadFacts::of(&current),
+            first_record: tail.next_record,
+            names,
+            beside: false,
+            at_once: taking != Taking::Few,
+            all: taking == Taking::All,
+        };
+        let flushed = timed_part(3, || inner.engine.flush(job))?;
+        live.standing_on(flushed.stand);
+        *hold(&inner.state) = live;
+        self.image_bytes = flushed.bytes;
+        self.image_due = false;
+        Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes: flushed.bytes })
+    }
+
+    /// The compaction an erase asks for, with the commit at which the erase began: the newest changes become a file
+    /// as in any compaction, and then every file that holds an older version of a row (or of anything kept beside the
+    /// rows) changed or deleted after `since` is written again without it and the old file removed at once. The
+    /// journal's records go with the compaction and the words' file is written whole by it. A snapshot taken before
+    /// lets go: its next read ends [`words::MOMENT_GONE`], and the erase waits for none. An engine that keeps one
+    /// image (in memory, LMDB) compacts as [`WriteHandle::compact`] does.
+    pub fn compact_erasing(&mut self, since: u64) -> Result<Compacted, Refusal> {
+        if !self.inner.engine.keeps_pages() {
+            return self.compact();
+        }
+        self.finish_beside()?;
+        let _call = WritingCall(self.inner.clone());
+        self.inner.engine.seam().alive()?;
+        STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
+        let mut done = self.flush(Taking::FewAtOnce)?;
+        let inner = self.inner.clone();
+        let tail = hold(&inner.tail);
+        let mut current = inner.now();
+        let stand = current.stand().cloned().expect("a moment of the journal stands on files");
+        let mut names = || self.fresh_name();
+        let job = Erase {
+            since,
+            stand: &stand,
+            facts: HeadFacts::of(&current),
+            first_record: tail.next_record,
+            names: &mut names,
+        };
+        let erased = inner.engine.erase(job)?;
+        done.image_bytes += erased.bytes;
+        current.standing_on(erased.stand);
+        inner.erased.fetch_max(current.seq, std::sync::atomic::Ordering::SeqCst);
+        *hold(&inner.state) = current;
+        Ok(done)
+    }
+
+    /// The compaction of a sweep (after an erase, a redaction, a cleanup of rows): when it is done, no file of the
+    /// journal engine holds a version of a row, or of anything kept beside the rows, that the moment no longer has.
+    /// On files of pages that is [`WriteHandle::compact_erasing`] from the first commit on, whatever the journal
+    /// holds; an engine that keeps one image compacts when its log is not empty, as before. `None`: nothing was due.
+    pub fn compact_leaving_no_older(&mut self) -> Result<Option<Compacted>, Refusal> {
+        match self.inner.engine.keeps_pages() {
+            true => self.compact_erasing(0).map(Some),
+            false => self.compact_when_larger(0),
+        }
+    }
+
     /// Removes what the Store itself can of the old carriers ([`Store::old_carriers`]): it
     /// compacts when the log after the last image is not empty, so no record and no image holds
     /// a row the moment no longer has, and it removes every blob file no use holds. Gives what it
@@ -1214,13 +1492,17 @@ impl WriteHandle {
     ///
     /// Bytes staged for a change not yet applied are removed too: stage them again after a scrub.
     pub fn scrub(&mut self) -> Result<Scrubbed, Refusal> {
-        let compacted = if self.inner.engine.log_bytes() > 0 { Some(self.compact()?) } else { None };
+        let compacted = match self.inner.engine.keeps_pages() {
+            true => self.scrub_pages()?,
+            false if self.inner.engine.log_bytes() > 0 => Some(self.compact()?),
+            false => None,
+        };
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;
-        let in_use = hold(&self.inner.state).blob_uses.clone();
+        let in_use = hold(&self.inner.state).clone();
         let mut removed = Vec::new();
         for hash in self.inner.engine.blob_files()? {
-            if !in_use.contains_key(&hash) {
+            if in_use.uses_of(&hash) == 0 {
                 self.inner.engine.remove_blob(&hash)?;
                 removed.push(hash);
             }
@@ -1231,6 +1513,23 @@ impl WriteHandle {
         let store = Store { inner: self.inner.clone() };
         let left = store.old_carriers()?;
         Ok(Scrubbed { compacted, blob_files_removed: removed, free_pages_copied_away, left })
+    }
+
+    /// The compaction of a scrub on the journal: every file of the list and the newest changes become one file, which
+    /// holds one version of each row and no mark of one gone, and the files it was made of go at once. None when the
+    /// log is empty and no file may hold an older version.
+    fn scrub_pages(&mut self) -> Result<Option<Compacted>, Refusal> {
+        self.finish_beside()?;
+        if self.inner.engine.log_bytes() == 0 && !self.inner.engine.facts().superseded {
+            return Ok(None);
+        }
+        let _call = WritingCall(self.inner.clone());
+        self.inner.engine.seam().alive()?;
+        STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
+        let done = self.flush(Taking::All)?;
+        let seq = done.seq;
+        self.inner.erased.fetch_max(seq, std::sync::atomic::Ordering::SeqCst);
+        Ok(Some(done))
     }
 
     /// Compacts only when the log after the last image holds more than `limit` bytes (the
@@ -1281,7 +1580,7 @@ impl WriteHandle {
             }
             return self.finish_beside();
         }
-        if !self.inner.engine.splits_image() {
+        if !self.inner.engine.keeps_pages() {
             return self.compact_past_image(floor);
         }
         let _call = WritingCall(self.inner.clone());
@@ -1292,35 +1591,48 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
         let taking = std::time::Instant::now();
-        // The commits that wait go to the disk before the image captures the moment that holds them.
+        let names = [self.fresh_name()?, self.fresh_name()?, self.fresh_name()?];
+        // The commits that wait go to the disk before the file captures the moment that holds them.
         let mut tail = hold(&self.inner.tail);
         self.inner.write_waiting(&mut tail)?;
-        let current = hold(&self.inner.state).clone();
+        let current = self.inner.now();
+        let frozen = current.frozen().zip(current.stand().cloned());
+        let Some(((live, written), stand)) = frozen else {
+            return Err(not_ended());
+        };
         self.inner.engine.begin_image()?;
         let first_record = tail.next_record;
+        // From here the writer's changes are the newest, over those the thread writes.
+        *hold(&self.inner.state) = live;
         let (inner, began) = (self.inner.clone(), std::time::Instant::now());
         drop(tail);
         image_trace(format_args!("began {} {}", current.seq, taking.elapsed().as_micros()));
         let spawned = std::thread::Builder::new().name("store-image".into()).spawn(move || {
             let seq = current.seq;
             let done = timed_part(3, || {
-                let written = inner.engine.write_image(&current)?;
-                drop(current);
-                let (image_bytes, plain_bytes) = (written.kept_bytes, written.plain_bytes);
-                let generation = written.generation;
+                let job = Flush {
+                    written: &written,
+                    words: &current.rows.words,
+                    stand: &stand,
+                    facts: HeadFacts::of(&current),
+                    first_record,
+                    names,
+                    beside: true,
+                    at_once: false,
+                    all: false,
+                };
+                let flushed = inner.engine.flush(job)?;
+                let (image_bytes, carried) = (flushed.bytes, inner.engine.log_bytes());
                 let elapsed = began.elapsed().as_millis();
-                image_trace(format_args!(
-                    "whole {generation} {image_bytes} {elapsed} {plain_bytes}"
-                ));
-                let cut = std::time::Instant::now();
-                inner.engine.cut_log(written, first_record)?;
-                let carried = inner.engine.log_bytes();
-                let took = cut.elapsed().as_millis();
-                image_trace(format_args!("cut {generation} {carried} {took}"));
-                Ok(Compacted { seq, log_bytes_before, image_bytes })
+                image_trace(format_args!("whole {seq} {image_bytes} {elapsed} {carried}"));
+                let beside = Beside { stand: flushed.stand };
+                Ok((Compacted { seq, log_bytes_before, image_bytes }, Some(beside)))
             });
             if done.is_err() {
+                // The changes it was writing stay in memory under the newest, and no later compaction can take them:
+                // the store stops, and the next open reads them from the journal.
                 inner.engine.drop_image();
+                inner.engine.seam().stop();
             }
             done
         });
@@ -1336,15 +1648,22 @@ impl WriteHandle {
         }
     }
 
-    /// Waits for the image written beside, when one is, and takes its bytes as the last image's.
+    /// Waits for the compaction beside, when one is: the moment stands on its list of files from here, and its bytes
+    /// are the last compaction's.
     fn finish_beside(&mut self) -> Result<Option<Compacted>, Refusal> {
         let Some(thread) = self.beside.take() else { return Ok(None) };
-        let done = thread.join().unwrap_or_else(|_| {
+        let (done, beside) = thread.join().unwrap_or_else(|_| {
             self.inner.engine.drop_image();
             self.inner.engine.seam().stop();
             Err(Refusal::new(words::STOPPED, "the thread that wrote the image beside ended in a panic".to_string()))
         })?;
         self.image_bytes = done.image_bytes;
+        if let Some(Beside { stand }) = beside {
+            // Only this handle publishes a moment, so the one read here is the newest until it is put back.
+            let mut now = self.inner.now();
+            now.standing_on(stand);
+            *hold(&self.inner.state) = now;
+        }
         self.image_due = false;
         Ok(Some(done))
     }
@@ -1465,7 +1784,7 @@ impl WriteHandle {
     /// Removes the staged file of `hash` when no act holds it and no row uses it: what an erase
     /// still owes of the bytes it erased. Need G38.
     pub(crate) fn release_folder_staging(&mut self, hash: &BlobHash) -> Result<(), Refusal> {
-        if self.act_holds(hash) || hold(&self.inner.state).blob_uses.contains_key(hash) || !self.inner.engine.has_blob(hash) {
+        if self.act_holds(hash) || self.inner.now().uses_of(hash) > 0 || !self.inner.engine.has_blob(hash) {
             return Ok(());
         }
         self.inner.engine.remove_blob(hash)
@@ -1488,7 +1807,7 @@ impl WriteHandle {
             self.open_stagings.remove(hash);
         }
         self.inner.engine.seam().alive()?;
-        if still_held || hold(&self.inner.state).blob_uses.contains_key(hash) {
+        if still_held || self.inner.now().uses_of(hash) > 0 {
             return Ok(());
         }
         self.inner.engine.remove_blob(hash)

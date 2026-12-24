@@ -67,9 +67,11 @@ mod kept;
 #[cfg(feature = "lmdb")]
 mod lmdb;
 mod life;
+mod pages;
 mod shared;
 mod state;
 mod step_files;
+mod unpacked;
 mod rows;
 #[cfg(test)]
 mod sums_tests;
@@ -106,7 +108,7 @@ pub use engine::{CommitStep, CompactionStep, StoreStep};
 pub use files::{FolderFiles, LockTaken, StoreFiles};
 pub use folder::FolderLease;
 pub use kept::{KeptValue, ReadTrace};
-pub use door::{DEFAULT_READ_WAIT, Landed};
+pub use door::{DEFAULT_READ_WAIT, Landed, NameSource};
 pub use door::{Compacted, FeedPage, OpenedAs, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle, journal_bytes_by_kind, rows_read, trace_images, write_times};
 pub use life::{
     CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace, INVARIANTS, OVERLAY_LIFE,
@@ -114,6 +116,8 @@ pub use life::{
 };
 pub use state::{Cursor, FeedItem};
 pub use step_files::{StepFiles, StopAfter};
+pub use pages::cache::Counted as PagesHeld;
+pub use unpacked::{Unpacked, UnpackedFile, unpack};
 
 // The Store's plain values live in `core-rows` (one definition); named here for the crates that hold the engine.
 pub use core_rows::store::*;

@@ -171,8 +171,8 @@ impl WriteHandle {
 
     /// The erased bytes: those of the debt that no row uses now.
     fn erased_now(&self) -> BTreeSet<BlobHash> {
-        let state = hold(self.state());
-        self.folder_bytes.erased_owed.rows.values().flatten().filter(|h| !state.blob_uses.contains_key(*h)).copied().collect()
+        let state = hold(self.state()).clone();
+        self.folder_bytes.erased_owed.rows.values().flatten().filter(|h| state.uses_of(h) == 0).copied().collect()
     }
 
     /// True when a folder, an owed tree or an unpaid debt could carry erased bytes.
@@ -241,7 +241,7 @@ impl WriteHandle {
             for row in rows {
                 let laid = self.manifests().flat_map(|l| l.entries.iter()).filter(|e| e.row == *row).map(|e| e.hash);
                 let bytes = debt.rows.entry(row.clone()).or_default();
-                bytes.extend(state.blob_rows.get(row).into_iter().flatten().copied().chain(laid));
+                bytes.extend(state.blobs_of(row).into_iter().flatten().chain(laid));
                 if !bytes.is_empty() && !self.folders.is_empty() {
                     debt.waits_for.entry(row.clone()).or_default().extend(self.folders.keys().copied());
                 }

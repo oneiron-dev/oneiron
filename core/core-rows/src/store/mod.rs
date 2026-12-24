@@ -59,6 +59,11 @@ pub mod words {
     pub const BLOB_ROW_MISSING: Name = Name::new("store.blob_row_missing");
     /// The bytes of a blob are read from a raw snapshot only: a blob is content (fourth pass).
     pub const RAW_VIEW_ONLY: Name = Name::new("store.raw_view_only");
+    /// A write would pass the room the store may take at its place (the Setting `store.room_bytes`): the act is
+    /// refused and nothing of it is written; reads and an erase go on, and with room again the same act lands.
+    pub const NO_ROOM: Name = Name::new("store.no_room");
+    /// A reader kept a moment that an erase has let go since: it reads again at the newest moment.
+    pub const MOMENT_GONE: Name = Name::new("store.moment_gone");
 }
 
 /// The refusals of a materialized folder (need G38; the Store's `folder.rs`).
@@ -91,6 +96,8 @@ pub fn words() -> Vec<Name> {
         BLOB_NOT_IN_USE,
         BLOB_ROW_MISSING,
         RAW_VIEW_ONLY,
+        NO_ROOM,
+        MOMENT_GONE,
         folder_words::NO_DISK,
         folder_words::ERASE_OWED,
     ]
@@ -430,6 +437,14 @@ pub trait View {
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)>;
     /// The number of the last commit this view sees.
     fn seq(&self) -> u64;
+    /// What a read of this view could not give, if one could not: a part of the store that cannot be read
+    /// (`store.damaged`), or a moment that an erase let go since the view was taken (`store.moment_gone`). Such a
+    /// read answered as if nothing were there. Whoever commits on what it read here, or answers with it, asks this
+    /// first, so "could not be read" never ends as "no such row". A view that reads memory alone says none; a view
+    /// over another view forwards the ask.
+    fn fault(&self) -> Option<core_base::register::Refusal> {
+        None
+    }
     /// The act's CALLER alone, as this view judges the row at `key` for a read: that reader's own scope value for
     /// the row (made over the row's worlds and its sources', as the view makes it for each reader), never one met
     /// with another holder on the way or the audience. What a core body's write judges its target by (the row a
@@ -509,12 +524,14 @@ pub trait View {
 /// fixed [`View`] reads a row by key or a table by prefix and cannot name the tables it holds. The Store's raw
 /// snapshot implements it; a pack's body never receives one.
 pub trait WholeView: View {
-    /// Every row of this moment, whatever its kind, in key order, bytes untouched.
-    fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a>;
+    /// Every row of this moment, whatever its kind, in key order, bytes untouched. The rows are
+    /// owned: a view over files reads them a stretch at a time and holds that stretch alone, so a
+    /// reader that passes over them keeps what it needs of each row and never the whole vault.
+    fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (RowKey, Row)> + 'a>;
     /// Every row but those that follow from the lists of the word index (a list, its word document, its postings: about
     /// 170 a long turn), which stay on one machine and are made again on each: what a reader that looks for rows that
     /// travel asks instead of [`WholeView::raw_rows`].
-    fn rows_kept<'a>(&'a self) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Row)> + 'a> {
+    fn rows_kept<'a>(&'a self) -> Box<dyn Iterator<Item = (RowKey, Row)> + 'a> {
         self.raw_rows()
     }
     /// The declaration of a kind, as handed to the Store. Its travel class is data the Store only keeps.
@@ -529,7 +546,7 @@ pub trait WholeView: View {
     }
     /// Every row of this moment as owned values.
     fn every_row(&self) -> Vec<(RowKey, Row)> {
-        self.raw_rows().map(|(k, r)| (k.clone(), r.clone())).collect()
+        self.raw_rows().collect()
     }
 }
 

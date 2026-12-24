@@ -40,7 +40,9 @@ impl StoreFiles for StepFiles {
         self.folder.make_folder(under)
     }
     fn write_new(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-        let torn = self.armed() == Some(StoreStep::Compaction(CompactionStep::ImagePartWritten)) && name.starts_with("oneiron.image.");
+        let torn = self.armed() == Some(StoreStep::Compaction(CompactionStep::ImagePartWritten))
+            && (name.starts_with("oneiron.image.")
+                || name.starts_with(crate::pages::file::FILE_PREFIX));
         self.folder.write_new(name, if torn { &bytes[..bytes.len() / 2] } else { bytes })
     }
     fn append(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {

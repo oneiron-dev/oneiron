@@ -300,7 +300,7 @@ pub fn units_for_peer_counted(
         .rows_kept()
         .filter_map(|(key, row)| {
             looked += 1;
-            unit_for_peer(snapshot, peer, &want, catalogue_table, key, row)
+            unit_for_peer(snapshot, peer, &want, catalogue_table, &key, &row)
         })
         .collect();
     (units, looked)
@@ -1710,6 +1710,7 @@ fn collect_other_both_stand_targets(
         }
     }
     for (key, row) in snapshot.rows_kept() {
+        let (key, row) = (&key, &row);
         if key.table == TABLE_VERSIONS_SEEN
             && in_part(row)
             && !fresh.contains_key(key)
@@ -1822,6 +1823,7 @@ fn replacement_taken(
     let both_stand_unsent: Vec<(RowKey, Row)> = snapshot
         .rows_kept()
         .filter_map(|(key, row)| {
+            let (key, row) = (&key, &row);
             if !in_part(row)
                 || is_mark_table(key)
                 || key.table == TABLE_ACT
@@ -2824,6 +2826,7 @@ fn replacement_taken(
 
     // The old copy of the part: every row that travels, in the part, that is not a mark.
     for (key, row) in snapshot.rows_kept() {
+        let (key, row) = (&key, &row);
         if handled_both_stand.contains(key) {
             continue;
         }

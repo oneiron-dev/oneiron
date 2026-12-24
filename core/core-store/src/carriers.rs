@@ -16,6 +16,11 @@ pub enum Carrier {
     /// The last image, while records after it exist: the rows as they stood at that compaction,
     /// some of which a later record may have deleted. Removed by a compaction.
     Image { generation: u64 },
+    /// The journal's files of pages, while one may hold a version of a row that a record of the log after them, or a
+    /// newer file, has again or marks as gone: a compaction writes what changed as a new file and leaves the older ones as they are. The compaction of
+    /// an erase ([`crate::WriteHandle::compact_erasing`]) writes again every file that holds such a version of a row
+    /// changed since the erase began; [`crate::WriteHandle::scrub`] writes them all again as one.
+    Pages { files: u64 },
     /// LMDB only: pages of its file its trees no longer use. They keep the sealed records and
     /// images they held until LMDB reuses them; a compaction frees more of them, it does not
     /// overwrite them. Removed by a copy of the environment with compaction to a new file,
@@ -40,6 +45,9 @@ pub enum Carrier {
 pub enum Removal {
     /// [`crate::WriteHandle::compact`], which [`crate::WriteHandle::scrub`] calls.
     Compaction,
+    /// The files of pages written again without the older versions: every one by [`crate::WriteHandle::scrub`],
+    /// those of the rows an erase reached by [`crate::WriteHandle::compact_erasing`].
+    FilesWrittenAgain,
     /// The removal of blob files no use holds, which [`crate::WriteHandle::scrub`] does.
     RemoveUnusedBlobFiles,
     /// LMDB's copy with compaction to a new file, opened in place of the old, which
@@ -56,6 +64,7 @@ impl Carrier {
     pub fn removed_by(&self) -> Removal {
         match self {
             Carrier::Log { .. } | Carrier::Image { .. } => Removal::Compaction,
+            Carrier::Pages { .. } => Removal::FilesWrittenAgain,
             Carrier::UnusedBlobFiles { .. } => Removal::RemoveUnusedBlobFiles,
             Carrier::FreePages { .. } => Removal::CopyCompaction,
             Carrier::FreedFileBlocks => Removal::RetireTheFileKey,
