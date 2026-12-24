@@ -200,7 +200,7 @@ fn a_body_asked_run_never_writes_a_framed_import_list() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.13.0 7289c7ffee124d5493bd43d5008b33cb3be82329efc32a98564be0a68182c6ff",
+        "0.14.0 186341b4a1e61014085b202072457f5f3c4afdb0635e47596e63363bddc18383",
     );
 }
 
