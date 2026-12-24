@@ -3,14 +3,15 @@
 
 mod laboratory;
 use core_base::register::Name;
+use core_checkin::classes::REVERSIBLE_WORK;
 use core_decls::grant::powers;
 use core_decls::setting::Value;
 use core_gate::call::call_across_change;
 use core_gate::core_body::part_a::setting::{self, RowSlot, RowSlotValue, SlotValue};
 use core_gate::open::vault_place;
 use core_gate::view::run_sight::RunSight;
-use core_pack_api::SettingsInForce;
 use core_pack_api::definition::ContextPatch;
+use core_pack_api::{SettingsInForce, Undo, VerbDecl};
 use core_rows::memory::{EntityBody, EntityId, TABLE_ENTITY, entity_draft};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Change, RowKey, Stamp, View};
@@ -22,6 +23,7 @@ use pack_tasks::{keys::FORK_TEMPLATE as KEY, kinds::TASK};
 
 const DISPATCH: Name = Name::new("dispatch");
 const SPAWN: Name = Name::new("dispatch.spawn");
+const WAKE: Name = Name::new("dispatch.wake");
 const OTHER: Name = Name::new("dispatch.other");
 
 fn names(rows: &[(&str, &str)]) -> Value {
@@ -29,10 +31,15 @@ fn names(rows: &[(&str, &str)]) -> Value {
     Value::Map(rows.iter().map(text).collect())
 }
 
-/// A stand-in for dispatch: it answers the Settings it is handed.
+/// A stand-in for dispatch: it answers the Settings it is handed. Tasks asks the power of the wake, so the wake is here
+/// too, declared as the real pack declares it.
 fn dispatch() -> Pack {
     let mut d = declared(DISPATCH, &[OTHER]);
-    d.verbs.push(writes(&DISPATCH, &SPAWN));
+    let spawn = writes(&DISPATCH, &SPAWN);
+    let [asked, woken] = ["dispatch.form.wake", "dispatch.form.woken"].map(Name::new);
+    let effects = &spawn.effects;
+    let wake = VerbDecl::write(WAKE, asked, woken, REVERSIBLE_WORK, Undo::Unstated, effects);
+    d.verbs.extend([spawn, wake]);
     pack_of(d, |run| Ok(says(&run.cx.settings)))
 }
 

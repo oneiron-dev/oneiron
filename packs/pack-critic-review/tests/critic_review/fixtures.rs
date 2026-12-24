@@ -49,12 +49,17 @@ fn child_id(asker: &Id, id_or_act: &Id) -> Id {
 
 pub const SPAWN: Name = Name::new("dispatch.spawn");
 pub const CHILD: Name = Name::new("dispatch.child");
+const WAKE: Name = Name::new("dispatch.wake");
 const DISPATCH_ROWS: Name = Name::new("dispatch.rows");
 const DISPATCH_UNREADABLE: Name = Name::new("dispatch.unreadable");
 
 pub fn dispatch() -> Declaration {
     let spawn = VerbDecl::write(SPAWN, Name::new("dispatch.form.spawn"), Name::new("dispatch.form.spawned"), classes::REVERSIBLE_WORK, Undo::Unstated, &[DISPATCH_ROWS]);
     let mut d = pack(Name::new("dispatch"), DISPATCH_UNREADABLE, vec![KindDecl::new(CHILD, CHILD, Shape::Table)], vec![spawn], DISPATCH_ROWS);
+    // Tasks asks the power of the wake: it is declared as the real pack declares it. No test here wakes anybody.
+    let [asked, woken] = ["dispatch.form.wake", "dispatch.form.woken"].map(Name::new);
+    let class = classes::REVERSIBLE_WORK;
+    d.verbs.push(VerbDecl::write(WAKE, asked, woken, class, Undo::Unstated, &[DISPATCH_ROWS]));
     d.words.role_presets = vec![RolePreset { role: core_pack_api::decls::grant::roles::ADMIN, powers: [SPAWN].into_iter().collect() }];
     d.words.error_words.push(AGENT_OFF);
     d

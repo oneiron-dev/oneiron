@@ -10,6 +10,7 @@ use core_pack_api::decls::grant::roles;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::decls::setting::Loss;
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, Quote, RolePreset, Undo, VerbDecl, Version};
+use pack_agent_dispatch::{forms::names, verbs};
 use pack_work_planning::forms::dispatch::{SpawnArgs, Spawned};
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +44,9 @@ pub fn declaration() -> Declaration {
     paid.losses = vec![Loss::MoneyLeaving];
     paid.money = Some(MoneyOut { quote: Quote::Input { unit: Name::new("line.unit_of_payer") }, payer: PayerLine::Input });
     d.verbs = vec![write(SPAWN), write(SWITCH), paid];
+    // Tasks asks the power of the wake: it is declared as the real pack declares it. No test here wakes anybody.
+    let (input, output) = (names::WAKE, names::WOKEN);
+    d.verbs.push(VerbDecl { input, output, ..write(verbs::WAKE) });
     d.words.error_words = vec![AGENT_OFF, NOT_A_REPEAT];
     // As published: a delegate (an agent's Grant) holds the spawn; the Owner holds every power.
     d.words.role_presets = vec![RolePreset { role: roles::DELEGATE, powers: vec![SPAWN] }];

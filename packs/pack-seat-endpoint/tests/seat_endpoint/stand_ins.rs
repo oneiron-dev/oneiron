@@ -41,6 +41,7 @@ pub const TRY: Name = Name::new("dispatch.try");
 /// Asks the seat what it is, and hands it a note, the way agent-dispatch does between two tries.
 pub const ASK_SEAT: Name = Name::new("dispatch.ask_seat");
 pub const NOTE_SEAT: Name = Name::new("dispatch.note_seat");
+const WAKE: Name = Name::new("dispatch.wake");
 
 pub fn dispatch() -> Declaration {
     let mut d = Declaration::new(Name::new("dispatch"), Version::new(0, 1, 0));
@@ -59,6 +60,10 @@ pub fn dispatch() -> Declaration {
         VerbDecl::read(ASK_SEAT, form::SEAT_NOTHING, form::SEAT_DESCRIBED).calling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_DESCRIBE),
         VerbDecl::read(NOTE_SEAT, form::SEAT_NOTE, form::SEAT_NOTED).calling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE),
     ];
+    // Tasks asks the power of the wake: it is declared as the real pack declares it. No test here wakes anybody.
+    let [asked, woken] = ["dispatch.form.wake", "dispatch.form.woken"].map(Name::new);
+    let effects = [Name::new("dispatch.try_handed")];
+    d.verbs.push(VerbDecl::write(WAKE, asked, woken, REVERSIBLE_WORK, Undo::Unstated, &effects));
     d.words.error_words = vec![Name::new("dispatch.unreadable")];
     d.words.role_presets = vec![RolePreset { role: MEMBER, powers: vec![TRY] }];
     // Every holder on the way narrows the onward calls: the try's pack holds the powers its seat's entry calls, and
