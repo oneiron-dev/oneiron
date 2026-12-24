@@ -162,16 +162,30 @@ fn resumed_opening() {
     desk.end("s", &second, "counted");
     desk.finished(&beta, "counted");
     assert!(!desk.turn(&alpha).1.contains("counted") && !desk.mark("s").exists());
+    // By D1 (part D rule 1 of fix-hold-2), the dropped-start ask above recorded a cut on beside's
+    // mark, so no later end completes beside — not even one carrying beside's own ask words.
+    // The end "beside it"/"done" is kept as a Complete turn of its own, and session t's next start
+    // closes beside as cut.
     desk.end("t", "beside it", "done");
-    desk.finished(&beside, "done");
+    assert!(!desk.turn(&beside).1.contains("done"));
+    told(&desk.start("t", "after beside"), &beside);
+    desk.cut(&beside);
     let turns = desk.home.turns(&desk.room, 20)["turns"].take();
+    let turns = turns.as_array().unwrap();
     let own = turns
-        .as_array()
-        .unwrap()
         .iter()
         .find(|turn| turn.to_string().contains("said all the same"))
         .unwrap();
     assert_eq!(own["end"], "Complete");
+    let own_done = turns
+        .iter()
+        .find(|turn| {
+            turn["turn"].as_str() != Some(beside.as_str())
+                && turn.to_string().contains("beside it")
+                && turn.to_string().contains("done")
+        })
+        .unwrap();
+    assert_eq!(own_done["end"], "Complete");
 
     // The end of a session that never started names what that session wrote, once.
     let words = note("observation", "Lock", "The lock of the gate is mended", &[]);

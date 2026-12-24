@@ -150,9 +150,10 @@ impl Transcript {
         self.stretch_and_cut_at(open, next).map(|cut| cut.stretch)
     }
 
-    /// Like [`Self::stretch`], also yielding the cut time (epoch ms) when a boundary user ask row
-    /// was found: strictly before that row's timestamp (or the last timestamped row of the open
-    /// turn before it). `None` when no boundary row was found or no row carried a timestamp.
+    /// Like [`Self::stretch`], also yielding [`CutMoment`]: [`CutMoment::At`] when a boundary user
+    /// ask row was found (strictly before that row's timestamp, else the last timestamped row of
+    /// the open turn before it, else `0` to fail closed), or [`CutMoment::NotInLog`] when no
+    /// boundary row stood in the transcript.
     pub(super) fn stretch_and_cut_at(
         &self,
         open: &OpenMark,
@@ -187,7 +188,7 @@ impl Transcript {
         let mut pos = from;
         let offset = (from - rest.from) as usize;
         let mut until = limit;
-        let mut cut_at = None;
+        let mut cut_at = CutMoment::NotInLog;
         let mut remaining_went_on = open.went_on.as_slice();
         for row in log[offset..].split_inclusive(|byte| *byte == b'\n') {
             let end = pos + row.len() as u64;
@@ -213,7 +214,12 @@ impl Transcript {
                     }
                 } else {
                     until = pos;
-                    cut_at = row_ts.map(|ms| ms.saturating_sub(1)).or(last_own_ts);
+                    cut_at = CutMoment::At(
+                        row_ts
+                            .map(|ms| ms.saturating_sub(1))
+                            .or(last_own_ts)
+                            .unwrap_or(0),
+                    );
                     break;
                 }
             } else if exchange::is_work(row) {
@@ -261,11 +267,20 @@ fn find_own_ask_end(
     None
 }
 
-/// The bounded transcript stretch of an open turn together with the cut moment (epoch ms) when a
-/// boundary ask row was observed and timestamped.
+/// When a transcript says an open turn was cut: either no later ask row stood in the log yet, or
+/// a boundary ask row stood in it and no note written after this millisecond (`0` when neither the
+/// boundary row nor any earlier row of the open turn carried a timestamp) may be booked to the
+/// turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CutMoment {
+    NotInLog,
+    At(u64),
+}
+
+/// The bounded transcript stretch of an open turn together with its [`CutMoment`].
 pub(super) struct CutStretch {
     pub(super) stretch: Stretch,
-    pub(super) cut_at: Option<u64>,
+    pub(super) cut_at: CutMoment,
 }
 
 /// The bytes of a transcript between which one turn stands. It holds no word, so it may wait in the key folder for a

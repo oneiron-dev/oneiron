@@ -96,11 +96,15 @@ fn public_text(block: &Value) -> Option<&str> {
     block["text"].as_str().or_else(|| block["content"].as_str())
 }
 
-/// The text of what a user's row holds, when it holds any.
+/// The text of what a user's row holds, when it holds any non-whitespace words.
 fn user_text(content: &Value) -> Option<String> {
     let texts: Vec<_> = blocks(content).iter().filter_map(public_text).collect();
     let joined = (!texts.is_empty()).then(|| texts.join("\n"));
-    content.as_str().map(str::to_owned).or(joined)
+    content
+        .as_str()
+        .map(str::to_owned)
+        .or(joined)
+        .filter(|s| !s.trim().is_empty())
 }
 
 fn tool_result(content: &Value) -> bool {
@@ -441,6 +445,9 @@ impl Handed {
         let mut turn = inputs.drain(first.unwrap_or(last)..);
         if let Some(input) = turn.next() {
             (self.asked, self.work) = input;
+            if self.asked.is_some() {
+                self.asked_image = false;
+            }
         }
         turn.for_each(|(_, later)| self.work.goes_on(later));
         // Where a harness wrote the first ask in other words than its start was told, those of the opening stand.
@@ -623,7 +630,7 @@ impl Handed {
             ..Work::default()
         };
         let work = std::mem::replace(&mut self.work, work);
-        let asked = self.asked.replace(text.unwrap_or_default());
+        let asked = std::mem::replace(&mut self.asked, text);
         self.asked_image = image_only;
         if work.row.is_some() {
             self.before.push((asked, work));
@@ -681,6 +688,7 @@ impl Handed {
 
     pub(super) fn empty(&self) -> bool {
         self.asked.is_none()
+            && !self.asked_image
             && self.work.parts.is_empty()
             && self.plain.is_empty()
             && self.unread.is_none()
@@ -717,10 +725,11 @@ impl Handed {
             .map(|(_, s)| s);
         let mut source = match previous {
             Some(s)
-                if self
-                    .asked
-                    .as_ref()
-                    .is_none_or(|asked| flat(asked) == flat(s)) =>
+                if !self.asked_image
+                    && self
+                        .asked
+                        .as_ref()
+                        .is_none_or(|asked| flat(asked) == flat(s)) =>
             {
                 format!("{HEADER}\nexternal opened {}:", s.len())
             }
