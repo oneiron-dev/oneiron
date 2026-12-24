@@ -6719,6 +6719,9 @@ fn unkept(t: &Value) -> Option<String> {
 #[derive(Default)]
 struct Handed {
     asked: Option<String>,
+    /// Whether the latest user ask row carried an image and no text: distinct from an event that
+    /// handed no ask at all, so a named open turn is not completed by an image-only prompt.
+    asked_image: bool,
     work: exchange::Work,
     /// What its transcript holds before the last input: each input's words and its work, for the end of a turn that
     /// began at an earlier one.

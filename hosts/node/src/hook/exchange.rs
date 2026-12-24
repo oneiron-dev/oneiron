@@ -2,7 +2,7 @@
 //! a transcript row or the hook object itself, even when it has no recognized fields.
 use super::closing::{Broken, NO_WORDS, Transcript};
 use super::live_import::SessionLog;
-use super::resumed::{BoundAsk, OpenMark};
+use super::resumed::{AskDigest, BoundAsk, OpenMark, consume_went_on};
 use super::{ASKED, Handed, Hook, completion_text, flat, one_line, session_of};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -107,6 +107,38 @@ fn tool_result(content: &Value) -> bool {
     blocks(content).iter().any(|b| b["type"] == "tool_result")
 }
 
+fn is_image_block(block: &Value) -> bool {
+    match block["type"].as_str() {
+        Some("image" | "image_ref") => {
+            let source = &block["source"];
+            image(block).is_some()
+                || source["type"] == "base64"
+                || nonempty(&source["data"]).is_some()
+                || nonempty(&source["url"]).is_some()
+                || nonempty(&source["file_id"]).is_some()
+                || nonempty(&block["ref"]).is_some()
+                || nonempty(&block["url"]).is_some()
+                || nonempty(&block["data"]).is_some()
+                || nonempty(&block["file_id"]).is_some()
+                || nonempty(&block["inlineData"]["data"]).is_some()
+                || nonempty(&block["inline_data"]["data"]).is_some()
+        }
+        Some("image_url" | "input_image") => {
+            nonempty(&block["image_url"]).is_some()
+                || nonempty(&block["image_url"]["url"]).is_some()
+                || nonempty(&block["url"]).is_some()
+                || nonempty(&block["file_id"]).is_some()
+                || nonempty(&block["source"]["url"]).is_some()
+                || nonempty(&block["source"]["data"]).is_some()
+        }
+        _ => false,
+    }
+}
+
+fn has_user_image(content: &Value) -> bool {
+    blocks(content).iter().any(is_image_block)
+}
+
 fn user_images(content: &Value) -> Vec<String> {
     blocks(content)
         .iter()
@@ -114,6 +146,137 @@ fn user_images(content: &Value) -> Vec<String> {
         .filter_map(image)
         .map(str::to_owned)
         .collect()
+}
+
+fn parse_ascii_u64(s: &str, range: std::ops::Range<usize>) -> Option<u64> {
+    let slice = s.get(range)?;
+    slice
+        .bytes()
+        .all(|c| c.is_ascii_digit())
+        .then(|| slice.parse().ok())
+        .flatten()
+}
+
+/// Days since 1970-01-01 for a valid civil date (H. Hinnant's algorithm).
+fn civil_days_since_epoch(year: i64, month: u64, day: u64) -> Option<i64> {
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if year < 1970 || day == 0 || day > max_day {
+        return None;
+    }
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe as i64 - 719_468)
+}
+
+/// Parses optional fractional seconds (`.fff...`) into `(milliseconds, remaining_tz_slice)`.
+fn parse_frac_ms(rest: &str) -> Option<(u64, &str)> {
+    let Some(after_dot) = rest.strip_prefix('.') else {
+        return Some((0, rest));
+    };
+    let len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+    if len == 0 {
+        return None;
+    }
+    let frac = &after_dot.as_bytes()[..len];
+    let digit = |i: usize| frac.get(i).map_or(0, |&c| u64::from(c - b'0'));
+    Some((digit(0) * 100 + digit(1) * 10 + digit(2), &after_dot[len..]))
+}
+
+/// Parses an RFC 3339 timezone suffix (`Z`, `±HH:MM`, or `±HHMM`) into offset seconds.
+fn parse_tz_offset_secs(tz: &str) -> Option<i64> {
+    match tz.as_bytes() {
+        [b'Z' | b'z'] => Some(0),
+        [sign @ (b'+' | b'-'), h0, h1, b':', m0, m1] | [sign @ (b'+' | b'-'), h0, h1, m0, m1] => {
+            if ![*h0, *h1, *m0, *m1].iter().all(u8::is_ascii_digit) {
+                return None;
+            }
+            let oh = i64::from(h0 - b'0') * 10 + i64::from(h1 - b'0');
+            let om = i64::from(m0 - b'0') * 10 + i64::from(m1 - b'0');
+            let total = (oh <= 23 && om <= 59).then_some(oh * 3_600 + om * 60)?;
+            Some(if *sign == b'-' { -total } else { total })
+        }
+        _ => None,
+    }
+}
+
+/// Parses an RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|±HH:MM)`) into Unix milliseconds.
+fn parse_rfc3339_ms(text: &str) -> Option<u64> {
+    let s = text.trim();
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let days = civil_days_since_epoch(
+        parse_ascii_u64(s, 0..4)? as i64,
+        parse_ascii_u64(s, 5..7)?,
+        parse_ascii_u64(s, 8..10)?,
+    )?;
+    let hour = parse_ascii_u64(s, 11..13)?;
+    let minute = parse_ascii_u64(s, 14..16)?;
+    let second = parse_ascii_u64(s, 17..19)?;
+    if hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let (ms, tz) = parse_frac_ms(s.get(19..)?)?;
+    let offset_secs = parse_tz_offset_secs(tz)?;
+    let (second, ms) = if second == 60 {
+        (59, 999)
+    } else {
+        (second, ms)
+    };
+    let tod = (hour * 3_600 + minute * 60 + second) as i64;
+    let utc_secs = days
+        .checked_mul(86_400)?
+        .checked_add(tod)?
+        .checked_sub(offset_secs)?;
+    let utc_ms = utc_secs.checked_mul(1_000)?.checked_add(ms as i64)?;
+    u64::try_from(utc_ms).ok()
+}
+
+fn timestamp_ms(value: &Value) -> Option<u64> {
+    const LEAST_MS: u64 = 100_000_000_000;
+    if let Some(text) = value.as_str() {
+        return parse_rfc3339_ms(text);
+    }
+    if let Some(n) = value.as_u64() {
+        return if n >= LEAST_MS {
+            Some(n)
+        } else {
+            n.checked_mul(1_000)
+        };
+    }
+    let f = value.as_f64().filter(|f| f.is_finite() && *f >= 0.0)?;
+    let ms = if f >= LEAST_MS as f64 {
+        f.floor()
+    } else {
+        (f * 1_000.0).floor()
+    };
+    (ms < u64::MAX as f64).then_some(ms as u64)
+}
+
+/// The timestamp (epoch milliseconds) of a transcript JSONL row, when present.
+pub(super) fn row_timestamp_ms(row: &[u8]) -> Option<u64> {
+    let row: Value = serde_json::from_slice(row).ok()?;
+    row.get("timestamp")
+        .or_else(|| row.pointer("/message/timestamp"))
+        .and_then(timestamp_ms)
 }
 
 /// What a row of a transcript asks: a user's words (or empty for an image-only prompt), where they
@@ -125,7 +288,7 @@ pub(super) fn asks(row: &[u8]) -> Option<String> {
     if !asks {
         return None;
     }
-    user_text(content).or_else(|| (!user_images(content).is_empty()).then(String::new))
+    user_text(content).or_else(|| has_user_image(content).then(String::new))
 }
 
 /// Whether a row of a transcript is work within a turn (assistant output or a tool's result).
@@ -263,7 +426,12 @@ impl Handed {
         let open = hook.folder.as_deref().zip(session);
         let open = open
             .and_then(|(folder, session)| OpenMark::read(folder, session))
-            .filter(|open| !open.went_on.is_empty() && open.room == hook.room);
+            .filter(|open| {
+                !open.went_on.is_empty()
+                    && open.cut.is_none()
+                    && open.room == hook.room
+                    && open.matches_end(self, hook.room.as_deref())
+            });
         let Some(open) = open else { return };
         let mut inputs = std::mem::take(&mut self.before);
         inputs.push((self.asked.take(), std::mem::take(&mut self.work)));
@@ -374,6 +542,11 @@ impl Handed {
     }
 
     pub(super) fn lines(&mut self, log: &str) {
+        self.lines_allowing(log, &[]);
+    }
+
+    pub(super) fn lines_allowing(&mut self, log: &str, went_on: &[BoundAsk]) {
+        let mut remaining = went_on;
         let mut next = 0;
         for line in log.split_inclusive('\n') {
             let row = next;
@@ -398,7 +571,7 @@ impl Handed {
             let content = &message["content"];
             match entry.get("type").and_then(Value::as_str) {
                 Some("user") => {
-                    if !self.user(content, row) {
+                    if !self.user(content, row, &mut remaining) {
                         break;
                     }
                 }
@@ -416,8 +589,9 @@ impl Handed {
     }
 
     // A user-role result is part of the lead's work, not a change of speaker.
-    // Returns false when a broken-off turn meets a user ask row so nothing after it is read.
-    fn user(&mut self, content: &Value, row: u64) -> bool {
+    // Returns false when a broken-off turn meets a user ask row that is not one of its own
+    // `--goes-on` continuations, so nothing after it is read.
+    fn user(&mut self, content: &Value, row: u64, went_on: &mut &[BoundAsk]) -> bool {
         let items = blocks(content);
         if tool_result(content) {
             for block in items {
@@ -427,14 +601,22 @@ impl Handed {
         }
         let text = user_text(content);
         let images = user_images(content);
-        if text.is_none() && images.is_empty() {
+        let has_image = !images.is_empty() || has_user_image(content);
+        if text.is_none() && !has_image {
             return true;
         }
-        // A broken-off turn's stretch starts after its own opening ask; any user ask row here
-        // belongs to a later turn, so stop reading before its answer.
-        if self.broken.is_some() {
-            return false;
+        // A broken-off turn's stretch starts after its own opening ask; a continuation row whose
+        // digest is in `went_on` belongs to this turn, and any other user ask row belongs to a
+        // later turn so stop reading before its answer.
+        if let Some(broken) = &self.broken {
+            let cut_by = match broken {
+                Broken::Cut(by) => by.as_ref(),
+                Broken::Died(_) => None,
+            };
+            let digest = AskDigest::of(text.as_deref().unwrap_or_default());
+            return consume_went_on(went_on, &digest, cut_by);
         }
+        let image_only = text.is_none() && has_image;
         let work = Work {
             images,
             row: Some(row),
@@ -442,6 +624,7 @@ impl Handed {
         };
         let work = std::mem::replace(&mut self.work, work);
         let asked = self.asked.replace(text.unwrap_or_default());
+        self.asked_image = image_only;
         if work.row.is_some() {
             self.before.push((asked, work));
         }
@@ -595,5 +778,18 @@ mod tests {
         .join("\n");
         cut.lines(&log);
         assert_eq!(cut.work.spoken(), "first turn words");
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn rfc3339_timestamp_round_trips_utc_seconds_and_millis(
+            secs in 0u64..4_102_444_800u64,
+            ms in 0u64..1_000u64,
+        ) {
+            let base = crate::hook::utc_text(secs);
+            let with_ms = format!("{}.{ms:03}Z", base.trim_end_matches('Z'));
+            proptest::prop_assert_eq!(parse_rfc3339_ms(&base), Some(secs * 1_000));
+            proptest::prop_assert_eq!(parse_rfc3339_ms(&with_ms), Some(secs * 1_000 + ms));
+        }
     }
 }

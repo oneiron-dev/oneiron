@@ -3,7 +3,8 @@
 //! its digest alone.
 use host_node::door::DOOR_VAR;
 use host_node::hook::{
-    CUT, INTERRUPTED_TURNS, NOT_KEPT_WHOLE, OPEN_TURNS, REPLY_VIEW_VAR, SESSION_VAR, UNREAD, WROTE,
+    CUT, DIED, HARNESS_DIED, INTERRUPTED_TURNS, NOT_KEPT_WHOLE, OPEN_TURNS, REPLY_VIEW_VAR,
+    SESSION_VAR, UNREAD, WROTE, utc_text,
 };
 use proofs_host::program::{Home, Seat, fed, note, said, text, with};
 use serde_json::{Value, json};
@@ -11,6 +12,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct Desk {
     home: Home,
@@ -51,8 +54,21 @@ impl Log {
         writeln!(file.unwrap(), "{row}").unwrap();
     }
 
+    fn row_at(&self, speaker: &str, timestamp: &str, content: Value) {
+        let row = json!({"type": speaker, "timestamp": timestamp, "message": {"content": content}});
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.0);
+        writeln!(file.unwrap(), "{row}").unwrap();
+    }
+
     fn asks(&self, words: &str) {
         self.row("user", json!(words));
+    }
+
+    fn asks_at(&self, timestamp: &str, words: &str) {
+        self.row_at("user", timestamp, json!(words));
     }
 
     fn says(&self, words: &str) {
@@ -87,8 +103,22 @@ impl Desk {
 
     /// A hook of a session, with its event: what it prints and what it complains of.
     fn hook(&self, name: &str, session: &str, event: Value) -> (String, String) {
+        self.hook_with_env(name, session, event, &[])
+    }
+
+    /// Like [`Self::hook`], with extra environment variables on the hook process.
+    fn hook_with_env(
+        &self,
+        name: &str,
+        session: &str,
+        event: Value,
+        envs: &[(&str, &str)],
+    ) -> (String, String) {
         let event = with(&event, json!({"session_id": session})).to_string();
         let mut hook = self.home.hook(&self.seat, &self.room, &[name]);
+        for (k, v) in envs {
+            hook.env(k, v);
+        }
         let ended = fed(&mut hook, event.as_bytes());
         assert!(ended.status.success(), "{ended:?}");
         let [said, wrong] =
@@ -137,6 +167,16 @@ impl Desk {
 fn told<'s>(shown: &'s str, turn: &str) -> Option<&'s str> {
     let mut lines = shown.lines();
     lines.find(|line| line.starts_with("- your turn ") && line.contains(turn))
+}
+
+fn now_rfc3339_ms() -> String {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let base = utc_text(since.as_secs());
+    format!(
+        "{}.{:03}Z",
+        base.trim_end_matches('Z'),
+        since.subsec_millis()
+    )
 }
 
 /// Normalized whole-ask FNV-1a 64-bit digest, matching the hook's `AskDigest`.
@@ -424,4 +464,471 @@ fn a_private_ask_closes_the_open_turn_by_its_digest_alone() {
             closed_off.words
         );
     }
+}
+
+#[test]
+fn a_dropped_start_whose_end_books_nothing_leaves_no_note_of_it_in_the_cut_turn() {
+    let mut desk = Desk::new();
+    let secret = format!("sk-{}", "Ef59".repeat(12));
+
+    // Road 1: B's end trips `handed.restricted()` (books nothing).
+    let log_r = desk.log("dropped-restricted");
+    let (_, turn_r) = desk.start("s-res", log_r.named(json!({"prompt": "count the lamps"})));
+    log_r.asks_at(&now_rfc3339_ms(), "count the lamps");
+    log_r.says("five lamps so far");
+    let note_a_r = desk.note("s-res", "Five lamps");
+    thread::sleep(Duration::from_millis(2));
+    let b_at_r = now_rfc3339_ms();
+    thread::sleep(Duration::from_millis(2));
+    let private_ask = format!("rotate the warehouse key {secret}");
+    log_r.asks_at(&b_at_r, &private_ask);
+    log_r.says("the warehouse key is rotated");
+    let note_b_r = desk.note("s-res", "Rotated warehouse key");
+    let (end_out, end_err) = desk.hook("end", "s-res", log_r.named(json!({})));
+    assert!(end_out.contains(NOT_KEPT_WHOLE), "{end_out} {end_err}");
+    let (shown_r, _) = desk.start("s-res", log_r.named(json!({"prompt": "sweep the hall"})));
+    let closed_r = desk.turn(&turn_r);
+    assert_eq!(closed_r.end, "Incomplete", "{}", closed_r.words);
+    assert!(closed_r.says(CUT), "{}", closed_r.words);
+    assert!(
+        closed_r.words.contains("five lamps so far"),
+        "{}",
+        closed_r.words
+    );
+    assert_eq!(closed_r.wrote(), BTreeSet::from([note_a_r.clone()]));
+    assert!(
+        !closed_r.words.contains(&note_b_r)
+            && !closed_r.words.contains("the warehouse key is rotated")
+            && !closed_r.words.contains(&secret),
+        "{}",
+        closed_r.words
+    );
+    let line_r = told(&shown_r, &turn_r).unwrap();
+    assert!(
+        line_r.contains(&note_a_r) && !line_r.contains(&note_b_r),
+        "{line_r}"
+    );
+
+    // Untimestamped transcript on the same road: fails closed and never leaks B's note into A.
+    let log_nt = desk.log("dropped-restricted-notime");
+    let (_, turn_nt) = desk.start("s-nt", log_nt.named(json!({"prompt": "trim the ivy"})));
+    log_nt.asks("trim the ivy");
+    log_nt.says("east wall trimmed");
+    log_nt.asks(&private_ask);
+    log_nt.says("secret work done");
+    let note_b_nt = desk.note("s-nt", "Untimestamped private note");
+    let (nt_out, nt_err) = desk.hook("end", "s-nt", log_nt.named(json!({})));
+    assert!(nt_out.contains(NOT_KEPT_WHOLE), "{nt_out} {nt_err}");
+    desk.start("s-nt", log_nt.named(json!({"prompt": "lock the shed"})));
+    let closed_nt = desk.turn(&turn_nt);
+    assert!(closed_nt.says(CUT), "{}", closed_nt.words);
+    assert!(
+        closed_nt.words.contains("east wall trimmed"),
+        "{}",
+        closed_nt.words
+    );
+    assert!(closed_nt.wrote().is_empty(), "{}", closed_nt.words);
+    assert!(!closed_nt.words.contains(&note_b_nt), "{}", closed_nt.words);
+
+    // Road 2: vault refuses B's post (`EndPost::Refused`, books nothing).
+    let log_p = desk.log("dropped-refused-post");
+    let (_, turn_p) = desk.start("s-post", log_p.named(json!({"prompt": "check the roof"})));
+    log_p.asks_at(&now_rfc3339_ms(), "check the roof");
+    log_p.says("west tiles are sound");
+    let note_a_p = desk.note("s-post", "West tiles");
+    thread::sleep(Duration::from_millis(2));
+    let b_at_p = now_rfc3339_ms();
+    thread::sleep(Duration::from_millis(2));
+    log_p.asks_at(&b_at_p, "paint the shed");
+    log_p.says("the shed is painted");
+    let note_b_p = desk.note("s-post", "Shed painted");
+    let (post_out, post_err) = desk.hook_with_env(
+        "end",
+        "s-post",
+        log_p.named(json!({})),
+        &[("ONEIRON_MODEL", &secret)],
+    );
+    assert!(post_out.contains(NOT_KEPT_WHOLE), "{post_out} {post_err}");
+    let (shown_p, _) = desk.start("s-post", log_p.named(json!({"prompt": "water the beds"})));
+    let closed_p = desk.turn(&turn_p);
+    assert_eq!(closed_p.end, "Incomplete", "{}", closed_p.words);
+    assert!(closed_p.says(CUT), "{}", closed_p.words);
+    assert!(
+        closed_p.words.contains("west tiles are sound"),
+        "{}",
+        closed_p.words
+    );
+    assert_eq!(closed_p.wrote(), BTreeSet::from([note_a_p.clone()]));
+    assert!(
+        !closed_p.words.contains(&note_b_p) && !closed_p.words.contains("the shed is painted"),
+        "{}",
+        closed_p.words
+    );
+    let line_p = told(&shown_p, &turn_p).unwrap();
+    assert!(
+        line_p.contains(&note_a_p) && !line_p.contains(&note_b_p),
+        "{line_p}"
+    );
+
+    // Road 3: B's end fails because the vault is unreachable (books nothing).
+    let log_f = desk.log("dropped-failed-end");
+    let (_, turn_f) = desk.start("s-fail", log_f.named(json!({"prompt": "sweep the hall"})));
+    log_f.asks_at(&now_rfc3339_ms(), "sweep the hall");
+    log_f.says("half the hall is swept");
+    let note_a_f = desk.note("s-fail", "Half the hall");
+    thread::sleep(Duration::from_millis(2));
+    let b_at_f = now_rfc3339_ms();
+    thread::sleep(Duration::from_millis(2));
+    log_f.asks_at(&b_at_f, "oil the latch");
+    log_f.says("the latch is oiled");
+    let note_b_f = desk.note("s-fail", "Latch oiled");
+    desk.home.stop();
+    let (fail_out, fail_err) = desk.hook("end", "s-fail", log_f.named(json!({})));
+    assert!(
+        fail_out.is_empty() && !fail_err.is_empty(),
+        "{fail_out} {fail_err}"
+    );
+    desk.home.open();
+    let (shown_f, _) = desk.start(
+        "s-fail",
+        log_f.named(json!({"prompt": "close the shutters"})),
+    );
+    let closed_f = desk.turn(&turn_f);
+    assert_eq!(closed_f.end, "Incomplete", "{}", closed_f.words);
+    assert!(closed_f.says(CUT), "{}", closed_f.words);
+    assert!(
+        closed_f.words.contains("half the hall is swept"),
+        "{}",
+        closed_f.words
+    );
+    assert_eq!(closed_f.wrote(), BTreeSet::from([note_a_f.clone()]));
+    assert!(
+        !closed_f.words.contains(&note_b_f) && !closed_f.words.contains("the latch is oiled"),
+        "{}",
+        closed_f.words
+    );
+    let line_f = told(&shown_f, &turn_f).unwrap();
+    assert!(
+        line_f.contains(&note_a_f) && !line_f.contains(&note_b_f),
+        "{line_f}"
+    );
+}
+
+#[test]
+fn a_turn_that_went_on_keeps_what_its_resumed_process_said_when_it_is_cut_or_its_harness_dies() {
+    let desk = Desk::new();
+
+    // Case 1: cut after a `--goes-on` continuation; keeps both processes' words up to the real cut
+    // (including when the real cut repeats the continuation's own words without `--goes-on`).
+    let log = desk.log("went-on-cut");
+    let (_, turn_cut) = desk.start("s-cut", log.named(json!({"prompt": "mend the gate"})));
+    log.asks("mend the gate");
+    log.says("the hinge is bent");
+    let (_, wrong) = desk.hook(
+        "start",
+        "s-cut",
+        log.named(json!({"prompt": "go on", "goes_on": true})),
+    );
+    assert_eq!(wrong, "");
+    log.asks("go on");
+    log.says("a new hinge is in");
+    log.asks("go on");
+    log.says("later ask answer must stay out");
+
+    let (shown, _) = desk.start("s-cut", log.named(json!({"prompt": "go on"})));
+    let closed = desk.turn(&turn_cut);
+    assert_eq!(closed.end, "Incomplete", "{}", closed.words);
+    assert!(closed.says(CUT), "{}", closed.words);
+    assert!(
+        closed.words.contains("the hinge is bent") && closed.words.contains("a new hinge is in"),
+        "{}",
+        closed.words
+    );
+    assert!(
+        !closed.words.contains("later ask answer must stay out"),
+        "{}",
+        closed.words
+    );
+    let line = told(&shown, &turn_cut).unwrap();
+    assert!(
+        line.contains("the hinge is bent")
+            && line.contains("a new hinge is in")
+            && !line.contains("later ask answer must stay out"),
+        "{line}"
+    );
+
+    // Case 2: harness dies after a `--goes-on` continuation; keeps both processes' words.
+    let log2 = desk.log("went-on-died");
+    let (_, turn_died) = desk.start("s-died", log2.named(json!({"prompt": "mend the lock"})));
+    log2.asks("mend the lock");
+    log2.says("the bolt is stuck");
+    let (_, wrong) = desk.hook(
+        "start",
+        "s-died",
+        log2.named(json!({"prompt": "keep going", "goes_on": true})),
+    );
+    assert_eq!(wrong, "");
+    log2.asks("keep going");
+    log2.says("the bolt turns freely now");
+    let (out, err) = desk.hook(
+        "end",
+        "s-died",
+        log2.named(json!({"died": "exit code 137"})),
+    );
+    assert!(out.is_empty() && err.contains(HARNESS_DIED), "{out} {err}");
+    let closed_died = desk.turn(&turn_died);
+    assert_eq!(closed_died.end, "Incomplete", "{}", closed_died.words);
+    assert!(closed_died.words.contains(DIED), "{}", closed_died.words);
+    assert!(
+        closed_died.words.contains("the bolt is stuck")
+            && closed_died.words.contains("the bolt turns freely now"),
+        "{}",
+        closed_died.words
+    );
+}
+
+#[test]
+fn an_inline_image_only_prompt_is_an_ask_boundary_and_its_answer_stays_out_of_the_cut_turn() {
+    let desk = Desk::new();
+
+    // Case 1: inline base64 image block (pasted screenshot) with no text.
+    let b64_payload = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ";
+    let log = desk.log("image-base64");
+    let (_, turn_b64) = desk.start("s-b64", log.named(json!({"prompt": "count the lamps"})));
+    log.asks("count the lamps");
+    log.says("five lamps so far");
+    log.row(
+        "user",
+        json!([{
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": b64_payload}
+        }]),
+    );
+    log.says("the pasted screenshot shows a cracked pipe");
+
+    let (shown_b64, _) = desk.start("s-b64", log.named(json!({"prompt": "sweep the hall"})));
+    let closed_b64 = desk.turn(&turn_b64);
+    assert_eq!(closed_b64.end, "Incomplete", "{}", closed_b64.words);
+    assert!(closed_b64.says(CUT), "{}", closed_b64.words);
+    assert!(
+        closed_b64.words.contains("five lamps so far"),
+        "{}",
+        closed_b64.words
+    );
+    assert!(
+        !closed_b64.words.contains("cracked pipe") && !closed_b64.words.contains(b64_payload),
+        "{}",
+        closed_b64.words
+    );
+    let line_b64 = told(&shown_b64, &turn_b64).unwrap();
+    assert!(
+        line_b64.contains("five lamps so far")
+            && !line_b64.contains("cracked pipe")
+            && !line_b64.contains(b64_payload),
+        "{line_b64}"
+    );
+
+    // Case 2: inline `data:` URI image block with no text, including its dropped-start end.
+    let data_uri = "data:image/png;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    let log2 = desk.log("image-data-uri");
+    let (_, turn_uri) = desk.start("s-uri", log2.named(json!({"prompt": "check the roof"})));
+    log2.asks("check the roof");
+    log2.says("west tiles are sound");
+    log2.row(
+        "user",
+        json!([{
+            "type": "image",
+            "source": {"type": "url", "url": data_uri}
+        }]),
+    );
+    log2.says("the data uri image shows damp timber");
+    desk.hook("end", "s-uri", log2.named(json!({})));
+    assert_eq!(desk.turn(&turn_uri).end, "Incomplete");
+
+    desk.start("s-uri", log2.named(json!({"prompt": "water the beds"})));
+    let closed_uri = desk.turn(&turn_uri);
+    assert_eq!(closed_uri.end, "Incomplete", "{}", closed_uri.words);
+    assert!(closed_uri.says(CUT), "{}", closed_uri.words);
+    assert!(
+        closed_uri.words.contains("west tiles are sound"),
+        "{}",
+        closed_uri.words
+    );
+    assert!(
+        !closed_uri.words.contains("damp timber")
+            && !closed_uri.words.contains("R0lGOD")
+            && !closed_uri.words.contains("data:image"),
+        "{}",
+        closed_uri.words
+    );
+
+    let all_turns = desk.home.turns(&desk.room, 40).to_string();
+    assert!(
+        !all_turns.contains(b64_payload)
+            && !all_turns.contains("R0lGOD")
+            && !all_turns.contains("data:image"),
+        "{all_turns}"
+    );
+}
+
+#[test]
+fn after_the_word_a_refused_start_then_other_words_do_not_complete_the_turn() {
+    let mut desk = Desk::new();
+    let secret = format!("sk-{}", "Gh61".repeat(12));
+
+    // Online refused start after a goes-on word.
+    let (_, turn_on) = desk.start("s-ref-on", json!({"prompt": "mend the gate"}));
+    let (_, wrong) = desk.hook(
+        "start",
+        "s-ref-on",
+        json!({"hook_event_name": "SessionStart", "source": "resume"}),
+    );
+    assert_eq!(wrong, "");
+    let (_, err) = desk.hook(
+        "start",
+        "s-ref-on",
+        json!({"prompt": format!("rotate {secret}")}),
+    );
+    assert!(err.contains(NOT_KEPT_WHOLE), "{err}");
+    desk.hook(
+        "end",
+        "s-ref-on",
+        json!({"asked": "other words", "said": "stray answer"}),
+    );
+    desk.hook(
+        "end",
+        "s-ref-on",
+        json!({"last_assistant_message": "promptless stray"}),
+    );
+    let closed_on = desk.turn(&turn_on);
+    assert_eq!(closed_on.end, "Incomplete", "{}", closed_on.words);
+    assert!(closed_on.says(CUT), "{}", closed_on.words);
+    assert!(
+        !closed_on.words.contains("stray answer") && !closed_on.words.contains("promptless stray"),
+        "{}",
+        closed_on.words
+    );
+
+    // Offline refused start after a goes-on word (persisted to `sessions-interrupted`).
+    let (_, turn_off) = desk.start("s-ref-off", json!({"prompt": "check the lock"}));
+    let (_, wrong) = desk.hook(
+        "start",
+        "s-ref-off",
+        json!({"prompt": "go on", "goes_on": true}),
+    );
+    assert_eq!(wrong, "");
+    desk.home.stop();
+    let (_, err) = desk.hook(
+        "start",
+        "s-ref-off",
+        json!({"prompt": format!("rotate {secret}")}),
+    );
+    assert!(err.contains(NOT_KEPT_WHOLE), "{err}");
+    desk.home.open();
+    desk.hook(
+        "end",
+        "s-ref-off",
+        json!({"asked": "go on", "said": "late goes-on answer"}),
+    );
+    desk.hook(
+        "end",
+        "s-ref-off",
+        json!({"asked": "other words", "said": "other answer"}),
+    );
+    let still_open = desk.turn(&turn_off);
+    assert_eq!(still_open.end, "Incomplete", "{}", still_open.words);
+    assert!(
+        !still_open.words.contains("late goes-on answer")
+            && !still_open.words.contains("other answer"),
+        "{}",
+        still_open.words
+    );
+    desk.start("s-ref-off", json!({"prompt": "sweep the hall"}));
+    let closed_off = desk.turn(&turn_off);
+    assert_eq!(closed_off.end, "Incomplete", "{}", closed_off.words);
+    assert!(closed_off.says(CUT), "{}", closed_off.words);
+}
+
+#[test]
+fn after_the_word_a_dropped_start_then_other_words_do_not_complete_the_turn() {
+    let desk = Desk::new();
+
+    let log = desk.log("goes-on-dropped");
+    let (_, turn_a) = desk.start("s-drop", log.named(json!({"prompt": "mend the gate"})));
+    log.asks("mend the gate");
+    log.says("the hinge is bent");
+    let (_, wrong) = desk.hook(
+        "start",
+        "s-drop",
+        log.named(json!({"prompt": "go on", "goes_on": true})),
+    );
+    assert_eq!(wrong, "");
+    log.asks("go on");
+    log.says("a new hinge is in");
+
+    // Dropped start of another ask records a cut on the open mark and posts as its own turn.
+    log.asks("paint the fence");
+    log.says("the fence is painted");
+    let (kept_b, _) = desk.hook("end", "s-drop", log.named(json!({})));
+    let turn_b = kept_b.split_whitespace().nth(2).unwrap().to_owned();
+    assert_ne!(turn_b, turn_a);
+    assert_eq!(desk.turn(&turn_a).end, "Incomplete");
+
+    // After the recorded cut, neither the goes-on words, nor other words, nor a promptless end
+    // may complete the cut turn.
+    desk.hook(
+        "end",
+        "s-drop",
+        json!({"asked": "go on", "said": "late goes-on answer"}),
+    );
+    desk.hook(
+        "end",
+        "s-drop",
+        json!({"asked": "something else", "said": "something else answer"}),
+    );
+    desk.hook(
+        "end",
+        "s-drop",
+        json!({"last_assistant_message": "promptless stray"}),
+    );
+    let still_uncut_in_room = desk.turn(&turn_a);
+    assert_eq!(
+        still_uncut_in_room.end, "Incomplete",
+        "{}",
+        still_uncut_in_room.words
+    );
+    for forbidden in [
+        "the fence is painted",
+        "late goes-on answer",
+        "something else answer",
+        "promptless stray",
+    ] {
+        assert!(
+            !still_uncut_in_room.words.contains(forbidden),
+            "{forbidden}: {}",
+            still_uncut_in_room.words
+        );
+    }
+
+    // A later `--goes-on` does not revive the cut mark: it closes the cut turn and opens a new one.
+    let (shown, next_turn) = desk.start(
+        "s-drop",
+        log.named(json!({"prompt": "check the yard", "goes_on": true})),
+    );
+    assert_ne!(next_turn, turn_a);
+    let closed_a = desk.turn(&turn_a);
+    assert_eq!(closed_a.end, "Incomplete", "{}", closed_a.words);
+    assert!(closed_a.says(CUT), "{}", closed_a.words);
+    assert!(
+        closed_a.words.contains("the hinge is bent")
+            && closed_a.words.contains("a new hinge is in"),
+        "{}",
+        closed_a.words
+    );
+    assert!(
+        !closed_a.words.contains("the fence is painted"),
+        "{}",
+        closed_a.words
+    );
+    assert!(told(&shown, &turn_a).is_some(), "{shown}");
 }
