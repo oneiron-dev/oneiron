@@ -531,7 +531,7 @@ fn wakes_kept_before_the_index_are_still_shown() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.8.0 d2995677bb08cd036ef333e8dc935b14532711cdaad2db84284c6bc78d0e4e17",
+        "0.9.0 4db5571e12961256b68b59591543c8bc85e02346d3943851e7ed4fb45d0dd023",
     );
 }
 
