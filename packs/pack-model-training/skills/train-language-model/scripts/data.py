@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The files of a run: data named by a list of pins, cut into windows of tokens, in an order that follows from the seed.
+A file is text for a tokenizer, or token ids already (`token_ids`).
 
     data.py FOLDER NAME...
 
@@ -12,6 +13,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import torch
@@ -64,6 +66,29 @@ def read_files(pins, folder):
     return files
 
 
+def token_ids(path, data, bits, size):
+    """The token ids a file holds, taken as they are: whole numbers of `bits` bits, the low byte first, from the file's
+    first byte to its last. No tokenizer runs. Every id is under `size`, the size of the vocabulary: the first that is
+    not ends the program that reads the file, named by the file and its place in it."""
+    if bits not in (16, 32) or type(size) is not int or size < 1:
+        raise ValueError('token ids take "bits" 16 or 32 and a "size" of the vocabulary of 1 or more')
+    width = int(bits) // 8
+    if len(data) % width:
+        raise ValueError(f"{path}: {len(data)} bytes are not a whole number of {bits}-bit token ids")
+    if not data:
+        return torch.empty(0, dtype=torch.long)
+    parts = torch.frombuffer(bytearray(data), dtype=torch.uint8).long().view(-1, width)
+    ids = sum(parts[:, byte] << 8 * byte for byte in range(width))
+    over = torch.nonzero(ids >= size)
+    if len(over):
+        index = over[0].item()
+        raise ValueError(
+            f"{path}: the token id {ids[index].item()} at index {index} (byte {index * width}) "
+            f"is not under the vocabulary's size {size}"
+        )
+    return ids
+
+
 def windows(parts, context):
     """All files' tokens end to end, and the start of every window: `context` tokens whose next token is in the same
     file. The windows of a file lie side by side, so one pass reads each token once."""
@@ -103,6 +128,13 @@ class Batches:
         last = (batch + 2) * self.size > len(self.starts)
         self.place = [number + 1, 0] if last else [number, batch + 1]
         return self.tokens[at], self.tokens[at + 1]
+
+
+def clock(device):
+    """The time now, once a card has done all it was given: the one timer of the loop and of the evaluation."""
+    if device.type == "cuda":
+        torch.cuda.synchronize()
+    return time.perf_counter()
 
 
 def main():

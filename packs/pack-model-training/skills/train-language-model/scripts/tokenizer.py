@@ -33,7 +33,10 @@ def size_of(choice):
         return BYTES
     if choice["method"] == "merges" and type(choice["size"]) is int and choice["size"] >= BYTES:
         return choice["size"]
-    raise ValueError('"tokenizer" must be {"method": "bytes"} or {"method": "merges", "size": 256 or more}')
+    raise ValueError(
+        '"tokenizer" must be {"method": "bytes"}, {"method": "merges", "size": 256 or more} '
+        'or, for files of token ids, {"method": "ids"}'
+    )
 
 
 def ids_of(data):

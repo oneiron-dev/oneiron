@@ -3,15 +3,16 @@
 //! `train-decision` is packed into the build (`declaration.rs`). A recipe whose folder may leave
 //! the tree is not: no source names a file of it, and the tree builds and tests where the folder
 //! is absent or shown empty. [`files_of`] takes such a folder from the place it is given and hands
-//! back its files as the pack's file records, each with the bytes it was made of: what a skill
-//! version is saved from.
+//! it back as `skills.save` takes a skill ([`Taken`]): the whole `SKILL.md`, and the files beside
+//! it. The pack's folder and the recipe's name are arguments, so a fork's folder is read by the
+//! same call under its own name.
 //!
 //! The pack opens no file itself: the disk is the Store's and the Secret's
 //! (`tools/lint_boundaries.py`, rule c). Whoever calls hands in the read of a folder: a host its
 //! own, a test one over a temporary folder. NOT YET: no verb saves from it, and no host hands the
 //! read in. The recipe's name is taken as it is given, as one folder's name under `skills/`.
 
-use core_pack_api::FileDecl;
+use crate::forms::skills::{FilePart, SKILL_FILE};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,12 +21,15 @@ use std::path::{Path, PathBuf};
 /// between its parts) with its bytes.
 pub type Held = Vec<(String, Vec<u8>)>;
 
-/// One file of a recipe: its record as the declaration writes one (the path inside the pack's
-/// folder, the hash, the length) and the bytes the record was made of.
+/// A recipe as `skills.save` takes one: the two fields are the fields of the same names of that
+/// verb's arguments, and are handed on as they are.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecipeFile {
-    pub record: FileDecl,
-    pub bytes: Vec<u8>,
+pub struct Taken {
+    /// The whole `SKILL.md`.
+    pub file: String,
+    /// The files beside it, each by its path inside the recipe's folder (`scripts/train.py`), in
+    /// the byte order of the paths.
+    pub files: Vec<FilePart>,
 }
 
 /// Why a recipe was not taken from its folder.
@@ -33,7 +37,8 @@ pub struct RecipeFile {
 pub enum NotTaken {
     /// The folder is absent, or holds no file.
     NotThere { recipe: String, looked_at: PathBuf },
-    /// The folder stands and the read of it failed.
+    /// The folder stands and is not read as a recipe: the read of it failed, or it holds no
+    /// `SKILL.md` that is text.
     Unread {
         recipe: String,
         looked_at: PathBuf,
@@ -74,15 +79,16 @@ impl fmt::Display for NotTaken {
 
 impl std::error::Error for NotTaken {}
 
-/// The files of the recipe `recipe` of the pack whose folder is `pack_folder`, taken with `read`
-/// from `<pack_folder>/skills/<recipe>`: one record a file, its path as the declaration writes
-/// one (`skills/<recipe>/SKILL.md`), in the byte order of the paths. A folder that is absent, or
-/// that holds no file, is answered in plain words ([`NotTaken::NotThere`]).
+/// The recipe `recipe` of the pack whose folder is `pack_folder`, taken with `read` from
+/// `<pack_folder>/skills/<recipe>`: its `SKILL.md` whole, and every other file by its path inside
+/// that folder, in the byte order of the paths. A folder that is absent, or that holds no file, is
+/// answered in plain words ([`NotTaken::NotThere`]); so is one with no `SKILL.md` that is text
+/// ([`NotTaken::Unread`]).
 pub fn files_of(
     read: impl Fn(&Path) -> io::Result<Held>,
     pack_folder: &Path,
     recipe: &str,
-) -> Result<Vec<RecipeFile>, NotTaken> {
+) -> Result<Taken, NotTaken> {
     let separator = ['/', '\\'];
     let why = if recipe.is_empty() {
         Some("it is empty")
@@ -114,11 +120,19 @@ pub fn files_of(
     if held.is_empty() {
         return Err(NotTaken::NotThere { recipe, looked_at });
     }
-    let record = |(inside, bytes): (String, Vec<u8>)| RecipeFile {
-        record: FileDecl::of(&format!("skills/{recipe}/{inside}"), &bytes),
-        bytes,
+    let is_text = |(path, _): &(String, Vec<u8>)| path == SKILL_FILE;
+    let (texts, beside): (Held, Held) = held.into_iter().partition(is_text);
+    let text = texts.into_iter().next().map(|(_, bytes)| bytes);
+    let Some(Ok(file)) = text.map(String::from_utf8) else {
+        let why = format!("it holds no {SKILL_FILE} that is UTF-8 text");
+        return Err(NotTaken::Unread {
+            recipe,
+            looked_at,
+            why,
+        });
     };
-    let mut files: Vec<RecipeFile> = held.into_iter().map(record).collect();
-    files.sort_by(|a, b| a.record.path.cmp(&b.record.path));
-    Ok(files)
+    let part = |(path, bytes): (String, Vec<u8>)| FilePart { path, bytes };
+    let mut files: Vec<FilePart> = beside.into_iter().map(part).collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(Taken { file, files })
 }

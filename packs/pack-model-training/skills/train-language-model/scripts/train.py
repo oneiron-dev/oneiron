@@ -10,7 +10,8 @@ CHECKPOINTS  the folder of the run's checkpoints; when it holds a whole one, the
 OUT          the folder for the result: model.safetensors, vocabulary.json, config.json and report.json
 
 The held-out part is never named here: evaluate.py reads it, after the run.
-A file that does not read or is not what its pin names, or a setting that does not fit, ends the run with exit 1.
+A file that does not read or is not what its pin names, a token id that is not under the vocabulary's size, or a
+setting that does not fit, ends the run with exit 1.
 """
 
 import argparse
@@ -20,7 +21,6 @@ import math
 import os
 import platform
 import sys
-import time
 from pathlib import Path
 
 import torch
@@ -28,7 +28,7 @@ from torch.nn import functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves the program's folder off the path
 import tokenizer
-from data import Batches, pin_of, read_files, read_json, windows, write_json, write_whole
+from data import Batches, clock, pin_of, read_files, read_json, token_ids, windows, write_json, write_whole
 from model import LanguageModel, weights
 
 DEFAULTS = {
@@ -36,13 +36,16 @@ DEFAULTS = {
     "threads": 0,  # 0: as many as the library takes by itself
     "deterministic": True,  # the library's switch for the same bytes from the same run
     "half_precision": False,  # on a card alone; the CPU always computes in full precision
-    "tokenizer": {"method": "bytes", "size": 512},  # or "merges", with the size of the vocabulary to learn
+    # "bytes"; or "merges", with the size of the vocabulary to learn; or "ids": the files are token ids of so many
+    # bits already, each under the size of the vocabulary, and no tokenizer runs
+    "tokenizer": {"method": "bytes", "size": 512, "bits": 16},
     "model": {"context": 256, "layers": 4, "heads": 4, "width": 256, "dropout": 0.0},
     "batch": 32,
     "steps": 1000,
     "optimizer": {"name": "AdamW", "lr": 0.001},  # a class of torch.optim, and its arguments
     "schedule": {"name": "cosine", "warmup": 100, "floor": 0.1},  # constant, linear or cosine
     "checkpoints": {"every": 100, "keep": 2},
+    "predicts_next_token": True,  # false: a model of another kind; evaluate.py does not hold it to its causality case
 }
 SCHEDULES = {
     "constant": lambda done, floor: 1.0,
@@ -69,6 +72,8 @@ def read_settings(path):
         raise ValueError(f'{path}: "steps" and the checkpoints\' "every" must be whole numbers above 0')
     if settings["schedule"]["name"] not in SCHEDULES:
         raise ValueError(f'{path}: the schedule must be one of {", ".join(SCHEDULES)}')
+    if type(settings["predicts_next_token"]) is not bool:
+        raise ValueError(f'{path}: "predicts_next_token" must be true or false')
     return settings
 
 
@@ -123,13 +128,6 @@ def last_whole_checkpoint(folder):
     return None, passed
 
 
-def clock(device):
-    """The time now, once a card has done all it was given."""
-    if device.type == "cuda":
-        torch.cuda.synchronize()
-    return time.perf_counter()
-
-
 def train(args):
     settings = read_settings(args.SETTINGS)
     run = hashlib.sha256(args.SETTINGS.read_bytes() + args.PINS.read_bytes()).hexdigest()
@@ -147,12 +145,19 @@ def train(args):
     state, passed = last_whole_checkpoint(args.CHECKPOINTS)
     if state and state["run"] != run:
         raise ValueError(f"{args.CHECKPOINTS}: holds checkpoints of other settings or other pins")
-    if state:
-        vocabulary = state["vocabulary"]
+    choice = settings["tokenizer"]
+    if choice["method"] == "ids":  # token ids already: no tokenizer runs, and the vocabulary is the count of each id
+        parts = [token_ids(args.DATA / name, data, choice["bits"], choice["size"]) for name, data in files]
+        counts = torch.bincount(torch.cat(parts), minlength=choice["size"])
+        vocabulary = {"bits": choice["bits"], "counts": counts.tolist()}
     else:
-        vocabulary = tokenizer.learn([data for _, data in files], tokenizer.size_of(settings["tokenizer"]))
+        if state:
+            vocabulary = state["vocabulary"]
+        else:
+            vocabulary = tokenizer.learn([data for _, data in files], tokenizer.size_of(choice))
+        parts = [tokenizer.encode(vocabulary, data) for _, data in files]
     config = {"vocabulary": len(vocabulary["counts"]), **sizes}
-    tokens, starts = windows([tokenizer.encode(vocabulary, data) for _, data in files], sizes["context"])
+    tokens, starts = windows(parts, sizes["context"])
     batches = Batches(tokens, starts, sizes["context"], settings["batch"], seed)
     model = LanguageModel(**config).to(device)
     optimizer = optimizer_of(model, settings["optimizer"])
@@ -198,7 +203,8 @@ def train(args):
 
     result = {"model.safetensors": weights(model)}
     write_whole(args.OUT / "model.safetensors", result["model.safetensors"])
-    for name, value in (("vocabulary.json", vocabulary), ("config.json", config)):
+    kind = {"predicts_next_token": settings["predicts_next_token"]}  # what evaluate.py reads beside the model's sizes
+    for name, value in (("vocabulary.json", vocabulary), ("config.json", {**config, **kind})):
         write_json(args.OUT / name, value)
         result[name] = (args.OUT / name).read_bytes()
     seen = (steps - first) * settings["batch"] * sizes["context"]
