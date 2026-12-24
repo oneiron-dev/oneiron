@@ -110,9 +110,9 @@ use core_pack_api::{CompiledBody, Declaration};
 use serde_json::{Map, Value, json};
 use std::io::Read;
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// The packs a program links: their declarations, their bodies and their forms. Linked is not installed: each is
@@ -198,6 +198,19 @@ pub fn network_of(
         more_trusted_roots: Vec::new(),
         resolver: Resolver::OfThisMachine,
     }
+}
+
+/// What a host program does with a vault that `make` or `host init` has just made and rooted, while
+/// it is still open: it is handed the vault and the folder of its keys, and answers the line to
+/// print below the vault's own.
+pub type AfterMaking = Box<dyn Fn(&mut Host, &Path) -> String + Send + Sync>;
+
+static AFTER_MAKING: OnceLock<AfterMaking> = OnceLock::new();
+
+/// Installs the host program's step after the making, before its command line runs.
+pub fn install_after_making(step: AfterMaking) {
+    let installed = AFTER_MAKING.set(step).is_ok();
+    assert!(installed, "one step after the making per host");
 }
 
 /// A host program: its name, its linked packs, and its port configurator.
@@ -500,16 +513,22 @@ impl Program {
         }
         println!("{}", made_line(&host));
         hand_kit(&mut host, &kits);
+        if let Some(step) = AFTER_MAKING.get() {
+            println!("{}", step(&mut host, Path::new(keys)));
+        }
         host.close();
         ExitCode::SUCCESS
     }
 
     /// `make` for `host init`, which has seen that both folders are empty: the kit goes to the standard error, and
-    /// the answer is the line that `make` prints.
+    /// the answer is what `make` prints.
     fn make_new(&self, data: &str, keys: &str) -> Result<String, ExitCode> {
         let mut host = open(self.opening(data, keys))?;
-        let made = made_line(&host);
+        let mut made = made_line(&host);
         hand_kit(&mut host, &[]);
+        if let Some(step) = AFTER_MAKING.get() {
+            made = format!("{made}\n{}", step(&mut host, Path::new(keys)));
+        }
         host.close();
         Ok(made)
     }

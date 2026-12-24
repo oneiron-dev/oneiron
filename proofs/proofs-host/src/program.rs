@@ -354,7 +354,7 @@ impl Home {
         let made = made_with(packs);
         self.put(made.get_or_init(|| {
             let mut first = Home::unmade(&[]);
-            first.make();
+            first.make(&[]);
             first.open();
             packs.iter().for_each(|pack| first.install(pack));
             first.stop();
@@ -382,11 +382,17 @@ impl Home {
 
     /// A vault no other home of this process shares: its own id, keys and people.
     pub fn of_its_own(packs: &[&str]) -> Home {
-        let home = Home::unmade(&[]);
-        home.make();
-        let home = home.serve();
+        let (home, _) = Home::of_a_making(&[]);
         packs.iter().for_each(|pack| home.install(pack));
         home
+    }
+
+    /// A vault of its own whose making is told these words too (`--companion <name>`), served, and what the
+    /// making said on its standard output.
+    pub fn of_a_making(more: &[&str]) -> (Home, String) {
+        let home = Home::unmade(&[]);
+        let said = home.make(more);
+        (home.serve(), said)
     }
 
     /// A vault of its own with no pack installed, served at both doors on listeners the program is handed, as the
@@ -394,7 +400,7 @@ impl Home {
     /// here: a connection the program leaves in their queue ends when the program does.
     pub fn supplied() -> Home {
         let mut home = Home::unmade(&[]);
-        home.make();
+        home.make(&[]);
         home.open_supplied();
         home
     }
@@ -430,13 +436,15 @@ impl Home {
         self
     }
 
-    fn make(&self) {
-        said(output_of(
+    /// Makes the vault, told these words too: what the program says of it.
+    fn make(&self, more: &[&str]) -> String {
+        let made = said(output_of(
             self.program()
                 .arg("make")
                 .arg(self.machine.data())
                 .arg(self.machine.keys())
-                .args(["--first-person", "Ann"]),
+                .args(["--first-person", "Ann"])
+                .args(more),
         ));
         // The machine's own signer named beside its keys, so that a test calls as the machine too.
         let host = self.machine.open();
@@ -444,6 +452,7 @@ impl Home {
         host.close();
         let named = self.machine.keys().join(door::OWN_KEY_FILE);
         std::fs::write(named, json!(signer).to_string()).expect("its key is named");
+        made
     }
 
     /// The folders of a home before its vault is made.
@@ -933,6 +942,20 @@ impl Home {
     /// One call under a seat's own key at the seats' door, its answer as it is.
     pub fn call_as(&self, seat: &Seat, place: &Value, verb: &str, args: Value) -> Value {
         self.tell_as(seat, json!({"verb": verb, "place": place, "args": args}))
+    }
+
+    /// A seat says `reply` (`ApproveOnce`, `Deny`), under its own key, to the one open ask about an act at the vault's
+    /// own place that reached it.
+    pub fn answer_as(&self, seat: &Seat, reply: &str) {
+        let told = |verb: &str, args: Value| output(self.call_as(seat, &Value::Null, verb, args));
+        let asks = told("checkin.open_asks", Value::Null);
+        let [ask] = asks.as_array().expect("a list of asks").as_slice() else {
+            panic!("one open ask: {asks}")
+        };
+        let answer = json!({
+            "ask": ask["ask"], "effect": ask["effect"], "reply": reply, "proof": "HolderKey",
+        });
+        told("checkin.answer", answer);
     }
 
     /// The same with the parameters of the door's `call` as they stand.

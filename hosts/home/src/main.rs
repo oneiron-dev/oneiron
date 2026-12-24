@@ -5,8 +5,11 @@
 //! ([`session_out`]). `oneiron --as <folder> train-stage <run> --local-scope <file>` lays out the files a training run
 //! pinned for the unit that trains it ([`training`]). Told of a local runtime, it also evaluates the results of such
 //! runs ([`training_serve`]). `oneiron --as <folder> train-seat <run>` puts a result that won to work in its seat, or
-//! takes it back ([`seat_choice`]).
+//! takes it back ([`seat_choice`]). `oneiron --as <folder> companion --name <name> | --agent <person-id>` names the
+//! vault's companion, the agent that leads its root project; `make` and `host init` with `--companion <name>` do so for
+//! the vault they make ([`companion`]).
 
+mod companion;
 mod inference;
 mod mcp_books;
 mod mcp_http_door;
@@ -62,7 +65,16 @@ fn main() -> ExitCode {
     if let Some(code) = seat_choice::command(&args) {
         return code;
     }
+    if let Some(code) = companion::command(&args) {
+        return code;
+    }
     if let Some(code) = host_mcp::command(&args, || linked::linked().forms) {
+        return code;
+    }
+    let base = |words: &[&str]| {
+        host_node::program::main_on("oneiron", linked::linked, configure_ports, words)
+    };
+    if let Some(code) = companion::at_the_making(&args, base) {
         return code;
     }
     host_node::program::main_with_ports("oneiron", linked::linked, configure_ports)
