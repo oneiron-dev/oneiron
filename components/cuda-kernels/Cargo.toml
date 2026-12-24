@@ -1,20 +1,27 @@
-# The kernel crate: device code in Rust, built ONLY by the house's fork of NVIDIA's CUDA Rust
-# (the toolchain at /opt/cuda-rust-42786cc8aaf8):
-#     cargo-oxide-boxed build --arch sm_89
+# The kernel crate: device code in Rust, built ONLY by the house's fork of NVIDIA's CUDA Rust (at 42786cc8aaf8),
+# and only through its one entry, build.sh beside this file (run from anywhere):
+#     ONEIRON_CUDA_RUST_HOME=<the toolchain's folder> bash components/cuda-kernels/build.sh
+# The setting ONEIRON_CUDA_RUST_HOME names the toolchain's folder (unset or empty: its default, which build.sh
+# names). build.sh checks that the three crates below stand in it, points the link .cuda-rust in this folder at it
+# (never committed) and runs `cargo-oxide-boxed build --arch sm_89` here: the three path dependencies go through
+# that link, so this manifest names no folder of a machine.
 # It stands OUTSIDE the root workspace, with a [workspace] and a Cargo.lock of its own: the tree's normal build never
 # builds it and no manifest of the tree names it. What it builds is kept as text in built/ and is what the tree
 # reads: leaves/leaf-cuda loads the kept PTX at run time and knows nothing of this crate.
-# Started from /opt/cuda-rust-42786cc8aaf8/templates/oxide-kernel-crate (its toolchain pin, its path dependencies,
-# its lock file with the package renamed).
+# Started from the toolchain's templates/oxide-kernel-crate (its toolchain pin, its three path dependencies, here
+# through the link, and its lock file with the package renamed).
 [package]
 name = "cuda-kernels"
 version = "0.1.0"
 edition = "2024"
 publish = false
 
+# The link holds workspaces of the toolchain's own: excluded, or Cargo would take the three crates for members of
+# this one and read what they inherit (`edition.workspace = true`, their workspace dependencies) from this manifest.
 [workspace]
+exclude = [".cuda-rust"]
 
 [dependencies]
-cuda-core = { path = "/opt/cuda-rust-42786cc8aaf8/repo/cuda-core" }
-cuda-device = { path = "/opt/cuda-rust-42786cc8aaf8/repo/cuda-oxide/crates/cuda-device" }
-cuda-host = { path = "/opt/cuda-rust-42786cc8aaf8/repo/cuda-oxide/crates/cuda-host" }
+cuda-core = { path = ".cuda-rust/repo/cuda-core" }
+cuda-device = { path = ".cuda-rust/repo/cuda-oxide/crates/cuda-device" }
+cuda-host = { path = ".cuda-rust/repo/cuda-oxide/crates/cuda-host" }

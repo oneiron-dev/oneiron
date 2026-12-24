@@ -17,8 +17,8 @@
 //! `embedding` is vocab by width, both row by row, in bf16 bits; `targets[r]` is the entry row `r` should have
 //! named. `hand/fused_cross_entropy.hand.sm_89.ptx` is the same kernel written by hand.
 //!
-//! Build: `cargo-oxide-boxed build --arch sm_89` (never the tree's cargo). The PTX it writes is kept as
-//! `built/fused_cross_entropy.rust.sm_89.ptx`; `leaves/leaf-cuda` loads and launches it.
+//! Build: `build.sh` (the setting `ONEIRON_CUDA_RUST_HOME` names its toolchain; never the tree's cargo). The PTX
+//! it writes is kept as `built/fused_cross_entropy.rust.sm_89.ptx`; `leaves/leaf-cuda` loads and launches it.
 
 use core::f32::consts::{LN_2, LOG2_E};
 
@@ -207,5 +207,5 @@ mod kernels {
 
 /// The host side of this crate is nothing: the tree's host is `leaves/leaf-cuda`, which loads the kept PTX.
 fn main() {
-    println!("cuda-kernels: device code only; build with `cargo-oxide-boxed build --arch sm_89`");
+    println!("cuda-kernels: device code only; build with `build.sh` (ONEIRON_CUDA_RUST_HOME)");
 }

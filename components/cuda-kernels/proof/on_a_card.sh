@@ -2,8 +2,9 @@
 # on_a_card.sh: the proof of the fused cross-entropy kernel on a card (Objective 58 row 6, first half).
 #
 # Run from the worktree root, on a machine with a card (sm_89: the house's RTX 4090) and its driver. It needs NO
-# kernel toolchain: it uses the two kept forms as they stand in the tree,
-#   components/cuda-kernels/built/fused_cross_entropy.rust.sm_89.ptx   (the Rust form, as cargo-oxide-boxed built it)
+# kernel toolchain (only components/cuda-kernels/build.sh does, the one the setting ONEIRON_CUDA_RUST_HOME names):
+# it uses the two kept forms as they stand in the tree,
+#   components/cuda-kernels/built/fused_cross_entropy.rust.sm_89.ptx   (the Rust form, as build.sh built it)
 #   components/cuda-kernels/hand/fused_cross_entropy.hand.sm_89.ptx    (the form written by hand)
 # and builds, with the tree's own cargo, the program of leaves/leaf-cuda that loads them
 # (leaves/leaf-cuda/examples/fused_cross_entropy_on_a_card.rs).

@@ -3511,6 +3511,7 @@ name = "leaf-cuda"
 version = "0.0.1"
 dependencies = [
  "libloading",
+ "tempfile",
 ]
 
 [[package]]

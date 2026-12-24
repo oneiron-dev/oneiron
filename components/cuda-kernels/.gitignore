@@ -1,0 +1,3 @@
+# The link build.sh makes to the toolchain's folder (ONEIRON_CUDA_RUST_HOME): never committed. No trailing slash:
+# git takes a link for a file, not a folder.
+/.cuda-rust

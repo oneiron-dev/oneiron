@@ -14,3 +14,7 @@ doctest = false
 # The one outside crate: the loader of a shared library at run time (already in the workspace's Cargo.lock).
 [dependencies]
 libloading = "0.8"
+
+# The tests' temporary folders: a toolchain's folder that holds nothing, or one crate only.
+[dev-dependencies]
+tempfile = { workspace = true }
