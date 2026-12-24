@@ -331,12 +331,18 @@ fn a_room_turn_wakes_the_main_thread_and_a_room_it_does_not_sit_in_wakes_nobody_
 fn the_inbox_gives_the_wakes_from_a_cursor_oldest_first_with_cause_and_class() {
     let desk = Desk::with(BOOKS);
     let (home, resident) = (&desk.home, &desk.resident);
+    // The host may write a wake before a pass moves the clock, and wakes of one moment come by their ids, which are new
+    // in every run. So the clock goes on before each next cause: each wake is later than the one before it.
     desk.asks_for_a_fork("mend the lock");
+    home.machine.later(1);
     home.tells(&desk.main, resident, "is the gate shut?");
     desk.waits(2);
+    home.machine.later(1);
     let at_once = json!({"words": "look at the pump", "when": {"At": home.machine.now()}});
     home.by(resident, "timers.arm", at_once);
     let all = desk.waits(3);
+    let at = |wake: &Value| read::<u64>(&wake["at"]);
+    assert!(all.is_sorted_by(|a, b| at(a) < at(b)), "{all:?}");
     let shown = |wake: &Value| {
         let said = [&wake["cause"]["kind"], &wake["class"]];
         said.map(|word| text(word).to_owned())

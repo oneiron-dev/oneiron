@@ -526,6 +526,90 @@ fn wakes_kept_before_the_index_are_still_shown() {
     );
 }
 
+/// Row the-inbox-gives-the-wakes-oldest-first-again-after-landings: the page gives the oldest wake
+/// first, and those of one moment by their ids. Of the three wakes here the one of the later moment
+/// is written first and has the least id, and of the two of one moment the one with the greater id
+/// is written first: so the page's order is neither the order they were written in nor the order of
+/// their keys, in which the index gives them. It is one order by the index that the Store keeps as
+/// they are written, by the scan of a program before the index, and by the index that the Store
+/// makes when the program of today opens what either of them kept.
+#[test]
+fn wakes_of_one_moment_and_of_later_moments_come_oldest_first_then_by_id() {
+    use crate::body::wake::WAKES_BY_AGENT;
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::View;
+    use pack_tasks::forms::{CreateArgs, Created};
+    use proofs_host::{Build, Vault, decode, done};
+
+    const CAUSE: Name = Name::new("dispatch.tests.order");
+    let desk = Place::whole_world(Id::of(Purpose::new("dispatch.tests.order"), &[b"desk"]));
+    let now = Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(pack_tasks::declaration(), pack_tasks::body());
+    for (kept_by, filed) in [(now.clone(), Some(3)), (now.keeping_no_index(), None)] {
+        let mut vault = Vault::open(kept_by.clone());
+        for pack in &kept_by.compiled {
+            vault.install(pack);
+        }
+        vault.never_ask_for_reversible_work();
+        let resident = vault.let_in_agent("resident", Some(desk));
+        vault.name_agent(resident.person);
+        let agent = resident.person.0;
+        let line = CreateArgs::line("what the wakes stand on");
+        let made: Created =
+            vault.done_by(Some(resident.key), pack_tasks::verbs::CREATE, &line, desk);
+
+        let mut wakes = [0_u8, 1, 2].map(|n| {
+            let cause = Cause {
+                kind: CAUSE,
+                row: RowKey::new(CAUSE, [n]),
+            };
+            (crate::wake_id(&agent, &cause), cause)
+        });
+        wakes.sort_by_key(|(id, _)| *id);
+        let [least, lesser, greater] = wakes;
+        let moment = vault.now() + 100;
+        let later = moment + 100;
+        for (at, (_, cause)) in [(later, &least), (moment, &greater), (moment, &lesser)] {
+            // A call is made 10 ms after the clock is set.
+            vault.machine.at(at - 10);
+            let asked = WakeArgs {
+                agent,
+                cause: cause.clone(),
+                line: None,
+                class: None,
+                job: None,
+                from: Some(RowKey::by_id(TABLE_ENTITY, made.task)),
+            };
+            done(
+                vault.call_as(&resident.key, verbs::WAKE, &asked, desk),
+                &verbs::WAKE,
+            );
+        }
+        vault.machine.at(later);
+
+        // How many wakes the Store files for the resident, and its page: each wake's moment and id.
+        let page = |vault: &mut Vault| {
+            let kept = vault.host().gate().store_snapshot();
+            let filed = kept.indexed(&WAKES_BY_AGENT, &agent.to_stored());
+            let args = InboxArgs {
+                agent,
+                cursor: Vec::new(),
+                size: None,
+            };
+            let read = vault.call_as(&resident.key, verbs::INBOX, &args, desk);
+            let shown: InboxShown = decode(&done(read, &verbs::INBOX).0);
+            let shown = shown.wakes.iter().map(|wake| (wake.at.0, wake.wake));
+            (filed.map(|rows| rows.len()), shown.collect::<Vec<_>>())
+        };
+        let oldest_first = vec![(moment, lesser.0), (moment, greater.0), (later, least.0)];
+        assert_eq!(page(&mut vault), (filed, oldest_first.clone()));
+        vault.build = now.clone();
+        vault.reopen();
+        assert_eq!(page(&mut vault), (Some(3), oldest_first));
+    }
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION.
 #[test]
 fn declaration_pin() {
