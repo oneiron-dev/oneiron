@@ -618,7 +618,9 @@ Pass this JSON as a **config file**, not via stdin. Supply the complete plain
 GGUF v3 file by value on inherited fd 0 separately to `observe CONFIG` and
 `serve CONFIG SOCKET`. Use a sealed Linux memfd reopened read-only or a private
 0600 file closed writable, reopened read-only and unlinked on Darwin. A regular
-read-only file is accepted; Linux seal checks apply when F_GET_SEALS succeeds.
+read-only file is accepted on any file system; on Linux the write, grow and
+shrink seals are required when F_GET_SEALS succeeds with any answer but
+F_SEAL_SEAL alone (a file that can never be sealed).
 The worker reads from offset zero with pread, checks size and EOF, hashes and
 parses that same copy, then closes fd 0. No model path, template, tokenizer
 sidecar or drafting. No Metal device initialization in observe or serve.

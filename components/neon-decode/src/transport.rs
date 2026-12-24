@@ -359,7 +359,7 @@ pub fn readonly_region(dir: &Path, data: &[u8]) -> crate::Result<File> {
 
 /// Validates an immutable read-only model file descriptor identically to
 /// inherited `model_fd`: regular file, `O_RDONLY`, and on Linux sealed against
-/// write, grow and shrink whenever `F_GET_SEALS` applies.
+/// write, grow and shrink unless it can never be sealed (`check_model_seals`).
 pub fn check_model_fd(file: &File) -> crate::Result<u64> {
     let fd = file.as_raw_fd();
     let meta = file.metadata().map_err(|_| "model fstat".to_string())?;
@@ -369,14 +369,23 @@ pub fn check_model_fd(file: &File) -> crate::Result<u64> {
         return Err("model must be a regular read-only file".to_string());
     }
     #[cfg(target_os = "linux")]
-    {
-        // SAFETY: `fd` is live; `F_GET_SEALS` takes no extra arguments.
-        let seals = unsafe { libc::fcntl(fd, F_GET_SEALS) };
-        if seals >= 0 && seals & REQUIRED_SEALS != REQUIRED_SEALS {
-            return Err("unsealed model".to_string());
-        }
-    }
+    check_model_seals(file)?;
     Ok(meta.len())
+}
+
+/// The seal rule of an inherited model descriptor, for every path that takes
+/// one. It turns on the kernel's answer to `F_GET_SEALS`, not on the file
+/// system: a file without seals (the call fails: a plain file on a disk) and
+/// one whose seals can never be set (`F_SEAL_SEAL` alone: a plain file on a
+/// memory file system, a memfd made without sealing) stand as regular
+/// read-only files. Any other must be sealed against write, grow and shrink.
+#[cfg(target_os = "linux")]
+pub(crate) fn check_model_seals(file: &File) -> crate::Result<()> {
+    match seals_of(file) {
+        Err(_) | Ok(F_SEAL_SEAL) => Ok(()),
+        Ok(seals) if seals & REQUIRED_SEALS == REQUIRED_SEALS => Ok(()),
+        Ok(_) => Err("unsealed model".to_string()),
+    }
 }
 
 /// Reads a received region whole: exactly `len` bytes from offset zero.
@@ -1535,5 +1544,77 @@ mod tests {
         let (_, fd) = recv(&receiver).unwrap().unwrap();
         let received = fd.unwrap();
         assert!(read_region(received, data.len(), data.len()).is_err());
+    }
+
+    /// A model in a memfd, reopened read-only as a launcher hands it over:
+    /// made without sealing for `None`, else sealable and given `seals`.
+    #[cfg(target_os = "linux")]
+    fn model_memfd(seals: Option<libc::c_int>) -> File {
+        let sealing = seals.map_or(0, |_| libc::MFD_ALLOW_SEALING);
+        // SAFETY: the name is a NUL-terminated string literal for the call.
+        let raw = unsafe { libc::memfd_create(c"model".as_ptr(), libc::MFD_CLOEXEC | sealing) };
+        assert!(raw >= 0, "memfd_create: {}", io::Error::last_os_error());
+        // SAFETY: `raw` is a fresh descriptor owned by this call alone.
+        let mut memfd = unsafe { File::from_raw_fd(raw) };
+        memfd.write_all(b"model").unwrap();
+        if let Some(seals) = seals {
+            // SAFETY: `memfd` outlives the call and owns its descriptor.
+            let added = unsafe { libc::fcntl(memfd.as_raw_fd(), F_ADD_SEALS, seals) };
+            assert_eq!(added, 0, "F_ADD_SEALS: {}", io::Error::last_os_error());
+        }
+        File::open(format!("/proc/self/fd/{}", memfd.as_raw_fd())).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn model_descriptor_plain_file_on_a_memory_file_system_is_taken() {
+        // A folder counts by the kernel's answer for a new plain file there, not by its name.
+        for folder in [std::env::temp_dir(), "/dev/shm".into(), "/tmp".into()] {
+            let path = folder.join(format!("neon-decode-model-on-memory-{}", std::process::id()));
+            if fs::create_dir(&path).is_err() {
+                continue;
+            }
+            let dir = TestDir(path);
+            let model = plain_file(dir.path(), "model", b"model");
+            if seals_of(&model) != Ok(F_SEAL_SEAL) {
+                continue;
+            }
+            assert_eq!(check_model_fd(&model), Ok(5));
+            println!("memory-fs: proven at {}", folder.display());
+            return;
+        }
+        println!("memory-fs: NOT AT HAND");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn model_descriptor_that_can_never_be_sealed_is_taken() {
+        let model = model_memfd(None);
+        assert_eq!(seals_of(&model), Ok(F_SEAL_SEAL));
+        assert_eq!(check_model_fd(&model), Ok(5));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn model_descriptor_sealable_and_unsealed_is_refused() {
+        let model = model_memfd(Some(0));
+        assert_eq!(seals_of(&model), Ok(0));
+        assert_eq!(check_model_fd(&model), Err("unsealed model".to_string()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn model_descriptor_with_only_the_write_seal_is_refused() {
+        let model = model_memfd(Some(F_SEAL_WRITE));
+        assert_eq!(seals_of(&model), Ok(F_SEAL_WRITE));
+        assert_eq!(check_model_fd(&model), Err("unsealed model".to_string()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn model_descriptor_with_write_grow_and_shrink_seals_is_taken() {
+        let model = model_memfd(Some(REQUIRED_SEALS));
+        assert_eq!(seals_of(&model), Ok(REQUIRED_SEALS));
+        assert_eq!(check_model_fd(&model), Ok(5));
     }
 }

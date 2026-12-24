@@ -16,17 +16,13 @@ use std::{fmt::Write, fs::File, os::{fd::AsRawFd, unix::fs::FileExt}, time::Inst
 fn copy(file: &File) -> Result<Vec<u8>> {
     let fd = file.as_raw_fd();
     let meta = file.metadata().map_err(|_| "model fstat")?;
-    // SAFETY: both commands take only the fd of this live, borrowed file.
+    // SAFETY: the command takes only the fd of this live, borrowed file.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
     if !meta.is_file() || flags < 0 || flags & libc::O_ACCMODE != libc::O_RDONLY {
         return Err("model must be a regular read-only file".into());
     }
     #[cfg(target_os = "linux")]
-    {
-        let seals = unsafe { libc::fcntl(fd, libc::F_GET_SEALS) };
-        let required = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK;
-        if seals >= 0 && seals & required != required { return Err("unsealed model".into()); }
-    }
+    crate::transport::check_model_seals(file)?;
     let len = usize::try_from(meta.len()).map_err(|_| "model length")?;
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(len).map_err(|_| "model allocation")?;

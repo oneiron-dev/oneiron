@@ -31,11 +31,7 @@ impl Mapping {
             return Err("model must be a regular read-only file".into());
         }
         #[cfg(target_os = "linux")]
-        {
-            let seals = unsafe { libc::fcntl(fd, libc::F_GET_SEALS) };
-            let required = libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK;
-            if seals >= 0 && seals & required != required { return Err("unsealed model".into()); }
-        }
+        crate::transport::check_model_seals(&file)?;
         let len = usize::try_from(meta.len()).map_err(|_| "model length")?;
         if len < 24 || len > isize::MAX as usize { return Err("model length".into()); }
         // SAFETY: the file stays mapped after close. The launcher must not
