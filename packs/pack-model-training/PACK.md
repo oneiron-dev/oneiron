@@ -81,6 +81,58 @@ claims none sees none. After the take `train.read` shows in the receipt what the
 id and its name, and the versions of the card's driver, of the kernel and of each tool asked for. What the machine
 could not read is told as `NotRead`.
 
+### How a run is judged: named numbers, seeds, and a card held alone
+
+A start by a skill may name, beside its `plan`, its `on_disk` and its `build_steps` (below), how its run is judged
+(`judging`):
+
+- `seed`: the run's seed. It takes the place of each `{seed}` in the plan's command before the plan is pinned; a seed
+  with no `{seed}` in the command, or a `{seed}` with no seed, is refused. A version is judged by N runs, one a seed.
+- `record`: the file the program writes as its own record. A record is a JSON list of numbers, each with its `name`,
+  the `number` and its `unit` word: what the program counted (tokens seen, steps, its timed span, tokens a second, the
+  peak memory of its card, its parameters). The take reads it whole (at most 1 MiB) and keeps it with the run as names,
+  numbers and unit words; it is no file of the result, and no build step's output takes its name. A record named that
+  does not come home whole, or is not such a list (each name once and a plain word, each number finite, each unit a
+  plain word, at most as many names as the Setting `train.record.names_max` says, which is free when not set), fails
+  the run's custody with `train.record_unfit`, and nothing of the run is kept.
+- `evaluation`: the recipe's own evaluation program: its command (`argv`, which names a file of the program), the name
+  its unit is shown the held-out part under (`held_out`), and the file it writes its record to (`record`), a record of
+  the same form.
+- `from`: a checkpoint an earlier run kept, by its name among the plan's `checkpoints` and its hash. Its program is
+  shown that checkpoint, read only under its name, as a stopped run's next attempt is shown its last whole one. A start
+  naming a hash no run the caller sees kept is refused (`train.checkpoint_not_kept`) before anything is pinned and
+  before a card is taken. A cancelled run stays cancelled, its order closed: going on from its checkpoint is a new start,
+  with its own ticket and order.
+
+The take that sees a run's order here end keeps the run's records beside it: the program's record, and the host's,
+which holds only what the host measured itself: `occupied_ms`, the time all the run's attempts took a machine;
+`card_alone`, whether every attempt was found alone on its card each time the machine looked while it ran, once a
+second at most (`true`), another process was seen on its card (`false`), or the machine could not tell (none); and
+`went_on_from`, the checkpoint the run went on from. A number of the program's is never written as the host's.
+`train.records` reads how the run is judged, its records and its evaluation in one read.
+
+`train.evaluate` runs the evaluation in a unit of its own, once the run's result is kept. Its first call pins what the
+unit is shown and runs, by hash: the program's files, the held-out part and the run's result, and nothing else of the
+run (not its training part, not its checkpoints, not what its build steps made); the training unit is never shown the
+held-out part. Here it places the evaluation's order; at a ticket (`Ticket`, as for a start) it answers the workload
+the lead names in a second ticket, and `oneiron train-stage <run> --local-scope <file> --evaluation` lays the unit's
+folder out. Each later call follows the ticket to its order and, once the order is done, keeps the record
+(`Evaluated`), or why it failed (`Failed`): a program that tries to read anything it was not shown fails, and so does
+its evaluation.
+
+`train.judge` gives the verdict over the runs of two versions, the incumbent and the challenger, one run for each seed
+the goal names. The goal names its axis and its floors, each a number by its record (`Evaluation`, `Program`, or
+`Host`, whose one number is `occupied_ms`), its name, which way is better (`Lower`, `Higher`), whether it is a time, and
+its margin as the paired result's (`Noise`: more than twice the standard error of the mean difference; `Thousandths`).
+The statistic is the goal's: the `Mean` of the seeds' differences, the `Worst` seed of each version, or the mean when
+a paired t-test over the seeds puts it under the bar (`MeanUnderBar`, its significance in thousandths). A number is
+found `Better`, `Worse`, `Even`, or `Unknown` with why. A time counts only for a run that held its card alone: where
+any run shared its card, or the machine could not tell, the number is unknown, never better; a run that went on from a
+checkpoint is unknown by time unless the goal says to add the spans (`add_spans`), and then the span of each run
+before it is added. The verdict is `Unknown` when the axis or a floor is, `Better` when the axis is better and no floor
+is worse, else `NotBetter`. The pack reads no meaning into a name: it knows names, numbers, unit words, seeds, files,
+hashes and attempts.
+
 ### Build steps
 
 A start by a skill may name, beside its `plan` and what it uses of the disk, `build_steps`: none by default. Each is the

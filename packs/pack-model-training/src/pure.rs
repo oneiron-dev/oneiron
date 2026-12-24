@@ -2,7 +2,9 @@
 //! repository); the cases a numbered fix comment guarded are properties in `src/tests.rs`.
 
 use crate::formats::is_weights;
-use crate::forms::{CheckpointPin, FilePin, Measure, RunState, Score, Seat};
+use crate::forms::{
+    CheckpointPin, EvaluationPinned, FilePin, Judging, Measure, Named, RunState, Score, Seat,
+};
 use crate::words;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -272,6 +274,61 @@ pub fn spec_of_built(
     let on_disk = postcard::to_allocvec(&on_disk).expect("what a plan names on the disk encodes");
     let build = postcard::to_allocvec(build).expect("a run's build steps encode");
     Id::of(PURPOSE_SPEC, &[&training.0, &plan, &on_disk, &build])
+}
+
+/// What a run's evaluation is made of: the run, and all its unit is shown and runs.
+pub const PURPOSE_EVALUATION: Purpose = Purpose::new("train.evaluation");
+
+/// The most bytes of one record a program hands back: it is read whole, and kept beside the run.
+pub const RECORD_BYTES_MAX: u64 = 1 << 20;
+/// The longest name and the longest unit word of a number in a record.
+pub const RECORD_NAME_BYTES_MAX: usize = 64;
+pub const RECORD_UNIT_BYTES_MAX: usize = 32;
+
+/// The spec of a run whose start names how it is judged: that of its plan and its build steps (its seed is a word of
+/// its command by then), and how it is judged, the checkpoint it goes on from among it. Of any other run, that of its
+/// plan and its build steps.
+pub fn spec_of_judged(
+    training: &BlobHash,
+    plan: &crate::forms::PinnedPlan,
+    on_disk: Option<&crate::forms::OnDisk>,
+    build: &[crate::forms::PinnedStep],
+    judging: Option<&Judging>,
+) -> Id {
+    let spec = spec_of_built(training, plan, on_disk, build);
+    let Some(judging) = judging else {
+        return spec;
+    };
+    let judging = postcard::to_allocvec(judging).expect("how a run is judged encodes");
+    Id::of(PURPOSE_SPEC, &[&spec.to_stored(), &judging])
+}
+
+/// The spec of a run's evaluation: the run, and what its unit is shown and runs.
+pub fn spec_of_evaluation(run: Id, pinned: &EvaluationPinned) -> Id {
+    let pinned = postcard::to_allocvec(pinned).expect("an evaluation's pin encodes");
+    Id::of(PURPOSE_EVALUATION, &[&run.to_stored(), &pinned])
+}
+
+/// A record as a program hands it back: a JSON list of `{"name": .., "number": .., "unit": ..}`, every name once and
+/// every number finite, names and unit words each one plain word, and at most `names_max` names (`None`, the Setting
+/// not set: free, as many as fit in [`RECORD_BYTES_MAX`]). `None`: the bytes are no such record. No name means anything
+/// here.
+pub fn record_of(bytes: &[u8], names_max: Option<usize>) -> Option<Vec<Named>> {
+    if bytes.len() as u64 > RECORD_BYTES_MAX {
+        return None;
+    }
+    let record: Vec<Named> = serde_json::from_slice(bytes).ok()?;
+    let mut names = BTreeSet::new();
+    let fits = |named: &Named| {
+        pin_shaped(&named.name, RECORD_NAME_BYTES_MAX)
+            && pin_shaped(&named.unit, RECORD_UNIT_BYTES_MAX)
+            && named.number.is_finite()
+    };
+    let whole = names_max.is_none_or(|most| record.len() <= most)
+        && record
+            .iter()
+            .all(|named| fits(named) && names.insert(named.name.clone()));
+    whole.then_some(record)
 }
 
 /// One returned file checked against its pin (old `custody.rs` `read_pin`: "content hash or length mismatch").

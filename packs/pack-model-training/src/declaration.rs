@@ -58,7 +58,7 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![JobDecl::hearing(verbs::HEARD).under_power(verbs::HEARD)];
     // NOT YET: hearing `gpu.order_state` too (the order's end wakes the take). An install refuses a heard kind that
     // nobody in the build declares, and `gpu-jobs` has not landed: `train.take` is called by hand until then.
-    d.ports_offered = vec![compute_port(), evaluator_port()];
+    d.ports_offered = vec![compute_port(), evaluator_port(), cards_port()];
     d.words = Words {
         purposes: [
             crate::pure::PURPOSE_SIDE,
@@ -66,6 +66,7 @@ pub fn declaration() -> Declaration {
             crate::pure::PURPOSE_SPEC,
             crate::pure::PURPOSE_RUN,
             crate::pure::PURPOSE_SOURCE,
+            crate::pure::PURPOSE_EVALUATION,
             assessment::PURPOSE_TEST,
             assessment::PURPOSE_PLAN,
             assessment::PURPOSE_OCCURRENCE,
@@ -176,6 +177,9 @@ fn declared_kinds() -> Vec<KindDecl> {
             kinds::TEST,
             kinds::BINDING,
             kinds::ON_DISK,
+            kinds::JUDGING,
+            kinds::RECORDS,
+            kinds::EVALUATION,
             kinds::BUILD,
         ],
         ..KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table)
@@ -190,6 +194,9 @@ fn declared_kinds() -> Vec<KindDecl> {
         KindDecl::new(kinds::TEST, kinds::TABLE_RUN, Shape::Table),
         KindDecl::new(kinds::BINDING, kinds::TABLE_RUN, Shape::Table),
         KindDecl::new(kinds::ON_DISK, kinds::TABLE_RUN, Shape::Table),
+        KindDecl::new(kinds::JUDGING, kinds::TABLE_RUN, Shape::Table),
+        KindDecl::new(kinds::RECORDS, kinds::TABLE_RUN, Shape::Table),
+        KindDecl::new(kinds::EVALUATION, kinds::TABLE_RUN, Shape::Table),
         KindDecl::new(kinds::BUILD, kinds::TABLE_RUN, Shape::Table),
         base(kinds::BASE),
         base(kinds::BASE_FILE),
@@ -231,6 +238,13 @@ fn evaluator_port() -> PortDecl {
     PortDecl::new(ports::EVALUATOR, ask, heard).with(run.host_filled())
 }
 
+/// The machine's word on whether a run's attempts held their cards alone: filled by the host that runs them.
+fn cards_port() -> PortDecl {
+    let (ask, seen) = (form::CARDS_ASK, form::CARDS_SEEN);
+    let alone = PortOperation::new(ports::CARDS_ALONE, Reach::Inside, ask.clone(), seen.clone());
+    PortDecl::new(ports::CARDS, ask, seen).with(alone.host_filled())
+}
+
 /// The verbs. Every one acts at the call's place.
 fn declared_verbs() -> Vec<VerbDecl> {
     let rows = [effects::RUN_ROWS];
@@ -267,6 +281,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::LIST, form::NOTHING, form::RUNS),
         VerbDecl::read(verbs::INPUTS, form::INPUTS_ASK, form::INPUTS_SEEN),
         VerbDecl::read(verbs::RESULT_FILE, form::RESULT_ASK, form::RESULT_SEEN),
+        VerbDecl::read(verbs::RECORDS, form::RUN_REF, form::RUN_JUDGED),
+        VerbDecl::read(verbs::JUDGE, form::JUDGE_ARGS, form::JUDGE_SEEN),
         VerbDecl::write(
             verbs::PREPARE,
             form::PREPARE_ARGS,
@@ -279,7 +295,17 @@ fn declared_verbs() -> Vec<VerbDecl> {
         outside,
         work(verbs::TAKE, form::RUN_REF, Undo::OneWay)
             .calling(ports::COMPUTE, ports::COMPUTE_POLL)
-            .calling(ports::COMPUTE, ports::COMPUTE_FETCH),
+            .calling(ports::COMPUTE, ports::COMPUTE_FETCH)
+            .calling(ports::CARDS, ports::CARDS_ALONE),
+        // The evaluation's order, placed (or followed from its ticket) once: it cannot be placed again under the act.
+        VerbDecl::write(
+            verbs::EVALUATE,
+            form::EVALUATE_ARGS,
+            form::EVALUATION_OUTCOME,
+            REVERSIBLE_WORK,
+            Undo::OneWay,
+            &rows,
+        ),
         work(verbs::TEST, form::TEST_ARGS, Undo::OneWay)
             .calling(ports::EVALUATOR, ports::EVALUATOR_RUN),
         // What a test is made of, committed before anything is scored: a later look cannot choose it again.
@@ -370,6 +396,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         not_set(keys::TRIAL_READ_BUDGET_SECS),
         not_set(keys::DRAFTER_FOLLOWED_DIVERGENCES_MAX),
         not_set(keys::DRAFTER_READY_DEADLINE_SECS),
+        not_set(keys::RECORD_NAMES_MAX),
         KeyDecl::new(
             keys::DATA_RIGHTS_CONFIRMED,
             Value::Bool(false),

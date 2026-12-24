@@ -2494,6 +2494,17 @@ pub static UNITS: &[FormUnits] = &[
         &[("data.files.bytes", BYTES), ("manifest.bytes", BYTES)],
     ),
     (
+        "train.form.judge_args",
+        &[
+            ("goal.axis.margin.Thousandths", THOUSANDTHS),
+            ("goal.floors.margin.Thousandths", THOUSANDTHS),
+            (
+                "goal.statistic.MeanUnderBar.significance_thousandths",
+                THOUSANDTHS,
+            ),
+        ],
+    ),
+    (
         "train.form.pin_dispatch_args",
         &[
             ("base.files.bytes", BYTES),
@@ -2528,6 +2539,14 @@ pub static UNITS: &[FormUnits] = &[
     ),
     ("train.form.result_ask", &[("from", BYTES), ("len", BYTES)]),
     ("train.form.result_seen", &[("file.bytes", BYTES)]),
+    (
+        "train.form.run_judged",
+        &[
+            ("evaluation.pinned.entry.bytes", BYTES),
+            ("evaluation.pinned.shown.bytes", BYTES),
+            ("records.host.occupied_ms", MILLISECONDS),
+        ],
+    ),
     (
         "train.form.run_seen",
         &[

@@ -21,6 +21,7 @@ use crate::outside::job_journal::{
     self, Environment, Facts, Journal, Probe, Record, Request as JournalRequest, Resource,
     State as JournalState, UnitManager,
 };
+use crate::outside::peaks::CardWatch;
 use core_base::fingerprint::{FileHasher, Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_gate::effect::{
@@ -72,7 +73,7 @@ use pack_gpu_jobs::{
     fit, jobs as gpu_jobs, keys as gpu_keys, kinds as gpu_kinds, pin as gpu_pin, scope_bounds,
     stop as gpu_stop, verbs as gpu_verbs, words as gpu_words,
 };
-use pack_model_training::forms::TRAINER_SCOPE;
+use pack_model_training::forms::{EVALUATION_SCOPE, JUDGED_SCOPE, TRAINER_SCOPE};
 use rustix::fs::{CWD, FileType, Mode as FsMode, OFlags, Stat, fstat, openat};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
@@ -81,7 +82,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 /// The workload scope form name for bounded local Linux units.
@@ -151,6 +152,34 @@ pub fn install_measured(
     install_with(opening, scope, backend, Some(node))
 }
 
+/// Installs the adapter as [`install`] does, or as [`install_measured`] does with a `node`, with `cards` as the watch
+/// on the cards its training runs are on: a laboratory's stand-in for the cgroup tree and the cards' tool. Any other
+/// scope watches by this machine's own.
+pub fn install_watching(
+    opening: &mut crate::Opening,
+    scope: LocalScope,
+    backend: Arc<dyn Backend + Send + Sync>,
+    node: Option<measure::Node>,
+    cards: CardWatch,
+) -> Result<(), String> {
+    let watches = CARD_WATCHES.get_or_init(Default::default);
+    let mut watches = watches.lock().unwrap_or_else(PoisonError::into_inner);
+    watches.insert(scope.state.clone(), cards);
+    drop(watches);
+    install_with(opening, scope, backend, node)
+}
+
+/// The watch on the cards of each scope installed with one, by the scope's state folder. A port is made of fields an
+/// older test names one by one, so the watch is found by the folder: a scope's own, else this machine's.
+static CARD_WATCHES: OnceLock<Mutex<BTreeMap<PathBuf, CardWatch>>> = OnceLock::new();
+
+fn card_watch(state: &Path) -> CardWatch {
+    let watches = CARD_WATCHES.get_or_init(Default::default);
+    let watches = watches.lock().unwrap_or_else(PoisonError::into_inner);
+    let watch = watches.get(state).cloned();
+    watch.unwrap_or_else(CardWatch::of_this_machine)
+}
+
 fn install_with(
     opening: &mut crate::Opening,
     scope: LocalScope,
@@ -159,6 +188,12 @@ fn install_with(
 ) -> Result<(), String> {
     validate_descriptor(&scope)?;
     let clock = opening.clock.clone();
+    // A training run's take asks whether its attempts held their cards alone: this scope's word on its own attempts.
+    let cards = Arc::new(training::CardsPort::at(scope.state.clone()));
+    opening
+        .ports
+        .local
+        .insert(pack_model_training::ports::CARDS, cards);
     let port = Arc::new(LocalScopePort::new(scope, backend, clock, node));
     opening.ports.outside.insert(Name::new(HOST_PORT), port);
     Ok(())
@@ -1247,7 +1282,7 @@ impl LocalScopePort {
 
         let facts = ScopeFacts {
             machine: self.scope.machine,
-            scopes: vec![UNIT, TRAINER_SCOPE],
+            scopes: vec![UNIT, TRAINER_SCOPE, JUDGED_SCOPE, EVALUATION_SCOPE],
             bounds,
             tools,
             warm: Vec::new(),
@@ -1628,9 +1663,13 @@ impl LocalScopePort {
             None,
         );
         let _ = rt.durable.save(&self.scope.state);
-        // While a trainer's attempt runs, each whole checkpoint it wrote is kept here by its hash.
+        // While a trainer's attempt runs, each whole checkpoint it wrote is kept here by its hash, and the scope looks
+        // whether the attempt holds its card alone.
         if matches!(state, ScopeState::Running { .. }) {
             let _ = training::keep(&self.scope.state, &self.scope.scratch, key);
+            let now = self.clock.now().authority;
+            let watch = card_watch(&self.scope.state);
+            training::look_at_cards(&self.scope.state, key, now.0, &watch);
         }
         // The unit has no way to tell of a checkpoint yet, so the scope tells of none.
         let told = rt.stops.get(&key).map(|put| ScopeTold {

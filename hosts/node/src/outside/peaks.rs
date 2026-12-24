@@ -15,7 +15,7 @@ use std::io::Read as _;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// Where the kernel keeps the unified cgroup tree.
@@ -143,6 +143,70 @@ impl Cards {
             temperature_c: read(|card| card.temperature_c).and_then(|all| all.into_iter().max()),
         }
     }
+
+    /// Whether a card that one of `pids` is on has another process on it too: `None` when none of `pids` is on a
+    /// card at this look.
+    pub fn shared_by(&self, pids: &BTreeSet<u32>) -> Option<bool> {
+        let (own, others): (Vec<_>, Vec<_>) =
+            self.processes.iter().partition(|on| pids.contains(&on.pid));
+        let on: BTreeSet<&str> = own.iter().map(|on| on.card.as_str()).collect();
+        if on.is_empty() {
+            return None;
+        }
+        Some(others.iter().any(|other| on.contains(other.card.as_str())))
+    }
+}
+
+/// Whether an attempt holds its card alone, as one look sees it: the processes of the attempt's unit, and what the
+/// cards' tool says is on each card. A training run's record keeps it (`local_scope/training.rs`): a time counts only
+/// on a card held alone.
+#[derive(Clone)]
+pub struct CardWatch {
+    processes: Arc<dyn Fn(Id) -> BTreeSet<u32> + Send + Sync>,
+    cards: Arc<dyn Fn() -> Option<Cards> + Send + Sync>,
+}
+
+impl CardWatch {
+    /// This machine's: the processes in the attempt's slice of its cgroup tree, and its cards' tool, each question
+    /// within the default wait of `machine.card_tool_wait_ms`.
+    pub fn of_this_machine() -> CardWatch {
+        let wait = Duration::from_millis(core_machine::CARD_TOOL_WAIT_DEFAULT_MS as u64);
+        CardWatch::reading(
+            |key| processes_under(&attempt_slice(Path::new(CGROUPS), &key)),
+            move || Cards::asked_of(|| Command::new(CARD_TOOL), wait),
+        )
+    }
+
+    /// Another answer about an attempt's processes and about the cards: a laboratory's stand-in for the tree and the
+    /// tool.
+    pub fn reading(
+        processes: impl Fn(Id) -> BTreeSet<u32> + Send + Sync + 'static,
+        cards: impl Fn() -> Option<Cards> + Send + Sync + 'static,
+    ) -> CardWatch {
+        CardWatch {
+            processes: Arc::new(processes),
+            cards: Arc::new(cards),
+        }
+    }
+
+    /// `Some(true)`: the attempt `key` is on a card and no other process is on a card it is on; `Some(false)`: another
+    /// process is; `None`: the attempt has no process, is on no card, or the tool did not answer. Nothing else is
+    /// read as alone.
+    pub fn alone(&self, key: Id) -> Option<bool> {
+        let pids = (self.processes)(key);
+        if pids.is_empty() {
+            return None;
+        }
+        let shared = (self.cards)()?.shared_by(&pids)?;
+        Some(!shared)
+    }
+}
+
+/// The slice of the attempt `key` in the cgroup tree `cgroups`.
+fn attempt_slice(cgroups: &Path, key: &Id) -> PathBuf {
+    cgroups
+        .join(JOBS)
+        .join(format!("oneiron-job-{}.slice", key.to_hex()))
 }
 
 /// The samples of this machine's running attempts since its last report.
@@ -197,10 +261,7 @@ impl Sampler {
             (self.cards)()
         };
         for key in running {
-            let slice = self
-                .cgroups
-                .join(JOBS)
-                .join(format!("oneiron-job-{}.slice", key.to_hex()));
+            let slice = attempt_slice(&self.cgroups, key);
             let on_cards = cards
                 .as_ref()
                 .map(|cards| cards.used_by(&processes_under(&slice)));

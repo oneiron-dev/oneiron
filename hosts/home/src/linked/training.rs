@@ -36,7 +36,8 @@ pub(super) fn skills<W: FormWalker>(w: &mut W) {
     target_port(w);
 }
 
-/// The forms of `train`: its verbs' and those of the two ports it offers, `train.compute` and `train.evaluator`.
+/// The forms of `train`: its verbs' and those of the three ports it offers, `train.compute`, `train.evaluator` and
+/// `train.cards`.
 pub(super) fn train<W: FormWalker>(w: &mut W) {
     use pack_model_training::forms::*;
 
@@ -74,6 +75,15 @@ pub(super) fn train<W: FormWalker>(w: &mut W) {
     w.bytes(names::COMPUTE_BYTES);
     w.form::<EvaluatorAsk>(names::EVALUATOR_ASK);
     w.form::<EvaluatorHeard>(names::EVALUATOR_HEARD);
+    // How a run is judged: its evaluation, its records and the verdict over two versions' runs, and the port
+    // `train.cards` a run's take asks of the machine.
+    w.form::<EvaluateArgs>(names::EVALUATE_ARGS);
+    w.form::<EvaluationOutcome>(names::EVALUATION_OUTCOME);
+    w.form::<RunJudged>(names::RUN_JUDGED);
+    w.form::<JudgeArgs>(names::JUDGE_ARGS);
+    w.form::<JudgeSeen>(names::JUDGE_SEEN);
+    w.form::<CardsAsk>(names::CARDS_ASK);
+    w.form::<CardsSeen>(names::CARDS_SEEN);
 }
 
 /// The forms of `experiment`: its verbs' and those of the two ports it offers.

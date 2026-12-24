@@ -41,17 +41,18 @@ use host_node::door;
 use host_node::forms::Forms;
 use host_node::outside::local_scope::measure::Node;
 use host_node::outside::local_scope::{self, LocalScope, UNIT, UnitSpec};
+use host_node::outside::peaks::{CardWatch, Cards};
 use host_node::program::{Linked, fenced_runner_with_forms};
 use host_node::{Host, Opening};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::ops::Deref;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{AssertUnwindSafe, resume_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -768,13 +769,11 @@ impl Company {
         };
         let (team, rival, unit) = (team("lead-pine"), team("rival"), Arc::new(Unit::default()));
         let scope = scope_of(&home, &facts["machine"], &team, &facts["line"]);
-        let (backend, node) = (unit.clone(), node(&home));
+        let (backend, node, cards) = (unit.clone(), node(&home), unit.card_watch());
         let change = move |opening: &mut Opening| {
-            let (scope, backend) = (scope.clone(), backend.clone());
-            let installed = match node.clone() {
-                Some(node) => local_scope::install_measured(opening, scope, backend, node),
-                None => local_scope::install(opening, scope, backend),
-            };
+            let (scope, backend, cards) = (scope.clone(), backend.clone(), cards.clone());
+            let installed =
+                local_scope::install_watching(opening, scope, backend, node.clone(), cards);
             installed.expect("the local scope")
         };
         Company {
@@ -984,11 +983,55 @@ pub(crate) fn private(path: &Path) {
         .expect("a private folder");
 }
 
+/// Runs the body of the test `name` in a process of its own: this test program, asked for that test alone. What the
+/// home's door says on its standard error while the body runs is that process's, so the line the test program prints
+/// of the test stands alone; a body that failed fails the test with what its process said.
+pub fn apart(name: &str, body: impl FnOnce()) {
+    const APART: &str = "PROOFS_HOST_APART";
+    if std::env::var_os(APART).is_some() {
+        return body();
+    }
+    let program = std::env::current_exe().expect("this test program");
+    let mut test = Command::new(program);
+    test.args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(APART, name);
+    let ran = output_of(&mut test);
+    let (out, err) = (
+        String::from_utf8_lossy(&ran.stdout),
+        String::from_utf8_lossy(&ran.stderr),
+    );
+    let err: Vec<&str> = err
+        .lines()
+        .filter(|line| !line.starts_with("door."))
+        .collect();
+    assert!(
+        ran.status.success(),
+        "{name} failed in its own process:\n{out}\n{}",
+        err.join("\n")
+    );
+}
+
 /// The stand-in for the machine's service manager: it starts nothing, keeps what it was asked, and shows each unit
 /// as a test says ([`Unit::end`], [`Unit::show`]); live when nothing was said. A test that tells it to
-/// ([`Unit::runs_entries`]) has each launched entry really run, on this machine's own CPU.
+/// ([`Unit::runs_entries`]) has each launched entry really run, on this machine's own CPU. It stands in for the cards'
+/// tool too ([`Unit::card_watch`]).
 #[derive(Default)]
-pub struct Unit(Mutex<Units>);
+pub struct Unit(Mutex<Units>, Arc<Mutex<Card>>);
+
+/// The stand-in for the cards' tool and for what of the unit's processes it sees: every entry that runs is on one card,
+/// `card-a`, and so is each process a test plants there ([`Unit::plants_a_process_on_the_card`]).
+#[derive(Default)]
+struct Card {
+    /// Each entry that runs now, by its attempt: its process and its working folder.
+    running: BTreeMap<Id, (u32, PathBuf)>,
+    planted: Vec<u32>,
+    /// The attempt the scope looks at now.
+    asking: Option<Id>,
+}
+
+fn on_the_card(card: &Mutex<Card>) -> MutexGuard<'_, Card> {
+    card.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Default)]
 struct Units {
@@ -1076,6 +1119,41 @@ impl Unit {
         self.units().running.contains_key(&attempt)
     }
 
+    /// The watch on the cards the scope of this machine reads by: the process of each entry that runs, and a tool that
+    /// says each of them is on `card-a`, with every process a test planted there. An entry that waits for a look (a file
+    /// `card.wanted` in its working folder) is told when the scope looked at it (`card.looked` beside it).
+    pub fn card_watch(&self) -> CardWatch {
+        let (asked, told) = (self.1.clone(), self.1.clone());
+        let processes = move |key: Id| {
+            let mut card = on_the_card(&asked);
+            card.asking = Some(key);
+            let running = card.running.get(&key);
+            running.map_or_else(BTreeSet::new, |(pid, _)| BTreeSet::from([*pid]))
+        };
+        let cards = move || {
+            let mut card = on_the_card(&told);
+            let asked = card.asking.take();
+            let folder = asked.and_then(|key| card.running.get(&key).map(|(_, at)| at.clone()));
+            let pids = card.running.values().map(|(pid, _)| *pid);
+            let pids: Vec<u32> = pids.chain(card.planted.iter().copied()).collect();
+            drop(card);
+            let processes: String = pids
+                .iter()
+                .map(|pid| format!("card-a, {pid}, 100\n"))
+                .collect();
+            if let Some(folder) = folder.filter(|folder| folder.join("card.wanted").exists()) {
+                let _ = std::fs::write(folder.join("card.looked"), b"looked\n");
+            }
+            Some(Cards::of("card-a, 250.5, 61\n", &processes))
+        };
+        CardWatch::reading(processes, cards)
+    }
+
+    /// From now on another process is on the card, beside every entry that runs: the process `pid`.
+    pub fn plants_a_process_on_the_card(&self, pid: u32) {
+        on_the_card(&self.1).planted.push(pid);
+    }
+
     /// An entry that ran beside the test and ended: the unit ends as it did.
     fn settle(&self, attempt: Id) {
         let mut units = self.units();
@@ -1098,8 +1176,9 @@ impl Unit {
 }
 
 /// Runs the entry of `plan` to its end: in the plan's working folder, with its words and a bare environment, and, as
-/// behind the machine's fence, with no file of the mirror in reach but the entry and the inputs that it pins.
-fn run_entry(plan: &Plan) -> Output {
+/// behind the machine's fence, with no file of the mirror in reach but the entry and the inputs that it pins. While it
+/// runs, its process is on the stand-in's card.
+fn run_entry(plan: &Plan, card: &Mutex<Card>) -> Output {
     let asked = &plan.request;
     let shown = asked
         .mirror
@@ -1117,8 +1196,15 @@ fn run_entry(plan: &Plan) -> Output {
     entry
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null());
-    entry.output().expect("the entry runs")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = entry.spawn().expect("the entry runs");
+    let on = (child.id(), asked.scratch.clone());
+    on_the_card(card).running.insert(asked.key, on);
+    let output = child.wait_with_output().expect("the entry runs");
+    on_the_card(card).running.remove(&asked.key);
+    output
 }
 
 impl Backend for Unit {
@@ -1140,15 +1226,15 @@ impl Backend for Unit {
         }
         units.seen.entry(key).or_insert(Observation::Live);
         if units.alongside {
-            let plan = plan.clone();
-            let run = std::thread::spawn(move || run_entry(&plan));
+            let (plan, card) = (plan.clone(), self.1.clone());
+            let run = std::thread::spawn(move || run_entry(&plan, &card));
             units.running.insert(key, run);
             return Ok(());
         }
         let runs = units.runs;
         drop(units);
         if runs {
-            let output = run_entry(plan);
+            let output = run_entry(plan, &self.1);
             let exit = output.status.code();
             self.units().ran.insert(key, output);
             self.end(key, Cause::Exited, exit, 1);

@@ -14,6 +14,8 @@ use std::collections::BTreeSet;
 mod build_forms;
 #[path = "buildcache_forms.rs"]
 pub mod buildcache;
+#[path = "judging_forms.rs"]
+mod judging_forms;
 #[path = "run_details.rs"]
 mod run_details;
 #[path = "skill_forms.rs"]
@@ -26,10 +28,17 @@ pub use build_forms::{
     BuildSeen, BuildStart, BuildStep, BuiltSpec, PinnedStep, Pinning, STEPS_FOLDER, StepMade,
     StepRan, TOOL, request_of, step_exit, step_log,
 };
+pub use judging_forms::{
+    Better, CardsAsk, CardsSeen, EVALUATION_SCOPE, EvaluateArgs, EvaluationOutcome,
+    EvaluationPinned, EvaluationPlan, EvaluationRow, EvaluationSpec, EvaluationState, Found,
+    GoOnFrom, Goal, GoalNumber, HostRecord, JUDGED_SCOPE, JudgeArgs, JudgeSeen, JudgedPin,
+    JudgedSpec, Judging, Named, NumberJudged, PinInput, RecordOf, RunJudged, RunRecords, SEED_WORD,
+    Statistic, Verdict,
+};
 pub use run_details::{Attempt, AttemptEnd, Controls, Evidence, RunDetails, RunReceipt};
 pub use start_plan::{
-    Base, Destination, DiskData, DiskStart, Layout, OnDisk, PinnedPlan, PinnedVersion, Selected,
-    SkillStart, StartInput, StartPlan,
+    Base, Destination, DiskData, DiskStart, JudgedStart, Layout, OnDisk, PinnedPlan, PinnedVersion,
+    Selected, SkillStart, StartInput, StartPlan,
 };
 pub use test_forms::{
     AnswerPin, AnswerText, Answers, CasePin, EvaluatorAsk, EvaluatorHeard, EvaluatorModel,
@@ -75,6 +84,13 @@ pub mod names {
     pub const CHECKPOINT_PIN: Name = Name::new("train.form.checkpoint_pin");
     /// The stored forms of the pack's own rows (written by name: a field may be added later).
     pub const RUN_ROW: Name = Name::new("train.form.run_row");
+    pub const EVALUATE_ARGS: Name = Name::new("train.form.evaluate_args");
+    pub const EVALUATION_OUTCOME: Name = Name::new("train.form.evaluation_outcome");
+    pub const RUN_JUDGED: Name = Name::new("train.form.run_judged");
+    pub const JUDGE_ARGS: Name = Name::new("train.form.judge_args");
+    pub const JUDGE_SEEN: Name = Name::new("train.form.judge_seen");
+    pub const CARDS_ASK: Name = Name::new("train.form.cards_ask");
+    pub const CARDS_SEEN: Name = Name::new("train.form.cards_seen");
 }
 
 /// What a run trains: a role's binding (`model.roles`) or a question's head (`judge.head`), never both.
@@ -692,6 +708,14 @@ pub struct InputsAsk {
     pub run: Id,
     pub input: Option<String>,
     pub range: ByteRange,
+    /// The inputs of the run's evaluation, not of its training: the program's files, the held-out part and the run's
+    /// result, under the names its start gave them. Left out when false.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "run_details::read_tail"
+    )]
+    pub evaluation: bool,
 }
 
 /// What `train.inputs` answers.

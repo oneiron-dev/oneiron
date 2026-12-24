@@ -5,7 +5,7 @@
 //! is handed it: what was sent and what the run says of itself cannot differ.
 
 use super::{
-    BuildStart, BuildStep, CheckpointPin, FileKind, FilePin, ProbePlan, StartArgs,
+    BuildStart, BuildStep, CheckpointPin, FileKind, FilePin, Judging, ProbePlan, StartArgs,
     StartOutsideArgs, gpu, skills,
 };
 use core_pack_api::base::fingerprint::Id;
@@ -182,6 +182,44 @@ impl DiskStart {
     }
 }
 
+/// A start by a skill's version that names how its run is judged: its seed, its records, its evaluation and the
+/// checkpoint it goes on from (`judging_forms.rs`). The bytes of a start with build steps (which may name none, and
+/// name nothing on the machine's disk), then how it is judged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JudgedStart {
+    pub run: Id,
+    pub skill: Id,
+    pub program: Option<Id>,
+    pub plan: StartPlan,
+    pub on_disk: OnDisk,
+    pub build_steps: Vec<BuildStep>,
+    pub judging: Judging,
+}
+
+impl JudgedStart {
+    /// The start without what it names on the disk, its build steps and how it is judged, then those three: nothing
+    /// named on the disk is `None`.
+    pub fn split(self) -> (SkillStart, Option<OnDisk>, Vec<BuildStep>, Judging) {
+        let JudgedStart {
+            run,
+            skill,
+            program,
+            plan,
+            on_disk,
+            build_steps,
+            judging,
+        } = self;
+        let start = SkillStart {
+            run,
+            skill,
+            program,
+            plan,
+        };
+        let on_disk = (on_disk != OnDisk::default()).then_some(on_disk);
+        (start, on_disk, build_steps, judging)
+    }
+}
+
 /// What a run that pinned a plan sends to a service after the first form of the ask: the plan, and the program itself.
 /// `text` and `files` make the hash the plan pins the program by.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,7 +233,8 @@ pub struct Selected {
 /// The input of a start, in either of its two forms: by a skill's version, or (`N`) by a recipe's name, as before a
 /// run pinned a skill. Each has its own bytes, and none is both: after the run's id, the one has a version's id, whose
 /// first byte is no character of a model's name, and the other has that name. A start by a skill's version that names
-/// files on the disk, or build steps, is the bytes of the one before it with more after them, and is read whole.
+/// files on the disk, build steps, or how it is judged, is the bytes of the one before it with more after them, and is
+/// read whole.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum StartInput<N> {
@@ -207,6 +246,8 @@ pub enum StartInput<N> {
     /// By a skill's version, with build steps: the bytes of a start with files on the machine's disk (what names nothing
     /// there names none), then the steps.
     Build(Box<BuildStart>),
+    /// By a skill's version, judged as it names: the bytes of a start with build steps, then how it is judged.
+    Judged(Box<JudgedStart>),
 }
 
 impl<N: ByName> StartInput<N> {
@@ -216,6 +257,7 @@ impl<N: ByName> StartInput<N> {
             StartInput::Named(start) => start.run(),
             StartInput::OnDisk(start) => start.run,
             StartInput::Build(start) => start.run,
+            StartInput::Judged(start) => start.run,
         }
     }
 }
@@ -261,8 +303,8 @@ impl ByName for StartOutsideArgs {
 }
 
 /// The fields of both forms, as JSON names them: one type, so that a door describes each field. `skill` and `plan` make
-/// a start by a skill's version; without them it is a start by a recipe's name. `on_disk` and `build_steps` are each
-/// left out by a start that names none.
+/// a start by a skill's version; without them it is a start by a recipe's name. `on_disk`, `build_steps` and `judging`
+/// are each left out by a start that names none.
 #[derive(Deserialize)]
 pub struct StartFields {
     run: Id,
@@ -281,6 +323,9 @@ pub struct StartFields {
     /// The build steps of a start by a skill's version, in the order they run before its program.
     #[serde(default)]
     build_steps: Option<Vec<BuildStep>>,
+    /// How a start by a skill's version is judged.
+    #[serde(default)]
+    judging: Option<Judging>,
 }
 
 impl StartFields {
@@ -292,10 +337,22 @@ impl StartFields {
             ..
         } = self;
         let by_name = skill.is_none() && program.is_none() && self.plan.is_none();
-        if by_name && self.on_disk.is_none() && self.build_steps.is_none() {
+        let beside = self.on_disk.is_some() || self.build_steps.is_some() || self.judging.is_some();
+        if by_name && !beside {
             return N::of(self).map(StartInput::Named);
         }
         let (skill, plan) = (skill?, self.plan?);
+        if let Some(judging) = self.judging {
+            return Some(StartInput::Judged(Box::new(JudgedStart {
+                run,
+                skill,
+                program,
+                plan,
+                on_disk: self.on_disk.unwrap_or_default(),
+                build_steps: self.build_steps.unwrap_or_default(),
+                judging,
+            })));
+        }
         if let Some(build_steps) = self.build_steps {
             let on_disk = self.on_disk.unwrap_or_default();
             return Some(StartInput::Build(Box::new(BuildStart {
@@ -360,6 +417,9 @@ impl<'de, N: ByName> Visitor<'de> for Frame<N> {
         }
         if let Ok((start, [])) = postcard::take_from_bytes::<BuildStart>(&bytes) {
             return Ok(StartInput::Build(Box::new(start)));
+        }
+        if let Ok((start, [])) = postcard::take_from_bytes::<JudgedStart>(&bytes) {
+            return Ok(StartInput::Judged(Box::new(start)));
         }
         let named = postcard::from_bytes(&bytes);
         named.map(StartInput::Named).map_err(A::Error::custom)

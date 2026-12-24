@@ -1,5 +1,7 @@
-//! `oneiron [--as <folder>] train-stage <run> --local-scope <file>`: the files a training run pinned, laid out on this
-//! machine for the unit that trains it. It prints the folder they stand in.
+//! `oneiron [--as <folder>] train-stage <run> --local-scope <file> [--evaluation]`: the files a training run pinned, laid
+//! out on this machine for the unit that trains it. It prints the folder they stand in. With `--evaluation`, those of
+//! the run's evaluation, which `train.evaluate` pinned: the program's files, the held-out part and the run's result,
+//! for the unit that evaluates it.
 //!
 //! The run's starter calls it once `train.start` has pinned the run, and before the order its ticket allows is
 //! launched. It reads the run's manifest and each file of it from the vault (`train.inputs`) and lays out the program
@@ -33,7 +35,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: oneiron [--as <folder>] train-stage <run> --local-scope <file>";
+const USAGE: &str =
+    "usage: oneiron [--as <folder>] train-stage <run> --local-scope <file> [--evaluation]";
 
 /// The most bytes of one read: the door writes each of them as a number and in hex, all in one answer.
 const STRETCH: u64 = 1 << 20;
@@ -52,11 +55,15 @@ pub fn command(args: &[String]) -> Option<ExitCode> {
         ["--as", key, "train-stage", rest @ ..] => (Some(PathBuf::from(key)), rest),
         _ => return None,
     };
-    let [run, "--local-scope", scope] = rest else {
-        eprintln!("{USAGE}");
-        return Some(ExitCode::from(2));
+    let (run, scope, evaluation) = match rest {
+        [run, "--local-scope", scope] => (run, scope, false),
+        [run, "--local-scope", scope, "--evaluation"] => (run, scope, true),
+        _ => {
+            eprintln!("{USAGE}");
+            return Some(ExitCode::from(2));
+        }
     };
-    Some(match staged(key, run, Path::new(scope)) {
+    Some(match staged(key, run, Path::new(scope), evaluation) {
         Ok(stage) => {
             println!("{}", stage.display());
             ExitCode::SUCCESS
@@ -68,8 +75,14 @@ pub fn command(args: &[String]) -> Option<ExitCode> {
     })
 }
 
-/// The run's stage in the mirror of `scope`, laid out now unless it stands already.
-fn staged(key: Option<PathBuf>, run: &str, scope: &Path) -> Result<PathBuf, String> {
+/// The run's stage in the mirror of `scope` (of its evaluation, when `evaluation`), laid out now unless it stands
+/// already.
+fn staged(
+    key: Option<PathBuf>,
+    run: &str,
+    scope: &Path,
+    evaluation: bool,
+) -> Result<PathBuf, String> {
     let text = fs::read_to_string(scope).map_err(|e| failed(scope, &e))?;
     let scope: LocalScope = serde_json::from_str(&text).map_err(|e| failed(scope, &e))?;
     let run = serde_json::from_value(json!(run)).map_err(|_| "a run is named by its full id")?;
@@ -77,6 +90,7 @@ fn staged(key: Option<PathBuf>, run: &str, scope: &Path) -> Result<PathBuf, Stri
         caller: Caller::found(key)?,
         place: json!(scope.place),
         run,
+        evaluation,
     };
     let InputsSeen {
         spec,
@@ -172,6 +186,8 @@ struct Inputs {
     caller: Caller,
     place: Value,
     run: Id,
+    /// The inputs of the run's evaluation, not of its training.
+    evaluation: bool,
 }
 
 impl Inputs {
@@ -181,6 +197,7 @@ impl Inputs {
             run: self.run,
             input: input.map(str::to_string),
             range,
+            evaluation: self.evaluation,
         };
         self.caller.ask(&verbs::INPUTS, &self.place, &ask)
     }

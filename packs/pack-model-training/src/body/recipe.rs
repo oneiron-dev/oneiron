@@ -5,14 +5,15 @@
 
 use super::{TrainBody, build, decode, nested, refuse};
 use crate::forms::{
-    Base, BuildStep, BuiltSpec, Destination, FETCH_NETWORK, FilePin, Layout, OnDisk,
-    PinDispatchArgs, PinnedPlan, PinnedStep, PinnedVersion, RunRow, RunsOn, Selected, SkillStart,
-    StartPlan, TrainerSpec, gpu, request_of, skills,
+    Base, BuildStep, BuiltSpec, Destination, EVALUATION_SCOPE, EvaluationPinned, EvaluationSpec,
+    FETCH_NETWORK, FilePin, JUDGED_SCOPE, JudgedSpec, Judging, Layout, OnDisk, PinDispatchArgs,
+    PinnedPlan, PinnedStep, PinnedVersion, RunRow, RunsOn, Selected, SkillStart, StartPlan,
+    TrainerSpec, gpu, request_of, skills,
 };
 use crate::{formats, pure, skills as skill_names, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{BlobHash, View};
 use core_pack_api::{Answer, CoreCalls, InnerCall};
 use std::collections::BTreeSet;
@@ -91,7 +92,7 @@ fn pinned(got: &skills::Got) -> PinnedVersion {
 }
 
 /// The program's file that the command starts: the first word that names one.
-fn entry(argv: &[String], files: &[skills::FilePart]) -> Result<FilePin, Refusal> {
+pub(super) fn entry(argv: &[String], files: &[skills::FilePart]) -> Result<FilePin, Refusal> {
     let named = |word: &String| files.iter().find(|file| file.path == *word);
     let Some(file) = argv.iter().find_map(named) else {
         return refuse(
@@ -229,6 +230,64 @@ fn on_disk_well_formed(plan: &StartPlan, on_disk: &OnDisk) -> Result<(), String>
     Ok(())
 }
 
+/// What a judged start names beside its plan, against the plan and the program's files: its record, the held-out
+/// part's name and the evaluation's record are plain names of their own in the run's folder; the evaluation's command
+/// is well formed and names a file of the program; a checkpoint to go on from is one the plan names.
+fn judging_well_formed(
+    plan: &StartPlan,
+    on_disk: Option<&OnDisk>,
+    judging: &Judging,
+    files: &[skills::FilePart],
+) -> Result<(), String> {
+    let mut taken: BTreeSet<&str> = in_the_folder(plan)
+        .into_iter()
+        .chain(on_disk_names(on_disk))
+        .map(String::as_str)
+        .collect();
+    taken.extend(files.iter().map(|file| file.path.as_str()));
+    taken.insert(skills::SKILL_FILE);
+    let mut own: Vec<&String> = judging.record.iter().collect();
+    if let Some(evaluation) = &judging.evaluation {
+        own.extend([&evaluation.held_out, &evaluation.record]);
+        let bytes: usize = evaluation.argv.iter().map(String::len).sum();
+        let words = (1..=ARGV_MAX).contains(&evaluation.argv.len())
+            && evaluation.argv.iter().all(|word| is_word(word));
+        if !words || bytes > ARGV_BYTES_MAX {
+            return Err(format!(
+                "an evaluation's command is 1 to {ARGV_MAX} words of printable ASCII, at most {ARGV_BYTES_MAX} bytes in all"
+            ));
+        }
+        let program = |word: &String| files.iter().any(|file| file.path == *word);
+        if !evaluation.argv.iter().any(program) {
+            return Err(
+                "an evaluation's command names a file of the program, which it runs".into(),
+            );
+        }
+    }
+    let plain = |name: &&String| {
+        pure::file_name_plain(name) && pure::pin_shaped(name, pure::FILE_NAME_BYTES_MAX)
+    };
+    let mut seen = BTreeSet::new();
+    if !own
+        .iter()
+        .all(|name| plain(name) && !taken.contains(name.as_str()) && seen.insert(*name))
+    {
+        return Err(
+            "a record and the held-out part each have a plain name of their own in the run's folder".into(),
+        );
+    }
+    if let Some(from) = &judging.from {
+        let checkpoints = on_disk.map_or(&[][..], |on_disk| &on_disk.checkpoints[..]);
+        if !checkpoints.contains(&from.name) {
+            return Err(
+                "a run goes on from a checkpoint under a name its plan gives its checkpoints"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The names a plan puts into the run's folder from the machine's disk, and those its program writes as checkpoints.
 fn on_disk_names(on_disk: Option<&OnDisk>) -> Vec<&String> {
     let Some(on_disk) = on_disk else {
@@ -281,6 +340,51 @@ fn arguments(body: &RunRow, pinned: &PinnedPlan) -> Vec<String> {
     command.chain(named.into_iter().flatten()).collect()
 }
 
+/// The workload of a run's evaluation: its spec, then its command as the start pinned it, a name and a pin for each file
+/// it is shown, and the run's recipe, program, model and harness, named as a trainer's are ([`arguments`]); the
+/// resources of the run's plan, no network, and its record its one output.
+pub(super) fn evaluation_workload(
+    run: Id,
+    plan_of_run: &PinnedPlan,
+    spec: Id,
+    pinned: &EvaluationPinned,
+) -> gpu::WorkloadPin {
+    let plan = &plan_of_run.plan;
+    let model = match &plan.base {
+        Base::Content(base) => base.model.as_str(),
+        Base::Scratch => SCRATCH,
+    };
+    let shown = pinned.shown.iter();
+    let shown = shown.map(|file| [file.name.clone(), file.hash.to_hex()]);
+    let named = [
+        ("recipe", plan_of_run.skill.hash.clone()),
+        ("program", plan_of_run.program.hash.clone()),
+        ("model", model.into()),
+        ("evaluation", plan.evaluation.harness.clone()),
+    ];
+    let named = named.map(|(name, pin)| [name.to_owned(), pin]);
+    let command = pinned.argv.iter().cloned();
+    let args = command
+        .chain(shown.flatten())
+        .chain(named.into_iter().flatten());
+    let named_spec = EvaluationSpec {
+        spec,
+        run,
+        pinned: pinned.clone(),
+    };
+    gpu::WorkloadPin {
+        spec: postcard::to_allocvec(&named_spec).expect("an evaluation's spec encodes"),
+        scope_form: EVALUATION_SCOPE,
+        args: args.collect(),
+        request: plan.resources.clone(),
+        network: Name::new("none"),
+        require: Vec::new(),
+        outputs: vec![pinned.record.clone()],
+        retry_safe: true,
+        resumable: false,
+    }
+}
+
 /// The trainer's workload of a run that pinned a plan. With build steps beside it, its spec holds them after the
 /// trainer's spec ([`BuiltSpec`]), its request the tools of those that run in its unit, and its outputs what each of
 /// those leaves there.
@@ -289,7 +393,7 @@ pub(super) fn workload(
     spec: Id,
     pinned: &PinnedPlan,
     on_disk: Option<&OnDisk>,
-    build: &[PinnedStep],
+    (build, judging): (&[PinnedStep], Option<&Judging>),
 ) -> gpu::WorkloadPin {
     let plan = &pinned.plan;
     let named = TrainerSpec {
@@ -300,16 +404,28 @@ pub(super) fn workload(
     let args = arguments(body, pinned);
     let request = request_of(&plan.resources, build);
     let mut pin = TrainBody::trainer_workload(&named, args, request, &plan.writes);
+    let built = BuiltSpec {
+        spec: named,
+        build: build.to_vec(),
+    };
     if !build.is_empty() {
         pin.outputs.extend(build::outputs(build));
-        let build = build.to_vec();
-        pin.spec = BuiltSpec { spec: named, build }.bytes();
+        pin.spec = built.bytes();
     }
     // Checkpoints stay on the machine and are no output. The pin stays not `resumable`: a stop that asks the program for
     // a checkpoint first is not what a run that keeps them asks for. A run whose files are fetched opens a network.
     let data = on_disk.and_then(|on_disk| on_disk.data.as_ref());
     if data.is_some_and(|data| data.fetch.is_some()) {
         pin.network = FETCH_NETWORK;
+    }
+    // A judged run is the same trainer's unit, told how it is judged: its spec is a judged one, the build steps in it,
+    // the checkpoint it goes on from is shown to it, and the record its program writes is one more output.
+    if let Some(judging) = judging {
+        let judged =
+            JudgedSpec::of(built, judging.clone()).expect("a start by a skill pins a plan");
+        pin.spec = postcard::to_allocvec(&judged).expect("a judged trainer's spec encodes");
+        pin.scope_form = JUDGED_SCOPE;
+        pin.outputs.extend(judging.record.clone());
     }
     pin
 }
@@ -365,8 +481,8 @@ pub(super) fn selected(
 
 impl TrainBody {
     /// The plan a first start pins: both parts of the set stand, what the caller chose is well formed (its build steps
-    /// among it), the base is a kept one or none, and the versions are read and in use. `Ok(Err(answer))`: a read waits
-    /// on a held act.
+    /// and how its run is judged among it), the base is a kept one or none, and the versions are read and in use.
+    /// `Ok(Err(answer))`: a read waits on a held act.
     pub(super) fn plan_to_pin(
         &self,
         view: &dyn View,
@@ -374,7 +490,7 @@ impl TrainBody {
         body: &RunRow,
         start: SkillStart,
         on_disk: Option<OnDisk>,
-        steps: &[BuildStep],
+        (steps, judging): (&[BuildStep], Option<&Judging>),
     ) -> Result<Result<(PinnedPlan, Option<OnDisk>), Answer>, Refusal> {
         if body.receipt.is_none() {
             return refuse(
@@ -428,7 +544,14 @@ impl TrainBody {
                 "a file on the machine's disk and a checkpoint each have a name of their own in the run's folder",
             );
         }
-        build::well_formed(steps, &program.files, &all)
+        if let Some(judging) = judging {
+            judging_well_formed(&plan, on_disk.as_ref(), judging, &program.files)
+                .or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
+        }
+        // The record a judged run's program writes is a name of the run's folder too: no step's output takes it.
+        let record = judging.and_then(|judging| judging.record.as_ref());
+        let taken: Vec<&String> = all.iter().copied().chain(record).collect();
+        build::well_formed(steps, &program.files, &taken)
             .or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         let pinned = PinnedPlan {
             skill: recipe,

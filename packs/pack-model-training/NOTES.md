@@ -405,6 +405,55 @@ erase with the body switched off is not tried yet).
   without (two lines; the bar is asserted in a release build).
 - NOT DONE. Kept checkpoints stay in the scope's state folder after the run: nothing removes them yet.
 
+## Judged by named numbers and seeds (Objective 58, row 2, second half)
+- WHAT HOLDS. A start by a skill may name how its run is judged (`forms::Judging`: a seed, the program's record, the
+  recipe's evaluation, a checkpoint to go on from), in the start's form `JudgedStart`, read under the one form of
+  `train.start` by its bytes (a `BuildStart`'s, then the judging) or by its field `judging`; it names files on the disk
+  and build steps as any start by a skill may. It is pinned with the binding: `train.pin_dispatch` takes a `PinInput`,
+  a `Pinning`'s bytes as before (the plain pin, or the pin with its build steps) or a `JudgedPin` (the build steps,
+  none or some, first, then the pin's fields, then the judging), each read only as the form its bytes are whole as: a
+  `JudgedPin` begins with a list of steps, never an id, and read as a pin with steps it leaves the judging over. The
+  pin's act writes the row `<run>/judging` (kind `train.judging`) beside `<run>/build`. The run's spec is made of the
+  plan, the pinned steps and the judging (`pure::spec_of_judged`, which is `spec_of_built` without a judging); a run
+  that names none keeps the spec, the bytes and the workload it had. A judged run's workload is the trainer's unit by
+  another scope form (`train.scope.judged`, `JudgedSpec`, its steps in it), runs its built steps first, and names its
+  record as one more output; no step's output takes the record's name.
+- WHY NEW FORMS. `TrainerSpec`, `PinDispatchArgs`, `RunSeen`, `OnDisk`, `DiskStart` and the gpu forms are built field
+  by field in landed tests, so nothing was added to them: the judging, the records and the evaluation live in forms and
+  rows of their own, read by `train.records`.
+- THE SECOND UNIT. `train.evaluate` pins an evaluation's workload (`train.scope.evaluation`, `EvaluationSpec`): the
+  program by its version and hash, the command, and the files it is shown, the held-out part (its record's blob, under
+  the start's name) and the result's files, each by its pin. `train.inputs` with `evaluation` hands out exactly those
+  and the program's files; `train-stage --evaluation` lays them out under the evaluation's spec, and the local scope's
+  `training::unit` checks every file against the pin as for a trainer, the program by its content hash. The unit's file
+  wall is the one every unit has (only pinned inputs, read only); nothing was opened in it for this. The training
+  unit's inputs are what they were: no held-out part.
+- RECORDS. The take reads the program's record whole through `gpu.output.read` before any file comes home, so a record
+  that is missing or unfit (`pure::record_of`) keeps nothing (`train.record_unfit`); the record is taken out of the
+  outputs, so the result's files are the declared ones as before. The host's record is `gpu-jobs`' count of the time
+  each attempt took a machine (summed), the machine's word on the card, and the checkpoint the run went on from. Both
+  records are kept for every run here, whether or not its start named a record (the program's is then empty), so the
+  first half's speed test measures with both on.
+- THE CARD. The local scope looks, at each look-up of a running training attempt and once a second at most by its
+  clock, whether the attempt holds its card alone (`peaks::CardWatch`: the processes in the attempt's slice and the
+  cards' tool), and notes it in its state folder (`train-cards/<attempt>`). It fills the port `train.cards` (host
+  filled, called by `train.take`): `false` once a look saw another process on a card the attempt was on, `true` when
+  every attempt was looked at and found alone, none otherwise (a CPU run is on no card, so its time does not count). A
+  port's fields are named one by one in an older test of the scope, so the watch a laboratory stands in with is found by
+  the scope's state folder (`local_scope::install_watching`); any other scope watches by this machine's tree and tool.
+- SEEDS AND THE VERDICT. `verdict.rs` is pure: the number's differences seed by seed, oriented so that a gain is
+  better; the mean, the worst seed of each version, or the mean under a one-sided paired t-test at the goal's
+  significance (two seeds or more); margins as the paired result's. Law home: proptest
+  (`tests.rs`, `verdict_law`): a number judged with the sides swapped is found the other way round by every statistic
+  and margin, and a number nobody can judge is unknown and never better. The type says the rest: `Found::Unknown` and
+  `Verdict::Unknown` are values, and a time is read only through `card_alone == Some(true)`.
+- GOING ON. A plan's `from` names a checkpoint among its checkpoints and its hash; the start looks for a run the caller
+  sees whose attempt ended naming that hash before it pins a workload (`TrainBody::kept_by_a_run`). The scope shows the
+  kept file under its name before the first attempt, until the new order keeps one of its own; a file not kept on that
+  machine starts nothing. A cancel is not reopened: the new run has its own ticket and order.
+- NOT DONE. An evaluation of a run sent to a service, and records of such a run: the service has no second unit and
+  no card here. Kept checkpoints and card notes stay in the scope's state folder after the run.
+
 ## Build steps (Objective 58, row 7)
 - WHAT HOLDS. A start by a skill may name build steps beside its plan (`forms::BuildStep`: the build cache's `Step` as
   it stands, and `build_again`; the start's form `BuildStart`, read under the one form of `train.start` by its trailing

@@ -3,19 +3,23 @@
 //! `train.custody_failed`. No take writes "Returned": the pack's own replay of the pinned probes is `train.test`'s.
 //! Whatever a run that is over left, what the compute told of it goes into the run's receipt (`receipt.rs`). Of an
 //! order here, the take hears what became of each build step that ran in its unit, and stores each that ended with 0
-//! (`build.rs`) before the program's files come home; one that failed ends the run `train.build_failed`.
+//! (`build.rs`) before the program's files come home; one that failed ends the run `train.build_failed`. The take
+//! that sees the order of a run here end keeps the run's records beside it (`judging.rs`): the record its program
+//! wrote, when its start named one, and what the host measured of it. A record named that does not come home whole and
+//! fit is `train.record_unfit`, and nothing of the run is kept.
 
+use super::judging::{self, Heard};
 use super::returned::{Left, bring_home};
 use super::{PART_BYTES, TrainBody, beside_run, build, decode, done, nested, receipt, refuse};
 use crate::formats::KeptFile;
 use crate::forms::{
-    BuildSeen, CheckpointPin, ComputeFetch, ComputeKey, ComputeState, Evidence, FilePin,
+    BuildSeen, CheckpointPin, ComputeFetch, ComputeKey, ComputeState, Evidence, FilePin, Judging,
     RunDetails, RunRow, RunState, RunsOn, gpu,
 };
 use crate::{gpu as gpu_names, kinds, ports, pure, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{Batch, Row, View};
+use core_pack_api::rows::store::{Batch, Draft, Row, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, InnerCall, PortCall};
 use std::collections::BTreeSet;
 
@@ -29,8 +33,9 @@ enum Polled {
     /// The compute cannot tell, or does not know the run: nothing changes, and nothing is sent again.
     Unknown,
     /// The run is over: what the compute told of it, and what it left; of an order here whose start pinned build
-    /// steps, those steps with what became of each that ran in its unit.
-    Ended(Option<Evidence>, Left, Option<BuildSeen>),
+    /// steps, those steps with what became of each that ran in its unit; and, of an order here, what its take heard
+    /// beside.
+    Ended(Option<Evidence>, Left, Option<BuildSeen>, Option<Heard>),
     /// The take of the run's build steps waits on a held act.
     Waits(Answer),
 }
@@ -75,7 +80,9 @@ impl TrainBody {
             return Ok(wait);
         }
         let followed = self.put_run(&row, run, &body);
-        let (mut batch, state) = match self.take_run(core, view, run, &row, body)? {
+        let (judging, names_max) = (judging::judging_beside(view, run), judging::names_max(cx));
+        let judged = (judging.as_ref(), names_max);
+        let (mut batch, state) = match self.take_run(core, view, run, &row, body, judged)? {
             Ok(taken) => taken,
             Err(wait) => return Ok(wait),
         };
@@ -95,6 +102,7 @@ impl TrainBody {
         run: Id,
         row: &Row,
         mut body: RunRow,
+        (judging, names_max): (Option<&Judging>, Option<usize>),
     ) -> Result<Result<(Batch, RunState), Answer>, Refusal> {
         let ordered = match &body.state {
             RunState::Ordered { order } => Some(*order),
@@ -118,7 +126,8 @@ impl TrainBody {
             }
             (RunState::Ordered { order }, RunsOn::Here) => {
                 let build = build::beside(view, run);
-                self.outputs_here(core, *order, &body, (run, row), build)?
+                let judged = (judging, names_max);
+                self.outputs_here(core, *order, &body, (run, row), build, judged)?
             }
             // No order of its ticket stands yet.
             (RunState::Ticketed { .. }, _) => return Ok(Ok((Batch::new(), body.state))),
@@ -133,8 +142,8 @@ impl TrainBody {
             ) => return Ok(Ok((Batch::new(), body.state))),
             _ => return refuse(words::WRONG_STATE, "only a started run is taken"),
         };
-        let (evidence, left, build) = match polled {
-            Polled::Ended(evidence, left, build) => (evidence, left, build),
+        let (evidence, left, build, heard) = match polled {
+            Polled::Ended(evidence, left, build, heard) => (evidence, left, build, heard),
             Polled::Waits(wait) => return Ok(Err(wait)),
             // A run sent unconfirmed that the service now says it holds is sent out: written from that answer.
             Polled::Running => {
@@ -152,6 +161,13 @@ impl TrainBody {
         let mut batch = Batch::new();
         if let Some(build) = &build {
             batch = batch.put(build::row(run, row.place, build));
+        }
+        let unfit_record = heard.as_ref().is_some_and(|heard| heard.program.is_none());
+        if let Some(heard) = heard {
+            let records = judging::records_of(core, heard, evidence.as_ref(), judging);
+            let beside = beside_run(run, judging::RECORDS);
+            let records = Draft::in_form(beside, kinds::RECORDS, row.place, &records);
+            batch = batch.put(records.expect("a run's records encode"));
         }
         body.state = match left {
             Left::Files(files) => {
@@ -172,6 +188,9 @@ impl TrainBody {
             }
             Left::GaveUp(why) => RunState::GivenUp { why },
             Left::Cancelled => RunState::Cancelled,
+            Left::Unfit if unfit_record => RunState::CustodyFailed {
+                word: words::RECORD_UNFIT,
+            },
             Left::Unfit => RunState::CustodyFailed {
                 word: words::CUSTODY_FAILED,
             },
@@ -216,7 +235,7 @@ impl TrainBody {
                 probes,
             } => (files, measures, timeline, (key, spec), probes),
             ComputeState::Failed { word } => {
-                return Ok(Polled::Ended(None, Left::GaveUp(word), None));
+                return Ok(Polled::Ended(None, Left::GaveUp(word), None, None));
             }
             ComputeState::Running => return Ok(Polled::Running),
             ComputeState::NotKnown | ComputeState::CannotTell => return Ok(Polled::Unknown),
@@ -227,7 +246,7 @@ impl TrainBody {
         }
         // The end of another run or spec tells nothing of this one (old `connector.rs` 126 to 173).
         if ended != (key, spec) {
-            return Ok(Polled::Ended(None, Left::Unfit, None));
+            return Ok(Polled::Ended(None, Left::Unfit, None, None));
         }
         // A probe report that does not hold or does not cover exactly the pack's pinned probes, or a timeline that
         // breaks a rule (the result could not say which mixture trained it), fails the custody before a byte is
@@ -238,7 +257,7 @@ impl TrainBody {
             && timeline.as_ref().is_none_or(|t| t.validate().is_ok());
         let evidence = Some(receipt::of_service(measures, probes, timeline));
         if !fit {
-            return Ok(Polled::Ended(evidence, Left::Unfit, None));
+            return Ok(Polled::Ended(evidence, Left::Unfit, None, None));
         }
         let fetch = |file: &FilePin, from: u64, len: u64| {
             let name = file.name.clone();
@@ -252,7 +271,7 @@ impl TrainBody {
             ask(ports::COMPUTE_FETCH, fetch)
         };
         let left = bring_home(core, &body.writes, files, FETCH_STRETCH, fetch)?;
-        Ok(Polled::Ended(evidence, left, None))
+        Ok(Polled::Ended(evidence, left, None, None))
     }
 
     /// The end of the run's order at `gpu-jobs`, read through its published read verbs (a pack reads another pack's
@@ -267,11 +286,22 @@ impl TrainBody {
         body: &RunRow,
         (run, row): (Id, &Row),
         mut build: Option<BuildSeen>,
+        (judging, names_max): (Option<&Judging>, Option<usize>),
     ) -> Result<Polled, Refusal> {
         let call = nested(core, &gpu_names::ORDER_READ, &gpu::OrderRef { order });
         let seen = read(&gpu_names::ORDER_READ, call)?;
         let seen: gpu::OrderSeen = decode(&seen, "gpu.order.read's answer")?;
         let evidence = receipt::of_order(&seen);
+        let attempts = seen
+            .attempts
+            .iter()
+            .map(|(_, attempt)| attempt.key)
+            .collect();
+        let mut heard = Heard {
+            program: Some(Vec::new()),
+            attempts,
+        };
+        let record = judging.and_then(|judging| judging.record.as_ref());
         let last = seen.attempts.iter().map(|(n, _)| *n).max();
         let (attempt, ended) = match (&seen.state.state, evidence.succeeded) {
             (gpu::OrderState::Done, Some(n)) => (Some(n), None),
@@ -303,11 +333,23 @@ impl TrainBody {
                 Left::GaveUp(_) if failed => Left::GaveUp(words::BUILD_FAILED),
                 left => left,
             };
-            return Ok(Polled::Ended(Some(evidence), left, build));
+            return Ok(Polled::Ended(Some(evidence), left, build, Some(heard)));
         }
         let Some(n) = attempt else {
             return Ok(Polled::Unknown);
         };
+        // The record the program wrote is no file of the run's: it is read whole, and kept as names and numbers.
+        if let Some(record) = record {
+            let whole = match judging::output_of(&seen, n, record) {
+                Some(pin) => judging::output_whole(core, order, n, &pin)?,
+                None => None,
+            };
+            heard.program = whole.and_then(|bytes| pure::record_of(&bytes, names_max));
+            if heard.program.is_none() {
+                let unfit = Polled::Ended(Some(evidence), Left::Unfit, build, Some(heard));
+                return Ok(unfit);
+            }
+        }
         // What the build steps left is theirs, not the program's.
         let steps = build.as_ref().map(|build| build::outputs(&build.steps));
         let of_steps: BTreeSet<String> = steps.into_iter().flatten().collect();
@@ -315,7 +357,8 @@ impl TrainBody {
         let outputs = seen.outputs.into_iter();
         let back = outputs
             .filter(|(of, name, output)| {
-                *of == n && output.refused.is_none() && !of_steps.contains(name)
+                let theirs = of_steps.contains(name) || Some(name) == record;
+                *of == n && output.refused.is_none() && !theirs
             })
             .map(|(_, name, output)| FilePin {
                 name,
@@ -346,6 +389,6 @@ impl TrainBody {
         // part for any stretch of it.
         let stretch = PART_BYTES as u64;
         let left = bring_home(core, &body.writes, back, stretch, fetch)?;
-        Ok(Polled::Ended(Some(evidence), left, build))
+        Ok(Polled::Ended(Some(evidence), left, build, Some(heard)))
     }
 }

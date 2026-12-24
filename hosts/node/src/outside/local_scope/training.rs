@@ -26,23 +26,35 @@
 //! going to its log, and how it ended to a file of its own, both outputs of the order. One that ends with another exit
 //! than 0 ends the unit there with that exit, and the program does not start. The phase prints its time on a line of
 //! its own before the program starts.
+//!
+//! A run whose start names how it is judged (`train.scope.judged`) is the same unit, its build steps first: a run that
+//! goes on from a checkpoint an earlier run kept is shown that one under its name, as a new attempt is shown its order's
+//! last one. Its evaluation (`train.scope.evaluation`) is a unit of its own, laid out as a run's: its folder holds the
+//! program's files and what the evaluation is shown, the held-out part and the run's result, each by its pin, and
+//! nothing else. While an attempt of a training run runs, the scope looks whether it holds its card alone
+//! ([`look_at_cards`]), and tells it to the run's take ([`CardsPort`]).
 
 use super::{
     UNIT, UnitSpec, decode_exact, encode, is_plain, open_regular_at, read_regular_bytes,
     walk_no_symlink,
 };
+use crate::outside::peaks::CardWatch;
 use core_base::fingerprint::{FileHasher, Id};
-use core_base::register::Refusal;
+use core_base::register::{Name, Refusal};
+use core_gate::host::LocalPort;
+use core_gate::words::{INPUT_UNREADABLE, NOT_AVAILABLE_HERE};
 use core_pack_api::ContentHash;
 use core_rows::store::BlobHash;
 use pack_gpu_jobs::forms::ScopeLaunch;
 use pack_gpu_jobs::words::INVALID_BINDING;
 use pack_model_training::forms::skills::SKILL_FILE;
 use pack_model_training::forms::{
-    Base, BuiltSpec, DiskData, FilePin, OnDisk, PinnedPlan, PinnedStep, TRAINER_SCOPE, step_exit,
+    Base, BuiltSpec, CardsAsk, CardsSeen, DiskData, EVALUATION_SCOPE, EvaluationSpec, FilePin,
+    GoOnFrom, JUDGED_SCOPE, JudgedSpec, OnDisk, PinnedPlan, PinnedStep, TRAINER_SCOPE, step_exit,
     step_log,
 };
-use pack_model_training::pure::spec_of_built;
+use pack_model_training::ports::{CARDS, CARDS_ALONE};
+use pack_model_training::pure::{spec_of_built, spec_of_evaluation, spec_of_judged};
 use pack_model_training::words::DATA_CHANGED;
 use pack_skills::content_hash;
 use pack_skills::forms::FilePart;
@@ -130,22 +142,36 @@ pub fn mountable(name: &str) -> bool {
     name.split('/').all(plain) && name.bytes().all(letter)
 }
 
-/// `ask` as a unit of this scope when it is a trainer's workload; any other, as it came.
+/// `ask` as a unit of this scope when it is a trainer's workload, a judged one or a run's evaluation; any other, as it
+/// came.
 pub(super) fn unit(mirror: &Path, ask: &ScopeLaunch) -> Result<ScopeLaunch, Refusal> {
     let mut ask = ask.clone();
-    if ask.scope_form != TRAINER_SCOPE {
-        return Ok(ask);
-    }
     let invalid = |why: &str| Refusal::new(INVALID_BINDING, why);
-    let BuiltSpec { spec: named, build } = BuiltSpec::read(&ask.spec)
-        .ok_or_else(|| invalid("WorkloadPin.spec is not a canonical TrainerSpec"))?;
+    let BuiltSpec { spec: named, build } = if ask.scope_form == TRAINER_SCOPE {
+        BuiltSpec::read(&ask.spec)
+            .ok_or_else(|| invalid("WorkloadPin.spec is not a canonical TrainerSpec"))?
+    } else if ask.scope_form == JUDGED_SCOPE {
+        let judged: JudgedSpec = decode_exact(&ask.spec)
+            .ok_or_else(|| invalid("WorkloadPin.spec is not a canonical JudgedSpec"))?;
+        let (rows, on_disk, build) = (&judged.training.0, judged.on_disk.as_ref(), &judged.build);
+        let made = spec_of_judged(rows, &judged.plan, on_disk, build, Some(&judged.judging));
+        if made != judged.spec {
+            return Err(invalid("JudgedSpec.spec is not made from its own plan"));
+        }
+        judged.trainer()
+    } else if ask.scope_form == EVALUATION_SCOPE {
+        return evaluation_unit(mirror, ask);
+    } else {
+        return Ok(ask);
+    };
     let Some(pinned) = named.plan else {
         return Err(invalid(
             "a trainer's workload runs here only by a plan its run pinned",
         ));
     };
     let rows = named.training.0;
-    if spec_of_built(&rows, &pinned, named.on_disk.as_ref(), &build) != named.spec {
+    let trainer = ask.scope_form == TRAINER_SCOPE;
+    if trainer && spec_of_built(&rows, &pinned, named.on_disk.as_ref(), &build) != named.spec {
         return Err(invalid("TrainerSpec.spec is not made from its own plan"));
     }
     let stage = stage(named.spec);
@@ -158,14 +184,9 @@ pub(super) fn unit(mirror: &Path, ask: &ScopeLaunch) -> Result<ScopeLaunch, Refu
             .map_err(|why| Refusal::new(INVALID_BINDING, why))?;
     }
     let served: Vec<&FilePin> = build.iter().flat_map(PinnedStep::served).collect();
-    let inputs = staged(
-        mirror,
-        &stage.join(FOLDER),
-        rows,
-        &pinned,
-        (data, served.as_slice()),
-    )
-    .ok_or_else(|| invalid("the mirror does not hold the files this run pinned"))?;
+    let pins = trainer_pins(rows, &pinned, (data, served.as_slice()));
+    let inputs = staged(mirror, &stage.join(FOLDER), pins, &pinned.program.hash)
+        .ok_or_else(|| invalid("the mirror does not hold the files this run pinned"))?;
     let unit = UnitSpec {
         entry: in_words(&stage.join(ENTRY)),
         pin: ContentHash::of(START.as_bytes()),
@@ -179,16 +200,46 @@ pub(super) fn unit(mirror: &Path, ask: &ScopeLaunch) -> Result<ScopeLaunch, Refu
     Ok(ask)
 }
 
-/// Every file of the run's `folder` by its path in the mirror, with the hash the run pinned it by (the outputs of each
-/// build step the cache served among them); `None` when the folder's other files are not, all together, the program
-/// the run pinned. The launch's own check reads each file against its hash.
-fn staged(
-    mirror: &Path,
-    folder: &Path,
+/// A run's evaluation as a unit of this scope: its folder is laid out as a run's (`oneiron train-stage --evaluation`),
+/// and holds the program's files and what the evaluation is shown, each by its pin, and nothing else. Its command is
+/// the one its run's start pinned for it.
+fn evaluation_unit(mirror: &Path, mut ask: ScopeLaunch) -> Result<ScopeLaunch, Refusal> {
+    let invalid = |why: &str| Refusal::new(INVALID_BINDING, why);
+    let named: EvaluationSpec = decode_exact(&ask.spec)
+        .ok_or_else(|| invalid("WorkloadPin.spec is not a canonical EvaluationSpec"))?;
+    if spec_of_evaluation(named.run, &named.pinned) != named.spec {
+        return Err(invalid("EvaluationSpec.spec is not made from its own pin"));
+    }
+    let stage = stage(named.spec);
+    let shown = named.pinned.shown.iter();
+    let pins = shown.map(|file| (file.name.clone(), file.hash)).collect();
+    let inputs = staged(
+        mirror,
+        &stage.join(FOLDER),
+        pins,
+        &named.pinned.program.hash,
+    )
+    .ok_or_else(|| invalid("the mirror does not hold the files this evaluation pinned"))?;
+    let unit = UnitSpec {
+        entry: in_words(&stage.join(ENTRY)),
+        pin: ContentHash::of(START.as_bytes()),
+        inputs,
+        tasks: TASKS,
+        grace_ms: GRACE_MS,
+    };
+    ask.scope_form = UNIT;
+    ask.spec = encode(&unit);
+    ask.args = named.pinned.argv;
+    Ok(ask)
+}
+
+/// What a trainer's folder holds beside the program, each by the hash the run pinned it by: the rows, the settings, the
+/// base's files, the files on the machine's disk and the outputs of each build step the cache served.
+fn trainer_pins(
     rows: BlobHash,
     pinned: &PinnedPlan,
     (data, served): (Option<&DiskData>, &[&FilePin]),
-) -> Option<Vec<(String, ContentHash)>> {
+) -> BTreeMap<String, BlobHash> {
     let plan = &pinned.plan;
     let mut pins = BTreeMap::from([
         (plan.layout.rows.clone(), rows),
@@ -201,6 +252,18 @@ fn staged(
     let on_disk = data.iter().flat_map(|data| &data.files);
     pins.extend(on_disk.map(|file| (file.name.clone(), file.hash)));
     pins.extend(served.iter().map(|file| (file.name.clone(), file.hash)));
+    pins
+}
+
+/// Every file of the run's `folder` by its path in the mirror, with the hash it was pinned by (`pins`, the program's own
+/// files aside); `None` when the folder's other files are not, all together, the program pinned by `program`. The
+/// launch's own check reads each file against its hash.
+fn staged(
+    mirror: &Path,
+    folder: &Path,
+    mut pins: BTreeMap<String, BlobHash>,
+    program: &str,
+) -> Option<Vec<(String, ContentHash)>> {
     let (mut text, mut files) = (None, Vec::new());
     for path in files_in(&mirror.join(folder))? {
         if pins.contains_key(&path) {
@@ -214,7 +277,7 @@ fn staged(
         }
     }
     let text = text?;
-    if content_hash(&text, &files) != pinned.program.hash {
+    if content_hash(&text, &files) != program {
         return None;
     }
     pins.insert(SKILL_FILE.into(), BlobHash::of(text.as_bytes()));
@@ -733,6 +796,10 @@ fn open_kept(state: &Path, pin: &FilePin) -> Option<KeptFile> {
 /// last whole checkpoint kept of its order for each name (one whose kept bytes no longer hold its
 /// hash or fail verification under the copy is not shown), and the scope notes what it showed. Any
 /// other attempt, nothing.
+///
+/// A judged run that goes on from a checkpoint an earlier run kept is shown that one under its name, until its own
+/// order kept one under it, as a copy of the kept one as every shown checkpoint is. One that is not kept here starts
+/// nothing. Every attempt of a training run is watched on its cards from here on ([`look_at_cards`]).
 pub(super) fn before_launch(
     state: &Path,
     scratch: &Path,
@@ -740,10 +807,20 @@ pub(super) fn before_launch(
     key: Id,
     ask: &ScopeLaunch,
 ) -> io::Result<()> {
-    let Some(names) = checkpoints_of(ask) else {
+    if ask.scope_form == TRAINER_SCOPE || ask.scope_form == JUDGED_SCOPE {
+        write_whole(&cards_at(state, key), &encode(&OnTheCards::default()))?;
+    }
+    let Some((names, from)) = checkpoints_of(ask) else {
         return Ok(());
     };
-    let last: Vec<FilePin> = read_form(&last_at(state, order)).unwrap_or_default();
+    let mut last: Vec<FilePin> = read_form(&last_at(state, order)).unwrap_or_default();
+    if let Some(from) = from.filter(|from| !last.iter().any(|pin| pin.name == from.name)) {
+        let Some(pin) = kept_by_hash(state, from) else {
+            let why = "the checkpoint the run goes on from is not kept on this machine";
+            return Err(io::Error::new(io::ErrorKind::NotFound, why));
+        };
+        last.push(pin);
+    }
     let mut shown = Vec::new();
     let mut seen = BTreeMap::new();
     for pin in last.into_iter().filter(|pin| names.contains(&pin.name)) {
@@ -776,14 +853,33 @@ pub(super) fn before_launch(
     write_whole(&keeping_at(state, key), &encode(&keeping))
 }
 
-/// The names of the checkpoints of a trainer's workload whose start names some.
-fn checkpoints_of(ask: &ScopeLaunch) -> Option<Vec<String>> {
-    if ask.scope_form != TRAINER_SCOPE {
+/// The checkpoint a judged run goes on from as a pin, when this scope keeps it: by its hash, a whole host-made one
+/// ([`open_kept`]), its length read where it is kept.
+fn kept_by_hash(state: &Path, from: GoOnFrom) -> Option<FilePin> {
+    let dir = open_kept_dir(state, false).ok()?;
+    let (_, stat) = open_regular_at(&dir, OsStr::new(&from.hash.to_hex()))?;
+    let pin = FilePin {
+        name: from.name,
+        bytes: u64::try_from(stat.st_size).ok()?,
+        hash: from.hash,
+    };
+    open_kept(state, &pin).map(|_| pin)
+}
+
+/// The names of the checkpoints of a trainer's workload whose start names some, and the checkpoint a judged one goes on
+/// from.
+fn checkpoints_of(ask: &ScopeLaunch) -> Option<(Vec<String>, Option<GoOnFrom>)> {
+    let (on_disk, from) = if ask.scope_form == TRAINER_SCOPE {
+        let named = BuiltSpec::read(&ask.spec)?.spec;
+        (named.on_disk?, None)
+    } else if ask.scope_form == JUDGED_SCOPE {
+        let named: JudgedSpec = decode_exact(&ask.spec)?;
+        (named.on_disk?, named.judging.from)
+    } else {
         return None;
-    }
-    let named = BuiltSpec::read(&ask.spec)?.spec;
-    let OnDisk { checkpoints, .. } = named.on_disk?;
-    (!checkpoints.is_empty()).then_some(checkpoints)
+    };
+    let OnDisk { checkpoints, .. } = on_disk;
+    (!checkpoints.is_empty()).then_some((checkpoints, from))
 }
 
 /// Keeps, while the attempt `key` runs, each whole checkpoint that stands in its folder under one
@@ -906,6 +1002,82 @@ pub(super) fn at_end(state: &Path, scratch_root: &Path, key: Id) -> Option<BlobH
     let kept = keep(state, scratch_root, key)?;
     let latest = kept.left.last().or(kept.shown.last());
     latest.map(|pin| pin.hash)
+}
+
+/// How often the scope looks at most at the cards one attempt is on: the cards' tool is a program of its own.
+const LOOK_EVERY_MS: u64 = 1_000;
+
+/// What the scope saw of the cards one attempt of a training run was on: how many looks found it on a card, whether a
+/// look found another process on a card it was on, and when it looked last (by the scope's clock).
+#[derive(Default, Serialize, Deserialize)]
+struct OnTheCards {
+    looks: u32,
+    shared: bool,
+    last: Option<u64>,
+}
+
+fn cards_at(state: &Path, key: Id) -> PathBuf {
+    state.join("train-cards").join(key.to_hex())
+}
+
+/// While the attempt `key` of a training run runs: looks, once in [`LOOK_EVERY_MS`] at most, whether it holds its card
+/// alone, and notes what the look saw. A look that cannot tell notes nothing. Any other attempt, nothing.
+pub(super) fn look_at_cards(state: &Path, key: Id, now_ms: u64, watch: &CardWatch) {
+    let at = cards_at(state, key);
+    let Some(mut cards) = read_form::<OnTheCards>(&at) else {
+        return;
+    };
+    if cards
+        .last
+        .is_some_and(|last| now_ms < last.saturating_add(LOOK_EVERY_MS))
+    {
+        return;
+    }
+    cards.last = Some(now_ms);
+    if let Some(alone) = watch.alone(key) {
+        cards.looks = cards.looks.saturating_add(1);
+        cards.shared |= !alone;
+    }
+    let _ = write_whole(&at, &encode(&cards));
+}
+
+/// The port `train.cards`, filled by this scope: whether the attempts a run's take names held their cards alone, as
+/// this scope's looks saw them. One look that saw another process on a card is `Some(false)`; every attempt looked at
+/// and found alone is `Some(true)`; anything less (an attempt never looked at, or not this scope's) is `None`.
+pub(super) struct CardsPort {
+    state: PathBuf,
+}
+
+impl CardsPort {
+    pub(super) fn at(state: PathBuf) -> CardsPort {
+        CardsPort { state }
+    }
+}
+
+impl LocalPort for CardsPort {
+    fn call(&self, operation: &Name, request: &[u8]) -> Result<Vec<u8>, Refusal> {
+        if *operation != CARDS_ALONE {
+            let why = format!("{CARDS} has no operation {operation} here");
+            return Err(Refusal::new(NOT_AVAILABLE_HERE, why));
+        }
+        let ask: CardsAsk = decode_exact(request)
+            .ok_or_else(|| Refusal::new(INPUT_UNREADABLE, "the request is no list of attempts"))?;
+        let looked: Vec<Option<OnTheCards>> = ask
+            .attempts
+            .iter()
+            .map(|key| read_form(&cards_at(&self.state, *key)))
+            .collect();
+        let shared = looked.iter().flatten().any(|cards| cards.shared);
+        let seen = |cards: &Option<OnTheCards>| cards.as_ref().is_some_and(|cards| cards.looks > 0);
+        let alone = if shared {
+            Some(false)
+        } else if !looked.is_empty() && looked.iter().all(seen) {
+            Some(true)
+        } else {
+            None
+        };
+        Ok(encode(&CardsSeen { alone }))
+    }
 }
 
 #[cfg(test)]

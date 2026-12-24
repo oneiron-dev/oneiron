@@ -22,6 +22,7 @@ pub mod recipe_folder;
 pub mod scoring;
 mod set_layout;
 pub mod timeline;
+pub mod verdict;
 
 #[cfg(test)]
 mod tests;
@@ -52,6 +53,13 @@ pub mod kinds {
     pub const BINDING: Name = Name::new("train.binding");
     /// What a run's start pinned on the machine's own disk beside its plan ([`crate::forms::OnDisk`]).
     pub const ON_DISK: Name = Name::new("train.on_disk");
+    /// How a run is judged, as its start named it beside its plan: its seed, its records, its evaluation and the
+    /// checkpoint it goes on from. A row beside the run's, pinned with it.
+    pub const JUDGING: Name = Name::new("train.judging");
+    /// The records of a run that ran here: what its program counted, and what the host measured of it itself.
+    pub const RECORDS: Name = Name::new("train.records");
+    /// The run's evaluation in a unit of its own: its pin, its order and the record it handed back.
+    pub const EVALUATION: Name = Name::new("train.evaluation");
     /// The build steps a run's start pinned beside its plan, and what became of each that ran
     /// ([`crate::forms::BuildSeen`]).
     pub const BUILD: Name = Name::new("train.build");
@@ -100,6 +108,13 @@ pub mod verbs {
     pub const BASE_KEEP_FILE: Name = Name::new("train.base.keep_file");
     /// Keeps a base's manifest once every file it names is kept: the base a start may name.
     pub const BASE_KEEP: Name = Name::new("train.base.keep");
+    /// The run's evaluation: its recipe's own evaluation program in a unit of its own, shown the run's result and the
+    /// held-out part alone.
+    pub const EVALUATE: Name = Name::new("train.evaluate");
+    /// What a run is judged by: how its start named it, its records and its evaluation.
+    pub const RECORDS: Name = Name::new("train.records");
+    /// The verdict over the runs of two versions, one run a seed, as a goal names it.
+    pub const JUDGE: Name = Name::new("train.judge");
 }
 
 /// Its Setting keys.
@@ -121,6 +136,8 @@ pub mod keys {
     /// RISKY. The confirmation for training data sent to a cloud ("I own the data this vault sends for training,
     /// or hold the rights to it."). Nothing in this pack reads it: the cloud's own run admission does.
     pub const DATA_RIGHTS_CONFIRMED: Name = Name::new("train.data_rights_confirmed");
+    /// The most names one record may hold. Not set: as many as a record can hold.
+    pub const RECORD_NAMES_MAX: Name = Name::new("train.record.names_max");
 }
 
 /// The effects its writes reach.
@@ -147,6 +164,10 @@ pub mod ports {
     /// Filled by the host (`hosts/home/src/training_serve.rs`): two versions by their bytes, one region for both.
     pub const EVALUATOR: Name = Name::new("train.evaluator");
     pub const EVALUATOR_RUN: Name = Name::new("train.evaluator.run");
+    /// The machine's word on the cards a run's attempts were on: whether each attempt held its card alone. Filled by
+    /// the host that runs the attempts (the local scope).
+    pub const CARDS: Name = Name::new("train.cards");
+    pub const CARDS_ALONE: Name = Name::new("train.cards.alone");
 }
 
 /// The names of `gpu-jobs` this pack calls, byte for byte from its published names (fourth issue).
@@ -270,6 +291,11 @@ pub mod words {
     /// A file of the run's training part on the machine's disk has another length or hash than the plan pinned: the
     /// machine starts nothing, and says which file (`oneiron train-stage`, the scope's refusal).
     pub const DATA_CHANGED: Name = Name::new("train.data_changed");
+    /// A start names a checkpoint to go on from that no run the caller sees kept: nothing is pinned and no card is
+    /// taken.
+    pub const CHECKPOINT_NOT_KEPT: Name = Name::new("train.checkpoint_not_kept");
+    /// A record a program handed back is missing, too large, or not names, finite numbers and unit words.
+    pub const RECORD_UNFIT: Name = Name::new("train.record_unfit");
     /// Why a run is given up whose build step ended with an exit other than 0: the unit ended there, before the
     /// program, and `train.read` names the step and the output its log is read from.
     pub const BUILD_FAILED: Name = Name::new("train.build_failed");
@@ -300,6 +326,8 @@ pub mod words {
         NOT_EVALUATED,
         NOT_SERVED,
         SEAT_UNFIT,
+        CHECKPOINT_NOT_KEPT,
+        RECORD_UNFIT,
         BUILD_NOT_SERVED,
     ];
     pub const RECEIPT_WORDS: &[Name] =

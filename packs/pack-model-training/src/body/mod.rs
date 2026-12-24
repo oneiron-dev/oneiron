@@ -6,6 +6,7 @@ mod base;
 mod build;
 mod gpu_order;
 mod inputs;
+mod judging;
 mod receipt;
 mod recipe;
 mod returned;
@@ -19,10 +20,11 @@ use crate::declaration::declaration;
 use crate::formats;
 use crate::forms::{
     Base, BuildSeen, BuildStep, CheckpointPin, ComputeAsk, ComputeKey, ComputeState, Content,
-    Destination, FileKind, OnDisk, PartPin, PinDispatchArgs, PinnedPlan, Pinning, PrepareArgs,
-    PrepareChoices, PrepareChosen, Prepared, RunDetails, RunOutcome, RunRead, RunRef, RunRow,
-    RunSeen, RunState, Runs, RunsOn, SET_BYTES, SET_MEDIA_TYPE, SET_OCCURRENCES, Score, Selected,
-    SetSide, SkillStart, StartArgs, StartInput, StartOutsideArgs, TRAINER_SCOPE, TrainerSpec, gpu,
+    Destination, FileKind, JudgedPin, Judging, OnDisk, PartPin, PinDispatchArgs, PinInput,
+    PinnedPlan, Pinning, PrepareArgs, PrepareChoices, PrepareChosen, Prepared, RunDetails,
+    RunOutcome, RunRead, RunRef, RunRow, RunSeen, RunState, Runs, RunsOn, SET_BYTES,
+    SET_MEDIA_TYPE, SET_OCCURRENCES, Score, Selected, SetSide, SkillStart, StartArgs, StartInput,
+    StartOutsideArgs, TRAINER_SCOPE, TrainerSpec, gpu,
 };
 use crate::pure::{self, Side};
 use crate::set_layout::{self, Laid, Layout, Places, Split};
@@ -50,6 +52,13 @@ pub struct TrainBody {
     declaration: Declaration,
     pin: Pin,
 }
+
+/// What a first start here pins, how its run is judged, and the workload it asks `gpu-jobs` to pin.
+type Chosen = (Pinning, Option<Judging>, gpu::WorkloadPin);
+
+/// What a start by a skill's version names beside its plan: what it names on the machine's own disk, its build steps,
+/// and how its run is judged.
+type Beside = (Option<OnDisk>, Vec<BuildStep>, Option<Judging>);
 
 impl Default for TrainBody {
     fn default() -> Self {
@@ -658,7 +667,7 @@ impl TrainBody {
         cx: &ActContext,
         view: &dyn View,
         core: &dyn CoreCalls,
-        args: Pinning,
+        args: PinInput,
     ) -> Result<Answer, Refusal> {
         if !core.called_by_a_body() {
             return refuse(
@@ -671,6 +680,7 @@ impl TrainBody {
             core,
             &[verbs::START, verbs::START_OUTSIDE],
         )?;
+        let (args, judging) = args.split();
         let (row, body) = match auth {
             ContinuationAuth::Synchronous => Self::run_at(cx, view, args.pin.run)?,
             ContinuationAuth::ResumedHeld => RunAccess::new(cx, core).row(view, args.pin.run)?,
@@ -691,9 +701,22 @@ impl TrainBody {
             steps,
             ran: Vec::new(),
         });
-        let mut answer = self.outcome(run, &row, Self::pinned(cx, body, args))?;
+        // So does how the run is judged, which only a start by a skill's version names.
+        let judged = judging.clone().filter(|_| planned);
+        let mut answer = self.outcome(run, &row, Self::pinned(cx, body, args, judging.as_ref()))?;
         if let Some(build) = build {
             answer.batch = answer.batch.put(build::row(run, row.place, &build));
+        }
+        if let Some(judging) = judged {
+            let beside = Draft::in_form(
+                beside_run(run, judging::JUDGING),
+                kinds::JUDGING,
+                row.place,
+                &judging,
+            );
+            answer.batch = answer
+                .batch
+                .put(beside.expect("how a run is judged encodes"));
         }
         if let Some(on_disk) = on_disk {
             let beside = Draft::in_form(
@@ -711,11 +734,16 @@ impl TrainBody {
 
     /// The row as a pin leaves it: what the start chose, the spec made of it, and the state its dispatch is settled
     /// from.
-    fn pinned(cx: &ActContext, body: RunRow, Pinning { pin: args, build }: Pinning) -> RunRow {
+    fn pinned(
+        cx: &ActContext,
+        body: RunRow,
+        Pinning { pin: args, build }: Pinning,
+        judging: Option<&Judging>,
+    ) -> RunRow {
         let spec = match &args.plan {
             Some(plan) => {
                 let on_disk = args.on_disk.as_ref();
-                pure::spec_of_built(&body.training.hash, plan, on_disk, &build)
+                pure::spec_of_judged(&body.training.hash, plan, on_disk, &build, judging)
             }
             None => Self::spec_of(&body, &args.base, &args.recipe, args.probes.as_ref()),
         };
@@ -760,20 +788,28 @@ impl TrainBody {
 
     /// The first start of a prepared run: its parts stand, its base is pinned, and its binding is committed by the
     /// pack's own nested act before anything is dispatched. `Ok(Err(answer))`: the pin waits on a held act.
+    /// A start that names how its run is judged commits that with its binding, in the same act.
     fn pin_first(
         cx: &ActContext,
         core: &dyn CoreCalls,
         body: &mut RunRow,
         args: Pinning,
+        judging: Option<Judging>,
     ) -> Result<Result<(), Answer>, Refusal> {
         let pin = RunOutcome {
             run: args.pin.run,
             state: ticket::state_pinned(&args.pin, body.started_by),
         };
-        if let Some(wait) = Continuation::new(cx, verbs::PIN_DISPATCH, &args).commit(core, &pin)? {
+        let input = match &judging {
+            None => PinInput::Plain(args.clone()),
+            Some(judging) => {
+                PinInput::Judged(Box::new(JudgedPin::of(args.clone(), judging.clone())))
+            }
+        };
+        if let Some(wait) = Continuation::new(cx, verbs::PIN_DISPATCH, &input).commit(core, &pin)? {
             return Ok(Err(wait));
         }
-        *body = Self::pinned(cx, body.clone(), args);
+        *body = Self::pinned(cx, body.clone(), args, judging.as_ref());
         Ok(Ok(()))
     }
 
@@ -923,7 +959,7 @@ impl TrainBody {
         body: &mut RunRow,
         args: StartInput<StartArgs>,
     ) -> Result<Option<Answer>, Refusal> {
-        let (mut pin, workload) = match self.start_here(cx, view, core, body, args)? {
+        let (mut pin, judging, workload) = match self.start_here(cx, view, core, body, args)? {
             Ok(chosen) => chosen,
             Err(wait) => return Ok(Some(wait)),
         };
@@ -936,7 +972,7 @@ impl TrainBody {
             other => return refuse(words::ORDER_REFUSED, format!("{verb}: {other:?}")),
         };
         pin.pin.workload = Some(workload.workload);
-        if let Err(wait) = Self::pin_first(cx, core, body, pin)? {
+        if let Err(wait) = Self::pin_first(cx, core, body, pin, judging)? {
             return Ok(Some(wait));
         }
         // The lead names this workload in the ticket now: there is no order to look for yet.
@@ -955,21 +991,27 @@ impl TrainBody {
         core: &dyn CoreCalls,
         body: &RunRow,
         args: StartInput<StartArgs>,
-    ) -> Result<Result<(Pinning, gpu::WorkloadPin), Answer>, Refusal> {
+    ) -> Result<Result<Chosen, Answer>, Refusal> {
         let args = match args {
             StartInput::Named(args) => args,
             StartInput::Skill(start) => {
-                let beside = (None, Vec::new());
+                let beside = (None, Vec::new(), None);
                 return self.start_by_skill(cx, view, core, body, *start, beside);
             }
             StartInput::OnDisk(start) => {
                 let (start, on_disk) = start.split();
-                let beside = (Some(on_disk), Vec::new());
+                let beside = (Some(on_disk), Vec::new(), None);
                 return self.start_by_skill(cx, view, core, body, start, beside);
             }
             StartInput::Build(start) => {
                 let (start, on_disk, steps) = start.split();
-                return self.start_by_skill(cx, view, core, body, start, (on_disk, steps));
+                let beside = (on_disk, steps, None);
+                return self.start_by_skill(cx, view, core, body, start, beside);
+            }
+            StartInput::Judged(start) => {
+                let (start, on_disk, steps, judging) = start.split();
+                let beside = (on_disk, steps, Some(judging));
+                return self.start_by_skill(cx, view, core, body, start, beside);
             }
         };
         self.startable(view, core, body, &args.base, &args.recipe)?;
@@ -995,21 +1037,26 @@ impl TrainBody {
             plan: None,
             on_disk: None,
         };
-        Ok(Ok((Pinning::from(pin), workload)))
+        Ok(Ok((Pinning::from(pin), None, workload)))
     }
 
-    /// A start by a skill's version, here or at a ticket: its plan, with what it names on the machine's own disk and
-    /// the build steps beside it, checked and pinned, each step with its key and how the build cache makes it, and the
-    /// workload that runs it.
+    /// A start by a skill's version, here or at a ticket: its plan, with what it names on the machine's own disk, the
+    /// build steps beside it and how its run is judged, checked and pinned, each step with its key and how the build
+    /// cache makes it, and the workload that runs it. A judged start's seed takes the place of each `{seed}` of its
+    /// command first, and a checkpoint it goes on from has to be one a run kept: else nothing is pinned, no step is
+    /// looked up and no card is taken.
     fn start_by_skill(
         &self,
         cx: &ActContext,
         view: &dyn View,
         core: &dyn CoreCalls,
         body: &RunRow,
-        start: SkillStart,
-        (on_disk, steps): (Option<OnDisk>, Vec<BuildStep>),
-    ) -> Result<Result<(Pinning, gpu::WorkloadPin), Answer>, Refusal> {
+        mut start: SkillStart,
+        (on_disk, steps, judging): Beside,
+    ) -> Result<Result<Chosen, Answer>, Refusal> {
+        if let Some(judging) = &judging {
+            judging::seeded(&mut start.plan.argv, judging.seed)?;
+        }
         match start.plan.destination {
             Destination::Here => {}
             Destination::Ticket { .. } => Self::leads_tickets(cx)?,
@@ -1021,19 +1068,24 @@ impl TrainBody {
             }
         }
         let run = start.run;
-        let (pinned, on_disk) = match self.plan_to_pin(view, core, body, start, on_disk, &steps)? {
+        let beside = (steps.as_slice(), judging.as_ref());
+        let (pinned, on_disk) = match self.plan_to_pin(view, core, body, start, on_disk, beside)? {
             Ok(pinned) => pinned,
             Err(wait) => return Ok(Err(wait)),
         };
+        if let Some(from) = judging.as_ref().and_then(|judging| judging.from.as_ref()) {
+            Self::kept_by_a_run(cx, view, core, &from.hash)?;
+        }
         // Each step is keyed and looked up before anything is pinned or placed: what the cache serves is pinned now.
         let build = match build::keyed(core, cx.place, steps)? {
             Ok(build) => build,
             Err(wait) => return Ok(Err(wait)),
         };
-        let spec = pure::spec_of_built(&body.training.hash, &pinned, on_disk.as_ref(), &build);
-        let workload = recipe::workload(body, spec, &pinned, on_disk.as_ref(), &build);
+        let (training, judged) = (&body.training.hash, judging.as_ref());
+        let spec = pure::spec_of_judged(training, &pinned, on_disk.as_ref(), &build, judged);
+        let workload = recipe::workload(body, spec, &pinned, on_disk.as_ref(), (&build, judged));
         let pin = recipe::pin(run, RunsOn::Here, pinned, on_disk);
-        Ok(Ok((Pinning { pin, build }, workload)))
+        Ok(Ok((Pinning { pin, build }, judging, workload)))
     }
 
     /// `train.start.outside`: the training part, the base pin and the recipe go to a service on the owner's key,
@@ -1142,7 +1194,7 @@ impl TrainBody {
             Ok(pin) => pin,
             Err(wait) => return Ok(Some(wait)),
         };
-        Ok(Self::pin_first(cx, core, body, Pinning::from(pin))?.err())
+        Ok(Self::pin_first(cx, core, body, Pinning::from(pin), None)?.err())
     }
 
     /// What a service is sent of a run: its binding, as the pin left it. From scratch the row names no base, and the
@@ -1174,10 +1226,10 @@ impl TrainBody {
     ) -> Result<Result<PinDispatchArgs, Answer>, Refusal> {
         let args = match args {
             StartInput::Named(args) => args,
-            StartInput::OnDisk(_) => {
+            StartInput::OnDisk(_) | StartInput::Judged(_) => {
                 return refuse(
                     words::INPUT_UNREADABLE,
-                    "files on the machine's disk are shown by the machine's own scope: such a run is started by train.start",
+                    "files on the machine's disk, records and seeds are kept by the machine's own scope: such a run is started by train.start",
                 );
             }
             StartInput::Build(_) => {
@@ -1194,7 +1246,7 @@ impl TrainBody {
                         "a run on the owner's own machines is started by train.start",
                     );
                 };
-                let pinned = self.plan_to_pin(view, core, body, *start, None, &[])?;
+                let pinned = self.plan_to_pin(view, core, body, *start, None, (&[], None))?;
                 let runs_on = RunsOn::Outside { filler };
                 return Ok(pinned.map(|(pinned, _)| recipe::pin(run, runs_on, pinned, None)));
             }
@@ -1713,6 +1765,12 @@ impl CompiledBody for TrainBody {
             self.pin_seat(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::HEARD {
             seat::heard(view, core, input)
+        } else if name == &verbs::EVALUATE {
+            self.evaluate(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::RECORDS {
+            self.records(cx, view, core, run_ref(self)?)
+        } else if name == &verbs::JUDGE {
+            self.judge(cx, view, core, self.args(name, cx, input)?)
         } else {
             refuse(words::NO_SUCH_ENTRY, format!("no entry {name}"))
         }

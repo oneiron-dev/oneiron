@@ -872,3 +872,56 @@ mod build_forms {
         assert_eq!(request_of(&resources, &served), resources);
     }
 }
+
+/// The verdict's law (`verdict.rs`): a number judged with the two versions' sides swapped is found the other way round,
+/// by every statistic and margin, and a number nobody can judge is unknown, never better, whatever its values.
+mod verdict_law {
+    use crate::forms::{Better, Found, GoalNumber, Margin, RecordOf, Statistic, Verdict};
+    use crate::verdict::{judge_number, verdict};
+    use proptest::prelude::*;
+
+    fn statistic() -> impl Strategy<Value = Statistic> {
+        let bar = (1u32..500).prop_map(|significance_thousandths| Statistic::MeanUnderBar {
+            significance_thousandths,
+        });
+        prop_oneof![Just(Statistic::Mean), Just(Statistic::Worst), bar]
+    }
+
+    fn margin() -> impl Strategy<Value = Margin> {
+        prop_oneof![
+            Just(Margin::Noise),
+            (0u32..2_000).prop_map(Margin::Thousandths)
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn a_verdict_turns_with_its_sides_and_what_cannot_be_judged_is_never_better(
+            pairs in prop::collection::vec((-1e6f64..1e6, -1e6f64..1e6), 1..8),
+            statistic in statistic(),
+            lower in any::<bool>(),
+            margin in margin(),
+        ) {
+            let better = if lower { Better::Lower } else { Better::Higher };
+            let name = "held_out_loss".to_string();
+            let (of, timed) = (RecordOf::Evaluation, false);
+            let number = GoalNumber { of, name, better, timed, margin };
+            let (incumbent, challenger): (Vec<f64>, Vec<f64>) = pairs.into_iter().unzip();
+            let (was, is) = (incumbent.clone(), challenger.clone());
+            let ahead = judge_number(&number, statistic, was.clone(), is.clone(), None);
+            let behind = judge_number(&number, statistic, is, was, None);
+            let turned = match ahead.found.clone() {
+                Found::Better => Found::Worse,
+                Found::Worse => Found::Better,
+                found => found,
+            };
+            prop_assert_eq!(turned, behind.found);
+            let why = Some("a second process was on the card".to_string());
+            let unknown = judge_number(&number, statistic, incumbent, challenger, why);
+            let cannot_tell = matches!(unknown.found, Found::Unknown { .. });
+            prop_assert!(cannot_tell, "{:?}", unknown.found);
+            prop_assert_eq!(verdict(&unknown, &[]), Verdict::Unknown);
+            prop_assert_eq!(verdict(&ahead, &[unknown]), Verdict::Unknown);
+        }
+    }
+}
