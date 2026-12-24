@@ -220,3 +220,73 @@ fn a_folder_that_stands_without_its_skill_md_is_not_taken_as_a_recipe() {
     let taken = recipe_folder::files_of(on_disk, machine.folder(), RECIPE);
     assert_eq!(taken, Err(unread));
 }
+
+/// Objective 58 row 6. The recipe that trains by a Rust step on a card stands beside row 3's and
+/// may leave the tree as row 3's may (its need (k)): absent or empty it is answered as not there,
+/// and the pack builds without it, because nothing the pack is built from names it. Its program is
+/// a crate of its own inside its folder, with its own `[workspace]`, that the tree's build never
+/// builds; its proofs are that crate's tests and its `proof/` scripts, and where a box shows the
+/// folder empty one line says that they did not run.
+#[test]
+fn the_rust_step_recipe_absent_or_empty_is_not_there_and_the_pack_builds_without_it() {
+    const RUST_STEP: &str = "train-language-model-by-a-rust-step";
+    let machine = Machine::new();
+    let looked_at = machine.folder().join("skills").join(RUST_STEP);
+    let not_there = NotTaken::NotThere {
+        recipe: RUST_STEP.into(),
+        looked_at: looked_at.clone(),
+    };
+    let absent = recipe_folder::files_of(on_disk, machine.folder(), RUST_STEP);
+    assert_eq!(absent, Err(not_there.clone()), "no folder of that name");
+    std::fs::create_dir_all(&looked_at).expect("the empty folder");
+    let empty = recipe_folder::files_of(on_disk, machine.folder(), RUST_STEP);
+    assert_eq!(empty, Err(not_there), "a folder with no file in it");
+
+    // The pack builds without the folder: this test is the pack, built, and what it was built
+    // from names neither the recipe nor a crate of a card. Its manifest names no such crate and
+    // has no build program; no source of it holds the recipe's name.
+    let pack = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(pack.join("Cargo.toml")).expect("the pack's manifest");
+    for name in [RUST_STEP, "rust-step", "leaf-cuda", "cuda-kernels"] {
+        assert!(!manifest.contains(name), "the pack's manifest names {name}");
+    }
+    assert!(
+        !pack.join("build.rs").exists(),
+        "the pack has a build program"
+    );
+    let sources = on_disk(&pack.join("src")).expect("the pack's sources");
+    assert!(!sources.is_empty());
+    for (path, bytes) in sources {
+        let names_it = String::from_utf8_lossy(&bytes).contains(RUST_STEP);
+        assert!(!names_it, "src/{path} names the recipe {RUST_STEP}");
+    }
+
+    // At the pack's own place the folder is whole or is said to be absent. It is looked at file
+    // by file, not read whole: a build of the recipe's program may have left its output in it.
+    let folder = pack.join("skills").join(RUST_STEP);
+    let stands = std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_some());
+    if !stands {
+        println!("{RUST_STEP}: the recipe's folder is absent here; its own proofs did not run");
+        return;
+    }
+    let whole = [
+        "SKILL.md",
+        "rust/Cargo.toml",
+        "rust/Cargo.lock",
+        "rust/tests/step_on_the_cpu.rs",
+        "proof/on_a_card.sh",
+        "proof/reference_run.sh",
+    ];
+    for inside in whole {
+        assert!(
+            folder.join(inside).is_file(),
+            "the folder stands without its {inside}"
+        );
+    }
+    let own =
+        std::fs::read_to_string(folder.join("rust/Cargo.toml")).expect("the program's manifest");
+    assert!(
+        own.lines().any(|line| line.trim() == "[workspace]"),
+        "the recipe's program is not a workspace of its own"
+    );
+}

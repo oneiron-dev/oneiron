@@ -56,6 +56,9 @@ pub struct Module {
 /// A cubin is an ELF file.
 const CUBIN_START: &[u8] = b"\x7fELF";
 
+/// The room the driver is given for its error log of one module load.
+const ERROR_LOG_BYTES: usize = 16 * 1024;
+
 impl Module {
     /// Takes the bytes of a built module with the arch they were built for.
     ///
@@ -147,9 +150,30 @@ impl Module {
         entries
     }
 
-    /// The bytes the driver's module load reads.
-    pub(crate) fn image(&self) -> &[u8] {
-        &self.image
+    /// Hands `load` what the driver's module load takes: the image (a cubin as it came; PTX text ending in the one
+    /// zero byte the driver reads up to) and zeroed room for the driver's error log. `load` is the driver's load
+    /// on a card (`Card::load`), or a stand-in for it in a test.
+    ///
+    /// A load the driver refuses ([`Refusal::Driver`]) is answered as [`Refusal::Load`], which carries what the
+    /// driver printed into the room: its own error log, up to the zero byte that ends it.
+    pub fn load_with_log<T>(
+        &self,
+        load: impl FnOnce(&[u8], &mut [u8]) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let mut room = vec![0u8; ERROR_LOG_BYTES];
+        match load(&self.image, &mut room) {
+            Err(Refusal::Driver { call, code, name }) => {
+                let printed = room.split(|byte| *byte == 0).next().unwrap_or(&[]);
+                let log = String::from_utf8_lossy(printed).trim_end().to_owned();
+                Err(Refusal::Load {
+                    call,
+                    code,
+                    name,
+                    log,
+                })
+            }
+            other => other,
+        }
     }
 }
 

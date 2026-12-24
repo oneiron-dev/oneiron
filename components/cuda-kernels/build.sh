@@ -13,8 +13,9 @@
 #   cargo-oxide-boxed build --arch sm_89
 # in the crate's folder. The three path dependencies of Cargo.toml go through that link, so the manifest names no
 # absolute path. cargo-oxide-boxed (the house's cargo box for this toolchain) chooses the target folder and writes the
-# PTX to <target>/ptx/ (with CARGO_TARGET_DIR set, <target> is $CARGO_TARGET_DIR/cuda-oxide); the tree keeps what it
-# builds as built/fused_cross_entropy.rust.sm_89.ptx.
+# PTX to <target>/ptx/ (with CARGO_TARGET_DIR set, <target> is $CARGO_TARGET_DIR/cuda-oxide), one for each program of
+# the crate (src/main.rs is fused_cross_entropy, each src/bin/<kernel>.rs is one more); the tree keeps each as
+# built/<kernel>.rust.sm_89.ptx.
 #
 # Exit: cargo-oxide-boxed's own. 2, before any cargo call, when the setting names no folder of that toolchain: one
 # line on stderr names the setting, the folder it looked in and what is missing there.

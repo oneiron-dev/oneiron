@@ -1,0 +1,460 @@
+//! Train row 3's small language model by a Rust step on a card.
+//!
+//!     rust-step PINS DATA SETTINGS CHECKPOINTS OUT [options]
+//!
+//! PINS, DATA, SETTINGS, CHECKPOINTS and OUT are row 3's (`train-language-model/scripts/train.py`): the list of pins
+//! of the training part and its folder, a settings file, the folder of this run's checkpoints, the folder of the
+//! result (`model.safetensors`, `vocabulary.json`, `config.json` in row 3's form, and `report.json`). Options:
+//!
+//!     --kernels DIR    the kept built kernels (default: components/cuda-kernels/built, from the worktree root)
+//!     --card INDEX     the card (default 0)
+//!     --reference      run the step on its CPU reference, with no card: for proofs only, never a time to compare
+//!     --steps N        that many steps instead of the settings' (a proof's few steps)
+//!     --start DIR      start from DIR/model.safetensors (row 3's form) instead of from nothing
+//!     --batches FILE   the window starts of every step's batch (u32, low byte first), instead of this recipe's order
+//!     --loss-after     after the last step, the loss of the next batch with nothing updated
+//!
+//! Two more forms, both on a card, for the card proof:
+//!
+//!     rust-step parity DIR <kernel>:<forward|backward>=<tolerance>...   each kept kernel against its CPU reference
+//!     rust-step refused-load                                           a planted broken module, and the driver's log
+//!
+//! Exit 0: done (parity: every parity held). 1: a fault, in one line (parity: a parity failed). 2: a card proof
+//! could not run to its end.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+
+use leaf_cuda::{Arch, Card, Module, Refusal};
+use rust_step::kernels::{Direction, Kernel};
+use rust_step::on_card::{self, BLOCK, Modules, OnCard};
+use rust_step::on_cpu::Memory;
+use rust_step::plan::{Moments, Plan, Sizes};
+use rust_step::run::{self, Fault, Stepper};
+use rust_step::settings::Settings;
+use rust_step::{data, planted, reference, result};
+use serde_json::{Value, json};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (outcome, cannot) = match args.first().map(String::as_str) {
+        Some("parity") => (parity(&args[1..]), 2),
+        Some("refused-load") => (refused_load(), 2),
+        _ => (train(&args).map(|()| true), 1),
+    };
+    match outcome {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(why) => {
+            eprintln!("rust-step: {why}");
+            ExitCode::from(cannot)
+        }
+    }
+}
+
+/// What a training run was asked.
+struct Asked {
+    pins: PathBuf,
+    data: PathBuf,
+    settings: PathBuf,
+    checkpoints: PathBuf,
+    out: PathBuf,
+    kernels: PathBuf,
+    card: u32,
+    reference: bool,
+    steps: Option<usize>,
+    start: Option<PathBuf>,
+    batches: Option<PathBuf>,
+    loss_after: bool,
+}
+
+impl Asked {
+    fn read(args: &[String]) -> Result<Asked, Fault> {
+        let usage = "usage: rust-step PINS DATA SETTINGS CHECKPOINTS OUT [--kernels DIR] [--card INDEX] \
+                     [--reference] [--steps N] [--start DIR] [--batches FILE] [--loss-after]";
+        let mut places = Vec::new();
+        let mut asked = Asked {
+            pins: PathBuf::new(),
+            data: PathBuf::new(),
+            settings: PathBuf::new(),
+            checkpoints: PathBuf::new(),
+            out: PathBuf::new(),
+            kernels: PathBuf::from("components/cuda-kernels/built"),
+            card: 0,
+            reference: false,
+            steps: None,
+            start: None,
+            batches: None,
+            loss_after: false,
+        };
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let mut value = || args.next().ok_or(usage);
+            match arg.as_str() {
+                "--kernels" => asked.kernels = PathBuf::from(value()?),
+                "--card" => asked.card = value()?.parse()?,
+                "--reference" => asked.reference = true,
+                "--steps" => asked.steps = Some(value()?.parse()?),
+                "--start" => asked.start = Some(PathBuf::from(value()?)),
+                "--batches" => asked.batches = Some(PathBuf::from(value()?)),
+                "--loss-after" => asked.loss_after = true,
+                option if option.starts_with("--") => return Err(usage.into()),
+                place => places.push(PathBuf::from(place)),
+            }
+        }
+        let [pins, data, settings, checkpoints, out] =
+            <[PathBuf; 5]>::try_from(places).map_err(|_| usage)?;
+        Ok(Asked {
+            pins,
+            data,
+            settings,
+            checkpoints,
+            out,
+            ..asked
+        })
+    }
+}
+
+/// What a run of steps leaves.
+struct Ran {
+    seconds: f64,
+    loss: f64,
+    after: Option<f64>,
+    parameters: Vec<f32>,
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, Fault> {
+    Ok(std::fs::read(path).map_err(|why| format!("{}: {why}", path.display()))?)
+}
+
+fn train(args: &[String]) -> Result<(), Fault> {
+    let asked = Asked::read(args)?;
+    let (settings_bytes, pins_bytes) = (read(&asked.settings)?, read(&asked.pins)?);
+    let mut settings = Settings::read(&String::from_utf8_lossy(&settings_bytes))
+        .map_err(|why| format!("{}: {why}", asked.settings.display()))?;
+    if let Some(steps) = asked.steps.filter(|steps| *steps > 0) {
+        settings.steps = steps;
+        settings.used["steps"] = json!(steps);
+    }
+    let run = data::sha256_hex(&[settings_bytes, pins_bytes].concat());
+    if !result::checkpoints_in(&asked.checkpoints)?.is_empty() {
+        return Err(format!(
+            "{}: holds checkpoints, and going on with a stopped run is not built in this recipe: give the run a \
+             folder of its own",
+            asked.checkpoints.display()
+        )
+        .into());
+    }
+
+    // Before the timed span: the data, the batches of every step, the list of the step, the starting weights.
+    let files = data::read_files(&asked.pins, &asked.data)?;
+    let (parts, vocabulary) = data::tokens_of(settings.tokenizer, &files)?;
+    let (tokens, starts) = data::windows(&parts, settings.context);
+    let batches = settings.steps + usize::from(asked.loss_after);
+    let chosen = match &asked.batches {
+        Some(path) => {
+            data::given_batches(&read(path)?, settings.batch, settings.context, tokens.len())
+                .map_err(|why| format!("{}: {why}", path.display()))?
+        }
+        None => data::batches(&starts, settings.batch, settings.seed, 0, batches)?,
+    };
+    if chosen.len() < batches * settings.batch {
+        return Err(
+            format!("the batches handed in are fewer than the {batches} this run reads").into(),
+        );
+    }
+    let sizes = settings.sizes(vocabulary);
+    let plan = Plan::of(&sizes, settings.moments(), tokens.len(), chosen.len());
+    let parameters = match &asked.start {
+        Some(folder) => {
+            let path = folder.join("model.safetensors");
+            result::read_weights(&plan.layout, &read(&path)?)
+                .map_err(|why| format!("{}: {why}", path.display()))?
+        }
+        None => plan.layout.starting(settings.seed),
+    };
+    println!(
+        "launches a step {} ({} kernels, none a whole layer, in blocks of {BLOCK} threads with no shared memory)",
+        plan.launches.len(),
+        plan.kernels().len()
+    );
+
+    let mut loads = Vec::new();
+    let (device, ran) = if asked.reference {
+        let mut memory = Memory::of(&plan);
+        let ran = steps(
+            &mut memory,
+            &plan,
+            &settings,
+            &asked,
+            &run,
+            &parameters,
+            &tokens,
+            &chosen,
+        )?;
+        (String::from("the cpu reference"), ran)
+    } else {
+        let card = Card::open(asked.card)?;
+        let modules = Modules::load(&card, &asked.kernels)?;
+        loads = said_loads(&modules);
+        let mut on = OnCard::new(&card, &modules, &plan)?;
+        let ran = steps(
+            &mut on,
+            &plan,
+            &settings,
+            &asked,
+            &run,
+            &parameters,
+            &tokens,
+            &chosen,
+        )?;
+        (format!("a card {}", card.arch()), ran)
+    };
+
+    // The result, in row 3's form.
+    let counts = data::counts(&parts, vocabulary);
+    let vocabulary_file = result::vocabulary(settings.tokenizer, &counts);
+    let config = result::config(&settings, vocabulary);
+    let written = [
+        (
+            "model.safetensors",
+            result::weights(&plan.layout, &ran.parameters),
+        ),
+        (
+            "vocabulary.json",
+            result::json_text(&vocabulary_file).into_bytes(),
+        ),
+        ("config.json", result::json_text(&config).into_bytes()),
+    ];
+    let mut pins = Vec::new();
+    for (name, bytes) in &written {
+        result::write_whole(&asked.out.join(name), bytes)?;
+        pins.push(result::pin_of(name, bytes));
+    }
+    let seen = settings.steps * settings.batch * settings.context;
+    let report = json!({
+        "program": concat!("rust-step ", env!("CARGO_PKG_VERSION")),
+        "device": device,
+        "settings": settings.used,
+        "parameters": plan.layout.elements,
+        "from_step": 0,
+        "training_loss": ran.loss,
+        "loss_after": ran.after,
+        "launches_a_step": plan.launches.len(),
+        "modules": loads,
+        // The loop's own timer: from before its first step to after its last, the checkpoints' writing in it.
+        "timer": {
+            "seconds": ran.seconds,
+            "steps": settings.steps,
+            "tokens": seen,
+            "tokens_a_second": seen as f64 / ran.seconds,
+        },
+        "files": pins,
+    });
+    result::write_whole(
+        &asked.out.join("report.json"),
+        result::json_text(&report).as_bytes(),
+    )?;
+    println!(
+        "steps 0 to {}, {:.2} s, {:.0} tokens a second, training loss {:.4}, rust step on {device}",
+        settings.steps,
+        ran.seconds,
+        seen as f64 / ran.seconds,
+        ran.loss
+    );
+    if let Some(after) = ran.after {
+        println!("loss after {} steps {after:.6}", settings.steps);
+    }
+    Ok(())
+}
+
+/// Says how long each module took to load, and hands the same back for the report.
+fn said_loads(modules: &Modules) -> Vec<Value> {
+    let mut whole = 0.0;
+    let mut loads = Vec::new();
+    for load in &modules.loads {
+        let form = if load.text { "ptx" } else { "cubin" };
+        println!(
+            "load {} {form} {:.1} ms",
+            load.kernel.name(),
+            load.seconds * 1e3
+        );
+        whole += load.seconds;
+        loads.push(
+            json!({"kernel": load.kernel.name(), "form": form, "load_seconds": load.seconds}),
+        );
+    }
+    println!(
+        "loaded {} modules in {:.1} ms, before the timed span",
+        modules.loads.len(),
+        whole * 1e3
+    );
+    loads
+}
+
+/// The run's steps on whatever takes the list. The timed span is the loop alone: from before its first step to
+/// after its last, with the card done and the checkpoints written.
+#[allow(clippy::too_many_arguments)]
+fn steps(
+    on: &mut impl Stepper,
+    plan: &Plan,
+    settings: &Settings,
+    asked: &Asked,
+    run: &str,
+    parameters: &[f32],
+    tokens: &[u32],
+    chosen: &[u32],
+) -> Result<Ran, Fault> {
+    on.write_floats(plan.parameters, parameters)?;
+    on.write_words(plan.tokens, tokens)?;
+    on.write_words(plan.starts, chosen)?;
+    on.wait()?;
+    let moment =
+        |step: usize| plan.moment(step, settings.seed, step as u64, settings.numbers(step));
+
+    let started = Instant::now();
+    let mut loss = f64::NAN;
+    for step in 0..settings.steps {
+        run::step(on, plan, &moment(step))?;
+        if (step + 1) % settings.every == 0 || step + 1 == settings.steps {
+            loss = run::loss(on, plan)?;
+            let state = [
+                on.read_floats(plan.parameters)?,
+                on.read_floats(plan.first)?,
+                on.read_floats(plan.second)?,
+            ];
+            result::write_checkpoint(
+                &asked.checkpoints,
+                run,
+                step + 1,
+                loss,
+                [&state[0], &state[1], &state[2]],
+                settings.keep,
+            )?;
+        }
+    }
+    on.wait()?;
+    let seconds = started.elapsed().as_secs_f64();
+
+    let after = if asked.loss_after {
+        run::forward(on, plan, &moment(settings.steps))?;
+        Some(run::loss(on, plan)?)
+    } else {
+        None
+    };
+    Ok(Ran {
+        seconds,
+        loss,
+        after,
+        parameters: on.read_floats(plan.parameters)?,
+    })
+}
+
+/// The two models the card proof plants: the tiny settings' sizes, and sizes that are multiples of nothing (not of
+/// a block's threads, not of each other), so that a kernel wrong at an edge shows.
+fn proof_sizes() -> [(&'static str, Sizes); 2] {
+    let tiny = Sizes {
+        vocabulary: 256,
+        context: 64,
+        layers: 1,
+        heads: 2,
+        width: 64,
+        dropout: 0.1,
+        batch: 16,
+    };
+    let odd = Sizes {
+        vocabulary: 43,
+        context: 5,
+        layers: 1,
+        heads: 3,
+        width: 12,
+        dropout: 0.25,
+        batch: 3,
+    };
+    [("tiny", tiny), ("odd", odd)]
+}
+
+/// Each kept kernel against its CPU reference on planted inputs, on a card. Whether every parity held.
+fn parity(args: &[String]) -> Result<bool, Fault> {
+    let usage = "usage: rust-step parity DIR <kernel>:<forward|backward>=<tolerance>...";
+    let (folder, stated) = args.split_first().ok_or(usage)?;
+    let mut tolerances = Vec::new();
+    for one in stated {
+        let (name, text) = one.split_once('=').ok_or(usage)?;
+        let (kernel, way) = name.split_once(':').ok_or(usage)?;
+        let kernel =
+            Kernel::named(kernel).ok_or_else(|| format!("{kernel} is no kernel of the step"))?;
+        let direction = match way {
+            "forward" => Direction::Forward,
+            "backward" => Direction::Backward,
+            _ => return Err(usage.into()),
+        };
+        tolerances.push((kernel, direction, text, text.parse::<f32>()?));
+    }
+
+    let card = Card::open(0)?;
+    let stream = card.stream()?;
+    let modules = Modules::load(&card, Path::new(folder))?;
+    said_loads(&modules);
+    let functions = modules.functions()?;
+    let moments = Moments {
+        beta_one: 0.9,
+        beta_two: 0.95,
+        epsilon: 1e-8,
+    };
+    let mut all_held = true;
+    for (tag, sizes) in proof_sizes() {
+        let plan = Plan::of(&sizes, moments, 8 * sizes.context + 3, sizes.batch);
+        let moment = plan.moment(0, 58, 3, reference::adamw_numbers(3e-3, 0.9, 0.95, 0.01, 4));
+        for case in planted::cases(&plan, &moment, tag) {
+            let stated = |direction: Direction| {
+                tolerances
+                    .iter()
+                    .find(|(kernel, way, _, _)| (*kernel, *way) == (case.kernel, direction))
+                    .ok_or_else(|| {
+                        Fault::from(format!(
+                            "no tolerance was stated for {}:{}",
+                            case.kernel.name(),
+                            direction.word()
+                        ))
+                    })
+            };
+            let function = &functions[case.kernel as usize];
+            for found in on_card::judge(&card, &stream, function, &case, |way| Ok(stated(way)?.3))?
+            {
+                all_held &= found.held;
+                println!(
+                    "parity {} {} {} max_abs_diff {:.3e} tolerance {} {}",
+                    found.kernel.name(),
+                    found.direction.word(),
+                    found.shape,
+                    found.worst,
+                    stated(found.direction)?.2,
+                    if found.held { "ok" } else { "FAILED" }
+                );
+            }
+        }
+    }
+    Ok(all_held)
+}
+
+/// Loads a planted broken module on the card and prints what the driver said of it. It holds when the load is
+/// refused with the driver's own error log.
+fn refused_load() -> Result<bool, Fault> {
+    let broken: &[u8] = b".version 7.8\n.target sm_89\n.address_size 64\n\n\
+        .visible .entry planted_broken()\n{\n\tthis is no instruction;\n}\n";
+    let card = Card::open(0)?;
+    match card.load(&Module::new(broken, Arch::SM_89)?) {
+        Err(refused @ Refusal::Load { .. }) => {
+            let logged = matches!(&refused, Refusal::Load { log, .. } if !log.is_empty());
+            println!("refused load: {refused}");
+            Ok(logged)
+        }
+        Err(other) => Err(other.into()),
+        Ok(_) => {
+            println!("refused load: the driver TOOK a planted broken module");
+            Ok(false)
+        }
+    }
+}

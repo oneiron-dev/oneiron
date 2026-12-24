@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use leaf_cuda::{Arch, Card, Module, Refusal, parity, reference};
+use leaf_cuda::{Arch, Card, DRIVER_CALLS, Module, Refusal, parity, reference};
 
 /// The vocabulary entries the kept kernels take at one step: their block.
 const KERNEL_BLOCK: usize = 8;
@@ -172,4 +172,94 @@ fn a_form_that_stores_no_loss_reads_failed() {
     })
     .expect("rows on the host take a launch");
     assert_eq!(stored.verdict(), "ok", "{stored:?}");
+}
+
+#[test]
+fn a_driver_call_is_added_by_one_line_in_one_table() {
+    let source = include_str!("../src/driver.rs");
+    assert!(!DRIVER_CALLS.is_empty());
+    for call in DRIVER_CALLS {
+        // The call's line of the table: the name the crate calls it by, its symbol, its arguments.
+        let lines = source
+            .lines()
+            .filter(|line| line.contains(&format!(" = \"{call}\": fn(")))
+            .count();
+        assert_eq!(lines, 1, "{call} has {lines} lines in the table");
+    }
+    // No call is looked up anywhere but through the table: the one lookup is the table's own.
+    assert_eq!(source.matches("Library::call(").count(), 1);
+    // The call this step added that way: the module load that takes the room for the driver's error log.
+    assert!(DRIVER_CALLS.contains(&"cuModuleLoadDataEx"));
+
+    // The lookup follows the table: a library that is no driver lacks the table's first call, and the refusal
+    // names that call.
+    let no_driver = if cfg!(target_os = "macos") {
+        "libSystem.B.dylib"
+    } else {
+        "libc.so.6"
+    };
+    match Card::open_with(no_driver, 0) {
+        Err(Refusal::DriverLacks { library, call }) => {
+            assert_eq!((library.as_str(), call), (no_driver, DRIVER_CALLS[0]));
+        }
+        Err(other) => panic!("another refusal than the lacking call: {other}"),
+        Ok(_) => panic!("a card was opened through a library that is no driver"),
+    }
+}
+
+#[test]
+fn a_text_module_reaches_the_driver_ending_in_one_zero_byte_and_a_refused_load_carries_the_drivers_log()
+ {
+    const LOG: &str =
+        "ptxas application ptx input, line 3; fatal   : Parsing error near 'sm_89': syntax error";
+    let text = b"// built by anyone\n.version 7.8\n.target sm_89\n.address_size 64\n";
+    let module = Module::new(text, Arch::SM_89).expect("PTX text with the arch it names");
+
+    // A stand-in for the driver's load: it keeps the image it is handed, prints its log into the room as the driver
+    // does (the text, then a zero byte) and refuses.
+    let mut handed = Vec::new();
+    let refused: Result<(), Refusal> = module.load_with_log(|image, room| {
+        handed = image.to_vec();
+        assert!(room.iter().all(|byte| *byte == 0), "the room is zeroed");
+        room[..LOG.len()].copy_from_slice(LOG.as_bytes());
+        Err(Refusal::Driver {
+            call: "cuModuleLoadDataEx",
+            code: 218,
+            name: String::from("CUDA_ERROR_INVALID_PTX"),
+        })
+    });
+
+    assert_eq!(handed.len(), text.len() + 1);
+    assert_eq!((&handed[..text.len()], handed[text.len()]), (&text[..], 0));
+    match refused {
+        Err(Refusal::Load {
+            call,
+            code,
+            name,
+            log,
+        }) => {
+            assert_eq!((call, code), ("cuModuleLoadDataEx", 218));
+            assert_eq!(log, LOG);
+            let said = Refusal::Load {
+                call,
+                code,
+                name,
+                log,
+            }
+            .to_string();
+            assert!(said.contains("CUDA_ERROR_INVALID_PTX"), "{said}");
+            assert!(said.ends_with(LOG), "{said}");
+        }
+        other => panic!("not the refused load with the driver's log: {other:?}"),
+    }
+
+    // Text that holds a zero byte of its own is refused when it is taken: the driver would stop reading there.
+    assert_eq!(
+        Module::new(b".version 7.8\n.target sm_89\0\n", Arch::SM_89),
+        Err(Refusal::NotAModule {
+            why: "neither a cubin nor PTX text"
+        })
+    );
+    // A load the driver takes hands back what the driver made.
+    assert_eq!(module.load_with_log(|_, _| Ok(7)), Ok(7));
 }

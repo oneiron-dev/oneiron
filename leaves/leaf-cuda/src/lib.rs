@@ -8,6 +8,11 @@
 //!
 //! A module is handed in as BYTES with the arch it was built for ([`Module::new`]): PTX text or a cubin. The crate
 //! does not know who compiled it. A module for another arch than the card's is refused before the driver is asked.
+//! PTX text reaches the driver ending in one zero byte, and a load the driver refuses is answered with the driver's
+//! own error log ([`Refusal::Load`], [`Module::load_with_log`]).
+//!
+//! The calls the crate takes from the driver are ONE table in `driver.rs` ([`DRIVER_CALLS`] lists its symbols): a
+//! call is added by one line there.
 //!
 //! Every `unsafe` of the crate is in `driver.rs`, in one `impl`. What the crate gives out is safe to call: no raw
 //! pointer, handle or device address of the driver is public, a device buffer holds plain numbers only
@@ -27,6 +32,8 @@ pub mod parity;
 pub mod reference;
 mod refusal;
 
-pub use driver::{Arg, Buffer, Card, DRIVER_LIBRARY, Function, Loaded, Plain, Shape, Stream};
+pub use driver::{
+    Arg, Buffer, Card, DRIVER_CALLS, DRIVER_LIBRARY, Function, Loaded, Plain, Shape, Stream,
+};
 pub use module::{Arch, Entry, Module};
 pub use refusal::Refusal;

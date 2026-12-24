@@ -18,6 +18,14 @@ pub enum Refusal {
         code: i32,
         name: String,
     },
+    /// The driver refused to load a module: its code, its name for it, and the error log the driver printed for
+    /// this load (for PTX text, the lines of its assembler; empty when the driver printed none).
+    Load {
+        call: &'static str,
+        code: i32,
+        name: String,
+        log: String,
+    },
     /// The bytes are neither PTX text nor a cubin.
     NotAModule { why: &'static str },
     /// A module built for one arch was handed in for another (as its own text names it, or for a card of another).
@@ -42,6 +50,19 @@ impl fmt::Display for Refusal {
             }
             Refusal::Driver { call, code, name } => {
                 write!(f, "the driver refused {call}: {name} ({code})")
+            }
+            Refusal::Load {
+                call,
+                code,
+                name,
+                log,
+            } => {
+                write!(f, "the driver refused {call}: {name} ({code})")?;
+                if log.is_empty() {
+                    write!(f, "; it printed no error log")
+                } else {
+                    write!(f, "; the driver's log: {log}")
+                }
             }
             Refusal::NotAModule { why } => write!(f, "not a built module: {why}"),
             Refusal::OtherArch { built_for, wanted } => {

@@ -3,8 +3,9 @@
 //!
 //! Every `unsafe` of the crate is in `impl Library` below. Its functions are private to this file and are called
 //! only with handles and addresses that the owning values of this file hold (a `Stream`'s stream, a `Buffer`'s
-//! memory with its length, a `Loaded` module, a `Function` with the parameter sizes the driver reported), so the
-//! public functions are safe to call. No handle and no device address is public.
+//! memory with its length, a `Loaded` module, a `Function` with the parameter sizes the driver reported, the image a
+//! `Module` holds for the driver), so the public functions are safe to call. No handle and no device address is
+//! public.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::marker::PhantomData;
@@ -22,6 +23,11 @@ type Status = c_int;
 type Handle = *mut c_void;
 /// `CUdeviceptr`: an address in the card's memory.
 type Address = u64;
+/// `unsigned int`, under a short name for the one call that takes seven of them: a launch's blocks and threads
+/// along each axis and its bytes of shared memory.
+type U = c_uint;
+/// `void **`: one pointer for each argument of a launch, or one value for each option of a module load.
+type Places = *mut *mut c_void;
 
 /// `CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR` and `_MINOR`.
 const COMPUTE_CAPABILITY_MAJOR: c_int = 75;
@@ -29,47 +35,62 @@ const COMPUTE_CAPABILITY_MINOR: c_int = 76;
 /// `CUDA_ERROR_NOT_FOUND`: the module holds no such name.
 const NOT_FOUND: Status = 500;
 
-// The type of `cuLaunchKernel`: an unsafe C function, called in `impl Library` alone.
-#[allow(unsafe_code)]
-type Launch = unsafe extern "C" fn(
-    Handle,
-    c_uint,
-    c_uint,
-    c_uint,
-    c_uint,
-    c_uint,
-    c_uint,
-    c_uint,
-    Handle,
-    *mut *mut c_void,
-    *mut *mut c_void,
-) -> Status;
+/// `CU_JIT_ERROR_LOG_BUFFER` and `CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES` of `CUjit_option`: the room the driver prints
+/// its error log of a module load into (a `char *`), and that room's size in bytes (an `unsigned int`, handed in
+/// the place of its pointer).
+const ERROR_LOG_BUFFER: c_int = 5;
+const ERROR_LOG_BUFFER_SIZE_BYTES: c_int = 6;
 
-/// The calls taken from the driver, each typed as `cuda.h` (CUDA 13.4) declares the symbol `Library::load` names.
-// Unsafe C functions by their types; they are called in `impl Library` alone.
-#[allow(unsafe_code)]
-struct Calls {
-    init: unsafe extern "C" fn(c_uint) -> Status,
-    device_get: unsafe extern "C" fn(*mut c_int, c_int) -> Status,
-    device_attribute: unsafe extern "C" fn(*mut c_int, c_int, c_int) -> Status,
-    primary_retain: unsafe extern "C" fn(*mut Handle, c_int) -> Status,
-    primary_release: unsafe extern "C" fn(c_int) -> Status,
-    set_current: unsafe extern "C" fn(Handle) -> Status,
-    synchronize: unsafe extern "C" fn() -> Status,
-    stream_create: unsafe extern "C" fn(*mut Handle, c_uint) -> Status,
-    stream_synchronize: unsafe extern "C" fn(Handle) -> Status,
-    stream_destroy: unsafe extern "C" fn(Handle) -> Status,
-    mem_alloc: unsafe extern "C" fn(*mut Address, usize) -> Status,
-    mem_free: unsafe extern "C" fn(Address) -> Status,
-    to_device: unsafe extern "C" fn(Address, *const c_void, usize) -> Status,
-    to_host: unsafe extern "C" fn(*mut c_void, Address, usize) -> Status,
-    module_load: unsafe extern "C" fn(*mut Handle, *const c_void) -> Status,
-    module_unload: unsafe extern "C" fn(Handle) -> Status,
-    module_function: unsafe extern "C" fn(*mut Handle, Handle, *const c_char) -> Status,
-    parameter_count: unsafe extern "C" fn(Handle, *mut usize) -> Status,
-    parameter_info: unsafe extern "C" fn(Handle, usize, *mut usize, *mut usize) -> Status,
-    launch: Launch,
-    error_name: unsafe extern "C" fn(Status, *mut *const c_char) -> Status,
+/// The calls taken from the driver: ONE table. A line is one call: the name the crate calls it by, the symbol the
+/// driver library exports, and the arguments `cuda.h` (CUDA 13.4) declares for that symbol (every call answers a
+/// `CUresult`). A call is ADDED by its line here and nowhere else: the line makes the field of `Calls`, its lookup
+/// when the library is loaded and its place in [`DRIVER_CALLS`], and no caller of another call changes.
+macro_rules! driver_calls {
+    ($($call:ident = $symbol:literal: fn($($argument:ty),*);)*) => {
+        // Unsafe C functions by their types; they are called in `impl Library` alone.
+        #[allow(unsafe_code)]
+        struct Calls {
+            $($call: unsafe extern "C" fn($($argument),*) -> Status,)*
+        }
+
+        impl Calls {
+            /// Every call of the table, looked up in the loaded library. The first one the library lacks is the
+            /// refusal.
+            fn of(held: &libloading::Library, library: &str) -> Result<Calls, Refusal> {
+                Ok(Calls {
+                    $($call: Library::call(held, library, $symbol)?,)*
+                })
+            }
+        }
+
+        /// The symbols the crate takes from the driver library, in the order of its one table. A library that
+        /// lacks one is refused when it is loaded ([`Refusal::DriverLacks`] names the first it lacks).
+        pub const DRIVER_CALLS: &[&str] = &[$($symbol),*];
+    };
+}
+
+driver_calls! {
+    init = "cuInit": fn(c_uint);
+    device_get = "cuDeviceGet": fn(*mut c_int, c_int);
+    device_attribute = "cuDeviceGetAttribute": fn(*mut c_int, c_int, c_int);
+    primary_retain = "cuDevicePrimaryCtxRetain": fn(*mut Handle, c_int);
+    primary_release = "cuDevicePrimaryCtxRelease_v2": fn(c_int);
+    set_current = "cuCtxSetCurrent": fn(Handle);
+    synchronize = "cuCtxSynchronize": fn();
+    stream_create = "cuStreamCreate": fn(*mut Handle, c_uint);
+    stream_synchronize = "cuStreamSynchronize": fn(Handle);
+    stream_destroy = "cuStreamDestroy_v2": fn(Handle);
+    mem_alloc = "cuMemAlloc_v2": fn(*mut Address, usize);
+    mem_free = "cuMemFree_v2": fn(Address);
+    to_device = "cuMemcpyHtoD_v2": fn(Address, *const c_void, usize);
+    to_host = "cuMemcpyDtoH_v2": fn(*mut c_void, Address, usize);
+    module_load = "cuModuleLoadDataEx": fn(*mut Handle, *const c_void, c_uint, *mut c_int, Places);
+    module_unload = "cuModuleUnload": fn(Handle);
+    module_function = "cuModuleGetFunction": fn(*mut Handle, Handle, *const c_char);
+    parameter_count = "cuFuncGetParamCount": fn(Handle, *mut usize);
+    parameter_info = "cuFuncGetParamInfo": fn(Handle, usize, *mut usize, *mut usize);
+    launch = "cuLaunchKernel": fn(Handle, U, U, U, U, U, U, U, Handle, Places, Places);
+    error_name = "cuGetErrorName": fn(Status, *mut *const c_char);
 }
 
 /// The loaded driver library and its calls. The calls are used only while the library is held: both live here.
@@ -88,39 +109,17 @@ impl Library {
             library: name.to_owned(),
             why: why.to_string(),
         })?;
-        let calls = Calls {
-            init: Library::call(&held, name, "cuInit")?,
-            device_get: Library::call(&held, name, "cuDeviceGet")?,
-            device_attribute: Library::call(&held, name, "cuDeviceGetAttribute")?,
-            primary_retain: Library::call(&held, name, "cuDevicePrimaryCtxRetain")?,
-            primary_release: Library::call(&held, name, "cuDevicePrimaryCtxRelease_v2")?,
-            set_current: Library::call(&held, name, "cuCtxSetCurrent")?,
-            synchronize: Library::call(&held, name, "cuCtxSynchronize")?,
-            stream_create: Library::call(&held, name, "cuStreamCreate")?,
-            stream_synchronize: Library::call(&held, name, "cuStreamSynchronize")?,
-            stream_destroy: Library::call(&held, name, "cuStreamDestroy_v2")?,
-            mem_alloc: Library::call(&held, name, "cuMemAlloc_v2")?,
-            mem_free: Library::call(&held, name, "cuMemFree_v2")?,
-            to_device: Library::call(&held, name, "cuMemcpyHtoD_v2")?,
-            to_host: Library::call(&held, name, "cuMemcpyDtoH_v2")?,
-            module_load: Library::call(&held, name, "cuModuleLoadData")?,
-            module_unload: Library::call(&held, name, "cuModuleUnload")?,
-            module_function: Library::call(&held, name, "cuModuleGetFunction")?,
-            parameter_count: Library::call(&held, name, "cuFuncGetParamCount")?,
-            parameter_info: Library::call(&held, name, "cuFuncGetParamInfo")?,
-            launch: Library::call(&held, name, "cuLaunchKernel")?,
-            error_name: Library::call(&held, name, "cuGetErrorName")?,
-        };
+        let calls = Calls::of(&held, name)?;
         Ok(Library { calls, _held: held })
     }
 
-    /// One call of the driver by its symbol. `T` is the field of `Calls` it goes to.
+    /// One call of the driver by its symbol. `T` is the type its line of the table gives it.
     fn call<T: Copy>(
         held: &libloading::Library,
         library: &str,
         symbol: &'static str,
     ) -> Result<T, Refusal> {
-        // SAFETY: `T` is the C function type `cuda.h` declares for `symbol` (the fields of `Calls`), and the copied
+        // SAFETY: `T` is the C function type `cuda.h` declares for `symbol` (its line of the table), and the copied
         // pointer is kept beside the library it points into (`Library`), so it is never called after an unload.
         match unsafe { held.get::<T>(symbol.as_bytes()) } {
             Ok(found) => Ok(*found),
@@ -253,13 +252,31 @@ impl Library {
         Ok(host)
     }
 
-    fn module(&self, module: &Module) -> Result<Handle, Refusal> {
+    /// Loads a module from `image`, the bytes a [`Module`] holds for the driver, and has the driver print its error
+    /// log into `log`.
+    fn module(&self, image: &[u8], log: &mut [u8]) -> Result<Handle, Refusal> {
         let mut loaded: Handle = std::ptr::null_mut();
-        // SAFETY: the image is what cuModuleLoadData reads: a cubin, which names its own size, or PTX text that
-        // `Module::new` ended with a NUL after checking it holds no other.
-        let status =
-            unsafe { (self.calls.module_load)(&mut loaded, module.image().as_ptr().cast()) };
-        self.told("cuModuleLoadData", status)?;
+        let mut options = [ERROR_LOG_BUFFER, ERROR_LOG_BUFFER_SIZE_BYTES];
+        // The size is an `unsigned int` handed in the place of its pointer; a room larger than that is said smaller.
+        let room = log.len().min(c_uint::MAX as usize);
+        let mut values: [*mut c_void; 2] = [
+            log.as_mut_ptr().cast(),
+            std::ptr::without_provenance_mut(room),
+        ];
+        // SAFETY: the image is what cuModuleLoadDataEx reads: a cubin, which names its own size, or PTX text that
+        // `Module::new` ended with a NUL after checking it holds no other. The two options are in `options` and
+        // their two values in `values`, one for one; the driver writes at most `room` bytes of log into `log`,
+        // which is that long or longer and lives beyond the call.
+        let status = unsafe {
+            (self.calls.module_load)(
+                &mut loaded,
+                image.as_ptr().cast(),
+                options.len() as c_uint,
+                options.as_mut_ptr(),
+                values.as_mut_ptr(),
+            )
+        };
+        self.told("cuModuleLoadDataEx", status)?;
         Ok(loaded)
     }
 
@@ -431,9 +448,11 @@ impl Card {
     }
 
     /// Loads a built module. One built for another arch than this card's is refused before the driver is asked.
+    /// One the driver refuses is answered with the driver's own error log ([`Refusal::Load`]).
     pub fn load(&self, module: &Module) -> Result<Loaded, Refusal> {
         module.fits(self.arch())?;
-        let loaded = self.opened.here()?.module(module)?;
+        let library = self.opened.here()?;
+        let loaded = module.load_with_log(|image, log| library.module(image, log))?;
         Ok(Loaded {
             opened: Rc::clone(&self.opened),
             module: loaded,
@@ -522,6 +541,21 @@ impl<T: Plain> Buffer<T> {
     /// The buffer as a kernel takes a slice: its start, then its number of elements.
     pub fn slice(&self) -> [Arg<'_>; 2] {
         [self.start(), Arg::u64(self.len as u64)]
+    }
+
+    /// A part of the buffer as a kernel takes a slice: the start of element `first`, then `len` elements. A part
+    /// that reaches beyond the buffer is refused.
+    pub fn part(&self, first: usize, len: usize) -> Result<[Arg<'_>; 2], Refusal> {
+        if first.checked_add(len).is_none_or(|end| end > self.len) {
+            return Err(Refusal::Size {
+                why: "a part that reaches beyond its buffer",
+            });
+        }
+        let start = Arg {
+            word: Word::U64(self.address + (first * size_of::<T>()) as u64),
+            card: Some(self.opened.as_ref()),
+        };
+        Ok([start, Arg::u64(len as u64)])
     }
 
     /// The buffer as a kernel takes a pointer: its start alone.
