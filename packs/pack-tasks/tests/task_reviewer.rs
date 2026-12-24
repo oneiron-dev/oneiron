@@ -218,7 +218,8 @@ fn the_holder_accepts_its_own_result_only_when_the_giver_named_it_reviewer() {
     );
 }
 
-/// The wake is held for the Owner here, and nobody answers him either: the time does not wait for it.
+/// The wake is held here, asked of the members who hold the power before the Owner, and none of them answers either:
+/// the time does not wait for it.
 #[test]
 fn accept_after_a_time_closes_the_task_and_its_history_names_the_rule() {
     let mut t = Tasks::beside_wakes();
@@ -247,8 +248,9 @@ fn accept_after_a_time_closes_the_task_and_its_history_names_the_rule() {
     assert_eq!(accepted(&mut t, task), [(None, Some(HOUR))]);
 }
 
-/// The held wake is not lost: the Owner's yes runs it alone. A time is the reviewer's, so one with no reviewer is
-/// refused, as one of nothing is, and as a reviewer who is no person of the vault.
+/// The held wake is not lost. It is asked of the members who hold the power first, and one yes of theirs runs it; left
+/// to them past their rung's wait, it climbs to the Owner, and his yes runs it alone. A time is the reviewer's, so one
+/// with no reviewer is refused, as one of nothing is, and as a reviewer who is no person of the vault.
 #[test]
 fn with_no_time_named_an_unanswered_review_waits() {
     let mut t = Tasks::beside_wakes();
@@ -269,7 +271,10 @@ fn with_no_time_named_an_unanswered_review_waits() {
     let task = t.create_reviewed(&asked);
     hand_in(&mut t, &bea, task, "the fence stands");
     assert!(t.wakes().is_empty());
-    t.v.answer_the_one_open_ask();
+    let held = t.asks_of(Some(&bea));
+    assert_eq!(held.len(), 1);
+    assert_eq!((t.asks_of(Some(&rae)), t.asks_of(None)), (held, vec![]));
+    t.v.answer_the_one_open_ask_at(&bea.key, project());
     assert_eq!(t.wakes(), [(who(&rae), task)]);
     t.v.tick_after(1_000 * HOUR);
     t.v.ticks(9);
@@ -278,4 +283,14 @@ fn with_no_time_named_an_unanswered_review_waits() {
     assert_eq!(review.accept_after_ms, None);
     let done = t.moved(Some(&rae), verbs::ACCEPT, &of(task));
     assert_eq!(done.state, TaskState::Done);
+
+    // The members leave the next one past their rung's wait (`checkin.rung_wait_ms`: a day, where a person stands on
+    // the rung), and it climbs to the Owner.
+    let later = t.create_reviewed(&reviewed(given("paint the gate", &bea), &rae));
+    hand_in(&mut t, &bea, later, "one coat");
+    assert_eq!(t.wakes(), [(who(&rae), task)]);
+    t.v.tick_after(24 * HOUR);
+    t.v.ticks(9);
+    t.v.answer_the_one_open_ask();
+    assert_eq!(t.wakes(), [(who(&rae), task), (who(&rae), later)]);
 }

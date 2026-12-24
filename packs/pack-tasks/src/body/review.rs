@@ -261,10 +261,10 @@ impl Act<'_> {
 
     /// What the entry that hears does for the reviewers: a report that put a result to someone wakes them ONCE, with
     /// the task named (`dispatch.wake` keeps one wake for a person and a cause; the cause is that report). It is the
-    /// pack's own act: no role gives a holder the power to wake. Gives, for each task that names a time, the line that
-    /// is written beside that report, at the task's place, and when the rule accepts the result: `tasks.watch` is armed
-    /// about that line. (This entry acts at the vault's level, where a job is armed about a row the act itself puts.
-    /// The finish does not arm it: a holder's run may arm nothing.)
+    /// pack's own act: held, it is asked of the holders of the power first, then of the Owners. Gives, for each task
+    /// that names a time, the line that is written beside that report, at the task's place, and when the rule accepts
+    /// the result: `tasks.watch` is armed about that line. (This entry acts at the vault's level, where a job is armed
+    /// about a row the act itself puts. The finish does not arm it: a holder's run may arm nothing.)
     pub(super) fn ask_reviewers(
         &self,
         heard: &[HeardChange],
@@ -310,8 +310,9 @@ impl Act<'_> {
                 args: postcard::to_allocvec(&wake).expect("a wake encodes: plain data"),
                 ..ActInput::default()
             };
-            // However it ends it stops nothing here. Held for the Owner, the wake stands and his yes runs it alone;
-            // refused (no installed pack keeps wakes), the result still waits and is read with its task.
+            // However it ends it stops nothing here. Held, the wake stands, asked of the holders of the power first and
+            // of the Owners then, and one yes runs it; refused (no installed pack keeps wakes), the result still waits
+            // and is read with its task.
             let _ = self.core.call_verb(&DISPATCH_WAKE, &input.encode());
             if let Some(at) = task.accepted_at() {
                 let (kind, on) = (ReportKind::ReviewTimed, vec![reviewer]);

@@ -610,6 +610,12 @@ impl Vault {
         self.owner(checkin_verbs::OPEN_ASKS, &(), core_vault::log::log_place())
     }
 
+    /// Another person's open asks, read by their key at `place`, a place their Grant reaches: each ask whose ladder
+    /// has reached them, as the Owner's are his.
+    pub fn open_asks_at(&mut self, key: &KeyHandle, place: Place) -> Vec<OpenAskSeen> {
+        self.done_by(Some(*key), checkin_verbs::OPEN_ASKS, &(), place)
+    }
+
     /// The Owner confirms one open ask by hand, over its exact effect.
     fn answer(&mut self, ask: &OpenAskSeen) {
         self.answer_as(None, ask);
@@ -666,6 +672,22 @@ impl Vault {
         let asks = self.open_asks();
         let [ask] = asks.as_slice() else { panic!("one open ask, the held act's: {asks:?}") };
         self.answer(ask);
+    }
+
+    /// Another person confirms the one open ask that has reached them ([`Vault::open_asks_at`]), over its exact
+    /// effect, by their key at `place`: their device signs the once-yes the Gate asks of it. No tick.
+    pub fn answer_the_one_open_ask_at(&mut self, key: &KeyHandle, place: Place) {
+        let asks = self.open_asks_at(key, place);
+        let [ask] = asks.as_slice() else {
+            panic!("one open ask that reached this person, the held act's: {asks:?}")
+        };
+        let yes = AnswerArgs {
+            ask: ask.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: ask.effect,
+        };
+        done(self.call_signed(key, checkin_verbs::ANSWER, &yes, place), &checkin_verbs::ANSWER);
     }
 
     /// The Owner says no to his one open ask: the held act ends, and nothing of it is done. No tick.

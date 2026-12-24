@@ -399,8 +399,8 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   send-back is the owner's `tasks.redo`: the same fact, the same words, the same reads. The pack hears its own reports
   for the one wake of a reviewer (`dispatch.wake`, by its own Grant) and arms `tasks.watch` there for the time, about
   a line it writes beside the report (`ReviewTimed`): the finish cannot arm it from inside a holder's run, and an act
-  at the vault's level arms about a row it puts. A wake that is held for the Owner's yes, or refused, stops neither
-  the hearing nor the time.
+  at the vault's level arms about a row it puts. A wake that is held for a yes (of the holders of `dispatch.wake`
+  first, then of the Owners), or refused, stops neither the hearing nor the time.
 - The stand-in of the tests: none of an outside service (the pack makes no request outside). The board's half of
   sentence 5 runs the board pack itself; `tracker_filler` is a pack-shaped fixture of the tracker's port, `report_hearer` one that hears `tasks.report`.
 

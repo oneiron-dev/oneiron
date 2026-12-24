@@ -57,18 +57,21 @@ pub fn declaration() -> Declaration {
         purposes: purposes::ALL.to_vec(),
         receipt_words: Vec::new(),
         error_words: words::ERRORS.to_vec(),
+        // Each role whose holder may accept a task (the tasks pack gives all three `tasks.accept`) asks for the wake of
+        // a task it took up. On a task the body counts only the agent's own Accepted fact (`body/wake.rs`). A held wake
+        // is asked of the holders of these roles before the Owners (Check-in's rung of the holders of the power).
         role_presets: vec![
             RolePreset {
                 role: roles::ADMIN,
-                powers: vec![verbs::SPAWN, verbs::INBOX],
+                powers: vec![verbs::SPAWN, verbs::WAKE, verbs::INBOX],
             },
             RolePreset {
                 role: roles::MEMBER,
-                powers: vec![verbs::CURSOR_MOVE, verbs::INBOX],
+                powers: vec![verbs::CURSOR_MOVE, verbs::WAKE, verbs::INBOX],
             },
             RolePreset {
                 role: roles::DELEGATE,
-                powers: vec![verbs::INBOX],
+                powers: vec![verbs::WAKE, verbs::INBOX],
             },
         ],
     };

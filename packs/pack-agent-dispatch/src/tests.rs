@@ -217,6 +217,76 @@ fn cursor_state_machine_enforces_single_use_fence_due_and_unknown() {
     );
 }
 
+/// A standing vault holds this pack as it was before the wake stood in the presets of the roles that may accept a task.
+/// Opened by the program that links this declaration, the update waits for the Owner's yes and asks him for nothing but
+/// the wake of those three roles, and no wake is taken before it. His yes has two effects: the holders of those roles
+/// may ask a wake, and a held wake is asked of them before him. With it the resident, a member with no power by name,
+/// asks for the wake of the task it accepted.
+#[test]
+fn a_standing_vaults_update_asks_the_owners_yes_for_the_wake_power() {
+    use core_pack_api::decls::grant::roles;
+    use pack_tasks::forms::{CreateArgs, Created, TaskRef};
+    use proofs_host::{Build, Vault, done, refused};
+
+    let now = Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(pack_tasks::declaration(), pack_tasks::body());
+    let before = now.linked_before(|pack| {
+        if pack.name == PACK {
+            pack.version = core_pack_api::Version::new(0, 0, 1);
+            for preset in &mut pack.words.role_presets {
+                preset.powers.retain(|power| *power != verbs::WAKE);
+            }
+        }
+    });
+    let mut vault = Vault::open(before.clone());
+    for pack in &before.compiled {
+        vault.install(pack);
+    }
+    vault.never_ask_for_reversible_work();
+    let desk = Place::whole_world(Id::of(Purpose::new("dispatch.tests.update"), &[b"desk"]));
+    let resident = vault.let_in_agent("resident", Some(desk));
+    vault.name_agent(resident.person);
+    let given = CreateArgs {
+        assignee: Some(resident.person.0),
+        ..CreateArgs::line("mend the lock")
+    };
+    let made: Created = vault.done_by(Some(resident.key), pack_tasks::verbs::CREATE, &given, desk);
+    let accept = TaskRef { task: made.task };
+    let taken = vault.call_as(&resident.key, pack_tasks::verbs::ACCEPT, &accept, desk);
+    let changed = done(taken, &pack_tasks::verbs::ACCEPT).1.changed;
+    let fact = changed.into_iter().find(|key| key.table == pack_tasks::kinds::FACT);
+    let wake = WakeArgs {
+        agent: resident.person.0,
+        cause: Cause {
+            kind: pack_tasks::kinds::FACT,
+            row: fact.expect("the fact the accept wrote"),
+        },
+        line: None,
+        class: None,
+        job: None,
+        from: None,
+    };
+    let asks = |vault: &mut Vault| vault.call_as(&resident.key, verbs::WAKE, &wake, desk);
+    assert_eq!(refused(asks(&mut vault)).word, core_grant::words::MISSING_POWER);
+
+    vault.build = now;
+    vault.reopen();
+    let changed = vault.host().gate().changed_packs();
+    let [update] = &changed[..] else {
+        panic!("the update of dispatch alone waits: {changed:?}")
+    };
+    let presets = [roles::ADMIN, roles::MEMBER, roles::DELEGATE].map(|role| (role, verbs::WAKE));
+    let asked = core_pack::Widening {
+        presets: presets.into(),
+        ..core_pack::Widening::default()
+    };
+    assert_eq!((&update.pack, &update.asks), (&PACK, &asked));
+    assert_eq!(refused(asks(&mut vault)).word, core_gate::words::NOT_AVAILABLE_HERE);
+    vault.accept_upgrade(&declaration());
+    done(asks(&mut vault), &verbs::WAKE);
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION.
 #[test]
 fn declaration_pin() {

@@ -32,9 +32,8 @@ impl Desk {
         let home = Served::with(linked, packs);
         home.never_ask();
         let resident = home.seat("resident");
+        // Its role is all it is given: a member asks for the wake of a task it took up.
         home.member(&resident);
-        // It asks for a wake of its own when it takes up a task, and no role gives the power to ask for one.
-        home.give(resident.holder(), &["dispatch.wake"]);
         let main = home.room_at(&home.place, &[&resident]);
         let workshop = home.room_at(&beside(&home, "workshop"), &[&resident]);
         Desk {
@@ -287,6 +286,25 @@ fn an_agents_key_cannot_read_another_agents_inbox_without_the_power() {
     home.grant_of(&other, "loop.steps", json!({}));
     let shown = home.by(&other, "dispatch.inbox", inbox);
     assert_eq!(shown["wakes"], json!(desk.waits(1)));
+}
+
+/// Every member holds the wake by its role now, and on a task the body takes what it took before: only the agent's own
+/// Accepted fact. The resident took the task up; a wake of the other member for it is refused, whoever of the two asks.
+#[test]
+fn a_wake_on_a_task_its_agent_did_not_accept_is_refused_as_today() {
+    let desk = Desk::with(BOOKS);
+    let (home, resident) = (&desk.home, &desk.resident);
+    desk.asks_for_a_fork("mend the lock");
+    let taken = desk.waits(1).remove(0);
+    let other = home.seat("other");
+    home.member(&other);
+    let wake = json!({
+        "agent": other.id, "cause": taken["cause"],
+        "line": null, "class": 1, "job": null, "from": null,
+    });
+    for asker in [&other, resident] {
+        refuses!(home.refused(asker, "dispatch.wake", wake.clone()) => "dispatch.not_holder");
+    }
 }
 
 #[test]

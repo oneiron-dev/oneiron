@@ -151,8 +151,8 @@ impl Tasks {
         Tasks::of(Build::default())
     }
 
-    /// The same beside the pack that keeps the wakes. Each wake is this pack's own act: it waits for the Owner's yes,
-    /// until he says that reversible work never asks.
+    /// The same beside the pack that keeps the wakes. Each wake is this pack's own act: it waits for a yes, of the
+    /// members who hold the power to wake first and then of the Owner, until he says that reversible work never asks.
     pub fn beside_wakes() -> Tasks {
         let (declaration, body) = (
             pack_agent_dispatch::declaration(),
@@ -263,6 +263,15 @@ impl Tasks {
             .into_iter()
             .map(|wake| (wake.agent, task(wake.from)))
             .collect()
+    }
+
+    /// The ids of the asks that stand with the Owner (`None`) or with a member now: those whose ladder reached them.
+    pub fn asks_of(&mut self, who: Who) -> Vec<Id> {
+        let asks = match who {
+            Some(member) => self.v.open_asks_at(&member.key, project()),
+            None => self.v.open_asks(),
+        };
+        asks.iter().map(|ask| ask.ask.id()).collect()
     }
 
     /// The pack's rows as they are stored.
