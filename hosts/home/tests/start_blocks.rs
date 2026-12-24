@@ -306,10 +306,15 @@ fn again(home: &Home, seat: &Seat, place: &Value, step: &Value, door: &StandInDo
 }
 
 /// The requests of the record as a start makes them now: the view is asked for with the first reads, after all of
-/// them, in place of the five Settings it holds. Where a board gives none, those are asked together after it.
-fn requests_now(step: &Value, by_name: bool) -> Vec<Vec<String>> {
+/// them, in place of the five Settings it holds. Where a board gives none, those are asked together after it. A start
+/// whose session `left_open` a turn reads that turn before all of them, for the next ask of a session closes it (row
+/// a-turn-with-no-words-cut-or-whose-harness-died-is-kept).
+fn requests_now(step: &Value, by_name: bool, left_open: bool) -> Vec<Vec<String>> {
     let settings = VALUES.map(|value| format!("setting.read board.start.{value}"));
     let mut requests: Vec<Vec<String>> = Vec::new();
+    if left_open {
+        requests.extend(["challenge", "talk.read.turn"].map(|call| vec![call.to_owned()]));
+    }
     for mut request in read::<Vec<Vec<String>>>(&step["requests"]) {
         let first = request.iter().any(|call| call == "pack.list_catalogue");
         request.retain(|call| !settings.contains(call));
@@ -324,10 +329,10 @@ fn requests_now(step: &Value, by_name: bool) -> Vec<Vec<String>> {
 }
 
 /// On the same replies a start by its view is the start it was: its bytes, its marks, its receipt and its opening are
-/// the same, and so are its requests but for the view in place of the five Settings it holds. This is so with the block
-/// of the asks moved alone, where the start is the one of a vault without a charter, and with the charter's after it; at
-/// a door that does not write out what a board's read answered; at one whose board gives no view, where the five are
-/// asked by name; and at a vault without a board.
+/// the same, and so are its requests but for the view in place of the five Settings it holds and, where its session
+/// left a turn open, the read of that turn. This is so with the block of the asks moved alone, where the start is the
+/// one of a vault without a charter, and with the charter's after it; at a door that does not write out what a board's
+/// read answered; at one whose board gives no view, where the five are asked by name; and at a vault without a board.
 #[test]
 fn a_start_by_its_view_is_the_start_it_was() {
     let desk = Desk::new(&BOARD);
@@ -352,6 +357,9 @@ fn a_start_by_its_view_is_the_start_it_was() {
             let view = view.map(|view| filled(view.clone(), &replies, given == "a view"));
             let peek = |view: &Value| json!(["board.frame.peek", null, view]);
             replies.extend(view.as_ref().map(peek));
+            // The room of the record holds no turn that a start of it opened.
+            let opened = json!({"room": id("ro1"), "turn": id("tu9")});
+            replies.push(json!(["talk.read.turn", opened, {"turn": null}]));
 
             let place = &record["place"];
             let door = door_of(replies, place.clone());
@@ -359,14 +367,17 @@ fn a_start_by_its_view_is_the_start_it_was() {
                 id: Value::Null,
                 folder: desk.home.file(&format!("{given} {}", text(&step["seat"]))),
             };
-            if !seat.folder.exists() {
+            // No step is ended: the one before at the same seat left its turn open.
+            let left_open = seat.folder.exists();
+            if !left_open {
                 OwnKey::make(&seat.folder).unwrap();
             }
             let did = again(&desk.home, &seat, place, step, &door);
             assert_eq!(did.printed, text(&step["stdout"]), "{what}");
             assert_eq!(did.opening, step["opening"], "{what}");
             let by_name = board && view.is_none();
-            assert_eq!(did.requests, requests_now(step, by_name), "{what}");
+            let requests = requests_now(step, by_name, left_open);
+            assert_eq!(did.requests, requests, "{what}");
             assert_eq!(marks(&seat.folder), step["kept"], "{what}");
             let as_shipped = "oneiron hook: the start's blocks are as this program ships them: ";
             assert_eq!(
