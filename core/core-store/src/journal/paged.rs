@@ -1067,14 +1067,22 @@ impl JournalEngine {
 
     /// The plain bytes of the large file `hash`: of its FIRST GOOD COPY in the order of its tier, when the list
     /// names it. A copy that does not open, or does not give the content of its hash, counts as missing, and the
-    /// next is read; nobody goes looking for bad ones. A file the list does not name is read as it was staged.
+    /// next is read; nobody goes looking for bad ones. A file the list does not name is read as it was staged, and
+    /// is not there (`None`) only when the list still does not name it after that read.
     pub(super) fn read_large(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
         let mut unread = None;
-        // A move may switch the list between the look and the read of a file it then removed: one more look.
+        let mut listed = false;
+        // A move may switch the list between the look and the read of a file it then removed: one more look. That
+        // holds for a file's FIRST move too, which lists it and removes the bytes as they were staged.
         for _ in 0..2 {
             let Some(entry) = self.large_entry(hash) else {
-                return self.blobs.read(hash);
+                listed = false;
+                match self.blobs.read(hash)? {
+                    Some(plain) => return Ok(Some(plain)),
+                    None => continue,
+                }
             };
+            listed = true;
             let in_memory = entry.copies.iter().any(|copy| copy.file.is_none());
             for copy in &entry.copies {
                 let Some(name) = copy.file else {
@@ -1093,6 +1101,9 @@ impl JournalEngine {
                     Err(why) => unread = Some(why),
                 }
             }
+        }
+        if !listed {
+            return Ok(None);
         }
         // No copy of the list opens. A move cut before it removed the bytes as they were staged left them.
         if let Ok(Some(plain)) = self.blobs.read(hash) {
@@ -1274,7 +1285,9 @@ impl JournalEngine {
 
     /// Removes every copy of the large file `hash` the list names, and then its entry: what an erase and the
     /// commit that drops the last use do, so that it is in no piece and no file. The head on the disk names the
-    /// entry until the next head is written; an open that finds an entry no row uses removes it the same way.
+    /// entry until the next head is written; an open that finds an entry no row uses removes it the same way, and
+    /// one that finds an entry whose files are gone drops it whoever uses the bytes ([`Self::sweep_large`]): the
+    /// same bytes may have been staged again since, and that file is then their one copy.
     pub(super) fn remove_large(&self, hash: &BlobHash) -> Result<(), Refusal> {
         hold(&self.held_large).remove(&hash.0);
         let Some(entry) = self.large_entry(hash) else {
@@ -1292,19 +1305,63 @@ impl JournalEngine {
         flushed.map_err(|e| io("flush the store's folder", e))
     }
 
-    /// At open: every large file of the list that no row uses is removed, copy by copy.
+    /// What the folder holds of the copies `entry` names. With `read`, a copy that is there is read whole and
+    /// hashed; without, it is only looked for, and one that is there counts as not read.
+    fn copies_found(&self, entry: &LargeListed, read: bool) -> CopiesFound {
+        let (files, hash) = (self.files.as_ref(), BlobHash(entry.hash));
+        let mut found = CopiesFound::Gone;
+        for name in entry.copies.iter().filter_map(|copy| copy.file) {
+            match files.len_of(&name.on_disk()) {
+                Ok(None) => continue,
+                Ok(Some(_)) if read && read_pieces(files, &self.key, name, &hash).is_ok() => {
+                    return CopiesFound::Good;
+                }
+                _ => found = CopiesFound::Unread,
+            }
+        }
+        found
+    }
+
+    /// At open, the list is made true to the folder, and no more is removed than is known to be spare. A large
+    /// file of the list that no row uses is removed, copy by copy. One a row uses whose copies are GONE from the
+    /// folder is a stale entry ([`Self::remove_large`]): it leaves the list, so that neither the list nor
+    /// `has_blob` answers from it, and no file goes. Gives the large files in use that lie as they were staged
+    /// BESIDE a copy of the list that is there and READS GOOD: of those alone the staged file is spare (a move cut
+    /// after its switch left it). Where a copy is there and does not read good, or could not be looked for, nothing
+    /// of that large file is removed: neither the staged file nor a copy nor the entry.
     pub(super) fn sweep_large(
         &self,
         in_use: &dyn Fn(&BlobHash) -> Result<bool, Refusal>,
-    ) -> Result<(), Refusal> {
-        let mut unused = Vec::new();
-        for hash in self.large_listed() {
+    ) -> Result<Vec<BlobHash>, Refusal> {
+        let (mut unused, mut stale, mut spare) = (Vec::new(), Vec::new(), Vec::new());
+        let listed = hold(&self.large).clone();
+        for entry in &listed {
+            let hash = BlobHash(entry.hash);
             if !in_use(&hash)? {
                 unused.push(hash);
+                continue;
+            }
+            // Only beside a staged file is a copy read whole: every other open looks for the files alone.
+            match self.copies_found(entry, self.blobs.has(&hash)) {
+                CopiesFound::Good => spare.push(hash),
+                CopiesFound::Gone => stale.push(entry.hash),
+                CopiesFound::Unread => {}
             }
         }
-        unused.iter().try_for_each(|hash| self.remove_large(hash))
+        hold(&self.large).retain(|entry| !stale.contains(&entry.hash));
+        unused.iter().try_for_each(|hash| self.remove_large(hash))?;
+        Ok(spare)
     }
+}
+
+/// What an open finds in the folder of the copies the list names for one large file.
+enum CopiesFound {
+    /// One of them is there and gives the bytes of its hash.
+    Good,
+    /// None of them is there: the head on the disk still names an entry whose files a removal took.
+    Gone,
+    /// One is there, or could not be looked for, and none was read good: nothing is known of the bytes it holds.
+    Unread,
 }
 
 /// Removes what an interrupted compaction left: temporary files, images no head names, and

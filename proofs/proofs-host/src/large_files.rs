@@ -1,6 +1,7 @@
 //! Large files in a test's vault (objective 52, the move): a small pack that files bytes as a LARGE FILE of one row
 //! and opens them again ([`filing`], [`Vault::file`], [`Vault::open_file`]), how the open vault's Store keeps such
-//! a file ([`Vault::file_kept`]), what lies in the closed vault's folder, opened with its key and unpacked
+//! a file and what it reads of it ([`Vault::file_kept`], [`Vault::file_bytes`]), a tick whose budget cuts the
+//! mover's pass ([`Vault::tick_of_steps`]), what lies in the closed vault's folder, opened with its key and unpacked
 //! ([`Vault::folder_seen`], [`Machine::folder_seen`]), and the Store of the closed vault with its write handle, on
 //! files that stop it after a named step ([`Machine::closed_store_writing`]).
 
@@ -8,6 +9,7 @@ use crate::{
     FORMAT_STAMP, Machine, NO_STARTED_PROCESS_RUNS, Vault, keystore_again,
     once_a_started_copy_lets_go,
 };
+use core_gate::tick::{TickBudget, TickReport};
 use core_gate::tier_of::{copies_for, pair_kept};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
@@ -105,6 +107,9 @@ impl CompiledBody for FilingPack {
         if name == &PUT {
             let put: Put = postcard::from_bytes(&frame.args).expect("the arguments of filing.put");
             let key = file_key(&put.name);
+            // A name that stands is filed again: the act is given the row before it puts it again, and the row
+            // keeps the files it had (a use of large bytes goes only with its row).
+            let _stands = view.get(&key);
             // Staged through the contract and bound to the row this batch puts: the bytes go when the row goes.
             let hash = core.stage_blob(&put.bytes)?;
             let filed = Filed {
@@ -254,7 +259,8 @@ impl Machine {
 
 impl Vault {
     /// The Owner files `bytes` as the large file `name` at `place` (the pack of [`filing`] is installed): the key of
-    /// its row, and the hash of its bytes.
+    /// its row, and the hash of its bytes. Filed again under a name that stands, the row keeps the files it had and
+    /// uses ONE MORE (a use of large bytes goes only with its row), and [`Vault::open_file`] opens the newest.
     pub fn file(&mut self, name: &str, bytes: &[u8], place: Place) -> (RowKey, BlobHash) {
         let filed: Filed = self.owner(
             PUT,
@@ -286,6 +292,23 @@ impl Vault {
             .iter()
             .filter(|copy| copy.pair.place == core_store::CopyPlace::Folder);
         Some((pairs, in_folder.map(|copy| copy.bytes).sum()))
+    }
+
+    /// The bytes of the large file `hash` as the open vault's Store reads them, by its door for large bytes, which
+    /// marks no use: any file of a row, where [`Vault::open_file`] opens the one its row names. `None` when no row
+    /// uses them.
+    pub fn file_bytes(&mut self, hash: &BlobHash) -> Option<Vec<u8>> {
+        let read = self.host().gate().store.blob(hash);
+        read.expect("the Store reads the large bytes")
+    }
+
+    /// One tick `ms` after now that may take `steps` steps of its budget and no more: with one step the mover's
+    /// pass is cut after the first file it moves. No act of it may be refused.
+    pub fn tick_of_steps(&mut self, ms: u64, steps: usize) -> TickReport {
+        self.machine.later(ms);
+        let report = self.host().tick(TickBudget { max_steps: steps });
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        report
     }
 
     /// Why the mover's last ask of the port `store.tier_of` moved nothing, when it was refused.

@@ -44,6 +44,8 @@ use std::sync::{Arc, Mutex};
 pub(crate) mod compression;
 #[cfg(test)]
 mod compression_tests;
+#[cfg(test)]
+mod large_tests;
 pub(crate) mod paged;
 mod stream;
 #[cfg(test)]
@@ -169,7 +171,8 @@ pub(crate) struct JournalEngine {
     tail: Mutex<Option<Tail>>,
     blobs: BlobFiles,
     /// The large files the list names, as the next head of the journal will say them: the head on the disk names
-    /// them as of the last switch (a removal since is in no head yet; an open drops an entry no row uses).
+    /// them as of the last switch (a removal since is in no head yet; an open drops an entry no row uses, and one
+    /// whose files are gone).
     large: Mutex<Vec<LargeListed>>,
     /// The plain bytes of the large files that have a copy in memory, each once it was read or moved.
     held_large: Mutex<HashMap<[u8; 32], Arc<Vec<u8>>>>,
@@ -619,10 +622,11 @@ impl Engine for JournalEngine {
         self.remove_large(hash)
     }
 
-    /// The file as it was staged goes too where the list names the bytes: a move cut after its switch left it.
+    /// The file as it was staged goes too where a copy the list names is there and reads good: a move cut after its
+    /// switch left it. That the list names the bytes is no copy of them ([`JournalEngine::sweep_large`]).
     fn sweep_blobs(&self, in_use: &dyn Fn(&BlobHash) -> Result<bool, Refusal>) -> Result<(), Refusal> {
-        self.blobs.sweep(&|hash| Ok(in_use(hash)? && !self.lists_large(hash)))?;
-        self.sweep_large(in_use)
+        let spare = self.sweep_large(in_use)?;
+        self.blobs.sweep(&|hash| Ok(in_use(hash)? && !spare.contains(hash)))
     }
 
     fn large_kept(&self, hash: &BlobHash) -> Option<LargeKept> {

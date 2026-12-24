@@ -374,3 +374,73 @@ fn a_file_an_act_opened_within_the_age_stays_and_a_file_only_the_mover_read_goes
     assert_eq!(v.open_file("opened", log_place()), opened);
     assert_eq!(v.open_file("left", log_place()), left);
 }
+
+/// Which of the two files of one row the Store keeps at warm.
+fn at_warm(v: &mut Vault, files: [BlobHash; 2]) -> [bool; 2] {
+    files.map(|hash| kept(v, &hash).0 == at(WARM))
+}
+
+#[test]
+fn every_large_file_of_a_row_moves_though_the_first_moved_before_the_pass_was_cut() {
+    let mut v = vault();
+    let (one, two) = (film(12), film(13));
+    // One row with two large files, both as they were staged: a thing at no tier, which is told warm.
+    let (_, one_hash) = v.file("album", &one, log_place());
+    let (_, two_hash) = v.file("album", &two, log_place());
+    let files = [one_hash, two_hash];
+    assert_eq!(at_warm(&mut v, files), [false, false]);
+
+    // The round is due, and a tick may take ONE step of its budget: the pass is cut after the first file it moves.
+    v.machine.later(2 * HOUR);
+    let mut ticks = 0;
+    while at_warm(&mut v, files) == [false, false] {
+        ticks += 1;
+        assert!(ticks <= 256, "no tick of one step reached the mover");
+        v.tick_of_steps(1000, 1);
+    }
+    assert_ne!(at_warm(&mut v, files), [true, true], "the pass was cut");
+
+    // The page is asked again: the row is not at warm while a file of it is not, and the rest of it moves.
+    round(&mut v);
+    assert_eq!(v.tiers_last_refused(), None);
+    assert_eq!(at_warm(&mut v, files), [true, true]);
+    assert_eq!(v.file_bytes(&one_hash).as_deref(), Some(&one[..]));
+    assert_eq!(v.file_bytes(&two_hash).as_deref(), Some(&two[..]));
+    let seen = v.folder_seen();
+    assert_eq!(seen.files_of_pieces().len(), 2);
+    assert!(seen.staged.is_empty(), "{:?}", seen.staged);
+    assert!(seen.nothing_left_over());
+}
+
+#[test]
+fn a_second_large_file_added_to_a_row_already_at_its_tier_moves_too() {
+    let mut v = vault();
+    // The file that is there first is also the first of the row's files in the Store's order, that of their
+    // hashes: the one a look at the row's first file alone would take for the whole row.
+    let (mut first, mut second) = (film(14), film(15));
+    if BlobHash::of(&second) < BlobHash::of(&first) {
+        std::mem::swap(&mut first, &mut second);
+    }
+    let (_, first_hash) = v.file("album", &first, log_place());
+    round(&mut v);
+    assert_eq!(kept(&mut v, &first_hash).0, at(WARM));
+    let first_files = v.folder_seen().files_of_pieces();
+    assert_eq!(first_files.len(), 1);
+
+    // A second file of the same row, as it was staged, while the first is at the tier the row is told.
+    let (_, second_hash) = v.file("album", &second, log_place());
+    assert_ne!(kept(&mut v, &second_hash).0, at(WARM));
+    round(&mut v);
+    assert_eq!(v.tiers_last_refused(), None);
+    assert_eq!(kept(&mut v, &second_hash).0, at(WARM));
+    assert_eq!(kept(&mut v, &first_hash).0, at(WARM));
+    assert_eq!(v.file_bytes(&first_hash).as_deref(), Some(&first[..]));
+    assert_eq!(v.file_bytes(&second_hash).as_deref(), Some(&second[..]));
+    // The first file did not move again: its file of pieces is the one it had, beside the second's.
+    let seen = v.folder_seen();
+    let files = seen.files_of_pieces();
+    assert_eq!(files.len(), 2);
+    assert!(files.contains(&first_files[0]), "{files:?}");
+    assert!(seen.staged.is_empty(), "{:?}", seen.staged);
+    assert!(seen.nothing_left_over());
+}

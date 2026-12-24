@@ -5,6 +5,11 @@
 //! (`WriteHandle::move_large`: every copy written, read back and hashed, switched in the list, then the old bytes
 //! removed). It knows no pack and no tier's name.
 //!
+//! A row may use more large files than one, and it is kept at a tier only when EVERY file of it that may move is
+//! there. The port is told one list of pairs for the row: those of its LEAST MOVED file ([`thing_of`]). A row told
+//! other pairs has every file moved that is not at them, and a pass cut short (the budget, a line at the door) asks
+//! the page again: the files it left are then the least moved.
+//!
 //! Nobody fills the port: nothing is walked and nothing moves. The ask refused (a policy that fails or never ends,
 //! a held act, an answer that does not read): nothing moves and nothing is lost, and [`Gate::tiers_last_refused`]
 //! says why. A thing told a pair the Store keeps no copy as, or packed as one unit with its World or project (the
@@ -17,7 +22,7 @@
 
 use super::Pass;
 use crate::Gate;
-use crate::tier_of::{Mover, copies_for, pair_kept};
+use crate::tier_of::{Mover, copies_for, pair_kept, same_pairs};
 use core_base::register::Refusal;
 use core_pack_api::tier_of::{Asked, Pair, Space, Spot, Thing};
 use core_rows::scope::Moment;
@@ -43,13 +48,25 @@ pub(crate) struct Walk {
     refused: Option<Refusal>,
 }
 
-/// What the port told of one page.
-#[derive(Default)]
-struct Told(Vec<(RowKey, Vec<Pair>)>);
+/// The files of one row that may move, in the order the mover takes them, each with the pairs it is kept at.
+type Files = Vec<(BlobHash, Vec<Pair>)>;
 
-impl Mover for Told {
+/// What the port told of one page, and the files of the page's rows.
+struct Told<'a> {
+    files: &'a BTreeMap<RowKey, Files>,
+    things: Vec<(RowKey, Vec<Pair>)>,
+}
+
+impl Mover for Told<'_> {
     fn told(&mut self, thing: &RowKey, pairs: &[Pair]) {
-        self.0.push((thing.clone(), pairs.to_vec()));
+        self.things.push((thing.clone(), pairs.to_vec()));
+    }
+
+    fn keeps_elsewhere(&self, thing: &RowKey, pairs: &[Pair]) -> bool {
+        let elsewhere = |(_, kept): &(BlobHash, Vec<Pair>)| !same_pairs(kept, pairs);
+        self.files
+            .get(thing)
+            .is_some_and(|files| files.iter().any(elsewhere))
     }
 }
 
@@ -67,17 +84,20 @@ fn pairs_of(kept: &LargeKept) -> Vec<Pair> {
 }
 
 /// The thing the row at `key` is for the port, with the files of it that may move: its kind, its bytes not
-/// packed, its age, the time since its last use, its World and project and the pairs it is kept at. `None` for a
-/// row that is gone, or none of whose files may move.
+/// packed, its age, the time since its last use, its World and project and the pairs it is kept at, which are
+/// those of its LEAST MOVED file (of every file, where all are at one tier): one that lies as it was staged,
+/// else the last. The mover takes a row's files in their order, so a pass cut short left the last where they
+/// were, and a file added to the row lies as it was staged. `None` for a row that is gone, or none of whose files
+/// may move.
 fn thing_of(
     gate: &Gate,
     view: &Snapshot,
     key: &RowKey,
     hashes: &[BlobHash],
     now: Moment,
-) -> Option<(Thing, Vec<BlobHash>)> {
+) -> Option<(Thing, Files)> {
     let row = view.get(key)?;
-    let (mut bytes, mut kept, mut files) = (0, None, Vec::new());
+    let (mut bytes, mut staged, mut files) = (0, None, Files::new());
     for hash in hashes {
         if gate.store.blob_uses(hash) != 1 {
             continue;
@@ -86,9 +106,13 @@ fn thing_of(
             continue;
         };
         bytes += large.plain_bytes;
-        kept.get_or_insert_with(|| pairs_of(&large));
-        files.push(*hash);
+        if !large.listed {
+            staged.get_or_insert(files.len());
+        }
+        files.push((*hash, pairs_of(&large)));
     }
+    let least_moved = staged.or(files.len().checked_sub(1))?;
+    let kept = files[least_moved].1.clone();
     let age_ms = now.0.saturating_sub(row.stamp.when.0);
     let thing = Thing {
         key: key.clone(),
@@ -97,7 +121,7 @@ fn thing_of(
         age_ms,
         unused_ms: unused_ms(gate, key, age_ms, now),
         place: row.place,
-        kept: kept?,
+        kept,
         file: true,
         made_from_rows: false,
     };
@@ -146,7 +170,7 @@ pub(super) fn move_tiers(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
     let view = gate.store.snapshot();
     let rows = view.rows_with_blobs(gate.tier_walk.after.as_ref(), PAGE_THINGS);
-    let mut files: BTreeMap<RowKey, Vec<BlobHash>> = BTreeMap::new();
+    let mut files: BTreeMap<RowKey, Files> = BTreeMap::new();
     let mut things = Vec::new();
     for (key, hashes) in &rows {
         if let Some((thing, moving)) = thing_of(gate, &view, key, hashes, now) {
@@ -174,23 +198,28 @@ pub(super) fn move_tiers(gate: &mut Gate, pass: &mut Pass<'_>) {
         things,
         spaces: spaces(gate),
     };
-    let mut told = Told::default();
+    let mut told = Told {
+        files: &files,
+        things: Vec::new(),
+    };
     match crate::tier_of::ask(gate, &asked, &mut told, pass.times) {
         Ok(_) => gate.tier_walk.refused = None,
         // Nothing moves and nothing is lost: the walk goes on, and the next round asks again.
         Err(refusal) => gate.tier_walk.refused = Some(refusal),
     }
-    for (key, pairs) in told.0 {
+    for (key, pairs) in told.things {
         let Some(copies) = copies_for(&pairs) else {
             continue;
         };
-        for hash in files.get(&key).into_iter().flatten() {
+        // Every file of the row that is not at the pairs the row is told, as the Store keeps it now.
+        for (hash, _) in files.get(&key).into_iter().flatten() {
             let kept = gate.store.large_kept(hash);
-            if kept.is_none_or(|kept| crate::tier_of::same_pairs(&pairs_of(&kept), &pairs)) {
+            if kept.is_none_or(|kept| same_pairs(&pairs_of(&kept), &pairs)) {
                 continue;
             }
             if !pass.take() {
-                // The budget ran out, or a line waits at the door: this page is asked again at the next tick.
+                // The budget ran out, or a line waits at the door: this page is asked again at the next tick, and
+                // the files of this row that did not move are told then as its least moved.
                 return;
             }
             match gate.writer.handle.move_large(hash, &copies, now) {

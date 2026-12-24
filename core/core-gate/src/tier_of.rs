@@ -7,7 +7,9 @@
 //! name: it reads the tables for the line, never a name. Nobody fills the port, or two packs do: nobody is asked and
 //! nothing moves. A page that does not fit, a refusal, a held act and an answer that does not read move nothing. A
 //! thing told no pair, told the pairs it is kept at, or told memory alone when its header does not say "made from
-//! rows", is not told on: every other thing keeps a copy in the folder. The move itself is the tick's step
+//! rows", is not told on: every other thing keeps a copy in the folder. A page names ONE list of pairs for a thing,
+//! and a row may have more files than one: a thing told the pairs the page names is told on all the same while its
+//! mover keeps a file of it elsewhere ([`Mover::keeps_elsewhere`]). The move itself is the tick's step
 //! `crate::tick::tiers`, the mover; a test's mover is a stand-in that records what it is told.
 //!
 //! [`LastUse`]: when each thing was last used, held in memory and handed out to be written in batches. A pass over the
@@ -51,6 +53,13 @@ pub const DAY: u64 = core_decls::schedule::DAY_MS;
 pub trait Mover {
     /// `thing` is to be kept at `pairs`, one copy for each pair.
     fn told(&mut self, thing: &RowKey, pairs: &[Pair]);
+
+    /// True when the mover keeps a file of `thing` at other pairs than `pairs`: the thing is kept at a tier only
+    /// when EVERY file of it is there, so it is told on also where the page names these very pairs for it. A mover
+    /// that keeps no file of its own knows of none.
+    fn keeps_elsewhere(&self, _thing: &RowKey, _pairs: &[Pair]) -> bool {
+        false
+    }
 }
 
 /// Asks `store.tier_of` of the page `asked` and tells `mover` what it was told: how many things it told on. `Ok(0)`
@@ -184,7 +193,8 @@ pub fn copies_for(pairs: &[Pair]) -> Option<Vec<CopyPair>> {
 }
 
 /// Tells `mover` what `told` says of the things of `asked`, each once: a thing the page does not hold, one told no
-/// pair, the pairs it is kept at, or memory alone (unless it is made from rows) is passed over.
+/// pair, the pairs it is kept at, or memory alone (unless it is made from rows) is passed over. A thing with a file
+/// that is not at the pairs it is told is never passed over as kept at them ([`Mover::keeps_elsewhere`]).
 fn tell(asked: &Asked, told: &Told, mover: &mut dyn Mover) -> usize {
     let things: BTreeMap<&RowKey, &Thing> = asked
         .things
@@ -204,7 +214,9 @@ fn tell(asked: &Asked, told: &Told, mover: &mut dyn Mover) -> usize {
             a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
         };
         let in_the_folder = answer.pairs.iter().any(|pair| pair.spot == Spot::Folder);
-        if same(&answer.pairs, &thing.kept) || !(in_the_folder || thing.made_from_rows) {
+        let kept_there =
+            same(&answer.pairs, &thing.kept) && !mover.keeps_elsewhere(&answer.key, &answer.pairs);
+        if kept_there || !(in_the_folder || thing.made_from_rows) {
             continue;
         }
         mover.told(&answer.key, &answer.pairs);
@@ -436,5 +448,75 @@ pub(crate) fn forget(gate: &mut Gate, gone: &[RowKey]) {
     }
     if !gone.is_empty() && !gate.uses_due.is_empty() {
         gate.uses_due.retain(|(thing, _)| !gone.contains(thing));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::register::Name;
+    use core_pack_api::tier_of::ToldThing;
+
+    /// A mover of one row with two files: the page names the pairs of the first, and the second is kept at these.
+    struct TwoFiles {
+        second: Vec<Pair>,
+        told: Vec<Vec<Pair>>,
+    }
+
+    impl Mover for TwoFiles {
+        fn told(&mut self, _thing: &RowKey, pairs: &[Pair]) {
+            self.told.push(pairs.to_vec());
+        }
+
+        fn keeps_elsewhere(&self, _thing: &RowKey, pairs: &[Pair]) -> bool {
+            !same_pairs(&self.second, pairs)
+        }
+    }
+
+    #[test]
+    fn a_thing_told_the_pairs_the_page_names_is_told_on_while_a_file_of_it_is_elsewhere() {
+        let pair = |level| Pair {
+            packing: Packing {
+                codec: Codec::Zstd,
+                level,
+                piece_bytes: 1 << 20,
+                one_unit: false,
+            },
+            spot: Spot::Folder,
+        };
+        let key = RowKey::new(Name::new("test.file"), b"album".to_vec());
+        let thing = Thing {
+            key: key.clone(),
+            kind: Name::new("test.file"),
+            bytes: 2,
+            age_ms: 0,
+            unused_ms: 0,
+            place: core_vault::log::log_place(),
+            kept: vec![pair(9)],
+            file: true,
+            made_from_rows: false,
+        };
+        let asked = Asked {
+            things: vec![thing],
+            spaces: Vec::new(),
+        };
+        let pairs = vec![pair(9)];
+        let told = Told {
+            things: vec![ToldThing { key, pairs }],
+        };
+        // Every file of the row at the pairs it is told: it is kept there, and passed over.
+        let mut whole = TwoFiles {
+            second: vec![pair(9)],
+            told: Vec::new(),
+        };
+        assert_eq!(tell(&asked, &told, &mut whole), 0);
+        assert!(whole.told.is_empty());
+        // Its second file elsewhere: the row is not kept there, and the mover is told.
+        let mut half = TwoFiles {
+            second: vec![pair(3)],
+            told: Vec::new(),
+        };
+        assert_eq!(tell(&asked, &told, &mut half), 1);
+        assert_eq!(half.told, [vec![pair(9)]]);
     }
 }
