@@ -12,9 +12,9 @@
 //!
 //! Words only refuse in ONE spot ([`ask_contradicts`]) for every shape, including turns that went
 //! on. With a place at the opening, place and order decide everything (Design 02:05 a-d, 02:51 2a,
-//! 2d). With no place at the opening, the tie is Rule C (plain case only; never cuts) while the
-//! turn's own words are found backward by its typed opening ask as one branch of this same
-//! function (Design 02:51 2b-2c).
+//! 05:10 d1-d4). With no place at the opening, the tie is Rule C (plain case only; never cuts)
+//! while the turn's own words are found backward by its typed opening ask as one branch of this
+//! same function (Design 02:51 2b-2c, 05:10 d1-d4).
 
 use super::closing::{CutMoment, CutStretch, Stretch, Transcript};
 use super::resumed::{AskDigest, BoundAsk, EndTie, OpenMark};
@@ -122,19 +122,6 @@ fn ask_contradicts(bound: &BoundAsk, input: &TranscriptInput) -> bool {
     }
 }
 
-/// The first input at or after a placed `--goes-on` mark's recorded byte offset in `log`; none if
-/// `w_log` names another path, is longer than `log`, or no input stands at or after it yet.
-fn placed_target(
-    w_log: &Transcript,
-    log: &Transcript,
-    inputs: &[TranscriptInput],
-) -> Option<usize> {
-    if w_log.path() != log.path() || w_log.bytes() > log.bytes() {
-        return None;
-    }
-    inputs.iter().position(|inp| inp.row >= w_log.bytes())
-}
-
 /// Computes the cut timestamp boundary before `scan.inputs[cut_index]`: strictly before that row's
 /// timestamp when present, else the latest timestamp among this turn's own inputs and work rows
 /// within `[work_from, work_until)`, else `0` (fail-closed).
@@ -195,116 +182,96 @@ fn typed_event_ask(event_asked: Option<&str>) -> Option<String> {
     (!asked.is_empty()).then_some(asked)
 }
 
-/// Walks inputs after `first` against `went_on`, returning `(own_inputs, first_contradicted, cut)`.
-///
-/// One rule in one spot for both `walk_placed` and `walk_without_place` (Design 02:05 b, 02:51 2d):
-/// - Every placed goes-on (`w.log = Some(_)`) is judged by its place (`placed_target`):
-///   - Placed entries targeting `<= first` are skipped for later inputs (and refuse under Rule B
-///     when targeting `first` with contradicting words).
-///   - Any `idx > first` claimed by one or more placed entries (`placed_target == Some(idx)`) is
-///     judged by ALL of them (never shadowed by an earlier unplaced entry), retiring earlier
-///     entries up through the last placed entry targeting `idx`.
-/// - An unplaced goes-on (`w.log = None`) takes, in chronological order, the inputs after `first`
-///   that no placed goes-on claims.
-/// When `stop_on_placed_contradiction` is true (no-opening-place walk), a contradicted placed entry
-/// at `idx > first` cuts there.
-/// Evaluates all placed `went_on` entries claiming `idx`: returns `(last_placed_pos, any_bad)`
-/// when at least one placed entry has `placed_target == Some(idx)`.
-fn placed_claim_at(
-    went_on: &[super::resumed::WentOn],
-    targets: &[Option<usize>],
-    inputs: &[TranscriptInput],
-    idx: usize,
-) -> Option<(usize, bool)> {
-    let mut claim: Option<(usize, bool)> = None;
-    for (j, (w, &target)) in went_on.iter().zip(targets).enumerate() {
-        if target == Some(idx) {
-            let bad = ask_contradicts(&w.ask, &inputs[idx]);
-            claim = Some((j, claim.is_some_and(|(_, prev)| prev) || bad));
-        }
+const INPUT_CLAIMED: u8 = 1;
+const INPUT_REFUSED: u8 = 2;
+
+fn claim_input(state: &mut [u8], inputs: &[TranscriptInput], ask: &BoundAsk, idx: usize) {
+    state[idx] |= INPUT_CLAIMED;
+    if ask_contradicts(ask, &inputs[idx]) {
+        state[idx] |= INPUT_REFUSED;
     }
-    claim
 }
 
-/// Skips placed `went_on` entries targeting `<= first`, returning `(next_cursor, first_contradicted)`.
-fn skip_placed_at_or_before(
-    went_on: &[super::resumed::WentOn],
-    targets: &[Option<usize>],
-    inputs: &[TranscriptInput],
-    first: usize,
-) -> (usize, Option<usize>) {
-    let cursor = targets
-        .iter()
-        .rposition(|t| t.is_some_and(|target| target <= first))
-        .map_or(0, |j| j + 1);
-    let contradicted = placed_claim_at(went_on, targets, inputs, first)
-        .filter(|(_, bad)| *bad)
-        .map(|_| first);
-    (cursor, contradicted)
+fn next_placed_byte(went_on: &[super::resumed::WentOn], log: &Transcript) -> Option<u64> {
+    went_on.iter().find_map(|later| {
+        later
+            .log
+            .as_ref()
+            .filter(|l| l.path() == log.path())
+            .map(Transcript::bytes)
+    })
 }
 
-/// Advances past placed `went_on` entries whose target lies strictly before `idx` and returns the
-/// next chronologically eligible unplaced entry's index, if any.
-fn next_unplaced_index(
-    went_on: &[super::resumed::WentOn],
-    targets: &[Option<usize>],
-    cursor: usize,
-    idx: usize,
-) -> Option<usize> {
-    let pos = cursor
-        + went_on[cursor..]
-            .iter()
-            .zip(&targets[cursor..])
-            .take_while(|(w, t)| w.log.is_some() && t.is_some_and(|target| target < idx))
-            .count();
-    went_on.get(pos).filter(|w| w.log.is_none()).map(|_| pos)
-}
-
+/// Walks `went_on` in chronological order against `inputs` starting from `first`, returning
+/// `(own_inputs, first_contradicted, cut_idx)`.
+///
+/// One rule in one spot for both `walk_placed` and `walk_without_place` (Design 05:10 d1-d3):
+/// - d1. A PLACED goes-on's own input is the first input at or after its place in `log`, whatever
+///   stands before it in `went_on`; several marks may share one input, and a place at or before
+///   the turn's first input has `first` as its own input.
+/// - d2. An UNPLACED goes-on has at most one own input: the next input after the turn's last own
+///   input so far, and only when it lies before the place of the next placed goes-on after it in
+///   `went_on` (and not before any preceding placed goes-on's place in `log`). Else it has none
+///   and changes nothing.
+/// - d3. A named goes-on refuses a contradicting input at its own input only: at `first` that
+///   refuses `first`; at `idx > first` that input cuts. Any input after `first` that is nobody's
+///   own cuts. Nothing after a cut is own.
 fn walk_continuations(
     went_on: &[super::resumed::WentOn],
     log: &Transcript,
     inputs: &[TranscriptInput],
     first: usize,
-    stop_on_placed_contradiction: bool,
 ) -> (Vec<usize>, Option<usize>, Option<usize>) {
-    let targets: Vec<Option<usize>> = went_on
-        .iter()
-        .map(|w| {
-            w.log
-                .as_ref()
-                .and_then(|w_log| placed_target(w_log, log, inputs))
-        })
-        .collect();
-    let (mut w_cursor, mut contradicted) =
-        skip_placed_at_or_before(went_on, &targets, inputs, first);
-    let mut own_inputs = vec![first];
-    let mut cut_idx = None;
+    if went_on.is_empty() {
+        let cut = (first + 1 < inputs.len()).then_some(first + 1);
+        return (vec![first], None, cut);
+    }
+    let mut state = vec![0u8; inputs.len()];
+    state[first] = INPUT_CLAIMED;
+    let mut last_own = first;
+    let mut prev_place: Option<u64> = None;
+    let mut blocked_by_other_log = false;
 
-    for idx in (first + 1)..inputs.len() {
-        if let Some((last_j, any_bad)) = placed_claim_at(went_on, &targets, inputs, idx) {
-            w_cursor = w_cursor.max(last_j + 1);
-            if any_bad && stop_on_placed_contradiction {
-                cut_idx = Some(idx);
-                break;
+    for (j, w) in went_on.iter().enumerate() {
+        let Some(w_log) = &w.log else {
+            let cand = last_own + 1;
+            let next_place = next_placed_byte(&went_on[j + 1..], log);
+            if !blocked_by_other_log
+                && let Some(inp) = inputs.get(cand)
+                && prev_place.is_none_or(|pp| inp.row >= pp)
+                && next_place.is_none_or(|np| inp.row < np)
+            {
+                claim_input(&mut state, inputs, &w.ask, cand);
+                last_own = cand;
             }
-            if any_bad {
-                contradicted.get_or_insert(idx);
-            }
-            own_inputs.push(idx);
+            continue;
+        };
+        if w_log.path() != log.path() {
+            blocked_by_other_log = true;
             continue;
         }
-        let Some(pos) = next_unplaced_index(went_on, &targets, w_cursor, idx) else {
-            cut_idx = Some(idx);
-            break;
-        };
-        if ask_contradicts(&went_on[pos].ask, &inputs[idx]) {
-            cut_idx = Some(idx);
-            break;
+        blocked_by_other_log = false;
+        let place = w_log.bytes();
+        prev_place = Some(prev_place.map_or(place, |p| p.max(place)));
+        if place <= log.bytes()
+            && let Some(raw) = inputs.iter().position(|inp| inp.row >= place)
+        {
+            let own = raw.max(first);
+            claim_input(&mut state, inputs, &w.ask, own);
+            last_own = last_own.max(own);
         }
-        w_cursor = pos + 1;
-        own_inputs.push(idx);
     }
-    (own_inputs, contradicted, cut_idx)
+
+    let first_contradicted = (state[first] & INPUT_REFUSED != 0).then_some(first);
+    let cut_idx = state
+        .iter()
+        .enumerate()
+        .skip(first + 1)
+        .find_map(|(idx, &flags)| {
+            (flags & INPUT_CLAIMED == 0 || flags & INPUT_REFUSED != 0).then_some(idx)
+        });
+    let own_inputs = (first..cut_idx.unwrap_or(inputs.len())).collect();
+    (own_inputs, first_contradicted, cut_idx)
 }
 
 /// Compares an end's own asked words strictly against the turn's own inputs as the walk found them
@@ -358,7 +325,7 @@ fn walk_placed(
         .then_some(first);
 
     let (own_inputs, wo_contradicted, cut_idx) =
-        walk_continuations(&open.went_on, log, inputs, first, false);
+        walk_continuations(&open.went_on, log, inputs, first);
     if let Some(ci) = wo_contradicted {
         contradicted.get_or_insert(ci);
     }
@@ -376,13 +343,6 @@ fn walk_placed(
             let until = inputs[ci].row.max(begins);
             let at = cut_moment_at(scan, ci, &[], begins, until);
             (begins, until, Some(at))
-        }
-        Some(ci) if !event_contradicted => {
-            let from = inputs[first].end;
-            let until = inputs[ci].row.max(from);
-            let own_before: Vec<usize> = own_inputs.iter().copied().filter(|&i| i < ci).collect();
-            let at = cut_moment_at(scan, ci, &own_before, from, until);
-            (from, until, Some(at))
         }
         _ => {
             let from = inputs[first].end;
@@ -434,7 +394,7 @@ fn walk_without_place(
         return TurnWalk::NoPlace;
     };
     let (own_inputs, wo_contradicted, cut_idx) =
-        walk_continuations(&open.went_on, log, &scan.inputs, first, true);
+        walk_continuations(&open.went_on, log, &scan.inputs, first);
     if wo_contradicted.is_some() {
         return TurnWalk::NoPlace;
     }
@@ -1452,75 +1412,195 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// Law of `walk_turn_inputs`:
-        /// - With a valid opening place, `unread` NEVER alters `end_tie` (Design 02:05 d).
-        /// - When all inputs stand before `begins`, `end_tie` is always `OwnTurnOnly` (BeforePlace).
-        /// - When `inputs[first]` contradicts `open.asks`, `end_tie` NEVER returns `CompletesOpen`
-        ///   (even with a promptless or named `went_on`, Finding 3), and the stretch is empty.
-        /// - With a placed promptless `went_on`, an extra later input of equal words ALWAYS cuts
-        ///   after the resumed input and never drops the resumed work (Finding 2).
-        /// - Without an opening place, `end_tie` NEVER returns `CutsOpen` (Design 02:51 2b).
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+
+        /// Law of `walk_turn_inputs` (Design 02:05 a-d, 02:51 2a-2c, 05:10 d1-d4):
+        /// Generates 0 to 3 goes-ons (each placed or unplaced, named or promptless, in every
+        /// order) with 0 to 2 unclaimed inputs (plus optional input before `begins`), and checks
+        /// the walker's `own_inputs`, `cut`, `contradicted`, `stretch`, and `end_tie` against an
+        /// independent plain-Rust implementation of d1-d3 inside this test (calling none of the
+        /// walker's helpers).
         #[test]
         fn walk_turn_inputs_law_holds_across_placed_unplaced_and_unread_shapes(
-            begins in 10u64..200u64,
+            begins_offset in 10u64..100u64,
+            before_count in 0usize..=1usize,
             has_opening_place in proptest::bool::ANY,
             opening_matches in proptest::bool::ANY,
-            went_on_placed in proptest::bool::ANY,
-            went_on_promptless in proptest::bool::ANY,
-            extra_after in 0usize..3usize,
+            goes_on_specs in proptest::collection::vec(
+                (proptest::bool::ANY, 0u8..4u8, 0usize..8usize, proptest::bool::ANY),
+                0..=3,
+            ),
+            mid_asks in proptest::collection::vec(0u8..3u8, 0..=3),
+            tail_unclaimed in 0usize..=2usize,
             unread_set in proptest::bool::ANY,
         ) {
             let path = "/tmp/walk-law.jsonl";
             let open_ask = "mend the gate";
             let wrong_ask = "paint the fence";
-            let resume_ask = "go on";
+            let word_for = |kind: u8| match kind {
+                0 => "go on",
+                1 => "next",
+                _ => wrong_ask,
+            };
 
-            let first_text = if opening_matches { open_ask } else { wrong_ask };
-            let r0_start = begins;
-            let r0_end = r0_start + 20;
-            let r1_start = r0_end + 30; // resumed ask
-            let r1_end = r1_start + 20;
-            let mut inputs = vec![
-                TranscriptInput {
-                    row: r0_start,
-                    end: r0_end,
-                    asked: Some(first_text.into()),
-                    image_only: false,
-                    timestamp_ms: Some(1_000),
-                },
-                TranscriptInput {
-                    row: r1_start,
-                    end: r1_end,
-                    asked: Some(resume_ask.into()),
-                    image_only: false,
-                    timestamp_ms: Some(2_000),
-                },
-            ];
-            let mut cursor = r1_end + 30;
-            for k in 0..extra_after {
+            let first = before_count;
+            let begins = if before_count == 0 {
+                begins_offset
+            } else {
+                100 + begins_offset
+            };
+            let mut inputs = Vec::new();
+            if before_count == 1 {
                 inputs.push(TranscriptInput {
-                    row: cursor,
-                    end: cursor + 20,
-                    asked: Some(resume_ask.into()),
+                    row: 0,
+                    end: 20,
+                    asked: Some("earlier".into()),
                     image_only: false,
-                    timestamp_ms: Some(3_000 + (k as u64) * 1_000),
+                    timestamp_ms: Some(500),
                 });
-                cursor += 50;
             }
+            inputs.push(TranscriptInput {
+                row: begins,
+                end: begins + 20,
+                asked: Some(if opening_matches { open_ask } else { wrong_ask }.into()),
+                image_only: false,
+                timestamp_ms: Some(1_000),
+            });
+            for (k, &ask_kind) in mid_asks.iter().enumerate() {
+                let row = begins + 100 * (k as u64 + 1);
+                inputs.push(TranscriptInput {
+                    row,
+                    end: row + 20,
+                    asked: Some(word_for(ask_kind).into()),
+                    image_only: false,
+                    timestamp_ms: Some(2_000 + (k as u64) * 1_000),
+                });
+            }
+            for k in 0..tail_unclaimed {
+                let idx_after = mid_asks.len() + k;
+                let row = begins + 100 * (idx_after as u64 + 1);
+                inputs.push(TranscriptInput {
+                    row,
+                    end: row + 20,
+                    asked: Some(wrong_ask.into()),
+                    image_only: false,
+                    timestamp_ms: Some(2_000 + (idx_after as u64) * 1_000),
+                });
+            }
+            let work_rows: Vec<(u64, Option<u64>)> = inputs
+                .iter()
+                .map(|inp| (inp.end, inp.timestamp_ms.map(|t| t + 500)))
+                .collect();
+            let scan_bytes = inputs.last().unwrap().end + 100;
             let scan = TranscriptScan {
-                bytes: cursor,
+                bytes: scan_bytes,
                 inputs,
-                work_rows: vec![(r0_end, Some(1_500)), (r1_end, Some(2_500))],
+                work_rows,
             };
             let log = Transcript::marked(&format!("{} {path}", scan.bytes)).unwrap();
-            let went_on = vec![WentOn {
-                ask: if went_on_promptless {
-                    BoundAsk::Promptless
+
+            // Assign monotonic places to placed goes-on marks (including before `first`, at
+            // `first`, at or between later inputs, shared places, and unreached places after the
+            // last input).
+            let max_slot = before_count + 1 + mid_asks.len();
+            let mut placed_slots: Vec<usize> = goes_on_specs
+                .iter()
+                .filter(|(is_placed, _, _, _)| *is_placed)
+                .map(|(_, _, seed, _)| seed % (max_slot + 1))
+                .collect();
+            placed_slots.sort_unstable();
+            let mut slot_iter = placed_slots.into_iter();
+            let mut prev_assigned_place = 0u64;
+            let mut went_on = Vec::with_capacity(goes_on_specs.len());
+            for &(is_placed, ask_kind, _, before_row) in &goes_on_specs {
+                let ask = match ask_kind {
+                    0 => BoundAsk::Promptless,
+                    1 => BoundAsk::of("go on"),
+                    2 => BoundAsk::of("next"),
+                    _ => BoundAsk::of("wrong"),
+                };
+                let w_log = if is_placed {
+                    let slot = slot_iter.next().unwrap();
+                    let raw_place = if slot < scan.inputs.len() {
+                        let row = scan.inputs[slot].row;
+                        if before_row && slot > 0 {
+                            row - 40
+                        } else {
+                            row
+                        }
+                    } else {
+                        scan.inputs.last().unwrap().end + 50
+                    };
+                    let place = raw_place.max(prev_assigned_place);
+                    prev_assigned_place = place;
+                    Some(Transcript::marked(&format!("{place} {path}")).unwrap())
                 } else {
-                    BoundAsk::of(resume_ask)
-                },
-                log: went_on_placed.then(|| Transcript::marked(&format!("{r1_start} {path}")).unwrap()),
-            }];
+                    None
+                };
+                went_on.push(WentOn { ask, log: w_log });
+            }
+
+            // Independent copy of Design 05:10 d1-d3 written in plain lines here (calling none of
+            // the walker's helpers):
+            // - d1: a placed goes-on's own input is the first input at or after its place (clamped
+            //   up to `first` when at or before the turn's first input); several marks may share
+            //   one input.
+            // - d2: an unplaced goes-on takes at most one input (`last_own + 1`), only when it
+            //   lies before the next placed goes-on's place (and not before an earlier placed
+            //   goes-on's place); else it has none and changes nothing.
+            // - d3: a named goes-on refuses a contradicting input at its own input only (at `first`
+            //   it refuses the turn; at `> first` it cuts); any input after `first` that is
+            //   nobody's own cuts; nothing after a cut is own.
+            let mut claimed = vec![false; scan.inputs.len()];
+            let mut refused = vec![false; scan.inputs.len()];
+            claimed[first] = true;
+            let mut last_own = first;
+            let mut prev_place: Option<u64> = None;
+            for (j, w) in went_on.iter().enumerate() {
+                if let Some(w_log) = &w.log {
+                    let place = w_log.bytes();
+                    prev_place = Some(prev_place.map_or(place, |p| p.max(place)));
+                    if let Some(raw) = scan.inputs.iter().position(|inp| inp.row >= place) {
+                        let own = raw.max(first);
+                        claimed[own] = true;
+                        if let BoundAsk::Named(expected) = &w.ask
+                            && AskDigest::of(scan.inputs[own].asked.as_deref().unwrap_or(""))
+                                != *expected
+                        {
+                            refused[own] = true;
+                        }
+                        last_own = last_own.max(own);
+                    }
+                } else {
+                    let cand = last_own + 1;
+                    let next_place = went_on[j + 1..]
+                        .iter()
+                        .find_map(|later| later.log.as_ref().map(Transcript::bytes));
+                    if let Some(inp) = scan.inputs.get(cand)
+                        && prev_place.is_none_or(|pp| inp.row >= pp)
+                        && next_place.is_none_or(|np| inp.row < np)
+                    {
+                        claimed[cand] = true;
+                        if let BoundAsk::Named(expected) = &w.ask
+                            && AskDigest::of(inp.asked.as_deref().unwrap_or("")) != *expected
+                        {
+                            refused[cand] = true;
+                        }
+                        last_own = cand;
+                    }
+                }
+            }
+            let mut expected_own = vec![first];
+            let mut expected_cut: Option<usize> = None;
+            for idx in (first + 1)..scan.inputs.len() {
+                if !claimed[idx] || refused[idx] {
+                    expected_cut = Some(idx);
+                    break;
+                }
+                expected_own.push(idx);
+            }
+            let expected_first_refused = !opening_matches || refused[first];
+
             let mark = OpenMark {
                 session: "s".into(),
                 place: None,
@@ -1528,20 +1608,22 @@ mod tests {
                 turn: Some("t1".into()),
                 asks: Some(BoundAsk::of(open_ask)),
                 took: Vec::new(),
-                log: has_opening_place.then(|| Transcript::marked(&format!("{begins} {path}")).unwrap()),
+                log: has_opening_place
+                    .then(|| Transcript::marked(&format!("{begins} {path}")).unwrap()),
                 cut: None,
                 booked: BTreeSet::new(),
                 went_on,
             };
+            let last_asked = scan.inputs.last().and_then(|inp| inp.asked.clone());
             let handed_clean = Handed {
-                asked: Some(resume_ask.into()),
+                asked: last_asked.clone(),
                 session: Some("s".into()),
                 transcript: Some(log.clone()),
                 transcript_scan: Some(scan.clone()),
                 ..Handed::default()
             };
             let handed_unread = Handed {
-                asked: Some(resume_ask.into()),
+                asked: last_asked,
                 session: Some("s".into()),
                 unread: unread_set.then(|| "SessionEnd: interrupted".into()),
                 transcript: Some(log.clone()),
@@ -1556,41 +1638,111 @@ mod tests {
             proptest::prop_assert_eq!(tie_clean, tie_unread);
 
             if !has_opening_place {
+                // Design 02:51 2b: without an opening place, tie NEVER returns CutsOpen.
                 proptest::prop_assert_ne!(tie_clean, EndTie::CutsOpen);
+                if expected_first_refused {
+                    proptest::prop_assert_eq!(walk, TurnWalk::NoPlace);
+                } else {
+                    let TurnWalk::FoundWithoutPlace(found) = walk else {
+                        proptest::prop_assert!(
+                            false,
+                            "expected FoundWithoutPlace, got {walk:?}"
+                        );
+                        unreachable!();
+                    };
+                    proptest::prop_assert_eq!(found.own_inputs, expected_own);
+                    proptest::prop_assert_eq!(found.cut.is_some(), expected_cut.is_some());
+                    if let Some(ci) = expected_cut {
+                        let cut = found.cut.as_ref().unwrap();
+                        proptest::prop_assert_eq!(
+                            &cut.by,
+                            &AskDigest::of(scan.inputs[ci].asked.as_deref().unwrap())
+                        );
+                        proptest::prop_assert_eq!(
+                            cut.at,
+                            CutMoment::At(scan.inputs[ci].timestamp_ms.unwrap() - 1)
+                        );
+                        proptest::prop_assert_eq!(
+                            found.stretch,
+                            Stretch::new(path, scan.inputs[first].end, scan.inputs[ci].row)
+                        );
+                    } else {
+                        proptest::prop_assert_eq!(
+                            found.stretch,
+                            Stretch::new(path, scan.inputs[first].end, scan.bytes)
+                        );
+                    }
+                }
                 return Ok(());
             }
 
-            if !opening_matches {
-                // Finding 3 law: contradicting opening NEVER completes, even with went_on.
-                proptest::prop_assert_ne!(tie_clean, EndTie::CompletesOpen);
-                if extra_after == 0 {
-                    proptest::prop_assert_eq!(tie_clean, EndTie::OwnTurnOnly);
-                }
-                let cut_stretch = walk.into_cut_stretch().unwrap();
+            let TurnWalk::ByPlace(PlacedWalk::AtPlace {
+                own_inputs,
+                contradicted,
+                cut,
+                stretch,
+                ..
+            }) = walk
+            else {
+                proptest::prop_assert!(false, "expected PlacedWalk::AtPlace, got {walk:?}");
+                unreachable!();
+            };
+            proptest::prop_assert_eq!(&own_inputs, &expected_own);
+            proptest::prop_assert_eq!(contradicted.is_some(), expected_first_refused);
+            proptest::prop_assert_eq!(cut.is_some(), expected_cut.is_some());
+            if let Some(ci) = expected_cut {
+                let c = cut.as_ref().unwrap();
                 proptest::prop_assert_eq!(
-                    cut_stretch.stretch,
-                    Stretch::new(path, begins, begins)
+                    &c.by,
+                    &AskDigest::of(scan.inputs[ci].asked.as_deref().unwrap())
                 );
-            } else if extra_after == 0 {
-                proptest::prop_assert_eq!(tie_clean, EndTie::CompletesOpen);
+                proptest::prop_assert_eq!(
+                    c.at,
+                    CutMoment::At(scan.inputs[ci].timestamp_ms.unwrap() - 1)
+                );
+            }
+            let expected_stretch = if expected_first_refused {
+                Stretch::new(path, begins, scan.inputs[first].row)
+            } else if let Some(ci) = expected_cut {
+                Stretch::new(path, scan.inputs[first].end, scan.inputs[ci].row)
             } else {
-                // Finding 2 law: extra later input of equal words ALWAYS cuts after the resumed
-                // input, keeping both opening and resumed work in the stretch.
+                Stretch::new(path, scan.inputs[first].end, scan.bytes)
+            };
+            proptest::prop_assert_eq!(stretch, expected_stretch);
+
+            if expected_cut.is_some() {
                 proptest::prop_assert_eq!(tie_clean, EndTie::CutsOpen);
-                let cut_stretch = walk.into_cut_stretch().unwrap();
-                proptest::prop_assert_eq!(
-                    cut_stretch.stretch,
-                    Stretch::new(path, r0_end, r1_end + 30)
-                );
-                proptest::prop_assert_eq!(cut_stretch.cut_at, CutMoment::At(2_999));
+            } else if expected_first_refused {
+                proptest::prop_assert_eq!(tie_clean, EndTie::OwnTurnOnly);
+            } else {
+                proptest::prop_assert_eq!(tie_clean, EndTie::CompletesOpen);
+            }
+
+            // Design 05:10 d4 (F3): an explicit event ask not among the turn's own inputs NEVER
+            // completes the turn.
+            let handed_unrelated = Handed {
+                asked: Some("unrelated ask".into()),
+                session: Some("s".into()),
+                transcript: Some(log),
+                transcript_scan: Some(scan),
+                ..Handed::default()
+            };
+            let tie_unrelated = mark.tie(&handed_unrelated, Some("r1"));
+            proptest::prop_assert_ne!(tie_unrelated, EndTie::CompletesOpen);
+            if expected_cut.is_none() {
+                proptest::prop_assert_eq!(tie_unrelated, EndTie::OwnTurnOnly);
             }
         }
+    }
 
-        /// Law for F2 & F3:
+    proptest::proptest! {
+        /// Law for F2 & F3 (updated to Design 05:10 d1-d4):
         /// - A placed `went_on` targeting an input is judged by its place even when preceded by
-        ///   unplaced `went_on` entries (contradiction refuses; matching placed entries never cut).
+        ///   unplaced `went_on` entries: a contradicting input at its own input cuts (d3), while
+        ///   matching placed entries never cut.
         /// - An explicit `event_asked` that is not among the turn's own inputs in the log NEVER
-        ///   completes the turn, even when `open.asks` or `open.went_on` is `BoundAsk::Promptless`.
+        ///   completes the turn (d4/F3), even when `open.asks` or `open.went_on` is
+        ///   `BoundAsk::Promptless`.
         #[test]
         fn mixed_placed_unplaced_goes_on_and_event_asked_against_own_inputs_hold(
             unplaced_before in 0usize..3usize,
@@ -1682,7 +1834,9 @@ mod tests {
                 ..Handed::default()
             };
             let tie = mark.tie(&handed, Some("r1"));
-            if last_placed_contradicts || unrelated_event_ask {
+            if last_placed_contradicts {
+                proptest::prop_assert_eq!(tie, EndTie::CutsOpen);
+            } else if unrelated_event_ask {
                 proptest::prop_assert_eq!(tie, EndTie::OwnTurnOnly);
             } else {
                 proptest::prop_assert_eq!(tie, EndTie::CompletesOpen);

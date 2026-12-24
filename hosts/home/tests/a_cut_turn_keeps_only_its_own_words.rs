@@ -3338,9 +3338,9 @@ fn a_failure_end_with_a_log_for_a_turn_that_went_on_neither_panics_nor_drops_its
     }
 }
 
-/// Finding 2 (case 1): an unplaced goes-on before a placed named goes-on does NOT shadow the
-/// placed goes-on — a contradicting ask at the placed goes-on's offset refuses under Rule B and
-/// leaves the open turn and its mark untouched.
+/// Finding 2 (case 1, Design 05:10 d3): an unplaced goes-on before a placed named goes-on has no
+/// input of its own (d2), and the placed named goes-on refuses a contradicting ask at its own
+/// input so that input cuts (d3) rather than completing the open turn.
 #[test]
 fn an_unplaced_goes_on_before_a_placed_one_does_not_let_a_contradicting_ask_complete_the_turn() {
     let desk = Desk::new();
@@ -3362,21 +3362,22 @@ fn an_unplaced_goes_on_before_a_placed_one_does_not_let_a_contradicting_ask_comp
     );
     assert_eq!(wrong, "");
 
-    // Input at the placed goes-on's offset contradicts `Named("go on")`.
+    // Input at the placed goes-on's offset contradicts `Named("go on")` and cuts the turn (d3).
     log.asks("paint the fence");
     log.says("unrelated fence answer");
 
-    let mark_before = fs::read_to_string(desk.mark_path(session)).unwrap();
     let (kept, _) = desk.hook("end", session, log.named(json!({})));
     let own_turn = turn_id_from(&kept);
     assert_ne!(
         own_turn, turn_a,
         "contradicting ask at placed goes-on must not complete open turn"
     );
-    assert_eq!(
-        fs::read_to_string(desk.mark_path(session)).unwrap(),
-        mark_before,
-        "Rule B refusal must leave open mark untouched"
+    let mark_after = fs::read_to_string(desk.mark_path(session)).unwrap();
+    assert!(
+        mark_after.contains("cut ")
+            && mark_after.contains(&ask_digest("paint the fence"))
+            && mark_after.contains("cut-log "),
+        "Design 05:10 d3: contradicting ask at placed goes-on must cut the open turn:\n{mark_after}"
     );
     let still_a = desk.turn(&turn_a);
     assert_eq!(still_a.end, "Incomplete", "{}", still_a.words);
@@ -3391,6 +3392,105 @@ fn an_unplaced_goes_on_before_a_placed_one_does_not_let_a_contradicting_ask_comp
         done_own.words.contains("unrelated fence answer"),
         "{}",
         done_own.words
+    );
+
+    // Reconciliation keeps the opening work before the cut and drops nothing (I1).
+    let (shown_next, _) = desk.start(session, log.named(json!({"prompt": "finish"})));
+    assert!(told(&shown_next, &turn_a).is_some(), "{shown_next}");
+    let closed_a = desk.turn(&turn_a);
+    assert_eq!(closed_a.end, "Incomplete", "{}", closed_a.words);
+    assert!(closed_a.says(CUT), "{}", closed_a.words);
+    assert!(
+        closed_a.words.contains("gate started")
+            && !closed_a.words.contains("unrelated fence answer"),
+        "{}",
+        closed_a.words
+    );
+}
+
+/// Design 05:10 d2 case: opening placed at 0 ("mend the gate"), then an unplaced promptless
+/// goes-on (the door's), then a placed named goes-on ("go on"). When the log holds "mend the
+/// gate", "go on", and a later foreign ask "paint the fence", the placed goes-on claims "go on",
+/// the earlier unplaced goes-on takes NO input after that place, and "paint the fence" cuts.
+#[test]
+fn an_unplaced_goes_on_written_before_a_placed_one_takes_no_input_after_that_place() {
+    let desk = Desk::new();
+    let session = "s-d2-unplaced-before-placed-no-after";
+    let log = desk.log("d2-unplaced-before-placed-no-after");
+
+    let (_, turn_a) = desk.start(session, log.named(json!({"prompt": "mend the gate"})));
+    log.asks_at(&now_rfc3339_ms(), "mend the gate");
+    log.says("gate opening work");
+    let note_a = desk.note(session, "Gate note d2");
+
+    // Marks in order: unplaced promptless (door), then placed named ("go on").
+    let (_, wrong) = desk.hook("start", session, json!({"goes_on": true}));
+    assert_eq!(wrong, "");
+    let (_, wrong) = desk.hook(
+        "start",
+        session,
+        log.named(json!({"prompt": "go on", "goes_on": true})),
+    );
+    assert_eq!(wrong, "");
+
+    log.asks_at(&now_rfc3339_ms(), "go on");
+    log.says("gate resumed work");
+    let note_go = desk.note(session, "Gate resumed note d2");
+
+    thread::sleep(Duration::from_millis(4));
+    let cut_at = now_rfc3339_ms();
+    thread::sleep(Duration::from_millis(4));
+
+    // Foreign ask after the placed goes-on: the earlier unplaced mark must NOT claim it.
+    log.asks_at(&cut_at, "paint the fence");
+    log.says("foreign fence work");
+    let note_foreign = desk.note(session, "Foreign fence note d2");
+
+    let (kept, _) = desk.hook("end", session, log.named(json!({})));
+    let own_turn = turn_id_from(&kept);
+    assert_ne!(
+        own_turn, turn_a,
+        "earlier unplaced goes-on must not claim an input after the later placed goes-on"
+    );
+    let mark_after = fs::read_to_string(desk.mark_path(session)).unwrap();
+    assert!(
+        mark_after.contains("cut ")
+            && mark_after.contains(&ask_digest("paint the fence"))
+            && mark_after.contains("cut-log "),
+        "foreign ask after placed goes-on must cut the open turn:\n{mark_after}"
+    );
+    let done_own = desk.turn(&own_turn);
+    assert_eq!(done_own.end, "Complete", "{}", done_own.words);
+    assert!(
+        done_own.words.contains("foreign fence work"),
+        "{}",
+        done_own.words
+    );
+    assert_eq!(
+        done_own.wrote(),
+        BTreeSet::from([note_foreign]),
+        "{}",
+        done_own.words
+    );
+
+    // Reconciliation closes turn A as cut keeping opening + "go on" work and notes alone.
+    let (shown_next, _) = desk.start(session, log.named(json!({"prompt": "finish"})));
+    assert!(told(&shown_next, &turn_a).is_some(), "{shown_next}");
+    let closed_a = desk.turn(&turn_a);
+    assert_eq!(closed_a.end, "Incomplete", "{}", closed_a.words);
+    assert!(closed_a.says(CUT), "{}", closed_a.words);
+    assert!(
+        closed_a.words.contains("gate opening work")
+            && closed_a.words.contains("gate resumed work")
+            && !closed_a.words.contains("foreign fence work"),
+        "{}",
+        closed_a.words
+    );
+    assert_eq!(
+        closed_a.wrote(),
+        BTreeSet::from([note_a, note_go]),
+        "{}",
+        closed_a.words
     );
 }
 
