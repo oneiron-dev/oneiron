@@ -8,6 +8,11 @@
 //! Need G22: a person arms and disarms a job its pack declares `ArmBy::Power`, while they hold that power where the
 //! job fires (`schedule.arm`, `schedule.disarm`). The row keeps the armer; each firing asks again that the armer
 //! holds it, and the firing is the pack's act under the pack's own Grant, never under the armer's other powers.
+//!
+//! The one stated exception: a job its pack declares as running its armer's program (`runs_armers_program`) fires
+//! that pinned program as the armer, through the code-mode door with nobody present, reading the armer's Grants at
+//! the firing. Only that program runs as the armer; the pack's own code at that firing (its rows, its wake) stays
+//! the pack's act under the pack's own Grant alone, and every other job fires under its pack's own Grant only.
 
 use super::{answer, args, inside_act_place, read_answer};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};

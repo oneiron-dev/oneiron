@@ -5,6 +5,7 @@ struct InnerActPost {
     inner_held: HeldId,
     has_slot: bool,
     forwarded: bool,
+    is_armers_program: bool,
     body_began: std::sync::Arc<std::sync::atomic::AtomicBool>,
     capture_dispatch: Option<Box<(Vec<u8>, Place, Vec<Holder>)>>,
 }
@@ -31,6 +32,7 @@ impl<'g> GateCalls<'g> {
             return Err(InnerCall::Refused(refusal));
         }
         let is_program = matches!(&caller, InnerCaller::Program(_));
+        let is_armers_program = matches!(&caller, InnerCaller::ArmersProgram(_));
         let (chain, of_first) = caller.with_proof(self.of_first);
         let (fills, slot) = fills.unzip();
         let (forward, forward_call) = forward.unzip();
@@ -43,7 +45,11 @@ impl<'g> GateCalls<'g> {
             input,
             // Not read: a nested call is proved by the outer act's holders (`judge::prove_actor`).
             presented: core_people::Presented::OneMachine,
-            for_whom: self.for_whom,
+            for_whom: if is_armers_program {
+                None
+            } else {
+                self.for_whom
+            },
             place: at.unwrap_or(self.place),
         };
         let call = req.call;
@@ -140,6 +146,7 @@ impl<'g> GateCalls<'g> {
                 inner_held,
                 has_slot: slot.is_some(),
                 forwarded,
+                is_armers_program,
                 body_began,
                 capture_dispatch,
             },
@@ -212,8 +219,40 @@ impl<'g> GateCalls<'g> {
                 self.read_inside.borrow_mut().push(read);
                 InnerCall::Done(handed.answer.clone())
             }
+            (CallAnswer::Done { .. }, Some(core_pack_api::AnswerNotAtHand::NotKept), _)
+                if post.is_armers_program
+                    && self
+                        .program_answer_handed
+                        .as_ref()
+                        .is_some_and(|(call, _)| *call == post.call) =>
+            {
+                let Some((_, handed)) = &self.program_answer_handed else {
+                    return InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept);
+                };
+                let read = handed.inner_read();
+                self.read_bytes
+                    .set(self.read_bytes.get() || read.read_bytes);
+                self.read_inside.borrow_mut().push(read);
+                InnerCall::Done(handed.answer.clone())
+            }
             (CallAnswer::Done { .. }, Some(why), _) => InnerCall::DoneNotAtHand(why),
             (CallAnswer::Done { output, .. }, None, read) => {
+                if post.is_armers_program {
+                    let (served, sources, read_bytes) = match read.as_ref() {
+                        Some(inner) => (inner.served.as_slice(), &inner.sources, inner.read_bytes),
+                        None => (&[][..], &core_scope::reader::Sources::Unproved, false),
+                    };
+                    let carried = crate::call::waiting::Handed::of(
+                        output.clone(),
+                        &Origin::Host,
+                        &gate.store.snapshot(),
+                        &[],
+                        served,
+                        sources,
+                        read_bytes,
+                    );
+                    *self.program_answer_made.borrow_mut() = Some((post.call, carried));
+                }
                 if let (Some(captured), Some(inner_read)) = (post.capture_dispatch, read.as_ref()) {
                     let (cap_input, cap_place, cap_chain) = *captured;
                     self.capture_dispatch_read(

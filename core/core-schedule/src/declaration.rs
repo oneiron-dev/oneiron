@@ -53,6 +53,25 @@ impl JobDeclRules for JobDecl {
         if self.late == Late::Lapse(LapseAfter::Cadence) && matches!(self.when, When::Deadline | When::Heard { .. }) {
             return bad("a job that fires once at a moment has no cadence to lapse after");
         }
+        // A job that runs its armer's program needs an armer, fires at its subject, and runs
+        // through its pack's body (not a declarative call).
+        if self.runs_armers_program {
+            if self.repeats_by_itself() || self.hears() {
+                return bad(
+                    "a job that runs its armer's program is armed per arming, not by the core",
+                );
+            }
+            if self.place != JobPlace::Subject {
+                return bad(
+                    "a job that runs its armer's program fires at its subject, not at the vault",
+                );
+            }
+            if self.action.is_some() {
+                return bad(
+                    "a job that runs its armer's program is run by its pack's body, not a call",
+                );
+            }
+        }
         // SC-9: a back-off of zero would make a failing job fire in a loop.
         if self.backoff.first_ms == 0 || self.backoff.cap_ms == Some(0) {
             return bad("a back-off waits at least one millisecond");

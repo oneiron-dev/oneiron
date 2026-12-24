@@ -203,6 +203,21 @@ fn random_if_written<'de, D: serde::Deserializer<'de>>(
     Ok(Option::<[u8; 32]>::deserialize(reader).unwrap_or_default())
 }
 
+/// Companion row key in `gate.waiting` for a `runs_armers_program` firing's carried unkept
+/// `codemode.execute` answer, written only when present so `WaitingAct`'s stored bytes stay as they are.
+pub(super) fn waiting_program_key(inner: &HeldId) -> RowKey {
+    RowKey::new(
+        TABLE_WAITING,
+        [inner.0.to_stored().as_slice(), b"/program"].concat(),
+    )
+}
+
+/// Reads the carried program answer companion row for `inner`, if any.
+pub(super) fn read_waiting_program(view: &dyn View, inner: &HeldId) -> Option<(CallId, Handed)> {
+    view.get(&waiting_program_key(inner))?
+        .read::<(CallId, Handed)>()
+}
+
 /// What a flight that is run again carries of its row: the row's key and version (its commit ends
 /// the wait, expecting the row as read), the inner act, and how that act ended when it was dropped.
 pub(crate) struct Waited {
@@ -217,11 +232,16 @@ pub(crate) struct Waited {
 }
 
 impl Waited {
-    /// The row leaves in the commit that ends the act it kept.
-    pub(super) fn ends(&self) -> Batch {
-        Batch::new()
+    /// The row leaves in the commit that ends the act it kept (with any carried program answer).
+    pub(super) fn ends(&self, view: &dyn View) -> Batch {
+        let batch = Batch::new()
             .expect(self.key.clone(), Expected::Version(self.version))
-            .delete(self.key.clone())
+            .delete(self.key.clone());
+        if read_waiting_program(view, &self.inner).is_some() {
+            batch.delete(waiting_program_key(&self.inner))
+        } else {
+            batch
+        }
     }
 }
 
@@ -286,6 +306,7 @@ pub(super) fn verified_waiting_outer(
 
 /// The body of `f` answered that it waits on `inner`: ONE commit keeps the act, with its receipt and
 /// the key of its call at the stage "held" (GA-1). Nothing the body answered is applied.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn keep(
     gate: &mut Gate,
     f: &Flight,
@@ -293,6 +314,7 @@ pub(super) fn keep(
     inner: HeldId,
     random: [u8; 32],
     awaited: Option<Awaited>,
+    program_answer: Option<(CallId, Handed)>,
     times: Times,
 ) -> CallAnswer {
     // MW-1: an act that waits on its own awaited send is kept waiting on it, and the same commit journals the send.
@@ -307,7 +329,16 @@ pub(super) fn keep(
             );
             return refuse(gate, f, Some(judged), r, Stage::Body, times);
         }
-        return keep_under(gate, f, judged, inner, random, awaited, times);
+        return keep_under(
+            gate,
+            f,
+            judged,
+            inner,
+            random,
+            awaited,
+            program_answer,
+            times,
+        );
     }
     let view = gate.store.snapshot();
     // The inner act is held for its ask, or (a wait two deep, the packs' need MR-5) is itself kept waiting on a
@@ -330,7 +361,7 @@ pub(super) fn keep(
         );
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
-    keep_under(gate, f, judged, inner, random, None, times)
+    keep_under(gate, f, judged, inner, random, None, program_answer, times)
 }
 
 /// MW-1, an awaited send: what the body of an act that waits on its own send asked to leave, with what the journal
@@ -437,7 +468,16 @@ pub(super) fn park_for_policy(
     times: Times,
 ) -> CallAnswer {
     let random = f.random_seed(gate);
-    keep_under(gate, f, judged, parked_of(f.call), random, None, times)
+    keep_under(
+        gate,
+        f,
+        judged,
+        parked_of(f.call),
+        random,
+        None,
+        None,
+        times,
+    )
 }
 
 /// For the commit that changes the encryption policy's row, or that joins this copy: the same commit owes the tick
@@ -455,6 +495,7 @@ pub(crate) fn wake_parked(view: &dyn View, batch: Batch) -> Batch {
 }
 
 /// The one commit that keeps the act of `f` under `inner` ([`keep`], [`park_for_policy`]).
+#[allow(clippy::too_many_arguments)]
 fn keep_under(
     gate: &mut Gate,
     f: &Flight,
@@ -462,6 +503,7 @@ fn keep_under(
     inner: HeldId,
     random: [u8; 32],
     awaited: Option<Awaited>,
+    program_answer: Option<(CallId, Handed)>,
     times: Times,
 ) -> CallAnswer {
     let read = gate.read_state(times);
@@ -543,13 +585,22 @@ fn keep_under(
     // Run again and waiting again: on the same inner act the row is written over as read; on another, the old row leaves.
     let before = match &f.waited {
         Some(w) if w.key == key => Batch::new().expect(key.clone(), Expected::Version(w.version)),
-        Some(w) => w.ends().expect(key.clone(), Expected::Absent),
+        Some(w) => w.ends(view).expect(key.clone(), Expected::Absent),
         None => Batch::new().expect(key.clone(), Expected::Absent),
     };
     let before = match pending_launch {
         Some(draft) => before
             .expect(draft.key.clone(), Expected::Absent)
             .put(draft),
+        None => before,
+    };
+    let before = match program_answer {
+        Some(carried) => before.put(Draft::of(
+            waiting_program_key(&inner),
+            KIND_WAITING,
+            judged.input.place,
+            &carried,
+        )),
         None => before,
     };
     if gate.quoted_call.as_ref().is_some_and(|a| a.call == f.call) {

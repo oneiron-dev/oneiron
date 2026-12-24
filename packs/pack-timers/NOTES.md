@@ -1,6 +1,9 @@
 # pack-timers: notes
 
-The first half of its row: the timer. The second half, a watch, stacks on this pack.
+Timers and watches: `timers.fire` fires plain timers under this pack's own Grant alone; `timers.fire_watch`
+declares `runs_armers_program`, the core's one stated exception, so each firing runs the armer's pinned program
+through `codemode.execute` as the armer (with Grants read at firing time and nobody present), while the pack's own
+row writes (`timers.watch`, `timers.occurrence`) and `dispatch.wake` stay under this pack's own Grant alone.
 
 ## What it is made of
 - `timers.timer`, an entity of Memory's: its label is the timer's words. `timers.plan`: how it is set.

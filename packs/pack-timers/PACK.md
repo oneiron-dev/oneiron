@@ -4,6 +4,11 @@ Arm a timer with words of your own. When it is due you are woken, once, and the 
 
 ## Verbs (each is the power a Grant names)
 - `timers.arm {words, when}` arms one at the call's place. Answers `{timer, state, next_due}`, as every write does.
+- `timers.arm_watch {words, when, program, imports?, language?, value?}` arms a WATCH: a timer that names a callable
+  skill (`{"Skill": {"skill": id}}`) or kept program record (`{"Record": {"record": id}}`) written by its armer. At
+  each firing the program runs as the armer through `codemode.execute` with nobody present, handed `{"value", "due",
+  "at"}`, and answers JSON `{"action": "nothing", "value": ...}` or `{"action": "wake", "words": "...", "value": ...}`.
+  On failure it stays armed and wakes the armer once at the first failure of a streak with the error.
 - `timers.change {timer, words?, when?}`: new words, a new `when`, or both. What you leave out stays as it is.
 - `timers.pause {timer}`: it does not fire until you resume it.
 - `timers.disarm {timer}`: it does not fire again, and leaves the list.
@@ -54,3 +59,5 @@ read when a timer is armed, changed or set going again; one that stood before go
 | `timers.nobody_to_wake` | No person or agent made this call. |
 | `timers.not_by_hand` | `timers.fire` is the core's to call. |
 | `timers.input_unreadable` | The input is not the verb's form. |
+| `timers.no_such_program` | No kept program or skill by that id stands at this place. |
+| `timers.not_your_program` | The named skill or kept program was written by somebody else. |

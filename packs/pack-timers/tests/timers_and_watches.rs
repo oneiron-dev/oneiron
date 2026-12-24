@@ -342,3 +342,1309 @@ fn no_bound_on_count_or_period_by_default_and_a_place_setting_may_set_one() {
     let shed = home.vault.start_project("shed", log_place().world);
     let _: TimerSet = home.vault.owner(verbs::ARM, &often, shed);
 }
+
+// -----------------------------------------------------------------------------------------------
+// Watches: a timer that runs its armer's skill or kept program as its armer, with nobody present.
+// -----------------------------------------------------------------------------------------------
+
+mod watch_support {
+    use super::*;
+    use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+    use core_gate::types::{CallId, CallReq};
+    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+    use core_pack_api::decls::grant::{Holder, Reach, powers};
+    use core_pack_api::decls::schedule::JobDecl;
+    use core_pack_api::decls::schedule::When;
+    use core_pack_api::rows::memory::Source;
+    use core_pack_api::rows::scope::level;
+    use core_pack_api::rows::store::{Batch, Draft, KindDecl, Shape, View};
+    use core_pack_api::runner::{
+        self, GuestStep, ImportAnswer, InProgramFence, InProgramGuest, TrapText,
+    };
+    use core_pack_api::{
+        ActContext, ActInput, Answer, ArmersProgramCall, ArmersProgramLanguage, BodyForm,
+        CompiledBody, CoreCalls, Declaration, EffectDecl, GrantAsked, HookOutcome, HookPoint,
+        InnerCall, Pin, Undo, VerbDecl, Version, Words,
+    };
+    use forms_dispatch::WakeArgs;
+    use forms_skills::FilePart;
+    use pack_code_mode::forms::GuestInput;
+    use pack_skills::forms::{SaveArgs, Saved, VersionArgs};
+    use pack_timers::forms::{ArmWatchArgs, WatchLanguage, WatchProgram};
+    use proofs_host::KeyHandle;
+    use proofs_test_client::forms::{ListArgs, NoteSeen, PutArgs};
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// Stand-in in-program fence for watch scripts (comment directives that clear the Python screen):
+    /// - `# count_then_wake <N>`: increments carried value and says "nothing" until reaching N, then "wake".
+    /// - `# fail_pattern <csv of F|O>`: F traps with error, O answers "nothing" with value "ok-<run>".
+    /// - `# list_notes_wake`: calls `notes.note.list`; wakes with note texts or traps on refusal.
+    /// - `# list_notes_nothing`: calls `notes.note.list`; says "nothing" with note texts or traps on refusal.
+    /// - `# call_and_record <verb>`: calls `<verb>` and records `"answered"` / `"refused:<word>"` / `"held"`, then says "nothing".
+    /// - `# put_note <text>`: calls `notes.note.put` with `<text>`, returns "wake" if answered, traps if refused.
+    #[derive(Default)]
+    pub struct WatchFence {
+        pub runs: AtomicUsize,
+        pub seen_values: Arc<Mutex<Vec<Option<String>>>>,
+        pub recorded_calls: Arc<Mutex<Vec<(Name, String)>>>,
+    }
+
+    struct WatchGuest {
+        directive: String,
+        prev_value: Option<String>,
+        run_number: usize,
+        pending_import: Option<(Name, String)>,
+        trap: Option<String>,
+        recorded_calls: Arc<Mutex<Vec<(Name, String)>>>,
+    }
+
+    impl InProgramFence for WatchFence {
+        fn load(
+            &self,
+            code: &[u8],
+            input: &[u8],
+            _fuel: &mut u64,
+        ) -> Result<Box<dyn InProgramGuest>, Name> {
+            let run_number = self.runs.fetch_add(1, Ordering::SeqCst) + 1;
+            let code = std::str::from_utf8(code).map_err(|_| Name::new("watch.not_utf8"))?;
+            let guest_input: GuestInput =
+                postcard::from_bytes(input).map_err(|_| Name::new("watch.bad_guest_input"))?;
+            let json: serde_json::Value = serde_json::from_slice(&guest_input.input)
+                .map_err(|_| Name::new("watch.bad_json_input"))?;
+            let prev_value = json
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned);
+            self.seen_values
+                .lock()
+                .expect("seen_values lock")
+                .push(prev_value.clone());
+            let directive = code
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(|l| l.strip_prefix("# ").unwrap_or(l).to_owned())
+                .unwrap_or_default();
+            Ok(Box::new(WatchGuest {
+                directive,
+                prev_value,
+                run_number,
+                pending_import: None,
+                trap: None,
+                recorded_calls: self.recorded_calls.clone(),
+            }))
+        }
+    }
+
+    impl InProgramGuest for WatchGuest {
+        fn step(&mut self, answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
+            if let Some((verb, mode)) = self.pending_import.take() {
+                let answer = answer.expect("import answer");
+                match mode.as_str() {
+                    "list_wake" | "list_nothing" => match answer {
+                        ImportAnswer::Answered { output } => {
+                            let notes: Vec<NoteSeen> =
+                                postcard::from_bytes(&output).unwrap_or_default();
+                            let joined = notes
+                                .into_iter()
+                                .map(|n| n.text)
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            let body = if mode == "list_wake" {
+                                serde_json::json!({
+                                    "action": "wake",
+                                    "words": format!("saw: {joined}"),
+                                    "value": joined,
+                                })
+                            } else {
+                                serde_json::json!({
+                                    "action": "nothing",
+                                    "value": format!("saw: {joined}"),
+                                })
+                            };
+                            return GuestStep::Done {
+                                output: serde_json::to_vec(&body).expect("json"),
+                            };
+                        }
+                        ImportAnswer::Refused { word } => {
+                            self.trap = Some(format!("{verb} refused: {word}"));
+                            return GuestStep::Trapped { word };
+                        }
+                        ImportAnswer::DoneNotAtHand { word } => {
+                            self.trap = Some(format!("{verb} not at hand: {word}"));
+                            return GuestStep::Trapped { word };
+                        }
+                    },
+                    "record" => {
+                        let outcome = match answer {
+                            ImportAnswer::Answered { .. } => "answered".to_owned(),
+                            ImportAnswer::Refused { word } => format!("refused:{word}"),
+                            ImportAnswer::DoneNotAtHand { word } => format!("not_at_hand:{word}"),
+                        };
+                        self.recorded_calls
+                            .lock()
+                            .expect("recorded_calls lock")
+                            .push((verb, outcome.clone()));
+                        let body = serde_json::json!({
+                            "action": "nothing",
+                            "value": outcome,
+                        });
+                        return GuestStep::Done {
+                            output: serde_json::to_vec(&body).expect("json"),
+                        };
+                    }
+                    "put_note" => match answer {
+                        ImportAnswer::Answered { .. } => {
+                            let body = serde_json::json!({
+                                "action": "wake",
+                                "words": "note written",
+                                "value": "written",
+                            });
+                            return GuestStep::Done {
+                                output: serde_json::to_vec(&body).expect("json"),
+                            };
+                        }
+                        ImportAnswer::Refused { word } => {
+                            self.trap = Some(format!("{verb} refused: {word}"));
+                            return GuestStep::Trapped { word };
+                        }
+                        ImportAnswer::DoneNotAtHand { word } => {
+                            // Held call escapes: codemode finishes EndedOnHeld with the ask open.
+                            self.trap = Some(format!("{verb} held: {word}"));
+                            return GuestStep::Trapped { word };
+                        }
+                    },
+                    _ => unreachable!(),
+                }
+            }
+
+            let mut parts = self.directive.splitn(2, ' ');
+            let op = parts.next().unwrap_or("");
+            let rest = parts.next().unwrap_or("").trim();
+            match op {
+                "count_then_wake" => {
+                    let threshold: u32 = rest.parse().expect("threshold");
+                    let next = self
+                        .prev_value
+                        .as_deref()
+                        .and_then(|s| s.parse::<u32>().ok())
+                        .unwrap_or(0)
+                        + 1;
+                    let body = if next < threshold {
+                        serde_json::json!({
+                            "action": "nothing",
+                            "value": next.to_string(),
+                        })
+                    } else {
+                        serde_json::json!({
+                            "action": "wake",
+                            "words": format!("reached {next}"),
+                            "value": next.to_string(),
+                        })
+                    };
+                    GuestStep::Done {
+                        output: serde_json::to_vec(&body).expect("json"),
+                    }
+                }
+                "fail_pattern" => {
+                    let steps: Vec<&str> = rest.split(',').collect();
+                    let kind = steps
+                        .get(self.run_number.saturating_sub(1))
+                        .copied()
+                        .unwrap_or("O");
+                    if kind == "F" {
+                        self.trap = Some(format!("upstream error at try {}", self.run_number));
+                        GuestStep::Trapped {
+                            word: Name::new("watch.boom"),
+                        }
+                    } else {
+                        let body = serde_json::json!({
+                            "action": "nothing",
+                            "value": format!("ok-{}", self.run_number),
+                        });
+                        GuestStep::Done {
+                            output: serde_json::to_vec(&body).expect("json"),
+                        }
+                    }
+                }
+                "list_notes_wake" => {
+                    let verb = proofs_test_client::verbs::LIST;
+                    self.pending_import = Some((verb.clone(), "list_wake".to_owned()));
+                    GuestStep::Import {
+                        import: verb,
+                        args: postcard::to_allocvec(&ListArgs::default()).expect("list args"),
+                    }
+                }
+                "list_notes_nothing" => {
+                    let verb = proofs_test_client::verbs::LIST;
+                    self.pending_import = Some((verb.clone(), "list_nothing".to_owned()));
+                    GuestStep::Import {
+                        import: verb,
+                        args: postcard::to_allocvec(&ListArgs::default()).expect("list args"),
+                    }
+                }
+                "call_and_record" => {
+                    let verb = Name::new(Box::leak(rest.to_owned().into_boxed_str()));
+                    let args = if verb == proofs_test_client::verbs::LIST {
+                        postcard::to_allocvec(&ListArgs::default()).expect("list args")
+                    } else if verb == Name::new("dispatch.wake") {
+                        let wake = WakeArgs {
+                            agent: Id::of(Purpose::new("watch.test"), &[b"agent"]),
+                            cause: Cause {
+                                kind: Name::new("timers.occurrence"),
+                                row: RowKey::new(Name::new("timers.occurrence"), b"x".to_vec()),
+                            },
+                            line: None,
+                            class: None,
+                            job: None,
+                            from: None,
+                        };
+                        postcard::to_allocvec(&wake).expect("wake args")
+                    } else {
+                        postcard::to_allocvec(&()).expect("unit")
+                    };
+                    self.pending_import = Some((verb.clone(), "record".to_owned()));
+                    GuestStep::Import { import: verb, args }
+                }
+                "put_note" => {
+                    let verb = proofs_test_client::verbs::PUT;
+                    self.pending_import = Some((verb.clone(), "put_note".to_owned()));
+                    GuestStep::Import {
+                        import: verb,
+                        args: postcard::to_allocvec(&PutArgs {
+                            text: rest.to_owned(),
+                        })
+                        .expect("put args"),
+                    }
+                }
+                other => {
+                    self.trap = Some(format!("unknown directive: {other}"));
+                    GuestStep::Trapped {
+                        word: Name::new("watch.bad_script"),
+                    }
+                }
+            }
+        }
+
+        fn trap_text(&mut self) -> Option<TrapText> {
+            self.trap.take().map(|s| TrapText::new(&s))
+        }
+    }
+
+    pub struct WatchHome {
+        pub vault: Vault,
+        pub desk: Place,
+        pub resident: LetIn,
+        pub fence: Arc<WatchFence>,
+    }
+
+    impl WatchHome {
+        /// Opens a vault with `dispatch`, `timers`, `codemode`, `skills`, and `notes` installed.
+        /// When `resident_as_member` is false, the resident is admitted with no role so tests can
+        /// grant and revoke exact powers without `MEMBER` defaults.
+        pub fn new(resident_as_member: bool) -> WatchHome {
+            Self::with_extra(resident_as_member, |b| b)
+        }
+
+        pub fn with_extra(
+            resident_as_member: bool,
+            extra: impl FnOnce(Build) -> Build,
+        ) -> WatchHome {
+            let fence = Arc::new(WatchFence::default());
+            let build = Build::default()
+                .with_pack(
+                    pack_agent_dispatch::declaration(),
+                    pack_agent_dispatch::body(),
+                )
+                .with_pack(declaration(), body())
+                .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
+                .with_pack(pack_skills::declaration(), pack_skills::body())
+                .with_pack(
+                    proofs_test_client::declaration(),
+                    proofs_test_client::body(),
+                )
+                .with_in_program_runner(runner::FENCE_IN_PROGRAM, fence.clone());
+            let build = extra(build);
+            let mut vault = Vault::open(build);
+            vault.install(&pack_agent_dispatch::declaration());
+            vault.install(&declaration());
+            vault.install(&pack_code_mode::declaration());
+            vault.install(&pack_skills::declaration());
+            vault.install(&proofs_test_client::declaration());
+            let desk = vault.start_project("desk", log_place().world);
+            let resident = vault.let_in_agent("resident", resident_as_member.then_some(desk));
+            vault.name_agent(resident.person);
+            if !resident_as_member {
+                vault.give(
+                    Holder::person(resident.person),
+                    None,
+                    &[
+                        powers::READ,
+                        powers::WORK,
+                        verbs::ARM,
+                        verbs::ARM_WATCH,
+                        verbs::CHANGE,
+                        verbs::PAUSE,
+                        verbs::RESUME,
+                        verbs::DISARM,
+                        verbs::READ,
+                        verbs::LIST,
+                        pack_code_mode::verbs::EXECUTE,
+                        pack_skills::verbs::SAVE,
+                        pack_skills::verbs::GET,
+                    ],
+                    Reach::At(desk),
+                );
+            }
+            WatchHome {
+                vault,
+                desk,
+                resident,
+                fence,
+            }
+        }
+
+        /// Writes a kept program record as `who` at `self.desk` and returns its record id.
+        pub fn put_program(&mut self, key: KeyHandle, script: &str, tag: &str) -> Id {
+            let put = PutRecordInput {
+                kind: Name::new("memory.record"),
+                text: script.to_owned(),
+                fields: BTreeMap::new(),
+                source: Source::Generated,
+                level: level::PRIVATE,
+                written_from: Vec::new(),
+                origin: tag.as_bytes().to_vec(),
+                occurred: None,
+            };
+            let frame = ActInput {
+                place: Some(self.desk),
+                args: postcard::to_allocvec(&put).expect("put record encodes"),
+                ..ActInput::default()
+            };
+            let (bytes, _) = proofs_host::done(
+                self.vault.call(Some(key), PUT_RECORD, frame, self.desk),
+                &PUT_RECORD,
+            );
+            let key: RowKey = proofs_host::decode(&bytes);
+            Id::from_stored(&key.key).expect("record id")
+        }
+
+        /// Saves a callable skill as `who` at `self.desk`, admits it as the Owner, and returns its skill id.
+        pub fn put_skill(&mut self, key: KeyHandle, name: &str, script: &str) -> Id {
+            let skill_md = format!(
+                "---\nname: {name}\ndescription: Watch skill {name}.\nrole: callable\ncall:\n  reference: watch.py\n  arguments: {{}}\n  returns: \"string\"\n---\nRun watch.py.\n"
+            );
+            let save = SaveArgs {
+                file: skill_md,
+                files: vec![FilePart {
+                    path: "watch.py".to_owned(),
+                    bytes: script.as_bytes().to_vec(),
+                }],
+                protected: false,
+                shipped_by: None,
+            };
+            let saved: Saved =
+                self.vault
+                    .done_by(Some(key), pack_skills::verbs::SAVE, &save, self.desk);
+            if saved.state != forms_skills::SkillState::InUse {
+                let admit = VersionArgs { skill: saved.skill };
+                let ans = self
+                    .vault
+                    .owner_answer(pack_skills::verbs::ADMIT, &admit, self.desk);
+                self.vault
+                    .done_or_confirmed(ans, &pack_skills::verbs::ADMIT);
+            }
+            saved.skill
+        }
+
+        pub fn arm_watch(
+            &mut self,
+            key: KeyHandle,
+            words: &str,
+            when: Trigger,
+            program: WatchProgram,
+            imports: Vec<Name>,
+            value: Option<&str>,
+        ) -> TimerSet {
+            let args = ArmWatchArgs {
+                words: words.to_owned(),
+                when,
+                program,
+                imports,
+                language: WatchLanguage::Python,
+                value: value.map(str::to_owned),
+            };
+            self.vault
+                .done_by(Some(key), verbs::ARM_WATCH, &args, self.desk)
+        }
+
+        pub fn read(&mut self, timer: Id) -> TimerSeen {
+            self.vault.done_by(
+                Some(self.resident.key),
+                verbs::READ,
+                &TimerRef { timer },
+                self.desk,
+            )
+        }
+
+        pub fn list(&mut self) -> TimerList {
+            self.vault
+                .done_by(Some(self.resident.key), verbs::LIST, &(), self.desk)
+        }
+
+        pub fn wakes(&mut self) -> Vec<Wake> {
+            let rows = self.vault.rows_and_reopen().into_iter();
+            let mut wakes: Vec<Wake> = rows
+                .filter(|(key, _)| key.table == CURSOR && key.key.ends_with(b"/wake"))
+                .map(|(_, row)| row.read_in_form::<CursorRow>())
+                .map(|read| read.expect("a wake reads as its form"))
+                .map(|CursorRow::Wake(wake)| wake)
+                .collect();
+            wakes.sort_by_key(|wake| wake.woken_at);
+            wakes
+        }
+
+        /// Calls `verb` as `who` with an explicit `for_whom` on the Gate request.
+        pub fn call_for<T: Serialize>(
+            &mut self,
+            key: KeyHandle,
+            for_whom: Holder,
+            verb: Name,
+            args: &T,
+        ) -> core_gate::types::CallAnswer {
+            self.vault.machine.later(10);
+            let call = CallId::of(&[b"watch-for-whom", &self.vault.now().to_le_bytes()]);
+            let presented = self.vault.proof_of(call, &key);
+            let frame = ActInput {
+                args: postcard::to_allocvec(args).expect("args encode"),
+                ..ActInput::default()
+            };
+            self.vault.host().call(CallReq {
+                call,
+                verb,
+                input: frame.encode(),
+                presented,
+                for_whom: Some(for_whom),
+                place: self.desk,
+            })
+        }
+    }
+
+    /// A minimal pack whose job does NOT declare `runs_armers_program`, used to prove that
+    /// non-declared jobs cannot arm a program row, cannot call `run_armers_program` or
+    /// `call_as_caller`, and fire strictly under the pack's own Grant only.
+    pub mod plain_job_probe {
+        use super::*;
+
+        pub const PROBE_PACK: Name = Name::new("probe");
+        pub const PROBE_KIND: Name = Name::new("probe.item");
+        pub const PROBE_EFFECT: Name = Name::new("probe.rows");
+        pub const PROBE_ARM: Name = Name::new("probe.arm");
+        pub const PROBE_ARM_PROGRAM: Name = Name::new("probe.arm_program");
+        pub const PROBE_FIRE: Name = Name::new("probe.fire");
+        pub const PROBE_OWN_READ: Name = Name::new("probe.own_read");
+
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        pub struct ArmProbeArgs {
+            pub due_at: Moment,
+            pub program: Option<RowKey>,
+        }
+
+        #[derive(Default)]
+        pub struct ProbeLog {
+            pub run_armers_program_word: Mutex<Option<Name>>,
+            pub call_as_caller_word: Mutex<Option<Name>>,
+            pub notes_list_word: Mutex<Option<Name>>,
+            pub own_read_ok: Mutex<Option<bool>>,
+        }
+
+        pub fn probe_declaration() -> Declaration {
+            let mut d = Declaration::new(PROBE_PACK, Version::new(0, 1, 0));
+            d.body = BodyForm::Compiled;
+            d.kinds = vec![KindDecl::new(PROBE_KIND, PROBE_KIND, Shape::Table)];
+            d.effects = vec![EffectDecl {
+                name: PROBE_EFFECT,
+                guarded: false,
+            }];
+            let fx = [PROBE_EFFECT];
+            d.verbs = vec![
+                VerbDecl::write(
+                    PROBE_ARM,
+                    Name::new("probe.form.arm"),
+                    Name::new("probe.form.nothing"),
+                    REVERSIBLE_WORK,
+                    Undo::Unstated,
+                    &fx,
+                ),
+                VerbDecl::write(
+                    PROBE_ARM_PROGRAM,
+                    Name::new("probe.form.arm"),
+                    Name::new("probe.form.nothing"),
+                    REVERSIBLE_WORK,
+                    Undo::Unstated,
+                    &fx,
+                ),
+                VerbDecl::write(
+                    PROBE_FIRE,
+                    Name::new("probe.form.occ"),
+                    Name::new("probe.form.nothing"),
+                    REVERSIBLE_WORK,
+                    Undo::Unstated,
+                    &fx,
+                ),
+                VerbDecl::read(
+                    PROBE_OWN_READ,
+                    Name::new("probe.form.nothing"),
+                    Name::new("probe.form.nothing"),
+                ),
+            ];
+            // Deliberately WITHOUT `.runs_armers_program()`.
+            d.jobs = vec![
+                JobDecl::new(PROBE_FIRE, When::PerArming)
+                    .at_its_subject()
+                    .under_power(PROBE_FIRE)
+                    .may_be_taken_again(),
+            ];
+            d.grant_asked = GrantAsked {
+                powers: [PROBE_FIRE, PROBE_OWN_READ, powers::READ]
+                    .into_iter()
+                    .collect(),
+            };
+            d.words = Words {
+                error_words: vec![Name::new("probe.bad_input")],
+                ..Words::default()
+            };
+            d
+        }
+
+        pub struct ProbeBody {
+            decl: Declaration,
+            log: Arc<ProbeLog>,
+        }
+
+        impl ProbeBody {
+            pub fn new(log: Arc<ProbeLog>) -> Self {
+                Self {
+                    decl: probe_declaration(),
+                    log,
+                }
+            }
+        }
+
+        impl CompiledBody for ProbeBody {
+            fn pin(&self) -> Pin {
+                self.decl.pin()
+            }
+
+            fn call(
+                &self,
+                name: &Name,
+                cx: &ActContext,
+                _view: &dyn View,
+                input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, core_pack_api::base::register::Refusal> {
+                if *name == PROBE_OWN_READ {
+                    return Ok(Answer {
+                        output: postcard::to_allocvec(&()).expect("unit"),
+                        ..Answer::default()
+                    });
+                }
+                if *name == PROBE_ARM || *name == PROBE_ARM_PROGRAM {
+                    let decl = self
+                        .decl
+                        .verbs
+                        .iter()
+                        .find(|v| v.name == *name)
+                        .expect("verb");
+                    let frame = core_pack_api::read_input(decl, &cx.place, input)?;
+                    let args: ArmProbeArgs = postcard::from_bytes(&frame.args).map_err(|_| {
+                        core_pack_api::base::register::Refusal::new(
+                            Name::new("probe.bad_input"),
+                            "bad probe args",
+                        )
+                    })?;
+                    let key = RowKey::new(PROBE_KIND, cx.act.to_stored().to_vec());
+                    let draft =
+                        Draft::in_form(key.clone(), PROBE_KIND, cx.place, &true).expect("draft");
+                    let ans = Answer {
+                        output: postcard::to_allocvec(&()).expect("unit"),
+                        batch: Batch::new().put(draft),
+                        ..Answer::default()
+                    };
+                    return Ok(if *name == PROBE_ARM_PROGRAM {
+                        ans.arming_program(
+                            PROBE_FIRE,
+                            key,
+                            args.due_at,
+                            args.program.expect("program key"),
+                        )
+                    } else {
+                        ans.arming(PROBE_FIRE, key, args.due_at)
+                    });
+                }
+                if *name == PROBE_FIRE {
+                    let prog_res = core.run_armers_program(&ArmersProgramCall {
+                        input: b"{}".to_vec(),
+                        imports: vec![proofs_test_client::verbs::LIST],
+                        language: ArmersProgramLanguage::Python,
+                    });
+                    if let InnerCall::Refused(r) = prog_res {
+                        *self.log.run_armers_program_word.lock().expect("lock") = Some(r.word);
+                    }
+                    let caller_res = core.call_as_caller(
+                        &proofs_test_client::verbs::LIST,
+                        &ActInput {
+                            args: postcard::to_allocvec(&ListArgs::default()).expect("args"),
+                            ..ActInput::default()
+                        }
+                        .encode(),
+                    );
+                    if let InnerCall::Refused(r) = caller_res {
+                        *self.log.call_as_caller_word.lock().expect("lock") = Some(r.word);
+                    }
+                    let notes_res = core.call_verb(
+                        &proofs_test_client::verbs::LIST,
+                        &ActInput {
+                            args: postcard::to_allocvec(&ListArgs::default()).expect("args"),
+                            ..ActInput::default()
+                        }
+                        .encode(),
+                    );
+                    if let InnerCall::Refused(r) = notes_res {
+                        *self.log.notes_list_word.lock().expect("lock") = Some(r.word);
+                    }
+                    let own_res = core.call_verb(
+                        &PROBE_OWN_READ,
+                        &ActInput {
+                            args: postcard::to_allocvec(&()).expect("unit"),
+                            ..ActInput::default()
+                        }
+                        .encode(),
+                    );
+                    *self.log.own_read_ok.lock().expect("lock") =
+                        Some(matches!(own_res, InnerCall::Done(_)));
+                    return Ok(Answer {
+                        output: postcard::to_allocvec(&()).expect("unit"),
+                        ..Answer::default()
+                    });
+                }
+                Err(core_pack_api::base::register::Refusal::new(
+                    Name::new("probe.bad_input"),
+                    "unknown verb",
+                ))
+            }
+
+            fn hook(
+                &self,
+                _hook: &Name,
+                _cx: &ActContext,
+                _view: &dyn View,
+                _point: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, core_pack_api::base::register::Refusal> {
+                Ok(Vec::new())
+            }
+        }
+    }
+}
+
+#[test]
+fn a_watch_that_says_nothing_three_times_then_wake_wakes_once_and_hands_its_value_on() {
+    use pack_timers::forms::{WatchAnswer, WatchProgram};
+    use watch_support::WatchHome;
+
+    let mut home = WatchHome::new(true);
+    home.vault.never_ask_for_reversible_work();
+    let script_id = home.put_program(home.resident.key, "# count_then_wake 4\n", "watch-count");
+    let first = home.vault.now() + HOUR;
+    let armed = home.arm_watch(
+        home.resident.key,
+        "count to four",
+        every(HOUR, first),
+        WatchProgram::Record { record: script_id },
+        Vec::new(),
+        None,
+    );
+
+    // Three firings that say "nothing": nobody woken, value carried from firing to firing,
+    // and `timers.list` (the one read of a place) shows the watch's last answer each time.
+    for expected in ["1", "2", "3"] {
+        home.vault.tick_after(HOUR);
+        assert!(home.wakes().is_empty(), "no wake on nothing #{expected}");
+        let listed = home.list();
+        let entry = listed
+            .timers
+            .iter()
+            .find(|t| t.timer == armed.timer)
+            .expect("watch is on the place's list");
+        let watch = entry.watch.as_ref().expect("watch fields shown on list");
+        assert_eq!(watch.value.as_deref(), Some(expected));
+        assert_eq!(watch.last_answer, Some(WatchAnswer::Nothing));
+    }
+
+    // Fourth firing: says "wake" with words and hands on value "4".
+    home.vault.tick_after(HOUR);
+    let wakes = home.wakes();
+    assert_eq!(wakes.len(), 1, "woken once: {wakes:?}");
+    assert_eq!(wakes[0].agent, home.resident.person.0);
+    // The wake itself is still the pack's own act under the pack's own Grant.
+    assert_eq!(wakes[0].woken_by, pack_holder(&PACK).id);
+    assert_eq!(
+        wakes[0].from,
+        Some(RowKey::by_id(TABLE_ENTITY, armed.timer))
+    );
+
+    let seen = home.read(armed.timer);
+    let watch = seen.watch.expect("watch fields");
+    assert_eq!(watch.value.as_deref(), Some("4"));
+    assert_eq!(
+        watch.last_answer,
+        Some(WatchAnswer::Wake {
+            words: "reached 4".to_owned(),
+        })
+    );
+    // `timers.list` shows the exact same last answer.
+    let listed = home.list();
+    let listed_watch = listed
+        .timers
+        .iter()
+        .find(|t| t.timer == armed.timer)
+        .and_then(|t| t.watch.as_ref())
+        .expect("watch in list");
+    assert_eq!(listed_watch.last_answer, watch.last_answer);
+
+    // Every firing received the previous firing's carried value in exact order.
+    let handed = home.fence.seen_values.lock().expect("lock").clone();
+    assert_eq!(
+        handed,
+        vec![
+            None,
+            Some("1".to_owned()),
+            Some("2".to_owned()),
+            Some("3".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_failing_watch_wakes_once_with_the_error_and_the_next_firing_runs() {
+    use core_pack_api::decls::grant::{Holder, Reach};
+    use pack_timers::forms::{WatchAnswer, WatchProgram};
+    use watch_support::WatchHome;
+
+    let mut home = WatchHome::new(true);
+    home.vault.never_ask_for_reversible_work();
+    // F, F, O, F: fails twice in a row (wakes only on 1st), recovers on 3rd, fails on 4th (new streak -> wakes again).
+    let script_id = home.put_program(home.resident.key, "# fail_pattern F,F,O,F\n", "watch-fail");
+    let first = home.vault.now() + HOUR;
+    let armed = home.arm_watch(
+        home.resident.key,
+        "flaky check",
+        every(HOUR, first),
+        WatchProgram::Record { record: script_id },
+        Vec::new(),
+        Some("initial"),
+    );
+
+    // Firing 1: fails -> stays armed, wakes ONCE with the error, preserves carried value.
+    home.vault.tick_after(HOUR);
+    assert_eq!(home.wakes().len(), 1);
+    let seen = home.read(armed.timer);
+    assert_eq!(seen.state, State::Armed);
+    assert!(seen.next_due.is_some(), "failing watch stays armed");
+    let watch = seen.watch.expect("watch");
+    assert_eq!(watch.value.as_deref(), Some("initial"));
+    match &watch.last_answer {
+        Some(WatchAnswer::Failed { error }) => {
+            assert!(
+                error.contains("upstream error at try 1"),
+                "error text preserved: {error}"
+            );
+        }
+        other => panic!("expected Failed answer, got {other:?}"),
+    }
+
+    // Firing 2: fails again (2nd in streak) -> runs, stays armed, does NOT wake a second time.
+    home.vault.tick_after(HOUR);
+    assert_eq!(
+        home.fence.runs.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "second firing ran"
+    );
+    assert_eq!(
+        home.wakes().len(),
+        1,
+        "no second wake during the same failure streak"
+    );
+    assert!(home.read(armed.timer).next_due.is_some());
+
+    // Firing 3: succeeds -> resets streak, updates carried value, no wake.
+    home.vault.tick_after(HOUR);
+    assert_eq!(home.wakes().len(), 1);
+    let seen = home.read(armed.timer);
+    let watch = seen.watch.expect("watch");
+    assert_eq!(watch.value.as_deref(), Some("ok-3"));
+    assert_eq!(watch.last_answer, Some(WatchAnswer::Nothing));
+
+    // Firing 4: fails again (new streak) -> wakes once more with the new error.
+    home.vault.tick_after(HOUR);
+    assert_eq!(
+        home.wakes().len(),
+        2,
+        "first failure of a new streak wakes again"
+    );
+    match home.read(armed.timer).watch.and_then(|w| w.last_answer) {
+        Some(WatchAnswer::Failed { error }) => {
+            assert!(error.contains("upstream error at try 4"), "{error}");
+        }
+        other => panic!("expected Failed answer on 4th firing, got {other:?}"),
+    }
+
+    // Requirement 9: an act that asks a person is NOT answered by a firing (it waits, leaving an
+    // open ask, and writes no note).
+    home.vault
+        .always_ask_for_effect(proofs_test_client::EFFECT_NOTE_ROWS);
+    home.vault.give(
+        Holder::person(home.resident.person),
+        None,
+        &[proofs_test_client::verbs::PUT],
+        Reach::At(home.desk),
+    );
+    let asking_script = home.put_program(home.resident.key, "# put_note from watch\n", "watch-ask");
+    let at = Moment(home.vault.now() + HOUR);
+    let asking = home.arm_watch(
+        home.resident.key,
+        "asking watch",
+        Trigger::At(at),
+        WatchProgram::Record {
+            record: asking_script,
+        },
+        vec![proofs_test_client::verbs::PUT],
+        None,
+    );
+    home.vault.tick_after(HOUR);
+    assert!(
+        !home.vault.open_asks().is_empty(),
+        "an act that asks a person waits and is not answered by the firing"
+    );
+    let notes: Vec<proofs_test_client::forms::NoteSeen> = home.vault.owner(
+        proofs_test_client::verbs::LIST,
+        &proofs_test_client::forms::ListArgs::default(),
+        home.desk,
+    );
+    assert!(notes.is_empty(), "held write did not land during firing");
+    match home.read(asking.timer).watch.and_then(|w| w.last_answer) {
+        Some(WatchAnswer::Failed { error }) => {
+            assert!(
+                error.contains("approval"),
+                "watch reports held approval: {error}"
+            );
+        }
+        other => panic!("expected Failed on held approval, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_watch_cannot_run_as_another_person() {
+    use core_pack_api::decls::grant::Holder;
+    use pack_timers::forms::{ArmWatchArgs, WatchLanguage, WatchProgram};
+    use watch_support::WatchHome;
+
+    let mut home = WatchHome::new(true);
+    home.vault.never_ask_for_reversible_work();
+    let other = home.vault.let_in_agent("other", Some(home.desk));
+    home.vault.name_agent(other.person);
+
+    // 1. Naming somebody else's kept program record is refused even in the same project.
+    let residents_record = home.put_program(home.resident.key, "# count_then_wake 1\n", "res-rec");
+    let at = Moment(home.vault.now() + HOUR);
+    let steal_record = ArmWatchArgs {
+        words: "steal record".to_owned(),
+        when: Trigger::At(at),
+        program: WatchProgram::Record {
+            record: residents_record,
+        },
+        imports: Vec::new(),
+        language: WatchLanguage::Python,
+        value: None,
+    };
+    let ans = home
+        .vault
+        .call_as(&other.key, verbs::ARM_WATCH, &steal_record, home.desk);
+    assert_eq!(refused(ans).word, words::NOT_YOUR_PROGRAM);
+
+    // 2. Naming somebody else's skill is refused even after admission in the same project.
+    let residents_skill = home.put_skill(
+        home.resident.key,
+        "res-watch-skill",
+        "# count_then_wake 1\n",
+    );
+    let steal_skill = ArmWatchArgs {
+        words: "steal skill".to_owned(),
+        when: Trigger::At(at),
+        program: WatchProgram::Skill {
+            skill: residents_skill,
+        },
+        imports: Vec::new(),
+        language: WatchLanguage::Python,
+        value: None,
+    };
+    let ans = home
+        .vault
+        .call_as(&other.key, verbs::ARM_WATCH, &steal_skill, home.desk);
+    assert_eq!(refused(ans).word, words::NOT_YOUR_PROGRAM);
+
+    // 3. Arming a watch naming somebody else's Grant (`for_whom`) is refused.
+    let others_record = home.put_program(other.key, "# count_then_wake 1\n", "other-rec");
+    let as_resident = ArmWatchArgs {
+        words: "impersonate".to_owned(),
+        when: Trigger::At(at),
+        program: WatchProgram::Record {
+            record: others_record,
+        },
+        imports: Vec::new(),
+        language: WatchLanguage::Python,
+        value: None,
+    };
+    let ans = home.call_for(
+        other.key,
+        Holder::person(home.resident.person),
+        verbs::ARM_WATCH,
+        &as_resident,
+    );
+    let _ = refused(ans);
+
+    // 4. Nobody else can pause, change, resume or disarm an armed watch.
+    let armed = home.arm_watch(
+        home.resident.key,
+        "residents own watch",
+        Trigger::At(at),
+        WatchProgram::Record {
+            record: residents_record,
+        },
+        Vec::new(),
+        None,
+    );
+    let ans = home.vault.call_as(
+        &other.key,
+        verbs::PAUSE,
+        &TimerRef { timer: armed.timer },
+        home.desk,
+    );
+    assert_eq!(refused(ans).word, words::NOT_YOURS);
+
+    // Only the resident's single legitimate watch stands and fires as the resident.
+    let list = home.list();
+    assert_eq!(list.timers.len(), 1);
+    assert_eq!(list.timers[0].armer, home.resident.person.0);
+}
+
+#[test]
+fn a_read_the_armer_holds_works_in_a_watch_though_the_pack_does_not_hold_it() {
+    use core_pack_api::decls::grant::{Holder, Reach};
+    use pack_timers::forms::{WatchAnswer, WatchProgram};
+    use proofs_test_client::forms::PutArgs;
+    use watch_support::WatchHome;
+
+    let mut home = WatchHome::new(false);
+    home.vault.never_ask_for_reversible_work();
+
+    // Verify `timers` does NOT hold `notes.note.list` in its own declaration or Grant.
+    assert!(
+        !declaration()
+            .grant_asked
+            .powers
+            .contains(&proofs_test_client::verbs::LIST),
+        "pack-timers must not widen its own Grant"
+    );
+
+    // Owner writes a note at `desk`; only `resident` (not `pack-timers`) is granted `notes.note.list`.
+    let _: proofs_test_client::forms::PutOutput = home.vault.owner(
+        proofs_test_client::verbs::PUT,
+        &PutArgs {
+            text: "heron on the roof".to_owned(),
+        },
+        home.desk,
+    );
+    home.vault.give(
+        Holder::person(home.resident.person),
+        None,
+        &[proofs_test_client::verbs::LIST],
+        Reach::At(home.desk),
+    );
+
+    // Exercise a callable skill of the armer's (`WatchProgram::Skill`) reading a verb the armer
+    // holds and `timers` does not.
+    let skill_id = home.put_skill(home.resident.key, "watch-notes", "# list_notes_wake\n");
+    let at = Moment(home.vault.now() + HOUR);
+    let armed = home.arm_watch(
+        home.resident.key,
+        "watch notes via skill",
+        Trigger::At(at),
+        WatchProgram::Skill { skill: skill_id },
+        vec![proofs_test_client::verbs::LIST],
+        None,
+    );
+
+    home.vault.tick_after(HOUR);
+    let wakes = home.wakes();
+    assert_eq!(wakes.len(), 1, "watch read the note and woke its armer");
+    assert_eq!(wakes[0].agent, home.resident.person.0);
+    assert_eq!(wakes[0].woken_by, pack_holder(&PACK).id);
+    let watch = home.read(armed.timer).watch.expect("watch");
+    assert_eq!(
+        watch.last_answer,
+        Some(WatchAnswer::Wake {
+            words: "saw: heron on the roof".to_owned(),
+        })
+    );
+    assert_eq!(watch.value.as_deref(), Some("heron on the roof"));
+}
+
+#[test]
+fn a_read_the_pack_holds_and_the_armer_does_not_is_refused_in_a_watch() {
+    use core_pack_api::decls::grant::Reach;
+    use pack_timers::forms::WatchProgram;
+    use watch_support::WatchHome;
+
+    let mut home = WatchHome::new(false);
+    home.vault.never_ask_for_reversible_work();
+
+    // Give the `timers` pack itself `notes.note.list` at `desk`, while `resident` does NOT hold it
+    // (nor does `resident` hold `dispatch.wake`, which `timers` holds in its own Grant).
+    home.vault.give(
+        pack_holder(&PACK),
+        None,
+        &[proofs_test_client::verbs::LIST],
+        Reach::At(home.desk),
+    );
+
+    let read_notes = home.put_program(
+        home.resident.key,
+        "# call_and_record notes.note.list\n",
+        "try-pack-read",
+    );
+    let call_wake = home.put_program(
+        home.resident.key,
+        "# call_and_record dispatch.wake\n",
+        "try-pack-wake",
+    );
+    let at = Moment(home.vault.now() + HOUR);
+    let w_notes = home.arm_watch(
+        home.resident.key,
+        "try pack read",
+        Trigger::At(at),
+        WatchProgram::Record { record: read_notes },
+        vec![proofs_test_client::verbs::LIST],
+        None,
+    );
+    let w_wake = home.arm_watch(
+        home.resident.key,
+        "try pack wake",
+        Trigger::At(at),
+        WatchProgram::Record { record: call_wake },
+        vec![Name::new("dispatch.wake")],
+        None,
+    );
+
+    home.vault.tick_after(HOUR);
+
+    // Neither pack power leaked to the watch program: both calls were refused `grant.missing_power`.
+    assert_eq!(
+        home.read(w_notes.timer)
+            .watch
+            .and_then(|w| w.value)
+            .as_deref(),
+        Some("refused:grant.missing_power")
+    );
+    assert_eq!(
+        home.read(w_wake.timer)
+            .watch
+            .and_then(|w| w.value)
+            .as_deref(),
+        Some("refused:grant.missing_power")
+    );
+    let recorded = home.fence.recorded_calls.lock().expect("lock").clone();
+    assert!(
+        recorded.contains(&(
+            proofs_test_client::verbs::LIST,
+            "refused:grant.missing_power".to_owned(),
+        )),
+        "pack's read was refused to the armer's program: {recorded:?}"
+    );
+    assert!(
+        recorded.contains(&(
+            Name::new("dispatch.wake"),
+            "refused:grant.missing_power".to_owned(),
+        )),
+        "pack's dispatch.wake was refused to the armer's program: {recorded:?}"
+    );
+    assert!(home.wakes().is_empty(), "neither watch woke anybody");
+}
+
+#[test]
+fn a_power_taken_from_the_armer_between_two_firings_is_refused_at_the_next_and_wakes_the_armer_once()
+ {
+    use core_pack_api::decls::grant::{GrantKind, Holder, Reach};
+    use pack_timers::forms::{WatchAnswer, WatchProgram};
+    use proofs_test_client::forms::PutArgs;
+    use watch_support::WatchHome;
+
+    let mut home = WatchHome::new(false);
+    home.vault.never_ask_for_reversible_work();
+
+    let _: proofs_test_client::forms::PutOutput = home.vault.owner(
+        proofs_test_client::verbs::PUT,
+        &PutArgs {
+            text: "morning tea".to_owned(),
+        },
+        home.desk,
+    );
+    let read_grant = home.vault.give_of_kind(
+        Holder::person(home.resident.person),
+        None,
+        &[proofs_test_client::verbs::LIST],
+        Reach::At(home.desk),
+        GrantKind::Ordinary,
+    );
+
+    let script = home.put_program(
+        home.resident.key,
+        "# list_notes_nothing\n",
+        "watch-revoke-between",
+    );
+    let first = home.vault.now() + HOUR;
+    let armed = home.arm_watch(
+        home.resident.key,
+        "poll notes",
+        every(HOUR, first),
+        WatchProgram::Record { record: script },
+        vec![proofs_test_client::verbs::LIST],
+        None,
+    );
+
+    // Firing 1: armer holds `notes.note.list` -> succeeds with "nothing", updates value, no wake.
+    home.vault.tick_after(HOUR);
+    assert!(home.wakes().is_empty());
+    let seen = home.read(armed.timer);
+    let watch = seen.watch.expect("watch");
+    assert_eq!(watch.value.as_deref(), Some("saw: morning tea"));
+    assert_eq!(watch.last_answer, Some(WatchAnswer::Nothing));
+
+    // Take the power away from the armer between the two firings.
+    home.vault.take_back(read_grant);
+
+    // Firing 2: Grant is read AT THE FIRING -> `notes.note.list` is refused `grant.missing_power`,
+    // watch fails, stays armed, and wakes the armer ONCE with the error.
+    home.vault.tick_after(HOUR);
+    assert_eq!(home.wakes().len(), 1, "woken once when the power is gone");
+    let seen = home.read(armed.timer);
+    assert!(
+        seen.next_due.is_some(),
+        "watch stays armed after power refusal"
+    );
+    let watch = seen.watch.expect("watch");
+    assert_eq!(
+        watch.value.as_deref(),
+        Some("saw: morning tea"),
+        "carried value preserved on failure"
+    );
+    match &watch.last_answer {
+        Some(WatchAnswer::Failed { error }) => {
+            assert!(
+                error.contains("grant.missing_power"),
+                "error names the refusal: {error}"
+            );
+        }
+        other => panic!("expected Failed with grant.missing_power, got {other:?}"),
+    }
+
+    // Firing 3: still refused, still in the same failure streak -> does NOT wake a second time.
+    home.vault.tick_after(HOUR);
+    assert_eq!(
+        home.wakes().len(),
+        1,
+        "still only woken once for the streak"
+    );
+}
+
+#[test]
+fn a_job_without_the_declaration_fires_under_the_packs_grant_only() {
+    use core_pack_api::decls::grant::{Holder, Reach};
+    use core_pack_api::rows::memory::TABLE_RECORD;
+    use watch_support::WatchHome;
+    use watch_support::plain_job_probe::{
+        ArmProbeArgs, PROBE_ARM, PROBE_ARM_PROGRAM, PROBE_OWN_READ, ProbeBody, ProbeLog,
+        probe_declaration,
+    };
+
+    let log = std::sync::Arc::new(ProbeLog::default());
+    let log_for_body = log.clone();
+    let mut home = WatchHome::with_extra(false, |b| {
+        b.with_pack(probe_declaration(), ProbeBody::new(log_for_body))
+    });
+    home.vault.install(&probe_declaration());
+    home.vault.never_ask_for_reversible_work();
+
+    // Give `resident` both `notes.note.list` and the probe's arming verbs, while `probe` does NOT
+    // hold `notes.note.list` (only its own `probe.fire`, `probe.own_read`, `memory.read`).
+    home.vault.give(
+        Holder::person(home.resident.person),
+        None,
+        &[
+            proofs_test_client::verbs::LIST,
+            PROBE_ARM,
+            PROBE_ARM_PROGRAM,
+            PROBE_OWN_READ,
+        ],
+        Reach::At(home.desk),
+    );
+
+    let prog_id = home.put_program(home.resident.key, "# list_notes_wake\n", "probe-prog");
+    let at = Moment(home.vault.now() + HOUR);
+
+    // 1. A job without `runs_armers_program` CANNOT arm with `Answer::arming_program`.
+    let ans = home.vault.call_as(
+        &home.resident.key,
+        PROBE_ARM_PROGRAM,
+        &ArmProbeArgs {
+            due_at: at,
+            program: Some(RowKey::by_id(TABLE_RECORD, prog_id)),
+        },
+        home.desk,
+    );
+    assert_eq!(refused(ans).word, core_gate::call::words::ARM_REFUSED);
+
+    // 2. Armed normally, its firing runs under the pack's own Grant ONLY:
+    //    - `run_armers_program` is refused `gate.not_armers_program_job`,
+    //    - `call_as_caller` is refused `gate.not_caller_program_verb`,
+    //    - `notes.note.list` (held by resident, not by probe) is refused `grant.missing_power`,
+    //    - `probe.own_read` (held by probe's own Grant) succeeds.
+    let _: () = home.vault.done_by(
+        Some(home.resident.key),
+        PROBE_ARM,
+        &ArmProbeArgs {
+            due_at: at,
+            program: None,
+        },
+        home.desk,
+    );
+    home.vault.tick_after(HOUR);
+
+    assert_eq!(
+        *log.run_armers_program_word.lock().expect("lock"),
+        Some(core_pack_api::words::NOT_ARMERS_PROGRAM_JOB)
+    );
+    assert_eq!(
+        *log.call_as_caller_word.lock().expect("lock"),
+        Some(core_pack_api::words::NOT_CALLER_PROGRAM_VERB)
+    );
+    assert_eq!(
+        *log.notes_list_word.lock().expect("lock"),
+        Some(Name::new("grant.missing_power"))
+    );
+    assert_eq!(*log.own_read_ok.lock().expect("lock"), Some(true));
+}

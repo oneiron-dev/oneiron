@@ -295,8 +295,36 @@ pub enum ArmMove {
         about: RowKey,
         due_at: Moment,
     },
+    /// Arm a `runs_armers_program` job for the row at `about`, due once at `due_at`, pinned to
+    /// `program` (a Memory record or skill entity written by the armer).
+    ArmProgram {
+        job: Name,
+        about: RowKey,
+        due_at: Moment,
+        program: RowKey,
+    },
     /// Disarm `job` for the row at `about`.
     Disarm { job: Name, about: RowKey },
+}
+
+/// The language of an armer's program run through the code-mode door.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArmersProgramLanguage {
+    Python,
+    JavaScript,
+    TypeScript,
+}
+
+/// What a firing of a `runs_armers_program` job hands the core to run the program its armer
+/// pinned at arming time through the code-mode door (`codemode.execute`) as the armer. It carries
+/// no source bytes and no program id: the Gate takes both the armer and the pinned program row
+/// strictly from the due row in flight.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArmersProgramCall {
+    pub input: Vec<u8>,
+    pub imports: Vec<Name>,
+    pub language: ArmersProgramLanguage,
 }
 
 /// The row a firing of an armed job is about (need G81): the key the arming named, from the firing's input.
@@ -353,6 +381,23 @@ impl Answer {
     /// The same answer, which also arms `job` for the row at `about`, due once at `due_at` ([`ArmMove::Arm`]).
     pub fn arming(mut self, job: Name, about: RowKey, due_at: Moment) -> Answer {
         self.arms.push(ArmMove::Arm { job, about, due_at });
+        self
+    }
+    /// The same answer, which also arms a `runs_armers_program` job `job` for the row at `about`,
+    /// due once at `due_at`, pinned to `program` ([`ArmMove::ArmProgram`]).
+    pub fn arming_program(
+        mut self,
+        job: Name,
+        about: RowKey,
+        due_at: Moment,
+        program: RowKey,
+    ) -> Answer {
+        self.arms.push(ArmMove::ArmProgram {
+            job,
+            about,
+            due_at,
+            program,
+        });
         self
     }
     /// The same answer, which also enqueues one piece of work of the pack's own kind `kind` under `key`

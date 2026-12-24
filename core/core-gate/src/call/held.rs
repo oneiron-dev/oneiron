@@ -1021,9 +1021,15 @@ pub(crate) fn owed_by_a_redaction(
     let handed: Vec<RowKey> = waiting
         .iter()
         .flat_map(|act| {
+            let carried = super::waiting::read_waiting_program(view, &act.inner);
             act.handed
                 .iter()
                 .flat_map(|handed| handed.read.iter().map(|(row, _)| row.clone()))
+                .chain(
+                    carried
+                        .into_iter()
+                        .flat_map(|(_, h)| h.read.into_iter().map(|(row, _)| row)),
+                )
         })
         .collect();
     let origins: Vec<FrozenOrigin> = held
@@ -2113,7 +2119,7 @@ fn open_hold(
     // A policy change at dispatch moves the sender from waiting to held.
     // Leave the outer wait intact: nothing has been offered to the caller.
     let batch = match &f.waited {
-        Some(wait) => batch.and(wait.ends()),
+        Some(wait) => batch.and(wait.ends(&gate.store.snapshot())),
         None => batch,
     }
     .and(extra);

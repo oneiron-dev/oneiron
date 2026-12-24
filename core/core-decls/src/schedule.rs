@@ -187,6 +187,12 @@ pub struct JobDecl {
     /// the job is not armed and nothing fires; switched on, it is armed as its declaration says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch: Option<Name>,
+    /// The one stated exception to the rule that a firing runs under its pack's own Grant alone:
+    /// a firing of this job runs the program its armer pinned at the arming as the armer, through
+    /// the code-mode door with nobody present, while the pack's own code at the firing stays under
+    /// the pack's own Grant alone.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub runs_armers_program: bool,
 }
 
 impl JobDecl {
@@ -207,6 +213,7 @@ impl JobDecl {
             paid: false,
             action: None,
             switch: None,
+            runs_armers_program: false,
         }
     }
     /// The job that hears (need G2): armed by the core when a kind its pack hears has changes the pack was not told,
@@ -256,6 +263,12 @@ impl JobDecl {
     /// A run of it can make money leave.
     pub fn paid(mut self) -> JobDecl {
         self.paid = true;
+        self
+    }
+    /// A firing runs the program its armer pinned at the arming as the armer, through the
+    /// code-mode door with nobody present; the pack's own code stays under the pack's own Grant.
+    pub fn runs_armers_program(mut self) -> JobDecl {
+        self.runs_armers_program = true;
         self
     }
     pub fn lapse_after(mut self, after: LapseAfter) -> JobDecl {
@@ -437,9 +450,12 @@ mod tests {
         assert_eq!(declared.verb_called(), &Name::new("dispatch.wake"));
         assert_eq!(declared.keys(), [Name::new("notes.digest.on"), Name::new("notes.model")]);
         let old = form::encode(&JobDecl::new(DIGEST, When::Every { period_ms: 60_000 })).unwrap();
-        for field in ["action", "switch"] {
+        for field in ["action", "switch", "runs_armers_program"] {
             assert!(!old.windows(field.len()).any(|w| w == field.as_bytes()), "{field} is not in the bytes of an old job");
         }
+        let watch = JobDecl::new(DIGEST, When::PerArming).at_its_subject().runs_armers_program();
+        assert!(watch.runs_armers_program);
+        assert_eq!(form::decode::<JobDecl>(&form::encode(&watch).unwrap()), Ok(watch));
     }
 
     #[test]

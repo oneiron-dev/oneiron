@@ -11,7 +11,9 @@ layer = "pack"
 [dependencies]
 core-pack-api = { workspace = true }
 forms-dispatch = { path = "../forms-dispatch" }
+forms-skills = { path = "../forms-skills" }
 serde = { workspace = true }
+serde_json = { workspace = true }
 postcard = { workspace = true }
 # The zones and their arithmetic, at the versions the calendar pack brings. Neither reads a clock, opens a socket or
 # starts a thread.
@@ -24,5 +26,8 @@ tz-rs = "0.7.3"
 core-gate = { workspace = true }
 core-schedule = { workspace = true }
 pack-agent-dispatch = { path = "../pack-agent-dispatch" }
+pack-code-mode = { path = "../pack-code-mode" }
+pack-skills = { path = "../pack-skills" }
 proofs-host = { workspace = true }
+proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proptest = { workspace = true }

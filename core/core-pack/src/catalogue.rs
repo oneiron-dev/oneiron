@@ -614,6 +614,16 @@ pub fn widened_surface_items(old: &Declaration, new: &Declaration) -> Vec<String
             items.push(format!("runs_caller_program added {verb}"));
         }
     }
+    for job in &new.jobs {
+        if job.runs_armers_program
+            && !old
+                .jobs
+                .iter()
+                .any(|was| was.name == job.name && was.runs_armers_program)
+        {
+            items.push(format!("runs_armers_program added {}", job.name));
+        }
+    }
     for carry in &new.carries {
         if !old.carries.contains(carry) {
             items.push(format!("carries added {carry:?}"));

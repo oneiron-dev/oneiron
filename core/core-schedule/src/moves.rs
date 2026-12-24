@@ -301,17 +301,64 @@ pub fn due_key_about(job: &Name, about: &RowKey) -> DueKey {
 /// whether the row may be named are the Gate's to judge. An arming for the very moment whose firing is in flight
 /// is that occurrence: nothing more fires (need CHID-N3; the firing's own arming is [`arm_about_by_its_own_firing`]).
 pub fn arm_about(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, arming: &Arming) -> Result<Batch, Refusal> {
-    arm_about_as(view, job, about, due_at, arming, false)
+    arm_about_as(view, job, about, None, due_at, arming, false)
 }
 
 /// Need CHID-N3: [`arm_about`] as the firing in flight of `job` for the row at `about` arms its own job again,
 /// passed by the Gate only on that firing's answer. Its arming for the very moment it serves is a new occurrence
 /// after it, due at once, fired once. It can NOT make a second firing of a moment by any other act's arming.
 pub fn arm_about_by_its_own_firing(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, arming: &Arming) -> Result<Batch, Refusal> {
-    arm_about_as(view, job, about, due_at, arming, true)
+    arm_about_as(view, job, about, None, due_at, arming, true)
 }
 
-fn arm_about_as(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, arming: &Arming, own_firing: bool) -> Result<Batch, Refusal> {
+/// Arms a `runs_armers_program` job for the row at `about`, due once at `due_at`, pinning the
+/// armer (from `arming.armed_by`) and the armer's program row `program` on the due row.
+pub fn arm_about_program(
+    view: &dyn View,
+    job: &JobDecl,
+    about: &RowKey,
+    program: &RowKey,
+    due_at: Moment,
+    arming: &Arming,
+) -> Result<Batch, Refusal> {
+    arm_about_as(view, job, about, Some(program), due_at, arming, false)
+}
+
+/// [`arm_about_program`] as the firing in flight of `job` for the row at `about` arms its own job
+/// again, keeping the same armer and pinned program row.
+pub fn arm_about_program_by_its_own_firing(
+    view: &dyn View,
+    job: &JobDecl,
+    about: &RowKey,
+    program: &RowKey,
+    due_at: Moment,
+    arming: &Arming,
+) -> Result<Batch, Refusal> {
+    arm_about_as(view, job, about, Some(program), due_at, arming, true)
+}
+
+fn arm_about_as(
+    view: &dyn View,
+    job: &JobDecl,
+    about: &RowKey,
+    program: Option<&RowKey>,
+    due_at: Moment,
+    arming: &Arming,
+    own_firing: bool,
+) -> Result<Batch, Refusal> {
+    if job.runs_armers_program {
+        if arming.armed_by.is_none() || program.is_none() {
+            return Err(Refusal::new(
+                words::NOT_ARMABLE,
+                format!("the job {} runs its armer's program and requires both an armer and a pinned program", job.name),
+            ));
+        }
+    } else if program.is_some() {
+        return Err(Refusal::new(
+            words::NOT_ARMABLE,
+            format!("the job {} is not declared to run its armer's program", job.name),
+        ));
+    }
     let key = due_key_about(&job.name, about);
     // Need COACH-JOB-SWITCH: a body's arming is handed no values in force, so it does not read the switch; the Gate
     // reads it at each firing where the job fires, and the tick's pass disarms a row whose switch is off.
@@ -322,6 +369,14 @@ fn arm_about_as(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, 
         // the firing waits for a person): the run's end keeps the row, due then at the time of this arming (need CHID-N3):
         // for the very moment in flight only the firing's own arming is a new occurrence; anyone else's is that occurrence.
         Some(found) if found.due.started_at.is_some() => {
+            if job.runs_armers_program
+                && (found.due.armed_by != arming.armed_by || found.due.program.as_ref() != program)
+            {
+                return Err(Refusal::new(
+                    words::NOT_ARMABLE,
+                    format!("the job {} cannot change armer or pinned program on an existing due row", job.name),
+                ));
+            }
             let in_flight = due_at == found.due.next_due;
             let unmoved = found.due.trigger == trigger;
             let (mut row, again) = match found.due.armed_again(job, trigger, lapse, arming.now, &NO_ZONE) {
@@ -338,11 +393,22 @@ fn arm_about_as(view: &dyn View, job: &JobDecl, about: &RowKey, due_at: Moment, 
             row.armed_again_in_flight = again;
             Ok(write(Some(&found), &key, Some(&row), found.stored.place))
         }
-        Some(found) => arm_again(&found, &key, job, trigger, lapse, arming.now, &NO_ZONE),
+        Some(found) => {
+            if job.runs_armers_program
+                && (found.due.armed_by != arming.armed_by || found.due.program.as_ref() != program)
+            {
+                return Err(Refusal::new(
+                    words::NOT_ARMABLE,
+                    format!("the job {} cannot change armer or pinned program on an existing due row", job.name),
+                ));
+            }
+            arm_again(&found, &key, job, trigger, lapse, arming.now, &NO_ZONE)
+        }
         None => {
             crate::DUE_ROW_LIFE.go(State::Absent, Move::Arm, State::Armed)?;
             let mut row = DueRow::armed(&key, job, trigger, lapse, arming, &NO_ZONE).ok_or_else(|| Refusal::new(words::NEVER_FIRES, format!("the job {} has no due time", job.name)))?;
             row.about = Some(about.clone());
+            row.program = program.cloned();
             Ok(write(None, &key, Some(&row), arming.place))
         }
     }

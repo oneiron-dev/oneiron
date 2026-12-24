@@ -35,6 +35,8 @@ pub mod kinds {
     pub const PLAN: Name = Name::new("timers.plan");
     /// One occurrence of a timer, still to come or fired: the row a firing is about, and the cause its wake names.
     pub const OCCURRENCE: Name = Name::new("timers.occurrence");
+    /// A watch's carried state: the one value handed from firing to firing, its last answer, and its failure streak.
+    pub const WATCH: Name = Name::new("timers.watch");
 }
 
 /// Its verbs, each also the power a caller's Grant must name, and its one job.
@@ -42,6 +44,8 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
 
     pub const ARM: Name = Name::new("timers.arm");
+    /// Arms a watch: a timer that runs a skill or kept program of its armer's at each firing.
+    pub const ARM_WATCH: Name = Name::new("timers.arm_watch");
     /// New words, a new `when`, or both.
     pub const CHANGE: Name = Name::new("timers.change");
     pub const PAUSE: Name = Name::new("timers.pause");
@@ -54,6 +58,9 @@ pub mod verbs {
     pub const LIST: Name = Name::new("timers.list");
     /// The job, armed for one occurrence at a time. No caller's: the core alone fires it.
     pub const FIRE: Name = Name::new("timers.fire");
+    /// The watch job: runs its armer's pinned program as its armer at each firing; the pack's own
+    /// code (its rows, its wake) stays under the pack's own Grant alone.
+    pub const FIRE_WATCH: Name = Name::new("timers.fire_watch");
 }
 
 /// Its Settings: a place may bound its timers. None is bounded by default.
@@ -88,6 +95,8 @@ pub mod words {
     pub const NOT_BY_HAND: Name = Name::new("timers.not_by_hand");
     pub const WAKE_REFUSED: Name = Name::new("timers.wake_refused");
     pub const NO_SUCH_ENTRY: Name = Name::new("timers.no_such_entry");
+    pub const NO_SUCH_PROGRAM: Name = Name::new("timers.no_such_program");
+    pub const NOT_YOUR_PROGRAM: Name = Name::new("timers.not_your_program");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE,
@@ -100,6 +109,8 @@ pub mod words {
         NOT_BY_HAND,
         WAKE_REFUSED,
         NO_SUCH_ENTRY,
+        NO_SUCH_PROGRAM,
+        NOT_YOUR_PROGRAM,
     ];
 }
 

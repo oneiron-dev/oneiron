@@ -2,22 +2,27 @@
 //! occurrence; a firing wakes the armer, says what became of the occurrence, and arms the one after it.
 
 use crate::forms::{
-    ArmArgs, ChangeArgs, LastFiring, State, TimerList, TimerRef, TimerSeen, TimerSet,
+    ArmArgs, ArmWatchArgs, ChangeArgs, LastFiring, State, TimerList, TimerRef, TimerSeen, TimerSet,
+    WatchAnswer, WatchProgram, WatchSeen,
 };
-use crate::rows::{Fired, Occurrence, Plan, occurrence_key, plan_key, timer_key, under};
+use crate::rows::{
+    Fired, Occurrence, Plan, WatchRow, WatchSpec, occurrence_key, plan_key, timer_key, under,
+    watch_key,
+};
 use crate::{DISPATCH_WAKE, PACK, declaration, keys, kinds, verbs, when, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::schedule::Trigger;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{
-    EntityId, NewEntity, Source, WriteContext, Writer, WriterClass, read_entity,
+    EntityId, NewEntity, Source, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass,
+    read_entity,
 };
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, View, subject_of_key};
 use core_pack_api::{
-    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
-    InnerCall, Pin, armed_about, read_input,
+    ActContext, ActInput, Answer, ArmersProgramCall, CompiledBody, CoreCalls, Declaration,
+    HookOutcome, HookPoint, InnerCall, Pin, armed_about, read_input,
 };
 use forms_dispatch::{Cause, WakeArgs};
 use serde::Serialize;
@@ -87,6 +92,7 @@ impl CompiledBody for TimersBody {
         };
         match name {
             n if *n == verbs::ARM => act.arm(self.args(n, cx, input)?),
+            n if *n == verbs::ARM_WATCH => act.arm_watch(self.args(n, cx, input)?),
             n if *n == verbs::CHANGE => act.change(self.args(n, cx, input)?),
             n if *n == verbs::PAUSE => act.turn(self.args(n, cx, input)?, State::Paused),
             n if *n == verbs::RESUME => act.turn(self.args(n, cx, input)?, State::Armed),
@@ -97,6 +103,7 @@ impl CompiledBody for TimersBody {
                 Ok(act.list())
             }
             n if *n == verbs::FIRE => act.fire(input),
+            n if *n == verbs::FIRE_WATCH => act.fire_watch(input),
             other => Err(Refusal::new(
                 words::NO_SUCH_ENTRY,
                 format!("the timers pack has no verb or job {other}"),
@@ -150,8 +157,91 @@ impl Act<'_> {
             when: when::counted_from(args.when, self.cx.at),
             state: State::Armed,
             act: origin,
+            watch: None,
         };
         Ok(self.set(timer, plan, batch))
+    }
+
+    fn arm_watch(&self, args: ArmWatchArgs) -> Result<Answer, Refusal> {
+        let nobody = || {
+            Refusal::new(
+                words::NOBODY_TO_WAKE,
+                "a watch runs as and wakes the person or agent who armed it, and this act is neither's",
+            )
+        };
+        let armer = self.cx.actor.person_id().ok_or_else(nobody)?;
+        if self.cx.for_whom != self.cx.actor {
+            return Err(Refusal::new(
+                words::NOT_YOURS,
+                "nobody arms a watch that runs as somebody else",
+            ));
+        }
+        self.may_be_set_to(&args.when)?;
+        self.one_more()?;
+        self.own_program(&args.program, armer)?;
+        let origin = self.cx.act;
+        let (timer, batch) = self.put_words(origin, args.words)?;
+        let watch_row = WatchRow {
+            value: args.value,
+            last_answer: None,
+            consecutive_failures: 0,
+        };
+        let batch = batch.put(self.row(watch_key(timer), &watch_row));
+        let plan = Plan {
+            origin,
+            armer,
+            when: when::counted_from(args.when, self.cx.at),
+            state: State::Armed,
+            act: origin,
+            watch: Some(WatchSpec {
+                program: args.program,
+                language: args.language,
+                imports: args.imports,
+            }),
+        };
+        Ok(self.set(timer, plan, batch))
+    }
+
+    /// Checks that `program` stands at this place in the caller's view and was written by `armer`.
+    fn own_program(&self, program: &WatchProgram, armer: Id) -> Result<(), Refusal> {
+        let row = match *program {
+            WatchProgram::Record { record } => {
+                let key = RowKey::by_id(TABLE_RECORD, record);
+                self.core
+                    .memory()
+                    .read_row(self.view, &key)
+                    .filter(|row| row.place.is_inside(&self.cx.place))
+                    .ok_or_else(|| {
+                        Refusal::new(
+                            words::NO_SUCH_PROGRAM,
+                            "no kept program by that id is shown at this place",
+                        )
+                    })?
+            }
+            WatchProgram::Skill { skill } => {
+                let key = RowKey::by_id(TABLE_ENTITY, skill);
+                self.core
+                    .memory()
+                    .read_row(self.view, &key)
+                    .filter(|row| {
+                        row.kind == forms_skills::kinds::SKILL
+                            && row.place.is_inside(&self.cx.place)
+                    })
+                    .ok_or_else(|| {
+                        Refusal::new(
+                            words::NO_SUCH_PROGRAM,
+                            "no skill by that id is shown at this place",
+                        )
+                    })?
+            }
+        };
+        if row.stamp.who != armer {
+            return Err(Refusal::new(
+                words::NOT_YOUR_PROGRAM,
+                "a watch runs only a skill or kept program written by its armer",
+            ));
+        }
+        Ok(())
     }
 
     fn change(&self, args: ChangeArgs) -> Result<Answer, Refusal> {
@@ -273,7 +363,125 @@ impl Act<'_> {
             ));
         let answer = answer(&(), batch);
         Ok(match when::next_after(&timer.plan.when, self.cx.at) {
-            Some(due) => self.arming(answer, timer.id, timer.plan.act, due),
+            Some(due) => self.arming(answer, timer.id, timer.plan.act, due, None),
+            None => answer,
+        })
+    }
+
+    /// The watch job: runs the armer's pinned program as the armer through `CoreCalls::run_armers_program`,
+    /// hands on its carried value, wakes the armer through `dispatch.wake` (under this pack's own Grant)
+    /// on "wake" or on the first failure of a streak, and arms the next occurrence.
+    fn fire_watch(&self, input: &[u8]) -> Result<Answer, Refusal> {
+        if !self.cx.is_own_act_of(&PACK) {
+            return Err(Refusal::new(
+                words::NOT_BY_HAND,
+                "a watch is fired by the core alone, when it is due",
+            ));
+        }
+        let about = armed_about(input)?;
+        let row = self.view.get(&about);
+        let occurrence = row.and_then(|row| row.read_in_form::<Occurrence>().ok());
+        let Some(occurrence) = occurrence.filter(|occurrence| occurrence.fired.is_none()) else {
+            return Ok(Answer::default());
+        };
+        let timer = subject_of_key(&about.key).and_then(|timer| self.timer(timer));
+        let Some(timer) = timer.filter(|timer| timer.plan.act == occurrence.plan) else {
+            return Ok(Answer {
+                batch: Batch::new().delete(about),
+                ..Answer::default()
+            });
+        };
+        let Some(spec) = timer.plan.watch.clone() else {
+            return Ok(Answer {
+                batch: Batch::new().delete(about),
+                ..Answer::default()
+            });
+        };
+        let watch_row = self.watch_row(timer.id);
+        let prog_input = serde_json::to_vec(&serde_json::json!({
+            "value": watch_row.value,
+            "due": occurrence.due.0,
+            "at": self.cx.at.0,
+        }))
+        .expect("plain JSON encodes");
+        let ran = self.core.run_armers_program(&ArmersProgramCall {
+            input: prog_input,
+            imports: spec.imports.clone(),
+            language: spec.language.into(),
+        });
+        let (next_watch, wants_wake) = match interpret_watch_run(ran) {
+            WatchOutcome::Nothing { value } => (
+                WatchRow {
+                    value,
+                    last_answer: Some(WatchAnswer::Nothing),
+                    consecutive_failures: 0,
+                },
+                false,
+            ),
+            WatchOutcome::Wake { words, value } => (
+                WatchRow {
+                    value,
+                    last_answer: Some(WatchAnswer::Wake { words }),
+                    consecutive_failures: 0,
+                },
+                true,
+            ),
+            WatchOutcome::Failed { error } => (
+                WatchRow {
+                    value: watch_row.value.clone(),
+                    last_answer: Some(WatchAnswer::Failed { error }),
+                    consecutive_failures: watch_row.consecutive_failures.saturating_add(1),
+                },
+                watch_row.consecutive_failures == 0,
+            ),
+        };
+        let woken = if wants_wake {
+            let wake = wake_frame(&timer, &about);
+            let refused = matches!(
+                self.core.inner_outcome(&DISPATCH_WAKE, &wake),
+                Some(InnerCall::Refused(_))
+            );
+            !refused
+                && match self.core.call_verb(&DISPATCH_WAKE, &wake) {
+                    InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => true,
+                    InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+                    InnerCall::Refused(inner) => {
+                        return Err(Refusal::new(
+                            words::WAKE_REFUSED,
+                            format!("{DISPATCH_WAKE} refused: {}", inner.word),
+                        ));
+                    }
+                }
+        } else {
+            false
+        };
+        let fired = Some(Fired {
+            at: self.cx.at,
+            woken,
+        });
+        let others = self.occurrences(timer.id).into_iter();
+        let batch = others
+            .filter(|other| other.due != occurrence.due)
+            .fold(Batch::new(), |batch, other| {
+                batch.delete(occurrence_key(timer.id, other.due))
+            })
+            .put(self.row(watch_key(timer.id), &next_watch))
+            .put(self.row(
+                about,
+                &Occurrence {
+                    fired,
+                    ..occurrence
+                },
+            ));
+        let answer = answer(&(), batch);
+        Ok(match when::next_after(&timer.plan.when, self.cx.at) {
+            Some(due) => self.arming(
+                answer,
+                timer.id,
+                timer.plan.act,
+                due,
+                Some(spec.program.row_key()),
+            ),
             None => answer,
         })
     }
@@ -300,15 +508,23 @@ impl Act<'_> {
             state: plan.state,
             next_due,
         };
+        let program = plan.watch.as_ref().map(|w| w.program.row_key());
         let answer = answer(&set, batch.put(self.row(plan_key(timer), &plan)));
         match next_due {
-            Some(due) => self.arming(answer, timer, act, due),
+            Some(due) => self.arming(answer, timer, act, due, program),
             None => answer,
         }
     }
 
     /// `answer`, with the occurrence of `timer` due at `due`: its row, and the one firing asked of the core for it.
-    fn arming(&self, answer: Answer, timer: Id, plan: Id, due: Moment) -> Answer {
+    fn arming(
+        &self,
+        answer: Answer,
+        timer: Id,
+        plan: Id,
+        due: Moment,
+        program: Option<RowKey>,
+    ) -> Answer {
         let key = occurrence_key(timer, due);
         let occurrence = Occurrence {
             due,
@@ -316,7 +532,18 @@ impl Act<'_> {
             fired: None,
         };
         let batch = answer.batch.put(self.row(key.clone(), &occurrence));
-        Answer { batch, ..answer }.arming(verbs::FIRE, key, due)
+        let answer = Answer { batch, ..answer };
+        match program {
+            Some(program) => answer.arming_program(verbs::FIRE_WATCH, key, due, program),
+            None => answer.arming(verbs::FIRE, key, due),
+        }
+    }
+
+    fn watch_row(&self, timer: Id) -> WatchRow {
+        self.view
+            .get(&watch_key(timer))
+            .and_then(|row| row.read_in_form().ok())
+            .unwrap_or_default()
     }
 
     /// The timer's own row, with its words: put, or written again in place.
@@ -393,6 +620,16 @@ impl Act<'_> {
                 woken: fired.woken,
             })
         };
+        let watch = timer.plan.watch.map(|spec| {
+            let row = self.watch_row(timer.id);
+            WatchSeen {
+                program: spec.program,
+                language: spec.language,
+                imports: spec.imports,
+                value: row.value,
+                last_answer: row.last_answer,
+            }
+        });
         TimerSeen {
             timer: timer.id,
             armer: timer.plan.armer,
@@ -402,6 +639,7 @@ impl Act<'_> {
             last: occurrences.iter().rev().find_map(last),
             when: timer.plan.when,
             state: timer.plan.state,
+            watch,
         }
     }
 
@@ -494,5 +732,125 @@ fn answer<T: Serialize>(output: &T, batch: Batch) -> Answer {
         output: encode(output),
         batch,
         ..Answer::default()
+    }
+}
+
+/// OWN FORM: the prefix of `pack_code_mode::forms::RunAnswer` (no published `forms-code-mode` crate exists).
+#[derive(serde::Deserialize)]
+struct CodeModeRunAnswer {
+    _run: Id,
+    state: CodeModeRunState,
+    _calls: u64,
+    output: Vec<u8>,
+}
+
+/// OWN FORM: `pack_code_mode::forms::RunState` variants in exact wire order.
+#[derive(serde::Deserialize)]
+enum CodeModeRunState {
+    Running,
+    Finished,
+    Failed { word: Name },
+    Cancelled,
+    AwaitingReview,
+    EndedOnHeld { _held: Option<Id> },
+    Expired,
+}
+
+enum WatchOutcome {
+    Nothing {
+        value: Option<String>,
+    },
+    Wake {
+        words: String,
+        value: Option<String>,
+    },
+    Failed {
+        error: String,
+    },
+}
+
+fn interpret_watch_run(ran: InnerCall) -> WatchOutcome {
+    let bytes = match ran {
+        InnerCall::Done(bytes) => bytes,
+        InnerCall::DoneNotAtHand(why) => {
+            return WatchOutcome::Failed {
+                error: format!("watch program answer not at hand: {why:?}"),
+            };
+        }
+        InnerCall::Held(_) => {
+            return WatchOutcome::Failed {
+                error: "watch program waited on a person's approval".to_owned(),
+            };
+        }
+        InnerCall::Refused(refusal) => {
+            return WatchOutcome::Failed {
+                error: format!("{}: {}", refusal.word, refusal.why),
+            };
+        }
+    };
+    let Ok(answer) = postcard::from_bytes::<CodeModeRunAnswer>(&bytes) else {
+        return WatchOutcome::Failed {
+            error: "watch run answer could not be read".to_owned(),
+        };
+    };
+    match answer.state {
+        CodeModeRunState::Finished => parse_watch_output(&answer.output),
+        CodeModeRunState::Failed { word } => {
+            let detail = String::from_utf8_lossy(&answer.output).trim().to_owned();
+            let error = if detail.is_empty() {
+                word.to_string()
+            } else {
+                format!("{word}: {detail}")
+            };
+            WatchOutcome::Failed { error }
+        }
+        CodeModeRunState::EndedOnHeld { .. } => WatchOutcome::Failed {
+            error: "watch program stopped on an act awaiting a person's approval".to_owned(),
+        },
+        CodeModeRunState::AwaitingReview => WatchOutcome::Failed {
+            error: "watch program awaits code review".to_owned(),
+        },
+        CodeModeRunState::Expired => WatchOutcome::Failed {
+            error: "watch program expired".to_owned(),
+        },
+        CodeModeRunState::Running | CodeModeRunState::Cancelled => WatchOutcome::Failed {
+            error: "watch program did not finish".to_owned(),
+        },
+    }
+}
+
+fn parse_watch_output(output: &[u8]) -> WatchOutcome {
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(output) else {
+        return WatchOutcome::Failed {
+            error: format!(
+                "watch answer is not valid JSON: {}",
+                String::from_utf8_lossy(output)
+            ),
+        };
+    };
+    let Some(map) = json.as_object() else {
+        return WatchOutcome::Failed {
+            error: "watch answer must be a JSON object with an action field".to_owned(),
+        };
+    };
+    let value = match map.get("value") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(s)) => Some(s.clone()),
+        Some(other) => Some(other.to_string()),
+    };
+    match map.get("action").and_then(serde_json::Value::as_str) {
+        Some("nothing") => WatchOutcome::Nothing { value },
+        Some("wake") => match map.get("words").and_then(serde_json::Value::as_str) {
+            Some(words) if !words.is_empty() => WatchOutcome::Wake {
+                words: words.to_owned(),
+                value,
+            },
+            _ => WatchOutcome::Failed {
+                error: "watch wake answer requires non-empty words".to_owned(),
+            },
+        },
+        other => WatchOutcome::Failed {
+            error: format!("watch answer action must be 'wake' or 'nothing', got {other:?}"),
+        },
     }
 }

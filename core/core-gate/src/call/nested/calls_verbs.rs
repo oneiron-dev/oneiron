@@ -31,6 +31,128 @@ macro_rules! slot_call_as_caller {
 }
 pub(super) use slot_call_as_caller;
 
+macro_rules! slot_run_armers_program {
+    () => {
+        fn run_armers_program(&self, call: &core_pack_api::ArmersProgramCall) -> InnerCall {
+            let Some(armed) = &self.armers_program else {
+                return InnerCall::Refused(Refusal::new(
+                    core_pack_api::words::NOT_ARMERS_PROGRAM_JOB,
+                    "this act is not a firing of a job declared to run its armer's program",
+                ));
+            };
+            if let Some(refusal) = self.stopped.borrow().clone() {
+                return InnerCall::Refused(refusal);
+            }
+            if let Err(refusal) = self.no_carried_answer_held() {
+                return InnerCall::Refused(refusal);
+            }
+            #[derive(serde::Serialize)]
+            enum CodeModeSource {
+                #[allow(dead_code)]
+                Vault,
+                #[allow(dead_code)]
+                Outside {
+                    origin: String,
+                },
+                Record {
+                    record: core_base::fingerprint::Id,
+                },
+                Skill {
+                    skill: core_base::fingerprint::Id,
+                },
+            }
+            #[derive(serde::Serialize)]
+            struct CodeModeExecute<'a> {
+                code: &'a str,
+                input: &'a [u8],
+                imports: &'a [Name],
+                source: CodeModeSource,
+                framed: &'a [Name],
+                language: core_pack_api::ArmersProgramLanguage,
+            }
+            let source = {
+                let Ok(gate) = self.gate.try_borrow() else {
+                    return InnerCall::Refused(Refusal::new(
+                        super::words::NESTED_TOO_DEEP,
+                        "the Gate is already lent to a call of this body",
+                    ));
+                };
+                if !gate
+                    .folded
+                    .people
+                    .is_in(&core_people::PersonId(armed.armer))
+                {
+                    return InnerCall::Refused(Refusal::new(
+                        core_grant::words::MISSING_POWER,
+                        "the armer is no longer in the vault",
+                    ));
+                }
+                let snap = gate.store.snapshot();
+                let Some(row) = snap.get(&armed.program) else {
+                    return InnerCall::Refused(Refusal::new(
+                        core_pack_api::words::NOT_ARMERS_PROGRAM_JOB,
+                        "the watch's pinned program no longer stands",
+                    ));
+                };
+                if row.stamp.who != armed.armer {
+                    return InnerCall::Refused(Refusal::new(
+                        core_pack_api::words::NOT_ARMERS_PROGRAM_JOB,
+                        "the watch's pinned program is no longer stamped as its armer's",
+                    ));
+                }
+                let Some(id) = core_base::fingerprint::Id::from_stored(&armed.program.key) else {
+                    return InnerCall::Refused(Refusal::new(
+                        core_pack_api::words::NOT_ARMERS_PROGRAM_JOB,
+                        "the watch's pinned program key does not name a stored id",
+                    ));
+                };
+                if armed.program.table == core_rows::memory::TABLE_RECORD {
+                    CodeModeSource::Record { record: id }
+                } else if armed.program.table == core_rows::memory::TABLE_ENTITY
+                    && row.kind == Name::new("skills.skill")
+                {
+                    CodeModeSource::Skill { skill: id }
+                } else {
+                    return InnerCall::Refused(Refusal::new(
+                        core_pack_api::words::NOT_ARMERS_PROGRAM_JOB,
+                        "the watch's pinned program is neither a Memory record nor a skill",
+                    ));
+                }
+            };
+            let exec = CodeModeExecute {
+                code: "",
+                input: &call.input,
+                imports: &call.imports,
+                source,
+                framed: &[],
+                language: call.language,
+            };
+            let Ok(args) = postcard::to_allocvec(&exec) else {
+                return InnerCall::Refused(Refusal::new(
+                    core_pack_api::words::NOT_ARMERS_PROGRAM_JOB,
+                    "the watch's program call could not be encoded",
+                ));
+            };
+            let frame = ActInput {
+                args,
+                ..ActInput::default()
+            }
+            .encode();
+            let codemode_execute = Name::new("codemode.execute");
+            self.inner_act(
+                &codemode_execute,
+                frame,
+                InnerCaller::ArmersProgram(Holder::person(armed.armer)),
+                None,
+                None,
+                Some(self.place),
+                None,
+            )
+        }
+    };
+}
+pub(super) use slot_run_armers_program;
+
 macro_rules! slot_call_verb {
     () => {
         fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {

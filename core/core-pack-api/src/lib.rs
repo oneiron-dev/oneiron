@@ -66,13 +66,14 @@ pub use agents::{
     AgentOnScreen,
 };
 pub use body::{
-    ActContext, ActInput, ActRun, Amount, Answer, AnswerNotAtHand, ArmMove, AskedToRead,
-    AttachmentEvidence, Audience, BoundEnvelope, ChildPick, CompiledBody, CoreCalls, Cost,
-    EnqueueWork, GrantBasis, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome,
-    HookPoint, InnerCall, InputRead, LineRead, MODELS_OF_ACTS_PAGE, MadeOn, ModelOfAct, MoneyRead,
-    NextMove, OutcomeTold, OutsideOutcome, PowerRequirement, PowerSelect, READ_MODELS_OF_ACTS,
-    ReadLogged, Recipient, RecipientRole, ServedLink, SettingsInForce, TestRun, TextBranch,
-    TextInForce, ViewRead, WorkAbout, WorkTry, armed_about, check_outcomes, read_input,
+    ActContext, ActInput, ActRun, Amount, Answer, AnswerNotAtHand, ArmMove, ArmersProgramCall,
+    ArmersProgramLanguage, AskedToRead, AttachmentEvidence, Audience, BoundEnvelope, ChildPick,
+    CompiledBody, CoreCalls, Cost, EnqueueWork, GrantBasis, HeardChange, HeardChanges, HeardHow,
+    HeldAct, HookEnd, HookOutcome, HookPoint, InnerCall, InputRead, LineRead, MODELS_OF_ACTS_PAGE,
+    MadeOn, ModelOfAct, MoneyRead, NextMove, OutcomeTold, OutsideOutcome, PowerRequirement,
+    PowerSelect, READ_MODELS_OF_ACTS, ReadLogged, Recipient, RecipientRole, ServedLink,
+    SettingsInForce, TestRun, TextBranch, TextInForce, ViewRead, WorkAbout, WorkTry, armed_about,
+    check_outcomes, read_input,
 };
 pub use carry::{CarryDecl, CarryLive, CarrySessionId, Narrowing};
 pub use declaration::{
@@ -139,6 +140,8 @@ pub mod words {
     pub const NOT_A_CARRY_ENTRY: Name = Name::new("gate.not_a_carry_entry");
     /// No declared caller program with a caller to act for. Registered by the Gate, not in `ALL`.
     pub const NOT_CALLER_PROGRAM_VERB: Name = Name::new("gate.not_caller_program_verb");
+    /// Not a firing of a job declared `runs_armers_program`. Registered by the Gate, not in `ALL`.
+    pub const NOT_ARMERS_PROGRAM_JOB: Name = Name::new("gate.not_armers_program_job");
     /// Every word above, for the build's check that no word is declared twice.
     pub const ALL: &[Name] = &[
         HOOK_OUTCOME_NOT_ALLOWED,

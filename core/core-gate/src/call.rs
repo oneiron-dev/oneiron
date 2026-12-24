@@ -711,7 +711,7 @@ impl Flight {
                 &judge::held_of(self.call),
                 refused,
                 handed,
-                waited.ends(),
+                waited.ends(view),
             ),
             None => Batch::new(),
         }
@@ -3087,7 +3087,7 @@ fn to_the_end(
             );
             return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
         }
-        Ok(Ran::WaitsOn(inner, random, awaited)) => {
+        Ok(Ran::WaitsOn(inner, random, awaited, program_answer)) => {
             if let Err(r) = session_evidence::forbid_hold_with_secret(gate, &judged) {
                 return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
             }
@@ -3110,7 +3110,16 @@ fn to_the_end(
                 );
                 return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
             }
-            return waiting::keep(gate, &f, &judged, inner, random, awaited, times);
+            return waiting::keep(
+                gate,
+                &f,
+                &judged,
+                inner,
+                random,
+                awaited,
+                program_answer,
+                times,
+            );
         }
         // The encryption switch: a seal that must wait for the policy parks its act; it is never refused for good.
         Err(r) if waiting::parks_for_policy(&f, &judged, &r) => {
@@ -3319,7 +3328,38 @@ enum Ran {
     Answered(BodyOut),
     /// The body cannot finish before the held inner act is decided (`Answer::waits_on`).
     /// With the seed of the random bytes its body drew, kept with the waiting act.
-    WaitsOn(HeldId, [u8; 32], Option<waiting::Awaited>),
+    WaitsOn(
+        HeldId,
+        [u8; 32],
+        Option<waiting::Awaited>,
+        Option<(CallId, waiting::Handed)>,
+    ),
+}
+
+/// For a firing of a job declared `runs_armers_program`: the armer and pinned program row recorded
+/// on its in-flight due row by the Gate at arming time. `None` for every other act.
+fn armers_program_of(read: &ReadState, f: &Flight) -> Option<nested::ArmersProgram> {
+    let Origin::Job { pack, job, .. } = &f.origin else {
+        return None;
+    };
+    let _decl = read
+        .tables
+        .jobs
+        .declared(job)
+        .filter(|d| &d.owner == pack && d.what.runs_armers_program)?;
+    let about = core_pack_api::armed_about(&f.input).ok()?;
+    let due_key = core_schedule::due_key_about(job, &about).row_key();
+    let due_row = read
+        .snapshot
+        .get(&due_key)
+        .and_then(|row| core_schedule::DueRow::from_row(&row))?;
+    let armer = due_row.armed_by()?.who;
+    let program = due_row.program()?.clone();
+    Some(nested::ArmersProgram {
+        job: job.clone(),
+        armer,
+        program,
+    })
 }
 
 /// The Gate's own step for `memory.open_held`: validates the input frame and any active run cut,
@@ -4168,6 +4208,11 @@ fn run_body_with_input(
             };
             let outer_program_owner =
                 nested::opening::OuterProgramOwner::from_outer(&read, f, judged);
+            let armers_program = armers_program_of(&read, f);
+            let program_answer_handed = f
+                .waited
+                .as_ref()
+                .and_then(|w| waiting::read_waiting_program(&read.snapshot, &w.inner));
             let mut calls = nested::GateCalls::new(
                 gate,
                 judged.owner.clone(),
@@ -4218,6 +4263,7 @@ fn run_body_with_input(
                                 .flatten()
                         }),
                 )
+                .with_armers_program(armers_program, program_answer_handed)
                 .settled_by_an_answer(f.resumed.is_some())
                 .with_deadline(deadline_ms);
             let owner = || judge::proved_owner(&read, &f.actor);
@@ -4233,6 +4279,7 @@ fn run_body_with_input(
             let carried_answer = calls.read_a_carried_answer();
             let paid_read = calls.made_a_paid_read();
             let run_facts = calls.take_run_facts();
+            let program_answer = calls.take_program_answer();
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let exact_grants = exact_grants?;
             // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
@@ -4332,7 +4379,7 @@ fn run_body_with_input(
                         read_bytes,
                     ));
                 }
-                return Ok(Ran::WaitsOn(held, random, awaited));
+                return Ok(Ran::WaitsOn(held, random, awaited, program_answer));
             }
             let read_inside = inside
                 .iter()
@@ -5148,6 +5195,10 @@ fn write(
         );
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
+    let firing_program_owned = armers_program_of(&read, f);
+    let firing_program = firing_program_owned
+        .as_ref()
+        .map(|ap| (&ap.job, ap.armer, &ap.program));
     let arm_view = run_cut::apply_sight(judged.view(&read), active_pre.as_ref());
     let armed = match arming::batch_of(
         gate,
@@ -5155,9 +5206,13 @@ fn write(
         &judged.input.place,
         &judged.owner,
         &judged.verb,
+        &judged.actor,
+        &judged.power.holders,
+        judged.for_whom,
         &out.batch,
         &out.arms,
         firing,
+        firing_program,
         times.recording,
         active_pre.is_some(),
     ) {
@@ -6104,11 +6159,18 @@ fn drop_waiting(
                 &judge::held_of(row.call),
                 Some(&refusal.word),
                 None,
-                Batch::new()
-                    .expect(key.clone(), Expected::Version(version))
-                    .delete(key)
-                    .and(propagate)
-                    .and(run_cut::delete_pending_launch(&snapshot, row.call)),
+                {
+                    let base = Batch::new()
+                        .expect(key.clone(), Expected::Version(version))
+                        .delete(key);
+                    if waiting::read_waiting_program(&snapshot, &inner).is_some() {
+                        base.delete(waiting::waiting_program_key(&inner))
+                    } else {
+                        base
+                    }
+                }
+                .and(propagate)
+                .and(run_cut::delete_pending_launch(&snapshot, row.call)),
             )
         },
         arrived: Vec::new(),
@@ -6851,7 +6913,14 @@ pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Time
         resumed: None,
         hold: None,
         clear,
-        waited: Some(waiting::Waited { key: waiting_key(&inner), version, inner, inner_dropped: row.inner_dropped, handed: row.handed, random: row.random }),
+        waited: Some(waiting::Waited {
+            key: waiting_key(&inner),
+            version,
+            inner,
+            inner_dropped: row.inner_dropped,
+            handed: row.handed,
+            random: row.random,
+        }),
         notes: Vec::new(),
         from_outer,
         heard: None,
@@ -6903,10 +6972,12 @@ pub(crate) fn drop_acts_of_rows_gone(
         .into_iter()
         .filter(|(act, _)| {
             !waiting.contains(&act.inner)
-                && act
+                && (act
                     .handed
                     .as_ref()
                     .is_some_and(|handed| !handed.stands(view))
+                    || waiting::read_waiting_program(view, &act.inner)
+                        .is_some_and(|(_, handed)| !handed.stands(view)))
         })
         .collect();
     drop(read);

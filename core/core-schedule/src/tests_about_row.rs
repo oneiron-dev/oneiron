@@ -69,3 +69,37 @@ fn a_disarm_in_flight_leaves_nothing_armed_when_the_run_ends() {
     b.apply(finish(&b.view(), &key, m(110)));
     assert!(b.row(&key).is_none(), "the run's end leaves nothing armed");
 }
+
+#[test]
+fn a_job_that_runs_its_armers_program_pins_armer_and_program_and_refuses_bad_declarations() {
+    let vault_only = JobDecl::new(Name::new("timers.bad"), When::PerArming).runs_armers_program();
+    assert_eq!(vault_only.check().unwrap_err().word, words::BAD_DECLARATION);
+    let repeating = JobDecl::new(Name::new("timers.bad"), When::Every { period_ms: 100 })
+        .at_its_subject()
+        .runs_armers_program();
+    assert_eq!(repeating.check().unwrap_err().word, words::BAD_DECLARATION);
+
+    let job = JobDecl::new(Name::new("timers.fire_watch"), When::PerArming)
+        .at_its_subject()
+        .runs_armers_program();
+    job.check().expect("per-arming at subject is valid");
+    let occ = RowKey::new(Name::new("timers.occurrence"), b"occ-1".to_vec());
+    let prog = RowKey::new(Name::new("memory.record"), b"prog-1".to_vec());
+    let other_prog = RowKey::new(Name::new("memory.record"), b"prog-2".to_vec());
+    let mut b = Bench::new();
+    let plain_err = arm_about(&b.view(), &job, &occ, m(100), &arming(0)).unwrap_err();
+    assert_eq!(plain_err.word, words::NOT_ARMABLE);
+    let armer = ArmedBy { who: id("resident"), grant: None, by_arming_power: false };
+    let with_armer = Arming { armed_by: Some(armer), ..arming(0) };
+    b.apply(arm_about_program(&b.view(), &job, &occ, &prog, m(100), &with_armer));
+    let key = due_key_about(&job.name, &occ);
+    let row = b.row(&key).expect("armed");
+    assert_eq!(row.armed_by().map(|a| a.who), Some(id("resident")));
+    assert_eq!(row.program(), Some(&prog));
+    let swap_prog = arm_about_program(&b.view(), &job, &occ, &other_prog, m(200), &with_armer);
+    assert_eq!(swap_prog.unwrap_err().word, words::NOT_ARMABLE);
+    let other = ArmedBy { who: id("other"), grant: None, by_arming_power: false };
+    let other_armer = Arming { armed_by: Some(other), ..arming(0) };
+    let swap_armer = arm_about_program(&b.view(), &job, &occ, &prog, m(200), &other_armer);
+    assert_eq!(swap_armer.unwrap_err().word, words::NOT_ARMABLE);
+}

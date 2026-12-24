@@ -3,11 +3,18 @@
 
 use super::words;
 use crate::Gate;
+use crate::judge::ProvedActor;
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
+use core_decls::grant::{Holder, HolderKind};
 use core_pack_api::{ArmMove, VerbDecl};
+use core_rows::memory::{TABLE_ENTITY, TABLE_RECORD};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, RowKey, View, Want};
 use std::collections::BTreeMap;
+
+/// The skill entity kind that a `runs_armers_program` job may pin beside a Memory record.
+const KIND_SKILL: Name = Name::new("skills.skill");
 
 /// Schedule's batch for the arm moves of one answer, or the refusal of the whole act. `view` is the narrowed
 /// view of the act, so a row the act could not read is no row to arm for.
@@ -27,17 +34,27 @@ pub(super) fn batch_of(
     judged_at: &Place,
     owner: &Name,
     verb: &VerbDecl,
+    actor: &ProvedActor,
+    holders: &[Holder],
+    for_whom: Holder,
     batch: &Batch,
     arms: &[ArmMove],
     firing: Option<(&Name, &RowKey)>,
+    firing_program: Option<(&Name, Id, &RowKey)>,
     now: Moment,
     active_cut: bool,
 ) -> Result<Batch, Refusal> {
-    let refuse = |why: String| Err(Refusal::new(words::ARM_REFUSED, why));
+    fn refuse<T>(why: String) -> Result<T, Refusal> {
+        Err(Refusal::new(words::ARM_REFUSED, why))
+    }
     if arms.is_empty() {
         return Ok(Batch::new());
     }
-    if active_cut && arms.iter().any(|arm| matches!(arm, ArmMove::Arm { .. })) {
+    if active_cut
+        && arms
+            .iter()
+            .any(|arm| matches!(arm, ArmMove::Arm { .. } | ArmMove::ArmProgram { .. }))
+    {
         return Err(super::run_cut::run_narrowed());
     }
     if !verb.is_write() {
@@ -48,7 +65,9 @@ pub(super) fn batch_of(
     }
     let mut last: BTreeMap<(&Name, &RowKey), &ArmMove> = BTreeMap::new();
     for arm in arms {
-        let (ArmMove::Arm { job, about, .. } | ArmMove::Disarm { job, about }) = arm;
+        let (ArmMove::Arm { job, about, .. }
+        | ArmMove::ArmProgram { job, about, .. }
+        | ArmMove::Disarm { job, about }) = arm;
         last.insert((job, about), arm);
     }
     let mut out = Batch::new();
@@ -64,40 +83,49 @@ pub(super) fn batch_of(
                 "the pack {owner} declares no job {job}: a body arms and disarms only a job its own pack declared"
             ));
         };
+        let resolve_about = || -> Result<Place, Refusal> {
+            // The firing runs at the row's place only for a job that says it fires at its subject (card T5).
+            if decl.place != core_decls::schedule::JobPlace::Subject {
+                return refuse(format!(
+                    "the job {job} is armed for a row and is declared at the vault's level: declare it `at_its_subject()`, so that it fires at the place of its row"
+                ));
+            }
+            // The row as this batch leaves it, else as the act's view gives it: its kind and its place.
+            let in_batch = batch.wants.iter().rev().find_map(|want| match want {
+                Want::Put(draft) if &draft.key == about => {
+                    Some(Some((draft.kind.clone(), draft.place)))
+                }
+                Want::Delete(key) if key == about => Some(None),
+                _ => None,
+            });
+            // A row the batch does not put is judged as a put of it would be: its place is inside the place the
+            // act was judged at for its write. That the view gives it is a read, and a read arms nothing.
+            let held = || {
+                view.get(about)
+                    .filter(|row| row.place.is_inside(judged_at))
+                    .map(|row| (row.kind.clone(), row.place))
+            };
+            let Some((kind, place)) = in_batch.unwrap_or_else(held) else {
+                return refuse(format!(
+                    "the job {job} is armed for a row of {} that this act neither puts nor may write to: it does not stand, the act may not read it, or its place is outside the place of the act",
+                    about.table
+                ));
+            };
+            if gate.tables.kinds.owner_of(&kind) != Some(owner) {
+                return refuse(format!(
+                    "the job {job} is armed for a row of the kind {kind}, which the pack {owner} did not declare"
+                ));
+            }
+            Ok(place)
+        };
         match arm {
             ArmMove::Arm { due_at, .. } => {
-                // The firing runs at the row's place only for a job that says it fires at its subject (card T5).
-                if decl.place != core_decls::schedule::JobPlace::Subject {
+                if decl.runs_armers_program {
                     return refuse(format!(
-                        "the job {job} is armed for a row and is declared at the vault's level: declare it `at_its_subject()`, so that it fires at the place of its row"
+                        "the job {job} declares runs_armers_program and must pin its armer's program row at arming"
                     ));
                 }
-                // The row as this batch leaves it, else as the act's view gives it: its kind and its place.
-                let in_batch = batch.wants.iter().rev().find_map(|want| match want {
-                    Want::Put(draft) if &draft.key == about => {
-                        Some(Some((draft.kind.clone(), draft.place)))
-                    }
-                    Want::Delete(key) if key == about => Some(None),
-                    _ => None,
-                });
-                // A row the batch does not put is judged as a put of it would be: its place is inside the place the
-                // act was judged at for its write. That the view gives it is a read, and a read arms nothing.
-                let held = || {
-                    view.get(about)
-                        .filter(|row| row.place.is_inside(judged_at))
-                        .map(|row| (row.kind.clone(), row.place))
-                };
-                let Some((kind, place)) = in_batch.unwrap_or_else(held) else {
-                    return refuse(format!(
-                        "the job {job} is armed for a row of {} that this act neither puts nor may write to: it does not stand, the act may not read it, or its place is outside the place of the act",
-                        about.table
-                    ));
-                };
-                if gate.tables.kinds.owner_of(&kind) != Some(owner) {
-                    return refuse(format!(
-                        "the job {job} is armed for a row of the kind {kind}, which the pack {owner} did not declare"
-                    ));
-                }
+                let place = resolve_about()?;
                 let arming = core_schedule::Arming {
                     now,
                     place,
@@ -110,6 +138,81 @@ pub(super) fn batch_of(
                     core_schedule::arm_about
                 };
                 out = out.and(arm(&gate.store.snapshot(), decl, about, *due_at, &arming)?);
+            }
+            ArmMove::ArmProgram {
+                due_at, program, ..
+            } => {
+                if !decl.runs_armers_program {
+                    return refuse(format!(
+                        "the job {job} is not declared to run its armer's program"
+                    ));
+                }
+                let place = resolve_about()?;
+                let armer = if let Some((firing_job, firing_armer, firing_prog)) = firing_program {
+                    if job != firing_job || program != firing_prog {
+                        return refuse(format!(
+                            "a firing of {firing_job} may re-arm only its own job with its own pinned program"
+                        ));
+                    }
+                    firing_armer
+                } else {
+                    let holder = actor.holder();
+                    if holder.kind != HolderKind::Person
+                        || for_whom != holder
+                        || holders != [holder]
+                    {
+                        return refuse(format!(
+                            "the job {job} may be armed only by a person or agent acting for themself, never for somebody else"
+                        ));
+                    }
+                    let Some(prog_row) = view.get(program) else {
+                        return refuse(format!(
+                            "the program row in {} named for {job} does not stand in the armer's view",
+                            program.table
+                        ));
+                    };
+                    if !prog_row.place.is_inside(judged_at) {
+                        return refuse(format!(
+                            "the program row named for {job} lies outside the place of the arming"
+                        ));
+                    }
+                    let valid_kind = program.table == TABLE_RECORD
+                        || (program.table == TABLE_ENTITY && prog_row.kind == KIND_SKILL);
+                    if !valid_kind {
+                        return refuse(format!(
+                            "the job {job} may pin only a Memory record or a skill entity as its program"
+                        ));
+                    }
+                    if prog_row.stamp.who != holder.id {
+                        return refuse(format!(
+                            "the program row named for {job} was written by somebody else, not by its armer"
+                        ));
+                    }
+                    holder.id
+                };
+                let arming = core_schedule::Arming {
+                    now,
+                    place,
+                    this_copy: gate.copy.storage,
+                    armed_by: Some(core_schedule::ArmedBy {
+                        who: armer,
+                        grant: None,
+                        by_arming_power: false,
+                    }),
+                };
+                let arm = if firing == Some((job, about)) {
+                    core_schedule::arm_about_program_by_its_own_firing
+                } else {
+                    core_schedule::arm_about_program
+                };
+                out = out.and(arm(
+                    &gate.store.snapshot(),
+                    decl,
+                    about,
+                    program,
+                    *due_at,
+                    &arming,
+                )?);
             }
             ArmMove::Disarm { .. } => {
                 out = out.and(disarm_one(&gate.store.snapshot(), job, about, now)?)

@@ -1132,7 +1132,7 @@ fn run_import_session(
             }
             Ok(Ran::Answered(out))
         }
-        Ok(Ran::WaitsOn(held, random, awaited)) => {
+        Ok(Ran::WaitsOn(held, random, awaited, program_answer)) => {
             if let Some(pending) = finished_pending
                 && !pending.committed_by_ingest
             {
@@ -1145,7 +1145,7 @@ fn run_import_session(
                     "import.session carries secret evidence or piecewise bytes and cannot wait on a held inner act",
                 ));
             }
-            Ok(Ran::WaitsOn(held, random, awaited))
+            Ok(Ran::WaitsOn(held, random, awaited, program_answer))
         }
         Err(err) => {
             if let Some(pending) = finished_pending

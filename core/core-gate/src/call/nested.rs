@@ -192,9 +192,19 @@ pub(super) fn never_sent_again(gate: &Gate, sender: &Name, call: &PortCall) -> b
 
 /// A program call takes its holders and the reduced grade together. A normal chain (including
 /// a fill or forward) keeps the existing proof rules.
+/// Gate-proved armer and pinned program row for a firing of a `runs_armers_program` job.
+#[derive(Clone, Debug)]
+pub(crate) struct ArmersProgram {
+    pub(crate) job: Name,
+    pub(crate) armer: Id,
+    pub(crate) program: RowKey,
+}
+
 enum InnerCaller {
     Chain(Vec<Holder>),
     Program(Vec<Holder>),
+    /// A firing of a `runs_armers_program` job invoking `codemode.execute` strictly as the armer.
+    ArmersProgram(Holder),
 }
 
 impl InnerCaller {
@@ -206,6 +216,13 @@ impl InnerCaller {
                 FirstProof {
                     owner_grade: false,
                     sign_in_alone: first.sign_in_alone,
+                },
+            ),
+            Self::ArmersProgram(armer) => (
+                vec![armer],
+                FirstProof {
+                    owner_grade: false,
+                    sign_in_alone: false,
                 },
             ),
         }
@@ -331,6 +348,13 @@ pub(crate) struct GateCalls<'g> {
     /// propagated one hop to direct nested calls (`scope.read_roster`, `dispatch.wake`). `None`
     /// for every non-hearing act.
     pub(super) heard_rows: Option<std::sync::Arc<Vec<core_gate_read::types::HeardRow>>>,
+    /// Gate-proved armer and pinned program for a `runs_armers_program` firing; `None` for every
+    /// other act.
+    armers_program: Option<ArmersProgram>,
+    /// Unkept `codemode.execute` answer carried over a wait for a resumed `runs_armers_program` firing.
+    program_answer_handed: Option<(CallId, super::waiting::Handed)>,
+    /// Unkept `codemode.execute` answer produced in this run of a `runs_armers_program` firing.
+    program_answer_made: RefCell<Option<(CallId, super::waiting::Handed)>>,
     /// Marks the live execution span of a pack body for forwarded run-cut provenance.
     _cut_body_scope: super::run_cut::PackBodyScope,
 }
@@ -419,8 +443,28 @@ impl<'g> GateCalls<'g> {
             settled: false,
             run_facts: RefCell::new(Vec::new()),
             heard_rows: None,
+            armers_program: None,
+            program_answer_handed: None,
+            program_answer_made: RefCell::new(None),
             _cut_body_scope: super::run_cut::PackBodyScope::enter(outer),
         })
+    }
+
+    pub(crate) fn with_armers_program(
+        &mut self,
+        armers_program: Option<ArmersProgram>,
+        program_answer_handed: Option<(CallId, super::waiting::Handed)>,
+    ) -> &mut Self {
+        self.armers_program = armers_program;
+        self.program_answer_handed = program_answer_handed;
+        self
+    }
+
+    pub(crate) fn take_program_answer(&self) -> Option<(CallId, super::waiting::Handed)> {
+        self.program_answer_made
+            .borrow_mut()
+            .take()
+            .or_else(|| self.program_answer_handed.clone())
     }
 
     /// Need ROOM-N3 (Design 12:33 + 14:01): hands the kept rows of a hearing entry's stretch to
@@ -1684,6 +1728,8 @@ impl CoreCalls for GateCalls<'_> {
     calls_carry::slot_forward!();
 
     calls_verbs::slot_call_as_caller!();
+
+    calls_verbs::slot_run_armers_program!();
 
     calls_view::slot_read_as_viewer!();
 

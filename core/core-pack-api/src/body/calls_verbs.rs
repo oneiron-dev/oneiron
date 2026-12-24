@@ -13,6 +13,18 @@ macro_rules! methods {
             "this act does not run a caller's program",
         ))
     }
+    /// Runs the program pinned at arming time for a firing of a job declared
+    /// `runs_armers_program`, as the armer, through the code-mode door with nobody present. The
+    /// Gate supplies the armer (`[Holder::person(armer)]`, no owner grade, no pack in the chain)
+    /// and the pinned program row strictly from the due row in flight. Every other call of the
+    /// pack's body stays under the pack's own Grant alone.
+    fn run_armers_program(&self, call: &crate::ArmersProgramCall) -> InnerCall {
+        let _ = call;
+        InnerCall::Refused(Refusal::new(
+            words::NOT_ARMERS_PROGRAM_JOB,
+            "this act is not a firing of a job declared to run its armer's program",
+        ))
+    }
     /// Needs BOOK-N3 and MR-12 of the fan-out: the outcome of the inner act of `verb` with `input` that THIS act
     /// started before (in an earlier run, before a hold), as [`CoreCalls::call_verb`] would answer it when the act runs
     /// again: done with its answer, held, done with its answer not at hand, or refused. `None`: this act started no

@@ -49,6 +49,8 @@ pub struct DueItem {
     pub verdict: Verdict,
     /// The row a body of the job's pack armed it for (need G81); `None`: armed by the core, or about no row.
     pub about: Option<RowKey>,
+    /// For a job declared `runs_armers_program`: the program row pinned at arming time.
+    pub program: Option<RowKey>,
 }
 
 impl DueItem {
@@ -71,6 +73,7 @@ impl DueItem {
             failures: row.failures,
             verdict: if row.past_its_window(now) { Verdict::Lapse } else { Verdict::Start },
             about: row.about.clone(),
+            program: row.program.clone(),
         }
     }
 

@@ -38,8 +38,16 @@ pub mod names {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CodeSource {
     Vault,
-    Outside { origin: String },
-    Record { record: Id },
+    Outside {
+        origin: String,
+    },
+    Record {
+        record: Id,
+    },
+    /// A callable skill (`pack-skills`) read as the caller through `skills.get`; carries no handed bytes.
+    Skill {
+        skill: Id,
+    },
 }
 
 /// `codemode.execute`: the program as text (no model writes or changes it: CHOICE[CMODE-1]), the input handed to

@@ -2326,6 +2326,16 @@ pub static UNITS: &[FormUnits] = &[
         ],
     ),
     (
+        "timers.form.arm_watch_args",
+        &[
+            ("when.At", UNIX_MS),
+            ("when.Civil.hour", HOUR),
+            ("when.Civil.minute", MINUTE),
+            ("when.Every.first", UNIX_MS),
+            ("when.Every.period_ms", MILLISECONDS),
+        ],
+    ),
+    (
         "timers.form.change_args",
         &[
             ("when.At", UNIX_MS),

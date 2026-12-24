@@ -222,6 +222,10 @@ pub struct DueRow {
     /// again): the end of that run keeps the row for the new due time, where a one-time row is else removed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) armed_again_in_flight: bool,
+    /// For a job declared `runs_armers_program`: the row of the program pinned by its armer at
+    /// arming time (a Memory record or skill entity written by the armer), kept by every move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) program: Option<RowKey>,
 }
 
 fn the_vault() -> Location {
@@ -258,6 +262,7 @@ impl DueRow {
             paid: job.paid,
             about: None,
             armed_again_in_flight: false,
+            program: None,
         })
     }
 
@@ -345,6 +350,9 @@ impl DueRow {
     }
     pub fn armed_by(&self) -> Option<ArmedBy> {
         self.armed_by
+    }
+    pub fn program(&self) -> Option<&RowKey> {
+        self.program.as_ref()
     }
     pub fn armed_on(&self) -> Id {
         self.armed_on

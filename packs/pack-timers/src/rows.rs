@@ -4,9 +4,10 @@
 //! They are two tables because two hands write them: people's acts write how a timer is set, a firing writes what
 //! became of an occurrence. So a firing on one machine never writes over a pause made on another.
 
-use crate::forms::State;
+use crate::forms::{State, WatchAnswer, WatchLanguage, WatchProgram};
 use crate::kinds;
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::schedule::Trigger;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Moment;
@@ -24,6 +25,26 @@ pub(crate) struct Plan {
     /// The act that set it so. Each occurrence names it: one that an earlier plan left armed on another machine wakes
     /// nobody.
     pub act: Id,
+    /// Watch configuration pinned at arming time; `None` for a plain timer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<WatchSpec>,
+}
+
+/// Watch configuration kept on [`Plan`]: the armer's program, language and declared imports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WatchSpec {
+    pub program: WatchProgram,
+    pub language: WatchLanguage,
+    pub imports: Vec<Name>,
+}
+
+/// The watch's own row (`timers.watch`): the one value carried from firing to firing, its last
+/// answer, and the length of the current failure streak (woken once at the first failure).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WatchRow {
+    pub value: Option<String>,
+    pub last_answer: Option<WatchAnswer>,
+    pub consecutive_failures: u32,
 }
 
 /// One occurrence of a timer. It is the cause its wake names, and `dispatch` keeps one wake for one cause: however
@@ -50,6 +71,10 @@ pub(crate) fn timer_key(timer: Id) -> RowKey {
 
 pub(crate) fn plan_key(timer: Id) -> RowKey {
     RowKey::new(kinds::PLAN, under(timer, b"plan"))
+}
+
+pub(crate) fn watch_key(timer: Id) -> RowKey {
+    RowKey::new(kinds::WATCH, under(timer, b"watch"))
 }
 
 /// The key of the occurrence due at `due`. The keys of one timer stand in the order they are due.

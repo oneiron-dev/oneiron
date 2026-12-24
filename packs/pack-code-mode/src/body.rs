@@ -20,7 +20,8 @@ use core_pack_api::base::{Id, hex};
 use core_pack_api::declaration::ContentHash;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{
-    NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key,
+    NewRecord, RecordBody, RecordId, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass,
+    record_key,
 };
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{
@@ -1120,6 +1121,15 @@ fn program_of(
                 "a program named by its record carries no handed bytes",
             ));
         }
+        CodeSource::Skill { skill } if handed.is_empty() => {
+            return program_of_skill(cx, view, core, *skill);
+        }
+        CodeSource::Skill { .. } => {
+            return Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                "a program named by its skill carries no handed bytes",
+            ));
+        }
         CodeSource::Vault => String::new(),
         CodeSource::Outside { origin } => origin.clone(),
     };
@@ -1188,6 +1198,139 @@ fn program_of_record(
             source: Some(body.source),
         }),
     })
+}
+
+/// The program file of a callable skill in use, read through `skills.get` as the caller so the
+/// caller's own Grants and view judge the read at the moment it runs.
+fn program_of_skill(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    skill: Id,
+) -> Result<Program, Refusal> {
+    let get_args = forms_skills::GetArgs { skill, text: true };
+    let frame = ActInput {
+        args: forms::encode(&get_args),
+        ..ActInput::default()
+    }
+    .encode();
+    let skills_get = Name::new("skills.get");
+    let read = core.read_as_viewer(&skills_get, &frame)?;
+    let got: forms_skills::Got =
+        forms::read(&read.output).ok_or_else(|| unreadable("the answer of skills.get"))?;
+    if got.seen.state != forms_skills::SkillState::InUse {
+        return Err(Refusal::new(
+            words::INPUT_UNREADABLE,
+            format!(
+                "skill {} is {:?}, not in use",
+                got.seen.name, got.seen.state
+            ),
+        ));
+    }
+    if got.seen.role != forms_skills::Role::Callable {
+        return Err(Refusal::new(
+            words::INPUT_UNREADABLE,
+            format!("skill {} is not a callable skill", got.seen.name),
+        ));
+    }
+    let text = got.text.as_deref().ok_or_else(|| {
+        Refusal::new(
+            words::INPUT_UNREADABLE,
+            "the skill carries no SKILL.md document",
+        )
+    })?;
+    let reference = skill_call_reference(text).ok_or_else(|| {
+        Refusal::new(
+            words::INPUT_UNREADABLE,
+            "the callable skill's SKILL.md names no call.reference file",
+        )
+    })?;
+    let part = got
+        .files
+        .iter()
+        .find(|part| part.path == reference)
+        .ok_or_else(|| {
+            Refusal::new(
+                words::INPUT_UNREADABLE,
+                format!("the skill has no file at {reference}"),
+            )
+        })?;
+    let code = String::from_utf8(part.bytes.clone()).map_err(|_| {
+        Refusal::new(
+            words::INPUT_UNREADABLE,
+            "the skill's program file is not UTF-8",
+        )
+    })?;
+    let key = RowKey::by_id(TABLE_ENTITY, skill);
+    let record = read
+        .links
+        .into_iter()
+        .find(|link| link.row == key)
+        .or_else(|| {
+            core.memory()
+                .read_row(view, &key)
+                .filter(|row| row.place.is_inside(&cx.place))
+                .map(|row| ServedLink {
+                    row: key,
+                    version: row.version(),
+                    writer: WriterClass::Outside,
+                    source: None,
+                })
+        });
+    Ok(Program {
+        code,
+        lane: Lane::Review,
+        origin: format!("skill {}", hex::encode(&skill.to_stored())),
+        record,
+    })
+}
+
+/// Extracts `call.reference` from a `SKILL.md` frontmatter (either nested YAML under `call:` or
+/// an inline JSON map `call: {"reference": ...}`).
+fn skill_call_reference(skill_md: &str) -> Option<String> {
+    let mut lines = skill_md.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    let mut in_call = false;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if line.starts_with([' ', '\t']) {
+            if in_call
+                && let Some((k, v)) = trimmed.split_once(':')
+                && k.trim() == "reference"
+            {
+                let raw = v.trim();
+                if raw.starts_with('"') {
+                    return serde_json::from_str::<String>(raw).ok();
+                }
+                if let Some(inner) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+                    return Some(inner.replace("''", "'"));
+                }
+                return (!raw.is_empty()).then(|| raw.to_owned());
+            }
+            continue;
+        }
+        in_call = false;
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if key.trim() == "call" {
+            let value = value.trim();
+            if value.is_empty() {
+                in_call = true;
+            } else if let Ok(serde_json::Value::Object(map)) = serde_json::from_str(value) {
+                return map
+                    .get("reference")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+            }
+        }
+    }
+    None
 }
 
 /// The source of the run's record follows the proved writer, in the classes Memory names: a human's own statement,

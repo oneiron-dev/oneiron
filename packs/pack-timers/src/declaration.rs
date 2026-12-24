@@ -35,6 +35,11 @@ pub fn declaration() -> Declaration {
             .at_its_subject()
             .under_power(verbs::FIRE)
             .may_be_taken_again(),
+        JobDecl::new(verbs::FIRE_WATCH, When::PerArming)
+            .at_its_subject()
+            .under_power(verbs::FIRE)
+            .may_be_taken_again()
+            .runs_armers_program(),
     ];
     d.words = Words {
         error_words: words::ALL.to_vec(),
@@ -57,6 +62,7 @@ fn declared_kinds() -> Vec<KindDecl> {
     timer.erased_with = vec![
         kinds::PLAN,
         kinds::OCCURRENCE,
+        kinds::WATCH,
         KIND_LINEAGE,
         KIND_ARCHIVE_MARK,
     ];
@@ -65,6 +71,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         timer.both_stand(),
         own(kinds::PLAN).both_stand(),
         own(kinds::OCCURRENCE),
+        own(kinds::WATCH),
     ]
 }
 
@@ -77,6 +84,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(
             verbs::ARM,
             form::ARM_ARGS,
+            form::TIMER_SET,
+            undone_by(verbs::DISARM),
+        ),
+        write(
+            verbs::ARM_WATCH,
+            form::ARM_WATCH_ARGS,
             form::TIMER_SET,
             undone_by(verbs::DISARM),
         ),
@@ -107,6 +120,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::READ, form::TIMER_REF, form::TIMER_SEEN),
         VerbDecl::read(verbs::LIST, form::NOTHING, form::TIMER_LIST),
         write(verbs::FIRE, form::OCCURRENCE, form::NOTHING, Undo::Unstated),
+        VerbDecl {
+            power: verbs::FIRE,
+            ..write(
+                verbs::FIRE_WATCH,
+                form::OCCURRENCE,
+                form::NOTHING,
+                Undo::Unstated,
+            )
+        },
     ]
 }
 
@@ -127,6 +149,7 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     let powers = [
         verbs::ARM,
+        verbs::ARM_WATCH,
         verbs::CHANGE,
         verbs::PAUSE,
         verbs::RESUME,
