@@ -166,6 +166,43 @@ fn mcp_http_factory() -> Option<McpHttpFactory> {
     MCP_HTTP_FACTORY.get().copied()
 }
 
+/// What the home program has made once its door serves, on a thread of its own: work that the first call needing it
+/// would otherwise do inside its act (row the-first-recall-ask-after-a-start-answers-under-its-deadline: Recall's
+/// table of tokens). The open does not wait for it and the door answers while it runs; a call that needs what it makes
+/// before it is made waits for the rest of it, never for more than the whole. Once it is made, the run log says
+/// `host.warm_up: began=<ms since 1970> ended=<ms since 1970> heap=<bytes>`: the heap held then less the heap held
+/// before, what other threads allocated meanwhile among it.
+pub type WarmUp = fn();
+
+static WARM_UP: std::sync::OnceLock<WarmUp> = std::sync::OnceLock::new();
+
+/// Installs the home program's warm-up for this process.
+pub fn install_warm_up(warm_up: WarmUp) {
+    WARM_UP.set(warm_up).expect("one warm-up per host");
+}
+
+/// Starts the program's warm-up beside the door, which serves already. A program that installed none has none.
+fn start_warm_up() {
+    let Some(warm_up) = WARM_UP.get().copied() else {
+        return;
+    };
+    let warms = move || {
+        let (began, (before, _)) = (unix_ms(), crate::heap::live_and_peak());
+        warm_up();
+        let (ended, (after, _)) = (unix_ms(), crate::heap::live_and_peak());
+        let heap = i128::from(after) - i128::from(before);
+        // One write for the whole line, its end with it: a reader of the log never takes a part of it for the whole.
+        let line = format!("host.warm_up: began={began} ended={ended} heap={heap}\n");
+        let _ = io::stderr().lock().write_all(line.as_bytes());
+    };
+    if let Err(e) = std::thread::Builder::new()
+        .name("warm-up".into())
+        .spawn(warms)
+    {
+        eprintln!("host.warm_up: not started: {e}");
+    }
+}
+
 /// THE LOOP'S OWN CLOCK (row m3-seat-answered-while-six-others-call): with this variable set (to anything) at `run`,
 /// the door's loop says on its standard error, after each turn, `host.turn: <end, ms since 1970> <ms> in=<ms>
 /// tick=<ms> out=<ms> keys=<ms>` (the turn's three parts, then the statement of keys and the proof lent after it), and
@@ -606,6 +643,8 @@ impl Host {
         if self.profile_from_start {
             self.say_memory();
         }
+        // The door serves and its start is said: the program's warm-up begins beside it, in no step of the start.
+        start_warm_up();
         let mut profile_seq = None;
         self.sync_step_profile(&mut profile_seq);
         let mut last_mldsa87_status = self.gate.mldsa87_provider_status().clone();

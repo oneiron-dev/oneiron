@@ -627,6 +627,20 @@ impl Home {
         calls
     }
 
+    /// The lines that begin with `mark` of what the program has said on its standard error since it last started,
+    /// oldest first: each once its end is written.
+    pub fn said_lines(&self, mark: &str) -> Vec<String> {
+        let said = std::fs::read(self.file(SAID)).expect("what the program says");
+        let said = String::from_utf8_lossy(&said);
+        let whole = said
+            .split_inclusive('\n')
+            .filter_map(|line| line.strip_suffix('\n'));
+        whole
+            .filter(|line| line.starts_with(mark))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// One question at the Owner's door, its answer as it is.
     pub fn ask(&self, method: &str, params: Value) -> Value {
         door::ask(&self.door, method, &params).expect("the door answers")

@@ -22,6 +22,8 @@
 //!   links to follow.
 //! - [`running_pack`]: a small pack whose run makes one call for the agent who started it, so that an agent's narrowed
 //!   run exists.
+//! - [`long_turns`]: ten thousand long turns of a working conversation and forty questions about them, put in a vault
+//!   the program serves ([`program::Home::put_long_turns`]): the fill the bars at ten thousand turns are measured on.
 //! - [`Steered`]: a pack's body with one step of the test's in front of it, for a race or a row of an earlier build.
 //! - The stand-in service of `proofs-outside-service` ([`Service`], [`Route`], [`Answer`]) and
 //!   [`Build::reaching`], which leads a destination's name to it; over TLS, with a throw-away [`Authority`],
@@ -41,6 +43,7 @@ mod kept_login;
 pub mod kit;
 mod large_bytes;
 pub mod linking_pack;
+pub mod long_turns;
 pub mod models;
 pub mod native;
 pub mod openings;

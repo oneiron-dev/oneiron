@@ -380,6 +380,14 @@ fn between_words(text: &str, bytes: Range<usize>) -> &str {
     text[from..to].trim()
 }
 
+/// Makes the table of o200k_base tokens that every count of this pack reads, and does nothing else.
+/// The table is the outside crate's, one for the process: the first count after a start makes it,
+/// some 0.2 s of one processor, and every count after it has it. A host that calls this on a thread
+/// of its own once it serves spares the first ask that wait; the pack keeps nothing.
+pub fn make_the_token_table() {
+    o200k_base_singleton();
+}
+
 /// How many tokens `text` is where that is no more than `most`; `None`: it is more. A text far
 /// longer is not read to its end for it.
 pub fn tokens_within(text: &str, most: usize) -> Option<usize> {
