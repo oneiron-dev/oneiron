@@ -21,5 +21,12 @@ then a project, then a World, then a kind, and for the same subject the narrower
 the vault's place that keep grants, people, Settings and the dictionary of words hot; `storage.pins` shows the pins
 holding at the call's place (the vault's and the shipped ones among them) and `storage.pin.drop` takes out only a pin
 kept at the call's place. `storage.pin.put` puts a pin; `storage.preview` runs a page with any policy or pins dry and
-tells what would move and the bytes that frees: nothing moves. `storage.where` is the core's: it answers the core's
-port `store.tier_of`, and the core tells its mover. Nothing here moves a copy itself.
+tells what would move and the bytes that frees: nothing moves. `storage.tier_for_the_core` is the core's: it answers
+the core's port `store.tier_of` (only the core calls it, never a caller by name), and the core tells its mover.
+`storage.where`, the report of where a thing is kept, is not offered yet: a verb that cannot answer yet is not offered.
+Nothing here moves a copy itself.
+
+A thing's time since its last use (`unused_ms`) is the core's: an act that is handed the thing's content (a row's
+body, a file's bytes) or writes it uses it; a search that weighed it and did not return it, a pass over the whole
+vault, the mover, a check and the Store's own reads do not. The core holds the uses in memory, writes them in batches
+and reads them back at the next open; an erased thing's last use goes with it.

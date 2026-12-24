@@ -189,6 +189,7 @@ fn remote_body_out(
         shown,
         sources,
         served,
+        weighed: Default::default(),
         read_inside,
         asked: Vec::new(),
         after: hands::After::Nothing,

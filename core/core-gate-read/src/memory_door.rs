@@ -1508,7 +1508,10 @@ impl ActMemory<'_> {
         } else {
             query.limit
         };
-        self.0.find_words(query, None, &mut |hit| {
+        // Objective 52: a hit read back and dropped was weighed, no use; one handed to `each` is returned whole, and
+        // what `each` reads is its own read.
+        self.0.weighs(true);
+        let found = self.0.find_words(query, None, &mut |hit| {
             let Some(row) = narrowed::read_row(self.0, &hit.row) else {
                 return true;
             };
@@ -1516,8 +1519,14 @@ impl ActMemory<'_> {
                 return true;
             }
             remaining -= 1;
-            each(Found { hit, row }) && remaining > 0
-        })
+            self.0.returns(&hit.row);
+            self.0.weighs(false);
+            let more = each(Found { hit, row });
+            self.0.weighs(true);
+            more && remaining > 0
+        });
+        self.0.weighs(false);
+        found
     }
 }
 

@@ -262,6 +262,17 @@ impl Machine {
         self.closed_store().snapshot().raw_rows().map(|(key, row)| (key.clone(), row.clone())).collect()
     }
 
+    /// The files of the CLOSED vault's Store, opened with the folder's key and unpacked: the files of rows the
+    /// journal's head names, a compaction's among them. The host must be closed first.
+    pub fn unpacked(&self) -> core_store::Unpacked {
+        let mut keystore = keystore_again(&self.keys());
+        let (_, key) = keystore
+            .file_key_for_folder(&self.data())
+            .expect("the Store's file key, found by the folder");
+        let files = core_store::FolderFiles::new(&self.data());
+        core_store::unpack(&files, &key).expect("the Store's files unpack")
+    }
+
     /// Every row that is on the disk while a host serves the vault, for a test whose act keeps the door from answering:
     /// read from a copy of the two folders. `None`: the copy was made in the middle of a write; the next one may read.
     pub fn rows_so_far(&self) -> Option<Vec<(RowKey, Row)>> {

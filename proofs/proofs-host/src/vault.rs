@@ -326,6 +326,12 @@ impl Vault {
         self.host().ask_tier_of(asked, mover)
     }
 
+    /// Objective 52: when `thing` was last used by an act that was handed it or wrote it, as the core keeps it
+    /// (`Gate::last_use_of`); `None` for a thing the Store does not keep.
+    pub fn last_use_of(&mut self, thing: &RowKey) -> Option<core_pack_api::rows::scope::Moment> {
+        self.host().gate().last_use_of(thing)
+    }
+
     /// The next moment (10 ms on) and the next call's id: every act of a test is later than the one before.
     fn step(&mut self) -> CallId {
         self.machine.later(10);
@@ -910,6 +916,24 @@ impl Vault {
     pub fn erase(&mut self, key: &RowKey, place: Place) -> Vec<Receipt> {
         self.erase_confirmed(key, place);
         self.ticks(8)
+    }
+
+    /// The Owner keeps `text` as a `memory.record` at `place` with the core's own verb: the key of its row.
+    pub fn keep_record(&mut self, text: &str, place: Place) -> RowKey {
+        let put = memory_verbs::PutRecordInput {
+            kind: Name::new("memory.record"),
+            text: text.to_owned(),
+            fields: Default::default(),
+            source: core_pack_api::rows::memory::Source::UserStated,
+            level: core_pack_api::rows::scope::level::PRIVATE,
+            written_from: Vec::new(),
+            origin: Vec::new(),
+            occurred: None,
+        };
+        let args = postcard::to_allocvec(&put).expect("plain data");
+        let frame = ActInput { place: Some(place), args, ..ActInput::default() };
+        let answer = self.owner_frame(memory_verbs::PUT_RECORD, frame, place);
+        decode(&done(answer, &memory_verbs::PUT_RECORD).0)
     }
 
     /// A Setting set at the vault with the core's own verb, by the Owner (`None`) or a person on the device: the

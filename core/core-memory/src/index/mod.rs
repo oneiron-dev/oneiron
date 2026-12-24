@@ -310,7 +310,16 @@ fn finish_hits(
 /// weight, heaviest first. Replica calls this for the sixth residence level.
 // CHOICE[C74]: Replica calls Memory's walk directly; the predictor is no port.
 pub fn graph_walk(view: &dyn View, scope: &ScopeValue, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
-    graph::walk(view, Narrowing::Scope(scope), None, seeds, steps)
+    weighed(view, || graph::walk(view, Narrowing::Scope(scope), None, seeds, steps))
+}
+
+/// `walk` with every row it reads weighed (`View::weighs`): a walk hands ids and weights, no row's content, so no row
+/// it stood on or crossed is a use of it (objective 52).
+fn weighed<T>(view: &dyn View, walk: impl FnOnce() -> T) -> T {
+    view.weighs(true);
+    let walked = walk();
+    view.weighs(false);
+    walked
 }
 
 /// [`graph_walk`] for a body, by its reader's scope: it stands only on entities the reader is shown
@@ -326,7 +335,7 @@ pub(crate) fn graph_walk_shown(
     let row = |key: &RowKey| crate::read_row(view, scope, key);
     let given = |key: &RowKey| row(key).is_some_and(|row| row.place.is_inside_one_of(inside));
     let reader = Narrowing::Scope(scope);
-    graph::walk(view, reader.inside(inside), Some(&given), seeds, steps)
+    weighed(view, || graph::walk(view, reader.inside(inside), Some(&given), seeds, steps))
 }
 
 /// The walk for a body behind a view the Gate narrowed, under the rule of [`search_narrowed`]. As a hit of that
@@ -341,7 +350,7 @@ pub fn graph_walk_narrowed(
     let row = |key: &RowKey| crate::narrowed::read_row(view, key);
     let given = |key: &RowKey| row(key).is_some_and(|row| row.place.is_inside_one_of(inside));
     let reader = Narrowing::View;
-    graph::walk(view, reader.inside(inside), Some(&given), seeds, steps)
+    weighed(view, || graph::walk(view, reader.inside(inside), Some(&given), seeds, steps))
 }
 
 /// How a search narrows to what its reader may see (third pass): by the reader's scope value, or

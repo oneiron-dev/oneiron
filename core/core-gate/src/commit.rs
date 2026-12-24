@@ -674,6 +674,10 @@ fn land_with_outcomes(
             core_replica::versions_beside::erased_with(&before, &erased, &already_deleted);
         batch = batch.and(erased_versions);
     }
+    // Objective 52: the last use of a row this commit erases or deletes goes with it, in the same commit; its use that
+    // waits in memory goes once the commit landed.
+    let (uses_gone, gone) = crate::tier_of::gone_with(&before, &batch, &plan.arrived, &erased);
+    batch = batch.and(uses_gone);
     // Need G80: the values at a row of a keyed kind leave in the commit by which the row leaves.
     let leaving = hook::values_leaving(&before, &gate.tables, &batch, &plan.arrived);
     batch = batch.and(leaving);
@@ -931,6 +935,7 @@ fn land_with_outcomes(
             }
             gate.folded.store_seq = committed.seq;
             gate.index_embedder.owed.extend(vectors_owed);
+            crate::tier_of::forget(gate, &gone);
             let done = CommitDone { committed, receipt };
             if changed_under(&done, &SETTING) {
                 relax_store(gate);

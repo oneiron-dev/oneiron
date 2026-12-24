@@ -211,6 +211,12 @@ pub struct NarrowedView {
     inputs: inputs::InputsOnly,
     /// Set when the body ran a Memory search (`plain_search` or `search_each`) through this view.
     searched: std::cell::Cell<bool>,
+    /// Objective 52: how many searches, walks or counts weigh rows through this view now ([`View::weighs`]); a sum
+    /// that is being kept weighs too.
+    weighing: std::cell::Cell<u32>,
+    /// The rows given only while one weighed and never handed whole since ([`View::returns`], or a read of their own):
+    /// served, and no use of them ([`NarrowedView::weighed`]).
+    weighed: RefCell<BTreeSet<RowKey>>,
     /// The act's deadline ([`NarrowedView::end_reads_at`]): the clock, and its reading at which the reads end.
     ends: RefCell<Option<(StepClock, u64)>>,
     /// Set when a read was cut there: it had more to do.
@@ -491,6 +497,8 @@ impl NarrowedView {
             run_sight: None,
             inputs: inputs::InputsOnly::default(),
             searched: std::cell::Cell::new(false),
+            weighing: std::cell::Cell::new(0),
+            weighed: RefCell::new(BTreeSet::new()),
             ends: RefCell::new(None),
             cut: std::cell::Cell::new(false),
             heard_rows: BTreeMap::new(),
@@ -907,7 +915,26 @@ impl NarrowedView {
         self.record_served(served);
     }
 
+    /// Objective 52: a row given while a search, a walk, a count or a sum weighs is weighed, unless the body was handed
+    /// it before; one given while none weighs is handed, also when it was weighed before.
+    fn note_weighed(&self, key: &RowKey) {
+        if self.weighing.get() > 0 || self.summing.borrow().is_some() {
+            if !self.served.borrow().contains_key(key) {
+                self.weighed.borrow_mut().insert(key.clone());
+            }
+        } else if !self.weighed.borrow().is_empty() {
+            self.weighed.borrow_mut().remove(key);
+        }
+    }
+
+    /// The rows this view gave only to be weighed (objective 52): every other row of [`NarrowedView::served`] was
+    /// handed to the body whole, a use of it.
+    pub fn weighed(&self) -> BTreeSet<RowKey> {
+        self.weighed.borrow().clone()
+    }
+
     fn record_served(&self, served: ServedRow) {
+        self.note_weighed(&served.key);
         let snap_idx = self.earlier.borrow().len();
         let mut served_at = self.served_at.borrow_mut();
         let indices = served_at
@@ -1845,6 +1872,18 @@ impl View for NarrowedView {
         self.search_words(query, scope, each)
     }
 
+    fn weighs(&self, begins: bool) {
+        let now = self.weighing.get();
+        self.weighing
+            .set(if begins { now.saturating_add(1) } else { now.saturating_sub(1) });
+    }
+
+    fn returns(&self, key: &RowKey) {
+        if !self.weighed.borrow().is_empty() {
+            self.weighed.borrow_mut().remove(key);
+        }
+    }
+
     fn get(&self, key: &RowKey) -> Option<Row> {
         let row = self.base.borrow().get(key)?;
         if !self.gives(key, &row) {
@@ -1906,9 +1945,12 @@ impl View for NarrowedView {
             .filter(|kept| Arc::ptr_eq(&kept.tables, &self.tables));
         match kept {
             Some(kept) => {
+                // The rows of a sum were weighed for it, not handed (objective 52).
+                self.weighs(true);
                 for served in &kept.held {
                     self.record_served(served.clone());
                 }
+                self.weighs(false);
                 Some(kept.sum.clone())
             }
             None => {

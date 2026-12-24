@@ -1179,6 +1179,7 @@ fn piece_ack_out(next: u64, bound: Batch) -> BodyOut {
         shown: Vec::new(),
         sources: core_scope::reader::Sources::Proved(Vec::new()),
         served: Vec::new(),
+        weighed: Default::default(),
         read_inside: Vec::new(),
         asked: Vec::new(),
         after: hands::After::Nothing,

@@ -223,6 +223,7 @@ fn lookup(
         shown: view.shown(),
         sources: view.sources(),
         served: view.served(),
+        weighed: view.weighed(),
         read_inside: Vec::new(),
         asked: Vec::new(),
         after: hands::After::Nothing,

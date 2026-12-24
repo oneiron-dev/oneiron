@@ -960,7 +960,8 @@ fn with_catalogue_kinds(
 // ---------------------------------------------------------------------------------------------
 
 fn store_purposes() -> Vec<Purpose> {
-    vec![core_rows::store::PURPOSE_ROW_VERSION, core_rows::store::PURPOSE_MARKER]
+    use core_rows::store::{PURPOSE_LAST_USE, PURPOSE_MARKER, PURPOSE_ROW_VERSION};
+    vec![PURPOSE_ROW_VERSION, PURPOSE_MARKER, PURPOSE_LAST_USE]
 }
 fn memory_purposes() -> Vec<Purpose> {
     let mut v = vec![core_rows::memory::EntityId::PURPOSE, core_rows::memory::RecordId::PURPOSE, core_memory::shapes::ClaimId::PURPOSE];

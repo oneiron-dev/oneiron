@@ -1,9 +1,9 @@
 //! The pack's published forms: the arguments and the output of each verb. Every one is encoded with postcard,
 //! fields in the order written here. Another pack spells these again in its own crate: do not change one.
 //!
-//! The entry of the core's port, `storage.where`, takes and gives the core's own forms (`store.tier_asked`,
-//! `store.tier_told`, declared once in `core_pack_api::tier_of`). A tier is named by the text of its name in the
-//! Setting `storage.tiers`.
+//! The entry of the core's port, `storage.tier_for_the_core`, takes and gives the core's own forms
+//! (`store.tier_asked`, `store.tier_told`, declared once in `core_pack_api::tier_of`). A tier is named by the text of
+//! its name in the Setting `storage.tiers`.
 
 use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;

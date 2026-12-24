@@ -2916,6 +2916,14 @@ fn finish_to_the_end(
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     let told = std::mem::take(&mut out.asked);
+    // Objective 52: what the body was handed whole is a use of it, fed before the commit, so that the commit's erase
+    // or delete of a thing takes that use with it. What the act writes holds its use in its own stamp.
+    let handed = out
+        .served
+        .iter()
+        .map(|s| &s.key)
+        .filter(|key| !out.weighed.contains(*key));
+    crate::tier_of::fed(gate, handed, times.recording);
     let read_inside = matches!(f.origin, Origin::Nested { .. }).then(|| InnerRead {
         served: out
             .served
@@ -2931,6 +2939,10 @@ fn finish_to_the_end(
     if matches!(answer, CallAnswer::Done { .. }) {
         *asked = told;
         gate.read_inside = read_inside;
+    }
+    // A batch of uses that filled is written once the outermost act is done with the Store.
+    if gate.nested == 0 {
+        crate::tier_of::write_due(gate, times);
     }
     answer
 }
@@ -3313,6 +3325,9 @@ pub(crate) struct BodyOut {
     /// of a try keeps (`served_to_the_try`, in the step's own commit) and its read coverage is
     /// summed from.
     served: Vec<crate::types::ServedRow>,
+    /// Objective 52: the rows of `served` that a search, a walk or a sum only weighed (`NarrowedView::weighed`): no
+    /// use of them. Every other row of `served` was handed to the body whole, a use ([`crate::tier_of::fed`]).
+    weighed: BTreeSet<RowKey>,
     /// The keys the act's inner acts read ([`InnerRead`]); `sources` holds their sources too.
     read_inside: Vec<RowKey>,
     /// What a pack's body said its try was asked to read; a core verb says nothing.
@@ -3587,6 +3602,7 @@ fn open_held_step(
         shown: Vec::new(),
         sources: core_scope::reader::Sources::Proved(Vec::new()),
         served: Vec::new(),
+        weighed: BTreeSet::new(),
         read_inside: Vec::new(),
         asked: Vec::new(),
         after: hands::After::Nothing,
@@ -3650,6 +3666,7 @@ fn versions_beside_step(read: &ReadState, judged: &Judged, f: &Flight) -> Result
         shown: Vec::new(),
         sources: core_scope::reader::Sources::Proved(Vec::new()),
         served: Vec::new(),
+        weighed: BTreeSet::new(),
         read_inside: Vec::new(),
         asked: Vec::new(),
         after: hands::After::Nothing,
@@ -3752,6 +3769,7 @@ fn settle_versions_step(
         shown: Vec::new(),
         sources: core_scope::reader::Sources::Proved(Vec::new()),
         served: Vec::new(),
+        weighed: BTreeSet::new(),
         read_inside: Vec::new(),
         asked: Vec::new(),
         after: hands::After::Nothing,
@@ -4099,6 +4117,7 @@ fn run_body_with_input(
                 shown: view.shown(),
                 sources: view.sources(),
                 served: view.served(),
+                weighed: view.weighed(),
                 read_inside: Vec::new(),
                 asked: Vec::new(),
                 after: hands::After::Nothing,
@@ -4425,6 +4444,7 @@ fn run_body_with_input(
                 shown: view.shown(),
                 sources: InnerRead::joined(view.sources(), &inside),
                 served: view.served(),
+                weighed: view.weighed(),
                 read_inside,
                 asked: answer.asked,
                 after: hands::After::Nothing,

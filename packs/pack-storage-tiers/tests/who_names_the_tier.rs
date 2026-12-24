@@ -13,6 +13,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Axis, Moment, Place, level};
 use core_pack_api::rows::store::RowKey;
+use core_pack_api::runner::IMPORT_NOT_NAMED;
 use core_pack_api::tier_of::{Asked, Pair, Space, Spot, Thing};
 use pack_storage_tiers::forms::{
     Freed, Move, Pin, PinDropped, PinOn, PinPut, PinShown, Pins, PinsAsked, Preview, PreviewAsked,
@@ -385,6 +386,73 @@ fn a_policy_that_fails_or_never_ends_names_nothing_and_the_mover_is_told_nothing
         );
         assert!(dry.failed.is_some(), "{policy}");
     }
+}
+
+#[test]
+fn a_policy_that_calls_a_verb_that_writes_names_nothing_and_no_row_is_written() {
+    let mut v = vault();
+    let page = Asked {
+        things: vec![file(stand_in(
+            "notes.file",
+            "film",
+            8 * MIB,
+            200,
+            at(WARM),
+            in_world("home"),
+        ))],
+        spaces: roomy(),
+    };
+    assert_eq!(
+        told(&mut v, &page).len(),
+        1,
+        "the shipped policy names cool for it"
+    );
+    // It pins every file cold with the pack's own verb that writes, then names cold for the film itself; a policy
+    // that catches what its call threw goes on to its answer.
+    let policy = format!(
+        "try {{ await globalThis.__callVerb('{}', {{ on: {{ Kind: 'notes.file' }}, rule: {{ At: '{COLD}' }} }}); }} catch (e) {{}}\nfinish(JSON.stringify([[0, '{COLD}']]));",
+        verbs::PIN_PUT
+    );
+    let record = keep_policy(&mut v, &policy, log_place());
+    v.put_setting(keys::POLICY, Value::Text(record.to_hex()));
+    // Every row but the Gate's and the log's own records of the acts.
+    let rows = |v: &mut Vault| {
+        let snapshot = v.host().gate().store_snapshot();
+        let of_acts = |key: &RowKey| {
+            ["gate.", "vault."]
+                .iter()
+                .any(|t| key.table.as_str().starts_with(t))
+        };
+        let kept = snapshot.raw_rows().filter(|(key, _)| !of_acts(key));
+        kept.map(|(key, row)| (key.clone(), row.clone()))
+            .collect::<Vec<_>>()
+    };
+    let (pinned, before) = (pins(&mut v), rows(&mut v));
+
+    // Its call is refused: the program is stopped at it, and the policy names nothing.
+    let mut mover = Recorder::default();
+    let refusal = v
+        .ask_tier_of(&page, &mut mover)
+        .expect_err("the policy names nothing");
+    assert_eq!(refusal.word, words::POLICY_FAILED);
+    assert!(
+        refusal.why.contains(IMPORT_NOT_NAMED.as_str()),
+        "{refusal:?}"
+    );
+    assert!(mover.told.is_empty());
+    let dry = preview(&mut v, &page, None, None);
+    assert_eq!(dry.failed, Some(IMPORT_NOT_NAMED));
+    assert!(dry.moves.is_empty() && dry.frees.is_empty(), "{dry:?}");
+
+    assert_eq!(pins(&mut v), pinned);
+    let after = rows(&mut v);
+    let changed: Vec<_> = after
+        .iter()
+        .filter(|row| !before.contains(row))
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(after.len(), before.len(), "{changed:?}");
+    assert!(changed.is_empty(), "no row is written: {changed:?}");
 }
 
 #[test]

@@ -1631,9 +1631,12 @@ impl Host {
     }
 
     /// Closes the vault: the Store's writer lock and the keystore's lock are let go, and another process may open the
-    /// folders. The commits of the plain reads that wait are written once as the Store's write handle goes; a write
-    /// that fails is not said ([`Host::close_durably`] says it).
-    pub fn close(self) {}
+    /// folders. The last uses of things that wait are written first, in one batch (objective 52,
+    /// `Gate::write_last_uses`). The commits of the plain reads that wait are written once as the Store's write
+    /// handle goes; a write that fails is not said ([`Host::close_durably`] says it).
+    pub fn close(mut self) {
+        let _ = self.gate.write_last_uses(self.clock.now());
+    }
 
     /// [`Host::close`], after the commits of the plain reads that wait are written ([`Gate::drain_waiting`]): a write
     /// that fails is given back, and the vault is closed all the same, its Store writing nothing more.
@@ -1648,6 +1651,8 @@ impl Host {
             }
         };
         phase("stop_commits");
+        // The last uses that wait are a batch of the core's own: one the Store refuses is lost, as at a stop.
+        let _ = self.gate.write_last_uses(self.clock.now());
         let written = self.gate.drain_waiting();
         phase("stop_let_go");
         drop(self);

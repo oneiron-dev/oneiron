@@ -252,9 +252,13 @@ pub fn read_page(view: &dyn View, scope: &ScopeValue, table: &Name, filter: &Fil
     (seen, next)
 }
 
-/// How many rows of a table the filter selects and the reader may see.
+/// How many rows of a table the filter selects and the reader may see. The rows are weighed for the count, none is
+/// handed (`View::weighs`).
 pub fn count_rows(view: &dyn View, scope: &ScopeValue, table: &Name, filter: &Filter) -> usize {
-    read_rows(view, scope, table, filter, 0).len()
+    view.weighs(true);
+    let count = read_rows(view, scope, table, filter, 0).len();
+    view.weighs(false);
+    count
 }
 
 /// The rows of one kind the reader may see.
@@ -488,13 +492,20 @@ fn document_by_one_reader(
 /// the same rule as a read before any count, score or cut (every entry carries its row's own
 /// marks and its sources'; the index holds only rows that are shown), so they are handed the
 /// query's cut (0: no cut). Every hit is read back through the scoped read as a second guard, and
-/// so is its row's own place where the query names places.
+/// so is its row's own place where the query names places. Every row it reads is weighed
+/// (`View::weighs`); a hit it returns is handed whole (`View::returns`), one it read and dropped is
+/// no use of its row (objective 52).
 // TRIAL[memory-5]: since the second pass the index narrows exactly, derived rows included, and is handed the cut; the read back drops nothing in a store kept by Memory's moves.
 // OPEN[S1-Q2]: under answer B the indexes and this search leave the core, and the narrowing before the cut cannot stay here.
 pub fn plain_search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<Found> {
     let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
+    view.weighs(true);
     let mut found = narrow_hits(view, scope, index::search(view, scope, &cut), query.limit);
     found.retain(|one| one.row.place.is_inside_one_of(&query.inside));
+    view.weighs(false);
+    for one in &found {
+        view.returns(&one.hit.row);
+    }
     found
 }
 

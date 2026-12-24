@@ -107,10 +107,12 @@ pub const PURPOSE_ROW_VERSION: Purpose = Purpose::new("store.row_version");
 pub const PURPOSE_MARKER: Purpose = Purpose::new("store.marker");
 /// The purpose of the id of a materialized folder's lease (need G38).
 pub const PURPOSE_FOLDER_LEASE: Purpose = Purpose::new("store.folder_lease");
+/// The purpose of the key of a row of [`TABLE_LAST_USE`]: a fingerprint of the used thing's table and key.
+pub const PURPOSE_LAST_USE: Purpose = Purpose::new("store.last_use");
 
 /// Every purpose of the Store's ids, for the Gate's registry of purposes.
 pub fn purposes() -> Vec<Purpose> {
-    vec![PURPOSE_ROW_VERSION, PURPOSE_MARKER, PURPOSE_FOLDER_LEASE]
+    vec![PURPOSE_ROW_VERSION, PURPOSE_MARKER, PURPOSE_FOLDER_LEASE, PURPOSE_LAST_USE]
 }
 
 /// The key of one row: a table and a key inside it. A pack's tables sit under the pack's own
@@ -420,6 +422,14 @@ pub trait View {
     fn has_time_for(&self, looked: usize) -> bool {
         looked < LOOKED_AT_PAST_DEADLINE || !self.past_deadline()
     }
+    /// A search, a walk or a count begins (`true`) or ends (`false`) to weigh rows (objective 52): a row this view gives
+    /// between the two is weighed, not handed to the act, unless [`View::returns`] names it after or the act reads it
+    /// by itself; a thing a search weighed and did not return is no use of it. The two nest, each begin with its end.
+    /// A view that keeps no uses does nothing.
+    fn weighs(&self, _begins: bool) {}
+    /// The row at `key`, given while a search weighed, is handed back whole (a hit the search returns): a use of it.
+    /// A view that keeps no uses does nothing.
+    fn returns(&self, _key: &RowKey) {}
     /// [`View::scan`], each row handed to `each` while the act has time. False: the deadline cut it, and the rows
     /// handed over are the first of them.
     fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
@@ -666,6 +676,11 @@ pub const KIND_STORAGE_ID: Name = Name::new("store.storage_id");
 /// The table of the readers' cursors (ST-8). Its rows stay on this machine and are kept beside
 /// the vault's rows, never in a [`View`] (see `core_store::Cursor`).
 pub const TABLE_FEED_CURSOR: Name = Name::new("store.feed_cursor");
+/// The table of when each thing was last used on this machine (objective 52): one row a thing, keyed by a
+/// fingerprint of its table and key ([`PURPOSE_LAST_USE`]), holding a moment. A key and a time, no content. The core
+/// writes it in batches (`core_gate::tier_of`).
+pub const TABLE_LAST_USE: Name = Name::new("store.last_use");
+pub const KIND_LAST_USE: Name = Name::new("store.last_use");
 
 const STORAGE_ID_KEY: &[u8] = b"storage_id";
 
@@ -674,7 +689,10 @@ pub fn kinds() -> Vec<KindDecl> {
     let mut storage_id = KindDecl::new(KIND_STORAGE_ID, TABLE_COPY, Shape::Table)
         .stays_on_one_machine("the storage id names this copy of the vault, not the vault");
     storage_id.over_live = OverLive::NotImaged;
-    vec![storage_id]
+    let mut last_use = KindDecl::new(KIND_LAST_USE, TABLE_LAST_USE, Shape::Table)
+        .stays_on_one_machine("each machine tiers its own copies by the uses of its own acts");
+    last_use.over_live = OverLive::Live;
+    vec![storage_id, last_use]
 }
 
 /// The row of the first commit that names this copy (step 2, 4.5: "Store: a storage id of this

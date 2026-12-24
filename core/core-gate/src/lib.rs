@@ -196,6 +196,12 @@ pub struct Gate {
     /// What the inner act that just ended read, on its way up to the body that called it (`call::run_nested`
     /// takes it at once). Memory of this open Gate only.
     pub(crate) read_inside: Option<call::InnerRead>,
+    /// Objective 52: when each thing was last handed to an act, held until it is written in a batch ([`tier_of`]); the
+    /// batches that filled, which wait for the end of the outermost act; and how many asks of the core's port run now
+    /// (an act inside one is the walk's: no use). Memory of this open Gate only: what waits is written at the close.
+    pub(crate) last_use: tier_of::LastUse,
+    pub(crate) uses_due: Vec<(core_rows::store::RowKey, core_rows::scope::Moment)>,
+    pub(crate) asking: u8,
     /// Shared read-dependency trace attached while evaluating a WebSocket subscription read.
     pub(crate) sub_trace: Option<Arc<std::sync::Mutex<core_store::ReadTrace>>>,
     /// True while evaluating a zero-write subscription read: nested calls also run read-only.
@@ -376,6 +382,9 @@ impl Gate {
             signing_key: None,
             nested: 0,
             read_inside: None,
+            last_use: tier_of::LastUse::new(tier_of::BATCH),
+            uses_due: Vec::new(),
+            asking: 0,
             sub_trace: None,
             read_only_eval: false,
             metered: None,
@@ -745,6 +754,21 @@ impl Gate {
         times: Times,
     ) -> Result<usize, core_base::register::Refusal> {
         tier_of::ask(self, asked, mover, times)
+    }
+
+    /// Objective 52: when `thing` was last used by an act that was handed it or wrote it, as the core keeps it (also
+    /// read back after a close and an open); `None` for a thing the Store does not keep.
+    pub fn last_use_of(
+        &self,
+        thing: &core_rows::store::RowKey,
+    ) -> Option<core_rows::scope::Moment> {
+        tier_of::last_use_of(self, thing)
+    }
+
+    /// Objective 52: writes every use that waits in one batch, as the host closes the vault. A host that stops
+    /// without it loses only the uses that waited.
+    pub fn write_last_uses(&mut self, times: Times) -> Result<(), core_base::register::Refusal> {
+        tier_of::write_waiting(self, times)
     }
 }
 

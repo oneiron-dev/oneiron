@@ -768,6 +768,7 @@ pub(super) fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedV
         shown: view.shown(),
         sources: view.sources(),
         served: Vec::new(),
+        weighed: Default::default(),
         read_inside: Vec::new(),
         asked: Vec::new(),
         after: After::Nothing,
@@ -1358,6 +1359,7 @@ pub(super) fn run(
         core_rows::readers::Readers::meet_fields(out.floor.as_ref(), view.served_floor().as_ref());
     Ok(BodyOut {
         served: view.served(),
+        weighed: view.weighed(),
         sources: view.sources(),
         floor,
         ..out

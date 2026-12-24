@@ -4,7 +4,7 @@
 //! vault's place contains every place). The shipped pins ([`crate::pins::shipped`]) stand at the vault's place: a row
 //! at the vault's place replaces or takes out (`rule: None`) a shipped pin, and a drop at a narrower place never takes
 //! out a wider place's pin. `storage.pins` and `storage.preview` (with `pins: None`) read the pins that really hold at
-//! the call's place, the vault place's among them: the same set `storage.where` uses for things there.
+//! the call's place, the vault place's among them: the same set `storage.tier_for_the_core` uses for things there.
 
 use crate::declaration::declaration;
 use crate::forms::{
@@ -179,9 +179,9 @@ impl TiersBody {
         }
     }
 
-    /// `storage.where`: the entry of the core's port. The policy in force names a tier for the things it wants moved,
-    /// the pins stand over it, and the core is told the pairs of each thing that is to be kept at others. A policy
-    /// that fails or never ends names nothing, and the core is refused: nothing moves.
+    /// `storage.tier_for_the_core`: the entry of the core's port. The policy in force names a tier for the things it
+    /// wants moved, the pins stand over it, and the core is told the pairs of each thing that is to be kept at others.
+    /// A policy that fails or never ends names nothing, and the core is refused: nothing moves.
     fn named_for(
         &self,
         cx: &ActContext,
@@ -293,7 +293,7 @@ impl CompiledBody for TiersBody {
         } else if name == &verbs::PINS {
             let PinsAsked {} = self.args_of(name, cx, input)?;
             Ok(self.pins(cx, view))
-        } else if name == &verbs::WHERE {
+        } else if name == &verbs::TIER_FOR_THE_CORE {
             self.named_for(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::PREVIEW {
             self.preview(cx, view, core, self.args_of(name, cx, input)?)

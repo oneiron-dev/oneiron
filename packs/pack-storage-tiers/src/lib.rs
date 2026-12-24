@@ -5,9 +5,10 @@
 //! `storage.policy`, run through `codemode.view`) and the pins say which tier each thing is at: a pin wins over the
 //! program, the narrower pin over the wider, and a pin reaches only things inside the place where it is kept.
 //!
-//! The pack fills the core's port `store.tier_of` with `storage.where`: the core hands a page of things and is told a
-//! list of pairs for each. `storage.preview` runs any policy or pin dry. Nothing here moves a copy: the move is the
-//! second half, and the core tells a mover.
+//! The pack fills the core's port `store.tier_of` with `storage.tier_for_the_core`: the core hands a page of things and
+//! is told a list of pairs for each. `storage.preview` runs any policy or pin dry. Nothing here moves a copy: the move
+//! is the second half, and the core tells a mover. `storage.where`, the report a Grant gives to people, is not
+//! declared until the row that makes it answer: a verb that cannot answer yet is not offered.
 
 use core_pack_api::base::fingerprint::Purpose;
 use core_pack_api::base::register::Name;
@@ -46,8 +47,8 @@ pub mod verbs {
     /// The pins in force at the call's place, the vault's and the shipped ones among them.
     pub const PINS: Name = Name::new("storage.pins");
     /// Where each thing of a page is to be kept: the entry that fills the core's port `store.tier_of` (only the core
-    /// calls it).
-    pub const WHERE: Name = Name::new("storage.where");
+    /// calls it; it is never callable by name).
+    pub const TIER_FOR_THE_CORE: Name = Name::new("storage.tier_for_the_core");
     /// The one dry verb: runs any policy or pin dry and tells what would move and the bytes that frees. Nothing moves.
     pub const PREVIEW: Name = Name::new("storage.preview");
 }

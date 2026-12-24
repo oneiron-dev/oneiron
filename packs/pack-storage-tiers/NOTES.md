@@ -7,12 +7,12 @@ seal, copies, the merge, the erase through pieces) stacks on this one.
 ## The row, sentence by sentence
 | # | ROW.md says | state | test |
 |---|-------------|-------|------|
-| 1 | one new pack: one kind (a pin), `storage.pin.put`, `storage.pin.drop`, `storage.pins`, `storage.where`, ONE dry verb `storage.preview`; Settings `storage.tiers`, `storage.cool_after_days` (90), `storage.smallest_bytes` (4 KiB; a pin on one thing goes below it), `storage.early_share`; no approval, no review | built, and ONE Setting more: `storage.policy` (see "Open names") | every test of `tests/who_names_the_tier.rs` |
+| 1 | one new pack: one kind (a pin), `storage.pin.put`, `storage.pin.drop`, `storage.pins`, `storage.where` (the port's entry: since the row below, `storage.tier_for_the_core`), ONE dry verb `storage.preview`; Settings `storage.tiers`, `storage.cool_after_days` (90), `storage.smallest_bytes` (4 KiB; a pin on one thing goes below it), `storage.early_share`; no approval, no review | built, and ONE Setting more: `storage.policy` (see "Open names") | every test of `tests/who_names_the_tier.rs` |
 | 2 | the policy is JavaScript kept as data, run through `codemode.view` as the board asks it; handed each thing and each place's size and fill; the shipped `by_last_use.js`; a policy that fails or never ends names nothing | built | `the_shipped_policy_names_cool_for_large_and_long_things_unused_past_cool_after_days`, `the_policy_is_handed_each_places_size_and_fill_and_runs_early_near_the_end`, `a_full_place_lets_go_of_caches_first_and_stops_before_the_word_index`, `a_policy_that_fails_or_never_ends_names_nothing_and_the_mover_is_told_nothing`, and at a home `the_shipped_policy_runs_through_code_mode_and_names_the_tier_at_a_home` |
 | 3 | a pin on a thing or a category, a tier or "at least" or "never" one; it wins over the policy, the narrower over the wider; what must be quick ships as pins | built; "first keys" ships no pin (see "Open names") | `a_pin_wins_over_the_policy_and_the_narrower_pin_over_the_wider`, `with_every_shipped_pin_taken_out_no_answer_changes` |
-| 4 | last use held in memory, written in batches; a pass over the whole vault, the mover and a check do not count | built in the core (`core_gate::tier_of::LastUse`); nothing feeds it yet (see "Not done") | `last_use_is_written_in_batches_and_a_walk_does_not_count` |
+| 4 | last use held in memory, written in batches; a pass over the whole vault, the mover and a check do not count | built in the core (`core_gate::tier_of::LastUse`); fed since the row below | `last_use_is_written_in_batches_and_a_walk_does_not_count` |
 | 5 | the core offers `store.tier_of` from its Store notion and asks it; told a list of pairs a thing; knows no pack and no tier; nobody answers: nothing moves | built (`core/core-pack-api/src/tier_of.rs`, `core/core-gate/src/tier_of.rs`, the Store's part in `tables.rs`) | every test through `Vault::ask_tier_of` and the stand-in mover `proofs_host::tier_of::Recorder` |
-| 6 | `storage.where` asks no second copy of a file whose header says "made from rows" | built (`Tiers::pairs`, and the core tells no memory-alone pair of any other thing) | `where_asks_no_second_copy_of_a_file_made_from_rows` |
+| 6 | the port's entry (`storage.tier_for_the_core`) asks no second copy of a file whose header says "made from rows" | built (`Tiers::pairs`, and the core tells no memory-alone pair of any other thing) | `where_asks_no_second_copy_of_a_file_made_from_rows` |
 
 ## Choices, each said once
 - CHOICE[STORAGE-1] `storage.early_share` defaults to 80 (percent): a place is near its end once its fill reaches
@@ -38,7 +38,7 @@ seal, copies, the merge, the erase through pieces) stacks on this one.
   runs only in an act that runs a caller's program (`core/core-gate/src/call/nested/view_read.rs:68`, `program_caller`;
   `core/core-gate/src/call/nested.rs:365`), and the core's ask is the pack's own act with nobody on its way (see
   "Open names"). The pack's Grant asks for `codemode.view`. A policy that is refused, fails,
-  is stopped by its fuel, never calls `finish` or answers what does not read names nothing: `storage.where` is
+  is stopped by its fuel, never calls `finish` or answers what does not read names nothing: the port's entry is
   refused `storage.policy_failed` (the core tells its mover nothing) and `storage.preview` says `failed`.
 - The bytes a move frees at a place are the thing's bytes not packed, for each place a copy leaves; a copy packed
   again where it stands frees what only its packing will tell (the second half), and is not counted.
@@ -55,7 +55,7 @@ seal, copies, the merge, the erase through pieces) stacks on this one.
   asks it, `asked(call, &CODEMODE_VIEW, ...)`, which is `read_as_viewer`
   (`packs/pack-context-board/src/body/view/sources.rs:46`). `core/core-gate/src/call/nested/view_read.rs:68` refuses
   that read (`gate.not_caller_program_verb`, from `program_caller`) in an act that runs no caller's program
-  (`core/core-gate/src/call/nested.rs:365`), and the core's ask of `storage.where` is one. Built with `call_verb` on
+  (`core/core-gate/src/call/nested.rs:365`), and the core's ask of its port's entry is one. Built with `call_verb` on
   the same verb and the same forms until the lead says which.
 - NAMES[storage-policy]: where the Owner's own policy is kept. ROW.md gives four Settings and one kind, and says the
   Owner's own policy "may go further" and that a policy that fails or never ends moves nothing (the test
@@ -65,8 +65,41 @@ seal, copies, the merge, the erase through pieces) stacks on this one.
   of `people.key_enrolled` (`core/core-people/src/acts.rs:31`), under the shipped pin on `people` already; the Store's
   first keys of its chunks (`core/core-store/src/shared.rs:269`) are no row. No pin ships for it until it is named.
 
-## Not done (the second half, or no feeder yet)
+## The second row (S): the rename, the feeder, the policy proof
+Row `the-last-use-of-a-thing-is-fed-by-the-acts-that-open-it` (Design's cut of 24 Dec 22:38, (S)).
+
+| # | ROW.md says | state | test |
+|---|-------------|-------|------|
+| 1 | the entry that fills `store.tier_of` is `storage.tier_for_the_core`, with the core's two forms; never callable by name (`callers_admit_at` as it was); `storage.where` is NOT declared: a verb that cannot answer yet is not offered (it becomes the people's report in a later row) | built | `the_port_is_filled_by_storage_tier_for_the_core_and_storage_where_is_not_offered` |
+| 2 | a use: an act is handed a thing's content (a row's body, a file's bytes) or writes it; held in memory, written in batches, read back at open | built in the core (below) | `an_acts_read_is_kept_as_last_use_through_a_close_and_an_open` |
+| 3 | no use: a thing a search weighed and did not return; the walk, the mover, a check; the Store's own reads (an open, a compaction) | built | `the_stores_own_reads_and_a_search_that_did_not_return_it_leave_last_use_as_it_was` |
+| 4 | the last use of an erased thing goes with it | built | `an_erased_thing_has_no_last_use` |
+| 5 | a policy that calls a verb that writes (`storage.pin.put`) names nothing, and no row is written | holds: the block is handed no imports, so its call is refused, never run, neither as an act nor as a read: the runner stops the program at the call (`gate.runner_import_not_named`) | `a_policy_that_calls_a_verb_that_writes_names_nothing_and_no_row_is_written` (in `tests/who_names_the_tier.rs`, beside the policy's other proofs; no landed test held it) |
+
+How the core feeds it (`core/core-gate/src/tier_of.rs`):
+- The rows the act's narrowed view gave its body are its reads (a file's bytes are given through its row:
+  `read_blob` reads the row through the act's view first, `call.rs`, `gives`). Each act that ran its body feeds its own, a call inside another act too;
+  `Gate::last_use` holds them, the last of each thing. A write needs no feeding: the row it writes keeps the act's
+  moment in its stamp, and the last use of a thing is the later of that stamp and its last read.
+- A search or a walk of the graph weighs: a row its view gives while it weighs (`View::weighs`) is no use unless it
+  returns the row whole (`View::returns`); a row read for a sum is weighed too. The index's own rows
+  (`memory.index.*`) are never a thing of their own. The core's ask of its port (`Origin::Asked`) and every act inside
+  it are the walk's (`Use::Walk`): reading the pins and the policy warms nothing.
+- A batch (`tier_of::BATCH`, 256 things) is written, once full, in a commit of the core's own with its receipt
+  (GA-1), after the act whose use filled it; what waits is written as the host closes the vault (`Host::close`,
+  `Host::close_durably`); a host that stops without a close loses only what waited. A thing no longer kept is not
+  written, nor is a use less than a day after the one kept (as a Grant's last use, `call.rs`, `last_uses`):
+  `Gate::last_use_of` answers by the same rule, so the answer is the same before a close and after the next open.
+- The rows are `store.last_use`, one per thing, keyed by a fingerprint of the thing's table and key, holding a
+  moment: a key and a time, no content, no file form. They stay on this machine (each machine tiers its own copies) and the live rows
+  stand over an image.
+- An erase or a delete of a thing, made here or arriving, takes its row in the same commit (`commit.rs`, beside the
+  other rows that go with an erased row), and its use that waits once the commit lands.
+- NAMES[store-last-use]: the table and kind `store.last_use`, after the Grant's `grant.last_use`; ROW.md names
+  neither. The batch's size and the day are the core's constants, no Setting.
+
+## Not done (the second half)
 - The move: packing, copies, the merge, large files in pieces, the erase through pieces, a sleeping unit.
-- The walk that opens the seal of every page; a tier on another disk or on the home machine.
-- LastUse is the core's type and its rule; nothing in the core feeds it or writes its batches yet: the Store's reads
-  of an act are the second half's, with the page the Store builds.
+- The walk that opens the seal of every page, and the page the Store builds (it reads `Gate::last_use_of` for each
+  thing's `unused_ms`); a tier on another disk or on the home machine.
+- `storage.where`, the people's report (row `storage-where-tells-the-tiers-places-and-copies-of-a-thing`).

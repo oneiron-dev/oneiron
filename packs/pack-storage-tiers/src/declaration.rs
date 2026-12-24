@@ -50,9 +50,13 @@ pub fn declaration() -> Declaration {
     // The Grant it asks for itself: the entry the core asks (`store.tier_of`), the core's read power (to read the
     // kept `memory.record` that `storage.policy` names), and Code Mode's read, which runs the policy. The pins are
     // rows of its own plain table, given to its own act whole.
-    d.grant_asked.powers = [verbs::WHERE, powers::READ, outside::CODEMODE_VIEW]
-        .into_iter()
-        .collect();
+    d.grant_asked.powers = [
+        verbs::TIER_FOR_THE_CORE,
+        powers::READ,
+        outside::CODEMODE_VIEW,
+    ]
+    .into_iter()
+    .collect();
     d.files = vec![
         FileDecl::of("PACK.md", PACK_TEXT),
         FileDecl::of(SHIPPED_POLICY_FILE, SHIPPED_POLICY.as_bytes()),
@@ -82,8 +86,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
             &pin_rows,
         ),
         VerbDecl::read(verbs::PINS, form::PINS_ASKED, form::PINS),
-        // The one entry of the core's port: the core hands a page, and is told the pairs of each thing that moves.
-        VerbDecl::read(verbs::WHERE, form::ASKED, form::TOLD).filling(PORT, PAGE),
+        // The one entry of the core's port, `storage.tier_for_the_core`: the core hands a page, and is told the pairs
+        // of each thing that moves. The people's report `storage.where` is not declared until it can answer.
+        VerbDecl::read(verbs::TIER_FOR_THE_CORE, form::ASKED, form::TOLD).filling(PORT, PAGE),
         VerbDecl::read(verbs::PREVIEW, form::PREVIEW_ASKED, form::PREVIEW),
     ]
 }

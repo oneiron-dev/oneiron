@@ -210,9 +210,13 @@ pub fn newest(view: &dyn View, at: &core_rows::memory::Newest, after: Option<&[u
     (rows.into_iter().map(|(key, row)| Seen { key, row }).collect(), next)
 }
 
-/// How many rows of a table the filter selects, as the view gives them.
+/// How many rows of a table the filter selects, as the view gives them. The rows are weighed for the count, none is
+/// handed (`View::weighs`).
 pub fn count_rows(view: &dyn View, table: &Name, filter: &Filter) -> usize {
-    read_rows(view, table, filter, 0).len()
+    view.weighs(true);
+    let count = read_rows(view, table, filter, 0).len();
+    view.weighs(false);
+    count
 }
 
 /// The rows of one kind.
@@ -276,37 +280,52 @@ pub fn read_document(view: &dyn View, entity: EntityId) -> Option<String> {
 
 /// The one plain search over the index rows the view gives (`crate::index::search_narrowed`),
 /// each hit read back through the view, and by its row's own place where the query names places.
-/// Exact only under the rule of this module's head.
+/// Exact only under the rule of this module's head. Every row it reads is weighed (`View::weighs`); a hit it returns is
+/// handed whole (`View::returns`), one it read and dropped is no use of its row.
 // OPEN[S1-Q2]: under answer B the indexes and this search leave the core, and a pack's ranking would read only rows, never counts.
 pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
     let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
+    view.weighs(true);
     let hits = index::search_narrowed(view, &cut).into_iter().enumerate();
     let hits = hits.take_while(|(looked, _)| view.has_time_for(*looked));
     let found = hits.filter_map(|(_, hit)| {
         let row = read_row(view, &hit.row)?;
         row.place.is_inside_one_of(&query.inside).then_some(Found { hit, row })
     });
-    if query.limit == 0 { found.collect() } else { found.take(query.limit).collect() }
+    let found: Vec<Found> =
+        if query.limit == 0 { found.collect() } else { found.take(query.limit).collect() };
+    view.weighs(false);
+    for one in &found {
+        view.returns(&one.hit.row);
+    }
+    found
 }
 
 /// [`plain_search`] handed to `each` hit by hit, each row read back only when it is its turn, until `each` answers
-/// false (row hole-list-index: a find cut at a count reads the rows that decide it, not every hit's).
+/// false (row hole-list-index: a find cut at a count reads the rows that decide it, not every hit's). A hit handed to
+/// `each` is returned whole (`View::returns`), and what `each` reads is its own read, not weighed.
 pub fn search_each(view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
     let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
     let mut given = 0usize;
+    view.weighs(true);
     for (looked, hit) in index::search_narrowed(view, &cut).into_iter().enumerate() {
         if given == cut.limit || !view.has_time_for(looked) {
-            return;
+            break;
         }
         let Some(row) = read_row(view, &hit.row) else { continue };
         if !row.place.is_inside_one_of(&query.inside) {
             continue;
         }
         given += 1;
-        if !each(Found { hit, row }) {
-            return;
+        view.returns(&hit.row);
+        view.weighs(false);
+        let more = each(Found { hit, row });
+        view.weighs(true);
+        if !more {
+            break;
         }
     }
+    view.weighs(false);
 }
 
 /// A walk of the graph over the edge entries the view gives (`crate::index::graph_walk_narrowed`), across edges and
