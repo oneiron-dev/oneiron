@@ -3,13 +3,13 @@
 //! nothing: whoever reads holds the cursor. A wake is shown only to a reader who may read what it stands on
 //! (`ReaderRule::ReadersOfSources`), also to one who may read the inbox.
 
-use super::wake::{WAKE_ROW, message_class_from_u8, wake_of};
+use super::wake::{UNREADABLE_ROW, WAKE_ROW, WAKES_BY_AGENT, message_class_from_u8, wake_of};
 use super::{decode_exact, encode};
 use crate::forms::{InboxArgs, InboxMark, InboxShown, WakeShown};
 use crate::{kinds, outside, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::store::{Row, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls};
 
 /// How many wakes a page holds at the most.
@@ -27,7 +27,7 @@ pub(crate) fn run_inbox(
     let args: InboxArgs = decode_exact(args_bytes, "the arguments of dispatch.inbox")?;
     may_read(cx, core, args.agent)?;
     let mut recorded = Vec::new();
-    for (key, row) in view.scan(&kinds::CURSOR, b"") {
+    for (key, row) in page_rows(view, args.agent) {
         if !key.ends_with(WAKE_ROW) || !row.place.is_inside(&cx.place) {
             continue;
         }
@@ -50,6 +50,22 @@ pub(crate) fn run_inbox(
         output: encode(&page(recorded, args.cursor, size as usize)),
         ..Answer::default()
     })
+}
+
+/// The rows a page of `agent`'s inbox is made of, in key order: where the view keeps [`WAKES_BY_AGENT`], those it files
+/// under the agent and under [`UNREADABLE_ROW`], so that a page costs the agent's own wakes and not the place's whole
+/// history (row the-inbox-page-reads-one-agents-wakes-by-an-index). Elsewhere every row of `dispatch.cursor`, as
+/// before. Every wake of the agent's is among them either way, and the same filters make the page of them.
+fn page_rows(view: &dyn View, agent: Id) -> Vec<(Vec<u8>, Row)> {
+    let filed = |key: &[u8]| view.indexed(&WAKES_BY_AGENT, key);
+    match (filed(&agent.to_stored()), filed(UNREADABLE_ROW)) {
+        (Some(mut rows), Some(unreadable)) => {
+            rows.extend(unreadable);
+            rows.sort_by(|(a, _), (b, _)| a.cmp(b));
+            rows
+        }
+        _ => view.scan(&kinds::CURSOR, b""),
+    }
 }
 
 /// The agent's own key reads its own inbox. Anybody else reads it by the power that reads that agent's runs today,

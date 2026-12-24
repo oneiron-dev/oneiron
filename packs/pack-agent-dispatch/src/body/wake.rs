@@ -5,12 +5,13 @@ use super::{decode_exact, encode};
 use crate::forms::{Cause, CursorRow, MessageClass, WakeArgs, WakeRecord, Woken};
 use crate::{kinds, outside, wake_id, words};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{Draft, KindDecl, Row, RowKey, View};
+use core_pack_api::rows::store::{Draft, KindDecl, Row, RowIndex, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use forms_tasks::TryDisposition;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Exact canonical projection of `pack_tasks::facts::Fact` for `tasks.fact` decoding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +124,28 @@ pub(crate) fn parse_task_fact_cause(cause: &Cause) -> Result<ParsedTaskCause, Re
 
 /// The end of the key of each wake in `dispatch.cursor`: no run's cursor there has it.
 pub(crate) const WAKE_ROW: &[u8] = b"/wake";
+
+/// The wakes by the agent they wait for (row the-inbox-page-reads-one-agents-wakes-by-an-index): a wake's row of
+/// `dispatch.cursor` is filed under the stored id of its agent, a run's cursor under none, and a row that reads as
+/// neither under [`UNREADABLE_ROW`]. The Store keeps it in memory beside the rows (`CompiledBody::row_indexes`), made
+/// from the rows it holds when the vault opens, so a wake kept before it is filed too. No row or stored form holds it.
+pub(crate) const WAKES_BY_AGENT: RowIndex = RowIndex {
+    name: Name::new("dispatch.wakes_by_agent"),
+    table: kinds::CURSOR,
+    keys: agent_of_wake,
+};
+
+/// The key [`WAKES_BY_AGENT`] files a row under whose agent cannot be read: every page reads it, so that a wake that
+/// does not decode refuses the page as before and is never passed over. A stored id is longer.
+pub(crate) const UNREADABLE_ROW: &[u8] = b"unreadable";
+
+fn agent_of_wake(row: &Row) -> BTreeSet<Vec<u8>> {
+    match row.read_in_form::<CursorRow>() {
+        Ok(CursorRow::Wake(wake)) => BTreeSet::from([wake.agent.to_stored().to_vec()]),
+        Ok(CursorRow::Run(_) | CursorRow::RoomRun(_)) => BTreeSet::new(),
+        Err(_) => BTreeSet::from([UNREADABLE_ROW.to_vec()]),
+    }
+}
 
 pub(crate) fn wake_key(wake: Id) -> RowKey {
     RowKey::new(

@@ -61,7 +61,7 @@ use core_machine::pairing::{ChallengeBoundPin, PairingAnswer};
 use core_pack_api::Pin;
 use core_people::PersonKind;
 use core_rows::scope::Place;
-use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_rows::store::{Batch, Draft, Expected, RowIndex, RowKey, View};
 use core_secret::{FileKey, KeyHandle, Keystore};
 use core_store::Store;
 use core_vault::VaultId;
@@ -672,6 +672,15 @@ impl Gate {
             crate::tables::mldsa87_provider_in_force(&view, &tables.keys, machine);
         let mldsa87_status = core_secret::signing::select_mldsa87_provider(requested_mldsa87);
         ports.phase("gate_indexes");
+        // A linked pack's indexes of its own tables (row the-inbox-page-reads-one-agents-wakes-by-an-index), kept in
+        // memory beside the rows as the core's are below: one that names another's table, or a name not its own, is not.
+        for body in &bodies {
+            let pack = body.pin().name;
+            let own = |index: &RowIndex| index.name.is_under(&pack) && index.table.is_under(&pack);
+            for index in body.row_indexes().into_iter().filter(own) {
+                handle.keep_index(index);
+            }
+        }
         let mut gate = Gate::from_parts_with_mldsa87(
             store,
             handle,

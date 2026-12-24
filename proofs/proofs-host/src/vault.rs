@@ -119,6 +119,18 @@ impl Build {
         before
     }
 
+    /// The same packs as a program before their indexes (`CompiledBody::row_indexes`): no body names one,
+    /// so the Store keeps none and their reads scan. A vault opened with it keeps its rows as that program
+    /// did, and opened again with `self` its Store files them as it opens.
+    pub fn keeping_no_index(&self) -> Build {
+        let mut before = self.clone();
+        for body in &mut before.bodies {
+            let pin = body.pin();
+            *body = Arc::new(Steered::of_a_build(pin, body.clone()).keeping_no_index());
+        }
+        before
+    }
+
     /// The same build with the outside port `port` filled by `with`, which is handed every request that leaves through
     /// it and says what became of each. No other port changes.
     pub fn with_outside(

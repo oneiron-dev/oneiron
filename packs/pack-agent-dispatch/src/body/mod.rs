@@ -11,7 +11,7 @@ pub mod wake;
 
 use crate::{kinds, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{KindDecl, View};
+use core_pack_api::rows::store::{KindDecl, RowIndex, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
     Pin, WorkTry, read_input,
@@ -147,5 +147,10 @@ impl CompiledBody for AgentDispatch {
             });
         }
         true
+    }
+
+    /// The inbox reads one agent's wakes by the index of the wakes by agent.
+    fn row_indexes(&self) -> Vec<RowIndex> {
+        vec![wake::WAKES_BY_AGENT]
     }
 }

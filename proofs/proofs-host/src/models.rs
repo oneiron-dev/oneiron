@@ -19,7 +19,9 @@ use core_pack_api::rows::memory::{
     Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
 };
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
+use core_pack_api::rows::store::{
+    Batch, BlobHash, ByteRange, KindDecl, Row, RowIndex, RowKey, Stamp, View,
+};
 use core_pack_api::{
     ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer,
     PortCall, SettingsInForce,
@@ -82,6 +84,37 @@ impl View for Rows {
 
     fn seq(&self) -> u64 {
         1
+    }
+}
+
+/// The same rows with an index of theirs kept beside them, as the Store keeps one ([`View::indexed`]): under a key it
+/// gives the rows of the index's table that the index files there, in key order. [`Rows`] alone keeps none, and a body
+/// reads it by scans.
+pub struct Keeping {
+    pub rows: Rows,
+    pub index: RowIndex,
+}
+
+impl View for Keeping {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.rows.get(key)
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.rows.scan(table, prefix)
+    }
+
+    fn indexed(&self, index: &RowIndex, key: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
+        if index.name != self.index.name || index.table != self.index.table {
+            return None;
+        }
+        let mut rows = self.rows.scan(&index.table, b"");
+        rows.retain(|(_, row)| (self.index.keys)(row).contains(key));
+        Some(rows)
+    }
+
+    fn seq(&self) -> u64 {
+        self.rows.seq()
     }
 }
 

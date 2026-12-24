@@ -18,7 +18,7 @@ use core_gate::meter::Quote;
 use core_gate::types::{CallId, ReadState, Receipt};
 use core_pack_api::leave::WindowCodec;
 use core_pack_api::outside::{duplex, named};
-use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::rows::store::{RowIndex, RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, LookUpVerdict,
     MadeOn, Pin, TestRun,
@@ -471,6 +471,10 @@ impl CompiledBody for Tap {
 
     fn window_codec(&self) -> Option<&dyn WindowCodec> {
         self.body.window_codec()
+    }
+
+    fn row_indexes(&self) -> Vec<RowIndex> {
+        self.body.row_indexes()
     }
 }
 

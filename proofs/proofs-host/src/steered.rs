@@ -17,7 +17,7 @@ use core_pack_api::document::DocumentId;
 use core_pack_api::layout::DocumentCut;
 use core_pack_api::leave::WindowCodec;
 use core_pack_api::outside::{duplex, named};
-use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::rows::store::{RowIndex, RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, LookUpVerdict,
     Pin, TestRun,
@@ -64,6 +64,22 @@ impl Steps {
         step: impl FnOnce(SteeredCall<'_>) -> Result<Answer, Refusal> + Send + 'static,
     ) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((verb, Box::new(step)));
+    }
+
+    /// The next call of `verb` makes in its one act what the body makes of each of `frames` (frames of that verb,
+    /// [`crate::frame`]), each read on the call's view: their batches joined, the last one's answer kept. Many acts of
+    /// a verb in one commit, each as the body makes it: a vault of many rows in seconds.
+    pub fn joining(&self, verb: Name, frames: Vec<Vec<u8>>) {
+        self.next(verb, move |call| {
+            let each = |made: Answer, frame: &Vec<u8>| -> Result<Answer, Refusal> {
+                let one = call
+                    .body
+                    .call(call.name, call.cx, call.view, frame, call.core)?;
+                let batch = made.batch.and(one.batch);
+                Ok(Answer { batch, ..one })
+            };
+            frames.iter().try_fold(Answer::default(), each)
+        });
     }
 
     /// The next call of `verb` is read now and kept aside, uncommitted: it is refused with [`KEPT_ASIDE`], and
@@ -114,6 +130,8 @@ pub struct Steered {
     steps: Steps,
     /// The files this build holds of the pack, where they are not the body's own.
     files: Option<Vec<(&'static str, &'static [u8])>>,
+    /// False for the body as a build before its pack's indexes ([`Steered::keeping_no_index`]).
+    indexes: bool,
 }
 
 impl Steered {
@@ -132,6 +150,7 @@ impl Steered {
             body: Arc::new(body),
             steps,
             files: None,
+            indexes: true,
         }
     }
 
@@ -143,6 +162,16 @@ impl Steered {
             body,
             steps,
             files: None,
+            indexes: true,
+        }
+    }
+
+    /// The same body as a build before its pack's indexes: it names none (`CompiledBody::row_indexes`), so the Store
+    /// keeps none of its tables and its reads scan them, as they did before.
+    pub fn keeping_no_index(self) -> Steered {
+        Steered {
+            indexes: false,
+            ..self
         }
     }
 
@@ -259,5 +288,13 @@ impl CompiledBody for Steered {
 
     fn window_codec(&self) -> Option<&dyn WindowCodec> {
         self.body.window_codec()
+    }
+
+    fn row_indexes(&self) -> Vec<RowIndex> {
+        if self.indexes {
+            self.body.row_indexes()
+        } else {
+            Vec::new()
+        }
     }
 }

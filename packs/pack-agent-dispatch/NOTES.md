@@ -15,9 +15,15 @@
   - Who reads: the agent's own key; anybody else by `loop.steps`, the read of an agent's runs, asked for as the caller
     (`CoreCalls::read_as_viewer`). Where no pack `loop` is installed the agent alone reads its inbox.
   - The cursor is the reader's, and one mark for each machine that recorded a wake: a wake of another machine arrives
-    later than its moment, and one mark for all would pass over it. The keys of the wakes are fingerprints, so a page
-    looks at every wake that is kept. A wake that does not decode refuses the page (`dispatch.unreadable`): passed
-    over, it would be missed for good.
+    later than its moment, and one mark for all would pass over it. A wake that does not decode refuses the page
+    (`dispatch.unreadable`): passed over, it would be missed for good.
+  - A page costs the agent's own wakes, not the place's history (row the-inbox-page-reads-one-agents-wakes-by-an-index).
+    The keys of the wakes are fingerprints, so the page reads by the index of the wakes by agent (`WAKES_BY_AGENT` in
+    `src/body/wake.rs`, named by `CompiledBody::row_indexes`), not by a window, which would drop an old wake nobody
+    took. The Store keeps it in memory only, made at the open from the rows it holds (the wakes kept before it too) and
+    kept by every commit; a row that reads as no row of `dispatch.cursor` is filed under a key every page reads, so it
+    still refuses the page. Where a view keeps no such index, the page scans every row as before. An agent's TAKEN
+    wakes still cost its page: the index has no cursor in it.
 - The Grant the pack asks for itself names `codemode.view` (row a-leg-is-any-read-a-step-is-a-program):
   the window of a run is asked for by the agent, this pack and `loop`, and a plan of recall's that
   holds a program runs it as all three. An update that asks for one more power waits for the Owner's

@@ -327,6 +327,12 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> T {
     postcard::from_bytes(bytes).unwrap_or_else(|e| panic!("the output reads as its form: {e}"))
 }
 
+/// The rows the Store's snapshots of this process handed out so far (`core_store::rows_read`), the Store's own count
+/// of what reads cost: one read's cost is the difference over it, where nothing else of the process reads meanwhile.
+pub fn rows_read() -> u64 {
+    core_store::rows_read()
+}
+
 /// The output and the receipt of a call that must be done.
 #[track_caller]
 pub fn done(answer: CallAnswer, verb: &Name) -> (Vec<u8>, Receipt) {

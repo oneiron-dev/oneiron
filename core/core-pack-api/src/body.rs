@@ -34,7 +34,7 @@ use core_decls::setting::Value;
 use core_rows::form;
 use core_rows::memory::MemoryCalls;
 use core_rows::scope::{Moment, Place, ScopeValue};
-use core_rows::store::{Batch, BlobHash, ByteRange, RowKey, View};
+use core_rows::store::{Batch, BlobHash, ByteRange, RowIndex, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -932,6 +932,14 @@ pub trait CompiledBody {
     /// `None` (the default): this body provides no window codec.
     fn window_codec(&self) -> Option<&dyn WindowCodec> {
         None
+    }
+
+    /// The indexes of this pack's own tables that its reads go by ([`View::indexed`]), as the core's own go by
+    /// theirs (row the-inbox-page-reads-one-agents-wakes-by-an-index): the Gate hands each to the Store it opens, which
+    /// keeps it in memory beside the rows, made from the rows it holds then and kept by every commit after. One whose
+    /// name or table does not stand under the pack's own name is not kept. None (the default): its reads scan.
+    fn row_indexes(&self) -> Vec<RowIndex> {
+        Vec::new()
     }
 }
 

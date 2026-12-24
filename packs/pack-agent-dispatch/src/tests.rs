@@ -287,6 +287,244 @@ fn a_standing_vaults_update_asks_the_owners_yes_for_the_wake_power() {
     done(asks(&mut vault), &verbs::WAKE);
 }
 
+proptest::proptest! {
+    /// Row the-inbox-page-reads-one-agents-wakes-by-an-index: where the Store keeps the index of
+    /// the wakes by agent, the reader's inbox is read by it, and each page is the page the scan of
+    /// every row of `dispatch.cursor` gave before, from the first until none waits, at any size:
+    /// the same wakes in the same order (the oldest first, those of one moment by their ids) and
+    /// the same cursor, or the same refusal. The rows are wakes of the reader and of two others, at
+    /// the place of the call, inside it and elsewhere, recorded by two machines at moments they
+    /// share, beside a run's cursor and at times a row in a stored form this build does not read,
+    /// or a wake of a class there is none of.
+    #[test]
+    fn the_inbox_page_is_the_same_page_as_before_for_the_same_rows(
+        wakes in proptest::collection::vec(
+            (0..3_usize, 0..2_usize, 0..4_u64, 0..3_usize, proptest::option::of(0..4_u8)),
+            0..24,
+        ),
+        unreadable in proptest::collection::vec(
+            (proptest::bool::ANY, proptest::bool::ANY, 0..3_usize),
+            0..2,
+        ),
+        size in 1..5_u32,
+    ) {
+        use crate::body::wake::{WAKES_BY_AGENT, run_key, wake_key};
+        use core_pack_api::SettingsInForce;
+        use core_pack_api::rows::scope::{Axis, Moment};
+        use core_pack_api::rows::store::{Draft, Row, Stamp, View};
+        use proofs_host::models::{BodyAlone, Keeping, Rows, call_of_a_person, encode, id};
+
+        let reader = id("person");
+        let agents = [reader, id("another agent"), id("a third agent")];
+        let machines = [id("machine"), id("another machine")];
+        let here = Place::whole_world(id("world"));
+        let room = Place {
+            relationship: Axis::One(id("room")),
+            ..here
+        };
+        let places = [here, room, Place::whole_world(id("another world"))];
+        let cause = |n: usize| Cause {
+            kind: crate::outside::TASKS_FACT,
+            row: RowKey::new(crate::outside::TASKS_FACT, n.to_be_bytes()),
+        };
+        let stamp = |machine: usize, at: u64| Stamp {
+            who: id("writer"),
+            when: Moment(at),
+            basis: id("basis"),
+            machine: machines[machine],
+        };
+        let record = |n: usize, agent: Id, at: u64, place: Place, class: Option<u8>| WakeRecord {
+            wake: crate::wake_id(&agent, &cause(n)),
+            agent,
+            cause: cause(n),
+            line: None,
+            class,
+            job: None,
+            from: None,
+            woken_by: agent,
+            woken_at: Moment(at),
+            place,
+        };
+        let laid = |key: RowKey, place: Place, stamp: Stamp, value: &CursorRow| {
+            let draft = Draft::in_form(key, crate::kinds::CURSOR, place, value);
+            draft.expect("a row of dispatch.cursor").stamped(&stamp)
+        };
+        let mut rows = Rows::default();
+        for (n, &(agent, machine, at, place, class)) in wakes.iter().enumerate() {
+            let wake = record(n, agents[agent], at, places[place], class);
+            let key = wake_key(wake.wake);
+            let (key, row) = laid(key, places[place], stamp(machine, at), &CursorRow::Wake(wake));
+            rows.0.insert(key, row);
+        }
+        let run = RunCursor {
+            run: id("run"),
+            agent: reader,
+            place: here,
+            wake: crate::wake_id(&reader, &cause(0)),
+            cause: cause(0),
+            task: id("task"),
+            attempt: id("attempt"),
+            generation: 1,
+            landed: 0,
+            sequence_fence: 1,
+            phase: RunPhase::Unknown,
+        };
+        let (key, row) = laid(run_key(run.run), here, stamp(0, 0), &CursorRow::Run(run));
+        rows.0.insert(key, row);
+        for (n, (later_form, at_a_wake, place)) in unreadable.into_iter().enumerate() {
+            let wake = record(wakes.len() + n, reader, 1, places[place], Some(9));
+            let key = if at_a_wake { wake_key(wake.wake) } else { run_key(wake.wake) };
+            let (key, row) = if later_form {
+                // Its first byte names a later version of the stored form.
+                (key, Row::new(crate::kinds::CURSOR, places[place], stamp(0, 1), vec![2]))
+            } else {
+                laid(key, places[place], stamp(0, 1), &CursorRow::Wake(wake))
+            };
+            rows.0.insert(key, row);
+        }
+
+        let dispatch = body();
+        let cx = call_of_a_person(here, 10, SettingsInForce::default());
+        let core = BodyAlone::new(&dispatch, cx.clone(), Rows::default(), Vec::new());
+        let by_index = Keeping {
+            rows: rows.clone(),
+            index: WAKES_BY_AGENT,
+        };
+        let page = |view: &dyn View, cursor: &[InboxMark]| {
+            let args = InboxArgs {
+                agent: reader,
+                cursor: cursor.to_vec(),
+                size: Some(size),
+            };
+            let input = proofs_host::frame(encode(&args));
+            dispatch.call(&verbs::INBOX, &cx, view, &input, &core)
+        };
+        let mut cursor = Vec::new();
+        for _ in 0..=wakes.len() {
+            let read = page(&by_index, &cursor);
+            proptest::prop_assert_eq!(&read, &page(&rows, &cursor));
+            let Ok(read) = read else { break };
+            let shown: InboxShown = proofs_host::decode(&read.output);
+            if shown.wakes.is_empty() {
+                break;
+            }
+            cursor = shown.cursor;
+        }
+    }
+}
+
+/// A vault that a program before the index of the wakes by agent kept its wakes in (row
+/// the-inbox-page-reads-one-agents-wakes-by-an-index). Opened by the program of today, its Store
+/// files them as it opens, and the resident's page is the page that program gave: the oldest first,
+/// and without the wake whose task the resident may not read. Opened by that program again, the
+/// folder gives the same page.
+#[test]
+fn wakes_kept_before_the_index_are_still_shown() {
+    use crate::body::wake::WAKES_BY_AGENT;
+    use core_pack_api::rows::memory::TABLE_ENTITY;
+    use core_pack_api::rows::store::View;
+    use pack_tasks::forms::{CreateArgs, Created, TaskRef};
+    use proofs_host::{Build, Vault, decode, done};
+
+    let now = Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(pack_tasks::declaration(), pack_tasks::body());
+    let before = now.keeping_no_index();
+    let mut vault = Vault::open(before.clone());
+    for pack in &before.compiled {
+        vault.install(pack);
+    }
+    vault.never_ask_for_reversible_work();
+    let purpose = Purpose::new("dispatch.tests.kept_before");
+    let desk = Place::whole_world(Id::of(purpose, &[b"desk"]));
+    let elsewhere = Place::whole_world(Id::of(purpose, &[b"elsewhere"]));
+    let resident = vault.let_in_agent("resident", Some(desk));
+    vault.name_agent(resident.person);
+    let wake = |cause: Cause| WakeArgs {
+        agent: resident.person.0,
+        cause,
+        line: None,
+        class: None,
+        job: None,
+        from: None,
+    };
+    for line in ["mend the lock", "trim the lamp"] {
+        let given = CreateArgs {
+            assignee: Some(resident.person.0),
+            ..CreateArgs::line(line)
+        };
+        let made: Created =
+            vault.done_by(Some(resident.key), pack_tasks::verbs::CREATE, &given, desk);
+        let accept = TaskRef { task: made.task };
+        let taken = vault.call_as(&resident.key, pack_tasks::verbs::ACCEPT, &accept, desk);
+        let changed = done(taken, &pack_tasks::verbs::ACCEPT).1.changed;
+        let fact = changed
+            .into_iter()
+            .find(|key| key.table == pack_tasks::kinds::FACT);
+        let row = fact.expect("the fact the accept wrote");
+        let asked = wake(Cause {
+            kind: pack_tasks::kinds::FACT,
+            row,
+        });
+        done(
+            vault.call_as(&resident.key, verbs::WAKE, &asked, desk),
+            &verbs::WAKE,
+        );
+    }
+    // The Owner wakes the resident for a task kept where the resident does not reach.
+    let line = CreateArgs::line("count the keys");
+    let unseen: Created = vault.done_by(None, pack_tasks::verbs::CREATE, &line, elsewhere);
+    let asked = wake(Cause {
+        kind: pack_tasks::kinds::TASK,
+        row: RowKey::by_id(TABLE_ENTITY, unseen.task),
+    });
+    done(vault.owner_answer(verbs::WAKE, &asked, desk), &verbs::WAKE);
+
+    let agent = resident.person.0;
+    let page = |vault: &mut Vault| -> InboxShown {
+        let args = InboxArgs {
+            agent,
+            cursor: Vec::new(),
+            size: None,
+        };
+        let read = vault.call_as(&resident.key, verbs::INBOX, &args, desk);
+        decode(&done(read, &verbs::INBOX).0)
+    };
+    let filed = |vault: &mut Vault| {
+        let kept = vault.host().gate().store_snapshot();
+        let rows = kept.indexed(&WAKES_BY_AGENT, &agent.to_stored());
+        rows.map(|rows| rows.len())
+    };
+    let shown_before = page(&mut vault);
+    assert_eq!(
+        shown_before.wakes.len(),
+        2,
+        "the wakes of its two tasks: {shown_before:?}"
+    );
+    assert_eq!(
+        filed(&mut vault),
+        None,
+        "a program before the index keeps none"
+    );
+
+    vault.build = now;
+    vault.reopen();
+    assert_eq!(
+        filed(&mut vault),
+        Some(3),
+        "its Store files the three wakes as it opens"
+    );
+    assert_eq!(page(&mut vault), shown_before);
+
+    vault.build = before;
+    vault.reopen();
+    assert_eq!(
+        page(&mut vault),
+        shown_before,
+        "the program before reads the folder as it was"
+    );
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION.
 #[test]
 fn declaration_pin() {
