@@ -146,7 +146,8 @@ the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the
   goes on with the open turn its own session's last start opened and completes it, and adds one line `wrote: <kind>
   <note>, ...` for the notes the person wrote, or revised in place, at the place since that start. With no open turn of its own session it
   closes none and the turn is a turn of its own; when another session's turn stands open it says so by the session's
-  name on the standard error. A turn left open by a session that never ended stays open until that session asks again.
+  name on the standard error. A turn left open by a session that never ended stays open until that session asks again, or
+  goes on in a new process and ends (below).
 - An end with no answer says which it was, by a field of its JSON:
   - `"no_words": true`: the turn ended and said nothing. It is Complete, with its `wrote:` line and the line `this turn
     ended with no words`, and no start names it as a loss.
@@ -158,6 +159,23 @@ the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the
   turn is kept NOT Complete, with its `wrote:` line and the line `this turn was cut by the next ask of its session`; when
   the start's JSON names a transcript (`transcript_path`) the hook can read, with what was said until the cut too. The
   start shows the turn and what it holds.
+- A session that goes on in a new process keeps its one turn. A start says so by `--goes-on`, by `"goes_on": true` in its
+  JSON, or by Claude Code's `SessionStart` with `"source": "resume"`; there is no other spelling. It shows its recall,
+  opens no turn and closes none: the turn the session has open goes on, the new harness's MCP server joins it, and the end
+  completes it, with the notes of every process and, where the end reads a transcript, what was said since the turn's
+  first ask. With no open turn of its session it is a start like any other. A loop that runs one turn in several
+  processes gives the flag to each start but the first: `oneiron hook start --goes-on --session "$ID" --query "$NEXT"`.
+- A harness that runs no start hook when it resumes (Antigravity's CLI): whoever launches it tells the MCP server which
+  session it resumes, by two more words in the server's `args`: `"mcp", "--goes-on", "<session id>"`. No variable says it.
+  The server takes that session's open turn and gives no start of its own, but only when the turn is the same person's,
+  in the room the server is told (`ONEIRON_ROOM`), and the harness that held it ran on the same machine and is gone.
+  Otherwise the server gives its own start as ever, and the start's second line says why. Over ssh it knows that the
+  harness is gone by the end of that harness's own server; where that one never joined the turn, only when the turn's
+  mark has not been renewed for ten minutes.
+- A turn that another session of the same person has open in another room: a start names it with that session's id and
+  leaves it open, for it may be a fork at work: `- another session of yours (<session id>) has its turn open in room
+  <room> since <time>, asked: <ask>`. Only when you know that its harness is gone (the machine started again) close it, by
+  the end of that session: `echo '{"died": "the box was killed"}' | oneiron hook end --session <session id>`.
 - The session: `--session <id>`, else the hook JSON's `session_id` (Claude Code) or `conversationId` (Antigravity,
   which the adapter below hands on), else `ONEIRON_SESSION`. Several sessions under one key may overlap: each end
   closes only its own session's turn (`tools/m2/turn_session.sh`). A company's loop that names no session is told

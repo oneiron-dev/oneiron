@@ -82,9 +82,11 @@
 //!   THE TURN ANOTHER SESSION HOLDS OPEN (row a-resident-answers-in-its-room-while-its-fork-works-a-task): one person
 //!   may be at work in two rooms at once, its main thread in one and a fork of it in the other, each under a session of
 //!   its own. A start shows ONE line for each turn that another session of the key holds open in another room than the
-//!   start's, by its mark in the key folder ([`OPEN_TURNS`]): its room, since when, and what it was asked, read in the
-//!   recall's own request. The start's own turn is never among them, nor one that has ended; a key folder with no such
-//!   mark shows what it showed before, byte for byte.
+//!   start's, by its mark in the key folder ([`OPEN_TURNS`]): the id of that session, its room, since when, and what it
+//!   was asked, read in the recall's own request. The start's own turn is never among them, nor one that has ended; a key
+//!   folder with no such mark shows what it showed before, byte for byte. A start closes no turn it names so, though the
+//!   harness of its session is gone: whoever knows that it died says so by the end of that session (`hook end --session
+//!   <id>` with `died`), which closes that turn in its own room, whatever room the end is told.
 //!   THE MARKS ON A TURN (row talk-reactions-put-take-back-and-read-with-each-message): a line that shows a turn of the
 //!   room says, after the turn's moment, which marks stand on it or on a message of it and who put each, as the room's
 //!   read gives them ([`marks`]); the line of a turn with none is what it was before, byte for byte.
@@ -153,7 +155,7 @@
 //!   own names, in its `wrote:` line, the writes its session noted that no turn of the room names yet (row
 //!   hole-end-without-start-books-its-writes: a start that never reached the vault opened no turn to book them in);
 //!   an end that names no session, those noted under its asks' starts and the door's own starts no longer open. A turn left open
-//!   by a session that never ended stays open until that session asks again.
+//!   by a session that never ended stays open until that session asks again, or goes on in a new process and ends.
 //!   The end reads the room newest first, a page at a time, until a page
 //!   holds that open turn: one read when the open turn is on the newest page, however long the room is. What
 //!   was asked stands in a turn once: an end that goes on with a turn whose start wrote the same asks carries only
@@ -180,6 +182,17 @@
 //! `session_id`, Antigravity's `conversationId`), else `ONEIRON_SESSION`. A harness that gives none (a company's loop
 //! with `--query` and `asked: ...`) is told apart by what was asked: its end goes on with the newest open turn,
 //! opened with no session, whose start wrote the same asks.
+//! A SESSION THAT GOES ON IN A NEW PROCESS KEEPS ITS ONE TURN (row
+//! a-session-that-goes-on-in-a-new-process-keeps-its-one-turn). A start says that its session goes on by ANY of these, and
+//! by no other spelling: `hook start --goes-on`; `"goes_on": true` in its JSON ([`GOES_ON`], an adapter's field); Claude
+//! Code's `SessionStart` with `"source": "resume"`. It opens no turn and closes none: the turn its session holds open is
+//! bound to the new process, whose door finds it there and gives no start of its own; and the end, whichever of the
+//! turn's asks it names, completes that ONE turn, with every note of its processes. Where the end reads a transcript, what
+//! was said is all that stands in it since the turn's FIRST ask. With no open turn of its session it is an ordinary start.
+//! A harness that fires no start hook when it resumes (Antigravity's CLI) is spoken for by whoever launches it, on the
+//! command line of its MCP server: `mcp --goes-on <session>`. That server takes the session's open turn, and gives no
+//! start of its own, only when the turn is the same person's and in the server's room, and when the harness that held it
+//! ran on the same machine and is gone; else it starts as ever and says why in one line ([`go_on_at_door`]).
 //! A START THAT NAMES NO SESSION IS THE SEAT'S ONE START (row m3-hook-start-no-session-is-one-start): the kit's hook
 //! line names none, yet its start marks its turn open in the key folder all the same, under a session of the mark's
 //! own ([`HOOK_SESSION`], a digest of what was asked, the start's process and moment); the turn it opens names no
@@ -231,7 +244,7 @@ pub mod stream;
 pub use closing::{CUT, DIED, HARNESS_DIED, NO_WORDS, closes};
 pub use late_end::{END_NOT_KEPT, NOT_KEPT_IN_TIME};
 pub use live_import::{LOG_KEPT, LOG_NEXT, SESSION_LOGS, TRANSCRIPT};
-pub use resumed::INTERRUPTED_TURNS;
+pub use resumed::{INTERRUPTED_TURNS, go_on_at_door};
 
 use crate::code_mode_guide;
 use crate::door::{self, OwnKey};
@@ -321,6 +334,9 @@ pub const SESSION: &str = "session: ";
 pub const WORDS_OWED: &str = "words owed from ";
 /// The fields of a hook's JSON that carry the harness's session: Claude Code's, Antigravity's, any other's.
 const SESSION_FIELDS: [&str; 3] = ["session_id", "conversationId", "session"];
+/// The field of a start's JSON by which an adapter says that the session goes on in a new process (`true`), as the flag
+/// `--goes-on` does and Claude Code's `SessionStart` with `"source": "resume"`.
+const GOES_ON: &str = "goes_on";
 /// The line of an end that names the notes the person wrote since the turn's start.
 pub const WROTE: &str = "wrote: ";
 /// The folder, in a key folder, where `call` notes which notes each harness session of the key wrote: one file a
@@ -1121,9 +1137,18 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         None::<usize>,
     );
     let mut session = None;
-    let mut compact = false;
+    let (mut compact, mut goes_on) = (false, false);
     let mut table = std::env::var(TABLE_VAR).ok();
-    for pair in rest.chunks(2) {
+    let mut flags = rest;
+    while let Some(flag) = flags.first() {
+        // The one flag that takes no value.
+        if *flag == "--goes-on" && event == "start" {
+            goes_on = true;
+            flags = &flags[1..];
+            continue;
+        }
+        let (pair, others) = flags.split_at(flags.len().min(2));
+        flags = others;
         match pair {
             ["--query", words] => query = Some(words.to_string()),
             ["--cause", "compact"] if event == "start" => compact = true,
@@ -1183,7 +1208,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         Some(Ok(key)) => Some(key),
         Some(Err(e)) => return said(&e),
     };
-    let hook = Hook {
+    let mut hook = Hook {
         started,
         count_set: count.is_some(),
         initial_limit: RefCell::new(initial_limit),
@@ -1227,8 +1252,9 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             let session = session_named(id);
             let count = count.unwrap_or_else(|| start_blocks::Values::shipped().count());
             let session = session.as_deref();
-            let started =
-                resumed::run_start(&hook, &words, count, session, epoch, transcript.as_ref());
+            let log = transcript.as_ref();
+            let goes_on = goes_on || standing::goes_on_event(&input);
+            let started = resumed::run_start(&hook, &words, count, session, epoch, log, goes_on);
             live_import::recover(&hook, logged.as_deref());
             started
         }
@@ -1245,8 +1271,10 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
                 .or_else(|| handed.session.clone())
                 .or_else(env_session);
             let closing = resumed::is_killed_closing(&handed);
+            let session = session_named(id.clone());
+            hook.goes_where_it_died(&handed, session.as_deref());
             handed.log.begin(&hook, id.as_deref(), closing);
-            let session = session_named(id);
+            handed.said_since_its_first_ask(&hook, session.as_deref());
             handed.said_until_it_died(hook.folder.as_deref(), session.as_deref());
             let ended = resumed::run_end(&hook, &handed, session.as_deref());
             handed.log.settle(&hook);
@@ -1259,7 +1287,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
 fn usage() -> ExitCode {
     eprintln!(
         "usage: [--as <folder>] hook start [--query <words>] [--cause compact] [--place <json>] \
-         [--room <id>] [--count <n>] [--session <id>] [--table <json>] | \
+         [--room <id>] [--count <n>] [--session <id>] [--goes-on] [--table <json>] | \
          [--as <folder>] hook compact [--session <id>] | \
          [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn"
     );
@@ -2068,6 +2096,10 @@ pub fn utc_text(seconds: u64) -> String {
 /// no turn and acted not ([`opened_no_turn`]) is ended with NO turn in the room ([`end_quietly`]): nothing of it is
 /// posted, and the start's line does not name it. A start that opened its turn is closed as above, and its closing
 /// names when that session began and its mark's last beat, so a reader places it before the turns that began later.
+///
+/// A TURN IN ANOTHER ROOM IS NOT THIS START'S TO CLOSE (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn):
+/// its end would be posted in this start's room, and the turn itself stay open for good with no mark to find it by. The
+/// start names it with its session instead ([`resumed::open_elsewhere`]).
 fn close_killed_starts(
     hook: &Hook,
     folder: &std::path::Path,
@@ -2102,6 +2134,9 @@ fn close_killed_starts(
         }
         let door = theirs.starts_with(DOOR_SESSION);
         let nameless = theirs.starts_with(HOOK_SESSION);
+        if resumed::held_elsewhere(&text, room).is_some() {
+            continue;
+        }
         let modified = file.metadata().and_then(|m| m.modified()).ok();
         let beat_age = modified
             .and_then(|m| now.duration_since(m).ok())
@@ -5246,6 +5281,8 @@ impl Hook {
             mut owner,
             ..
         } = turns;
+        // A start with no mark to bind goes on with its session's open turn: it opens none after the head.
+        let head = head.filter(|_| mark.is_some());
         let read_to = owner.read_to;
         resumed::merge_reconciled(
             reconciled,
@@ -6455,6 +6492,9 @@ fn unkept(t: &Value) -> Option<String> {
 struct Handed {
     asked: Option<String>,
     work: exchange::Work,
+    /// What its transcript holds before the last input: each input's words and its work, for the end of a turn that
+    /// began at an earlier one.
+    before: Vec<(Option<String>, exchange::Work)>,
     plain: String,
     /// The harness's session, when its JSON names one.
     session: Option<String>,
@@ -6465,7 +6505,7 @@ struct Handed {
     no_words: bool,
     /// How the turn was broken off, when it has no answer for that: it is kept with what it did, not Complete.
     broken: Option<Broken>,
-    /// The transcript the end of a harness that died names, until what the turn said is read from it.
+    /// The transcript the end names, until it is known which part of it is the open turn's.
     transcript: Option<Transcript>,
     /// The log of the whole session, whatever of its last exchange stands above.
     log: live_import::SessionLog,

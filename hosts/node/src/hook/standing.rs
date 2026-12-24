@@ -2,7 +2,7 @@
 //! only a complete start on stdout can acknowledge a charter's version in that generation.
 
 use super::stream::Answers;
-use super::{CHARTER_TAG, DOOR_SESSION, Hook};
+use super::{CHARTER_TAG, DOOR_SESSION, GOES_ON, Hook};
 use core_base::{fingerprint::file_hash, hex};
 use serde_json::{Value, json};
 use std::fs;
@@ -14,6 +14,14 @@ const POLICY: &str = "notes.start.charter";
 pub(super) fn compact_event(input: &str) -> bool {
     serde_json::from_str::<Value>(input)
         .is_ok_and(|v| v["hook_event_name"] == "SessionStart" && v["source"] == "compact")
+}
+
+/// Whether the JSON of a start says that its session goes on in a new process: by an adapter's field, or as Claude Code
+/// says that it resumes one.
+pub(super) fn goes_on_event(input: &str) -> bool {
+    serde_json::from_str::<Value>(input).is_ok_and(|v| {
+        v[GOES_ON] == true || (v["hook_event_name"] == "SessionStart" && v["source"] == "resume")
+    })
 }
 
 fn replace(path: &Path, value: &str) -> io::Result<()> {

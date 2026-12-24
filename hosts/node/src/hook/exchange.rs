@@ -2,7 +2,8 @@
 //! a transcript row or the hook object itself, even when it has no recognized fields.
 use super::closing::{Broken, NO_WORDS, Transcript};
 use super::live_import::SessionLog;
-use super::{ASKED, Handed, completion_text, flat, one_line, session_of};
+use super::resumed::{BoundAsk, OpenMark};
+use super::{ASKED, Handed, Hook, completion_text, flat, one_line, session_of};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -28,6 +29,8 @@ pub(super) struct Work {
     parts: Vec<Part>,
     calls: BTreeSet<String>,
     restricted_input: bool,
+    /// Where the row of its input begins in the transcript; none before the first.
+    row: Option<u64>,
 }
 
 // Scan each original field before JSON quoting or Talk splitting can separate a
@@ -116,6 +119,12 @@ impl Work {
         self.parts.push(Part::Text(s.to_owned()));
     }
 
+    /// Takes the work of an input that came later in the same turn.
+    fn goes_on(&mut self, later: Self) {
+        self.parts.extend(later.parts);
+        self.restricted_input |= later.restricted_input;
+    }
+
     pub(super) fn spoken(&self) -> String {
         self.parts
             .iter()
@@ -185,7 +194,69 @@ impl Work {
     }
 }
 
+/// Which of a transcript's inputs, each its words and its work, the turn of the mark `open` began with: the one that asks
+/// the turn's first ask, or the first since that turn was opened (`begins`) where its start was asked nothing. None where
+/// nothing tells it: an earlier turn's words are never taken for this one's.
+fn first_of(
+    open: &OpenMark,
+    inputs: &[(Option<String>, Work)],
+    begins: Option<u64>,
+) -> Option<usize> {
+    let since = begins.and_then(|begins| {
+        let mut rows = inputs.iter().map(|(_, work)| work.row);
+        rows.position(|row| row >= Some(begins))
+    });
+    if since.is_some() && open.asks == Some(BoundAsk::Promptless) {
+        return since;
+    }
+    let mut named = open.asks.iter().chain(&open.went_on);
+    let first = named.find(|ask| **ask != BoundAsk::Promptless)?;
+    // A later start that asked the same words has a row of its own, after the first.
+    let again = named.filter(|ask| *ask == first).count();
+    let asks = |(asked, work): &(Option<String>, Work)| {
+        let asked = asked.as_deref().filter(|_| work.row.is_some());
+        asked.is_some_and(|asked| !first.contradicts_ask(asked))
+    };
+    let rows: Vec<usize> = (0..inputs.len()).filter(|at| asks(&inputs[*at])).collect();
+    let Some(since) = since else {
+        return rows.get(rows.len().saturating_sub(again + 1)).copied();
+    };
+    let after = rows.iter().find(|at| **at >= since).or(rows.last());
+    Some(after.copied().unwrap_or(since))
+}
+
 impl Handed {
+    /// WHAT WAS SAID IN A TURN THAT WENT ON (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn) is all that
+    /// stands in the transcript since the turn's FIRST ask, not since the last input: the inputs after the first went on
+    /// with the turn, and begin no exchange of their own. A turn that no start went on with is read as it always was.
+    pub(super) fn said_since_its_first_ask(&mut self, hook: &Hook, session: Option<&str>) {
+        // The part of a turn that was broken off is told by its mark alone.
+        if self.broken.is_some() {
+            return;
+        }
+        let log = self.transcript.take();
+        let mut inputs = std::mem::take(&mut self.before);
+        let open = hook.folder.as_deref().zip(session);
+        let open = open
+            .and_then(|(folder, session)| OpenMark::read(folder, session))
+            .filter(|open| !open.went_on.is_empty() && open.room == hook.room);
+        let Some(open) = open else { return };
+        inputs.push((self.asked.take(), std::mem::take(&mut self.work)));
+        let begins = log.and_then(|log| open.begins_in(&log));
+        let first = first_of(&open, &inputs, begins);
+        let last = inputs.len() - 1;
+        let mut turn = inputs.drain(first.unwrap_or(last)..);
+        if let Some(input) = turn.next() {
+            (self.asked, self.work) = input;
+        }
+        turn.for_each(|(_, later)| self.work.goes_on(later));
+        // Where a harness wrote the first ask in other words than its start was told, those of the opening stand.
+        if let (Some(_), Some(bound)) = (first, &open.asks) {
+            let asked = self.asked.take();
+            self.asked = asked.filter(|asked| !bound.contradicts_ask(asked));
+        }
+    }
+
     pub(super) fn event(o: Map<String, Value>) -> Self {
         use base64::Engine;
         let log = SessionLog::of(&o);
@@ -225,10 +296,9 @@ impl Handed {
         // The adapter's word that the turn ended and said nothing: no answer is missing then.
         let silent = o.get("no_words") == Some(&Value::Bool(true));
         let died = end.broken.is_some();
-        if died {
-            // What its log holds last may be an earlier turn's: the open turn's mark tells which part is its own.
-            end.transcript = field("transcript_path").and_then(Transcript::now);
-        }
+        // What its log holds last may be an earlier turn's, or the end of a longer one: the open turn's mark tells which
+        // part is its own.
+        end.transcript = field("transcript_path").and_then(Transcript::now);
         if let Some(path) = field("transcript_path").filter(|_| !died) {
             end.transcript(path, said.is_some() || silent);
         } else if let Some(parts) = o.get("exchange_parts") {
@@ -279,7 +349,13 @@ impl Handed {
     }
 
     pub(super) fn lines(&mut self, log: &str) {
-        for line in log.lines().filter(|l| !l.trim().is_empty()) {
+        let mut next = 0;
+        for line in log.split_inclusive('\n') {
+            let row = next;
+            next += line.len() as u64;
+            if line.trim().is_empty() {
+                continue;
+            }
             let Ok(Value::Object(entry)) = serde_json::from_str(line) else {
                 // A turn that was broken off may leave a line half written: the others stand.
                 if self.broken.is_some() {
@@ -296,7 +372,7 @@ impl Handed {
             };
             let content = &message["content"];
             match entry.get("type").and_then(Value::as_str) {
-                Some("user") => self.user(content),
+                Some("user") => self.user(content, row),
                 Some("assistant") => {
                     if let Some(s) = content.as_str() {
                         self.work.text(s);
@@ -311,7 +387,7 @@ impl Handed {
     }
 
     // A user-role result is part of the lead's work, not a change of speaker.
-    fn user(&mut self, content: &Value) {
+    fn user(&mut self, content: &Value, row: u64) {
         let items = blocks(content);
         if tool_result(content) {
             for block in items {
@@ -331,11 +407,16 @@ impl Handed {
             .map(str::to_owned)
             .collect();
         if text.is_some() || !images.is_empty() {
-            self.asked = Some(text.unwrap_or_default());
-            self.work = Work {
+            let work = Work {
                 images,
+                row: Some(row),
                 ..Work::default()
             };
+            let work = std::mem::replace(&mut self.work, work);
+            let asked = self.asked.replace(text.unwrap_or_default());
+            if work.row.is_some() {
+                self.before.push((asked, work));
+            }
         }
     }
 }

@@ -133,7 +133,8 @@ impl Desk {
         let since = utc_text(self.turn(process, &self.open(process)).at / 1_000);
         let (room, asked) = (text(&process.room), fork.line);
         format!(
-            "- another session of yours has its turn open in room {room} since {since}, asked: {asked}"
+            "- another session of yours ({}) has its turn open in room {room} since {since}, asked: {asked}",
+            process.session
         )
     }
 

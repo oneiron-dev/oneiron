@@ -77,6 +77,12 @@
 //! vault's host tells it, where no `ONEIRON_SESSION` is handed on. When the server ends (its input closes, or SIGTERM,
 //! SIGINT or SIGHUP) it ends the turn its own start opened in the seat's room by `hook end`, as a harness's hook end
 //! does; a server killed without an end leaves that turn open.
+//!
+//! A SESSION THAT GOES ON (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn): a harness that resumes a
+//! session in a new process may fire no start hook (Antigravity's CLI fires none), and the door's own start would close
+//! the turn that session has open. So whoever launches it tells this server the session, on its command line alone
+//! ([`GOES_ON_WORD`]): the server takes that turn as its session's before it answers anything, and gives no start. Where
+//! it may not ([`host_node::hook::go_on_at_door`]), it gives its own start, whose second line says why.
 
 mod board;
 mod current;
@@ -129,7 +135,11 @@ pub const START_WORD: &str = "--start-at-door";
 
 const FULL_WORD: &str = "--full";
 
-/// `<program> [--as <folder>] mcp [--full] [--start-at-door] [--place <json>] [--door <path>]
+/// The word of the command line, after `mcp`, that names the session this server goes on with: its harness resumes that
+/// session in a new process and fires no start hook (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn).
+const GOES_ON_WORD: &str = "--goes-on";
+
+/// `<program> [--as <folder>] mcp [--full] [--start-at-door] [--goes-on <session>] [--place <json>] [--door <path>]
 /// [--reply-budget <bytes>] [--reply-view model|whole]`, when the command line is that; `None` for any
 /// other command line, which is the host program's. The key folder is `--as`, else `ONEIRON_AS` (as the hooks read
 /// it); with neither, each call is proved by this machine's key, on the Owner's side of the door, as `call` is. The
@@ -157,6 +167,7 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
         .and_then(|word| View::named(&word));
     let at_initialize = rest.contains(&START_WORD);
     let full = rest.contains(&FULL_WORD);
+    let mut goes_on = None;
     let rest: Vec<&str> = rest
         .iter()
         .copied()
@@ -165,13 +176,15 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     for pair in rest.chunks(2) {
         match pair {
             ["--place", text] => place = Some((*text).to_string()),
+            [GOES_ON_WORD, session] => goes_on = Some((*session).to_string()),
             ["--door", path] => at = Some(PathBuf::from(path)),
             ["--reply-budget", bytes] => budget = Some((*bytes).to_string()),
             ["--reply-view", word] if View::named(word).is_some() => view = View::named(word),
             _ => {
                 eprintln!(
-                    "usage: [--as <key folder>] mcp [{FULL_WORD}] [{START_WORD}] [--place <json>] \
-                     [--door <path>] [--reply-budget <bytes>] [--reply-view model|whole] (the door \
+                    "usage: [--as <key folder>] mcp [{FULL_WORD}] [{START_WORD}] \
+                     [{GOES_ON_WORD} <session>] [--place <json>] [--door <path>] \
+                     [--reply-budget <bytes>] [--reply-view model|whole] (the door \
                      is {} unless --door names it. The budget is {BUDGET_VAR}, else \
                      {DEFAULT_BUDGET}. 0 turns it off. The view is {REPLY_VIEW_VAR}, else model)",
                     door::DOOR_VAR,
@@ -224,6 +237,7 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     let stdin = io::stdin();
     let mut replies = Replies::new(budget).giving_start(at_initialize);
     replies.full = full;
+    replies.goes_on = goes_on;
     replies.view = view.unwrap_or_default();
     let served = server.serve_within(&replies, stdin.lock(), io::stdout().lock());
     end_door_start();
@@ -395,6 +409,8 @@ pub struct Replies {
     state: Arc<RepliesState>,
     at_initialize: bool,
     full: bool,
+    /// The session this server was told to go on with ([`GOES_ON_WORD`]).
+    goes_on: Option<String>,
     /// The view of a reply whose call names none.
     view: View,
 }
@@ -447,8 +463,8 @@ pub(crate) struct CallMeta {
 }
 
 /// The start at the door in a session: not given by this server (`Off`, as a server made in code is), not yet asked,
-/// given in the instructions and owed to the first tool reply (its text, as shown), or done with (given twice, or a hook
-/// gave it). `session` is the one its `hook start` named.
+/// given in the instructions and owed to the first tool reply (its text, as shown), or done with (given twice, a hook
+/// gave it, or the session told goes on). `session` is the one its `hook start` named.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DoorStart {
     Off,
@@ -490,6 +506,7 @@ impl Replies {
             }),
             at_initialize: false,
             full: false,
+            goes_on: None,
             view: View::default(),
         }
     }
@@ -503,6 +520,7 @@ impl Replies {
             state: Arc::clone(&self.state),
             at_initialize: self.at_initialize,
             full: self.full,
+            goes_on: self.goes_on.clone(),
             view: self.view,
         }
     }
@@ -1070,6 +1088,8 @@ impl Server {
                 ));
             }
         };
+        // First, so that what a call of this message writes is of the session this server goes on with.
+        let _ = self.goes_on(replies);
         // THE REVISION ON EACH REQUEST (row mcp-version-on-each-request): one decision a message,
         // before its method is looked up; a legacy message goes on below as before.
         if let Some(answer) = current::answered(self, replies, line, &value) {
@@ -1311,13 +1331,28 @@ impl Server {
         if effective_door_start(replies) != DoorStart::Unasked || !replies.at_initialize {
             return None;
         }
-        if self.hook_gave_start() {
+        if self.hook_gave_start(replies) {
             *replies.lock_start() = DoorStart::Done;
             return None;
         }
-        let shown = self.start_shown(replies, true);
+        let shown = self.start_shown(replies, true)?;
         *replies.lock_start() = DoorStart::Owed(shown.clone());
         Some(shown)
+    }
+
+    /// Whether this server goes on with the session it was told ([`GOES_ON_WORD`]), whose open turn is then its own and
+    /// which has had its start; why not, in one line, when it was told one that it may not go on with. It asks again
+    /// until a start is given: the process that held the turn may be about to end.
+    fn goes_on(&self, replies: &Replies) -> Result<bool, String> {
+        let open = effective_door_start(replies) == DoorStart::Unasked;
+        let Some(session) = replies.goes_on.as_deref().filter(|_| open) else {
+            return Ok(false);
+        };
+        let room = std::env::var(host_node::hook::ROOM_VAR).ok();
+        let ask = |request: &str| self.ask(request);
+        host_node::hook::go_on_at_door(self.local_folder(), session, room.as_deref(), ask)?;
+        *replies.lock_start() = DoorStart::Done;
+        Ok(true)
     }
 
     /// THE OWN LIVE START MARK IS KEPT (row hole-own-live-start-mark-is-not-closed): a session that gives its start in a
@@ -1334,7 +1369,9 @@ impl Server {
     /// wrapper above it, started beside that session, must not join that turn by the room in between: it asks at its
     /// first call, when the wrapped session's live server holds the mark, and then gives the door's own start.
     fn take_hook_start(&self, replies: &Replies) {
-        if effective_door_start(replies) == DoorStart::Unasked && self.hook_gave_start_by(false) {
+        if effective_door_start(replies) == DoorStart::Unasked
+            && self.hook_gave_start_by(replies, false)
+        {
             *replies.lock_start() = DoorStart::Done;
         }
     }
@@ -1345,23 +1382,27 @@ impl Server {
     fn start_for_reply(&self, replies: &Replies) -> Option<(String, bool)> {
         let owed = match effective_door_start(replies) {
             DoorStart::Off | DoorStart::Done => return None,
-            DoorStart::Unasked => {
-                (!self.hook_gave_start()).then(|| (self.start_shown(replies, false), false))
-            }
-            DoorStart::Owed(shown) => (!self.hook_gave_start()).then_some((shown, true)),
+            DoorStart::Unasked if self.hook_gave_start(replies) => None,
+            DoorStart::Unasked => self.start_shown(replies, false).map(|shown| (shown, false)),
+            DoorStart::Owed(shown) => (!self.hook_gave_start(replies)).then_some((shown, true)),
         };
         *replies.lock_start() = DoorStart::Done;
         owed
     }
 
     /// Whether a hook start gave this harness session its start (the key folder's marks; none without a folder).
-    fn hook_gave_start(&self) -> bool {
-        self.hook_gave_start_by(true)
+    fn hook_gave_start(&self, replies: &Replies) -> bool {
+        self.hook_gave_start_by(replies, true)
     }
 
-    /// [`Self::hook_gave_start`], the seat's room joining a mark only when `by_room`.
-    fn hook_gave_start_by(&self, by_room: bool) -> bool {
+    /// [`Self::hook_gave_start`], the seat's room joining a mark only when `by_room`. A server that may not go on with
+    /// the session it was told ([`Self::goes_on`]) joins neither that session's turn nor another's by the room or the
+    /// ssh alone: it asks under a name, and one that no mark has.
+    fn hook_gave_start_by(&self, replies: &Replies, by_room: bool) -> bool {
+        let told = replies.goes_on.as_ref();
+        let told = told.map(|session| format!("{GOES_ON_WORD} {session}"));
         let session = std::env::var(SESSION_VAR).ok();
+        let session = session.filter(|s| !s.trim().is_empty()).or(told);
         // THE JOIN KEY IS THE ROOM (row m3-door-start-joins-the-seats-open-turn): a server told the seat's room joins
         // the hook start whose turn stands open there, whatever the processes' kinship
         let room = std::env::var(host_node::hook::ROOM_VAR)
@@ -1372,9 +1413,24 @@ impl Server {
         })
     }
 
+    /// The start of a session that has had none, and under its first line why this server does not go on with the
+    /// session it was told; none where it does ([`Self::goes_on`]).
+    fn start_shown(&self, replies: &Replies, twice: bool) -> Option<String> {
+        let goes_on = self.goes_on(replies);
+        if goes_on == Ok(true) {
+            return None;
+        }
+        let start = self.own_start(replies, twice);
+        let Err(why) = goes_on else {
+            return Some(start);
+        };
+        let (first, rest) = start.split_once('\n').unwrap_or((&start, ""));
+        Some(format!("{first}\n{why}\n{rest}"))
+    }
+
     /// The start as the door gives it: [`Self::hook_start`] run by this program; its first [`START_SHOWN`]
     /// characters after one line that says how many of how many. A start that could not run says so in that line.
-    fn start_shown(&self, replies: &Replies, twice: bool) -> String {
+    fn own_start(&self, replies: &Replies, twice: bool) -> String {
         let session = &replies.door_session();
         let mut run = match std::env::current_exe() {
             Ok(program) => self.hook_start(program, replies),

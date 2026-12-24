@@ -7,11 +7,12 @@ use super::{
     DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, HARNESS, HOOK_SESSION, Handed, Hook,
     KEPT_BY, MACHINE, NOT_KEPT_WHOLE, OPEN_TURNS, OPENED, POST_AGAIN, Part, READ_TURN, ROOM_LINE,
     ROOM_TURNS, TOOK, UNREAD, asks_digest, close_killed_starts, close_sessionless_in, closing_text,
-    current_seat, doors_taken, exchange, flat, harness_of, kept_by_live, lineage, mark_closed,
-    mark_line, mark_open, mark_opened, newest_room_args, one_line, open_file, open_in_room,
-    opened_of, over_ssh, own_turn, owner_words, pause_before, post_args, refusal_code,
-    same_harness, server_gone, session_file, session_of, sessionless_mark, standing, text_of,
-    this_machine, turn_args, utc_text, view, whole_text, words_of,
+    current_seat, doors_taken, exchange, flat, harness_gone, harness_of, keep_mark, kept_by_live,
+    lineage, mark_closed, mark_line, mark_open, mark_opened, newest_room_args, one_line, open_file,
+    open_in_room, opened_of, over_ssh, own_turn, owner_words, pause_before, post_args,
+    refusal_code, result_of, same_harness, same_machine, server_gone, session_file, session_named,
+    session_of, sessionless_mark, standing, text_of, this_machine, turn_args, utc_text, view,
+    whole_text, words_of,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -32,6 +33,8 @@ const ASKS_LINE: &str = "asks ";
 const PLACE_LINE: &str = "place ";
 /// Mark file line that names the transcript of an open turn's start and how long it was then: the turn begins there.
 const LOG_LINE: &str = "log ";
+/// Mark file line of a start that went on with the open turn in a new process: the digest of what it was asked.
+const WENT_ON: &str = "went on ";
 
 /// The field of an interruption record beside its own: the part of a transcript that holds what was
 /// said until the cut.
@@ -45,6 +48,7 @@ pub(super) fn is_mark_meta(line: &str) -> bool {
         || line.starts_with(TOOK)
         || line.starts_with(PLACE_LINE)
         || line.starts_with(LOG_LINE)
+        || line.starts_with(WENT_ON)
 }
 
 /// Normalized whole-ask FNV-1a 64-bit digest (16 hex chars); carries no prompt text.
@@ -123,6 +127,8 @@ pub(super) struct OpenMark {
     pub(super) asks: Option<BoundAsk>,
     pub(super) took: Vec<String>,
     pub(super) log: Option<Transcript>,
+    /// What each start was asked that went on with the turn in a new process, the first of them first.
+    pub(super) went_on: Vec<BoundAsk>,
 }
 
 impl OpenMark {
@@ -135,6 +141,7 @@ impl OpenMark {
         let mut asks = None;
         let mut took = Vec::new();
         let mut log = None;
+        let mut went_on = Vec::new();
         for line in lines {
             if let Some(v) = line.strip_prefix(PLACE_LINE).filter(|v| !v.is_empty()) {
                 place = Some(v.to_string());
@@ -148,6 +155,8 @@ impl OpenMark {
                 took.push(v.to_string());
             } else if let Some(v) = line.strip_prefix(LOG_LINE) {
                 log = Transcript::marked(v);
+            } else if let Some(v) = line.strip_prefix(WENT_ON) {
+                went_on.extend(BoundAsk::parse(v));
             }
         }
         Some(Self {
@@ -158,6 +167,7 @@ impl OpenMark {
             asks,
             took,
             log,
+            went_on,
         })
     }
 
@@ -185,6 +195,13 @@ impl OpenMark {
         (AskDigest::of(new_asked) != *old).then_some(old)
     }
 
+    /// Where this turn begins in `log`, when its start named that transcript: where it ended then.
+    pub(super) fn begins_in(&self, log: &Transcript) -> Option<u64> {
+        let (was, is) = (self.log.as_ref()?.line(), log.line());
+        let ((bytes, path), (_, named)) = (was.split_once(' ')?, is.split_once(' ')?);
+        bytes.parse().ok().filter(|_| path == named)
+    }
+
     /// Whether `handed` in `room` matches this open mark and may consume it.
     pub(super) fn matches_end(&self, handed: &Handed, room: Option<&str>) -> bool {
         if is_killed_closing(handed) {
@@ -198,9 +215,11 @@ impl OpenMark {
         let Some(bound) = &self.asks else {
             return true;
         };
+        // What any of its processes was asked is asked in the turn, and one that names nothing may have been asked anything.
+        let mut asks = std::iter::once(bound).chain(&self.went_on);
         match handed.asked.as_deref().map(flat).filter(|a| !a.is_empty()) {
             None => true,
-            Some(asked) => !bound.contradicts_ask(&asked),
+            Some(asked) => asks.any(|bound| !bound.contradicts_ask(&asked)),
         }
     }
 }
@@ -332,10 +351,10 @@ impl<'a> EndMatcher<'a> {
             Some(BoundAsk::Named(digest)) => Some(digest.clone()),
             _ => None,
         });
-        let bound_turn = mark
-            .as_ref()
-            .filter(|m| m.matches_end(handed, Some(room)))
-            .and_then(|m| m.turn.clone());
+        let own = mark.as_ref().filter(|m| m.matches_end(handed, Some(room)));
+        let bound_turn = own.and_then(|m| m.turn.clone());
+        // The opening of a turn that went on holds its first ask alone, so a later one is not held against it.
+        let asked = asked.filter(|_| own.is_none_or(|m| m.went_on.is_empty()));
         let interrupted_turns = folder
             .map(|f| pending_interrupted_turns(f, room))
             .unwrap_or_default();
@@ -448,7 +467,8 @@ impl<'a> EndMatcher<'a> {
 
 /// Orchestrates `hook start`: validates early-exit guards, closes killed starts, retries pending
 /// interrupted openings, closes the turn its session left open (`transcript`, the one the start's
-/// event names, holds what was said in it), and opens the start's own.
+/// event names, holds what was said in it), and opens the start's own. One whose session `goes_on`
+/// with its open turn closes none and opens none.
 pub(super) fn run_start(
     hook: &Hook,
     words: &str,
@@ -456,9 +476,14 @@ pub(super) fn run_start(
     session: Option<&str>,
     epoch: Option<standing::Epoch>,
     transcript: Option<&Transcript>,
+    goes_on: bool,
 ) -> ExitCode {
+    let went_on = goes_on && go_on(hook, words, session);
     if exchange::sensitive(words) || (!words_of(words).is_empty() && hook.place.is_none()) {
         return hook.start(words, count, session, None, epoch, &[]);
+    }
+    if went_on {
+        return open_turn(hook, words, count, session, epoch, &[], true);
     }
     if let Some(folder) = &hook.folder
         && let Some(line) = close_killed_starts(hook, folder, session)
@@ -476,7 +501,7 @@ pub(super) fn run_start(
     }
     let marked = || OpenMark::read(hook.folder.as_deref()?, session?);
     let before = marked();
-    let opened = open_turn(hook, words, count, session, epoch, &reconciled);
+    let opened = open_turn(hook, words, count, session, epoch, &reconciled, false);
     if let (Some(folder), Some(session), Some(log)) = (&hook.folder, session, transcript)
         && marked() != before
     {
@@ -485,7 +510,139 @@ pub(super) fn run_start(
     opened
 }
 
-/// The opening of a start: handles promptless door adoption, and runs `Hook::start`.
+/// A SESSION GOES ON IN A NEW PROCESS (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn): the turn that
+/// `session` holds open is bound to the process of this start ([`bind_anew`]). Whether there was such a turn: one the
+/// vault says has ended is none.
+fn go_on(hook: &Hook, words: &str, session: Option<&str>) -> bool {
+    let Some((folder, session)) = hook.folder.as_deref().zip(session) else {
+        return false;
+    };
+    let text = std::fs::read_to_string(open_file(folder, session)).unwrap_or_default();
+    let open = OpenMark::parse(&text).filter(|open| {
+        let place = open.place.as_deref().or(hook.place.as_deref());
+        stands_open(open, |args| hook.call_at(place, READ_TURN, args))
+    });
+    if open.is_none() {
+        return false;
+    }
+    // Private words leave no digest either.
+    let asked = if exchange::sensitive(words) {
+        ""
+    } else {
+        words
+    };
+    bind_anew(folder, session, &text, asked);
+    true
+}
+
+/// THE DOOR GOES ON WITH THE SESSION IT IS TOLD (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn): what
+/// [`go_on`] does for a start, where a harness that resumes fires no start hook. Its launcher tells the MCP server the
+/// session by a word of the command line, and the server asks here, with the `room` it is told and its calls at the door
+/// (`ask`). The session's open turn is taken when it is the same person's and in that room, and when the harness that
+/// held it ran on this machine and is gone, or is the one this server runs under. Else the ONE line that says why not.
+/// A server that is told no session takes none: the turn of a harness that died is another's to close.
+pub fn go_on_at_door(
+    folder: Option<&Path>,
+    session: &str,
+    room: Option<&str>,
+    ask: impl Fn(&str) -> std::io::Result<Value>,
+) -> Result<(), String> {
+    let session = session_named(Some(session.to_string())).unwrap_or_default();
+    let not = |why: &str| {
+        let door = "the door does not go on with session";
+        Err(format!("{door} {session} (--goes-on): {why}"))
+    };
+    let Some(folder) = folder else {
+        return not("this server has no key folder, where an open turn is marked");
+    };
+    let file = open_file(folder, &session);
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let Some(open) = OpenMark::parse(&text).filter(|open| open.turn.is_some()) else {
+        return not("this seat has no open turn of it");
+    };
+    if !room.is_some_and(|room| open_in_room(&text, room)) {
+        return not("its open turn is in another room than this server is told");
+    }
+    let mine = lineage();
+    if !ran_here(&text, &mine) {
+        return not("the harness that holds its turn ran on another machine");
+    }
+    // A server beside this one that lives holds the turn, though one harness started both.
+    let held = mark_field(&text, HARNESS);
+    let own = !kept_by_live(&text) && mine.iter().any(|process| process == held);
+    let beaten = beat_age(std::fs::metadata(&file), SystemTime::now());
+    if !own && harness_gone(&text, beaten).is_none() {
+        return not(&format!(
+            "nothing here tells that the harness that holds its turn ({held}) is gone"
+        ));
+    }
+    let read = |args: &str| {
+        let place = open.place.as_ref().map(|at| format!(",\"place\":{at}"));
+        let place = place.unwrap_or_default();
+        let request = format!("{{\"verb\":\"{READ_TURN}\"{place},\"args\":{args}}}");
+        let answer = ask(&request).map_err(|e| format!("{READ_TURN}: {e}"))?;
+        result_of(READ_TURN, &answer)
+    };
+    if !stands_open(&open, read) {
+        return not("its turn has ended, or is not this person's");
+    }
+    bind_anew(folder, &session, &text, "");
+    keep_mark(folder, &session, &mine);
+    Ok(())
+}
+
+/// What the line of the mark `text` that begins with `starts` names; `-` when there is none.
+fn mark_field<'a>(text: &'a str, starts: &str) -> &'a str {
+    let mut lines = text.lines().map(str::trim);
+    let named = lines.find_map(|line| line.strip_prefix(starts));
+    named.unwrap_or("-")
+}
+
+/// Whether the harness that the mark `text` names ran where that of this process (`mine`, its lineage) runs: on this
+/// machine, and in the SSH form at the same client.
+fn ran_here(text: &str, mine: &[String]) -> bool {
+    let (here, harness) = (this_machine(), harness_of(mine));
+    let [(theirs, their_boot), (ours, our_boot)] = [mark_field(text, MACHINE), &here]
+        .map(|machine| machine.split_once(' ').unwrap_or((machine, "-")));
+    let [their_client, our_client] = [mark_field(text, HARNESS), &harness]
+        .map(|harness| harness.strip_prefix("far ")?.split(' ').next());
+    same_machine(theirs, their_boot, ours, our_boot) && their_client == our_client
+}
+
+/// The mark `text` of `session` is bound to this process, as [`adopt_door_mark`] binds a door's: it names this process
+/// and those above it, so the new harness's door finds the turn there and nobody takes the session for gone; it keeps
+/// what it held (the room, the FIRST ask, where the transcript began), and what this process was `asked` beside it.
+fn bind_anew(folder: &Path, session: &str, text: &str, asked: &str) {
+    let asked = format!("{WENT_ON}{}", BoundAsk::of(asked).digest_str());
+    let kept = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| is_mark_meta(line));
+    let bound: Vec<String> = kept.map(str::to_owned).chain([asked]).collect();
+    write_open_mark(folder, session, &bound);
+}
+
+/// Whether the turn of the mark `open` stands open in the vault, as `read` gives it. A vault that does not answer says
+/// nothing against the mark.
+fn stands_open(open: &OpenMark, read: impl FnOnce(&str) -> Result<Value, String>) -> bool {
+    let (Some(room), Some(turn)) = (&open.room, &open.turn) else {
+        return false;
+    };
+    match read(&turn_args(room, &json!(turn))) {
+        Ok(read) => is_open_of_reader(&read),
+        Err(e) => !is_already_settled_read_error(&e),
+    }
+}
+
+/// Whether the turn that was `read` is open, and the reader's own.
+fn is_open_of_reader(read: &Value) -> bool {
+    let turn = &read["output"]["turn"];
+    let open = turn["end"] == "Incomplete" && !closing::closed(turn);
+    open && turn["row"]["author"] == read["receipt"]["actor"]["id"]
+}
+
+/// The opening of a start: handles promptless door adoption, and runs `Hook::start`. A start that `went_on` with its
+/// session's open turn opens none.
 fn open_turn(
     hook: &Hook,
     words: &str,
@@ -493,6 +650,7 @@ fn open_turn(
     session: Option<&str>,
     epoch: Option<standing::Epoch>,
     reconciled: &[ReconciledNotice],
+    went_on: bool,
 ) -> ExitCode {
     let door_gave = hook
         .folder
@@ -502,14 +660,20 @@ fn open_turn(
         .map(str::to_string)
         .unwrap_or_else(|| sessionless_mark(words));
     if let (Some(folder), Some(door)) = (&hook.folder, door_gave) {
-        adopt_door_mark(
-            folder,
-            &mark,
-            &door,
-            hook.place.as_deref(),
-            hook.room.as_deref(),
-            words,
-        );
+        if went_on {
+            // It has its turn, and takes of the door's start what is written under it.
+            mark_line(folder, &mark, &format!("{TOOK}{door}"));
+            mark_closed(folder, &door);
+        } else {
+            adopt_door_mark(
+                folder,
+                &mark,
+                &door,
+                hook.place.as_deref(),
+                hook.room.as_deref(),
+                words,
+            );
+        }
         let lines: Vec<_> = reconciled.iter().map(ReconciledNotice::line).collect();
         hook.read_names(lines.iter().map(String::as_str));
         let mut names = view::Opening::default();
@@ -522,7 +686,8 @@ fn open_turn(
         );
         return ExitCode::SUCCESS;
     }
-    hook.start(words, count, session, Some(&mark), epoch, reconciled)
+    let mark = (!went_on).then_some(&*mark);
+    hook.start(words, count, session, mark, epoch, reconciled)
 }
 
 /// Orchestrates `hook end`: gates door-taken turns and mark removal on matching the active mark.
@@ -598,17 +763,32 @@ pub(super) fn finish_opening(
 /// THE TURN ANOTHER SESSION HOLDS OPEN (row a-resident-answers-in-its-room-while-its-fork-works-a-task): a turn that
 /// another session of this key opened in another room and has not ended, as its mark names it.
 pub(super) struct OpenElsewhere {
-    /// The start's own name for the read of it.
+    /// The start's own name for the read of it: the verb, then the session that opened it, whose end alone closes it.
     pub(super) label: String,
     pub(super) place: Option<String>,
     pub(super) room: String,
     pub(super) turn: String,
 }
 
+/// The turn that the mark `text` holds open in another room than `room`, that of a start. The mark of a start that
+/// named no session says of nobody that it is another's, so it is passed over.
+pub(super) fn held_elsewhere(text: &str, room: Option<&str>) -> Option<OpenElsewhere> {
+    if room.is_some_and(|room| open_in_room(text, room)) {
+        return None;
+    }
+    let mark = OpenMark::parse(text).filter(|mark| !mark.session.starts_with(HOOK_SESSION))?;
+    let turn = mark.turn?;
+    Some(OpenElsewhere {
+        label: format!("{READ_TURN} {}", mark.session),
+        place: mark.place,
+        room: mark.room?,
+        turn,
+    })
+}
+
 /// The turns that other sessions of the key of `folder` hold open in other rooms than `room`, that of the start of
-/// `session`, the oldest first. The turn that its own mark names is its own, though a door's start opened it
-/// ([`adopt_door_mark`]). The mark of a start that named no session says of nobody that it is another's, so it is
-/// passed over.
+/// `session`, the oldest first ([`held_elsewhere`]). The turn that its own mark names is its own, though a door's start
+/// opened it ([`adopt_door_mark`]).
 pub(super) fn open_elsewhere(
     folder: &Path,
     session: Option<&str>,
@@ -616,32 +796,20 @@ pub(super) fn open_elsewhere(
 ) -> Vec<OpenElsewhere> {
     let own = session.and_then(|session| OpenMark::read(folder, session)?.turn);
     let files = std::fs::read_dir(folder.join(OPEN_TURNS));
-    let mut marks: Vec<(u128, OpenMark)> = files
+    let mut open: Vec<(u128, OpenElsewhere)> = files
         .into_iter()
         .flatten()
         .flatten()
         .filter(|file| file.path().extension().is_none())
         .filter_map(|file| {
             let text = std::fs::read_to_string(file.path()).ok()?;
-            if room.is_some_and(|room| open_in_room(&text, room)) {
-                return None;
-            }
             let at = text.lines().nth(1)?.trim().parse().ok()?;
-            Some((at, OpenMark::parse(&text)?))
+            Some((at, held_elsewhere(&text, room)?))
         })
-        .filter(|(_, mark)| mark.turn != own && !mark.session.starts_with(HOOK_SESSION))
+        .filter(|(_, open)| Some(&open.turn) != own.as_ref())
         .collect();
-    marks.sort_by_key(|(at, _)| *at);
-    let open = marks.into_iter().filter_map(|(_, mark)| {
-        let turn = mark.turn?;
-        Some(OpenElsewhere {
-            label: format!("{READ_TURN} {turn}"),
-            place: mark.place,
-            room: mark.room?,
-            turn,
-        })
-    });
-    open.collect()
+    open.sort_by_key(|(at, _)| *at);
+    open.into_iter().map(|(_, open)| open).collect()
 }
 
 impl OpenElsewhere {
@@ -649,24 +817,48 @@ impl OpenElsewhere {
         turn_args(&self.room, &json!(self.turn))
     }
 
-    /// Its ONE line, of the turn as the vault gives it now (`read`): its room, since when and what it was asked. None
-    /// for a turn that has ended, one that was closed with no answer (it has a line of its own) and one of another
-    /// person.
+    /// Its ONE line, of the turn as the vault gives it now (`read`): its session, by whose end it can be closed, its
+    /// room, since when and what it was asked. None for a turn that has ended, one that was closed with no answer (it has
+    /// a line of its own) and one of another person.
     pub(super) fn line(&self, read: &Value) -> Option<String> {
         let turn = &read["output"]["turn"];
-        let open = turn["end"] == "Incomplete" && !closing::closed(turn);
-        let own = turn["row"]["author"] == read["receipt"]["actor"]["id"];
-        let at = turn["row"]["at"].as_u64().filter(|_| open && own)?;
+        let at = turn["row"]["at"]
+            .as_u64()
+            .filter(|_| is_open_of_reader(read))?;
         let (_, asked) = opened_of(&whole_text(turn));
         let asked = match asked.filter(|asked| !asked.is_empty()) {
             Some(asked) => format!("asked: {}", one_line(&asked, 400)),
             None => "nothing asked yet".to_string(),
         };
+        let session = self.label.split_once(' ').map_or("", |(_, named)| named);
         Some(view::line(format!(
-            "- another session of yours has its turn open in room {} since {}, {asked}",
+            "- another session of yours ({session}) has its turn open in room {} since {}, {asked}",
             view::room(&*self.room),
             utc_text(at / 1_000)
         )))
+    }
+}
+
+impl Hook {
+    /// A DEAD SESSION'S TURN IS CLOSED WHERE IT STANDS (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn):
+    /// whoever ends a session whose harness died knows that session, as a start names it ([`OpenElsewhere`]), and may
+    /// be told another room than the one where it has its turn open. The end is kept in that one.
+    pub(super) fn goes_where_it_died(&mut self, handed: &Handed, session: Option<&str>) {
+        let folder = self.folder.as_deref();
+        let open = folder
+            .zip(session)
+            .filter(|_| matches!(handed.broken, Some(Broken::Died(_))))
+            .and_then(|(folder, session)| OpenMark::read(folder, session))
+            .filter(|open| open.matches_end(handed, None));
+        if let Some(OpenMark {
+            room: Some(room),
+            place,
+            ..
+        }) = open
+        {
+            self.room = Some(room);
+            self.place = place.or_else(|| self.place.take());
+        }
     }
 }
 
@@ -899,7 +1091,7 @@ impl<'a> DoorReach<'a> {
             .is_none_or(|b| matches!(b, BoundAsk::Promptless));
         let adoptable = promptless
             && self.reaches(&text, &server)
-            && server_gone(&text, beat_age(file, self.now)).is_none();
+            && server_gone(&text, beat_age(file.metadata(), self.now)).is_none();
         adoptable.then(|| (at, theirs.to_string()))
     }
 
@@ -919,9 +1111,9 @@ impl<'a> DoorReach<'a> {
     }
 }
 
-/// How many seconds ago the mark `file` was last beaten (its time of change); none when not read.
-fn beat_age(file: &std::fs::DirEntry, now: SystemTime) -> Option<u64> {
-    let beaten = file.metadata().and_then(|m| m.modified()).ok()?;
+/// How many seconds ago the mark that `file` is about was last beaten (its time of change); none when not read.
+fn beat_age(file: std::io::Result<std::fs::Metadata>, now: SystemTime) -> Option<u64> {
+    let beaten = file.and_then(|m| m.modified()).ok()?;
     now.duration_since(beaten).ok().map(|d| d.as_secs())
 }
 
@@ -1520,8 +1712,8 @@ mod tests {
                 "messages": [{"text": opening}, {"text": more}]});
             json!({"output": {"turn": turn}, "receipt": {"actor": {"id": "p1"}}})
         };
-        let begun =
-            "- another session of yours has its turn open in room r2 since 2025-12-24T06:00:00Z";
+        let begun = "- another session of yours (fork) has its turn open in room r2 \
+                     since 2025-12-24T06:00:00Z";
         for (asked, said) in [
             ("mend\nthe  lock", "asked: mend the lock"),
             ("", "nothing asked yet"),
