@@ -25,6 +25,11 @@ macro_rules! methods {
             "this act is not a firing of a job declared to run its armer's program",
         ))
     }
+    /// The moment the current scheduled firing started (`DueRow::started_at`), constant across any
+    /// `run_again` of the same firing after a held inner act; `None` outside a firing.
+    fn firing_started_at(&self) -> Option<Moment> {
+        None
+    }
     /// Needs BOOK-N3 and MR-12 of the fan-out: the outcome of the inner act of `verb` with `input` that THIS act
     /// started before (in an earlier run, before a hold), as [`CoreCalls::call_verb`] would answer it when the act runs
     /// again: done with its answer, held, done with its answer not at hand, or refused. `None`: this act started no

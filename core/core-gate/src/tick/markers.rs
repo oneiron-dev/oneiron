@@ -450,8 +450,10 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             continue;
         };
         let waiting = crate::call::read_waiting(&gate.store.snapshot(), &inner).map(|(row, _)| row);
-        // An answer its verb keeps nowhere stood on the row for this one hand-over (`WaitingAct::handed`).
-        let handed_over = waiting.as_ref().is_some_and(|row| row.handed.is_some());
+        // An answer its verb keeps nowhere stood on the row for this one hand-over (`WaitingAct::handed`
+        // or the companion row for a `runs_armers_program` firing).
+        let handed_over = waiting.as_ref().is_some_and(|row| row.handed.is_some())
+            || crate::call::waiting::read_waiting_program(&gate.store.snapshot(), &inner).is_some();
         let firing = waiting.and_then(|row| {
             row.origin
                 .job_work()
@@ -543,12 +545,16 @@ fn drop_waiting(
 ) -> Result<crate::types::CommitDone, Refusal> {
     crate::effect::duplex::abort_for_wait(gate, *inner);
     let mut batch = Batch::new();
-    if let Some((row, version)) = crate::call::read_waiting(&gate.store.snapshot(), inner) {
+    let snapshot = gate.store.snapshot();
+    if let Some((row, version)) = crate::call::read_waiting(&snapshot, inner) {
         let key = RowKey::by_id(crate::kinds::TABLE_WAITING, inner.0);
         batch = batch
             .expect(key.clone(), Expected::Version(version))
             .delete(key)
             .delete(RowKey::by_id(crate::kinds::TABLE_CALL, row.call.0));
+        if crate::call::waiting::read_waiting_program(&snapshot, inner).is_some() {
+            batch = batch.delete(crate::call::waiting::waiting_program_key(inner));
+        }
     }
     let c = CoreCommit::new(gate, crate::kinds::WORK_INNER_DECIDED, &marker.key)
         .batch(batch)

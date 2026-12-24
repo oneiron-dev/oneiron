@@ -1070,6 +1070,13 @@ pub struct Declaration {
     // The marks and the citations are lists here, not fields of `VerbDecl` or `KindDecl`: a compiled pack's kinds come from the declaration the Owner accepted last, so letters said on a kind would be missing on every old vault until the Owner accepts the upgrade.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub verb_marks: Vec<(Name, crate::VerbMark)>,
+    /// Plain facts about kinds of this pack's own, each as (kind, mark) ([`crate::KindMark`]): the core reads the mark
+    /// where it would otherwise have to know the pack by its name. A kind may have more than one. A declaration that
+    /// names none keeps the bytes and the pin it had before this item existed.
+    /// It can NOT: name a kind of the core's or of another pack, or let in a row that fails a check the core has
+    /// around the place where it reads the mark.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kind_marks: Vec<(Name, crate::KindMark)>,
     /// How rows of this pack's own kinds are cited to a model, each as (kind, citation) ([`crate::Citation`]): the
     /// letters of the short number a row takes, or that it takes none. A kind not named here is cited by the ordinary
     /// letters of its table. A declaration that names none keeps the bytes and the pin it had before this item existed.
@@ -1214,6 +1221,7 @@ impl Declaration {
             never_sent_again: Vec::new(),
             parent_fields: Vec::new(),
             verb_marks: Vec::new(),
+            kind_marks: Vec::new(),
             cited: Vec::new(),
             carries: Vec::new(),
             room_bindings: Vec::new(),
@@ -1324,6 +1332,7 @@ impl Declaration {
         d.never_sent_again.sort();
         d.parent_fields.sort();
         d.verb_marks.sort();
+        d.kind_marks.sort();
         d.cited.sort();
         d.forms.sort();
         d.definitions.sort_by(|a, b| a.kind.cmp(&b.kind));

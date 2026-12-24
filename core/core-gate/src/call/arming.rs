@@ -13,8 +13,18 @@ use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, RowKey, View, Want};
 use std::collections::BTreeMap;
 
-/// The skill entity kind that a `runs_armers_program` job may pin beside a Memory record.
-const KIND_SKILL: Name = Name::new("skills.skill");
+/// True when `kind` is declared as a callable skill entity (`KindMark::ArmersProgramSkill`) by a
+/// pack currently in force on this vault.
+pub(super) fn is_armers_program_skill(gate: &Gate, kind: &Name) -> bool {
+    gate.tables
+        .has_kind_mark(kind, core_pack_api::KindMark::ArmersProgramSkill)
+        && gate.tables.kinds.owner_of(kind).is_some_and(|pack| {
+            matches!(
+                gate.verbs.here_of(pack),
+                Some(core_pack::Here::Active | core_pack::Here::PassedOn)
+            )
+        })
+}
 
 /// Schedule's batch for the arm moves of one answer, or the refusal of the whole act. `view` is the narrowed
 /// view of the act, so a row the act could not read is no row to arm for.
@@ -177,7 +187,8 @@ pub(super) fn batch_of(
                         ));
                     }
                     let valid_kind = program.table == TABLE_RECORD
-                        || (program.table == TABLE_ENTITY && prog_row.kind == KIND_SKILL);
+                        || (program.table == TABLE_ENTITY
+                            && is_armers_program_skill(gate, &prog_row.kind));
                     if !valid_kind {
                         return refuse(format!(
                             "the job {job} may pin only a Memory record or a skill entity as its program"

@@ -205,7 +205,7 @@ fn random_if_written<'de, D: serde::Deserializer<'de>>(
 
 /// Companion row key in `gate.waiting` for a `runs_armers_program` firing's carried unkept
 /// `codemode.execute` answer, written only when present so `WaitingAct`'s stored bytes stay as they are.
-pub(super) fn waiting_program_key(inner: &HeldId) -> RowKey {
+pub(crate) fn waiting_program_key(inner: &HeldId) -> RowKey {
     RowKey::new(
         TABLE_WAITING,
         [inner.0.to_stored().as_slice(), b"/program"].concat(),
@@ -213,7 +213,7 @@ pub(super) fn waiting_program_key(inner: &HeldId) -> RowKey {
 }
 
 /// Reads the carried program answer companion row for `inner`, if any.
-pub(super) fn read_waiting_program(view: &dyn View, inner: &HeldId) -> Option<(CallId, Handed)> {
+pub(crate) fn read_waiting_program(view: &dyn View, inner: &HeldId) -> Option<(CallId, Handed)> {
     view.get(&waiting_program_key(inner))?
         .read::<(CallId, Handed)>()
 }

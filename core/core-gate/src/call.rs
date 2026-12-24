@@ -3361,6 +3361,7 @@ fn armers_program_of(read: &ReadState, f: &Flight) -> Option<nested::ArmersProgr
         job: job.clone(),
         armer,
         program,
+        started_at: due_row.started_at(),
     })
 }
 
@@ -6866,6 +6867,8 @@ pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Time
             .handed
             .as_ref()
             .is_some_and(|handed| !handed.stands(&read.snapshot))
+        || waiting::read_waiting_program(&read.snapshot, &inner)
+            .is_some_and(|(_, handed)| !handed.stands(&read.snapshot))
     {
         return (drop_waiting(gate, inner, row, version, clear, Some(nested::bound_row_changed()), times), asked);
     }

@@ -951,7 +951,7 @@ fn a_declaration_that_names_no_sealed_format_keeps_its_bytes_and_one_that_names_
 #[test]
 fn a_declaration_that_says_no_plain_fact_keeps_its_bytes_and_one_that_says_some_reads_back_in_one_order() {
     let plain = golden_declaration().encode();
-    for item in [&b"verb_marks"[..], b"cited"] {
+    for item in [&b"verb_marks"[..], b"kind_marks", b"cited"] {
         let says = plain.windows(item.len()).any(|w| w == item);
         assert!(!says, "an item is in the bytes of a declaration that does not say it");
     }
@@ -960,19 +960,25 @@ fn a_declaration_that_says_no_plain_fact_keeps_its_bytes_and_one_that_says_some_
         (n("mail.list"), VerbMark::ListsRows),
         (n("mail.list"), VerbMark::ReadBeside),
     ];
+    let kind_marks = [(n("mail.handle"), KindMark::ArmersProgramSkill)];
     let cited = [
         (n("mail.handle"), Citation::NotAThing),
         (n("mail.message"), Citation::As("ml".into())),
     ];
     let mut says = golden_declaration();
-    (says.verb_marks, says.cited) = (marks.to_vec(), cited.to_vec());
+    (says.verb_marks, says.kind_marks, says.cited) =
+        (marks.to_vec(), kind_marks.to_vec(), cited.to_vec());
     let mut reordered = says.clone();
     reordered.verb_marks.reverse();
+    reordered.kind_marks.reverse();
     reordered.cited.reverse();
     assert_eq!(reordered.encode(), says.encode());
     let back = Declaration::decode_pinned(&reordered.encode(), &says.content_hash());
     let back = back.expect("it reads back under its own pin");
-    assert_eq!((&back.verb_marks[..], &back.cited[..]), (&marks[..], &cited[..]));
+    assert_eq!(
+        (&back.verb_marks[..], &back.kind_marks[..], &back.cited[..]),
+        (&marks[..], &kind_marks[..], &cited[..])
+    );
 }
 
 #[test]

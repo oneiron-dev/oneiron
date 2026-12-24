@@ -243,6 +243,53 @@ fn validate_refuses_a_mark_or_a_citation_that_is_not_of_the_packs_own_or_is_said
     refused_with(saying(&[], &two_ways), words::DECLARED_TWICE);
 }
 
+#[test]
+fn armers_program_marks_require_own_declarations_and_a_single_runner_verb() {
+    use core_pack_api::{KindMark, VerbMark};
+    use core_rows::memory::TABLE_ENTITY;
+    use core_rows::store::{KindDecl, Shape};
+
+    let mut skills = Declaration::new(n("skills"), Version::new(1, 0, 0));
+    skills.kinds.push(KindDecl::new(
+        n("skills.skill"),
+        TABLE_ENTITY,
+        Shape::Entity { document: None },
+    ));
+    skills.kind_marks.push((n("skills.skill"), KindMark::ArmersProgramSkill));
+    validate(&skills).expect("entity kind marked ArmersProgramSkill");
+
+    let mut wrong_table = notes();
+    wrong_table.kind_marks.push((n("notes.note"), KindMark::ArmersProgramSkill));
+    refused_with(validate(&wrong_table), words::UNKNOWN_REFERENCE);
+
+    let mut foreign = skills.clone();
+    foreign.kind_marks.push((n("other.skill"), KindMark::ArmersProgramSkill));
+    refused_with(validate(&foreign), words::NOT_UNDER_OWN_NAME);
+
+    let mut dup_kind = skills.clone();
+    dup_kind.kind_marks.push((n("skills.skill"), KindMark::ArmersProgramSkill));
+    refused_with(validate(&dup_kind), words::DECLARED_TWICE);
+
+    let runner_pack = |pack: &'static str, verb: &'static str| {
+        let mut d = Declaration::new(n(pack), Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.verbs.push(VerbDecl::read(n(verb), n("f.in"), n("f.out")));
+        d.runs_caller_program.push(n(verb));
+        d.verb_marks.push((n(verb), VerbMark::RunsArmersProgram));
+        d
+    };
+
+    let mut missing_caller_prog = runner_pack("runner", "runner.exec");
+    missing_caller_prog.runs_caller_program.clear();
+    refused_with(validate(&missing_caller_prog), words::UNKNOWN_REFERENCE);
+
+    let a = runner_pack("runner_a", "runner_a.exec");
+    let b = runner_pack("runner_b", "runner_b.exec");
+    let tables = put_together(&core(), &[skills, a.clone()]).expect("single runner + skill");
+    assert!(tables.has_kind_mark(&n("skills.skill"), KindMark::ArmersProgramSkill));
+    refused_with(put_together(&core(), &[a, b]), words::DECLARED_TWICE);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Putting a build together
 // ---------------------------------------------------------------------------------------------

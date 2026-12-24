@@ -11,7 +11,7 @@ use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, 
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, ReaderRule, Shape};
 use core_pack_api::{ActorClass, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words};
-use core_pack_api::Citation;
+use core_pack_api::{Citation, KindMark};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 7, 0);
@@ -59,6 +59,7 @@ pub fn declaration() -> Declaration {
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // Book-keeping: a run was shown a version of a skill. The skill itself is cited.
+    d.kind_marks = vec![(kinds::SKILL, KindMark::ArmersProgramSkill)];
     d.cited = vec![(kinds::LOAD, Citation::NotAThing)];
     d
 }

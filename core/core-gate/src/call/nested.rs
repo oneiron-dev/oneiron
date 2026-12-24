@@ -198,6 +198,7 @@ pub(crate) struct ArmersProgram {
     pub(crate) job: Name,
     pub(crate) armer: Id,
     pub(crate) program: RowKey,
+    pub(crate) started_at: Option<core_rows::scope::Moment>,
 }
 
 enum InnerCaller {
@@ -1730,6 +1731,8 @@ impl CoreCalls for GateCalls<'_> {
     calls_verbs::slot_call_as_caller!();
 
     calls_verbs::slot_run_armers_program!();
+
+    calls_verbs::slot_firing_started_at!();
 
     calls_view::slot_read_as_viewer!();
 

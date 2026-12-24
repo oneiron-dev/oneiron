@@ -203,14 +203,51 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         }
         seen.once("agent", &agent.name)?;
     }
-    // A pack marks its own verbs and cites its own kinds: a mark or letters said for another's would speak for that owner.
+    // A pack marks its own verbs and kinds and cites its own kinds: a mark or letters said for another's would speak for that owner.
     let mut marks = BTreeSet::new();
+    let mut runs_armers_program_seen = false;
     for (verb, mark) in &decl.verb_marks {
         if !under_own(&prefixes, verb) {
             return not_own("mark of the verb", verb);
         }
         if !marks.insert((verb, mark)) {
             return Err(seen.twice(&format!("mark {mark:?} of the verb {verb}")));
+        }
+        if *mark == core_pack_api::VerbMark::RunsArmersProgram {
+            if runs_armers_program_seen {
+                return Err(seen.twice("armers program runner verb"));
+            }
+            runs_armers_program_seen = true;
+            if !decl.runs_caller_program.contains(verb) {
+                return Err(Refusal::new(
+                    words::UNKNOWN_REFERENCE,
+                    format!(
+                        "the pack {pack} marks {verb} as RunsArmersProgram, which must also be listed in runs_caller_program"
+                    ),
+                ));
+            }
+        }
+    }
+    let mut kind_marks = BTreeSet::new();
+    for (kind, mark) in &decl.kind_marks {
+        if !under_own(&prefixes, kind) {
+            return not_own("mark of the kind", kind);
+        }
+        if !kind_marks.insert((kind, mark)) {
+            return Err(seen.twice(&format!("mark {mark:?} of the kind {kind}")));
+        }
+        if *mark == core_pack_api::KindMark::ArmersProgramSkill
+            && !decl
+                .kinds
+                .iter()
+                .any(|k| k.name == *kind && k.table == core_rows::memory::TABLE_ENTITY)
+        {
+            return Err(Refusal::new(
+                words::UNKNOWN_REFERENCE,
+                format!(
+                    "the pack {pack} marks {kind} as ArmersProgramSkill, which is not a declared entity kind of {pack}"
+                ),
+            ));
         }
     }
     for (kind, _) in &decl.cited {

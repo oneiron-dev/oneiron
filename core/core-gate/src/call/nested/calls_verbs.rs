@@ -70,7 +70,7 @@ macro_rules! slot_run_armers_program {
                 framed: &'a [Name],
                 language: core_pack_api::ArmersProgramLanguage,
             }
-            let source = {
+            let (source, runner_verb) = {
                 let Ok(gate) = self.gate.try_borrow() else {
                     return InnerCall::Refused(Refusal::new(
                         super::words::NESTED_TOO_DEEP,
@@ -106,10 +106,10 @@ macro_rules! slot_run_armers_program {
                         "the watch's pinned program key does not name a stored id",
                     ));
                 };
-                if armed.program.table == core_rows::memory::TABLE_RECORD {
+                let source = if armed.program.table == core_rows::memory::TABLE_RECORD {
                     CodeModeSource::Record { record: id }
                 } else if armed.program.table == core_rows::memory::TABLE_ENTITY
-                    && row.kind == Name::new("skills.skill")
+                    && super::arming::is_armers_program_skill(&gate, &row.kind)
                 {
                     CodeModeSource::Skill { skill: id }
                 } else {
@@ -117,7 +117,30 @@ macro_rules! slot_run_armers_program {
                         core_pack_api::words::NOT_ARMERS_PROGRAM_JOB,
                         "the watch's pinned program is neither a Memory record nor a skill",
                     ));
-                }
+                };
+                let mut runners = gate.verbs.iter().filter(|row| {
+                    row.entry.runs_caller_program
+                        && row
+                            .entry
+                            .marks
+                            .contains(&core_pack_api::VerbMark::RunsArmersProgram)
+                });
+                let runner_verb = match (runners.next(), runners.next()) {
+                    (Some(row), None) => row.entry.decl.name.clone(),
+                    (None, _) => {
+                        return InnerCall::Refused(Refusal::new(
+                            crate::words::NO_SUCH_VERB,
+                            "no verb in force is declared to run an armer's program",
+                        ));
+                    }
+                    (Some(_), Some(_)) => {
+                        return InnerCall::Refused(Refusal::new(
+                            core_pack_api::words::NOT_ARMERS_PROGRAM_JOB,
+                            "more than one verb in force claims to run an armer's program",
+                        ));
+                    }
+                };
+                (source, runner_verb)
             };
             let exec = CodeModeExecute {
                 code: "",
@@ -138,9 +161,8 @@ macro_rules! slot_run_armers_program {
                 ..ActInput::default()
             }
             .encode();
-            let codemode_execute = Name::new("codemode.execute");
             self.inner_act(
-                &codemode_execute,
+                &runner_verb,
                 frame,
                 InnerCaller::ArmersProgram(Holder::person(armed.armer)),
                 None,
@@ -152,6 +174,15 @@ macro_rules! slot_run_armers_program {
     };
 }
 pub(super) use slot_run_armers_program;
+
+macro_rules! slot_firing_started_at {
+    () => {
+        fn firing_started_at(&self) -> Option<core_rows::scope::Moment> {
+            self.armers_program.as_ref().and_then(|a| a.started_at)
+        }
+    };
+}
+pub(super) use slot_firing_started_at;
 
 macro_rules! slot_call_verb {
     () => {

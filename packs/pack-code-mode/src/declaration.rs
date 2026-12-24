@@ -14,7 +14,7 @@ use core_pack_api::{
     ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version,
     Words, act_power_name,
 };
-use core_pack_api::Citation;
+use core_pack_api::{Citation, VerbMark};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 13, 0);
@@ -53,6 +53,7 @@ pub fn declaration() -> Declaration {
     ];
     d.verbs = declared_verbs();
     d.runs_caller_program = vec![verbs::EXECUTE, verbs::RESUME, verbs::VIEW];
+    d.verb_marks = vec![(verbs::EXECUTE, VerbMark::RunsArmersProgram)];
     d.keys = declared_keys();
     d.act_powers = vec![
         ActPowerDecl::open(verbs::STATUS),

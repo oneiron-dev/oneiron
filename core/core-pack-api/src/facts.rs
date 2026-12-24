@@ -19,6 +19,17 @@ pub enum VerbMark {
     AsksLiveAgent,
     /// Its answer may be watched while it is made.
     WatchedLive,
+    /// It runs an armer's pinned program for a firing of a `runs_armers_program` job
+    /// (`CoreCalls::run_armers_program`). Must also be listed in `Declaration::runs_caller_program`.
+    RunsArmersProgram,
+}
+
+/// What a pack says of a kind of its own ([`crate::Declaration::kind_marks`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum KindMark {
+    /// A text-entity kind holding a callable skill that a `runs_armers_program` job may pin as its
+    /// program beside a Memory record.
+    ArmersProgramSkill,
 }
 
 /// How a row of a pack's own kind is cited to a model ([`crate::Declaration::cited`]).

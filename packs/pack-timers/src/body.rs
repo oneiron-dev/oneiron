@@ -398,10 +398,11 @@ impl Act<'_> {
             });
         };
         let watch_row = self.watch_row(timer.id);
+        let fired_at = self.core.firing_started_at().unwrap_or(self.cx.at);
         let prog_input = serde_json::to_vec(&serde_json::json!({
             "value": watch_row.value,
             "due": occurrence.due.0,
-            "at": self.cx.at.0,
+            "at": fired_at.0,
         }))
         .expect("plain JSON encodes");
         let ran = self.core.run_armers_program(&ArmersProgramCall {

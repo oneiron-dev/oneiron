@@ -389,6 +389,7 @@ mod watch_support {
     pub struct WatchFence {
         pub runs: AtomicUsize,
         pub seen_values: Arc<Mutex<Vec<Option<String>>>>,
+        pub seen_at: Arc<Mutex<Vec<u64>>>,
         pub recorded_calls: Arc<Mutex<Vec<(Name, String)>>>,
     }
 
@@ -422,6 +423,9 @@ mod watch_support {
                 .lock()
                 .expect("seen_values lock")
                 .push(prev_value.clone());
+            if let Some(at) = json.get("at").and_then(serde_json::Value::as_u64) {
+                self.seen_at.lock().expect("seen_at lock").push(at);
+            }
             let directive = code
                 .lines()
                 .map(str::trim)
@@ -1049,6 +1053,141 @@ mod watch_support {
             }
         }
     }
+
+    /// Minimal pack declaring a `runs_armers_program` job whose arming verb deliberately has NO
+    /// body-level `for_whom != actor` check, used to prove the Gate's own `arming.rs` check refuses
+    /// `for_whom != holder` with `gate.arm_refused`.
+    pub mod arming_gate_probe {
+        use super::*;
+
+        pub const GPROBE_PACK: Name = Name::new("gprobe");
+        pub const GPROBE_KIND: Name = Name::new("gprobe.item");
+        pub const GPROBE_EFFECT: Name = Name::new("gprobe.rows");
+        pub const GPROBE_ARM: Name = Name::new("gprobe.arm");
+        pub const GPROBE_FIRE: Name = Name::new("gprobe.fire");
+
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        pub struct ArmGateProbeArgs {
+            pub due_at: Moment,
+            pub program: RowKey,
+        }
+
+        pub fn declaration() -> Declaration {
+            let mut d = Declaration::new(GPROBE_PACK, Version::new(0, 1, 0));
+            d.body = BodyForm::Compiled;
+            d.kinds = vec![KindDecl::new(GPROBE_KIND, GPROBE_KIND, Shape::Table)];
+            d.effects = vec![EffectDecl {
+                name: GPROBE_EFFECT,
+                guarded: false,
+            }];
+            let fx = [GPROBE_EFFECT];
+            d.verbs = vec![
+                VerbDecl::write(
+                    GPROBE_ARM,
+                    Name::new("gprobe.form.arm"),
+                    Name::new("gprobe.form.nothing"),
+                    REVERSIBLE_WORK,
+                    Undo::Unstated,
+                    &fx,
+                ),
+                VerbDecl::write(
+                    GPROBE_FIRE,
+                    Name::new("gprobe.form.occ"),
+                    Name::new("gprobe.form.nothing"),
+                    REVERSIBLE_WORK,
+                    Undo::Unstated,
+                    &fx,
+                ),
+            ];
+            d.jobs = vec![
+                JobDecl::new(GPROBE_FIRE, When::PerArming)
+                    .at_its_subject()
+                    .under_power(GPROBE_FIRE)
+                    .may_be_taken_again()
+                    .runs_armers_program(),
+            ];
+            d.grant_asked = GrantAsked {
+                powers: [GPROBE_FIRE, powers::READ].into_iter().collect(),
+            };
+            d.words = Words {
+                error_words: vec![Name::new("gprobe.bad_input")],
+                ..Words::default()
+            };
+            d
+        }
+
+        pub struct Body {
+            decl: Declaration,
+        }
+
+        impl Body {
+            pub fn new() -> Self {
+                Self {
+                    decl: declaration(),
+                }
+            }
+        }
+
+        impl CompiledBody for Body {
+            fn pin(&self) -> Pin {
+                self.decl.pin()
+            }
+
+            fn call(
+                &self,
+                name: &Name,
+                cx: &ActContext,
+                _view: &dyn View,
+                input: &[u8],
+                _core: &dyn CoreCalls,
+            ) -> Result<Answer, core_pack_api::base::register::Refusal> {
+                if *name == GPROBE_ARM {
+                    let decl = self
+                        .decl
+                        .verbs
+                        .iter()
+                        .find(|v| v.name == *name)
+                        .expect("verb");
+                    let frame = core_pack_api::read_input(decl, &cx.place, input)?;
+                    let args: ArmGateProbeArgs =
+                        postcard::from_bytes(&frame.args).map_err(|_| {
+                            core_pack_api::base::register::Refusal::new(
+                                Name::new("gprobe.bad_input"),
+                                "bad probe args",
+                            )
+                        })?;
+                    let key = RowKey::new(GPROBE_KIND, cx.act.to_stored().to_vec());
+                    let draft =
+                        Draft::in_form(key.clone(), GPROBE_KIND, cx.place, &true).expect("draft");
+                    return Ok(Answer {
+                        output: postcard::to_allocvec(&()).expect("unit"),
+                        batch: Batch::new().put(draft),
+                        ..Answer::default()
+                    }
+                    .arming_program(
+                        GPROBE_FIRE,
+                        key,
+                        args.due_at,
+                        args.program,
+                    ));
+                }
+                Ok(Answer {
+                    output: postcard::to_allocvec(&()).expect("unit"),
+                    ..Answer::default()
+                })
+            }
+
+            fn hook(
+                &self,
+                _hook: &Name,
+                _cx: &ActContext,
+                _view: &dyn View,
+                _point: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, core_pack_api::base::register::Refusal> {
+                Ok(Vec::new())
+            }
+        }
+    }
 }
 
 #[test]
@@ -1297,7 +1436,23 @@ fn a_watch_cannot_run_as_another_person() {
         .call_as(&other.key, verbs::ARM_WATCH, &steal_skill, home.desk);
     assert_eq!(refused(ans).word, words::NOT_YOUR_PROGRAM);
 
-    // 3. Arming a watch naming somebody else's Grant (`for_whom`) is refused.
+    // 3. Arming a watch naming somebody else's Grant (`for_whom`) is refused by both the pack's
+    //    `for_whom != actor` check (`timers.not_yours`) and the Gate's `arming.rs` `for_whom != holder`
+    //    check (`gate.arm_refused`), even when `other` and `resident` both hold the power to arm.
+    use core_pack_api::decls::grant::Reach;
+    use core_pack_api::rows::memory::TABLE_RECORD;
+    home.vault.give(
+        Holder::person(other.person),
+        None,
+        &[verbs::ARM_WATCH],
+        Reach::At(home.desk),
+    );
+    home.vault.give(
+        Holder::person(home.resident.person),
+        None,
+        &[verbs::ARM_WATCH],
+        Reach::At(home.desk),
+    );
     let others_record = home.put_program(other.key, "# count_then_wake 1\n", "other-rec");
     let as_resident = ArmWatchArgs {
         words: "impersonate".to_owned(),
@@ -1315,7 +1470,50 @@ fn a_watch_cannot_run_as_another_person() {
         verbs::ARM_WATCH,
         &as_resident,
     );
-    let _ = refused(ans);
+    assert_eq!(refused(ans).word, words::NOT_YOURS);
+
+    // Exercise the Gate's `core/core-gate/src/call/arming.rs` `for_whom != holder` check directly
+    // via a `runs_armers_program` probe pack whose arming verb has no body-level `for_whom` check.
+    {
+        use watch_support::arming_gate_probe::{
+            ArmGateProbeArgs, Body as ProbeBody, GPROBE_ARM, declaration as probe_decl,
+        };
+        let mut probe_home =
+            WatchHome::with_extra(true, |b| b.with_pack(probe_decl(), ProbeBody::new()));
+        probe_home.vault.install(&probe_decl());
+        probe_home.vault.never_ask_for_reversible_work();
+        let probe_other = probe_home
+            .vault
+            .let_in_agent("other", Some(probe_home.desk));
+        probe_home.vault.name_agent(probe_other.person);
+        for who in [probe_other.person, probe_home.resident.person] {
+            probe_home.vault.give(
+                Holder::person(who),
+                None,
+                &[GPROBE_ARM],
+                Reach::At(probe_home.desk),
+            );
+        }
+        let prog_id =
+            probe_home.put_program(probe_other.key, "# count_then_wake 1\n", "gprobe-rec");
+        let args = ArmGateProbeArgs {
+            due_at: Moment(probe_home.vault.now() + HOUR),
+            program: RowKey::by_id(TABLE_RECORD, prog_id),
+        };
+        // Acting for `resident`: refused by `arming.rs`'s `for_whom != holder` check.
+        let ans = probe_home.call_for(
+            probe_other.key,
+            Holder::person(probe_home.resident.person),
+            GPROBE_ARM,
+            &args,
+        );
+        assert_eq!(refused(ans).word, core_gate::call::words::ARM_REFUSED);
+        // Acting for themself with the same Grants and program succeeds, proving no missing power.
+        let _: () =
+            probe_home
+                .vault
+                .done_by(Some(probe_other.key), GPROBE_ARM, &args, probe_home.desk);
+    }
 
     // 4. Nobody else can pause, change, resume or disarm an armed watch.
     let armed = home.arm_watch(
@@ -1647,4 +1845,382 @@ fn a_job_without_the_declaration_fires_under_the_packs_grant_only() {
         Some(Name::new("grant.missing_power"))
     );
     assert_eq!(*log.own_read_ok.lock().expect("lock"), Some(true));
+}
+
+/// Stored shape of `timers.watch` rows, used in tests to inspect `consecutive_failures` directly.
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredWatchRow {
+    value: Option<String>,
+    last_answer: Option<pack_timers::forms::WatchAnswer>,
+    consecutive_failures: u32,
+}
+
+fn read_stored_watch_row(vault: &mut Vault, timer: Id) -> StoredWatchRow {
+    let key = RowKey::new(
+        pack_timers::kinds::WATCH,
+        [timer.to_stored().as_slice(), b"/watch"].concat(),
+    );
+    vault
+        .rows_and_reopen()
+        .into_iter()
+        .find(|(k, _)| *k == key)
+        .expect("timers.watch row stands")
+        .1
+        .read_in_form::<StoredWatchRow>()
+        .expect("timers.watch row decodes")
+}
+
+#[test]
+fn a_held_wake_answered_later_hands_back_the_programs_answer_and_records_the_wake_once() {
+    use pack_timers::forms::{WatchAnswer, WatchProgram};
+    use std::sync::atomic::Ordering;
+    use watch_support::WatchHome;
+
+    // Default Check-in policy: do NOT call `never_ask_for_reversible_work()`, so `dispatch.wake`
+    // is held for the Owner's approval while the watch's carried program answer waits in Gate.
+    let mut home = WatchHome::new(true);
+    let script_id = home.put_program(home.resident.key, "# count_then_wake 1\n", "held-wake");
+
+    // 1. Confirmed at a later moment (T2 > T1 > due): the firing run again hands the program the
+    //    exact same input as its first run (`at` = T1, the moment of the firing), receives the
+    //    carried program answer without re-running, counts zero failures, sets `woken: true`, and
+    //    wakes the armer once.
+    let due1 = Moment(home.vault.now() + HOUR);
+    let armed1 = home.arm_watch(
+        home.resident.key,
+        "wake after approval",
+        Trigger::At(due1),
+        WatchProgram::Record { record: script_id },
+        Vec::new(),
+        None,
+    );
+    // Fire slightly late so `due != fired_at` as well as `fired_at != T2`.
+    home.vault.tick_after(HOUR + 30_000);
+    let fired_at = home.vault.now();
+    assert_eq!(home.vault.open_asks().len(), 1, "dispatch.wake ask is open");
+    assert!(home.wakes().is_empty(), "not woken before Owner approves");
+    assert_eq!(home.fence.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        *home.fence.seen_at.lock().expect("seen_at"),
+        vec![fired_at],
+        "first run received the moment of the firing, not due"
+    );
+
+    // Advance the clock to a strictly later moment T2, then confirm the held ask.
+    home.vault.machine.later(10_000);
+    home.vault.confirm_the_one_open_ask();
+
+    assert_eq!(
+        home.fence.runs.load(Ordering::SeqCst),
+        1,
+        "carried program answer handed back on run_again without re-running the program"
+    );
+    let wakes = home.wakes();
+    assert_eq!(wakes.len(), 1, "armer woken once: {wakes:?}");
+    assert_eq!(wakes[0].agent, home.resident.person.0);
+    let seen1 = home.read(armed1.timer);
+    let watch1 = seen1.watch.expect("watch fields");
+    assert_eq!(
+        watch1.last_answer,
+        Some(WatchAnswer::Wake {
+            words: "reached 1".to_owned(),
+        })
+    );
+    assert_eq!(watch1.value.as_deref(), Some("1"));
+    let last1 = seen1.last.expect("firing recorded");
+    assert!(last1.woken, "woken: true after confirm");
+    let raw1 = read_stored_watch_row(&mut home.vault, armed1.timer);
+    assert_eq!(raw1.consecutive_failures, 0, "no failure counted");
+    assert_eq!(raw1.value.as_deref(), Some("1"));
+    assert_eq!(raw1.last_answer, watch1.last_answer);
+
+    // 2. Refused at a later moment: nothing new is woken, `woken: false`, and no false error is
+    //    written (the program's carried Wake answer and value stay intact with zero failures).
+    let due2 = Moment(home.vault.now() + HOUR);
+    let armed2 = home.arm_watch(
+        home.resident.key,
+        "wake refused later",
+        Trigger::At(due2),
+        WatchProgram::Record { record: script_id },
+        Vec::new(),
+        None,
+    );
+    home.vault.tick_after(HOUR + 20_000);
+    assert_eq!(home.vault.open_asks().len(), 1, "second wake ask is open");
+    assert_eq!(home.fence.runs.load(Ordering::SeqCst), 2);
+
+    home.vault.machine.later(10_000);
+    home.vault.refuse_the_one_open_ask();
+    home.vault.ticks(8);
+
+    assert_eq!(
+        home.fence.runs.load(Ordering::SeqCst),
+        2,
+        "carried program answer handed back on refused run_again without re-running"
+    );
+    assert_eq!(home.wakes().len(), 1, "refused ask wakes nobody");
+    let seen2 = home.read(armed2.timer);
+    let watch2 = seen2.watch.expect("watch fields");
+    assert_eq!(
+        watch2.last_answer,
+        Some(WatchAnswer::Wake {
+            words: "reached 1".to_owned(),
+        }),
+        "no false error written when wake ask is refused"
+    );
+    assert_eq!(watch2.value.as_deref(), Some("1"));
+    let last2 = seen2.last.expect("firing recorded");
+    assert!(!last2.woken, "woken: false when wake ask is refused");
+    let raw2 = read_stored_watch_row(&mut home.vault, armed2.timer);
+    assert_eq!(
+        raw2.consecutive_failures, 0,
+        "no failure counted on refusal"
+    );
+}
+
+#[test]
+fn a_held_firing_whose_program_read_a_row_erased_before_the_answer_is_dropped_and_hands_nothing_back()
+ {
+    use core_gate::core_body::part_a::memory::{REDACT, Redaction};
+    use core_gate::effect::words::ENVELOPE_CHANGED;
+    use core_gate::kinds::TABLE_WAITING;
+    use core_gate::tick::TickBudget;
+    use core_gate::types::CallAnswer;
+    use core_pack_api::ActInput;
+    use core_pack_api::rows::memory::TABLE_RECORD;
+    use pack_timers::forms::WatchProgram;
+    use proofs_host::Reply;
+    use proofs_test_client::forms::{PutArgs, PutOutput};
+    use watch_support::WatchHome;
+
+    let waiting_rows = |vault: &mut Vault| -> Vec<RowKey> {
+        vault
+            .rows_and_reopen()
+            .into_iter()
+            .map(|(k, _)| k)
+            .filter(|k| k.table == TABLE_WAITING)
+            .collect()
+    };
+
+    // Case 1: Erase the read row BEFORE the erase sweep drains, then answer the wake ask.
+    {
+        let mut home = WatchHome::new(true);
+        let secret = "ERASE_SECRET_771";
+        let put: PutOutput = home.vault.done_by(
+            Some(home.resident.key),
+            proofs_test_client::verbs::PUT,
+            &PutArgs {
+                text: secret.to_owned(),
+            },
+            home.desk,
+        );
+        let note_key = RowKey::by_id(TABLE_RECORD, put.note);
+
+        let script_id = home.put_program(home.resident.key, "# list_notes_wake\n", "erase-watch");
+        let due = Moment(home.vault.now() + HOUR);
+        let armed = home.arm_watch(
+            home.resident.key,
+            "reads note then wakes",
+            Trigger::At(due),
+            WatchProgram::Record { record: script_id },
+            vec![proofs_test_client::verbs::LIST],
+            None,
+        );
+
+        home.vault.tick_after(HOUR);
+        let asks = home.vault.open_asks();
+        let [wake_ask] = asks.as_slice() else {
+            panic!("expected one open wake ask, got {asks:?}");
+        };
+        assert!(
+            waiting_rows(&mut home.vault)
+                .iter()
+                .any(|k| k.key.ends_with(b"/program")),
+            "carried program answer sits in gate.waiting"
+        );
+
+        // Erase the note and run exactly 1 tick step so `memory.erase` lands its erase mark
+        // (WORK_SETTLED) BEFORE `WORK_ERASE_SWEEP` / `JOB_ERASE_SWEEP` drains.
+        home.vault.erase_confirmed(&note_key, home.desk);
+        home.vault.machine.later(1_000);
+        let erase_step = home.vault.host().tick(TickBudget { max_steps: 1 });
+        assert!(erase_step.refused.is_empty(), "{:?}", erase_step.refused);
+        assert!(
+            waiting_rows(&mut home.vault)
+                .iter()
+                .any(|k| k.key.ends_with(b"/program")),
+            "sweep has not drained yet: waiting program row still stands"
+        );
+
+        // Answer the wake ask and run 2 tick steps: step 1 resumes `dispatch.wake`, step 2 calls
+        // `run_again` BEFORE the erase sweep can run. `run_again` itself must drop the firing.
+        let _ = home.vault.answer_ask_with(wake_ask, Reply::ApproveOnce);
+        home.vault.machine.later(1_000);
+        let resume_steps = home.vault.host().tick(TickBudget { max_steps: 2 });
+        assert!(
+            resume_steps
+                .refused
+                .iter()
+                .any(|r| r.word == ENVELOPE_CHANGED),
+            "run_again drops the firing with ENVELOPE_CHANGED before sweep: {:?}",
+            resume_steps.refused
+        );
+        assert!(
+            waiting_rows(&mut home.vault).is_empty(),
+            "run_again removed the waiting row and its carried program answer"
+        );
+
+        let seen = home.read(armed.timer);
+        let watch = seen.watch.expect("watch fields");
+        assert_eq!(
+            watch.last_answer, None,
+            "nothing of erased row reached watch last_answer"
+        );
+        assert_eq!(
+            watch.value, None,
+            "nothing of erased row reached watch value"
+        );
+        assert_eq!(seen.last, None, "dropped firing wrote no firing outcome");
+        let held_tables = home.vault.tables_holding(secret.as_bytes());
+        assert!(
+            !held_tables
+                .iter()
+                .any(|t| t.starts_with("timers.") || t.starts_with("gate.waiting")),
+            "erased secret absent from timers.* and gate.waiting: {held_tables:?}"
+        );
+        home.vault.reopen();
+
+        // Drain the rest of the erase sweep cleanly and confirm the watch and erased note stay clean.
+        let _ = home.vault.ticks_and_refusals(8);
+        let seen_after = home.read(armed.timer);
+        let watch_after = seen_after.watch.expect("watch fields");
+        assert_eq!(watch_after.last_answer, None);
+        assert_eq!(watch_after.value, None);
+        let held_after = home.vault.tables_holding(secret.as_bytes());
+        assert!(
+            !held_after.iter().any(|t| t.starts_with("timers.")
+                || t.starts_with("gate.waiting")
+                || t.starts_with("memory.record")),
+            "erased secret gone from timers.*, gate.waiting and memory.record after sweep: {held_after:?}"
+        );
+    }
+
+    // Case 2: Redact the read row BEFORE `WORK_REDACTION_SWEEP` drains, then answer the wake ask.
+    {
+        let mut home = WatchHome::new(true);
+        let secret = "REDACT_SECRET_882";
+        let put: PutOutput = home.vault.done_by(
+            Some(home.resident.key),
+            proofs_test_client::verbs::PUT,
+            &PutArgs {
+                text: secret.to_owned(),
+            },
+            home.desk,
+        );
+        let note_key = RowKey::by_id(TABLE_RECORD, put.note);
+
+        let script_id = home.put_program(home.resident.key, "# list_notes_wake\n", "redact-watch");
+        let due = Moment(home.vault.now() + HOUR);
+        let armed = home.arm_watch(
+            home.resident.key,
+            "reads note then wakes (redact)",
+            Trigger::At(due),
+            WatchProgram::Record { record: script_id },
+            vec![proofs_test_client::verbs::LIST],
+            None,
+        );
+
+        home.vault.tick_after(HOUR);
+        let asks = home.vault.open_asks();
+        let [wake_ask] = asks.as_slice() else {
+            panic!("expected one open wake ask, got {asks:?}");
+        };
+        assert!(
+            waiting_rows(&mut home.vault)
+                .iter()
+                .any(|k| k.key.ends_with(b"/program")),
+            "carried program answer sits in gate.waiting"
+        );
+
+        // Redact the note WITHOUT draining `WORK_REDACTION_SWEEP`.
+        let before_asks: Vec<_> = home.vault.open_asks().into_iter().map(|a| a.ask).collect();
+        let redact_frame = ActInput {
+            place: Some(home.desk),
+            args: postcard::to_allocvec(&Redaction {
+                key: note_key,
+                text: "[redacted]".to_owned(),
+            })
+            .expect("redaction encodes"),
+            ..ActInput::default()
+        };
+        match home.vault.owner_frame(REDACT, redact_frame, home.desk) {
+            CallAnswer::Done { .. } => {}
+            CallAnswer::Held { .. } => {
+                let opened: Vec<_> = home
+                    .vault
+                    .open_asks()
+                    .into_iter()
+                    .filter(|a| !before_asks.contains(&a.ask))
+                    .collect();
+                let [redact_ask] = opened.as_slice() else {
+                    panic!("expected one redact ask, got {opened:?}");
+                };
+                let _ = home.vault.answer_ask_with(redact_ask, Reply::ApproveOnce);
+                home.vault.machine.later(1_000);
+                let step = home.vault.host().tick(TickBudget { max_steps: 1 });
+                assert!(step.refused.is_empty(), "{:?}", step.refused);
+            }
+            other => panic!("unexpected memory.redact answer: {other:?}"),
+        }
+        assert!(
+            waiting_rows(&mut home.vault)
+                .iter()
+                .any(|k| k.key.ends_with(b"/program")),
+            "redaction sweep has not drained yet: waiting program row still stands"
+        );
+
+        // Answer the wake ask and run 2 steps: WORK_SETTLED then WORK_INNER_DECIDED (`run_again`),
+        // which both precede `WORK_REDACTION_SWEEP` in `MARKERS`.
+        let _ = home.vault.answer_ask_with(wake_ask, Reply::ApproveOnce);
+        home.vault.machine.later(1_000);
+        let resume_steps = home.vault.host().tick(TickBudget { max_steps: 2 });
+        assert!(
+            resume_steps
+                .refused
+                .iter()
+                .any(|r| r.word == ENVELOPE_CHANGED),
+            "run_again drops the firing with ENVELOPE_CHANGED before redaction sweep: {:?}",
+            resume_steps.refused
+        );
+        assert!(
+            waiting_rows(&mut home.vault).is_empty(),
+            "run_again removed the waiting row and its carried program answer"
+        );
+
+        let seen = home.read(armed.timer);
+        let watch = seen.watch.expect("watch fields");
+        assert_eq!(
+            watch.last_answer, None,
+            "nothing of redacted row reached watch last_answer"
+        );
+        assert_eq!(
+            watch.value, None,
+            "nothing of redacted row reached watch value"
+        );
+        assert_eq!(seen.last, None, "dropped firing wrote no firing outcome");
+        let held_tables = home.vault.tables_holding(secret.as_bytes());
+        assert!(
+            !held_tables
+                .iter()
+                .any(|t| t.starts_with("timers.") || t.starts_with("gate.waiting")),
+            "redacted secret absent from timers.* and gate.waiting: {held_tables:?}"
+        );
+        home.vault.reopen();
+
+        let _ = home.vault.ticks_and_refusals(8);
+        let seen_after = home.read(armed.timer);
+        let watch_after = seen_after.watch.expect("watch fields");
+        assert_eq!(watch_after.last_answer, None);
+        assert_eq!(watch_after.value, None);
+    }
 }

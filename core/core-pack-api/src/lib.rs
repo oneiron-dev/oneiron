@@ -86,7 +86,7 @@ pub use declaration::{
     Version, Words, WorkDecl, act_power_name, run_before, verb_of_act_power, verb_run_before,
 };
 pub use definition::{BlockKind, DefinitionDecl, PolicyDecl, shipped_texts};
-pub use facts::{Citation, VerbMark};
+pub use facts::{Citation, KindMark, VerbMark};
 pub use forms::{FormNames, FormWalker, named_by};
 pub use outside::{
     FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey,

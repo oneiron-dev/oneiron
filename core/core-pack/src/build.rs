@@ -122,6 +122,8 @@ pub struct Tables {
     /// here is cited by the ordinary letters of its table. The Gate sets it from the declarations it opened with and
     /// the catalogue, which says whose letters are whose; empty here, from declarations alone.
     pub cited: BTreeMap<Name, core_pack_api::Citation>,
+    /// The plain facts each pack says of its own kinds (`Declaration::kind_marks`); most kinds have none.
+    pub kind_marks: BTreeMap<Name, BTreeSet<core_pack_api::KindMark>>,
 }
 
 /// The tables of names, read off the lists of a build (card T15): a class resolves in Check-in's one list
@@ -477,6 +479,8 @@ struct TablesBuilder {
     presets_kept: BTreeMap<Name, BTreeSet<Name>>,
     /// Need G50: the filler of each keeper port taken so far (`Tables::keepers`).
     keepers: BTreeMap<Name, Pin>,
+    /// Plain facts each pack says of its own kinds (`Declaration::kind_marks`).
+    kind_marks: BTreeMap<Name, (Name, BTreeSet<core_pack_api::KindMark>)>,
 }
 
 impl NameTables for TablesBuilder {
@@ -548,6 +552,7 @@ impl TablesBuilder {
             taken: Vec::new(),
             presets_kept: BTreeMap::new(),
             keepers: BTreeMap::new(),
+            kind_marks: BTreeMap::new(),
         };
         b.add(core)?;
         Ok(b)
@@ -584,6 +589,7 @@ impl TablesBuilder {
             taken: Vec::new(),
             presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| !t.verbs.iter().any(|d| &d.owner == without && &d.what.decl.power == *p) && t.act_powers.owner_of(p) != Some(without)).cloned().collect())).collect(),
             keepers: t.keepers.iter().filter(|(_, pin)| &pin.name != without).map(|(port, pin)| (port.clone(), pin.clone())).collect(),
+            kind_marks: t.kind_marks.iter().filter_map(|(k, m)| t.kinds.owner_of(k).filter(|o| *o != without).map(|o| (k.clone(), (o.clone(), m.clone())))).collect(),
         }
     }
 
@@ -647,6 +653,29 @@ impl TablesBuilder {
         }
         let mut jobs = Vec::new();
         stage(&self.jobs, "job", owner, decl.jobs.iter().map(|j| (j.name.clone(), j.clone())).collect(), &mut jobs)?;
+        if let Some((first_verb, (first_owner, _))) = self
+            .verbs
+            .iter()
+            .find(|(_, (_, e))| e.marks.contains(&core_pack_api::VerbMark::RunsArmersProgram))
+            && decl.verb_marks.iter().any(|(v, m)| {
+                *m == core_pack_api::VerbMark::RunsArmersProgram
+                    && decl.verbs.iter().any(|d| &d.name == v)
+            })
+        {
+            return Err(twice("armers program runner verb", first_verb, first_owner, owner));
+        }
+        let mut kind_marks = Vec::new();
+        for k in &decl.kinds {
+            let marks: BTreeSet<core_pack_api::KindMark> = decl
+                .kind_marks
+                .iter()
+                .filter(|(kind, _)| *kind == k.name)
+                .map(|(_, mark)| *mark)
+                .collect();
+            if !marks.is_empty() {
+                kind_marks.push((k.name.clone(), marks));
+            }
+        }
         let mut verbs = Vec::new();
         stage(
             &self.verbs,
@@ -737,6 +766,7 @@ impl TablesBuilder {
             }
         }
         put(&mut self.kinds, owner, kinds);
+        put(&mut self.kind_marks, owner, kind_marks);
         self.keepers.extend(keeps.into_iter().map(|port| (port, pin.clone())));
         put(&mut self.keys, owner, keys);
         put(&mut self.jobs, owner, jobs);
@@ -1026,6 +1056,7 @@ impl TablesBuilder {
             keepers: self.keepers,
             texts: crate::files::text::Texts::default(),
             cited: BTreeMap::new(),
+            kind_marks: self.kind_marks.into_iter().map(|(k, (_, m))| (k, m)).collect(),
         })
     }
 
@@ -1050,6 +1081,11 @@ impl Tables {
     /// pack in force fills it (those kinds stay unwritten).
     pub fn keeper_of(&self, port: &Name) -> Option<&Pin> {
         self.keepers.get(port)
+    }
+
+    /// True when the declaring pack marks `kind` with `mark` (`Declaration::kind_marks`).
+    pub fn has_kind_mark(&self, kind: &Name, mark: core_pack_api::KindMark) -> bool {
+        self.kind_marks.get(kind).is_some_and(|marks| marks.contains(&mark))
     }
 }
 
