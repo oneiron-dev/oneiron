@@ -1,5 +1,5 @@
 //! What a cut's audit computed across the seal is kept from the two who could use it, the one who cut the cohort
-//! and the writer of a candidate for its thing, unless the Owner opens it (`experiment.owner_open.cases.audit`).
+//! and the writer of a candidate for its thing, unless the Owner grants `experiment.power.cases.audit`.
 
 #[allow(dead_code)]
 #[path = "experiment/set_up.rs"]
@@ -15,7 +15,7 @@ use core_pack_api::rows::store::RowKey;
 use pack_experiment_loop::forms::*;
 use pack_experiment_loop::{body, declaration, verbs, words};
 use proofs_host::openings::{Openings, at, opening_of, plain};
-use proofs_host::{LetIn, Vault, decode, done, refused};
+use proofs_host::{LetIn, Vault, decode, done};
 use set_up::*;
 
 /// A cohort of these sources, each a family of its own, cut by `who`.
@@ -124,7 +124,10 @@ fn an_assessor_reads_the_counts_and_the_pairs_they_may_see_and_a_candidates_writ
     let campaign = bed.open();
     bed.fork(campaign, INCUMBENT, "her change");
     let v = &mut bed.vault;
-    assert_eq!(refused(audit(v)).word, words::AUDIT_IS_THE_ASSESSORS);
+    // Without `experiment.power.cases.audit`, a candidate writer's `experiment.cases.audit` holds
+    // for that act power and never reaches the body when denied (objective 46, d5f74465b).
+    let unapproved = audit(v);
+    v.deny_held_power(unapproved, &verbs::CASES_AUDIT);
     v.give(
         holder,
         None,

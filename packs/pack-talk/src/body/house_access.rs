@@ -27,6 +27,15 @@ pub(crate) enum WriteVerdict {
     DenyNotInRoom,
 }
 
+/// Pre-check outcome for `talk.turn.ask_again`, which writes room-wide rows and may never land at
+/// a private thread's disjoint place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AskAgainVerdict {
+    Allow,
+    DenyNotInRoom,
+    VerifyIfWrites,
+}
+
 /// Whether an empty by-id read stays empty or is refused `talk.not_in_room`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadEmptyVerdict {
@@ -56,6 +65,24 @@ pub(crate) const fn decide_write(
         HolderKind::Person if is_room_member_at_place => WriteVerdict::Allow,
         HolderKind::Pack if called_by_a_body => WriteVerdict::Allow,
         _ => WriteVerdict::DenyNotInRoom,
+    }
+}
+
+/// Pure pre-check law for `talk.turn.ask_again`:
+/// - a proved person on `room`'s roster at the act's exact place is admitted;
+/// - a proved person in a private thread of `room` at a disjoint place (not `room`'s place) is
+///   refused `talk.not_in_room` up front before any room/roster read;
+/// - any other caller defers to `VerifyMemberIfWrites` (preserving `talk.link_refused` on missing
+///   room/turn while still requiring room membership before any write).
+pub(crate) const fn decide_ask_again(
+    actor_kind: HolderKind,
+    is_room_member_at_place: bool,
+    is_private_thread_member_at_place: bool,
+) -> AskAgainVerdict {
+    match actor_kind {
+        HolderKind::Person if is_room_member_at_place => AskAgainVerdict::Allow,
+        HolderKind::Person if is_private_thread_member_at_place => AskAgainVerdict::DenyNotInRoom,
+        _ => AskAgainVerdict::VerifyIfWrites,
     }
 }
 
@@ -384,7 +411,17 @@ where
             AccessPlan::Allowed
         }
         Ask::Carry { .. } | Ask::Bound { .. } | Ask::Press { .. } => AccessPlan::Allowed,
-        Ask::AskAgain(args) => AccessPlan::VerifyMemberIfWrites(args.room),
+        Ask::AskAgain(args) => {
+            let person = call.cx.actor.person_id();
+            let is_room_member = person.is_some_and(|p| call.core.room_has_member(args.room, p));
+            let is_private_thread_member = !is_room_member
+                && person.is_some_and(|p| call.core.private_thread_has_member(args.room, p));
+            match decide_ask_again(call.cx.actor.kind, is_room_member, is_private_thread_member) {
+                AskAgainVerdict::Allow => AccessPlan::Allowed,
+                AskAgainVerdict::DenyNotInRoom => return Err(not_in_room(args.room)),
+                AskAgainVerdict::VerifyIfWrites => AccessPlan::VerifyMemberIfWrites(args.room),
+            }
+        }
         Ask::HeadMove(args) => AccessPlan::VerifyMemberIfWrites(args.room),
         Ask::SessionClose(args) => AccessPlan::VerifyMemberIfWrites(args.room),
         Ask::Read(read_ask, _) => {
@@ -470,6 +507,29 @@ mod tests {
                 HolderKind::Person => prop_assert_eq!(verdict == WriteVerdict::Allow, is_member),
                 HolderKind::Pack => prop_assert_eq!(verdict == WriteVerdict::Allow, called_by_body),
                 HolderKind::Machine => prop_assert_eq!(verdict, WriteVerdict::DenyNotInRoom),
+            }
+        }
+
+        #[test]
+        fn ask_again_verdict_refuses_private_thread_place_and_admits_room_members(
+            kind_idx in 0u8..3,
+            is_room_member in any::<bool>(),
+            is_private_thread_member in any::<bool>(),
+        ) {
+            let kind = match kind_idx {
+                0 => HolderKind::Person,
+                1 => HolderKind::Pack,
+                _ => HolderKind::Machine,
+            };
+            let verdict = decide_ask_again(kind, is_room_member, is_private_thread_member);
+            match kind {
+                HolderKind::Person if is_room_member => {
+                    prop_assert_eq!(verdict, AskAgainVerdict::Allow);
+                }
+                HolderKind::Person if is_private_thread_member => {
+                    prop_assert_eq!(verdict, AskAgainVerdict::DenyNotInRoom);
+                }
+                _ => prop_assert_eq!(verdict, AskAgainVerdict::VerifyIfWrites),
             }
         }
 
