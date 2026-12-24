@@ -31,6 +31,8 @@ const WROTE_PREFIX: &str = "\nwrote: ";
 const SEAT_END_PREFIX: &str = "\nseat end: ";
 const EXCHANGE_HEADER: &str = "[oneiron.exchange/1]\n";
 const UNREAD_PREFIX: &str = "the end of this turn is not kept: ";
+const CUT_PREFIX: &str = "this turn was cut by the next ask of its session";
+const DIED_PREFIX: &str = "the harness of this turn ended without an answer: ";
 const DOOR_SESSION: &str = "door-start-";
 const HOOK_SESSION: &str = "hook-start-";
 const NOT_OWNERS_SIDE: &str = "host.door_not_the_owners_side";
@@ -696,13 +698,15 @@ fn messages_text_range(turn: &Value, start: usize, end: usize) -> Option<String>
     Some(out)
 }
 
+/// Whether a message of the turn closes it with no answer: the clock goes on with no such turn.
 fn has_unkept_message(turn: &Value) -> bool {
+    let closes = [UNREAD_PREFIX, CUT_PREFIX, DIED_PREFIX];
     turn["messages"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|m| m["text"].as_str())
-        .any(|text| text.starts_with(UNREAD_PREFIX))
+        .any(|text| closes.iter().any(|words| text.starts_with(words)))
 }
 
 fn opening_matches_session(text: &str, session: &str) -> bool {

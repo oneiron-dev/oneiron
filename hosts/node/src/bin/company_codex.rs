@@ -10,7 +10,7 @@ use core_base::hex;
 use core_rows::scope::Place;
 use host_door_client::RECOVERY_KIT_HEAD;
 use host_node::door::{NOT_THE_OWNERS_SIDE, OwnKey};
-use host_node::hook::{OPEN_TURNS, OPENED, UNREAD};
+use host_node::hook::{OPEN_TURNS, OPENED, closes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::fs::{self, DirBuilder, Metadata, OpenOptions};
@@ -1636,7 +1636,7 @@ fn turn_is_unkept(turn: &Value) -> bool {
         .into_iter()
         .flatten()
         .filter_map(|m| m.get("text").and_then(Value::as_str))
-        .any(|t| t.starts_with(UNREAD))
+        .any(closes)
 }
 
 fn session_line_in_opening(text: &str) -> Option<String> {

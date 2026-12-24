@@ -2,7 +2,7 @@
 //! very ask and no other; what was lost on the way is said at the next start, and stands in the room as not kept.
 use host_node::door::DOOR_VAR;
 use host_node::hook::{
-    BEAT_BOUND_SECONDS, DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, OPEN_TURNS,
+    BEAT_BOUND_SECONDS, CUT, DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, OPEN_TURNS,
     REPLY_VIEW_VAR, SESSION_VAR, UNREAD, WROTE,
 };
 use proofs_host::program::{Home, Seat, fed, note, said, text, with, world};
@@ -108,6 +108,15 @@ impl Desk {
         );
     }
 
+    /// The turn was cut by the next ask of its session: closed as that, and as no loss.
+    fn cut(&self, turn: &str) {
+        let (end, words) = self.turn(turn);
+        assert!(
+            end == "Incomplete" && words.contains(CUT) && !words.contains(UNREAD),
+            "{end}: {words}"
+        );
+    }
+
     fn finished(&self, turn: &str, said: &str) {
         let (end, words) = self.turn(turn);
         assert!(end == "Complete" && words.contains(said), "{end}: {words}");
@@ -115,10 +124,10 @@ impl Desk {
     }
 }
 
-/// The next start names the turn that was lost.
+/// The next start names the turn that was cut.
 fn told(shown: &str, turn: &str) {
     assert!(
-        shown.contains(turn) && shown.contains("NOT Complete") && shown.contains("not kept"),
+        shown.contains(turn) && shown.contains("NOT Complete") && shown.contains("was cut by"),
         "{shown}"
     );
 }
@@ -143,7 +152,7 @@ fn resumed_opening() {
 
     // The late end of the first ask ends neither the second nor the other session's.
     desk.end("s", &first, "late words");
-    desk.lost(&alpha);
+    desk.cut(&alpha);
     for open in [&beta, &beside] {
         assert_eq!(desk.turn(open).0, "Incomplete");
     }
@@ -203,7 +212,7 @@ fn an_interruption_while_the_vault_is_away_is_told_later() {
     desk.end("s", "before", "late words");
     assert_eq!(desk.turn(&before).0, "Incomplete");
     told(&desk.start("s", "after"), &before);
-    desk.lost(&before);
+    desk.cut(&before);
 }
 
 /// A start with no ask is taken up by the first ask of its own session; one given at the door, by the first start in

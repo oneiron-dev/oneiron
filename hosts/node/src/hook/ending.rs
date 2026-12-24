@@ -1,5 +1,18 @@
 use super::*;
 
+/// The arguments of `notes.list` for the notes written or revised from `at` on.
+fn edited_since(at: &Value) -> String {
+    json!({
+        "kind": null,
+        "tag": null,
+        "about": null,
+        "count": null,
+        "order": "edited",
+        "since": at.as_u64(),
+    })
+    .to_string()
+}
+
 impl Hook {
     fn wrote_since(
         &self,
@@ -8,11 +21,46 @@ impl Hook {
         session: Option<&str>,
         took: &[String],
     ) -> String {
-        let asked = json!({"kind": null, "tag": null, "about": null, "count": null, "order": "edited", "since": at.as_u64()});
-        let Ok(listed) = self.call("notes.list", &asked.to_string()) else {
+        let Ok(listed) = self.call("notes.list", &edited_since(at)) else {
             return String::new();
         };
-        let since = |moment: &Value| moment.as_u64() >= at.as_u64();
+        self.wrote_in(&listed, person, at, u64::MAX, session, took)
+    }
+
+    /// The `wrote:` line of `turn`, which `session` left open at `place`: what the session wrote in it `until` then
+    /// (milliseconds). A door that refuses the list names nothing, as at an end; one that does not answer is an error,
+    /// and the turn is closed later.
+    pub(super) fn wrote_until(
+        &self,
+        place: Option<&str>,
+        turn: &Value,
+        until: u64,
+        session: &str,
+        took: &[String],
+    ) -> Result<String, String> {
+        let (person, at) = (&turn["row"]["author"], &turn["row"]["at"]);
+        match self.call_at(place, "notes.list", &edited_since(at)) {
+            Ok(listed) => Ok(self.wrote_in(&listed, person, at, until, Some(session), took)),
+            Err(e) if refusal_code(&e).is_some_and(|code| !code.starts_with("host.")) => {
+                Ok(String::new())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The `wrote:` line of the notes `listed` that `person` wrote or revised between `at` and `until`, those the
+    /// session may name.
+    fn wrote_in(
+        &self,
+        listed: &Value,
+        person: &Value,
+        at: &Value,
+        until: u64,
+        session: Option<&str>,
+        took: &[String],
+    ) -> String {
+        let since =
+            |moment: &Value| moment.as_u64() >= at.as_u64() && moment.as_u64() <= Some(until);
         // A note another session of the key wrote is that session's, however near in time; a session that noted its
         // own writes books those alone.
         let bookable = bookable_taking(self.folder.as_deref(), session, took);
@@ -55,7 +103,8 @@ impl Hook {
     /// end that keeps a turn of its own, having found no open turn of its own in the room (`turns`, the whole room it
     /// read): the notes its session noted ([`noted_without_turn`]) that no turn of the room names yet, each once,
     /// oldest first; nothing when there is none. The notes are asked for since the person's newest turn that no door
-    /// start opened (none in the room: every note), and only when there is one to name.
+    /// start opened (none in the room: every note), and only when there is one to name. What was written in a turn that
+    /// waits to be closed as cut is named there ([`resumed::interrupted_until`]).
     fn wrote_without_turn(
         &self,
         person: &Value,
@@ -83,6 +132,7 @@ impl Hook {
         let Ok(listed) = self.call("notes.list", &asked.to_string()) else {
             return String::new();
         };
+        let cut = resumed::interrupted_until(folder, session);
         let mut wrote: Vec<(u64, String)> = listed["output"]
             .as_array()
             .into_iter()
@@ -100,6 +150,7 @@ impl Hook {
                     format!("{} {}", text_of(&n["kind"]), text_of(&n["note"])),
                 )
             })
+            .filter(|(moment, _)| cut.is_none_or(|cut| *moment > cut))
             .collect();
         wrote.sort();
         wrote.dedup_by(|a, b| a.1 == b.1);
@@ -223,7 +274,7 @@ impl Hook {
         // name. With no open turn at all the end is a turn of its own, as ever, and says nothing.
         // Said once the turn is kept: an ask is never echoed for an end the door refused.
         let open_of = |t: &Value| -> Option<String> {
-            (t["end"] == "Incomplete" && t["row"]["author"] == person && unkept(t).is_none())
+            (t["end"] == "Incomplete" && t["row"]["author"] == person && !closing::closed(t))
                 .then(|| whole_of(t))
         };
         let left_open = turns
@@ -241,6 +292,16 @@ impl Hook {
             eprintln!(
                 "oneiron hook: {whose} has no open turn of its own in room {room}: \
                  it closes none, and the turn is kept as one of its own"
+            );
+        }
+        if let Some(Broken::Died(why)) = &handed.broken {
+            return (
+                said(&format!(
+                    "{HARNESS_DIED}: turn {turn} in room {room} is kept NOT Complete, \
+                     its harness ended without an answer: {why}; \
+                     the person's next start tells it so"
+                )),
+                true,
             );
         }
         if let Some(why) = &handed.unread {

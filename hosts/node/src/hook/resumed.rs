@@ -1,16 +1,17 @@
 //! Resumed-session opening binding, interrupted-opening reconciliation, and whole-ask end matching
 //! (row m3-resume-keeps-the-right-opening).
 
+use super::closing::{self, Broken, Closing, Stretch, Transcript};
 use super::live_import::SessionLog;
 use super::{
     DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, HARNESS, HOOK_SESSION, Handed, Hook,
-    KEPT_BY, MACHINE, OPEN_TURNS, OPENED, POST_AGAIN, Part, READ_TURN, ROOM_LINE, ROOM_TURNS, TOOK,
-    UNREAD, asks_digest, close_killed_starts, close_sessionless_in, closing_text, doors_taken,
-    exchange, flat, harness_of, kept_by_live, lineage, mark_closed, mark_open, mark_opened,
-    newest_room_args, one_line, open_file, open_in_room, opened_of, over_ssh, own_turn,
-    owner_words, pause_before, post_args, refusal_code, same_harness, server_gone, session_of,
-    sessionless_mark, standing, text_of, this_machine, turn_args, unkept, utc_text, view,
-    whole_text, words_of,
+    KEPT_BY, MACHINE, NOT_KEPT_WHOLE, OPEN_TURNS, OPENED, POST_AGAIN, Part, READ_TURN, ROOM_LINE,
+    ROOM_TURNS, TOOK, UNREAD, asks_digest, close_killed_starts, close_sessionless_in, closing_text,
+    current_seat, doors_taken, exchange, flat, harness_of, kept_by_live, lineage, mark_closed,
+    mark_line, mark_open, mark_opened, newest_room_args, one_line, open_file, open_in_room,
+    opened_of, over_ssh, own_turn, owner_words, pause_before, post_args, refusal_code,
+    same_harness, server_gone, session_file, session_of, sessionless_mark, standing, text_of,
+    this_machine, turn_args, utc_text, view, whole_text, words_of,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -29,6 +30,12 @@ const TURN_LINE: &str = "turn ";
 const ASKS_LINE: &str = "asks ";
 /// Mark file line binding the place JSON of an open turn.
 const PLACE_LINE: &str = "place ";
+/// Mark file line that names the transcript of an open turn's start and how long it was then: the turn begins there.
+const LOG_LINE: &str = "log ";
+
+/// The field of an interruption record beside its own: the part of a transcript that holds what was
+/// said until the cut.
+const SAID: &str = "said";
 
 /// Whether a line in a mark file is bound metadata rather than a process lineage entry.
 pub(super) fn is_mark_meta(line: &str) -> bool {
@@ -37,6 +44,7 @@ pub(super) fn is_mark_meta(line: &str) -> bool {
         || line.starts_with(ASKS_LINE)
         || line.starts_with(TOOK)
         || line.starts_with(PLACE_LINE)
+        || line.starts_with(LOG_LINE)
 }
 
 /// Normalized whole-ask FNV-1a 64-bit digest (16 hex chars); carries no prompt text.
@@ -114,6 +122,7 @@ pub(super) struct OpenMark {
     pub(super) turn: Option<String>,
     pub(super) asks: Option<BoundAsk>,
     pub(super) took: Vec<String>,
+    pub(super) log: Option<Transcript>,
 }
 
 impl OpenMark {
@@ -125,6 +134,7 @@ impl OpenMark {
         let mut turn = None;
         let mut asks = None;
         let mut took = Vec::new();
+        let mut log = None;
         for line in lines {
             if let Some(v) = line.strip_prefix(PLACE_LINE).filter(|v| !v.is_empty()) {
                 place = Some(v.to_string());
@@ -136,6 +146,8 @@ impl OpenMark {
                 asks = BoundAsk::parse(v);
             } else if let Some(v) = line.strip_prefix(TOOK).filter(|v| !v.is_empty()) {
                 took.push(v.to_string());
+            } else if let Some(v) = line.strip_prefix(LOG_LINE) {
+                log = Transcript::marked(v);
             }
         }
         Some(Self {
@@ -145,6 +157,7 @@ impl OpenMark {
             turn,
             asks,
             took,
+            log,
         })
     }
 
@@ -220,6 +233,17 @@ impl InterruptedRecord {
         })
     }
 
+    /// The moment of the cut in milliseconds: what is written after it is of a later turn. A record
+    /// that an older host left holds the second alone, a number no such moment is as small as.
+    fn until(&self) -> u64 {
+        const LEAST: u64 = 100_000_000_000;
+        if self.at < LEAST {
+            self.at.saturating_add(1).saturating_mul(1_000)
+        } else {
+            self.at
+        }
+    }
+
     fn from_json(value: &Value) -> Option<Self> {
         let session = value["session"].as_str()?.trim();
         let place = value["place"]
@@ -257,25 +281,18 @@ impl InterruptedRecord {
     }
 }
 
-/// Notice of an older opening reconciled as unkept/Incomplete, surfaced at the subsequent start.
+/// Notice of an older opening closed as cut/Incomplete, surfaced at the subsequent start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReconciledNotice {
     pub(super) room: String,
     pub(super) turn: String,
     pub(super) at: String,
-    pub(super) why: String,
+    pub(super) closing: Closing,
 }
 
 impl ReconciledNotice {
     pub(super) fn line(&self) -> String {
-        view::line(format!(
-            "- your turn {} in room {} (at {}) is NOT Complete: \
-             its end is not kept ({}); what you did and said in it is not in the vault",
-            view::thing(&*self.turn),
-            view::room(&*self.room),
-            self.at,
-            one_line(&self.why, 400)
-        ))
+        self.closing.line(&self.room, &self.turn, &self.at)
     }
 }
 
@@ -378,7 +395,7 @@ impl<'a> EndMatcher<'a> {
     }
 
     fn matches_turn(&self, turn: &Value, person: &Value) -> bool {
-        if turn["end"] != "Incomplete" || turn["row"]["author"] != *person || unkept(turn).is_some()
+        if turn["end"] != "Incomplete" || turn["row"]["author"] != *person || closing::closed(turn)
         {
             return false;
         }
@@ -430,14 +447,15 @@ impl<'a> EndMatcher<'a> {
 }
 
 /// Orchestrates `hook start`: validates early-exit guards, closes killed starts, retries pending
-/// interrupted openings, reconciles a same-session prior opening for a different ask, handles
-/// promptless door adoption, and runs `Hook::start`.
+/// interrupted openings, closes the turn its session left open (`transcript`, the one the start's
+/// event names, holds what was said in it), and opens the start's own.
 pub(super) fn run_start(
     hook: &Hook,
     words: &str,
     count: usize,
     session: Option<&str>,
     epoch: Option<standing::Epoch>,
+    transcript: Option<&Transcript>,
 ) -> ExitCode {
     if exchange::sensitive(words) || (!words_of(words).is_empty() && hook.place.is_none()) {
         return hook.start(words, count, session, None, epoch, &[]);
@@ -451,11 +469,31 @@ pub(super) fn run_start(
     if let Some(folder) = &hook.folder {
         reconciled.extend(retry_interrupted(hook, folder));
         if let Some(s) = session
-            && let Some(notice) = reconcile_prior_opening(hook, folder, s, words)
+            && let Some(notice) = reconcile_prior_opening(hook, folder, s, words, transcript)
         {
             reconciled.push(notice);
         }
     }
+    let marked = || OpenMark::read(hook.folder.as_deref()?, session?);
+    let before = marked();
+    let opened = open_turn(hook, words, count, session, epoch, &reconciled);
+    if let (Some(folder), Some(session), Some(log)) = (&hook.folder, session, transcript)
+        && marked() != before
+    {
+        mark_line(folder, session, &format!("{LOG_LINE}{}", log.line()));
+    }
+    opened
+}
+
+/// The opening of a start: handles promptless door adoption, and runs `Hook::start`.
+fn open_turn(
+    hook: &Hook,
+    words: &str,
+    count: usize,
+    session: Option<&str>,
+    epoch: Option<standing::Epoch>,
+    reconciled: &[ReconciledNotice],
+) -> ExitCode {
     let door_gave = hook
         .folder
         .as_deref()
@@ -484,7 +522,7 @@ pub(super) fn run_start(
         );
         return ExitCode::SUCCESS;
     }
-    hook.start(words, count, session, Some(&mark), epoch, &reconciled)
+    hook.start(words, count, session, Some(&mark), epoch, reconciled)
 }
 
 /// Orchestrates `hook end`: gates door-taken turns and mark removal on matching the active mark.
@@ -612,10 +650,11 @@ impl OpenElsewhere {
     }
 
     /// Its ONE line, of the turn as the vault gives it now (`read`): its room, since when and what it was asked. None
-    /// for a turn that has ended, one whose end was not kept (it has a line of its own) and one of another person.
+    /// for a turn that has ended, one that was closed with no answer (it has a line of its own) and one of another
+    /// person.
     pub(super) fn line(&self, read: &Value) -> Option<String> {
         let turn = &read["output"]["turn"];
-        let open = turn["end"] == "Incomplete" && unkept(turn).is_none();
+        let open = turn["end"] == "Incomplete" && !closing::closed(turn);
         let own = turn["row"]["author"] == read["receipt"]["actor"]["id"];
         let at = turn["row"]["at"].as_u64().filter(|_| open && own)?;
         let (_, asked) = opened_of(&whole_text(turn));
@@ -661,17 +700,14 @@ pub(super) fn merge_reconciled(
         return;
     };
     if had_unkept {
-        if let Some(part) = parts
-            .iter_mut()
-            .find(|p| p.name == "your turns whose end is not kept")
-        {
+        if let Some(part) = parts.iter_mut().find(|p| p.name == closing::UNFINISHED) {
             part.lines = unkept_lines.len();
         }
     } else if let Some(first) = unkept_lines.first() {
         parts.push(Part::of(
             first,
             unkept_lines.len(),
-            "your turns whose end is not kept".into(),
+            closing::UNFINISHED.into(),
             "talk.read.room",
             &newest_room_args(part_room, &Value::Null, Some(ROOM_TURNS)),
             None,
@@ -744,10 +780,11 @@ pub(super) fn closing_sessionless_marks<'a>(
 }
 
 /// Parses a JSON `hook end` payload, routing known failure events (`StopFailure`, `SessionEnd`
-/// without an answer, etc.) directly onto the unread path while delegating normal events to
-/// `Handed::event`.
+/// without an answer, etc.) directly onto the unread path while delegating normal events, and those
+/// whose adapter says itself how the turn ended, to `Handed::event`.
 pub(super) fn handed_from_event(event: serde_json::Map<String, Value>) -> Handed {
-    if let Some(reason) = failure_event_reason(&event) {
+    let died = Broken::told(&event).is_some();
+    if let Some(reason) = failure_event_reason(&event).filter(|_| !died) {
         let log = SessionLog::of(&event);
         if log.invalid() {
             return Handed::rejected("the carried session log is incomplete or malformed");
@@ -777,6 +814,8 @@ pub(super) fn handed_from_event(event: serde_json::Map<String, Value>) -> Handed
     .any(|k| event.get(*k).is_some_and(|v| !v.is_null()));
     let mut end = Handed::event(event);
     if end.unread.is_none()
+        && !end.no_words
+        && !died
         && !has_answer_field
         && end.work.spoken().is_empty()
         && let Some(why) = session_end
@@ -1028,36 +1067,52 @@ fn interrupted_file(folder: &Path, room: &str, turn: &str) -> PathBuf {
     folder.join(INTERRUPTED_TURNS).join(name)
 }
 
-fn pending_interrupted_turns(folder: &Path, room: &str) -> BTreeSet<String> {
+/// The interrupted openings that wait in the key folder.
+fn pending_interrupted(folder: &Path) -> Vec<InterruptedRecord> {
     let Ok(entries) = std::fs::read_dir(folder.join(INTERRUPTED_TURNS)) else {
-        return BTreeSet::new();
+        return Vec::new();
     };
-    let mut turns = BTreeSet::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_some_and(|e| e == "part") {
-            continue;
-        }
-        let record = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .and_then(|val| InterruptedRecord::from_json(&val));
-        if let Some(rec) = record
-            && rec.room == room
-        {
-            turns.insert(rec.turn);
-        }
-    }
-    turns
+    let files = entries.flatten().map(|entry| entry.path());
+    files
+        .filter(|path| path.extension().is_none_or(|e| e != "part"))
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter_map(|record| InterruptedRecord::from_json(&record))
+        .collect()
 }
 
+fn pending_interrupted_turns(folder: &Path, room: &str) -> BTreeSet<String> {
+    let pending = pending_interrupted(folder).into_iter();
+    let here = pending.filter(|record| record.room == room);
+    here.map(|record| record.turn).collect()
+}
+
+/// Until when (milliseconds) what `session` wrote is of an interrupted opening that waits in the key
+/// folder: the message that closes that turn names it, and no other turn does.
+pub(super) fn interrupted_until(folder: &Path, session: Option<&str>) -> Option<u64> {
+    let pending = pending_interrupted(folder).into_iter();
+    let own = pending.filter(|record| Some(record.session.as_str()) == session);
+    own.map(|record| record.until()).max()
+}
+
+#[cfg(test)]
 fn persist_interrupted(folder: &Path, record: &InterruptedRecord) -> Result<(), String> {
+    persist_cut(folder, record, None)
+}
+
+/// Keeps `record` for a later start, with where the transcript holds what was said until the cut.
+fn persist_cut(
+    folder: &Path,
+    record: &InterruptedRecord,
+    said: Option<&Stretch>,
+) -> Result<(), String> {
     let dir = folder.join(INTERRUPTED_TURNS);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{INTERRUPTED_TURNS}: {e}"))?;
     let file = interrupted_file(folder, &record.room, &record.turn);
     let staged = file.with_extension(format!("{}.part", std::process::id()));
-    std::fs::write(&staged, record.to_json().to_string())
-        .map_err(|e| format!("{INTERRUPTED_TURNS}: {e}"))?;
+    let mut kept = record.to_json();
+    kept[SAID] = json!(said);
+    std::fs::write(&staged, kept.to_string()).map_err(|e| format!("{INTERRUPTED_TURNS}: {e}"))?;
     if let Err(e) = std::fs::rename(&staged, &file) {
         let _ = std::fs::remove_file(&staged);
         return Err(format!("{INTERRUPTED_TURNS}: {e}"));
@@ -1092,12 +1147,20 @@ fn is_already_complete_post_error(error: &str) -> bool {
     refusal_code(error) == Some("talk.link_refused") && error.contains("complete")
 }
 
-fn reconcile_record(hook: &Hook, record: &InterruptedRecord) -> ReconcileOutcome {
+/// Closes the turn of `record` as `cut` tells it, with what its session wrote in it `until` then. A
+/// closing that holds private material, or that the door refuses for what it holds, is the one fixed
+/// line of every refused end ([`NOT_KEPT_WHOLE`]).
+fn reconcile_record(
+    hook: &Hook,
+    record: &InterruptedRecord,
+    cut: &Handed,
+    until: u64,
+) -> ReconcileOutcome {
     let place = record.place.as_deref().or(hook.place.as_deref());
     if place.is_none() {
         return ReconcileOutcome::Deferred("no place given to reconcile interrupted turn".into());
     }
-    let body = format!("{UNREAD}{}", record.why);
+    let mut refused = cut.restricted();
     let turn_val = json!(record.turn);
     for attempt in 1..=POST_AGAIN {
         let read = match hook.call_at(place, READ_TURN, &turn_args(&record.room, &turn_val)) {
@@ -1113,35 +1176,55 @@ fn reconcile_record(hook: &Hook, record: &InterruptedRecord) -> ReconcileOutcome
             return ReconcileOutcome::AlreadySettled;
         };
         if turn["end"] != "Incomplete"
-            || unkept(turn).is_some()
+            || closing::closed(turn)
             || (!person.is_null() && turn["row"]["author"] != person)
             || !opened_by_record(turn, record)
         {
             return ReconcileOutcome::AlreadySettled;
         }
+        let wrote = match hook.wrote_until(place, turn, until, &record.session, &record.took) {
+            Ok(wrote) => wrote,
+            Err(e) => return ReconcileOutcome::Deferred(e),
+        };
+        if record.asks.is_promptless() && wrote.is_empty() && cut.work.spoken().is_empty() {
+            return ReconcileOutcome::AlreadySettled;
+        }
+        let texts = if refused {
+            vec![format!("{UNREAD}{NOT_KEPT_WHOLE}")]
+        } else {
+            cut.recording(Some(&whole_text(turn)), &wrote, &current_seat())
+        };
         match hook.post_at(
             place,
             &record.room,
             &turn_val,
             &turn_val,
-            std::slice::from_ref(&body),
+            &texts,
             "Incomplete",
         ) {
             Ok(_) => {
-                return ReconcileOutcome::Reconciled(ReconciledNotice {
+                let texts = texts.iter().map(|text| json!({"text": text}));
+                let closed = json!({"messages": texts.collect::<Vec<_>>()});
+                let notice = Closing::of(&closed).map(|closing| ReconciledNotice {
                     room: record.room.clone(),
                     turn: record.turn.clone(),
                     at: text_of(&turn["row"]["at"]),
-                    why: record.why.clone(),
+                    closing,
                 });
+                return notice.map_or(
+                    ReconcileOutcome::AlreadySettled,
+                    ReconcileOutcome::Reconciled,
+                );
             }
             Err(e) if is_already_complete_post_error(&e) => {
                 return ReconcileOutcome::AlreadySettled;
             }
-            Err(e) if refusal_code(&e) == Some("gate.stale") && attempt < POST_AGAIN => {
-                pause_before(attempt);
-            }
-            Err(e) => return ReconcileOutcome::Deferred(e),
+            Err(e) if attempt == POST_AGAIN => return ReconcileOutcome::Deferred(e),
+            Err(e) => match refusal_code(&e) {
+                Some("gate.stale") => pause_before(attempt),
+                Some(code) if !refused && !code.starts_with("host.") => refused = true,
+                _ => return ReconcileOutcome::Deferred(e),
+            },
         }
     }
     ReconcileOutcome::Deferred("talk.turn.post: gate.stale after retries".into())
@@ -1161,15 +1244,16 @@ fn retry_interrupted(hook: &Hook, folder: &Path) -> Vec<ReconciledNotice> {
         if std::fs::rename(&path, &claimed).is_err() {
             continue;
         }
-        let record = std::fs::read_to_string(&claimed)
+        let kept = std::fs::read_to_string(&claimed)
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .and_then(|val| InterruptedRecord::from_json(&val));
-        let Some(record) = record else {
+            .unwrap_or_default();
+        let Some(record) = InterruptedRecord::from_json(&kept) else {
             let _ = std::fs::remove_file(&claimed);
             continue;
         };
-        match reconcile_record(hook, &record) {
+        let said = serde_json::from_value::<Stretch>(kept[SAID].clone()).ok();
+        match reconcile_record(hook, &record, &Handed::cut(said.as_ref()), record.until()) {
             ReconcileOutcome::Reconciled(notice) => {
                 let _ = std::fs::remove_file(&claimed);
                 notices.push(notice);
@@ -1190,17 +1274,32 @@ fn retry_interrupted(hook: &Hook, folder: &Path) -> Vec<ReconciledNotice> {
     notices
 }
 
+/// Closes the turn `session` left open when it asks `new_asked`, before the start opens its own. An
+/// opening that asked nothing is a turn once something was done in it: else it is left as it is.
 fn reconcile_prior_opening(
     hook: &Hook,
     folder: &Path,
     session: &str,
     new_asked: &str,
+    transcript: Option<&Transcript>,
 ) -> Option<ReconciledNotice> {
     if session.starts_with(DOOR_SESSION) || session.starts_with(HOOK_SESSION) {
         return None;
     }
     let old_mark = OpenMark::read(folder, session)?;
-    let old_asks = old_mark.interrupted_by(new_asked)?.clone();
+    let said = transcript.and_then(|log| log.stretch(&old_mark, Some(new_asked)));
+    let cut = Handed::cut(said.as_ref());
+    let old_asks = match old_mark.asks {
+        Some(BoundAsk::Named(asks)) => asks,
+        _ => AskDigest::of(""),
+    };
+    let wrote = std::fs::read_to_string(session_file(folder, session));
+    if old_asks.is_promptless()
+        && cut.work.spoken().is_empty()
+        && !wrote.is_ok_and(|notes| !notes.trim().is_empty())
+    {
+        return None;
+    }
     let old_turn = old_mark.turn.filter(|t| !t.is_empty())?;
     let old_room = old_mark
         .room
@@ -1208,7 +1307,7 @@ fn reconcile_prior_opening(
         .filter(|r| !r.is_empty())?;
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let record = InterruptedRecord {
         session: session.to_string(),
@@ -1217,12 +1316,10 @@ fn reconcile_prior_opening(
         turn: old_turn,
         asks: old_asks,
         took: old_mark.took,
-        why: format!(
-            "session {session} started a new ask before this turn ended (interrupted before hook end)"
-        ),
+        why: closing::CUT.into(),
         at,
     };
-    match reconcile_record(hook, &record) {
+    match reconcile_record(hook, &record, &cut, u64::MAX) {
         ReconcileOutcome::Reconciled(notice) => {
             mark_closed(folder, session);
             Some(notice)
@@ -1231,8 +1328,10 @@ fn reconcile_prior_opening(
             mark_closed(folder, session);
             None
         }
+        // An opening that asked nothing stays as it is: the end of its session's ask takes it up.
+        ReconcileOutcome::Deferred(_) if record.asks.is_promptless() => None,
         ReconcileOutcome::Deferred(e) => {
-            match persist_interrupted(folder, &record) {
+            match persist_cut(folder, &record, said.as_ref()) {
                 Ok(()) => mark_closed(folder, session),
                 Err(pe) => eprintln!("oneiron hook: failed to persist {INTERRUPTED_TURNS}: {pe}"),
             }
@@ -1437,6 +1536,27 @@ mod tests {
             ("Incomplete", "p1", &lost),
         ] {
             assert_eq!(open.line(&read(end, by, "an ask", more)), None);
+        }
+    }
+
+    /// A turn that the next ask cut, or whose harness died, is closed: no start is told of it as open.
+    #[test]
+    fn a_turn_closed_with_no_answer_is_told_to_no_other_session_as_open() {
+        let open = OpenElsewhere {
+            label: "t2".into(),
+            place: None,
+            room: "r2".into(),
+            turn: "t2".into(),
+        };
+        let told = |last: &str| {
+            let opening = format!("{OPENED}: 0 lines\nsession: fork\n{ASKED}an ask");
+            let turn = json!({"end": "Incomplete", "row": {"author": "p1", "at": 1},
+                "messages": [{"text": opening}, {"text": last}]});
+            open.line(&json!({"output": {"turn": turn}, "receipt": {"actor": {"id": "p1"}}}))
+        };
+        assert!(told("still at it").is_some());
+        for last in [closing::CUT, &format!("{}killed", closing::DIED)] {
+            assert_eq!(told(last), None);
         }
     }
 

@@ -100,7 +100,8 @@ impl Hook {
         read: RoomRead,
     ) -> EndPost {
         // A room not read gives no evidence of an open turn we could safely finish.
-        let end = if handed.unread.is_some() || read != RoomRead::Done {
+        let unfinished = handed.unread.is_some() || handed.broken.is_some();
+        let end = if unfinished || read != RoomRead::Done {
             "Incomplete"
         } else {
             "Complete"

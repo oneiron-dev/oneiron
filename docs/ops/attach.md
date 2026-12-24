@@ -146,7 +146,18 @@ the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the
   goes on with the open turn its own session's last start opened and completes it, and adds one line `wrote: <kind>
   <note>, ...` for the notes the person wrote, or revised in place, at the place since that start. With no open turn of its own session it
   closes none and the turn is a turn of its own; when another session's turn stands open it says so by the session's
-  name on the standard error. A turn left open by a session that never ended stays open.
+  name on the standard error. A turn left open by a session that never ended stays open until that session asks again.
+- An end with no answer says which it was, by a field of its JSON:
+  - `"no_words": true`: the turn ended and said nothing. It is Complete, with its `wrote:` line and the line `this turn
+    ended with no words`, and no start names it as a loss.
+  - `"died": <reason>` (words, or an exit code): the harness ended without an answer. The turn is kept NOT Complete, with
+    its `wrote:` line, what was said in it (`said`, or its part of the transcript that `transcript_path` names) and the
+    line `the harness of this turn ended without an answer: <reason>`. The next start shows it.
+  - `"unread": <reason>`: the transcript could not be read, so nobody knows how the turn ended (below).
+- A turn the next ask cuts: a start that finds its own session's turn still open closes it before it opens its own. The
+  turn is kept NOT Complete, with its `wrote:` line and the line `this turn was cut by the next ask of its session`; when
+  the start's JSON names a transcript (`transcript_path`) the hook can read, with what was said until the cut too. The
+  start shows the turn and what it holds.
 - The session: `--session <id>`, else the hook JSON's `session_id` (Claude Code) or `conversationId` (Antigravity,
   which the adapter below hands on), else `ONEIRON_SESSION`. Several sessions under one key may overlap: each end
   closes only its own session's turn (`tools/m2/turn_session.sh`). A company's loop that names no session is told
