@@ -36,8 +36,9 @@ use core_pack_api::rows::scope::Moment;
 use host_job_unit::{Backend, Cause, End, Error, Observation, Plan};
 use host_node::detached::Dispatch;
 use host_node::door;
+use host_node::forms::Forms;
 use host_node::outside::local_scope::{self, LocalScope, UNIT, UnitSpec};
-use host_node::program::Linked;
+use host_node::program::{Linked, fenced_runner_with_forms};
 use host_node::{Host, Opening};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -150,11 +151,21 @@ pub fn passed_on(at: &Path, request: &Value) -> Value {
     reply
 }
 
+/// The opening of a home that runs programs, as the program `oneiron` does: a change of [`Served::changed`].
+pub fn runs_programs(opening: &mut Opening) {
+    let core = core_gate::tables::core_decl().expect("the core's declaration");
+    let forms = Forms::of(&core, &opening.compiled, &opening.forms);
+    opening.ports.runner = fenced_runner_with_forms(Arc::new(forms));
+}
+
+/// What an opening of a served home is changed by. A test may take its home to another thread ([`at_a_door`]).
+type Change = Box<dyn Fn(&mut Opening) + Send>;
+
 /// A [`Home`] served in this process: its clock stands still until a test moves it.
 pub struct Served {
     home: Home,
     linked: Linking,
-    change: Box<dyn Fn(&mut Opening)>,
+    change: Change,
     serving: Option<JoinHandle<Host>>,
     host: Option<Host>,
 }
@@ -185,15 +196,20 @@ impl Served {
     pub fn changed(
         linked: Linking,
         packs: &str,
-        change: impl Fn(&mut Opening) + 'static,
+        change: impl Fn(&mut Opening) + Send + 'static,
     ) -> Served {
         let packs: Vec<&str> = packs.split_whitespace().collect();
         Served::on(Home::copied(&packs, &[]), linked, Box::new(change))
     }
 
     /// A home whose vault is made, served.
-    fn on(home: Home, linked: Linking, change: Box<dyn Fn(&mut Opening)>) -> Served {
+    fn on(home: Home, linked: Linking, change: Change) -> Served {
         home.machine.at(now_ms());
+        Served::by_its_clock(home, linked, change)
+    }
+
+    /// The same, its clock where the test set it.
+    fn by_its_clock(home: Home, linked: Linking, change: Change) -> Served {
         let mut served = Served {
             home,
             linked,

@@ -21,7 +21,7 @@ use crate::types::{LocalRunner, ReceiptEnd};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_pack_api::runner::{
-    self, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep,
+    self, RunValues, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep,
 };
 use core_pack_api::{PortAnswer, PortCall};
 use core_rows::store::{BlobHash, View};
@@ -37,6 +37,8 @@ pub(crate) const PURPOSE_RUNNER_INSTANCE: Purpose = Purpose::new("gate.runner_in
 pub(crate) const PURPOSE_RUNNER_ASKED: Purpose = Purpose::new("gate.runner_asked");
 /// The purpose of the binding of a guest to the act that started it.
 pub(crate) const PURPOSE_RUNNER_ACT: Purpose = Purpose::new("gate.runner_act");
+/// The purpose of the seed of a guest's random bytes: the act's seed and the START's slot.
+pub(crate) const PURPOSE_RUNNER_SEED: Purpose = Purpose::new("gate.runner_seed");
 
 /// The most START slots whose steps the open Gate keeps at once. Past it the oldest slot is forgotten: its guest
 /// ends, and a START on it (its act's re-run) answers `RunnerStep::Trapped` with [`runner::REPLAY_DIVERGED`].
@@ -75,6 +77,8 @@ struct Binding {
     answered: bool,
     /// The digest of the import first asked (its name with its arguments) at each step.
     steps: BTreeMap<u32, Id>,
+    /// What the guest that asked them was told of its run.
+    values: Option<RunValues>,
 }
 
 impl Bindings {
@@ -120,6 +124,7 @@ impl Bindings {
             waits: None,
             answered: false,
             steps: BTreeMap::new(),
+            values: None,
         });
         self.made += u64::from(binding.made == made);
         // A START on the slot replaces its guest: the one left waiting ends, and a new instance is made.
@@ -253,6 +258,15 @@ impl GateCalls<'_> {
         *Id::of(PURPOSE_RUNNER_ACT, &[&self.slot_base(&[]), &bound]).as_bytes()
     }
 
+    /// What the guest of a START is told of its run: what the calling body says of a run that it keeps, else the time
+    /// the core gave this act and a seed of the act's own.
+    fn run_values(&self, slot: &CallId) -> RunValues {
+        runner::run_values().unwrap_or_else(|| RunValues {
+            unix_ms: self.times.recording.0,
+            seed: *digest(PURPOSE_RUNNER_SEED, &[&self.random.0, &slot.0.to_stored()]).as_bytes(),
+        })
+    }
+
     /// Need G23: at the end of the body's run, no guest it started is left waiting in the runner (a re-run replays it
     /// under a new instance). The steps of a write's slots stay until its commit is found landed: `answered` (the body
     /// answered and waits on nothing) marks them to go then, never sooner; an act that ends refused or held keeps them.
@@ -356,7 +370,12 @@ impl GateCalls<'_> {
                 )
                 .as_bytes();
                 match runner.start(handle, (act, self.outer), &start, &boot, local) {
-                    Ok(instance) => (handle, local.start(act, instance, &start, &code)),
+                    Ok(instance) => {
+                        let binding = runner.slots.get_mut(&handle).expect("bound above");
+                        let values = binding.told(self.run_values(&slot));
+                        let starts = || local.start(act, instance, &start, &code);
+                        (handle, runner::with_run_values(values, starts))
+                    }
                     Err(diverged) => return Ok(PortAnswer::Answered(diverged.encode())),
                 }
             } else if call.operation == runner::RESUME {
@@ -423,6 +442,15 @@ impl GateCalls<'_> {
 }
 
 impl Binding {
+    /// What this START's guest is told of its run: `values`, or, where the slot keeps steps, what the guest that asked
+    /// them was told. A re-run comes at a later time, and a guest may ask with its clock in its arguments.
+    fn told(&mut self, values: RunValues) -> RunValues {
+        if self.steps.is_empty() {
+            self.values = None;
+        }
+        *self.values.get_or_insert(values)
+    }
+
     /// The step the runner answered, as the caller is handed it: an import the START does not name, or one that is
     /// not the import first asked at its step, ends the guest with its word before the caller sees it.
     fn after(&mut self, step: RunnerStep) -> RunnerStep {

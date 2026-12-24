@@ -55,6 +55,8 @@ thread_local! {
     static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
     // Beside the answer of a step and never in it: a `RunnerStep` keeps its stored form.
     static TRAP_TEXT: Cell<Option<TrapText>> = const { Cell::new(None) };
+    // Beside a START and never in it: a `RunnerStart` keeps its stored form, and a replay its digest.
+    static RUN_VALUES: Cell<Option<RunValues>> = const { Cell::new(None) };
 }
 
 struct RestoreDeadline(Option<Instant>);
@@ -88,6 +90,40 @@ pub fn limit_wait(timeout: Duration) -> Duration {
 
 pub fn run_expired() -> bool {
     run_deadline().is_some_and(|end| Instant::now() >= end)
+}
+
+/// What a guest is told of its run: the time of the act that runs it, which every read of its clock
+/// answers, and the seed that its random bytes are drawn from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunValues {
+    pub unix_ms: u64,
+    pub seed: [u8; 32],
+}
+
+struct RestoreRunValues(Option<RunValues>);
+
+impl Drop for RestoreRunValues {
+    fn drop(&mut self) {
+        RUN_VALUES.set(self.0);
+    }
+}
+
+/// Makes one START whose guest is told `values`. A body says them of a run that it keeps, which a
+/// later act may go on with; of any other START the Gate says those of the act that makes it.
+/// What was said before is restored on every exit, including an unwind.
+///
+/// ```text
+/// let step = runner::with_run_values(values, || core.call_port(&call, &start.encode(), None));
+/// ```
+pub fn with_run_values<T>(values: RunValues, start: impl FnOnce() -> T) -> T {
+    let _restore = RestoreRunValues(RUN_VALUES.replace(Some(values)));
+    start()
+}
+
+/// The fence's side of [`with_run_values`], as it loads a guest. `None`: no act runs this one (a host
+/// proves its interpreter with it), and it is told the fence's own constants.
+pub fn run_values() -> Option<RunValues> {
+    RUN_VALUES.get()
 }
 
 /// What a guest's program said as it failed: the text of its uncaught error, whole, beside the word

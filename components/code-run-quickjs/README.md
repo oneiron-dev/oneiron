@@ -8,11 +8,16 @@ file, network, clock or random source: only the typed imports of the world.
 
 Setting up the interpreter and the SDK takes about 58 million instructions, thirteen times what a typical program takes. The build
 does it once: `snapshot/` starts the finished component, calls `wizer-initialize` and writes the component again with
-the memory that left. A run starts there. Three things are fixed in that memory and must be the host's own:
+the memory that left. A run starts there. Two things are fixed in that memory and must be the host's own:
 
 - `loader.js`, the program that loads every program. The host includes the same file.
 - `loader-verbs.txt`, the names of the host verbs the loader calls. The host includes the same file.
-- the clock the host answers (`snapshot/src/main.rs`; `Step` in `fenced_js.rs`).
+
+The clock is not fixed there. The build answers it with one moment (`snapshot/src/main.rs`), and nothing that a program
+can read is left of it in that memory. A program asks the host at each read (`Step` in `fenced_js.rs`), and every read of
+one run is answered with the time of the act that runs it. Its random bytes are drawn from a seed of that act: the same
+act's values draw the same bytes, another act's draw others. A program that no act runs, as the one that the host proves
+the component with, is told constants.
 
 An instance runs one step and is dropped. A second step of one instance, or a source that is not `loader.js`, boots or
 compiles as it needs to.

@@ -28,7 +28,7 @@ use core_pack_api::rows::store::{
 };
 use core_pack_api::rows::time::GuestPhase;
 use core_pack_api::runner::{
-    self, HelpFacts, ImportAnswer, RunnerDrop, RunnerStart, RunnerStep, TrapText,
+    self, HelpFacts, ImportAnswer, RunValues, RunnerDrop, RunnerStart, RunnerStep, TrapText,
 };
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
@@ -595,7 +595,14 @@ impl CodeModeBody {
         if runner::run_expired() {
             return Ok(Ran::stopped(RunState::Expired, calls));
         }
-        let mut step = runner_step(core, runner::START, guest.start.encode());
+        // A resume is a later act of the same run: it goes on by the clock and the seed the run began with.
+        let values = RunValues {
+            unix_ms: stored.guest_input.frozen_unix_ms,
+            seed: stored.guest_input.seed,
+        };
+        let mut step = runner::with_run_values(values, || {
+            runner_step(core, runner::START, guest.start.encode())
+        });
         let mut held = None;
         loop {
             if runner::run_expired() {

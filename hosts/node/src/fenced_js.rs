@@ -14,7 +14,7 @@ use crate::forms::{DOOR_FRAME, Forms};
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::register::Name;
 use core_pack_api::ImportAnswer;
-use core_pack_api::runner::{HELP, IMPORT_HELD, TrapText, run_expired};
+use core_pack_api::runner::{HELP, IMPORT_HELD, RunValues, TrapText, run_expired, run_values};
 use core_rows::time::{GuestPhase, GuestSpan, StepHandle};
 use model_view::{Call, View};
 use serde_json::{Value, json};
@@ -39,6 +39,9 @@ const MESSAGE: usize = 1 << 20;
 // QuickJS tracks 24 MiB itself; allow room for the interpreter and canonical ABI.
 const MEMORY: usize = 32 << 20;
 const OUTPUT: usize = 24 << 20;
+/// The clock and the seed of a guest that no act runs: the one that proves the component ([`QuickJs::admitted`]).
+const PROOF_MS: u64 = 1_700_000_000_000;
+const PROOF_SEED: u64 = 0x4f6e_6569_726f_6e31;
 /// The component heads the text of an uncaught error with a line of its own: this, then a position.
 const SAID: &str = "oneiron-guest-error/1 ";
 
@@ -91,7 +94,7 @@ impl QuickJs {
         Ok(fence)
     }
 
-    /// A program that suspends for a look at the run's deadline each `look_every` units of fuel.
+    /// A program that suspends for a look at the run's deadline each `look_every` units of fuel, and that no act runs.
     fn program(
         &self,
         request: String,
@@ -99,7 +102,7 @@ impl QuickJs {
         project: Arc<Project>,
         look_every: Option<u64>,
     ) -> Program {
-        self.program_observed(request, forms, project, look_every, None)
+        self.program_observed(request, forms, project, look_every, None, None)
     }
 
     fn program_observed(
@@ -109,9 +112,17 @@ impl QuickJs {
         project: Arc<Project>,
         look_every: Option<u64>,
         steps: Option<StepHandle>,
+        values: Option<RunValues>,
     ) -> Program {
         let port = Arc::default();
-        let step = Step::new(request, forms, project, Arc::clone(&port), steps.clone());
+        let step = Step::new(
+            request,
+            forms,
+            project,
+            Arc::clone(&port),
+            steps.clone(),
+            values,
+        );
         Program {
             port,
             run: Some(Box::pin(Self::run(
@@ -255,6 +266,7 @@ impl InProgramFence for Projecting {
             project,
             Some(LOOK_EVERY),
             steps,
+            run_values(),
         )))
     }
 }
@@ -440,6 +452,8 @@ struct Step {
     project: Arc<Project>,
     port: Arc<Mutex<Port>>,
     limits: StoreLimits,
+    /// What every read of the guest's clock answers: a run has one moment, that of its act.
+    now_ms: u64,
     seed: u64,
     output: Vec<u8>,
     finished: bool,
@@ -458,7 +472,13 @@ impl Step {
         project: Arc<Project>,
         port: Arc<Mutex<Port>>,
         steps: Option<StepHandle>,
+        values: Option<RunValues>,
     ) -> Self {
+        let (now_ms, seed) = values.map_or((PROOF_MS, PROOF_SEED), |told| {
+            let (first, _) = told.seed.split_first_chunk().expect("of 32 bytes, eight");
+            // From nothing next_byte makes nothing.
+            (told.unix_ms, u64::from_le_bytes(*first).max(1))
+        });
         Self {
             request: Some(request),
             forms,
@@ -468,7 +488,8 @@ impl Step {
                 .memory_size(MEMORY)
                 .trap_on_grow_failure(true)
                 .build(),
-            seed: 0x4f6e_6569_726f_6e31,
+            now_ms,
+            seed,
             output: Vec::new(),
             finished: false,
             held: false,
@@ -493,7 +514,7 @@ fn denied<T>() -> Result<T, String> {
 
 impl GuestImports for Step {
     fn clock_now_unix_ms(&mut self) -> u64 {
-        1_700_000_000_000
+        self.now_ms
     }
 
     fn random_bytes(&mut self, length: u32) -> Result<Vec<u8>, String> {
@@ -604,6 +625,7 @@ impl GuestImports for Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_pack_api::runner::with_run_values;
 
     /// Fuel counts the guest's own instructions, the same on every machine. A boot takes 58 million: a
     /// component without the snapshot, or one built with another loader or other verbs, fails here.
@@ -704,6 +726,31 @@ mod tests {
             ),
             GuestStep::Done { output } if output == br#"{"leaked":null,"polluted":null}"#
         ));
+    }
+
+    /// All that a program is told of its run comes from the values of the act that starts it: made twice with those of
+    /// one act, it reads the same clock and draws the same bytes.
+    #[test]
+    fn a_run_made_twice_with_one_acts_values_draws_the_same_bytes() {
+        let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| None));
+        let run = |unix_ms, seed| {
+            let values = RunValues {
+                unix_ms,
+                seed: [seed; 32],
+            };
+            let code = b"const drawn = Array.from(oneiron.random.bytes(16)); \
+                finish([Date.now(), drawn, Math.random()]);";
+            let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+            let started = with_run_values(values, || fence.load(code, b"", &mut fuel));
+            match started.unwrap().step(None, &mut fuel) {
+                GuestStep::Done { output } => String::from_utf8(output).unwrap(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let first = run(1_749_124_800_123, 7);
+        assert!(first.starts_with("[1749124800123,["), "{first}");
+        assert_eq!(run(1_749_124_800_123, 7), first);
+        assert_ne!(run(1_749_124_800_123, 8), first);
     }
 
     #[test]

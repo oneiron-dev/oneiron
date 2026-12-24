@@ -4,20 +4,51 @@
 //! nothing is done twice. A lead that does one act a step is `lead_reply`'s.
 #![cfg(target_os = "linux")]
 
+#[path = "../src/inference.rs"]
+mod inference;
+#[allow(dead_code)]
+#[path = "../src/native/mod.rs"]
+mod native;
+
+use core_gate::Ports;
 use core_pack_api::runner::IMPORT_NOT_NAMED;
+use host_home::linked;
 use pack_code_mode::kinds::RUN;
-use proofs_host::program::{read, text, wait_for};
+use proofs_host::program::{in_a_home_of_its_own, read, text, wait_for};
 use proofs_host::seats::native_lead::{
-    COMMITTED, LEAD_PROGRAMS, LEAD_READS, LEAD_WORKS, Line, NativeLead, PAPER,
+    COMMITTED, LEAD_PROGRAMS, LEAD_READS, LEAD_WORKS, Line, NativeLead, PAPER, Serving,
 };
 use proofs_host::shows;
 use serde_json::{Value, json};
+
+/// A noon that is over, its day, and the day after it.
+const NOON: u64 = 1_749_124_800_000;
+const DAY: &str = "2025-06-05";
+const NEXT_DAY: &str = "2025-06-06";
 
 /// A lead that may do all of it, and the order that the operator approved as `tide-table`.
 fn with_an_order() -> (NativeLead, Value) {
     let lead = NativeLead::of(Line::Program, &[LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS]);
     let order = lead.approves("the tide table");
     (lead, order)
+}
+
+/// The test `name` with a lead that may rule, in a house whose clock stands at [`NOON`] until the test moves it. The
+/// test's process serves it as `oneiron` does, and is its own: the log that the host writes stays off the test's line.
+fn at_noon(name: &str, test: impl FnOnce(NativeLead)) {
+    fn ports(ports: &mut Ports) {
+        inference::configure_ports(ports);
+        native::ports::configure_ports(ports);
+    }
+    in_a_home_of_its_own(module_path!(), name, |_| {
+        let oneiron = Serving {
+            linked: linked::linked,
+            ports,
+            quote: native::ports::quote,
+        };
+        let grants = [LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS];
+        test(NativeLead::here(Line::Program, &grants, oneiron, NOON));
+    });
 }
 
 /// The words of the steps of the lead's turns, in the order they were made.
@@ -49,6 +80,25 @@ fn requests(lead: &NativeLead, order: &Value) -> Vec<Value> {
     let mut notes = notes(lead, "observation");
     notes.retain(|note| note["title"] == title);
     notes
+}
+
+/// The lead's rulings in the order of their days: the title of each, and its text.
+fn rulings(lead: &NativeLead) -> Vec<(String, String)> {
+    let shown = |ruling: &Value| {
+        let note = json!({"note": ruling["note"]});
+        let whole = lead.home.owner("notes.brief.view", note);
+        (text(&ruling["title"]).into(), text(&whole["text"]).into())
+    };
+    let mut rulings: Vec<_> = notes(lead, "decision").iter().map(shown).collect();
+    rulings.sort();
+    rulings
+}
+
+/// The ruling on the tide table, and what it is kept as on this day.
+const RULING: &str = "await rule('The tide table', 'The June paper stands.');";
+fn ruled(day: &str) -> (String, String) {
+    let text = format!("Decided {day}: The June paper stands.");
+    (format!("{day} The tide table"), text)
 }
 
 /// What the lead's programs left in the vault: how many receipts of theirs, and how many runs that it keeps.
@@ -153,16 +203,51 @@ await reply("It is made by the June paper.");"#,
         order["ticket"].clone(),
     );
     assert!(bound["authorised_at"].is_u64());
-    let (rulings, requests) = (notes(&lead, "decision"), requests(&lead, &order));
-    let ([ruling], [request]) = (&rulings[..], &requests[..]) else {
-        panic!("one ruling and one request: {rulings:?} {requests:?}")
+    let requests = requests(&lead, &order);
+    let [request] = &requests[..] else {
+        panic!("one request: {requests:?}")
     };
     let ordered = format!("request {}, order null", text(&request["note"]));
     lead.has_said(&[&ordered, "It is made by the June paper."], "Complete");
-    let (day, title) = text(&ruling["title"]).split_at(10);
-    assert_eq!(title, " The tide table");
-    let ruling = home.owner("notes.brief.view", json!({"note": ruling["note"]}));
-    shows!(ruling, {"text": format!("Decided {day}: The June paper stands.")});
+    assert_eq!(rulings(&lead), [ruled(&lead.day(2))]);
+}
+
+/// The day of a ruling is that of the act that made it, as the vault has it: here a day that the test sets.
+#[test]
+fn a_ruling_by_program_carries_the_day_of_its_act() {
+    let name = "a_ruling_by_program_carries_the_day_of_its_act";
+    at_noon(name, |mut lead| {
+        lead.is_asked("Which paper is the tide table made by?");
+        lead.starts(json!({}));
+        lead.asked();
+        lead.answers(&format!("{RULING}\nawait reply('By the June paper.');"));
+        shows!(lead.ends(1), {"outcome": "complete"});
+        assert_eq!(lead.day(2), DAY);
+        assert_eq!(rulings(&lead), [ruled(DAY)]);
+    });
+}
+
+/// One ruling made by two programs of one day is one note, the one that stands; made again on the next day, another.
+#[test]
+fn the_same_ruling_on_two_days_is_two_notes_and_twice_on_one_day_is_one() {
+    let name = "the_same_ruling_on_two_days_is_two_notes_and_twice_on_one_day_is_one";
+    at_noon(name, |mut lead| {
+        lead.is_asked("Rule on the tide table.");
+        lead.starts(json!({}));
+        lead.asked();
+        lead.answers(&format!("{RULING}\nawait say('It is ruled.');"));
+        lead.asked();
+        lead.answers(&format!("{RULING}\nawait reply('It stands.');"));
+        shows!(lead.ends(1), {"outcome": "complete"});
+        assert_eq!(rulings(&lead), [ruled(DAY)]);
+
+        lead.home.machine.later(86_400_000);
+        lead.is_asked("Is it so today?");
+        lead.asked();
+        lead.answers(&format!("{RULING}\nawait reply('It is ruled again.');"));
+        shows!(lead.ends(2), {"outcome": "complete"});
+        assert_eq!(rulings(&lead), [ruled(DAY), ruled(NEXT_DAY)]);
+    });
 }
 
 /// What no Grant gives and what nobody approved is refused with a word that the program may catch, and it goes on. One

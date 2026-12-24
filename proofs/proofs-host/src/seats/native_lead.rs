@@ -11,27 +11,37 @@
 //! shows!(lead.ends(1), {"outcome": "complete"});
 //! ```
 //!
-//! [`NativeLead::of`] opens the house of one whose answers are programs ([`Line`]).
+//! [`NativeLead::of`] opens the house of one whose answers are programs ([`Line`]), and [`NativeLead::here`] one that
+//! this process serves, by a clock that the test sets.
 
 use super::clock::Clock;
-use super::{CARRIER, INPUT, Team, WORKER, id, private, scope_of, shows};
+use super::{
+    CARRIER, INPUT, Linking, Served, Team, Unit, WORKER, id, private, runs_programs, scope_of,
+    shows,
+};
 use crate::native::protected;
 use crate::output_of;
 use crate::program::{Home, Made, Seat, files_of, read, said, tagged, text, with};
 use core_checkin::{Mode, Subject, Whom};
-use core_gate::CallId;
+use core_gate::{CallId, Ports};
 use core_pack_api::ContentHash;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::pack_holder;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
+use host_node::Opening;
+use host_node::hook::utc_text;
+use host_node::native_serving::{NativeServing, QuoteFn, Tap};
+use host_node::outside::local_scope::{self, LocalScope};
+use host_node::program::{DEADLINE, LARGEST_ANSWER, network_of};
 use proofs_outside_service::{Answer, Route, Seen, Service};
 use serde_json::{Value, json};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
 
 const PACKS: [&str; 11] = [
     "talk",
@@ -204,11 +214,61 @@ impl Ask {
     }
 }
 
+/// What the program under test makes its opening of, for a house that this process serves in its place: the packs it
+/// links, the ports it fills, and what it asks of a limit for a send to a model.
+#[derive(Clone, Copy)]
+pub struct Serving {
+    pub linked: Linking,
+    pub ports: fn(&mut Ports),
+    pub quote: QuoteFn,
+}
+
+impl Serving {
+    /// The opening as `run --local-scope` makes it for a lead's turns. The units of its jobs are stood in for.
+    fn opens(self, opening: &mut Opening, scope: &LocalScope) {
+        let units = Arc::new(Unit::default());
+        local_scope::install(opening, scope.clone(), units).expect("the local scope");
+        let native = NativeServing::new(scope.clone(), self.quote);
+        let routing = Name::new("model");
+        let mut bodies = opening.bodies.iter_mut();
+        let body = bodies.find(|body| body.pin().name == routing);
+        let body = body.expect("the routing pack's body");
+        *body = Arc::new(Tap {
+            body: body.clone(),
+            serving: native.clone(),
+        });
+        opening.native = Some(native);
+        (self.ports)(&mut opening.ports);
+        opening.network = network_of(&opening.compiled, &[], DEADLINE, LARGEST_ANSWER);
+        runs_programs(opening);
+    }
+}
+
+/// The home of a lead's house, by who serves it.
+pub enum House {
+    /// The program, by this machine's own clock.
+    Program(Home),
+    /// This process, by a clock that the test sets.
+    Here(Served),
+}
+
+impl Deref for House {
+    type Target = Home;
+    fn deref(&self) -> &Home {
+        match self {
+            House::Program(home) => home,
+            House::Here(served) => served,
+        }
+    }
+}
+
 /// The house of one native lead.
 pub struct NativeLead {
     /// Let go before the home it is of.
     clock: Option<Clock>,
-    pub home: Home,
+    /// Let go before it too: a host that waits for the model ends only once it is answered.
+    far: Far,
+    pub home: House,
     /// The lead, its carrier and their room; the Grant is the lead's last one.
     pub team: Team,
     /// The lead's Grants, in the order they were asked for.
@@ -217,7 +277,6 @@ pub struct NativeLead {
     pub commit: String,
     /// The version the resident was made from, as its profile names it.
     resident: Value,
-    far: Far,
 }
 
 impl NativeLead {
@@ -229,6 +288,34 @@ impl NativeLead {
     /// The same, its answers as `line` says. The house is made once in this process for each line and copied for each
     /// test.
     pub fn of(line: Line, grants: &[&str]) -> NativeLead {
+        NativeLead::served(line, grants, |mut home, _| {
+            let [scope, files] =
+                ["native/scope", "native/papers"].map(|name| home.file(name).display().to_string());
+            home.flags = vec!["--local-scope".into(), scope];
+            home.env.push(("ONEIRON_LEAD_FILES".into(), files));
+            home.open();
+            home.status = home.ask("status", json!({}))["result"].take();
+            House::Program(home)
+        })
+    }
+
+    /// The same, its house served in this process, by a clock that stands at `ms` until the test moves it (that of
+    /// `home.machine`). The clock that wakes the lead stays the machine's own, so `ms` lies in its past. The lead has no
+    /// papers there, and no order is approved by a name.
+    pub fn here(line: Line, grants: &[&str], serving: Serving, ms: u64) -> NativeLead {
+        NativeLead::served(line, grants, |home, scope| {
+            home.machine.at(ms);
+            let change = move |opening: &mut Opening| serving.opens(opening, &scope);
+            let served = Served::by_its_clock(home, serving.linked, Box::new(change));
+            House::Here(served)
+        })
+    }
+
+    fn served(
+        line: Line,
+        grants: &[&str],
+        serve: impl FnOnce(Home, LocalScope) -> House,
+    ) -> NativeLead {
         static MADE: [OnceLock<(Made, Value)>; 3] = [const { OnceLock::new() }; 3];
         let (files, facts) = MADE[line as usize].get_or_init(|| made(line));
         let mut home = Home::unmade(&[]);
@@ -251,13 +338,9 @@ impl NativeLead {
             "lead": team.lead.id, "place": home.place, "alias": "papers", "root": papers,
             "paths": [PAPER], "commit": commit,
         }]);
-        let named = [("scope", json!(scope)), ("papers", files)]
-            .map(|(name, words)| kept(&home, name, &words).display().to_string());
-        let [scope, files] = named;
-        home.flags = vec!["--local-scope".into(), scope];
-        home.env.push(("ONEIRON_LEAD_FILES".into(), files));
-        home.open();
-        home.status = home.ask("status", json!({}))["result"].take();
+        kept(&home, "scope", &json!(scope));
+        kept(&home, "papers", &files);
+        let home = serve(home, scope);
         if line.runs() {
             // The first program of a host waits until its guest is built, and no turn is to wait for that.
             let first = json!({
@@ -277,12 +360,12 @@ impl NativeLead {
         team.grant = grants.last().expect("a Grant of the lead's").clone();
         NativeLead {
             clock: None,
+            far,
             home,
             team,
             grants,
             commit,
             resident: facts["resident"].clone(),
-            far,
         }
     }
 
@@ -470,11 +553,26 @@ impl NativeLead {
         std::fs::read_dir(self.team.lead.folder.join("sessions-open")).map_or(0, Iterator::count)
     }
 
+    /// The call that ran the program of the last turn's `n`-th step.
+    fn step(&self, n: u32) -> Value {
+        let step = format!("native/{}/{n}", self.session());
+        json!(CallId::of(&[step.as_bytes()]))
+    }
+
+    /// The day of the act that ran that program, by its receipt: `YYYY-MM-DD`.
+    pub fn day(&self, n: u32) -> String {
+        let (step, receipts) = (self.step(n), self.home.receipts());
+        let mut ran = receipts.iter().filter(|call| call["call"] == step);
+        let at: u64 = read(&ran.next().expect("the receipt of the program's run")["at"]);
+        let mut said = utc_text(at / 1_000);
+        said.truncate("YYYY-MM-DD".len());
+        said
+    }
+
     /// The verbs that the program of the last turn's `n`-th step called, by their receipts: each with how it ended, in
     /// the order of their names.
     pub fn called(&self, n: u32) -> Vec<(String, String)> {
-        let step = format!("native/{}/{n}", self.session());
-        let step = json!(CallId::of(&[step.as_bytes()]));
+        let step = self.step(n);
         let mut receipts = self.home.receipts();
         // The host lists the verbs for each program it starts, which is a call as well; and a read that leaves the
         // vault has a receipt of that too, before its own.

@@ -185,6 +185,23 @@ fn a_start_with_another_request_on_a_slot_with_kept_steps_diverges() {
     assert_ne!(instance, first);
 }
 
+/// An act runs again at a later time: the guest that replays the steps a slot keeps is told what the one that asked them
+/// was told, and a slot that keeps none tells its guest what this START says.
+#[test]
+fn a_replay_is_told_what_its_steps_were_asked_under() {
+    let said = |n: u8| RunValues {
+        unix_ms: n.into(),
+        seed: [n; 32],
+    };
+    let (mut bindings, mut local) = (Bindings::default(), OneImport::default());
+    start(&mut bindings, &mut local, 0, b"in");
+    let slot = bindings.slots.get_mut(&handle(0)).expect("bound");
+    let asked = std::mem::take(&mut slot.steps);
+    assert_eq!([slot.told(said(1)), slot.told(said(2))], [said(1), said(2)]);
+    slot.steps = asked;
+    assert_eq!(slot.told(said(3)), said(2));
+}
+
 // Guards against untrusted guest code receiving a host import it was never granted.
 #[test]
 fn an_import_the_start_does_not_name_ends_the_guest() {
