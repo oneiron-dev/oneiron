@@ -6,7 +6,7 @@ use crate::division::{PeriodDivision, SeatTerms};
 use crate::policy::{RuleRef, Track};
 use crate::room::AllowanceHold;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
 
 /// No arguments: the lane is the call's place. The input of a verb that takes nothing, as `hubs` publishes it.
@@ -18,6 +18,9 @@ pub mod names {
     pub const NOTHING: Name = Name::new("lane.form.nothing");
     pub const LANE_SEEN: Name = Name::new("lane.form.lane_seen");
     pub const PERIOD_SEEN: Name = Name::new("lane.form.period_seen");
+    pub const RUNS: Name = Name::new("lane.form.runs");
+    /// The answer of the port: [`super::ShareUsed`], or nothing where no allowance is set.
+    pub const SHARE_USED: Name = Name::new("lane.form.share_used");
     pub const ARM_LIST_ARGS: Name = Name::new("lane.form.arm_list_args");
     pub const ARMS: Name = Name::new("lane.form.arms");
     pub const SCORES: Name = Name::new("lane.form.scores");
@@ -206,6 +209,22 @@ pub struct LaneSeen {
     pub seats: Vec<SeatRow>,
     pub proposals: Vec<ProposalRow>,
     pub notices: Vec<NoticeRow>,
+}
+
+/// The request of `lane.share_used`: the place it asks for, and when work ran in the project there, each run from its
+/// start to its end. This pack keeps no run while the claim is not built, so the pack that keeps them says when they were.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Runs {
+    /// The call's own place, or one inside it: a project or a part of one.
+    pub at: Place,
+    pub runs: Vec<(Moment, Moment)>,
+}
+
+/// Its answer where an allowance is set: how much of the running period those runs took, and what the period allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareUsed {
+    pub used_ms: u64,
+    pub allowance_secs: u64,
 }
 
 /// `lane.arm.list`.

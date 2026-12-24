@@ -23,7 +23,33 @@ pub const STOP: Purpose = Purpose::new("host.job.stop");
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Resource {
     Cpu,
+    /// A device the job has alone.
     WholeDevice(String),
+    /// A device of `of_mib` MiB of memory that the job shares, and what it states it takes of them: others that share it
+    /// run beside this one while all that is stated fits.
+    SharedDevice {
+        name: String,
+        memory_mib: u64,
+        of_mib: u64,
+    },
+}
+
+impl Resource {
+    /// The device the job has, alone or beside others.
+    pub fn device(&self) -> Option<&str> {
+        match self {
+            Resource::Cpu => None,
+            Resource::WholeDevice(name) | Resource::SharedDevice { name, .. } => Some(name),
+        }
+    }
+
+    /// What the job states it takes of a device it shares.
+    fn shared_mib(&self) -> Option<u64> {
+        match self {
+            Resource::SharedDevice { memory_mib, .. } => Some(*memory_mib),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,7 +486,7 @@ impl Locked<'_> {
         if req.threads == 0
             || req.memory_bytes == 0
             || req.disk_bytes == 0
-            || matches!(&req.resource, Resource::WholeDevice(name) if name.trim().is_empty())
+            || req.resource.device().map(str::trim) == Some("")
         {
             return Err(Error::Invalid);
         }
@@ -482,16 +508,11 @@ impl Locked<'_> {
         if !facts.enabled || facts.paused || facts.draining || !facts.available {
             return Err(Error::Disabled);
         }
-        if let Resource::WholeDevice(name) = &req.resource
-            && !facts.free_devices.contains(name)
-        {
-            return Err(Error::Capacity);
+        if let Some(name) = req.resource.device() {
+            self.check_device(name, &req.resource, &facts)?;
         }
         for job in self.snapshot.jobs.values().filter(|job| job.live()) {
             let held = &job.request;
-            if req.resource != Resource::Cpu && held.resource == req.resource {
-                return Err(Error::Capacity);
-            }
             facts.free_threads = facts.free_threads.saturating_sub(held.threads);
             facts.free_bytes = facts.free_bytes.saturating_sub(held.memory_bytes);
             if !self.snapshot.volumes.contains_key(&held.key) {
@@ -506,5 +527,23 @@ impl Locked<'_> {
             return Err(Error::Capacity);
         }
         Ok(())
+    }
+
+    /// The device is free here, and no live job on it stands against this one: one that has the device alone stands
+    /// against every other, and those that share it state no more memory together than it has.
+    fn check_device(&self, name: &str, resource: &Resource, facts: &Facts) -> Result<(), Error> {
+        let live = self.snapshot.jobs.values().filter(|job| job.live());
+        let mut there = live
+            .map(|job| &job.request.resource)
+            .filter(|held| held.device() == Some(name));
+        let fits = match resource {
+            Resource::SharedDevice { of_mib, .. } => there
+                .chain([resource])
+                .try_fold(0_u64, |sum, one| sum.checked_add(one.shared_mib()?))
+                .is_some_and(|sum| sum <= *of_mib),
+            _ => there.next().is_none(),
+        };
+        let free = facts.free_devices.iter().any(|device| device == name);
+        (free && fits).then_some(()).ok_or(Error::Capacity)
     }
 }

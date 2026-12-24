@@ -1001,9 +1001,9 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
 - The offers an order may land on for a hooking pack, a request to take a box down that names the box's row, and an
   output fetched over several passes: each is said in "The eighth run" above, with what a next run builds.
 - A device's sharing: the form of a machine's device has no field for how its holder shares it, for how many may
-  claim it, for a device that is withheld, or for memory it shares with the host. A held device is read as held
-  alone, as the old placing side read it; the old serving side's finer rule (a shared claim beside shared holders up
-  to the device's count) is not kept. One line for the lead: the form is this pack's to widen.
+  claim it, for a device that is withheld, or for memory it shares with the host. How a holder shares it is read from
+  the pack's own placements ("The line and the shared card" below); a device held by a run they do not name is read as
+  held alone. The old serving side's rule by the device's count is not kept: the memory each states says who fits.
 - A machine's free disk is a number, not an absent fact: a machine that does not measure its disk and says 0 blocks
   every request that asks for disk.
 - The fit gives no reason about a machine's work role: the old fit has none, and the place rule ranks by role.
@@ -1152,6 +1152,46 @@ A lead that acts by programs gives an order by the name the operator approved it
   once, and `gpu.output.read` with no name answers it for the attempt asked for. What was not read is `NotRead`.
 - NOT SEEN YET: a real card. Every test has stand-ins for the card's tool and for the service manager. The run on a
   machine with a card is `hosts/home/tests/train_order_on_a_card.sh`, and it is owed.
+
+## The line and the shared card (Thu 24 Dec 2026): who is served next, and who runs beside whom
+
+- THE RULE is one Setting, `gpu.rank.rule`, of two words. `first_come` is the ported rule as it was,
+  `class_then_fewest_running_then_oldest@1`. `by_share`, the default, sorts what that rule gives by lane: first the
+  orders whose project is no lane (they draw on no allowance; the lead decided that they go first), then the lane that
+  has used the smallest part of its allowance. A class counts inside a lane, never across two. Inside a lane the ported
+  rule stands: the lane economy divides an allowance among families, and an order names none.
+- WHAT A LANE USED is asked of the lane economy's port, `lane.share_used`; no power of that pack is asked for. The pass
+  hands it when this pack's attempts of the orders placed in the project ran, an open one up to now, for the lane economy
+  records no use yet. It answers from its own rows how much of that lies in the lane's running period, and what that
+  period allows. Nothing is asked for one order that waits, nor where none lies in a project. The attempts are read only
+  while a lane stands beside another place in the line; a first question with no runs says which projects are lanes.
+- THE PORT IS ASKED FOR EACH PROJECT, beside an order there (`Call::port_beside`), and the request names that order's
+  place. The loop's own act is judged there: a job at the vault's level contains no place of a world, and may name only
+  one where it was shown a row. A pass that a person calls may name none: it is judged where it was called, and the lane
+  economy reads its Settings at the place the request names, which lies inside. An order in a facet of a project draws
+  on that project's allowance.
+- NO ANSWER, NO SHARE: where the port is refused (`pack.route_halted`: the lane economy is not installed, is off, or has
+  another version in force than the program's) or its answer does not read, `first_come` orders the whole line, and the
+  read of a waiting order says that rule with the port's word in `why`. One project that got no answer is enough: beside
+  the others it would count as no lane and go before them. `talk.room` never falls back so, for it says who may run;
+  this port says who is next. Where nothing is asked, the read says `by_share` whether that pack is there or not: the
+  order of service is the same, and the pack's own tests hold a pass over orders of no project to asking no port
+  (`NoPorts` in `body/placing.rs`, `Alone` in `body/placing/window_tests.rs`).
+- TWO ON ONE CARD: an offer names one run for a card and not how that run has it. Both loops read that from the
+  placements (`body/cards.rs`). A card that only sharers have, each with its memory stated, is offered to one more that
+  fits as a free card with what is left. The serving machine looks again before each launch, as for every other fact.
+- AN ALONE ORDER GETS THE CARD: a blocked order holds nothing, but where only sharers keep an alone order out, the
+  card they have is kept for it. No later sharer starts beside them, or the card would never be empty.
+- WHERE A WAITING ORDER STANDS is a row of its own beside it, `gpu.order_stands`, written by the placing pass when it
+  changes and taken away when the order waits no more. `gpu.order.read` answers it after `OrderSeen`, whose bytes stay.
+  An order that waits for no card and behind no order (no machine serves, its next try is not due) stands in no line: it
+  has no such row, its state says it all, and its answer is `OrderSeen` alone
+  (`packs/pack-model-training/tests/train_file_custody.rs` holds it to that).
+- AN ORDER OVER ITS STATED DEVICE MEMORY: no rule of the fence covers it. It gives a unit one whole device
+  (`hosts/job-unit/src/lib.rs`, `Bounds::device`) and caps the host's memory alone (`src/linux.rs`, `slice_call`).
+- THE BASE HOST books a card the same way: whole, or as shared with the memory the job states and the card's own
+  (`Resource::SharedDevice`, `check_device` in `hosts/node/src/outside/job_journal.rs`). Its journal is the last to say
+  whether one more job starts there. No run of two orders on a real card has been made.
 
 ## A rented card for a project (Thu 24 Dec 2026)
 

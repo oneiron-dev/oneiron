@@ -6,7 +6,9 @@
 //! core (need G57).
 
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, PACK, gpu, hooks, jobs, keys, kinds, purposes, receipts, verbs, words};
+use crate::{
+    EFFECT_ROWS, PACK, gpu, hooks, jobs, keys, kinds, ports, purposes, receipts, verbs, words,
+};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers;
@@ -15,7 +17,8 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{
     ActPowerDecl, BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl,
-    OutcomeKind, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words, run_before,
+    OutcomeKind, PortDecl, PortOperation, Reach, Undo, VerbDecl, VerbPattern, VerbSelector,
+    Version, Words, run_before,
 };
 
 /// The version of this pack's declaration.
@@ -102,6 +105,8 @@ pub fn declaration() -> Declaration {
             .under_power(jobs::REVIEW_OVERDUE),
     ];
     d.hooks = vec![managed_offer_hook()];
+    d.ports_offered = vec![share_used_port()];
+    d.ports_filled = vec![ports::SHARE_USED];
     d.words = Words {
         purposes: purposes::ALL
             .iter()
@@ -133,6 +138,17 @@ pub fn declaration() -> Declaration {
     d
 }
 
+/// What part of its allowance a lane has used, for the body of another pack. It answers inside the vault.
+fn share_used_port() -> PortDecl {
+    let one = PortOperation::new(
+        ports::SHARE_USED,
+        Reach::Inside,
+        form::RUNS,
+        form::SHARE_USED,
+    );
+    PortDecl::new(ports::SHARE_USED, form::RUNS, form::SHARE_USED).with(one)
+}
+
 /// The verbs. Every write is reversible work at the call's place (the lane's project) and reaches only the pack's
 /// own rows.
 fn declared_verbs() -> Vec<VerbDecl> {
@@ -145,6 +161,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::PREVIEW, form::NOTHING, form::PERIOD_SEEN),
         VerbDecl::read(verbs::ARM_LIST, form::ARM_LIST_ARGS, form::ARMS),
         VerbDecl::read(verbs::FORECAST_SCORE, form::NOTHING, form::SCORES),
+        // The entry that fills the pack's own port: only the core calls it. It stands under the power of the pack's job,
+        // which the pack's Grant holds in every vault that has the pack: no new one is asked.
+        VerbDecl {
+            power: jobs::REVIEW_OVERDUE,
+            ..VerbDecl::read(ports::SHARE_USED, form::RUNS, form::SHARE_USED)
+                .filling(ports::SHARE_USED, ports::SHARE_USED)
+        },
         write(
             verbs::SEAT,
             form::SEAT_ARGS,

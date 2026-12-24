@@ -9,8 +9,8 @@ use crate::fleet::window::{self, Authorisation, JobOptions};
 use crate::forms::{
     Blocker, CallerKey, CancelRequest, CancelRow, DrainClearRow, MachineRef, MachineSeen,
     NETWORK_NONE, OfferRow, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow,
-    OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputStored, OutputsSeen,
-    PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen,
+    OrderSeen, OrderStands, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputStored,
+    OutputsSeen, PlaceArgs, SteerRow, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen,
 };
 use crate::forms::{
     BoundOrder, DispatchQuery, DispatchSeen, JobTicket, Redemption, ReturnPath, TicketSeen,
@@ -1102,7 +1102,20 @@ pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
 
 pub(super) fn order_read(call: &Call) -> Result<Answer, Refusal> {
     let OrderRef { order: id } = call.args()?;
-    Ok(answer(&order_seen(call, id)?))
+    let seen = order_seen(call, id)?;
+    let mut read = answer(&seen);
+    if let Some(stands) = where_it_stands(call, id, &seen.state.state) {
+        read.output.extend(encode(&stands));
+    }
+    Ok(read)
+}
+
+/// Where a waiting order stands, as the last placing pass that saw it in the line left it. An order that waits no more
+/// stands in no line, and one that its caller holds since is out of it at once.
+fn where_it_stands(call: &Call, id: Id, state: &OrderState) -> Option<OrderStands> {
+    let steering: Option<SteerRow> = call.row(&part(kinds::STEER, id, &[]));
+    let waits = matches!(state, OrderState::Open { .. }) && !steering.is_some_and(|row| row.held);
+    call.row(&part(kinds::STANDS, id, &[])).filter(|_| waits)
 }
 
 /// An order's state as the reads answer it: the placing side's snapshot with the caller's latest disposition
@@ -1139,8 +1152,9 @@ pub(super) fn order_seen(call: &Call, id: Id) -> Result<OrderSeen, Refusal> {
     })
 }
 
-/// `gpu.order.by_key`: the order that stands under a caller's key, as `gpu.order.read` answers it, or nothing. It
-/// places nothing. An order the call is not shown (another place, another caller's key) reads as nothing.
+/// `gpu.order.by_key`: the order that stands under a caller's key, as `gpu.order.read` answers it but for where it
+/// stands in the line, or nothing. It places nothing. An order the call is not shown (another place, another caller's
+/// key) reads as nothing.
 pub(super) fn order_by_key(call: &Call) -> Result<Answer, Refusal> {
     let key: CallerKey = call.args()?;
     let found: OrderFound = order_seen(call, order_id_by_key(call, &key)?).ok();

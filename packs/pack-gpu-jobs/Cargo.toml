@@ -24,6 +24,8 @@ postcard = { workspace = true }
 # rooted vault through the base host (`tests/`), with a small pack in the tests' folder that fills the ports.
 [dev-dependencies]
 pack-notes = { path = "../pack-notes" }
+# The lanes whose used share says which waiting order is served next, as their own pack answers them.
+pack-lane-economy = { path = "../pack-lane-economy" }
 # The offers a lane job's frozen plan is checked against, in their real catalogue.
 pack-model-routing = { path = "../pack-model-routing" }
 pack-talk = { path = "../pack-talk" }

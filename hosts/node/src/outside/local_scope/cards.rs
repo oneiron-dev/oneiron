@@ -6,6 +6,7 @@
 //! which also says a card's own node below `/dev`, by the card's minor number. The nodes a card needs beside its own are
 //! the unit's to know (`host_job_unit`, README.md).
 
+use crate::outside::job_journal::Resource;
 use crate::outside::peaks::{CARD_TOOL, answer_within, card_tool_wait_from_value};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
@@ -13,7 +14,9 @@ use core_gate::types::ReadState;
 use core_machine::{CARD_TOOL_WAIT_DEFAULT_MS, KEY_CARD_TOOL_WAIT_MS};
 use core_rows::scope::Moment;
 use core_setting::ReadAt;
-use pack_gpu_jobs::forms::{DeviceFacts, GivenCard, MachineText, Tool};
+use pack_gpu_jobs::forms::{
+    DeviceClaim, DeviceFacts, GivenCard, MachineText, Request, Sharing, Tool,
+};
 use std::fmt;
 use std::process::Command;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -62,6 +65,22 @@ impl Card {
             features: [word(&self.id)].into_iter().chain(name).collect(),
             held_by: held.map(|(key, _)| *key),
             busy_until: held.map(|(_, until)| *until),
+        }
+    }
+
+    /// The card as a job of `request` has it: alone, unless the job shares it and states what it takes of its memory.
+    pub fn booked(&self, request: &Request) -> Resource {
+        let name = self.id.clone();
+        let shares = |claim: &&DeviceClaim| {
+            claim.count > 0 && claim.sharing == Sharing::Shared && claim.memory_mib > 0
+        };
+        match request.devices.iter().find(shares) {
+            Some(claim) if !request.whole_machine => Resource::SharedDevice {
+                name,
+                memory_mib: claim.memory_mib,
+                of_mib: self.memory_mib,
+            },
+            _ => Resource::WholeDevice(name),
         }
     }
 

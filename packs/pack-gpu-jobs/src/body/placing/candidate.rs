@@ -24,7 +24,7 @@ impl PassState<'_> {
         else {
             return Ok(FitOutcome::Skip);
         };
-        let offer = self.warm.meets(self.call, job.id, &job.order, offer);
+        let offer = self.met(job, offer);
         let blocked = super::place_exit::blockers(
             self.call,
             &self.book,
@@ -72,7 +72,7 @@ impl PassState<'_> {
             .offers
             .iter()
             .filter(|(_, offer)| !claim::is_paid_box(offer))
-            .map(|(m, offer)| (*m, self.warm.meets(self.call, job.id, &job.order, offer)))
+            .map(|(m, offer)| (*m, self.met(job, offer)))
             .collect();
         let per_machine: Vec<Vec<Blocker>> = offers
             .iter()

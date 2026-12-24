@@ -2,7 +2,7 @@
 
 use crate::forms::names as form;
 use crate::forms::waits;
-use crate::{PACK, effects, jobs, keys, kinds, ports, purposes, verbs, words};
+use crate::{PACK, effects, jobs, keys, kinds, ports, purposes, rank, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
@@ -182,8 +182,9 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let_go_unknown.losses = vec![Loss::DataWithNoCopy];
     // A pass leaves states and placements that the next pass reads: no verb takes a pass back.
     // It lets a box go when the rule of `gpu.box.let_go` allows it: a box nobody lets go costs until someone looks.
+    // It asks what part of its allowance each lane has used, which says whose order is served next (`gpu.rank.rule`).
     let mut place_loop = facts(
-        rent_port(write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::RENT]).calling(ports::DECIDE, ports::DECIDE_CHOOSE), &[ports::RENT_LOOK_UP, ports::RENT_DOWN]),
+        rent_port(write(jobs::LOOP_PLACE, form::NOTHING, form::PASS_REPORT, Undo::Unstated, &[effects::ROWS, effects::RENT]).calling(ports::DECIDE, ports::DECIDE_CHOOSE).calling(ports::LANE_SHARE_USED, ports::LANE_SHARE_USED), &[ports::RENT_LOOK_UP, ports::RENT_DOWN]),
         &[core_pack_api::gate_facts::EFFECT_MONEY],
     );
     // The same request as `gpu.box.let_go` under the same rule, so the same loss: an output held only on the box.
@@ -402,6 +403,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::CAPS, empty_map(), empty_map(), CompareRule::NotComparable).at(&project),
         int(keys::DECIDE_DEADLINE_MS, DECIDE_DEADLINE_MS).at(&project),
         int(keys::DECIDE_PLACE_WAIT_REASK_MS, DECIDE_PLACE_WAIT_REASK_MS).at(&project),
+        // Which waiting order is served next. `by_share` is what an unreadable value reads as, too.
+        KeyDecl::new(keys::RANK_RULE, Value::Name(rank::BY_SHARE), Value::Name(rank::BY_SHARE), CompareRule::NotComparable),
         // A slot that lists no option decides nothing: the least is one.
         no_cap(keys::RANK_OPTIONS_MAX, 1),
         no_cap(keys::PLACE_OPTIONS_MAX, 1),

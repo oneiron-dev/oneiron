@@ -85,6 +85,7 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::OutputsSeen, pack_gpu_jobs::forms::OutputsSeen>(
         "OutputsSeen, with `ran_on`",
     );
+    kept.holds::<forms::OrderStands, pack_gpu_jobs::forms::OrderStands>("OrderStands");
     // Without `ran_on` its bytes are those of `ScopeSeen`; with it, `told` is written though it is absent.
     kept.holds::<forms::ScopeLookedUp, pack_gpu_jobs::forms::ScopeLookedUp>("ScopeSeen");
     kept.holds::<forms::ScopeLookedUp, pack_gpu_jobs::forms::ScopeLookedUp>("ScopeLookedUp");

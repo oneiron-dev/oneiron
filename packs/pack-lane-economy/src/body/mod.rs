@@ -1,5 +1,5 @@
-//! The compiled body: the lane and its policy, the period and its mint, the seats, the proposal, the reads and the
-//! hook here; the arm, its verdicts, its review and the overdue job in `arms`.
+//! The compiled body: the lane and its policy, the period and its mint, the seats, the proposal, the reads, the
+//! port and the hook here; the arm, its verdicts, its review and the overdue job in `arms`.
 //!
 //! Every row lies at the lane's place and is keyed under the lane's id, and every verb acts at the call's place: a
 //! family, an arm and a period named in the input are looked for among the rows of THIS lane only.
@@ -10,19 +10,19 @@ mod arms;
 use crate::division::{self, ScoredRung, SeatTerms, SettledClaim};
 use crate::forms::{
     ArmRow, ClaimRow, FamilyRef, LaneSeen, NoticeRow, PeriodRow, PeriodSeen, ProposalRow,
-    ProposeArgs, Proposed, SeatArgs, SeatOutcome, SeatRow,
+    ProposeArgs, Proposed, Runs, SeatArgs, SeatOutcome, SeatRow, ShareUsed,
 };
 use crate::policy::{LanePolicy, PeriodClock, RuleRef, ShareRule, Track};
 use crate::room::PeriodRoom;
 use crate::{
-    arm::RungEnd, arm::RungState, declaration, gpu, hooks, jobs, keys, kinds, purposes, verbs,
-    words,
+    arm::RungEnd, arm::RungState, declaration, gpu, hooks, jobs, keys, kinds, ports, purposes,
+    verbs, words,
 };
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::scope::{Axis, Moment};
+use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
@@ -145,19 +145,26 @@ impl LaneBody {
         }
     }
 
-    /// The lane at the act's place: the keys in force there as one policy. No lane where `lane.allowance` or
-    /// `lane.period` is not set (0).
-    pub(crate) fn lane(&self, cx: &ActContext) -> Result<Lane, Refusal> {
+    /// What a period of the act's project allows and how long one lasts, both in seconds, as the Owner set them. `None`:
+    /// one of the two is not set (0), or the place lies in no project.
+    fn allowance(&self, cx: &ActContext) -> Result<Option<(u64, u64)>, Refusal> {
         let (allowance_secs, period_secs) = (
             self.number(cx, &keys::ALLOWANCE)?,
             self.number(cx, &keys::PERIOD)?,
         );
+        let set = allowance_secs != 0 && period_secs != 0 && lane_source(cx).is_some();
+        Ok(set.then_some((allowance_secs, period_secs)))
+    }
+
+    /// The lane at the act's place: the keys in force there as one policy. No lane where `lane.allowance` or
+    /// `lane.period` is not set (0).
+    pub(crate) fn lane(&self, cx: &ActContext) -> Result<Lane, Refusal> {
+        let set = self.allowance(cx)?;
         // A lane is a project: its verbs are called at the project's own place, where its rows lie. A call at the
         // vault's level, or at a part of the project, would read and write another set of rows.
         let at_a_project = cx.place.facet == Axis::Whole && cx.place.relationship == Axis::Whole;
-        let Some(source) =
-            lane_source(cx).filter(|_| at_a_project && allowance_secs != 0 && period_secs != 0)
-        else {
+        let set = set.filter(|_| at_a_project).zip(lane_source(cx));
+        let Some(((allowance_secs, period_secs), source)) = set else {
             return Err(Refusal::new(
                 words::NO_LANE,
                 "no lane at this place: a lane is a project where the Owner set lane.allowance and lane.period, and its verbs are called at that project",
@@ -272,9 +279,7 @@ impl LaneBody {
         at: Moment,
         core: Option<&dyn CoreCalls>,
     ) -> Result<PeriodNow, Refusal> {
-        let newest = rows::<PeriodRow>(view, cx, &kinds::PERIOD, lane.id)?
-            .pop()
-            .and_then(|(key, _, row)| Some((index_of(&key)?, row)));
+        let newest = newest_period(view, cx, lane.id)?;
         if let Some((index, row)) = newest.clone().filter(|(_, row)| at < row.end) {
             return Ok(PeriodNow {
                 index,
@@ -284,26 +289,13 @@ impl LaneBody {
             });
         }
         // One sequential schedule gives the bounds, the window, the count that ages a seat and the period a proposal
-        // names. The first period is counted from the epoch of the recording clock (no machine's first write sets the
-        // count); after a minted one the next periods follow it at the length in force, from its end: a change of
-        // `lane.period` neither shortens a period nor skips an index, and the window ends where the period starts.
+        // names: a change of `lane.period` skips no index, and the window ends where the period starts.
         let out_of_range = || policy_refused(keys::PERIOD.as_str());
-        let (first, clock) = match &newest {
-            Some((newest, row)) => (
-                newest.checked_add(1).ok_or_else(out_of_range)?,
-                PeriodClock {
-                    anchor: row.end,
-                    period_secs: lane.policy.period_secs,
-                },
-            ),
-            None => (
-                0,
-                PeriodClock {
-                    anchor: Moment(0),
-                    period_secs: lane.policy.period_secs,
-                },
-            ),
+        let first = match &newest {
+            Some((newest, _)) => newest.checked_add(1).ok_or_else(out_of_range)?,
+            None => 0,
         };
+        let clock = clock_after(newest.as_ref().map(|(_, row)| row), lane.policy.period_secs);
         let counted = clock.index_at(at).map_err(|_| out_of_range())?;
         let index = first.checked_add(counted).ok_or_else(out_of_range)?;
         let (start, end) = clock.bounds(counted).ok_or_else(out_of_range)?;
@@ -432,6 +424,60 @@ impl LaneBody {
             },
             Batch::new(),
         ))
+    }
+
+    /// The port `lane.share_used`: the part of its allowance that the lane of the project asked for has used in its running
+    /// period. The period and what it allows stand in this pack's rows: a minted one keeps the allowance it was divided
+    /// under. While none runs they are what the next mint would write. When work ran is the caller's to say. It writes
+    /// nothing, and it divides nothing: a lane whose other keys are not set yet is told too.
+    fn share_used(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        asked: Runs,
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        // The place asked for may be a part of the project: the rows of its lane lie at the whole of it.
+        let place = Place {
+            facet: Axis::Whole,
+            relationship: Axis::Whole,
+            ..asked.at
+        };
+        let mut project = ActContext {
+            place,
+            ..cx.clone()
+        };
+        // The act may stand at a wider place, and its Settings are those in force there.
+        for key in [keys::ALLOWANCE, keys::PERIOD] {
+            let value = core.setting_at(&key, &asked.at)?;
+            project.settings.insert(key, value);
+        }
+        let Some((next_secs, period_secs)) = self.allowance(&project)? else {
+            return Ok(answer(&None::<ShareUsed>, Batch::new()));
+        };
+        let newest = newest_period(view, &project, lane_id(&project))?.map(|(_, row)| row);
+        let (start, end, allowance_secs) = match newest {
+            Some(row) if cx.at < row.end => {
+                (row.start, row.end, row.division.policy.allowance_secs)
+            }
+            last => {
+                let clock = clock_after(last.as_ref(), period_secs);
+                let counted = clock.index_at(cx.at).ok();
+                let (start, end) = counted
+                    .and_then(|counted| clock.bounds(counted))
+                    .ok_or_else(|| policy_refused(keys::PERIOD.as_str()))?;
+                (start, end, next_secs)
+            }
+        };
+        let used_ms = asked.runs.iter().fold(0_u64, |used, (from, until)| {
+            let (from, until) = ((*from).max(start), (*until).min(end));
+            used.saturating_add(until.0.saturating_sub(from.0))
+        });
+        let share = ShareUsed {
+            used_ms,
+            allowance_secs,
+        };
+        Ok(answer(&Some(share), Batch::new()))
     }
 
     // ---- the seats and the proposal ----
@@ -804,6 +850,9 @@ impl CompiledBody for LaneBody {
             n if n == &verbs::PREVIEW => self
                 .args::<crate::forms::Nothing>(n, cx, input)
                 .and_then(|_| self.preview(cx, view)),
+            n if n == &ports::SHARE_USED => {
+                self.share_used(cx, view, self.args(n, cx, input)?, core)
+            }
             n if n == &verbs::ARM_LIST => self.arm_list(cx, view, self.args(n, cx, input)?),
             n if n == &verbs::FORECAST_SCORE => self
                 .args::<crate::forms::Nothing>(n, cx, input)
@@ -1054,6 +1103,26 @@ fn period_key(lane: Id, index: u32) -> RowKey {
 /// The period's index a period row's key ends in.
 fn index_of(key: &RowKey) -> Option<u32> {
     Some(u32::from_be_bytes(key.key.last_chunk::<4>().copied()?))
+}
+
+/// The newest period the lane minted, with its index.
+fn newest_period(
+    view: &dyn View,
+    cx: &ActContext,
+    lane: Id,
+) -> Result<Option<(u32, PeriodRow)>, Refusal> {
+    let minted = rows::<PeriodRow>(view, cx, &kinds::PERIOD, lane)?.pop();
+    Ok(minted.and_then(|(key, _, row)| Some((index_of(&key)?, row))))
+}
+
+/// The clock of the periods after `newest`, the last one the lane minted: they follow it at the length in force, from its
+/// end, so a change of `lane.period` shortens no period. With none minted they are counted from the epoch of the
+/// recording clock (no machine's first write sets the count).
+fn clock_after(newest: Option<&PeriodRow>, period_secs: u64) -> PeriodClock {
+    PeriodClock {
+        anchor: newest.map_or(Moment(0), |row| row.end),
+        period_secs,
+    }
 }
 
 fn proposal_key(lane: Id, period: u32) -> RowKey {

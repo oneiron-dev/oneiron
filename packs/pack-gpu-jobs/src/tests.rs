@@ -20,6 +20,7 @@ impl NameTables for TheCore {
                 core_pack_api::gate_facts::PORT,
                 ports::MODEL_CATALOGUE,
                 ports::TALK_ROOM,
+                ports::LANE_SHARE_USED,
             ]
             .contains(name),
             _ => false,
@@ -70,7 +71,8 @@ fn the_ports_the_loops_the_send_and_the_money_are_declared_as_the_gate_reads_the
             } else {
                 assert!(
                     (call.port == ports::MODEL_CATALOGUE && call.operation == ports::MODEL_CATALOGUE_FOR_LEAD)
-                        || (call.port == ports::TALK_ROOM && call.operation == ports::TALK_ROOM_STANDING),
+                        || (call.port == ports::TALK_ROOM && call.operation == ports::TALK_ROOM_STANDING)
+                        || (call.port == ports::LANE_SHARE_USED && call.operation == ports::LANE_SHARE_USED),
                     "{} calls unexpected external port line {} {}",
                     verb.name,
                     call.port,

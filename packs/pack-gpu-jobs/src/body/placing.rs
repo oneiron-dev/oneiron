@@ -4,7 +4,10 @@
 mod boxes;
 mod candidate;
 mod choice;
+mod lanes;
+mod line;
 
+use super::cards::{Cards, Holder};
 use super::renting::claim;
 use super::{Call, answer, numbered, part, parted, refuse};
 use super::{orders, place_exit, renting};
@@ -16,7 +19,7 @@ use crate::fleet::disk::{self, Book};
 use crate::fleet::window::{self, Terms};
 use crate::forms::{
     AttemptPhase, AttemptRef, AttemptRow, Blocker, BoxDownRow, BoxRow, BoxState, CancelRow,
-    Decision, End, OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport,
+    Decision, End, OfferRow, OpenRow, OrderRow, OrderStands, OrderState, OrderStateRow, PassReport,
     PlacementRow, RentState, Rental, SlotAnswer, SteerLevel, SteerRow, Wait, WorkloadRow,
 };
 use crate::{blocker, fit, keys, kinds, ports, purposes, rank, words};
@@ -27,6 +30,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Expected, RowKey};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The key one attempt is known by at a scope and at a provider. A retry is a new attempt under a new key.
@@ -456,9 +460,28 @@ struct PassState<'a> {
     lines: BTreeMap<Option<Place>, Vec<Id>>,
     starts: Vec<Start>,
     book: Book<'a>,
+    /// Who has each card, with what this pass placed so far.
+    cards: Cards,
+    /// The word of `gpu.rank.rule`, and the used part of the lane of each order that lies in one.
+    rule: Name,
+    parts: BTreeMap<Id, rank::Part>,
+    /// Why no part is known where `rule` says `first_come` in the place of `by_share`: the word the port ended with.
+    no_parts: Option<Name>,
+    /// The orders of this pass that wait, in the order they were served, and where each stands.
+    waits: Vec<line::InLine>,
+    stands: BTreeMap<Id, OrderStands>,
 }
 
 impl PassState<'_> {
+    /// `by`, whose attempt has no end, still has the cards of its placement (`Cards::take_by_run`).
+    fn still_has(&mut self, order: &OrderRow, placement: &PlacementRow, by: Holder, known: bool) {
+        let mut offers = self.offers.iter();
+        let offer = offers.find(|(machine, _)| *machine == placement.machine);
+        let offer = offer.map(|(_, offer)| offer);
+        self.cards
+            .take_by_run(offer, placement, &order.request, by, known);
+    }
+
     fn no_fit(&self, job: &Waiting, per_machine: Vec<Vec<Blocker>>, resident: bool) -> FitOutcome {
         // No machine fits now. An order that no offered machine can ever run, or that does not wait, is given
         // up. With no offer at all the order waits: a machine's offer is made again at its next pass.
@@ -547,15 +570,26 @@ impl PassState<'_> {
             return Ok(());
         };
         let split = offer.facts.devices.len() > 1;
+        let met = self.cards.met(id, &order.request, offer);
+        let met = met.as_ref().unwrap_or(offer);
         let devices =
-            fit::devices_for(&order.request, offer, &order.limits.devices).unwrap_or_default();
+            fit::devices_for(&order.request, met, &order.limits.devices).unwrap_or_default();
+        let until = window::cutoff_at(job.terms.as_ref(), order, self.now);
         fit::hold(
             offer,
             &self.book.borne_by_scalar(key, &order.request),
             &devices,
             key,
-            window::cutoff_at(job.terms.as_ref(), order, self.now),
+            until,
         );
+        let by = Holder {
+            order: id,
+            key,
+            scope: job.scope,
+            served: (self.now, position, order.placed_at),
+            until,
+        };
+        self.cards.take(machine, &devices, &order.request, &by);
         write_state(
             self.call,
             &mut self.batch,
@@ -613,19 +647,24 @@ impl PassState<'_> {
             let n = job.next;
             let machine = start.chosen.machine;
             let rental = claim::rental(self.call, id, n);
+            let mut ranked = choice(
+                &self.lines[&job.scope],
+                start.position,
+                self.options.0,
+                job,
+                start.weight,
+            );
+            if !self.parts.is_empty() {
+                let share = rank::share_reason(self.parts.get(&id));
+                ranked.why = format!("{share}; {}", ranked.why);
+            }
             let row = PlacementRow {
                 machine,
                 devices: start.devices,
                 box_id: rental.as_ref().map(|rental| rental.box_id),
                 hold: rental.as_ref().map(|rental| rental.lease.hold),
                 key: attempt_key(id, n),
-                ranked: choice(
-                    &self.lines[&job.scope],
-                    start.position,
-                    self.options.0,
-                    job,
-                    start.weight,
-                ),
+                ranked,
                 placed: start.chosen.placed,
                 at: self.now,
             };
@@ -667,6 +706,7 @@ impl PassState<'_> {
             FitOutcome::Ready(chosen) => self.plan_start(job, chosen, position, weight),
             FitOutcome::GiveUp(why) => self.record_give_up(job, why),
             FitOutcome::Blocked(mut blocked) => {
+                self.stand_in_line(job, &blocked);
                 let (batch, reason) = claim::elect(
                     self.call,
                     std::mem::take(&mut self.batch),
@@ -732,7 +772,8 @@ impl PassState<'_> {
             {
                 continue;
             }
-            if slot.job.card(bound.machine, offer).as_ref() == Some(card) && self.ready(slot.job)? {
+            let met = self.met(slot.job, offer);
+            if slot.job.card(bound.machine, &met).as_ref() == Some(card) && self.ready(slot.job)? {
                 heads.insert(bound.company, (i, bound.ms));
             }
         }
@@ -749,7 +790,7 @@ impl PassState<'_> {
         let Some((_, offer)) = self.offers.iter().find(|(m, _)| *m == bound.machine) else {
             return Ok(None);
         };
-        let Some(card) = first.card(bound.machine, offer) else {
+        let Some(card) = first.card(bound.machine, &self.met(first, offer)) else {
             return Ok(None);
         };
         if !self.ready(first)? {
@@ -824,6 +865,12 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         lines: BTreeMap::new(),
         starts: Vec::new(),
         book,
+        cards: Cards::default(),
+        rule: rank::rule_of(call.setting(&keys::RANK_RULE)),
+        parts: BTreeMap::new(),
+        no_parts: None,
+        waits: Vec::new(),
+        stands: BTreeMap::new(),
     };
     let mut waiting = Vec::new();
     for (key, _) in call.rows::<OpenRow>(&kinds::OPEN, &[]) {
@@ -851,6 +898,10 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         let cancel = call.row::<CancelRow>(&part(kinds::CANCEL, id, &[]));
         let cancelled = cancel.is_some();
         if let Some((n, placement)) = last_placement {
+            let by = Holder {
+                scope,
+                ..Holder::placed(id, &order, &placement)
+            };
             let split = multi_device(&state.offers, placement.machine);
             let mut count_active = |order: &OrderRow| {
                 state.shares.count(
@@ -947,6 +998,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 }
                 // An unconfirmed end: the order waits for it, and no attempt is placed again.
                 Some(attempt) if attempt.phase == AttemptPhase::Unconfirmed => {
+                    state.still_has(&order, &placement, by, false);
                     let blocked = vec![Blocker {
                         word: words::ATTEMPT_UNCONFIRMED,
                         machine: Some(attempt.machine),
@@ -1002,6 +1054,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     // Attempt n is open: attempt n + 1 is not placed. An attempt the scope can tell of again is
                     // unconfirmed no more: its order is placed, as before.
                     None => {
+                        let until = attempt.cutoff_at;
                         if waits_unconfirmed(&order_state.state) {
                             write_state(
                                 call,
@@ -1041,6 +1094,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                             );
                         }
                         count_active(&order);
+                        state.still_has(&order, &placement, Holder { until, ..by }, true);
                         continue;
                     }
                 },
@@ -1063,6 +1117,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                         );
                     }
                     count_active(&order);
+                    state.still_has(&order, &placement, by, true);
                     continue;
                 }
             }
@@ -1132,15 +1187,30 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             terms,
         });
     }
-    let ranked = rank::rank(
+    let mut ranked = rank::rank(
         &waiting.iter().map(|w| (w.id, &w.order)).collect::<Vec<_>>(),
         &state.running,
     );
+    if state.rule == rank::BY_SHARE {
+        match lanes::parts(call, &waiting) {
+            Ok(parts) => {
+                ranked = rank::by_share(ranked, &parts);
+                state.parts = parts;
+            }
+            // No lane has a known part: the orders stand as `first_come` puts them, and each that waits says so.
+            Err(why) => (state.rule, state.no_parts) = (rank::FIRST_COME, Some(why)),
+        }
+    }
     let by_id: BTreeMap<Id, &Waiting> = waiting.iter().map(|w| (w.id, w)).collect();
-    for chunk in ranked.chunk_by(|a, b| by_id[a].order.class == by_id[b].order.class) {
+    let served_as = |id: &Id| (state.parts.get(id).copied(), by_id[id].order.class);
+    let chunks: Vec<&[Id]> = ranked
+        .chunk_by(|a, b| served_as(a) == served_as(b))
+        .collect();
+    for chunk in chunks {
         state.process_class(chunk, &by_id)?;
     }
     state.write_starts(&by_id)?;
+    state.write_stands()?;
     state.batch = state.book.write(state.batch)?;
     boxes_looked_up(call, &mut state.batch, now)?;
     Ok(Answer {

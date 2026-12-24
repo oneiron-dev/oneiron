@@ -5395,6 +5395,7 @@ dependencies = [
  "forms-model-slot",
  "forms-talk",
  "forms-tasks",
+ "pack-lane-economy",
  "pack-model-routing",
  "pack-notes",
  "pack-talk",

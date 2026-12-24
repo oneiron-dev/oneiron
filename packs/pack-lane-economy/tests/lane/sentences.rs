@@ -190,7 +190,16 @@ fn the_arms_admitter_the_verdicts_author_and_the_declared_runner_cannot_confirm_
     assert!(next.row.division.inputs.iter().any(|input| input.family == family(1) && input.tally.wins == 1), "{:?}", next.row.division.inputs);
     // A confirm publishes nothing: the pack declares no port and no request that leaves the vault.
     let d = declaration();
-    assert!(d.ports_offered.is_empty() && d.ports_filled.is_empty() && d.requests == Default::default());
+    let share_used = &pack_lane_economy::ports::SHARE_USED;
+    let offered = d.ports_offered.iter().map(|port| {
+        let reaches: Vec<_> = port.operations.iter().map(|one| one.reach).collect();
+        (&port.name, reaches)
+    });
+    assert!(
+        offered.eq([(share_used, vec![core_pack_api::Reach::Inside])])
+            && d.ports_filled.iter().eq([share_used])
+            && d.requests == Default::default()
+    );
     // A closed rung is not rewritten.
     assert_eq!(refused(vault.owner_answer(verbs::KILL, &verdict(arm, 1), lane)).word, words::RUNG_STATE);
 }

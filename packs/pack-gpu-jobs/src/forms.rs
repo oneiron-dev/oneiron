@@ -14,11 +14,11 @@ use core_pack_api::rows::store::BlobHash;
 pub use forms_gpu::{
     AttemptPhase, AttemptRow, Blocker, CancelArgs, CancelSeen, CheckpointSeen, Decision,
     DeviceClaim, DeviceFacts, End, GivenCard, Limits, MachineText, OrderClass, OrderListed,
-    OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow,
-    OutputsSeen, PlaceArgs, PlacementRow, RanOn, Request, RunningHere, ScopeFacts, ScopeKey,
-    ScopeLaunch, ScopeLookedUp, ScopeOutput, ScopeOutputAsk, ScopeSeen, ScopeSignal, ScopeState,
-    ScopeStop, ScopeTold, Sharing, Signal, StopKind, TicketSeen, Tool, Wait, WarmInput, Wishes,
-    WorkloadPin, WorkloadRef,
+    OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderStands, OrderState, OrderStateRow, OutputAsk,
+    OutputRow, OutputsSeen, PlaceArgs, PlacementRow, RanOn, Request, RunningHere, ScopeFacts,
+    ScopeKey, ScopeLaunch, ScopeLookedUp, ScopeOutput, ScopeOutputAsk, ScopeSeen, ScopeSignal,
+    ScopeState, ScopeStop, ScopeTold, Sharing, Signal, StopKind, TicketSeen, Tool, Wait, WarmInput,
+    Wishes, WorkloadPin, WorkloadRef,
 };
 pub use forms_tasks::{DispatchQuery, DispatchSeen};
 use serde::{Deserialize, Serialize};
@@ -726,11 +726,36 @@ fn read_selector<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::E
 
 /// The answer has no extra discriminant. The request chooses the response shape at
 /// the Gate. A form walker sees only the response, so it must consume a whole form.
-#[derive(Serialize)]
-#[serde(untagged)]
 enum OrderAnswer {
-    Plain(OrderSeen),
+    /// An order and, while it waits in the line, where it stands.
+    Plain(OrderSeen, Option<OrderStands>),
     Wait(WaitHistory),
+}
+
+/// The order as the door tells it, with where it stands flat beside its other fields.
+// OWN FORM: the door's text alone. In bytes `OrderStands` follows `OrderSeen`, which postcard cannot hold flat inside
+// one form.
+#[derive(Serialize, Deserialize)]
+struct OrderInText<Order> {
+    #[serde(flatten)]
+    order: Order,
+    #[serde(flatten)]
+    stands: Option<OrderStands>,
+}
+
+impl Serialize for OrderAnswer {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Plain(order, stands) if to.is_human_readable() => OrderInText {
+                order,
+                stands: stands.clone(),
+            }
+            .serialize(to),
+            Self::Plain(order, Some(stands)) => (order, stands).serialize(to),
+            Self::Plain(order, None) => order.serialize(to),
+            Self::Wait(history) => history.serialize(to),
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for OrderAnswer {
@@ -739,20 +764,27 @@ impl<'de> Deserialize<'de> for OrderAnswer {
             #[derive(Deserialize)]
             #[serde(untagged)]
             enum Text {
-                Plain(OrderSeen),
+                Plain(OrderInText<OrderSeen>),
                 Wait(WaitHistory),
             }
             return Ok(match Text::deserialize(from)? {
-                Text::Plain(value) => Self::Plain(value),
+                Text::Plain(value) => Self::Plain(value.order, value.stands),
                 Text::Wait(value) => Self::Wait(value),
             });
         }
         let bytes = remaining_bytes(from)?;
         let plain = postcard::take_from_bytes::<OrderSeen>(&bytes);
+        let plain = plain.ok().and_then(|(order, rest)| match rest {
+            [] => Some((order, None)),
+            _ => match postcard::take_from_bytes::<OrderStands>(rest) {
+                Ok((stands, [])) => Some((order, Some(stands))),
+                _ => None,
+            },
+        });
         let wait = postcard::take_from_bytes::<WaitHistory>(&bytes);
         match (plain, wait) {
-            (Ok((_, [])), Ok((_, []))) => Err(serde::de::Error::custom("ambiguous order answer")),
-            (Ok((order, [])), _) => Ok(Self::Plain(order)),
+            (Some(_), Ok((_, []))) => Err(serde::de::Error::custom("ambiguous order answer")),
+            (Some((order, stands)), _) => Ok(Self::Plain(order, stands)),
             (_, Ok((history, []))) => Ok(Self::Wait(history)),
             _ => Err(serde::de::Error::custom("invalid order answer")),
         }

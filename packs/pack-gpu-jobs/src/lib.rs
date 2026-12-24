@@ -4,7 +4,8 @@
 //! it does not, who starts first and where, and what follows an attempt's end. How one platform fences a workload
 //! is the port [`ports::SCOPE`] (the base host of that platform fills it); renting a box at one provider is a
 //! provider pack behind [`ports::RENT`]; a model that may choose among the lawful options of a slot is behind
-//! [`ports::DECIDE`]. How a lane's seconds are divided is another pack's.
+//! [`ports::DECIDE`]. How a lane's seconds are divided is another pack's; its port says what part of its
+//! allowance a lane has used ([`ports::LANE_SHARE_USED`]).
 //!
 //! A host adds the pack with two calls: [`declaration`] and [`body`]. Every name the pack declares is a constant
 //! of this file.
@@ -67,6 +68,9 @@ pub mod kinds {
     pub const ORDER_STATE: Name = Name::new("gpu.order_state");
     /// The caller's disposition of a waiting order, beside the order, never part of its pin.
     pub const STEER: Name = Name::new("gpu.order_steer");
+    /// Where a waiting order stands in the line (`forms::OrderStands`), keyed by the order's id; written by the placing
+    /// side, and there only while the order waits for a card or behind another order.
+    pub const STANDS: Name = Name::new("gpu.order_stands");
     /// A placement, keyed by the order's id, `/`, then the attempt's number; written once by the placing side.
     pub const PLACEMENT: Name = Name::new("gpu.placement");
     /// An attempt, keyed as its placement; written by the serving side, and by the placing side once, only while
@@ -113,6 +117,7 @@ pub mod kinds {
         CANCEL,
         ORDER_STATE,
         STEER,
+        STANDS,
         PLACEMENT,
         ATTEMPT,
         OUTPUT,
@@ -141,6 +146,7 @@ pub mod kinds {
         CANCEL,
         ORDER_STATE,
         STEER,
+        STANDS,
         PLACEMENT,
         ATTEMPT,
         OUTPUT,
@@ -294,6 +300,8 @@ pub mod keys {
     pub const CAPS: Name = Name::new("gpu.caps");
     pub const DECIDE_DEADLINE_MS: Name = Name::new("gpu.decide.deadline_ms");
     pub const DECIDE_PLACE_WAIT_REASK_MS: Name = Name::new("gpu.decide.place_wait_reask_ms");
+    /// The rule that says which waiting order is served next: `by_share` (default) or `first_come` (`crate::rank`).
+    pub const RANK_RULE: Name = Name::new("gpu.rank.rule");
     // Each of these six is not set by default: no cap.
     pub const RANK_OPTIONS_MAX: Name = Name::new("gpu.rank.options_max");
     pub const PLACE_OPTIONS_MAX: Name = Name::new("gpu.place.options_max");
@@ -381,6 +389,9 @@ pub mod ports {
     /// The talk pack's room port and operation called for room membership and `talk.carry` standing.
     pub const TALK_ROOM: Name = Name::new("talk.room");
     pub const TALK_ROOM_STANDING: Name = Name::new("talk.room.standing");
+    /// The lane economy's port and, under the same name, its one operation, called by the placing loop: what part of its
+    /// allowance the lane of a project has used in its running period. That pack fills it itself.
+    pub const LANE_SHARE_USED: Name = Name::new("lane.share_used");
 }
 
 /// The purposes of its ids.

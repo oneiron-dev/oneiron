@@ -79,6 +79,15 @@ pub mod jobs {
     pub const REVIEW_OVERDUE: Name = Name::new("lane.review.overdue");
 }
 
+/// The port it offers and fills itself: one read that another pack's body calls.
+pub mod ports {
+    use core_pack_api::base::register::Name;
+    /// What part of its allowance the lane of a project has used in its running period: request `forms::Runs`, which names
+    /// the place it asks for, answer `Option<forms::ShareUsed>`, where `None` says that no allowance is set there. The
+    /// port, its one operation and the entry that fills it have this one name.
+    pub const SHARE_USED: Name = Name::new("lane.share_used");
+}
+
 /// Its hook before the two placing verbs of `gpu`.
 pub mod hooks {
     use core_pack_api::base::register::Name;

@@ -35,16 +35,21 @@ pub struct DeviceClaim {
     /// The device's kind by name (`gpu`, `npu`); no vendor is named.
     pub kind: Name,
     pub count: u32,
-    /// The least device memory; 0 takes any.
+    /// The least device memory; 0 takes any. An attempt that shares takes this much of the device: others run beside it
+    /// while what each states fits together. With 0 it does not say what it takes, and nothing runs beside it.
     pub memory_mib: u64,
     /// Each must be among the device's features.
     pub features: Vec<String>,
+    /// A claim that does not say it takes its devices alone shares them.
+    #[serde(default)]
     pub sharing: Sharing,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Sharing {
+    /// Alone: the attempt starts on an empty device, and nothing else starts there until it ends.
     Exclusive,
+    #[default]
     Shared,
 }
 
@@ -425,6 +430,21 @@ pub struct OrderSeen {
     /// The outputs of the order that have a row: the attempt's number, the output's name, and the row (hash, bytes,
     /// declared, refused). A stretch of one output's bytes is read with `gpu.output.read`.
     pub outputs: Vec<(u16, String, OutputRow)>,
+}
+
+/// Where a waiting order stands, and why. `gpu.order.read` answers it right after [`OrderSeen`] while the order waits for
+/// a card or behind another order, and nothing in its place otherwise: who reads `OrderSeen` alone reads the bytes it
+/// always read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderStands {
+    /// The order served before it: one that waits too, or one that has the card it waits for. `None`: no order.
+    pub waits_behind: Option<Id>,
+    /// The rule that put it there: `by_share` or `first_come`, as `gpu.rank.rule` says; `fit`, where it waits for device
+    /// memory to free; `alone`, where it waits for an order that takes a card alone, or for an empty card.
+    pub rule: Name,
+    /// Why `rule` is `first_come` though `gpu.rank.rule` says `by_share`: the word with which the lane economy's port
+    /// (`lane.share_used`) ended, when it gave no answer. `None`: the rule is the one the Setting names, or none of the two.
+    pub why: Option<Name>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

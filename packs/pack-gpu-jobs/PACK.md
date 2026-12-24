@@ -22,7 +22,15 @@ This pack decides which machine runs a work order, and when.
   Both answer at once: the job runs without you. The host says what was approved, so a program may call both, and can
   order nothing else by them.
 - Read why an order waits (`gpu.order.read`): its state lists every reason, each a word of this pack, with the
-  machine it is about and the earliest moment it could clear.
+  machine it is about and the earliest moment it could clear. While it waits for a card or behind another order the
+  read also says where it stands: `waits_behind`, the order served before it, and `rule`, what put it there. That is
+  `by_share` or `first_come` for its turn, `fit` when it waits for device memory to free, and `alone` when it waits for
+  an order that takes a card alone or for an empty card. Where the turn is `first_come` only because the lane economy
+  gave no answer, `why` holds the word it ended with.
+- Say how an order takes a card, in each device claim of its request: `memory_mib` is the device memory it needs, and
+  `sharing` is `Shared`, also when it is left out, or `Exclusive`. Orders that share run on one card together while
+  what they state fits there; one that states nothing has the card to itself. An `Exclusive` one starts on an empty
+  card, and nothing else starts there until it ends.
 - Cancel an order (`gpu.order.cancel`): an open order is closed; a running attempt is stopped. By the key the
   order was placed under, in the place of its id: when no order stands under the key, nothing is placed.
 - Learn whether an order stands under a key of your own (`gpu.order.by_key`): the order, or nothing. It places none.
@@ -63,6 +71,13 @@ A launch is not an act of its own yet: the act the Gate judges is the serving lo
 that fills `gpu.scope` is judged as an inner act with its own class. The same holds for a stop and for the
 placing loop's let-go of a box; a rent is a person's own act (`gpu.box.rent`), and the amount in its frame is
 the provider's quote, read first with `gpu.box.quote`.
+
+Which waiting order is served next is one Setting, `gpu.rank.rule`. `by_share`, the default: the orders of no lane
+first, then those of the lane that has used the smallest part of its allowance (`lane.allowance`) in its period, by the
+time its orders ran. `first_come`: by class, then the fewest running of the workload, then the oldest, which is also
+the order inside one lane and wherever no allowance is set. The lane economy says what each lane has used
+(`lane.share_used`). While it does not answer, for it is not installed or its new version waits for the Owner, every
+order stands as `first_come` puts it.
 
 An order holds no device and no money while it waits. A machine runs work while `gpu.machine.execution` is `on`
 there, which it is until the Owner says otherwise; until he sets a list, it takes every work role and every

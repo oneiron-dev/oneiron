@@ -3,13 +3,14 @@
 //! No loop runs by itself on the two machines ([`Rig`]): a test calls each pass.
 #![allow(dead_code)]
 
+use core_gate::core_body::part_a::setting::{SET, SlotValue};
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::grant::{Holder, HolderKind};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{KeyDecl, Value};
+use core_pack_api::decls::setting::{KeyDecl, SettingPlace, Value};
 use core_pack_api::gate_facts::{self, HomeIdentityAnswer, HomeIdentityRequest};
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{
@@ -719,10 +720,69 @@ pub fn vault(rents: bool, asks: Option<&str>) -> (Vault, Scope) {
 
 /// The same with one more pack, which calls `verb` for whoever calls it.
 pub fn vault_with_a_caller_of(verb: Name) -> (Vault, Scope) {
-    let (scope, (caller, its_body)) = (Scope::default(), calling_pack::calling(verb));
-    let build = Build::default().with_pack(caller.clone(), its_body);
+    let (caller, its_body) = calling_pack::calling(verb);
+    vault_with(caller, its_body)
+}
+
+/// The same with one more pack.
+pub fn vault_with(
+    pack: Declaration,
+    its_body: impl CompiledBody + Send + Sync + 'static,
+) -> (Vault, Scope) {
+    let scope = Scope::default();
+    let build = Build::default().with_pack(pack.clone(), its_body);
     let stand_in = scope.pack(false, None);
-    (vault_of(&scope, stand_in, build, Some(caller)), scope)
+    (vault_of(&scope, stand_in, build, Some(pack)), scope)
+}
+
+/// The same with one more pack that offers and fills `port`, in a vault whose program was replaced: before, that pack
+/// did neither and this one did not call it. The Owner did `prepare` then. Since, he has taken up this pack as today's
+/// program links it, and not yet the other.
+pub fn vault_from_before<T>(
+    port: &Name,
+    pack: Declaration,
+    its_body: impl CompiledBody + Send + Sync + 'static,
+    prepare: impl FnOnce(&mut Vault) -> T,
+) -> (Vault, Scope, T) {
+    let scope = Scope::default();
+    let (stand_in, its_own) = scope.pack(false, None);
+    let now = Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(stand_in, its_own)
+        .with_pack(pack.clone(), its_body);
+    let before = now.linked_before(|was| {
+        if ![&PACK, &pack.name].contains(&&was.name) {
+            return;
+        }
+        was.version = Version::new(0, 0, 1);
+        was.ports_offered.retain(|offered| offered.name != *port);
+        was.ports_filled.retain(|filled| filled != port);
+        was.verbs
+            .retain(|verb| verb.fills.as_ref().is_none_or(|fills| fills.port != *port));
+        for verb in &mut was.verbs {
+            verb.ports.retain(|call| call.port != *port);
+        }
+    });
+    let mut vault = Vault::open(before.clone());
+    for pack in &before.compiled {
+        vault.install(pack);
+    }
+    scope.known().home = Some(vault.this_machine().id);
+    let prepared = prepare(&mut vault);
+    vault.build = now;
+    vault.reopen();
+    vault.accept_upgrade(&declaration());
+    (vault, scope, prepared)
+}
+
+/// The Owner sets a key at the project of `at`, in an act at that project: its value is set nowhere else.
+pub fn set_project(vault: &mut Vault, at: Place, key: Name, value: Value) {
+    let Axis::One(project) = at.project else {
+        panic!("no project: {at:?}")
+    };
+    let place = SettingPlace::Project(project);
+    let set = vault.owner_answer(SET, &SlotValue { key, place, value }, at);
+    vault.done_or_confirmed(set, &SET);
 }
 
 fn vault_of(
@@ -804,6 +864,13 @@ pub fn order(
 
 pub fn seen(vault: &mut Vault, order: Id) -> OrderSeen {
     vault.owner(verbs::ORDER_READ, &OrderRef { order }, world())
+}
+
+/// Where a waiting order stands, as the same read tells it after the order.
+pub fn stands(vault: &mut Vault, order: Id) -> OrderStands {
+    let read: (OrderSeen, OrderStands) =
+        vault.owner(verbs::ORDER_READ, &OrderRef { order }, world());
+    read.1
 }
 
 pub fn cancel(vault: &mut Vault, order: Id) -> OrderState {

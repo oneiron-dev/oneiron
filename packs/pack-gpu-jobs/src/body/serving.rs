@@ -3,6 +3,7 @@
 //! The serving machine's own answer is the one that counts: a launch whose order no longer fits ends at zero
 //! seconds, and nothing starts.
 
+use super::cards::{Cards, Holder};
 use super::orders::output_key;
 use super::place_exit;
 use super::{Call, answer, encode, not_answered, numbered, parted, refuse};
@@ -220,10 +221,13 @@ fn start_blocker(
     pinned: &WorkloadRow,
     placement: &PlacementRow,
     offer: &OfferRow,
+    cards: &Cards,
     meter_suspended: bool,
 ) -> Result<Option<Name>, Refusal> {
     let warm = crate::fleet::cache::Warm::of(call);
     let offer = &*warm.meets(call, id, order, offer);
+    let shared = cards.met(id, &order.request, offer);
+    let offer = shared.as_ref().unwrap_or(offer);
     let cancel = super::part(kinds::CANCEL, id, &[]);
     if call.row::<CancelRow>(&cancel).is_some() {
         Ok(Some(words::STOPPED))
@@ -360,6 +364,7 @@ fn launched(
     placement: &PlacementRow,
     filler: &Name,
     offer: &mut OfferRow,
+    cards: &mut Cards,
     report: &mut PassReport,
     batch: &mut Batch,
 ) -> Result<Result<Option<AttemptRow>, Answer>, Refusal> {
@@ -414,6 +419,7 @@ fn launched(
         &pinned,
         placement,
         offer,
+        cards,
         current_susp.is_some(),
     )? {
         clear_suspension(call, batch, &susp_key);
@@ -518,6 +524,11 @@ fn launched(
             attempt.key,
             attempt.cutoff_at,
         );
+        let by = Holder {
+            until: attempt.cutoff_at,
+            ..Holder::placed(id, &order, placement)
+        };
+        cards.take(placement.machine, &placement.devices, &order.request, &by);
     }
     Ok(Ok(Some(attempt)))
 }
@@ -839,6 +850,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     let batch = Batch::new().put(offer_draft).put(policy_draft);
     let mut batch = place_exit::acknowledge(call, machine, &filler, batch)?;
     let mut available = offer.clone();
+    // Who has this machine's cards, read when the first launch of the pass is due.
+    let mut cards: Option<Cards> = None;
     let book = Book::read(call);
     // The keys of the attempts that have an end, each with the key of the attempt's row it was read from: a stop or
     // a forget of such a key is bound to that row.
@@ -861,6 +874,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         let Some(attempt) = call.row::<AttemptRow>(&attempt_key) else {
             // A placement with no attempt: launch it. A refusal (its order or its workload is not shown to this act)
             // starts nothing and writes nothing.
+            let cards = cards.get_or_insert_with(|| Cards::of_machine(call, &offer));
             match crate::fleet::with_serving_machine(machine, || {
                 launched(
                     call,
@@ -870,6 +884,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     &placement,
                     &filler,
                     &mut available,
+                    cards,
                     &mut report,
                     &mut batch,
                 )

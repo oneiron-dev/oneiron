@@ -1450,7 +1450,7 @@ impl LocalScopePort {
             machine: rt.machine,
             resource: card
                 .as_ref()
-                .map_or(Resource::Cpu, |card| Resource::WholeDevice(card.id.clone())),
+                .map_or(Resource::Cpu, |card| card.booked(&ask.request)),
             threads: ask.request.threads,
             memory_bytes: validated.memory_bytes,
             disk_bytes: validated.disk_bytes,
@@ -3664,8 +3664,8 @@ fn held_here(rt: &Runtime) -> measure::Held {
             held.memory_mib = held.memory_mib.saturating_add(memory.div_ceil(MIB));
             held.disk_mib = held.disk_mib.saturating_add(disk.div_ceil(MIB));
             held.running.push((*key, Some(request.cutoff)));
-            if let Resource::WholeDevice(card) = &request.resource {
-                held.cards.insert(card.clone(), (*key, request.cutoff));
+            if let Some(card) = request.resource.device() {
+                held.cards.insert(card.into(), (*key, request.cutoff));
             }
         }
     }
@@ -5037,6 +5037,16 @@ mod tests {
 
     /// The launch of the attempt `key`, which was placed on `cards` and claims as many.
     fn launch(port: &LocalScopePort, key: Id, cards: &[&str]) -> SendOutcome {
+        launch_beside(port, key, cards, (Sharing::Exclusive, 0))
+    }
+
+    /// The same, which has each of the cards alone or shares it, and states what it takes of its memory.
+    fn launch_beside(
+        port: &LocalScopePort,
+        key: Id,
+        cards: &[&str],
+        (sharing, memory_mib): (Sharing, u64),
+    ) -> SendOutcome {
         if let Some(rt) = port.lock_runtime().as_mut() {
             rt.facts.placements.insert(key, (tid("order"), 1, None));
             rt.facts.valid_bindings.insert(key);
@@ -5044,9 +5054,9 @@ mod tests {
         let claim = DeviceClaim {
             kind: Name::new("gpu"),
             count: 1,
-            memory_mib: 0,
+            memory_mib,
             features: Vec::new(),
-            sharing: Sharing::Exclusive,
+            sharing,
         };
         let ask = ScopeLaunch {
             key,
@@ -5128,6 +5138,30 @@ mod tests {
         let held = offer_of(&port).devices.into_iter();
         let held: Vec<_> = held.map(|card| (card.held_by, card.busy_until)).collect();
         assert_eq!(held, [(None, None), (Some(key), cutoff_at)]);
+    }
+
+    /// Guards against a second job turned away from a card that both share and fit on, and against one more there that
+    /// does not fit or has its card alone.
+    #[test]
+    fn attempts_that_share_a_card_run_there_together_while_what_they_state_fits() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (port, unit) = scope_on(root.path(), two_cards());
+        let on_one_card =
+            |tag, sharing, mib| launch_beside(&port, tid(tag), &CARDS[1..], (sharing, mib));
+        for tag in ["first", "second"] {
+            let state: ScopeState = answered(on_one_card(tag, Sharing::Shared, 12_000));
+            assert!(matches!(state, ScopeState::Running { .. }), "{tag}");
+        }
+        for (tag, sharing) in [("no room", Sharing::Shared), ("alone", Sharing::Exclusive)] {
+            let sent = on_one_card(tag, sharing, 1_000);
+            let refused = matches!(sent, SendOutcome::Failed { .. });
+            assert!(refused, "{tag}: {sent:?}");
+        }
+        let given = unit.launches();
+        let given = given
+            .iter()
+            .map(|plan| plan.request.bounds.device.as_deref());
+        assert_eq!(given.collect::<Vec<_>>(), [Some("nvidia1"); 2]);
     }
 
     /// Guards against a run whose only copy goes with its box: what it writes is told as it stands, before its end.
