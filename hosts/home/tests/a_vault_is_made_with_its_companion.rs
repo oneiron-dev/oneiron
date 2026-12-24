@@ -9,7 +9,7 @@ use core_pack_api::rows::store::View;
 use core_people::invitation::{Invitation, InvitationState, TABLE_INVITATION};
 use core_project::moves::root_id;
 use core_project::read::history;
-use core_project::{ProjectId, Seats, normalized};
+use core_project::{GoalRecord, ProjectId, Revision, Seats, normalized};
 use proofs_host::program::{Home, Seat, output, read, said, text, wait_for};
 use proofs_host::projects::Projects;
 use proofs_host::{Opening, decode, open, owner_call};
@@ -105,6 +105,41 @@ fn nova_leads(home: &Home) -> PersonId {
     };
     assert_eq!(root_seats(home), normalized(&seats));
     nova
+}
+
+fn a_goal() -> GoalRecord {
+    GoalRecord {
+        goal: "a house to live in".to_string(),
+        why: None,
+    }
+}
+
+/// A vault whose two Owners are each asked before the other revises the root project. A revision of Ann's that is no
+/// part of the step waits for Bea: it gives the project [`a_goal`]. Ann's device, Bea, and that ask.
+fn a_goal_waits_for_bea() -> (Home, Seat, Seat, [Value; 1]) {
+    let home = Home::with(&[]);
+    let (device, bea) = (home.owner_key("device"), home.person("Bea"));
+    home.owner("grant.make_owner", bea.holder());
+    home.always_ask_about("project.seats");
+    let told = home.revises(&device, &home.root_project(), |next| {
+        next.goal = Some(a_goal())
+    });
+    assert_eq!(told["result"]["answer"], "held", "{told}");
+    let goal: [Value; 1] = home.asks_of(&bea).try_into().expect("one ask");
+    (home, device, bea, goal)
+}
+
+/// Ann runs the step, and it is held. What waits for Bea then is every ask `beside` the step's own, as it was, and one
+/// ask for the seating: this one.
+#[track_caller]
+fn asks_for_the_seating(home: &Home, ann: &Seat, bea: &Seat, beside: &[Value]) -> Value {
+    let (_, _, word) = step(home, ann, ["--name", "Nova"]);
+    assert_eq!(word, "held: project.revise");
+    let asks = home.asks_of(bea).into_iter();
+    let (stand, seating): (Vec<_>, Vec<_>) = asks.partition(|ask| beside.contains(ask));
+    assert_eq!(stand, beside, "beside {seating:?}");
+    let [seating]: [Value; 1] = seating.try_into().expect("one ask for the seating");
+    seating
 }
 
 #[test]
@@ -334,6 +369,35 @@ fn a_step_stopped_between_its_parts_is_told_truly_and_finished_by_running_it_aga
     );
     let asks = home.call_as(&bea, &Value::Null, "checkin.open_asks", Value::Null);
     assert_eq!(output(asks), json!([]));
+}
+
+#[test]
+fn running_the_step_again_leaves_the_callers_other_held_revision_of_the_root_standing() {
+    let (home, device, bea, goal) = a_goal_waits_for_bea();
+    for _ in 0..3 {
+        asks_for_the_seating(&home, &device, &bea, &goal);
+    }
+
+    // Bea's yes to the goal revises the project, and the seating that waits follows the revision before. The next run
+    // asks for it on the one in force, in place of its own ask: Bea's yes to that seats Nova and keeps the goal.
+    home.answer_ask_as(&bea, &goal[0], "ApproveOnce");
+    let in_force = || seen::<Revision>(&home, "project.draft_revision", json!(root(&home)));
+    wait_for("the goal", || in_force().goal);
+    let seating = asks_for_the_seating(&home, &device, &bea, &[]);
+    home.answer_ask_as(&bea, &seating, "ApproveOnce");
+    let nova = wait_for("the companion's seat", || root_lead(&home));
+    let in_it = BTreeMap::from([(nova, "Nova".to_string())]);
+    assert_eq!(agents(&who_is_in(&home)), in_it);
+    assert_eq!(in_force().goal, Some(a_goal()));
+}
+
+#[test]
+fn after_a_denied_seating_running_the_step_again_withdraws_nothing_of_the_callers() {
+    let (home, device, bea, goal) = a_goal_waits_for_bea();
+    let denied = asks_for_the_seating(&home, &device, &bea, &goal);
+    home.answer_ask_as(&bea, &denied, "Deny");
+    assert_eq!(home.asks_of(&bea), goal);
+    asks_for_the_seating(&home, &device, &bea, &goal);
 }
 
 #[test]

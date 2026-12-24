@@ -17,7 +17,8 @@ use core_gate::core_body::part_a::project::{
 };
 use core_gate::core_body::part_b::checkin::{self, OwnHeldActSeen, WithdrawArgs, WithdrawReason};
 use core_gate::core_body::part_b::people::{self, WhoIsIn};
-use core_gate::types::{CallAnswer, CallId};
+use core_gate::core_body::part_b::vault::{RECEIPTS, ReceiptsAsk, ReceiptsPage};
+use core_gate::types::{CallAnswer, CallId, ReceiptEnd};
 use core_gate::words::CALL_ID_REUSED;
 use core_pack_api::ActInput;
 use core_pack_api::base::hex;
@@ -318,7 +319,7 @@ impl<'a> Caller<'a> {
         next.seats.lead = Some(agent);
         next.seats.members.push(agent);
         next.seats = normalized(&next.seats);
-        let part = json!(["companion", me, "seat", agent, next.follows]);
+        let part = json!(["companion", me, "seat", agent]);
         let place = next.place;
         let signed = SignedRevision::sign(next, me, &self.keys, &self.key)
             .ok_or_else(|| Stop::Unasked("the caller's key signs no revision".into()))?;
@@ -379,7 +380,7 @@ impl<'a> Caller<'a> {
     /// is given its answer; an act that got no yes is told anew, under the next name. So is an Owner's act that still
     /// waits since an earlier run, once its ask is taken back: nobody may be there to answer it, and the rules in
     /// force now judge the new one. One ask stands at a time. Nobody else may take an ask back: theirs waits on for
-    /// an answer.
+    /// an answer. Only an act told under a name of this part is taken back: every other act of the caller's stands.
     fn asks(
         &mut self,
         part: &Value,
@@ -390,18 +391,19 @@ impl<'a> Caller<'a> {
         let mut waiting: Vec<OwnHeldActSeen> = self.reads(&checkin::OWN_HELD_ACTS, &())?;
         let mut n = 0u32;
         loop {
-            let told = self.tells(&format!("{part}/{n}"), verb, place, args);
-            let earlier = waiting.iter().position(|act| match &told {
-                Err(Stop::Held { rows, .. }) => {
+            let name = format!("{part}/{n}");
+            let told = self.tells(&name, verb, place, args);
+            let earlier = match &told {
+                Err(Stop::Held { rows, .. }) => waiting.iter().position(|act| {
                     let ask = act.ask.0.to_stored();
                     rows.iter().any(|row| row.key == ask)
-                }
+                }),
                 // A revision holds the moment it was signed at, so a later run cannot tell the same call.
                 Err(Stop::Refused { used: true, .. }) => {
-                    act.verb == *verb && Some(act.place) == place
+                    self.told_under(&name, verb, place, &waiting)?
                 }
-                _ => false,
-            });
+                _ => None,
+            };
             match (earlier, told) {
                 (Some(at), _) => self.asks_no_more(waiting.swap_remove(at))?,
                 (None, Err(Stop::Refused { used: true, .. })) => {}
@@ -409,6 +411,44 @@ impl<'a> Caller<'a> {
             }
             n += 1;
         }
+    }
+
+    /// Which of the waiting acts an earlier run told under `name`: the vault's record has the call of each act it
+    /// held. Where the record does not say, as to a caller who may not read it, the step still waits: nothing is taken
+    /// back, and nothing asked anew.
+    fn told_under(
+        &mut self,
+        name: &str,
+        verb: &Name,
+        place: Option<Place>,
+        waiting: &[OwnHeldActSeen],
+    ) -> Result<Option<usize>, Stop> {
+        let call = CallId::of(&[name.as_bytes()]);
+        let mut unsaid = false;
+        for (at, act) in waiting.iter().enumerate() {
+            if act.verb != *verb || Some(act.place) != place {
+                continue;
+            }
+            let then = ReceiptsAsk {
+                from: act.since,
+                to: act.since,
+                after: None,
+            };
+            let mut held = self.reads::<ReceiptsPage>(&RECEIPTS, &then)?.receipts;
+            held.retain(|one| one.end == ReceiptEnd::Held && one.verb == *verb);
+            let calls: Vec<CallId> = held.iter().map(|one| one.call).collect();
+            if calls == [call] {
+                return Ok(Some(at));
+            }
+            unsaid |= calls.is_empty() || calls.contains(&call);
+        }
+        if unsaid {
+            return Err(Stop::Held {
+                verb: verb.clone(),
+                rows: vec![],
+            });
+        }
+        Ok(None)
     }
 
     /// The ask of an earlier run is taken back. Where the vault refuses the caller that, its act waits on.

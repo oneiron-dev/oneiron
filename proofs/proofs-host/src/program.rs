@@ -937,18 +937,28 @@ impl Home {
         self.tell_as(seat, json!({"verb": verb, "place": place, "args": args}))
     }
 
+    /// The open asks about acts at the vault's own place that reached a seat.
+    pub fn asks_of(&self, seat: &Seat) -> Vec<Value> {
+        let asks = self.call_as(seat, &Value::Null, "checkin.open_asks", Value::Null);
+        read(&output(asks))
+    }
+
     /// A seat says `reply` (`ApproveOnce`, `Deny`), under its own key, to the one open ask about an act at the vault's
     /// own place that reached it.
     pub fn answer_as(&self, seat: &Seat, reply: &str) {
-        let told = |verb: &str, args: Value| output(self.call_as(seat, &Value::Null, verb, args));
-        let asks = told("checkin.open_asks", Value::Null);
-        let [ask] = asks.as_array().expect("a list of asks").as_slice() else {
-            panic!("one open ask: {asks}")
+        let asks = self.asks_of(seat);
+        let [ask] = asks.as_slice() else {
+            panic!("one open ask: {asks:?}")
         };
+        self.answer_ask_as(seat, ask, reply);
+    }
+
+    /// The same to this one of the asks that reached it.
+    pub fn answer_ask_as(&self, seat: &Seat, ask: &Value, reply: &str) {
         let answer = json!({
             "ask": ask["ask"], "effect": ask["effect"], "reply": reply, "proof": "HolderKey",
         });
-        told("checkin.answer", answer);
+        output(self.call_as(seat, &Value::Null, "checkin.answer", answer));
     }
 
     /// The same with the parameters of the door's `call` as they stand.

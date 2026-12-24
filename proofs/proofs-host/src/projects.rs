@@ -126,23 +126,6 @@ impl Projects {
         self.confirms(&card, self.proposes(&self.device, &self.place, &card))
     }
 
-    /// The door's answer to `who`, who signs this change of the project as it stands. The Owner's door drafts it, so
-    /// that also one who holds no seat gets as far as the revision.
-    pub fn revises(
-        &self,
-        who: &Seat,
-        project: &Project,
-        change: impl FnOnce(&mut Revision),
-    ) -> Value {
-        let draft = self.owner_at(&project.place, "project.draft_revision", project.id.clone());
-        let mut next: Revision = read(&draft);
-        change(&mut next);
-        next.seats = normalized(&next.seats);
-        let revised = Revised::Signed(signed(who, next));
-        let call = json!({"verb": REVISE, "place": project.place, "args_raw": raw(&revised)});
-        self.tell_as(who, call)
-    }
-
     /// A finished turn of `who` in the project's home room, addressed to these people, written with `verb`
     /// (`talk.turn.post`, or `talk.turn.job_end` for the end of a job).
     #[track_caller]
@@ -176,6 +159,37 @@ impl Projects {
     pub fn wake_of(&self, project: &Project, lead: &Seat) -> Value {
         let asked = json!({"room": project.room, "lead": lead.id, "page": 64});
         self.owner_at(&project.place, "talk.wake.read", asked)
+    }
+}
+
+impl Home {
+    /// The vault's root project, which no card started.
+    pub fn root_project(&self) -> Project {
+        let id = json!(root_id(read(self.first_person())));
+        let now = self.owner_at(&Value::Null, "project.draft_revision", id.clone());
+        Project {
+            id,
+            room: now["home_room"].clone(),
+            place: now["place"].clone(),
+            card: Value::Null,
+        }
+    }
+
+    /// The door's answer to `who`, who signs this change of the project as it stands. The Owner's door drafts it, so
+    /// that also one who holds no seat gets as far as the revision.
+    pub fn revises(
+        &self,
+        who: &Seat,
+        project: &Project,
+        change: impl FnOnce(&mut Revision),
+    ) -> Value {
+        let draft = self.owner_at(&project.place, "project.draft_revision", project.id.clone());
+        let mut next: Revision = read(&draft);
+        change(&mut next);
+        next.seats = normalized(&next.seats);
+        let revised = Revised::Signed(signed(who, next));
+        let call = json!({"verb": REVISE, "place": project.place, "args_raw": raw(&revised)});
+        self.tell_as(who, call)
     }
 }
 
