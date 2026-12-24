@@ -1235,6 +1235,12 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
 - THE FIRST CARD PROOF placed its order, and attempt 1 stayed `Unconfirmed`, blocked by `gpu.attempt_unconfirmed` with
   no moment it would clear. The base host had made the slices and no service: systemd 262 refused the held service's
   `RestrictAddressFamilies=none` from `systemd-run` (`hosts/job-unit/README.md` says what was found, and how).
+- THE SECOND CARD PROOF (24 Dec 22:26, RTX 4090, systemd 262) armed and ran both units and isolated the card, but the
+  command in the card's unit exited 1: `libcuda.so.1` answered `CUDA_ERROR_OPERATING_SYSTEM (304)` because the empty
+  `RestrictAddressFamilies=` blocked `AF_UNIX` too. A unit that names a card now allows
+  `RestrictAddressFamilies=AF_UNIX` alone and closes host socket files with `InaccessiblePaths=-...` (leaving
+  `/run/nvidia-persistenced` open); a unit with no card keeps `RestrictAddressFamilies=` unchanged
+  (`hosts/job-unit/README.md`).
 - A UNIT ITS HOST FAILED TO MAKE OR START never ran. The base host keeps what its host said, takes back what was made and
   records the end at no length; its scope tells the end, `gpu.never_started`, at the look-up, and after it the host's
   words (`ScopeLookedUp::said`). The attempt ends there and is never unconfirmed: the order goes on by the after rule,

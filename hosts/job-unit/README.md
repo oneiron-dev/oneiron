@@ -50,8 +50,9 @@ systemd's system instance holds everything, driven by `systemd-run`, `systemctl`
   `<journal>/<unit>.exec`, which nobody writes): `--uid=<account>`, `ExitType=cgroup`,
   `KillMode=control-group`, TERM then KILL after `TimeoutStopSec` = the grace less three margins
   (margin = min(grace/8, 50 ms)), no network (`PrivateNetwork`, `IPAddressDeny=any`, and
-  `RestrictAddressFamilies=` with nothing after it, the empty allow list: no family at all, `AF_UNIX`
-  neither; below), a read-only system, `ProtectHome=tmpfs`, the mirror hidden but
+  `RestrictAddressFamilies=` with nothing after it for a unit with no card, or
+  `RestrictAddressFamilies=AF_UNIX` with host socket files closed by `InaccessiblePaths` when a card
+  is named; below), a read-only system, `ProtectHome=tmpfs`, the mirror hidden but
   for the entry and the inputs (read-only), the scratch the one writable place, the journal
   inaccessible, `LimitFSIZE=<disk_bytes>`, `PrivateDevices` for CPU only or the nodes of the named
   device alone (below), and the recorder as its privileged `ExecStopPost`; then the timer
@@ -96,6 +97,38 @@ the service it starts is refused every family (`AF_UNIX`, `AF_INET`, `AF_INET6`,
 `AF_PACKET` were tried: "Address family not supported by protocol"). The manager writes that list
 into the transient unit as `RestrictAddressFamilies=none`, and a service started after a
 `systemctl daemon-reload` is refused every family all the same.
+
+In the second card proof (24 Dec 22:26, on an RTX 4090 under systemd 262), both units armed and
+ran, the unit that named the card saw it alone and the unit that named none saw none, and cleanup
+left nothing standing — but the command in the card's unit ended with exit 1: `libcuda.so.1`
+answered `CUDA_ERROR_OPERATING_SYSTEM (304)` from `cuInit`, because the empty allow list blocks
+`AF_UNIX` as well. Probes carrying the backend's walls on the same card showed that
+`RestrictAddressFamilies=AF_UNIX` passes every CUDA step (while `AF_NETLINK` alone fails), with
+`LimitFSIZE`, `DevicePolicy=closed` and the card's three `DeviceAllow` nodes still on.
+
+A unit that names no card keeps `RestrictAddressFamilies=` (the empty allow list, no family at all)
+and is unchanged byte for byte in its properties. A unit that names a card gets
+`RestrictAddressFamilies=AF_UNIX` and no other family. `PrivateNetwork=yes` and `IPAddressDeny=any`
+still close IP and isolate the host's abstract sockets; to stop the unit connecting to host socket
+files still visible in its mount namespace, it also receives an `InaccessiblePaths=-...` property
+(the `-` form ignores missing paths) closing every path in `HOST_SOCKET_PATHS`
+(`hosts/job-unit/src/linux.rs`), covering stock Arch and Debian hosts:
+
+- Core host sockets: `/run/dbus`, `/run/systemd`, `/run/user`, `/var/run/dbus`, `/dev/log`.
+- System, hardware and networking daemons: `/run/udev/control`, `/run/uuidd`, `/run/nscd`,
+  `/run/acpid.socket`, `/run/rpcbind.sock`, `/run/lvm`, `/run/avahi-daemon`, `/run/cups`,
+  `/run/pcscd`, `/run/chrony`, `/run/dhcpcd`, `/run/dhcpcd.sock`, `/run/dhcpcd.unpriv.sock`,
+  `/run/NetworkManager`, `/run/wpa_supplicant`, `/run/irqbalance`, `/run/seatd.sock`,
+  `/run/gssproxy.sock`, `/run/mcelog-client`.
+- Containers, virtual machines and common local services: `/run/docker.sock`, `/run/docker`,
+  `/run/containerd`, `/run/podman`, `/run/libvirt`, `/run/snapd.socket`, `/run/snapd-snap.socket`,
+  `/run/tailscale`, `/run/postgresql`, `/run/mysqld`, `/run/redis`, `/run/samba`, `/run/openldap`,
+  `/run/slapd`, `/run/fail2ban`, `/run/dovecot`, `/run/clamav`, `/run/php`, `/run/php-fpm`,
+  `/run/supervisord.sock`, `/run/supervisor.sock`.
+
+Left open: `/run/nvidia-persistenced` (the NVIDIA driver's own folder; any other unknown folder
+under `/run` that the driver may need is likewise left open until the next card proof tells), and
+`/run/udev/data` (only `/run/udev/control` is closed). Nothing else of the unit's walls changes.
 
 ## The device of a job
 

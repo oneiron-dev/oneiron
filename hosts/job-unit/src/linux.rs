@@ -48,6 +48,60 @@ const CARD: &str = "/dev/nvidia";
 /// The control nodes of their driver, one of each on a machine whatever the number of its cards.
 const CARD_CONTROL: [&str; 2] = ["/dev/nvidiactl", "/dev/nvidia-uvm"];
 
+/// Host socket directories and files closed by `InaccessiblePaths=-<path>` when a unit names a
+/// card and therefore allows `AF_UNIX`. `PrivateNetwork=yes` already hides abstract sockets; this
+/// closes socket files visible in the mount namespace on stock Arch and Debian hosts. Left open:
+/// `/run/nvidia-persistenced` (the driver's own folder; any other unknown socket the driver may
+/// need under `/run` is likewise left open until the next card proof tells) and `/run/udev/data`
+/// (only `/run/udev/control` is closed).
+const HOST_SOCKET_PATHS: &[&str] = &[
+    "/run/dbus",
+    "/run/systemd",
+    "/run/user",
+    "/var/run/dbus",
+    "/dev/log",
+    "/run/udev/control",
+    "/run/uuidd",
+    "/run/nscd",
+    "/run/acpid.socket",
+    "/run/rpcbind.sock",
+    "/run/lvm",
+    "/run/avahi-daemon",
+    "/run/cups",
+    "/run/pcscd",
+    "/run/chrony",
+    "/run/dhcpcd",
+    "/run/dhcpcd.sock",
+    "/run/dhcpcd.unpriv.sock",
+    "/run/NetworkManager",
+    "/run/wpa_supplicant",
+    "/run/irqbalance",
+    "/run/seatd.sock",
+    "/run/gssproxy.sock",
+    "/run/mcelog-client",
+    "/run/docker.sock",
+    "/run/docker",
+    "/run/containerd",
+    "/run/podman",
+    "/run/libvirt",
+    "/run/snapd.socket",
+    "/run/snapd-snap.socket",
+    "/run/tailscale",
+    "/run/postgresql",
+    "/run/mysqld",
+    "/run/redis",
+    "/run/samba",
+    "/run/openldap",
+    "/run/slapd",
+    "/run/fail2ban",
+    "/run/dovecot",
+    "/run/clamav",
+    "/run/php",
+    "/run/php-fpm",
+    "/run/supervisord.sock",
+    "/run/supervisor.sock",
+];
+
 /// Run by the manager, privileged, after the unit's stop sequence: writes the release evidence
 /// once. Its first line is the unit's invocation id, padded to an id; then the facts it saw.
 const RECORDER: &str = r#"set -eu
@@ -389,10 +443,66 @@ fn held_service(plan: &Plan, recorder: &Path) -> Vec<String> {
     args
 }
 
+/// Socket family and socket-file policy of a unit: paired in one type so a unit never allows
+/// `AF_UNIX` without also hiding the host's socket files.
+#[derive(Clone, Copy)]
+enum SocketWall {
+    /// No card: empty allow list (no family at all, `AF_UNIX` included) and no extra path wall.
+    Closed,
+    /// A named card: `AF_UNIX` alone, paired with `InaccessiblePaths=-...` over
+    /// [`HOST_SOCKET_PATHS`]. The second card proof (24 Dec 22:26, RTX 4090, systemd 262) showed
+    /// `libcuda.so.1`'s `cuInit` returns `CUDA_ERROR_OPERATING_SYSTEM (304)` when `AF_UNIX` is
+    /// blocked, and passes with `RestrictAddressFamilies=AF_UNIX` alone.
+    LocalForCard,
+}
+
+impl SocketWall {
+    fn for_bounds(bounds: &Bounds) -> Self {
+        if bounds.device.is_some() {
+            Self::LocalForCard
+        } else {
+            Self::Closed
+        }
+    }
+
+    fn address_families(self) -> &'static str {
+        match self {
+            // No family at all: an empty allow list. `none` is the word of a unit file; systemd 262
+            // takes it from `systemd-run` as the name of a family and refuses the whole unit.
+            Self::Closed => "RestrictAddressFamilies=",
+            // `libcuda.so.1` needs `AF_UNIX` (`cuInit` answers `CUDA_ERROR_OPERATING_SYSTEM` (304)
+            // without it on systemd 262); IP stays closed (`PrivateNetwork=yes`,
+            // `IPAddressDeny=any`), abstract sockets stay isolated (`PrivateNetwork=yes`), and
+            // `inaccessible_sockets` hides host socket files.
+            Self::LocalForCard => "RestrictAddressFamilies=AF_UNIX",
+        }
+    }
+
+    fn inaccessible_sockets(self) -> Option<String> {
+        match self {
+            Self::Closed => None,
+            Self::LocalForCard => Some(closed_host_sockets()),
+        }
+    }
+}
+
+fn closed_host_sockets() -> String {
+    let mut property = String::from("InaccessiblePaths=");
+    for (index, path) in HOST_SOCKET_PATHS.iter().enumerate() {
+        if index > 0 {
+            property.push(' ');
+        }
+        property.push('-');
+        property.push_str(path);
+    }
+    property
+}
+
 fn walls(plan: &Plan, recorder: &Path) -> Vec<String> {
     let request = &plan.request;
     let bounds = &request.bounds;
     let (dir, unit) = (recorder.display(), &plan.unit);
+    let sockets = SocketWall::for_bounds(bounds);
     let mut walls = words([
         "ExitType=cgroup",
         "KillMode=control-group",
@@ -401,9 +511,7 @@ fn walls(plan: &Plan, recorder: &Path) -> Vec<String> {
         "MemorySwapMax=0",
         "PrivateNetwork=yes",
         "IPAddressDeny=any",
-        // No family at all: an empty allow list. `none` is the word of a unit file; systemd 262
-        // takes it from `systemd-run` as the name of a family and refuses the whole unit.
-        "RestrictAddressFamilies=",
+        sockets.address_families(),
         "PrivateIPC=yes",
         "ProtectSystem=strict",
         "ProtectHome=tmpfs",
@@ -418,6 +526,9 @@ fn walls(plan: &Plan, recorder: &Path) -> Vec<String> {
         "UMask=0077",
         "InaccessiblePaths=-/root -/srv -/opt -/mnt -/media -/var/lib",
     ]);
+    if let Some(closed) = sockets.inaccessible_sockets() {
+        walls.push(closed);
+    }
     walls.extend([
         format!("TimeoutStopSec={}ms", stop_ms(plan)),
         format!("MemoryMax={}", bounds.memory_bytes),
@@ -885,6 +996,112 @@ esac"#;
                 .to_string()
                 .contains(&format!("exited with 1: {REFUSED}"))
         );
+    }
+
+    #[test]
+    fn a_unit_that_names_a_card_allows_local_sockets_only() {
+        for device in ["nvidia1", "/dev/nvidia0"] {
+            let mut plan = plan(2_000);
+            plan.request.bounds.device = Some(device.into());
+            let args = held_service(&plan, Path::new("/journal"));
+            let command = told("systemd-run", &args);
+            assert!(
+                command.contains(" --property=RestrictAddressFamilies=AF_UNIX "),
+                "{command}"
+            );
+            let families: Vec<_> = args
+                .iter()
+                .filter(|arg| arg.starts_with("--property=RestrictAddressFamilies="))
+                .collect();
+            assert_eq!(families, ["--property=RestrictAddressFamilies=AF_UNIX"]);
+            assert!(args.contains(&"--property=PrivateNetwork=yes".to_string()));
+            assert!(args.contains(&"--property=IPAddressDeny=any".to_string()));
+        }
+    }
+
+    #[test]
+    fn a_unit_that_names_no_card_allows_no_family() {
+        let plan = plan(2_000);
+        let args = held_service(&plan, Path::new("/journal"));
+        let command = told("systemd-run", &args);
+        assert!(
+            command.contains(" --property=RestrictAddressFamilies= "),
+            "{command}"
+        );
+        let families: Vec<_> = args
+            .iter()
+            .filter(|arg| arg.starts_with("--property=RestrictAddressFamilies="))
+            .collect();
+        assert_eq!(families, ["--property=RestrictAddressFamilies="]);
+        let hidden: Vec<_> = args
+            .iter()
+            .filter(|arg| arg.starts_with("--property=InaccessiblePaths="))
+            .collect();
+        assert_eq!(
+            hidden,
+            [
+                "--property=InaccessiblePaths=-/root -/srv -/opt -/mnt -/media -/var/lib",
+                "--property=InaccessiblePaths=-/journal",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_unit_that_names_a_card_cannot_reach_the_hosts_socket_files() {
+        let mut card = plan(2_000);
+        card.request.bounds.device = Some("nvidia1".into());
+        let args = held_service(&card, Path::new("/journal"));
+        let hidden: Vec<&str> = args
+            .iter()
+            .filter_map(|arg| arg.strip_prefix("--property=InaccessiblePaths="))
+            .flat_map(str::split_whitespace)
+            .collect();
+        for required in [
+            "/run/dbus",
+            "/run/systemd",
+            "/run/user",
+            "/var/run/dbus",
+            "/dev/log",
+        ] {
+            let entry = format!("-{required}");
+            assert!(
+                hidden.contains(&entry.as_str()),
+                "missing required socket wall {required}: {hidden:?}"
+            );
+        }
+        for path in HOST_SOCKET_PATHS {
+            assert!(safe(Path::new(path)), "unsafe socket path: {path}");
+            let entry = format!("-{path}");
+            assert!(hidden.contains(&entry.as_str()), "not closed: {path}");
+        }
+        for left_open in [
+            "/run",
+            "/run/nvidia-persistenced",
+            "/run/nvidia-persistenced/socket",
+            "/run/udev",
+            "/run/udev/data",
+        ] {
+            assert!(
+                !hidden.iter().any(|entry| {
+                    let closed = entry.strip_prefix('-').unwrap_or(entry);
+                    Path::new(left_open).starts_with(closed)
+                }),
+                "{left_open} must stay open: {hidden:?}"
+            );
+        }
+        let plain = plan(2_000);
+        let mut expected = walls(&plain, Path::new("/journal"));
+        let af = expected
+            .iter()
+            .position(|wall| wall == "RestrictAddressFamilies=")
+            .unwrap();
+        expected[af] = "RestrictAddressFamilies=AF_UNIX".to_string();
+        let after = expected
+            .iter()
+            .position(|wall| wall == "InaccessiblePaths=-/root -/srv -/opt -/mnt -/media -/var/lib")
+            .unwrap();
+        expected.insert(after + 1, closed_host_sockets());
+        assert_eq!(walls(&card, Path::new("/journal")), expected);
     }
 
     /// The host's own `isolate` but for its account and its scratch, which a test cannot give
