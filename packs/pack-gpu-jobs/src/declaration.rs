@@ -13,7 +13,7 @@ use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words};
 use std::collections::BTreeMap;
 
-pub const VERSION: Version = Version::new(0, 29, 0);
+pub const VERSION: Version = Version::new(0, 30, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");

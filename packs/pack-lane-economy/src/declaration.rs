@@ -22,7 +22,7 @@ use core_pack_api::{
 };
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 4, 0);
+pub const VERSION: Version = Version::new(0, 5, 0);
 
 /// The core's kind of a project's entity: a family is a project, and its seat goes with that project's erase.
 const PROJECT_KIND: Name = Name::new("project.project");
