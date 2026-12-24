@@ -4,6 +4,7 @@
 mod laboratory;
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
 use laboratory::*;
 use pack_tasks::forms::*;
 use pack_tasks::{kinds, verbs, words};
@@ -218,11 +219,45 @@ fn the_holder_accepts_its_own_result_only_when_the_giver_named_it_reviewer() {
     );
 }
 
-/// The wake is held here, asked of the members who hold the power before the Owner, and none of them answers either:
-/// the time does not wait for it.
+/// In a vault as made, with no mode row, a report that puts a result to a reviewer wakes that reviewer once and
+/// opens no ask.
+#[test]
+fn in_a_vault_as_made_a_report_that_puts_a_result_to_a_reviewer_wakes_it_and_opens_no_ask() {
+    let mut t = Tasks::beside_wakes();
+    let (bea, rae) = (t.member("Bea"), t.member("Rae"));
+    let task = t.create_reviewed(&reviewed(given("mend the fence", &bea), &rae));
+    let ask_table = Name::new("checkin.ask");
+    let asks_before =
+        t.v.rows_and_reopen()
+            .into_iter()
+            .filter(|(key, _)| key.table == ask_table)
+            .count();
+
+    hand_in(&mut t, &bea, task, "the fence stands");
+    assert_eq!(t.wakes(), [(who(&rae), task)]);
+    assert_eq!(t.wakes(), [(who(&rae), task)]);
+    assert!(t.asks_of(None).is_empty());
+    assert!(t.asks_of(Some(&bea)).is_empty());
+    assert!(t.asks_of(Some(&rae)).is_empty());
+    let asks_after =
+        t.v.rows_and_reopen()
+            .into_iter()
+            .filter(|(key, _)| key.table == ask_table)
+            .count();
+    assert_eq!(asks_after, asks_before, "waking the reviewer opens no ask");
+    let done = t.moved(Some(&rae), verbs::ACCEPT, &of(task));
+    assert_eq!(done.state, TaskState::Done);
+}
+
+/// Under an Owner's row that holds the wake, it is asked of the members who hold the power before the Owner, and none
+/// of them answers either: the time does not wait for it.
 #[test]
 fn accept_after_a_time_closes_the_task_and_its_history_names_the_rule() {
     let mut t = Tasks::beside_wakes();
+    t.v.always_ask_for_effect_of(
+        pack_agent_dispatch::effects::RUN_ROWS,
+        core_gate::judge::pack_holder(&pack_tasks::PACK).id,
+    );
     let (bea, rae) = (t.member("Bea"), t.member("Rae"));
     let timed = ReviewedCreateArgs {
         accept_after_ms: Some(HOUR),
@@ -248,12 +283,14 @@ fn accept_after_a_time_closes_the_task_and_its_history_names_the_rule() {
     assert_eq!(accepted(&mut t, task), [(None, Some(HOUR))]);
 }
 
-/// The held wake is not lost. It is asked of the members who hold the power first, and one yes of theirs runs it; left
-/// to them past their rung's wait, it climbs to the Owner, and his yes runs it alone. A time is the reviewer's, so one
-/// with no reviewer is refused, as one of nothing is, and as a reviewer who is no person of the vault.
+/// Under an Owner's row that asks for the pack's reversible work, the held wake is not lost. It is asked of the
+/// members who hold the power first, and one yes of theirs runs it; left to them past their rung's wait, it climbs
+/// to the Owner, and his yes runs it alone. A time is the reviewer's, so one with no reviewer is refused, as one of
+/// nothing is, and as a reviewer who is no person of the vault.
 #[test]
 fn with_no_time_named_an_unanswered_review_waits() {
     let mut t = Tasks::beside_wakes();
+    t.v.always_ask_for_reversible_work_of(core_gate::judge::pack_holder(&pack_tasks::PACK).id);
     let (bea, rae) = (t.member("Bea"), t.member("Rae"));
     let asked = reviewed(given("mend the fence", &bea), &rae);
     let after = |reviewer: Option<Id>, accept_after_ms: Option<u64>| ReviewedCreateArgs {

@@ -159,7 +159,8 @@ pub(crate) struct PortFacts<'g> {
     /// among what the act was shown.
     pub gives: Box<dyn Fn(&RowKey) -> bool + 'g>,
     /// The act went with no ask as a pack's own work under its standing Grant (a firing of its job, the hearing
-    /// of an outcome, or a fill inside one): a fill it starts is judged by the same rule, on the filler's entry.
+    /// of an outcome or change, or a fill or plain nested call inside one): a fill or plain nested call it starts
+    /// is judged by the same rule, on the called verb.
     pub own_work: bool,
     /// Who a fill started by this body asks again, and for what (`types::OnTheWay`).
     pub on_the_way: crate::types::OnTheWay,

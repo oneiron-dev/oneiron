@@ -33,6 +33,10 @@ impl<'g> GateCalls<'g> {
         }
         let is_program = matches!(&caller, InnerCaller::Program(_));
         let is_armers_program = matches!(&caller, InnerCaller::ArmersProgram(_));
+        let is_chain = match &caller {
+            InnerCaller::Chain(_) => true,
+            InnerCaller::Program(_) | InnerCaller::ArmersProgram(_) => false,
+        };
         let (chain, of_first) = caller.with_proof(self.of_first);
         let (fills, slot) = fills.unzip();
         let (forward, forward_call) = forward.unzip();
@@ -81,7 +85,7 @@ impl<'g> GateCalls<'g> {
             None
         };
         let from_outer = super::FromOuter {
-            inside_own_work: self.header.own_work && fills.is_some(),
+            inside_own_work: self.header.own_work && is_chain && !forwarded,
             cover: self.header.cover.clone(),
             by_pack: Some(self.pack.clone()),
             random: Some(self.random.0),

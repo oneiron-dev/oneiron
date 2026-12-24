@@ -616,8 +616,9 @@ pub(crate) struct Flight {
     pub(crate) waited: Option<waiting::Waited>,
     /// The notes the hooks before the verb added: a refusal's commit keeps them too.
     pub(crate) notes: Vec<HookNote>,
-    /// A fill (need G1) started inside an act that itself went with no ask as a pack's own work
-    /// ([`is_a_packs_own_work`]); only `run_nested` sets it, from the outer act's own judgement.
+    /// What an inner act carries from its outer act, including whether it was started inside an
+    /// act that itself went with no ask as a pack's own work ([`is_a_packs_own_work`]); only
+    /// `run_nested` sets it, from the outer act's own judgement.
     pub(crate) from_outer: FromOuter,
     /// The act is the entry that hears (need G2): what its commit carries besides its own batch. Only
     /// [`run_heard`] sets it.
@@ -767,7 +768,9 @@ impl Flight {
 /// byte of a request makes it, and an act that is not an inner act carries nothing.
 #[derive(Clone, Default)]
 pub(crate) struct FromOuter {
-    /// The call is a fill and the outer act went with no ask as a pack's own work.
+    /// The call is a fill or plain nested call (`call_verb`) and the outer act went with no ask as
+    /// a pack's own work (`Waits::Go(GoBasis::StandingGrant)`). Never set for a forward, a caller
+    /// program call (`call_as_caller`), or an armer's program call (`run_armers_program`).
     pub(crate) inside_own_work: bool,
     /// The Owner's yes to an act further out that covers this one when it would ask (ruling R1, `held::Cover`).
     pub(crate) cover: Option<held::Cover>,
@@ -2138,9 +2141,13 @@ pub(crate) fn judge_flight_or_shortfall(
     } else if decide_wait {
         let mut facts = act_facts(gate, read, f, &judged)?;
         // Card T13, ruling B50 ("Where a standing Grant covers it, it acts at once"): a firing of a pack's own job,
-        // whichever power it is judged under, is the pack's act under its own standing Grant. Check-in decides: for
-        // the pack's reversible work its mode starts at never-ask, and a row of the Owner's still holds the act.
-        facts.standing_grant = is_a_packs_own_work(f, firing.is_some());
+        // or a fill or plain nested call made inside a pack's own no-ask work under the pack's own Grant, is the
+        // pack's act under its own standing Grant. Check-in decides: for reversible work (no guarded effect, not
+        // one-way) its mode starts at never-ask, and a row of the Owner's still holds the act. Pack-declared guarded
+        // effects (`EffectDecl::guarded`) are excluded here because Check-in knows core guarded effects alone
+        // (checkin-14), mirroring `judge::wait_facts_reaching`.
+        facts.standing_grant =
+            is_a_packs_own_work(f, firing.is_some()) && !reaches_pack_guarded(read, &facts.act);
         if let Some(active) = &active_cut {
             facts.run_proposal = run_proposal::is_forced_proposal(active, f, &judged);
             facts.never_answers = run_proposal::never_answers(read, active);
@@ -2242,13 +2249,32 @@ fn keeps_nothing(answer: &core_pack_api::Answer) -> bool {
 
 /// The ONE word on "a pack's own work", which Check-in then lets go with no ask when it is reversible work, reaches
 /// no guarded effect and does not declare itself one-way (`core_checkin::standing_grant_covers`, the three
-/// conditions, written there once): a firing of the pack's own job, and a filler's entry (need G1) reached from
-/// inside an act that itself went with no ask as such work. The fill is judged on the ENTRY: its class, its
-/// effects, its undo, under the filler pack's own Grant; a row of the Owner's about asking still holds it.
+/// conditions, written there once): a firing of the pack's own job, and an act reached from inside an act that
+/// itself went with no ask as such work — either a filler's entry (need G1) or a plain nested call (`call_verb`)
+/// under a pack's own Grant (no person or machine on the chain, no forward). Each is judged on the called verb:
+/// its class, its effects, its undo, under the standing Grant(s); a row of the Owner's about asking still holds it.
 fn is_a_packs_own_work(f: &Flight, firing: bool) -> bool {
     (matches!(f.actor, ProvedActor::Pack(_)) && firing)
         || (f.from_outer.inside_own_work
-            && matches!(f.origin, Origin::Nested { fills: Some(_), .. }))
+            && f.for_whom.is_none_or(|h| h.kind == HolderKind::Pack)
+            && matches!(
+                &f.origin,
+                Origin::Nested {
+                    carried: None,
+                    chain,
+                    ..
+                } if !chain.is_empty() && chain.iter().all(|h| h.kind == HolderKind::Pack)
+            ))
+}
+
+/// True when `act` reaches an effect declared guarded by its pack (`EffectDecl::guarded`), which
+/// Check-in's `standing_grant_covers` cannot see because Check-in knows core guarded effects alone
+/// (checkin-14). Mirrors `judge::wait_facts_reaching`'s `guarded_by_its_pack`.
+fn reaches_pack_guarded(read: &ReadState, act: &core_checkin::Act) -> bool {
+    act.reaches.iter().any(|name| {
+        GuardedEffect::of_name(name).is_none()
+            && read.tables.effects.get(name).is_some_and(|e| e.guarded)
+    })
 }
 
 /// A pack's entry hearing the outcome of its own send (card T12: "an act of the pack's own, under the pack's own

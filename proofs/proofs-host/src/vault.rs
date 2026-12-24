@@ -785,6 +785,11 @@ impl Vault {
         self.mode_row_about(Subject::Effect(effect), Whom::Everyone, Mode::AlwaysAsk)
     }
 
+    /// The same row for this person or pack alone.
+    pub fn always_ask_for_effect_of(&mut self, effect: Name, person: impl Into<Id>) -> ModeRowId {
+        self.mode_row_about(Subject::Effect(effect), Whom::Person(PersonId(person.into())), Mode::AlwaysAsk)
+    }
+
     /// The Owner takes back a mode row of his.
     pub fn take_back_mode_row(&mut self, row: ModeRowId) {
         self.change_mode_row(&ModeChange::Clear(row));
