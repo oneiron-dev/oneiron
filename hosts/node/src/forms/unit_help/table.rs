@@ -308,6 +308,11 @@ pub static UNITS: &[FormUnits] = &[
             ("SettleRoomEnded.end.Parked.after_ms", MILLISECONDS),
         ],
     ),
+    ("dispatch.form.inbox", &[("cursor.at", UNIX_MS)]),
+    (
+        "dispatch.form.inbox_shown",
+        &[("cursor.at", UNIX_MS), ("wakes.at", UNIX_MS)],
+    ),
     (
         "dispatch.form.seat_ended",
         &[("end.Parked.after_ms", MILLISECONDS)],

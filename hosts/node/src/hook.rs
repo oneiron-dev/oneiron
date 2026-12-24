@@ -40,6 +40,10 @@
 //!   work. The starter's [`HANDOFF_VAR`] chooses: `result` (unset, or a word this host does not know), `none` (the
 //!   task's line alone, no read for it) or `history` (also every ended try's words and every note left as a result
 //!   was set aside).
+//!   THE RESULT THAT WAITS FOR THE PERSON (row a-launcher-starts-a-fork-from-the-vaults-books): under a task given to
+//!   the person whose result waits for the person's own word (it named itself as the one who accepts it, as it does of a
+//!   task it hands to a fork of its own), that result, whole, with who did it and when. The same `tasks.list` answer
+//!   holds it, so nothing more is read; a result that waits for another's word is not shown, as before.
 //!   THE ANSWERS TO THE PERSON'S QUESTIONS (row m3-question-rows-inside): with a table, the person's questions there
 //!   (`tasks.questions` with `asker`, in the same last request) that the steering one answered, each the question and
 //!   the answer whole, line by line, with who answered and when; once: the key folder keeps a mark of each shown
@@ -357,6 +361,8 @@ const GIVEN_VERB: &str = "tasks.list";
 /// The verb a start reads, for each task given to the person, the state its earlier tries left (row
 /// m3-handover-to-next-seat).
 const TRIES_VERB: &str = "tasks.tries";
+/// The verb that reads one task again, with its result that waits for a word.
+const TASK_VERB: &str = "tasks.get";
 /// The verb a start reads the person's questions at the table with, and their answers (row m3-question-rows-inside).
 const QUESTIONS_VERB: &str = "tasks.questions";
 /// The folder, in a key folder, where a start marks each answer to the person's questions it has shown, one file an
@@ -3431,6 +3437,45 @@ fn kept_lines(seen: &Value) -> Option<Vec<String>> {
     Some(lines)
 }
 
+/// The result of `task` that waits for the word of `whom`, as the page of `tasks.list` that shows the task holds it: who
+/// did it and when, and its words in full. Nothing where none waits, or one waits for another's word.
+fn waiting_lines(page: &Value, task: &Value, whom: &Value) -> Vec<String> {
+    let waits = page["output"]["waits"].as_array().into_iter().flatten();
+    let mut of_the_task = waits.filter(|waits| waits["task"] == *task);
+    let review = of_the_task.next().map(|waits| &waits["wait"]["Review"]);
+    let Some(review) = review.filter(|review| review["reviewer"] == *whom) else {
+        return Vec::new();
+    };
+    let text = text_of(&review["text"]);
+    let mut lines = vec![view::line(format!(
+        "  its result waits for your word (done by {} at {}), in full ({} lines):",
+        view::person(text_of(&review["by"])),
+        text_of(&review["at"]),
+        text.lines().count()
+    ))];
+    lines.extend(text.lines().map(|line| format!("  | {line}")));
+    lines
+}
+
+/// What a start shows under the line of a task given to the person, each with what it is called and the verb that reads
+/// it again: the task's result that waits for the person's word, and the state an earlier try left. A closed task's line
+/// says why already: the try the close set aside left nothing of its own.
+fn under_a_task(
+    line: &str,
+    result: Vec<String>,
+    mut left: Vec<String>,
+) -> Vec<(Vec<String>, &'static str, &'static str)> {
+    if line.contains(" given to you by name at the table, closed (") {
+        left.clear();
+    }
+    let mut shown = vec![
+        (result, "the result that waits for you of task", TASK_VERB),
+        (left, "the state an earlier try left on task", TRIES_VERB),
+    ];
+    shown.retain(|(under, ..)| !under.is_empty());
+    shown
+}
+
 /// The number of the try `attempt` names in `tasks.tries`' answer; its id, marked for its line, when the answer gives
 /// no such try.
 fn try_number(seen: &Value, attempt: &Value) -> String {
@@ -5762,6 +5807,8 @@ impl Hook {
         }
         // The tasks given to the person by name at the table, each with its state and its line.
         let mut given: Vec<(Value, String)> = Vec::new();
+        // For each of them, its result that waits for the person's word.
+        let mut results: Vec<Vec<String>> = Vec::new();
         match last_answers
             .remove(GIVEN_VERB)
             .map(|listed| listed.and_then(|listed| result_of(GIVEN_VERB, &listed)))
@@ -5805,6 +5852,7 @@ impl Hook {
                             view::thing(text_of(&task["task"])),
                             one_line(&text_of(&task["line"]), 200)
                         ));
+                        results.push(waiting_lines(&listed, &task["task"], &whom));
                         given.push((task["task"].clone(), line));
                     }
                 }
@@ -5819,7 +5867,8 @@ impl Hook {
         } else {
             self.earlier_work(&given, &mut unread)
         };
-        // The tasks' lines are parts read again by the list of them; the state a try left under one, by its tries.
+        // The tasks' lines are parts read again by the list of them; the result that waits under one, by that task; the
+        // state a try left under one, by its tries.
         let tasks_part = |lines: &[String], from: usize| {
             let n = lines.len() - from;
             (n > 0).then(|| {
@@ -5834,29 +5883,18 @@ impl Hook {
             })
         };
         let mut run_at = lines.len();
-        for ((task, line), left) in given.into_iter().zip(left) {
-            // A closed task's line says why already: the try the close set aside left nothing of its own.
+        for (((task, line), result), left) in given.into_iter().zip(results).zip(left) {
             let start = lines.len();
-            let closed = line.contains(" given to you by name at the table, closed (");
+            let under = under_a_task(&line, result, left);
             lines.push(line);
-            if !closed && !left.is_empty() {
+            for (under, what, verb) in under {
                 parts.extend(tasks_part(&lines, run_at));
-                let left_at = lines.len();
-                lines.extend(left);
-                let what = view::line(format!(
-                    "the state an earlier try left on task {}",
-                    view::thing(text_of(&task))
-                ));
-                let (count, args) = (lines.len() - left_at, json!({ "task": task }).to_string());
-                let table = self.table.as_deref();
-                parts.push(Part::of(
-                    &lines[left_at],
-                    count,
-                    what,
-                    TRIES_VERB,
-                    &args,
-                    table,
-                ));
+                let (under_at, count) = (lines.len(), under.len());
+                lines.extend(under);
+                let what = view::line(format!("{what} {}", view::thing(text_of(&task))));
+                let (args, table) = (json!({ "task": task }).to_string(), self.table.as_deref());
+                let first = &lines[under_at];
+                parts.push(Part::of(first, count, what, verb, &args, table));
                 run_at = lines.len();
             }
             if let Some(b) = &mut board {

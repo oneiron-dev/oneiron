@@ -1,5 +1,5 @@
-//! Wire forms of `dispatch.spawn`, `dispatch.step`, `dispatch.wake`, `dispatch.advance`, and the
-//! `dispatch.seat` port.
+//! Wire forms of `dispatch.spawn`, `dispatch.step`, `dispatch.wake`, `dispatch.advance`,
+//! `dispatch.inbox`, and the `dispatch.seat` port.
 //!
 //! The forms another pack sends or reads (a start, a wake and the whole port) stand in the crate
 //! `forms-dispatch`, written once, and keep their path here. Below them stand this pack's own.
@@ -26,6 +26,8 @@ pub mod names {
     pub const ADVANCED: Name = Name::new("dispatch.form.advanced");
     pub const CURSOR_MOVE: Name = Name::new("dispatch.form.cursor_move");
     pub const CURSOR_MOVED: Name = Name::new("dispatch.form.cursor_moved");
+    pub const INBOX: Name = Name::new("dispatch.form.inbox");
+    pub const INBOX_SHOWN: Name = Name::new("dispatch.form.inbox_shown");
     pub const SEAT_NOTHING: Name = Name::new("dispatch.form.seat_nothing");
     pub const SEAT_DESCRIBED: Name = Name::new("dispatch.form.seat_described");
     pub const SEAT_RUN: Name = Name::new("dispatch.form.seat_run");
@@ -240,6 +242,52 @@ pub struct Advanced {
     pub seat: SeatEnded,
 }
 
+// ---- dispatch.inbox ----
+
+/// `dispatch.inbox`: the agent whose wakes are read, the cursor the last read of them answered (none
+/// at first), and how many wakes this page holds at the most (none: as many as a page takes).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxArgs {
+    pub agent: Id,
+    #[serde(default)]
+    pub cursor: Vec<InboxMark>,
+    pub size: Option<u32>,
+}
+
+/// How far a reader came in the wakes that one machine recorded: the moment of the last one it was
+/// given, and each wake of that very moment it was given. A cursor holds one mark for each machine,
+/// for a wake of another machine arrives here later than its moment: what a machine records stands in
+/// the order of that machine's own clock.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InboxMark {
+    pub machine: Id,
+    pub at: Moment,
+    pub given: Vec<Id>,
+}
+
+/// The wakes past the cursor, the oldest first, and the cursor to read on from. No wake waits: none,
+/// and the cursor as it was.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxShown {
+    pub wakes: Vec<WakeShown>,
+    pub cursor: Vec<InboxMark>,
+}
+
+/// A wake that waits: its cause, how it is meant to reach the agent (`class`, a follow-up where
+/// whoever asked for it said none), the row it stands on where that is not the cause's own (`from`: the
+/// task of a report, the timer of a firing), and when and at which place it was recorded.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WakeShown {
+    pub wake: Id,
+    pub cause: Cause,
+    pub class: MessageClass,
+    pub from: Option<RowKey>,
+    pub at: Moment,
+    pub place: Place,
+}
+
 // ---- Content-free durable cursor records and internal cursor transition forms ----
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -406,6 +454,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Advanced>(names::ADVANCED);
     w.form::<CursorMove>(names::CURSOR_MOVE);
     w.form::<CursorMoved>(names::CURSOR_MOVED);
+    w.form::<InboxArgs>(names::INBOX);
+    w.form::<InboxShown>(names::INBOX_SHOWN);
     w.form::<()>(names::SEAT_NOTHING);
     w.form::<SeatDescribed>(names::SEAT_DESCRIBED);
     w.form::<SeatRun>(names::SEAT_RUN);

@@ -7,7 +7,7 @@ use crate::{kinds, outside, wake_id, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{Draft, KindDecl, RowKey, View};
+use core_pack_api::rows::store::{Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use forms_tasks::TryDisposition;
 use serde::{Deserialize, Serialize};
@@ -121,10 +121,13 @@ pub(crate) fn parse_task_fact_cause(cause: &Cause) -> Result<ParsedTaskCause, Re
     Ok(ParsedTaskCause { task, fact })
 }
 
+/// The end of the key of each wake in `dispatch.cursor`: no run's cursor there has it.
+pub(crate) const WAKE_ROW: &[u8] = b"/wake";
+
 pub(crate) fn wake_key(wake: Id) -> RowKey {
     RowKey::new(
         kinds::CURSOR,
-        [wake.to_stored().as_slice(), b"/wake"].concat(),
+        [wake.to_stored().as_slice(), WAKE_ROW].concat(),
     )
 }
 
@@ -136,11 +139,14 @@ pub(crate) fn run_key(run: Id) -> RowKey {
 }
 
 pub(crate) fn read_wake(view: &dyn View, wake: Id) -> Result<Option<WakeRecord>, Refusal> {
-    let Some(row) = view.get(&wake_key(wake)) else {
-        return Ok(None);
-    };
+    let row = view.get(&wake_key(wake));
+    row.map(|row| wake_of(&row)).transpose()
+}
+
+/// The wake that a row of `dispatch.cursor` holds.
+pub(crate) fn wake_of(row: &Row) -> Result<WakeRecord, Refusal> {
     match row.read_in_form::<CursorRow>() {
-        Ok(CursorRow::Wake(record)) => Ok(Some(record)),
+        Ok(CursorRow::Wake(record)) => Ok(record),
         _ => Err(Refusal::new(
             words::UNREADABLE,
             "stored wake record in dispatch.cursor does not decode",

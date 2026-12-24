@@ -1,7 +1,8 @@
 //! The **agent-dispatch** pack (`dispatch`): starts one bound child run for an already admitted
 //! agent definition (`dispatch.spawn`), drives its queued tries (`dispatch.step`), records
-//! idempotent wakes (`dispatch.wake`), and advances a held task's current holder through its own
-//! inside seat (`dispatch.advance`) over the `dispatch.seat` port.
+//! idempotent wakes (`dispatch.wake`), gives an agent the wakes that wait for it
+//! (`dispatch.inbox`), and advances a held task's current holder through its own inside seat
+//! (`dispatch.advance`) over the `dispatch.seat` port.
 
 mod body;
 mod declaration;
@@ -33,7 +34,8 @@ pub mod kinds {
 }
 
 /// Its verbs: `dispatch.spawn`, `dispatch.step` (CoreOnly work entry), `dispatch.wake`,
-/// `dispatch.advance`, and the internal self-only cursor transition helper.
+/// `dispatch.advance`, the internal self-only cursor transition helper, and the one read,
+/// `dispatch.inbox`.
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const SPAWN: Name = Name::new("dispatch.spawn");
@@ -41,6 +43,7 @@ pub mod verbs {
     pub const WAKE: Name = Name::new("dispatch.wake");
     pub const ADVANCE: Name = Name::new("dispatch.advance");
     pub(crate) const CURSOR_MOVE: Name = Name::new("dispatch.cursor.move");
+    pub const INBOX: Name = Name::new("dispatch.inbox");
 }
 
 /// The port this pack offers to seat fillers.
@@ -128,6 +131,8 @@ pub mod outside {
     pub const TASKS_GET: Name = Name::new("tasks.get");
     pub const TASKS_FACT: Name = Name::new("tasks.fact");
     pub const LOOP_PACK: Name = Name::new("loop");
+    /// The power that reads an agent's runs.
+    pub const LOOP_STEPS: Name = Name::new("loop.steps");
     pub const MODEL_GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
     pub const MODEL_BIND: Name = Name::new("model.bind");
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");

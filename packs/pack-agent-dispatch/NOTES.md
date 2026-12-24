@@ -9,6 +9,15 @@
     wake, stand in `packs/forms-dispatch`, written once.
   - Private storage: `dispatch.child` plain table holding references only (no instruction or case
     text).
+- The inbox (row a-launcher-starts-a-fork-from-the-vaults-books): `dispatch.inbox`, the one read of what waits for an
+  agent, over the wakes that `dispatch.cursor` keeps. A second list of them is not made: what waits for a person and
+  what a timer brought are read here too.
+  - Who reads: the agent's own key; anybody else by `loop.steps`, the read of an agent's runs, asked for as the caller
+    (`CoreCalls::read_as_viewer`). Where no pack `loop` is installed the agent alone reads its inbox.
+  - The cursor is the reader's, and one mark for each machine that recorded a wake: a wake of another machine arrives
+    later than its moment, and one mark for all would pass over it. The keys of the wakes are fingerprints, so a page
+    looks at every wake that is kept. A wake that does not decode refuses the page (`dispatch.unreadable`): passed
+    over, it would be missed for good.
 - The Grant the pack asks for itself names `codemode.view` (row a-leg-is-any-read-a-step-is-a-program):
   the window of a run is asked for by the agent, this pack and `loop`, and a plan of recall's that
   holds a program runs it as all three. An update that asks for one more power waits for the Owner's
@@ -28,6 +37,7 @@
 
 ## Five-Loss Guard List (break-to-prove)
 
-One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 (the inbox's on 2026-12-24) in the test build and turned its guard red; without it the guard was green.
 
 - **read/write beyond grant**: Only the task's current holder can advance its run through dispatch.advance. Guard: `tests::hold_defect_unit_tests::only_the_tasks_current_holder_can_advance_its_run`. Break: in `src/body/advance.rs`, `run_advance_task`, `if seen.holder != Some(actor_id) {` becomes `if false && seen.holder != Some(actor_id) {`.
+- **read/write beyond grant**: An agent's inbox is read with its own key, else only by a holder of the power that reads its runs. Guard: `tests/a_launcher_starts_a_fork_from_the_books.rs::an_agents_key_cannot_read_another_agents_inbox_without_the_power` (in `host-home`). Break: in `src/body/inbox.rs`, `may_read`, `if cx.actor.person_id() == Some(agent) {` becomes `if cx.actor.person_id().is_some() {`.

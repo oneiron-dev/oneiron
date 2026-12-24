@@ -1,7 +1,9 @@
 //! Compiled body of the `dispatch` pack (`dispatch.spawn`, CoreOnly `dispatch.step`,
-//! `dispatch.wake`, `dispatch.advance`, and internal self-only `dispatch.cursor.move`).
+//! `dispatch.wake`, `dispatch.advance`, internal self-only `dispatch.cursor.move`, and the read
+//! `dispatch.inbox`).
 
 pub mod advance;
+pub mod inbox;
 pub mod seat;
 pub mod spawn;
 pub mod step;
@@ -95,6 +97,9 @@ impl CompiledBody for AgentDispatch {
         if name == &verbs::CURSOR_MOVE {
             return advance::run_cursor_move(cx, view, core, self.cursor_kind(), &args);
         }
+        if name == &verbs::INBOX {
+            return inbox::run_inbox(cx, view, core, &args);
+        }
         Err(Refusal::new(
             words::UNREADABLE,
             format!("{name} has no entry in this body"),
@@ -134,6 +139,11 @@ impl CompiledBody for AgentDispatch {
         if verb == &verbs::CURSOR_MOVE {
             return decode_frame().is_some_and(|args| {
                 decode_exact::<crate::forms::CursorMove>(&args, "cursor_move").is_ok()
+            });
+        }
+        if verb == &verbs::INBOX {
+            return decode_frame().is_some_and(|args| {
+                decode_exact::<crate::forms::InboxArgs>(&args, "inbox").is_ok()
             });
         }
         true

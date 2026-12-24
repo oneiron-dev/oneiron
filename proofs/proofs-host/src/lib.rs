@@ -48,6 +48,7 @@ pub mod program;
 pub mod projects;
 pub mod seats;
 mod second_machine;
+pub mod sessions;
 mod signed_set_at;
 pub mod stage;
 mod started_project;

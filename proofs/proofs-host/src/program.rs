@@ -836,14 +836,7 @@ impl Home {
 
     /// A room of the home's world with these seats in it, who read all of it.
     pub fn room(&self, seats: &[&Seat]) -> Value {
-        let room = self.owner("scope.make_room", Value::Null);
-        for seat in seats {
-            self.owner(
-                "scope.add_to_room",
-                json!({"room": room, "who": seat.id, "history": "Full", "role": null}),
-            );
-        }
-        room
+        self.room_at(&self.place, seats).id
     }
 
     /// A Setting as it is in force, as plain JSON.
@@ -1038,15 +1031,22 @@ impl Home {
 
     /// The newest turns of a room, as `talk.read.room` answers.
     pub fn turns(&self, room: &Value, rows: u64) -> Value {
-        self.owner(
-            "talk.read.room",
-            json!({"room": room, "after": null, "rows": rows}),
-        )
+        self.turns_at(&self.place, room, rows)
+    }
+
+    fn turns_at(&self, place: &Value, room: &Value, rows: u64) -> Value {
+        let read = json!({"room": room, "after": null, "rows": rows});
+        self.owner_at(place, "talk.read.room", read)
     }
 
     /// The arguments of `talk.turn.post` for a finished turn of these words, after the room's newest.
     pub fn post(&self, room: &Value, words: &str, addressed: Value) -> Value {
-        json!({"placing": {"room": room, "thread": null, "head": self.turns(room, 1)["head"], "answers": null, "addressed": addressed, "once_for": null, "continues": null, "regenerates": null, "started_session": null},
+        self.post_at(&self.place, room, words, addressed)
+    }
+
+    /// The same for a room of another place.
+    pub fn post_at(&self, place: &Value, room: &Value, words: &str, addressed: Value) -> Value {
+        json!({"placing": {"room": room, "thread": null, "head": self.turns_at(place, room, 1)["head"], "answers": null, "addressed": addressed, "once_for": null, "continues": null, "regenerates": null, "started_session": null},
             "parts": [{"text": words, "quote": null}], "end": "Complete"})
     }
 }

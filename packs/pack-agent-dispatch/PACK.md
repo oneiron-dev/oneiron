@@ -1,9 +1,9 @@
 # dispatch
 
 Starts a bound child run for a saved, enabled, admitted agent definition (`dispatch.spawn`), drives
-its queued tries (`dispatch.step`), records idempotent wakes (`dispatch.wake`), and lets a held
-task's current holder advance its own inside seat one try at a time (`dispatch.advance`) through
-the `dispatch.seat` port.
+its queued tries (`dispatch.step`), records idempotent wakes (`dispatch.wake`), gives an agent the
+wakes that wait for it (`dispatch.inbox`), and lets a held task's current holder advance its own
+inside seat one try at a time (`dispatch.advance`) through the `dispatch.seat` port.
 
 - `dispatch.spawn` selects a saved definition version via `agentdef.get`, verifies its admitted
   resident via `agentdef.made_from`, resolves its seat (using `agentdef.seat_of` when the version
@@ -37,6 +37,12 @@ the `dispatch.seat` port.
 - `dispatch.step` is a CoreOnly work entry that hands each try to the resolved seat filler over
   `dispatch.seat.run` and advances or ends the work according to `SeatEnded`.
 - `dispatch.wake` records a wake once per `(agent, cause)` in `dispatch.cursor` and starts nothing.
+- `dispatch.inbox` is the one read of what waits for an agent: its wakes at this place, the oldest first, each with
+  its cause (a turn of a room, a fact or a report of a task, the firing of a timer), its class, the row it stands on
+  where that is not the cause's own (`from`: the task of a report), its moment and its place. Give no `cursor` at
+  first, then each time the one of the last answer: what was given before is not given again, and what came since is.
+  `size` is how many at the most. An agent reads its own inbox. Anybody else needs `loop.steps` at this place, the
+  power that reads that agent's runs. Either is shown only the wakes whose cause they may read.
 - `dispatch.advance` lets the task's current holder advance its own woken run by one expected try
   after persisting a content-free single-use reservation in `dispatch.cursor` and handing over
   through the single `dispatch.seat.run` helper, refusing cut runs (`dispatch.child`), wrong

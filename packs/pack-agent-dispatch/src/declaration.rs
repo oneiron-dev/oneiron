@@ -50,6 +50,8 @@ pub fn declaration() -> Declaration {
             )),
     ];
     d.verbs = declared_verbs();
+    // The inbox asks one read as its caller: whether they hold the power that reads the agent's runs.
+    d.runs_caller_program = vec![verbs::INBOX];
     d.work = vec![WorkDecl::new(verbs::STEP).may_be_taken_again(&[])];
     d.words = Words {
         purposes: purposes::ALL.to_vec(),
@@ -58,11 +60,15 @@ pub fn declaration() -> Declaration {
         role_presets: vec![
             RolePreset {
                 role: roles::ADMIN,
-                powers: vec![verbs::SPAWN],
+                powers: vec![verbs::SPAWN, verbs::INBOX],
             },
             RolePreset {
                 role: roles::MEMBER,
-                powers: vec![verbs::CURSOR_MOVE],
+                powers: vec![verbs::CURSOR_MOVE, verbs::INBOX],
+            },
+            RolePreset {
+                role: roles::DELEGATE,
+                powers: vec![verbs::INBOX],
             },
         ],
     };
@@ -141,5 +147,6 @@ fn declared_verbs() -> Vec<VerbDecl> {
         Undo::Unstated,
         &fx,
     );
-    vec![spawn, step, wake, advance, cursor_move]
+    let inbox = VerbDecl::read(verbs::INBOX, form::INBOX, form::INBOX_SHOWN);
+    vec![spawn, step, wake, advance, cursor_move, inbox]
 }
