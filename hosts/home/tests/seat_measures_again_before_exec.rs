@@ -1400,8 +1400,10 @@ fn normal_service_reports_real_units() {
         assert!(rig.published(since).stamp.at.0 >= since);
     }
 
-    // The program's own reader says what this kernel says.
+    // The program's own reader says what this kernel says. The closed host's last head may carry
+    // this very moment, so the clock moves on: a head from here on is the reopened host's.
     rig.reopen(Node::proc());
+    rig.env.machine.later(1);
     let since = rig.env.machine.now();
     let head = rig.published(since);
     let kernel = fs::read_to_string("/proc/meminfo").expect("this kernel's memory");
