@@ -13,6 +13,10 @@
 # kernel's name and not the package's); every src/bin/<kernel>.rs is one small kernel of the training step of the
 # recipe packs/pack-model-training/skills/train-language-model-by-a-rust-step. There is no library here: code two
 # kernels share is written in each.
+# A program that is a REMADE FORM of a kernel of that step (a candidate, which the step does not launch until a
+# triple on a card keeps it; its first lines say so) has a name of its own and that kernel's entry, and is kept as
+# built/<program>.candidate.sm_89.ptx. One that is kept moves into its kernel's file and name, and one that is put
+# back leaves the tree: at any time src/bin/<kernel>.rs is what the step launches.
 # Started from the toolchain's templates/oxide-kernel-crate (its toolchain pin, its three path dependencies, here
 # through the link, and its lock file with the package renamed).
 [package]

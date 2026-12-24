@@ -13,12 +13,17 @@
 //!     --start DIR      start from DIR/model.safetensors (row 3's form) instead of from nothing
 //!     --batches FILE   the window starts of every step's batch (u32, low byte first), instead of this recipe's order
 //!     --loss-after     after the last step, the loss of the next batch with nothing updated
+//!     --remade NAMES   remade forms of kernels (`kernels::Remade`, commas between) in their kernels' places: the
+//!                      candidates of the card proof, which the step does not launch unless they are named
 //!
 //! Three more forms, all on a card, for the card proof:
 //!
-//!     rust-step parity DIR <kernel>:<forward|backward>=<tolerance>...   each kept kernel against its CPU reference
-//!     rust-step refused-load                                           a planted broken module, and the driver's log
-//!     rust-step profile PINS DATA SETTINGS DIR STEPS                    each kernel's share of the step's time
+//!     rust-step parity DIR [--remade NAMES] <kernel>:<forward|backward>=<tolerance>...
+//!                                                each kept kernel against its CPU reference; with --remade, each
+//!                                                form named, alone, against the reference of its kernel
+//!     rust-step refused-load                     a planted broken module, and the driver's log
+//!     rust-step profile PINS DATA SETTINGS DIR STEPS [NAMES]
+//!                                                each kernel's share of the step's time (NAMES: remade forms)
 //!
 //! Exit 0: done (parity: every parity held). 1: a fault, in one line (parity: a parity failed). 2: a card proof
 //! could not run to its end.
@@ -28,7 +33,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use leaf_cuda::{Arch, Card, Module, Refusal};
-use rust_step::kernels::{Direction, Kernel};
+use rust_step::kernels::{Direction, Kernel, Remade};
 use rust_step::on_card::{self, BLOCK, Modules, OnCard};
 use rust_step::on_cpu::Memory;
 use rust_step::plan::{Moments, Plan, Sizes};
@@ -69,12 +74,14 @@ struct Asked {
     start: Option<PathBuf>,
     batches: Option<PathBuf>,
     loss_after: bool,
+    remade: Vec<Remade>,
 }
 
 impl Asked {
     fn read(args: &[String]) -> Result<Asked, Fault> {
         let usage = "usage: rust-step PINS DATA SETTINGS CHECKPOINTS OUT [--kernels DIR] [--card INDEX] \
-                     [--reference] [--steps N] [--start DIR] [--batches FILE] [--loss-after]";
+                     [--reference] [--steps N] [--start DIR] [--batches FILE] [--loss-after] \
+                     [--remade NAMES]";
         let mut places = Vec::new();
         let mut asked = Asked {
             pins: PathBuf::new(),
@@ -89,6 +96,7 @@ impl Asked {
             start: None,
             batches: None,
             loss_after: false,
+            remade: Vec::new(),
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -101,12 +109,19 @@ impl Asked {
                 "--start" => asked.start = Some(PathBuf::from(value()?)),
                 "--batches" => asked.batches = Some(PathBuf::from(value()?)),
                 "--loss-after" => asked.loss_after = true,
+                "--remade" => asked.remade = Remade::stack(value()?)?,
                 option if option.starts_with("--") => return Err(usage.into()),
                 place => places.push(PathBuf::from(place)),
             }
         }
         let [pins, data, settings, checkpoints, out] =
             <[PathBuf; 5]>::try_from(places).map_err(|_| usage)?;
+        if asked.reference && !asked.remade.is_empty() {
+            return Err(
+                "a remade form is a kernel on a card, and --reference launches none: name one or the other"
+                    .into(),
+            );
+        }
         Ok(Asked {
             pins,
             data,
@@ -167,7 +182,7 @@ fn train(args: &[String]) -> Result<(), Fault> {
         );
     }
     let sizes = settings.sizes(vocabulary);
-    let plan = Plan::of(&sizes, settings.moments(), tokens.len(), chosen.len());
+    let plan = Plan::of(&sizes, settings.moments(), tokens.len(), chosen.len()).with(&asked.remade);
     let parameters = match &asked.start {
         Some(folder) => {
             let path = folder.join("model.safetensors");
@@ -176,10 +191,16 @@ fn train(args: &[String]) -> Result<(), Fault> {
         }
         None => plan.layout.starting(settings.seed),
     };
+    // No kernel of the step takes shared memory; a remade form may hold a tile in it, and the line then names it.
+    let shared = asked.remade.iter().find(|form| form.shared_memory());
     println!(
-        "launches a step {} ({} kernels, none a whole layer, in blocks of {BLOCK} threads with no shared memory)",
+        "launches a step {} ({} kernels, none a whole layer, in blocks of {BLOCK} threads with {})",
         plan.launches.len(),
-        plan.kernels().len()
+        plan.kernels().len(),
+        shared.map_or_else(
+            || String::from("no shared memory"),
+            |form| format!("a tile in shared memory for {} alone", form.name())
+        )
     );
 
     let mut loads = Vec::new();
@@ -198,7 +219,7 @@ fn train(args: &[String]) -> Result<(), Fault> {
         (String::from("the cpu reference"), ran)
     } else {
         let card = Card::open(asked.card)?;
-        let modules = Modules::load(&card, &asked.kernels)?;
+        let modules = Modules::load(&card, &asked.kernels, &asked.remade)?;
         loads = said_loads(&modules);
         let mut on = OnCard::new(&card, &modules, &plan)?;
         let ran = steps(
@@ -244,6 +265,7 @@ fn train(args: &[String]) -> Result<(), Fault> {
         "training_loss": ran.loss,
         "loss_after": ran.after,
         "launches_a_step": plan.launches.len(),
+        "remade": asked.remade.iter().map(|form| form.name()).collect::<Vec<_>>(),
         "modules": loads,
         // The loop's own timer: from before its first step to after its last, the checkpoints' writing in it.
         "timer": {
@@ -277,15 +299,20 @@ fn said_loads(modules: &Modules) -> Vec<Value> {
     let mut loads = Vec::new();
     for load in &modules.loads {
         let form = if load.text { "ptx" } else { "cubin" };
+        let remade = load.remade.map(Remade::name);
         println!(
-            "load {} {form} {:.1} ms",
+            "load {} {form} {:.1} ms{}",
             load.kernel.name(),
-            load.seconds * 1e3
+            load.seconds * 1e3,
+            remade.map_or_else(String::new, |name| format!(", remade: {name}"))
         );
         whole += load.seconds;
-        loads.push(
-            json!({"kernel": load.kernel.name(), "form": form, "load_seconds": load.seconds}),
-        );
+        loads.push(json!({
+            "kernel": load.kernel.name(),
+            "form": form,
+            "load_seconds": load.seconds,
+            "remade": remade,
+        }));
     }
     println!(
         "loaded {} modules in {:.1} ms, before the timed span",
@@ -377,10 +404,19 @@ fn proof_sizes() -> [(&'static str, Sizes); 2] {
     [("tiny", tiny), ("odd", odd)]
 }
 
-/// Each kept kernel against its CPU reference on planted inputs, on a card. Whether every parity held.
+/// Each kept kernel against its CPU reference on planted inputs, on a card. Whether every parity held. With
+/// `--remade`, the forms named stand in their kernels' places and are launched as the step would launch them, and
+/// only their kernels are held: a remade form against the reference of the kernel it takes the place of.
 fn parity(args: &[String]) -> Result<bool, Fault> {
-    let usage = "usage: rust-step parity DIR <kernel>:<forward|backward>=<tolerance>...";
-    let (folder, stated) = args.split_first().ok_or(usage)?;
+    let usage =
+        "usage: rust-step parity DIR [--remade NAMES] <kernel>:<forward|backward>=<tolerance>...";
+    let (folder, mut stated) = args.split_first().ok_or(usage)?;
+    let mut remade = Vec::new();
+    if let [option, names, rest @ ..] = stated
+        && option == "--remade"
+    {
+        (remade, stated) = (Remade::stack(names)?, rest);
+    }
     let mut tolerances = Vec::new();
     for one in stated {
         let (name, text) = one.split_once('=').ok_or(usage)?;
@@ -397,7 +433,7 @@ fn parity(args: &[String]) -> Result<bool, Fault> {
 
     let card = Card::open(0)?;
     let stream = card.stream()?;
-    let modules = Modules::load(&card, Path::new(folder))?;
+    let modules = Modules::load(&card, Path::new(folder), &remade)?;
     said_loads(&modules);
     let functions = modules.functions()?;
     let moments = Moments {
@@ -407,9 +443,12 @@ fn parity(args: &[String]) -> Result<bool, Fault> {
     };
     let mut all_held = true;
     for (tag, sizes) in proof_sizes() {
-        let plan = Plan::of(&sizes, moments, 8 * sizes.context + 3, sizes.batch);
+        let plan = Plan::of(&sizes, moments, 8 * sizes.context + 3, sizes.batch).with(&remade);
         let moment = plan.moment(0, 58, 3, reference::adamw_numbers(3e-3, 0.9, 0.95, 0.01, 4));
         for case in planted::cases(&plan, &moment, tag) {
+            if !remade.is_empty() && !remade.iter().any(|form| form.kernel() == case.kernel) {
+                continue;
+            }
             let stated = |direction: Direction| {
                 tolerances
                     .iter()
@@ -464,9 +503,14 @@ fn refused_load() -> Result<bool, Fault> {
 /// The profile of the step on a card, for the settings and the kept kernels (DIR) it is handed: three spans of
 /// STEPS steps (`profile::measure`) from the weights and on the batches a run of the settings starts with. It
 /// prints one line for each kernel the step launches, the largest share first, then the two lines of the step, and
-/// writes nothing. It judges nothing: it holds when it ran to its end.
+/// writes nothing. It judges nothing: it holds when it ran to its end. NAMES puts remade forms in their kernels'
+/// places: a line is then the form's, under its kernel's name.
 fn profiled(args: &[String]) -> Result<bool, Fault> {
-    let usage = "usage: rust-step profile PINS DATA SETTINGS DIR STEPS";
+    let usage = "usage: rust-step profile PINS DATA SETTINGS DIR STEPS [NAMES]";
+    let (args, remade) = match args {
+        [args @ .., names] if args.len() == 5 => (args, Remade::stack(names)?),
+        _ => (args, Vec::new()),
+    };
     let [pins, folder, settings, kernels, steps] = args else {
         return Err(usage.into());
     };
@@ -480,10 +524,17 @@ fn profiled(args: &[String]) -> Result<bool, Fault> {
     let batches = profile::SPANS * steps;
     let chosen = data::batches(&starts, settings.batch, settings.seed, 0, batches)?;
     let sizes = settings.sizes(vocabulary);
-    let plan = Plan::of(&sizes, settings.moments(), tokens.len(), chosen.len());
+    let plan = Plan::of(&sizes, settings.moments(), tokens.len(), chosen.len()).with(&remade);
 
     let card = Card::open(0)?;
-    let modules = Modules::load(&card, Path::new(kernels))?;
+    let modules = Modules::load(&card, Path::new(kernels), &remade)?;
+    for form in &remade {
+        println!(
+            "profile remade: {} stands for {}",
+            form.name(),
+            form.kernel().name()
+        );
+    }
     let mut on = OnCard::new(&card, &modules, &plan)?;
     on.write_floats(plan.parameters, &plan.layout.starting(settings.seed))?;
     on.write_words(plan.tokens, &tokens)?;

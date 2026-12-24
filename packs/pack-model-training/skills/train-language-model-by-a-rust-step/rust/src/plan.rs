@@ -5,7 +5,7 @@
 //! No kernel is a whole layer: a layer is two LayerNorms, four products with a weight, the attention's weights and
 //! its mix, a GELU and two additions, each a launch of its own, and as many again on the way back.
 
-use crate::kernels::{Kernel, Kind};
+use crate::kernels::{self, BIAS_TILE, Kernel, Kind, LANES, NORM_TILE, Remade};
 use crate::planted::Stream;
 use crate::reference;
 
@@ -235,8 +235,10 @@ pub struct Moment {
     pub root: f32,
 }
 
-/// One launch: a kernel, its arguments in the order of its parameters, and how many threads it asks for (one for
-/// each element, row or line the kernel stores).
+/// One launch: a kernel, its arguments in the order of its parameters, and how many threads it asks for: one for
+/// each element the kernel stores, or, where the kernel shares a sum out over the lanes of a warp, a warp for each
+/// tile, row or line it stores ([`LANES`]), or, of a product with a weight, one for each output of each eight rows
+/// ([`kernels::FORWARD_ROWS`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Launch {
     pub kernel: Kernel,
@@ -427,7 +429,7 @@ impl Plan {
         let held = |name: &str| Argument::Floats(part(parameters, name));
         let into = |name: &str| Argument::FloatsOut(part(gradients, name));
 
-        // LayerNorm forward: one thread a row.
+        // LayerNorm forward: one warp a row.
         let norm = |list: &mut Builder, input: Span, name: &str| {
             let stored = Normed {
                 out: list.floats(input.len),
@@ -436,7 +438,7 @@ impl Plan {
             };
             list.launch(
                 Kernel::LayerNormForward,
-                input.len / width,
+                LANES * (input.len / width),
                 &[
                     Argument::Floats(input),
                     held(&format!("{name}.weight")),
@@ -449,11 +451,12 @@ impl Plan {
             );
             stored
         };
-        // LayerNorm backward: the gradients on its gain and bias, then on its input.
+        // LayerNorm backward: the gradients on its gain and bias (one warp for each tile of columns), then on its
+        // input (one warp a row).
         let norm_back = |list: &mut Builder, gradient: Span, stored: Normed, name: &str| {
             list.launch(
                 Kernel::LayerNormBackwardParameters,
-                width,
+                LANES * width.div_ceil(NORM_TILE),
                 &[
                     Argument::Floats(gradient),
                     Argument::Floats(stored.normed),
@@ -465,7 +468,7 @@ impl Plan {
             let out = list.floats(gradient.len);
             list.launch(
                 Kernel::LayerNormBackwardInput,
-                gradient.len / width,
+                LANES * (gradient.len / width),
                 &[
                     Argument::Floats(gradient),
                     Argument::Floats(stored.normed),
@@ -477,13 +480,13 @@ impl Plan {
             );
             out
         };
-        // A product with a weight, and its bias: one thread an element of what it stores.
+        // A product with a weight, and its bias: one thread for each output of each eight rows of what it stores.
         let linear =
             |list: &mut Builder, input: Span, name: &str, inputs: usize, outputs: usize| {
                 let out = list.floats(input.len / inputs * outputs);
                 list.launch(
                     Kernel::LinearForward,
-                    out.len,
+                    kernels::forward_product_threads(input.len / inputs, outputs),
                     &[
                         Argument::Floats(input),
                         held(&format!("{name}.weight")),
@@ -495,7 +498,8 @@ impl Plan {
                 );
                 out
             };
-        // Its way back: the gradients on the weight, on the bias and on its input.
+        // Its way back: the gradients on the weight (one warp for each tile of it), on the bias (one warp for each
+        // tile of outputs) and on its input (one thread an element).
         let linear_back = |list: &mut Builder,
                            gradient: Span,
                            input: Span,
@@ -504,7 +508,7 @@ impl Plan {
                            outputs: usize| {
             list.launch(
                 Kernel::LinearBackwardWeight,
-                outputs * inputs,
+                kernels::weight_gradient_threads(inputs, outputs),
                 &[
                     Argument::Floats(gradient),
                     Argument::Floats(input),
@@ -515,7 +519,7 @@ impl Plan {
             );
             list.launch(
                 Kernel::LinearBackwardBias,
-                outputs,
+                LANES * outputs.div_ceil(BIAS_TILE),
                 &[
                     Argument::Floats(gradient),
                     into(&format!("{name}.bias")),
@@ -575,9 +579,10 @@ impl Plan {
                 3 * width,
             );
             let weights = list.floats(lines * context);
+            // One warp a line of weights.
             list.launch(
                 Kernel::AttentionForwardWeights,
-                lines,
+                LANES * lines,
                 &[
                     Argument::Floats(qkv),
                     Argument::FloatsOut(weights),
@@ -641,7 +646,7 @@ impl Plan {
         let scores = list.floats(rows * vocabulary);
         list.launch(
             Kernel::LinearForward,
-            scores.len,
+            kernels::forward_product_threads(rows, vocabulary),
             &[
                 Argument::Floats(last_norm.out),
                 held("tokens.weight"),
@@ -671,7 +676,7 @@ impl Plan {
         let scoring_gradient = list.floats(vocabulary * width);
         list.launch(
             Kernel::LinearBackwardWeight,
-            scoring_gradient.len,
+            kernels::weight_gradient_threads(width, vocabulary),
             &[
                 Argument::Floats(scores_gradient),
                 Argument::Floats(last_norm.out),
@@ -857,6 +862,27 @@ impl Plan {
             starts: starts.buffer,
             layout,
         }
+    }
+
+    /// The same list with remade forms in their kernels' places: every launch of a form's kernel asks for the
+    /// threads the form takes ([`Remade::threads`]). Nothing else of the list changes: the launches, their order,
+    /// their arguments and the buffers are the step's own.
+    pub fn with(mut self, remade: &[Remade]) -> Plan {
+        for launch in &mut self.launches {
+            let Some(form) = remade.iter().find(|form| form.kernel() == launch.kernel) else {
+                continue;
+            };
+            let numbers: Vec<usize> = launch
+                .arguments
+                .iter()
+                .filter_map(|argument| match argument {
+                    Argument::U32(number) => Some(*number as usize),
+                    _ => None,
+                })
+                .collect();
+            launch.threads = form.threads(launch.threads, &numbers);
+        }
+        self
     }
 
     /// The kernels the step launches, each once, in the order of their first launch.

@@ -2,11 +2,14 @@
 """The judge of part (d) of proof/on_a_card.sh, the time: it reads the run lines and prints the round lines and the
 verdict lines. All the arithmetic of part (d) is here, and --self-test holds it to stand-in cases with no card; the
 script runs the programs, asks the card's tool whether the card is held alone, and writes down what each run left.
+It judges the triples of part (h), the candidates, as well: their rule is under THE CANDIDATES below.
 
     judge_time.py run-line FILE SEED MAKE TURN RECIPE FOLDER OTHERS_BEFORE OTHERS_AFTER
     judge_time.py oracle LINES FILE
     judge_time.py again LINES FILE SEED
     judge_time.py verdict LINES
+    judge_time.py tried-line NAME TURN STACK FOLDER OTHERS_BEFORE OTHERS_AFTER
+    judge_time.py candidate LINES NAME
     judge_time.py --self-test
 
 `run-line` prints the line of one run from what it left in FOLDER, a folder of the script's `run_of`: settings.json
@@ -42,12 +45,32 @@ the largest noise. No bar on the gap. A file with a FAILED round is FAILED; so i
 pair (part (b)'s oracle at its sizes, not timed) is over its tolerance, and then no round of it is timed. A file
 with a round unknown again is unknown.
 
-Exit codes. run-line: 0. oracle: 0 within the tolerance, 1 FAILED. again: 0 the round stands, 3 make it again.
-verdict: 0 every verdict names its gap or `no gap shown`, 1 one is FAILED, 4 none is FAILED and one is unknown.
---self-test: 0 when every stand-in case prints what it must, 1 when one does not. Every form: 2 for a bad call, or
-for lines or files that cannot be read.
+THE CANDIDATES (part (h)). A candidate is a remade form of a kernel, and its TRIPLE is three runs of this recipe's
+program on one settings file, back to back with the card held alone: its parent (the step as it stands, with the
+forms kept before it), the candidate in its kernel's place, its parent again. `tried-line` prints the line of one
+such run from what it left in FOLDER (out/report.json and out/model.safetensors): NAME is the
+candidate, TURN the run's place in the triple, STACK the remade forms in place in the run, commas between (`none`:
+the step's own kernels alone).
+
+    tried name= turn= stack= seconds= steps= steps_asked= training_loss= bytes= others_before= others_after=
+
+A run's time is its loop's timer, `seconds`: every module is loaded before it, on both sides. `bytes` is the
+SHA-256 of the weights the run left. `candidate` prints the one verdict line of NAME's triple in LINES. The ratio
+is the candidate's time over the mean of its parent's two; the noise is the difference of the parent's two times
+over their mean; the gain is how far the ratio lies under 1. The candidate is
+- FAILED, when a run did not take every step or its training loss is no finite number, or when the parent's two
+  runs, the same program on the same settings, did not leave the same bytes (a run must repeat bit for bit);
+- unknown, when another process was on the card before or after one of its runs, or the tool gave no answer;
+- kept, when its gain is larger than the noise;
+- put back otherwise: a gain under the noise, or none.
+
+Exit codes. run-line and tried-line: 0. oracle: 0 within the tolerance, 1 FAILED. again: 0 the round stands, 3 make
+it again. verdict: 0 every verdict names its gap or `no gap shown`, 1 one is FAILED, 4 none is FAILED and one is
+unknown. candidate: 0 kept, 3 put back, 1 FAILED, 4 unknown. --self-test: 0 when every stand-in case prints what it
+must, 1 when one does not. Every form: 2 for a bad call, or for lines or files that cannot be read.
 """
 
+import hashlib
 import json
 import math
 import statistics
@@ -64,7 +87,12 @@ RUN_FIELDS = (
     "file", "seed", "make", "turn", "recipe", "seconds", "loads", "steps", "steps_asked", "tokens", "tokens_asked",
     "training_loss", "held_out_loss", "others_before", "others_after", "device",
 )
+TRIED_FIELDS = (
+    "name", "turn", "stack", "seconds", "steps", "steps_asked", "training_loss", "bytes", "others_before",
+    "others_after",
+)
 HELD, FAILED, CANNOT, AGAIN, UNKNOWN = 0, 1, 2, 3, 4
+PUT_BACK = AGAIN  # a candidate under the noise: exit 3
 USAGE = __doc__.split("\n\n")[1]
 
 
@@ -439,6 +467,114 @@ def run_line(file, seed, make, turn, recipe, folder, before, after):
 
 
 # ---------------------------------------------------------------------------------------------------------------
+# THE CANDIDATES: the triple of one remade form (its parent, the candidate, its parent again).
+
+TURNS = ("parent", "candidate", "parent again")
+
+
+@dataclass(frozen=True)
+class Tried:
+    """One run of a candidate's triple."""
+
+    name: str
+    turn: int
+    stack: str
+    seconds: float
+    steps: int
+    steps_asked: int
+    training_loss: float
+    bytes: str
+    others_before: int | None
+    others_after: int | None
+
+
+def tried_from(given, where):
+    """A run of a triple from the fields of its line."""
+    tried = Tried(
+        name=given["name"], turn=count(given["turn"], where), stack=given["stack"],
+        seconds=number(given["seconds"], where), steps=count(given["steps"], where),
+        steps_asked=count(given["steps_asked"], where), training_loss=number(given["training_loss"], where),
+        bytes=given["bytes"], others_before=others(given["others_before"], where),
+        others_after=others(given["others_after"], where),
+    )
+    if tried.turn not in (1, 2, 3) or not (math.isfinite(tried.seconds) and tried.seconds > 0):
+        raise Unread(f"{where}: a run of a triple is of turn 1, 2 or 3, and its seconds are a number above 0")
+    return tried
+
+
+def tried_line(name, turn, stack, folder, before, after):
+    """The line of one run of a triple, from what it left in its folder."""
+    folder = Path(folder)
+    report = read_json(folder / "out" / "report.json")
+    try:
+        weights = hashlib.sha256((folder / "out" / "model.safetensors").read_bytes()).hexdigest()
+    except OSError as error:
+        raise Unread(f"{folder}: {error}") from None
+    try:
+        loss = report["training_loss"]  # this recipe writes a loss that is no number as null
+        given = {
+            "name": name, "turn": turn, "stack": stack, "seconds": float(report["timer"]["seconds"]),
+            "steps": report["timer"]["steps"], "steps_asked": report["settings"]["steps"],
+            "training_loss": math.nan if loss is None else float(loss), "bytes": weights,
+            "others_before": before, "others_after": after,
+        }
+    except (KeyError, TypeError, ValueError) as error:
+        raise Unread(f"{folder}: the run's files do not hold what its line takes ({error!r})") from None
+    line = "tried " + " ".join(f"{field}={given[field]}" for field in TRIED_FIELDS)
+    tried_from(fields_of(line.split()[1:], TRIED_FIELDS, str(folder)), str(folder))  # the line reads back
+    return line
+
+
+def candidate(lines, name):
+    """The exit code and the verdict line of the triple of the candidate `name` in the lines."""
+    turns = {}
+    for at, line in enumerate(lines, 1):
+        words, where = line.split(), f"line {at}"
+        if not words or words[0] != "tried":
+            continue
+        tried = tried_from(fields_of(words[1:], TRIED_FIELDS, where), where)
+        if tried.name != name:
+            continue
+        if tried.turn in turns:
+            raise Unread(f"the triple of {name} has turn {tried.turn} twice")
+        turns[tried.turn] = tried
+    if sorted(turns) != [1, 2, 3]:
+        raise Unread(f"the lines do not hold the three runs of the triple of {name}")
+    first, tried, second = (turns[turn] for turn in (1, 2, 3))
+    if first.stack != second.stack or tried.stack == first.stack:
+        raise Unread(f"the triple of {name} is its parent, the candidate in place, its parent again")
+    failed, shared = [], []
+    for run, turn in zip((first, tried, second), TURNS):
+        if run.steps != run.steps_asked:
+            failed.append(f"the {turn} took {run.steps} steps of {run.steps_asked}")
+        if not math.isfinite(run.training_loss):
+            failed.append(f"the {turn}'s training loss is {run.training_loss}, no finite number")
+        for when, seen in (("before", run.others_before), ("after", run.others_after)):
+            if seen is None:
+                shared.append(f"no answer from the card's tool {when} the {turn}")
+            elif seen:
+                shared.append(f"{seen} other process{'es' if seen > 1 else ''} on the card {when} the {turn}")
+    if first.bytes != second.bytes:
+        failed.append("the parent's two runs did not leave the same bytes: a run does not repeat bit for bit")
+    if failed:
+        return FAILED, f"candidate {name}: FAILED: " + "; ".join(failed)
+    if shared:
+        return UNKNOWN, f"candidate {name}: unknown ({'; '.join(shared)}): no verdict of it stands"
+    mean = (first.seconds + second.seconds) / 2
+    ratio, noise = tried.seconds / mean, abs(first.seconds - second.seconds) / mean
+    gain = 1 - ratio
+    head = (
+        f"candidate {name}: parent {first.seconds:.3f} s, candidate {tried.seconds:.3f} s, parent again "
+        f"{second.seconds:.3f} s, {tried.steps} steps each, ratio {ratio:.3f} noise {100 * noise:.2f} %"
+    )
+    if gain > noise:
+        return HELD, f"{head}: kept: a gain of {100 * gain:.2f} %, larger than the noise"
+    if gain > 0:
+        return PUT_BACK, f"{head}: put back: its gain of {100 * gain:.2f} % is under the noise"
+    return PUT_BACK, f"{head}: put back: no gain (it takes {100 * -gain:.2f} % more)"
+
+
+# ---------------------------------------------------------------------------------------------------------------
 # THE SELF-TEST: stand-in runs, no card. Each case says what it must print; the self-test exits 0 only when each does.
 
 RULES = "rules goal_loss=2.6 noise_percent=2 least_seconds=30"
@@ -621,6 +757,76 @@ def a_run_line_from_a_runs_files(case):
     case.need(" loads=0.0 " in row3, "no loads of row 3's beside its timer")
 
 
+def triple(name, times, stacks=("none", None, "none"), steps=(6000,) * 3, weights=("aa", "bb", "aa"),
+           others_seen=((0, 0),) * 3):
+    """The three lines of a candidate's triple: its parent takes times[0] s, the candidate times[1] s, its parent
+    again times[2] s."""
+    lines = []
+    for turn in (1, 2, 3):
+        given = {
+            "name": name, "turn": turn, "stack": stacks[turn - 1] or name, "seconds": times[turn - 1],
+            "steps": steps[turn - 1], "steps_asked": 6000, "training_loss": 1.25, "bytes": weights[turn - 1],
+            "others_before": others_seen[turn - 1][0], "others_after": others_seen[turn - 1][1],
+        }
+        lines.append("tried " + " ".join(f"{field}={given[field]}" for field in TRIED_FIELDS))
+    return lines
+
+
+def tried_out(case, lines, name, code):
+    """The verdict line of the candidate `name`, which must end with exit `code`."""
+    got, line = candidate(lines, name)
+    case.shown.append(line)
+    case.need(got == code, f"the candidate's verdict exits {got}, not {code}")
+    return line
+
+
+def a_candidate_with_a_gain_larger_than_the_noise(case):
+    stacks = ("one_form", "one_form,other_form", "one_form")
+    lines = [*triple("one_form", (18.0, 15.0, 18.2)), *triple("other_form", (15.0, 14.9, 15.0), stacks)]
+    out = tried_out(case, lines, "one_form", HELD)
+    case.need("parent 18.000 s, candidate 15.000 s, parent again 18.200 s, 6000 steps each, ratio 0.829 noise "
+              "1.10 %: kept: a gain of 17.13 %, larger than the noise" in out, "the candidate kept, with its triple")
+    out = tried_out(case, lines, "other_form", HELD)
+    case.need("ratio 0.993 noise 0.00 %: kept: a gain of 0.67 %" in out, "the next candidate, by its own triple")
+
+
+def a_candidate_under_the_noise(case):
+    out = tried_out(case, triple("one_form", (18.0, 17.9, 18.4)), "one_form", PUT_BACK)
+    case.need("ratio 0.984 noise 2.20 %: put back: its gain of 1.65 % is under the noise" in out,
+              "the candidate put back, its gain under the noise")
+    out = tried_out(case, triple("one_form", (18.0, 19.0, 18.0)), "one_form", PUT_BACK)
+    case.need("put back: no gain (it takes 5.56 % more)" in out, "the slower candidate put back")
+
+
+def a_candidate_whose_parent_does_not_repeat(case):
+    out = tried_out(case, triple("one_form", (18.0, 15.0, 18.0), weights=("aa", "bb", "cc")), "one_form", FAILED)
+    case.need("FAILED: the parent's two runs did not leave the same bytes" in out, "the triple FAILED by its bytes")
+    out = tried_out(case, triple("one_form", (18.0, 15.0, 18.0), steps=(6000, 5999, 6000)), "one_form", FAILED)
+    case.need("FAILED: the candidate took 5999 steps of 6000" in out, "the triple FAILED by a run short of its steps")
+
+
+def a_candidate_on_a_shared_card(case):
+    seen = ((0, 0), (0, 1), ("unread", 0))
+    out = tried_out(case, triple("one_form", (18.0, 15.0, 18.0), others_seen=seen), "one_form", UNKNOWN)
+    case.need("unknown (1 other process on the card after the candidate; no answer from the card's tool before the "
+              "parent again): no verdict of it stands" in out, "the triple unknown, the card not held alone")
+
+
+def a_tried_line_from_a_runs_files(case):
+    with tempfile.TemporaryDirectory() as top:
+        folder = Path(top)
+        (folder / "out").mkdir()
+        timer = {"seconds": 15.5, "steps": 6000, "tokens": 6144000}
+        report = {"training_loss": 1.5, "timer": timer, "settings": {"steps": 6000}}
+        (folder / "out" / "report.json").write_text(json.dumps(report))
+        (folder / "out" / "model.safetensors").write_bytes(b"weights")
+        line = tried_line("one_form", "2", "one_form", str(folder), "0", "0")
+    case.shown.append(line)
+    case.need("tried name=one_form turn=2 stack=one_form seconds=15.5 steps=6000 steps_asked=6000 "
+              "training_loss=1.5 bytes=" + hashlib.sha256(b"weights").hexdigest() + " others_before=0" in line,
+              "the timer, the steps taken beside the steps the run was asked, and the hash of the weights")
+
+
 CASES = (
     ("a clean set: the gap named, with the median and the worst seed", a_clean_set),
     ("a gap under the largest noise: no gap shown", a_gap_under_the_noise),
@@ -634,6 +840,12 @@ CASES = (
     ("a larger-file clean set: its held-out losses printed, not judged", a_larger_clean_set),
     ("a round unknown again: the file unknown", a_round_unknown_again),
     ("a run line from a run's files", a_run_line_from_a_runs_files),
+    ("a candidate with a gain larger than the noise: kept", a_candidate_with_a_gain_larger_than_the_noise),
+    ("a candidate under the noise, or slower: put back", a_candidate_under_the_noise),
+    ("a candidate whose parent does not repeat bit for bit, or with a run short of its steps: FAILED",
+     a_candidate_whose_parent_does_not_repeat),
+    ("a candidate on a card that was not held alone: unknown", a_candidate_on_a_shared_card),
+    ("a tried line from a run's files", a_tried_line_from_a_runs_files),
 )
 
 
@@ -678,6 +890,13 @@ def main(argv):
         if form == "verdict" and len(args) == 1:
             code, out = verdict(lines_of(args[0]))
             print("\n".join(out))
+            return code
+        if form == "tried-line" and len(args) == 6:
+            print(tried_line(*args))
+            return HELD
+        if form == "candidate" and len(args) == 2:
+            code, line = candidate(lines_of(args[0]), args[1])
+            print(line)
             return code
     except Unread as error:
         print(f"judge_time.py: {error}", file=sys.stderr)

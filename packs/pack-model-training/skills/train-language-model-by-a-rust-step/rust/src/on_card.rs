@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use leaf_cuda::{Arch, Arg, Buffer, Card, Function, Loaded, Module, Shape, Stream, parity};
 
-use crate::kernels::{Direction, Kernel, Kind};
+use crate::kernels::{Direction, Kernel, Kind, Remade};
 use crate::plan::{Fixed, Launch, Moment, Plan};
 use crate::planted::Case;
 use crate::reference::{self, Taken};
@@ -16,7 +16,8 @@ use crate::run::{Fault, Stepper};
 /// The threads of one block of every launch. A launch asks for as many blocks as hold its threads.
 pub const BLOCK: u32 = 128;
 
-/// The shape of a launch of that many threads: blocks of [`BLOCK`] threads in a row, no dynamic shared memory.
+/// The shape of a launch of that many threads: blocks of [`BLOCK`] threads in a row. It asks for no shared memory:
+/// no kernel of the step takes any, and a remade form that holds a tile in it declares it in its own module.
 pub fn shape_of(threads: usize) -> Shape {
     Shape {
         grid: [threads.div_ceil(BLOCK as usize).max(1) as u32, 1, 1],
@@ -29,6 +30,8 @@ pub fn shape_of(threads: usize) -> Shape {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Load {
     pub kernel: Kernel,
+    /// The remade form that was loaded in the kernel's place, when one was.
+    pub remade: Option<Remade>,
     /// PTX text (the driver compiles it at load) or a cubin.
     pub text: bool,
     pub seconds: f64,
@@ -41,11 +44,13 @@ pub struct Modules {
 }
 
 impl Modules {
-    /// Loads `<folder>/<kernel>.rust.sm_89.ptx` for every kernel, and says how long each load took.
-    pub fn load(card: &Card, folder: &Path) -> Result<Modules, Fault> {
+    /// Loads `<folder>/<kernel>.rust.sm_89.ptx` for every kernel, and says how long each load took. A kernel that
+    /// has a form among `remade` is loaded from that form's kept file in the place of its own.
+    pub fn load(card: &Card, folder: &Path, remade: &[Remade]) -> Result<Modules, Fault> {
         let (mut loaded, mut loads) = (Vec::new(), Vec::new());
         for kernel in Kernel::ALL {
-            let path = folder.join(kernel.kept_file());
+            let form = remade.iter().copied().find(|form| form.kernel() == kernel);
+            let path = folder.join(form.map_or_else(|| kernel.kept_file(), Remade::kept_file));
             let bytes = std::fs::read(&path).map_err(|why| format!("{}: {why}", path.display()))?;
             let module = Module::new(&bytes, Arch::SM_89)
                 .map_err(|why| format!("{}: {why}", path.display()))?;
@@ -55,6 +60,7 @@ impl Modules {
                 .map_err(|why| format!("{}: {why}", path.display()))?;
             loads.push(Load {
                 kernel,
+                remade: form,
                 text: module.is_text(),
                 seconds: started.elapsed().as_secs_f64(),
             });

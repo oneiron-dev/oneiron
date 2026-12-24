@@ -22,6 +22,23 @@
 #   profile                    The card HELD ALONE: it measures times. One run of this recipe's program and none of
 #                              row 3's: three spans of 200 steps of proof/larger-settings.json, seconds in all, in
 #                              the 0.5 GiB of the first line. It runs ONLY WHEN IT IS NAMED.
+#   candidate [NAME...]        The card HELD ALONE: it measures times. NO CANDIDATE STANDS NOW (`candidates_all`
+#                              below is empty): the part says so and runs nothing. With candidates in the list,
+#                              for each remade form of a kernel named (all, when none is named), in order: its
+#                              parities, an oracle pair, two runs of the tiny file and a TRIPLE of three runs of
+#                              6,000 steps of proof/larger-settings.json (8.7 s each for the step as card run 63s
+#                              left it, less as forms are kept): about 50 s a candidate (63e: nine in 428 s),
+#                              with the oracle's own steps before them and one profile after them. Row 3's
+#                              library is needed for the oracle and the evaluation, as in `time`; 2.5 GiB of the
+#                              card's memory. It runs ONLY WHEN IT IS NAMED, and it runs BEFORE `time` when both
+#                              are named: `time` then times the step with the forms kept here in place, and says
+#                              so.
+#   candidate [NAME...] time   ONE call for both, the card held alone throughout: the candidates, then `time`.
+#                              With the larger file's runs at 100,000 steps (card run 63s of 25 Dec: row 3 187 to
+#                              289 s a run, this recipe 145 s) a round of it is about 10 minutes with its three
+#                              evaluations, and a round made again is as much more. Card run 63s, two candidates
+#                              and then `time` with five of its six rounds made again, took 3,726 s: book 70
+#                              minutes.
 #   No argument runs the first five in that order: book the card alone, with 2.5 GiB of its memory.
 #
 # Run from the worktree root, on a machine with a card (sm_89: the house's RTX 4090), its driver, and row 3's
@@ -52,6 +69,18 @@
 #       One line for each kernel the step launches on proof/larger-settings.json, the largest share first, by the
 #       card's own clock; then `profile step: ...` and `profile step with no mark: ...`, the step's time by that
 #       clock and by the host's. NOTHING OF IT IS JUDGED: it says where a step's time goes.
+#   (h) for each candidate named: `parity ...` lines of its kernel as in (a); then
+#       candidate <name> oracle larger whole_step steps <N> rust_loss <x> oracle_loss <y> abs_diff <d> tolerance <t> ok|FAILED
+#       candidate <name> tiny held_out_loss <x> goal <g> ok|FAILED
+#       candidate <name> repeat: ... ok|FAILED
+#       candidate <name> bits: ... ok|FAILED (after its triple's runs; of a form that states its kernel's bits)
+#       `tried name=<name> turn=<1|2|3> ...` as each run of its triple ends, and from proof/judge_time.py
+#       candidate <name>: parent <s> s, candidate <s> s, parent again <s> s, <n> steps each, ratio <r> noise <n> %:
+#           kept: a gain of <g> %, larger than the noise | put back: ... | FAILED: ... | unknown (...): ...
+#       Then `candidates kept: <names>`, and with any kept the profile's lines of (g) with them in place.
+#       With no candidate in the list, one line says so and nothing is run.
+#       Part (h) runs before part (d) where both are named, and part (d)'s first line then names the forms it
+#       times the step with.
 #   The program itself prints `launches a step <n>` and, for each kept module, `load <kernel> ptx <ms> ms`: every
 #   module is loaded before the timed span.
 #
@@ -66,41 +95,64 @@ set -uo pipefail
 #
 # (a) THE TOLERANCES OF THE PARITIES: absolute, on each element a kernel stores. All in fp32.
 # The planted inputs lie in [-0.25, 0.25] (the optimizer's second moment in [0.01, 0.25]), so a product of two is at
-# most 1/16. u = 2^-24 = 6e-8 is one rounding to nearest, relative. The card's kernels add in the same order as the
-# references but FUSE a product into the sum it is added to (fma), where a reference rounds the product first. For a
-# sum of n products whose sizes sum to S, the reference is within n * u * S of the exact sum and the card within
-# (n - 1) * u * S: the two are within 2 * n * u * S of each other. Every line below is that worst case at the
-# largest planted shape (`tiny`: 1024 rows, width 64, vocabulary 256, 64 places, 2 heads of 32).
+# most 1/16. u = 2^-24 = 6e-8 is one rounding to nearest, relative. The card's kernels FUSE a product into the sum
+# it is added to (fma), where a reference rounds the product first. For a sum of n products whose sizes sum to S,
+# the reference is within n * u * S of the exact sum and the card within (n - 1) * u * S, in ANY order of its
+# additions (n - 1 roundings, each of a partial sum no larger than S): the two are within 2 * n * u * S of each
+# other. Every line below is that worst case at the largest planted shape (`tiny`: 1024 rows, width 64, vocabulary
+# 256, 64 places, 2 heads of 32).
+# THE ORDER. Most kernels add in the order of the index, as their references do. SIX ADD BY LANES (their second
+# forms, kept by their triples in card run 63e of 25 Dec): linear_backward_weight, linear_backward_bias,
+# layer_norm_backward_parameters, layer_norm_forward, layer_norm_backward_input and, for the sum of a line's
+# exponents alone, attention_forward_weights. Each lane of a warp adds its share in the order of the index, then
+# the 32 lanes' sums are added pairwise, the same way at every launch. Where a line below was reckoned for the same
+# bits by the same order, it is reckoned again for that order, and says so.
 #
 #   take_windows                 0 differing words: it copies tokens.
-#   embed_forward, add, multiply, dropout_forward, embed_backward_tokens, embed_backward_places,
-#   linear_backward_bias         1e-6. Each is one operation an element, or additions alone in the reference's
+#   embed_forward, add, multiply, dropout_forward, embed_backward_tokens, embed_backward_places
+#                                1e-6. Each is one operation an element, or additions alone in the reference's
 #                                order (no product to fuse), all rounded to nearest on both sides: the same bits
 #                                are expected. 1e-6 is one unit in the last place of the largest partial sum (below
 #                                16), and far below what they tell apart: a mask on the wrong element differs by
 #                                1 / keep (over 1), a row added to the wrong entry by a planted value (about 0.1).
+#   linear_backward_bias         3.2e-2 (1e-6 while it added in the reference's order, for the same bits, which no
+#                                longer holds: it adds by lanes). A sum of n = 1024 values of 0.25 at most, S =
+#                                256: 2 * 1024 * u * 256 = 3.1e-2 at worst. The sums spread by about 4.6 (1024
+#                                planted values); one that lacks a lane's rows or holds a wrong column is about 1
+#                                away or more, and an output left alone is NaN. Stated before card run 63e, which
+#                                measured 1.240e-5 at most; accepted by the lead on 25 Dec.
 #   linear_forward               5e-4: n = 256 inputs, S = 256 / 16 = 16: 2 * 256 * u * 16 = 4.9e-4.
 #   linear_backward_input        5e-4: n = 256 outputs, the same sum.
-#   linear_backward_weight       8e-3: n = 1024 rows, S = 64: 2 * 1024 * u * 64 = 7.9e-3. The values are sums of
-#                                1024 products and spread by about 0.7, so a wrong index is about 1 away.
-#   layer_norm_backward_parameters  8e-3: the gain's gradient is the same sum over 1024 rows.
-#   layer_norm_forward           2e-4. The mean is additions alone and one division: the same bits. The sum of the
-#                                64 squares is a sum of terms of one sign, so both sides are within 64 * u of it
-#                                RELATIVELY, 7.7e-6 between them; the root and the reciprocal are rounded to
-#                                nearest (sqrt.rn, rcp.rn), so `spread` agrees to 4e-6 of itself. A planted row's
-#                                variance is near 0.02 and far above 1e-3, so `spread` is under 32: 1.3e-4.
-#                                `normed` is at most sqrt(64) = 8 in size: 3.2e-5. `out` is `normed` times a gain
-#                                of at most 0.25. 2e-4 is the next round number; LayerNorm without its epsilon is
-#                                1.7e-3 away in `spread`.
-#   layer_norm_backward_input    1e-6: the two means are sums of 64 products (S = 4 and S = 1) divided by 64:
-#                                within 5e-7 and 1.2e-7; what is stored is that times a planted `spread` of at most
-#                                0.25: under 2e-7. Without its mean terms it is about 1e-3 away.
+#   linear_backward_weight       8e-3: n = 1024 rows, S = 64: 2 * 1024 * u * 64 = 7.9e-3, by lanes as in the
+#                                order of the rows. The values are sums of 1024 products and spread by about 0.7,
+#                                so a wrong index is about 1 away.
+#   layer_norm_backward_parameters  8e-3: the gain's gradient is the same sum over 1024 rows, 2 * 1024 * u * 64 =
+#                                7.9e-3, which does not change with the order. THE LEAD'S RULING of 25 Dec: 3.2e-2
+#                                was stated for this kernel's way before card run 63e (its bias's gradient is a sum
+#                                of 1024 values of 0.25 at most, which linear_backward_bias's line reckons at
+#                                3.1e-2 at worst by lanes) and was NOT accepted: the kernel is held to 8e-3. Card
+#                                run 63e measured 1.311e-6 and 9.537e-6 on its two outputs.
+#   layer_norm_forward           2e-4. By lanes the row's sum is no longer the reference's bits: it is a sum of 64
+#                                values of 0.25 at most (S = 16) over 64, and the two sides agree to 2 * 64 * u *
+#                                16 / 64 = 1.9e-6. The sum of the 64 squares is a sum of terms of one sign, so both
+#                                sides are within 64 * u of it RELATIVELY, 7.7e-6 between them, and it moves by 64
+#                                times the square of 1.9e-6 with the mean, which is nothing; the root and the
+#                                reciprocal are rounded to nearest (sqrt.rn, rcp.rn), so `spread` agrees to 4e-6 of
+#                                itself. A planted row's variance is near 0.02 and far above 1e-3, so `spread` is
+#                                under 32: 1.3e-4. `normed` is at most sqrt(64) = 8 in size, 3.2e-5, and moves by
+#                                the mean's 1.9e-6 times `spread`, 6.1e-5 more: 9.3e-5. `out` is `normed` times a
+#                                gain of at most 0.25. 2e-4 is the next round number; LayerNorm without its epsilon
+#                                is 1.7e-3 away in `spread`.
+#   layer_norm_backward_input    1e-6: the two means are sums of 64 products (S = 4 and S = 1) divided by 64,
+#                                bounded in any order: within 5e-7 and 1.2e-7; what is stored is that times a
+#                                planted `spread` of at most 0.25: under 2e-7. Without its mean terms it is about
+#                                1e-3 away.
 #   attention_forward_weights    5e-5. A score is a sum of 32 products (S = 2) times 1/sqrt(32): within 1.4e-6. Its
 #                                exponent below the line's largest is ex2.approx on the card, taken as within 2
 #                                units in the last place (2.4e-7), of an argument that moved by at most 2.8e-6;
-#                                the sum of at most 64 exponents adds 64 * u on each side. A weight is at most 1 and
-#                                agrees to 1e-5 of itself. A line that saw one place too many is 1 / (64 * 65) =
-#                                2.4e-4 away at least.
+#                                the sum of at most 64 exponents adds 64 * u on each side, whatever its order (it
+#                                is added by lanes). A weight is at most 1 and agrees to 1e-5 of itself. A line
+#                                that saw one place too many is 1 / (64 * 65) = 2.4e-4 away at least.
 #   attention_forward_mix, attention_backward_weights, attention_backward_softmax, attention_backward_qkv
 #                                5e-5: each is a sum of at most 64 products, S = 4: 2 * 64 * u * 4 = 3.1e-5 (the
 #                                softmax's gradient is that sum times a weight of at most 0.25).
@@ -124,7 +176,7 @@ set -uo pipefail
 parity_tolerances=(
   take_windows:forward=0
   embed_forward:forward=1e-6 add:forward=1e-6 multiply:backward=1e-6 dropout_forward:forward=1e-6
-  embed_backward_tokens:backward=1e-6 embed_backward_places:backward=1e-6 linear_backward_bias:backward=1e-6
+  embed_backward_tokens:backward=1e-6 embed_backward_places:backward=1e-6 linear_backward_bias:backward=3.2e-2
   linear_forward:forward=5e-4 linear_backward_input:backward=5e-4 linear_backward_weight:backward=8e-3
   layer_norm_forward:forward=2e-4 layer_norm_backward_input:backward=1e-6
   layer_norm_backward_parameters:backward=8e-3
@@ -153,8 +205,9 @@ parity_tolerances=(
 #   (`loss after 30 steps`), in fp32 on both sides.
 #
 #   The tolerance: 2e-3, absolute, on that loss. NOT BIT FOR BIT: the two stacks round differently. PyTorch's
-#   products add in an order of its own; this recipe's kernels add in the order of the index with fused products,
-#   and take their exponents, logarithms and the error function from ex2.approx, lg2.approx and a formula. A
+#   products add in an order of its own; this recipe's kernels add in the order of the index or by lanes (see (a))
+#   with fused products, and take their exponents, logarithms and the error function from ex2.approx, lg2.approx
+#   and a formula. A
 #   reckoning, and not a bound, since training feeds its own rounding back: a gradient is a sum of up to 1024
 #   terms, so the two stacks' gradients agree to about 1024 * u = 6e-5 of themselves at worst; AdamW's step of a
 #   parameter is at most about the rate, and the rates of the 30 steps sum to 0.047, so two parameters drift apart
@@ -208,8 +261,14 @@ oracle_tolerance=2e-3
 #   and then part (d) could not run to its end.
 #   The arithmetic is proof/judge_time.py's: it reads the run lines and prints the round lines and the verdict
 #   lines, and its --self-test holds it to stand-in runs with no card.
-#   NO HAND FORM is measured: Design's part (5), a hand form beside this recipe in a triple of its own (Rust, hand,
-#   Rust), is not built in this row, and the script says so.
+#   NO HAND FORM is measured in this part: Design's part (5), a hand form in a triple of its own (Rust, hand,
+#   Rust), was a candidate of part (h) (`linear_forward` by hand in PTX, card run 63e of 25 Dec: ratio 1.002, put
+#   back), and the script says so.
+#   THE STEP THAT IS TIMED is this recipe's as it stands. Where part (h), the candidates, ran before this part in
+#   the same call, it is the step with the forms part (h) KEPT in their kernels' places (the program's --remade):
+#   the step as it stands once they are put in place, the oracle pair and every run of this recipe alike. The
+#   part's first line names them, and each run's report does (`remade`). Nothing else of the part changes: the
+#   files, the seeds, the rounds, the goal and the verdict are as above.
 #
 #   The goal: a held-out loss of 2.6 nats a token or less, by row 3's evaluate.py on row 3's held-out part, after
 #   the tiny settings' run on bytes (200 steps of 16 x 64 tokens). Reason: row 3's recipe ends that run at 2.35 on
@@ -276,6 +335,70 @@ fence_bar=1
 #   it is refused when the card is opened, in words that name the call.
 profile_steps=200
 
+# (h) THE CANDIDATES: remade forms of the kernels that carry the step's time by the profile (Design's sheet of 25
+# Dec 00:58, points 3b to 3d and 4). A candidate is one form: the same entry and parameters as the kernel whose
+# place it takes, kept beside the kernels (components/cuda-kernels/built/<name>.candidate.sm_89.ptx) and launched
+# only where a run names it (the program's --remade). Its source says what it does
+# (components/cuda-kernels/src/bin/<name>.rs). This part runs only when it is named.
+#
+#   THE RULE (the house's triple): a candidate is KEPT only on a gain larger than the noise, by its parent, the
+#   candidate, its parent again, back to back, the card held alone; under the noise it is PUT BACK. The parent of
+#   the first candidate is the step as it stands; a candidate that is kept is in place in the parent of the next
+#   (of two kept forms of one kernel the later one stands), so each is judged beside the step it would join.
+#   WHAT WAS JUDGED (25 Dec, the house's RTX 4090 held alone). CARD RUN 63e, nine candidates: seven were KEPT and
+#   are the step's own kernels (the gain of each over its parent, of the step's time):
+#     linear_backward_weight by lanes 8.94 %, attention_forward_weights by lanes 12.84 %,
+#     layer_norm_backward_parameters by lanes 8.38 %, linear_backward_bias by lanes 4.39 %, linear_backward_input
+#     with its bounds checked once 2.92 %, layer_norm_forward by lanes 7.69 %, layer_norm_backward_input by lanes
+#     6.55 %: the triple's 6,000 steps went from 18.215 s to 10.627 s.
+#   Two were PUT BACK and left the tree: linear_forward with its bounds checked once (ratio 1.001) and
+#   linear_forward by hand in PTX (1.002).
+#   CARD RUN 63s, two candidates of another kind: they change what a warp reads of the card's memory for a
+#   product, and not the instructions of a sum.
+#     forward_product_by_rows, for linear_forward (a thread takes one output for eight rows): parent 10.641 s,
+#     candidate 8.714 s, parent again 10.637 s, ratio 0.819, noise 0.04 %: KEPT, a gain of 18.10 %. It left its
+#     parent's weights, byte for byte, and is linear_forward's own form now.
+#     weight_gradient_by_shared_tiles, for linear_backward_weight (a block takes a tile of the weight from copies
+#     of 64 rows at a time in its shared memory): parent 8.716 s, candidate 9.608 s, parent again 8.703 s, ratio
+#     1.103, noise 0.15 %: PUT BACK (it took 10.31 % more). It left the tree.
+#   THE CANDIDATES NOW: NONE. `candidates_all` below is empty, and the part, when it is named, says so and runs
+#   nothing. Part (d) of card run 63s, with the eight kept forms in place, gave a median ratio of 0.705 beside row
+#   3 on the larger file; Design's goal was at most 1.00, and the climb ended there. A next candidate joins by its
+#   name in `candidates_all` (the kernel that carries most of the step's time first, by the profile), its case in
+#   `Remade` (rust/src/kernels.rs), its source and its kept module; everything below is then asked of it.
+#   THE TRIPLE'S RUN: proof/larger-settings.json as part (d) hands it over (its note dropped, its dropout kept, seed
+#   58), cut to 6,000 steps by the program's --steps: 8.7 s for the step as it stands (card run 63s). Why so few:
+#   the house's cards are shared, and a triple here is the same program three times, with no library to start and
+#   nothing else on the card; what a candidate must show is a gain larger than what two runs of its parent differ
+#   by, which the triple measures itself (0.06 to 0.28 per cent in the nine triples of 63e, 0.04 and 0.15 in the
+#   two of 63s). A run's time is its loop's own timer (report.json, `timer.seconds`): every module is loaded before
+#   it on both sides. The arithmetic is proof/judge_time.py's (`candidate`), and its --self-test holds it to
+#   stand-in triples.
+#   THE LOSS AND THE BYTES HOLD, asked of each candidate BEFORE its triple, with the candidate in place on the forms
+#   kept before it; one that fails any is FAILED, is not timed and is put back:
+#   - its parities, as in (a): the form against the CPU reference of its kernel, launched as the step launches it,
+#     on the `tiny` and the `odd` sizes, at the tolerance stated below;
+#   - the oracle pair at the larger file's sizes, as in (d): 30 steps from one start on the same batches, dropout
+#     0, within the landed tolerance (5e-3) of row 3's stack, whose own 30 steps are taken once for all candidates;
+#   - the tiny file: its run of seed 58 ends at or under the goal by row 3's evaluate.py;
+#   - a run repeats bit for bit: a second run of the tiny file leaves the same weights, byte for byte. And in the
+#     triple the parent's two runs must leave the same bytes, or the triple is FAILED.
+#   THE BYTES OF EACH. A form that adds each sum in the order of the kernel in its place, with fused products as
+#   that kernel has them, must store that kernel's bits. So its turn of the triple must leave its parent's weights,
+#   byte for byte (`candidate <name> bits: ... ok|FAILED`, and the `bytes` of its three `tried` lines are one);
+#   with other bytes it is FAILED and put back, whatever its time. This is asked of the forms listed in
+#   `candidates_of_the_same_bits` below (in card run 63s: forward_product_by_rows, which held it). A form that adds
+#   in another order than the kernel in its place is AN ORDER-CLASS CHANGE against its parent (in card run 63s:
+#   weight_gradient_by_shared_tiles, in the order of the rows where its kernel adds by lanes). A run with it does
+#   not leave the bytes of a run without it; bit for bit holds between two runs of the SAME forms, which is what is
+#   asked above.
+#
+#   THE TOLERANCES OF THE CANDIDATES' PARITIES are (a)'s, each for the kernel whose place the form takes: 2 * n *
+#   u * S bounds a sum of n fused products in any order.
+candidate_steps=6000
+candidates_all=()
+candidates_of_the_same_bits=()
+
 # ---------------------------------------------------------------------------------------------------------------
 recipe=packs/pack-model-training/skills/train-language-model-by-a-rust-step
 row3=packs/pack-model-training/skills/train-language-model
@@ -284,14 +407,22 @@ pins=$row3/data/training.pins.json
 data=$row3/data/training
 cannot() { echo "on_a_card: $*" >&2; exit 2; }
 
-parts=("$@")
-[ ${#parts[@]} -gt 0 ] || parts=(parity oracle evaluation time fence)
-for part in "${parts[@]}"; do
-  case $part in
-    parity | oracle | evaluation | time | fence | profile) ;;
-    *) cannot "usage: $recipe/proof/on_a_card.sh [parity] [oracle] [evaluation] [time] [fence] [profile]" ;;
+usage="usage: $recipe/proof/on_a_card.sh [parity] [oracle] [evaluation] [candidate [NAME...]] [time] [fence] [profile]"
+parts=() candidates=()
+for word in "$@"; do
+  case $word in
+    parity | oracle | evaluation | time | fence | profile | candidate) parts+=("$word") ;;
+    *) # The names after `candidate` are its candidates.
+       [ ${#parts[@]} -gt 0 ] && [ "${parts[${#parts[@]} - 1]}" = candidate ] || cannot "$usage"
+       [ ${#candidates_all[@]} -gt 0 ] || cannot "$word is no candidate: none stands now"
+       case " ${candidates_all[*]} " in
+         *" $word "*) candidates+=("$word") ;;
+         *) cannot "$word is no candidate: they are ${candidates_all[*]}" ;;
+       esac ;;
   esac
 done
+[ ${#parts[@]} -gt 0 ] || parts=(parity oracle evaluation time fence)
+[ ${#candidates[@]} -gt 0 ] || candidates=(${candidates_all[@]+"${candidates_all[@]}"})
 asked() { local part; for part in "${parts[@]}"; do [ "$part" = "$1" ] && return 0; done; return 1; }
 
 for file in Cargo.toml leaves/leaf-cuda/Cargo.toml "$recipe/rust/Cargo.toml" "$recipe/rust/Cargo.lock" \
@@ -349,7 +480,9 @@ others_on_card() {
 # One run of a recipe on a settings file of one seed: run_of [--settings FILE] RECIPE SEED FOLDER [a command to run
 # it inside]. FILE, the tiny settings when it is not named, holds `"seed": 58,`; FOLDER/settings.json is FILE with
 # that one number changed, and both programs are handed that copy. It leaves FOLDER/out (the result) and
-# FOLDER/evaluation.json (row 3's evaluation of it).
+# FOLDER/evaluation.json (row 3's evaluation of it). This recipe's program takes `forms_in_place` too: nothing, but
+# in part (d) after part (h) kept a form (--remade and the forms kept).
+forms_in_place=()
 run_of() {
   local from=$recipe/settings/tiny.json
   if [ "$1" = --settings ]; then
@@ -363,7 +496,7 @@ run_of() {
   grep -q "\"seed\": $seed," "$folder/settings.json" || return 2
   if [ "$which" = rust-step ]; then
     "$@" "$program" "$pins" "$data" "$folder/settings.json" "$folder/checkpoints" "$folder/out" --kernels "$kept" \
-      || return 2
+      ${forms_in_place[@]+"${forms_in_place[@]}"} || return 2
   else
     "$@" python3 -I -B "$row3/scripts/train.py" "$pins" "$data" "$folder/settings.json" "$folder/checkpoints" \
       "$folder/out" || return 2
@@ -435,9 +568,173 @@ if asked evaluation; then
   echo "evaluation held_out_loss $held_out unigram_baseline $unigram $verdict"
 fi
 
+# One run of this recipe's program with remade forms in place, and nothing of row 3's: stack_run FOLDER SETTINGS
+# STACK [more arguments of the program]. STACK names the forms, commas between, or is `none` (the step's own
+# kernels alone). It leaves FOLDER/out and what the program printed in FOLDER/said.
+stack_run() {
+  local folder=$1 settings=$2 stack=$3
+  shift 3
+  local remade=()
+  [ "$stack" = none ] || remade=(--remade "$stack")
+  mkdir -p "$folder" || return 2
+  "$program" "$pins" "$data" "$settings" "$folder/checkpoints" "$folder/out" --kernels "$kept" \
+    ${remade[@]+"${remade[@]}"} "$@" > "$folder/said" || { cat "$folder/said"; return 2; }
+}
+
+# The forms part (h) kept, commas between, or `none`: part (d) after it times the step with them in place.
+stack=none
+if asked candidate && [ ${#candidates[@]} -eq 0 ]; then
+  echo "on_a_card: (h) the candidates: none stands now, so nothing is tried: the step's kernels are the forms that" \
+    "the triples of card runs 63e and 63s kept"
+elif asked candidate; then
+  echo "on_a_card: (h) the candidates (${candidates[*]}): each remade form in its kernel's place, held to its" \
+    "parities, the oracle pair, the tiny goal and a run that repeats bit for bit, then timed in a triple of" \
+    "$candidate_steps steps of proof/larger-settings.json (its parent, the candidate, its parent again) with the" \
+    "card held alone; kept only on a gain larger than the noise"
+  judge=$recipe/proof/judge_time.py
+  for needed in "$judge" "$recipe/proof/larger-settings.json"; do
+    [ -f "$needed" ] || cannot "$needed is not here (run from the worktree root)"
+  done
+  command -v nvidia-smi > /dev/null \
+    || cannot "part candidate asks nvidia-smi whether the card is held alone: it is not here"
+  settings_copy "$recipe/proof/larger-settings.json" "$work/tried.json" \
+    || cannot "$recipe/proof/larger-settings.json is no settings file with its note"
+  settings_copy "$recipe/proof/larger-settings.json" "$work/tried-oracle.json" "$oracle_steps" \
+    || cannot "the oracle's form of $recipe/proof/larger-settings.json could not be written"
+  # Row 3's side of the oracle pair, once: the candidates start from its start and read its batches.
+  python3 -I -B "$recipe/proof/oracle.py" start "$row3" "$pins" "$data" "$work/tried-oracle.json" \
+    "$work/tried-start" || cannot "the oracle's start at the larger file's sizes could not be written"
+  oracle_said=$(python3 -I -B "$recipe/proof/oracle.py" steps "$row3" "$pins" "$data" "$work/tried-oracle.json" \
+    "$work/tried-start") || cannot "the oracle's steps at the larger file's sizes could not run"
+  echo "$oracle_said"
+  oracle_loss=$(echo "$oracle_said" | sed -n "s/^oracle loss after $oracle_steps steps \([^,]*\),.*/\1/p")
+  [[ $oracle_loss =~ ^[0-9]+(\.[0-9]+)?$ ]] || cannot "the oracle printed no loss after $oracle_steps steps"
+  tried=$work/tried.lines
+  : > "$tried"
+  unknown=0
+  for name in "${candidates[@]}"; do
+    with=$name
+    [ "$stack" = none ] || with=$stack,$name
+    held=1
+    # Its parities: the form alone, against the reference of its kernel.
+    "$program" parity "$kept" --remade "$name" "${parity_tolerances[@]}"
+    case $? in
+      0) ;;
+      1) echo "candidate $name parity: FAILED" && held=0 ;;
+      *) echo "candidate $name parity: FAILED: the parities could not run to their end" && held=0 ;;
+    esac
+    # The oracle pair at the larger file's sizes.
+    if [ "$held" = 1 ]; then
+      rust_loss=
+      stack_run "$work/tried-$name-oracle" "$work/tried-oracle.json" "$with" --start "$work/tried-start" \
+        --batches "$work/tried-start/batches.u32" --loss-after \
+        && rust_loss=$(sed -n "s/^loss after $oracle_steps steps \(.*\)$/\1/p" "$work/tried-$name-oracle/said")
+      if [[ $rust_loss =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+        awk -v c="$name" -v r="$rust_loss" -v o="$oracle_loss" -v t="$larger_oracle_tolerance" \
+          -v n="$oracle_steps" 'BEGIN {
+            d = r - o; if (d < 0) d = -d
+            within = (d <= t + 0)
+            printf "candidate %s oracle larger whole_step steps %d rust_loss %s oracle_loss %s abs_diff %.3e ", c, n, r, o, d
+            printf "tolerance %s %s\n", t, within ? "ok" : "FAILED"
+            exit !within
+          }' || held=0
+      else
+        # No run, or a loss that is no number (a NaN, an infinity): outside every tolerance.
+        echo "candidate $name oracle larger whole_step steps $oracle_steps rust_loss ${rust_loss:-none}" \
+          "oracle_loss $oracle_loss abs_diff NaN tolerance $larger_oracle_tolerance FAILED"
+        held=0
+      fi
+    fi
+    # The tiny file's goal, and a run that repeats bit for bit.
+    if [ "$held" = 1 ]; then
+      if stack_run "$work/tried-$name-tiny-1" "$recipe/settings/tiny.json" "$with" \
+        && stack_run "$work/tried-$name-tiny-2" "$recipe/settings/tiny.json" "$with" \
+        && python3 -I -B "$row3/scripts/evaluate.py" "$work/tried-$name-tiny-1/out" "$row3/data/held-out.pins.json" \
+          "$row3/data/held-out" "$work/tried-$name-tiny-1/evaluation.json" > /dev/null \
+        && tiny_loss=$(number_of "$work/tried-$name-tiny-1/evaluation.json" held_out_loss); then
+        if awk -v a="$tiny_loss" -v g="$goal_loss" 'BEGIN { exit !(a + 0 <= g + 0) }'; then
+          echo "candidate $name tiny held_out_loss $tiny_loss goal $goal_loss ok"
+        else
+          echo "candidate $name tiny held_out_loss $tiny_loss goal $goal_loss FAILED"
+          held=0
+        fi
+        if cmp -s "$work/tried-$name-tiny-1/out/model.safetensors" "$work/tried-$name-tiny-2/out/model.safetensors"; then
+          echo "candidate $name repeat: two runs of the tiny file left the same weights, byte for byte ok"
+        else
+          echo "candidate $name repeat: two runs of the tiny file left other weights FAILED"
+          held=0
+        fi
+      else
+        echo "candidate $name tiny: FAILED: a run of the tiny file or its evaluation could not run to its end"
+        held=0
+      fi
+    fi
+    if [ "$held" = 0 ]; then
+      echo "candidate $name: FAILED before its triple (above): not timed, put back"
+      failed=1
+      continue
+    fi
+    # Its triple: its parent, the candidate in place, its parent again.
+    for turn in 1 2 3; do
+      in_place=$stack
+      [ "$turn" = 2 ] && in_place=$with
+      before=$(others_on_card)
+      stack_run "$work/tried-$name-$turn" "$work/tried.json" "$in_place" --steps "$candidate_steps" \
+        || cannot "turn $turn of the triple of $name could not run to its end"
+      after=$(others_on_card)
+      tried_line=$(python3 -I -B "$judge" tried-line "$name" "$turn" "$in_place" "$work/tried-$name-$turn" \
+        "$before" "$after") || cannot "turn $turn of the triple of $name left no report to read"
+      echo "$tried_line" >> "$tried"
+      echo "$tried_line"
+      rm -rf -- "$work/tried-$name-$turn/checkpoints"
+    done
+    # A form that states its kernel's bits: its turn of the triple left its parent's weights.
+    same=1
+    case " ${candidates_of_the_same_bits[*]} " in
+      *" $name "*)
+        if cmp -s "$work/tried-$name-1/out/model.safetensors" "$work/tried-$name-2/out/model.safetensors"; then
+          echo "candidate $name bits: its turn of the triple left its parent's weights, byte for byte ok"
+        else
+          echo "candidate $name bits: its turn of the triple left other weights than its parent's FAILED"
+          same=0
+          failed=1
+        fi ;;
+    esac
+    python3 -I -B "$judge" candidate "$tried" "$name"
+    case $? in
+      0) if [ "$same" = 1 ]; then stack=$with; else
+           echo "candidate $name: FAILED: it does not store its kernel's bits (above): put back"
+         fi ;;
+      3) ;;
+      1) failed=1 ;;
+      4) unknown=1 ;;
+      *) cannot "the judge could not read the triple of $name" ;;
+    esac
+  done
+  echo "candidates kept: $stack (in the order they were kept; of two forms of one kernel the later one stands)"
+  if [ "$stack" != none ]; then
+    echo "on_a_card: (h) the profile with the kept forms in place, as (g) takes it; nothing of it is judged"
+    before=$(others_on_card)
+    "$program" profile "$pins" "$data" "$work/tried.json" "$kept" "$profile_steps" "$stack" \
+      || cannot "the profile with the kept forms could not run to its end"
+    after=$(others_on_card)
+    [ "$before" = 0 ] && [ "$after" = 0 ] || unknown=1
+  fi
+  [ "$unknown" = 0 ] \
+    || cannot "the card was not held alone for a candidate's triple or for the profile (above): what was unknown" \
+      "is no measure"
+fi
+
 if asked time; then
   echo "on_a_card: (d) the time: settings/tiny.json and proof/larger-settings.json, seeds ${seeds[*]}, each round" \
     "row 3, this recipe, row 3 again with the card held alone; judged by proof/judge_time.py, no bar on the gap"
+  if [ "$stack" = none ]; then
+    echo "on_a_card: (d) times this recipe's step as it stands: its own kernels, no remade form in place"
+  else
+    forms_in_place=(--remade "$stack")
+    echo "on_a_card: (d) times this recipe's step WITH THE FORMS PART (h) KEPT ABOVE IN PLACE ($stack): the step as" \
+      "it stands once they are put in their kernels' places; its oracle pair and every run of it take them"
+  fi
   judge=$recipe/proof/judge_time.py
   for needed in "$judge" "$recipe/proof/larger-settings.json"; do
     [ -f "$needed" ] || cannot "$needed is not here (run from the worktree root)"
@@ -461,8 +758,8 @@ if asked time; then
         "$work/larger-start") || cannot "the oracle's steps at the larger file's sizes could not run"
       echo "$oracle_said"
       rust_said=$("$program" "$pins" "$data" "$work/larger-oracle.json" "$work/larger-oracle-checkpoints" \
-        "$work/larger-oracle-out" --kernels "$kept" --start "$work/larger-start" \
-        --batches "$work/larger-start/batches.u32" --loss-after) \
+        "$work/larger-oracle-out" --kernels "$kept" ${forms_in_place[@]+"${forms_in_place[@]}"} \
+        --start "$work/larger-start" --batches "$work/larger-start/batches.u32" --loss-after) \
         || cannot "the recipe's steps from the oracle's start at the larger file's sizes could not run"
       echo "$rust_said"
       larger_oracle=$(echo "$oracle_said" | sed -n "s/^oracle loss after $oracle_steps steps \([^,]*\),.*/\1/p")
@@ -512,8 +809,10 @@ if asked time; then
     4) cannot "the card was not held alone: a round was unknown again when it was made again (its verdict above)" ;;
     *) cannot "the judge could not read the runs of part (d)" ;;
   esac
-  echo "hand form: not measured: Design's part (5), a hand form beside this recipe in a triple of its own (Rust," \
-    "hand, Rust), is not built in this row, so no hand form takes a shape here"
+  echo "hand form: not measured in this part: Design's part (5), a hand form in a triple of its own (Rust, hand," \
+    "Rust), was a candidate of part (h) in card run 63e of 25 Dec (linear_forward by hand in PTX: ratio 1.002, put" \
+    "back)"
+  forms_in_place=()
 fi
 
 if asked fence; then

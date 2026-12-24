@@ -27,9 +27,16 @@ The program prints
 `steps 0 to 200, <s> s, <n> tokens a second, training loss <l>, rust step on a card sm_89`.
 `evaluate.py` then prints its line, as for a result of row 3's `train.py`.
 
-THIS RECIPE HAS NOT RUN ON A CARD YET. A builder's box has no card. What was proven there is under "The proofs";
-the card's part is `proof/on_a_card.sh`, which a job with a card runs. Until it has, take no number of this recipe
-on a card as known.
+ON A CARD (the house's RTX 4090, held alone, 25 Dec 2026; a builder's box has no card, and every card number here
+is of a job that ran `proof/on_a_card.sh`). With its first kernels the step was, by the part `time`, ahead of row
+3's recipe on the tiny file (median ratio 0.815, at a largest noise of 18.13 per cent) and BEHIND it on
+`proof/larger-settings.json` (median ratio 1.579 at a noise of 3.33 per cent: 3.03 ms a step against row 3's 1.89 to
+1.97 ms). The part `profile` said which kernels carried that time, and eight of them were remade and KEPT by their
+triples (card runs 63e and 63s, "The remade kernels" below): 6,000 steps of the larger file went from 18.215 s to
+8.714 s. WITH THE EIGHT IN PLACE the part `time` ran again (card run 63s): on the larger file the step takes 0.705
+times row 3's time (the median ratio of three seeds; the worst seed 0.747; the largest noise 18.73 per cent), AHEAD
+BY 29.5 PER CENT, and on the tiny file 0.302 times (the largest noise 4.57 per cent), ahead by 69.8 per cent. What
+was proven in a box is under "The proofs".
 
 ## The files
 
@@ -66,10 +73,13 @@ on a card as known.
 - `--batches FILE`: the window starts of every step's batch (32 bits each, the low byte first), in the place of this
   recipe's own order.
 - `--loss-after`: after the last step, the loss of one batch more with nothing updated.
+- `--remade NAMES`: remade forms of kernels that are still candidates, commas between, each in its kernel's place
+  for this run ("The remade kernels" below). Not with `--reference`. No candidate stands now, so every name is
+  refused.
 
-`rust-step parity DIR <kernel>:<forward|backward>=<tolerance>...`, `rust-step refused-load` and
-`rust-step profile PINS DATA SETTINGS DIR STEPS` are the card proof's. A fault ends the program with exit 1 and one
-line.
+`rust-step parity DIR [--remade NAMES] <kernel>:<forward|backward>=<tolerance>...`, `rust-step refused-load` and
+`rust-step profile PINS DATA SETTINGS DIR STEPS [NAMES]` are the card proof's. A fault ends the program with exit 1
+and one line.
 
 ## The step
 
@@ -84,15 +94,110 @@ line.
   number a 32-bit mixer gives its index and the mask's key is under `1 - dropout`. The host makes the key from the
   seed, the step and the mask's place in the step, so no random state lives on the card and a run gives the same
   masks again.
-- Every launch is blocks of 128 threads along one axis and asks for no shared memory. A kernel that sums (a
-  gradient on a weight, say) gives each element it stores to one thread, which goes through what is summed: no two
-  threads store one element.
+- Every launch is blocks of 128 threads along one axis and asks for no shared memory. No two threads store one
+  element, and no kernel uses an atomic. Six kernels that sum share the sum out over the 32 lanes of a warp and
+  are launched in whole warps, a warp for each tile, row or line they store (`LANES` and the tiles in
+  `src/kernels.rs`; "The remade kernels" below); `linear_forward` gives a thread one output for eight rows
+  (`FORWARD_ROWS`); every other kernel gives each element it stores to one thread.
 - Every module is loaded before the timed span. The timed span is row 3's: from before the first step to after the
   last with the card done, the checkpoints' writing in it. A checkpoint reads the loss, the parameters and the two
   moments back from the card; nothing else leaves the card inside the span.
 - Where a kernel needs an exponent, a logarithm or a root it takes the card's own instructions (`ex2.approx`,
   `lg2.approx`, `sqrt.rn`). GELU's share of a normal below `x` is a formula (Abramowitz and Stegun 7.1.26) within
-  1.5e-7 of the error function. Sums are taken in fp32 in the order of the index.
+  1.5e-7 of the error function. Sums are taken in fp32: in the order of the index, or, in the six kernels by
+  lanes, each lane's share in the order of the index and then the 32 lanes' sums pairwise (lanes 16 apart, then 8,
+  4, 2 and 1). Either way the order is the same at every launch, so a run repeats bit for bit.
+
+## The remade kernels
+
+The profile of 25 Dec named eight kernels that carried 86.5 per cent of the step's time. Each got a remade form,
+and `linear_forward` a second one written by hand in PTX. Each was judged by the house's triple, `proof/on_a_card.sh
+candidate`: its parent, the candidate, its parent again, back to back with the card held alone, 6,000 steps of the
+larger file each; kept only on a gain larger than the noise (what the parent's two runs differ by), and in place in
+the parent of the next. Before its triple each was held to its parities, to the oracle pair at the larger file's
+sizes (inside 5e-3), to the tiny file's goal (2.3812 against 2.6) and to a run that repeats byte for byte.
+
+MEASURED (card run 63e, 25 Dec 2026, the house's RTX 4090 held alone, at commit 03f13fe03b; no check failed):
+
+| Kernel | Its remade form | Verdict | Gain of the step's time | us a launch, before and after |
+|---|---|---|---|---|
+| `linear_backward_weight` | a warp takes 4 outputs by 4 inputs, its 32 lanes share out the rows | KEPT | 8.94 % | 52.84, 31.76 |
+| `linear_forward` | the same sum, its bounds asked once a thread | put back | none (ratio 1.001) | 46.02, as before |
+| `attention_forward_weights` | a warp takes a line of weights, its lanes share out the places | KEPT | 12.84 % | 132.61, 12.65 |
+| `layer_norm_backward_parameters` | a warp takes 4 columns, its lanes share out the rows | KEPT | 8.38 % | 40.60, 11.87 |
+| `linear_backward_bias` | a warp takes 8 outputs, its lanes share out the rows | KEPT | 4.39 % | 22.16, 13.85 |
+| `linear_backward_input` | the same sum, its bounds asked once a thread | KEPT | 2.92 % | 16.99, 12.16 |
+| `layer_norm_forward` | a warp takes a row, its lanes share out the columns | KEPT | 7.69 % | 25.76, 3.86 |
+| `layer_norm_backward_input` | a warp takes a row, its lanes share out the columns | KEPT | 6.55 % | 20.75, 3.46 |
+| `linear_forward` | the same sum written by hand in PTX, eight products a turn | put back | none (ratio 1.002) | 45.81, as before |
+
+- THE SEVEN KEPT FORMS ARE THE STEP'S OWN KERNELS NOW: each is `components/cuda-kernels/src/bin/<kernel>.rs`, kept
+  built as `built/<kernel>.rust.sm_89.ptx`, and a run launches it with no option. The bytes kept are the bytes
+  that ran in 63e. The two put back are not kept in the tree (they are in the history, at commit 03f13fe03b);
+  `linear_forward.rs` says what they were.
+- A kernel `by lanes` is still blocks of 128 threads with no shared memory, and still one thread stores an element.
+  What it shares out is the sum: lane `l` of a warp takes every 32nd row, column or place from `l`, and the 32
+  lanes' sums are added through the warp (`shfl.sync`), lanes 16 apart, then 8, 4, 2 and 1. No atomic is used, so
+  the order is the same at every launch and a run repeats bit for bit. IT IS NOT THE FIRST FORMS' ORDER (an
+  order-class change): a run now does not leave the bytes a run left before 63e's forms were put in place.
+  `linear_backward_input` adds in its first form's order and stores its first form's bits.
+- THE PROFILE WITH THE SEVEN IN PLACE (63e, measured): 1.9382 ms a step by the card's clock (it was 3.2129), 1.7698
+  ms back to back by the host's. `linear_forward` then carried 30.73 per cent (0.5956 ms, 13 launches of 45.81 us),
+  `linear_backward_weight` 21.30, `linear_backward_bias` 8.57, `linear_backward_input` 8.15; every other was under
+  4.3.
+
+TWO CANDIDATES MORE, of another kind, for the two kernels that then carried the time. Both forms of
+`linear_forward` that were put back changed its instructions and gained nothing, while `linear_backward_input`, the
+same count of products, took a quarter of its time. What differed was what a warp reads: in `linear_forward` a
+warp's 32 lanes read 32 values of the weight that lie a whole row apart for 32 products, and in the weight's
+gradient by lanes 32 values a row apart at each of 8 reads a turn. The two candidates changed that and not the
+sums. That was a reading of the profile (inferred), not a measure of the card's cache; the triples decided.
+
+MEASURED (card run 63s, 25 Dec 2026, the house's RTX 4090 held alone, at commit 3e76e33f38; no check failed). Each
+was held before its triple as the nine were: its parities, the oracle pair at the larger file's sizes (2.817503 on
+both sides, inside 5e-3), the tiny file's goal (2.3812 against 2.6) and a run that repeats byte for byte.
+
+| Candidate | Kernel | What changes | Parent, candidate, parent again (6,000 steps) | Verdict |
+|---|---|---|---|---|
+| `forward_product_by_rows` | `linear_forward` | a thread takes one output for 8 rows and reads a value of the weight once for the 8 | 10.641 s, 8.714 s, 10.637 s: ratio 0.819, noise 0.04 % | KEPT: a gain of 18.10 % |
+| `weight_gradient_by_shared_tiles` | `linear_backward_weight` | a block takes a tile of 8 outputs by 16 inputs, an element a thread, from copies of 64 rows at a time in its shared memory | 8.716 s, 9.608 s, 8.703 s: ratio 1.103, noise 0.15 % | put back: it took 10.31 % more |
+
+- `forward_product_by_rows` IS `linear_forward`'S OWN FORM NOW: `components/cuda-kernels/src/bin/linear_forward.rs`,
+  kept built as `built/linear_forward.rust.sm_89.ptx` (the bytes that ran in 63s), and a run launches it with no
+  option, `ceil(rows / 8) * outputs` threads. It adds in the first form's order and stores the first form's bits:
+  in 63s its turn of the triple left its parent's weights, byte for byte. A launch of it took 21.11 us where the
+  first form took 45.81.
+- `weight_gradient_by_shared_tiles` is not kept in the tree (it is in the history, at commit 3e76e33f38);
+  `linear_backward_weight.rs` says what it was. It was the one form here with shared memory and a barrier, and it
+  added in the order of the rows where the kernel by lanes does not (an order-class change: its turn of the triple
+  left other weights than its parent's, as was said before the run).
+- THE PROFILE WITH THE EIGHT IN PLACE (63s, measured): 1.6159 ms a step by the card's clock (3.2129 with the first
+  kernels, 1.9382 with seven), 1.4513 ms back to back by the host's. WHAT CARRIES THE TIME NOW:
+  `linear_backward_weight` 25.55 per cent (0.4129 ms, 13 launches of 31.76 us), `linear_forward` 16.98,
+  `linear_backward_bias` 10.29, `linear_backward_input` 9.76, `layer_norm_backward_parameters` 5.12,
+  `softmax_cross_entropy` 4.16; every other is under 3.7.
+- THE TIME BESIDE ROW 3 WITH THE EIGHT IN PLACE (63s, the part `time`, measured). It ran in the same call after
+  the candidates, with `forward_product_by_rows` in its kernel's place by `--remade`: the same module and the same
+  launch as the step's own now. Three seeds a file; a round is row 3, this recipe, row 3 again.
+  - `proof/larger-settings.json` (100,000 steps): median ratio 0.705, worst seed 59 at 0.747, largest noise 18.73
+    per cent: the step takes 0.705 times row 3's time, ahead by 29.5 per cent. Design's goal for this climb was a
+    median ratio of at most 1.00. Every round was over 2 per cent of noise at first and was made again; two stayed
+    over it and are marked noisy (seed 58 at 18.73 per cent, seed 59 at 2.19). The round that stands, seed 60: row
+    3 205.94 s, this recipe 144.92 s, row 3 again 205.01 s, noise 0.45 per cent. Over all its runs row 3 took 187.3
+    to 288.8 s and this recipe 144.9 to 145.3 s (1.45 ms a step).
+  - `settings/tiny.json`: median ratio 0.302, worst seed 59 at 0.304, largest noise 4.57 per cent (that round is
+    marked noisy): ahead by 69.8 per cent. Held-out losses: row 3's 2.3536 to 2.3613, this recipe's 2.3629 to
+    2.3816, the goal 2.6.
+  - The oracle pair at the larger file's sizes: 2.817503 on both sides (tolerance 5e-3). The larger file's held-out
+    losses are printed and not judged (7.72 to 8.10 for this recipe, 7.76 to 8.11 for row 3).
+  - The part has not run again since the form moved into `linear_forward.rs`. What a box holds of that move: the
+    kernel crate builds the kept bytes, and the list launches `linear_forward` with the threads the candidate was
+    launched with.
+- NO CANDIDATE STANDS NOW. `Remade` (`src/kernels.rs`) and `candidates_all` (`proof/on_a_card.sh`) are empty:
+  `--remade` refuses every name, and `proof/on_a_card.sh candidate` says that none stands and runs nothing. A next
+  candidate joins both lists, with its source in the kernel crate and its module kept as
+  `built/<name>.candidate.sm_89.ptx`. One that is kept moves into its kernel's file and out of the lists; one that
+  is put back leaves the tree, and its verdict stays in this section.
 
 ## Settings
 
@@ -148,12 +253,24 @@ folder that already holds checkpoints is refused, so give each run a folder of i
   `profile <kernel> launches a step <n> share of the step's time <p> % (<ms> ms a step, <us> us a launch)`, by the
   card's own clock: a CUDA event before the step and one after every launch, through `leaf-cuda`. Then the step's
   time by that clock and by the host's, with the events and without. The script says how the lines are read. It
-  judges nothing. THE PROFILE HAS NOT RUN ON A CARD YET.
+  judges nothing. It ran on 25 Dec 2026 (the house's RTX 4090, held alone) on the step's first kernels: 3.2129 ms
+  a step by the card's clock, with the host ahead of the card, so the time is the kernels' own. Eight kernels
+  carried 86.5 per cent of it: `linear_backward_weight` 21.38, `linear_forward` 18.62, `attention_forward_weights`
+  12.38, `layer_norm_backward_parameters` 8.85, `linear_backward_bias` 8.28, `linear_backward_input` 6.88,
+  `layer_norm_forward` 5.61 and `layer_norm_backward_input` 4.52 per cent; every other was under 2.2. The profile
+  of the step as it stands is under "The remade kernels".
+- `proof/on_a_card.sh candidate [NAME...]` (on a card held alone; it runs only when it is named): the triples of the
+  remade forms that are still candidates ("The remade kernels" above). Named with `time` in one call, it runs
+  first, and `time` then times the step with the forms it kept in place and says so. No candidate stands now: the
+  part says so and runs nothing.
 - The references are for proofs. They are plain loops on one CPU thread and are never timed.
 
 ## Compute cost
 
-- The tiny setting: 120,576 parameters, 200 steps of 16 x 64 tokens. On a card: not measured yet.
+- The tiny setting: 120,576 parameters, 200 steps of 16 x 64 tokens. On a card (25 Dec 2026): 0.815 times row 3's
+  time with the step's first kernels, 0.302 times with the eight kept forms (card run 63s). The larger file of the
+  proof (width 80, 3 layers): 3.03 ms a step and 1.579 times row 3's time with the first kernels; 1.45 ms a step
+  and 0.705 times row 3's time with the eight kept forms (card run 63s).
 - The card's memory: every value of one step is kept (the forward pass's for the way back), so memory grows with
   `batch` x `context` x `width` x `layers`, and with `batch` x `heads` x `context` x `context` for the attention
   weights. The tiny setting is under 64 MiB beside the driver's own context.

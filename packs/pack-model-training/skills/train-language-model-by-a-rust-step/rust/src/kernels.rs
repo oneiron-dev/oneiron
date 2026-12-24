@@ -1,6 +1,14 @@
 //! The kernels of the step, by name. A kernel is one small entry of the tree's one kernel crate
 //! (`components/cuda-kernels/src/bin/<name>.rs`), kept built as `built/<name>.rust.sm_89.ptx`; its plain CPU
 //! reference is the function of the same name in [`crate::reference`]. None of them is a whole layer.
+//!
+//! Eight of them are their SECOND forms, each kept by a triple on a card (card runs 63e and 63s of 25 Dec 2026):
+//! six share a sum out over the lanes of a warp and are launched in whole warps ([`LANES`] and the three tiles
+//! below), `linear_forward` gives a thread one output for eight rows ([`FORWARD_ROWS`]), and
+//! `linear_backward_input` takes its first form's launch.
+//!
+//! And the REMADE FORMS that are still candidates ([`Remade`]): each in its kernel's place only where a run names
+//! it. None stands now.
 
 /// One kernel of the step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -259,5 +267,109 @@ impl Kernel {
             .iter()
             .flat_map(|kind| kind.declared().iter().copied())
             .collect()
+    }
+}
+
+/// The lanes of a warp. A kernel that shares a sum out over them is launched in whole warps: one warp for each
+/// line of attention weights (`attention_forward_weights`), for each row of a LayerNorm (`layer_norm_forward`,
+/// `layer_norm_backward_input`), and for each tile of the three kernels below. The kernels' sources count the same.
+pub const LANES: usize = 32;
+/// The edge of a warp's tile in `linear_backward_weight`: 4 outputs by 4 inputs.
+pub const WEIGHT_TILE: usize = 4;
+/// The outputs a warp takes in `linear_backward_bias`.
+pub const BIAS_TILE: usize = 8;
+/// The columns a warp takes in `layer_norm_backward_parameters`.
+pub const NORM_TILE: usize = 4;
+
+/// The threads `linear_backward_weight` is launched with: a warp for each tile of the weight.
+pub fn weight_gradient_threads(inputs: usize, outputs: usize) -> usize {
+    LANES * outputs.div_ceil(WEIGHT_TILE) * inputs.div_ceil(WEIGHT_TILE)
+}
+
+/// The rows a thread of `linear_forward` takes: it stores one output for each of them.
+pub const FORWARD_ROWS: usize = 8;
+
+/// The threads `linear_forward` is launched with: one for each output of each 8 rows of what it stores.
+pub fn forward_product_threads(rows: usize, outputs: usize) -> usize {
+    rows.div_ceil(FORWARD_ROWS) * outputs
+}
+
+/// A REMADE FORM of one kernel of the step: the same entry and the same parameters, and the same numbers within the
+/// kernel's stated tolerance, made to take less of the step's time (the profile names what carries it).
+///
+/// Each is a CANDIDATE. The step launches the kernel as it stands until a triple on a card (its parent, the
+/// candidate, its parent again, back to back, the card alone: `proof/on_a_card.sh candidate <name>`) shows a gain
+/// larger than the noise; `--remade <names>` puts the forms named in their kernels' places for one run. A form's
+/// source is `components/cuda-kernels/src/bin/<name>.rs` and says how it works. A form that is kept moves into its
+/// kernel's file and leaves this list; one that is put back leaves the tree.
+///
+/// NONE STANDS NOW: the list is empty. Eleven were judged on a card (card runs 63e and 63s of 25 Dec 2026): eight
+/// were kept and are their kernels, three were put back (the recipe's SKILL.md has each verdict). The next
+/// candidate joins as a case of this type: its name, its kernel and the threads its launch asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remade {}
+
+impl Remade {
+    /// Every remade form, the kernel that carries most of the step's time first (by the profile).
+    pub const ALL: [Remade; 0] = [];
+
+    /// The form's name: a candidate of the card proof, and the stem of its files in the kernel crate.
+    pub fn name(self) -> &'static str {
+        match self {}
+    }
+
+    /// The kernel the form takes the place of: its entry is that kernel's, with that kernel's parameters.
+    pub fn kernel(self) -> Kernel {
+        match self {}
+    }
+
+    /// The form's kept file, in the folder of the kept built kernels: `<name>.candidate.sm_89.ptx`.
+    pub fn kept_file(self) -> String {
+        format!("{}.candidate.sm_89.ptx", self.name())
+    }
+
+    /// Whether the form's blocks hold a tile in shared memory (static: its module declares it, and the launch asks
+    /// for none). No kernel of the step does.
+    pub fn shared_memory(self) -> bool {
+        match self {}
+    }
+
+    /// The threads a launch of the form asks for. `standing` is what the kernel's own launch asks for and
+    /// `numbers` the launch's whole numbers in the order of the kernel's parameters. The form's source counts the
+    /// same tiles.
+    pub fn threads(self, _standing: usize, _numbers: &[usize]) -> usize {
+        match self {}
+    }
+
+    /// The form of that name.
+    pub fn named(name: &str) -> Option<Remade> {
+        Remade::ALL.into_iter().find(|remade| remade.name() == name)
+    }
+
+    /// The forms `names` asks for, by their names with commas between (none for an empty text). A name that is no
+    /// form's is refused. Of two forms of one kernel the one named later stands, in the earlier one's place.
+    pub fn stack(names: &str) -> Result<Vec<Remade>, String> {
+        let mut stack: Vec<Remade> = Vec::new();
+        for name in names.split(',').filter(|name| !name.is_empty()) {
+            let remade = Remade::named(name).ok_or_else(|| {
+                let known: Vec<&str> = Remade::ALL.iter().map(|remade| remade.name()).collect();
+                if known.is_empty() {
+                    format!("{name} is no remade form of a kernel: no candidate stands now")
+                } else {
+                    format!(
+                        "{name} is no remade form of a kernel: they are {}",
+                        known.join(", ")
+                    )
+                }
+            })?;
+            match stack
+                .iter_mut()
+                .find(|known| known.kernel() == remade.kernel())
+            {
+                Some(known) => *known = remade,
+                None => stack.push(remade),
+            }
+        }
+        Ok(stack)
     }
 }

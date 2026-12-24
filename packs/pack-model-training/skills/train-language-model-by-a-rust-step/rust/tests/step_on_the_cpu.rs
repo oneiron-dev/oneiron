@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use leaf_cuda::{Arch, Module};
-use rust_step::kernels::{Direction, Kernel};
+use rust_step::kernels::{Direction, FORWARD_ROWS, Kernel, Remade};
 use rust_step::on_cpu::Memory;
 use rust_step::plan::{Layout, Moments, Plan, Sizes};
 use rust_step::planted::{self, Stream};
@@ -1118,4 +1118,255 @@ fn the_result_is_written_in_row_threes_form() {
         result::json_text(&result::vocabulary(settings.tokenizer, &[3, 0, 1])),
         "{\"counts\": [3, 0, 1], \"merges\": []}\n"
     );
+}
+
+/// The threads of each launch of that kernel in the list, in the list's order.
+fn threads_of(plan: &Plan, kernel: Kernel) -> Vec<usize> {
+    let launches = plan.launches.iter();
+    launches
+        .filter(|launch| launch.kernel == kernel)
+        .map(|launch| launch.threads)
+        .collect()
+}
+
+/// The step of the larger file (proof/larger-settings.json): 1024 rows, width 80, 3 layers, 2 heads, a vocabulary
+/// of 256.
+fn larger_plan() -> Plan {
+    let mut sizes = tiny().sizes(256);
+    (sizes.width, sizes.layers) = (80, 3);
+    Plan::of(&sizes, MOMENTS, 10_000, 16)
+}
+
+#[test]
+fn a_kernel_that_sums_by_lanes_is_launched_a_warp_for_each_tile_row_or_line_it_stores() {
+    // The kernels whose kept form adds its lanes' sums through the warp are the six that were kept so on a card,
+    // and no other: the list below launches these in whole warps, and a form launched the other way stores nothing
+    // it should.
+    let built = tree().join("components/cuda-kernels/built");
+    let by_lanes: Vec<Kernel> = Kernel::ALL
+        .into_iter()
+        .filter(|kernel| {
+            let path = built.join(kernel.kept_file());
+            std::fs::read_to_string(&path)
+                .unwrap_or_else(|why| panic!("{}: {why}", path.display()))
+                .contains("shfl.sync")
+        })
+        .collect();
+    assert_eq!(
+        by_lanes,
+        [
+            Kernel::LayerNormForward,
+            Kernel::LayerNormBackwardInput,
+            Kernel::LayerNormBackwardParameters,
+            Kernel::LinearBackwardWeight,
+            Kernel::LinearBackwardBias,
+            Kernel::AttentionForwardWeights,
+        ]
+    );
+
+    let plan = larger_plan();
+    // A warp a row of each of the 7 LayerNorms, both ways, and a warp for each 4 columns of the width.
+    assert_eq!(
+        threads_of(&plan, Kernel::LayerNormForward),
+        vec![32 * 1024; 7]
+    );
+    assert_eq!(
+        threads_of(&plan, Kernel::LayerNormBackwardInput),
+        vec![32 * 1024; 7]
+    );
+    assert_eq!(
+        threads_of(&plan, Kernel::LayerNormBackwardParameters),
+        vec![32 * 20; 7]
+    );
+    // A warp a line of weights: 16 windows, 2 heads, 64 places.
+    assert_eq!(
+        threads_of(&plan, Kernel::AttentionForwardWeights),
+        vec![32 * 2048; 3]
+    );
+    // A warp for each tile of 4 outputs by 4 inputs. The first launch is the scores' (256 entries by the width),
+    // then, on the way back through a block: 80 by 320, 320 by 80, 80 by 80, 240 by 80.
+    assert_eq!(
+        threads_of(&plan, Kernel::LinearBackwardWeight)[..5],
+        [
+            32 * 64 * 20,
+            32 * 20 * 80,
+            32 * 80 * 20,
+            32 * 20 * 20,
+            32 * 60 * 20
+        ]
+    );
+    // A warp for each 8 outputs: 80, 320, 80 and 240 outputs on the way back through a block.
+    assert_eq!(
+        threads_of(&plan, Kernel::LinearBackwardBias)[..4],
+        [32 * 10, 32 * 40, 32 * 10, 32 * 30]
+    );
+    // The seventh kept form is launched as its first form was, one thread an element: the scores' 1024 rows by
+    // the width.
+    assert_eq!(threads_of(&plan, Kernel::LinearBackwardInput)[0], 1024 * 80);
+
+    // A tile at an edge is a tile: the sizes of the card proof's `odd` model, multiples of nothing (15 rows, width
+    // 12, 43 entries, 3 heads over 5 places).
+    let mut odd = tiny().sizes(43);
+    (odd.context, odd.layers, odd.heads, odd.width, odd.batch) = (5, 1, 3, 12, 3);
+    let plan = Plan::of(&odd, MOMENTS, 43, 3);
+    assert_eq!(
+        threads_of(&plan, Kernel::LinearBackwardWeight)[0],
+        32 * 11 * 3
+    );
+    assert_eq!(
+        threads_of(&plan, Kernel::LinearBackwardBias),
+        [32 * 2, 32 * 6, 32 * 2, 32 * 5]
+    );
+    assert_eq!(
+        threads_of(&plan, Kernel::LayerNormBackwardParameters),
+        vec![32 * 3; 3]
+    );
+    assert_eq!(
+        threads_of(&plan, Kernel::AttentionForwardWeights),
+        [32 * 45]
+    );
+    assert_eq!(
+        threads_of(&plan, Kernel::LayerNormForward),
+        vec![32 * 15; 3]
+    );
+}
+
+#[test]
+fn the_product_with_a_weight_is_launched_a_thread_for_each_output_of_each_eight_rows() {
+    // The kept form of `linear_forward` (kept by its triple in card run 63s) multiplies a value of the weight into
+    // the sums of eight rows: eight fused products in its turn, and one more in the loop a thread takes at an
+    // edge. The list below launches that form; the first form launched so would store an eighth of its elements.
+    let path = tree()
+        .join("components/cuda-kernels/built")
+        .join(Kernel::LinearForward.kept_file());
+    let text =
+        std::fs::read_to_string(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+    assert_eq!(
+        text.matches("fma.rn.f32").count(),
+        FORWARD_ROWS + 1,
+        "{}",
+        path.display()
+    );
+
+    // A thread for each output of each 8 rows of the larger file's 1024. Through a block the products have 240, 80,
+    // 320 and 80 outputs; the last launch is the scores', 256.
+    let plan = larger_plan();
+    let threads = threads_of(&plan, Kernel::LinearForward);
+    assert_eq!(threads.len(), 13);
+    assert_eq!(threads[..4], [128 * 240, 128 * 80, 128 * 320, 128 * 80]);
+    assert_eq!(threads[12], 128 * 256);
+
+    // Rows that are no multiple of 8 end in a tile of their own: the card proof's `odd` model (15 rows, width 12,
+    // 43 entries) has 2 tiles of rows, and its products 36, 12, 48 and 12 outputs, then the scores' 43.
+    let mut odd = tiny().sizes(43);
+    (odd.context, odd.layers, odd.heads, odd.width, odd.batch) = (5, 1, 3, 12, 3);
+    let plan = Plan::of(&odd, MOMENTS, 43, 3);
+    assert_eq!(
+        threads_of(&plan, Kernel::LinearForward),
+        [2 * 36, 2 * 12, 2 * 48, 2 * 12, 2 * 43]
+    );
+}
+
+#[test]
+fn each_remade_form_is_kept_for_sm_89_under_its_kernels_entry_and_parameters() {
+    let built = tree().join("components/cuda-kernels/built");
+    for form in Remade::ALL {
+        let path = built.join(form.kept_file());
+        let bytes = std::fs::read(&path).unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+        let module = Module::new(&bytes, Arch::SM_89)
+            .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+        assert!(module.is_text(), "{} is kept as text", path.display());
+        // One kernel, under the name and with the parameters of the kernel whose place the form takes: the step
+        // finds it and hands it its arguments as it does that kernel.
+        let entries = module.entries();
+        assert_eq!(
+            entries.len(),
+            1,
+            "{} holds one kernel: {entries:?}",
+            path.display()
+        );
+        assert_eq!(entries[0].name, form.kernel().name(), "{}", path.display());
+        assert_eq!(
+            entries[0].parameters,
+            form.kernel().declared(),
+            "{}",
+            path.display()
+        );
+        // A form is no kernel of the step, and no kernel's name lies in its own: its kept file is not taken for
+        // the kept file of a kernel by a name that starts or holds the other.
+        assert_eq!(Kernel::named(form.name()), None);
+        for kernel in Kernel::ALL {
+            assert!(
+                !form.name().contains(kernel.name()),
+                "{} holds the name of {}",
+                form.name(),
+                kernel.name()
+            );
+        }
+        assert_eq!(Remade::named(form.name()), Some(form));
+        // The form that says it holds a tile in shared memory declares one in its module, and no other does: the
+        // launch asks for none, and the program's first line names such a form.
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(
+            text.contains(".shared "),
+            form.shared_memory(),
+            "{}",
+            path.display()
+        );
+    }
+    // And no module is kept as a candidate's that no run can name: a form that was kept is its kernel's file now,
+    // and one that was put back left the tree. No candidate stands after card run 63s, so none is kept.
+    for entry in std::fs::read_dir(&built).expect("the kept built forms") {
+        let name = entry
+            .expect("a kept form")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        if let Some(stem) = name.strip_suffix(".candidate.sm_89.ptx") {
+            assert!(
+                Remade::named(stem).is_some(),
+                "{name} is kept and is no remade form of the list"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_remade_form_changes_the_threads_of_its_kernels_launches_and_nothing_else_of_the_list() {
+    let standing = larger_plan();
+    assert_eq!(standing.clone().with(&[]), standing);
+    for form in Remade::ALL {
+        let remade = standing.clone().with(&[form]);
+        assert_eq!(remade.launches.len(), standing.launches.len());
+        for (new, old) in remade.launches.iter().zip(&standing.launches) {
+            assert_eq!((new.kernel, &new.arguments), (old.kernel, &old.arguments));
+            assert!(old.kernel == form.kernel() || new.threads == old.threads);
+        }
+        assert_eq!(
+            (&remade.floats, &remade.words, remade.forward),
+            (&standing.floats, &standing.words, standing.forward)
+        );
+    }
+
+    // The forms a run names: none. A name that is no candidate's is refused: a kernel's own, and the names of the
+    // two forms of card run 63s, of which one is its kernel now and the other left the tree.
+    assert_eq!(Remade::stack(""), Ok(Vec::new()));
+    for name in [
+        "linear_forward",
+        "forward_product_by_rows",
+        "weight_gradient_by_shared_tiles",
+    ] {
+        let refused = Remade::stack(name).expect_err("no candidate of that name stands");
+        assert!(
+            refused.starts_with(&format!("{name} is no remade form of a kernel")),
+            "{refused}"
+        );
+    }
+    let all = standing.clone().with(&Remade::ALL);
+    for form in Remade::ALL {
+        assert_eq!(
+            threads_of(&all, form.kernel()),
+            threads_of(&standing.clone().with(&[form]), form.kernel())
+        );
+    }
 }
