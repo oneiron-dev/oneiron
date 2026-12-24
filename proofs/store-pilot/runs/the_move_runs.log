@@ -1,0 +1,890 @@
+== named-case-at-8f43: tests::the_five_steps_of_finding_one_hold_as_a_named_case, the Store of 8f43f7f8a091, the pilot of e1487c1a33e0, 16 cases x 1 shards from seed 52, stores in /tmp, started 2026-12-25T04:48:39+09:00
+-- shard 0, seed 52:
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.04s
+-- shard 0: 1 panics (the first case that failed, then each shrink that still failed); the last:
+thread 'tests::the_five_steps_of_finding_one_hold_as_a_named_case' (3030) panicked at proofs/store-pilot/src/tests.rs:194:36:
+after call 7 (Reopen { wrong_stamp_first: false }): blob 0 cannot be read: refused (store.damaged): the file of pages ea746739 is no longer in the store's folder
+== named-case-at-8f43: status 1 (0: no difference in any shard), the build 58.8 s, the runs 0.0 s, ended 2026-12-25T04:49:38+09:00
+== p1-timing: tests::the_store_holds, the Store of 8f43f7f8a091, the pilot of e1487c1a33e0, 200 cases x 1 shards from seed 52000, stores in /tmp, started 2026-12-25T04:49:45+09:00
+-- shard 0, seed 52000:
+store pilot: seed 52000
+store pilot (Journal): 200 cases, 5691 calls, 1254 commits, 1631 refusals, 15.5 s
+store pilot: 965 crash points armed: 309 cut a commit (landed/all by step 1:0/44 2:0/40 3:0/45 4:50/50 5:55/55 6:39/39 7:36/36; 0 alike), 204 cut a compaction (new image/all by step 1:0/33 2:0/25 3:0/31 4:0/14 5:0/21 6:26/26 7:30/30; 24 alike), 0 cut a move, 452 went with a call that did not reach them
+store pilot: 712 opens again, 75 second opens, 70 gaps told, 295 resyncs, 106 proofs checked, 51 cut changes gave no proof, 156 compactions, 87 not needed, 195 bounded scans, 419 puts that changed a kind, 389 tables that changed what is shown
+store pilot: fourth pass: 106 witnessed proofs checked, 86 foreign proofs refused, 6 commits with a use by row, 79 scrubs, 4 blob files they removed
+store pilot: objective 52: 264 calls of move_large, 2 moves whole, 0 cut at a stop (new pairs/all by step 1:0/0 2:0/0 3:0/0 4:0/0 5:0/0 6:0/0 7:0/0; 0 alike), 791 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 85, "store.blob_missing": 151, "store.blob_not_in_use": 333, "store.blob_row_missing": 111, "store.cursor_ahead": 42, "store.cursor_back": 23, "store.feed_gap": 94, "store.marker_not_yours": 325, "store.no_cursor": 179, "store.stale": 288}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 15.48s
+== p1-timing: status 0 (0: no difference in any shard), the build 4.3 s, the runs 15.5 s, ended 2026-12-25T04:50:05+09:00
+== p1: tests::the_store_holds, the Store of 8f43f7f8a091, the pilot of e1487c1a33e0, 5000 cases x 16 shards from seed 52001, stores in /tmp, started 2026-12-25T04:50:59+09:00
+-- shard 0, seed 52001:
+store pilot: seed 52001
+store pilot (Journal): 5000 cases, 153813 calls, 32412 commits, 43846 refusals, 861.2 s
+store pilot: 26218 crash points armed: 8187 cut a commit (landed/all by step 1:0/1227 2:0/1239 3:0/1287 4:1229/1229 5:1200/1200 6:1254/1254 7:751/751; 0 alike), 5169 cut a compaction (new image/all by step 1:0/612 2:0/619 3:0/679 4:0/621 5:0/644 6:650/650 7:643/643; 701 alike), 49 cut a move, 12813 went with a call that did not reach them
+store pilot: 19264 opens again, 2362 second opens, 1885 gaps told, 7751 resyncs, 3015 proofs checked, 1528 cut changes gave no proof, 4122 compactions, 2350 not needed, 5826 bounded scans, 9990 puts that changed a kind, 10304 tables that changed what is shown
+store pilot: fourth pass: 3015 witnessed proofs checked, 2300 foreign proofs refused, 144 commits with a use by row, 2341 scrubs, 249 blob files they removed
+store pilot: objective 52: 8158 calls of move_large, 50 moves whole, 49 cut at a stop (new pairs/all by step 1:0/6 2:0/9 3:0/9 4:0/4 5:0/10 6:7/7 7:2/3; 1 alike), 21605 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2502, "store.blob_missing": 4452, "store.blob_not_in_use": 9499, "store.blob_row_missing": 2781, "store.cursor_ahead": 1003, "store.cursor_back": 672, "store.feed_gap": 2591, "store.marker_not_yours": 8188, "store.no_cursor": 4336, "store.stale": 7822}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 861.21s
+-- shard 1, seed 52002:
+store pilot: seed 52002
+store pilot (Journal): 5000 cases, 151897 calls, 32181 commits, 43414 refusals, 859.0 s
+store pilot: 25610 crash points armed: 7993 cut a commit (landed/all by step 1:0/1208 2:0/1233 3:0/1221 4:1197/1197 5:1210/1210 6:1237/1237 7:687/687; 0 alike), 5051 cut a compaction (new image/all by step 1:0/624 2:0/638 3:0/640 4:0/635 5:0/607 6:626/626 7:606/606; 675 alike), 54 cut a move, 12512 went with a call that did not reach them
+store pilot: 18765 opens again, 2369 second opens, 1807 gaps told, 7611 resyncs, 3039 proofs checked, 1489 cut changes gave no proof, 4131 compactions, 2244 not needed, 5761 bounded scans, 9875 puts that changed a kind, 10250 tables that changed what is shown
+store pilot: fourth pass: 3039 witnessed proofs checked, 2307 foreign proofs refused, 162 commits with a use by row, 2364 scrubs, 234 blob files they removed
+store pilot: objective 52: 8118 calls of move_large, 56 moves whole, 54 cut at a stop (new pairs/all by step 1:0/5 2:0/7 3:0/5 4:0/8 5:0/7 6:11/13 7:4/8; 1 alike), 21129 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2506, "store.blob_missing": 4360, "store.blob_not_in_use": 9500, "store.blob_row_missing": 2633, "store.cursor_ahead": 1047, "store.cursor_back": 646, "store.feed_gap": 2346, "store.marker_not_yours": 8405, "store.no_cursor": 4313, "store.stale": 7658}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 859.01s
+-- shard 2, seed 52003:
+store pilot: seed 52003
+store pilot (Journal): 5000 cases, 152505 calls, 32273 commits, 43585 refusals, 863.8 s
+store pilot: 25648 crash points armed: 8110 cut a commit (landed/all by step 1:0/1267 2:0/1211 3:0/1201 4:1245/1245 5:1266/1266 6:1198/1198 7:722/722; 0 alike), 4985 cut a compaction (new image/all by step 1:0/635 2:0/631 3:0/611 4:0/643 5:0/628 6:581/581 7:588/588; 668 alike), 39 cut a move, 12514 went with a call that did not reach them
+store pilot: 18898 opens again, 2331 second opens, 1762 gaps told, 7739 resyncs, 3056 proofs checked, 1483 cut changes gave no proof, 4166 compactions, 2238 not needed, 5831 bounded scans, 9993 puts that changed a kind, 10217 tables that changed what is shown
+store pilot: fourth pass: 3056 witnessed proofs checked, 2339 foreign proofs refused, 158 commits with a use by row, 2305 scrubs, 247 blob files they removed
+store pilot: objective 52: 8046 calls of move_large, 60 moves whole, 39 cut at a stop (new pairs/all by step 1:0/7 2:0/5 3:0/7 4:0/6 5:0/3 6:5/9 7:2/2; 0 alike), 21203 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2404, "store.blob_missing": 4337, "store.blob_not_in_use": 9464, "store.blob_row_missing": 2753, "store.cursor_ahead": 1082, "store.cursor_back": 614, "store.feed_gap": 2463, "store.marker_not_yours": 8380, "store.no_cursor": 4378, "store.stale": 7710}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 863.78s
+-- shard 3, seed 52004:
+store pilot: seed 52004
+store pilot (Journal): 5000 cases, 152226 calls, 32558 commits, 43301 refusals, 865.4 s
+store pilot: 25585 crash points armed: 8106 cut a commit (landed/all by step 1:0/1216 2:0/1217 3:0/1254 4:1230/1230 5:1277/1277 6:1195/1195 7:717/717; 0 alike), 5106 cut a compaction (new image/all by step 1:0/640 2:0/604 3:0/661 4:0/609 5:0/585 6:649/649 7:654/654; 704 alike), 50 cut a move, 12323 went with a call that did not reach them
+store pilot: 19008 opens again, 2334 second opens, 1792 gaps told, 7716 resyncs, 2980 proofs checked, 1538 cut changes gave no proof, 4162 compactions, 2280 not needed, 5741 bounded scans, 10034 puts that changed a kind, 10145 tables that changed what is shown
+store pilot: fourth pass: 2980 witnessed proofs checked, 2268 foreign proofs refused, 150 commits with a use by row, 2314 scrubs, 235 blob files they removed
+store pilot: objective 52: 7936 calls of move_large, 71 moves whole, 50 cut at a stop (new pairs/all by step 1:0/7 2:0/4 3:0/6 4:0/6 5:0/9 6:4/4 7:10/12; 2 alike), 21322 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2586, "store.blob_missing": 4344, "store.blob_not_in_use": 9380, "store.blob_row_missing": 2663, "store.cursor_ahead": 1011, "store.cursor_back": 648, "store.feed_gap": 2412, "store.marker_not_yours": 8068, "store.no_cursor": 4485, "store.stale": 7704}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 865.42s
+-- shard 4, seed 52005:
+store pilot: seed 52005
+store pilot (Journal): 5000 cases, 150809 calls, 31972 commits, 42944 refusals, 852.5 s
+store pilot: 25748 crash points armed: 8226 cut a commit (landed/all by step 1:0/1238 2:0/1282 3:0/1232 4:1250/1250 5:1307/1307 6:1226/1226 7:691/691; 0 alike), 4983 cut a compaction (new image/all by step 1:0/615 2:0/616 3:0/638 4:0/591 5:0/589 6:631/631 7:636/636; 667 alike), 37 cut a move, 12502 went with a call that did not reach them
+store pilot: 18920 opens again, 2214 second opens, 1764 gaps told, 7633 resyncs, 2933 proofs checked, 1548 cut changes gave no proof, 4033 compactions, 2288 not needed, 5525 bounded scans, 9830 puts that changed a kind, 10196 tables that changed what is shown
+store pilot: fourth pass: 2933 witnessed proofs checked, 2203 foreign proofs refused, 149 commits with a use by row, 2360 scrubs, 256 blob files they removed
+store pilot: objective 52: 8010 calls of move_large, 48 moves whole, 37 cut at a stop (new pairs/all by step 1:0/5 2:0/4 3:0/7 4:0/5 5:0/6 6:6/7 7:2/2; 1 alike), 21280 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2470, "store.blob_missing": 4299, "store.blob_not_in_use": 9278, "store.blob_row_missing": 2734, "store.cursor_ahead": 1051, "store.cursor_back": 678, "store.feed_gap": 2274, "store.marker_not_yours": 8197, "store.no_cursor": 4346, "store.stale": 7617}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 852.52s
+-- shard 5, seed 52006:
+store pilot: seed 52006
+store pilot (Journal): 5000 cases, 151929 calls, 32411 commits, 43017 refusals, 863.4 s
+store pilot: 25624 crash points armed: 7971 cut a commit (landed/all by step 1:0/1213 2:0/1186 3:0/1195 4:1231/1231 5:1239/1239 6:1195/1195 7:712/712; 0 alike), 5061 cut a compaction (new image/all by step 1:0/630 2:0/587 3:0/582 4:0/662 5:0/624 6:623/623 7:684/684; 669 alike), 40 cut a move, 12552 went with a call that did not reach them
+store pilot: 18781 opens again, 2292 second opens, 1774 gaps told, 7680 resyncs, 3066 proofs checked, 1484 cut changes gave no proof, 4269 compactions, 2297 not needed, 5809 bounded scans, 9835 puts that changed a kind, 10231 tables that changed what is shown
+store pilot: fourth pass: 3066 witnessed proofs checked, 2317 foreign proofs refused, 138 commits with a use by row, 2315 scrubs, 250 blob files they removed
+store pilot: objective 52: 8110 calls of move_large, 57 moves whole, 40 cut at a stop (new pairs/all by step 1:0/3 2:0/11 3:0/7 4:0/5 5:0/4 6:3/3 7:4/6; 1 alike), 21096 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2509, "store.blob_missing": 4285, "store.blob_not_in_use": 9429, "store.blob_row_missing": 2592, "store.cursor_ahead": 999, "store.cursor_back": 645, "store.feed_gap": 2362, "store.marker_not_yours": 8244, "store.no_cursor": 4312, "store.stale": 7640}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 863.41s
+-- shard 6, seed 52007:
+store pilot: seed 52007
+store pilot (Journal): 5000 cases, 151846 calls, 32564 commits, 42946 refusals, 861.5 s
+store pilot: 25399 crash points armed: 7841 cut a commit (landed/all by step 1:0/1132 2:0/1260 3:0/1141 4:1262/1262 5:1174/1174 6:1161/1161 7:711/711; 0 alike), 5078 cut a compaction (new image/all by step 1:0/590 2:0/624 3:0/603 4:0/649 5:0/655 6:617/617 7:613/613; 727 alike), 32 cut a move, 12448 went with a call that did not reach them
+store pilot: 18831 opens again, 2259 second opens, 1742 gaps told, 7731 resyncs, 3096 proofs checked, 1463 cut changes gave no proof, 4179 compactions, 2174 not needed, 5721 bounded scans, 10426 puts that changed a kind, 10293 tables that changed what is shown
+store pilot: fourth pass: 3096 witnessed proofs checked, 2367 foreign proofs refused, 138 commits with a use by row, 2307 scrubs, 221 blob files they removed
+store pilot: objective 52: 8118 calls of move_large, 43 moves whole, 32 cut at a stop (new pairs/all by step 1:0/4 2:0/5 3:0/6 4:0/3 5:0/4 6:4/4 7:4/5; 1 alike), 21138 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2457, "store.blob_missing": 4447, "store.blob_not_in_use": 9435, "store.blob_row_missing": 2667, "store.cursor_ahead": 1016, "store.cursor_back": 620, "store.feed_gap": 2322, "store.marker_not_yours": 8217, "store.no_cursor": 4301, "store.stale": 7464}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 861.49s
+-- shard 7, seed 52008:
+store pilot: seed 52008
+store pilot (Journal): 5000 cases, 153103 calls, 32542 commits, 43948 refusals, 861.0 s
+store pilot: 25488 crash points armed: 8003 cut a commit (landed/all by step 1:0/1140 2:0/1207 3:0/1243 4:1242/1242 5:1228/1228 6:1211/1211 7:732/732; 0 alike), 5026 cut a compaction (new image/all by step 1:0/610 2:0/636 3:0/597 4:0/613 5:0/645 6:625/625 7:613/613; 687 alike), 34 cut a move, 12425 went with a call that did not reach them
+store pilot: 18805 opens again, 2377 second opens, 1795 gaps told, 7710 resyncs, 2981 proofs checked, 1504 cut changes gave no proof, 4199 compactions, 2312 not needed, 5831 bounded scans, 10082 puts that changed a kind, 10098 tables that changed what is shown
+store pilot: fourth pass: 2981 witnessed proofs checked, 2270 foreign proofs refused, 138 commits with a use by row, 2304 scrubs, 242 blob files they removed
+store pilot: objective 52: 8147 calls of move_large, 44 moves whole, 34 cut at a stop (new pairs/all by step 1:0/8 2:0/4 3:0/5 4:0/3 5:0/3 6:3/4 7:7/7; 0 alike), 21109 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2459, "store.blob_missing": 4322, "store.blob_not_in_use": 9576, "store.blob_row_missing": 2745, "store.cursor_ahead": 983, "store.cursor_back": 681, "store.feed_gap": 2405, "store.marker_not_yours": 8369, "store.no_cursor": 4545, "store.stale": 7863}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 860.99s
+-- shard 8, seed 52009:
+store pilot: seed 52009
+store pilot (Journal): 5000 cases, 152768 calls, 32367 commits, 43304 refusals, 862.5 s
+store pilot: 25777 crash points armed: 8116 cut a commit (landed/all by step 1:0/1217 2:0/1267 3:0/1202 4:1253/1253 5:1213/1213 6:1219/1219 7:745/745; 0 alike), 5125 cut a compaction (new image/all by step 1:0/636 2:0/659 3:0/590 4:0/598 5:0/592 6:686/686 7:630/630; 734 alike), 41 cut a move, 12495 went with a call that did not reach them
+store pilot: 19239 opens again, 2342 second opens, 1823 gaps told, 7709 resyncs, 3004 proofs checked, 1532 cut changes gave no proof, 4154 compactions, 2339 not needed, 5704 bounded scans, 9855 puts that changed a kind, 10352 tables that changed what is shown
+store pilot: fourth pass: 3004 witnessed proofs checked, 2246 foreign proofs refused, 125 commits with a use by row, 2275 scrubs, 239 blob files they removed
+store pilot: objective 52: 8092 calls of move_large, 62 moves whole, 41 cut at a stop (new pairs/all by step 1:0/9 2:0/6 3:0/4 4:0/3 5:0/7 6:3/4 7:6/8; 0 alike), 21514 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2475, "store.blob_missing": 4325, "store.blob_not_in_use": 9548, "store.blob_row_missing": 2752, "store.cursor_ahead": 983, "store.cursor_back": 652, "store.feed_gap": 2391, "store.marker_not_yours": 8029, "store.no_cursor": 4479, "store.stale": 7670}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 862.52s
+-- shard 9, seed 52010:
+store pilot: seed 52010
+store pilot (Journal): 5000 cases, 152344 calls, 32470 commits, 43535 refusals, 857.4 s
+store pilot: 25499 crash points armed: 7884 cut a commit (landed/all by step 1:0/1174 2:0/1185 3:0/1222 4:1309/1309 5:1172/1172 6:1141/1141 7:681/681; 0 alike), 5148 cut a compaction (new image/all by step 1:0/666 2:0/643 3:0/632 4:0/627 5:0/689 6:634/634 7:618/618; 639 alike), 38 cut a move, 12429 went with a call that did not reach them
+store pilot: 18812 opens again, 2320 second opens, 1869 gaps told, 7736 resyncs, 3069 proofs checked, 1488 cut changes gave no proof, 4125 compactions, 2242 not needed, 5765 bounded scans, 10173 puts that changed a kind, 10146 tables that changed what is shown
+store pilot: fourth pass: 3069 witnessed proofs checked, 2310 foreign proofs refused, 165 commits with a use by row, 2326 scrubs, 267 blob files they removed
+store pilot: objective 52: 8029 calls of move_large, 67 moves whole, 38 cut at a stop (new pairs/all by step 1:0/5 2:0/3 3:0/5 4:0/5 5:0/8 6:6/6 7:5/6; 0 alike), 21138 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2417, "store.blob_missing": 4457, "store.blob_not_in_use": 9568, "store.blob_row_missing": 2669, "store.cursor_ahead": 987, "store.cursor_back": 668, "store.feed_gap": 2412, "store.marker_not_yours": 8232, "store.no_cursor": 4430, "store.stale": 7695}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 857.41s
+-- shard 10, seed 52011:
+store pilot: seed 52011
+store pilot (Journal): 5000 cases, 152887 calls, 32455 commits, 43184 refusals, 867.4 s
+store pilot: 25975 crash points armed: 8125 cut a commit (landed/all by step 1:0/1244 2:0/1281 3:0/1219 4:1235/1235 5:1235/1235 6:1206/1206 7:705/705; 0 alike), 5254 cut a compaction (new image/all by step 1:0/677 2:0/631 3:0/652 4:0/648 5:0/653 6:614/614 7:673/673; 706 alike), 54 cut a move, 12542 went with a call that did not reach them
+store pilot: 19154 opens again, 2401 second opens, 1789 gaps told, 7738 resyncs, 3048 proofs checked, 1522 cut changes gave no proof, 4275 compactions, 2251 not needed, 5766 bounded scans, 10193 puts that changed a kind, 10263 tables that changed what is shown
+store pilot: fourth pass: 3048 witnessed proofs checked, 2338 foreign proofs refused, 147 commits with a use by row, 2301 scrubs, 258 blob files they removed
+store pilot: objective 52: 8051 calls of move_large, 78 moves whole, 54 cut at a stop (new pairs/all by step 1:0/10 2:0/5 3:0/8 4:0/9 5:0/5 6:4/6 7:7/8; 3 alike), 21455 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2454, "store.blob_missing": 4390, "store.blob_not_in_use": 9151, "store.blob_row_missing": 2776, "store.cursor_ahead": 1023, "store.cursor_back": 613, "store.feed_gap": 2398, "store.marker_not_yours": 8184, "store.no_cursor": 4392, "store.stale": 7803}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 867.38s
+-- shard 11, seed 52012:
+store pilot: seed 52012
+store pilot (Journal): 5000 cases, 154957 calls, 32669 commits, 44524 refusals, 863.5 s
+store pilot: 26121 crash points armed: 7995 cut a commit (landed/all by step 1:0/1273 2:0/1197 3:0/1234 4:1203/1203 5:1146/1146 6:1209/1209 7:733/733; 0 alike), 5227 cut a compaction (new image/all by step 1:0/651 2:0/605 3:0/632 4:0/671 5:0/666 6:679/679 7:653/653; 670 alike), 46 cut a move, 12853 went with a call that did not reach them
+store pilot: 19092 opens again, 2306 second opens, 1742 gaps told, 7617 resyncs, 3060 proofs checked, 1534 cut changes gave no proof, 4211 compactions, 2375 not needed, 5690 bounded scans, 10202 puts that changed a kind, 10251 tables that changed what is shown
+store pilot: fourth pass: 3060 witnessed proofs checked, 2362 foreign proofs refused, 142 commits with a use by row, 2319 scrubs, 259 blob files they removed
+store pilot: objective 52: 8323 calls of move_large, 60 moves whole, 46 cut at a stop (new pairs/all by step 1:0/8 2:0/6 3:0/7 4:0/2 5:0/9 6:4/4 7:9/9; 1 alike), 21411 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2636, "store.blob_missing": 4492, "store.blob_not_in_use": 9736, "store.blob_row_missing": 2780, "store.cursor_ahead": 1021, "store.cursor_back": 663, "store.feed_gap": 2437, "store.marker_not_yours": 8389, "store.no_cursor": 4525, "store.stale": 7845}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 863.47s
+-- shard 12, seed 52013:
+store pilot: seed 52013
+store pilot (Journal): 5000 cases, 152017 calls, 32270 commits, 43411 refusals, 864.5 s
+store pilot: 25572 crash points armed: 8045 cut a commit (landed/all by step 1:0/1250 2:0/1223 3:0/1173 4:1231/1231 5:1220/1220 6:1229/1229 7:719/719; 0 alike), 5026 cut a compaction (new image/all by step 1:0/645 2:0/610 3:0/623 4:0/631 5:0/607 6:609/609 7:583/583; 718 alike), 37 cut a move, 12464 went with a call that did not reach them
+store pilot: 18782 opens again, 2370 second opens, 1842 gaps told, 7686 resyncs, 2915 proofs checked, 1494 cut changes gave no proof, 4371 compactions, 2297 not needed, 5784 bounded scans, 9941 puts that changed a kind, 10165 tables that changed what is shown
+store pilot: fourth pass: 2915 witnessed proofs checked, 2151 foreign proofs refused, 127 commits with a use by row, 2364 scrubs, 263 blob files they removed
+store pilot: objective 52: 8101 calls of move_large, 43 moves whole, 37 cut at a stop (new pairs/all by step 1:0/5 2:0/4 3:0/4 4:0/4 5:0/5 6:6/7 7:4/8; 0 alike), 21146 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2534, "store.blob_missing": 4256, "store.blob_not_in_use": 9517, "store.blob_row_missing": 2642, "store.cursor_ahead": 1025, "store.cursor_back": 626, "store.feed_gap": 2423, "store.marker_not_yours": 8297, "store.no_cursor": 4379, "store.stale": 7712}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 864.53s
+-- shard 13, seed 52014:
+store pilot: seed 52014
+store pilot (Journal): 5000 cases, 152651 calls, 32264 commits, 43329 refusals, 859.9 s
+store pilot: 25835 crash points armed: 7997 cut a commit (landed/all by step 1:0/1195 2:0/1220 3:0/1202 4:1275/1275 5:1259/1259 6:1122/1122 7:724/724; 0 alike), 5213 cut a compaction (new image/all by step 1:0/645 2:0/668 3:0/634 4:0/666 5:0/599 6:640/640 7:606/606; 755 alike), 35 cut a move, 12590 went with a call that did not reach them
+store pilot: 19032 opens again, 2285 second opens, 1885 gaps told, 7676 resyncs, 2988 proofs checked, 1518 cut changes gave no proof, 4257 compactions, 2292 not needed, 5726 bounded scans, 10287 puts that changed a kind, 10225 tables that changed what is shown
+store pilot: fourth pass: 2988 witnessed proofs checked, 2250 foreign proofs refused, 161 commits with a use by row, 2330 scrubs, 259 blob files they removed
+store pilot: objective 52: 8257 calls of move_large, 39 moves whole, 35 cut at a stop (new pairs/all by step 1:0/6 2:0/4 3:0/7 4:0/5 5:0/5 6:3/3 7:4/4; 1 alike), 21362 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2426, "store.blob_missing": 4284, "store.blob_not_in_use": 9593, "store.blob_row_missing": 2716, "store.cursor_ahead": 1046, "store.cursor_back": 663, "store.feed_gap": 2393, "store.marker_not_yours": 8204, "store.no_cursor": 4294, "store.stale": 7710}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 859.86s
+-- shard 14, seed 52015:
+store pilot: seed 52015
+store pilot (Journal): 5000 cases, 152941 calls, 32243 commits, 43749 refusals, 862.3 s
+store pilot: 25831 crash points armed: 8166 cut a commit (landed/all by step 1:0/1206 2:0/1306 3:0/1254 4:1206/1206 5:1228/1228 6:1276/1276 7:690/690; 0 alike), 5140 cut a compaction (new image/all by step 1:0/638 2:0/593 3:0/630 4:0/638 5:0/627 6:671/671 7:619/619; 724 alike), 38 cut a move, 12487 went with a call that did not reach them
+store pilot: 19116 opens again, 2379 second opens, 1816 gaps told, 7730 resyncs, 3031 proofs checked, 1525 cut changes gave no proof, 4182 compactions, 2292 not needed, 5844 bounded scans, 10173 puts that changed a kind, 10110 tables that changed what is shown
+store pilot: fourth pass: 3031 witnessed proofs checked, 2303 foreign proofs refused, 126 commits with a use by row, 2314 scrubs, 288 blob files they removed
+store pilot: objective 52: 8055 calls of move_large, 36 moves whole, 38 cut at a stop (new pairs/all by step 1:0/6 2:0/6 3:0/3 4:0/7 5:0/6 6:2/2 7:7/7; 1 alike), 21430 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2550, "store.blob_missing": 4323, "store.blob_not_in_use": 9511, "store.blob_row_missing": 2763, "store.cursor_ahead": 1054, "store.cursor_back": 658, "store.feed_gap": 2503, "store.marker_not_yours": 8323, "store.no_cursor": 4363, "store.stale": 7701}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 862.31s
+-- shard 15, seed 52016:
+store pilot: seed 52016
+store pilot (Journal): 5000 cases, 152760 calls, 32152 commits, 43661 refusals, 866.1 s
+store pilot: 26053 crash points armed: 8110 cut a commit (landed/all by step 1:0/1237 2:0/1222 3:0/1285 4:1183/1183 5:1197/1197 6:1257/1257 7:729/729; 0 alike), 5279 cut a compaction (new image/all by step 1:0/668 2:0/637 3:0/658 4:0/625 5:0/691 6:624/624 7:629/629; 747 alike), 31 cut a move, 12633 went with a call that did not reach them
+store pilot: 19300 opens again, 2386 second opens, 1767 gaps told, 7696 resyncs, 2991 proofs checked, 1511 cut changes gave no proof, 4181 compactions, 2257 not needed, 5747 bounded scans, 10149 puts that changed a kind, 10258 tables that changed what is shown
+store pilot: fourth pass: 2991 witnessed proofs checked, 2278 foreign proofs refused, 132 commits with a use by row, 2340 scrubs, 261 blob files they removed
+store pilot: objective 52: 8125 calls of move_large, 48 moves whole, 31 cut at a stop (new pairs/all by step 1:0/3 2:0/5 3:0/8 4:0/6 5:0/3 6:1/2 7:1/3; 1 alike), 21640 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2448, "store.blob_missing": 4514, "store.blob_not_in_use": 9545, "store.blob_row_missing": 2648, "store.cursor_ahead": 992, "store.cursor_back": 615, "store.feed_gap": 2396, "store.marker_not_yours": 8390, "store.no_cursor": 4367, "store.stale": 7746}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 866.08s
+== p1: status 0 (0: no difference in any shard), the build 4.6 s, the runs 867.4 s, ended 2026-12-25T05:05:31+09:00
+== p1-second-half: tests::the_store_holds, the Store of 8f43f7f8a091, the pilot of e1487c1a33e0, 5000 cases x 16 shards from seed 52017, stores in /tmp, started 2026-12-25T05:06:57+09:00
+-- shard 0, seed 52017:
+store pilot: seed 52017
+store pilot (Journal): 5000 cases, 151629 calls, 32131 commits, 43276 refusals, 845.6 s
+store pilot: 25678 crash points armed: 8012 cut a commit (landed/all by step 1:0/1268 2:0/1216 3:0/1225 4:1217/1217 5:1195/1195 6:1175/1175 7:716/716; 0 alike), 5111 cut a compaction (new image/all by step 1:0/616 2:0/645 3:0/575 4:0/623 5:0/631 6:652/652 7:642/642; 727 alike), 42 cut a move, 12513 went with a call that did not reach them
+store pilot: 18783 opens again, 2360 second opens, 1840 gaps told, 7710 resyncs, 2897 proofs checked, 1489 cut changes gave no proof, 4100 compactions, 2281 not needed, 5763 bounded scans, 10048 puts that changed a kind, 10146 tables that changed what is shown
+store pilot: fourth pass: 2897 witnessed proofs checked, 2208 foreign proofs refused, 139 commits with a use by row, 2279 scrubs, 295 blob files they removed
+store pilot: objective 52: 8012 calls of move_large, 52 moves whole, 42 cut at a stop (new pairs/all by step 1:0/7 2:0/8 3:0/7 4:0/4 5:0/5 6:6/6 7:3/4; 1 alike), 21062 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2400, "store.blob_missing": 4322, "store.blob_not_in_use": 9288, "store.blob_row_missing": 2724, "store.cursor_ahead": 1031, "store.cursor_back": 663, "store.feed_gap": 2422, "store.marker_not_yours": 8261, "store.no_cursor": 4427, "store.stale": 7738}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 845.65s
+-- shard 1, seed 52018:
+store pilot: seed 52018
+store pilot (Journal): 5000 cases, 152203 calls, 32448 commits, 43175 refusals, 845.7 s
+store pilot: 25772 crash points armed: 7977 cut a commit (landed/all by step 1:0/1181 2:0/1256 3:0/1244 4:1200/1200 5:1250/1250 6:1144/1144 7:702/702; 0 alike), 5284 cut a compaction (new image/all by step 1:0/659 2:0/647 3:0/666 4:0/677 5:0/709 6:645/645 7:612/612; 669 alike), 50 cut a move, 12461 went with a call that did not reach them
+store pilot: 19033 opens again, 2321 second opens, 1833 gaps told, 7716 resyncs, 2977 proofs checked, 1485 cut changes gave no proof, 4161 compactions, 2328 not needed, 5737 bounded scans, 10033 puts that changed a kind, 10177 tables that changed what is shown
+store pilot: fourth pass: 2977 witnessed proofs checked, 2288 foreign proofs refused, 145 commits with a use by row, 2342 scrubs, 273 blob files they removed
+store pilot: objective 52: 7904 calls of move_large, 56 moves whole, 50 cut at a stop (new pairs/all by step 1:0/6 2:0/11 3:0/8 4:0/8 5:0/5 6:6/6 7:3/5; 1 alike), 21375 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2418, "store.blob_missing": 4348, "store.blob_not_in_use": 9342, "store.blob_row_missing": 2700, "store.cursor_ahead": 1029, "store.cursor_back": 664, "store.feed_gap": 2412, "store.marker_not_yours": 8356, "store.no_cursor": 4217, "store.stale": 7689}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 845.68s
+-- shard 2, seed 52019:
+store pilot: seed 52019
+store pilot (Journal): 5000 cases, 152423 calls, 32378 commits, 43304 refusals, 848.1 s
+store pilot: 25388 crash points armed: 7968 cut a commit (landed/all by step 1:0/1265 2:0/1224 3:0/1187 4:1188/1188 5:1219/1219 6:1197/1197 7:688/688; 0 alike), 5042 cut a compaction (new image/all by step 1:0/622 2:0/600 3:0/651 4:0/616 5:0/641 6:618/618 7:622/622; 672 alike), 50 cut a move, 12328 went with a call that did not reach them
+store pilot: 18922 opens again, 2325 second opens, 1878 gaps told, 7660 resyncs, 2991 proofs checked, 1498 cut changes gave no proof, 4259 compactions, 2323 not needed, 5837 bounded scans, 10275 puts that changed a kind, 10200 tables that changed what is shown
+store pilot: fourth pass: 2991 witnessed proofs checked, 2317 foreign proofs refused, 156 commits with a use by row, 2283 scrubs, 259 blob files they removed
+store pilot: objective 52: 8124 calls of move_large, 53 moves whole, 50 cut at a stop (new pairs/all by step 1:0/8 2:0/3 3:0/11 4:0/9 5:0/8 6:3/3 7:6/7; 1 alike), 21205 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2473, "store.blob_missing": 4382, "store.blob_not_in_use": 9403, "store.blob_row_missing": 2741, "store.cursor_ahead": 993, "store.cursor_back": 672, "store.feed_gap": 2357, "store.marker_not_yours": 8090, "store.no_cursor": 4433, "store.stale": 7760}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 848.14s
+-- shard 3, seed 52020:
+store pilot: seed 52020
+store pilot (Journal): 5000 cases, 151700 calls, 32031 commits, 43101 refusals, 848.2 s
+store pilot: 25720 crash points armed: 8059 cut a commit (landed/all by step 1:0/1187 2:0/1224 3:0/1182 4:1245/1245 5:1241/1241 6:1273/1273 7:707/707; 0 alike), 5087 cut a compaction (new image/all by step 1:0/663 2:0/636 3:0/599 4:0/661 5:0/661 6:603/603 7:573/573; 691 alike), 51 cut a move, 12523 went with a call that did not reach them
+store pilot: 19099 opens again, 2366 second opens, 1830 gaps told, 7747 resyncs, 2964 proofs checked, 1583 cut changes gave no proof, 4153 compactions, 2282 not needed, 5842 bounded scans, 9929 puts that changed a kind, 10272 tables that changed what is shown
+store pilot: fourth pass: 2964 witnessed proofs checked, 2260 foreign proofs refused, 143 commits with a use by row, 2310 scrubs, 250 blob files they removed
+store pilot: objective 52: 8156 calls of move_large, 60 moves whole, 51 cut at a stop (new pairs/all by step 1:0/4 2:0/6 3:0/9 4:0/11 5:0/4 6:2/4 7:9/11; 2 alike), 21409 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2479, "store.blob_missing": 4431, "store.blob_not_in_use": 9409, "store.blob_row_missing": 2654, "store.cursor_ahead": 1017, "store.cursor_back": 620, "store.feed_gap": 2425, "store.marker_not_yours": 8088, "store.no_cursor": 4376, "store.stale": 7602}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 848.16s
+-- shard 4, seed 52021:
+store pilot: seed 52021
+store pilot (Journal): 5000 cases, 152658 calls, 32534 commits, 43299 refusals, 847.7 s
+store pilot: 25517 crash points armed: 8106 cut a commit (landed/all by step 1:0/1263 2:0/1232 3:0/1244 4:1223/1223 5:1148/1148 6:1274/1274 7:722/722; 0 alike), 4923 cut a compaction (new image/all by step 1:0/606 2:0/629 3:0/621 4:0/587 5:0/578 6:613/613 7:623/623; 666 alike), 41 cut a move, 12447 went with a call that did not reach them
+store pilot: 18793 opens again, 2246 second opens, 1869 gaps told, 7711 resyncs, 2927 proofs checked, 1449 cut changes gave no proof, 4234 compactions, 2199 not needed, 5828 bounded scans, 10088 puts that changed a kind, 10238 tables that changed what is shown
+store pilot: fourth pass: 2927 witnessed proofs checked, 2244 foreign proofs refused, 148 commits with a use by row, 2239 scrubs, 240 blob files they removed
+store pilot: objective 52: 8235 calls of move_large, 62 moves whole, 41 cut at a stop (new pairs/all by step 1:0/8 2:0/7 3:0/3 4:0/5 5:0/7 6:2/3 7:5/6; 2 alike), 21032 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2542, "store.blob_missing": 4334, "store.blob_not_in_use": 9550, "store.blob_row_missing": 2666, "store.cursor_ahead": 1075, "store.cursor_back": 601, "store.feed_gap": 2452, "store.marker_not_yours": 8144, "store.no_cursor": 4330, "store.stale": 7605}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 847.68s
+-- shard 5, seed 52022:
+store pilot: seed 52022
+store pilot (Journal): 5000 cases, 151963 calls, 32230 commits, 43432 refusals, 843.0 s
+store pilot: 25453 crash points armed: 7989 cut a commit (landed/all by step 1:0/1168 2:0/1236 3:0/1258 4:1235/1235 5:1228/1228 6:1161/1161 7:703/703; 0 alike), 5018 cut a compaction (new image/all by step 1:0/632 2:0/597 3:0/607 4:0/622 5:0/601 6:626/626 7:624/624; 709 alike), 38 cut a move, 12408 went with a call that did not reach them
+store pilot: 18781 opens again, 2309 second opens, 1794 gaps told, 7707 resyncs, 2955 proofs checked, 1525 cut changes gave no proof, 4142 compactions, 2227 not needed, 5829 bounded scans, 9985 puts that changed a kind, 10185 tables that changed what is shown
+store pilot: fourth pass: 2955 witnessed proofs checked, 2260 foreign proofs refused, 120 commits with a use by row, 2316 scrubs, 266 blob files they removed
+store pilot: objective 52: 8041 calls of move_large, 48 moves whole, 38 cut at a stop (new pairs/all by step 1:0/7 2:0/6 3:0/6 4:0/6 5:0/3 6:3/4 7:3/5; 1 alike), 21097 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2395, "store.blob_missing": 4371, "store.blob_not_in_use": 9463, "store.blob_row_missing": 2697, "store.cursor_ahead": 1069, "store.cursor_back": 653, "store.feed_gap": 2373, "store.marker_not_yours": 8328, "store.no_cursor": 4385, "store.stale": 7698}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 842.95s
+-- shard 6, seed 52023:
+store pilot: seed 52023
+store pilot (Journal): 5000 cases, 151334 calls, 32112 commits, 43321 refusals, 838.6 s
+store pilot: 25389 crash points armed: 8033 cut a commit (landed/all by step 1:0/1233 2:0/1225 3:0/1236 4:1212/1212 5:1190/1190 6:1218/1218 7:719/719; 0 alike), 4915 cut a compaction (new image/all by step 1:0/619 2:0/618 3:0/632 4:0/597 5:0/575 6:610/610 7:602/602; 662 alike), 44 cut a move, 12397 went with a call that did not reach them
+store pilot: 18692 opens again, 2312 second opens, 1767 gaps told, 7693 resyncs, 2916 proofs checked, 1514 cut changes gave no proof, 4079 compactions, 2174 not needed, 5672 bounded scans, 9863 puts that changed a kind, 10099 tables that changed what is shown
+store pilot: fourth pass: 2916 witnessed proofs checked, 2202 foreign proofs refused, 149 commits with a use by row, 2245 scrubs, 253 blob files they removed
+store pilot: objective 52: 8125 calls of move_large, 51 moves whole, 44 cut at a stop (new pairs/all by step 1:0/5 2:0/7 3:0/4 4:0/8 5:0/11 6:1/3 7:6/6; 0 alike), 20937 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2473, "store.blob_missing": 4320, "store.blob_not_in_use": 9577, "store.blob_row_missing": 2651, "store.cursor_ahead": 1013, "store.cursor_back": 690, "store.feed_gap": 2370, "store.marker_not_yours": 8211, "store.no_cursor": 4324, "store.stale": 7692}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 838.64s
+-- shard 7, seed 52024:
+store pilot: seed 52024
+store pilot (Journal): 5000 cases, 152673 calls, 32378 commits, 43166 refusals, 852.0 s
+store pilot: 25791 crash points armed: 8093 cut a commit (landed/all by step 1:0/1201 2:0/1233 3:0/1247 4:1238/1238 5:1249/1249 6:1184/1184 7:741/741; 0 alike), 5104 cut a compaction (new image/all by step 1:0/620 2:0/658 3:0/623 4:0/602 5:0/621 6:649/649 7:645/645; 686 alike), 32 cut a move, 12562 went with a call that did not reach them
+store pilot: 18975 opens again, 2348 second opens, 1856 gaps told, 7747 resyncs, 2902 proofs checked, 1496 cut changes gave no proof, 4227 compactions, 2377 not needed, 5739 bounded scans, 9851 puts that changed a kind, 10258 tables that changed what is shown
+store pilot: fourth pass: 2902 witnessed proofs checked, 2197 foreign proofs refused, 133 commits with a use by row, 2309 scrubs, 261 blob files they removed
+store pilot: objective 52: 8067 calls of move_large, 58 moves whole, 32 cut at a stop (new pairs/all by step 1:0/5 2:0/5 3:0/3 4:0/6 5:0/3 6:3/4 7:4/5; 1 alike), 21284 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2462, "store.blob_missing": 4201, "store.blob_not_in_use": 9439, "store.blob_row_missing": 2726, "store.cursor_ahead": 1042, "store.cursor_back": 643, "store.feed_gap": 2439, "store.marker_not_yours": 8250, "store.no_cursor": 4388, "store.stale": 7576}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 852.02s
+-- shard 8, seed 52025:
+store pilot: seed 52025
+store pilot (Journal): 5000 cases, 154037 calls, 32610 commits, 43912 refusals, 851.9 s
+store pilot: 25985 crash points armed: 8044 cut a commit (landed/all by step 1:0/1236 2:0/1176 3:0/1194 4:1245/1245 5:1256/1256 6:1192/1192 7:745/745; 0 alike), 5126 cut a compaction (new image/all by step 1:0/589 2:0/637 3:0/614 4:0/588 5:0/638 6:643/643 7:633/633; 784 alike), 43 cut a move, 12772 went with a call that did not reach them
+store pilot: 19066 opens again, 2358 second opens, 1808 gaps told, 7772 resyncs, 2995 proofs checked, 1478 cut changes gave no proof, 4226 compactions, 2301 not needed, 5900 bounded scans, 10161 puts that changed a kind, 10269 tables that changed what is shown
+store pilot: fourth pass: 2995 witnessed proofs checked, 2284 foreign proofs refused, 143 commits with a use by row, 2417 scrubs, 275 blob files they removed
+store pilot: objective 52: 8282 calls of move_large, 65 moves whole, 43 cut at a stop (new pairs/all by step 1:0/6 2:0/3 3:0/7 4:0/6 5:0/7 6:5/5 7:7/9; 0 alike), 21483 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2501, "store.blob_missing": 4308, "store.blob_not_in_use": 9767, "store.blob_row_missing": 2742, "store.cursor_ahead": 1036, "store.cursor_back": 678, "store.feed_gap": 2442, "store.marker_not_yours": 8346, "store.no_cursor": 4331, "store.stale": 7761}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 851.94s
+-- shard 9, seed 52026:
+store pilot: seed 52026
+store pilot (Journal): 5000 cases, 152680 calls, 32399 commits, 43581 refusals, 851.3 s
+store pilot: 25924 crash points armed: 8294 cut a commit (landed/all by step 1:0/1260 2:0/1189 3:0/1262 4:1272/1272 5:1282/1282 6:1269/1269 7:760/760; 0 alike), 5229 cut a compaction (new image/all by step 1:0/642 2:0/626 3:0/642 4:0/650 5:0/659 6:619/619 7:671/671; 720 alike), 36 cut a move, 12365 went with a call that did not reach them
+store pilot: 19246 opens again, 2311 second opens, 1830 gaps told, 7792 resyncs, 3079 proofs checked, 1553 cut changes gave no proof, 4133 compactions, 2166 not needed, 5765 bounded scans, 10321 puts that changed a kind, 10245 tables that changed what is shown
+store pilot: fourth pass: 3079 witnessed proofs checked, 2371 foreign proofs refused, 122 commits with a use by row, 2363 scrubs, 260 blob files they removed
+store pilot: objective 52: 8111 calls of move_large, 59 moves whole, 36 cut at a stop (new pairs/all by step 1:0/5 2:0/4 3:0/10 4:0/5 5:0/2 6:4/6 7:3/4; 0 alike), 21609 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2577, "store.blob_missing": 4397, "store.blob_not_in_use": 9586, "store.blob_row_missing": 2724, "store.cursor_ahead": 995, "store.cursor_back": 643, "store.feed_gap": 2528, "store.marker_not_yours": 8212, "store.no_cursor": 4305, "store.stale": 7614}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 851.31s
+-- shard 10, seed 52027:
+store pilot: seed 52027
+store pilot (Journal): 5000 cases, 152848 calls, 32593 commits, 43523 refusals, 848.7 s
+store pilot: 25810 crash points armed: 8123 cut a commit (landed/all by step 1:0/1253 2:0/1252 3:0/1172 4:1242/1242 5:1216/1216 6:1223/1223 7:765/765; 0 alike), 5113 cut a compaction (new image/all by step 1:0/627 2:0/635 3:0/617 4:0/641 5:0/628 6:623/623 7:635/635; 707 alike), 42 cut a move, 12532 went with a call that did not reach them
+store pilot: 19073 opens again, 2356 second opens, 1803 gaps told, 7731 resyncs, 2960 proofs checked, 1547 cut changes gave no proof, 4248 compactions, 2278 not needed, 5702 bounded scans, 10297 puts that changed a kind, 10256 tables that changed what is shown
+store pilot: fourth pass: 2960 witnessed proofs checked, 2205 foreign proofs refused, 160 commits with a use by row, 2249 scrubs, 240 blob files they removed
+store pilot: objective 52: 8106 calls of move_large, 52 moves whole, 42 cut at a stop (new pairs/all by step 1:0/4 2:0/7 3:0/7 4:0/6 5:0/7 6:7/9 7:1/2; 0 alike), 21322 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2500, "store.blob_missing": 4328, "store.blob_not_in_use": 9583, "store.blob_row_missing": 2747, "store.cursor_ahead": 994, "store.cursor_back": 627, "store.feed_gap": 2404, "store.marker_not_yours": 8341, "store.no_cursor": 4407, "store.stale": 7592}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 848.74s
+-- shard 11, seed 52028:
+store pilot: seed 52028
+store pilot (Journal): 5000 cases, 151899 calls, 32460 commits, 43344 refusals, 844.2 s
+store pilot: 25279 crash points armed: 7870 cut a commit (landed/all by step 1:0/1167 2:0/1179 3:0/1273 4:1168/1168 5:1200/1200 6:1158/1158 7:725/725; 0 alike), 5048 cut a compaction (new image/all by step 1:0/617 2:0/591 3:0/610 4:0/668 5:0/599 6:606/606 7:651/651; 706 alike), 42 cut a move, 12319 went with a call that did not reach them
+store pilot: 18583 opens again, 2379 second opens, 1785 gaps told, 7689 resyncs, 3144 proofs checked, 1476 cut changes gave no proof, 4226 compactions, 2284 not needed, 5603 bounded scans, 10037 puts that changed a kind, 10196 tables that changed what is shown
+store pilot: fourth pass: 3144 witnessed proofs checked, 2360 foreign proofs refused, 153 commits with a use by row, 2295 scrubs, 277 blob files they removed
+store pilot: objective 52: 7914 calls of move_large, 62 moves whole, 42 cut at a stop (new pairs/all by step 1:0/3 2:0/6 3:0/9 4:0/8 5:0/6 6:2/2 7:7/7; 1 alike), 20878 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2447, "store.blob_missing": 4342, "store.blob_not_in_use": 9421, "store.blob_row_missing": 2773, "store.cursor_ahead": 1026, "store.cursor_back": 632, "store.feed_gap": 2383, "store.marker_not_yours": 8221, "store.no_cursor": 4380, "store.stale": 7719}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 844.23s
+-- shard 12, seed 52029:
+store pilot: seed 52029
+store pilot (Journal): 5000 cases, 153948 calls, 33123 commits, 43658 refusals, 856.0 s
+store pilot: 25744 crash points armed: 8001 cut a commit (landed/all by step 1:0/1193 2:0/1225 3:0/1218 4:1221/1221 5:1147/1147 6:1275/1275 7:722/722; 0 alike), 5107 cut a compaction (new image/all by step 1:0/664 2:0/600 3:0/653 4:0/649 5:0/633 6:655/655 7:595/595; 658 alike), 44 cut a move, 12592 went with a call that did not reach them
+store pilot: 18907 opens again, 2385 second opens, 1851 gaps told, 7728 resyncs, 3091 proofs checked, 1573 cut changes gave no proof, 4275 compactions, 2217 not needed, 5794 bounded scans, 10143 puts that changed a kind, 10227 tables that changed what is shown
+store pilot: fourth pass: 3091 witnessed proofs checked, 2407 foreign proofs refused, 145 commits with a use by row, 2348 scrubs, 249 blob files they removed
+store pilot: objective 52: 8215 calls of move_large, 57 moves whole, 44 cut at a stop (new pairs/all by step 1:0/11 2:0/5 3:0/9 4:0/3 5:0/7 6:1/3 7:5/5; 1 alike), 21255 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2520, "store.blob_missing": 4373, "store.blob_not_in_use": 9602, "store.blob_row_missing": 2778, "store.cursor_ahead": 1024, "store.cursor_back": 658, "store.feed_gap": 2343, "store.marker_not_yours": 8172, "store.no_cursor": 4286, "store.stale": 7902}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 855.97s
+-- shard 13, seed 52030:
+store pilot: seed 52030
+store pilot (Journal): 5000 cases, 151908 calls, 32248 commits, 43391 refusals, 846.1 s
+store pilot: 25581 crash points armed: 7873 cut a commit (landed/all by step 1:0/1105 2:0/1223 3:0/1221 4:1168/1168 5:1225/1225 6:1202/1202 7:729/729; 0 alike), 5191 cut a compaction (new image/all by step 1:0/601 2:0/664 3:0/631 4:0/651 5:0/628 6:639/639 7:662/662; 715 alike), 39 cut a move, 12478 went with a call that did not reach them
+store pilot: 18897 opens again, 2244 second opens, 1796 gaps told, 7648 resyncs, 3016 proofs checked, 1467 cut changes gave no proof, 4153 compactions, 2267 not needed, 5645 bounded scans, 9879 puts that changed a kind, 10264 tables that changed what is shown
+store pilot: fourth pass: 3016 witnessed proofs checked, 2265 foreign proofs refused, 165 commits with a use by row, 2237 scrubs, 221 blob files they removed
+store pilot: objective 52: 7923 calls of move_large, 61 moves whole, 39 cut at a stop (new pairs/all by step 1:0/9 2:0/5 3:0/5 4:0/2 5:0/6 6:3/4 7:6/7; 1 alike), 21134 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2527, "store.blob_missing": 4399, "store.blob_not_in_use": 9316, "store.blob_row_missing": 2772, "store.cursor_ahead": 1006, "store.cursor_back": 677, "store.feed_gap": 2362, "store.marker_not_yours": 8240, "store.no_cursor": 4397, "store.stale": 7695}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 846.06s
+-- shard 14, seed 52031:
+store pilot: seed 52031
+store pilot (Journal): 5000 cases, 151937 calls, 32403 commits, 43074 refusals, 849.7 s
+store pilot: 25871 crash points armed: 8025 cut a commit (landed/all by step 1:0/1203 2:0/1201 3:0/1195 4:1247/1247 5:1247/1247 6:1206/1206 7:726/726; 0 alike), 5122 cut a compaction (new image/all by step 1:0/627 2:0/651 3:0/623 4:0/614 5:0/666 6:591/591 7:659/659; 691 alike), 43 cut a move, 12681 went with a call that did not reach them
+store pilot: 18915 opens again, 2195 second opens, 1822 gaps told, 7659 resyncs, 2954 proofs checked, 1482 cut changes gave no proof, 4163 compactions, 2269 not needed, 5790 bounded scans, 10267 puts that changed a kind, 10253 tables that changed what is shown
+store pilot: fourth pass: 2954 witnessed proofs checked, 2255 foreign proofs refused, 151 commits with a use by row, 2290 scrubs, 267 blob files they removed
+store pilot: objective 52: 8132 calls of move_large, 55 moves whole, 43 cut at a stop (new pairs/all by step 1:0/2 2:0/5 3:0/9 4:0/8 5:0/5 6:3/7 7:6/7; 0 alike), 21205 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2422, "store.blob_missing": 4338, "store.blob_not_in_use": 9424, "store.blob_row_missing": 2622, "store.cursor_ahead": 1048, "store.cursor_back": 626, "store.feed_gap": 2317, "store.marker_not_yours": 8290, "store.no_cursor": 4273, "store.stale": 7714}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 849.74s
+-- shard 15, seed 52032:
+store pilot: seed 52032
+store pilot (Journal): 5000 cases, 154540 calls, 32558 commits, 43912 refusals, 853.5 s
+store pilot: 26328 crash points armed: 8234 cut a commit (landed/all by step 1:0/1280 2:0/1232 3:0/1258 4:1243/1243 5:1183/1183 6:1283/1283 7:755/755; 0 alike), 5191 cut a compaction (new image/all by step 1:0/677 2:0/643 3:0/618 4:0/652 5:0/649 6:591/591 7:655/655; 706 alike), 46 cut a move, 12857 went with a call that did not reach them
+store pilot: 19263 opens again, 2280 second opens, 1898 gaps told, 7823 resyncs, 3001 proofs checked, 1539 cut changes gave no proof, 4296 compactions, 2335 not needed, 5710 bounded scans, 10065 puts that changed a kind, 10356 tables that changed what is shown
+store pilot: fourth pass: 3001 witnessed proofs checked, 2311 foreign proofs refused, 177 commits with a use by row, 2323 scrubs, 270 blob files they removed
+store pilot: objective 52: 8322 calls of move_large, 51 moves whole, 46 cut at a stop (new pairs/all by step 1:0/4 2:0/8 3:0/7 4:0/9 5:0/7 6:2/2 7:6/9; 0 alike), 21586 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2497, "store.blob_missing": 4443, "store.blob_not_in_use": 9585, "store.blob_row_missing": 2697, "store.cursor_ahead": 991, "store.cursor_back": 705, "store.feed_gap": 2478, "store.marker_not_yours": 8248, "store.no_cursor": 4328, "store.stale": 7940}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 853.49s
+== p1-second-half: status 0 (0: no difference in any shard), the build 5.1 s, the runs 856.0 s, ended 2026-12-25T05:21:19+09:00
+== p2: tests::the_store_holds, the Store of e1487c1a33e0, the pilot of e1487c1a33e0, 5000 cases x 32 shards from seed 53001, stores in /tmp, started 2026-12-25T05:21:47+09:00
+-- shard 0, seed 53001:
+store pilot: seed 53001
+store pilot (Journal): 5000 cases, 151101 calls, 31783 commits, 43368 refusals, 1251.0 s
+store pilot: 25543 crash points armed: 7960 cut a commit (landed/all by step 1:0/1188 2:0/1237 3:0/1155 4:1265/1265 5:1248/1248 6:1148/1148 7:719/719; 0 alike), 5132 cut a compaction (new image/all by step 1:0/639 2:0/646 3:0/625 4:0/673 5:0/616 6:600/600 7:611/611; 722 alike), 42 cut a move, 12409 went with a call that did not reach them
+store pilot: 18728 opens again, 2276 second opens, 1767 gaps told, 7646 resyncs, 2928 proofs checked, 1468 cut changes gave no proof, 4107 compactions, 2236 not needed, 5655 bounded scans, 9930 puts that changed a kind, 10252 tables that changed what is shown
+store pilot: fourth pass: 2928 witnessed proofs checked, 2221 foreign proofs refused, 161 commits with a use by row, 2309 scrubs, 256 blob files they removed
+store pilot: objective 52: 8131 calls of move_large, 60 moves whole, 42 cut at a stop (new pairs/all by step 1:0/3 2:0/7 3:0/6 4:0/7 5:0/3 6:7/8 7:5/7; 1 alike), 21037 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2512, "store.blob_missing": 4408, "store.blob_not_in_use": 9569, "store.blob_row_missing": 2713, "store.cursor_ahead": 1018, "store.cursor_back": 602, "store.feed_gap": 2486, "store.marker_not_yours": 8192, "store.no_cursor": 4330, "store.stale": 7538}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1251.02s
+-- shard 1, seed 53002:
+store pilot: seed 53002
+store pilot (Journal): 5000 cases, 153159 calls, 32630 commits, 43574 refusals, 1217.3 s
+store pilot: 25626 crash points armed: 8005 cut a commit (landed/all by step 1:0/1224 2:0/1225 3:0/1168 4:1198/1198 5:1208/1208 6:1255/1255 7:727/727; 0 alike), 5227 cut a compaction (new image/all by step 1:0/633 2:0/626 3:0/633 4:0/649 5:0/617 6:637/637 7:678/678; 754 alike), 44 cut a move, 12350 went with a call that did not reach them
+store pilot: 19083 opens again, 2283 second opens, 1906 gaps told, 7703 resyncs, 2996 proofs checked, 1524 cut changes gave no proof, 4192 compactions, 2261 not needed, 5834 bounded scans, 10276 puts that changed a kind, 10196 tables that changed what is shown
+store pilot: fourth pass: 2996 witnessed proofs checked, 2270 foreign proofs refused, 155 commits with a use by row, 2357 scrubs, 252 blob files they removed
+store pilot: objective 52: 8066 calls of move_large, 43 moves whole, 44 cut at a stop (new pairs/all by step 1:0/6 2:0/7 3:0/7 4:0/5 5:0/7 6:5/7 7:4/5; 0 alike), 21440 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2532, "store.blob_missing": 4433, "store.blob_not_in_use": 9466, "store.blob_row_missing": 2749, "store.cursor_ahead": 1018, "store.cursor_back": 594, "store.feed_gap": 2499, "store.marker_not_yours": 8231, "store.no_cursor": 4375, "store.stale": 7677}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1217.30s
+-- shard 2, seed 53003:
+store pilot: seed 53003
+store pilot (Journal): 5000 cases, 152786 calls, 32388 commits, 43842 refusals, 1259.4 s
+store pilot: 25853 crash points armed: 8233 cut a commit (landed/all by step 1:0/1229 2:0/1229 3:0/1296 4:1229/1229 5:1273/1273 6:1233/1233 7:744/744; 0 alike), 5186 cut a compaction (new image/all by step 1:0/625 2:0/654 3:0/607 4:0/650 5:0/660 6:630/630 7:642/642; 718 alike), 34 cut a move, 12400 went with a call that did not reach them
+store pilot: 19305 opens again, 2235 second opens, 1821 gaps told, 7753 resyncs, 2979 proofs checked, 1578 cut changes gave no proof, 4108 compactions, 2304 not needed, 5659 bounded scans, 10211 puts that changed a kind, 10208 tables that changed what is shown
+store pilot: fourth pass: 2979 witnessed proofs checked, 2262 foreign proofs refused, 146 commits with a use by row, 2227 scrubs, 253 blob files they removed
+store pilot: objective 52: 8093 calls of move_large, 59 moves whole, 34 cut at a stop (new pairs/all by step 1:0/5 2:0/6 3:0/2 4:0/4 5:0/4 6:4/5 7:4/7; 1 alike), 21532 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2478, "store.blob_missing": 4399, "store.blob_not_in_use": 9515, "store.blob_row_missing": 2748, "store.cursor_ahead": 1010, "store.cursor_back": 668, "store.feed_gap": 2511, "store.marker_not_yours": 8367, "store.no_cursor": 4393, "store.stale": 7753}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1259.38s
+-- shard 3, seed 53004:
+store pilot: seed 53004
+store pilot (Journal): 5000 cases, 152089 calls, 32250 commits, 43409 refusals, 1192.5 s
+store pilot: 25490 crash points armed: 7990 cut a commit (landed/all by step 1:0/1219 2:0/1194 3:0/1196 4:1228/1228 5:1201/1201 6:1255/1255 7:697/697; 0 alike), 5107 cut a compaction (new image/all by step 1:0/598 2:0/652 3:0/624 4:0/693 5:0/622 6:623/623 7:592/592; 703 alike), 41 cut a move, 12352 went with a call that did not reach them
+store pilot: 18904 opens again, 2333 second opens, 1705 gaps told, 7689 resyncs, 2895 proofs checked, 1479 cut changes gave no proof, 4098 compactions, 2171 not needed, 5823 bounded scans, 9867 puts that changed a kind, 10179 tables that changed what is shown
+store pilot: fourth pass: 2895 witnessed proofs checked, 2171 foreign proofs refused, 160 commits with a use by row, 2390 scrubs, 272 blob files they removed
+store pilot: objective 52: 8194 calls of move_large, 77 moves whole, 41 cut at a stop (new pairs/all by step 1:0/5 2:0/4 3:0/4 4:0/11 5:0/8 6:5/5 7:3/3; 1 alike), 21294 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2565, "store.blob_missing": 4408, "store.blob_not_in_use": 9608, "store.blob_row_missing": 2794, "store.cursor_ahead": 1004, "store.cursor_back": 661, "store.feed_gap": 2299, "store.marker_not_yours": 8315, "store.no_cursor": 4197, "store.stale": 7558}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1192.54s
+-- shard 4, seed 53005:
+store pilot: seed 53005
+store pilot (Journal): 5000 cases, 152816 calls, 32612 commits, 43524 refusals, 1190.9 s
+store pilot: 25612 crash points armed: 8137 cut a commit (landed/all by step 1:0/1252 2:0/1189 3:0/1278 4:1290/1290 5:1222/1222 6:1161/1161 7:745/745; 0 alike), 5123 cut a compaction (new image/all by step 1:0/632 2:0/657 3:0/628 4:0/634 5:0/643 6:639/639 7:586/586; 704 alike), 35 cut a move, 12317 went with a call that did not reach them
+store pilot: 19054 opens again, 2341 second opens, 1893 gaps told, 7779 resyncs, 3025 proofs checked, 1514 cut changes gave no proof, 4130 compactions, 2315 not needed, 5725 bounded scans, 10184 puts that changed a kind, 10152 tables that changed what is shown
+store pilot: fourth pass: 3025 witnessed proofs checked, 2330 foreign proofs refused, 113 commits with a use by row, 2355 scrubs, 258 blob files they removed
+store pilot: objective 52: 8049 calls of move_large, 55 moves whole, 35 cut at a stop (new pairs/all by step 1:0/6 2:0/6 3:0/4 4:0/6 5:0/3 6:4/4 7:5/6; 0 alike), 21409 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2488, "store.blob_missing": 4336, "store.blob_not_in_use": 9346, "store.blob_row_missing": 2691, "store.cursor_ahead": 1029, "store.cursor_back": 704, "store.feed_gap": 2425, "store.marker_not_yours": 8286, "store.no_cursor": 4334, "store.stale": 7885}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1190.95s
+-- shard 5, seed 53006:
+store pilot: seed 53006
+store pilot (Journal): 5000 cases, 153602 calls, 32666 commits, 43927 refusals, 1266.7 s
+store pilot: 25775 crash points armed: 8092 cut a commit (landed/all by step 1:0/1220 2:0/1209 3:0/1174 4:1231/1231 5:1276/1276 6:1269/1269 7:713/713; 0 alike), 5152 cut a compaction (new image/all by step 1:0/642 2:0/641 3:0/622 4:0/634 5:0/636 6:644/644 7:614/614; 719 alike), 26 cut a move, 12505 went with a call that did not reach them
+store pilot: 18995 opens again, 2321 second opens, 1772 gaps told, 7767 resyncs, 3076 proofs checked, 1536 cut changes gave no proof, 4269 compactions, 2306 not needed, 5807 bounded scans, 10338 puts that changed a kind, 10239 tables that changed what is shown
+store pilot: fourth pass: 3076 witnessed proofs checked, 2362 foreign proofs refused, 175 commits with a use by row, 2269 scrubs, 246 blob files they removed
+store pilot: objective 52: 8060 calls of move_large, 61 moves whole, 26 cut at a stop (new pairs/all by step 1:0/3 2:0/5 3:0/4 4:0/5 5:0/0 6:2/5 7:0/3; 1 alike), 21264 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2465, "store.blob_missing": 4407, "store.blob_not_in_use": 9620, "store.blob_row_missing": 2722, "store.cursor_ahead": 987, "store.cursor_back": 679, "store.feed_gap": 2569, "store.marker_not_yours": 8291, "store.no_cursor": 4410, "store.stale": 7777}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1266.66s
+-- shard 6, seed 53007:
+store pilot: seed 53007
+store pilot (Journal): 5000 cases, 153289 calls, 32649 commits, 43415 refusals, 1268.2 s
+store pilot: 25824 crash points armed: 7969 cut a commit (landed/all by step 1:0/1221 2:0/1173 3:0/1186 4:1248/1248 5:1197/1197 6:1202/1202 7:742/742; 0 alike), 5210 cut a compaction (new image/all by step 1:0/649 2:0/676 3:0/649 4:0/628 5:0/633 6:654/654 7:615/615; 706 alike), 43 cut a move, 12602 went with a call that did not reach them
+store pilot: 19024 opens again, 2348 second opens, 1754 gaps told, 7719 resyncs, 3049 proofs checked, 1479 cut changes gave no proof, 4223 compactions, 2267 not needed, 5817 bounded scans, 10131 puts that changed a kind, 10291 tables that changed what is shown
+store pilot: fourth pass: 3049 witnessed proofs checked, 2305 foreign proofs refused, 148 commits with a use by row, 2357 scrubs, 254 blob files they removed
+store pilot: objective 52: 8061 calls of move_large, 64 moves whole, 43 cut at a stop (new pairs/all by step 1:0/5 2:0/11 3:0/4 4:0/7 5:0/5 6:3/3 7:7/8; 0 alike), 21381 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2462, "store.blob_missing": 4306, "store.blob_not_in_use": 9349, "store.blob_row_missing": 2705, "store.cursor_ahead": 1088, "store.cursor_back": 641, "store.feed_gap": 2450, "store.marker_not_yours": 8310, "store.no_cursor": 4312, "store.stale": 7792}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1268.18s
+-- shard 7, seed 53008:
+store pilot: seed 53008
+store pilot (Journal): 5000 cases, 151634 calls, 32249 commits, 43063 refusals, 1261.4 s
+store pilot: 25641 crash points armed: 8233 cut a commit (landed/all by step 1:0/1224 2:0/1246 3:0/1265 4:1256/1256 5:1250/1250 6:1261/1261 7:731/731; 0 alike), 5014 cut a compaction (new image/all by step 1:0/640 2:0/584 3:0/615 4:0/611 5:0/637 6:632/632 7:613/613; 682 alike), 51 cut a move, 12343 went with a call that did not reach them
+store pilot: 19064 opens again, 2334 second opens, 1844 gaps told, 7640 resyncs, 2990 proofs checked, 1517 cut changes gave no proof, 4260 compactions, 2313 not needed, 5726 bounded scans, 10219 puts that changed a kind, 10202 tables that changed what is shown
+store pilot: fourth pass: 2990 witnessed proofs checked, 2300 foreign proofs refused, 151 commits with a use by row, 2324 scrubs, 242 blob files they removed
+store pilot: objective 52: 7845 calls of move_large, 46 moves whole, 51 cut at a stop (new pairs/all by step 1:0/5 2:0/7 3:0/4 4:0/2 5:0/15 6:8/8 7:7/9; 1 alike), 21388 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2513, "store.blob_missing": 4248, "store.blob_not_in_use": 9134, "store.blob_row_missing": 2669, "store.cursor_ahead": 1047, "store.cursor_back": 664, "store.feed_gap": 2323, "store.marker_not_yours": 8283, "store.no_cursor": 4452, "store.stale": 7730}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1261.43s
+-- shard 8, seed 53009:
+store pilot: seed 53009
+store pilot (Journal): 5000 cases, 151931 calls, 32504 commits, 42939 refusals, 1258.1 s
+store pilot: 25713 crash points armed: 8059 cut a commit (landed/all by step 1:0/1215 2:0/1231 3:0/1222 4:1221/1221 5:1172/1172 6:1248/1248 7:750/750; 0 alike), 5145 cut a compaction (new image/all by step 1:0/638 2:0/673 3:0/618 4:0/634 5:0/609 6:603/603 7:628/628; 742 alike), 36 cut a move, 12473 went with a call that did not reach them
+store pilot: 18967 opens again, 2341 second opens, 1794 gaps told, 7671 resyncs, 3063 proofs checked, 1519 cut changes gave no proof, 4055 compactions, 2349 not needed, 5787 bounded scans, 10265 puts that changed a kind, 10222 tables that changed what is shown
+store pilot: fourth pass: 3063 witnessed proofs checked, 2334 foreign proofs refused, 135 commits with a use by row, 2343 scrubs, 272 blob files they removed
+store pilot: objective 52: 8032 calls of move_large, 57 moves whole, 36 cut at a stop (new pairs/all by step 1:0/8 2:0/5 3:0/4 4:0/5 5:0/4 6:5/6 7:3/4; 0 alike), 21310 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2420, "store.blob_missing": 4342, "store.blob_not_in_use": 9290, "store.blob_row_missing": 2692, "store.cursor_ahead": 1027, "store.cursor_back": 681, "store.feed_gap": 2313, "store.marker_not_yours": 8195, "store.no_cursor": 4373, "store.stale": 7606}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1258.12s
+-- shard 9, seed 53010:
+store pilot: seed 53010
+store pilot (Journal): 5000 cases, 152200 calls, 32452 commits, 43213 refusals, 1187.8 s
+store pilot: 25737 crash points armed: 8011 cut a commit (landed/all by step 1:0/1255 2:0/1200 3:0/1251 4:1226/1226 5:1187/1187 6:1225/1225 7:667/667; 0 alike), 5140 cut a compaction (new image/all by step 1:0/628 2:0/619 3:0/625 4:0/656 5:0/626 6:632/632 7:651/651; 703 alike), 49 cut a move, 12537 went with a call that did not reach them
+store pilot: 19026 opens again, 2308 second opens, 1801 gaps told, 7740 resyncs, 2971 proofs checked, 1509 cut changes gave no proof, 4155 compactions, 2298 not needed, 5739 bounded scans, 10054 puts that changed a kind, 10190 tables that changed what is shown
+store pilot: fourth pass: 2971 witnessed proofs checked, 2268 foreign proofs refused, 181 commits with a use by row, 2317 scrubs, 221 blob files they removed
+store pilot: objective 52: 8155 calls of move_large, 54 moves whole, 49 cut at a stop (new pairs/all by step 1:0/4 2:0/3 3:0/10 4:0/9 5:0/4 6:10/13 7:5/5; 1 alike), 21343 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2494, "store.blob_missing": 4328, "store.blob_not_in_use": 9409, "store.blob_row_missing": 2691, "store.cursor_ahead": 1017, "store.cursor_back": 694, "store.feed_gap": 2410, "store.marker_not_yours": 8164, "store.no_cursor": 4374, "store.stale": 7632}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1187.84s
+-- shard 10, seed 53011:
+store pilot: seed 53011
+store pilot (Journal): 5000 cases, 151609 calls, 32161 commits, 43505 refusals, 1249.4 s
+store pilot: 25612 crash points armed: 8000 cut a commit (landed/all by step 1:0/1135 2:0/1262 3:0/1272 4:1198/1198 5:1252/1252 6:1153/1153 7:728/728; 0 alike), 4980 cut a compaction (new image/all by step 1:0/606 2:0/607 3:0/602 4:0/645 5:0/630 6:581/581 7:622/622; 687 alike), 35 cut a move, 12597 went with a call that did not reach them
+store pilot: 18717 opens again, 2177 second opens, 1809 gaps told, 7718 resyncs, 3001 proofs checked, 1511 cut changes gave no proof, 4143 compactions, 2228 not needed, 5833 bounded scans, 10062 puts that changed a kind, 10107 tables that changed what is shown
+store pilot: fourth pass: 3001 witnessed proofs checked, 2279 foreign proofs refused, 140 commits with a use by row, 2258 scrubs, 258 blob files they removed
+store pilot: objective 52: 8094 calls of move_large, 61 moves whole, 35 cut at a stop (new pairs/all by step 1:0/6 2:0/6 3:0/3 4:0/5 5:0/2 6:4/5 7:6/8; 0 alike), 20975 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2435, "store.blob_missing": 4376, "store.blob_not_in_use": 9506, "store.blob_row_missing": 2758, "store.cursor_ahead": 1020, "store.cursor_back": 663, "store.feed_gap": 2435, "store.marker_not_yours": 8371, "store.no_cursor": 4342, "store.stale": 7599}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1249.36s
+-- shard 11, seed 53012:
+store pilot: seed 53012
+store pilot (Journal): 5000 cases, 154431 calls, 32332 commits, 44338 refusals, 1266.0 s
+store pilot: 25885 crash points armed: 8060 cut a commit (landed/all by step 1:0/1249 2:0/1166 3:0/1259 4:1215/1215 5:1262/1262 6:1217/1217 7:692/692; 0 alike), 5181 cut a compaction (new image/all by step 1:0/594 2:0/650 3:0/648 4:0/639 5:0/613 6:622/622 7:693/693; 722 alike), 43 cut a move, 12601 went with a call that did not reach them
+store pilot: 19236 opens again, 2414 second opens, 1898 gaps told, 7733 resyncs, 3021 proofs checked, 1505 cut changes gave no proof, 4261 compactions, 2321 not needed, 5811 bounded scans, 10095 puts that changed a kind, 10243 tables that changed what is shown
+store pilot: fourth pass: 3021 witnessed proofs checked, 2292 foreign proofs refused, 140 commits with a use by row, 2377 scrubs, 261 blob files they removed
+store pilot: objective 52: 8384 calls of move_large, 62 moves whole, 43 cut at a stop (new pairs/all by step 1:0/3 2:0/9 3:0/7 4:0/4 5:0/7 6:6/7 7:6/6; 0 alike), 21613 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2595, "store.blob_missing": 4325, "store.blob_not_in_use": 9733, "store.blob_row_missing": 2779, "store.cursor_ahead": 1071, "store.cursor_back": 672, "store.feed_gap": 2592, "store.marker_not_yours": 8401, "store.no_cursor": 4358, "store.stale": 7812}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1266.01s
+-- shard 12, seed 53013:
+store pilot: seed 53013
+store pilot (Journal): 5000 cases, 150351 calls, 32053 commits, 42746 refusals, 1250.6 s
+store pilot: 25133 crash points armed: 7804 cut a commit (landed/all by step 1:0/1201 2:0/1153 3:0/1147 4:1177/1177 5:1192/1192 6:1219/1219 7:715/715; 0 alike), 5070 cut a compaction (new image/all by step 1:0/641 2:0/608 3:0/580 4:0/629 5:0/672 6:617/617 7:641/641; 682 alike), 52 cut a move, 12207 went with a call that did not reach them
+store pilot: 18716 opens again, 2291 second opens, 1733 gaps told, 7621 resyncs, 2904 proofs checked, 1459 cut changes gave no proof, 4088 compactions, 2252 not needed, 5782 bounded scans, 10166 puts that changed a kind, 10097 tables that changed what is shown
+store pilot: fourth pass: 2904 witnessed proofs checked, 2243 foreign proofs refused, 159 commits with a use by row, 2274 scrubs, 250 blob files they removed
+store pilot: objective 52: 8030 calls of move_large, 61 moves whole, 52 cut at a stop (new pairs/all by step 1:0/5 2:0/8 3:0/8 4:0/5 5:0/7 6:11/11 7:5/6; 2 alike), 20990 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2412, "store.blob_missing": 4220, "store.blob_not_in_use": 9490, "store.blob_row_missing": 2728, "store.cursor_ahead": 1035, "store.cursor_back": 667, "store.feed_gap": 2240, "store.marker_not_yours": 8140, "store.no_cursor": 4352, "store.stale": 7462}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1250.64s
+-- shard 13, seed 53014:
+store pilot: seed 53014
+store pilot (Journal): 5000 cases, 151606 calls, 32628 commits, 43125 refusals, 1168.2 s
+store pilot: 25542 crash points armed: 7857 cut a commit (landed/all by step 1:0/1227 2:0/1166 3:0/1235 4:1152/1152 5:1195/1195 6:1213/1213 7:669/669; 0 alike), 5189 cut a compaction (new image/all by step 1:0/623 2:0/651 3:0/599 4:0/628 5:0/646 6:646/646 7:656/656; 740 alike), 39 cut a move, 12457 went with a call that did not reach them
+store pilot: 18744 opens again, 2399 second opens, 1792 gaps told, 7763 resyncs, 3020 proofs checked, 1479 cut changes gave no proof, 4053 compactions, 2346 not needed, 5600 bounded scans, 10111 puts that changed a kind, 10083 tables that changed what is shown
+store pilot: fourth pass: 3020 witnessed proofs checked, 2322 foreign proofs refused, 128 commits with a use by row, 2358 scrubs, 241 blob files they removed
+store pilot: objective 52: 8046 calls of move_large, 42 moves whole, 39 cut at a stop (new pairs/all by step 1:0/7 2:0/3 3:0/7 4:0/5 5:0/1 6:5/7 7:8/8; 1 alike), 21102 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2473, "store.blob_missing": 4358, "store.blob_not_in_use": 9359, "store.blob_row_missing": 2772, "store.cursor_ahead": 1031, "store.cursor_back": 692, "store.feed_gap": 2395, "store.marker_not_yours": 8205, "store.no_cursor": 4274, "store.stale": 7566}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1168.21s
+-- shard 14, seed 53015:
+store pilot: seed 53015
+store pilot (Journal): 5000 cases, 153900 calls, 32670 commits, 43854 refusals, 1267.8 s
+store pilot: 25966 crash points armed: 8160 cut a commit (landed/all by step 1:0/1227 2:0/1216 3:0/1257 4:1249/1249 5:1202/1202 6:1242/1242 7:767/767; 0 alike), 5262 cut a compaction (new image/all by step 1:0/665 2:0/627 3:0/652 4:0/659 5:0/645 6:658/658 7:661/661; 695 alike), 48 cut a move, 12496 went with a call that did not reach them
+store pilot: 19328 opens again, 2386 second opens, 1845 gaps told, 7739 resyncs, 3042 proofs checked, 1549 cut changes gave no proof, 4221 compactions, 2364 not needed, 5930 bounded scans, 10073 puts that changed a kind, 10211 tables that changed what is shown
+store pilot: fourth pass: 3042 witnessed proofs checked, 2254 foreign proofs refused, 158 commits with a use by row, 2362 scrubs, 285 blob files they removed
+store pilot: objective 52: 8246 calls of move_large, 70 moves whole, 48 cut at a stop (new pairs/all by step 1:0/5 2:0/2 3:0/7 4:0/5 5:0/10 6:12/12 7:2/4; 3 alike), 21690 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2512, "store.blob_missing": 4444, "store.blob_not_in_use": 9488, "store.blob_row_missing": 2714, "store.cursor_ahead": 1150, "store.cursor_back": 632, "store.feed_gap": 2479, "store.marker_not_yours": 8381, "store.no_cursor": 4432, "store.stale": 7622}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1267.78s
+-- shard 15, seed 53016:
+store pilot: seed 53016
+store pilot (Journal): 5000 cases, 153536 calls, 32663 commits, 43708 refusals, 1266.5 s
+store pilot: 25659 crash points armed: 7961 cut a commit (landed/all by step 1:0/1212 2:0/1210 3:0/1187 4:1201/1201 5:1177/1177 6:1221/1221 7:753/753; 0 alike), 5064 cut a compaction (new image/all by step 1:0/617 2:0/615 3:0/651 4:0/632 5:0/582 6:629/629 7:672/672; 666 alike), 47 cut a move, 12587 went with a call that did not reach them
+store pilot: 18982 opens again, 2323 second opens, 1846 gaps told, 7772 resyncs, 2985 proofs checked, 1515 cut changes gave no proof, 4276 compactions, 2282 not needed, 5809 bounded scans, 10126 puts that changed a kind, 10173 tables that changed what is shown
+store pilot: fourth pass: 2985 witnessed proofs checked, 2292 foreign proofs refused, 146 commits with a use by row, 2270 scrubs, 261 blob files they removed
+store pilot: objective 52: 8062 calls of move_large, 64 moves whole, 47 cut at a stop (new pairs/all by step 1:0/7 2:0/4 3:0/7 4:0/6 5:0/11 6:2/3 7:7/7; 2 alike), 21252 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2567, "store.blob_missing": 4368, "store.blob_not_in_use": 9423, "store.blob_row_missing": 2675, "store.cursor_ahead": 1088, "store.cursor_back": 675, "store.feed_gap": 2407, "store.marker_not_yours": 8149, "store.no_cursor": 4460, "store.stale": 7896}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1266.51s
+-- shard 16, seed 53017:
+store pilot: seed 53017
+store pilot (Journal): 5000 cases, 151846 calls, 32137 commits, 43339 refusals, 1217.8 s
+store pilot: 25663 crash points armed: 7916 cut a commit (landed/all by step 1:0/1185 2:0/1225 3:0/1158 4:1249/1249 5:1234/1234 6:1160/1160 7:705/705; 0 alike), 5084 cut a compaction (new image/all by step 1:0/590 2:0/666 3:0/607 4:0/621 5:0/618 6:633/633 7:642/642; 707 alike), 39 cut a move, 12624 went with a call that did not reach them
+store pilot: 18716 opens again, 2333 second opens, 1731 gaps told, 7733 resyncs, 2988 proofs checked, 1532 cut changes gave no proof, 4180 compactions, 2239 not needed, 5773 bounded scans, 9922 puts that changed a kind, 10189 tables that changed what is shown
+store pilot: fourth pass: 2988 witnessed proofs checked, 2278 foreign proofs refused, 141 commits with a use by row, 2369 scrubs, 250 blob files they removed
+store pilot: objective 52: 8051 calls of move_large, 65 moves whole, 39 cut at a stop (new pairs/all by step 1:0/10 2:0/1 3:0/4 4:0/7 5:0/7 6:6/7 7:3/3; 0 alike), 21085 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2401, "store.blob_missing": 4403, "store.blob_not_in_use": 9335, "store.blob_row_missing": 2790, "store.cursor_ahead": 1004, "store.cursor_back": 637, "store.feed_gap": 2289, "store.marker_not_yours": 8321, "store.no_cursor": 4474, "store.stale": 7685}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1217.80s
+-- shard 17, seed 53018:
+store pilot: seed 53018
+store pilot (Journal): 5000 cases, 152245 calls, 32084 commits, 43645 refusals, 1233.4 s
+store pilot: 25731 crash points armed: 8002 cut a commit (landed/all by step 1:0/1200 2:0/1241 3:0/1196 4:1209/1209 5:1230/1230 6:1202/1202 7:724/724; 0 alike), 5191 cut a compaction (new image/all by step 1:0/658 2:0/589 3:0/673 4:0/609 5:0/670 6:664/664 7:604/604; 724 alike), 40 cut a move, 12498 went with a call that did not reach them
+store pilot: 18991 opens again, 2231 second opens, 1819 gaps told, 7753 resyncs, 2932 proofs checked, 1514 cut changes gave no proof, 4229 compactions, 2315 not needed, 5733 bounded scans, 10085 puts that changed a kind, 10118 tables that changed what is shown
+store pilot: fourth pass: 2932 witnessed proofs checked, 2195 foreign proofs refused, 140 commits with a use by row, 2270 scrubs, 250 blob files they removed
+store pilot: objective 52: 8172 calls of move_large, 55 moves whole, 40 cut at a stop (new pairs/all by step 1:0/6 2:0/2 3:0/7 4:0/4 5:0/6 6:5/8 7:4/7; 0 alike), 21261 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2465, "store.blob_missing": 4421, "store.blob_not_in_use": 9507, "store.blob_row_missing": 2781, "store.cursor_ahead": 1031, "store.cursor_back": 661, "store.feed_gap": 2393, "store.marker_not_yours": 8428, "store.no_cursor": 4308, "store.stale": 7650}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1233.42s
+-- shard 18, seed 53019:
+store pilot: seed 53019
+store pilot (Journal): 5000 cases, 152495 calls, 32523 commits, 43521 refusals, 1228.7 s
+store pilot: 25619 crash points armed: 8026 cut a commit (landed/all by step 1:0/1196 2:0/1231 3:0/1230 4:1227/1227 5:1232/1232 6:1211/1211 7:699/699; 0 alike), 5120 cut a compaction (new image/all by step 1:0/585 2:0/636 3:0/624 4:0/639 5:0/649 6:640/640 7:665/665; 682 alike), 47 cut a move, 12426 went with a call that did not reach them
+store pilot: 19005 opens again, 2286 second opens, 1819 gaps told, 7678 resyncs, 3032 proofs checked, 1414 cut changes gave no proof, 4200 compactions, 2327 not needed, 5799 bounded scans, 10078 puts that changed a kind, 10227 tables that changed what is shown
+store pilot: fourth pass: 3032 witnessed proofs checked, 2308 foreign proofs refused, 128 commits with a use by row, 2259 scrubs, 238 blob files they removed
+store pilot: objective 52: 8075 calls of move_large, 49 moves whole, 47 cut at a stop (new pairs/all by step 1:0/1 2:0/11 3:0/7 4:0/8 5:0/9 6:5/6 7:3/3; 2 alike), 21264 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2548, "store.blob_missing": 4313, "store.blob_not_in_use": 9414, "store.blob_row_missing": 2735, "store.cursor_ahead": 1086, "store.cursor_back": 678, "store.feed_gap": 2453, "store.marker_not_yours": 8337, "store.no_cursor": 4292, "store.stale": 7665}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1228.73s
+-- shard 19, seed 53020:
+store pilot: seed 53020
+store pilot (Journal): 5000 cases, 152364 calls, 32478 commits, 43600 refusals, 1259.1 s
+store pilot: 25216 crash points armed: 7961 cut a commit (landed/all by step 1:0/1222 2:0/1175 3:0/1191 4:1206/1206 5:1278/1278 6:1159/1159 7:730/730; 0 alike), 4963 cut a compaction (new image/all by step 1:0/633 2:0/599 3:0/597 4:0/578 5:0/606 6:634/634 7:609/609; 707 alike), 45 cut a move, 12247 went with a call that did not reach them
+store pilot: 18781 opens again, 2331 second opens, 1777 gaps told, 7662 resyncs, 2972 proofs checked, 1440 cut changes gave no proof, 4175 compactions, 2307 not needed, 5794 bounded scans, 10176 puts that changed a kind, 10326 tables that changed what is shown
+store pilot: fourth pass: 2972 witnessed proofs checked, 2283 foreign proofs refused, 157 commits with a use by row, 2290 scrubs, 247 blob files they removed
+store pilot: objective 52: 7988 calls of move_large, 75 moves whole, 45 cut at a stop (new pairs/all by step 1:0/3 2:0/4 3:0/8 4:0/6 5:0/7 6:6/8 7:7/8; 1 alike), 21071 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2550, "store.blob_missing": 4355, "store.blob_not_in_use": 9502, "store.blob_row_missing": 2692, "store.cursor_ahead": 1111, "store.cursor_back": 634, "store.feed_gap": 2393, "store.marker_not_yours": 8345, "store.no_cursor": 4330, "store.stale": 7688}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1259.12s
+-- shard 20, seed 53021:
+store pilot: seed 53021
+store pilot (Journal): 5000 cases, 152081 calls, 32281 commits, 43483 refusals, 1162.1 s
+store pilot: 25486 crash points armed: 8113 cut a commit (landed/all by step 1:0/1217 2:0/1204 3:0/1221 4:1287/1287 5:1235/1235 6:1191/1191 7:758/758; 0 alike), 4998 cut a compaction (new image/all by step 1:0/636 2:0/629 3:0/644 4:0/652 5:0/579 6:556/556 7:617/617; 685 alike), 37 cut a move, 12338 went with a call that did not reach them
+store pilot: 18953 opens again, 2299 second opens, 1844 gaps told, 7647 resyncs, 2943 proofs checked, 1505 cut changes gave no proof, 4191 compactions, 2361 not needed, 5709 bounded scans, 10184 puts that changed a kind, 10178 tables that changed what is shown
+store pilot: fourth pass: 2943 witnessed proofs checked, 2259 foreign proofs refused, 153 commits with a use by row, 2337 scrubs, 263 blob files they removed
+store pilot: objective 52: 7914 calls of move_large, 60 moves whole, 37 cut at a stop (new pairs/all by step 1:0/5 2:0/6 3:0/4 4:0/4 5:0/4 6:4/11 7:3/3; 0 alike), 21290 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2355, "store.blob_missing": 4400, "store.blob_not_in_use": 9358, "store.blob_row_missing": 2684, "store.cursor_ahead": 997, "store.cursor_back": 657, "store.feed_gap": 2473, "store.marker_not_yours": 8193, "store.no_cursor": 4573, "store.stale": 7793}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1162.11s
+-- shard 21, seed 53022:
+store pilot: seed 53022
+store pilot (Journal): 5000 cases, 154200 calls, 32782 commits, 43899 refusals, 1270.5 s
+store pilot: 25991 crash points armed: 8260 cut a commit (landed/all by step 1:0/1208 2:0/1251 3:0/1237 4:1310/1310 5:1259/1259 6:1213/1213 7:782/782; 0 alike), 5069 cut a compaction (new image/all by step 1:0/602 2:0/573 3:0/605 4:0/633 5:0/645 6:655/655 7:641/641; 715 alike), 45 cut a move, 12617 went with a call that did not reach them
+store pilot: 19194 opens again, 2348 second opens, 1835 gaps told, 7658 resyncs, 3014 proofs checked, 1591 cut changes gave no proof, 4252 compactions, 2334 not needed, 5849 bounded scans, 10297 puts that changed a kind, 10318 tables that changed what is shown
+store pilot: fourth pass: 3014 witnessed proofs checked, 2238 foreign proofs refused, 140 commits with a use by row, 2372 scrubs, 264 blob files they removed
+store pilot: objective 52: 8146 calls of move_large, 73 moves whole, 45 cut at a stop (new pairs/all by step 1:0/8 2:0/8 3:0/11 4:0/3 5:0/2 6:4/5 7:4/6; 2 alike), 21566 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2475, "store.blob_missing": 4400, "store.blob_not_in_use": 9560, "store.blob_row_missing": 2682, "store.cursor_ahead": 961, "store.cursor_back": 696, "store.feed_gap": 2517, "store.marker_not_yours": 8352, "store.no_cursor": 4304, "store.stale": 7952}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1270.53s
+-- shard 22, seed 53023:
+store pilot: seed 53023
+store pilot (Journal): 5000 cases, 152939 calls, 32552 commits, 43561 refusals, 1202.7 s
+store pilot: 25646 crash points armed: 8062 cut a commit (landed/all by step 1:0/1256 2:0/1266 3:0/1242 4:1164/1164 5:1227/1227 6:1169/1169 7:738/738; 0 alike), 5071 cut a compaction (new image/all by step 1:0/625 2:0/633 3:0/590 4:0/658 5:0/602 6:629/629 7:669/669; 665 alike), 46 cut a move, 12467 went with a call that did not reach them
+store pilot: 19007 opens again, 2298 second opens, 1824 gaps told, 7753 resyncs, 3011 proofs checked, 1509 cut changes gave no proof, 4220 compactions, 2278 not needed, 5744 bounded scans, 10161 puts that changed a kind, 10150 tables that changed what is shown
+store pilot: fourth pass: 3011 witnessed proofs checked, 2329 foreign proofs refused, 129 commits with a use by row, 2282 scrubs, 266 blob files they removed
+store pilot: objective 52: 7943 calls of move_large, 67 moves whole, 46 cut at a stop (new pairs/all by step 1:0/6 2:0/7 3:0/8 4:0/2 5:0/8 6:7/9 7:2/3; 3 alike), 21289 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2515, "store.blob_missing": 4418, "store.blob_not_in_use": 9499, "store.blob_row_missing": 2695, "store.cursor_ahead": 950, "store.cursor_back": 649, "store.feed_gap": 2426, "store.marker_not_yours": 8347, "store.no_cursor": 4306, "store.stale": 7756}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1202.76s
+-- shard 23, seed 53024:
+store pilot: seed 53024
+store pilot (Journal): 5000 cases, 151063 calls, 32398 commits, 43087 refusals, 1213.5 s
+store pilot: 25338 crash points armed: 7996 cut a commit (landed/all by step 1:0/1156 2:0/1231 3:0/1138 4:1266/1266 5:1202/1202 6:1281/1281 7:722/722; 0 alike), 5021 cut a compaction (new image/all by step 1:0/603 2:0/634 3:0/637 4:0/618 5:0/585 6:660/660 7:629/629; 655 alike), 41 cut a move, 12280 went with a call that did not reach them
+store pilot: 18765 opens again, 2205 second opens, 1767 gaps told, 7674 resyncs, 3087 proofs checked, 1492 cut changes gave no proof, 4206 compactions, 2264 not needed, 5695 bounded scans, 10143 puts that changed a kind, 10040 tables that changed what is shown
+store pilot: fourth pass: 3087 witnessed proofs checked, 2330 foreign proofs refused, 140 commits with a use by row, 2364 scrubs, 257 blob files they removed
+store pilot: objective 52: 8016 calls of move_large, 54 moves whole, 41 cut at a stop (new pairs/all by step 1:0/6 2:0/10 3:0/7 4:0/2 5:0/2 6:7/7 7:7/7; 0 alike), 21129 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2503, "store.blob_missing": 4314, "store.blob_not_in_use": 9407, "store.blob_row_missing": 2772, "store.cursor_ahead": 982, "store.cursor_back": 649, "store.feed_gap": 2387, "store.marker_not_yours": 8086, "store.no_cursor": 4360, "store.stale": 7627}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1213.54s
+-- shard 24, seed 53025:
+store pilot: seed 53025
+store pilot (Journal): 5000 cases, 151232 calls, 32174 commits, 43015 refusals, 1245.8 s
+store pilot: 25499 crash points armed: 8113 cut a commit (landed/all by step 1:0/1195 2:0/1320 3:0/1210 4:1228/1228 5:1255/1255 6:1231/1231 7:674/674; 0 alike), 4970 cut a compaction (new image/all by step 1:0/624 2:0/623 3:0/601 4:0/626 5:0/606 6:618/618 7:609/609; 663 alike), 36 cut a move, 12380 went with a call that did not reach them
+store pilot: 18795 opens again, 2325 second opens, 1882 gaps told, 7676 resyncs, 2929 proofs checked, 1574 cut changes gave no proof, 4084 compactions, 2288 not needed, 5629 bounded scans, 9933 puts that changed a kind, 10118 tables that changed what is shown
+store pilot: fourth pass: 2929 witnessed proofs checked, 2229 foreign proofs refused, 129 commits with a use by row, 2360 scrubs, 273 blob files they removed
+store pilot: objective 52: 8087 calls of move_large, 43 moves whole, 36 cut at a stop (new pairs/all by step 1:0/8 2:0/3 3:0/6 4:0/2 5:0/4 6:4/6 7:4/7; 0 alike), 21155 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2406, "store.blob_missing": 4300, "store.blob_not_in_use": 9618, "store.blob_row_missing": 2754, "store.cursor_ahead": 1022, "store.cursor_back": 655, "store.feed_gap": 2306, "store.marker_not_yours": 8062, "store.no_cursor": 4271, "store.stale": 7621}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1245.85s
+-- shard 25, seed 53026:
+store pilot: seed 53026
+store pilot (Journal): 5000 cases, 151990 calls, 32235 commits, 43469 refusals, 1184.3 s
+store pilot: 25727 crash points armed: 8174 cut a commit (landed/all by step 1:0/1236 2:0/1246 3:0/1259 4:1274/1274 5:1285/1285 6:1226/1226 7:648/648; 0 alike), 5049 cut a compaction (new image/all by step 1:0/572 2:0/638 3:0/632 4:0/637 5:0/664 6:581/581 7:648/648; 677 alike), 55 cut a move, 12449 went with a call that did not reach them
+store pilot: 19037 opens again, 2408 second opens, 1881 gaps told, 7770 resyncs, 2943 proofs checked, 1597 cut changes gave no proof, 4157 compactions, 2235 not needed, 5651 bounded scans, 10048 puts that changed a kind, 10148 tables that changed what is shown
+store pilot: fourth pass: 2943 witnessed proofs checked, 2218 foreign proofs refused, 134 commits with a use by row, 2286 scrubs, 256 blob files they removed
+store pilot: objective 52: 8093 calls of move_large, 51 moves whole, 55 cut at a stop (new pairs/all by step 1:0/7 2:0/9 3:0/4 4:0/9 5:0/9 6:6/7 7:7/7; 3 alike), 21323 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2436, "store.blob_missing": 4310, "store.blob_not_in_use": 9540, "store.blob_row_missing": 2756, "store.cursor_ahead": 1062, "store.cursor_back": 637, "store.feed_gap": 2376, "store.marker_not_yours": 8286, "store.no_cursor": 4304, "store.stale": 7762}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1184.29s
+-- shard 26, seed 53027:
+store pilot: seed 53027
+store pilot (Journal): 5000 cases, 152442 calls, 32110 commits, 43514 refusals, 1265.3 s
+store pilot: 25784 crash points armed: 8027 cut a commit (landed/all by step 1:0/1263 2:0/1231 3:0/1189 4:1211/1211 5:1196/1196 6:1239/1239 7:698/698; 0 alike), 5160 cut a compaction (new image/all by step 1:0/612 2:0/674 3:0/660 4:0/625 5:0/595 6:623/623 7:632/632; 739 alike), 33 cut a move, 12564 went with a call that did not reach them
+store pilot: 19039 opens again, 2339 second opens, 1812 gaps told, 7642 resyncs, 2973 proofs checked, 1508 cut changes gave no proof, 4161 compactions, 2251 not needed, 5801 bounded scans, 10030 puts that changed a kind, 10132 tables that changed what is shown
+store pilot: fourth pass: 2973 witnessed proofs checked, 2259 foreign proofs refused, 133 commits with a use by row, 2351 scrubs, 235 blob files they removed
+store pilot: objective 52: 8056 calls of move_large, 61 moves whole, 33 cut at a stop (new pairs/all by step 1:0/3 2:0/5 3:0/7 4:0/4 5:0/5 6:4/4 7:4/4; 1 alike), 21390 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2498, "store.blob_missing": 4288, "store.blob_not_in_use": 9516, "store.blob_row_missing": 2677, "store.cursor_ahead": 1021, "store.cursor_back": 647, "store.feed_gap": 2416, "store.marker_not_yours": 8308, "store.no_cursor": 4397, "store.stale": 7746}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1265.33s
+-- shard 27, seed 53028:
+store pilot: seed 53028
+store pilot (Journal): 5000 cases, 151130 calls, 32202 commits, 43201 refusals, 1225.9 s
+store pilot: 25166 crash points armed: 7833 cut a commit (landed/all by step 1:0/1217 2:0/1185 3:0/1200 4:1178/1178 5:1189/1189 6:1164/1164 7:700/700; 0 alike), 5034 cut a compaction (new image/all by step 1:0/605 2:0/635 3:0/608 4:0/616 5:0/669 6:626/626 7:633/633; 642 alike), 54 cut a move, 12245 went with a call that did not reach them
+store pilot: 18552 opens again, 2302 second opens, 1788 gaps told, 7610 resyncs, 3100 proofs checked, 1442 cut changes gave no proof, 3961 compactions, 2335 not needed, 5803 bounded scans, 10024 puts that changed a kind, 10199 tables that changed what is shown
+store pilot: fourth pass: 3100 witnessed proofs checked, 2368 foreign proofs refused, 165 commits with a use by row, 2285 scrubs, 269 blob files they removed
+store pilot: objective 52: 8003 calls of move_large, 63 moves whole, 54 cut at a stop (new pairs/all by step 1:0/12 2:0/8 3:0/8 4:0/5 5:0/5 6:5/6 7:9/9; 1 alike), 20837 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2498, "store.blob_missing": 4352, "store.blob_not_in_use": 9482, "store.blob_row_missing": 2658, "store.cursor_ahead": 960, "store.cursor_back": 615, "store.feed_gap": 2331, "store.marker_not_yours": 8243, "store.no_cursor": 4340, "store.stale": 7722}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1225.94s
+-- shard 28, seed 53029:
+store pilot: seed 53029
+store pilot (Journal): 5000 cases, 151985 calls, 31967 commits, 43417 refusals, 1163.3 s
+store pilot: 25573 crash points armed: 7840 cut a commit (landed/all by step 1:0/1191 2:0/1166 3:0/1178 4:1229/1229 5:1158/1158 6:1242/1242 7:676/676; 0 alike), 5127 cut a compaction (new image/all by step 1:0/622 2:0/624 3:0/593 4:0/661 5:0/625 6:654/654 7:635/635; 713 alike), 41 cut a move, 12565 went with a call that did not reach them
+store pilot: 18760 opens again, 2339 second opens, 1783 gaps told, 7689 resyncs, 2960 proofs checked, 1547 cut changes gave no proof, 4143 compactions, 2361 not needed, 5711 bounded scans, 9997 puts that changed a kind, 10049 tables that changed what is shown
+store pilot: fourth pass: 2960 witnessed proofs checked, 2231 foreign proofs refused, 127 commits with a use by row, 2300 scrubs, 265 blob files they removed
+store pilot: objective 52: 8071 calls of move_large, 61 moves whole, 41 cut at a stop (new pairs/all by step 1:0/3 2:0/4 3:0/16 4:0/2 5:0/4 6:5/5 7:5/7; 0 alike), 21060 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2477, "store.blob_missing": 4351, "store.blob_not_in_use": 9549, "store.blob_row_missing": 2747, "store.cursor_ahead": 1021, "store.cursor_back": 619, "store.feed_gap": 2364, "store.marker_not_yours": 8141, "store.no_cursor": 4422, "store.stale": 7726}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1163.34s
+-- shard 29, seed 53030:
+store pilot: seed 53030
+store pilot (Journal): 5000 cases, 151779 calls, 32509 commits, 43175 refusals, 1265.0 s
+store pilot: 25743 crash points armed: 8023 cut a commit (landed/all by step 1:0/1225 2:0/1218 3:0/1236 4:1181/1181 5:1243/1243 6:1212/1212 7:708/708; 0 alike), 5160 cut a compaction (new image/all by step 1:0/625 2:0/643 3:0/605 4:0/645 5:0/676 6:641/641 7:628/628; 697 alike), 36 cut a move, 12524 went with a call that did not reach them
+store pilot: 18966 opens again, 2299 second opens, 1770 gaps told, 7679 resyncs, 2975 proofs checked, 1534 cut changes gave no proof, 4075 compactions, 2241 not needed, 5671 bounded scans, 10107 puts that changed a kind, 10153 tables that changed what is shown
+store pilot: fourth pass: 2975 witnessed proofs checked, 2263 foreign proofs refused, 130 commits with a use by row, 2260 scrubs, 267 blob files they removed
+store pilot: objective 52: 7984 calls of move_large, 51 moves whole, 36 cut at a stop (new pairs/all by step 1:0/8 2:0/6 3:0/4 4:0/5 5:0/7 6:5/5 7:1/1; 0 alike), 21226 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2469, "store.blob_missing": 4464, "store.blob_not_in_use": 9350, "store.blob_row_missing": 2709, "store.cursor_ahead": 1031, "store.cursor_back": 648, "store.feed_gap": 2287, "store.marker_not_yours": 8098, "store.no_cursor": 4354, "store.stale": 7765}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1265.02s
+-- shard 30, seed 53031:
+store pilot: seed 53031
+store pilot (Journal): 5000 cases, 152782 calls, 32411 commits, 43616 refusals, 1261.1 s
+store pilot: 25722 crash points armed: 8016 cut a commit (landed/all by step 1:0/1172 2:0/1268 3:0/1272 4:1199/1199 5:1236/1236 6:1187/1187 7:682/682; 0 alike), 5168 cut a compaction (new image/all by step 1:0/658 2:0/663 3:0/624 4:0/646 5:0/606 6:592/592 7:657/657; 722 alike), 48 cut a move, 12490 went with a call that did not reach them
+store pilot: 19151 opens again, 2308 second opens, 1830 gaps told, 7634 resyncs, 2976 proofs checked, 1467 cut changes gave no proof, 4082 compactions, 2322 not needed, 5715 bounded scans, 10158 puts that changed a kind, 10157 tables that changed what is shown
+store pilot: fourth pass: 2976 witnessed proofs checked, 2282 foreign proofs refused, 162 commits with a use by row, 2311 scrubs, 238 blob files they removed
+store pilot: objective 52: 7987 calls of move_large, 69 moves whole, 48 cut at a stop (new pairs/all by step 1:0/10 2:0/2 3:0/7 4:0/6 5:0/11 6:3/3 7:4/7; 2 alike), 21462 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2532, "store.blob_missing": 4525, "store.blob_not_in_use": 9362, "store.blob_row_missing": 2673, "store.cursor_ahead": 1012, "store.cursor_back": 604, "store.feed_gap": 2372, "store.marker_not_yours": 8310, "store.no_cursor": 4505, "store.stale": 7721}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1261.08s
+-- shard 31, seed 53032:
+store pilot: seed 53032
+store pilot (Journal): 5000 cases, 149624 calls, 31780 commits, 42514 refusals, 1254.7 s
+store pilot: 25326 crash points armed: 7867 cut a commit (landed/all by step 1:0/1270 2:0/1142 3:0/1213 4:1193/1193 5:1163/1163 6:1192/1192 7:694/694; 0 alike), 5131 cut a compaction (new image/all by step 1:0/645 2:0/642 3:0/607 4:0/637 5:0/629 6:612/612 7:646/646; 713 alike), 49 cut a move, 12279 went with a call that did not reach them
+store pilot: 18865 opens again, 2274 second opens, 1726 gaps told, 7715 resyncs, 3051 proofs checked, 1470 cut changes gave no proof, 4054 compactions, 2276 not needed, 5745 bounded scans, 9860 puts that changed a kind, 10068 tables that changed what is shown
+store pilot: fourth pass: 3051 witnessed proofs checked, 2301 foreign proofs refused, 135 commits with a use by row, 2317 scrubs, 252 blob files they removed
+store pilot: objective 52: 7909 calls of move_large, 59 moves whole, 49 cut at a stop (new pairs/all by step 1:0/4 2:0/8 3:0/9 4:0/7 5:0/9 6:4/5 7:4/6; 1 alike), 21182 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2348, "store.blob_missing": 4360, "store.blob_not_in_use": 9276, "store.blob_row_missing": 2718, "store.cursor_ahead": 1021, "store.cursor_back": 596, "store.feed_gap": 2294, "store.marker_not_yours": 8115, "store.no_cursor": 4377, "store.stale": 7409}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 1254.70s
+== p2: status 0 (0: no difference in any shard), the build 25.0 s, the runs 1270.5 s, ended 2026-12-25T05:43:23+09:00
+== p2-at-the-merged-head: tests::the_store_holds, the Store of d5837af235de, the pilot of d5837af235de, 5000 cases x 32 shards from seed 54001, stores in /tmp, started 2026-12-25T05:45:46+09:00
+-- shard 0, seed 54001:
+store pilot: seed 54001
+store pilot (Journal): 5000 cases, 153495 calls, 32367 commits, 43882 refusals, 858.2 s
+store pilot: 26020 crash points armed: 8147 cut a commit (landed/all by step 1:0/1220 2:0/1223 3:0/1262 4:1271/1271 5:1225/1225 6:1226/1226 7:720/720; 0 alike), 5032 cut a compaction (new image/all by step 1:0/559 2:0/611 3:0/611 4:0/637 5:0/616 6:631/631 7:644/644; 723 alike), 42 cut a move, 12799 went with a call that did not reach them
+store pilot: 19012 opens again, 2279 second opens, 1728 gaps told, 7721 resyncs, 2926 proofs checked, 1524 cut changes gave no proof, 4211 compactions, 2317 not needed, 5941 bounded scans, 10074 puts that changed a kind, 10186 tables that changed what is shown
+store pilot: fourth pass: 2926 witnessed proofs checked, 2256 foreign proofs refused, 148 commits with a use by row, 2336 scrubs, 244 blob files they removed
+store pilot: objective 52: 8222 calls of move_large, 62 moves whole, 42 cut at a stop (new pairs/all by step 1:0/6 2:0/8 3:0/7 4:0/3 5:0/6 6:3/4 7:5/5; 3 alike), 21348 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2504, "store.blob_missing": 4410, "store.blob_not_in_use": 9535, "store.blob_row_missing": 2773, "store.cursor_ahead": 1067, "store.cursor_back": 616, "store.feed_gap": 2466, "store.marker_not_yours": 8283, "store.no_cursor": 4347, "store.stale": 7881}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 858.19s
+-- shard 1, seed 54002:
+store pilot: seed 54002
+store pilot (Journal): 5000 cases, 150897 calls, 31861 commits, 43329 refusals, 847.4 s
+store pilot: 25456 crash points armed: 7908 cut a commit (landed/all by step 1:0/1210 2:0/1240 3:0/1170 4:1218/1218 5:1173/1173 6:1202/1202 7:695/695; 0 alike), 5021 cut a compaction (new image/all by step 1:0/596 2:0/611 3:0/597 4:0/671 5:0/662 6:622/622 7:577/577; 685 alike), 46 cut a move, 12481 went with a call that did not reach them
+store pilot: 18604 opens again, 2322 second opens, 1736 gaps told, 7618 resyncs, 2969 proofs checked, 1435 cut changes gave no proof, 4128 compactions, 2229 not needed, 5739 bounded scans, 10020 puts that changed a kind, 10058 tables that changed what is shown
+store pilot: fourth pass: 2969 witnessed proofs checked, 2266 foreign proofs refused, 143 commits with a use by row, 2290 scrubs, 239 blob files they removed
+store pilot: objective 52: 8171 calls of move_large, 62 moves whole, 46 cut at a stop (new pairs/all by step 1:0/5 2:0/6 3:0/6 4:0/11 5:0/3 6:10/10 7:4/4; 1 alike), 20894 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2486, "store.blob_missing": 4398, "store.blob_not_in_use": 9543, "store.blob_row_missing": 2642, "store.cursor_ahead": 1026, "store.cursor_back": 642, "store.feed_gap": 2379, "store.marker_not_yours": 8238, "store.no_cursor": 4451, "store.stale": 7524}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 847.39s
+-- shard 2, seed 54003:
+store pilot: seed 54003
+store pilot (Journal): 5000 cases, 153361 calls, 32471 commits, 43676 refusals, 860.9 s
+store pilot: 25889 crash points armed: 8135 cut a commit (landed/all by step 1:0/1214 2:0/1238 3:0/1266 4:1256/1256 5:1235/1235 6:1198/1198 7:728/728; 0 alike), 5192 cut a compaction (new image/all by step 1:0/668 2:0/637 3:0/652 4:0/604 5:0/634 6:636/636 7:643/643; 718 alike), 37 cut a move, 12525 went with a call that did not reach them
+store pilot: 19190 opens again, 2284 second opens, 1780 gaps told, 7667 resyncs, 2997 proofs checked, 1547 cut changes gave no proof, 4361 compactions, 2334 not needed, 5791 bounded scans, 10109 puts that changed a kind, 10216 tables that changed what is shown
+store pilot: fourth pass: 2997 witnessed proofs checked, 2257 foreign proofs refused, 138 commits with a use by row, 2288 scrubs, 257 blob files they removed
+store pilot: objective 52: 8204 calls of move_large, 46 moves whole, 37 cut at a stop (new pairs/all by step 1:0/1 2:0/8 3:0/9 4:0/6 5:0/3 6:2/4 7:4/5; 1 alike), 21478 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2482, "store.blob_missing": 4375, "store.blob_not_in_use": 9489, "store.blob_row_missing": 2711, "store.cursor_ahead": 1009, "store.cursor_back": 681, "store.feed_gap": 2466, "store.marker_not_yours": 8354, "store.no_cursor": 4388, "store.stale": 7721}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 860.88s
+-- shard 3, seed 54004:
+store pilot: seed 54004
+store pilot (Journal): 5000 cases, 153242 calls, 32453 commits, 43736 refusals, 857.9 s
+store pilot: 25833 crash points armed: 8099 cut a commit (landed/all by step 1:0/1215 2:0/1167 3:0/1249 4:1271/1271 5:1237/1237 6:1231/1231 7:729/729; 0 alike), 5117 cut a compaction (new image/all by step 1:0/620 2:0/625 3:0/589 4:0/632 5:0/598 6:685/685 7:666/666; 702 alike), 54 cut a move, 12563 went with a call that did not reach them
+store pilot: 18981 opens again, 2317 second opens, 1867 gaps told, 7748 resyncs, 2986 proofs checked, 1506 cut changes gave no proof, 4217 compactions, 2272 not needed, 5820 bounded scans, 10178 puts that changed a kind, 10265 tables that changed what is shown
+store pilot: fourth pass: 2986 witnessed proofs checked, 2294 foreign proofs refused, 139 commits with a use by row, 2272 scrubs, 249 blob files they removed
+store pilot: objective 52: 8276 calls of move_large, 62 moves whole, 54 cut at a stop (new pairs/all by step 1:0/8 2:0/5 3:0/8 4:0/9 5:0/8 6:8/10 7:4/6; 0 alike), 21253 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2468, "store.blob_missing": 4470, "store.blob_not_in_use": 9688, "store.blob_row_missing": 2684, "store.cursor_ahead": 1062, "store.cursor_back": 624, "store.feed_gap": 2505, "store.marker_not_yours": 8127, "store.no_cursor": 4477, "store.stale": 7631}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 857.95s
+-- shard 4, seed 54005:
+store pilot: seed 54005
+store pilot (Journal): 5000 cases, 153383 calls, 32691 commits, 43619 refusals, 856.5 s
+store pilot: 26210 crash points armed: 8291 cut a commit (landed/all by step 1:0/1287 2:0/1295 3:0/1200 4:1234/1234 5:1253/1253 6:1241/1241 7:781/781; 0 alike), 5154 cut a compaction (new image/all by step 1:0/684 2:0/596 3:0/646 4:0/611 5:0/621 6:638/638 7:644/644; 714 alike), 39 cut a move, 12726 went with a call that did not reach them
+store pilot: 19427 opens again, 2306 second opens, 1829 gaps told, 7733 resyncs, 3027 proofs checked, 1584 cut changes gave no proof, 4122 compactions, 2243 not needed, 5740 bounded scans, 10246 puts that changed a kind, 10264 tables that changed what is shown
+store pilot: fourth pass: 3027 witnessed proofs checked, 2292 foreign proofs refused, 127 commits with a use by row, 2339 scrubs, 280 blob files they removed
+store pilot: objective 52: 8228 calls of move_large, 48 moves whole, 39 cut at a stop (new pairs/all by step 1:0/6 2:0/6 3:0/5 4:0/6 5:0/6 6:4/5 7:5/5; 0 alike), 21766 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2498, "store.blob_missing": 4257, "store.blob_not_in_use": 9593, "store.blob_row_missing": 2773, "store.cursor_ahead": 1007, "store.cursor_back": 641, "store.feed_gap": 2465, "store.marker_not_yours": 8283, "store.no_cursor": 4422, "store.stale": 7680}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 856.53s
+-- shard 5, seed 54006:
+store pilot: seed 54006
+store pilot (Journal): 5000 cases, 152449 calls, 32341 commits, 43542 refusals, 853.6 s
+store pilot: 25598 crash points armed: 7981 cut a commit (landed/all by step 1:0/1267 2:0/1162 3:0/1207 4:1249/1249 5:1162/1162 6:1246/1246 7:688/688; 0 alike), 5096 cut a compaction (new image/all by step 1:0/585 2:0/653 3:0/603 4:0/652 5:0/610 6:645/645 7:636/636; 712 alike), 49 cut a move, 12472 went with a call that did not reach them
+store pilot: 18889 opens again, 2217 second opens, 1770 gaps told, 7729 resyncs, 2994 proofs checked, 1447 cut changes gave no proof, 4200 compactions, 2286 not needed, 5875 bounded scans, 10040 puts that changed a kind, 10253 tables that changed what is shown
+store pilot: fourth pass: 2994 witnessed proofs checked, 2280 foreign proofs refused, 170 commits with a use by row, 2276 scrubs, 289 blob files they removed
+store pilot: objective 52: 8031 calls of move_large, 60 moves whole, 49 cut at a stop (new pairs/all by step 1:0/8 2:0/8 3:0/6 4:0/9 5:0/9 6:2/2 7:5/6; 1 alike), 21165 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2474, "store.blob_missing": 4407, "store.blob_not_in_use": 9459, "store.blob_row_missing": 2681, "store.cursor_ahead": 970, "store.cursor_back": 634, "store.feed_gap": 2443, "store.marker_not_yours": 8215, "store.no_cursor": 4377, "store.stale": 7882}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 853.59s
+-- shard 6, seed 54007:
+store pilot: seed 54007
+store pilot (Journal): 5000 cases, 153115 calls, 32448 commits, 43860 refusals, 858.5 s
+store pilot: 25692 crash points armed: 8027 cut a commit (landed/all by step 1:0/1216 2:0/1212 3:0/1210 4:1223/1223 5:1253/1253 6:1221/1221 7:692/692; 0 alike), 5076 cut a compaction (new image/all by step 1:0/611 2:0/668 3:0/627 4:0/619 5:0/629 6:645/645 7:560/560; 717 alike), 51 cut a move, 12538 went with a call that did not reach them
+store pilot: 18937 opens again, 2300 second opens, 1749 gaps told, 7758 resyncs, 3028 proofs checked, 1538 cut changes gave no proof, 4228 compactions, 2288 not needed, 5688 bounded scans, 10330 puts that changed a kind, 10218 tables that changed what is shown
+store pilot: fourth pass: 3028 witnessed proofs checked, 2323 foreign proofs refused, 149 commits with a use by row, 2359 scrubs, 256 blob files they removed
+store pilot: objective 52: 8182 calls of move_large, 72 moves whole, 51 cut at a stop (new pairs/all by step 1:0/7 2:0/10 3:0/3 4:0/6 5:0/7 6:4/5 7:7/11; 2 alike), 21296 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2509, "store.blob_missing": 4315, "store.blob_not_in_use": 9754, "store.blob_row_missing": 2716, "store.cursor_ahead": 1007, "store.cursor_back": 667, "store.feed_gap": 2382, "store.marker_not_yours": 8435, "store.no_cursor": 4396, "store.stale": 7679}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 858.45s
+-- shard 7, seed 54008:
+store pilot: seed 54008
+store pilot (Journal): 5000 cases, 154125 calls, 33018 commits, 43784 refusals, 863.6 s
+store pilot: 25822 crash points armed: 8126 cut a commit (landed/all by step 1:0/1211 2:0/1242 3:0/1238 4:1239/1239 5:1236/1236 6:1219/1219 7:741/741; 0 alike), 5159 cut a compaction (new image/all by step 1:0/640 2:0/608 3:0/589 4:0/655 5:0/704 6:659/659 7:617/617; 687 alike), 35 cut a move, 12502 went with a call that did not reach them
+store pilot: 19140 opens again, 2288 second opens, 1781 gaps told, 7788 resyncs, 3136 proofs checked, 1462 cut changes gave no proof, 4200 compactions, 2283 not needed, 5905 bounded scans, 10484 puts that changed a kind, 10307 tables that changed what is shown
+store pilot: fourth pass: 3136 witnessed proofs checked, 2376 foreign proofs refused, 178 commits with a use by row, 2294 scrubs, 253 blob files they removed
+store pilot: objective 52: 8277 calls of move_large, 65 moves whole, 35 cut at a stop (new pairs/all by step 1:0/8 2:0/4 3:0/3 4:0/7 5:0/2 6:3/4 7:3/4; 3 alike), 21434 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2440, "store.blob_missing": 4469, "store.blob_not_in_use": 9587, "store.blob_row_missing": 2697, "store.cursor_ahead": 1076, "store.cursor_back": 651, "store.feed_gap": 2380, "store.marker_not_yours": 8310, "store.no_cursor": 4458, "store.stale": 7716}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 863.56s
+-- shard 8, seed 54009:
+store pilot: seed 54009
+store pilot (Journal): 5000 cases, 152118 calls, 32427 commits, 43174 refusals, 851.9 s
+store pilot: 25804 crash points armed: 8166 cut a commit (landed/all by step 1:0/1238 2:0/1274 3:0/1249 4:1216/1216 5:1229/1229 6:1242/1242 7:718/718; 0 alike), 5086 cut a compaction (new image/all by step 1:0/614 2:0/659 3:0/582 4:0/645 5:0/602 6:661/661 7:649/649; 674 alike), 31 cut a move, 12521 went with a call that did not reach them
+store pilot: 19034 opens again, 2407 second opens, 1837 gaps told, 7705 resyncs, 3064 proofs checked, 1575 cut changes gave no proof, 4058 compactions, 2294 not needed, 5675 bounded scans, 10032 puts that changed a kind, 10211 tables that changed what is shown
+store pilot: fourth pass: 3064 witnessed proofs checked, 2334 foreign proofs refused, 121 commits with a use by row, 2283 scrubs, 251 blob files they removed
+store pilot: objective 52: 8111 calls of move_large, 67 moves whole, 31 cut at a stop (new pairs/all by step 1:0/5 2:0/3 3:0/5 4:0/1 5:0/9 6:1/4 7:1/2; 2 alike), 21317 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2486, "store.blob_missing": 4342, "store.blob_not_in_use": 9516, "store.blob_row_missing": 2640, "store.cursor_ahead": 1086, "store.cursor_back": 634, "store.feed_gap": 2315, "store.marker_not_yours": 8250, "store.no_cursor": 4271, "store.stale": 7634}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 851.90s
+-- shard 9, seed 54010:
+store pilot: seed 54010
+store pilot (Journal): 5000 cases, 153946 calls, 32646 commits, 44022 refusals, 858.6 s
+store pilot: 26151 crash points armed: 8027 cut a commit (landed/all by step 1:0/1224 2:0/1241 3:0/1222 4:1299/1299 5:1135/1135 6:1213/1213 7:693/693; 0 alike), 5247 cut a compaction (new image/all by step 1:0/628 2:0/590 3:0/636 4:0/656 5:0/679 6:641/641 7:665/665; 752 alike), 40 cut a move, 12837 went with a call that did not reach them
+store pilot: 19059 opens again, 2384 second opens, 1786 gaps told, 7790 resyncs, 3053 proofs checked, 1477 cut changes gave no proof, 4160 compactions, 2383 not needed, 5915 bounded scans, 10006 puts that changed a kind, 10255 tables that changed what is shown
+store pilot: fourth pass: 3053 witnessed proofs checked, 2313 foreign proofs refused, 173 commits with a use by row, 2360 scrubs, 232 blob files they removed
+store pilot: objective 52: 8301 calls of move_large, 57 moves whole, 40 cut at a stop (new pairs/all by step 1:0/6 2:0/4 3:0/8 4:0/5 5:0/6 6:5/6 7:4/5; 0 alike), 21419 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2529, "store.blob_missing": 4440, "store.blob_not_in_use": 9692, "store.blob_row_missing": 2639, "store.cursor_ahead": 1082, "store.cursor_back": 723, "store.feed_gap": 2520, "store.marker_not_yours": 8195, "store.no_cursor": 4351, "store.stale": 7851}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 858.57s
+-- shard 10, seed 54011:
+store pilot: seed 54011
+store pilot (Journal): 5000 cases, 154263 calls, 32638 commits, 44092 refusals, 859.9 s
+store pilot: 25961 crash points armed: 8001 cut a commit (landed/all by step 1:0/1221 2:0/1258 3:0/1208 4:1195/1195 5:1241/1241 6:1165/1165 7:713/713; 0 alike), 5213 cut a compaction (new image/all by step 1:0/636 2:0/649 3:0/666 4:0/688 5:0/667 6:588/588 7:647/647; 672 alike), 30 cut a move, 12717 went with a call that did not reach them
+store pilot: 19029 opens again, 2338 second opens, 1805 gaps told, 7729 resyncs, 3026 proofs checked, 1493 cut changes gave no proof, 4153 compactions, 2292 not needed, 5950 bounded scans, 10152 puts that changed a kind, 10187 tables that changed what is shown
+store pilot: fourth pass: 3026 witnessed proofs checked, 2297 foreign proofs refused, 137 commits with a use by row, 2371 scrubs, 265 blob files they removed
+store pilot: objective 52: 8158 calls of move_large, 61 moves whole, 30 cut at a stop (new pairs/all by step 1:0/2 2:0/2 3:0/5 4:0/4 5:0/5 6:5/6 7:4/4; 2 alike), 21400 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2462, "store.blob_missing": 4443, "store.blob_not_in_use": 9538, "store.blob_row_missing": 2719, "store.cursor_ahead": 1053, "store.cursor_back": 628, "store.feed_gap": 2483, "store.marker_not_yours": 8311, "store.no_cursor": 4584, "store.stale": 7871}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 859.94s
+-- shard 11, seed 54012:
+store pilot: seed 54012
+store pilot (Journal): 5000 cases, 149556 calls, 31966 commits, 42583 refusals, 840.9 s
+store pilot: 25112 crash points armed: 7826 cut a commit (landed/all by step 1:0/1204 2:0/1198 3:0/1151 4:1222/1222 5:1172/1172 6:1192/1192 7:687/687; 0 alike), 5028 cut a compaction (new image/all by step 1:0/605 2:0/567 3:0/620 4:0/579 5:0/619 6:647/647 7:619/619; 772 alike), 40 cut a move, 12218 went with a call that did not reach them
+store pilot: 18541 opens again, 2211 second opens, 1751 gaps told, 7694 resyncs, 2927 proofs checked, 1448 cut changes gave no proof, 4077 compactions, 2281 not needed, 5579 bounded scans, 10014 puts that changed a kind, 10098 tables that changed what is shown
+store pilot: fourth pass: 2927 witnessed proofs checked, 2206 foreign proofs refused, 141 commits with a use by row, 2245 scrubs, 235 blob files they removed
+store pilot: objective 52: 7880 calls of move_large, 63 moves whole, 40 cut at a stop (new pairs/all by step 1:0/4 2:0/6 3:0/8 4:0/5 5:0/6 6:4/5 7:4/5; 1 alike), 20786 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2447, "store.blob_missing": 4263, "store.blob_not_in_use": 9360, "store.blob_row_missing": 2740, "store.cursor_ahead": 983, "store.cursor_back": 669, "store.feed_gap": 2296, "store.marker_not_yours": 8099, "store.no_cursor": 4197, "store.stale": 7529}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 840.94s
+-- shard 12, seed 54013:
+store pilot: seed 54013
+store pilot (Journal): 5000 cases, 153915 calls, 32828 commits, 43734 refusals, 863.7 s
+store pilot: 25765 crash points armed: 8030 cut a commit (landed/all by step 1:0/1227 2:0/1214 3:0/1211 4:1197/1197 5:1177/1177 6:1244/1244 7:760/760; 0 alike), 5152 cut a compaction (new image/all by step 1:0/607 2:0/642 3:0/660 4:0/610 5:0/643 6:623/623 7:659/659; 708 alike), 48 cut a move, 12535 went with a call that did not reach them
+store pilot: 19066 opens again, 2361 second opens, 1770 gaps told, 7710 resyncs, 3047 proofs checked, 1523 cut changes gave no proof, 4306 compactions, 2279 not needed, 5887 bounded scans, 10383 puts that changed a kind, 10365 tables that changed what is shown
+store pilot: fourth pass: 3047 witnessed proofs checked, 2303 foreign proofs refused, 164 commits with a use by row, 2301 scrubs, 268 blob files they removed
+store pilot: objective 52: 8194 calls of move_large, 57 moves whole, 48 cut at a stop (new pairs/all by step 1:0/7 2:0/6 3:0/5 4:0/8 5:0/10 6:4/5 7:5/7; 0 alike), 21367 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2515, "store.blob_missing": 4525, "store.blob_not_in_use": 9593, "store.blob_row_missing": 2712, "store.cursor_ahead": 1073, "store.cursor_back": 695, "store.feed_gap": 2321, "store.marker_not_yours": 8289, "store.no_cursor": 4320, "store.stale": 7691}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 863.75s
+-- shard 13, seed 54014:
+store pilot: seed 54014
+store pilot (Journal): 5000 cases, 152762 calls, 32596 commits, 43362 refusals, 857.4 s
+store pilot: 25460 crash points armed: 7757 cut a commit (landed/all by step 1:0/1179 2:0/1203 3:0/1221 4:1160/1160 5:1181/1181 6:1109/1109 7:704/704; 0 alike), 5182 cut a compaction (new image/all by step 1:0/625 2:0/611 3:0/677 4:0/653 5:0/671 6:633/633 7:637/637; 675 alike), 33 cut a move, 12488 went with a call that did not reach them
+store pilot: 18624 opens again, 2308 second opens, 1836 gaps told, 7775 resyncs, 3010 proofs checked, 1501 cut changes gave no proof, 4241 compactions, 2348 not needed, 5750 bounded scans, 10210 puts that changed a kind, 10092 tables that changed what is shown
+store pilot: fourth pass: 3010 witnessed proofs checked, 2286 foreign proofs refused, 103 commits with a use by row, 2294 scrubs, 268 blob files they removed
+store pilot: objective 52: 8057 calls of move_large, 39 moves whole, 33 cut at a stop (new pairs/all by step 1:0/6 2:0/2 3:0/3 4:0/6 5:0/6 6:3/4 7:3/5; 1 alike), 20918 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2517, "store.blob_missing": 4319, "store.blob_not_in_use": 9477, "store.blob_row_missing": 2665, "store.cursor_ahead": 1059, "store.cursor_back": 657, "store.feed_gap": 2461, "store.marker_not_yours": 8151, "store.no_cursor": 4248, "store.stale": 7808}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 857.36s
+-- shard 14, seed 54015:
+store pilot: seed 54015
+store pilot (Journal): 5000 cases, 152726 calls, 32354 commits, 43761 refusals, 858.1 s
+store pilot: 25515 crash points armed: 8106 cut a commit (landed/all by step 1:0/1161 2:0/1313 3:0/1244 4:1283/1283 5:1220/1220 6:1183/1183 7:702/702; 0 alike), 5014 cut a compaction (new image/all by step 1:0/613 2:0/661 3:0/619 4:0/626 5:0/600 6:633/633 7:623/623; 639 alike), 44 cut a move, 12351 went with a call that did not reach them
+store pilot: 18845 opens again, 2318 second opens, 1765 gaps told, 7716 resyncs, 3021 proofs checked, 1464 cut changes gave no proof, 4222 compactions, 2270 not needed, 5815 bounded scans, 10161 puts that changed a kind, 10227 tables that changed what is shown
+store pilot: fourth pass: 3021 witnessed proofs checked, 2349 foreign proofs refused, 154 commits with a use by row, 2326 scrubs, 288 blob files they removed
+store pilot: objective 52: 8221 calls of move_large, 62 moves whole, 44 cut at a stop (new pairs/all by step 1:0/6 2:0/3 3:0/7 4:0/2 5:0/8 6:6/7 7:7/9; 2 alike), 21171 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2508, "store.blob_missing": 4432, "store.blob_not_in_use": 9622, "store.blob_row_missing": 2674, "store.cursor_ahead": 1002, "store.cursor_back": 628, "store.feed_gap": 2389, "store.marker_not_yours": 8184, "store.no_cursor": 4350, "store.stale": 7972}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 858.05s
+-- shard 15, seed 54016:
+store pilot: seed 54016
+store pilot (Journal): 5000 cases, 152043 calls, 32491 commits, 43211 refusals, 855.7 s
+store pilot: 25490 crash points armed: 8063 cut a commit (landed/all by step 1:0/1224 2:0/1227 3:0/1156 4:1257/1257 5:1228/1228 6:1230/1230 7:741/741; 0 alike), 5059 cut a compaction (new image/all by step 1:0/598 2:0/632 3:0/641 4:0/622 5:0/612 6:661/661 7:578/578; 715 alike), 56 cut a move, 12312 went with a call that did not reach them
+store pilot: 18904 opens again, 2229 second opens, 1739 gaps told, 7696 resyncs, 3069 proofs checked, 1506 cut changes gave no proof, 4226 compactions, 2246 not needed, 5793 bounded scans, 10170 puts that changed a kind, 10214 tables that changed what is shown
+store pilot: fourth pass: 3069 witnessed proofs checked, 2328 foreign proofs refused, 155 commits with a use by row, 2284 scrubs, 263 blob files they removed
+store pilot: objective 52: 8015 calls of move_large, 67 moves whole, 56 cut at a stop (new pairs/all by step 1:0/9 2:0/7 3:0/5 4:0/8 5:0/7 6:4/5 7:10/14; 1 alike), 21188 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2471, "store.blob_missing": 4309, "store.blob_not_in_use": 9392, "store.blob_row_missing": 2761, "store.cursor_ahead": 1040, "store.cursor_back": 688, "store.feed_gap": 2307, "store.marker_not_yours": 8194, "store.no_cursor": 4285, "store.stale": 7764}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 855.73s
+-- shard 16, seed 54017:
+store pilot: seed 54017
+store pilot (Journal): 5000 cases, 151516 calls, 32106 commits, 43461 refusals, 848.9 s
+store pilot: 25464 crash points armed: 7983 cut a commit (landed/all by step 1:0/1159 2:0/1204 3:0/1198 4:1275/1275 5:1174/1174 6:1199/1199 7:774/774; 0 alike), 5107 cut a compaction (new image/all by step 1:0/608 2:0/597 3:0/633 4:0/612 5:0/625 6:654/654 7:630/630; 748 alike), 49 cut a move, 12325 went with a call that did not reach them
+store pilot: 18878 opens again, 2307 second opens, 1827 gaps told, 7769 resyncs, 2904 proofs checked, 1464 cut changes gave no proof, 4164 compactions, 2307 not needed, 5594 bounded scans, 9890 puts that changed a kind, 10007 tables that changed what is shown
+store pilot: fourth pass: 2904 witnessed proofs checked, 2176 foreign proofs refused, 135 commits with a use by row, 2164 scrubs, 228 blob files they removed
+store pilot: objective 52: 8060 calls of move_large, 48 moves whole, 49 cut at a stop (new pairs/all by step 1:0/4 2:0/5 3:0/7 4:0/5 5:0/9 6:10/10 7:8/9; 0 alike), 21042 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2579, "store.blob_missing": 4341, "store.blob_not_in_use": 9479, "store.blob_row_missing": 2693, "store.cursor_ahead": 1030, "store.cursor_back": 649, "store.feed_gap": 2462, "store.marker_not_yours": 8157, "store.no_cursor": 4325, "store.stale": 7746}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 848.95s
+-- shard 17, seed 54018:
+store pilot: seed 54018
+store pilot (Journal): 5000 cases, 153924 calls, 32872 commits, 43799 refusals, 859.3 s
+store pilot: 25682 crash points armed: 7986 cut a commit (landed/all by step 1:0/1230 2:0/1221 3:0/1201 4:1196/1196 5:1199/1199 6:1185/1185 7:754/754; 0 alike), 5100 cut a compaction (new image/all by step 1:0/619 2:0/616 3:0/632 4:0/646 5:0/678 6:657/657 7:570/570; 682 alike), 47 cut a move, 12549 went with a call that did not reach them
+store pilot: 19065 opens again, 2312 second opens, 1841 gaps told, 7806 resyncs, 3064 proofs checked, 1496 cut changes gave no proof, 4122 compactions, 2323 not needed, 5909 bounded scans, 10114 puts that changed a kind, 10079 tables that changed what is shown
+store pilot: fourth pass: 3064 witnessed proofs checked, 2372 foreign proofs refused, 165 commits with a use by row, 2335 scrubs, 257 blob files they removed
+store pilot: objective 52: 8221 calls of move_large, 64 moves whole, 47 cut at a stop (new pairs/all by step 1:0/6 2:0/4 3:0/12 4:0/5 5:0/4 6:5/9 7:7/7; 0 alike), 21400 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2560, "store.blob_missing": 4474, "store.blob_not_in_use": 9432, "store.blob_row_missing": 2658, "store.cursor_ahead": 1045, "store.cursor_back": 650, "store.feed_gap": 2386, "store.marker_not_yours": 8380, "store.no_cursor": 4373, "store.stale": 7841}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 859.34s
+-- shard 18, seed 54019:
+store pilot: seed 54019
+store pilot (Journal): 5000 cases, 154138 calls, 32595 commits, 44011 refusals, 860.9 s
+store pilot: 25729 crash points armed: 7871 cut a commit (landed/all by step 1:0/1185 2:0/1192 3:0/1179 4:1151/1151 5:1237/1237 6:1157/1157 7:770/770; 0 alike), 5119 cut a compaction (new image/all by step 1:0/623 2:0/616 3:0/601 4:0/689 5:0/633 6:614/614 7:647/647; 696 alike), 47 cut a move, 12692 went with a call that did not reach them
+store pilot: 18881 opens again, 2351 second opens, 1872 gaps told, 7747 resyncs, 3030 proofs checked, 1435 cut changes gave no proof, 4198 compactions, 2295 not needed, 5853 bounded scans, 10149 puts that changed a kind, 10212 tables that changed what is shown
+store pilot: fourth pass: 3030 witnessed proofs checked, 2297 foreign proofs refused, 156 commits with a use by row, 2290 scrubs, 260 blob files they removed
+store pilot: objective 52: 8182 calls of move_large, 58 moves whole, 47 cut at a stop (new pairs/all by step 1:0/8 2:0/8 3:0/4 4:0/8 5:0/6 6:5/7 7:3/6; 0 alike), 21171 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2461, "store.blob_missing": 4403, "store.blob_not_in_use": 9626, "store.blob_row_missing": 2771, "store.cursor_ahead": 1074, "store.cursor_back": 661, "store.feed_gap": 2392, "store.marker_not_yours": 8335, "store.no_cursor": 4466, "store.stale": 7822}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 860.88s
+-- shard 19, seed 54020:
+store pilot: seed 54020
+store pilot (Journal): 5000 cases, 153414 calls, 32529 commits, 43893 refusals, 859.6 s
+store pilot: 25538 crash points armed: 7899 cut a commit (landed/all by step 1:0/1189 2:0/1210 3:0/1169 4:1218/1218 5:1176/1176 6:1217/1217 7:720/720; 0 alike), 5118 cut a compaction (new image/all by step 1:0/611 2:0/674 3:0/630 4:0/617 5:0/608 6:638/638 7:629/629; 711 alike), 59 cut a move, 12462 went with a call that did not reach them
+store pilot: 18941 opens again, 2409 second opens, 1791 gaps told, 7665 resyncs, 3007 proofs checked, 1526 cut changes gave no proof, 4243 compactions, 2300 not needed, 5733 bounded scans, 10155 puts that changed a kind, 10046 tables that changed what is shown
+store pilot: fourth pass: 3007 witnessed proofs checked, 2250 foreign proofs refused, 191 commits with a use by row, 2382 scrubs, 253 blob files they removed
+store pilot: objective 52: 8129 calls of move_large, 64 moves whole, 59 cut at a stop (new pairs/all by step 1:0/7 2:0/4 3:0/9 4:0/10 5:0/8 6:8/13 7:7/7; 1 alike), 21323 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2447, "store.blob_missing": 4354, "store.blob_not_in_use": 9600, "store.blob_row_missing": 2725, "store.cursor_ahead": 1036, "store.cursor_back": 661, "store.feed_gap": 2394, "store.marker_not_yours": 8312, "store.no_cursor": 4482, "store.stale": 7882}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 859.63s
+-- shard 20, seed 54021:
+store pilot: seed 54021
+store pilot (Journal): 5000 cases, 152710 calls, 32200 commits, 43884 refusals, 851.8 s
+store pilot: 25657 crash points armed: 8024 cut a commit (landed/all by step 1:0/1200 2:0/1223 3:0/1277 4:1200/1200 5:1161/1161 6:1208/1208 7:755/755; 0 alike), 5136 cut a compaction (new image/all by step 1:0/613 2:0/619 3:0/617 4:0/640 5:0/656 6:647/647 7:605/605; 739 alike), 32 cut a move, 12465 went with a call that did not reach them
+store pilot: 19069 opens again, 2340 second opens, 1755 gaps told, 7709 resyncs, 2926 proofs checked, 1474 cut changes gave no proof, 4062 compactions, 2232 not needed, 5749 bounded scans, 9679 puts that changed a kind, 10117 tables that changed what is shown
+store pilot: fourth pass: 2926 witnessed proofs checked, 2216 foreign proofs refused, 121 commits with a use by row, 2373 scrubs, 269 blob files they removed
+store pilot: objective 52: 8004 calls of move_large, 53 moves whole, 32 cut at a stop (new pairs/all by step 1:0/3 2:0/3 3:0/3 4:0/5 5:0/6 6:5/10 7:2/2; 0 alike), 21442 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2460, "store.blob_missing": 4454, "store.blob_not_in_use": 9408, "store.blob_row_missing": 2716, "store.cursor_ahead": 1056, "store.cursor_back": 686, "store.feed_gap": 2357, "store.marker_not_yours": 8412, "store.no_cursor": 4516, "store.stale": 7819}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 851.75s
+-- shard 21, seed 54022:
+store pilot: seed 54022
+store pilot (Journal): 5000 cases, 153735 calls, 32832 commits, 43876 refusals, 858.4 s
+store pilot: 25882 crash points armed: 8028 cut a commit (landed/all by step 1:0/1219 2:0/1228 3:0/1199 4:1214/1214 5:1221/1221 6:1223/1223 7:724/724; 0 alike), 5118 cut a compaction (new image/all by step 1:0/581 2:0/625 3:0/630 4:0/630 5:0/659 6:668/668 7:619/619; 706 alike), 26 cut a move, 12710 went with a call that did not reach them
+store pilot: 18933 opens again, 2358 second opens, 1823 gaps told, 7743 resyncs, 3093 proofs checked, 1520 cut changes gave no proof, 4224 compactions, 2399 not needed, 5908 bounded scans, 10114 puts that changed a kind, 10171 tables that changed what is shown
+store pilot: fourth pass: 3093 witnessed proofs checked, 2372 foreign proofs refused, 121 commits with a use by row, 2292 scrubs, 240 blob files they removed
+store pilot: objective 52: 8110 calls of move_large, 51 moves whole, 26 cut at a stop (new pairs/all by step 1:0/3 2:0/4 3:0/5 4:0/3 5:0/6 6:3/3 7:0/0; 2 alike), 21225 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2554, "store.blob_missing": 4324, "store.blob_not_in_use": 9568, "store.blob_row_missing": 2777, "store.cursor_ahead": 1027, "store.cursor_back": 641, "store.feed_gap": 2385, "store.marker_not_yours": 8354, "store.no_cursor": 4499, "store.stale": 7747}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 858.43s
+-- shard 22, seed 54023:
+store pilot: seed 54023
+store pilot (Journal): 5000 cases, 149920 calls, 31898 commits, 42767 refusals, 839.8 s
+store pilot: 25179 crash points armed: 7831 cut a commit (landed/all by step 1:0/1147 2:0/1184 3:0/1222 4:1197/1197 5:1153/1153 6:1205/1205 7:723/723; 0 alike), 5003 cut a compaction (new image/all by step 1:0/625 2:0/607 3:0/626 4:0/624 5:0/612 6:623/623 7:584/584; 702 alike), 40 cut a move, 12305 went with a call that did not reach them
+store pilot: 18631 opens again, 2321 second opens, 1733 gaps told, 7664 resyncs, 3036 proofs checked, 1507 cut changes gave no proof, 4027 compactions, 2302 not needed, 5639 bounded scans, 9932 puts that changed a kind, 10158 tables that changed what is shown
+store pilot: fourth pass: 3036 witnessed proofs checked, 2311 foreign proofs refused, 135 commits with a use by row, 2283 scrubs, 232 blob files they removed
+store pilot: objective 52: 7989 calls of move_large, 36 moves whole, 40 cut at a stop (new pairs/all by step 1:0/6 2:0/5 3:0/6 4:0/8 5:0/5 6:5/7 7:1/2; 1 alike), 20914 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2467, "store.blob_missing": 4188, "store.blob_not_in_use": 9334, "store.blob_row_missing": 2692, "store.cursor_ahead": 998, "store.cursor_back": 683, "store.feed_gap": 2306, "store.marker_not_yours": 8040, "store.no_cursor": 4384, "store.stale": 7675}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 839.77s
+-- shard 23, seed 54024:
+store pilot: seed 54024
+store pilot (Journal): 5000 cases, 151041 calls, 32416 commits, 42786 refusals, 849.7 s
+store pilot: 25458 crash points armed: 7900 cut a commit (landed/all by step 1:0/1204 2:0/1222 3:0/1140 4:1186/1186 5:1253/1253 6:1194/1194 7:701/701; 0 alike), 4958 cut a compaction (new image/all by step 1:0/622 2:0/620 3:0/608 4:0/590 5:0/609 6:597/597 7:574/574; 738 alike), 49 cut a move, 12551 went with a call that did not reach them
+store pilot: 18601 opens again, 2384 second opens, 1671 gaps told, 7712 resyncs, 2986 proofs checked, 1482 cut changes gave no proof, 4142 compactions, 2340 not needed, 5826 bounded scans, 10020 puts that changed a kind, 10187 tables that changed what is shown
+store pilot: fourth pass: 2986 witnessed proofs checked, 2253 foreign proofs refused, 162 commits with a use by row, 2307 scrubs, 286 blob files they removed
+store pilot: objective 52: 8073 calls of move_large, 46 moves whole, 49 cut at a stop (new pairs/all by step 1:0/3 2:0/6 3:0/11 4:0/4 5:0/9 6:4/5 7:8/11; 0 alike), 20908 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2526, "store.blob_missing": 4244, "store.blob_not_in_use": 9380, "store.blob_row_missing": 2660, "store.cursor_ahead": 1017, "store.cursor_back": 679, "store.feed_gap": 2304, "store.marker_not_yours": 8063, "store.no_cursor": 4341, "store.stale": 7572}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 849.70s
+-- shard 24, seed 54025:
+store pilot: seed 54025
+store pilot (Journal): 5000 cases, 151199 calls, 32099 commits, 43143 refusals, 850.4 s
+store pilot: 25561 crash points armed: 8061 cut a commit (landed/all by step 1:0/1229 2:0/1216 3:0/1267 4:1195/1195 5:1218/1218 6:1175/1175 7:761/761; 0 alike), 5112 cut a compaction (new image/all by step 1:0/637 2:0/629 3:0/639 4:0/650 5:0/622 6:617/617 7:638/638; 680 alike), 40 cut a move, 12348 went with a call that did not reach them
+store pilot: 18975 opens again, 2221 second opens, 1667 gaps told, 7639 resyncs, 3030 proofs checked, 1452 cut changes gave no proof, 4183 compactions, 2288 not needed, 5817 bounded scans, 9894 puts that changed a kind, 10049 tables that changed what is shown
+store pilot: fourth pass: 3030 witnessed proofs checked, 2355 foreign proofs refused, 141 commits with a use by row, 2293 scrubs, 252 blob files they removed
+store pilot: objective 52: 8103 calls of move_large, 52 moves whole, 40 cut at a stop (new pairs/all by step 1:0/8 2:0/4 3:0/7 4:0/6 5:0/9 6:2/3 7:3/3; 0 alike), 21268 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2528, "store.blob_missing": 4288, "store.blob_not_in_use": 9374, "store.blob_row_missing": 2730, "store.cursor_ahead": 980, "store.cursor_back": 653, "store.feed_gap": 2392, "store.marker_not_yours": 8236, "store.no_cursor": 4325, "store.stale": 7637}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 850.40s
+-- shard 25, seed 54026:
+store pilot: seed 54026
+store pilot (Journal): 5000 cases, 152735 calls, 32407 commits, 43315 refusals, 859.4 s
+store pilot: 25599 crash points armed: 8006 cut a commit (landed/all by step 1:0/1236 2:0/1159 3:0/1202 4:1226/1226 5:1272/1272 6:1200/1200 7:711/711; 0 alike), 5092 cut a compaction (new image/all by step 1:0/648 2:0/636 3:0/623 4:0/618 5:0/655 6:649/649 7:608/608; 655 alike), 39 cut a move, 12462 went with a call that did not reach them
+store pilot: 18957 opens again, 2355 second opens, 1742 gaps told, 7694 resyncs, 3003 proofs checked, 1556 cut changes gave no proof, 4342 compactions, 2377 not needed, 5895 bounded scans, 10057 puts that changed a kind, 10193 tables that changed what is shown
+store pilot: fourth pass: 3003 witnessed proofs checked, 2318 foreign proofs refused, 138 commits with a use by row, 2204 scrubs, 240 blob files they removed
+store pilot: objective 52: 7921 calls of move_large, 58 moves whole, 39 cut at a stop (new pairs/all by step 1:0/2 2:0/8 3:0/9 4:0/9 5:0/6 6:2/2 7:2/3; 0 alike), 21161 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2499, "store.blob_missing": 4343, "store.blob_not_in_use": 9370, "store.blob_row_missing": 2682, "store.cursor_ahead": 1045, "store.cursor_back": 691, "store.feed_gap": 2441, "store.marker_not_yours": 8255, "store.no_cursor": 4295, "store.stale": 7694}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 859.35s
+-- shard 26, seed 54027:
+store pilot: seed 54027
+store pilot (Journal): 5000 cases, 150888 calls, 32152 commits, 42872 refusals, 848.1 s
+store pilot: 25258 crash points armed: 7860 cut a commit (landed/all by step 1:0/1276 2:0/1132 3:0/1203 4:1211/1211 5:1178/1178 6:1146/1146 7:714/714; 0 alike), 5142 cut a compaction (new image/all by step 1:0/664 2:0/633 3:0/632 4:0/603 5:0/632 6:607/607 7:654/654; 717 alike), 37 cut a move, 12219 went with a call that did not reach them
+store pilot: 18786 opens again, 2283 second opens, 1787 gaps told, 7630 resyncs, 2934 proofs checked, 1464 cut changes gave no proof, 4171 compactions, 2294 not needed, 5688 bounded scans, 10038 puts that changed a kind, 10136 tables that changed what is shown
+store pilot: fourth pass: 2934 witnessed proofs checked, 2233 foreign proofs refused, 130 commits with a use by row, 2256 scrubs, 259 blob files they removed
+store pilot: objective 52: 8077 calls of move_large, 56 moves whole, 37 cut at a stop (new pairs/all by step 1:0/11 2:0/3 3:0/1 4:0/7 5:0/5 6:4/6 7:3/3; 1 alike), 21042 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2387, "store.blob_missing": 4276, "store.blob_not_in_use": 9438, "store.blob_row_missing": 2604, "store.cursor_ahead": 1022, "store.cursor_back": 650, "store.feed_gap": 2311, "store.marker_not_yours": 8248, "store.no_cursor": 4233, "store.stale": 7703}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 848.11s
+-- shard 27, seed 54028:
+store pilot: seed 54028
+store pilot (Journal): 5000 cases, 152515 calls, 32374 commits, 43441 refusals, 855.1 s
+store pilot: 25656 crash points armed: 8158 cut a commit (landed/all by step 1:0/1205 2:0/1269 3:0/1247 4:1259/1259 5:1194/1194 6:1260/1260 7:724/724; 0 alike), 5037 cut a compaction (new image/all by step 1:0/601 2:0/626 3:0/587 4:0/650 5:0/632 6:633/633 7:627/627; 681 alike), 46 cut a move, 12415 went with a call that did not reach them
+store pilot: 19004 opens again, 2292 second opens, 1786 gaps told, 7691 resyncs, 2972 proofs checked, 1542 cut changes gave no proof, 4121 compactions, 2299 not needed, 5771 bounded scans, 9840 puts that changed a kind, 10227 tables that changed what is shown
+store pilot: fourth pass: 2972 witnessed proofs checked, 2286 foreign proofs refused, 141 commits with a use by row, 2343 scrubs, 263 blob files they removed
+store pilot: objective 52: 8151 calls of move_large, 62 moves whole, 46 cut at a stop (new pairs/all by step 1:0/6 2:0/2 3:0/8 4:0/8 5:0/8 6:4/8 7:3/4; 2 alike), 21347 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2501, "store.blob_missing": 4303, "store.blob_not_in_use": 9389, "store.blob_row_missing": 2734, "store.cursor_ahead": 1027, "store.cursor_back": 647, "store.feed_gap": 2386, "store.marker_not_yours": 8303, "store.no_cursor": 4464, "store.stale": 7687}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 855.12s
+-- shard 28, seed 54029:
+store pilot: seed 54029
+store pilot (Journal): 5000 cases, 150738 calls, 32177 commits, 43033 refusals, 843.9 s
+store pilot: 25427 crash points armed: 7942 cut a commit (landed/all by step 1:0/1252 2:0/1150 3:0/1245 4:1176/1176 5:1200/1200 6:1188/1188 7:731/731; 0 alike), 4986 cut a compaction (new image/all by step 1:0/594 2:0/607 3:0/617 4:0/612 5:0/591 6:620/620 7:640/640; 705 alike), 49 cut a move, 12450 went with a call that did not reach them
+store pilot: 18701 opens again, 2289 second opens, 1778 gaps told, 7760 resyncs, 3094 proofs checked, 1488 cut changes gave no proof, 4043 compactions, 2261 not needed, 5662 bounded scans, 9973 puts that changed a kind, 10171 tables that changed what is shown
+store pilot: fourth pass: 3094 witnessed proofs checked, 2380 foreign proofs refused, 141 commits with a use by row, 2255 scrubs, 240 blob files they removed
+store pilot: objective 52: 8087 calls of move_large, 59 moves whole, 49 cut at a stop (new pairs/all by step 1:0/7 2:0/8 3:0/7 4:0/9 5:0/6 6:3/5 7:3/5; 2 alike), 20956 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2481, "store.blob_missing": 4352, "store.blob_not_in_use": 9532, "store.blob_row_missing": 2783, "store.cursor_ahead": 1035, "store.cursor_back": 645, "store.feed_gap": 2416, "store.marker_not_yours": 8119, "store.no_cursor": 4234, "store.stale": 7436}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 843.95s
+-- shard 29, seed 54030:
+store pilot: seed 54030
+store pilot (Journal): 5000 cases, 152008 calls, 32057 commits, 43641 refusals, 847.7 s
+store pilot: 25444 crash points armed: 7936 cut a commit (landed/all by step 1:0/1207 2:0/1207 3:0/1189 4:1171/1171 5:1229/1229 6:1243/1243 7:690/690; 0 alike), 5139 cut a compaction (new image/all by step 1:0/683 2:0/592 3:0/640 4:0/638 5:0/655 6:621/621 7:628/628; 682 alike), 27 cut a move, 12342 went with a call that did not reach them
+store pilot: 18914 opens again, 2260 second opens, 1732 gaps told, 7688 resyncs, 2968 proofs checked, 1474 cut changes gave no proof, 4031 compactions, 2258 not needed, 5894 bounded scans, 9822 puts that changed a kind, 10210 tables that changed what is shown
+store pilot: fourth pass: 2968 witnessed proofs checked, 2289 foreign proofs refused, 130 commits with a use by row, 2328 scrubs, 254 blob files they removed
+store pilot: objective 52: 8018 calls of move_large, 41 moves whole, 27 cut at a stop (new pairs/all by step 1:0/3 2:0/5 3:0/2 4:0/5 5:0/3 6:3/4 7:4/5; 0 alike), 21242 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2461, "store.blob_missing": 4392, "store.blob_not_in_use": 9497, "store.blob_row_missing": 2850, "store.cursor_ahead": 1052, "store.cursor_back": 669, "store.feed_gap": 2391, "store.marker_not_yours": 8220, "store.no_cursor": 4311, "store.stale": 7798}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 847.67s
+-- shard 30, seed 54031:
+store pilot: seed 54031
+store pilot (Journal): 5000 cases, 151894 calls, 31950 commits, 43368 refusals, 857.7 s
+store pilot: 25370 crash points armed: 7965 cut a commit (landed/all by step 1:0/1219 2:0/1198 3:0/1181 4:1221/1221 5:1205/1205 6:1182/1182 7:759/759; 0 alike), 5141 cut a compaction (new image/all by step 1:0/599 2:0/621 3:0/610 4:0/727 5:0/628 6:621/621 7:642/642; 693 alike), 43 cut a move, 12221 went with a call that did not reach them
+store pilot: 18904 opens again, 2349 second opens, 1853 gaps told, 7648 resyncs, 2882 proofs checked, 1541 cut changes gave no proof, 4255 compactions, 2242 not needed, 5716 bounded scans, 9963 puts that changed a kind, 10186 tables that changed what is shown
+store pilot: fourth pass: 2882 witnessed proofs checked, 2180 foreign proofs refused, 147 commits with a use by row, 2340 scrubs, 225 blob files they removed
+store pilot: objective 52: 8046 calls of move_large, 50 moves whole, 43 cut at a stop (new pairs/all by step 1:0/3 2:0/9 3:0/11 4:0/2 5:0/5 6:9/9 7:2/3; 1 alike), 21244 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2334, "store.blob_missing": 4366, "store.blob_not_in_use": 9436, "store.blob_row_missing": 2710, "store.cursor_ahead": 1106, "store.cursor_back": 643, "store.feed_gap": 2347, "store.marker_not_yours": 8283, "store.no_cursor": 4378, "store.stale": 7765}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 857.74s
+-- shard 31, seed 54032:
+store pilot: seed 54032
+store pilot (Journal): 5000 cases, 152769 calls, 32677 commits, 43322 refusals, 861.1 s
+store pilot: 25866 crash points armed: 8151 cut a commit (landed/all by step 1:0/1207 2:0/1232 3:0/1220 4:1268/1268 5:1249/1249 6:1249/1249 7:726/726; 0 alike), 5183 cut a compaction (new image/all by step 1:0/643 2:0/582 3:0/631 4:0/597 5:0/682 6:648/648 7:648/648; 752 alike), 46 cut a move, 12486 went with a call that did not reach them
+store pilot: 19223 opens again, 2258 second opens, 1722 gaps told, 7692 resyncs, 3027 proofs checked, 1545 cut changes gave no proof, 4186 compactions, 2284 not needed, 5707 bounded scans, 10180 puts that changed a kind, 10388 tables that changed what is shown
+store pilot: fourth pass: 3027 witnessed proofs checked, 2319 foreign proofs refused, 153 commits with a use by row, 2285 scrubs, 239 blob files they removed
+store pilot: objective 52: 8027 calls of move_large, 64 moves whole, 46 cut at a stop (new pairs/all by step 1:0/11 2:0/9 3:0/8 4:0/4 5:0/3 6:4/5 7:3/4; 2 alike), 21508 folders looked through after an open or a scrub
+store pilot: refusals by word: {"register.no_such_move": 2584, "store.blob_missing": 4349, "store.blob_not_in_use": 9400, "store.blob_row_missing": 2790, "store.cursor_ahead": 1027, "store.cursor_back": 698, "store.feed_gap": 2235, "store.marker_not_yours": 8038, "store.no_cursor": 4299, "store.stale": 7902}
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 861.07s
+== p2-at-the-merged-head: status 0 (0: no difference in any shard), the build 48.6 s, the runs 863.8 s, ended 2026-12-25T06:00:59+09:00

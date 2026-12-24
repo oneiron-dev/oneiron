@@ -72,6 +72,28 @@ pub struct PrunePlan {
     pub retention: u64,
 }
 
+/// The packing of one copy of a moved large file, from a small space.
+#[derive(Clone, Copy, Debug)]
+pub enum PackingPlan {
+    /// Not packed, the thing whole: the packing the bytes have as staged.
+    Whole,
+    /// zstd at level 3, in pieces of the smallest size.
+    Packed,
+}
+
+/// The pairs a move keeps a large file as (objective 52, piece A1), in the order a read takes them:
+/// one copy, two, or memory with the folder. Each has a copy in the folder, so none is refused
+/// for keeping a file in memory alone.
+#[derive(Clone, Copy, Debug)]
+pub enum PairsPlan {
+    /// One copy in the folder.
+    One(PackingPlan),
+    /// Two copies in the folder.
+    Two(PackingPlan, PackingPlan),
+    /// A copy in memory, read first, and one in the folder.
+    MemoryWithFolder(PackingPlan, PackingPlan),
+}
+
 /// Which moment a bounded scan reads.
 #[derive(Clone, Copy, Debug)]
 pub enum ScanView {
@@ -123,6 +145,12 @@ pub enum Call {
     /// Fourth pass: `WriteHandle::scrub` (a compaction when the log is not empty, and the blob
     /// files no use holds removed).
     Scrub,
+    /// Objective 52: `WriteHandle::move_large`, the bytes of blob `blob` kept from here on as
+    /// `pairs`.
+    MoveLarge { blob: usize, pairs: PairsPlan },
+    /// The move with the engine made to stop after step `step` of it; then the store is opened
+    /// again, with the bytes at the pairs before the switch or at the new ones, whole.
+    CrashMoveLarge { blob: usize, pairs: PairsPlan, step: usize },
 }
 
 /// What a whole run is set up with. The generation of calls does not depend on it.
@@ -184,6 +212,18 @@ fn compaction_limit() -> impl Strategy<Value = u64> {
     prop_oneof![Just(0u64), Just(512), Just(4_096), Just(32_768), Just(u64::MAX)]
 }
 
+fn packing() -> impl Strategy<Value = PackingPlan> {
+    prop_oneof![Just(PackingPlan::Whole), Just(PackingPlan::Packed)]
+}
+
+fn pairs() -> impl Strategy<Value = PairsPlan> {
+    prop_oneof![
+        packing().prop_map(PairsPlan::One),
+        (packing(), packing()).prop_map(|(a, b)| PairsPlan::Two(a, b)),
+        (packing(), packing()).prop_map(|(a, b)| PairsPlan::MemoryWithFolder(a, b)),
+    ]
+}
+
 /// Every transition, weighted.
 pub fn call() -> BoxedStrategy<Call> {
     prop_oneof![
@@ -211,6 +251,9 @@ pub fn call() -> BoxedStrategy<Call> {
         2 => (0usize..4).prop_map(|pick| Call::DropSnapshot { pick }),
         3 => (0usize..2).prop_map(|blob| Call::StageBlob { blob }),
         2 => Just(Call::Scrub),
+        4 => (0usize..2, pairs()).prop_map(|(blob, pairs)| Call::MoveLarge { blob, pairs }),
+        3 => (0usize..2, pairs(), 1usize..=7)
+            .prop_map(|(blob, pairs, step)| Call::CrashMoveLarge { blob, pairs, step }),
     ]
     .boxed()
 }

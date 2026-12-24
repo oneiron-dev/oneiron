@@ -11,7 +11,10 @@
 //! A crash after any of the seven steps of a commit must leave the change whole or absent, and
 //! give no proof of commit; a crash after any of the seven steps of a compaction must leave the
 //! same moment, the old log whole or the new image, and no file left over. The model then follows
-//! what the Store kept.
+//! what the Store kept. The move of a large file (`WriteHandle::move_large`, objective 52) is a
+//! call too, whole and stopped after any of its seven steps: a blob a row uses reads whole after
+//! every call and every open, and after an open or a scrub no file of the folder holds the bytes
+//! of a blob no row uses.
 //!
 //! What is proved, by step 3's ids (part 1.3): ST-1 (a second open is refused, and a refused
 //! open does not free the first one's lock), ST-2 (commits and compactions), ST-3, ST-8 (with

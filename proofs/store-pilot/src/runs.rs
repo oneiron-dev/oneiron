@@ -4,7 +4,7 @@
 
 use crate::pilot::{DiskEngine, Pilot, Tally, take_tally};
 use crate::calls::StoreCalls;
-use proptest::test_runner::{Config, TestRunner};
+use proptest::test_runner::{Config, TestError, TestRunner};
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
 use std::time::Instant;
 
@@ -29,7 +29,7 @@ fn by_step(of: &[u64; 8], and: &[u64; 8]) -> String {
 }
 
 pub(crate) fn report(what: &str, t: &Tally, seconds: f64) {
-    let armed = t.crashes + t.compaction_crashes + t.armed_not_reached;
+    let armed = t.crashes + t.compaction_crashes + t.move_crashes + t.armed_not_reached;
     eprintln!(
         "{what} ({:?}): {} cases, {} calls, {} commits, {} refusals, {seconds:.1} s",
         DiskEngine::chosen(),
@@ -40,13 +40,15 @@ pub(crate) fn report(what: &str, t: &Tally, seconds: f64) {
     );
     eprintln!(
         "{what}: {armed} crash points armed: {} cut a commit (landed/all by step {}; {} alike), {} cut a compaction \
-         (new image/all by step {}; {} alike), {} went with a call that did not reach them",
+         (new image/all by step {}; {} alike), {} cut a move, {} went with a call \
+         that did not reach them",
         t.crashes,
         by_step(&t.crash_landed, &t.crash_lost),
         t.crash_alike,
         t.compaction_crashes,
         by_step(&t.compaction_switched, &t.compaction_kept),
         t.compaction_alike,
+        t.move_crashes,
         t.armed_not_reached,
     );
     eprintln!(
@@ -68,13 +70,26 @@ pub(crate) fn report(what: &str, t: &Tally, seconds: f64) {
         "{what}: fourth pass: {} witnessed proofs checked, {} foreign proofs refused, {} commits with a use by row, {} scrubs, {} blob files they removed",
         t.witnessed, t.foreign_refused, t.uses_by_row, t.scrubs, t.scrub_files_removed,
     );
+    eprintln!(
+        "{what}: objective 52: {} calls of move_large, {} moves whole, {} cut at a stop \
+         (new pairs/all by step {}; {} alike), {} folders looked through after an open or a scrub",
+        t.move_calls,
+        t.moves,
+        t.move_crashes,
+        by_step(&t.move_switched, &t.move_kept),
+        t.move_alike,
+        t.folders_looked_through,
+    );
     eprintln!("{what}: refusals by word: {:?}", t.refused_by);
+    if t.first_failed > 0 {
+        eprintln!("{what}: the first case that failed is case {} of the run", t.first_failed);
+    }
 }
 
-/// The main run: `cases` call sequences on the real Store beside the reference model; panics with
-/// the first difference (shrunk).
-pub(crate) fn main_run(what: &str, cases: u32) {
-    let config = config(cases);
+/// `config.cases` call sequences on the real Store beside the reference model, from the seed the
+/// configuration names (`PROPTEST_RNG_SEED`, else a random one); panics with the first difference
+/// (shrunk). Gives what the run counted.
+pub(crate) fn run_cases(what: &str, config: Config) -> Tally {
     let started = Instant::now();
     take_tally();
     let mut runner = TestRunner::new(config.clone());
@@ -82,8 +97,20 @@ pub(crate) fn main_run(what: &str, cases: u32) {
         Pilot::test_sequential(config.clone(), plan, calls, seen);
         Ok(())
     });
-    report(what, &take_tally(), started.elapsed().as_secs_f64());
+    let tally = take_tally();
+    eprintln!("{what}: seed {}", config.rng_seed);
+    report(what, &tally, started.elapsed().as_secs_f64());
     if let Err(e) = result {
+        if let TestError::Fail(_, (_, calls, _)) = &e {
+            eprintln!("{what}: the shrunk sequence, {} calls: {calls:?}", calls.len());
+        }
         panic!("{e}");
     }
+    tally
+}
+
+/// The main run: `cases` call sequences on the real Store beside the reference model; panics with
+/// the first difference (shrunk).
+pub(crate) fn main_run(what: &str, cases: u32) {
+    run_cases(what, config(cases));
 }

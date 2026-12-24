@@ -19,7 +19,7 @@ against the third-pass Store. Step 3, part 1.19, the row "pilot, first in time":
 stops a commit or a compaction after any named step; the Store has no build flag for it. Nothing else is mocked; the
 pilot calls only the public door.
 
-**The model** (`src/model.rs`, 328 lines) is what the door must answer and hold, written from the Store's contract (its doc
+**The model** (`src/model.rs`, 369 lines) is what the door must answer and hold, written from the Store's contract (its doc
 comments and `NOTES.md`) and step 3, part 1.3, never from the Store's code: plain maps of rows and markers, a counter for
 marker tokens, the feed as a list, the prune floor, the cursors, the set of kinds known, the uses of each blob, the files
 beside the rows and the blobs staged and not bound since (need G3, PF-3 below). Each step of a change is applied in order and sees the steps before it; any refusal refuses the whole change.
@@ -29,7 +29,9 @@ a contract sentence: the bodies a proof of commit lists ("at each key, the last 
 comes after it") and the bounded scan (a filter of the model's rows).
 
 **The calls** (`src/calls.rs`) draw from small spaces so that they collide: 4 keys in 2 tables, 3 kinds (the third declared only
-when a table names it), 2 kinds of work with 3 keys, 2 readers, 2 blobs, 2 places. A case is 1 to 60 calls, weighted (out of 123):
+when a table names it), 2 kinds of work with 3 keys, 2 readers, 2 blobs, 2 places, and for a move 3 shapes of pairs (one copy
+in the folder, two, a copy in memory with one in the folder) of 2 packings (whole, zstd in pieces). A case is 1 to 60 calls,
+weighted (out of 132):
 
 | Weight | Call | What it does |
 |---|---|---|
@@ -50,14 +52,20 @@ when a table names it), 2 kinds of work with 3 keys, 2 readers, 2 blobs, 2 place
 | 4 | `SetKinds` | a table of kinds from the 8 subsets of the 3 kinds |
 | 4, 2 | `TakeSnapshot`, `DropSnapshot` | up to 4 snapshots held, raw or shown |
 | 3 | `StageBlob` | large bytes kept before a commit uses them |
+| 2 | `Scrub` (fourth pass) | `scrub`: a compaction when the log is not empty, and every blob file no use holds removed |
+| 4 | `MoveLarge` (objective 52) | `move_large`: blob 0 or 1 kept from here on as one copy, two, or memory with the folder (10 lists of pairs) |
+| 3 | `CrashMoveLarge` (objective 52) | `move_large` with the engine stopped after step 1 to 7 of it, then an open |
 
 **The comparison after every call** (`Pilot::check`): the commit number; every row raw, and every row of the shown view through
 `get` and `scan` of both tables; the rows of unknown kinds; which kinds are known (store and snapshot); every marker with its
 token, bound to the model's token the first time it is seen and required to be a token never given before (ST-3); the feed
-kept, entry by entry; the prune floor; each reader's cursor and everything it may read next; each blob's uses, its bytes, and
-whether its file is beside the rows; every held snapshot still shows its moment, rows, kinds and markers (ST-5); no cursor ever
+kept, entry by entry; the prune floor; each reader's cursor and everything it may read next; each blob's uses, its bytes,
+whether its file as staged is beside the rows, and on the journal the pairs it is kept at (`large_kept`, objective 52); every
+held snapshot still shows its moment, rows, kinds and markers (ST-5); no cursor ever
 moves back, across crashes, compactions and opens (ST-8); and each reader that resynced from a state and applied every page it
-acknowledged, plus what it may still read, holds exactly the rows the shown view holds, on every key (ST-8 end to end). The
+acknowledged, plus what it may still read, holds exactly the rows the shown view holds, on every key (ST-8 end to end). After
+every open and every scrub, every piece of the folder is opened with the store's key (`core_store::unpack`): every piece opens,
+no file holds the bytes of a blob no row uses, and no temporary file is left (objective 52). The
 calls with an outcome are compared too: every refusal's word against the model's set, every page of the feed (whole commits,
 every entry of a known kind and nothing else, ends at a commit's end when full), every prune's floor, the commit number of
 every table of kinds, every proof's list of bodies (SE-7), every bounded scan against the model and against the provided body
@@ -93,6 +101,9 @@ would fail there.
 | fan-out | PF-3 mended (model) | LMDB, tmpfs | 2,000 | 61,676 | 9,441 | 7.8 s | none |
 | fan-out | PF-3 mended (model) | journal, tmpfs | 20,000 | 606,914 | 92,982 | 63.8 s | none |
 | fan-out | PF-3 mended (model) | LMDB, tmpfs | 20,000 | 608,853 | 93,711 | 90.7 s | none |
+| obj. 52 P1 | 8f43f7f8a091, before the mend of finding 1 | journal, ext4 | 160,000 (32 seeds x 5,000) | 4,881,833 | 823,213 | 2 x 16 at once, 867.4 s and 856.0 s | none: finding 1 not reached |
+| obj. 52 P2 | e1487c1a33e0, with the fix-hold | journal, ext4 | 160,000 (32 seeds x 5,000) | 4,872,237 | 819,841 | 32 at once, 1,270.5 s | none |
+| obj. 52 P2 | d5837af235de, the head that lands | journal, btrfs | 160,000 (32 seeds x 5,000) | 4,880,540 | 820,548 | 32 at once, 863.8 s | none |
 
 The w2 runs left out the keys a reader passed unseen (PF-1), so that the run could look on for other faults. The w3 runs compare
 every key, and have the second wave's moves (proofs, compactions and their crashes, the bounded scan). "Crash points armed"
@@ -362,3 +373,72 @@ engine, cargo status 0 on each. Clean on both: 0 faults.
   2 calls each). The pilot opens every store strictly (one writer); the reader beside a writer and
   the refusal of a stopped store's `set_kinds` are proved by the Store's own tests
   (`tests_constraints`, `tests_reader_open`), not by this run.
+
+# Objective 52, row 1 (Fri 25 Dec 2026): a large file's move is a call of the pilot
+
+Row `a-large-files-move-is-a-call-of-the-stores-pilot` (Design's sheet of 25 Dec 03:57, ROW 1). The pilot was never given
+the act of piece A1, `WriteHandle::move_large`; its finding 1 of the hold on 8f43f7f8a0 (an open removes the only copy of a
+large file deleted and filed again before a new head) lies in the alphabet the pilot had, with a move among it. Test code
+only: no file of the Store changed.
+
+**The calls.** `MoveLarge { blob, pairs }` (4) and `CrashMoveLarge { blob, pairs, step }` (3, a stop after step 1 to 7 of the
+move, then an open). The pairs come from a small space (`PairsPlan`): one copy in the folder, two copies in the folder, or a
+copy in memory (read first) with one in the folder; each copy whole and not packed (the packing of the bytes as staged) or
+zstd at level 3 in pieces of 1 KiB. Every list holds a copy in the folder, so the refusal of a file kept in memory alone (a
+word the contract does not name) is not among the calls. The weights of the calls before are as they were.
+
+**The model** (`Model::move_large`, `Model::moved`), from the doc comments, not from the code:
+- `WriteHandle::move_large`: "the bytes of `hash`, which a row uses, are from here on kept as `pairs`, one copy each, in the
+  order a read takes them"; "then the old bytes are removed"; "No record is written and no commit number moves: readers
+  and answers stay as they are". Refused with nothing changed when no row uses the bytes (`store.blob_not_in_use`), and on
+  an engine that keeps no files of pages (`store.stopped`: LMDB).
+- "Stopped at any step before the switch the store has all it had, and the next open removes what was written; stopped
+  after it the next open removes the old bytes": after a stop and an open the Store holds the model before the move or
+  after it, whole (the run counts which by step), and no file of pages is left that the journal's head does not name.
+- `WriteHandle::stage_blob`: "Bytes already kept are not written again": staging moved bytes writes no file as staged.
+- `CopyPair::AS_STAGED` and `Store::large_kept`: bytes a row uses are kept as staged before their first move, then at the
+  pairs of the last move; `None` when no row uses them, and on LMDB.
+- The rest stands as it was: the file of a last use dropped goes after the commit unless a staging holds it (need G3, PF-3);
+  an open sweeps what no row uses and forgets every staging; a scrub removes every file no use holds.
+
+**What is checked** beyond the comparison before: after every call each blob a row uses reads whole (`Store::blob`), its file
+as staged is there exactly while it was not moved since, and on the journal `large_kept` names the model's pairs; after
+every open and every scrub no file of the folder holds the bytes of a blob no row uses: every piece of the folder is opened
+with the store's key (`core_store::unpack`) and looked through for the blob's plain bytes (in a copy packed or not), every
+piece must open, and no temporary file may be left. Of the sheet's losses this stands against S1 (no bytes of a blob that
+a row uses or an act holds staged are lost, at any stop) and S3 (a read of a blob a row uses answers its bytes or a
+refusal, never "none"; the pilot asks for the bytes whole).
+
+**Tests** (`src/tests.rs`): `the_store_holds` (the main run, before named `the_store_holds_what_the_reference_model_says`,
+`CASES_BEFORE_MERGE` cases as before, now with the move among its calls); `a_move_of_a_large_file_is_a_call_of_the_pilot`
+(a run of as many cases from the fixed seed 52 calls `move_large`); `a_move_stopped_after_each_of_its_steps_then_an_open_holds_the_model`
+(after one compaction makes the list of the journal's head, each of two blobs is moved with a stop after each of the seven
+steps, then an open: old pairs before step 6, the switch, new pairs from it); `the_five_steps_of_finding_one_hold_as_a_named_case`
+(stage, use, move, drop, stage, use, open).
+
+**The runs** (`runs/the_move_runs.sh`, every line in `runs/the_move_runs.log`): this pilot against the Store of a commit, built
+once, one process per seed side by side, the stores on the build host's disk (P1 and the first P2: ext4, 32 threads, load
+37 to 151; the second P2: btrfs, 16 threads, load 2 to 31).
+- The named case against the Store of 8f43f7f8a091 fails as finding 1 says: "after call 7 (Reopen { wrong_stamp_first:
+  false }): blob 0 cannot be read: refused (store.damaged): the file of pages ea746739 is no longer in the store's folder".
+- P1, against the Store of 8f43f7f8a091: 160,000 cases from the seeds 52001 to 52032 (5,000 each; and 200 from seed 52000
+  to time it), 4,881,833 calls, 259,345 calls of `move_large`, 1,764 moves whole, 1,338 cut at a stop: no difference. The
+  generator did NOT reach finding 1 in 160,200 cases, so C is not known. Why: a move needs bytes a row uses, which few
+  cases have (`StageBlob` is 3 of 132, a use 3 of the 27 of a change's steps): about one move whole in 90 cases.
+  Finding 1 then needs, in the same case and with no head written between (no compaction, scrub or other move), the last
+  use dropped, the same bytes staged and used again, and an open. The five steps stand as the named case.
+- P2, against the Store of the head e1487c1a33e0 (`rebuild` at 10e9e39ea, which holds the fix-hold 6162a90a1): 160,000
+  cases from the seeds 53001 to 53032, 4,872,237 calls, 258,043 calls of `move_large`, 1,892 moves whole, 1,357 cut at a
+  stop (new pairs/all by step 1:0/183 2:0/187 3:0/205 4:0/167 5:0/190 6:173/211 7:148/184; 30 alike), 680,610 folders
+  looked through after an open or a scrub, 1,270.5 s: no difference. `rebuild` then took 481a69c55 (a table's whole
+  count and digest), which changes the Store's files of pages; at the head merged with it, d5837af235de: 160,000 cases
+  from the seeds 54001 to 54032, 4,880,540 calls, 259,726 calls of `move_large`, 1,812 moves whole, 1,351 cut at a stop
+  (1:0/185 2:0/175 3:0/203 4:0/194 5:0/199 6:144/192 7:134/171; 32 alike), 679,393 folders looked through, 863.8 s: no
+  difference. With C not known, 10 x C cannot be counted; P2 ran 320,000 cases, twice P1.
+- A cut at step 6 or 7 that kept the old pairs is a move in a store whose journal's head named no list yet: the door then
+  compacts first ("its first compaction makes the list"), and the stop cut that compaction.
+
+**What it cannot show.** S2 (an erase that says done left no copy): no erase is among the pilot's calls. A place other
+than memory and the folder: the Store has no other today (row 2 of the sheet comes before one). Whether
+the list in memory equals the list of the head on the disk between calls (row 2's "one list"): the pilot sees the door,
+and a head on the disk only through what an open makes of it. Large bytes are a few dozen bytes: one piece each.

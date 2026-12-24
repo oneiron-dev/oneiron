@@ -6,7 +6,9 @@
 //! Store really kept (the change whole, or nothing of it).
 
 use crate::calls::{Call, ChangePlan, ExpectPlan, OpPlan, Plan, ScanView, Source, StoreCalls, StoreCallsWithBrokenModel, Target};
+use crate::calls::{PackingPlan, PairsPlan};
 use crate::model::{self, Model, Token};
+use core_store::{CopyPacking, CopyPair, CopyPlace, FolderFiles, LargeKept, PackCodec, unpack};
 use core_store::{StepFiles, StopAfter};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
@@ -95,6 +97,31 @@ fn table_of_kinds(known: &BTreeSet<Name>) -> Register<KindDecl> {
 fn made_up() -> Id {
     Id::of(P, &[b"a token or a version the Store never gave"])
 }
+/// The packing of one copy of a move: the thing whole and not packed, or zstd at level 3 in pieces
+/// of the smallest size (the pilot's large bytes are a few dozen: one piece).
+fn copy_packing(plan: PackingPlan) -> CopyPacking {
+    let packing = match plan {
+        PackingPlan::Whole => CopyPacking::new(PackCodec::Plain, 0, 0, false),
+        PackingPlan::Packed => {
+            CopyPacking::new(PackCodec::Zstd, 3, CopyPacking::SMALLEST_PIECE, false)
+        }
+    };
+    packing.expect("each packing of the pilot is one the Store keeps a copy in")
+}
+/// The pairs of a move, in the order a read takes them.
+fn copy_pairs(plan: PairsPlan) -> Vec<CopyPair> {
+    let pair = |packing, place| CopyPair { packing: copy_packing(packing), place };
+    let (folder, memory) = (CopyPlace::Folder, CopyPlace::Memory);
+    match plan {
+        PairsPlan::One(p) => vec![pair(p, folder)],
+        PairsPlan::Two(a, b) => vec![pair(a, folder), pair(b, folder)],
+        PairsPlan::MemoryWithFolder(a, b) => vec![pair(a, memory), pair(b, folder)],
+    }
+}
+/// The pairs of the copies the Store says it keeps, in the order a read takes them.
+fn pairs_of(kept: &LargeKept) -> Vec<CopyPair> {
+    kept.copies.iter().map(|copy| copy.pair).collect()
+}
 
 /// What the pilot's journal store may hold of its files of pages: less than any page.
 const TINY_MEMORY: u64 = 1024;
@@ -141,6 +168,13 @@ impl DiskEngine {
             DiskEngine::Journal => 4,
             DiskEngine::Lmdb => 5,
         }
+    }
+
+    /// True for the engine that keeps files of pages, the journal: only there a large file moves
+    /// (`WriteHandle::move_large` is refused `store.stopped` where "the engine keeps no files of
+    /// pages", and `Store::large_kept` is `None` "on an engine that keeps no copies to move").
+    pub fn keeps_pages(self) -> bool {
+        self == DiskEngine::Journal
     }
 }
 
@@ -199,6 +233,22 @@ pub struct Tally {
     pub kind_changes: u64,
     /// Tables of kinds that changed what is shown: every reader in a gap (rule (b)).
     pub shown_changes: u64,
+    /// Objective 52: calls of `move_large` (whole or with a stop armed), and the moves that
+    /// landed whole.
+    pub move_calls: u64,
+    pub moves: u64,
+    /// Moves cut at a stop, then an open.
+    pub move_crashes: u64,
+    /// By step: after the open the bytes are at the move's new pairs, or at the old ones.
+    pub move_switched: [u64; 8],
+    pub move_kept: [u64; 8],
+    /// A move cut whose new pairs are its old ones: both outcomes look alike.
+    pub move_alike: u64,
+    /// Opens and scrubs after which every piece of the folder was opened and looked through.
+    pub folders_looked_through: u64,
+    /// Cases begun, and the one that failed first (shrinking runs more after it): C of P1.
+    pub started: u64,
+    pub first_failed: u64,
 }
 
 thread_local! {
@@ -210,6 +260,13 @@ pub fn take_tally() -> Tally {
 }
 fn count(f: impl FnOnce(&mut Tally)) {
     TALLY.with(|t| f(&mut t.borrow_mut()));
+}
+/// A refusal the model allows, counted by its word.
+fn count_refusal(r: &Refusal) {
+    count(|t| {
+        t.refusals += 1;
+        *t.refused_by.entry(r.word.to_string()).or_insert(0) += 1;
+    });
 }
 
 /// What a reader holds when it applies every page it acknowledged on top of the state it
@@ -290,6 +347,8 @@ pub struct Pilot {
     /// Another store, witnessed by another keystore under the same name, that commits the same
     /// rows as each witnessed proof: its proof must be refused.
     other: (Store, WriteHandle),
+    /// An open or a scrub since the last comparison: the folder is then looked through.
+    swept: bool,
 }
 
 /// The name the Gate gives the store when it asks for the witness key.
@@ -351,6 +410,7 @@ impl Pilot {
             copies: BTreeMap::new(),
             clock: 0,
             calls: 0,
+            swept: false,
         };
         pilot.check()?;
         // The Gate hands the Store its table of kinds at open (step 2, 4.3): the pilot's two
@@ -536,6 +596,7 @@ impl Pilot {
                     t.scrub_files_removed += want.len() as u64;
                 });
                 self.model = next;
+                self.swept = true;
                 Ok(())
             }
             Call::StageBlob { blob } => {
@@ -547,6 +608,10 @@ impl Pilot {
                 self.model.blob_files.insert(h);
                 self.model.staged.insert(h);
                 Ok(())
+            }
+            Call::MoveLarge { blob, pairs } => self.move_large(*blob, &copy_pairs(*pairs)),
+            Call::CrashMoveLarge { blob, pairs, step } => {
+                self.crash_move(*blob, &copy_pairs(*pairs), *step)
             }
         }
     }
@@ -754,6 +819,7 @@ impl Pilot {
         let (opened, keystore) = witnessed(opened)?;
         self.open = Some(opened);
         self.keystore = keystore;
+        self.swept = true;
         for (_, _, earlier) in &mut self.held {
             *earlier = true;
         }
@@ -984,6 +1050,141 @@ impl Pilot {
         Ok(())
     }
 
+    /// After an open or a scrub (objective 52, row 1): no file of the folder holds the bytes of a
+    /// blob no row uses. Every piece of the folder is opened with the store's key
+    /// (`core_store::unpack`), so the bytes are looked for unpacked, in every copy; a piece that
+    /// does not open could hide them, and so could a temporary file, whose sealed bytes no number
+    /// opens.
+    fn no_file_holds_a_blob_no_row_uses(&self) -> Result<(), String> {
+        count(|t| t.folders_looked_through += 1);
+        let files = FolderFiles::new(self.folder.path());
+        let folder = unpack(&files, &self.key)
+            .map_err(|r| format!("the folder does not unpack: {r}"))?;
+        if folder.unopened > 0 {
+            let why = "pieces of the folder do not open with its key";
+            return Err(format!("{} {why}", folder.unopened));
+        }
+        for i in 0..2 {
+            let bytes = blob_bytes(i);
+            if !self.model.blob_uses.contains_key(&BlobHash::of(bytes)) && folder.holds(bytes) {
+                let why = "no row uses it, and a file of the folder holds its bytes";
+                return Err(format!("blob {i}: {why}"));
+            }
+        }
+        self.no_leftovers()
+    }
+
+    /// A move of a large file (objective 52, `WriteHandle::move_large`): the bytes a row uses are
+    /// kept from here on as `pairs`; no record is written and no commit number moves. A large file
+    /// moves only once the journal's head names a list, which a compaction writes: a snapshot of an
+    /// earlier open may then end `store.moment_gone`, as after any compaction.
+    fn move_large(&mut self, blob: usize, pairs: &[CopyPair]) -> Result<(), String> {
+        count(|t| t.move_calls += 1);
+        let (hash, at) = (BlobHash::of(blob_bytes(blob)), Moment(self.clock));
+        let expected = self.model.move_large(&hash, pairs, self.engine.keeps_pages());
+        let got = self.handle().move_large(&hash, pairs, at);
+        match (expected, got) {
+            (Ok(next), Ok(_)) => {
+                count(|t| t.moves += 1);
+                self.model = next;
+                self.held_let_go(true)
+            }
+            (Err(words), Err(r)) if words.contains(&r.word) => {
+                count_refusal(&r);
+                Ok(())
+            }
+            (expected, got) => {
+                let expected = expected.map(|_| "moved");
+                let call = format!("move_large of blob {blob} to {pairs:?}");
+                Err(format!("{call} answered {got:?}, the model {expected:?}"))
+            }
+        }
+    }
+
+    /// The move with the engine made to stop after its step `step`, then an open (objective 52):
+    /// "Stopped at any step before the switch the store has all it had, and the next open removes
+    /// what was written; stopped after it the next open removes the old bytes." The store holds the
+    /// model before the move or after it, whole, with nothing left over; the model follows what the
+    /// Store kept.
+    fn crash_move(&mut self, blob: usize, pairs: &[CopyPair], step: usize) -> Result<(), String> {
+        count(|t| t.move_calls += 1);
+        let (hash, at) = (BlobHash::of(blob_bytes(blob)), Moment(self.clock));
+        let before = self.model.clone();
+        let expected = before.move_large(&hash, pairs, self.engine.keeps_pages());
+        if !self.handle().stop_after_compaction_step(step) {
+            return Err(format!("the Store has no compaction step {step}"));
+        }
+        let got = self.handle().move_large(&hash, pairs, at);
+        match (expected, got) {
+            (Err(words), Err(r)) if words.contains(&r.word) => {
+                // Refused before its first step: the point goes with the call, and the store goes
+                // on.
+                count(|t| t.armed_not_reached += 1);
+                Ok(())
+            }
+            (Ok(after), Err(r)) if r.word == words::STOPPED => {
+                count(|t| t.move_crashes += 1);
+                self.dead_takes_nothing()?;
+                self.reopen(false)?;
+                self.settle_move(before, after, step)?;
+                self.what_the_cut_move_wrote_is_gone(step)?;
+                self.no_leftovers()
+            }
+            (expected, got) => {
+                let expected = expected.map(|_| "moved");
+                let call = format!("a move of blob {blob} to {pairs:?} stopped after step {step}");
+                let stopped = words::STOPPED;
+                Err(format!("{call} answered {got:?}, not {stopped}: the model {expected:?}"))
+            }
+        }
+    }
+
+    /// After a move cut at a stop and the open after it: "the next open removes what was written"
+    /// (stopped before the switch) or "the old bytes" (stopped after it), so no file of pages is
+    /// left that the journal's head does not name.
+    fn what_the_cut_move_wrote_is_gone(&self, step: usize) -> Result<(), String> {
+        let files = FolderFiles::new(self.folder.path());
+        let folder = unpack(&files, &self.key)
+            .map_err(|r| format!("the folder does not unpack: {r}"))?;
+        if !folder.unlisted.is_empty() {
+            let name = CompactionStep::ALL[step - 1].name();
+            let left = &folder.unlisted;
+            let why = format!("files no head names are left: {left:?}");
+            return Err(format!("after a move cut at step {step} ({name}) and an open, {why}"));
+        }
+        Ok(())
+    }
+
+    /// After a move cut at a stop and an open: the Store holds the model before the move or after
+    /// it, whole: the bytes at the old pairs before the switch, at the new ones from it.
+    fn settle_move(&mut self, before: Model, after: Model, step: usize) -> Result<(), String> {
+        let (before, after) = (before.at_open(), after.at_open());
+        let (kept, binds) = match (self.differences(&after), self.differences(&before)) {
+            (Ok(binds), Err(_)) => {
+                count(|t| t.move_switched[step] += 1);
+                (after, binds)
+            }
+            (Err(_), Ok(binds)) => {
+                count(|t| t.move_kept[step] += 1);
+                (before, binds)
+            }
+            (Ok(binds), Ok(_)) => {
+                count(|t| t.move_alike += 1);
+                (after, binds)
+            }
+            (Err(not_after), Err(not_before)) => {
+                let name = CompactionStep::ALL[step - 1].name();
+                return Err(format!(
+                    "after a move cut at step {step} ({name}) the Store holds neither the model \
+                     before the move ({not_before}) nor after it ({not_after})"
+                ));
+            }
+        };
+        self.bind(binds);
+        self.model = kept;
+        Ok(())
+    }
+
     /// A bounded range read (schedule-8) of the moment `view` names, against the model's rows of
     /// that moment; the provided body of `View::scan_range` must give the same.
     fn scan_range(&mut self, t: &Name, from: &[u8], to: Option<&[u8]>, limit: usize, view: ScanView) -> Result<(), String> {
@@ -1095,10 +1296,14 @@ impl Pilot {
     }
 
     /// After every call: the Store is the model, every held snapshot still shows its moment, no
-    /// cursor moved back, and every reader that applies what it was told sees what is shown.
+    /// cursor moved back, and every reader that applies what it was told sees what is shown. After
+    /// an open or a scrub, no file of the folder holds a blob no row uses.
     fn check(&mut self) -> Result<(), String> {
         let binds = self.differences(&self.model)?;
         self.bind(binds);
+        if std::mem::take(&mut self.swept) {
+            self.no_file_holds_a_blob_no_row_uses()?;
+        }
         self.held_moments_hold()?;
         self.cursors_only_move_forward()?;
         self.reader_copies_hold()
@@ -1177,9 +1382,23 @@ impl Pilot {
             if read.as_deref() != (uses > 0).then_some(bytes) {
                 return Err(format!("blob {i}: the Store gives {read:?} with {uses} uses"));
             }
+            // The file as staged lies beside the rows until a move: the move removes the old bytes,
+            // and staging bytes it keeps writes nothing.
+            let as_staged = m.blob_files.contains(&h) && !m.moved.contains_key(&h);
             let file = self.folder.path().join("blobs").join(h.to_hex()).exists();
-            if file != m.blob_files.contains(&h) {
-                return Err(format!("blob {i}: its file is there: {file}; in the model: {}", !file));
+            if file != as_staged {
+                let why = format!("its file as staged is there: {file}; in the model: {as_staged}");
+                return Err(format!("blob {i}: {why}"));
+            }
+            // Objective 52, where large files move: bytes a row uses are kept as staged before
+            // their first move, then at the pairs of the last move, in the order a read takes them.
+            if self.engine.keeps_pages() {
+                let kept = store.large_kept(&h).map(|k| pairs_of(&k));
+                let as_moved = || m.moved.get(&h).cloned().unwrap_or(vec![CopyPair::AS_STAGED]);
+                let want = (uses > 0).then(as_moved);
+                if kept != want {
+                    return Err(format!("blob {i} is kept as {kept:?}, the model {want:?}"));
+                }
             }
         }
         // Fourth pass: the blobs in use, each row's uses, and the unused files as an old carrier.
@@ -1357,6 +1576,12 @@ fn marker_labels(keys: &[(Name, Vec<u8>)]) -> Vec<String> {
 
 fn run_call(mut pilot: Pilot, call: Call) -> Pilot {
     if let Err(e) = pilot.step(&call) {
+        // The first case that fails, before shrinking begins any other.
+        count(|t| {
+            if t.first_failed == 0 {
+                t.first_failed = t.started;
+            }
+        });
         panic!("{e}");
     }
     pilot
@@ -1367,6 +1592,7 @@ impl StateMachineTest for Pilot {
     type Reference = StoreCalls;
 
     fn init_test(plan: &Plan) -> Pilot {
+        count(|t| t.started += 1);
         Pilot::new(*plan).unwrap_or_else(|e| panic!("{e}"))
     }
     fn apply(pilot: Pilot, _: &Plan, call: Call) -> Pilot {

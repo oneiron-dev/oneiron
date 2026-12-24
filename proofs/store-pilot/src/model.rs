@@ -4,11 +4,16 @@
 //! from step 3, part 1.3, never from the Store's own code. It holds PF-1 as card T8 decided it: the feed
 //! tells every change of every key, whatever its kind; a put under another kind or place is told
 //! as a removal under the old first; a change of the kinds known moves no reader.
+//!
+//! Objective 52 (piece A1, a large file moves), from the doc comments of `WriteHandle::move_large`,
+//! `WriteHandle::stage_blob`, `Store::large_kept` and `CopyPair::AS_STAGED`: bytes a row uses lie
+//! as staged until a move, then at the pairs the last move named, and a move changes nothing a
+//! reader sees.
 
 use core_base::fingerprint::Id;
 use core_base::register::{Name, WORD_NO_SUCH_MOVE};
 use core_rows::store::{BlobHash, Change, Expected, FeedEntry, Op, Row, RowKey, words};
-use core_store::{Cursor, FeedItem};
+use core_store::{CopyPair, Cursor, FeedItem};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A marker's token in the model: one number per write of a marker. The pilot binds each one to
@@ -47,8 +52,13 @@ pub struct Model {
     pub blob_uses: BTreeMap<BlobHash, u64>,
     /// The blobs each row uses by a use that names it (fourth pass); each is counted in `blob_uses`.
     pub blob_rows: BTreeMap<RowKey, BTreeSet<BlobHash>>,
-    /// Large bytes whose file is beside the rows.
+    /// Large bytes whose file is beside the rows: as staged, or at the pairs of a move.
     pub blob_files: BTreeSet<BlobHash>,
+    /// Large bytes kept, since a move, as the pairs it named (objective 52): "the bytes of `hash`,
+    /// which a row uses, are from here on kept as `pairs`", and "then the old bytes are removed"
+    /// (the file as staged); staging them again writes nothing ("Bytes already kept are not written
+    /// again"). Each is in `blob_files`, and goes with its file.
+    pub moved: BTreeMap<BlobHash, Vec<CopyPair>>,
     /// Large bytes staged by `stage_blob` and not bound since by a commit (need G3): no commit
     /// removes their file, also when they were staged while a row used them. An open forgets them.
     pub staged: BTreeSet<BlobHash>,
@@ -117,6 +127,36 @@ impl Model {
         }
         let (uses, staged) = (next.blob_uses.clone(), next.staged.clone());
         next.blob_files.retain(|h| !dropped.contains(h) || uses.contains_key(h) || staged.contains(h));
+        next.keep_moved_with_their_files();
+        Ok(next)
+    }
+
+    /// The pairs of a moved file go with the file.
+    fn keep_moved_with_their_files(&mut self) {
+        let files = &self.blob_files;
+        self.moved.retain(|h, _| files.contains(h));
+    }
+
+    /// A move of large bytes (objective 52, `WriteHandle::move_large`): "the bytes of `hash`,
+    /// which a row uses, are from here on kept as `pairs`, one copy each, in the order a read takes
+    /// them"; "No record is written and no commit number moves: readers and answers stay as they
+    /// are". "Refused, with nothing changed: no row uses the bytes (`store.blob_not_in_use`)
+    /// [...]; the engine keeps no files of pages (`store.stopped`)": `moves_here` is false on such
+    /// an engine. The pairs of the pilot always hold a copy in the folder.
+    pub fn move_large(&self, hash: &BlobHash, pairs: &[CopyPair], moves_here: bool)
+    -> Result<Model, Refused> {
+        let mut why = Refused::new();
+        if !self.blob_uses.contains_key(hash) {
+            why.insert(words::BLOB_NOT_IN_USE);
+        }
+        if !moves_here {
+            why.insert(words::STOPPED);
+        }
+        if !why.is_empty() {
+            return Err(why);
+        }
+        let mut next = self.clone();
+        next.moved.insert(*hash, pairs.to_vec());
         Ok(next)
     }
 
@@ -288,6 +328,7 @@ impl Model {
         let mut next = self.clone();
         let uses = next.blob_uses.clone();
         next.blob_files.retain(|h| uses.contains_key(h));
+        next.keep_moved_with_their_files();
         next.staged.clear();
         next
     }

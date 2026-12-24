@@ -4,8 +4,10 @@
 //! the Store's LMDB engine.
 
 use crate::calls::{Call, ChangePlan, OpPlan, Plan, PrunePlan, ScanView, Source, Target};
+use crate::calls::{PackingPlan, PairsPlan};
 use crate::pilot::{DiskEngine, Pilot, take_tally};
-use crate::runs::{CASES_BEFORE_MERGE, main_run, report};
+use crate::runs::{CASES_BEFORE_MERGE, config, main_run, report, run_cases};
+use proptest::test_runner::{Config, RngSeed};
 
 /// Runs `calls` on a fresh pilot; the error names the first difference.
 fn run(calls: &[Call]) -> Result<(), String> {
@@ -16,8 +18,10 @@ fn run(calls: &[Call]) -> Result<(), String> {
     Ok(())
 }
 
+/// The main run: the Store holds what the reference model says, after every call of
+/// `CASES_BEFORE_MERGE` cases, the move of a large file among the calls.
 #[test]
-fn the_store_holds_what_the_reference_model_says() {
+fn the_store_holds() {
     main_run("store pilot", CASES_BEFORE_MERGE);
 }
 
@@ -109,3 +113,86 @@ fn every_call_by_hand_and_a_crash_after_each_step() {
 // `stage_blob` says ("until a commit binds them or `unstage_blob` takes them back, no commit
 // removes their file"); the model had removed it.
 // ---------------------------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------------------------
+// Objective 52, row 1: the move of a large file is a call of the pilot (`WriteHandle::move_large`),
+// whole and stopped after each of its steps, and finding 1 of the hold on 8f43f7f8a0 is a named
+// case. After every call a blob a row uses reads whole; after an open or a scrub no file of the
+// folder holds a blob no row uses.
+// ---------------------------------------------------------------------------------------------
+
+/// The generator makes moves: a run of the main run's count of cases, from one fixed seed, calls
+/// `move_large` at the door.
+#[test]
+fn a_move_of_a_large_file_is_a_call_of_the_pilot() {
+    let fixed = Config { rng_seed: RngSeed::Fixed(52), ..config(CASES_BEFORE_MERGE) };
+    let t = run_cases("moves of the generator", fixed);
+    assert!(t.move_calls > 0, "{t:?}");
+}
+
+/// A move stopped after each of its seven steps, then an open. `WriteHandle::move_large`: "Stopped
+/// at any step before the switch the store has all it had, and the next open removes what was
+/// written; stopped after it the next open removes the old bytes." After each open the blob reads
+/// whole and no file of the folder holds a blob no row uses; the bytes are at the old pairs before
+/// step 6, "the fresh log in place" (the switch), and at the new pairs from it.
+#[test]
+fn a_move_stopped_after_each_of_its_steps_then_an_open_holds_the_model() {
+    take_tally();
+    let by_row = OpPlan::UseBlobFor { key: 0, blob: 1 };
+    let uses = vec![put(0, 0, 1), OpPlan::UseBlob { blob: 0 }, by_row];
+    let mut calls = vec![
+        Call::StageBlob { blob: 0 },
+        Call::StageBlob { blob: 1 },
+        Call::Apply(change(uses)),
+        // A large file moves once the journal's head names a list, which a compaction writes: from
+        // here each stop cuts the move itself.
+        Call::Compact,
+    ];
+    let shapes = [
+        PairsPlan::One(PackingPlan::Packed),
+        PairsPlan::Two(PackingPlan::Whole, PackingPlan::Packed),
+        PairsPlan::MemoryWithFolder(PackingPlan::Packed, PackingPlan::Whole),
+    ];
+    // Each move names pairs other than the ones its bytes are at, so that the open shows which.
+    for step in 1..=7 {
+        for blob in 0..2 {
+            calls.push(Call::CrashMoveLarge { blob, pairs: shapes[(step + blob) % 3], step });
+        }
+    }
+    calls.push(Call::Reopen { wrong_stamp_first: false });
+    run(&calls).unwrap_or_else(|e| panic!("{e}"));
+    let t = take_tally();
+    report("moves stopped by hand", &t, 0.0);
+    if !DiskEngine::chosen().keeps_pages() {
+        // No large file moves where no files of pages are kept: refused before a first step.
+        assert_eq!((t.move_crashes, t.armed_not_reached), (0, 14), "{t:?}");
+        return;
+    }
+    for step in 1..=7 {
+        let after_the_switch = if step >= 6 { (2, 0) } else { (0, 2) };
+        let at = (t.move_switched[step], t.move_kept[step]);
+        assert_eq!(at, after_the_switch, "moves cut at step {step}: new pairs, old pairs");
+    }
+}
+
+/// Finding 1 of the hold on 8f43f7f8a0, as a named case: a large file staged, used, moved, its last
+/// use dropped, the same bytes staged and used again, then an open, with no head of the journal
+/// written since the drop. The bytes staged again are then the only copy, and after the open the
+/// blob a row uses reads whole (S1, S3).
+#[test]
+fn the_five_steps_of_finding_one_hold_as_a_named_case() {
+    take_tally();
+    let calls = [
+        Call::StageBlob { blob: 0 },
+        Call::Apply(change(vec![OpPlan::UseBlob { blob: 0 }])),
+        Call::MoveLarge { blob: 0, pairs: PairsPlan::One(PackingPlan::Packed) },
+        Call::Apply(change(vec![OpPlan::DropBlob { blob: 0 }])),
+        Call::StageBlob { blob: 0 },
+        Call::Apply(change(vec![OpPlan::UseBlob { blob: 0 }])),
+        Call::Reopen { wrong_stamp_first: false },
+    ];
+    run(&calls).unwrap_or_else(|e| panic!("{e}"));
+    // The case is the move's: where large files move, the move landed whole.
+    let t = take_tally();
+    assert_eq!(t.moves, u64::from(DiskEngine::chosen().keeps_pages()), "{t:?}");
+}
