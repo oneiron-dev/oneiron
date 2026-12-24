@@ -109,6 +109,7 @@ pack-program = { path = "../../packs/pack-program" }
 pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
 pack-release = { path = "../../packs/pack-release" }
 pack-rented-machine-providers = { path = "../../packs/pack-rented-machine-providers" }
+pack-room-participation = { path = "../../packs/pack-room-participation" }
 pack-sandbox-runner = { path = "../../packs/pack-sandbox-runner" }
 pack-saved-query = { path = "../../packs/pack-saved-query" }
 pack-search-visibility = { path = "../../packs/pack-search-visibility" }
@@ -141,8 +142,6 @@ serde_json = { workspace = true }
 core-memory = { workspace = true }
 core-pack = { workspace = true }
 host-job-unit = { path = "../job-unit" }
-# Not linked (`src/linked.rs` says why): a test reads what it declares.
-pack-room-participation = { path = "../../packs/pack-room-participation" }
 proofs-host = { workspace = true }
 proofs-outside-service = { workspace = true }
 tempfile = { workspace = true }

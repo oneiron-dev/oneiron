@@ -2,6 +2,8 @@
 //! The Gate keeps each linked body inert until the Owner installs it with `pack.install`.
 
 // The path is said whole: tests and examples take this file in by its own path.
+#[path = "linked/room.rs"]
+mod room;
 #[path = "linked/training.rs"]
 mod training;
 
@@ -187,6 +189,11 @@ pub fn linked() -> Linked {
             pack_timers::declaration(),
             pack_timers::body(),
             pack_timers::forms,
+        )
+        .pack(
+            pack_room_participation::declaration(),
+            pack_room_participation::body(),
+            room::forms,
         );
 
     // Keep the signed limits forms. At the door the input of the work entry is the core's
@@ -205,11 +212,10 @@ fn code_forms(_: &mut host_node::forms::Forms) {}
 /// The hook enqueues `budget.tell` internally. Its payload has no standalone caller form.
 fn budget_forms(_: &mut host_node::forms::Forms) {}
 
-/// The rest of the packs of the tree, by their crates' names, then the wires not linked above. Two crates of
-/// `packs/` are not here:
-/// - `pack-room-participation` (`room`) and `pack-tagging` (`tag`) cannot stand in one program with `talk`: they hear
-///   `talk.turn` (`tag` also `talk.message`), kinds `talk` does not declare, and the core refuses such a build at
-///   every open (`pack.unknown_reference`).
+/// The rest of the packs of the tree, by their crates' names, then the wires not linked above. One pack is not here,
+/// `pack-tagging` (`tag`): its `declaration` hears `talk.turn` and `talk.message`, kinds `talk` does not declare, and
+/// the core refuses such a build at every open (`pack.unknown_reference`). Its `declaration_beside_keeper` hears
+/// neither, and no program links it yet.
 fn rest_of_the_tree() -> Linked {
     let rest = Linked::default()
         .declaration(pack_ads::declaration())
