@@ -47,8 +47,7 @@ use pack_model_training::words::DATA_CHANGED;
 use pack_skills::content_hash;
 use pack_skills::forms::FilePart;
 use rustix::fs::{
-    AtFlags, CWD, FileType, Mode, OFlags, Stat, fstat, linkat, mkdirat, openat, renameat, statat,
-    unlinkat,
+    AtFlags, CWD, FileType, Mode, OFlags, Stat, fstat, mkdirat, openat, renameat, statat, unlinkat,
 };
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
@@ -56,11 +55,10 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-#[cfg(target_os = "linux")]
-use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The unit's entry, the same for every run. A unit is shown its pinned files read-only in the mirror, and what it
 /// writes is collected from a working folder of its own; the command wants both in one folder. So every file of the
@@ -332,8 +330,7 @@ pub fn kept_at(state: &Path, hash: &BlobHash) -> PathBuf {
 }
 
 /// What tells one state of a checkpoint file from another without reading it: its filesystem,
-/// inode, length and modified time. Change time is omitted because hard-linking into `by-hash/`
-/// updates `ctime` without changing the file's bytes.
+/// inode, length and modified time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct FileMark {
     dev: u64,
@@ -352,6 +349,83 @@ impl FileMark {
             mtime: stat.st_mtime as i64,
             mtime_nsec: stat.st_mtime_nsec as i64,
         })
+    }
+}
+
+/// In-flight stability check for an opened descriptor across a read or copy: `FileMark` plus
+/// status-change time so concurrent in-place mutations are caught even if `mtime` is restored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileStability {
+    mark: FileMark,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+impl FileStability {
+    fn of(stat: &Stat) -> Option<Self> {
+        Some(Self {
+            mark: FileMark::of(stat)?,
+            ctime: stat.st_ctime as i64,
+            ctime_nsec: stat.st_ctime_nsec as i64,
+        })
+    }
+}
+
+/// Buffer size for bounded hashing and plain-copy fallback: large enough for BLAKE3 SIMD lanes.
+const IO_CHUNK: usize = 128 * 1024;
+
+/// A verified host-owned file in `by-hash/`: regular, mode `0444`, `nlink == 1`, exact length and
+/// hash matching its pin, and stable while read.
+struct KeptFile {
+    file: File,
+    stability: FileStability,
+}
+
+/// Removes a staged temporary file inside `dir` on drop unless disarmed after `renameat`.
+struct TempGuard<'a> {
+    dir: &'a OwnedFd,
+    name: Option<String>,
+}
+
+impl<'a> TempGuard<'a> {
+    fn new(dir: &'a OwnedFd, name: String) -> Self {
+        Self {
+            dir,
+            name: Some(name),
+        }
+    }
+
+    fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or("")
+    }
+
+    fn disarm(&mut self) {
+        self.name = None;
+    }
+}
+
+impl Drop for TempGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(name) = self.name.take() {
+            let _ = unlinkat(self.dir, &name, AtFlags::empty());
+        }
+    }
+}
+
+/// A fresh host-created regular file staged inside its target directory, already verified on its
+/// own inode for exact length and hash, made read-only (`0444`), and closed so no writable
+/// descriptor remains. Only [`copy_verified_readonly_at`] constructs it, and [`publish`] is the
+/// only way to rename it into place.
+struct VerifiedCopy<'a> {
+    guard: TempGuard<'a>,
+    mark: FileMark,
+}
+
+impl VerifiedCopy<'_> {
+    fn publish(mut self, dst_name: &OsStr) -> io::Result<FileMark> {
+        renameat(self.guard.dir, self.guard.name(), self.guard.dir, dst_name)?;
+        self.guard.disarm();
+        Ok(self.mark)
     }
 }
 
@@ -423,53 +497,242 @@ fn make_parents_no_symlink<'a>(base: &Path, rel: &'a Path) -> io::Result<(OwnedF
     Ok((dir, leaf))
 }
 
-/// Hard-links an already-opened file descriptor into `dir/name` without re-resolving any unit path.
-#[cfg(target_os = "linux")]
-fn link_opened(opened: &File, dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
-    let fd_path = format!("/proc/self/fd/{}", opened.as_raw_fd());
-    linkat(CWD, &fd_path, dir, name, AtFlags::SYMLINK_FOLLOW)?;
-    Ok(())
+/// Opens `state/train-kept/by-hash` without following symlinks below `state`, creating the two
+/// directories when `create` is true.
+fn open_kept_dir(state: &Path, create: bool) -> io::Result<OwnedFd> {
+    let open_base = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let step = open_base | OFlags::NOFOLLOW;
+    let mut dir = openat(CWD, state, open_base, Mode::empty())?;
+    for seg in ["train-kept", "by-hash"] {
+        if create {
+            match mkdirat(&dir, seg, Mode::RWXU) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        dir = openat(&dir, seg, step, Mode::empty())?;
+    }
+    Ok(dir)
 }
 
-#[cfg(not(target_os = "linux"))]
-fn link_opened(_opened: &File, _dir: &OwnedFd, _name: &OsStr) -> io::Result<()> {
-    Err(io::Error::from(io::ErrorKind::Unsupported))
+/// Creates a fresh regular temporary file inside `dir` with `O_CREAT | O_EXCL | O_NOFOLLOW` so no
+/// existing file or symlink is ever opened and concurrent calls never share a temp name.
+fn create_temp_at(dir: &OwnedFd, prefix: &str) -> io::Result<(String, File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let create = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let pid = std::process::id();
+    for _ in 0..64 {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!(".{prefix}.{pid}.{seq}.new");
+        match openat(dir, &name, create, Mode::RUSR | Mode::WUSR) {
+            Ok(fd) => return Ok((name, File::from(fd))),
+            Err(Errno::EXIST) => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate unique temp file",
+    ))
 }
 
-/// The hash and length of an already-opened file, reading at most `expected + 1` bytes so a
-/// growing file is spotted without reading past its expected end.
+/// The hash and length of an already-opened file from its current offset, reading at most
+/// `expected + 1` bytes so a growing file is spotted without reading past its expected end.
 fn hash_bounded(file: &mut File, expected: u64) -> Option<(BlobHash, u64)> {
-    let mut limited = (&mut *file).take(expected.saturating_add(1));
+    let limit = expected.saturating_add(1);
+    let buf_len = limit.min(IO_CHUNK as u64).max(1) as usize;
+    let mut buf = vec![0u8; buf_len];
     let mut hasher = FileHasher::new();
-    let bytes = io::copy(&mut limited, &mut hasher).ok()?;
-    Some((BlobHash(hasher.finish()), bytes))
+    let mut total: u64 = 0;
+    while total < limit {
+        let want = (limit - total).min(buf.len() as u64) as usize;
+        match file.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                total = total.saturating_add(n as u64);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    Some((BlobHash(hasher.finish()), total))
 }
 
-/// Opens a kept checkpoint in `by-hash/` without following symlinks and verifies its bytes and
-/// length match `pin` without changing while read.
-fn open_kept(state: &Path, pin: &FilePin) -> Option<(File, Stat)> {
-    let by_hash = kept_root(state).join("by-hash");
-    let dir = openat(
-        CWD,
-        &by_hash,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
+/// Attempts a copy-on-write clone from `src` into `dst` (a fresh host inode). Returns `true` only
+/// when the kernel performed the clone.
+#[cfg(all(
+    target_os = "linux",
+    not(any(target_arch = "sparc", target_arch = "sparc64"))
+))]
+fn try_clone_file(src: &File, dst: &File) -> bool {
+    rustix::fs::ioctl_ficlone(dst, src).is_ok()
+}
+
+#[cfg(not(all(
+    target_os = "linux",
+    not(any(target_arch = "sparc", target_arch = "sparc64"))
+)))]
+fn try_clone_file(_src: &File, _dst: &File) -> bool {
+    false
+}
+
+/// Copies at most `expected + 1` bytes from `src` (offset 0) into `dst` (offset 0), returning the
+/// exact byte count copied so a source that grew past `expected` is bounded and detected.
+fn copy_plain_bounded(src: &mut File, dst: &mut File, expected: u64) -> io::Result<u64> {
+    src.seek(SeekFrom::Start(0))?;
+    dst.seek(SeekFrom::Start(0))?;
+    let limit = expected.saturating_add(1);
+    let mut copied: u64 = 0;
+
+    #[cfg(target_os = "linux")]
+    {
+        while copied < limit {
+            let remaining = (limit - copied).min(usize::MAX as u64) as usize;
+            let chunk = remaining.min(16 * 1024 * 1024);
+            match rustix::fs::copy_file_range(&*src, None, &*dst, None, chunk) {
+                Ok(0) => return Ok(copied),
+                Ok(n) => copied = copied.saturating_add(n as u64),
+                Err(Errno::INTR) => continue,
+                Err(
+                    Errno::XDEV
+                    | Errno::INVAL
+                    | Errno::NOSYS
+                    | Errno::OPNOTSUPP
+                    | Errno::PERM
+                    | Errno::BADF,
+                ) if copied == 0 => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if copied >= limit {
+            return Ok(copied);
+        }
+    }
+
+    let buf_len = limit.min(IO_CHUNK as u64).max(1) as usize;
+    let mut buf = vec![0u8; buf_len];
+    while copied < limit {
+        let want = (limit - copied).min(buf.len() as u64) as usize;
+        match src.read(&mut buf[..want]) {
+            Ok(0) => break,
+            Ok(n) => {
+                dst.write_all(&buf[..n])?;
+                copied = copied.saturating_add(n as u64);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(copied)
+}
+
+/// Copies (or copy-on-write clones where supported) strictly from the already-opened descriptor
+/// `src` into a fresh host-created regular file in `dst_dir`, verifies `src` stayed unchanged
+/// under the copy and that the new host file itself has length `pin.bytes` and hash `pin.hash`,
+/// makes that host file read-only (`0444`), and closes it ready to rename into place.
+fn copy_verified_readonly_at<'a>(
+    src: &mut File,
+    src_before: FileStability,
+    pin: &FilePin,
+    dst_dir: &'a OwnedFd,
+    temp_prefix: &str,
+) -> io::Result<Option<VerifiedCopy<'a>>> {
+    let (beside_name, mut dst) = create_temp_at(dst_dir, temp_prefix)?;
+    let guard = TempGuard::new(dst_dir, beside_name);
+
+    if FileStability::of(&fstat(&*src)?) != Some(src_before) {
+        return Ok(None);
+    }
+
+    #[cfg(test)]
+    test_hooks::fire_copy(temp_prefix);
+
+    if try_clone_file(src, &dst) {
+        let cloned_stat = fstat(&dst)?;
+        if FileType::from_raw_mode(cloned_stat.st_mode as _) != FileType::RegularFile
+            || cloned_stat.st_nlink != 1
+            || u64::try_from(cloned_stat.st_size).ok() != Some(pin.bytes)
+        {
+            return Ok(None);
+        }
+    } else {
+        let copied = copy_plain_bounded(src, &mut dst, pin.bytes)?;
+        if copied != pin.bytes {
+            return Ok(None);
+        }
+    }
+
+    let src_unchanged = FileStability::of(&fstat(&*src)?) == Some(src_before);
+    let dst_after_write = fstat(&dst)?;
+    let Some(dst_stability) = FileStability::of(&dst_after_write) else {
+        return Ok(None);
+    };
+    if FileType::from_raw_mode(dst_after_write.st_mode as _) != FileType::RegularFile
+        || (dst_stability.mark.dev, dst_stability.mark.ino)
+            == (src_before.mark.dev, src_before.mark.ino)
+        || dst_after_write.st_nlink != 1
+        || dst_stability.mark.len != pin.bytes
+    {
+        return Ok(None);
+    }
+
+    dst.seek(SeekFrom::Start(0))?;
+    let Some((actual_hash, actual_bytes)) = hash_bounded(&mut dst, pin.bytes) else {
+        return Ok(None);
+    };
+    if !src_unchanged || (actual_hash, actual_bytes) != (pin.hash, pin.bytes) {
+        return Ok(None);
+    }
+
+    let dst_after_hash = fstat(&dst)?;
+    if FileStability::of(&dst_after_hash) != Some(dst_stability) || dst_after_hash.st_nlink != 1 {
+        return Ok(None);
+    }
+
+    dst.set_permissions(fs::Permissions::from_mode(0o444))?;
+    let placed_stat = fstat(&dst)?;
+    if (placed_stat.st_mode as u32 & 0o777) != 0o444 || placed_stat.st_nlink != 1 {
+        return Ok(None);
+    }
+    let Some(mark) = FileMark::of(&placed_stat) else {
+        return Ok(None);
+    };
+    drop(dst);
+    Ok(Some(VerifiedCopy { guard, mark }))
+}
+
+/// Opens a kept checkpoint in `by-hash/` without following symlinks and verifies it is a host-made
+/// read-only (`0444`), unlinked (`nlink == 1`) regular file whose bytes and length match `pin`
+/// without changing while read.
+fn open_kept(state: &Path, pin: &FilePin) -> Option<KeptFile> {
+    let dir = open_kept_dir(state, false).ok()?;
     let (mut file, stat) = open_regular_at(&dir, OsStr::new(&pin.hash.to_hex()))?;
-    let before = FileMark::of(&stat)?;
-    if before.len != pin.bytes {
+    if (stat.st_mode as u32 & 0o777) != 0o444 || stat.st_nlink != 1 {
+        return None;
+    }
+    let before = FileStability::of(&stat)?;
+    if before.mark.len != pin.bytes {
         return None;
     }
     if hash_bounded(&mut file, pin.bytes) != Some((pin.hash, pin.bytes)) {
         return None;
     }
-    (FileMark::of(&fstat(&file).ok()?) == Some(before)).then_some((file, stat))
+    let after = fstat(&file).ok()?;
+    if (after.st_mode as u32 & 0o777) != 0o444 || after.st_nlink != 1 {
+        return None;
+    }
+    (FileStability::of(&after) == Some(before)).then_some(KeptFile {
+        file,
+        stability: before,
+    })
 }
 
-/// Before an attempt of a run that names checkpoints is launched: its folder `scratch` is shown, read only and under
-/// its name, the last whole checkpoint kept of its order for each name (one whose kept bytes no longer have its hash is
-/// not shown), and the scope notes what it showed. Any other attempt, nothing.
+/// Before an attempt of a run that names checkpoints is launched: its folder `scratch` is shown,
+/// as a fresh verified read-only (`0444`) copy under its name (never a link into `by-hash/`), the
+/// last whole checkpoint kept of its order for each name (one whose kept bytes no longer hold its
+/// hash or fail verification under the copy is not shown), and the scope notes what it showed. Any
+/// other attempt, nothing.
 pub(super) fn before_launch(
     state: &Path,
     scratch: &Path,
@@ -487,29 +750,18 @@ pub(super) fn before_launch(
         if !is_plain(Path::new(&pin.name)) {
             continue;
         }
-        let Some((mut src, src_stat)) = open_kept(state, &pin) else {
+        let Some(mut kept) = open_kept(state, &pin) else {
             continue;
         };
         let (dst_dir, leaf) = make_parents_no_symlink(scratch, Path::new(&pin.name))?;
         let _ = unlinkat(&dst_dir, leaf, AtFlags::empty());
-        // Hard-link only when the kept inode is already mode 0444 so we never change the mode of a
-        // shared inode; otherwise copy into a fresh read-only file in this attempt's scratch.
-        let placed_mark = if (src_stat.st_mode as u32 & 0o777) == 0o444
-            && link_opened(&src, &dst_dir, leaf).is_ok()
-        {
-            FileMark::of(&src_stat)
-        } else {
-            src.seek(SeekFrom::Start(0))?;
-            let create =
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let mut dst = File::from(openat(&dst_dir, leaf, create, Mode::RUSR | Mode::WUSR)?);
-            io::copy(&mut src, &mut dst)?;
-            dst.set_permissions(fs::Permissions::from_mode(0o444))?;
-            FileMark::of(&fstat(&dst)?)
+        let Some(verified) =
+            copy_verified_readonly_at(&mut kept.file, kept.stability, &pin, &dst_dir, "ckpt")?
+        else {
+            continue;
         };
-        if let Some(mark) = placed_mark {
-            seen.insert(pin.name.clone(), mark);
-        }
+        let mark = verified.publish(leaf)?;
+        seen.insert(pin.name.clone(), mark);
         shown.push(pin);
     }
     let keeping = Keeping {
@@ -534,12 +786,14 @@ fn checkpoints_of(ask: &ScopeLaunch) -> Option<Vec<String>> {
     (!checkpoints.is_empty()).then_some(checkpoints)
 }
 
-/// Keeps, while the attempt `key` runs, each whole checkpoint that stands in its folder under one of its run's names
-/// and is not kept yet for it: by its hash, linked from the opened descriptor when it can be and copied from it when
-/// not, and read again where it is kept. A file reached through any symlink component, under any other name, or
-/// half-written beside its name is never kept. One that has the length and modified time already kept is not read
-/// again. One that changes while it is read is not whole: it is looked at again at the next look. `None`: the attempt
-/// keeps no checkpoints.
+/// Keeps, while the attempt `key` runs, each whole checkpoint that stands in its folder under one
+/// of its run's names and is not kept yet for it: copied (or copy-on-write cloned where supported)
+/// from the already-opened descriptor into a fresh host-made read-only (`0444`) file in `by-hash/`
+/// whose length and hash are verified on that file before renaming into place. A file reached
+/// through any symlink component, under any other name, or half-written beside its name is never
+/// kept. One that has the length and modified time already kept is not read again. One that
+/// changes while it is read or copied is not kept at that look and is looked at again later.
+/// `None`: the attempt keeps no checkpoints.
 pub(super) fn keep(state: &Path, scratch_root: &Path, key: Id) -> Option<Kept> {
     let at = keeping_at(state, key);
     let mut keeping: Keeping = read_form(&at)?;
@@ -552,7 +806,7 @@ pub(super) fn keep(state: &Path, scratch_root: &Path, key: Id) -> Option<Kept> {
         if keeping.seen.get(&name) == Some(&before) {
             continue;
         }
-        let Some((mut file, pin)) = open_whole(&dir, leaf, before, &name) else {
+        let Some((mut file, stability, pin)) = open_whole(&dir, leaf, before, &name) else {
             continue;
         };
         let Kept { shown, left } = &keeping.kept;
@@ -566,7 +820,7 @@ pub(super) fn keep(state: &Path, scratch_root: &Path, key: Id) -> Option<Kept> {
             changed = true;
             continue;
         }
-        if store(state, &mut file, before, &pin).is_none() {
+        if store(state, &mut file, stability, &pin).is_none() {
             continue;
         }
         keeping.seen.insert(name.clone(), before);
@@ -603,20 +857,24 @@ fn open_whole(
     leaf: &OsStr,
     before: FileMark,
     name: &str,
-) -> Option<(File, FilePin)> {
+) -> Option<(File, FileStability, FilePin)> {
     let (mut file, opened_stat) = open_regular_at(dir, leaf)?;
-    if FileMark::of(&opened_stat) != Some(before) {
+    let stability = FileStability::of(&opened_stat)?;
+    if stability.mark != before {
         return None;
     }
+    #[cfg(test)]
+    test_hooks::fire_open_whole();
     let (hash, bytes) = hash_bounded(&mut file, before.len)?;
-    let after_fd = fstat(&file).ok().and_then(|s| FileMark::of(&s))?;
+    let after_fd = fstat(&file).ok().and_then(|s| FileStability::of(&s))?;
     let after_dir = statat(dir, leaf, AtFlags::SYMLINK_NOFOLLOW)
         .ok()
         .filter(|s| FileType::from_raw_mode(s.st_mode as _) == FileType::RegularFile)
-        .and_then(|s| FileMark::of(&s))?;
-    (after_fd == before && after_dir == before && bytes == before.len).then(|| {
+        .and_then(|s| FileStability::of(&s))?;
+    (after_fd == stability && after_dir == stability && bytes == before.len).then(|| {
         (
             file,
+            stability,
             FilePin {
                 name: name.to_string(),
                 bytes,
@@ -626,76 +884,19 @@ fn open_whole(
     })
 }
 
-/// Keeps the already-opened file `opened` (judged as `before`) by the hash of `pin`: hard-linked
-/// from the opened descriptor when possible (leaving the shared inode's mode untouched), or copied
-/// from that descriptor into a fresh read-only (`0444`) file when linking fails; read again where
-/// it is kept before renaming into place.
-fn store(state: &Path, opened: &mut File, before: FileMark, pin: &FilePin) -> Option<()> {
+/// Keeps the already-opened file `opened` (judged as `before`) by the hash of `pin`: reuses an
+/// existing verified host-made read-only entry in `by-hash/` when one already holds `pin`, or
+/// copies (or copy-on-write clones where supported) from `opened` into a fresh host-made read-only
+/// (`0444`) file, verifies length and hash on that file, and renames it into place. Never
+/// hard-links a unit's inode.
+fn store(state: &Path, opened: &mut File, before: FileStability, pin: &FilePin) -> Option<()> {
     if open_kept(state, pin).is_some() {
         return Some(());
     }
-    let by_hash = kept_root(state).join("by-hash");
-    fs::create_dir_all(&by_hash).ok()?;
-    let by_hash_dir = openat(
-        CWD,
-        &by_hash,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .ok()?;
+    let by_hash_dir = open_kept_dir(state, true).ok()?;
     let final_name = pin.hash.to_hex();
-    let beside_name = format!(".{final_name}.new");
-    let _ = unlinkat(&by_hash_dir, &beside_name, AtFlags::empty());
-
-    let linked = link_opened(opened, &by_hash_dir, OsStr::new(&beside_name)).is_ok();
-    let stored = if linked {
-        // Re-verify the linked inode where it is kept, and never change the mode of a shared inode.
-        (|| -> Option<()> {
-            let (mut check, stat) = open_regular_at(&by_hash_dir, OsStr::new(&beside_name))?;
-            if FileMark::of(&stat) != Some(before) {
-                return None;
-            }
-            if hash_bounded(&mut check, pin.bytes) != Some((pin.hash, pin.bytes)) {
-                return None;
-            }
-            (FileMark::of(&fstat(&check).ok()?) == Some(before)).then_some(())
-        })()
-    } else {
-        // Copy strictly from the already-opened descriptor (never from the path) into a fresh
-        // inode whose mode is ours to set read-only.
-        (|| -> Option<()> {
-            opened.seek(SeekFrom::Start(0)).ok()?;
-            let create =
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let mut dst = File::from(
-                openat(&by_hash_dir, &beside_name, create, Mode::RUSR | Mode::WUSR).ok()?,
-            );
-            let copied = {
-                let mut limited = (&mut *opened).take(before.len.saturating_add(1));
-                io::copy(&mut limited, &mut dst).ok()?
-            };
-            if copied != pin.bytes || FileMark::of(&fstat(opened).ok()?) != Some(before) {
-                return None;
-            }
-            dst.flush().ok()?;
-            let (mut check, _) = open_regular_at(&by_hash_dir, OsStr::new(&beside_name))?;
-            if hash_bounded(&mut check, pin.bytes) != Some((pin.hash, pin.bytes)) {
-                return None;
-            }
-            dst.set_permissions(fs::Permissions::from_mode(0o444))
-                .ok()?;
-            Some(())
-        })()
-    };
-
-    if stored.is_none() {
-        let _ = unlinkat(&by_hash_dir, &beside_name, AtFlags::empty());
-        return None;
-    }
-    if renameat(&by_hash_dir, &beside_name, &by_hash_dir, &final_name).is_err() {
-        let _ = unlinkat(&by_hash_dir, &beside_name, AtFlags::empty());
-        return None;
-    }
+    let verified = copy_verified_readonly_at(opened, before, pin, &by_hash_dir, "kept").ok()??;
+    verified.publish(OsStr::new(&final_name)).ok()?;
     Some(())
 }
 
@@ -706,3 +907,78 @@ pub(super) fn at_end(state: &Path, scratch_root: &Path, key: Id) -> Option<BlobH
     let latest = kept.left.last().or(kept.shown.last());
     latest.map(|pin| pin.hash)
 }
+
+#[cfg(test)]
+mod test_hooks {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static ON_COPY: RefCell<Option<(&'static str, Box<dyn FnOnce()>)>> =
+            const { RefCell::new(None) };
+        static ON_OPEN_WHOLE: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
+    }
+
+    pub(in super::super) struct CopyHookGuard;
+
+    impl Drop for CopyHookGuard {
+        fn drop(&mut self) {
+            ON_COPY.with(|slot| {
+                slot.borrow_mut().take();
+            });
+        }
+    }
+
+    pub(in super::super) fn on_next_copy(
+        target: &'static str,
+        hook: impl FnOnce() + 'static,
+    ) -> CopyHookGuard {
+        ON_COPY.with(|slot| {
+            *slot.borrow_mut() = Some((target, Box::new(hook)));
+        });
+        CopyHookGuard
+    }
+
+    pub(super) fn fire_copy(target: &str) {
+        let hook = ON_COPY.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            if guard.as_ref().is_some_and(|(want, _)| *want == target) {
+                guard.take().map(|(_, f)| f)
+            } else {
+                None
+            }
+        });
+        if let Some(f) = hook {
+            f();
+        }
+    }
+
+    pub(in super::super) struct OpenWholeHookGuard;
+
+    impl Drop for OpenWholeHookGuard {
+        fn drop(&mut self) {
+            ON_OPEN_WHOLE.with(|slot| {
+                slot.borrow_mut().take();
+            });
+        }
+    }
+
+    pub(in super::super) fn on_next_open_whole(
+        hook: impl FnOnce() + 'static,
+    ) -> OpenWholeHookGuard {
+        ON_OPEN_WHOLE.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(hook));
+        });
+        OpenWholeHookGuard
+    }
+
+    pub(super) fn fire_open_whole() {
+        let hook = ON_OPEN_WHOLE.with(|slot| slot.borrow_mut().take());
+        if let Some(f) = hook {
+            f();
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) use test_hooks::{on_next_copy, on_next_open_whole};

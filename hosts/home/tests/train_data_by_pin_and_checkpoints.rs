@@ -77,11 +77,12 @@ while count < to:
         os.replace(beside, checkpoint)
         written += 1
         if wait_kept:
+            target = wait_kept[str(count)]
             waited = 0
-            while os.stat(checkpoint).st_nlink < 2 and waited < 3000:
+            while not os.path.exists(target) and waited < 3000:
                 time.sleep(0.01)
                 waited += 1
-            kept = os.stat(checkpoint).st_nlink >= 2
+            kept = os.path.exists(target) and os.stat(checkpoint).st_nlink == 1
             said.append(("kept %d" if kept else "not kept %d") % count)
 span = time.perf_counter_ns() - start
 with open(result + ".tmp", "wb") as f:
@@ -123,10 +124,18 @@ fn counting() -> Value {
     json!({"to": 30_000, "every": 10_000, "size": 64 << 10})
 }
 
-/// The same, whose program waits for each of its checkpoints to be kept before it goes on.
-fn counting_kept() -> Value {
+/// The same, whose program waits for each of its checkpoints to appear in `state/train-kept/by-hash/`
+/// (without hard-linking the unit's checkpoint inode) before it goes on.
+fn counting_kept(state: &Path) -> Value {
     let mut settings = counting();
-    settings["wait_kept"] = json!(true);
+    let targets: serde_json::Map<String, Value> = [10_000, 20_000, 30_000]
+        .into_iter()
+        .map(|count| {
+            let path = kept_at(state, &BlobHash::of(&checkpoint(count, "")));
+            (count.to_string(), json!(path.to_str().unwrap()))
+        })
+        .collect();
+    settings["wait_kept"] = Value::Object(targets);
     settings
 }
 
@@ -280,7 +289,7 @@ fn whole_checkpoints_are_kept_by_hash_while_the_run_goes() {
             let run = lab.started(
                 "kept",
                 Some(lab.on_disk(vec![CHECKPOINT.into()])),
-                &counting_kept(),
+                &counting_kept(&lab.c.scope().state),
                 false,
             );
             let (order, attempts) = lab.ran(&run);
@@ -886,7 +895,7 @@ impl Lab {
         let tries =
             json!({"Map": {"retry_on": {"Map": {"count": {"Int": 1}, "first_ms": {"Int": 0}}}}});
         self.c.set("gpu.retry", tries);
-        let mut settings = counting_kept();
+        let mut settings = counting_kept(&self.c.scope().state);
         settings["halt_after"] = json!(1);
         let on_disk = self.on_disk(vec![CHECKPOINT.into()]);
         let run = self.started("stopped", Some(on_disk), &settings, true);

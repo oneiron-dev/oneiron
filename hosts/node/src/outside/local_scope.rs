@@ -5625,6 +5625,11 @@ mod tests {
             !training::kept_at(&port.scope.state, &hash2).exists(),
             "unchanged length and modified time must not be read again"
         );
+        assert_eq!(
+            fs::read(training::kept_at(&port.scope.state, &hash1)).unwrap(),
+            first,
+            "first kept checkpoint keeps its bytes after the second is written in place"
+        );
 
         // Once the modified time advances, the next look-up reads and keeps the updated bytes.
         fs::OpenOptions::new()
@@ -5637,6 +5642,11 @@ mod tests {
         assert_eq!(
             fs::read(training::kept_at(&port.scope.state, &hash2)).unwrap(),
             second
+        );
+        assert_eq!(
+            fs::read(training::kept_at(&port.scope.state, &hash1)).unwrap(),
+            first,
+            "first kept checkpoint still holds its bytes after the second is kept"
         );
 
         // Replacing the checkpoint with a new length is also read and kept, and shown read-only to
@@ -5668,6 +5678,562 @@ mod tests {
             fs::symlink_metadata(&ckpt).unwrap().mode() & 0o777,
             0o600,
             "attempt 1's inode keeps its mode"
+        );
+    }
+
+    // Guards against a unit's in-place checkpoint write mutating or corrupting a kept checkpoint
+    // in `by-hash/`.
+    #[test]
+    fn a_kept_checkpoint_keeps_its_bytes_after_its_unit_writes_the_next_one_in_place() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let (port, _) = scope_on(root.path(), two_cards());
+        let order = tid("in-place-ckpt-order");
+        let attempt1 = tid("in-place-ckpt-attempt-1");
+        let attempt2 = tid("in-place-ckpt-attempt-2");
+        let _runs: ScopeState = answered(launch(&port, attempt1, &[]));
+        let scratch1 = port.scope.scratch.join(attempt1.to_hex());
+        let ask1 = trainer_launch_with_checkpoints(attempt1, vec!["ck/state.ckpt".into()]);
+        training::before_launch(&port.scope.state, &scratch1, order, attempt1, &ask1).unwrap();
+
+        fs::create_dir_all(scratch1.join("ck")).unwrap();
+        let ckpt = scratch1.join("ck/state.ckpt");
+        let first = b"checkpoint-first-whole-bytes";
+        let second = b"checkpoint-second-overwritten-in-place-longer";
+        fs::write(&ckpt, first).unwrap();
+        fs::set_permissions(&ckpt, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let look_up = || {
+            let seen: ScopeLookedUp =
+                answered(port.handle_look_up(&encode(&ScopeKey { key: attempt1 })));
+            assert!(matches!(seen.state, ScopeState::Running { .. }));
+        };
+
+        look_up();
+        let hash1 = BlobHash::of(first);
+        let kept1 = training::kept_at(&port.scope.state, &hash1);
+        let ckpt_meta1 = fs::symlink_metadata(&ckpt).unwrap();
+        let kept1_meta = fs::symlink_metadata(&kept1).unwrap();
+        assert_eq!(fs::read(&kept1).unwrap(), first);
+        assert_eq!(kept1_meta.mode() & 0o777, 0o444, "kept file is read-only");
+        assert_eq!(kept1_meta.nlink(), 1, "kept file is not hard-linked");
+        assert_ne!(
+            (kept1_meta.dev(), kept1_meta.ino()),
+            (ckpt_meta1.dev(), ckpt_meta1.ino()),
+            "kept file is a fresh host-made inode, not the unit's inode"
+        );
+        assert_eq!(ckpt_meta1.mode() & 0o777, 0o600);
+        assert_eq!(ckpt_meta1.nlink(), 1);
+
+        // Overwrite the unit's checkpoint in place without replacing the inode.
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&ckpt)
+            .unwrap();
+        f.write_all(second).unwrap();
+        f.flush().unwrap();
+        drop(f);
+        assert_eq!(
+            fs::read(&kept1).unwrap(),
+            first,
+            "first kept checkpoint keeps its bytes immediately after in-place write"
+        );
+
+        look_up();
+        let hash2 = BlobHash::of(second);
+        let kept2 = training::kept_at(&port.scope.state, &hash2);
+        let kept2_meta = fs::symlink_metadata(&kept2).unwrap();
+        assert_eq!(fs::read(&kept1).unwrap(), first);
+        assert_eq!(fs::read(&kept2).unwrap(), second);
+        assert_eq!(kept2_meta.mode() & 0o777, 0o444);
+        assert_eq!(kept2_meta.nlink(), 1);
+        assert_ne!(
+            (kept2_meta.dev(), kept2_meta.ino()),
+            (kept1_meta.dev(), kept1_meta.ino())
+        );
+        assert_ne!(
+            (kept2_meta.dev(), kept2_meta.ino()),
+            (ckpt_meta1.dev(), ckpt_meta1.ino())
+        );
+
+        // Even truncating and deleting the unit's checkpoint leaves both kept checkpoints intact.
+        fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&ckpt)
+            .unwrap();
+        fs::remove_file(&ckpt).unwrap();
+        assert_eq!(fs::read(&kept1).unwrap(), first);
+        assert_eq!(fs::read(&kept2).unwrap(), second);
+
+        let scratch2 = port.scope.scratch.join(attempt2.to_hex());
+        fs::create_dir_all(&scratch2).unwrap();
+        let ask2 = trainer_launch_with_checkpoints(attempt2, vec!["ck/state.ckpt".into()]);
+        training::before_launch(&port.scope.state, &scratch2, order, attempt2, &ask2).unwrap();
+        assert_eq!(fs::read(scratch2.join("ck/state.ckpt")).unwrap(), second);
+    }
+
+    // Guards against `before_launch` linking `by-hash/` into a unit's scratch or marking an
+    // unverified, unbounded, writable, or shared kept file as shown.
+    #[test]
+    fn a_checkpoint_shown_to_the_next_attempt_is_a_checked_copy_and_no_link_into_the_store() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let (port, _) = scope_on(root.path(), two_cards());
+        let order = tid("shown-copy-order");
+        let attempt1 = tid("shown-copy-attempt-1");
+        let _runs: ScopeState = answered(launch(&port, attempt1, &[]));
+        let scratch1 = port.scope.scratch.join(attempt1.to_hex());
+        let ask1 = trainer_launch_with_checkpoints(attempt1, vec!["ck/state.ckpt".into()]);
+        training::before_launch(&port.scope.state, &scratch1, order, attempt1, &ask1).unwrap();
+
+        fs::create_dir_all(scratch1.join("ck")).unwrap();
+        let ckpt1 = scratch1.join("ck/state.ckpt");
+        let first = b"checkpoint-bytes-for-next-attempt";
+        fs::write(&ckpt1, first).unwrap();
+        // Even if the unit creates its checkpoint mode 0444, neither store nor before_launch links.
+        fs::set_permissions(&ckpt1, fs::Permissions::from_mode(0o444)).unwrap();
+
+        let seen: ScopeLookedUp =
+            answered(port.handle_look_up(&encode(&ScopeKey { key: attempt1 })));
+        assert!(matches!(seen.state, ScopeState::Running { .. }));
+
+        let hash1 = BlobHash::of(first);
+        let kept = training::kept_at(&port.scope.state, &hash1);
+        let ckpt1_meta = fs::symlink_metadata(&ckpt1).unwrap();
+        let kept_meta = fs::symlink_metadata(&kept).unwrap();
+        assert_eq!(kept_meta.mode() & 0o777, 0o444);
+        assert_eq!(kept_meta.nlink(), 1);
+        assert_ne!(
+            (kept_meta.dev(), kept_meta.ino()),
+            (ckpt1_meta.dev(), ckpt1_meta.ino())
+        );
+
+        let launch_next = |label: &str| {
+            let attempt = tid(label);
+            let scratch = port.scope.scratch.join(attempt.to_hex());
+            fs::create_dir_all(&scratch).unwrap();
+            let ask = trainer_launch_with_checkpoints(attempt, vec!["ck/state.ckpt".into()]);
+            training::before_launch(&port.scope.state, &scratch, order, attempt, &ask).unwrap();
+            (attempt, scratch)
+        };
+
+        // Attempt 2 receives a fresh read-only copy with its own inode.
+        let (_, scratch2) = launch_next("shown-copy-attempt-2");
+        let shown2 = scratch2.join("ck/state.ckpt");
+        let shown2_meta = fs::symlink_metadata(&shown2).unwrap();
+        assert_eq!(fs::read(&shown2).unwrap(), first);
+        assert_eq!(shown2_meta.mode() & 0o777, 0o444);
+        assert_eq!(shown2_meta.nlink(), 1);
+        assert_ne!(
+            (shown2_meta.dev(), shown2_meta.ino()),
+            (kept_meta.dev(), kept_meta.ino()),
+            "shown checkpoint is a copy, never a link into the store"
+        );
+        assert_ne!(
+            (shown2_meta.dev(), shown2_meta.ino()),
+            (ckpt1_meta.dev(), ckpt1_meta.ino()),
+            "shown checkpoint is never linked to attempt 1"
+        );
+
+        // Attempt 2 chmod-ing and overwriting its shown copy cannot touch the store or attempt 1.
+        fs::set_permissions(&shown2, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&shown2, b"tampered-inside-attempt-2").unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), first);
+        assert_eq!(fs::symlink_metadata(&kept).unwrap().mode() & 0o777, 0o444);
+        assert_eq!(fs::read(&ckpt1).unwrap(), first);
+
+        // A store file whose bytes or length no longer match the pin is never shown.
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&kept, b"checkpoint-bytes-for-next-attempt-with-extra-bytes").unwrap();
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o444)).unwrap();
+        let (attempt3, scratch3) = launch_next("shown-copy-attempt-3");
+        assert!(!scratch3.join("ck/state.ckpt").exists());
+        assert!(!scratch3.join("ck").exists());
+        assert_eq!(
+            training::keep(&port.scope.state, &port.scope.scratch, attempt3),
+            Some(training::Kept::default()),
+            "mismatched store file is not marked shown"
+        );
+
+        // Restore valid kept bytes, then mutate the store file mid-copy during before_launch:
+        // the bounded copy and destination check reject it and leave nothing shown or staged.
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&kept, first).unwrap();
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o444)).unwrap();
+        let kept_for_hook = kept.clone();
+        let _hook = training::on_next_copy("ckpt", move || {
+            fs::set_permissions(&kept_for_hook, fs::Permissions::from_mode(0o600)).unwrap();
+            let mut f = fs::OpenOptions::new()
+                .append(true)
+                .open(&kept_for_hook)
+                .unwrap();
+            f.write_all(b"-grew-under-copy").unwrap();
+            f.flush().unwrap();
+            fs::set_permissions(&kept_for_hook, fs::Permissions::from_mode(0o444)).unwrap();
+        });
+        let (attempt4, scratch4) = launch_next("shown-copy-attempt-4");
+        assert!(!scratch4.join("ck/state.ckpt").exists());
+        assert_eq!(
+            fs::read_dir(scratch4.join("ck")).unwrap().count(),
+            0,
+            "rejected copy leaves no staged temp file in scratch"
+        );
+        assert_eq!(
+            training::keep(&port.scope.state, &port.scope.scratch, attempt4),
+            Some(training::Kept::default()),
+            "copy changed mid-flight is not marked shown"
+        );
+
+        // Restore valid bytes, then verify writable (0600) or hard-linked (nlink > 1) store entries
+        // are refused by open_kept and never shown.
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&kept, first).unwrap();
+        let (attempt5, scratch5) = launch_next("shown-copy-attempt-5");
+        assert!(!scratch5.join("ck/state.ckpt").exists());
+        assert_eq!(
+            training::keep(&port.scope.state, &port.scope.scratch, attempt5),
+            Some(training::Kept::default()),
+            "writable store file is refused"
+        );
+
+        fs::set_permissions(&kept, fs::Permissions::from_mode(0o444)).unwrap();
+        let alias = root.path().join("kept-alias");
+        fs::hard_link(&kept, &alias).unwrap();
+        let (attempt6, scratch6) = launch_next("shown-copy-attempt-6");
+        assert!(!scratch6.join("ck/state.ckpt").exists());
+        assert_eq!(
+            training::keep(&port.scope.state, &port.scope.scratch, attempt6),
+            Some(training::Kept::default()),
+            "hard-linked store file is refused"
+        );
+        fs::remove_file(&alias).unwrap();
+
+        let (_, scratch7) = launch_next("shown-copy-attempt-7");
+        assert_eq!(fs::read(scratch7.join("ck/state.ckpt")).unwrap(), first);
+    }
+
+    // Guards against keeping a torn checkpoint that changes while being read or copied; it must be
+    // skipped at that look and kept whole at a later look.
+    #[test]
+    fn a_checkpoint_caught_while_it_is_written_is_kept_at_a_later_look_and_never_torn() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let (port, _) = scope_on(root.path(), two_cards());
+        let order = tid("torn-ckpt-order");
+        let attempt1 = tid("torn-ckpt-attempt-1");
+        let _runs: ScopeState = answered(launch(&port, attempt1, &[]));
+        let scratch1 = port.scope.scratch.join(attempt1.to_hex());
+        let ask1 = trainer_launch_with_checkpoints(attempt1, vec!["ck/state.ckpt".into()]);
+        training::before_launch(&port.scope.state, &scratch1, order, attempt1, &ask1).unwrap();
+
+        fs::create_dir_all(scratch1.join("ck")).unwrap();
+        let ckpt = scratch1.join("ck/state.ckpt");
+        let by_hash = port.scope.state.join("train-kept").join("by-hash");
+        let by_hash_count = || {
+            if !by_hash.exists() {
+                0
+            } else {
+                fs::read_dir(&by_hash).unwrap().count()
+            }
+        };
+        let look_up = || {
+            let seen: ScopeLookedUp =
+                answered(port.handle_look_up(&encode(&ScopeKey { key: attempt1 })));
+            assert!(matches!(seen.state, ScopeState::Running { .. }));
+        };
+
+        // 1. Checkpoint grows while being copied into by-hash: not kept at that look, kept whole
+        // at the next look.
+        let partial = b"half-written-checkpoint";
+        let rest = b"-and-the-rest-of-it";
+        let mut whole = partial.to_vec();
+        whole.extend_from_slice(rest);
+        fs::write(&ckpt, partial).unwrap();
+        let ckpt_a = ckpt.clone();
+        let _hook_a = training::on_next_copy("kept", move || {
+            let mut f = fs::OpenOptions::new().append(true).open(&ckpt_a).unwrap();
+            f.write_all(rest).unwrap();
+            f.flush().unwrap();
+        });
+        look_up();
+        assert_eq!(by_hash_count(), 0, "growing checkpoint is never kept torn");
+        assert!(!training::kept_at(&port.scope.state, &BlobHash::of(partial)).exists());
+        assert!(!training::kept_at(&port.scope.state, &BlobHash::of(&whole)).exists());
+
+        look_up();
+        let hash_whole = BlobHash::of(&whole);
+        let kept_whole = training::kept_at(&port.scope.state, &hash_whole);
+        assert_eq!(fs::read(&kept_whole).unwrap(), whole);
+        assert_eq!(
+            fs::symlink_metadata(&kept_whole).unwrap().mode() & 0o777,
+            0o444
+        );
+        assert_eq!(fs::symlink_metadata(&kept_whole).unwrap().nlink(), 1);
+        assert_eq!(
+            by_hash_count(),
+            1,
+            "only the whole checkpoint is in by-hash"
+        );
+
+        // 2. Checkpoint overwritten in place with the same length (and restored mtime) under the
+        // copy: destination hash disagrees with pin, so not kept at that look and kept at the next.
+        let v1 = b"same-length-ckpt-version-1";
+        let v2 = b"same-length-ckpt-version-2";
+        fs::write(&ckpt, v1).unwrap();
+        let v1_mtime = fs::symlink_metadata(&ckpt).unwrap().modified().unwrap();
+        let ckpt_b = ckpt.clone();
+        let _hook_b = training::on_next_copy("kept", move || {
+            let mut f = fs::OpenOptions::new().write(true).open(&ckpt_b).unwrap();
+            f.write_all(v2).unwrap();
+            f.flush().unwrap();
+            f.set_modified(v1_mtime).unwrap();
+        });
+        look_up();
+        assert!(
+            !training::kept_at(&port.scope.state, &BlobHash::of(v1)).exists(),
+            "stale hash is not kept with overwritten bytes"
+        );
+        assert!(
+            !training::kept_at(&port.scope.state, &BlobHash::of(v2)).exists(),
+            "in-flight overwrite is not kept at that look"
+        );
+        assert_eq!(by_hash_count(), 1);
+
+        look_up();
+        let hash_v2 = BlobHash::of(v2);
+        let kept_v2 = training::kept_at(&port.scope.state, &hash_v2);
+        assert_eq!(fs::read(&kept_v2).unwrap(), v2);
+        assert_eq!(
+            fs::symlink_metadata(&kept_v2).unwrap().mode() & 0o777,
+            0o444
+        );
+        assert_eq!(fs::symlink_metadata(&kept_v2).unwrap().nlink(), 1);
+        assert!(!training::kept_at(&port.scope.state, &BlobHash::of(v1)).exists());
+        assert_eq!(by_hash_count(), 2);
+
+        // 3. Checkpoint changes while open_whole hashes it: not kept at that look, kept whole next.
+        let c1 = b"open-whole-partial-1";
+        let c1_rest = b"-completed";
+        let mut c1_whole = c1.to_vec();
+        c1_whole.extend_from_slice(c1_rest);
+        fs::write(&ckpt, c1).unwrap();
+        let ckpt_c = ckpt.clone();
+        let _hook_c = training::on_next_open_whole(move || {
+            let mut f = fs::OpenOptions::new().append(true).open(&ckpt_c).unwrap();
+            f.write_all(c1_rest).unwrap();
+            f.flush().unwrap();
+        });
+        look_up();
+        assert!(!training::kept_at(&port.scope.state, &BlobHash::of(c1)).exists());
+        assert!(!training::kept_at(&port.scope.state, &BlobHash::of(&c1_whole)).exists());
+        assert_eq!(by_hash_count(), 2);
+
+        look_up();
+        let kept_c1 = training::kept_at(&port.scope.state, &BlobHash::of(&c1_whole));
+        assert_eq!(fs::read(&kept_c1).unwrap(), c1_whole);
+        assert_eq!(by_hash_count(), 3);
+    }
+
+    // Guards against two orders with equal checkpoints sharing a unit inode or reaching each
+    // other's kept or shown files; they share one host-owned read-only entry in `by-hash/`.
+    #[test]
+    fn two_orders_with_equal_checkpoints_share_one_read_only_kept_file_and_reach_neither_others_scratch()
+     {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let (port, _) = scope_on(root.path(), two_cards());
+        let order_a = tid("equal-ckpt-order-a");
+        let order_b = tid("equal-ckpt-order-b");
+        let a1 = tid("equal-ckpt-a-1");
+        let b1 = tid("equal-ckpt-b-1");
+        let a2 = tid("equal-ckpt-a-2");
+        let b2 = tid("equal-ckpt-b-2");
+        let names = vec!["ck/state.ckpt".into(), "ck/ro.ckpt".into()];
+
+        let _runs_a: ScopeState = answered(launch(&port, a1, &[]));
+        let _runs_b: ScopeState = answered(launch(&port, b1, &[]));
+        let scratch_a1 = port.scope.scratch.join(a1.to_hex());
+        let scratch_b1 = port.scope.scratch.join(b1.to_hex());
+        training::before_launch(
+            &port.scope.state,
+            &scratch_a1,
+            order_a,
+            a1,
+            &trainer_launch_with_checkpoints(a1, names.clone()),
+        )
+        .unwrap();
+        training::before_launch(
+            &port.scope.state,
+            &scratch_b1,
+            order_b,
+            b1,
+            &trainer_launch_with_checkpoints(b1, names.clone()),
+        )
+        .unwrap();
+
+        let shared = b"equal-checkpoint-bytes-across-two-orders";
+        let shared_ro = b"equal-readonly-checkpoint-bytes-across-orders";
+        for scratch in [&scratch_a1, &scratch_b1] {
+            fs::create_dir_all(scratch.join("ck")).unwrap();
+            fs::write(scratch.join("ck/state.ckpt"), shared).unwrap();
+            fs::set_permissions(
+                scratch.join("ck/state.ckpt"),
+                fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+            fs::write(scratch.join("ck/ro.ckpt"), shared_ro).unwrap();
+            fs::set_permissions(
+                scratch.join("ck/ro.ckpt"),
+                fs::Permissions::from_mode(0o444),
+            )
+            .unwrap();
+        }
+
+        let look_up = |key: Id| {
+            let seen: ScopeLookedUp = answered(port.handle_look_up(&encode(&ScopeKey { key })));
+            assert!(matches!(seen.state, ScopeState::Running { .. }));
+        };
+        let ino_of = |p: &Path| {
+            let m = fs::symlink_metadata(p).unwrap();
+            (m.dev(), m.ino())
+        };
+
+        look_up(a1);
+        let kept_state = training::kept_at(&port.scope.state, &BlobHash::of(shared));
+        let kept_ro = training::kept_at(&port.scope.state, &BlobHash::of(shared_ro));
+        let kept_state_id = ino_of(&kept_state);
+        let kept_ro_id = ino_of(&kept_ro);
+        assert_eq!(
+            fs::symlink_metadata(&kept_state).unwrap().mode() & 0o777,
+            0o444
+        );
+        assert_eq!(fs::symlink_metadata(&kept_state).unwrap().nlink(), 1);
+        assert_eq!(
+            fs::symlink_metadata(&kept_ro).unwrap().mode() & 0o777,
+            0o444
+        );
+        assert_eq!(fs::symlink_metadata(&kept_ro).unwrap().nlink(), 1);
+
+        look_up(b1);
+        assert_eq!(
+            ino_of(&kept_state),
+            kept_state_id,
+            "equal checkpoints across orders share one read-only kept file"
+        );
+        assert_eq!(
+            ino_of(&kept_ro),
+            kept_ro_id,
+            "equal read-only checkpoints across orders share one read-only kept file"
+        );
+        assert_eq!(
+            fs::read_dir(port.scope.state.join("train-kept/by-hash"))
+                .unwrap()
+                .count(),
+            2
+        );
+        for (name, kept_id) in [("ck/state.ckpt", kept_state_id), ("ck/ro.ckpt", kept_ro_id)] {
+            let a1_id = ino_of(&scratch_a1.join(name));
+            let b1_id = ino_of(&scratch_b1.join(name));
+            assert_ne!(a1_id, kept_id);
+            assert_ne!(b1_id, kept_id);
+            assert_ne!(a1_id, b1_id);
+            assert_eq!(
+                fs::symlink_metadata(scratch_a1.join(name)).unwrap().nlink(),
+                1
+            );
+            assert_eq!(
+                fs::symlink_metadata(scratch_b1.join(name)).unwrap().nlink(),
+                1
+            );
+        }
+
+        // Order A mutating its own scratch files touches neither the store nor Order B's scratch.
+        fs::set_permissions(
+            scratch_a1.join("ck/ro.ckpt"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        fs::write(scratch_a1.join("ck/state.ckpt"), b"order-a-poison").unwrap();
+        fs::write(scratch_a1.join("ck/ro.ckpt"), b"order-a-ro-poison").unwrap();
+        assert_eq!(fs::read(&kept_state).unwrap(), shared);
+        assert_eq!(fs::read(&kept_ro).unwrap(), shared_ro);
+        assert_eq!(fs::read(scratch_b1.join("ck/state.ckpt")).unwrap(), shared);
+        assert_eq!(fs::read(scratch_b1.join("ck/ro.ckpt")).unwrap(), shared_ro);
+
+        // Retries of both orders receive distinct fresh read-only copies.
+        let scratch_a2 = port.scope.scratch.join(a2.to_hex());
+        let scratch_b2 = port.scope.scratch.join(b2.to_hex());
+        fs::create_dir_all(&scratch_a2).unwrap();
+        fs::create_dir_all(&scratch_b2).unwrap();
+        training::before_launch(
+            &port.scope.state,
+            &scratch_a2,
+            order_a,
+            a2,
+            &trainer_launch_with_checkpoints(a2, names.clone()),
+        )
+        .unwrap();
+        training::before_launch(
+            &port.scope.state,
+            &scratch_b2,
+            order_b,
+            b2,
+            &trainer_launch_with_checkpoints(b2, names),
+        )
+        .unwrap();
+
+        for (name, bytes, kept_id) in [
+            ("ck/state.ckpt", shared.as_slice(), kept_state_id),
+            ("ck/ro.ckpt", shared_ro.as_slice(), kept_ro_id),
+        ] {
+            let shown_a2 = scratch_a2.join(name);
+            let shown_b2 = scratch_b2.join(name);
+            assert_eq!(fs::read(&shown_a2).unwrap(), bytes);
+            assert_eq!(fs::read(&shown_b2).unwrap(), bytes);
+            assert_eq!(
+                fs::symlink_metadata(&shown_a2).unwrap().mode() & 0o777,
+                0o444
+            );
+            assert_eq!(
+                fs::symlink_metadata(&shown_b2).unwrap().mode() & 0o777,
+                0o444
+            );
+            assert_eq!(fs::symlink_metadata(&shown_a2).unwrap().nlink(), 1);
+            assert_eq!(fs::symlink_metadata(&shown_b2).unwrap().nlink(), 1);
+            assert_ne!(ino_of(&shown_a2), kept_id);
+            assert_ne!(ino_of(&shown_b2), kept_id);
+            assert_ne!(ino_of(&shown_a2), ino_of(&shown_b2));
+        }
+
+        // Order A's retry chmod-ing and overwriting its shown files reaches neither store nor B's retry.
+        for name in ["ck/state.ckpt", "ck/ro.ckpt"] {
+            let shown_a2 = scratch_a2.join(name);
+            fs::set_permissions(&shown_a2, fs::Permissions::from_mode(0o600)).unwrap();
+            fs::write(&shown_a2, b"order-a2-poison").unwrap();
+        }
+        assert_eq!(fs::read(&kept_state).unwrap(), shared);
+        assert_eq!(fs::read(&kept_ro).unwrap(), shared_ro);
+        assert_eq!(fs::read(scratch_b2.join("ck/state.ckpt")).unwrap(), shared);
+        assert_eq!(fs::read(scratch_b2.join("ck/ro.ckpt")).unwrap(), shared_ro);
+        assert_eq!(
+            fs::symlink_metadata(scratch_b2.join("ck/state.ckpt"))
+                .unwrap()
+                .mode()
+                & 0o777,
+            0o444
+        );
+        assert_eq!(
+            fs::symlink_metadata(scratch_b2.join("ck/ro.ckpt"))
+                .unwrap()
+                .mode()
+                & 0o777,
+            0o444
         );
     }
     /// Records what the launch-path facts say after every vault change, as the Gate hands
