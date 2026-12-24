@@ -279,6 +279,20 @@ impl Lab {
         Lab::open_on(start, packs, Arc::new(Ports::default))
     }
 
+    /// Like [`Lab::open`], except each pack is installed with a pre-row-2 `ACT_INSTALL` carrying
+    /// only `InstallAct { pin }` (no role presets in the log) so its presets stand in this
+    /// machine's local catalogue only.
+    pub fn open_legacy(start: Rooting, packs: Vec<Pack>) -> Lab {
+        let mut lab = Lab::bare(start, packs);
+        for pack in lab.packs.clone() {
+            lab = lab.install_legacy(&pack.0);
+        }
+        for class in [REVERSIBLE_WORK, WIDEN_OTHERS_GRANT] {
+            lab.mode(Whom::Everyone, Subject::Class(class), Mode::NeverAsk);
+        }
+        lab
+    }
+
     /// The same on a host that fills these ports.
     pub fn open_on(start: Rooting, packs: Vec<Pack>, ports: Arc<dyn Fn() -> Ports>) -> Lab {
         let mut lab = Lab::bare_on(start, packs, ports);
@@ -827,6 +841,58 @@ impl Lab {
         assert!(report.refused.is_empty(), "{:?}", report.refused);
     }
 
+    /// Installs `declaration` into this machine's catalogue proved by a pre-row-2 Owner-signed
+    /// `ACT_INSTALL` carrying ONLY `InstallAct { pin }` (no role presets), then reopens so the
+    /// pack's verbs and local presets stand in force while the log carries no presets for it.
+    pub fn install_legacy(mut self, declaration: &Declaration) -> Lab {
+        let (_, batch) =
+            core_pack::install_given(&self.rows(), declaration, false, vault_place()).unwrap();
+        let install_id = self.owner_signs(
+            core_pack::ACT_INSTALL,
+            &core_pack::InstallAct {
+                pin: declaration.pin(),
+            },
+        );
+        let folder = self.store_folder();
+        let (_, file_key) = self.gate.keystore.file_key_for_folder(&folder).unwrap();
+        let t = self.next();
+        let stamp = core_rows::store::Stamp {
+            who: self.owner.0,
+            when: t.recording,
+            basis: install_id.0,
+            machine: self.gate.machine,
+        };
+        self.gate.keystore.save().unwrap();
+        let Lab {
+            gate,
+            owner,
+            clock,
+            start,
+            packs,
+            ports,
+            dir,
+        } = self;
+        drop(gate);
+        {
+            let (_store, mut writer) =
+                core_store::Store::open(&folder, Arc::new(file_key), core_gate::open::FORMAT_STAMP)
+                    .unwrap();
+            writer
+                .apply(core_rows::store::Change::from_batch(batch, &stamp))
+                .unwrap();
+        }
+        let gate = open_in(&dir, start, &packs, ports(), t);
+        Lab {
+            gate,
+            owner,
+            clock,
+            start,
+            packs,
+            ports,
+            dir,
+        }
+    }
+
     // ---- signed acts and a second machine ----
 
     /// An act signed by a device outside every verb, on these parents and its own last act (`None`: on what the
@@ -916,6 +982,28 @@ impl Lab {
         let (machine, level) = (MachineId(peer.machine()), ResidenceLevel::FullCopy);
         self.owner(SET_RESIDENCE, &ResidenceArgs { machine, level });
         peer
+    }
+
+    /// Delivers this machine's outgoing units to `peer` with every `Unit::Catalogue` stripped
+    /// (authority log and core rows arrive, BEFORE any pack catalogue row arrives).
+    pub fn sync_without_catalogues(&mut self, peer: &mut Gate) {
+        let t = self.next();
+        let peer_id = MachineId(peer.machine());
+        let units: Vec<Vec<u8>> = self
+            .gate
+            .units_for(peer_id, t)
+            .into_iter()
+            .filter(|bytes| !matches!(core_replica::decode(bytes), Ok(Unit::Catalogue(_))))
+            .collect();
+        let t = self.next();
+        peer.receive(self.machine(), units, t);
+        assert!(
+            peer.store
+                .snapshot()
+                .scan(&core_pack::TABLE_CATALOGUE, b"")
+                .is_empty(),
+            "peer must hold no pack.catalogue rows before catalogues arrive"
+        );
     }
 
     /// A paired full-copy peer opened in memory with `packs` compiled in.

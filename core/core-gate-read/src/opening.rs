@@ -22,6 +22,7 @@ use core_rows::scope::{Axis, Place};
 use core_rows::store::RowKey;
 use core_vault::VaultId;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The verb name under which callers explicitly request a missing-power opening.
 pub const REQUEST_OPENING: Name = Name::new("checkin.request_opening");
@@ -1344,11 +1345,79 @@ pub struct PackBatchOnceClose {
     pub pins: Vec<core_pack_api::Pin>,
 }
 
-/// Encodes a `core_pack::ACT_INSTALL` payload, appending a [`PackBatchOnceWitness`]
-/// only when authorized via a batch `pack.accept_non_widening_upgrades` once-yes.
-pub fn encode_pack_install_payload(
+/// Three-byte magic prefix introducing the optional trailing role-presets section of a
+/// `core_pack::ACT_INSTALL` payload.
+///
+/// Byte 0 (`b'P'` = `0x50`) is mathematically disjoint from any valid [`PackBatchOnceWitness`],
+/// whose first field `once_id: Id` encodes in postcard as a 33-byte slice (leading length varint
+/// `0x21`).
+pub const PACK_INSTALL_PRESETS_MAGIC: &[u8; 3] = b"PRP";
+
+/// Wire version byte immediately following [`PACK_INSTALL_PRESETS_MAGIC`].
+pub const PACK_INSTALL_PRESETS_VERSION: u8 = 1;
+
+/// Full decoded payload of a `core_pack::ACT_INSTALL` signed act: the pinned declaration, an
+/// optional trailing [`PackBatchOnceWitness`], and the ordinary role presets carried in the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedPackInstallPayload {
+    pub act: core_pack::InstallAct,
+    pub batch_once_witness: Option<PackBatchOnceWitness>,
+    pub role_presets: BTreeMap<Name, BTreeSet<Name>>,
+}
+
+/// Extracts the ordinary (non-act-power, unguarded, own-pack) role presets carried by a
+/// `core_pack::ACT_INSTALL` act for `decl`.
+///
+/// Mirrors `core_pack::Tables::role_presets` + `VerbTable::ordinary_role_presets`:
+/// - `core` and reserved pack names carry no presets;
+/// - every carried power sits under `decl.name` (`power.is_under(&decl.name)`);
+/// - privileged act powers (`<first>.power.<rest>`) are excluded;
+/// - a power joins only when at least one verb of `decl` declares it and no verb of `decl`
+///   declaring it reaches a guarded effect (checking both `decl.effects` and `tables.effects`).
+pub fn ordinary_role_presets_of(
+    decl: &core_pack_api::Declaration,
+    tables: &core_pack::Tables,
+) -> BTreeMap<Name, BTreeSet<Name>> {
+    if decl.name == core_pack::CORE || core_pack::is_reserved(&decl.name) {
+        return BTreeMap::new();
+    }
+    let effect_is_guarded = |effect: &Name| {
+        decl.effects
+            .iter()
+            .find(|e| &e.name == effect)
+            .is_some_and(|e| e.guarded)
+            || tables.effects.get(effect).is_some_and(|e| e.guarded)
+    };
+    let joins = |power: &Name| {
+        if !power.is_under(&decl.name) || core_decls::grant::is_act_power_name(power) {
+            return false;
+        }
+        let mut under = decl.verbs.iter().filter(|v| &v.power == power).peekable();
+        under.peek().is_some() && under.all(|v| !v.effects.iter().any(effect_is_guarded))
+    };
+    let mut out: BTreeMap<Name, BTreeSet<Name>> = BTreeMap::new();
+    for preset in &decl.words.role_presets {
+        let powers: BTreeSet<Name> = preset.powers.iter().filter(|p| joins(p)).cloned().collect();
+        if !powers.is_empty() {
+            out.entry(preset.role.clone()).or_default().extend(powers);
+        }
+    }
+    out
+}
+
+/// Encodes a `core_pack::ACT_INSTALL` payload with optional [`PackBatchOnceWitness`] and optional
+/// ordinary role presets.
+///
+/// Wire layout (in exact byte order):
+/// 1. `postcard(core_pack::InstallAct { pin })`
+/// 2. Optional `postcard(PackBatchOnceWitness { once_id, pins, close })` (batch road only)
+/// 3. Optional `b"PRP" || 0x01u8 || postcard(BTreeMap<Name, BTreeSet<Name>>)` (omitted when no
+///    non-empty role preset is carried, keeping preset-free acts byte-identical to `InstallAct`
+///    plus optional witness).
+pub fn encode_pack_install_payload_with_presets(
     pin: core_pack_api::Pin,
     batch_once_witness: Option<&PackBatchOnceWitness>,
+    role_presets: &BTreeMap<Name, BTreeSet<Name>>,
 ) -> Vec<u8> {
     let mut out =
         postcard::to_allocvec(&core_pack::InstallAct { pin }).expect("InstallAct encodes");
@@ -1357,14 +1426,72 @@ pub fn encode_pack_install_payload(
             &postcard::to_allocvec(witness).expect("PackBatchOnceWitness encodes"),
         );
     }
+    let normalized: BTreeMap<&Name, &BTreeSet<Name>> = role_presets
+        .iter()
+        .filter(|(_, powers)| !powers.is_empty())
+        .collect();
+    if !normalized.is_empty() {
+        out.extend_from_slice(PACK_INSTALL_PRESETS_MAGIC);
+        out.push(PACK_INSTALL_PRESETS_VERSION);
+        out.extend_from_slice(&postcard::to_allocvec(&normalized).expect("role presets encode"));
+    }
     out
 }
 
-/// Decodes a `core_pack::ACT_INSTALL` payload with optional trailing [`PackBatchOnceWitness`].
-/// Rejects malformed or trailing garbage bytes with `core_pack::words::NOT_PROVED`.
-pub fn decode_pack_install_payload(
+/// Encodes a `core_pack::ACT_INSTALL` payload with no role presets, appending a
+/// [`PackBatchOnceWitness`] only when authorized via a batch `pack.accept_non_widening_upgrades`
+/// once-yes.
+pub fn encode_pack_install_payload(
+    pin: core_pack_api::Pin,
+    batch_once_witness: Option<&PackBatchOnceWitness>,
+) -> Vec<u8> {
+    encode_pack_install_payload_with_presets(pin, batch_once_witness, &BTreeMap::new())
+}
+
+fn decode_presets_tail(
+    tail: &[u8],
+    unreadable: impl Fn() -> Refusal,
+) -> Result<BTreeMap<Name, BTreeSet<Name>>, Refusal> {
+    if tail.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    if !tail.starts_with(PACK_INSTALL_PRESETS_MAGIC) {
+        return Err(unreadable());
+    }
+    // CONDITION NOT READ: once the presets section header is present, any unknown version,
+    // truncation, unreadable postcard, invalid Name, or trailing bytes inside it carries no
+    // presets (as an old act) without refusing the install act.
+    let rest = &tail[PACK_INSTALL_PRESETS_MAGIC.len()..];
+    let Some((&version, body)) = rest.split_first() else {
+        return Ok(BTreeMap::new());
+    };
+    if version != PACK_INSTALL_PRESETS_VERSION {
+        return Ok(BTreeMap::new());
+    }
+    let Ok((mut presets, leftover)) =
+        postcard::take_from_bytes::<BTreeMap<Name, BTreeSet<Name>>>(body)
+    else {
+        return Ok(BTreeMap::new());
+    };
+    if !leftover.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    presets.retain(|_, powers| !powers.is_empty());
+    Ok(presets)
+}
+
+/// Decodes a `core_pack::ACT_INSTALL` payload with optional trailing [`PackBatchOnceWitness`] and
+/// optional trailing role presets (`b"PRP" || 0x01 || postcard(BTreeMap<Name, BTreeSet<Name>>)`).
+///
+/// - Pre-row-2 payloads (`InstallAct` alone or `InstallAct` + `PackBatchOnceWitness`) decode with
+///   empty `role_presets`.
+/// - Undecodable bytes inside a `b"PRP"` presets section yield empty `role_presets` without
+///   refusing the install.
+/// - Malformed `InstallAct`, malformed `PackBatchOnceWitness`, or non-`b"PRP"` trailing garbage
+///   fails with `core_pack::words::NOT_PROVED`.
+pub fn decode_pack_install_payload_full(
     payload: &[u8],
-) -> Result<(core_pack::InstallAct, Option<PackBatchOnceWitness>), Refusal> {
+) -> Result<DecodedPackInstallPayload, Refusal> {
     let unreadable = || {
         Refusal::new(
             core_pack::words::NOT_PROVED,
@@ -1374,14 +1501,37 @@ pub fn decode_pack_install_payload(
     let (act, rest) =
         postcard::take_from_bytes::<core_pack::InstallAct>(payload).map_err(|_| unreadable())?;
     if rest.is_empty() {
-        return Ok((act, None));
+        return Ok(DecodedPackInstallPayload {
+            act,
+            batch_once_witness: None,
+            role_presets: BTreeMap::new(),
+        });
+    }
+    if rest.starts_with(PACK_INSTALL_PRESETS_MAGIC) {
+        let role_presets = decode_presets_tail(rest, unreadable)?;
+        return Ok(DecodedPackInstallPayload {
+            act,
+            batch_once_witness: None,
+            role_presets,
+        });
     }
     let (witness, tail) =
         postcard::take_from_bytes::<PackBatchOnceWitness>(rest).map_err(|_| unreadable())?;
-    if !tail.is_empty() {
-        return Err(unreadable());
-    }
-    Ok((act, Some(witness)))
+    let role_presets = decode_presets_tail(tail, unreadable)?;
+    Ok(DecodedPackInstallPayload {
+        act,
+        batch_once_witness: Some(witness),
+        role_presets,
+    })
+}
+
+/// Decodes a `core_pack::ACT_INSTALL` payload with optional trailing [`PackBatchOnceWitness`].
+/// Rejects malformed or trailing garbage bytes with `core_pack::words::NOT_PROVED`.
+pub fn decode_pack_install_payload(
+    payload: &[u8],
+) -> Result<(core_pack::InstallAct, Option<PackBatchOnceWitness>), Refusal> {
+    let decoded = decode_pack_install_payload_full(payload)?;
+    Ok((decoded.act, decoded.batch_once_witness))
 }
 
 /// Encodes a `core_pack::ACT_BATCH_ONCE_CLOSE` payload.
@@ -1719,4 +1869,128 @@ mod tests {
             core_pack::words::NOT_PROVED
         );
     }
+
+    fn install_payload_codec_law() -> proofs_harness::Held {
+        use proofs_harness::proptest::collection::{btree_map, btree_set, vec};
+        use proofs_harness::proptest::prelude::any;
+        use proofs_harness::{claim, hold};
+
+        let pin = |idx: u8| core_pack_api::Pin {
+            name: Name::parse(&format!("pack{}", idx % 4)).unwrap(),
+            version: core_pack_api::Version::new(1, u32::from(idx), 0),
+            hash: core_pack_api::ContentHash([idx; 32]),
+        };
+        let roles = ["member", "steward", "admin", "delegate"];
+        let powers = ["pack0.read", "pack0.write", "pack1.read", "pack1.write"];
+        let preset_map = btree_map(0..4usize, btree_set(0..4usize, 0..4), 0..4);
+        let cases = (
+            any::<u8>(),
+            any::<bool>(),
+            any::<bool>(),
+            preset_map,
+            vec(any::<u8>(), 0..24),
+        );
+        hold(
+            "install payload round-trip, disjoint witness/presets framing, and unreadable-presets fallback",
+            cases,
+            |(pin_byte, with_witness, close, raw_presets, bad_tail)| {
+                let p = pin(pin_byte);
+                let witness = with_witness.then(|| PackBatchOnceWitness {
+                    once_id: Id::of(Purpose::new("test.install.codec"), &[&[pin_byte]]),
+                    pins: vec![p.clone()],
+                    close,
+                });
+                let mut presets: BTreeMap<Name, BTreeSet<Name>> = BTreeMap::new();
+                for (r_idx, p_idxs) in raw_presets {
+                    let set: BTreeSet<Name> = p_idxs
+                        .into_iter()
+                        .map(|i| Name::parse(powers[i]).unwrap())
+                        .collect();
+                    presets.insert(Name::parse(roles[r_idx]).unwrap(), set);
+                }
+                let expected_presets: BTreeMap<Name, BTreeSet<Name>> = presets
+                    .iter()
+                    .filter(|(_, ps)| !ps.is_empty())
+                    .map(|(r, ps)| (r.clone(), ps.clone()))
+                    .collect();
+
+                let encoded =
+                    encode_pack_install_payload_with_presets(p.clone(), witness.as_ref(), &presets);
+                if expected_presets.is_empty() {
+                    claim(
+                        encoded == encode_pack_install_payload(p.clone(), witness.as_ref()),
+                        "empty presets must encode identically to pre-row-2 bytes",
+                    )?;
+                }
+                let decoded = decode_pack_install_payload_full(&encoded)
+                    .expect("encoded install payload decodes");
+                claim(
+                    decoded.act == core_pack::InstallAct { pin: p.clone() },
+                    "pin round-trip",
+                )?;
+                claim(decoded.batch_once_witness == witness, "witness round-trip")?;
+                claim(
+                    decoded.role_presets == expected_presets,
+                    "presets round-trip",
+                )?;
+
+                // CONDITION NOT READ: corrupted/unknown-version `b"PRP"` tail never refuses the
+                // install and always decodes as empty presets, preserving pin and witness.
+                let mut corrupted = encode_pack_install_payload(p.clone(), witness.as_ref());
+                corrupted.extend_from_slice(PACK_INSTALL_PRESETS_MAGIC);
+                corrupted.push(PACK_INSTALL_PRESETS_VERSION.wrapping_add(1));
+                corrupted.extend_from_slice(&bad_tail);
+                let fallback = decode_pack_install_payload_full(&corrupted)
+                    .expect("unreadable presets section must not refuse install");
+                claim(
+                    fallback.act == core_pack::InstallAct { pin: p.clone() },
+                    "fallback pin",
+                )?;
+                claim(fallback.batch_once_witness == witness, "fallback witness")?;
+                claim(
+                    fallback.role_presets.is_empty(),
+                    "fallback presets must be empty",
+                )?;
+
+                if !expected_presets.is_empty() {
+                    // Truncating any byte inside the v1 presets payload yields empty presets, never refusal.
+                    let base_len = encode_pack_install_payload(p.clone(), witness.as_ref()).len()
+                        + PACK_INSTALL_PRESETS_MAGIC.len();
+                    let cut = base_len + (bad_tail.len() % (encoded.len() - base_len));
+                    let truncated = decode_pack_install_payload_full(&encoded[..cut])
+                        .expect("truncated presets section must not refuse install");
+                    claim(
+                        truncated.act == core_pack::InstallAct { pin: p.clone() },
+                        "truncated pin",
+                    )?;
+                    claim(truncated.batch_once_witness == witness, "truncated witness")?;
+                    claim(
+                        truncated.role_presets.is_empty(),
+                        "truncated presets must decode as empty",
+                    )?;
+
+                    // Pre-row-2 decoder (`7d47ebdafa`: InstallAct + optional PackBatchOnceWitness only)
+                    // rejects any act carrying non-empty presets with `NOT_PROVED`.
+                    let pre_row2_ok = postcard::take_from_bytes::<core_pack::InstallAct>(&encoded)
+                        .ok()
+                        .is_some_and(|(_, rest)| {
+                            rest.is_empty()
+                                || postcard::take_from_bytes::<PackBatchOnceWitness>(rest)
+                                    .ok()
+                                    .is_some_and(|(_, tail)| tail.is_empty())
+                        });
+                    claim(
+                        !pre_row2_ok,
+                        "pre-row-2 decoder must reject non-empty presets trailing bytes",
+                    )?;
+                }
+                Ok(())
+            },
+        )
+    }
+
+    proofs_harness::join!(
+        pack_install_payload_codec_holds_across_witnesses_and_corrupt_presets:
+            install_payload_codec_law()
+    );
 }

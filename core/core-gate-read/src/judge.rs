@@ -3569,9 +3569,9 @@ pub fn holders_of_act_power(
 /// The ONE judgement of whether `approver` holds ordinary `power` at `reach` to answer a Check-in
 /// ask or sign a `checkin.once_yes` (G1 & G2).
 ///
-/// Reads ONLY the authority log's Grants (`f.grant`), People (`f.people`), and role table Setting
-/// (`f.role_table()`) — never `core_pack::Tables`, `VerbTable`, or this machine's pack presets,
-/// verbs, or pins.
+/// Reads ONLY the authority log's Grants (`f.grant`), People (`f.people`), role table Setting, and
+/// ordinary role presets folded from admitted `ACT_INSTALL` acts (`f.answer_role_table()`) — never
+/// `core_pack::Tables`, `VerbTable`, or this machine's local pack presets, verbs, or pins.
 ///
 /// - `at_act == Some(act)`: judges at the signed act's parents (`core_grant::judge_act`, fold).
 /// - `at_act == None`: judges live (`core_grant::judge_with`, ladder and Gate signing/resuming).
@@ -3595,7 +3595,7 @@ pub fn ordinary_answer_power(
             power,
             &reach,
             &f.grant,
-            f.role_table(),
+            f.answer_role_table(),
             &f.people,
             chain,
             at_moment,
@@ -3606,7 +3606,7 @@ pub fn ordinary_answer_power(
             power,
             &reach,
             &f.grant,
-            f.role_table(),
+            f.answer_role_table(),
             &f.people,
             chain,
             at_moment,
@@ -3623,8 +3623,8 @@ pub fn ordinary_answer_power(
 }
 
 /// Non-Owner standing people who hold ordinary `power` at `(reach, chain)` under
-/// [`ordinary_answer_power`] (log Grants and `grant.role_scope` Setting alone; no local pack
-/// presets).
+/// [`ordinary_answer_power`] (log Grants, `grant.role_scope` Setting, and admitted `ACT_INSTALL`
+/// role presets alone; no local pack catalogue).
 pub fn holders_of_ordinary_answer_power(
     f: &crate::folded::Folded,
     power: &Name,

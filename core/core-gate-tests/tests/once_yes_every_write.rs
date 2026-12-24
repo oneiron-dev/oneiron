@@ -1848,7 +1848,7 @@ fn ledger_once_yes(
 
 #[test]
 fn a_once_yes_by_a_pack_role_preset_folds_alike_on_a_peer_without_the_pack_and_after_its_removal() {
-    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
+    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
 
     // Lead and Builder hold ONLY `MEMBER` (never an explicit `ledger.write` Grant);
     // `ledger` gives `MEMBER` `ledger.write` only through its local pack `role_presets`.
@@ -1921,7 +1921,7 @@ fn a_once_yes_by_a_pack_role_preset_folds_alike_on_a_peer_without_the_pack_and_a
 
 #[test]
 fn a_pack_upgrade_that_changes_role_presets_does_not_change_how_a_past_once_yes_folds() {
-    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
+    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
     lab.set(
         core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
         core_decls::setting::Value::Bool(true),
@@ -2121,7 +2121,7 @@ fn a_lead_who_holds_the_power_by_a_grant_answers_and_the_act_runs() {
 
 #[test]
 fn a_lead_by_a_preset_alone_is_on_no_rung_and_the_ask_climbs_at_once() {
-    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
+    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
 
     // Lead holds `MEMBER` ONLY (no Grant of `ledger.write`, no `grant.role_scope` entry).
     let lead = lab.let_in_agent("Lead", &[]);
@@ -2206,7 +2206,7 @@ fn nobody_is_put_on_a_rung_whose_yes_the_fold_would_refuse() {
     use core_decls::grant::roles;
     use core_gate::core_body::part_b::people::{BIND_COMPANION, BindCompanionArgs};
 
-    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
+    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
 
     // Non-authorizable candidates covering Grantor, Lead, Board, and Holders (preset-only and proposal-only):
     let preset_grantor = lab.let_in("PresetGrantor", &[]);
@@ -2381,6 +2381,760 @@ fn nobody_is_put_on_a_rung_whose_yes_the_fold_would_refuse() {
             log::acts(&lab.rows()).len(),
             acts_before,
             "Gate must sign no missing-power once_yes for {label}"
+        );
+    }
+}
+
+const LEDGER_READ: core_base::register::Name = core_base::register::Name::new("ledger.read");
+
+fn ledger_read_write_pack(minor: u32, member_presets: &[core_base::register::Name]) -> Pack {
+    let mut d = declared(LEDGER, &[LEDGER_READ]);
+    d.version = core_pack_api::Version::new(1, minor, 0);
+    d.kinds = vec![table(&LEDGER_ROW)];
+    d.verbs.push(writes(&LEDGER, &LEDGER_WRITE));
+    if !member_presets.is_empty() {
+        d.words.role_presets = vec![core_pack_api::RolePreset {
+            role: core_decls::grant::roles::MEMBER,
+            powers: member_presets.to_vec(),
+        }];
+    }
+    pack_of(d, move |run| {
+        if *run.verb == LEDGER_READ {
+            Ok(says(&minor))
+        } else {
+            Ok(run.put(&LEDGER_ROW, &()))
+        }
+    })
+}
+
+fn batch_accept_req(lab: &mut Lab, upgrades: Vec<core_pack_api::Pin>) -> core_gate::CallReq {
+    use core_gate::core_body::part_a::pack::AcceptNonWideningUpgradesArgs;
+    let frame = core_pack_api::ActInput {
+        args: encode(&AcceptNonWideningUpgradesArgs { upgrades }),
+        ..core_pack_api::ActInput::default()
+    };
+    lab.request(
+        core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES,
+        frame.encode(),
+        vault_place(),
+    )
+}
+
+#[test]
+fn a_once_yes_by_a_preset_an_admitted_install_carries_is_counted_alike_on_both_machines() {
+    use core_checkin::classes::{REVERSIBLE_WORK, WIDEN_OTHERS_GRANT};
+    use core_checkin::{Mode, Subject, Whom};
+
+    // Start bare, pair an already-joined peer WITHOUT `ledger` compiled (so it holds core's
+    // accepted role-table default and zero packs), THEN install `ledger` on primary.
+    let pack = ledger_preset_pack(0, true);
+    let pack_decl = pack.0.clone();
+    let mut lab = Lab::bare(Rooting::Rooted, vec![pack]);
+    let mut joined_peer = lab.pair_in_full_with_packs(&[]);
+    lab.exchange(&mut joined_peer);
+
+    // Owner installs `ledger` via `pack.install`: the admitted `ACT_INSTALL` in the log carries
+    // `MEMBER -> ledger.write`.
+    lab.install(&pack_decl);
+    for class in [REVERSIBLE_WORK, WIDEN_OTHERS_GRANT] {
+        lab.mode(Whom::Everyone, Subject::Class(class), Mode::NeverAsk);
+    }
+    assert!(
+        lab.gate
+            .folded
+            .install_presets_of(&LEDGER)
+            .and_then(|m| m.get(&core_decls::grant::roles::MEMBER))
+            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
+        "admitted install act must carry MEMBER -> ledger.write in the fold"
+    );
+
+    // Lead and Builder hold ONLY `MEMBER` (no explicit `ledger.write` Grant, no `grant.role_scope`
+    // entry for `ledger.write`).
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[]);
+    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
+    let (_, project) = lab.start_project("agents-admitted-preset", Some(lead.person));
+
+    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
+        .expect("held act")
+        .0
+        .ask;
+
+    // Lead answers by the preset carried in the admitted install act; primary counts it and runs the act.
+    done(lab.answer(&lead, held_id, Reply::ApproveOnce));
+    let resumed = lab.tick();
+    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
+    assert_eq!(lab.rows().scan(&LEDGER_ROW, b"").len(), 1);
+
+    let counted = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&ask_id)
+        .cloned()
+        .expect("once_yes counted on primary");
+    let once_act_id = core_vault::ActId(counted.act);
+    assert_eq!(counted.approver, lead.person);
+    assert_eq!(
+        log::verdict(&lab.rows(), &once_act_id),
+        Some(Verdict::Counted)
+    );
+
+    // 1a. Already-joined peer WITHOUT `ledger` compiled receives STRICTLY `Unit::Act` log entries
+    //     (zero row units, zero pack.catalogue rows): counts alike from the log alone.
+    let log_only: Vec<Vec<u8>> = log::acts(&lab.rows())
+        .into_iter()
+        .map(|a| encode_unit(&Unit::Act(a)))
+        .collect();
+    let t = lab.next();
+    joined_peer.receive(lab.machine(), log_only, t);
+    assert!(
+        joined_peer
+            .store
+            .snapshot()
+            .get(&core_pack::row_key(&LEDGER))
+            .is_none(),
+        "already-joined peer holds no catalogue row for ledger"
+    );
+    assert_eq!(
+        log::verdict(&joined_peer.store.snapshot(), &once_act_id),
+        Some(Verdict::Counted),
+        "already-joined peer without pack (log-only) must count once_yes from admitted install"
+    );
+    assert_eq!(joined_peer.folded.once_yes.for_ask(&ask_id), Some(&counted));
+    assert_eq!(
+        joined_peer.folded.install_presets_of(&LEDGER),
+        lab.gate.folded.install_presets_of(&LEDGER)
+    );
+
+    // 1b. Brand-new joining peer WITHOUT `ledger` compiled receives units BEFORE any pack
+    //     catalogue arrives: counts alike on both machines.
+    let mut peer = lab.pair_in_full_with_packs(&[]);
+    lab.sync_without_catalogues(&mut peer);
+    assert_eq!(
+        log::verdict(&peer.store.snapshot(), &once_act_id),
+        Some(Verdict::Counted),
+        "joining peer without pack (before pack.catalogue arrives) must count once_yes from admitted install"
+    );
+    assert_eq!(
+        peer.folded.once_yes.for_ask(&ask_id),
+        Some(&counted),
+        "peer without pack must match primary once_yes state"
+    );
+    assert_eq!(
+        peer.folded.install_presets_of(&LEDGER),
+        lab.gate.folded.install_presets_of(&LEDGER),
+        "peer without pack must fold identical install presets from the log"
+    );
+
+    // 2. After `pack.remove` and a reopen, the past once-yes still folds as counted identically.
+    lab.owner(core_pack::verbs::REMOVE, &LEDGER);
+    let removed = lab.tick();
+    assert!(removed.refused.is_empty(), "{:?}", removed.refused);
+    let lab = lab.reopen();
+    assert_eq!(
+        log::verdict(&lab.rows(), &once_act_id),
+        Some(Verdict::Counted),
+        "reopen after pack.remove must keep the counted verdict"
+    );
+    assert_eq!(
+        lab.gate.folded.once_yes.for_ask(&ask_id),
+        Some(&counted),
+        "reopen after pack.remove must fold the past preset once_yes identically"
+    );
+}
+
+#[test]
+fn after_an_admitted_upgrade_that_drops_a_preset_the_past_yes_counts_and_a_new_one_does_not() {
+    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
+    lab.set(
+        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
+        core_decls::setting::Value::Bool(true),
+    );
+
+    // Lead holds ONLY `MEMBER` (never an explicit `ledger.write` Grant).
+    // Builder holds explicit `ledger.write` so its own calls still enter Check-in after v1.1.0
+    // drops `ledger.write` from `MEMBER`'s preset.
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[LEDGER_WRITE]);
+    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
+    let (_, project) = lab.start_project("agents-drop-preset", Some(lead.person));
+
+    // Under v1.0.0 (`MEMBER -> ledger.write` carried in admitted install): Lead's yes counts.
+    let held_past = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_past = core_gate::call::read_held(&lab.rows(), &held_past)
+        .expect("held past")
+        .0
+        .ask;
+    done(lab.answer(&lead, held_past, Reply::ApproveOnce));
+    let resumed = lab.tick();
+    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
+    let past_entry = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&ask_past)
+        .cloned()
+        .expect("past once_yes counted under v1.0.0");
+    let past_once_id = core_vault::ActId(past_entry.act);
+    assert_eq!(
+        log::verdict(&lab.rows(), &past_once_id),
+        Some(Verdict::Counted)
+    );
+
+    // Admitted upgrade to v1.1.0 drops `MEMBER -> ledger.write`: replaces v1.0.0's presets in the log.
+    let v2 = ledger_preset_pack(1, false);
+    lab = lab.reopen_with(vec![v2.clone()]);
+    let frame = core_pack_api::ActInput {
+        args: v2.0.encode(),
+        ..core_pack_api::ActInput::default()
+    };
+    let accept = lab.request(
+        core_pack::verbs::ACCEPT_UPGRADE,
+        frame.encode(),
+        vault_place(),
+    );
+    done(lab.tell(OWNER, &accept));
+    let upgraded = lab.tick();
+    assert!(upgraded.refused.is_empty(), "{:?}", upgraded.refused);
+    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+
+    // After the upgrade: Lead is on NO rung for a new held write, `checkin.answer` is refused,
+    // and a directly signed new `checkin.once_yes` counts for nothing.
+    let held_new = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_new = core_gate::call::read_held(&lab.rows(), &held_new)
+        .expect("held new")
+        .0
+        .ask;
+    let (new_ask_row, _) = read_ask(&lab.rows(), ask_new).expect("new ask row");
+    assert!(new_ask_row.skipped.contains(&RungKind::Lead));
+    assert!(
+        new_ask_row
+            .rungs
+            .iter()
+            .all(|r| !r.people.contains(&lead.person))
+    );
+    let _ = refused(lab.answer(&lead, held_new, Reply::ApproveOnce));
+
+    let new_once = ledger_once_yes(&lab, held_new, builder.person, Reach::At(project));
+    let new_once_act = lab.sign(&lead, ACT_ONCE_YES, encode(&new_once), None);
+    let new_once_id = new_once_act.id();
+    assert_eq!(
+        lab.receive(new_once_act),
+        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
+    );
+    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_new), None);
+    assert_eq!(
+        lab.gate.folded.once_yes.for_ask(&ask_past),
+        Some(&past_entry)
+    );
+
+    // Peer without the pack (before pack.catalogue arrives) and reopen both keep the past yes counted and refuse the new one.
+    let mut peer = lab.pair_in_full_with_packs(&[]);
+    lab.sync_without_catalogues(&mut peer);
+    assert_eq!(
+        log::verdict(&peer.store.snapshot(), &past_once_id),
+        Some(Verdict::Counted)
+    );
+    assert_eq!(peer.folded.once_yes.for_ask(&ask_past), Some(&past_entry));
+    assert_eq!(
+        log::verdict(&peer.store.snapshot(), &new_once_id),
+        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
+    );
+    assert_eq!(peer.folded.once_yes.for_ask(&ask_new), None);
+
+    let lab = lab.reopen();
+    assert_eq!(
+        log::verdict(&lab.rows(), &past_once_id),
+        Some(Verdict::Counted)
+    );
+    assert_eq!(
+        lab.gate.folded.once_yes.for_ask(&ask_past),
+        Some(&past_entry)
+    );
+    assert_eq!(
+        log::verdict(&lab.rows(), &new_once_id),
+        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
+    );
+    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_new), None);
+}
+
+#[test]
+fn a_lead_by_a_preset_an_admitted_install_carries_is_on_its_rung_and_its_answer_runs_the_act() {
+    // Proof (g)'s twin with a lead holding ONLY `MEMBER` (no explicit `ledger.write` Grant):
+    // `pack.install` carries `MEMBER -> ledger.write` in the admitted `ACT_INSTALL` act.
+    let pack = ledger_preset_pack(0, true);
+    let pack_decl = pack.0.clone();
+    let mut lab = Lab::bare(Rooting::Rooted, vec![pack]);
+    lab.install(&pack_decl);
+
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[]);
+    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
+    let (_, project) = lab.start_project("agents-preset-lead-g", Some(lead.person));
+
+    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
+        .expect("held act")
+        .0
+        .ask;
+    let (ask_row, _) = read_ask(&lab.rows(), ask_id).expect("ask row");
+    assert_eq!(ask_row.rung, 0);
+    assert_eq!(ask_row.rungs[0].kind, RungKind::Lead);
+    assert_eq!(ask_row.rungs[0].people, vec![lead.person]);
+
+    let lead_asks = lab.asks(&lead);
+    assert_eq!(lead_asks.len(), 1, "preset lead sees the ask on its rung");
+    assert_eq!(lead_asks[0].ask, ask_id);
+    assert!(lead_asks[0].reached);
+    let owner_asks = lab.asks(OWNER);
+    assert_eq!(owner_asks.len(), 1);
+    assert!(
+        !owner_asks[0].reached,
+        "Owner not reached while Lead stands on its rung"
+    );
+
+    assert!(lab.rows().scan(&LEDGER_ROW, b"").is_empty());
+
+    done(lab.answer(&lead, held_id, Reply::ApproveOnce));
+    let resumed = lab.tick();
+    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
+    assert_eq!(
+        lab.rows().scan(&LEDGER_ROW, b"").len(),
+        1,
+        "lead's preset-backed answer ran the held act"
+    );
+
+    let entry = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&ask_id)
+        .cloned()
+        .expect("once_yes counted on primary");
+    assert_eq!(entry.approver, lead.person);
+    assert_eq!(
+        log::verdict(&lab.rows(), &core_vault::ActId(entry.act)),
+        Some(Verdict::Counted)
+    );
+
+    // Peer without `ledger` compiled folds the preset-backed lead once_yes identically before catalogues.
+    let mut peer = lab.pair_in_full_with_packs(&[]);
+    lab.sync_without_catalogues(&mut peer);
+    assert_eq!(
+        peer.folded.once_yes.for_ask(&ask_id),
+        Some(&entry),
+        "peer without pack folds preset-backed lead once_yes identically"
+    );
+}
+
+#[test]
+fn a_batch_install_that_carries_a_wider_preset_counts_for_nothing_anywhere() {
+    use core_decls::grant::roles;
+    use core_gate_read::opening::{PackBatchOnceWitness, encode_pack_install_payload_with_presets};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    // v1.0.0 installed by Owner carries ONLY `MEMBER -> ledger.read` (never `ledger.write`).
+    let v1 = ledger_read_write_pack(0, &[LEDGER_READ]);
+    let mut lab = Lab::open(Rooting::Rooted, vec![v1]);
+    lab.set(
+        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
+        core_decls::setting::Value::Bool(true),
+    );
+
+    let mina = lab.let_in("Mina", &[LEDGER_READ]);
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[LEDGER_WRITE]);
+    lab.give_role(builder.holder(), roles::MEMBER);
+    let (_, project) = lab.start_project("agents-batch-widen", Some(lead.person));
+
+    // Reopen with non-widening v1.1.0 waiting and obtain a genuine Owner batch `ApproveOnce` for Mina.
+    let v2 = ledger_read_write_pack(1, &[LEDGER_READ]);
+    let v2_pin = v2.0.pin();
+    let mut lab = lab.reopen_with(vec![v2]);
+
+    let req = batch_accept_req(&mut lab, vec![v2_pin.clone()]);
+    let _held_batch = held(lab.tell(&mina, &req)).0;
+    let asked = lab.asked_for_verb(OWNER, &core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES);
+    done(lab.choose(OWNER, &asked, Reply::ApproveOnce));
+    let report = lab.tick();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let once_id = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&asked.ask)
+        .expect("batch once_yes counted")
+        .act;
+    let witness = PackBatchOnceWitness {
+        once_id,
+        pins: vec![v2_pin.clone()],
+        close: true,
+    };
+
+    // 1. Batch install adding a wider power (`ledger.write`) to `MEMBER`: counts for nothing.
+    let wider_power: BTreeMap<core_base::register::Name, BTreeSet<core_base::register::Name>> = [(
+        roles::MEMBER,
+        [LEDGER_READ, LEDGER_WRITE].into_iter().collect(),
+    )]
+    .into_iter()
+    .collect();
+    let wider_power_payload =
+        encode_pack_install_payload_with_presets(v2_pin.clone(), Some(&witness), &wider_power);
+    let wider_power_act = lab.sign(&mina, core_pack::ACT_INSTALL, wider_power_payload, None);
+    let wider_power_id = wider_power_act.id();
+    assert_eq!(
+        lab.receive(wider_power_act),
+        Verdict::CountsForNothing(core_pack::words::NOT_PROVED),
+        "batch install widening a role's powers must count for nothing"
+    );
+
+    // 2. Batch install adding a new role (`DELEGATE -> ledger.read`): counts for nothing.
+    let wider_role: BTreeMap<core_base::register::Name, BTreeSet<core_base::register::Name>> = [
+        (roles::MEMBER, [LEDGER_READ].into_iter().collect()),
+        (roles::DELEGATE, [LEDGER_READ].into_iter().collect()),
+    ]
+    .into_iter()
+    .collect();
+    let wider_role_payload =
+        encode_pack_install_payload_with_presets(v2_pin.clone(), Some(&witness), &wider_role);
+    let wider_role_act = lab.sign(&mina, core_pack::ACT_INSTALL, wider_role_payload, None);
+    let wider_role_id = wider_role_act.id();
+    assert_eq!(
+        lab.receive(wider_role_act),
+        Verdict::CountsForNothing(core_pack::words::NOT_PROVED),
+        "batch install widening presets to another role must count for nothing"
+    );
+
+    // Neither wider act mutated `pins` or `install_presets`, nor granted `ledger.write` to `MEMBER`.
+    assert!(
+        !lab.gate
+            .folded
+            .pins
+            .get(&LEDGER)
+            .is_some_and(|ps| ps.contains(&v2_pin.hash.0))
+    );
+    assert_eq!(
+        lab.gate.folded.install_presets_of(&LEDGER),
+        Some(
+            &[(roles::MEMBER, [LEDGER_READ].into_iter().collect())]
+                .into_iter()
+                .collect()
+        )
+    );
+
+    let held_write = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_write = core_gate::call::read_held(&lab.rows(), &held_write)
+        .expect("held write")
+        .0
+        .ask;
+    let once_write = ledger_once_yes(&lab, held_write, builder.person, Reach::At(project));
+    let once_write_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once_write), None);
+    let once_write_id = once_write_act.id();
+    assert_eq!(
+        lab.receive(once_write_act),
+        Verdict::CountsForNothing(ANSWERER_WOULD_ASK),
+        "widened batch preset must never authorize a once_yes"
+    );
+    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_write), None);
+
+    // 3. The SAME batch witness with a narrowed preset (`{}`) counts cleanly (proving refusal above
+    //    was strictly the widening check, and that narrowing on the batch road works).
+    let narrowed_payload =
+        encode_pack_install_payload_with_presets(v2_pin.clone(), Some(&witness), &BTreeMap::new());
+    let narrowed_act = lab.sign(&mina, core_pack::ACT_INSTALL, narrowed_payload, None);
+    let narrowed_id = narrowed_act.id();
+    assert_eq!(
+        lab.receive(narrowed_act),
+        Verdict::Counted,
+        "narrowing batch install under the same witness must count"
+    );
+    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+
+    // 4. Peer without `ledger` compiled (before catalogues) and reopen agree on every verdict.
+    let mut peer = lab.pair_in_full_with_packs(&[]);
+    lab.sync_without_catalogues(&mut peer);
+    let reopened = lab.reopen();
+    for (label, snap, folded) in [
+        ("peer", peer.store.snapshot(), &peer.folded),
+        ("reopen", reopened.rows(), &reopened.gate.folded),
+    ] {
+        assert_eq!(
+            log::verdict(&snap, &wider_power_id),
+            Some(Verdict::CountsForNothing(core_pack::words::NOT_PROVED)),
+            "{label}: wider power batch install must count for nothing"
+        );
+        assert_eq!(
+            log::verdict(&snap, &wider_role_id),
+            Some(Verdict::CountsForNothing(core_pack::words::NOT_PROVED)),
+            "{label}: wider role batch install must count for nothing"
+        );
+        assert_eq!(
+            log::verdict(&snap, &once_write_id),
+            Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK)),
+            "{label}: once_yes relying on wider batch preset must count for nothing"
+        );
+        assert_eq!(
+            log::verdict(&snap, &narrowed_id),
+            Some(Verdict::Counted),
+            "{label}: narrowed batch install must stay counted"
+        );
+        assert_eq!(folded.install_presets_of(&LEDGER), None);
+    }
+}
+
+#[test]
+fn an_install_act_written_before_this_row_carries_no_preset_and_counts_for_nothing() {
+    use core_gate_read::opening::{PACK_INSTALL_PRESETS_MAGIC, PACK_INSTALL_PRESETS_VERSION};
+
+    let pack = ledger_preset_pack(0, true);
+    let pin = pack.0.pin();
+    let old_bytes = postcard::to_allocvec(&core_pack::InstallAct { pin: pin.clone() }).unwrap();
+
+    // Install using the exact pre-row-2 payload bytes (`InstallAct { pin }` alone, no presets).
+    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![pack]);
+    let install_act = log::acts(&lab.rows())
+        .into_iter()
+        .find(|a| a.body.kind == core_pack::ACT_INSTALL)
+        .expect("old-format ACT_INSTALL in log");
+    assert_eq!(
+        install_act.body.payload, old_bytes,
+        "install act must hold the exact old bytes written before this row"
+    );
+    assert_eq!(
+        log::verdict(&lab.rows(), &install_act.id()),
+        Some(Verdict::Counted),
+        "old-format install act itself still folds as Counted for PK-7"
+    );
+    assert!(
+        lab.gate
+            .folded
+            .pins
+            .get(&LEDGER)
+            .is_some_and(|ps| ps.contains(&pin.hash.0))
+    );
+    assert_eq!(
+        lab.gate.folded.install_presets_of(&LEDGER),
+        None,
+        "old-format install act carries no role presets"
+    );
+
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[]);
+    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
+    let (_, project) = lab.start_project("agents-old-install", Some(lead.person));
+
+    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
+        .expect("held act")
+        .0
+        .ask;
+    let (ask_row, _) = read_ask(&lab.rows(), ask_id).expect("ask row");
+    assert!(ask_row.skipped.contains(&RungKind::Lead));
+    let _ = refused(lab.answer(&lead, held_id, Reply::ApproveOnce));
+
+    let once = ledger_once_yes(&lab, held_id, builder.person, Reach::At(project));
+    let once_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once), None);
+    let once_id = once_act.id();
+    assert_eq!(
+        lab.receive(once_act),
+        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
+    );
+    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_id), None);
+
+    // CONDITION NOT READ: an install act whose presets section cannot be decoded also carries
+    // nothing (no power from it, no refusal of the install itself).
+    let mut corrupt_payload = old_bytes;
+    corrupt_payload.extend_from_slice(PACK_INSTALL_PRESETS_MAGIC);
+    corrupt_payload.push(PACK_INSTALL_PRESETS_VERSION);
+    corrupt_payload.extend_from_slice(&[0xFF, 0xFF, 0x05]);
+    let corrupt_id = lab.this_machine_signs(core_pack::ACT_INSTALL, corrupt_payload);
+    assert_eq!(
+        log::verdict(&lab.rows(), &corrupt_id),
+        Some(Verdict::Counted),
+        "undecodable presets must not refuse the install act"
+    );
+    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+
+    let mut peer = lab.pair_in_full_with_packs(&[]);
+    lab.sync_without_catalogues(&mut peer);
+    assert_eq!(
+        log::verdict(&peer.store.snapshot(), &once_id),
+        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
+    );
+    assert_eq!(
+        log::verdict(&peer.store.snapshot(), &corrupt_id),
+        Some(Verdict::Counted)
+    );
+    assert_eq!(peer.folded.install_presets_of(&LEDGER), None);
+}
+
+#[test]
+fn a_recount_from_the_log_alone_equals_the_running_fold() {
+    use core_decls::grant::roles;
+    use core_gate_read::folded::{FoldContext, Folded};
+    use core_gate_read::opening::{
+        PACK_INSTALL_PRESETS_MAGIC, PACK_INSTALL_PRESETS_VERSION,
+        encode_pack_install_payload_with_presets,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
+    lab.set(
+        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
+        core_decls::setting::Value::Bool(true),
+    );
+
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[LEDGER_WRITE]);
+    lab.give_role(builder.holder(), roles::MEMBER);
+    let (_, project) = lab.start_project("agents-recount", Some(lead.person));
+
+    // Step 1: Under v1.0.0 (`MEMBER -> ledger.write`), Lead's once_yes #1 counts.
+    let held_1 = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_1 = core_gate::call::read_held(&lab.rows(), &held_1)
+        .expect("held 1")
+        .0
+        .ask;
+    let once_1 = ledger_once_yes(&lab, held_1, builder.person, Reach::At(project));
+    let once_1_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once_1), None);
+    let once_1_id = once_1_act.id();
+    assert_eq!(lab.receive(once_1_act), Verdict::Counted);
+
+    // Step 2: Owner upgrade v1.1.0 drops `MEMBER -> ledger.write`; once_yes #2 counts for nothing.
+    let v2 = ledger_preset_pack(1, false);
+    let v2_pin = v2.0.pin();
+    let v2_payload = encode_pack_install_payload_with_presets(v2_pin, None, &BTreeMap::new());
+    lab.this_machine_signs(core_pack::ACT_INSTALL, v2_payload);
+
+    let held_2 = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let mut once_2 = ledger_once_yes(&lab, held_2, builder.person, Reach::At(project));
+    once_2.ask = AskId(id("recount-ask-2"));
+    once_2.held_act = id("recount-held-2");
+    let once_2_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once_2), None);
+    let once_2_id = once_2_act.id();
+    assert_eq!(
+        lab.receive(once_2_act),
+        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
+    );
+
+    // Step 3: Owner upgrade v1.2.0 re-adds `MEMBER -> ledger.write`; once_yes #3 counts.
+    let v3_pin = ledger_preset_pack(2, true).0.pin();
+    let v3_presets: BTreeMap<core_base::register::Name, BTreeSet<core_base::register::Name>> =
+        [(roles::MEMBER, [LEDGER_WRITE].into_iter().collect())]
+            .into_iter()
+            .collect();
+    let v3_payload = encode_pack_install_payload_with_presets(v3_pin, None, &v3_presets);
+    lab.this_machine_signs(core_pack::ACT_INSTALL, v3_payload);
+
+    let mut once_3 = ledger_once_yes(&lab, held_2, builder.person, Reach::At(project));
+    once_3.ask = AskId(id("recount-ask-3"));
+    once_3.held_act = id("recount-held-3");
+    let once_3_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once_3), None);
+    let once_3_id = once_3_act.id();
+    assert_eq!(lab.receive(once_3_act), Verdict::Counted);
+
+    // Step 4: Owner install v1.3.0 with undecodable presets tail clears presets; once_yes #4 fails.
+    let v4_pin = ledger_preset_pack(3, true).0.pin();
+    let mut v4_payload = postcard::to_allocvec(&core_pack::InstallAct { pin: v4_pin }).unwrap();
+    v4_payload.extend_from_slice(PACK_INSTALL_PRESETS_MAGIC);
+    v4_payload.push(PACK_INSTALL_PRESETS_VERSION);
+    v4_payload.extend_from_slice(&[0xFE, 0x01]);
+    lab.this_machine_signs(core_pack::ACT_INSTALL, v4_payload);
+
+    let mut once_4 = ledger_once_yes(&lab, held_2, builder.person, Reach::At(project));
+    once_4.ask = AskId(id("recount-ask-4"));
+    once_4.held_act = id("recount-held-4");
+    let once_4_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once_4), None);
+    let once_4_id = once_4_act.id();
+    assert_eq!(
+        lab.receive(once_4_act),
+        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
+    );
+
+    // Pair packless peer BEFORE snapshotting so peer and primary hold the exact same full log.
+    let mut peer = lab.pair_in_full_with_packs(&[]);
+
+    // Snapshot running fold state and every log verdict.
+    let running_once_yes = lab.gate.folded.once_yes.clone();
+    let running_pins = lab.gate.folded.pins.clone();
+    let running_presets = lab.gate.folded.install_presets().clone();
+    let all_acts = log::acts(&lab.rows());
+    let running_verdicts: Vec<(core_vault::ActId, Option<Verdict>)> = all_acts
+        .iter()
+        .map(|a| (a.id(), log::verdict(&lab.rows(), &a.id())))
+        .collect();
+    assert!(running_once_yes.for_ask(&ask_1).is_some());
+    assert_eq!(
+        log::verdict(&lab.rows(), &once_1_id),
+        Some(Verdict::Counted)
+    );
+    assert_eq!(
+        log::verdict(&lab.rows(), &once_2_id),
+        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
+    );
+    assert_eq!(
+        log::verdict(&lab.rows(), &once_3_id),
+        Some(Verdict::Counted)
+    );
+    assert_eq!(
+        log::verdict(&lab.rows(), &once_4_id),
+        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
+    );
+
+    // 1. Recount on primary via `Folded::from_log` and `fold::refold`.
+    let t = lab.next();
+    let primary_read = lab.gate.read_state(t);
+    let primary_from_log =
+        Folded::from_log(&primary_read.snapshot, &FoldContext::of(&primary_read))
+            .expect("primary from_log");
+    assert_eq!(primary_from_log.once_yes, running_once_yes);
+    assert_eq!(primary_from_log.pins, running_pins);
+    assert_eq!(primary_from_log.install_presets(), &running_presets);
+    let primary_refold = core_gate::fold::refold(&primary_read, 0).expect("primary refold");
+    assert_eq!(primary_refold.next.once_yes, running_once_yes);
+    assert_eq!(primary_refold.next.pins, running_pins);
+    assert_eq!(primary_refold.next.install_presets(), &running_presets);
+
+    // 2. Recount from the log ALONE on a packless peer (zero packs compiled, zero catalogue rows).
+    lab.sync_without_catalogues(&mut peer);
+    let peer_snap = peer.store.snapshot();
+    for (act_id, expected_verdict) in &running_verdicts {
+        assert_eq!(
+            log::verdict(&peer_snap, act_id),
+            *expected_verdict,
+            "packless peer verdict mismatch for act {act_id:?}"
+        );
+    }
+    assert_eq!(peer.folded.once_yes, running_once_yes);
+    assert_eq!(peer.folded.pins, running_pins);
+    assert_eq!(peer.folded.install_presets(), &running_presets);
+
+    let t = lab.next();
+    let peer_read = peer.read_state(t);
+    let peer_from_log = Folded::from_log(&peer_read.snapshot, &FoldContext::of(&peer_read))
+        .expect("packless peer from_log");
+    assert_eq!(peer_from_log.once_yes, running_once_yes);
+    assert_eq!(peer_from_log.pins, running_pins);
+    assert_eq!(peer_from_log.install_presets(), &running_presets);
+
+    // 3. Reopen primary from disk: full recount equals running fold.
+    let lab = lab.reopen();
+    assert_eq!(lab.gate.folded.once_yes, running_once_yes);
+    assert_eq!(lab.gate.folded.pins, running_pins);
+    assert_eq!(lab.gate.folded.install_presets(), &running_presets);
+    for (act_id, expected_verdict) in &running_verdicts {
+        assert_eq!(
+            log::verdict(&lab.rows(), act_id),
+            *expected_verdict,
+            "reopen verdict mismatch for act {act_id:?}"
         );
     }
 }

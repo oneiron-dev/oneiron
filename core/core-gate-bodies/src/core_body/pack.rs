@@ -36,7 +36,7 @@ use core_pack_api::{ActContext, Declaration, Pin, PlaceFrom, VerbDecl};
 use core_rows::store::{Batch, RowKey, View, Want};
 use core_scope::ParentChain;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "pack/text_update.rs"]
 pub mod text_update;
@@ -1049,10 +1049,10 @@ fn moved(
     facts: &CoreFacts<'_>,
 ) -> Result<Moved, Refusal> {
     let (mut waits, mut warnings) = (Vec::new(), Vec::new());
-    let mut installs = None;
+    let mut installs: Option<Declaration> = None;
     let (pack, row, widening, batch) = if *verb == pv::INSTALL {
         let decl = declaration(verb, cx, input)?;
-        installs = Some(decl.pin());
+        installs = Some(decl.clone());
         waits = check_install(view, facts, &decl)?;
         let (row, batch) =
             core_pack::install_given(view, &decl, hold_code(view, facts)?, cx.place)?;
@@ -1065,7 +1065,7 @@ fn moved(
         )
     } else if *verb == pv::REPLACE {
         let decl = declaration(verb, cx, input)?;
-        installs = Some(decl.pin());
+        installs = Some(decl.clone());
         waits = check_install(view, facts, &decl)?;
         text_update::owners_bring(cx, view, facts, &decl)?;
         let (row, batch) = core_pack::replace(view, &decl, cx.place)?;
@@ -1077,7 +1077,7 @@ fn moved(
         )
     } else if *verb == pv::UPGRADE {
         let decl = declaration(verb, cx, input)?;
-        installs = Some(decl.pin());
+        installs = Some(decl.clone());
         waits = check_install(view, facts, &decl)?;
         text_update::owners_bring(cx, view, facts, &decl)?;
         let (widening, batch) = core_pack::upgrade(view, &decl, cx.place)?;
@@ -1170,22 +1170,47 @@ fn moved(
         out.acts = given.acts;
         out.give_asked = beyond;
     }
-    out.acts.splice(0..0, install_act(facts, installs));
+    out.acts.splice(0..0, install_act(facts, installs.as_ref()));
     Ok(out)
 }
 
 /// PK-7 (F17): in a rooted vault an install, a replace, an upgrade and an accepted upgrade are each signed by their
-/// installer as Pack's install act, naming the pin of the declaration they bring, first among the move's acts. Every
-/// machine folds it, so a catalogue row that arrives there is proved by it, not by the machine that sent the row.
+/// installer as Pack's install act, naming the pin of the declaration they bring and its ordinary role presets, first
+/// among the move's acts. Every machine folds it, so a catalogue row that arrives there is proved by it and ordinary
+/// Check-in answer authority reads role presets from the log alone.
 fn install_act(
     facts: &CoreFacts<'_>,
-    pin: Option<core_pack_api::Pin>,
+    decl: Option<&Declaration>,
 ) -> Option<crate::types::ActDraft> {
-    let pin = pin.filter(|_| facts.folded.rooted)?;
+    let decl = decl.filter(|_| facts.folded.rooted)?;
+    let presets = core_gate_read::opening::ordinary_role_presets_of(decl, facts.tables);
     Some(crate::types::ActDraft {
         kind: core_pack::ACT_INSTALL,
-        payload: postcard::to_allocvec(&core_pack::InstallAct { pin }).expect("plain data encodes"),
+        payload: core_gate_read::opening::encode_pack_install_payload_with_presets(
+            decl.pin(),
+            None,
+            &presets,
+        ),
     })
+}
+
+fn intersect_presets(
+    carried: &BTreeMap<Name, BTreeSet<Name>>,
+    allowed: Option<&BTreeMap<Name, BTreeSet<Name>>>,
+) -> BTreeMap<Name, BTreeSet<Name>> {
+    let Some(allowed) = allowed else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (role, powers) in carried {
+        if let Some(allowed_powers) = allowed.get(role) {
+            let kept: BTreeSet<Name> = powers.intersection(allowed_powers).cloned().collect();
+            if !kept.is_empty() {
+                out.insert(role.clone(), kept);
+            }
+        }
+    }
+    out
 }
 
 fn catalogue_move(
@@ -1349,7 +1374,7 @@ fn accepted(
         );
     }
     let row = row_after(&batch, &decl.name);
-    let acts = install_act(facts, Some(decl.pin()))
+    let acts = install_act(facts, Some(&decl))
         .into_iter()
         .chain(given.acts)
         .collect();
@@ -1873,6 +1898,7 @@ pub fn accept_non_widening_upgrades_with_once(
 
     let mut total_batch = Batch::new();
     let mut landed = Vec::new();
+    let mut landed_presets: Vec<BTreeMap<Name, BTreeSet<Name>>> = Vec::new();
     let mut owned_tables: Option<core_pack::Tables> = None;
     let mut last_errors: Vec<(Pin, String)> = Vec::new();
     let max_passes = pending.len().max(1);
@@ -1895,10 +1921,13 @@ pub fn accept_non_widening_upgrades_with_once(
             match land_one_in_batch(cx, &mut tentative_over, &pass_facts, linked) {
                 Ok((entry, taken)) => match rebuild_tables(&tentative_over) {
                     Ok(rebuilt) => {
+                        let presets =
+                            core_gate_read::opening::ordinary_role_presets_of(linked, &rebuilt);
                         over = tentative_over;
                         owned_tables = Some(rebuilt);
                         total_batch = total_batch.and(taken);
                         landed.push(entry);
+                        landed_presets.push(presets);
                         landed_in_pass = true;
                     }
                     Err(r) => {
@@ -1938,28 +1967,33 @@ pub fn accept_non_widening_upgrades_with_once(
                 });
             } else {
                 let last = landed.len() - 1;
-                for (idx, entry) in landed.iter().enumerate() {
+                for (idx, (entry, presets)) in landed.iter().zip(landed_presets.iter()).enumerate()
+                {
                     let witness = core_gate_read::opening::PackBatchOnceWitness {
                         once_id,
                         pins: ctx.approved_pins.pins().to_vec(),
                         close: idx == last,
                     };
+                    let carried =
+                        intersect_presets(presets, facts.folded.install_presets_of(&entry.pack));
                     total_acts.push(crate::types::ActDraft {
                         kind: core_pack::ACT_INSTALL,
-                        payload: core_gate_read::opening::encode_pack_install_payload(
+                        payload: core_gate_read::opening::encode_pack_install_payload_with_presets(
                             entry.pin.clone(),
                             Some(&witness),
+                            &carried,
                         ),
                     });
                 }
             }
         } else {
-            for entry in &landed {
+            for (entry, presets) in landed.iter().zip(landed_presets.iter()) {
                 total_acts.push(crate::types::ActDraft {
                     kind: core_pack::ACT_INSTALL,
-                    payload: core_gate_read::opening::encode_pack_install_payload(
+                    payload: core_gate_read::opening::encode_pack_install_payload_with_presets(
                         entry.pin.clone(),
                         None,
+                        presets,
                     ),
                 });
             }

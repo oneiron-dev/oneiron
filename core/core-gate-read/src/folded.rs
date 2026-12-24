@@ -31,7 +31,7 @@ use core_secret::PublicKey;
 use core_setting::{DefaultRow, KeyTable, SettingPart, SettingPlace, SlotId, SlotRead};
 use core_vault::part::RootedBy;
 use core_vault::{ActId, Ancestry, VaultPart};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 /// A store that holds a vault id is folded from its log, never from its rows (VA-12).
@@ -235,6 +235,12 @@ pub(crate) struct Values {
     /// maps `once_yes_act_id -> (pack_name -> consuming_install_act_id)` so each named pin in an
     /// approved batch authorizes at most one `ACT_INSTALL`.
     pub(crate) batch_pack_once_spent: Arc<BTreeMap<Id, BTreeMap<Name, Id>>>,
+    /// Ordinary role presets carried by the latest admitted `core_pack::ACT_INSTALL` per pack,
+    /// folded in Vault's own order (never read from local catalogues or declaration bytes).
+    pub(crate) install_presets: Arc<BTreeMap<Name, BTreeMap<Name, BTreeSet<Name>>>>,
+    /// Cached ordinary-answer `RoleTable`: `roles` joined with `install_presets`, built lazily
+    /// once per folded state when `install_presets` is non-empty.
+    pub(crate) answer_roles: OnceLock<Arc<RoleTable>>,
 }
 
 impl Values {
@@ -254,6 +260,8 @@ impl Values {
             active_descriptors_by_verb: Arc::new(BTreeMap::new()),
             setting_act_signers: Arc::new(BTreeMap::new()),
             batch_pack_once_spent: Arc::new(BTreeMap::new()),
+            install_presets: Arc::new(BTreeMap::new()),
+            answer_roles: OnceLock::new(),
         }
     }
 }
@@ -429,6 +437,68 @@ impl Folded {
     /// The role table read once from [`Folded::role_value`], for `core_grant::judge_with`.
     pub fn role_table(&self) -> Result<&RoleTable, &Refusal> {
         self.values.roles.as_ref()
+    }
+
+    /// Ordinary role presets carried by the latest admitted `ACT_INSTALL` of `pack` in this fold.
+    pub fn install_presets_of(&self, pack: &Name) -> Option<&BTreeMap<Name, BTreeSet<Name>>> {
+        self.values.install_presets.get(pack)
+    }
+
+    /// All ordinary role presets folded from admitted `ACT_INSTALL` acts, keyed by pack name.
+    pub fn install_presets(&self) -> &BTreeMap<Name, BTreeMap<Name, BTreeSet<Name>>> {
+        &self.values.install_presets
+    }
+
+    /// Replaces the folded ordinary role presets for `pack` (empty clears `pack`) and invalidates
+    /// the cached ordinary-answer role table.
+    pub(crate) fn set_install_presets(
+        &mut self,
+        pack: Name,
+        presets: BTreeMap<Name, BTreeSet<Name>>,
+    ) {
+        let changed = if presets.is_empty() {
+            Arc::make_mut(&mut self.values.install_presets)
+                .remove(&pack)
+                .is_some()
+        } else {
+            let map = Arc::make_mut(&mut self.values.install_presets);
+            if map.get(&pack) == Some(&presets) {
+                false
+            } else {
+                map.insert(pack, presets);
+                true
+            }
+        };
+        if changed {
+            self.values.answer_roles = OnceLock::new();
+        }
+    }
+
+    /// Clears all folded install role presets and invalidates the cached answer role table.
+    pub(crate) fn clear_install_presets(&mut self) {
+        if !self.values.install_presets.is_empty() {
+            Arc::make_mut(&mut self.values.install_presets).clear();
+            self.values.answer_roles = OnceLock::new();
+        }
+    }
+
+    /// The role table for ordinary Check-in answers and `checkin.once_yes` (`ordinary_answer_power`):
+    /// `grant.role_scope` Setting from the log joined with the ordinary role presets carried by
+    /// admitted `ACT_INSTALL` acts folded so far. Leaves [`Folded::role_table`] untouched for
+    /// Grant folding and Setting reads, and never reads local catalogues or declaration bytes.
+    pub fn answer_role_table(&self) -> Result<&RoleTable, &Refusal> {
+        if self.values.install_presets.is_empty() {
+            return self.values.roles.as_ref();
+        }
+        let roles = self.values.roles.as_ref()?;
+        let combined = self.values.answer_roles.get_or_init(|| {
+            let mut table = roles.clone();
+            for pack_presets in self.values.install_presets.values() {
+                table = table.with_presets(pack_presets);
+            }
+            Arc::new(table)
+        });
+        Ok(combined.as_ref())
     }
 
     /// Unified Grant judgement for a registered act power (`x.power.y`), returning concrete
@@ -758,6 +828,7 @@ impl Folded {
         if value != self.values.role_value {
             self.values.roles = RoleTable::read(&value);
             self.values.role_value = value;
+            self.values.answer_roles = OnceLock::new();
         }
         if keys.get(&KEY_ROLE_TABLE).is_some() {
             self.grant.import_role_table(&self.values.role_value);

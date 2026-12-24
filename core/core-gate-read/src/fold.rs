@@ -1287,6 +1287,7 @@ fn fold_vault(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
         f.once_yes = Default::default();
         std::sync::Arc::make_mut(&mut f.values.setting_act_signers).clear();
         std::sync::Arc::make_mut(&mut f.values.batch_pack_once_spent).clear();
+        f.clear_install_presets();
         f.hold_machine_ends_again();
     }
     Ok(())
@@ -2641,6 +2642,32 @@ fn fold_pack_batch_once_close(
     Ok(())
 }
 
+fn install_presets_valid_for_pack(pack: &Name, presets: &BTreeMap<Name, BTreeSet<Name>>) -> bool {
+    if presets.is_empty() {
+        return true;
+    }
+    if core_pack::is_reserved(pack) {
+        return false;
+    }
+    presets.values().all(|powers| {
+        powers
+            .iter()
+            .all(|power| power.is_under(pack) && !core_decls::grant::is_act_power_name(power))
+    })
+}
+
+fn install_presets_fit_within(
+    carried: &BTreeMap<Name, BTreeSet<Name>>,
+    current: Option<&BTreeMap<Name, BTreeSet<Name>>>,
+) -> bool {
+    carried.iter().all(|(role, powers)| {
+        powers.is_empty()
+            || current
+                .and_then(|c| c.get(role))
+                .is_some_and(|allowed| powers.is_subset(allowed))
+    })
+}
+
 fn fold_pack(
     f: &mut Folded,
     view: &dyn View,
@@ -2656,8 +2683,31 @@ fn fold_pack(
             format!("no rule for pack signed act {}", act.body.kind),
         ));
     }
-    let (core_pack::InstallAct { pin }, batch_witness) =
-        crate::opening::decode_pack_install_payload(&act.body.payload)?;
+    let crate::opening::DecodedPackInstallPayload {
+        act: core_pack::InstallAct { pin },
+        batch_once_witness: batch_witness,
+        role_presets,
+    } = crate::opening::decode_pack_install_payload_full(&act.body.payload)?;
+    if !install_presets_valid_for_pack(&pin.name, &role_presets) {
+        return Err(Refusal::new(
+            core_pack::words::NOT_PROVED,
+            format!(
+                "the install act of {} carries role presets outside its own ordinary powers",
+                pin.name
+            ),
+        ));
+    }
+    if batch_witness.is_some()
+        && !install_presets_fit_within(&role_presets, f.install_presets_of(&pin.name))
+    {
+        return Err(Refusal::new(
+            core_pack::words::NOT_PROVED,
+            format!(
+                "the batch install act of {} carries role presets wider than the log holds for it",
+                pin.name
+            ),
+        ));
+    }
     let owner = signer_proves(f, act).is_some_and(|p| owner_grade_at(f, act, &p));
     let opened = signer_act_power_opened_at(
         f,
@@ -2754,6 +2804,7 @@ fn fold_pack(
         .entry(pin.name.clone())
         .or_default()
         .insert(pin.hash.0);
+    f.set_install_presets(pin.name.clone(), role_presets);
     match consumed_once {
         Some(ConsumedPackOnce::Single(once_id)) => {
             f.once_yes.spend(once_id, act.id().0);
