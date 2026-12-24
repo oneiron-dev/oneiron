@@ -10,8 +10,13 @@
 #                              when it sees one and then holds its own context and libraries: that was NOT measured
 #                              where this was written (a builder's box has no card); book 2 GiB more for it. The
 #                              card need not be held alone for these three.
-#   time fence                 The card HELD ALONE for all of both: every run in them is timed. `time` is six runs
-#                              of 200 steps of the tiny settings (two recipes by three seeds) and six evaluations;
+#   time fence                 The card HELD ALONE for all of both: every run in them is timed. `time` is 18 runs
+#                              and their evaluations, and up to 18 more when rounds are made again: two settings
+#                              files by three seeds, three runs a round (row 3, this recipe, row 3 again), and
+#                              before the larger file's rounds one oracle pair at its sizes, not timed. A run of
+#                              the tiny file takes seconds; one of proof/larger-settings.json 39 s or more as its
+#                              note reckons, likely one to three minutes: book an hour. This recipe's buffers there
+#                              are under 128 MiB (1.25 times the width, 1.5 times the layers of the tiny model).
 #                              `fence` is six runs more when a way into the fence is given, and nothing when not.
 #   No argument runs all five in that order: book the card alone, with 2.5 GiB of its memory.
 #
@@ -32,14 +37,18 @@
 #       The whole step against row 3's stack, from the same start and on the same batches.
 #   (c) the evaluation line of row 3's evaluate.py, unchanged, on this recipe's result, then
 #       evaluation held_out_loss <x> unigram_baseline <y> ok|FAILED
-#   (d) time <recipe> seed <s> <seconds> s ..., time <recipe> worst seed ..., and one line `gap: ...`.
-#       MEASURED AND PRINTED, AND NOTHING OF THE TIMES IS JUDGED: this row states no bar on time.
+#   (d) `run file=<file> seed=<s> ...` as each run ends; then from proof/judge_time.py, for each settings file: the
+#       larger file's `oracle larger whole_step steps <N> ... ok|FAILED`; one `round <file> seed <s> make <m>: ...`
+#       line for each make of a round (each run's seconds and tokens_a_second, the ratio and the noise; `made again`,
+#       `marked noisy`, `unknown`, `FAILED`); and one line `verdict <file>: median ratio <r>, worst seed <s> at <r>,
+#       largest noise <n> %: gap: ...` or `...: no gap shown`. Then `hand form: not measured: <why>`.
+#       NO BAR ON THE GAP: what is judged is the measurement, as stated below.
 #   (f) fence: ... or `fence: not measured: <why>`.
 #   The program itself prints `launches a step <n>` and, for each kept module, `load <kernel> ptx <ms> ms`: every
 #   module is loaded before the timed span.
 #
 # Exit 0: every part asked for ran and everything judged held. 1: something judged FAILED. 2: a part could not run
-# to its end (no card, no driver, no build, no PyTorch).
+# to its end (no card, no driver, no build, no PyTorch; of `time`, a card that was not held alone).
 set -uo pipefail
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -155,27 +164,72 @@ oracle_tolerance=2e-3
 # that it ran to its line, and that the held-out loss is UNDER the unigram baseline it prints beside it (a model
 # that does not end under it has learned nothing about order: row 3's own words).
 
-# (d) THE GOAL of the timed comparison, and what is timed.
+# (d) THE TIME: how it is measured, and what of it is judged. NO BAR ON THE GAP: part (d) is done when the gap is
+# named, either way. What passes or fails is the MEASUREMENT (Design's rulings of 24 Dec, 18:16 and 21:00).
+#
+#   TWO SETTINGS FILES, each handed the same to both programs: the tiny one (settings/tiny.json), and
+#   proof/larger-settings.json, one where the card has work to do (width 80, 3 layers and 100,000 steps of the same
+#   16 x 64 tokens). Its note reckons why its slower side runs 30 s or more; both programs refuse a name they do not
+#   know, so the script hands them a copy without the note.
+#   THE SEEDS: 58 (the settings' own), 59 and 60. A run takes a copy of its file with that one number changed.
+#   A ROUND is a triple with a twin, of one file and one seed: row 3, this recipe, row 3 again, back to back; two
+#   files by three seeds are 18 runs. Its ratio is this recipe's time over the mean of the two row 3 times; its
+#   noise is the difference of the two row 3 times over their mean. A round over 2 per cent of noise, or unknown, is
+#   made again ONCE; over 2 per cent again, it is marked noisy and counts as it is.
+#   THE TIME of a run: its loop's own timer (report.json, `timer.seconds`: from before the first step to after the
+#   last, the card done, the checkpoints' writing in it; each recipe times itself the same way), and for this
+#   recipe the load times of its modules with it (its report's `modules`, each `load_seconds`): row 3's first loads
+#   on a card fall inside its span and cannot leave it without a change of row 3, so the loads count on both sides.
+#   Building and reading the data stay outside on both. Each round line prints both parts, the seconds, and the
+#   tokens a second over them.
+#   THE CARD HELD ALONE: before and after each run the script asks the card's tool for the compute processes on the
+#   machine's cards (nvidia-smi --query-compute-apps); between two runs none is the script's own. A round with any
+#   other, or with no answer, is unknown.
+#   THE LOSS. The tiny file is held to the goal (below): every run of every round, row 3's two and this recipe's
+#   one; a round with a run over it is FAILED, not made again. The larger file has no honest held-out goal: its
+#   10,524 bytes passed 10,000 times give a held-out loss that says how much was learnt by heart. So before its
+#   rounds comes ONE pair, not timed: part (b)'s oracle at its sizes (below); over its tolerance it is FAILED, and
+#   no round of the file is timed. Then its runs take the file as it is, each recipe by its own streams, and each
+#   is judged at its end: every step taken (the report's `steps` and `tokens`) and the loss a finite number; row
+#   3's evaluation of each is printed, not judged. And its slower side, the larger of this recipe's time and row
+#   3's mean, must run 30 s or more, as the file states: a round under that is FAILED (the file then gives the card
+#   too little work), not made again.
+#   THE VERDICT, one line a file: the median ratio of its three rounds, the worst seed's ratio (the largest), the
+#   largest noise, and the gap, how far the median lies from 1: named ahead or behind, or `no gap shown` when it is
+#   smaller than the largest noise. A file with a FAILED round is FAILED; one with a round unknown again is unknown,
+#   and then part (d) could not run to its end.
+#   The arithmetic is proof/judge_time.py's: it reads the run lines and prints the round lines and the verdict
+#   lines, and its --self-test holds it to stand-in runs with no card.
+#   NO HAND FORM is measured: Design's part (5), a hand form beside this recipe in a triple of its own (Rust, hand,
+#   Rust), is not built in this row, and the script says so.
 #
 #   The goal: a held-out loss of 2.6 nats a token or less, by row 3's evaluate.py on row 3's held-out part, after
 #   the tiny settings' run on bytes (200 steps of 16 x 64 tokens). Reason: row 3's recipe ends that run at 2.35 on
 #   the builders' CPU (its SKILL.md), and the unigram baseline of that part is 3.78. 2.6 is far under what counting
 #   bytes gives, so only a model that learned from the text before a byte reaches it; and it leaves 0.25 nats over
 #   row 3's 2.35 for what differs between the seeds and between the two recipes, whose orders of the data and
-#   dropout masks are their own. It was named before this recipe ran on any card.
-#   The time to the goal: the loop's own timer of that run (report.json, `timer.seconds`: from before the first step
-#   to after the last, the card done, the checkpoints' writing in it; each recipe times itself the same way), of a
-#   run whose result is at the goal. Both recipes take the same 200 steps of the same sizes, so the run's time is
-#   the time to the goal. A run that ends OVER the goal has no time to it: that is said, and counts as FAILED,
-#   since the goal is to be a loss both recipes reach. It is a finding about the goal or the recipe, not a
-#   judgment of a time.
-#   The seeds: 58 (the settings' own), 59 and 60: copies of the tiny settings with that one number changed. The
-#   worst seed of a recipe is its slowest.
-#   Row 2's comparison (a-training-run-is-judged-by-named-numbers-and-seeds) had not landed at this row's base, so
-#   this script prints the per-seed times and the worst seed itself.
-#   NO BAR: the times, the worst seeds and the gap are measured and printed. Nothing of them is judged here.
+#   dropout masks are their own. It was named before this recipe ran on any card. A run over it is a finding about
+#   the goal or the recipe, not a judgment of a time.
+#
+#   The larger file's oracle pair: N = 30 steps, as in (b), at that file's sizes (width 80, 3 layers; its tokens,
+#   batches, optimizer and schedule are the tiny settings'), from one start by --start and on the same batches by
+#   --batches, dropout 0, the loss after the 30 steps in fp32 on both sides. The tolerance: 5e-3, absolute, on that
+#   loss: (b)'s reckoning made again for these sizes. The gradients are still sums of up to 1024 terms (the rows;
+#   the widest product sums 4 x 80 = 320), so the two stacks' gradients agree to about 6e-5 of themselves at worst;
+#   the same 30 rates sum to 0.047; two parameters drift apart by at most about 2.8e-6, as in (b). A third block on
+#   the way back adds its sums of 320 terms, as the tiny model's two blocks add theirs of 256: the reckoning counts
+#   the longest sum, as (b)'s does. The gradient now has 259,280 elements, 2.15 times the tiny's 120,576, and each
+#   is up to 1.12 times as large: a gradient on a block's weight comes through the layer above it as a sum over the
+#   width of terms of either sign, so it grows as the root of the width, (80 / 64)^0.5. So their sizes sum to about
+#   2.4 times (b)'s few hundred: about 2.4e-3 if every drift pushed the same way. 5e-3 is twice that, and half of
+#   (b)'s measure of a step wrong in a gradient, a moment, a correction or the schedule, which ends more than 1e-2
+#   away: it still tells one apart. As in (b) it does not tell the decay apart (here about 2.4 times (b)'s 5e-4);
+#   (a) holds the optimizer's kernel to its reference with the decay in it.
 goal_loss=2.6
 seeds=(58 59 60)
+noise_bar=2
+least_seconds=30
+larger_oracle_tolerance=5e-3
 
 # (f) THE FENCE: at most 1 per cent of the timed span. It is measured only when the caller gives a way into the
 # training unit's fence on the card: RUST_STEP_FENCE, a command that runs its arguments inside the fence (the
@@ -231,16 +285,43 @@ for name in sys.argv[2:]:
     value = value[name]
 print(value)' "$@"
 }
-# Whether the first number is at or under the second.
-at_most() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 <= b + 0) }'; }
+# A settings file of proof/ as both programs take it, its `note` (the file's reckoning, no setting) dropped:
+# settings_copy FILE COPY [STEPS]. With STEPS, the oracle's form of it at its sizes: dropout 0, STEPS steps and one
+# checkpoint at their end.
+settings_copy() {
+  python3 -I -c 'import json, sys
+value = json.load(open(sys.argv[1]))
+del value["note"]
+if len(sys.argv) > 3:
+    steps = int(sys.argv[3])
+    value["model"]["dropout"] = 0.0
+    value["steps"], value["checkpoints"] = steps, {"every": steps, "keep": 1}
+with open(sys.argv[2], "w") as copy:
+    copy.write(json.dumps(value, indent=2) + "\n")' "$@"
+}
 
-# One run of a recipe on the tiny settings of one seed: run_of RECIPE SEED FOLDER [a command to run it inside].
-# It leaves FOLDER/out (the result) and FOLDER/evaluation.json (row 3's evaluation of it).
+# How many compute processes the card's tool lists on the machine's cards, or `unread` when it gives no answer.
+# Between two runs of part (d) none is the script's own: any is another's, and the card is not held alone.
+others_on_card() {
+  local listed
+  listed=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader,nounits 2> /dev/null) || { echo unread; return 0; }
+  printf '%s\n' "$listed" | grep -c '[0-9]'
+}
+
+# One run of a recipe on a settings file of one seed: run_of [--settings FILE] RECIPE SEED FOLDER [a command to run
+# it inside]. FILE, the tiny settings when it is not named, holds `"seed": 58,`; FOLDER/settings.json is FILE with
+# that one number changed, and both programs are handed that copy. It leaves FOLDER/out (the result) and
+# FOLDER/evaluation.json (row 3's evaluation of it).
 run_of() {
+  local from=$recipe/settings/tiny.json
+  if [ "$1" = --settings ]; then
+    from=$2
+    shift 2
+  fi
   local which=$1 seed=$2 folder=$3
   shift 3
   mkdir -p "$folder" || return 2
-  sed "s/\"seed\": 58,/\"seed\": $seed,/" "$recipe/settings/tiny.json" > "$folder/settings.json"
+  sed "s/\"seed\": 58,/\"seed\": $seed,/" "$from" > "$folder/settings.json"
   grep -q "\"seed\": $seed," "$folder/settings.json" || return 2
   if [ "$which" = rust-step ]; then
     "$@" "$program" "$pins" "$data" "$folder/settings.json" "$folder/checkpoints" "$folder/out" --kernels "$kept" \
@@ -317,36 +398,84 @@ if asked evaluation; then
 fi
 
 if asked time; then
-  echo "on_a_card: (d) the time to the goal (a held-out loss of $goal_loss or less), seeds ${seeds[*]}," \
-    "each recipe by its own loop's timer. Nothing of the times is judged: this row states no bar."
-  for which in rust-step row-3; do
-    worst_seed= worst_seconds=0
-    for seed in "${seeds[@]}"; do
-      folder=$work/time-$which-$seed
-      run_of "$which" "$seed" "$folder" || cannot "the run of $which with seed $seed could not run to its end"
-      seconds=$(number_of "$folder/out/report.json" timer seconds) || cannot "$which wrote no timer"
-      device=$(number_of "$folder/out/report.json" device) || cannot "$which named no device"
-      held_out=$(number_of "$folder/evaluation.json" held_out_loss) || cannot "the evaluation holds no loss"
-      if at_most "$held_out" "$goal_loss"; then
-        echo "time $which seed $seed $seconds s to the goal, held-out loss $held_out (goal $goal_loss), on $device"
-      else
-        echo "time $which seed $seed DID NOT REACH THE GOAL: held-out loss $held_out over $goal_loss" \
-          "after $seconds s, on $device: FAILED"
-        failed=1
-      fi
-      if awk -v a="$seconds" -v b="$worst_seconds" 'BEGIN { exit !(a + 0 > b + 0) }'; then
-        worst_seed=$seed worst_seconds=$seconds
-      fi
-    done
-    echo "time $which worst seed $worst_seed $worst_seconds s"
-    [ "$which" = rust-step ] && rust_worst=$worst_seconds || row3_worst=$worst_seconds
+  echo "on_a_card: (d) the time: settings/tiny.json and proof/larger-settings.json, seeds ${seeds[*]}, each round" \
+    "row 3, this recipe, row 3 again with the card held alone; judged by proof/judge_time.py, no bar on the gap"
+  judge=$recipe/proof/judge_time.py
+  for needed in "$judge" "$recipe/proof/larger-settings.json"; do
+    [ -f "$needed" ] || cannot "$needed is not here (run from the worktree root)"
   done
-  awk -v r="$rust_worst" -v o="$row3_worst" 'BEGIN {
-    printf "gap: the rust step takes %.3f times row 3 on the worst seed of each (%s s beside %s s): ", r / o, r, o
-    printf "%s by %.3f s. No bar: nothing is judged of it.\n", (r <= o) ? "ahead" : "behind", (r <= o) ? o - r : r - o
-  }'
-  echo "on_a_card: each run is a process of its own, so what a library first does on a card is inside its span;" \
-    "this recipe loads its modules before its span (the load lines above)."
+  command -v nvidia-smi > /dev/null || cannot "part time asks nvidia-smi whether the card is held alone: it is not here"
+  lines=$work/time.lines
+  echo "rules goal_loss=$goal_loss noise_percent=$noise_bar least_seconds=$least_seconds" > "$lines"
+  settings_copy "$recipe/proof/larger-settings.json" "$work/larger.json" \
+    || cannot "$recipe/proof/larger-settings.json is no settings file with its note"
+  for file in tiny larger; do
+    given=$recipe/settings/tiny.json
+    if [ "$file" = larger ]; then
+      given=$work/larger.json
+      echo "on_a_card: (d) the larger file's oracle pair, not timed: $oracle_steps steps at its sizes, tolerance" \
+        "$larger_oracle_tolerance (absolute, on the loss after them; same start, same batches, dropout 0)"
+      settings_copy "$recipe/proof/larger-settings.json" "$work/larger-oracle.json" "$oracle_steps" \
+        || cannot "the oracle's form of $recipe/proof/larger-settings.json could not be written"
+      python3 -I -B "$recipe/proof/oracle.py" start "$row3" "$pins" "$data" "$work/larger-oracle.json" \
+        "$work/larger-start" || cannot "the oracle's start at the larger file's sizes could not be written"
+      oracle_said=$(python3 -I -B "$recipe/proof/oracle.py" steps "$row3" "$pins" "$data" "$work/larger-oracle.json" \
+        "$work/larger-start") || cannot "the oracle's steps at the larger file's sizes could not run"
+      echo "$oracle_said"
+      rust_said=$("$program" "$pins" "$data" "$work/larger-oracle.json" "$work/larger-oracle-checkpoints" \
+        "$work/larger-oracle-out" --kernels "$kept" --start "$work/larger-start" \
+        --batches "$work/larger-start/batches.u32" --loss-after) \
+        || cannot "the recipe's steps from the oracle's start at the larger file's sizes could not run"
+      echo "$rust_said"
+      larger_oracle=$(echo "$oracle_said" | sed -n "s/^oracle loss after $oracle_steps steps \([^,]*\),.*/\1/p")
+      larger_rust=$(echo "$rust_said" | sed -n "s/^loss after $oracle_steps steps \(.*\)$/\1/p")
+      [ -n "$larger_oracle" ] && [ -n "$larger_rust" ] || cannot "a loss after $oracle_steps steps was not printed"
+      echo "oracle file=larger steps=$oracle_steps rust_loss=$larger_rust oracle_loss=$larger_oracle" \
+        "tolerance=$larger_oracle_tolerance" >> "$lines"
+      python3 -I -B "$judge" oracle "$lines" larger
+      case $? in
+        0) ;;
+        1) echo "on_a_card: the larger file's oracle pair is FAILED, so no round of it is timed" >&2
+           continue ;;
+        *) cannot "the judge could not read the larger file's oracle pair" ;;
+      esac
+    fi
+    for seed in "${seeds[@]}"; do
+      for make in 1 2; do
+        for turn in 1 2 3; do
+          which=row-3
+          [ "$turn" = 2 ] && which=rust-step
+          folder=$work/time-$file-$seed-$make-$turn
+          before=$(others_on_card)
+          run_of --settings "$given" "$which" "$seed" "$folder" \
+            || cannot "the run of $which on the $file file with seed $seed could not run to its end"
+          after=$(others_on_card)
+          run_line=$(python3 -I -B "$judge" run-line "$file" "$seed" "$make" "$turn" "$which" "$folder" "$before" \
+            "$after") || cannot "the run of $which on the $file file with seed $seed left no report to read"
+          echo "$run_line" >> "$lines"
+          echo "$run_line"
+        done
+        [ "$make" = 1 ] || break
+        python3 -I -B "$judge" again "$lines" "$file" "$seed"
+        case $? in
+          0) break ;;
+          3) echo "on_a_card: the round of the $file file with seed $seed is made again, once: it was unknown, or" \
+               "over $noise_bar per cent of noise" ;;
+          *) cannot "the judge could not read the round of the $file file with seed $seed" ;;
+        esac
+      done
+    done
+  done
+  python3 -I -B "$judge" verdict "$lines"
+  case $? in
+    0) ;;
+    1) echo "on_a_card: the measurement of the time is FAILED (its verdict above)" >&2
+       failed=1 ;;
+    4) cannot "the card was not held alone: a round was unknown again when it was made again (its verdict above)" ;;
+    *) cannot "the judge could not read the runs of part (d)" ;;
+  esac
+  echo "hand form: not measured: Design's part (5), a hand form beside this recipe in a triple of its own (Rust," \
+    "hand, Rust), is not built in this row, so no hand form takes a shape here"
 fi
 
 if asked fence; then

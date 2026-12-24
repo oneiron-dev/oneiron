@@ -1,0 +1,33 @@
+{
+  "note": [
+    "NOT A SETTING: proof/on_a_card.sh drops this note from the copy it hands both programs, which refuse a name",
+    "they do not know. This is the second settings file of the script's part (d), the time: one where the card has",
+    "work to do. It is settings/tiny.json but for width 80 (there 64), 3 layers (2), 100,000 steps (200) and a",
+    "checkpoint every 20,000 steps (40): its work comes from width, layers and steps. Batch and context stay 16 x 64:",
+    "row 3's training part, 10,524 bytes, holds 163 windows of 64 tokens, so a step cannot read many more, and this",
+    "run passes over the text 10,000 times. Part (d) takes these sizes for its oracle pair too, with dropout 0 and",
+    "30 steps.",
+    "WHY ITS SLOWER SIDE RUNS 30 S OR MORE, reckoned before any run (neither recipe had run on a card), from the",
+    "least a step costs on each side whatever the card's speed:",
+    "- Row 3 launches every kernel of a step from its loop, one after another, through PyTorch: at 3 layers 48 for",
+    "  the forward pass, some 70 for the backward pass and 8 for AdamW's steps over all tensors at once, about 130 a",
+    "  step. A launch through PyTorch's dispatcher and the CUDA runtime takes 3 microseconds or more of the",
+    "  processor: 0.39 ms a step or more, 39 s or more for the run.",
+    "- This recipe launches 132 kernels a step (15, and 39 a layer), each through the driver at about 2",
+    "  microseconds or more: 0.26 ms a step or more, 26 s or more, with nothing of its products counted.",
+    "A span holds every step of its run, and the slower side's is at least either side's: 39 s or more. The script",
+    "measures it: a round of this file whose slower side ran under 30 s is FAILED, a finding about this reckoning",
+    "and not a time."
+  ],
+  "seed": 58,
+  "threads": 1,
+  "deterministic": true,
+  "half_precision": false,
+  "tokenizer": {"method": "bytes"},
+  "model": {"context": 64, "layers": 3, "heads": 2, "width": 80, "dropout": 0.1},
+  "batch": 16,
+  "steps": 100000,
+  "optimizer": {"name": "AdamW", "lr": 0.003, "betas": [0.9, 0.95], "weight_decay": 0.01},
+  "schedule": {"name": "cosine", "warmup": 20, "floor": 0.1},
+  "checkpoints": {"every": 20000, "keep": 2}
+}
