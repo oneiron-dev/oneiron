@@ -18,7 +18,7 @@ use core_scope::addressed::Addressed;
 use core_scope::audience::Shown;
 use core_scope::reader::{Source, Sources};
 use core_secret::{PublicKey, Signature};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 /// Serializable wire mirror of [`core_people::Presented`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,6 +249,11 @@ pub struct ServedWire {
     pub written: Moment,
     pub part: Option<(u64, u64)>,
     pub readers: Option<Readers>,
+    /// Objective 52: the peer says its body was handed this row whole, so the asking machine used it. False where a
+    /// search, a walk or a sum there only weighed the row, and where a peer from before this mark cannot say: no use.
+    /// It crosses at the end of the answer, not with its row ([`PeerReadResponse`]).
+    #[serde(skip)]
+    pub handed: bool,
 }
 
 impl From<ServedRow> for ServedWire {
@@ -260,6 +265,7 @@ impl From<ServedRow> for ServedWire {
             written: s.written,
             part: s.part,
             readers: s.readers,
+            handed: false,
         }
     }
 }
@@ -295,7 +301,12 @@ pub enum PeerReadOutcome {
 
 /// What the serving peer answers after independently verifying both the requesting machine and
 /// the caller's identity, authorization, place scope, and held-row visibility.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// On the link its three fields are followed by [`ServedWire::handed`] of each row served, in their order. The form
+/// names no field, so the marks come last: a machine from before them reads the three fields and no further, and its
+/// own answer ends where they would begin, which marks no row.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(from = "OnTheLink")]
 pub struct PeerReadResponse {
     pub outcome: PeerReadOutcome,
     /// Encoded Replica `Unit`s (`core_replica::encode`) for ONLY the rows that the caller was
@@ -305,6 +316,43 @@ pub struct PeerReadResponse {
     /// Root keys (`TABLE_CONVERSATION`, `TABLE_ENTITY`, etc.) the shallow machine should persist
     /// in `replica.follows` via `say_opened` so future sync automatically pushes updates to them.
     pub opened: Vec<RowKey>,
+}
+
+/// [`PeerReadResponse`] as it is read from the link.
+#[derive(Deserialize)]
+struct OnTheLink {
+    outcome: PeerReadOutcome,
+    units: Vec<Vec<u8>>,
+    opened: Vec<RowKey>,
+    #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+    handed: Vec<bool>,
+}
+
+impl Serialize for PeerReadResponse {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let served = match &self.outcome {
+            PeerReadOutcome::Done { served, .. } => served.as_slice(),
+            PeerReadOutcome::Refused { .. } => &[],
+        };
+        let handed: Vec<bool> = served.iter().map(|row| row.handed).collect();
+        (&self.outcome, &self.units, &self.opened, handed).serialize(to)
+    }
+}
+
+impl From<OnTheLink> for PeerReadResponse {
+    fn from(said: OnTheLink) -> Self {
+        let mut outcome = said.outcome;
+        if let PeerReadOutcome::Done { served, .. } = &mut outcome {
+            for (row, handed) in served.iter_mut().zip(said.handed) {
+                row.handed = handed;
+            }
+        }
+        Self {
+            outcome,
+            units: said.units,
+            opened: said.opened,
+        }
+    }
 }
 
 /// Host-filled transport port for on-demand peer reads and search forwarding.

@@ -2,6 +2,7 @@
 //! accept of a link.
 
 use super::{Device, Lab, OWNER, at, decode, done, encode, frame_on, granted, id};
+use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_checkin::{ProofKind, Reply};
 use core_decls::grant::{GrantId, GrantKind, Holder, Reach};
@@ -10,7 +11,7 @@ use core_gate::call::invitee::accept_on_own_proof;
 use core_gate::call::read_held;
 use core_gate::commit::commit_at;
 use core_gate::core_body::part_a::memory::{
-    PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput,
+    PUT_EDGE, PUT_ENTITY, PUT_RECORD, PutEdgeInput, PutEntityInput, PutRecordInput,
 };
 use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
 use core_gate::core_body::part_b::grant::GIVE;
@@ -22,7 +23,7 @@ use core_gate::receive::exchange_until_quiet;
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Origin, ReceiptEnd};
 use core_grant::fold::Give;
 use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, LineSpec, Unit, UnitClass};
-use core_rows::memory::Source;
+use core_rows::memory::{EntityId, Source};
 use core_rows::scope::{Place, level};
 use core_rows::store::{Batch, RowKey};
 use serde::Serialize;
@@ -200,6 +201,19 @@ impl Lab {
         decode(&done(self.call_at(who, PUT_ENTITY, &entity, place)).0)
     }
 
+    /// An edge of Memory's own from one entity to another, put at `place` by the Owner: its key.
+    pub fn link(&mut self, from: &RowKey, to: &RowKey, place: Place) -> RowKey {
+        let edge = PutEdgeInput {
+            from: entity_of(from),
+            to: entity_of(to),
+            relation: Name::new("laboratory.linked_to"),
+            weight: None,
+            level: level::PUBLIC,
+            written_from: Vec::new(),
+        };
+        decode(&done(self.call_at(OWNER, PUT_EDGE, &edge, place)).0)
+    }
+
     /// The Owner's yes by hand to the ask of a held act, where the ask wants no key.
     pub fn confirm_by_hand(&mut self, held: HeldId) -> CallAnswer {
         let act = read_held(&self.rows(), &held).unwrap().0;
@@ -253,6 +267,11 @@ impl Lab {
         let t = self.next();
         assert!(exchange_until_quiet(&mut self.gate, peer, t, 8).quiet);
     }
+}
+
+/// The entity kept at `key`.
+pub fn entity_of(key: &RowKey) -> EntityId {
+    EntityId(Id::from_stored(&key.key).unwrap())
 }
 
 /// A call of `device` on another machine's Gate at `ms`, at the vault's own place.

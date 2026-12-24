@@ -72,7 +72,7 @@ Row `the-last-use-of-a-thing-is-fed-by-the-acts-that-open-it` (Design's cut of 2
 |---|-------------|-------|------|
 | 1 | the entry that fills `store.tier_of` is `storage.tier_for_the_core`, with the core's two forms; never callable by name (`callers_admit_at` as it was); `storage.where` is NOT declared: a verb that cannot answer yet is not offered (it becomes the people's report in a later row) | built | `the_port_is_filled_by_storage_tier_for_the_core_and_storage_where_is_not_offered` |
 | 2 | a use: an act is handed a thing's content (a row's body, a file's bytes) or writes it; held in memory, written in batches, read back at open | built in the core (below) | `an_acts_read_is_kept_as_last_use_through_a_close_and_an_open` |
-| 3 | no use: a thing a search weighed and did not return; the walk, the mover, a check; the Store's own reads (an open, a compaction) | built | `the_stores_own_reads_and_a_search_that_did_not_return_it_leave_last_use_as_it_was` |
+| 3 | no use: a thing a search weighed and did not return; the walk, the mover, a check; the Store's own reads (an open, a compaction) | built | `the_stores_own_reads_and_a_search_that_did_not_return_it_leave_last_use_as_it_was`; where the row is read and not returned, `a_row_a_search_read_and_did_not_return_is_no_use` (the fix-hold below) |
 | 4 | the last use of an erased thing goes with it | built | `an_erased_thing_has_no_last_use` |
 | 5 | a policy that calls a verb that writes (`storage.pin.put`) names nothing, and no row is written | holds: the block is handed no imports, so its call is refused, never run, neither as an act nor as a read: the runner stops the program at the call (`gate.runner_import_not_named`) | `a_policy_that_calls_a_verb_that_writes_names_nothing_and_no_row_is_written` (in `tests/who_names_the_tier.rs`, beside the policy's other proofs; no landed test held it) |
 
@@ -85,6 +85,11 @@ How the core feeds it (`core/core-gate/src/tier_of.rs`):
   returns the row whole (`View::returns`); a row read for a sum is weighed too. The index's own rows
   (`memory.index.*`) are never a thing of their own. The core's ask of its port (`Origin::Asked`) and every act inside
   it are the walk's (`Use::Walk`): reading the pins and the policy warms nothing.
+- One step feeds (`call.rs`, `feed_and_write`): at the end of an act on its own, and of each read the recall door
+  answers (`call/recall.rs`: `memory.read_document_at` and the reads their packs mark to run beside others).
+- A read a shallow machine forwards runs at its peer. The peer's answer says of each row it served whether its body was
+  handed it whole (`host/peer_fetch.rs`, `ServedWire::handed`, the last bytes of `PeerReadResponse`), and the asking
+  machine feeds those rows alone. A peer from before these marks cannot say: its answer feeds nothing.
 - A batch (`tier_of::BATCH`, 256 things) is written, once full, in a commit of the core's own with its receipt
   (GA-1), after the act whose use filled it; what waits is written as the host closes the vault (`Host::close`,
   `Host::close_durably`); a host that stops without a close loses only what waited. A thing no longer kept is not
@@ -97,6 +102,10 @@ How the core feeds it (`core/core-gate/src/tier_of.rs`):
   other rows that go with an erased row), and its use that waits once the commit lands.
 - NAMES[store-last-use]: the table and kind `store.last_use`, after the Grant's `grant.last_use`; ROW.md names
   neither. The batch's size and the day are the core's constants, no Setting.
+
+Fix-hold `the-last-use-of-a-thing-is-fed-by-the-acts-that-open-it-fix-hold`: the recall door fed nothing, a forwarded
+search fed all its peer had read, and no test read a row it did not return. The first two are held at the core
+(`core/core-gate-tests/tests/the_last_use_of_what_a_read_was_handed.rs`), the third beside (S)'s own tests.
 
 ## Not done (the second half)
 - The move: packing, copies, the merge, large files in pieces, the erase through pieces, a sleeping unit.

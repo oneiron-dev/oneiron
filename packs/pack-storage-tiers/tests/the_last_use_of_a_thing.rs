@@ -1,7 +1,8 @@
 //! The last use of a thing (objective 52, row `the-last-use-of-a-thing-is-fed-by-the-acts-that-open-it`): the entry
 //! that fills the core's port `store.tier_of` is `storage.tier_for_the_core`, and `storage.where` is not offered; an
-//! act that is handed a thing uses it, and the core keeps that use through a close and an open; the Store's own reads
-//! and a search that did not return a thing leave its last use as it was; an erased thing has none.
+//! act that is handed a thing uses it, and the core keeps that use through a close and an open; the Store's own reads,
+//! a search that did not return a thing and a walk that only read its row leave its last use as it was; an erased thing
+//! has none.
 
 use core_gate::core_body::part_a::memory::{READ_ROW, SEARCH, SearchHit, SearchQuery, SeenRow};
 use core_gate::tables::keys::COMPACTION_THRESHOLD_BYTES;
@@ -9,10 +10,12 @@ use core_gate::tier_of::use_key;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::tier_of::{ASKED, Asked, PAGE, PORT, Space, Spot, TOLD};
 use pack_storage_tiers::tiers::{Tiers, WARM};
+use proofs_host::linking_pack::{WALK, link, linking, node};
 use proofs_host::tier_of::{DAY_MS, Recorder, stand_in};
 use proofs_host::{Build, Vault, log_place, refused};
 
@@ -172,6 +175,49 @@ fn the_stores_own_reads_and_a_search_that_did_not_return_it_leave_last_use_as_it
         v.last_use_of(&thing),
         opened,
         "a search that did not return it"
+    );
+}
+
+/// Here the row IS read: a walk stands on it and hands its id and weight alone, and a search reads each hit back before
+/// it returns it whole.
+#[test]
+fn a_row_a_search_read_and_did_not_return_is_no_use() {
+    let (links, body) = linking();
+    let mut v = Vault::open(Build::default().with_pack(links.clone(), body));
+    v.install(&links);
+    let home = in_world("home");
+    let start = node(&mut v, "start", "where the walk begins", home);
+    let thing = node(&mut v, "thing", WORDS, home);
+    link(&mut v, &start, &thing, home);
+    let written = v.last_use_of(&thing);
+    assert!(written.is_some(), "the act that wrote it");
+
+    v.machine.later(2 * DAY_MS);
+    let id = |node: &RowKey| Id::from_stored(&node.key).expect("a node's key is its id");
+    let reached: Vec<(Id, f32)> = v.owner(WALK, &EntityId(id(&start)), home);
+    assert!(
+        reached.iter().any(|(node, _)| *node == id(&thing)),
+        "the walk stood on it: {reached:?}"
+    );
+    assert_eq!(
+        v.last_use_of(&thing),
+        written,
+        "a walk that read it and did not return it"
+    );
+
+    let query = SearchQuery {
+        words: Some(WORDS.to_owned()),
+        vector: None,
+        tables: Vec::new(),
+        limit: 10,
+        inside: Vec::new(),
+    };
+    let hits: Vec<SearchHit> = v.owner(SEARCH, &query, home);
+    assert!(hits.iter().any(|hit| hit.key == thing), "{hits:?}");
+    assert_eq!(
+        v.last_use_of(&thing),
+        Some(Moment(v.now())),
+        "a search that read it and returned it"
     );
 }
 

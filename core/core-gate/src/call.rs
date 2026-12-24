@@ -2959,14 +2959,6 @@ fn finish_to_the_end(
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     let told = std::mem::take(&mut out.asked);
-    // Objective 52: what the body was handed whole is a use of it, fed before the commit, so that the commit's erase
-    // or delete of a thing takes that use with it. What the act writes holds its use in its own stamp.
-    let handed = out
-        .served
-        .iter()
-        .map(|s| &s.key)
-        .filter(|key| !out.weighed.contains(*key));
-    crate::tier_of::fed(gate, handed, times.recording);
     let read_inside = matches!(f.origin, Origin::Nested { .. }).then(|| InnerRead {
         served: out
             .served
@@ -2978,11 +2970,33 @@ fn finish_to_the_end(
         read_bytes: out.read_bytes,
         floor: out.floor.clone(),
     });
-    let answer = write(gate, f, judged, out, notes, times);
+    let answer = feed_and_write(gate, f, judged, out, notes, times);
     if matches!(answer, CallAnswer::Done { .. }) {
         *asked = told;
         gate.read_inside = read_inside;
     }
+    answer
+}
+
+/// [`write`] for an act whose body ran to its end, on its own or at the recall door ([`recall`]), with its uses
+/// (objective 52): what the body was handed whole is a use of it, so every row it was served but those a search, a walk
+/// or a sum only weighed. They are fed before the commit, so that the commit's erase or delete of a thing takes that
+/// use with it. What the act writes holds its use in its own stamp.
+fn feed_and_write(
+    gate: &mut Gate,
+    f: &Flight,
+    judged: &Judged,
+    out: BodyOut,
+    notes: Vec<HookNote>,
+    times: Times,
+) -> CallAnswer {
+    let handed = out
+        .served
+        .iter()
+        .map(|s| &s.key)
+        .filter(|key| !out.weighed.contains(*key));
+    crate::tier_of::fed(gate, handed, times.recording);
+    let answer = write(gate, f, judged, out, notes, times);
     // A batch of uses that filled is written once the outermost act is done with the Store.
     if gate.nested == 0 {
         crate::tier_of::write_due(gate, times);
@@ -3378,8 +3392,9 @@ pub(crate) struct BodyOut {
     /// of a try keeps (`served_to_the_try`, in the step's own commit) and its read coverage is
     /// summed from.
     served: Vec<crate::types::ServedRow>,
-    /// Objective 52: the rows of `served` that a search, a walk or a sum only weighed (`NarrowedView::weighed`): no
-    /// use of them. Every other row of `served` was handed to the body whole, a use ([`crate::tier_of::fed`]).
+    /// Objective 52: the rows of `served` that a search, a walk or a sum only weighed (`NarrowedView::weighed`), and of
+    /// a peer's answer each row it does not say it handed ([`shallow_read`]): no use of them. Every other row of
+    /// `served` was handed to the body whole, a use ([`crate::tier_of::fed`]).
     weighed: BTreeSet<RowKey>,
     /// The keys the act's inner acts read ([`InnerRead`]); `sources` holds their sources too.
     read_inside: Vec<RowKey>,

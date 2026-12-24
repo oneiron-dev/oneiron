@@ -131,9 +131,12 @@ impl Gate {
     fn finish_read(&mut self, f: Flight, j: Judged, result: Result<Lookup, Refusal>) -> CallAnswer {
         let times = j.times;
         // As on the single-call path, the edit base is recorded at body return,
-        // then write does the full served-row checks and GA-2 on a NEW read state.
+        // what the read was handed is fed as used, then write does the full
+        // served-row checks and GA-2 on a NEW read state.
         match result {
-            Ok(lookup) => write(self, &f, &j, lookup.finish(self.machine), Vec::new(), times),
+            Ok(lookup) => {
+                feed_and_write(self, &f, &j, lookup.finish(self.machine), Vec::new(), times)
+            }
             Err(r) => refuse(self, &f, Some(&j), r, Stage::Body, times),
         }
     }

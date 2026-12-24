@@ -19,7 +19,8 @@
 use super::{BodyOut, Flight, FromOuter, Judged, Ran, hands, judge_flight, room_seat, run_cut};
 use crate::Gate;
 use crate::host::{
-    PeerReadOutcome, PeerReadRequest, PeerReadResponse, PresentedWire, ShownWire, SourcesWire,
+    PeerReadOutcome, PeerReadRequest, PeerReadResponse, PresentedWire, ServedWire, ShownWire,
+    SourcesWire,
 };
 use crate::judge;
 use crate::receive::handed::carriage_of;
@@ -172,12 +173,18 @@ fn fetch_from_peer(
 fn remote_body_out(
     output: Vec<u8>,
     sources: core_scope::reader::Sources,
-    served: Vec<ServedRow>,
+    served: Vec<ServedWire>,
     read_inside: Vec<RowKey>,
     shown: Vec<core_scope::audience::Shown>,
     floor: Option<core_rows::readers::Readers>,
     partial: bool,
 ) -> BodyOut {
+    // Objective 52: a row the peer does not say it handed whole is no use of it here.
+    let weighed = served
+        .iter()
+        .filter(|row| !row.handed)
+        .map(|row| row.key.clone())
+        .collect();
     BodyOut {
         output,
         exact_grants: None,
@@ -188,8 +195,8 @@ fn remote_body_out(
         gate_ops: Vec::new(),
         shown,
         sources,
-        served,
-        weighed: Default::default(),
+        served: served.into_iter().map(Into::into).collect(),
+        weighed,
         read_inside,
         asked: Vec::new(),
         after: hands::After::Nothing,
@@ -230,7 +237,6 @@ fn finish_remote(
             // or caching any Replica units.
             judged.audience.bind_sources(&sources, times.authority)?;
             let shown = shown.into_iter().map(Into::into).collect();
-            let served = served.into_iter().map(Into::into).collect();
             Ok(remote_body_out(
                 output,
                 sources,
@@ -722,10 +728,15 @@ impl Gate {
                 } else {
                     (Vec::new(), Vec::new())
                 };
+                // Objective 52: the asking machine is told which rows the body here was handed whole.
+                let said = |row: ServedRow| ServedWire {
+                    handed: !out.weighed.contains(&row.key),
+                    ..row.into()
+                };
                 let outcome = PeerReadOutcome::Done {
                     output: out.output,
                     sources: SourcesWire::from(&out.sources),
-                    served: out.served.into_iter().map(Into::into).collect(),
+                    served: out.served.into_iter().map(said).collect(),
                     read_inside: out.read_inside,
                     shown: out.shown.iter().map(ShownWire::from).collect(),
                     floor: out.floor,
