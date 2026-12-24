@@ -73,10 +73,13 @@ use pack_gpu_jobs::{
     stop as gpu_stop, verbs as gpu_verbs, words as gpu_words,
 };
 use pack_model_training::forms::TRAINER_SCOPE;
+use rustix::fs::{CWD, FileType, Mode as FsMode, OFlags, Stat, fstat, openat};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
@@ -4386,30 +4389,41 @@ fn room_has_lead(read: &ReadState, room: Id, place: Place, lead: Id) -> bool {
     !roster.private_thread && roster.member(&lead).is_some_and(|m| m.in_now)
 }
 
-fn read_regular_bytes(base: &Path, rel: &Path) -> Option<Vec<u8>> {
-    let mut at = base.to_path_buf();
-    let mut last = None;
+/// Walks every component of `rel` below `base` without following a symlink at any component,
+/// returning the open parent directory handle and the final normal component name.
+pub(super) fn walk_no_symlink<'a>(base: &Path, rel: &'a Path) -> Option<(OwnedFd, &'a OsStr)> {
+    let mut parts = Vec::new();
     for part in rel.components() {
         let Component::Normal(seg) = part else {
             return None;
         };
-        at.push(seg);
-        let meta = fs::symlink_metadata(&at).ok()?;
-        if meta.file_type().is_symlink() {
-            return None;
-        }
-        last = Some(meta);
+        parts.push(seg);
     }
-    let seen = last.filter(|m| m.is_file())?;
-    let mut file = File::open(&at).ok()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let opened = file.metadata().ok()?;
-        if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
-            return None;
-        }
+    let leaf = parts.pop()?;
+    let open_base = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let step = open_base | OFlags::NOFOLLOW;
+    let mut dir = openat(CWD, base, open_base, FsMode::empty()).ok()?;
+    for seg in parts {
+        dir = openat(&dir, seg, step, FsMode::empty()).ok()?;
     }
+    Some((dir, leaf))
+}
+
+/// Opens the regular file `leaf` directly inside an already-opened directory `dir` without
+/// following a symlink, returning the opened file handle and its `fstat` metadata.
+pub(super) fn open_regular_at(dir: &OwnedFd, leaf: &OsStr) -> Option<(File, Stat)> {
+    let how = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let fd = openat(dir, leaf, how, FsMode::empty()).ok()?;
+    let stat = fstat(&fd).ok()?;
+    if FileType::from_raw_mode(stat.st_mode as _) != FileType::RegularFile {
+        return None;
+    }
+    Some((File::from(fd), stat))
+}
+
+fn read_regular_bytes(base: &Path, rel: &Path) -> Option<Vec<u8>> {
+    let (dir, leaf) = walk_no_symlink(base, rel)?;
+    let (mut file, _) = open_regular_at(&dir, leaf)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     Some(bytes)
@@ -4427,25 +4441,12 @@ fn read_regular_file_hash(base: &Path, rel: &Path) -> Option<(BlobHash, u64)> {
 }
 
 fn read_regular_slice(base: &Path, rel: &Path, from: u64, len: u64) -> Option<Vec<u8>> {
-    let mut at = base.to_path_buf();
-    let mut last = None;
-    for part in rel.components() {
-        let Component::Normal(seg) = part else {
-            return None;
-        };
-        at.push(seg);
-        let meta = fs::symlink_metadata(&at).ok()?;
-        if meta.file_type().is_symlink() {
-            return None;
-        }
-        last = Some(meta);
-    }
-    let seen = last.filter(|m| m.is_file())?;
-    let total = seen.len();
+    let (dir, leaf) = walk_no_symlink(base, rel)?;
+    let (mut file, stat) = open_regular_at(&dir, leaf)?;
+    let total = u64::try_from(stat.st_size).ok()?;
     if from.checked_add(len).is_none_or(|end| end > total) {
         return None;
     }
-    let mut file = File::open(&at).ok()?;
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut buf = vec![0u8; usize::try_from(len).ok()?];
     file.read_exact(&mut buf).ok()?;
@@ -5394,6 +5395,279 @@ mod tests {
         assert_eq!(
             read_regular_slice(&base, Path::new("linkdir/secret"), 0, 4),
             None
+        );
+    }
+
+    fn trainer_launch_with_checkpoints(key: Id, checkpoints: Vec<String>) -> ScopeLaunch {
+        use pack_model_training::forms::{
+            Base, CheckpointPin, Destination, FileKind, FilePin, Layout, OnDisk, PinnedPlan,
+            PinnedVersion, ProbePlan, StartPlan, TrainerSpec, gpu,
+        };
+        let version = |label: &str, ch: &str| PinnedVersion {
+            version: tid(label),
+            hash: ch.repeat(64),
+        };
+        let plan = StartPlan {
+            argv: vec!["python3".into(), "train.py".into()],
+            settings: b"{}".to_vec(),
+            base: Base::Scratch,
+            layout: Layout {
+                nodes: 1,
+                processes: 1,
+                rows: "rows.jsonl".into(),
+                settings: "settings.json".into(),
+                base: None,
+            },
+            resources: gpu::Request {
+                threads: 1,
+                memory_mib: 64,
+                disk_mib: 64,
+                devices: Vec::new(),
+                tools: Vec::new(),
+                whole_machine: false,
+            },
+            placement: Vec::new(),
+            destination: Destination::Here,
+            evaluation: ProbePlan {
+                harness: "count/exact@1".into(),
+                settings: Vec::new(),
+                cases: Vec::new(),
+            },
+            writes: vec![(FileKind::Weights, "out.bin".into())],
+        };
+        let pinned = PinnedPlan {
+            skill: version("skill", "a"),
+            program: version("program", "b"),
+            entry: FilePin {
+                name: "train.py".into(),
+                bytes: 4,
+                hash: BlobHash::of(b"pass"),
+            },
+            plan,
+        };
+        let spec = TrainerSpec {
+            spec: tid("trainer-spec"),
+            training: (BlobHash::of(b"rows"), tid("rows-record")),
+            base: CheckpointPin {
+                model: String::new(),
+                files: Vec::new(),
+            },
+            recipe: "a".repeat(64),
+            plan: Some(pinned),
+            on_disk: Some(OnDisk {
+                data: None,
+                checkpoints,
+            }),
+        };
+        ScopeLaunch {
+            key,
+            scope_form: TRAINER_SCOPE,
+            spec: encode(&spec),
+            args: Vec::new(),
+            request: Request {
+                threads: 1,
+                memory_mib: 1,
+                disk_mib: 1,
+                ..Request::default()
+            },
+            devices: Vec::new(),
+            cutoff_at: Some(Moment(60_000)),
+            require: Vec::new(),
+            network: NETWORK_NONE,
+            outputs: Vec::new(),
+        }
+    }
+
+    // Guards against a symlinked folder on a checkpoint path leading checkpoint keeping outside
+    // scratch or changing an outside file's mode.
+    #[test]
+    fn a_checkpoint_reached_through_a_symlinked_folder_is_not_kept_and_the_outside_file_keeps_its_mode()
+     {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let (port, _) = scope_on(root.path(), two_cards());
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let outside_file = outside.join("secret.ckpt");
+        let secret = b"private-key-material";
+        fs::write(&outside_file, secret).unwrap();
+        fs::set_permissions(&outside_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let order = tid("symlink-ckpt-order");
+        let attempt1 = tid("symlink-ckpt-attempt-1");
+        let attempt2 = tid("symlink-ckpt-attempt-2");
+        let _runs: ScopeState = answered(launch(&port, attempt1, &[]));
+        let scratch1 = port.scope.scratch.join(attempt1.to_hex());
+        let ask1 = trainer_launch_with_checkpoints(
+            attempt1,
+            vec!["ck/secret.ckpt".into(), "link.ckpt".into()],
+        );
+        training::before_launch(&port.scope.state, &scratch1, order, attempt1, &ask1).unwrap();
+
+        std::os::unix::fs::symlink(&outside, scratch1.join("ck")).unwrap();
+        std::os::unix::fs::symlink(&outside_file, scratch1.join("link.ckpt")).unwrap();
+
+        let seen: ScopeLookedUp =
+            answered(port.handle_look_up(&encode(&ScopeKey { key: attempt1 })));
+        assert!(matches!(seen.state, ScopeState::Running { .. }));
+        assert_eq!(
+            training::at_end(&port.scope.state, &port.scope.scratch, attempt1),
+            None,
+            "nothing is kept at look-up or at end"
+        );
+        assert!(
+            !training::kept_at(&port.scope.state, &BlobHash::of(secret)).exists(),
+            "outside file is never kept by hash"
+        );
+        let by_hash = port.scope.state.join("train-kept").join("by-hash");
+        if by_hash.exists() {
+            assert_eq!(fs::read_dir(&by_hash).unwrap().count(), 0);
+        }
+
+        let meta = fs::symlink_metadata(&outside_file).unwrap();
+        assert_eq!(meta.mode() & 0o777, 0o600, "outside file keeps its mode");
+        assert_eq!(meta.nlink(), 1, "outside file was not linked");
+        assert_eq!(
+            fs::read(&outside_file).unwrap(),
+            secret,
+            "outside file keeps its bytes"
+        );
+
+        let scratch2 = port.scope.scratch.join(attempt2.to_hex());
+        fs::create_dir_all(&scratch2).unwrap();
+        let ask2 = trainer_launch_with_checkpoints(
+            attempt2,
+            vec!["ck/secret.ckpt".into(), "link.ckpt".into()],
+        );
+        training::before_launch(&port.scope.state, &scratch2, order, attempt2, &ask2).unwrap();
+        assert!(!scratch2.join("ck/secret.ckpt").exists());
+        assert!(!scratch2.join("ck").exists());
+        assert!(!scratch2.join("link.ckpt").exists());
+        assert_eq!(
+            training::keep(&port.scope.state, &port.scope.scratch, attempt2),
+            Some(training::Kept::default()),
+            "nothing is shown to the next attempt"
+        );
+    }
+
+    #[test]
+    fn a_checkpoint_kept_and_unchanged_is_not_read_again_at_a_look_up() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::time::Duration;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let (port, _) = scope_on(root.path(), two_cards());
+        let order = tid("cached-ckpt-order");
+        let attempt1 = tid("cached-ckpt-attempt-1");
+        let attempt2 = tid("cached-ckpt-attempt-2");
+        let _runs: ScopeState = answered(launch(&port, attempt1, &[]));
+        let scratch1 = port.scope.scratch.join(attempt1.to_hex());
+        let ask1 = trainer_launch_with_checkpoints(attempt1, vec!["ck/state.ckpt".into()]);
+        training::before_launch(&port.scope.state, &scratch1, order, attempt1, &ask1).unwrap();
+
+        fs::create_dir_all(scratch1.join("ck")).unwrap();
+        let ckpt = scratch1.join("ck/state.ckpt");
+        let first = b"checkpoint-0001-bytes";
+        let second = b"checkpoint-0002-bytes";
+        let third = b"checkpoint-0003-longer-bytes";
+        fs::write(&ckpt, first).unwrap();
+        fs::set_permissions(&ckpt, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let look_up = || {
+            let seen: ScopeLookedUp =
+                answered(port.handle_look_up(&encode(&ScopeKey { key: attempt1 })));
+            assert!(matches!(seen.state, ScopeState::Running { .. }));
+        };
+
+        look_up();
+        let hash1 = BlobHash::of(first);
+        assert_eq!(
+            fs::read(training::kept_at(&port.scope.state, &hash1)).unwrap(),
+            first
+        );
+        let meta1 = fs::symlink_metadata(&ckpt).unwrap();
+        assert_eq!(
+            meta1.mode() & 0o777,
+            0o600,
+            "keeping never changes the unit inode's mode"
+        );
+        let orig_mtime = meta1.modified().unwrap();
+
+        // Mutate the file in place with the same length and restore its modified time: a look-up
+        // that compares length and modified time before reading will not read it again.
+        let mut f = fs::OpenOptions::new().write(true).open(&ckpt).unwrap();
+        f.write_all(second).unwrap();
+        f.flush().unwrap();
+        f.set_modified(orig_mtime).unwrap();
+        drop(f);
+        let meta_same = fs::symlink_metadata(&ckpt).unwrap();
+        assert_eq!(
+            (
+                meta_same.dev(),
+                meta_same.ino(),
+                meta_same.len(),
+                meta_same.mtime(),
+                meta_same.mtime_nsec(),
+            ),
+            (
+                meta1.dev(),
+                meta1.ino(),
+                meta1.len(),
+                meta1.mtime(),
+                meta1.mtime_nsec(),
+            ),
+        );
+
+        look_up();
+        let hash2 = BlobHash::of(second);
+        assert!(
+            !training::kept_at(&port.scope.state, &hash2).exists(),
+            "unchanged length and modified time must not be read again"
+        );
+
+        // Once the modified time advances, the next look-up reads and keeps the updated bytes.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&ckpt)
+            .unwrap()
+            .set_modified(orig_mtime + Duration::from_secs(2))
+            .unwrap();
+        look_up();
+        assert_eq!(
+            fs::read(training::kept_at(&port.scope.state, &hash2)).unwrap(),
+            second
+        );
+
+        // Replacing the checkpoint with a new length is also read and kept, and shown read-only to
+        // the next attempt without changing attempt 1's inode mode.
+        let beside = scratch1.join("ck/state.ckpt.tmp");
+        fs::write(&beside, third).unwrap();
+        fs::set_permissions(&beside, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::rename(&beside, &ckpt).unwrap();
+        look_up();
+        let hash3 = BlobHash::of(third);
+        assert_eq!(
+            fs::read(training::kept_at(&port.scope.state, &hash3)).unwrap(),
+            third
+        );
+        assert_eq!(fs::symlink_metadata(&ckpt).unwrap().mode() & 0o777, 0o600);
+
+        let scratch2 = port.scope.scratch.join(attempt2.to_hex());
+        fs::create_dir_all(&scratch2).unwrap();
+        let ask2 = trainer_launch_with_checkpoints(attempt2, vec!["ck/state.ckpt".into()]);
+        training::before_launch(&port.scope.state, &scratch2, order, attempt2, &ask2).unwrap();
+        let shown2 = scratch2.join("ck/state.ckpt");
+        assert_eq!(fs::read(&shown2).unwrap(), third);
+        assert_eq!(
+            fs::symlink_metadata(&shown2).unwrap().mode() & 0o777,
+            0o444,
+            "shown checkpoint is read-only"
+        );
+        assert_eq!(
+            fs::symlink_metadata(&ckpt).unwrap().mode() & 0o777,
+            0o600,
+            "attempt 1's inode keeps its mode"
         );
     }
     /// Records what the launch-path facts say after every vault change, as the Gate hands

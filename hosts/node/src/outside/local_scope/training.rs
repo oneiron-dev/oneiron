@@ -27,7 +27,10 @@
 //! than 0 ends the unit there with that exit, and the program does not start. The phase prints its time on a line of
 //! its own before the program starts.
 
-use super::{UNIT, UnitSpec, decode_exact, encode, read_regular_bytes};
+use super::{
+    UNIT, UnitSpec, decode_exact, encode, is_plain, open_regular_at, read_regular_bytes,
+    walk_no_symlink,
+};
 use core_base::fingerprint::{FileHasher, Id};
 use core_base::register::Refusal;
 use core_pack_api::ContentHash;
@@ -43,12 +46,21 @@ use pack_model_training::pure::spec_of_built;
 use pack_model_training::words::DATA_CHANGED;
 use pack_skills::content_hash;
 use pack_skills::forms::FilePart;
+use rustix::fs::{
+    AtFlags, CWD, FileType, Mode, OFlags, Stat, fstat, linkat, mkdirat, openat, renameat, statat,
+    unlinkat,
+};
+use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Component, Path, PathBuf};
 
 /// The unit's entry, the same for every run. A unit is shown its pinned files read-only in the mirror, and what it
 /// writes is collected from a working folder of its own; the command wants both in one folder. So every file of the
@@ -319,13 +331,38 @@ pub fn kept_at(state: &Path, hash: &BlobHash) -> PathBuf {
     kept_root(state).join("by-hash").join(hash.to_hex())
 }
 
-/// One attempt of a run that keeps checkpoints: its order, the names of its checkpoints, and what it was shown and
-/// left of them.
+/// What tells one state of a checkpoint file from another without reading it: its filesystem,
+/// inode, length and modified time. Change time is omitted because hard-linking into `by-hash/`
+/// updates `ctime` without changing the file's bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct FileMark {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+impl FileMark {
+    fn of(stat: &Stat) -> Option<Self> {
+        Some(Self {
+            dev: stat.st_dev as u64,
+            ino: stat.st_ino as u64,
+            len: u64::try_from(stat.st_size).ok()?,
+            mtime: stat.st_mtime as i64,
+            mtime_nsec: stat.st_mtime_nsec as i64,
+        })
+    }
+}
+
+/// One attempt of a run that keeps checkpoints: its order, the names of its checkpoints, what it
+/// was shown and left of them, and the file mark of each checkpoint when last kept or shown.
 #[derive(Serialize, Deserialize)]
 struct Keeping {
     order: Id,
     names: Vec<String>,
     kept: Kept,
+    seen: BTreeMap<String, FileMark>,
 }
 
 /// What an attempt was shown of its run's checkpoints and the whole ones it left, each by its name in the run's folder,
@@ -360,6 +397,76 @@ fn write_whole(at: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&beside, at)
 }
 
+/// Creates any parent folders of `rel` inside `base` without following a symlink, returning the
+/// open parent directory descriptor and the final normal component name.
+fn make_parents_no_symlink<'a>(base: &Path, rel: &'a Path) -> io::Result<(OwnedFd, &'a OsStr)> {
+    let mut parts = Vec::new();
+    for part in rel.components() {
+        let Component::Normal(seg) = part else {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        };
+        parts.push(seg);
+    }
+    let leaf = parts
+        .pop()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let open_base = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let step = open_base | OFlags::NOFOLLOW;
+    let mut dir = openat(CWD, base, open_base, Mode::empty())?;
+    for seg in parts {
+        match mkdirat(&dir, seg, Mode::RWXU) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(e) => return Err(e.into()),
+        }
+        dir = openat(&dir, seg, step, Mode::empty())?;
+    }
+    Ok((dir, leaf))
+}
+
+/// Hard-links an already-opened file descriptor into `dir/name` without re-resolving any unit path.
+#[cfg(target_os = "linux")]
+fn link_opened(opened: &File, dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
+    let fd_path = format!("/proc/self/fd/{}", opened.as_raw_fd());
+    linkat(CWD, &fd_path, dir, name, AtFlags::SYMLINK_FOLLOW)?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn link_opened(_opened: &File, _dir: &OwnedFd, _name: &OsStr) -> io::Result<()> {
+    Err(io::Error::from(io::ErrorKind::Unsupported))
+}
+
+/// The hash and length of an already-opened file, reading at most `expected + 1` bytes so a
+/// growing file is spotted without reading past its expected end.
+fn hash_bounded(file: &mut File, expected: u64) -> Option<(BlobHash, u64)> {
+    let mut limited = (&mut *file).take(expected.saturating_add(1));
+    let mut hasher = FileHasher::new();
+    let bytes = io::copy(&mut limited, &mut hasher).ok()?;
+    Some((BlobHash(hasher.finish()), bytes))
+}
+
+/// Opens a kept checkpoint in `by-hash/` without following symlinks and verifies its bytes and
+/// length match `pin` without changing while read.
+fn open_kept(state: &Path, pin: &FilePin) -> Option<(File, Stat)> {
+    let by_hash = kept_root(state).join("by-hash");
+    let dir = openat(
+        CWD,
+        &by_hash,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let (mut file, stat) = open_regular_at(&dir, OsStr::new(&pin.hash.to_hex()))?;
+    let before = FileMark::of(&stat)?;
+    if before.len != pin.bytes {
+        return None;
+    }
+    if hash_bounded(&mut file, pin.bytes) != Some((pin.hash, pin.bytes)) {
+        return None;
+    }
+    (FileMark::of(&fstat(&file).ok()?) == Some(before)).then_some((file, stat))
+}
+
 /// Before an attempt of a run that names checkpoints is launched: its folder `scratch` is shown, read only and under
 /// its name, the last whole checkpoint kept of its order for each name (one whose kept bytes no longer have its hash is
 /// not shown), and the scope notes what it showed. Any other attempt, nothing.
@@ -375,20 +482,34 @@ pub(super) fn before_launch(
     };
     let last: Vec<FilePin> = read_form(&last_at(state, order)).unwrap_or_default();
     let mut shown = Vec::new();
+    let mut seen = BTreeMap::new();
     for pin in last.into_iter().filter(|pin| names.contains(&pin.name)) {
-        let kept = kept_at(state, &pin.hash);
-        if hash_of(&kept) != Some((pin.hash, pin.bytes)) {
+        if !is_plain(Path::new(&pin.name)) {
             continue;
         }
-        let at = scratch.join(&pin.name);
-        if let Some(above) = at.parent() {
-            fs::create_dir_all(above)?;
+        let Some((mut src, src_stat)) = open_kept(state, &pin) else {
+            continue;
+        };
+        let (dst_dir, leaf) = make_parents_no_symlink(scratch, Path::new(&pin.name))?;
+        let _ = unlinkat(&dst_dir, leaf, AtFlags::empty());
+        // Hard-link only when the kept inode is already mode 0444 so we never change the mode of a
+        // shared inode; otherwise copy into a fresh read-only file in this attempt's scratch.
+        let placed_mark = if (src_stat.st_mode as u32 & 0o777) == 0o444
+            && link_opened(&src, &dst_dir, leaf).is_ok()
+        {
+            FileMark::of(&src_stat)
+        } else {
+            src.seek(SeekFrom::Start(0))?;
+            let create =
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let mut dst = File::from(openat(&dst_dir, leaf, create, Mode::RUSR | Mode::WUSR)?);
+            io::copy(&mut src, &mut dst)?;
+            dst.set_permissions(fs::Permissions::from_mode(0o444))?;
+            FileMark::of(&fstat(&dst)?)
+        };
+        if let Some(mark) = placed_mark {
+            seen.insert(pin.name.clone(), mark);
         }
-        let _ = fs::remove_file(&at);
-        if fs::hard_link(&kept, &at).is_err() {
-            fs::copy(&kept, &at)?;
-        }
-        fs::set_permissions(&at, fs::Permissions::from_mode(0o444))?;
         shown.push(pin);
     }
     let keeping = Keeping {
@@ -398,6 +519,7 @@ pub(super) fn before_launch(
             shown,
             left: Vec::new(),
         },
+        seen,
     };
     write_whole(&keeping_at(state, key), &encode(&keeping))
 }
@@ -413,16 +535,24 @@ fn checkpoints_of(ask: &ScopeLaunch) -> Option<Vec<String>> {
 }
 
 /// Keeps, while the attempt `key` runs, each whole checkpoint that stands in its folder under one of its run's names
-/// and is not kept yet for it: by its hash, linked when it can be and copied when not, and read again where it is kept.
-/// A file under any other name, a half-written one beside its name too, is never kept. One that changes while it is
-/// read is not whole: it is looked at again at the next look. `None`: the attempt keeps no checkpoints.
+/// and is not kept yet for it: by its hash, linked from the opened descriptor when it can be and copied from it when
+/// not, and read again where it is kept. A file reached through any symlink component, under any other name, or
+/// half-written beside its name is never kept. One that has the length and modified time already kept is not read
+/// again. One that changes while it is read is not whole: it is looked at again at the next look. `None`: the attempt
+/// keeps no checkpoints.
 pub(super) fn keep(state: &Path, scratch_root: &Path, key: Id) -> Option<Kept> {
     let at = keeping_at(state, key);
     let mut keeping: Keeping = read_form(&at)?;
     let folder = scratch_root.join(key.to_hex());
     let mut changed = false;
     for name in keeping.names.clone() {
-        let Some(pin) = whole(&folder.join(&name), &name) else {
+        let Some((dir, leaf, before)) = probe_checkpoint(&folder, &name) else {
+            continue;
+        };
+        if keeping.seen.get(&name) == Some(&before) {
+            continue;
+        }
+        let Some((mut file, pin)) = open_whole(&dir, leaf, before, &name) else {
             continue;
         };
         let Kept { shown, left } = &keeping.kept;
@@ -432,11 +562,14 @@ pub(super) fn keep(state: &Path, scratch_root: &Path, key: Id) -> Option<Kept> {
             .chain(shown)
             .find(|kept| kept.name == name);
         if latest.is_some_and(|kept| kept.hash == pin.hash) {
+            keeping.seen.insert(name, before);
+            changed = true;
             continue;
         }
-        if store(state, &folder.join(&name), &pin).is_none() {
+        if store(state, &mut file, before, &pin).is_none() {
             continue;
         }
+        keeping.seen.insert(name.clone(), before);
         keeping.kept.left.push(pin.clone());
         let last_of_order = last_at(state, keeping.order);
         let mut last: Vec<FilePin> = read_form(&last_of_order).unwrap_or_default();
@@ -451,48 +584,119 @@ pub(super) fn keep(state: &Path, scratch_root: &Path, key: Id) -> Option<Kept> {
     Some(keeping.kept)
 }
 
-/// The checkpoint that stands at `at`, when it is a plain file that did not change while it was read.
-fn whole(at: &Path, name: &str) -> Option<FilePin> {
-    let mark = |meta: &fs::Metadata| {
-        (
-            meta.dev(),
-            meta.ino(),
-            meta.len(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-        )
-    };
-    let before = fs::symlink_metadata(at)
+/// Walks `name` below `folder` without following any symlink component and judges the leaf entry
+/// without opening it, returning its open parent directory, leaf name and file mark when it is a
+/// regular file.
+fn probe_checkpoint<'a>(folder: &Path, name: &'a str) -> Option<(OwnedFd, &'a OsStr, FileMark)> {
+    let (dir, leaf) = walk_no_symlink(folder, Path::new(name))?;
+    let stat = statat(&dir, leaf, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    if FileType::from_raw_mode(stat.st_mode as _) != FileType::RegularFile {
+        return None;
+    }
+    Some((dir, leaf, FileMark::of(&stat)?))
+}
+
+/// Opens `leaf` directly inside `dir` without following a symlink, confirms the opened descriptor
+/// matches `before`, hashes it from that descriptor and confirms it did not change while read.
+fn open_whole(
+    dir: &OwnedFd,
+    leaf: &OsStr,
+    before: FileMark,
+    name: &str,
+) -> Option<(File, FilePin)> {
+    let (mut file, opened_stat) = open_regular_at(dir, leaf)?;
+    if FileMark::of(&opened_stat) != Some(before) {
+        return None;
+    }
+    let (hash, bytes) = hash_bounded(&mut file, before.len)?;
+    let after_fd = fstat(&file).ok().and_then(|s| FileMark::of(&s))?;
+    let after_dir = statat(dir, leaf, AtFlags::SYMLINK_NOFOLLOW)
         .ok()
-        .filter(fs::Metadata::is_file)?;
-    let (hash, bytes) = hash_of(at)?;
-    let after = fs::symlink_metadata(at).ok()?;
-    (mark(&before) == mark(&after) && bytes == before.len()).then(|| FilePin {
-        name: name.to_string(),
-        bytes,
-        hash,
+        .filter(|s| FileType::from_raw_mode(s.st_mode as _) == FileType::RegularFile)
+        .and_then(|s| FileMark::of(&s))?;
+    (after_fd == before && after_dir == before && bytes == before.len).then(|| {
+        (
+            file,
+            FilePin {
+                name: name.to_string(),
+                bytes,
+                hash,
+            },
+        )
     })
 }
 
-/// Keeps the file at `from` by the hash of `pin`: linked, or copied, and read again where it is kept.
-fn store(state: &Path, from: &Path, pin: &FilePin) -> Option<()> {
-    let at = kept_at(state, &pin.hash);
-    if hash_of(&at) == Some((pin.hash, pin.bytes)) {
+/// Keeps the already-opened file `opened` (judged as `before`) by the hash of `pin`: hard-linked
+/// from the opened descriptor when possible (leaving the shared inode's mode untouched), or copied
+/// from that descriptor into a fresh read-only (`0444`) file when linking fails; read again where
+/// it is kept before renaming into place.
+fn store(state: &Path, opened: &mut File, before: FileMark, pin: &FilePin) -> Option<()> {
+    if open_kept(state, pin).is_some() {
         return Some(());
     }
-    let above = at.parent()?;
-    fs::create_dir_all(above).ok()?;
-    let beside = above.join(format!(".{}.new", pin.hash.to_hex()));
-    let _ = fs::remove_file(&beside);
-    if fs::hard_link(from, &beside).is_err() {
-        fs::copy(from, &beside).ok()?;
-    }
-    if hash_of(&beside) != Some((pin.hash, pin.bytes)) {
-        let _ = fs::remove_file(&beside);
+    let by_hash = kept_root(state).join("by-hash");
+    fs::create_dir_all(&by_hash).ok()?;
+    let by_hash_dir = openat(
+        CWD,
+        &by_hash,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .ok()?;
+    let final_name = pin.hash.to_hex();
+    let beside_name = format!(".{final_name}.new");
+    let _ = unlinkat(&by_hash_dir, &beside_name, AtFlags::empty());
+
+    let linked = link_opened(opened, &by_hash_dir, OsStr::new(&beside_name)).is_ok();
+    let stored = if linked {
+        // Re-verify the linked inode where it is kept, and never change the mode of a shared inode.
+        (|| -> Option<()> {
+            let (mut check, stat) = open_regular_at(&by_hash_dir, OsStr::new(&beside_name))?;
+            if FileMark::of(&stat) != Some(before) {
+                return None;
+            }
+            if hash_bounded(&mut check, pin.bytes) != Some((pin.hash, pin.bytes)) {
+                return None;
+            }
+            (FileMark::of(&fstat(&check).ok()?) == Some(before)).then_some(())
+        })()
+    } else {
+        // Copy strictly from the already-opened descriptor (never from the path) into a fresh
+        // inode whose mode is ours to set read-only.
+        (|| -> Option<()> {
+            opened.seek(SeekFrom::Start(0)).ok()?;
+            let create =
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let mut dst = File::from(
+                openat(&by_hash_dir, &beside_name, create, Mode::RUSR | Mode::WUSR).ok()?,
+            );
+            let copied = {
+                let mut limited = (&mut *opened).take(before.len.saturating_add(1));
+                io::copy(&mut limited, &mut dst).ok()?
+            };
+            if copied != pin.bytes || FileMark::of(&fstat(opened).ok()?) != Some(before) {
+                return None;
+            }
+            dst.flush().ok()?;
+            let (mut check, _) = open_regular_at(&by_hash_dir, OsStr::new(&beside_name))?;
+            if hash_bounded(&mut check, pin.bytes) != Some((pin.hash, pin.bytes)) {
+                return None;
+            }
+            dst.set_permissions(fs::Permissions::from_mode(0o444))
+                .ok()?;
+            Some(())
+        })()
+    };
+
+    if stored.is_none() {
+        let _ = unlinkat(&by_hash_dir, &beside_name, AtFlags::empty());
         return None;
     }
-    fs::rename(&beside, &at).ok()?;
-    fs::set_permissions(&at, fs::Permissions::from_mode(0o444)).ok()
+    if renameat(&by_hash_dir, &beside_name, &by_hash_dir, &final_name).is_err() {
+        let _ = unlinkat(&by_hash_dir, &beside_name, AtFlags::empty());
+        return None;
+    }
+    Some(())
 }
 
 /// Once the attempt `key` ended: its last whole checkpoints are kept, and the hash of the latest whole one it left, or
