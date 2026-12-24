@@ -292,7 +292,7 @@ fn a_standing_vaults_update_asks_the_owners_yes_for_the_wake_power() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.7.0 d4f0fce4115e3be8e41e44d0c62178827ea3db46d9db8cab1fc59882e8effb30",
+        "0.8.0 d2995677bb08cd036ef333e8dc935b14532711cdaad2db84284c6bc78d0e4e17",
     );
 }
 
