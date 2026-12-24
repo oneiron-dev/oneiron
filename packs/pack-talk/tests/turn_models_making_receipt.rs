@@ -70,9 +70,9 @@ impl CompiledBody for Writer {
     ) -> Result<Answer, Refusal> {
         let answer = Answer::default();
         if *name == WRITE {
-            let (model, post): (ActInput, ActInput) = decode(&WorkTry::read(input)?.bytes);
+            let (model, post): (Vec<u8>, Vec<u8>) = decode(&WorkTry::read(input)?.bytes);
             for (verb, input) in [(ASK_MODEL, model), (verbs::TURN_POST, post)] {
-                let told = core.call_verb(&verb, &input.encode());
+                let told = core.call_verb(&verb, &input);
                 assert!(matches!(told, InnerCall::Done(_)), "{verb}: {told:?}");
             }
             return Ok(answer);
@@ -93,6 +93,17 @@ impl CompiledBody for Writer {
     ) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
+}
+
+/// One frame of the writer's work, carried as its own bytes: a frame that names no deadline leaves that last field out
+/// (`ActInput::deadline_ms`), so it ends only where its bytes end and nothing can follow it in one value.
+fn frame(place: Option<Place>, args: Vec<u8>) -> Vec<u8> {
+    let input = ActInput {
+        place,
+        args,
+        ..ActInput::default()
+    };
+    input.encode()
 }
 
 /// The model that answered stands for the one that was asked, on the trunk and in a thread alike.
@@ -117,11 +128,6 @@ fn trunk_and_indexed_thread_use_each_posts_making_receipt() {
                 ..placing(room, None)
             };
             let post = turn(to, "words");
-            let frame = |place, args| ActInput {
-                place,
-                args,
-                ..ActInput::default()
-            };
             match made {
                 Some(names) => {
                     let post = frame(Some(lab.room.place), raw(&post));
@@ -183,11 +189,6 @@ fn private_thread_turn_models_returns_making_models_at_thread_place() {
         Reach::At(thread_place),
     );
 
-    let frame = |place, args| ActInput {
-        place,
-        args,
-        ..ActInput::default()
-    };
     let args = ReadTurnModelsArgs {
         room,
         thread: Some(anchor),
