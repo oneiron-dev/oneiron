@@ -13,6 +13,18 @@ fn edited_since(at: &Value) -> String {
     .to_string()
 }
 
+/// The note IDs named on a formatted `wrote:` line.
+fn booked_ids(wrote: &str) -> Vec<String> {
+    wrote
+        .trim()
+        .strip_prefix(WROTE)
+        .into_iter()
+        .flat_map(|rest| rest.split(", "))
+        .filter_map(|item| item.split_once(' ').map(|(_, id)| id.to_owned()))
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
 impl Hook {
     fn wrote_since(
         &self,
@@ -20,16 +32,17 @@ impl Hook {
         at: &Value,
         session: Option<&str>,
         took: &[String],
+        excluded: &BTreeSet<String>,
     ) -> String {
         let Ok(listed) = self.call("notes.list", &edited_since(at)) else {
             return String::new();
         };
-        self.wrote_in(&listed, person, at, u64::MAX, session, took)
+        self.wrote_in(&listed, person, at, u64::MAX, session, took, excluded)
     }
 
     /// The `wrote:` line of `turn`, which `session` left open at `place`: what the session wrote in it `until` then
-    /// (milliseconds). A door that refuses the list names nothing, as at an end; one that does not answer is an error,
-    /// and the turn is closed later.
+    /// (milliseconds), omitting notes in `excluded` already booked by another turn. A door that refuses the list names
+    /// nothing, as at an end; one that does not answer is an error, and the turn is closed later.
     pub(super) fn wrote_until(
         &self,
         place: Option<&str>,
@@ -37,10 +50,13 @@ impl Hook {
         until: u64,
         session: &str,
         took: &[String],
+        excluded: &BTreeSet<String>,
     ) -> Result<String, String> {
         let (person, at) = (&turn["row"]["author"], &turn["row"]["at"]);
         match self.call_at(place, "notes.list", &edited_since(at)) {
-            Ok(listed) => Ok(self.wrote_in(&listed, person, at, until, Some(session), took)),
+            Ok(listed) => {
+                Ok(self.wrote_in(&listed, person, at, until, Some(session), took, excluded))
+            }
             Err(e) if refusal_code(&e).is_some_and(|code| !code.starts_with("host.")) => {
                 Ok(String::new())
             }
@@ -49,7 +65,8 @@ impl Hook {
     }
 
     /// The `wrote:` line of the notes `listed` that `person` wrote or revised between `at` and `until`, those the
-    /// session may name.
+    /// session may name and not already booked by another turn (`excluded`).
+    #[allow(clippy::too_many_arguments)]
     fn wrote_in(
         &self,
         listed: &Value,
@@ -58,6 +75,7 @@ impl Hook {
         until: u64,
         session: Option<&str>,
         took: &[String],
+        excluded: &BTreeSet<String>,
     ) -> String {
         let since =
             |moment: &Value| moment.as_u64() >= at.as_u64() && moment.as_u64() <= Some(until);
@@ -76,7 +94,8 @@ impl Hook {
                 } else {
                     return None;
                 };
-                if !bookable.books(&text_of(&n["note"])) {
+                let id = text_of(&n["note"]);
+                if excluded.contains(&id) || !bookable.books(&id) {
                     return None;
                 }
                 Some((
@@ -167,22 +186,34 @@ impl Hook {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn end(
         &self,
         handed: &Handed,
         session: Option<&str>,
         took: &[String],
     ) -> (ExitCode, bool) {
+        let (code, kept, _) = self.end_recording(handed, session, took);
+        (code, kept)
+    }
+
+    pub(super) fn end_recording(
+        &self,
+        handed: &Handed,
+        session: Option<&str>,
+        took: &[String],
+    ) -> (ExitCode, bool, Vec<String>) {
         if let Some(why) = handed.rejected {
-            return (said(&format!("{why}: nothing kept")), false);
+            return (said(&format!("{why}: nothing kept")), false, Vec::new());
         }
         if handed.log.alone() && handed.empty() {
-            return (ExitCode::SUCCESS, false);
+            return (ExitCode::SUCCESS, false, Vec::new());
         }
         let Some(room) = &self.room else {
             return (
                 said(&format!("no room: give --room <id> or set {ROOM_VAR}")),
                 false,
+                Vec::new(),
             );
         };
         if self.place.is_none() {
@@ -191,12 +222,13 @@ impl Hook {
                     "no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"
                 )),
                 false,
+                Vec::new(),
             );
         }
         // The scan refuses private material before any post: refused as when both posts are.
         let restricted = handed.restricted();
         if handed.empty() && !restricted {
-            return (said("the turn is empty: nothing kept"), false);
+            return (said("the turn is empty: nothing kept"), false, Vec::new());
         }
         let whole_of = |t: &Value| -> String { whole_text(t) };
         let asked = handed.asked.as_deref().map(flat).filter(|a| !a.is_empty());
@@ -223,7 +255,7 @@ impl Hook {
                     Some(code) if !code.starts_with("host.") => RoomRead::Refused,
                     // Late, not lost: the turn is never dropped for the part that came too late.
                     _ if limit.passed() => RoomRead::Late,
-                    _ => return (limit.unkept(&e, false), false),
+                    _ => return (limit.unkept(&e, false), false, Vec::new()),
                 };
                 partial = Some(partial_line(&[Unread::of(
                     "the room's turns, so no open turn of this session is gone on with",
@@ -237,14 +269,17 @@ impl Hook {
             handed.log.turn(room, &text_of(&open["turn"]));
         }
         if restricted {
-            return self.refused_end(room, &head, open, end_notice::PRIVATE, &limit);
+            let (code, kept) = self.refused_end(room, &head, open, end_notice::PRIVATE, &limit);
+            return (code, kept, Vec::new());
         }
         // The writes since the open turn go on with it. With no open turn of its own, the end names
         // the writes its session noted that no turn of the room names (row
         // hole-end-without-start-books-its-writes: a start that never reached the vault leaves them
         // in no turn else).
         let wrote = match open {
-            Some(open) => self.wrote_since(&person, &open["row"]["at"], session, took),
+            Some(open) => {
+                self.wrote_since(&person, &open["row"]["at"], session, took, matcher.booked())
+            }
             None if read == RoomRead::Done => {
                 self.wrote_without_turn(&person, session, asked.as_deref(), took, &turns)
             }
@@ -263,12 +298,20 @@ impl Hook {
                 handed.log.turn(room, &turn);
                 turn
             }
-            EndPost::Refused(why) => return self.refused_end(room, &head, open, why, &limit),
+            EndPost::Refused(why) => {
+                let (code, kept) = self.refused_end(room, &head, open, why, &limit);
+                return (code, kept, Vec::new());
+            }
             // The post may stand: it is told no second time, and no turn is named kept.
             EndPost::Unknown(digest) => {
                 handed.log.unsure(room, digest.as_deref());
-                return (limit.unkept(late_end::UNCONFIRMED, true), false);
+                return (limit.unkept(late_end::UNCONFIRMED, true), false, Vec::new());
             }
+        };
+        let booked = if open.is_none() {
+            booked_ids(&wrote)
+        } else {
+            Vec::new()
         };
         // An open turn of another session is left as it is; the end says so by its own session's
         // name. With no open turn at all the end is a turn of its own, as ever, and says nothing.
@@ -302,6 +345,7 @@ impl Hook {
                      the person's next start tells it so"
                 )),
                 true,
+                booked,
             );
         }
         if let Some(why) = &handed.unread {
@@ -311,6 +355,7 @@ impl Hook {
                      its end is not known: {why}; the person's next start tells it so"
                 )),
                 true,
+                booked,
             );
         }
         let unread = match read {
@@ -324,6 +369,7 @@ impl Hook {
                     "{NOT_KEPT_WHOLE}: {why}; the turn is NOT Complete"
                 )),
                 true,
+                booked,
             );
         }
         if let Some(open) = open
@@ -333,6 +379,6 @@ impl Hook {
             outcome::complete(self, open, session, &handed.work.spoken(), &wrote);
         }
         println!("kept turn {turn} in room {room}");
-        (ExitCode::SUCCESS, true)
+        (ExitCode::SUCCESS, true, booked)
     }
 }

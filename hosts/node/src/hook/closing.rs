@@ -22,6 +22,8 @@ use std::path::Path;
 pub const NO_WORDS: &str = "this turn ended with no words";
 /// The first line of the message that closes a turn its own session's next ask cut.
 pub const CUT: &str = "this turn was cut by the next ask of its session";
+/// The line of a cut turn that names the cutting ask by its digest alone, never its words.
+const CUT_BY: &str = "cut by ask: ";
 /// The first words of the message that closes a turn whose harness ended without an answer: the reason follows.
 pub const DIED: &str = "the harness of this turn ended without an answer: ";
 /// The word an end says when it keeps a turn whose harness ended without an answer.
@@ -54,8 +56,8 @@ fn texts(turn: &Value) -> impl Iterator<Item = &str> {
 /// How a turn was broken off: its end is known, and it is no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Broken {
-    /// By the next ask of its session.
-    Cut,
+    /// By the next ask of its session, identified by digest alone (never its words).
+    Cut(Option<AskDigest>),
     /// By the end of its harness, for this reason.
     Died(String),
 }
@@ -81,7 +83,10 @@ impl Broken {
     /// and what was said.
     pub(super) fn message(&self, asked: Option<&str>, said: &str) -> String {
         let mut text = match self {
-            Self::Cut => CUT.to_owned(),
+            Self::Cut(Some(by)) if !by.is_promptless() => {
+                format!("{CUT}\n{CUT_BY}{}", by.as_str())
+            }
+            Self::Cut(_) => CUT.to_owned(),
             Self::Died(why) => format!("{DIED}{why}"),
         };
         for (first, words) in [(ASKED, asked.unwrap_or_default()), (DONE, said)] {
@@ -120,6 +125,11 @@ impl Transcript {
         format!("{} {}", self.bytes, self.path)
     }
 
+    /// The path of this transcript.
+    pub(super) fn path(&self) -> &str {
+        &self.path
+    }
+
     /// The one such a line is of.
     pub(super) fn marked(line: &str) -> Option<Self> {
         let (bytes, path) = line.split_once(' ')?;
@@ -130,46 +140,79 @@ impl Transcript {
         })
     }
 
-    /// The part of it that is the turn `open` marks: from where it ended when that turn was opened, else after the last
-    /// row that asks that turn's words; until now, or until the row that asks `next`, when that one stands in it already.
-    /// None where nothing tells its beginning: an earlier turn's words are never taken for this one's.
-    pub(super) fn stretch(&self, open: &OpenMark, next: Option<&str>) -> Option<Stretch> {
+    /// The part of it that is the turn `open` marks: from where it ended when that turn was opened
+    /// (past its own opening ask row, when present), else after the last row that asks that turn's
+    /// words; until the first user row of any later ask (or `next`), or now when none stands in it
+    /// yet. None where nothing tells its beginning: an earlier turn's words are never taken for
+    /// this one's. Accepts only `next`'s digest, never raw prompt words.
+    pub(super) fn stretch(&self, open: &OpenMark, next: Option<&AskDigest>) -> Option<Stretch> {
         let own = match &open.asks {
             Some(BoundAsk::Named(own)) => Some(own),
             _ => None,
         };
-        // The same words asked again are in a row of either turn.
-        let again = |next| own.is_some() && open.interrupted_by(next).is_none();
-        let told_apart = !next.is_some_and(again);
-        let next = next.map(AskDigest::of);
         let was = open.log.as_ref();
         let opened = was
             .filter(|was| was.path == self.path && was.bytes <= self.bytes)
             .map(|was| was.bytes);
+        // Without an opening byte offset, repeating the same ask words cannot be told apart.
+        if opened.is_none() && own.is_some() && own == next {
+            return None;
+        }
         let rest = Stretch {
             path: self.path.clone(),
             from: opened.unwrap_or(0),
             until: self.bytes,
         };
         let log = rest.read()?;
-        let mut end = rest.from + log.len() as u64;
-        let (mut from, mut until) = (opened, end);
-        for row in log.split_inclusive(|byte| *byte == b'\n').rev() {
-            let start = end - row.len() as u64;
-            let asks = exchange::asks(row).filter(|_| told_apart);
-            let asks = asks.map(|asked| AskDigest::of(&asked));
-            if asks.is_some() && asks == next {
-                until = start;
-            } else if asks.is_some() && asks.as_ref() == own && from.is_none() {
-                from = Some(end);
-                break;
+        let limit = rest.from + log.len() as u64;
+        let (mut from, mut saw_own_ask, mut saw_work) = match opened {
+            Some(at) => (at, false, false),
+            None => {
+                let own = own?;
+                let mut end = limit;
+                let mut found = None;
+                for row in log.split_inclusive(|byte| *byte == b'\n').rev() {
+                    let start = end - row.len() as u64;
+                    if let Some(asked) = exchange::asks(row)
+                        && AskDigest::of(&asked) == *own
+                    {
+                        found = Some(end);
+                        break;
+                    }
+                    end = start;
+                }
+                (found?, true, true)
             }
-            end = start;
+        };
+        let mut pos = from;
+        let offset = (from - rest.from) as usize;
+        let mut until = limit;
+        for row in log[offset..].split_inclusive(|byte| *byte == b'\n') {
+            let end = pos + row.len() as u64;
+            if let Some(asked) = exchange::asks(row) {
+                let digest = AskDigest::of(&asked);
+                let is_own_opening = !saw_own_ask
+                    && !saw_work
+                    && match own {
+                        Some(own) => digest == *own,
+                        None => next != Some(&digest),
+                    };
+                if is_own_opening {
+                    from = end;
+                    saw_own_ask = true;
+                } else {
+                    until = pos;
+                    break;
+                }
+            } else if exchange::is_work(row) {
+                saw_work = true;
+            }
+            pos = end;
         }
         Some(Stretch {
-            from: from?,
+            path: rest.path,
+            from,
             until,
-            ..rest
         })
     }
 }
@@ -184,6 +227,23 @@ pub(super) struct Stretch {
 }
 
 impl Stretch {
+    /// What an open mark's cut-log line says of it.
+    pub(super) fn line(&self) -> String {
+        format!("{} {} {}", self.from, self.until, self.path)
+    }
+
+    /// The stretch such a line names.
+    pub(super) fn marked(line: &str) -> Option<Self> {
+        let (from, rest) = line.split_once(' ')?;
+        let (until, path) = rest.split_once(' ')?;
+        let (from, until) = (from.parse().ok()?, until.parse().ok()?);
+        (from <= until && !path.is_empty() && !path.contains(char::is_control)).then(|| Self {
+            path: path.to_owned(),
+            from,
+            until,
+        })
+    }
+
     fn read(&self) -> Option<Vec<u8>> {
         let mut log = Vec::new();
         if self.from < self.until {
@@ -197,10 +257,11 @@ impl Stretch {
 }
 
 impl Handed {
-    /// What closes a turn that the next ask of its session cut, `said` its part of the transcript.
-    pub(super) fn cut(said: Option<&Stretch>) -> Self {
+    /// What closes a turn that the next ask of its session cut, `said` its part of the transcript
+    /// and `by` the cutting ask's digest alone (never its words).
+    pub(super) fn cut(said: Option<&Stretch>, by: Option<AskDigest>) -> Self {
         let mut cut = Self {
-            broken: Some(Broken::Cut),
+            broken: Some(Broken::Cut(by)),
             ..Self::default()
         };
         if let Some(said) = said {
@@ -212,12 +273,16 @@ impl Handed {
     /// Of a harness that died, whose end names its transcript and gives no word: what was said stands in the part of it
     /// that is the open turn of `session`.
     pub(super) fn said_until_it_died(&mut self, folder: Option<&Path>, session: Option<&str>) {
-        let log = self.transcript.take();
+        if self.broken.is_none() {
+            return;
+        }
         let open = folder
             .zip(session)
             .and_then(|(folder, session)| OpenMark::read(folder, session))
             .filter(|open| open.matches_end(self, None));
-        let said = log
+        let said = self
+            .transcript
+            .as_ref()
             .filter(|_| self.work.spoken().is_empty())
             .zip(open)
             .and_then(|(log, open)| log.stretch(&open, None));

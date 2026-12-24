@@ -33,12 +33,22 @@ const ASKS_LINE: &str = "asks ";
 const PLACE_LINE: &str = "place ";
 /// Mark file line that names the transcript of an open turn's start and how long it was then: the turn begins there.
 const LOG_LINE: &str = "log ";
+/// Mark file line recording when another ask cut this open turn (epoch ms) and that ask's digest alone.
+const CUT_LINE: &str = "cut ";
+/// Mark file line recording the transcript stretch of this open turn up to its recorded cut.
+const CUT_LOG_LINE: &str = "cut-log ";
+/// Mark file line naming a note ID already booked by another turn of this session while this mark stood.
+const BOOKED_LINE: &str = "booked ";
 /// Mark file line of a start that went on with the open turn in a new process: the digest of what it was asked.
 const WENT_ON: &str = "went on ";
 
-/// The field of an interruption record beside its own: the part of a transcript that holds what was
-/// said until the cut.
+/// The fields of an interruption record beside its own: the transcript stretch until the cut, the
+/// cutting ask's digest alone, notes already booked by later turns, and whether an empty promptless
+/// opening must still be closed.
 const SAID: &str = "said";
+const CUT_BY: &str = "cut_by";
+const BOOKED: &str = "booked";
+const CLOSE_EMPTY: &str = "close_empty";
 
 /// Whether a line in a mark file is bound metadata rather than a process lineage entry.
 pub(super) fn is_mark_meta(line: &str) -> bool {
@@ -48,6 +58,9 @@ pub(super) fn is_mark_meta(line: &str) -> bool {
         || line.starts_with(TOOK)
         || line.starts_with(PLACE_LINE)
         || line.starts_with(LOG_LINE)
+        || line.starts_with(CUT_LINE)
+        || line.starts_with(CUT_LOG_LINE)
+        || line.starts_with(BOOKED_LINE)
         || line.starts_with(WENT_ON)
 }
 
@@ -117,6 +130,16 @@ impl BoundAsk {
     }
 }
 
+/// Content-free record of a cut recorded on an open mark when an end of another ask found it
+/// standing: holds the cut moment (epoch ms), the cutting ask's digest alone (never its words),
+/// and the transcript stretch up to where that ask began, when readable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RecordedCut {
+    pub(super) at: u64,
+    pub(super) by: AskDigest,
+    pub(super) said: Option<Stretch>,
+}
+
 /// Parsed fields of a seat's open-session mark file (`sessions-open/<hex(session)>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct OpenMark {
@@ -127,6 +150,8 @@ pub(super) struct OpenMark {
     pub(super) asks: Option<BoundAsk>,
     pub(super) took: Vec<String>,
     pub(super) log: Option<Transcript>,
+    pub(super) cut: Option<RecordedCut>,
+    pub(super) booked: BTreeSet<String>,
     /// What each start was asked that went on with the turn in a new process, the first of them first.
     pub(super) went_on: Vec<BoundAsk>,
 }
@@ -141,6 +166,9 @@ impl OpenMark {
         let mut asks = None;
         let mut took = Vec::new();
         let mut log = None;
+        let mut cut_at: Option<(u64, AskDigest)> = None;
+        let mut cut_said: Option<Stretch> = None;
+        let mut booked = BTreeSet::new();
         let mut went_on = Vec::new();
         for line in lines {
             if let Some(v) = line.strip_prefix(PLACE_LINE).filter(|v| !v.is_empty()) {
@@ -155,10 +183,28 @@ impl OpenMark {
                 took.push(v.to_string());
             } else if let Some(v) = line.strip_prefix(LOG_LINE) {
                 log = Transcript::marked(v);
+            } else if let Some(v) = line.strip_prefix(CUT_LINE) {
+                if cut_at.is_none()
+                    && let Some((at, digest)) = v.split_once(' ')
+                    && let (Ok(at), Some(by)) = (at.parse::<u64>(), AskDigest::parse(digest))
+                {
+                    cut_at = Some((at, by));
+                }
+            } else if let Some(v) = line.strip_prefix(CUT_LOG_LINE) {
+                if cut_said.is_none() {
+                    cut_said = Stretch::marked(v);
+                }
+            } else if let Some(v) = line.strip_prefix(BOOKED_LINE).filter(|v| !v.is_empty()) {
+                booked.insert(v.to_string());
             } else if let Some(v) = line.strip_prefix(WENT_ON) {
                 went_on.extend(BoundAsk::parse(v));
             }
         }
+        let cut = cut_at.map(|(at, by)| RecordedCut {
+            at,
+            by,
+            said: cut_said,
+        });
         Some(Self {
             session,
             place,
@@ -167,6 +213,8 @@ impl OpenMark {
             asks,
             took,
             log,
+            cut,
+            booked,
             went_on,
         })
     }
@@ -188,6 +236,7 @@ impl OpenMark {
 
     /// Returns the older ask digest when this mark bound a non-promptless ask that differs from
     /// `new_asked`.
+    #[cfg(test)]
     pub(super) fn interrupted_by(&self, new_asked: &str) -> Option<&AskDigest> {
         let Some(BoundAsk::Named(old)) = &self.asks else {
             return None;
@@ -329,6 +378,7 @@ pub(super) struct EndMatcher<'a> {
     killed_closing: bool,
     bound_turn: Option<String>,
     bound_asks: Option<AskDigest>,
+    booked: BTreeSet<String>,
     interrupted_turns: BTreeSet<String>,
     scan_saw_own: Cell<bool>,
 }
@@ -353,6 +403,7 @@ impl<'a> EndMatcher<'a> {
         });
         let own = mark.as_ref().filter(|m| m.matches_end(handed, Some(room)));
         let bound_turn = own.and_then(|m| m.turn.clone());
+        let booked = mark.as_ref().map(|m| m.booked.clone()).unwrap_or_default();
         // The opening of a turn that went on holds its first ask alone, so a later one is not held against it.
         let asked = asked.filter(|_| own.is_none_or(|m| m.went_on.is_empty()));
         let interrupted_turns = folder
@@ -365,9 +416,14 @@ impl<'a> EndMatcher<'a> {
             killed_closing,
             bound_turn,
             bound_asks,
+            booked,
             interrupted_turns,
             scan_saw_own: Cell::new(false),
         }
+    }
+
+    pub(super) fn booked(&self) -> &BTreeSet<String> {
+        &self.booked
     }
 
     /// Page-scan stopping predicate for `Hook::room_turns` (called newest-first).
@@ -479,7 +535,14 @@ pub(super) fn run_start(
     goes_on: bool,
 ) -> ExitCode {
     let went_on = goes_on && go_on(hook, words, session);
-    if exchange::sensitive(words) || (!words_of(words).is_empty() && hook.place.is_none()) {
+    if exchange::sensitive(words) {
+        if !went_on && let (Some(folder), Some(s)) = (&hook.folder, session) {
+            let next = AskDigest::of(words);
+            reconcile_prior_opening(hook, folder, s, &next, transcript, true);
+        }
+        return hook.start(words, count, session, None, epoch, &[]);
+    }
+    if !words_of(words).is_empty() && hook.place.is_none() {
         return hook.start(words, count, session, None, epoch, &[]);
     }
     if went_on {
@@ -490,11 +553,12 @@ pub(super) fn run_start(
     {
         println!("{line}");
     }
+    let next = AskDigest::of(words);
     let mut reconciled = Vec::new();
     if let Some(folder) = &hook.folder {
         reconciled.extend(retry_interrupted(hook, folder));
         if let Some(s) = session
-            && let Some(notice) = reconcile_prior_opening(hook, folder, s, words, transcript)
+            && let Some(notice) = reconcile_prior_opening(hook, folder, s, &next, transcript, false)
         {
             reconciled.push(notice);
         }
@@ -691,6 +755,9 @@ fn open_turn(
 }
 
 /// Orchestrates `hook end`: gates door-taken turns and mark removal on matching the active mark.
+/// When an end of another ask of the same session finds that session's open mark standing, records
+/// the cut on the mark (by digest alone, at where that ask began, together with notes booked by
+/// this end) so the open turn holds nothing of the later ask when closed.
 pub(super) fn run_end(hook: &Hook, handed: &Handed, session: Option<&str>) -> ExitCode {
     let took = hook
         .folder
@@ -698,22 +765,88 @@ pub(super) fn run_end(hook: &Hook, handed: &Handed, session: Option<&str>) -> Ex
         .filter(|folder| took_allowed_for_end(folder, session, handed, hook.room.as_deref()))
         .map(|folder| doors_taken(folder, session, handed.asked.as_deref()))
         .unwrap_or_default();
-    let (ended, kept) = hook.end(handed, session, &took);
-    if !kept {
-        return ended;
-    }
+    let (ended, kept, booked) = hook.end_recording(handed, session, &took);
     match (&hook.folder, session) {
         (Some(folder), Some(session)) => {
-            if should_close_mark(folder, session, handed, hook.room.as_deref()) {
+            if kept && should_close_mark(folder, session, handed, hook.room.as_deref()) {
                 mark_closed(folder, session);
+            } else {
+                record_cut_on_mark(folder, session, handed, hook.room.as_deref(), &booked);
             }
         }
-        (Some(folder), None) => {
+        (Some(folder), None) if kept => {
             close_sessionless_in(folder, handed.asked.as_deref(), hook.room.as_deref());
         }
         _ => {}
     }
     ended
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Records the cut on `session`'s standing open mark when an end of another ask of the same
+/// session arrives while the mark stands (for example after a dropped start). Stores only the
+/// cutting ask's digest, the cut moment, the bounded transcript stretch up to that ask, and any
+/// note IDs already booked by the differing end.
+fn record_cut_on_mark(
+    folder: &Path,
+    session: &str,
+    handed: &Handed,
+    room: Option<&str>,
+    booked: &[String],
+) {
+    if session.starts_with(DOOR_SESSION) || session.starts_with(HOOK_SESSION) {
+        return;
+    }
+    if is_killed_closing(handed) {
+        return;
+    }
+    let Some(mark) = OpenMark::read(folder, session) else {
+        return;
+    };
+    if let (Some(mark_room), Some(end_room)) = (mark.room.as_deref(), room)
+        && mark_room != end_room
+    {
+        return;
+    }
+    let Some(asked) = handed.asked.as_deref().map(flat).filter(|a| !a.is_empty()) else {
+        return;
+    };
+    if mark.matches_end(handed, room) {
+        return;
+    }
+    let cut_by = AskDigest::of(&asked);
+    if mark.cut.is_none() {
+        let at = now_millis();
+        mark_line(
+            folder,
+            session,
+            &format!("{CUT_LINE}{at} {}", cut_by.as_str()),
+        );
+        let fallback_log = handed
+            .transcript
+            .is_none()
+            .then(|| {
+                mark.log
+                    .as_ref()
+                    .and_then(|was| Transcript::now(was.path()))
+            })
+            .flatten();
+        let log = handed.transcript.as_ref().or(fallback_log.as_ref());
+        if let Some(said) = log.and_then(|log| log.stretch(&mark, Some(&cut_by))) {
+            mark_line(folder, session, &format!("{CUT_LOG_LINE}{}", said.line()));
+        }
+    }
+    for note in booked {
+        if !note.contains(char::is_control) {
+            mark_line(folder, session, &format!("{BOOKED_LINE}{note}"));
+        }
+    }
 }
 
 /// Posts the opening turn when one was prepared, and binds the open mark ONLY on successful
@@ -1289,14 +1422,18 @@ pub(super) fn interrupted_until(folder: &Path, session: Option<&str>) -> Option<
 
 #[cfg(test)]
 fn persist_interrupted(folder: &Path, record: &InterruptedRecord) -> Result<(), String> {
-    persist_cut(folder, record, None)
+    persist_cut(folder, record, None, None, &BTreeSet::new(), false)
 }
 
-/// Keeps `record` for a later start, with where the transcript holds what was said until the cut.
+/// Keeps `record` for a later start, with where the transcript holds what was said until the cut,
+/// the cutting ask's digest alone, and any note IDs already booked by a later turn.
 fn persist_cut(
     folder: &Path,
     record: &InterruptedRecord,
     said: Option<&Stretch>,
+    cut_by: Option<&AskDigest>,
+    booked: &BTreeSet<String>,
+    close_empty: bool,
 ) -> Result<(), String> {
     let dir = folder.join(INTERRUPTED_TURNS);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{INTERRUPTED_TURNS}: {e}"))?;
@@ -1304,6 +1441,15 @@ fn persist_cut(
     let staged = file.with_extension(format!("{}.part", std::process::id()));
     let mut kept = record.to_json();
     kept[SAID] = json!(said);
+    if let Some(by) = cut_by {
+        kept[CUT_BY] = json!(by.as_str());
+    }
+    if !booked.is_empty() {
+        kept[BOOKED] = json!(booked);
+    }
+    if close_empty {
+        kept[CLOSE_EMPTY] = json!(true);
+    }
     std::fs::write(&staged, kept.to_string()).map_err(|e| format!("{INTERRUPTED_TURNS}: {e}"))?;
     if let Err(e) = std::fs::rename(&staged, &file) {
         let _ = std::fs::remove_file(&staged);
@@ -1347,6 +1493,8 @@ fn reconcile_record(
     record: &InterruptedRecord,
     cut: &Handed,
     until: u64,
+    excluded: &BTreeSet<String>,
+    close_empty_promptless: bool,
 ) -> ReconcileOutcome {
     let place = record.place.as_deref().or(hook.place.as_deref());
     if place.is_none() {
@@ -1374,11 +1522,16 @@ fn reconcile_record(
         {
             return ReconcileOutcome::AlreadySettled;
         }
-        let wrote = match hook.wrote_until(place, turn, until, &record.session, &record.took) {
-            Ok(wrote) => wrote,
-            Err(e) => return ReconcileOutcome::Deferred(e),
-        };
-        if record.asks.is_promptless() && wrote.is_empty() && cut.work.spoken().is_empty() {
+        let wrote =
+            match hook.wrote_until(place, turn, until, &record.session, &record.took, excluded) {
+                Ok(wrote) => wrote,
+                Err(e) => return ReconcileOutcome::Deferred(e),
+            };
+        if !close_empty_promptless
+            && record.asks.is_promptless()
+            && wrote.is_empty()
+            && cut.work.spoken().is_empty()
+        {
             return ReconcileOutcome::AlreadySettled;
         }
         let texts = if refused {
@@ -1445,7 +1598,23 @@ fn retry_interrupted(hook: &Hook, folder: &Path) -> Vec<ReconciledNotice> {
             continue;
         };
         let said = serde_json::from_value::<Stretch>(kept[SAID].clone()).ok();
-        match reconcile_record(hook, &record, &Handed::cut(said.as_ref()), record.until()) {
+        let cut_by = kept[CUT_BY].as_str().and_then(AskDigest::parse);
+        let booked: BTreeSet<String> = kept[BOOKED]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let close_empty = kept[CLOSE_EMPTY].as_bool().unwrap_or(false);
+        match reconcile_record(
+            hook,
+            &record,
+            &Handed::cut(said.as_ref(), cut_by),
+            record.until(),
+            &booked,
+            close_empty,
+        ) {
             ReconcileOutcome::Reconciled(notice) => {
                 let _ = std::fs::remove_file(&claimed);
                 notices.push(notice);
@@ -1466,27 +1635,49 @@ fn retry_interrupted(hook: &Hook, folder: &Path) -> Vec<ReconciledNotice> {
     notices
 }
 
-/// Closes the turn `session` left open when it asks `new_asked`, before the start opens its own. An
-/// opening that asked nothing is a turn once something was done in it: else it is left as it is.
+/// Closes the turn `session` left open when a new ask (identified by `new_asked` digest alone,
+/// never its raw words) arrives, or at an earlier recorded cut on its mark. An opening that asked
+/// nothing is a turn once something was done in it (or when `close_empty_promptless` is set for a
+/// private ask that does not open a replacement turn): else it is left as it is.
 fn reconcile_prior_opening(
     hook: &Hook,
     folder: &Path,
     session: &str,
-    new_asked: &str,
+    new_asked: &AskDigest,
     transcript: Option<&Transcript>,
+    close_empty_promptless: bool,
 ) -> Option<ReconciledNotice> {
     if session.starts_with(DOOR_SESSION) || session.starts_with(HOOK_SESSION) {
         return None;
     }
     let old_mark = OpenMark::read(folder, session)?;
-    let said = transcript.and_then(|log| log.stretch(&old_mark, Some(new_asked)));
-    let cut = Handed::cut(said.as_ref());
+    let (cut_by, recorded_at, recorded_said) = match &old_mark.cut {
+        Some(recorded) => (
+            recorded.by.clone(),
+            Some(recorded.at),
+            recorded.said.clone(),
+        ),
+        None => (new_asked.clone(), None, None),
+    };
+    let fallback_log = transcript
+        .is_none()
+        .then(|| {
+            old_mark
+                .log
+                .as_ref()
+                .and_then(|was| Transcript::now(was.path()))
+        })
+        .flatten();
+    let log = transcript.or(fallback_log.as_ref());
+    let said = recorded_said.or_else(|| log.and_then(|log| log.stretch(&old_mark, Some(&cut_by))));
+    let cut = Handed::cut(said.as_ref(), Some(cut_by.clone()));
     let old_asks = match old_mark.asks {
         Some(BoundAsk::Named(asks)) => asks,
         _ => AskDigest::of(""),
     };
     let wrote = std::fs::read_to_string(session_file(folder, session));
-    if old_asks.is_promptless()
+    if !close_empty_promptless
+        && old_asks.is_promptless()
         && cut.work.spoken().is_empty()
         && !wrote.is_ok_and(|notes| !notes.trim().is_empty())
     {
@@ -1497,10 +1688,8 @@ fn reconcile_prior_opening(
         .room
         .or_else(|| hook.room.clone())
         .filter(|r| !r.is_empty())?;
-    let at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+    let at = recorded_at.unwrap_or_else(now_millis);
+    let until = recorded_at.unwrap_or(u64::MAX);
     let record = InterruptedRecord {
         session: session.to_string(),
         place: old_mark.place.or_else(|| hook.place.clone()),
@@ -1511,7 +1700,14 @@ fn reconcile_prior_opening(
         why: closing::CUT.into(),
         at,
     };
-    match reconcile_record(hook, &record, &cut, u64::MAX) {
+    match reconcile_record(
+        hook,
+        &record,
+        &cut,
+        until,
+        &old_mark.booked,
+        close_empty_promptless,
+    ) {
         ReconcileOutcome::Reconciled(notice) => {
             mark_closed(folder, session);
             Some(notice)
@@ -1521,9 +1717,18 @@ fn reconcile_prior_opening(
             None
         }
         // An opening that asked nothing stays as it is: the end of its session's ask takes it up.
-        ReconcileOutcome::Deferred(_) if record.asks.is_promptless() => None,
+        ReconcileOutcome::Deferred(_) if !close_empty_promptless && record.asks.is_promptless() => {
+            None
+        }
         ReconcileOutcome::Deferred(e) => {
-            match persist_cut(folder, &record, said.as_ref()) {
+            match persist_cut(
+                folder,
+                &record,
+                said.as_ref(),
+                Some(&cut_by),
+                &old_mark.booked,
+                close_empty_promptless,
+            ) {
                 Ok(()) => mark_closed(folder, session),
                 Err(pe) => eprintln!("oneiron hook: failed to persist {INTERRUPTED_TURNS}: {pe}"),
             }

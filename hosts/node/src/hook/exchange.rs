@@ -106,12 +106,37 @@ fn tool_result(content: &Value) -> bool {
     blocks(content).iter().any(|b| b["type"] == "tool_result")
 }
 
-/// What a row of a transcript asks: a user's words, where they are no tool's result.
+fn user_images(content: &Value) -> Vec<String> {
+    blocks(content)
+        .iter()
+        .filter(|b| matches!(b["type"].as_str(), Some("image" | "image_ref")))
+        .filter_map(image)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What a row of a transcript asks: a user's words (or empty for an image-only prompt), where they
+/// are no tool's result.
 pub(super) fn asks(row: &[u8]) -> Option<String> {
     let row: Value = serde_json::from_slice(row).ok()?;
     let content = &row["message"]["content"];
     let asks = row["type"] == "user" && row["isMeta"] != true && !tool_result(content);
-    user_text(content).filter(|_| asks)
+    if !asks {
+        return None;
+    }
+    user_text(content).or_else(|| (!user_images(content).is_empty()).then(String::new))
+}
+
+/// Whether a row of a transcript is work within a turn (assistant output or a tool's result).
+pub(super) fn is_work(row: &[u8]) -> bool {
+    let Ok(row) = serde_json::from_slice::<Value>(row) else {
+        return false;
+    };
+    if row["isMeta"] == true {
+        return false;
+    }
+    let content = &row["message"]["content"];
+    row["type"] == "assistant" || (row["type"] == "user" && tool_result(content))
 }
 
 impl Work {
@@ -234,15 +259,14 @@ impl Handed {
         if self.broken.is_some() {
             return;
         }
-        let log = self.transcript.take();
-        let mut inputs = std::mem::take(&mut self.before);
         let open = hook.folder.as_deref().zip(session);
         let open = open
             .and_then(|(folder, session)| OpenMark::read(folder, session))
             .filter(|open| !open.went_on.is_empty() && open.room == hook.room);
         let Some(open) = open else { return };
+        let mut inputs = std::mem::take(&mut self.before);
         inputs.push((self.asked.take(), std::mem::take(&mut self.work)));
-        let begins = log.and_then(|log| open.begins_in(&log));
+        let begins = self.transcript.as_ref().and_then(|log| open.begins_in(log));
         let first = first_of(&open, &inputs, begins);
         let last = inputs.len() - 1;
         let mut turn = inputs.drain(first.unwrap_or(last)..);
@@ -297,7 +321,7 @@ impl Handed {
         let silent = o.get("no_words") == Some(&Value::Bool(true));
         let died = end.broken.is_some();
         // What its log holds last may be an earlier turn's, or the end of a longer one: the open turn's mark tells which
-        // part is its own.
+        // part is its own, and a differing end uses it to record the cut.
         end.transcript = field("transcript_path").and_then(Transcript::now);
         if let Some(path) = field("transcript_path").filter(|_| !died) {
             end.transcript(path, said.is_some() || silent);
@@ -372,7 +396,11 @@ impl Handed {
             };
             let content = &message["content"];
             match entry.get("type").and_then(Value::as_str) {
-                Some("user") => self.user(content, row),
+                Some("user") => {
+                    if !self.user(content, row) {
+                        break;
+                    }
+                }
                 Some("assistant") => {
                     if let Some(s) = content.as_str() {
                         self.work.text(s);
@@ -387,37 +415,36 @@ impl Handed {
     }
 
     // A user-role result is part of the lead's work, not a change of speaker.
-    fn user(&mut self, content: &Value, row: u64) {
+    // Returns false when a broken-off turn meets a user ask row so nothing after it is read.
+    fn user(&mut self, content: &Value, row: u64) -> bool {
         let items = blocks(content);
         if tool_result(content) {
             for block in items {
                 self.work.block(block);
             }
-            return;
-        }
-        // The rows of a turn that was broken off are its own part of the transcript: none of them begins another.
-        if self.broken.is_some() {
-            return;
+            return true;
         }
         let text = user_text(content);
-        let images: Vec<_> = items
-            .iter()
-            .filter(|b| matches!(b["type"].as_str(), Some("image" | "image_ref")))
-            .filter_map(image)
-            .map(str::to_owned)
-            .collect();
-        if text.is_some() || !images.is_empty() {
-            let work = Work {
-                images,
-                row: Some(row),
-                ..Work::default()
-            };
-            let work = std::mem::replace(&mut self.work, work);
-            let asked = self.asked.replace(text.unwrap_or_default());
-            if work.row.is_some() {
-                self.before.push((asked, work));
-            }
+        let images = user_images(content);
+        if text.is_none() && images.is_empty() {
+            return true;
         }
+        // A broken-off turn's stretch starts after its own opening ask; any user ask row here
+        // belongs to a later turn, so stop reading before its answer.
+        if self.broken.is_some() {
+            return false;
+        }
+        let work = Work {
+            images,
+            row: Some(row),
+            ..Work::default()
+        };
+        let work = std::mem::replace(&mut self.work, work);
+        let asked = self.asked.replace(text.unwrap_or_default());
+        if work.row.is_some() {
+            self.before.push((asked, work));
+        }
+        true
     }
 }
 
@@ -544,5 +571,19 @@ mod tests {
             {"type":"tool_call", "id":"one", "name":"read", "input":{"nested":[{"password":"private"}]}}
         ]});
         assert!(Handed::of(&event.to_string()).restricted());
+    }
+
+    #[test]
+    fn a_broken_turn_stops_reading_at_a_user_ask_row() {
+        let mut cut = Handed::cut(None, None);
+        let log = [
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "first turn words"}]}}),
+            json!({"type": "user", "message": {"content": "later ask"}}),
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "later answer"}]}}),
+        ]
+        .map(|row| row.to_string())
+        .join("\n");
+        cut.lines(&log);
+        assert_eq!(cut.work.spoken(), "first turn words");
     }
 }
