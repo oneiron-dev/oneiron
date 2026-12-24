@@ -43,7 +43,7 @@ pub(crate) fn is_plain(path: &Path) -> bool {
     parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
 }
 
-fn is_absolute_plain(path: &Path) -> bool {
+pub(crate) fn is_absolute_plain(path: &Path) -> bool {
     path.strip_prefix("/").is_ok_and(is_plain)
 }
 

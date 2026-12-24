@@ -43,7 +43,8 @@ systemd's system instance holds everything, driven by `systemd-run`, `systemctl`
 - `isolate`: the account exists, is not root and is not the caller; the scratch is a directory of
   that account with no access for others, on a filesystem no larger than `disk_bytes` (a directory
   its caller made for the job, and so owns, is given to the account first, which only root can do);
-  then the transient slice `<unit>.slice` with `MemoryMax`, `MemorySwapMax=0`, `TasksMax` and
+  for a unit that names a card, best-effort creation of `<scratch>/cuda-cache` (mode 0700, owned by
+  that account) before the unit starts; then the transient slice `<unit>.slice` with `MemoryMax`, `MemorySwapMax=0`, `TasksMax` and
   `DevicePolicy=closed` (with a `DeviceAllow` for each node of a named device).
 - `arm`: writes `<unit>.record.sh` and `<unit>.cutoff.sh` into the journal; defines the service
   `<unit>.service` in that slice, held behind the path unit `<unit>.path` (it waits for
@@ -56,7 +57,9 @@ systemd's system instance holds everything, driven by `systemd-run`, `systemctl`
   system, `ProtectHome=tmpfs`, the mirror hidden but
   for the entry and the inputs (read-only), the scratch the one writable place, the journal
   inaccessible, `LimitFSIZE=<disk_bytes>`, `PrivateDevices` for CPU only or the nodes of the named
-  device alone (below), and the recorder as its privileged `ExecStopPost`; then the timer
+  device alone (below), `Environment=CUDA_CACHE_PATH=<scratch>/cuda-cache` when a card is named and
+  that host-made private folder stands inside the scratch (below), and the recorder as its privileged
+  `ExecStopPost`; then the timer
   `<unit>-cutoff.timer`, due one margin before `term`, whose service notes the moment in
   `<journal>/<unit>.cutoff` and stops the service. A step that fails takes back what the steps
   before it made (`disarm`) and says why.
@@ -134,6 +137,30 @@ allow-list mount view, `CardSocketView` in `hosts/job-unit/src/linux.rs`):
   slice, and the card unit never starts.
 - `HOST_SOCKET_PATHS` stays only as a secondary defense-in-depth `InaccessiblePaths=-...` wall; no
   security guarantee or new test relies on it.
+
+### The compiled-kernel cache of a card unit
+
+A card unit runs as an unprivileged account with `ProtectHome=tmpfs` and `ProtectSystem=strict`, so
+without `CUDA_CACHE_PATH` the CUDA driver recompiles PTX kernels on every run. To keep compiled
+kernels without sharing state across orders, units or seats or adding any writable path outside the
+unit's own scratch (`KernelCache` in `hosts/job-unit/src/linux.rs`):
+
+- For a unit that names a card, `isolate` creates `<scratch>/cuda-cache` (mode `0700`, owned by the
+  unit's account) inside the unit's own scratch — before `given_to` hands a caller-made scratch to
+  the unit's account. Because `BindPaths=<scratch>` already binds the scratch read-write, no second
+  writable mount is added.
+- `arm` emits `Environment=CUDA_CACHE_PATH=<scratch>/cuda-cache` only when `KernelCache::verified`
+  confirms that the unit names a card, `scratch` is an absolute plain safe directory owned by the
+  unit's account (no other-access bits, no declared output colliding with `cuda-cache`), and
+  `<scratch>/cuda-cache` is a real directory (never a symlink) on the same filesystem, canonicalizing
+  strictly to `<scratch>/cuda-cache`, owned by the unit's account with exact mode `0700`.
+- No cache is shared between orders, units or seats: each unit has its own scratch and therefore its
+  own `<scratch>/cuda-cache`.
+- A unit that names no card neither gets `<scratch>/cuda-cache` created nor receives
+  `CUDA_CACHE_PATH`.
+- When the folder cannot be made or fails verification (missing, foreign owner, wrong mode, symlink,
+  non-directory, different filesystem), the unit still starts with no `CUDA_CACHE_PATH` (it compiles
+  again) and never receives a path outside its scratch. Every card socket wall stays unchanged.
 
 ## The device of a job
 

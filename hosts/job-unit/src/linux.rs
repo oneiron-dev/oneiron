@@ -35,7 +35,7 @@ use core_pack_api::rows::scope::Moment;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, lchown};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, lchown};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -65,6 +65,12 @@ const CARD_CLOSED_OUTSIDE_RUN: &[&str] = &["/dev/log", "/var/spool"];
 /// systemd 262) showed CUDA's steps need neither `/run/nvidia-persistenced` nor
 /// `/run/ssh-unix-local`.
 const CARD_DRIVER_RUN_PATHS: &[&str] = &[];
+
+/// Subdirectory inside a card unit's own scratch holding its compiled CUDA kernels.
+const KERNEL_CACHE_DIR: &str = "cuda-cache";
+
+/// Environment variable telling the CUDA driver where to keep compiled kernels.
+const KERNEL_CACHE_ENV: &str = "CUDA_CACHE_PATH";
 
 /// Secondary host socket deny list closed by `InaccessiblePaths=-<path>` when a unit names a card
 /// and therefore allows `AF_UNIX`. Kept as a second wall only: the primary wall is the allow-list
@@ -153,15 +159,31 @@ impl Backend for Linux {
     fn isolate(&self, plan: &Plan) -> Result<(), Error> {
         let request = &plan.request;
         let uid = account_uid(&request.account)?;
-        given_to(&request.scratch, uid)?;
-        let scratch = fs::symlink_metadata(&request.scratch).map_err(|_| Error::Isolation)?;
-        let private = scratch.is_dir() && scratch.uid() == uid && scratch.mode() & 0o007 == 0;
+        let scratch_before =
+            fs::symlink_metadata(&request.scratch).map_err(|_| Error::Isolation)?;
+        let caller_uid = own_uid()?;
+        let owned_by_caller = scratch_before.is_dir() && scratch_before.uid() == caller_uid;
         let named = readable(request)
             .chain([request.scratch.clone()])
             .chain(nodes(&request.bounds))
             .all(|path| safe(&path));
-        if !private || !named || disk(&request.scratch)? > request.bounds.disk_bytes {
+        if !scratch_before.is_dir() || !named || disk(&request.scratch)? > request.bounds.disk_bytes
+        {
             return Err(Error::Isolation);
+        }
+        // When the caller just created the scratch (owned by us, private), prepare
+        // `<scratch>/cuda-cache` before handing `scratch` to `uid`, leaving no race window.
+        if owned_by_caller && scratch_before.mode() & 0o007 == 0 {
+            let _ = KernelCache::prepare(request, uid, true);
+        }
+        given_to(&request.scratch, uid)?;
+        let scratch = fs::symlink_metadata(&request.scratch).map_err(|_| Error::Isolation)?;
+        let private = scratch.is_dir() && scratch.uid() == uid && scratch.mode() & 0o007 == 0;
+        if !private {
+            return Err(Error::Isolation);
+        }
+        if !owned_by_caller {
+            let _ = KernelCache::prepare(request, uid, false);
         }
         slice(plan)
     }
@@ -438,10 +460,25 @@ fn slice_call(plan: &Plan) -> Vec<String> {
 
 /// The `systemd-run` arguments of the held service: every wall, its stop sequence, its recorder.
 fn held_service(plan: &Plan, recorder: &Path) -> Vec<String> {
-    held_service_with_sockets(plan, recorder, SocketWall::for_bounds(&plan.request.bounds))
+    held_service_with(
+        plan,
+        recorder,
+        SocketWall::for_bounds(&plan.request.bounds),
+        &KernelCache::for_plan(plan),
+    )
 }
 
+#[cfg(test)]
 fn held_service_with_sockets(plan: &Plan, recorder: &Path, sockets: SocketWall) -> Vec<String> {
+    held_service_with(plan, recorder, sockets, &KernelCache::for_plan(plan))
+}
+
+fn held_service_with(
+    plan: &Plan,
+    recorder: &Path,
+    sockets: SocketWall,
+    cache: &KernelCache,
+) -> Vec<String> {
     let request = &plan.request;
     let (dir, unit) = (recorder.display(), &plan.unit);
     let mut args = vec![
@@ -457,12 +494,172 @@ fn held_service_with_sockets(plan: &Plan, recorder: &Path, sockets: SocketWall) 
         .view_walls()
         .into_iter()
         .chain(walls_with_sockets(plan, recorder, sockets))
-        .chain(device_walls(&request.bounds));
+        .chain(device_walls(&request.bounds))
+        .chain(cache.property());
     args.extend(properties.map(|property| format!("--property={property}")));
     args.push("--".to_string());
     args.push(request.mirror.join(&request.entry).display().to_string());
     args.extend(request.args.iter().cloned());
     args
+}
+
+/// Host-verified CUDA kernel cache policy for a unit.
+///
+/// `InScratch(PathBuf)` is constructed only by [`KernelCache::verified_with_scratch_uid`], which
+/// proves:
+/// - the unit names a card (`bounds.device.is_some()`);
+/// - `request.scratch` is an absolute plain `safe` directory with no other-access bits and no
+///   declared output colliding with `cuda-cache`;
+/// - `<request.scratch>/cuda-cache` is a real directory (never a symlink) on the same filesystem as
+///   `request.scratch`, canonicalizing strictly to `<scratch>/cuda-cache`, with exact mode `0700`
+///   and owned by the unit's account.
+///
+/// Any other state — a unit that names no card, or a folder that could not be made, is missing,
+/// foreign, symlinked, wrong-mode, or outside the unit's scratch — collapses to `None`, so the unit
+/// starts with no `CUDA_CACHE_PATH` (and never with a path outside its scratch).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum KernelCache {
+    None,
+    InScratch(PathBuf),
+}
+
+impl KernelCache {
+    fn eligible_cache_path(request: &Request) -> Option<PathBuf> {
+        if request.bounds.device.is_none() {
+            return None;
+        }
+        if !crate::check::is_absolute_plain(&request.scratch) || !safe(&request.scratch) {
+            return None;
+        }
+        if request
+            .outputs
+            .iter()
+            .any(|output| output.starts_with(KERNEL_CACHE_DIR))
+        {
+            return None;
+        }
+        let path = request.scratch.join(KERNEL_CACHE_DIR);
+        if path.parent() != Some(request.scratch.as_path()) || !safe(&path) {
+            return None;
+        }
+        Some(path)
+    }
+
+    /// Host-side preparation of `<scratch>/cuda-cache` (mode `0700`, owned by `unit_uid`) before
+    /// the unit starts. Never fails the unit: any creation, permission, or ownership failure, or
+    /// any foreign/untrusted existing entry, leaves the cache unused (`KernelCache::None`).
+    fn prepare(request: &Request, unit_uid: u32, scratch_owned_by_caller: bool) -> Self {
+        let Some(cache_path) = Self::eligible_cache_path(request) else {
+            return Self::None;
+        };
+        let expected_scratch_uid = if scratch_owned_by_caller {
+            let Ok(caller_uid) = own_uid() else {
+                return Self::None;
+            };
+            caller_uid
+        } else {
+            unit_uid
+        };
+        let Ok(scratch_meta) = fs::symlink_metadata(&request.scratch) else {
+            return Self::None;
+        };
+        if !scratch_meta.is_dir()
+            || scratch_meta.uid() != expected_scratch_uid
+            || scratch_meta.mode() & 0o007 != 0
+        {
+            return Self::None;
+        }
+        match fs::DirBuilder::new().mode(0o700).create(&cache_path) {
+            Ok(()) => {
+                let setup = (|| -> std::io::Result<()> {
+                    let made = fs::symlink_metadata(&cache_path)?;
+                    if !made.is_dir() {
+                        return Err(std::io::Error::other("kernel cache is not a directory"));
+                    }
+                    fs::set_permissions(&cache_path, fs::Permissions::from_mode(0o700))?;
+                    if made.uid() != unit_uid {
+                        lchown(&cache_path, Some(unit_uid), None)?;
+                    }
+                    Ok(())
+                })();
+                if setup.is_err() {
+                    let _ = fs::remove_dir(&cache_path);
+                    return Self::None;
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                // Never adopt, chmod, or chown an existing entry: fall through to strict
+                // verification. A foreign, symlinked, non-directory, or loose-mode entry is
+                // rejected; an already host-prepared mode-0700 directory of `unit_uid` inside this
+                // order's scratch is kept.
+            }
+            Err(_) => return Self::None,
+        }
+        Self::verified_with_scratch_uid(request, expected_scratch_uid, unit_uid)
+    }
+
+    fn for_plan(plan: &Plan) -> Self {
+        if plan.request.bounds.device.is_none() {
+            return Self::None;
+        }
+        let Ok(uid) = account_uid(&plan.request.account) else {
+            return Self::None;
+        };
+        Self::verified(&plan.request, uid)
+    }
+
+    fn verified(request: &Request, unit_uid: u32) -> Self {
+        Self::verified_with_scratch_uid(request, unit_uid, unit_uid)
+    }
+
+    fn verified_with_scratch_uid(
+        request: &Request,
+        expected_scratch_uid: u32,
+        expected_cache_uid: u32,
+    ) -> Self {
+        let Some(cache_path) = Self::eligible_cache_path(request) else {
+            return Self::None;
+        };
+        let Ok(scratch_meta) = fs::symlink_metadata(&request.scratch) else {
+            return Self::None;
+        };
+        if !scratch_meta.is_dir()
+            || scratch_meta.uid() != expected_scratch_uid
+            || scratch_meta.mode() & 0o007 != 0
+        {
+            return Self::None;
+        }
+        let Ok(cache_meta) = fs::symlink_metadata(&cache_path) else {
+            return Self::None;
+        };
+        if !cache_meta.is_dir()
+            || cache_meta.uid() != expected_cache_uid
+            || (cache_meta.mode() & 0o7777) != 0o700
+            || cache_meta.dev() != scratch_meta.dev()
+            || cache_meta.ino() == scratch_meta.ino()
+        {
+            return Self::None;
+        }
+        let (Ok(scratch_canon), Ok(cache_canon)) = (
+            fs::canonicalize(&request.scratch),
+            fs::canonicalize(&cache_path),
+        ) else {
+            return Self::None;
+        };
+        if cache_canon != scratch_canon.join(KERNEL_CACHE_DIR) {
+            return Self::None;
+        }
+        Self::InScratch(cache_path)
+    }
+
+    fn property(&self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::InScratch(path) => {
+                Some(format!("Environment={KERNEL_CACHE_ENV}={}", path.display()))
+            }
+        }
+    }
 }
 
 /// Allow-list mount view paired with `AF_UNIX` on a card unit: `/run`, `/var/run` and `/dev/shm`
@@ -819,7 +1016,6 @@ mod tests {
     use core_pack_api::ContentHash;
     use core_pack_api::base::Purpose;
     use std::cell::RefCell;
-    use std::os::unix::fs::PermissionsExt;
 
     thread_local! {
         /// The folder of this test's stand-ins for the host's programs: the one path `run` looks in.
@@ -1716,6 +1912,466 @@ print("ok")
             "python check failed: stdout={} stderr={}",
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn make_private_scratch(path: &Path) -> PathBuf {
+        fs::create_dir_all(path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        path.to_path_buf()
+    }
+
+    fn cuda_cache_envs(args: &[String]) -> Vec<PathBuf> {
+        args.iter()
+            .filter_map(|arg| {
+                arg.strip_prefix("--property=Environment=")
+                    .and_then(|env| env.strip_prefix(&format!("{KERNEL_CACHE_ENV}=")))
+                    .map(PathBuf::from)
+            })
+            .collect()
+    }
+
+    fn assert_no_cuda_cache_env(args: &[String]) {
+        assert!(
+            cuda_cache_envs(args).is_empty(),
+            "unexpected {KERNEL_CACHE_ENV} property: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg.contains(KERNEL_CACHE_ENV)),
+            "unexpected mention of {KERNEL_CACHE_ENV}: {args:?}"
+        );
+    }
+
+    struct ClearStandIns;
+
+    impl ClearStandIns {
+        fn new() -> Self {
+            STAND_INS.set(None);
+            Self
+        }
+    }
+
+    impl Drop for ClearStandIns {
+        fn drop(&mut self) {
+            STAND_INS.set(None);
+        }
+    }
+
+    #[test]
+    fn a_card_unit_keeps_its_compiled_kernels_in_its_orders_scratch() {
+        let place = tempfile::tempdir().unwrap();
+        let scratch = make_private_scratch(&place.path().join("order-scratch"));
+        let uid = own_uid().unwrap();
+
+        let mut card = plan(2_000);
+        card.request.bounds.device = Some("nvidia0".into());
+        card.request.scratch = scratch.clone();
+
+        let cache = KernelCache::prepare(&card.request, uid, false);
+        let expected_cache = scratch.join(KERNEL_CACHE_DIR);
+        assert_eq!(cache, KernelCache::InScratch(expected_cache.clone()));
+
+        let meta = fs::symlink_metadata(&expected_cache).unwrap();
+        assert!(meta.is_dir(), "cache must be a real directory");
+        assert_eq!(meta.uid(), uid, "cache must belong to the unit's user");
+        assert_eq!(meta.mode() & 0o7777, 0o700, "cache must have mode 0700");
+
+        let sockets = SocketWall::for_bounds(&card.request.bounds);
+        let args = held_service_with(&card, Path::new("/journal"), sockets, &cache);
+        let env_prop = format!(
+            "--property=Environment={KERNEL_CACHE_ENV}={}",
+            expected_cache.display()
+        );
+        assert_eq!(cuda_cache_envs(&args), vec![expected_cache.clone()]);
+        assert!(args.contains(&env_prop), "{args:?}");
+        assert!(expected_cache.starts_with(&scratch));
+        assert_eq!(expected_cache.parent(), Some(scratch.as_path()));
+        assert_eq!(
+            fs::canonicalize(&expected_cache).unwrap(),
+            fs::canonicalize(&scratch).unwrap().join(KERNEL_CACHE_DIR)
+        );
+
+        // Card socket walls stay untouched and no extra writable bind is added.
+        let view = UnitMountView::parse(&args);
+        assert!(view.exposes_host_path(&expected_cache));
+        assert!(!view.exposes_host_path(Path::new("/run/a-new-daemon/sock")));
+        assert_eq!(
+            view.binds,
+            vec![
+                scratch.clone(),
+                PathBuf::from("/mirror/bin/job"),
+                PathBuf::from("/mirror/input"),
+            ]
+        );
+        let without_cache: Vec<String> = args
+            .iter()
+            .filter(|arg| *arg != &env_prop)
+            .cloned()
+            .collect();
+        let baseline = held_service_with(&card, Path::new("/journal"), sockets, &KernelCache::None);
+        assert_eq!(without_cache, baseline);
+
+        // A warm cache already prepared inside this order's scratch stays intact on reuse.
+        let compiled = expected_cache.join("kernel.cubin");
+        fs::write(&compiled, b"compiled").unwrap();
+        assert_eq!(
+            KernelCache::prepare(&card.request, uid, false),
+            KernelCache::InScratch(expected_cache)
+        );
+        assert_eq!(fs::read(&compiled).unwrap(), b"compiled");
+    }
+
+    #[test]
+    fn no_two_orders_share_a_kernel_cache() {
+        let place = tempfile::tempdir().unwrap();
+        let scratch_a = make_private_scratch(&place.path().join("order-a"));
+        let scratch_b = make_private_scratch(&place.path().join("order-b"));
+        let uid = own_uid().unwrap();
+
+        let make_card = |label: &[u8], scratch: PathBuf| {
+            let mut p = plan(2_000);
+            p.request.key = Id::of(Purpose::new("test.host.job.unit.order"), &[label]);
+            p.unit = format!("oneiron-job-{}", p.request.key.to_hex());
+            p.request.bounds.device = Some("nvidia0".into());
+            p.request.scratch = scratch;
+            p
+        };
+        let order_a = make_card(b"order-a", scratch_a.clone());
+        let order_b = make_card(b"order-b", scratch_b.clone());
+
+        let cache_a = KernelCache::prepare(&order_a.request, uid, false);
+        let cache_b = KernelCache::prepare(&order_b.request, uid, false);
+        let args_a = held_service_with(
+            &order_a,
+            Path::new("/journal"),
+            SocketWall::for_bounds(&order_a.request.bounds),
+            &cache_a,
+        );
+        let args_b = held_service_with(
+            &order_b,
+            Path::new("/journal"),
+            SocketWall::for_bounds(&order_b.request.bounds),
+            &cache_b,
+        );
+
+        let envs_a = cuda_cache_envs(&args_a);
+        let envs_b = cuda_cache_envs(&args_b);
+        assert_eq!(envs_a.len(), 1);
+        assert_eq!(envs_b.len(), 1);
+        let (path_a, path_b) = (&envs_a[0], &envs_b[0]);
+
+        assert_ne!(path_a, path_b);
+        assert!(path_a.starts_with(&scratch_a) && !path_a.starts_with(&scratch_b));
+        assert!(path_b.starts_with(&scratch_b) && !path_b.starts_with(&scratch_a));
+        assert_ne!(
+            fs::canonicalize(path_a).unwrap(),
+            fs::canonicalize(path_b).unwrap()
+        );
+        let meta_a = fs::symlink_metadata(path_a).unwrap();
+        let meta_b = fs::symlink_metadata(path_b).unwrap();
+        assert_ne!((meta_a.dev(), meta_a.ino()), (meta_b.dev(), meta_b.ino()));
+
+        let view_a = UnitMountView::parse(&args_a);
+        let view_b = UnitMountView::parse(&args_b);
+        assert!(view_a.binds.contains(&scratch_a) && !view_a.binds.contains(&scratch_b));
+        assert!(view_b.binds.contains(&scratch_b) && !view_b.binds.contains(&scratch_a));
+        assert!(
+            !args_a
+                .iter()
+                .any(|arg| arg.contains(&scratch_b.display().to_string()))
+        );
+        assert!(
+            !args_b
+                .iter()
+                .any(|arg| arg.contains(&scratch_a.display().to_string()))
+        );
+    }
+
+    #[test]
+    fn a_unit_that_names_no_card_gets_no_kernel_cache() {
+        let _clear = ClearStandIns::new();
+        let place = tempfile::tempdir().unwrap();
+        let scratch = make_private_scratch(&place.path().join("cpu-scratch"));
+        let uid = own_uid().unwrap();
+
+        let mut plain = plan(2_000);
+        plain.request.bounds.device = None;
+        plain.request.scratch = scratch.clone();
+
+        let cache = KernelCache::prepare(&plain.request, uid, false);
+        assert_eq!(cache, KernelCache::None);
+        assert!(
+            !scratch.join(KERNEL_CACHE_DIR).exists(),
+            "no-card unit must not create cuda-cache"
+        );
+        let sockets = SocketWall::for_bounds(&plain.request.bounds);
+        let args = held_service_with(&plain, Path::new("/journal"), sockets, &cache);
+        assert_no_cuda_cache_env(&args);
+        assert_no_cuda_cache_env(&held_service(&plain, Path::new("/journal")));
+
+        // Even if a mode-0700 cuda-cache folder is present in scratch, a no-card unit never gets it.
+        let manual = scratch.join(KERNEL_CACHE_DIR);
+        fs::create_dir(&manual).unwrap();
+        fs::set_permissions(&manual, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            KernelCache::prepare(&plain.request, uid, false),
+            KernelCache::None
+        );
+        assert_eq!(
+            KernelCache::verified(&plain.request, uid),
+            KernelCache::None
+        );
+        let args_with_dir = held_service_with(
+            &plain,
+            Path::new("/journal"),
+            sockets,
+            &KernelCache::verified(&plain.request, uid),
+        );
+        assert_no_cuda_cache_env(&args_with_dir);
+    }
+
+    #[test]
+    fn a_kernel_cache_folder_the_unit_did_not_get_from_the_host_is_not_used() {
+        use std::os::unix::fs::symlink;
+
+        let _clear = ClearStandIns::new();
+        let place = tempfile::tempdir().unwrap();
+        let uid = own_uid().unwrap();
+        let foreign_uid = if uid == 65_534 { 1 } else { 65_534 };
+
+        let card_with_scratch = |scratch: PathBuf| {
+            let mut p = plan(2_000);
+            p.request.bounds.device = Some("nvidia1".into());
+            p.request.scratch = scratch;
+            p
+        };
+
+        // 1. Missing folder: verified returns None and held_service emits no variable.
+        let missing = make_private_scratch(&place.path().join("missing"));
+        let card = card_with_scratch(missing);
+        let cache = KernelCache::verified(&card.request, uid);
+        assert_eq!(cache, KernelCache::None);
+        let args = held_service_with(
+            &card,
+            Path::new("/journal"),
+            SocketWall::for_bounds(&card.request.bounds),
+            &cache,
+        );
+        assert_no_cuda_cache_env(&args);
+
+        // 2. Host cannot make folder (read-only scratch): prepare returns None cleanly.
+        let ro_scratch = make_private_scratch(&place.path().join("ro-scratch"));
+        fs::set_permissions(&ro_scratch, fs::Permissions::from_mode(0o500)).unwrap();
+        let ro_card = card_with_scratch(ro_scratch.clone());
+        let ro_cache = KernelCache::prepare(&ro_card.request, uid, false);
+        fs::set_permissions(&ro_scratch, fs::Permissions::from_mode(0o700)).unwrap();
+        if uid != 0 {
+            assert_eq!(ro_cache, KernelCache::None);
+            assert!(!ro_scratch.join(KERNEL_CACHE_DIR).exists());
+        }
+
+        // 3. Host cannot chown folder to unit's uid when unprivileged: cleans up and returns None.
+        if uid != 0 {
+            let unchownable = make_private_scratch(&place.path().join("unchownable"));
+            let card = card_with_scratch(unchownable.clone());
+            assert_eq!(
+                KernelCache::prepare(&card.request, foreign_uid, true),
+                KernelCache::None
+            );
+            assert!(
+                !unchownable.join(KERNEL_CACHE_DIR).exists(),
+                "failed prepare must not leave an un-chowned cache directory behind"
+            );
+        }
+
+        // 4. Foreign owner: folder owned by another uid is rejected, including via `held_service`.
+        let foreign = make_private_scratch(&place.path().join("foreign-owner"));
+        let foreign_cache = foreign.join(KERNEL_CACHE_DIR);
+        fs::create_dir(&foreign_cache).unwrap();
+        fs::set_permissions(&foreign_cache, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut foreign_card = card_with_scratch(foreign);
+        assert_eq!(
+            KernelCache::verified(&foreign_card.request, foreign_uid),
+            KernelCache::None
+        );
+        assert_eq!(
+            KernelCache::verified_with_scratch_uid(&foreign_card.request, uid, foreign_uid),
+            KernelCache::None
+        );
+        assert_eq!(
+            KernelCache::prepare(&foreign_card.request, foreign_uid, false),
+            KernelCache::None
+        );
+        if uid != 65_534 {
+            foreign_card.request.account = "nobody".into();
+            assert_no_cuda_cache_env(&held_service(&foreign_card, Path::new("/journal")));
+        }
+
+        // 5. Symlink escape to an outside folder: never followed, never used, outside never named.
+        let outside = make_private_scratch(&place.path().join("outside-shared-cache"));
+        let symlink_scratch = make_private_scratch(&place.path().join("symlink-cache"));
+        symlink(&outside, symlink_scratch.join(KERNEL_CACHE_DIR)).unwrap();
+        let sym_card = card_with_scratch(symlink_scratch);
+        assert_eq!(
+            KernelCache::prepare(&sym_card.request, uid, false),
+            KernelCache::None
+        );
+        assert_eq!(
+            KernelCache::verified(&sym_card.request, uid),
+            KernelCache::None
+        );
+        let sym_args = held_service_with(
+            &sym_card,
+            Path::new("/journal"),
+            SocketWall::for_bounds(&sym_card.request.bounds),
+            &KernelCache::verified(&sym_card.request, uid),
+        );
+        assert_no_cuda_cache_env(&sym_args);
+        assert!(
+            !sym_args
+                .iter()
+                .any(|arg| arg.contains(&outside.display().to_string()))
+        );
+
+        // 6. Symlinked scratch itself: rejected even when the target has a valid cuda-cache.
+        let real_scratch = make_private_scratch(&place.path().join("real-scratch"));
+        let real_cache = real_scratch.join(KERNEL_CACHE_DIR);
+        fs::create_dir(&real_cache).unwrap();
+        fs::set_permissions(&real_cache, fs::Permissions::from_mode(0o700)).unwrap();
+        let alias = place.path().join("scratch-alias");
+        symlink(&real_scratch, &alias).unwrap();
+        let alias_card = card_with_scratch(alias);
+        assert_eq!(
+            KernelCache::prepare(&alias_card.request, uid, false),
+            KernelCache::None
+        );
+        assert_eq!(
+            KernelCache::verified(&alias_card.request, uid),
+            KernelCache::None
+        );
+
+        // 7. Regular file at `<scratch>/cuda-cache`: rejected.
+        let file_scratch = make_private_scratch(&place.path().join("file-at-cache"));
+        fs::write(file_scratch.join(KERNEL_CACHE_DIR), b"not-a-dir").unwrap();
+        let file_card = card_with_scratch(file_scratch);
+        assert_eq!(
+            KernelCache::prepare(&file_card.request, uid, false),
+            KernelCache::None
+        );
+        assert_eq!(
+            KernelCache::verified(&file_card.request, uid),
+            KernelCache::None
+        );
+
+        // 8. Wrong permissions (group/other accessible or not 0700): rejected and not adopted.
+        for bad_mode in [0o755, 0o770, 0o777, 0o500] {
+            let mode_scratch =
+                make_private_scratch(&place.path().join(format!("bad-mode-{bad_mode:o}")));
+            let cache_dir = mode_scratch.join(KERNEL_CACHE_DIR);
+            fs::create_dir(&cache_dir).unwrap();
+            fs::set_permissions(&cache_dir, fs::Permissions::from_mode(bad_mode)).unwrap();
+            let card = card_with_scratch(mode_scratch);
+            assert_eq!(
+                KernelCache::prepare(&card.request, uid, false),
+                KernelCache::None,
+                "mode {bad_mode:o} must not be accepted"
+            );
+            assert_eq!(
+                KernelCache::verified(&card.request, uid),
+                KernelCache::None,
+                "mode {bad_mode:o} must fail verification"
+            );
+            assert_eq!(
+                fs::symlink_metadata(&cache_dir).unwrap().mode() & 0o7777,
+                bad_mode,
+                "prepare must not silently chmod an existing bad-mode directory"
+            );
+            fs::set_permissions(&cache_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        // 9. Non-plain or unsafe scratch paths, and declared-output collision: rejected.
+        for bad_scratch in [
+            place.path().join("a/../b"),
+            PathBuf::from("relative/scratch"),
+            place.path().join("has space"),
+            place.path().join("has:colon"),
+        ] {
+            let card = card_with_scratch(bad_scratch);
+            assert_eq!(
+                KernelCache::prepare(&card.request, uid, false),
+                KernelCache::None
+            );
+            assert_eq!(KernelCache::verified(&card.request, uid), KernelCache::None);
+        }
+        let output_collision = make_private_scratch(&place.path().join("output-collision"));
+        let mut out_card = card_with_scratch(output_collision.clone());
+        out_card.request.outputs = vec![PathBuf::from(KERNEL_CACHE_DIR)];
+        assert_eq!(
+            KernelCache::prepare(&out_card.request, uid, false),
+            KernelCache::None
+        );
+        assert!(!output_collision.join(KERNEL_CACHE_DIR).exists());
+
+        // 10. End-to-end `Linux::arm` succeeds without `CUDA_CACHE_PATH` when cache is missing or
+        //     foreign-owned, keeping every card socket wall intact.
+        let stand_ins = tempfile::tempdir().unwrap();
+        for (name, body) in [
+            ("busctl", ""),
+            ("systemd-run", ""),
+            ("systemctl", SYSTEMCTL),
+            (
+                "getent",
+                "echo 'nobody:x:65534:65534:nobody:/:/usr/bin/nologin'",
+            ),
+        ] {
+            let bin = stand_ins.path().join(name);
+            fs::write(
+                &bin,
+                format!(
+                    "#!/bin/sh
+{LOGGED}
+{body}
+"
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        STAND_INS.set(Some(stand_ins.path().to_path_buf()));
+
+        let journal = tempfile::tempdir().unwrap();
+        let arm_scratch = make_private_scratch(&place.path().join("arm-foreign-scratch"));
+        let arm_cache = arm_scratch.join(KERNEL_CACHE_DIR);
+        fs::create_dir(&arm_cache).unwrap();
+        fs::set_permissions(&arm_cache, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let now = Moment(now_ms().unwrap());
+        let mut req = plan(2_000).request;
+        req.account = "nobody".into();
+        req.bounds.device = Some("nvidia0".into());
+        req.bounds.maximum_ms = 60_000;
+        req.scratch = arm_scratch;
+        let live_card = crate::bind(req, now).unwrap();
+
+        Linux
+            .arm(&live_card, journal.path())
+            .expect("missing/foreign kernel cache must not block card unit start");
+        let log = fs::read_to_string(stand_ins.path().join("log")).unwrap();
+        let service_line = log
+            .lines()
+            .find(|line| line.starts_with(&format!("systemd-run --unit={} ", live_card.unit)))
+            .expect("systemd-run armed the card service");
+        assert!(
+            !service_line.contains(KERNEL_CACHE_ENV),
+            "foreign kernel cache must not set {KERNEL_CACHE_ENV}: {service_line}"
+        );
+        assert!(
+            service_line.contains("--property=TemporaryFileSystem=/run:ro")
+                && service_line.contains("--property=TemporaryFileSystem=/var/run:ro")
+                && service_line
+                    .contains("--property=TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev")
+                && service_line.contains("--property=RestrictAddressFamilies=AF_UNIX"),
+            "card socket walls must stay intact: {service_line}"
         );
     }
 }
