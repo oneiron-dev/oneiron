@@ -16,8 +16,9 @@ enum Part {
         name: String,
         input: String,
     },
+    /// `id` is the call it answers, among the turn's calls; none where what it answers is not known.
     Result {
-        id: String,
+        id: Option<String>,
         content: String,
     },
     Image(String),
@@ -196,13 +197,13 @@ impl Work {
         });
     }
 
+    /// A result that names no call, or a call that is not among the turn's, is kept all the same: as a result whose
+    /// call is not known, paired with no call. Nothing here guesses what it answers.
     fn result(&mut self, block: &Value) {
         let id = nonempty(&block["tool_use_id"]).or_else(|| nonempty(&block["tool_call_id"]));
-        let Some(id) = id.filter(|id| self.calls.contains(*id)) else {
-            return;
-        };
+        let id = id.filter(|id| self.calls.contains(*id));
         let result = |text: &str| Part::Result {
-            id: id.to_owned(),
+            id: id.map(str::to_owned),
             content: text.to_owned(),
         };
         let content = &block["content"];
@@ -459,7 +460,9 @@ impl Part {
         match self {
             Part::Text(s) | Part::Image(s) => sensitive(s),
             Part::Call { id, name, input } => sensitive(id) || sensitive(name) || sensitive(input),
-            Part::Result { id, content } => sensitive(id) || sensitive(content),
+            Part::Result { id, content } => {
+                id.as_deref().is_some_and(sensitive) || sensitive(content)
+            }
         }
     }
 
@@ -473,7 +476,9 @@ impl Part {
                 field(name),
                 field(input)
             ),
+            // A result whose call is not known has an empty call id: no call has one (`Work::call`).
             Part::Result { id, content } => {
+                let id = id.as_deref().unwrap_or_default();
                 format!("\nlead tool_result {}{}", field(id), field(content))
             }
         }
@@ -561,7 +566,12 @@ mod tests {
             {"type":"tool_result", "tool_call_id":"one"}
         ]});
         let end = Handed::of(&event.to_string());
-        assert!(matches!(end.work.parts.as_slice(), [Part::Call {id,..}] if id=="one"));
+        // The result that names a call not among the turn's is kept, as one whose call is not known.
+        let [Part::Call { id, .. }, Part::Result { id: None, content }] = &end.work.parts[..]
+        else {
+            panic!("the call, then the result whose call is not known");
+        };
+        assert_eq!((id.as_str(), content.as_str()), ("one", "unrelated"));
         assert!(!end.restricted());
     }
 

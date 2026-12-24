@@ -118,13 +118,12 @@ fn work(input: &mut &str) -> Option<Vec<ExchangePart>> {
                 let name = field(input)?;
                 tool(input, id, Some(name))?
             }
-            "tool_result" => {
-                let id = field(input)?;
-                if !calls.contains(id) {
-                    return None;
-                }
-                tool(input, id, None)?
-            }
+            "tool_result" => match field(input)? {
+                // A result whose call is not known has an empty call id: it is paired with no call.
+                "" => simple(ExchangeKind::ToolResult, field(input)?),
+                id if calls.contains(id) => tool(input, id, None)?,
+                _ => return None,
+            },
             _ => return None,
         };
         parts.push(part);
@@ -210,5 +209,24 @@ mod tests {
         turn.messages[0].text.as_mut().unwrap().push_str(&work);
         turn.messages[0].row.end = Some(End::Complete);
         assert_eq!(project(&turn), None);
+    }
+
+    #[test]
+    fn a_turn_holding_a_result_whose_call_is_not_known_gives_its_exchange() {
+        let mut turn = split("q", "a", 1000);
+        let work = [
+            "\nlead tool_call 2:c14:read2:{}",
+            "\nlead tool_result 2:c12:ok",
+            "\nlead tool_result 0:4:late\nend 0:",
+        ];
+        turn.messages[1].text = Some(work.concat());
+        let [_, lead] = project(&turn).expect("the turn's exchange");
+        let results: Vec<_> = lead
+            .parts
+            .iter()
+            .filter(|part| part.kind == ExchangeKind::ToolResult)
+            .map(|part| (part.call_id.as_deref(), part.payload.as_str()))
+            .collect();
+        assert_eq!(results, [(Some("c1"), "ok"), (None, "late")]);
     }
 }

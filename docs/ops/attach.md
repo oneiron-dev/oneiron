@@ -190,8 +190,9 @@ the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the
 `talk.read.turn` keeps the signed turn first. For a complete hook exchange it also gives `output.exchange`: an
 `external` run (an unproved prompt, **not** a person or Owner act), then a `lead` run (the recorder's work). Each
 has `parts` in order. Read `kind` and `payload`: literal `text`, `tool_call` with `call_id`, `name` and JSON input
-as a string, `tool_result` with `call_id` and supplied text, or `image_ref` with a reference, not image bytes.
-A call need not have a result. The recorder is `output.turn.row.author`. There is no extra turn or wake.
+as a string, `tool_result` with supplied text and the `call_id` of the call it answers (none where that is not known),
+or `image_ref` with a reference, not image bytes. A call need not have a result. The recorder is
+`output.turn.row.author`. There is no extra turn or wake.
 
 The last prompt and the work are in separate Talk messages. When the opening already holds the prompt, the end
 references those bytes rather than posting them twice. The end uses `[oneiron.exchange/1]` records with UTF-8
@@ -213,9 +214,9 @@ back. The adapter says of them what the import's reader of the same log says
 (`packs/pack-source-import/src/normalized/antigravity.rs`). A row that states a step again (`RUNNING`, then `DONE`) takes
 the place of the one before. A call that states no id is named `<step_index>/<place>`. A return is linked to the call
 whose id it states (`tool_call_id`), else by position when a `GENERIC` row for each call stands right after the planner's
-row, else to no call: its `tool_call_id` is null, and nothing guesses it. The recorder keeps no result that is linked to
-no call, so such a return stands in the imported session alone. An `ERROR` row is a return too, with its `error` as the
-content where it has none.
+row, else to no call: its `tool_call_id` is null, and nothing guesses it. The recorder keeps such a return all the same,
+as a result whose call is not known: it has no `call_id` in the room turn, and is paired with no call. An `ERROR` row is
+a return too, with its `error` as the content where it has none.
 
 Neither asks a model. Both also read `ONEIRON_ROOM` (the person's room), or `--place` and `--room`. A hook that cannot
 reach the door, or is refused, says one line on the standard error and exits 0: it never blocks the harness.

@@ -106,7 +106,7 @@ fn an_agy_transcript_of_planner_tool_calls_and_generic_results_gives_its_calls_a
     let seen = kit.by(&next, "talk.read.turn", json!({"room":room, "turn":turn}));
     assert!(!seen.to_string().contains("discarded"));
     // The system's message stands between the two returns, so they are no complete run: which call
-    // each answers is not known, and the hook keeps no result that is linked to no call.
+    // each answers is not known, and each is kept as a result whose call is not known.
     assert_eq!(
         seen["exchange"],
         json!([
@@ -114,8 +114,90 @@ fn an_agy_transcript_of_planner_tool_calls_and_generic_results_gives_its_calls_a
             {"role":"lead", "parts":[{"kind":"text", "payload":"first"},
                 {"kind":"tool_call", "call_id":"5/0", "name":"read_file", "payload":r#"{"path":"pears.md"}"#},
                 {"kind":"tool_call", "call_id":"5/1", "name":"call_mcp_tool", "payload":r#"{"tool":"notes_list"}"#},
+                {"kind":"tool_result", "payload":RESULT}, {"kind":"tool_result", "payload":"[]"},
                 {"kind":"text", "payload":ANSWER}]}])
     );
+}
+
+#[test]
+fn a_turn_with_a_linked_result_and_a_result_naming_no_call_keeps_both_the_second_as_call_not_known()
+{
+    let kit = Kit::new("exchange", &["notes", "talk"]);
+    let [writer, next] = ["writer", "next"].map(|label| kit.member_seat(label));
+    let room = kit.room(&[&writer, &next]);
+    let call = json!({"id":"c:1", "name":"inspect", "args":{"page":4}});
+    let path = transcript(
+        &kit,
+        json!([
+            row(0, "USER_INPUT", json!({"content":PROMPT})),
+            row(1, "PLANNER_RESPONSE", json!({"tool_calls":[call]})),
+            row(
+                2,
+                "GENERIC",
+                json!({"tool_call_id":"c:1", "content":RESULT})
+            ),
+            // A return that states no call, outside a complete run: the adapter links it to no call.
+            row(3, "GENERIC", json!({"content":"late"})),
+            row(4, "PLANNER_RESPONSE", json!({"content":ANSWER})),
+        ]),
+    );
+    let mut stop = agy_stop();
+    stop.arg(program());
+    assert!(hook(&kit, &writer, &room, stop, agy_event(&path)).contains("kept turn "));
+    let turn = kit.said_in(&room)[0]["turn"].take();
+    let seen = kit.by(&next, "talk.read.turn", json!({"room":room, "turn":turn}));
+    let results: Vec<_> = list(&seen["exchange"][1]["parts"])
+        .iter()
+        .filter(|part| part["kind"] == "tool_result")
+        .collect();
+    assert_eq!(
+        results,
+        [
+            &json!({"kind":"tool_result", "call_id":"c:1", "payload":RESULT}),
+            &json!({"kind":"tool_result", "payload":"late"}),
+        ]
+    );
+}
+
+#[test]
+fn a_complete_runs_results_linked_by_position_reach_the_room_turn() {
+    let kit = Kit::new("exchange", &["notes", "talk"]);
+    let [writer, next] = ["writer", "next"].map(|label| kit.member_seat(label));
+    let room = kit.room(&[&writer, &next]);
+    let calls = json!([{"name":"read_file", "args":{"path":"pears.md"}},
+        {"name":"call_mcp_tool", "args":{"tool":"notes_list"}}]);
+    // A GENERIC row for each call, right after the planner's row: the run is complete.
+    let path = transcript(
+        &kit,
+        json!([
+            row(0, "USER_INPUT", json!({"content":PROMPT})),
+            row(
+                1,
+                "PLANNER_RESPONSE",
+                json!({"content":"first", "tool_calls":calls})
+            ),
+            row(2, "GENERIC", json!({"content":RESULT})),
+            row(3, "GENERIC", json!({"content":"[]"})),
+            row(4, "PLANNER_RESPONSE", json!({"content":ANSWER})),
+        ]),
+    );
+    let mut stop = agy_stop();
+    stop.arg(program());
+    assert!(hook(&kit, &writer, &room, stop, agy_event(&path)).contains("kept turn "));
+    let turn = kit.said_in(&room)[0]["turn"].take();
+    let seen = kit.by(&next, "talk.read.turn", json!({"room":room, "turn":turn}));
+    let parts = list(&seen["exchange"][1]["parts"]);
+    let names: BTreeMap<_, _> = parts
+        .iter()
+        .filter(|part| part["kind"] == "tool_call")
+        .map(|call| (text(&call["call_id"]), text(&call["name"])))
+        .collect();
+    let results: Vec<_> = parts
+        .iter()
+        .filter(|part| part["kind"] == "tool_result")
+        .map(|result| (names[text(&result["call_id"])], text(&result["payload"])))
+        .collect();
+    assert_eq!(results, [("read_file", RESULT), ("call_mcp_tool", "[]")]);
 }
 
 #[test]
