@@ -199,10 +199,6 @@ impl Home {
                 listener
             })
             .into();
-        let bin = path.join(".oneiron/bin");
-        fs::create_dir_all(&bin).unwrap();
-        fs::write(bin.join("oneiron"), release("a")).unwrap();
-        fs::set_permissions(bin.join("oneiron"), Permissions::from_mode(0o755)).unwrap();
         let mut home = Self {
             root,
             owner,
@@ -210,6 +206,10 @@ impl Home {
             listeners,
             a: None,
         };
+        // The updater installs A: it writes a file of its own, closes it and renames it into place,
+        // and it has ended before A is run. If this process wrote the command, a child that another
+        // test's thread has just forked could still hold it open for writing, and A would not start.
+        said(&finish(home.offer("a")));
         home.start_a();
         home.serves("engine_a");
         home
@@ -217,6 +217,12 @@ impl Home {
 
     /// The trusted host starts the installed command A.
     fn start_a(&mut self) {
+        // Its log goes to a file: in this program's own output it cuts the lines of the results in two.
+        let log = fs::File::options()
+            .append(true)
+            .create(true)
+            .open(self.at("a.log"))
+            .unwrap();
         let mut engine = self.command(&self.at(".oneiron/bin/oneiron"));
         engine
             .current_dir(self.root.path())
@@ -225,7 +231,8 @@ impl Home {
             .arg("--seats")
             .arg(&self.seats)
             .args(["--code-fence", "none"])
-            .stdout(Stdio::null());
+            .stdout(Stdio::null())
+            .stderr(log);
         self.a = Some(inherited::spawn(engine, &self.listeners).unwrap());
     }
 
@@ -397,6 +404,10 @@ impl Drop for Home {
         }
         // On a test failure, don't leave a successor serving in its temporary home.
         let _ = door::ask_waiting(&self.owner, "stop", &json!({}), Duration::from_millis(200));
+        if thread::panicking() {
+            let log = fs::read_to_string(self.at("a.log"));
+            eprintln!("A said:\n{}", log.unwrap_or_default());
+        }
     }
 }
 
