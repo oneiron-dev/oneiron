@@ -24,7 +24,7 @@
 //! journal names the old image, after it the new journal names the new one. Files no head names
 //! are removed at open.
 
-use crate::engine::{CommitStep, Engine, EngineFacts, LogHead, Opened, Opening, Seam, hold};
+use crate::engine::{CommitStep, Engine, EngineFacts, LogHead, Opened, Opening, Room, Seam, hold};
 use crate::files::{BlobFiles, LockTaken, StoreFiles, check_format_stamp, io, write_whole};
 use crate::pages::cache::{Cache, Counted as PagesCounted, Memory};
 use crate::pages::carry_over;
@@ -141,6 +141,9 @@ pub(crate) struct JournalEngine {
     /// Held for each append and for a whole compaction: nothing is appended while the journal is replaced.
     writing: Mutex<()>,
     head: Mutex<Head>,
+    /// Doomed files of pages replaced by an ordinary compaction while a snapshot still stands on
+    /// them: named by `old_carriers` and removed at once by an erase or scrub.
+    doomed: Mutex<Vec<paged::Doomed>>,
     /// What is held of the files of pages in memory, under the one number.
     cache: Arc<Cache>,
     /// The most bytes the journal and the files of pages may take at their place ([`paged::FREE`]: the disk's end).
@@ -200,6 +203,7 @@ impl JournalEngine {
             key,
             writing: Mutex::new(()),
             head: Mutex::new(head),
+            doomed: Mutex::new(Vec::new()),
             cache,
             room: AtomicU64::new(paged::FREE),
             log_bytes: AtomicU64::new(log_bytes),
@@ -222,11 +226,14 @@ impl JournalEngine {
         number: u64,
         plain: &[u8],
         steps: Option<&StepHandle>,
+        room: Room,
     ) -> Result<(), Refusal> {
         self.seam.alive()?;
         let kept = compression::to_seal(plain, self.keeps_compressed());
         let frame = frame_of(&self.key.seal(number, &kept));
-        self.room_for_a_record(frame.len() as u64)?;
+        if room == Room::Ordinary {
+            self.room_for_a_record(frame.len() as u64)?;
+        }
         self.seam.reached(CommitStep::Sealed)?;
         let _writing = hold(&self.writing);
         self.seam.alive()?;
@@ -469,7 +476,7 @@ fn remove_leftovers(files: &dyn StoreFiles, head: &Head) -> Result<(), Refusal> 
 
 impl Engine for JournalEngine {
     fn append(&self, number: u64, plain: &[u8]) -> Result<(), Refusal> {
-        self.append_with(number, plain, None)
+        self.append_with(number, plain, None, Room::Ordinary)
     }
 
     fn append_stepped(
@@ -478,7 +485,21 @@ impl Engine for JournalEngine {
         plain: &[u8],
         steps: Option<&StepHandle>,
     ) -> Result<(), Refusal> {
-        self.append_with(number, plain, steps)
+        self.append_with(number, plain, steps, Room::Ordinary)
+    }
+
+    fn append_with_room(
+        &self,
+        number: u64,
+        plain: &[u8],
+        steps: Option<&StepHandle>,
+        room: Room,
+    ) -> Result<(), Refusal> {
+        self.append_with(number, plain, steps, room)
+    }
+
+    fn check_room(&self, asked: u64) -> Result<(), Refusal> {
+        self.room_for_a_record(asked)
     }
 
     fn groups(&self) -> bool {
@@ -572,7 +593,7 @@ impl Engine for JournalEngine {
         self.blobs.remove(hash)
     }
 
-    fn sweep_blobs(&self, in_use: &dyn Fn(&BlobHash) -> bool) -> Result<(), Refusal> {
+    fn sweep_blobs(&self, in_use: &dyn Fn(&BlobHash) -> Result<bool, Refusal>) -> Result<(), Refusal> {
         self.blobs.sweep(in_use)
     }
 
@@ -585,10 +606,14 @@ impl Engine for JournalEngine {
     }
 
     fn facts(&self) -> EngineFacts {
+        let doomed = self.live_doomed_count();
         let head = hold(&self.head);
         let (pages, superseded) = match &*head {
-            Head::List(list) => ((list.rows.files().len() + list.made.files().len()) as u64, list.superseded),
-            Head::Image(_) => (0, false),
+            Head::List(list) => (
+                (list.rows.files().len() + list.made.files().len()) as u64 + doomed,
+                list.superseded || doomed > 0,
+            ),
+            Head::Image(_) => (doomed, doomed > 0),
         };
         let image_generation = match &*head {
             Head::Image(image) => image.generation,

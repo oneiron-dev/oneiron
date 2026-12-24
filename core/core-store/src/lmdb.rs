@@ -395,7 +395,7 @@ impl Engine for LmdbEngine {
         self.blobs.remove(hash)
     }
 
-    fn sweep_blobs(&self, in_use: &dyn Fn(&BlobHash) -> bool) -> Result<(), Refusal> {
+    fn sweep_blobs(&self, in_use: &dyn Fn(&BlobHash) -> Result<bool, Refusal>) -> Result<(), Refusal> {
         self.blobs.sweep(in_use)
     }
 

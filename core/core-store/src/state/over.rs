@@ -493,6 +493,22 @@ impl Under {
         M::value(slot, self.in_files(slot)?.held)
     }
 
+    fn try_get<M: InFiles>(&self, key: &M::Key, slot: &Slot) -> Result<Option<M::Value>, Unread> {
+        if let Some(written) = &self.written {
+            if let Some(value) = M::written(written).get(key) {
+                return Ok(Some(value.clone()));
+            }
+            if written.gone.contains_key(slot) {
+                return Ok(None);
+            }
+        }
+        let held = self
+            .stand
+            .get(slot)?
+            .filter(|entry| entry.held != Held::Gone);
+        Ok(held.and_then(|entry| M::value(slot, entry.held)))
+    }
+
     fn may_hold<M: InFiles>(&self, key: &M::Key, slot: &Slot) -> bool {
         self.written
             .as_ref()
@@ -579,6 +595,26 @@ impl Lower {
             return None;
         }
         under.get::<M>(key, &slot)
+    }
+
+    /// What the moment holds under `key` of the map `now`, returning any page read failure
+    /// directly instead of turning it into `None`.
+    pub fn try_get<M: InFiles>(
+        &self,
+        now: &SharedMap<M::Key, M::Value>,
+        key: &M::Key,
+    ) -> Result<Option<M::Value>, Unread> {
+        if let Some(value) = now.get(key) {
+            return Ok(Some(value.clone()));
+        }
+        let Some(under) = self.below(M::PART) else {
+            return Ok(None);
+        };
+        let slot = M::slot(key);
+        if self.gone.contains_key(&slot) {
+            return Ok(None);
+        }
+        under.try_get::<M>(key, &slot)
     }
 
     pub fn has<M: InFiles>(&self, now: &SharedMap<M::Key, M::Value>, key: &M::Key) -> bool {
@@ -709,7 +745,13 @@ impl Lower {
                 .after(move |item| item.entry.seq <= after_below)
                 .cloned()
         });
-        Box::new(in_files.chain(written.into_iter().flatten()).chain(newest))
+        let fault = under.fault.clone();
+        let after_files = written
+            .into_iter()
+            .flatten()
+            .chain(newest)
+            .take_while(move |_| fault.seen().is_none());
+        Box::new(in_files.chain(after_files))
     }
 
     /// The moment's lower layers with a cell of their own for what a read could not give.
@@ -733,15 +775,19 @@ impl Lower {
 }
 
 impl State {
-    /// The moment with a cell of its own for what a read of the files could not give.
-    pub fn with_own_fault(&self) -> State {
+    /// The moment with `fault` as its cell for what a read of the files could not give.
+    pub fn with_fault(&self, fault: &Fault) -> State {
         let mut own = self.clone();
         if self.lower.under.is_some() {
-            let fault = Fault::default();
-            own.lower = self.lower.with_fault(&fault);
+            own.lower = self.lower.with_fault(fault);
             own.rows.stand_under(own.lower.under.clone());
         }
         own
+    }
+
+    /// The moment with a cell of its own for what a read of the files could not give.
+    pub fn with_own_fault(&self) -> State {
+        self.with_fault(&Fault::default())
     }
 
     /// The moment standing on `under` (the same layers for every map of it).
@@ -776,7 +822,7 @@ impl State {
         let under = Under {
             written: Some(written.clone()),
             stand: under.stand.clone(),
-            fault: under.fault.clone(),
+            fault: Fault::default(),
         };
         live.set_under(Some(Arc::new(under)));
         Some((live, written))
@@ -784,16 +830,10 @@ impl State {
 
     /// The moment on a new list of files: what was being written is in them now.
     pub fn standing_on(&mut self, stand: Arc<Stand>) {
-        let fault = self
-            .lower
-            .under
-            .as_ref()
-            .map(|under| under.fault.clone())
-            .unwrap_or_default();
         self.set_under(Some(Arc::new(Under {
             written: None,
             stand,
-            fault,
+            fault: Fault::default(),
         })));
     }
 

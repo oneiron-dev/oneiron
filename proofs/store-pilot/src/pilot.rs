@@ -275,8 +275,9 @@ pub struct Pilot {
     token_of: BTreeMap<Id, Token>,
     /// Markers as a worker took them.
     taken: Vec<Marker>,
-    /// Snapshots held, each with the model of its moment (ST-5).
-    held: Vec<(Snapshot, Model)>,
+    /// Snapshots held, each with the model of its moment and whether it came from a closed or
+    /// crashed open before a reopen (ST-5).
+    held: Vec<(Snapshot, Model, bool)>,
     /// The last cursor seen per reader (ST-8: never back).
     seen: BTreeMap<Vec<u8>, u64>,
     copies: BTreeMap<Vec<u8>, CopyRows>,
@@ -485,7 +486,7 @@ impl Pilot {
             }
             Call::TakeSnapshot { shown } => {
                 let s = if *shown { self.store().shown() } else { self.store().snapshot() };
-                self.held.push((s, self.model.clone()));
+                self.held.push((s, self.model.clone(), false));
                 if self.held.len() > HELD {
                     self.held.remove(0);
                 }
@@ -528,7 +529,7 @@ impl Pilot {
                     return Err(format!("scrub left {c:?}, which it removes"));
                 }
                 if done.compacted.is_some() {
-                    self.held_let_go()?;
+                    self.held_let_go(false)?;
                 }
                 count(|t| {
                     t.scrubs += 1;
@@ -572,7 +573,7 @@ impl Pilot {
                     ExpectPlan::Old => Expected::Version(
                         self.held
                             .iter()
-                            .find_map(|(s, _)| {
+                            .find_map(|(s, _, _)| {
                                 let held = s.raw_rows().find(|(k, _)| *k == key);
                                 held.map(|(_, r)| r.version())
                             })
@@ -753,7 +754,12 @@ impl Pilot {
         let (opened, keystore) = witnessed(opened)?;
         self.open = Some(opened);
         self.keystore = keystore;
-        Ok(())
+        for (_, _, earlier) in &mut self.held {
+            *earlier = true;
+        }
+        // An open removes page files its head no longer names: a snapshot from a closed or crashed
+        // open either still reads its whole moment or ends `store.moment_gone`.
+        self.held_let_go(true)
     }
 
     /// After a crash and an open: the Store holds the model before the call or the model after
@@ -908,6 +914,10 @@ impl Pilot {
                 self.log_bytes()
             ));
         }
+        // A merge on a newly opened store removes replaced files that only a snapshot of an earlier
+        // open still points to: those earlier snapshots either still read whole or end `moment_gone`.
+        // Snapshots of the current open stay strictly checked in `held_moments_hold`.
+        self.held_let_go(true)?;
         self.no_leftovers()
     }
 
@@ -981,7 +991,7 @@ impl Pilot {
         let (snapshot, rows) = match view {
             ScanView::Raw => (self.store().snapshot(), self.model.rows.clone()),
             ScanView::Held(i) if !self.held.is_empty() => {
-                let (s, m) = &self.held[i % self.held.len()];
+                let (s, m, _) = &self.held[i % self.held.len()];
                 (s.clone(), if s.mode() == SnapshotMode::Shown { m.shown_rows() } else { m.rows.clone() })
             }
             ScanView::Shown | ScanView::Held(_) => (self.store().shown(), self.model.shown_rows()),
@@ -1222,15 +1232,20 @@ impl Pilot {
         Ok(binds)
     }
 
-    /// A scrub compacted. On the journal it wrote the files of pages again and removed the old ones at once, whoever
-    /// read them: a snapshot taken before it either reads its whole moment still or its read ends
-    /// `store.moment_gone`, never as "no such row" with nothing said. Those that let go are held no longer.
-    fn held_let_go(&mut self) -> Result<(), String> {
+    /// Retires held snapshots that lawfully ended `store.moment_gone` (after a scrub for any
+    /// snapshot, or after a reopen/merge for snapshots of a closed or crashed open). Any snapshot
+    /// checked here must either still read its whole moment or report `store.moment_gone`, never
+    /// another refusal or silent missing rows.
+    fn held_let_go(&mut self, only_earlier: bool) -> Result<(), String> {
         let mut still = Vec::new();
-        for (s, m) in std::mem::take(&mut self.held) {
+        for (s, m, earlier) in std::mem::take(&mut self.held) {
+            if only_earlier && !earlier {
+                still.push((s, m, earlier));
+                continue;
+            }
             let read = s.raw_rows().count();
             match s.fault() {
-                None => still.push((s, m)),
+                None => still.push((s, m, earlier)),
                 Some(r) if r.word == words::MOMENT_GONE => {}
                 Some(r) => {
                     let seq = m.seq;
@@ -1246,7 +1261,7 @@ impl Pilot {
 
     /// ST-5: a snapshot keeps one moment, whatever was written, compacted, closed or crashed since.
     fn held_moments_hold(&self) -> Result<(), String> {
-        for (s, m) in &self.held {
+        for (s, m, _) in &self.held {
             let moment = |why: String| format!("ST-5: the snapshot of commit {} no longer shows its moment: {why}", m.seq);
             if let Some(refusal) = s.fault() {
                 return Err(moment(format!("a read of it ended {refusal}")));

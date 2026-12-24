@@ -91,6 +91,8 @@ pub(crate) struct Lying {
     files: Arc<dyn StoreFiles>,
     cache: Arc<Cache>,
     doomed: AtomicBool,
+    /// True once the file has been removed from the folder; serializes `remove_now` and `Drop`.
+    removed: Arc<Mutex<bool>>,
 }
 
 impl Lying {
@@ -100,7 +102,13 @@ impl Lying {
             files: files.clone(),
             cache: cache.clone(),
             doomed: AtomicBool::new(false),
+            removed: Arc::new(Mutex::new(false)),
         }
+    }
+
+    /// Handle telling whether this file has already been removed from the folder.
+    pub fn removed_handle(&self) -> Arc<Mutex<bool>> {
+        self.removed.clone()
     }
 
     /// No list names the file any more: it goes when the last moment lets go of it.
@@ -112,7 +120,12 @@ impl Lying {
     pub fn remove_now(&self) -> std::io::Result<()> {
         self.doomed.store(true, Ordering::SeqCst);
         self.cache.forget(self.listed.name);
-        self.files.remove(&self.listed.name.on_disk())
+        let mut removed = hold(&self.removed);
+        if !*removed {
+            self.files.remove(&self.listed.name.on_disk())?;
+            *removed = true;
+        }
+        Ok(())
     }
 }
 
@@ -120,8 +133,11 @@ impl Drop for Lying {
     fn drop(&mut self) {
         self.cache.forget(self.listed.name);
         if self.doomed.load(Ordering::SeqCst) {
+            let mut removed = hold(&self.removed);
             // A file that cannot be removed now is removed by the next open: no list names it.
-            let _ = self.files.remove(&self.listed.name.on_disk());
+            if !*removed && self.files.remove(&self.listed.name.on_disk()).is_ok() {
+                *removed = true;
+            }
         }
     }
 }
@@ -129,7 +145,7 @@ impl Drop for Lying {
 /// One file of the list, held open.
 pub(crate) struct Open {
     pub file: PageFile,
-    pub lying: Lying,
+    pub lying: Arc<Lying>,
 }
 
 impl Open {
@@ -145,7 +161,7 @@ impl Open {
         cache.hold_file(listed.name, [first_keys, filter, file.dictionary_bytes()]);
         Ok(Arc::new(Open {
             file,
-            lying: Lying::new(files, cache, listed),
+            lying: Arc::new(Lying::new(files, cache, listed)),
         }))
     }
 }

@@ -1,6 +1,6 @@
 //! The door: [`Store`], [`WriteHandle`] and [`Snapshot`], the same over either engine.
 
-use crate::engine::{phase, CommitStep, Engine, MemoryEngine, Opened, hold};
+use crate::engine::{phase, CommitStep, Engine, MemoryEngine, Opened, Room, hold};
 use crate::files::{FolderFiles, StoreFiles};
 use crate::journal::JournalEngine;
 use crate::kinds::KindDecl;
@@ -46,9 +46,16 @@ struct Inner {
 }
 
 impl Inner {
-    /// The moment readers see now. The lock is held for the copy alone: a read of the files never waits under it.
+    /// The moment readers see now, with a fault cell of its own so a read on one moment never
+    /// poisons a later one. The lock is held for the copy alone: a read of the files never waits under it.
     fn now(&self) -> State {
-        hold(&self.state).clone()
+        hold(&self.state).with_own_fault()
+    }
+
+    /// The moment readers see now, with a fresh fault cell of its own that also tells the store's
+    /// counter ([`Store::unread_since`]).
+    fn now_telling(&self) -> State {
+        hold(&self.state).with_fault(&Fault::telling(&self.unread))
     }
 }
 
@@ -953,7 +960,7 @@ impl Store {
         // A reader beside the writer removes nothing: a blob it sees unused may be staged by the writer.
         let writes = !engine.seam().reads_only();
         if writes {
-            engine.sweep_blobs(&|h| state.uses_of(h) > 0)?;
+            engine.sweep_blobs(&|h| Ok(state.try_uses_of(h)? > 0))?;
         }
         let (store, mut w) = Store::over(engine, state, next_record);
         w.image_bytes = image_bytes;
@@ -998,21 +1005,21 @@ impl Store {
     /// The feed entries with a commit number above `after` that the feed still keeps, in commit
     /// order. A reader with a cursor uses [`Store::read_feed`], which tells it of a gap.
     pub fn feed_since(&self, after: u64) -> Vec<FeedEntry> {
-        let s = self.now();
+        let s = self.inner.now_telling();
         s.feed_after(after).map(|i| i.entry).collect()
     }
 
     /// The feed items (carrying each changed row's place and write moment beside its [`FeedEntry`])
     /// with a commit number above `after` that the feed still keeps, in commit order.
     pub fn feed_items_since(&self, after: u64) -> Vec<crate::FeedItem> {
-        let s = self.now();
+        let s = self.inner.now_telling();
         s.feed_after(after).collect()
     }
 
     /// True when the feed keeps more than `most` entries with a commit number above `after`.
     /// It passes over `most` of them and one more, however many there are.
     pub fn feed_names_more(&self, after: u64, most: usize) -> bool {
-        let s = self.now();
+        let s = self.inner.now_telling();
         s.feed_after(after).nth(most).is_some()
     }
 
@@ -1021,7 +1028,7 @@ impl Store {
     /// then takes a fresh state and resyncs ([`crate::Op::Resync`]). A page holds keys, kinds
     /// and places; what this reader may see of them is the Gate's to judge as it hands them over.
     pub fn read_feed(&self, reader: &[u8], limit: usize) -> Result<FeedPage, Refusal> {
-        self.now().read_feed(reader, limit)
+        self.inner.now_telling().read_feed(reader, limit)
     }
 
     /// A reader's cursor, when it has one.
@@ -1041,7 +1048,12 @@ impl Store {
 
     /// The large bytes with this hash, while a row uses them.
     pub fn blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
-        if self.blob_uses(hash) == 0 {
+        let own = self.inner.now_telling();
+        let uses = own.uses_of(hash);
+        if let Some(unread) = own.lower.fault() {
+            return Err(unread.to_a_writer());
+        }
+        if uses == 0 {
             return Ok(None);
         }
         self.inner.engine.read_blob(hash)
@@ -1064,7 +1076,7 @@ impl Store {
 
     /// How many rows use the large bytes with this hash.
     pub fn blob_uses(&self, hash: &BlobHash) -> u64 {
-        self.now().uses_of(hash)
+        self.inner.now_telling().uses_of(hash)
     }
 
     /// Every blob in use now, with its count of uses ([`Snapshot::blobs_in_use`]).
@@ -1085,7 +1097,19 @@ impl Store {
         if snapshot.mode != SnapshotMode::Raw {
             return Err(Refusal::new(words::RAW_VIEW_ONLY, "the bytes of a blob are read from a raw snapshot only"));
         }
-        if !snapshot.lower.has::<BlobUses>(&snapshot.blob_uses, hash) {
+        if snapshot.let_go() {
+            return Err(crate::pages::file::Unread::LetGo.to_a_reader());
+        }
+        let has = match snapshot.lower.try_get::<BlobUses>(&snapshot.blob_uses, hash) {
+            Ok(uses) => uses.is_some(),
+            Err(unread) => {
+                if let Some(under) = &snapshot.lower.under {
+                    under.fault.note(unread.clone());
+                }
+                return Err(unread.to_a_reader());
+            }
+        };
+        if !has {
             return Ok(None);
         }
         self.inner.engine.read_blob(hash)
@@ -1134,11 +1158,12 @@ impl Store {
         if let Some(bytes) = facts.free_page_bytes.filter(|b| *b > 0) {
             out.push(Carrier::FreePages { bytes });
         }
-        let unused: Vec<BlobHash> = engine
-            .blob_files()?
-            .into_iter()
-            .filter(|h| state.uses_of(h) == 0)
-            .collect();
+        let mut unused = Vec::new();
+        for h in engine.blob_files()? {
+            if state.try_uses_of(&h)? == 0 {
+                unused.push(h);
+            }
+        }
         if !unused.is_empty() {
             out.push(Carrier::UnusedBlobFiles { hashes: unused });
         }
@@ -1156,7 +1181,8 @@ impl WriteHandle {
     /// [`words::STOPPED`] after a write failed.
     pub fn apply(&mut self, change: Change) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
-        self.apply_change(change, false, None, false).map(|(committed, _, _)| committed)
+        let room = if frees_space(&change.ops) { Room::Reserve } else { Room::Ordinary };
+        self.apply_change(change, false, None, false, room).map(|(committed, _, _)| committed)
     }
 
     // CHOICE[T20]: the held writer is this handle under `&mut`: the judgement reads the newest moment and the change
@@ -1173,15 +1199,21 @@ impl WriteHandle {
     pub fn apply_judged(&mut self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
         let change = self.judge_at_the_newest_moment(judge)?;
-        self.apply_change(change, false, None, false).map(|(committed, _, _)| committed)
+        let room = if frees_space(&change.ops) { Room::Reserve } else { Room::Ordinary };
+        self.apply_change(change, false, None, false, room).map(|(committed, _, _)| committed)
     }
 
     /// The judged door is one call from here: its caller holds the call's guard, so a judgement
     /// that refuses ends the call for the store's files too, and a stopped store judges nothing.
     fn judge_at_the_newest_moment(&self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Change, Refusal> {
         self.inner.engine.seam().alive()?;
-        let newest = Snapshot::of(&hold(&self.inner.state), SnapshotMode::Raw);
-        judge(&newest)
+        let newest =
+            Snapshot::of(&hold(&self.inner.state), SnapshotMode::Raw).of_store(&self.inner);
+        let judged = judge(&newest);
+        match newest.fault() {
+            Some(refusal) => Err(refusal),
+            None => judged,
+        }
     }
 
     /// Applies a change as [`WriteHandle::apply`] does, and gives the proof that it landed: a
@@ -1201,7 +1233,17 @@ impl WriteHandle {
         let steps = self.steps.take();
         Step::StoreBuild.begins(steps.as_ref());
         let _call = WritingCall(self.inner.clone());
-        self.prove_change(change, steps.as_ref())
+        let room = if frees_space(&change.ops) { Room::Reserve } else { Room::Ordinary };
+        self.prove_change(change, steps.as_ref(), room)
+    }
+
+    /// Like [`WriteHandle::apply_proved`], drawing its record from the room kept back for an erase
+    /// and the commits its sweep needs before compaction so they still land at a full place.
+    pub fn apply_proved_from_reserve(&mut self, change: Change) -> Result<ProofOfCommit, Refusal> {
+        let steps = self.steps.take();
+        Step::StoreBuild.begins(steps.as_ref());
+        let _call = WritingCall(self.inner.clone());
+        self.prove_change(change, steps.as_ref(), Room::Reserve)
     }
 
     /// The step profile's handle of the call whose commit [`WriteHandle::apply_proved`] makes next (row
@@ -1215,8 +1257,9 @@ impl WriteHandle {
         &mut self,
         change: Change,
         steps: Option<&StepHandle>,
+        room: Room,
     ) -> Result<ProofOfCommit, Refusal> {
-        let (committed, bodies, _) = self.apply_change(change, true, steps, false)?;
+        let (committed, bodies, _) = self.apply_change(change, true, steps, false, room)?;
         Ok(self.proof_of(committed, bodies))
     }
 
@@ -1271,6 +1314,7 @@ impl WriteHandle {
         prove: bool,
         steps: Option<&StepHandle>,
         may_wait: bool,
+        room: Room,
     ) -> Result<(Committed, BTreeSet<Id>, bool), Refusal> {
         let inner = self.inner.clone();
         inner.engine.seam().alive()?;
@@ -1299,7 +1343,7 @@ impl WriteHandle {
         self.owe_erase(&deleted.iter().filter(|key| !built.next.rows.contains(key)).cloned().collect())?;
         let any_token = self.relaxed.token_used_twice;
         let commit = crate::state::Grouped { seq, ops: change.ops, any_token };
-        let waits = self.commit_change(commit, built.next, steps, may_wait)?;
+        let waits = self.commit_change(commit, built.next, steps, may_wait, room)?;
         // A binding commit gives back the hold of `stage_blob` alone: a hold until taken back stays.
         for hash in &bound {
             if let Some(holds) = self.open_stagings.get_mut(hash) {
@@ -1454,10 +1498,19 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
         let mut done = self.flush(Taking::FewAtOnce)?;
+        self.inner.erased.fetch_max(done.seq, std::sync::atomic::Ordering::SeqCst);
         let inner = self.inner.clone();
         let tail = hold(&inner.tail);
-        let mut current = inner.now();
+        let current = inner.now();
         let stand = current.stand().cloned().expect("a moment of the journal stands on files");
+        let seq = current.seq;
+        let inner_pub = inner.clone();
+        let mut publish = |after: Arc<Stand>| {
+            let mut now = inner_pub.now();
+            now.standing_on(after);
+            inner_pub.erased.fetch_max(seq, std::sync::atomic::Ordering::SeqCst);
+            *hold(&inner_pub.state) = now;
+        };
         let mut names = || self.fresh_name();
         let job = Erase {
             since,
@@ -1465,12 +1518,10 @@ impl WriteHandle {
             facts: HeadFacts::of(&current),
             first_record: tail.next_record,
             names: &mut names,
+            publish: &mut publish,
         };
         let erased = inner.engine.erase(job)?;
         done.image_bytes += erased.bytes;
-        current.standing_on(erased.stand);
-        inner.erased.fetch_max(current.seq, std::sync::atomic::Ordering::SeqCst);
-        *hold(&inner.state) = current;
         Ok(done)
     }
 
@@ -1499,13 +1550,17 @@ impl WriteHandle {
         };
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;
-        let in_use = hold(&self.inner.state).clone();
-        let mut removed = Vec::new();
+        let in_use = self.inner.now();
+        let mut to_remove = Vec::new();
         for hash in self.inner.engine.blob_files()? {
-            if in_use.uses_of(&hash) == 0 {
-                self.inner.engine.remove_blob(&hash)?;
-                removed.push(hash);
+            if in_use.try_uses_of(&hash)? == 0 {
+                to_remove.push(hash);
             }
+        }
+        let mut removed = Vec::new();
+        for hash in to_remove {
+            self.inner.engine.remove_blob(&hash)?;
+            removed.push(hash);
         }
         // Card T11, store-23: the second engine's file copied without its free pages.
         let had_free_pages = self.inner.engine.facts().free_page_bytes.is_some_and(|b| b > 0);
@@ -1564,8 +1619,15 @@ impl WriteHandle {
     }
 
     /// How many bytes of log the tick's compaction leaves standing while no image is due.
+    /// On an engine that keeps files of pages, a compaction writes what changed (plus any merged
+    /// files), so the log and the newest changes in memory stay bounded by `floor`
+    /// (`store.compaction_threshold_bytes`), never growing with merged files or a scrub.
     fn log_kept(&self, floor: u64) -> u64 {
-        floor.max(self.image_bytes)
+        if self.inner.engine.keeps_pages() {
+            floor
+        } else {
+            floor.max(self.image_bytes)
+        }
     }
 
     /// [`WriteHandle::compact_past_image`] with the image written beside the writer's thread (q178): the moment is
@@ -1682,7 +1744,7 @@ impl WriteHandle {
     /// after a write that did not finish refuses ([`words::STOPPED`]) whatever the table.
     pub fn set_kinds(&mut self, kinds: &Register<KindDecl>) -> Result<Committed, Refusal> {
         let _call = WritingCall(self.inner.clone());
-        let current = hold(&self.inner.state).clone();
+        let current = self.inner.now_telling();
         let table: BTreeMap<Name, KindDecl> = kinds.iter().map(|d| (d.what.name.clone(), d.what.clone())).collect();
         let same = current.kinds.as_deref() == Some(&table);
         if !(same && self.inner.engine.seam().reads_only()) {
@@ -1692,10 +1754,14 @@ impl WriteHandle {
             return Ok(Committed { seq: current.seq });
         }
         let next = current.with_kinds(table);
+        if let Some(unread) = next.lower.fault() {
+            return Err(unread.to_a_writer());
+        }
+        let next = next.with_own_fault();
         let seq = next.seq;
         let listed = next.kinds.as_ref().map(|k| k.values().cloned().collect()).unwrap_or_default();
         self.inner.engine.seam().reached(CommitStep::Checked)?;
-        self.commit(&Record::Kinds { seq, table: listed }, next, None)?;
+        self.commit(&Record::Kinds { seq, table: listed }, next, None, Room::Ordinary)?;
         Ok(Committed { seq })
     }
 
@@ -1703,10 +1769,13 @@ impl WriteHandle {
     /// from the rows the store holds, then kept by every commit, so each snapshot taken from here reads by it
     /// ([`View::indexed`]) and one taken before reads as it did. It writes nothing to the disk and takes no commit
     /// number; a store opened again holds it once it is handed it again. An index already kept under its name stays.
+    /// If any page cannot be read while building or updating it, the fault is told ([`Store::unread_since`]) and
+    /// no partial index is kept or named whole in the next compaction's head.
     pub fn keep_index(&mut self, index: RowIndex) {
-        let mut state = hold(&self.inner.state);
-        let next = state.with_index(index);
-        *state = next;
+        let own = self.inner.now_telling();
+        if let Ok(next) = own.try_with_index(index) {
+            *hold(&self.inner.state) = next;
+        }
     }
 
     /// Drops the feed that no reader needs any more (ST-8). `retention` is the Setting
@@ -1730,7 +1799,7 @@ impl WriteHandle {
             return Ok(through);
         }
         self.inner.engine.seam().reached(CommitStep::Checked)?;
-        self.commit(&Record::Prune { through }, current.pruned(through), None)?;
+        self.commit(&Record::Prune { through }, current.pruned(through), None, Room::Reserve)?;
         Ok(through)
     }
 
@@ -1784,7 +1853,7 @@ impl WriteHandle {
     /// Removes the staged file of `hash` when no act holds it and no row uses it: what an erase
     /// still owes of the bytes it erased. Need G38.
     pub(crate) fn release_folder_staging(&mut self, hash: &BlobHash) -> Result<(), Refusal> {
-        if self.act_holds(hash) || self.inner.now().uses_of(hash) > 0 || !self.inner.engine.has_blob(hash) {
+        if self.act_holds(hash) || self.inner.now().try_uses_of(hash)? > 0 || !self.inner.engine.has_blob(hash) {
             return Ok(());
         }
         self.inner.engine.remove_blob(hash)
@@ -1807,7 +1876,7 @@ impl WriteHandle {
             self.open_stagings.remove(hash);
         }
         self.inner.engine.seam().alive()?;
-        if still_held || self.inner.now().uses_of(hash) > 0 {
+        if still_held || self.inner.now().try_uses_of(hash)? > 0 {
             return Ok(());
         }
         self.inner.engine.remove_blob(hash)
@@ -1821,15 +1890,31 @@ impl WriteHandle {
         record: &Record,
         next: State,
         steps: Option<&StepHandle>,
+        room: Room,
     ) -> Result<(), Refusal> {
         let inner = self.inner.clone();
         let mut tail = hold(&inner.tail);
         inner.write_waiting(&mut tail)?;
-        inner.append(&mut tail, record, steps)?;
+        inner.append(&mut tail, record, steps, room)?;
         timed_part(2, || *hold(&inner.state) = next);
         drop(tail);
         inner.engine.seam().reached(CommitStep::Published)
     }
+}
+
+/// True when a change only deletes rows, drops large bytes or clears markers, so it frees space
+/// and may draw its record from the room kept back at a full place.
+pub(super) fn frees_space(ops: &[Op]) -> bool {
+    !ops.is_empty()
+        && ops.iter().all(|op| {
+            matches!(
+                op,
+                Op::Delete { .. }
+                    | Op::DropBlob { .. }
+                    | Op::DropBlobFor { .. }
+                    | Op::Clear { .. }
+            )
+        })
 }
 
 /// What [`WriteHandle::apply_or_wait`] gives.

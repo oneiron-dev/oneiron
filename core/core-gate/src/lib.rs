@@ -242,6 +242,9 @@ pub struct Gate {
     pub(crate) fresh: Arc<dyn open::FreshSource>,
     /// The Store's count of reads that could not be given, as of the Gate's last ask (`commit::nothing_unread`).
     pub(crate) unread_asked: u64,
+    /// True while an erase or redaction sweep is dropping held/waiting acts bound to erased rows so
+    /// those commits draw from the Store's reserve at a full place.
+    pub(crate) in_erase_sweep: bool,
     /// For each peer the host hands only what changed: the commit that peer applied last and the moment the host
     /// said so ([`Gate::hold_feed_for`]). The tick's prune keeps the Store's feed after the lowest of them that moved
     /// within the feed's retention. Memory of this open Gate only: after an open each peer is passed over in full once.
@@ -387,6 +390,7 @@ impl Gate {
             texts_looked_through: 0,
             fresh: Arc::new(open::SecretFresh),
             unread_asked: 0,
+            in_erase_sweep: false,
             feed_held: Default::default(),
             door_waiting: None,
             came_in: Default::default(),

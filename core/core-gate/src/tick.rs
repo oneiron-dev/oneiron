@@ -31,6 +31,7 @@ pub mod due;
 #[cfg(not(feature = "opened_for_its_tests"))]
 pub(crate) mod due;
 mod erase;
+pub(crate) use erase::JOB_ERASE_SWEEP;
 pub(crate) mod hear;
 mod markers;
 pub(crate) mod model_ids;

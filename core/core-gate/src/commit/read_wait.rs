@@ -101,12 +101,16 @@ impl Writer {
         change: Change,
         read: Option<(&ReceiptId, &CallId)>,
         rows_alone: bool,
+        from_reserve: bool,
     ) -> Result<Committed, Refusal> {
-        let waits = read
-            .is_some_and(|(receipt, call)| only_its_receipt(&change.ops, receipt, call))
-            || (rows_alone && self.waits_in_line(&change.ops));
-        let landed = if waits {
+        let is_plain_read =
+            read.is_some_and(|(receipt, call)| only_its_receipt(&change.ops, receipt, call));
+        let landed = if is_plain_read {
             self.handle.apply_or_wait(change)?
+        } else if from_reserve {
+            Landed::Proved(self.handle.apply_proved_from_reserve(change)?)
+        } else if rows_alone && self.waits_in_line(&change.ops) {
+            self.handle.apply_in_line(change)?
         } else {
             Landed::Proved(self.handle.apply_proved(change)?)
         };

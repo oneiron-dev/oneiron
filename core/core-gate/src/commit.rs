@@ -535,6 +535,7 @@ fn land_with_outcomes(
     }
     let closing = matches!(plan.end, ReceiptEnd::Refused | ReceiptEnd::Dropped);
     let with_receipt = !is_joining_first_commit(&plan);
+    let from_reserve = commit_from_reserve(gate, &before, &plan);
     // TRIAL[gate-g5-11]: one Batch holds the body's rows and the Gate's own alike, so "nothing of the act's batch" on a refusal rests on the plan's maker; the door checks the rest.
     if closing && (!plan.acts.is_empty() || !plan.arrived.is_empty() || plan.keep_answer.is_some())
     {
@@ -916,7 +917,8 @@ fn land_with_outcomes(
         // appends no signed act: each is checked on these final ops (`read_wait`).
         let read = plain.then_some((&receipt.id, &plan.header.call));
         let rows_alone = plan.end == ReceiptEnd::Applied && plan.acts.is_empty();
-        gate.writer.apply(Change { expects, ops }, read, rows_alone)
+        gate.writer
+            .apply(Change { expects, ops }, read, rows_alone, from_reserve)
     };
     match landed {
         Ok(committed) => {
@@ -947,6 +949,52 @@ fn land_with_outcomes(
         }
         Err(refusal) => Err(refusal),
     }
+}
+
+/// True when `plan` belongs to an erase or its sweep (or a pure feed cursor ack) and therefore
+/// draws from the Store's reserve so an erase completes at a full place.
+fn commit_from_reserve(gate: &Gate, before: &dyn View, plan: &CommitPlan) -> bool {
+    if gate.in_erase_sweep {
+        return true;
+    }
+    let verb = &plan.header.verb;
+    if *verb == crate::core_body::part_a::memory::ERASE
+        || *verb == crate::core_body::part_a::memory::ERASE_PICKED
+        || *verb == crate::core_body::part_a::memory::REDACT
+        || *verb == core_memory::words::WORK_ERASE_PURGE
+        || *verb == core_memory::words::WORK_ERASE_CARRY
+        || *verb == crate::tick::JOB_ERASE_SWEEP
+        || *verb == crate::kinds::WORK_REDACTION_SWEEP
+        || *verb == core_secret::custody::WORK_RETIRE_KEYS
+    {
+        return true;
+    }
+    let is_erase_ask = |ask: &core_checkin::AskRow| {
+        ask.act.class == core_checkin::classes::ERASE
+            || crate::call::read_held(before, &crate::types::HeldId(ask.act.held_act))
+                .is_some_and(|(held, _)| held.verb == crate::core_body::part_a::memory::REDACT)
+    };
+    if *verb == crate::core_body::part_b::checkin::ANSWER {
+        return plan.batch.wants.iter().any(|want| {
+            let Want::Put(d) = want else { return false };
+            d.key.table == core_checkin::ask::TABLE_ASK
+                && postcard::from_bytes::<core_checkin::AskRow>(&d.body)
+                    .is_ok_and(|ask| is_erase_ask(&ask))
+        });
+    }
+    if (*verb == core_checkin::WORK_NOTICE || *verb == core_checkin::WORK_SETTLED)
+        && plan.batch.wants.is_empty()
+        && plan.acts.is_empty()
+        && !plan.clear.is_empty()
+    {
+        return plan.clear.iter().all(|marker| {
+            Id::from_stored(&marker.key)
+                .map(core_checkin::AskId)
+                .and_then(|id| core_checkin::read_ask(before, id).ok())
+                .is_some_and(|(ask, _)| is_erase_ask(&ask))
+        });
+    }
+    *verb == crate::tick::VERB_TICK && plan.batch.wants.is_empty() && plan.acts.is_empty()
 }
 
 /// True when the commit changed a row of a table under `prefix`: the one question the Gate's own steps ask of a

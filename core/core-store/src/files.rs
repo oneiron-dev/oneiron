@@ -764,12 +764,24 @@ impl BlobFiles {
         Ok(names.iter().filter_map(|n| unhex(n)).collect())
     }
 
-    pub fn sweep(&self, in_use: &dyn Fn(&BlobHash) -> bool) -> Result<(), Refusal> {
+    pub fn sweep(&self, in_use: &dyn Fn(&BlobHash) -> Result<bool, Refusal>) -> Result<(), Refusal> {
+        let mut remove = Vec::new();
         for name in self.files.list(BLOB_FOLDER).map_err(|e| io("list the large bytes", e))? {
-            let unused = name.ends_with(".tmp") || unhex(&name).is_some_and(|h| !in_use(&h));
+            let unused = if name.ends_with(".tmp") {
+                true
+            } else if let Some(h) = unhex(&name) {
+                !in_use(&h)?
+            } else {
+                false
+            };
             if unused {
-                self.files.remove(&format!("{BLOB_FOLDER}/{name}")).map_err(|e| io("remove large bytes no row uses", e))?;
+                remove.push(name);
             }
+        }
+        for name in remove {
+            self.files
+                .remove(&format!("{BLOB_FOLDER}/{name}"))
+                .map_err(|e| io("remove large bytes no row uses", e))?;
         }
         self.files.flush_folder(BLOB_FOLDER).map_err(|e| io("flush the folder of large bytes", e))
     }

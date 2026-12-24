@@ -113,12 +113,16 @@ impl Gate {
         let start = start.filter(|_| admitted);
         let (keys, pass) = match changes_after(self, &snapshot, machine, mark, base, owes) {
             Ok(after) => {
+                let unread = self.store.unread_so_far();
                 let changed = self
                     .store
                     .feed_since(after)
                     .into_iter()
                     .map(|entry| entry.key)
                     .collect();
+                if let Some(refusal) = self.store.unread_since(unread) {
+                    return Err(refusal);
+                }
                 let (keys, looked) = behind::keys_for_rows(
                     &snapshot,
                     &self.folded.machine,

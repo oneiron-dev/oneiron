@@ -29,6 +29,16 @@ pub(crate) fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Where a journal record's bytes are accounted against `store.room_bytes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// An ordinary write: refused with `store.no_room` if it would enter the room kept back.
+    Ordinary,
+    /// An erase, the Gate's sweep commits before compaction, or waiting read receipts: taken from
+    /// the room kept back and never refused for ordinary room.
+    Reserve,
+}
+
 // TRIAL[store-18]: the trait covers durability only (records, one image, blobs); reads never reach the engine, so LMDB fits as a sealed log, not as the store of rows it is built to be.
 pub(crate) trait Engine: Send + Sync {
     /// Makes one record durable as record `number` of this store. After a crash the record is
@@ -45,6 +55,24 @@ pub(crate) trait Engine: Send + Sync {
     ) -> Result<(), Refusal> {
         let _ = steps;
         self.append(number, plain)
+    }
+    /// [`Engine::append_stepped`] with the caller's word on whether the record may draw from the
+    /// room kept back for erases and waiting reads ([`Room::Reserve`]).
+    fn append_with_room(
+        &self,
+        number: u64,
+        plain: &[u8],
+        steps: Option<&core_rows::time::StepHandle>,
+        room: Room,
+    ) -> Result<(), Refusal> {
+        let _ = room;
+        self.append_stepped(number, plain, steps)
+    }
+    /// Checks whether an ordinary record of `asked` bytes fits within the store's room without
+    /// touching the reserve.
+    fn check_room(&self, asked: u64) -> Result<(), Refusal> {
+        let _ = asked;
+        Ok(())
     }
     /// Keeps the whole state `image` as the store's one image, and
     /// starts a fresh log after it whose first record will be `first_record`. Interrupted at any
@@ -125,8 +153,12 @@ pub(crate) trait Engine: Send + Sync {
     /// Removes the bytes of a blob no row uses (after the commit that dropped the last use).
     fn remove_blob(&self, hash: &BlobHash) -> Result<(), Refusal>;
     /// At open: removes every blob that no row uses (staged for a commit that never landed, or
-    /// freed by a commit that stopped before it removed the file).
-    fn sweep_blobs(&self, in_use: &dyn Fn(&BlobHash) -> bool) -> Result<(), Refusal>;
+    /// freed by a commit that stopped before it removed the file). Stops before deleting anything
+    /// if any use count cannot be read.
+    fn sweep_blobs(
+        &self,
+        in_use: &dyn Fn(&BlobHash) -> Result<bool, Refusal>,
+    ) -> Result<(), Refusal>;
     fn seam(&self) -> &Seam;
     /// The hashes of every blob whose bytes this engine keeps now, used or not (fourth pass).
     fn blob_files(&self) -> Result<Vec<BlobHash>, Refusal>;
@@ -575,8 +607,17 @@ impl Engine for MemoryEngine {
         hold(&self.blobs).remove(hash);
         Ok(())
     }
-    fn sweep_blobs(&self, in_use: &dyn Fn(&BlobHash) -> bool) -> Result<(), Refusal> {
-        hold(&self.blobs).retain(|h, _| in_use(h));
+    fn sweep_blobs(&self, in_use: &dyn Fn(&BlobHash) -> Result<bool, Refusal>) -> Result<(), Refusal> {
+        let mut blobs = hold(&self.blobs);
+        let mut remove = Vec::new();
+        for h in blobs.keys() {
+            if !in_use(h)? {
+                remove.push(*h);
+            }
+        }
+        for h in remove {
+            blobs.remove(&h);
+        }
         Ok(())
     }
     fn seam(&self) -> &Seam {

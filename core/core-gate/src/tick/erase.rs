@@ -43,6 +43,19 @@ fn stage_of(gate: &Gate, asked: &RowKey) -> Option<S> {
     core_memory::erase_case(&gate.store.snapshot(), asked).map(|(stage, _)| stage)
 }
 
+/// Drops held/waiting acts bound to erased or redacted rows with `gate.in_erase_sweep` raised so
+/// their commits draw from the Store's reserve at a full place.
+fn drop_acts_during_sweep(
+    gate: &mut Gate,
+    times: Times,
+) -> Result<Vec<crate::types::Receipt>, Refusal> {
+    let was = gate.in_erase_sweep;
+    gate.in_erase_sweep = true;
+    let done = crate::call::drop_acts_of_rows_gone(gate, times);
+    gate.in_erase_sweep = was;
+    done
+}
+
 // ---------------------------------------------------------------------------------------------
 // memory.erase.carry
 // ---------------------------------------------------------------------------------------------
@@ -218,7 +231,7 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
     // the next tick.
     // The packs' need TAG-N8: the same for every held or waiting act whose request may have been made from a row
     // that was erased, whatever its body named.
-    let fills_dropped = crate::call::drop_acts_of_rows_gone(gate, times);
+    let fills_dropped = drop_acts_during_sweep(gate, times);
     let kept = crate::effect::drop_kept_of_row(&gate.store.snapshot(), &asked);
     if !kept.is_empty() {
         land(gate, CoreCommit::new(gate, JOB_ERASE_SWEEP, &marker.key).batch(kept), times)?;
@@ -272,7 +285,7 @@ pub(super) fn sweep_after_redactions(gate: &mut Gate, pass: &mut Pass<'_>) {
         }
         // As the erase's sweep: what the Gate kept of the row (the request and answer of an intent bound to it, the
         // kept answer of an act that read it) leaves BEFORE a refused drop is answered.
-        let dropped = crate::call::drop_acts_of_rows_gone(gate, pass.times);
+        let dropped = drop_acts_during_sweep(gate, pass.times);
         let kept = row_key_of(&marker).map_or(Ok(()), |redacted| {
             let sent = crate::effect::drop_kept_of_row(&gate.store.snapshot(), &redacted);
             if !sent.is_empty() {

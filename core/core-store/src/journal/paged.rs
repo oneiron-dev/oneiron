@@ -20,17 +20,27 @@ use crate::word_rows::Words;
 use crate::words;
 use core_base::register::{Name, Refusal};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, Weak};
 
 const LIST_HEAD_TEXT: &[u8] = b"core-store list head";
 /// A compaction takes files along only where the list names at least this many.
 const FEW: usize = 4;
 /// The fewest bytes the newest changes count as, when files are weighed against them.
 const SMALLEST: u64 = 64 * 1024;
-/// Room kept beside the files an erase writes: their fronts, heads and indexes, and the head
-/// of each fresh journal.
-const SLACK: u64 = 64 * 1024;
+/// Room kept back for what an erase needs beside its compaction: its delete, the Gate's sweep
+/// commits before compaction, waiting read receipts, and the page files' fronts, heads, indexes
+/// and fresh journal heads.
+const SLACK: u64 = 256 * 1024;
+
+/// A file of pages replaced by an ordinary compaction while a snapshot still stands on it.
+#[derive(Clone)]
+pub(super) struct Doomed {
+    name: FileName,
+    bytes: u64,
+    lying: Weak<Lying>,
+    removed: Arc<Mutex<bool>>,
+}
 /// The room of a store that is given none: the disk's own end.
 pub(super) const FREE: u64 = u64::MAX;
 
@@ -217,6 +227,9 @@ pub(crate) struct Erase<'a> {
     pub first_record: u64,
     /// Draws the name of each file written again.
     pub names: &'a mut dyn FnMut() -> Result<FileName, Refusal>,
+    /// Publishes each switched list to the store's moment as soon as the journal names it, so a
+    /// failure on a later file never leaves the store standing on a list naming a removed file.
+    pub publish: &'a mut dyn FnMut(Arc<Stand>),
 }
 
 /// What an erase left.
@@ -265,11 +278,68 @@ impl JournalEngine {
         self.cache.set_memory(memory);
     }
 
+    /// Records `lying` as doomed beside the head so `old_carriers` names it and an erase removes
+    /// it at once while any snapshot still stands on it.
+    fn doom_file(&self, lying: &Arc<Lying>) {
+        lying.doom();
+        let entry = Doomed {
+            name: lying.listed.name,
+            bytes: lying.listed.bytes,
+            lying: Arc::downgrade(lying),
+            removed: lying.removed_handle(),
+        };
+        let mut doomed = hold(&self.doomed);
+        doomed.retain(|item| !*hold(&item.removed));
+        doomed.push(entry);
+    }
+
+    /// How many doomed files are still in the folder (held by a snapshot or awaiting removal).
+    pub(super) fn live_doomed_count(&self) -> u64 {
+        let mut doomed = hold(&self.doomed);
+        doomed.retain(|item| !*hold(&item.removed));
+        doomed.len() as u64
+    }
+
+    /// Bytes of doomed files still in the folder.
+    fn live_doomed_bytes(&self) -> u64 {
+        let mut doomed = hold(&self.doomed);
+        doomed.retain(|item| !*hold(&item.removed));
+        doomed.iter().map(|item| item.bytes).sum()
+    }
+
+    /// Removes every doomed file still in the folder at once: what an erase and a scrub call so no
+    /// old file held by a snapshot remains in the folder.
+    fn remove_doomed(&self) -> Result<(), Refusal> {
+        let pending: Vec<Doomed> = {
+            let mut doomed = hold(&self.doomed);
+            doomed.retain(|item| !*hold(&item.removed));
+            doomed.clone()
+        };
+        for item in &pending {
+            if let Some(lying) = item.lying.upgrade() {
+                self.wrote("remove a doomed file of pages", lying.remove_now())?;
+            } else {
+                let mut removed = hold(&item.removed);
+                if !*removed {
+                    self.cache.forget(item.name);
+                    self.wrote(
+                        "remove a doomed file of pages",
+                        self.files.remove(&item.name.on_disk()),
+                    )?;
+                    *removed = true;
+                }
+            }
+        }
+        hold(&self.doomed).retain(|item| !*hold(&item.removed));
+        Ok(())
+    }
+
     fn takes(&self) -> Takes {
+        let doomed = self.live_doomed_bytes();
         let log = self.log_bytes.load(Ordering::SeqCst);
         let Head::List(list) = &*hold(&self.head) else {
             return Takes {
-                all: log,
+                all: log + doomed,
                 log,
                 words: 0,
                 largest: 0,
@@ -279,7 +349,7 @@ impl JournalEngine {
         let files = list.rows.files().iter().chain(list.made.files());
         let largest = files.map(|file| file.bytes).max().unwrap_or(0);
         Takes {
-            all: log + list.rows.bytes() + list.made.bytes() + words,
+            all: log + list.rows.bytes() + list.made.bytes() + words + doomed,
             log,
             words,
             largest,
@@ -629,14 +699,17 @@ impl JournalEngine {
         for open in replaced {
             match job.at_once {
                 true => self.wrote("remove a file of pages", open.lying.remove_now())?,
-                false => open.lying.doom(),
+                false => self.doom_file(&open.lying),
             }
         }
         if let Some(words) = &old.words {
             match job.at_once {
                 true => self.wrote("remove the old file of the words", words.remove_now())?,
-                false => words.doom(),
+                false => self.doom_file(words),
             }
+        }
+        if job.at_once {
+            self.remove_doomed()?;
         }
         if let Head::Image(image) = before
             && image.generation > 0
@@ -785,12 +858,15 @@ impl JournalEngine {
                 });
                 let head = self.head_of(&job.facts, job.first_record, &after, was)?;
                 self.switch_to(head, true)?;
+                (job.publish)(after.clone());
                 self.wrote("remove a file of pages", listed[at].lying.remove_now())?;
+                self.wrote("flush the store's folder", self.files.flush_folder(""))?;
                 bytes += written.as_ref().map_or(0, |written| written.bytes);
                 written_again += 1;
                 stand = after;
             }
         }
+        self.remove_doomed()?;
         self.wrote("flush the store's folder", self.files.flush_folder(""))?;
         Ok(Erased {
             stand,

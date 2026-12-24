@@ -446,9 +446,25 @@ impl State {
         self.lower.get::<BlobUses>(&self.blob_uses, hash).unwrap_or(0)
     }
 
+    /// How many uses the blob `hash` has at this moment, refusing when a page cannot be read
+    /// rather than reading it as zero uses.
+    pub fn try_uses_of(&self, hash: &BlobHash) -> Result<u64, Refusal> {
+        self.lower
+            .try_get::<BlobUses>(&self.blob_uses, hash)
+            .map(|uses| uses.unwrap_or(0))
+            .map_err(|unread| unread.to_a_writer())
+    }
+
     /// The blobs the row at `key` uses by a use that names it.
     pub fn blobs_of(&self, key: &RowKey) -> Option<BTreeSet<BlobHash>> {
         self.lower.get::<BlobRows>(&self.blob_rows, key)
+    }
+
+    /// The blobs the row at `key` uses by a use that names it, refusing when a page cannot be read.
+    pub fn try_blobs_of(&self, key: &RowKey) -> Result<Option<BTreeSet<BlobHash>>, Refusal> {
+        self.lower
+            .try_get::<BlobRows>(&self.blob_rows, key)
+            .map_err(|unread| unread.to_a_writer())
     }
 
     /// The count of the uses written with a row's key, for each blob, as `blob_rows` says them: what a moment read
@@ -558,6 +574,19 @@ impl State {
         }
         Arc::make_mut(&mut next.indexes).push(index);
         next
+    }
+
+    /// Like [`State::with_index`], refusing when any page could not be read so no partial index
+    /// is kept or named whole in the next compaction's head.
+    pub fn try_with_index(&self, index: RowIndex) -> Result<State, Refusal> {
+        if self.indexes.iter().any(|kept| kept.name == index.name) {
+            return Ok(self.clone());
+        }
+        let next = self.with_index(index);
+        match self.lower.fault() {
+            Some(unread) => Err(unread.to_a_writer()),
+            None => Ok(next.with_own_fault()),
+        }
     }
 
     /// The moment with a new table of kinds (ST-7). The table changes which rows a shown view

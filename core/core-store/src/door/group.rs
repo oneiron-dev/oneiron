@@ -14,9 +14,11 @@
 //! them and every later drain is refused.
 
 use super::{
-    Inner, Landed, ProofOfCommit, Store, WriteHandle, WritingCall, count_journal, timed_part,
+    Inner, Landed, ProofOfCommit, Store, WriteHandle, WritingCall, count_journal, frees_space,
+    timed_part,
 };
-use crate::engine::{CommitStep, hold};
+use crate::engine::{CommitStep, Room, hold};
+use crate::state::over::BlobRows;
 use crate::state::{Grouped, Record, State};
 use crate::{Committed, Op, words};
 use core_base::register::Refusal;
@@ -137,6 +139,7 @@ impl Inner {
         tail: &mut Tail,
         record: &Record,
         steps: Option<&StepHandle>,
+        room: Room,
     ) -> Result<(), Refusal> {
         let plain = core_rows::form::encode(record).map_err(|e| {
             if !tail.waiting.is_empty() {
@@ -146,7 +149,8 @@ impl Inner {
         })?;
         Step::JournalAppend.begins(steps);
         timed_part(1, || {
-            self.engine.append_stepped(tail.next_record, &plain, steps)
+            self.engine
+                .append_with_room(tail.next_record, &plain, steps, room)
         })?;
         count_record(record);
         tail.next_record += 1;
@@ -155,13 +159,14 @@ impl Inner {
     }
 
     /// Writes the waiting commits as their own record, under the tail held; nothing when none waits. Refused, with
-    /// nothing written, by a store that writes no more.
+    /// nothing written, by a store that writes no more. Drawn from the room kept back so waiting read receipts
+    /// never block an erase's compaction at a full place.
     pub(super) fn write_waiting(&self, tail: &mut Tail) -> Result<(), Refusal> {
         let Some(record) = tail.record_with(None) else {
             return Ok(());
         };
         self.engine.seam().alive()?;
-        self.append(tail, &record, None)
+        self.append(tail, &record, None, Room::Reserve)
     }
 
     /// [`Inner::write_waiting`] as one call of the store's files.
@@ -229,7 +234,24 @@ impl WriteHandle {
         let _call = WritingCall(self.inner.clone());
         let may_wait = !self.may_free_bytes(&change.ops);
         let (committed, bodies, waits) =
-            self.apply_change(change, true, steps.as_ref(), may_wait)?;
+            self.apply_change(change, true, steps.as_ref(), may_wait, Room::Reserve)?;
+        Ok(if waits {
+            Landed::Waiting(committed)
+        } else {
+            Landed::Proved(self.proof_of(committed, bodies))
+        })
+    }
+
+    /// Like [`WriteHandle::apply_or_wait`], for an ordinary write inside a held line of calls:
+    /// checked against ordinary room unless it only frees space.
+    pub fn apply_in_line(&mut self, change: crate::Change) -> Result<Landed, Refusal> {
+        let steps = self.steps.take();
+        Step::StoreBuild.begins(steps.as_ref());
+        let _call = WritingCall(self.inner.clone());
+        let may_wait = !self.may_free_bytes(&change.ops);
+        let room = if frees_space(&change.ops) { Room::Reserve } else { Room::Ordinary };
+        let (committed, bodies, waits) =
+            self.apply_change(change, true, steps.as_ref(), may_wait, room)?;
         Ok(if waits {
             Landed::Waiting(committed)
         } else {
@@ -239,9 +261,12 @@ impl WriteHandle {
 
     /// True when a step of `ops` may take the last use of large bytes: a delete of a row that uses some, or a drop.
     fn may_free_bytes(&self, ops: &[Op]) -> bool {
-        let state = hold(&self.inner.state).clone();
+        let state = self.inner.now();
         ops.iter().any(|op| match op {
-            Op::Delete { key } => state.blobs_of(key).is_some(),
+            Op::Delete { key } => state
+                .lower
+                .try_get::<BlobRows>(&state.blob_rows, key)
+                .map_or(true, |blobs| blobs.is_some()),
             Op::DropBlob { .. } | Op::DropBlobFor { .. } => true,
             _ => false,
         })
@@ -252,7 +277,12 @@ impl WriteHandle {
     /// counted or published: the Gate asks it for a plain read that leaves no row, whose pins are still judged.
     pub fn check_expects(&self, expects: &[Expectation]) -> Result<(), Refusal> {
         self.inner.engine.seam().alive()?;
-        hold(&self.inner.state).expects_hold(expects, self.relaxed)
+        let own = self.inner.now_telling();
+        let checked = own.expects_hold(expects, self.relaxed);
+        match own.lower.fault() {
+            Some(unread) => Err(unread.to_a_writer()),
+            None => checked,
+        }
     }
 
     /// Writes the commits that wait as one record ([`Store::drain_waiting`]).
@@ -295,6 +325,7 @@ impl WriteHandle {
         next: State,
         steps: Option<&StepHandle>,
         may_wait: bool,
+        room: Room,
     ) -> Result<bool, Refusal> {
         let inner = self.inner.clone();
         let mut tail = hold(&inner.tail);
@@ -306,10 +337,13 @@ impl WriteHandle {
         };
         let waits = waits && !tail.full_with(len);
         if waits {
+            if room == Room::Ordinary {
+                inner.engine.check_room((tail.bytes + len) as u64)?;
+            }
             no_disk_of_its_own(steps);
             tail.push(commit, len);
         } else if let Some(record) = tail.record_with(Some(commit)) {
-            inner.append(&mut tail, &record, steps)?;
+            inner.append(&mut tail, &record, steps, room)?;
         }
         timed_part(2, || *hold(&inner.state) = next);
         drop(tail);
