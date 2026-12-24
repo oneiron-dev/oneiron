@@ -310,7 +310,16 @@ fn with_no_time_named_an_unanswered_review_waits() {
     assert!(t.wakes().is_empty());
     let held = t.asks_of(Some(&bea));
     assert_eq!(held.len(), 1);
-    assert_eq!((t.asks_of(Some(&rae)), t.asks_of(None)), (held, vec![]));
+    assert_eq!(
+        (
+            t.asks_of(Some(&rae)),
+            t.v.open_asks()
+                .iter()
+                .map(|a| (a.ask.id(), a.reached))
+                .collect::<Vec<_>>()
+        ),
+        (held.clone(), vec![(held[0], false)])
+    );
     t.v.answer_the_one_open_ask_at(&bea.key, project());
     assert_eq!(t.wakes(), [(who(&rae), task)]);
     t.v.tick_after(1_000 * HOUR);

@@ -663,6 +663,59 @@ impl AskRow {
     pub fn on_the_payers_rung(&self) -> bool {
         self.state == AskState::Open && self.current().is_some_and(|r| r.kind == RungKind::Payer)
     }
+
+    /// True when any `Payer` rung stands unanswered at or ahead of the ask's current rung
+    /// (`rungs[rung..]`). No early answer or early listing crosses an unanswered payer's rung.
+    pub fn has_unanswered_payer_rung(&self) -> bool {
+        self.rungs
+            .get(self.rung as usize..)
+            .is_some_and(|rest| rest.iter().any(|r| r.kind == RungKind::Payer))
+    }
+
+    /// The people on unreached ladder rungs (`Grantor`, `Lead`, `Board`, `Holders`, `Owners`) of
+    /// an open `AskTo::Ladder` ask with no unanswered `Payer` rung ahead, excluding CK-2
+    /// (`never_answers`).
+    fn early_ladder_people(&self) -> impl Iterator<Item = PersonId> + '_ {
+        let eligible = self.state == AskState::Open
+            && self.to == AskTo::Ladder
+            && !self.all_rungs_reached()
+            && !self.has_unanswered_payer_rung();
+        let later = if eligible {
+            self.rungs.get(self.rung as usize + 1..).unwrap_or(&[])
+        } else {
+            &[]
+        };
+        later
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.kind,
+                    RungKind::Grantor
+                        | RungKind::Lead
+                        | RungKind::Board
+                        | RungKind::Holders
+                        | RungKind::Owners
+                )
+            })
+            .flat_map(|r| r.people.iter().copied())
+            .filter(|p| *p != self.asker && !self.never_answers.contains(&p.0))
+    }
+
+    fn on_owners_rung(&self, person: PersonId) -> bool {
+        self.rungs
+            .iter()
+            .any(|r| r.kind == RungKind::Owners && r.people.contains(&person))
+    }
+
+    /// True when `person` may answer (and list) this ask early before it has climbed to their rung.
+    ///
+    /// `is_owner` is the live Owner verdict from Grant + People when supplied (`Some(bool)`,
+    /// used by the Gate and vault-aware callers), or `None` for standalone Check-in callers,
+    /// where Owners are recognized by standing on `RungKind::Owners`.
+    pub fn may_answer_early(&self, person: PersonId, is_owner: Option<bool>) -> bool {
+        let owner = is_owner.unwrap_or_else(|| self.on_owners_rung(person));
+        owner && self.early_ladder_people().any(|p| p == person)
+    }
     /// What [`open`] did with the ask at once, for the caller that keeps the held act.
     pub fn opened(&self) -> Opened {
         match self.state {
@@ -869,8 +922,11 @@ pub fn receipt_of(ask: &AskRow) -> AskReceipt {
     let rung_of = |p: &PersonId| {
         ask.rungs
             .iter()
-            .find(|r| r.people.contains(p))
-            .map(|r| r.kind)
+            .enumerate()
+            .find(|(n, r)| {
+                (r.kind != RungKind::Payer || *n == ask.rung as usize) && r.people.contains(p)
+            })
+            .map(|(_, r)| r.kind)
     };
     let s = ask.settlement.as_ref();
     AskReceipt {
@@ -1423,7 +1479,18 @@ pub fn answer(
     now_values: &AnswererNow,
     here: &Here,
 ) -> Result<AnswerOutcome, Refusal> {
-    answer_with(view, given, now_values, None, here)
+    answer_inner(view, given, now_values, None, None, here)
+}
+
+/// [`answer`] with the live Owner verdict from Grant + People.
+pub fn answer_for(
+    view: &dyn View,
+    given: &AnswerGiven,
+    now_values: &AnswererNow,
+    is_owner: bool,
+    here: &Here,
+) -> Result<AnswerOutcome, Refusal> {
+    answer_inner(view, given, now_values, None, Some(is_owner), here)
 }
 
 /// Unified settlement for both ordinary asks and missing-power proposals.
@@ -1437,6 +1504,29 @@ pub fn answer_with(
     given: &AnswerGiven,
     now_values: &AnswererNow,
     power: Option<&PowerEvidence>,
+    here: &Here,
+) -> Result<AnswerOutcome, Refusal> {
+    answer_inner(view, given, now_values, power, None, here)
+}
+
+/// [`answer_with`] with the live Owner verdict from Grant + People.
+pub fn answer_with_owner(
+    view: &dyn View,
+    given: &AnswerGiven,
+    now_values: &AnswererNow,
+    power: Option<&PowerEvidence>,
+    is_owner: bool,
+    here: &Here,
+) -> Result<AnswerOutcome, Refusal> {
+    answer_inner(view, given, now_values, power, Some(is_owner), here)
+}
+
+fn answer_inner(
+    view: &dyn View,
+    given: &AnswerGiven,
+    now_values: &AnswererNow,
+    power: Option<&PowerEvidence>,
+    is_owner: Option<bool>,
     here: &Here,
 ) -> Result<AnswerOutcome, Refusal> {
     let (mut ask, prior) = read_ask(view, given.ask)?;
@@ -1464,7 +1554,7 @@ pub fn answer_with(
             settlement: Some(first),
         });
     }
-    check_answerer(&ask, given, here.now)?;
+    check_answerer(&ask, given, is_owner, here.now)?;
     let now = here.now;
     if !is_power {
         // The payer's own rung: the answer is about the payer's line, so the payer answers it whether or
@@ -1566,7 +1656,12 @@ fn replay(ask: &AskRow, given: &AnswerGiven) -> Result<Option<Settlement>, Refus
     ))
 }
 
-fn check_answerer(ask: &AskRow, given: &AnswerGiven, now: Moment) -> Result<(), Refusal> {
+fn check_answerer(
+    ask: &AskRow,
+    given: &AnswerGiven,
+    is_owner: Option<bool>,
+    now: Moment,
+) -> Result<(), Refusal> {
     if ask.state.is_closed() {
         return Err(Refusal::new(
             words::CLOSED,
@@ -1609,7 +1704,7 @@ fn check_answerer(ask: &AskRow, given: &AnswerGiven, now: Moment) -> Result<(), 
                 "nobody settles their own ask: not the opener, its lineage or its forks",
             ));
         }
-        if !ask.reached().contains(&given.by) {
+        if !ask.reached().contains(&given.by) && !ask.may_answer_early(given.by, is_owner) {
             return Err(Refusal::new(
                 words::NOT_ON_RUNG,
                 "this person is not on a rung of the ask that has been reached",
@@ -1903,6 +1998,7 @@ fn answerer_settles_initial_rung(
     asker: PersonId,
     never_answers: &BTreeSet<Id>,
     by: PersonId,
+    allow_early: bool,
 ) -> bool {
     if let AskTo::OwnProof(actor) = plan.to {
         // Only the acting Owner confirms on own proof; other Owners on rung 1 may only object.
@@ -1917,7 +2013,28 @@ fn answerer_settles_initial_rung(
         let Some(first_rung) = ladder.rungs.first() else {
             return false;
         };
-        if !first_rung.people.contains(&by) {
+        let on_first = first_rung.people.contains(&by);
+        let early = allow_early
+            && !on_first
+            && plan.to == AskTo::Ladder
+            && !ladder.rungs.iter().any(|r| r.kind == RungKind::Payer)
+            && ladder
+                .rungs
+                .iter()
+                .any(|r| r.kind == RungKind::Owners && r.people.contains(&by))
+            && ladder.rungs.get(1..).is_some_and(|later| {
+                later.iter().any(|r| {
+                    matches!(
+                        r.kind,
+                        RungKind::Grantor
+                            | RungKind::Lead
+                            | RungKind::Board
+                            | RungKind::Holders
+                            | RungKind::Owners
+                    ) && r.people.contains(&by)
+                })
+            });
+        if !on_first && !early {
             return false;
         }
     }
@@ -1933,7 +2050,8 @@ fn answerer_settles_initial_rung(
 
 /// Whether an opening ask's `settlement` (treated as a one-time go for this act, never
 /// `StopAsking`) would have settled an ordinary Check-in ask of `(plan, ladder)` for `asker`
-/// and `never_answers` against `live_holders` as an immediate `Go`.
+/// and `never_answers` against `live_holders` as an immediate `Go` under a direct `answer`
+/// (including an Owner's early answer on a later ladder rung).
 ///
 /// Reuses Check-in's own answerer, proof, payer-rung, quorum, and window rules so the Gate
 /// never duplicates Check-in policy.
@@ -1944,6 +2062,53 @@ pub fn settlement_would_settle_ordinary_go(
     never_answers: &BTreeSet<Id>,
     settlement: &Settlement,
     live_holders: &BTreeSet<PersonId>,
+) -> bool {
+    settlement_would_settle_ordinary_go_inner(
+        plan,
+        ladder,
+        asker,
+        never_answers,
+        settlement,
+        live_holders,
+        true,
+    )
+}
+
+/// Whether an opening ask's `settlement` (treated as a one-time go for this act, never
+/// `StopAsking`) settles an independent ordinary Check-in wait on resume without an early
+/// Owner bypass: every answerer in `settlement.by` must stand on rung 0 (already reached),
+/// in addition to satisfying Check-in's proof, payer-rung, quorum, and window rules.
+///
+/// Narrower than [`settlement_would_settle_ordinary_go`]: an Owner's `ApproveOnce` on a
+/// missing-power ask does not implicitly settle an independent ordinary wait whose first rung
+/// stands ahead of him.
+pub fn settlement_would_settle_reached_ordinary_go(
+    plan: &AskPlan,
+    ladder: &Ladder,
+    asker: PersonId,
+    never_answers: &BTreeSet<Id>,
+    settlement: &Settlement,
+    live_holders: &BTreeSet<PersonId>,
+) -> bool {
+    settlement_would_settle_ordinary_go_inner(
+        plan,
+        ladder,
+        asker,
+        never_answers,
+        settlement,
+        live_holders,
+        false,
+    )
+}
+
+fn settlement_would_settle_ordinary_go_inner(
+    plan: &AskPlan,
+    ladder: &Ladder,
+    asker: PersonId,
+    never_answers: &BTreeSet<Id>,
+    settlement: &Settlement,
+    live_holders: &BTreeSet<PersonId>,
+    allow_early: bool,
 ) -> bool {
     if settlement.how != SettledBy::Answer || !settlement.reply.is_go() || settlement.by.is_empty()
     {
@@ -1961,7 +2126,7 @@ pub fn settlement_would_settle_ordinary_go(
     }
     let mut eligible = BTreeSet::new();
     for &by in &settlement.by {
-        if !answerer_settles_initial_rung(plan, ladder, asker, never_answers, by) {
+        if !answerer_settles_initial_rung(plan, ladder, asker, never_answers, by, allow_early) {
             return false;
         }
         eligible.insert(by);
@@ -2302,6 +2467,9 @@ pub struct OpenAsk {
     pub state: AskState,
     /// "objector": the person may object inside the window, not answer.
     pub may_object: bool,
+    /// True when the ask has reached a rung this person stands on; false when an Owner sees
+    /// a waiting ladder ask early before it has climbed to his rung.
+    pub reached: bool,
     pub opened_at: Moment,
     pub rung_ends: Option<Moment>,
     pub cutoff: Option<Moment>,
@@ -2324,15 +2492,31 @@ pub const ASKS_BY_PERSON: RowIndex = RowIndex {
     keys: waiting_for,
 };
 
-/// The keys [`ASKS_BY_PERSON`] files an ask's row under: the stored id of each person it reaches while it waits.
+/// Index key for a person standing on an unreached ladder rung (33 bytes, disjoint from the
+/// 32-byte reached-person key so non-Owners never read unreached asks through the index).
+fn early_index_key(person: PersonId) -> Vec<u8> {
+    let mut key = Vec::with_capacity(33);
+    key.push(1);
+    key.extend_from_slice(&person.0.to_stored());
+    key
+}
+
+/// The keys [`ASKS_BY_PERSON`] files an ask's row under: the stored id of each person it reaches
+/// while it waits, plus [`early_index_key`] for each person on an unreached ladder rung eligible
+/// for an Owner's early listing.
 fn waiting_for(row: &Row) -> BTreeSet<Vec<u8>> {
     let Some(ask) = row.read::<AskRow>().filter(|a| a.state.is_waiting()) else {
         return BTreeSet::new();
     };
-    ask.reached()
+    let mut keys: BTreeSet<Vec<u8>> = ask
+        .reached()
         .into_iter()
         .map(|person| person.0.to_stored().to_vec())
-        .collect()
+        .collect();
+    for person in ask.early_ladder_people() {
+        keys.insert(early_index_key(person));
+    }
+    keys
 }
 
 /// The open asks that `for_whom` may answer or object to, in id order. This is the empty
@@ -2340,32 +2524,73 @@ fn waiting_for(row: &Row) -> BTreeSet<Vec<u8>> {
 /// [`ASKS_BY_PERSON`] only the asks filed under `for_whom` are read; elsewhere every ask is, and
 /// the same are kept.
 pub fn open_asks(view: &dyn View, for_whom: PersonId) -> Vec<OpenAsk> {
-    let filed = view.indexed(&ASKS_BY_PERSON, &for_whom.0.to_stored());
-    filed
-        .unwrap_or_else(|| view.scan(&TABLE_ASK, &[]))
-        .into_iter()
+    open_asks_inner(view, for_whom, None)
+}
+
+/// [`open_asks`] with the live Owner verdict from Grant + People: when `is_owner` is `true`,
+/// includes waiting `AskTo::Ladder` asks where `for_whom` stands on an unreached rung (with
+/// `OpenAsk::reached == false`), and when `false`, reads only asks that have reached `for_whom`.
+pub fn open_asks_for(view: &dyn View, for_whom: PersonId, is_owner: bool) -> Vec<OpenAsk> {
+    open_asks_inner(view, for_whom, Some(is_owner))
+}
+
+fn open_asks_inner(view: &dyn View, for_whom: PersonId, is_owner: Option<bool>) -> Vec<OpenAsk> {
+    let rows: Vec<(Vec<u8>, Row)> = match view.indexed(&ASKS_BY_PERSON, &for_whom.0.to_stored()) {
+        Some(reached_rows) => {
+            if is_owner == Some(false) {
+                reached_rows
+            } else {
+                match view.indexed(&ASKS_BY_PERSON, &early_index_key(for_whom)) {
+                    Some(early_rows) if !early_rows.is_empty() => {
+                        if reached_rows.is_empty() {
+                            early_rows
+                        } else {
+                            let mut merged: BTreeMap<Vec<u8>, Row> =
+                                reached_rows.into_iter().collect();
+                            for (k, row) in early_rows {
+                                merged.entry(k).or_insert(row);
+                            }
+                            merged.into_iter().collect()
+                        }
+                    }
+                    _ => reached_rows,
+                }
+            }
+        }
+        None => view.scan(&TABLE_ASK, &[]),
+    };
+    rows.into_iter()
         .filter_map(|(_, stored)| stored.read::<AskRow>())
-        .filter(|a| a.state.is_waiting() && a.reached().contains(&for_whom))
-        .map(|a| OpenAsk {
-            id: a.id,
-            held_act: a.act.held_act,
-            handover: a.is_handover(),
-            class: a.act.class.clone(),
-            effect: a.act.effect,
-            asker: a.asker,
-            rung: a.rung,
-            state: a.state,
-            may_object: a.to == AskTo::OtherOwners
-                || (matches!(a.to, AskTo::OwnProof(actor) if actor != for_whom)
-                    && a.proof.window_ms.is_some()
-                    && !a.window_passed),
-            opened_at: a.opened_at,
-            rung_ends: a.rung_ends,
-            cutoff: a.cutoff,
-            silence_end: end_of_silence(&a),
-            answer_kinds: a.proof.answer.clone().unwrap_or_default(),
-            risky: a.is_risky(),
-            power_ask: a.power_ask,
+        .filter_map(|a| {
+            if !a.state.is_waiting() {
+                return None;
+            }
+            let reached = a.reached().contains(&for_whom);
+            if !reached && !a.may_answer_early(for_whom, is_owner) {
+                return None;
+            }
+            Some(OpenAsk {
+                id: a.id,
+                held_act: a.act.held_act,
+                handover: a.is_handover(),
+                class: a.act.class.clone(),
+                effect: a.act.effect,
+                asker: a.asker,
+                rung: a.rung,
+                state: a.state,
+                may_object: a.to == AskTo::OtherOwners
+                    || (matches!(a.to, AskTo::OwnProof(actor) if actor != for_whom)
+                        && a.proof.window_ms.is_some()
+                        && !a.window_passed),
+                reached,
+                opened_at: a.opened_at,
+                rung_ends: a.rung_ends,
+                cutoff: a.cutoff,
+                silence_end: end_of_silence(&a),
+                answer_kinds: a.proof.answer.clone().unwrap_or_default(),
+                risky: a.is_risky(),
+                power_ask: a.power_ask,
+            })
         })
         .collect()
 }

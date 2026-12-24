@@ -234,7 +234,14 @@ fn an_agents_rung_climbs_to_the_owner_at(agent_rung_wait: &Value, climbs_at: u64
     assert_eq!(waited, lead_then_owner, "an agents' rung, then a person's");
     let mut v = Vault::new();
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), l, 0);
-    assert!(open_asks(&v.view(), owner).is_empty(), "the Owner's rung is not reached yet");
+    assert_eq!(
+        open_asks(&v.view(), owner)
+            .iter()
+            .map(|o| (o.id, o.reached))
+            .collect::<Vec<_>>(),
+        vec![(ask, false)],
+        "the Owner's rung is not reached yet"
+    );
     let early = on_due(&v.view(), ask, &here(climbs_at - 1)).unwrap();
     assert!(early.is_empty(), "nothing before the wait ends");
     v.apply(on_due(&v.view(), ask, &here(climbs_at)).unwrap()).unwrap();
@@ -605,7 +612,10 @@ fn an_answer_by_someone_not_on_the_rung_is_refused() {
     let mut v = Vault::new();
     let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
     let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
-    assert_eq!(word(answer(&v.view(), &given(ask, "owner1", Reply::ApproveOnce), &live(), &here(1))), words::NOT_ON_RUNG);
+    assert!(
+        answer(&v.view(), &given(ask, "owner1", Reply::ApproveOnce), &live(), &here(1)).is_ok(),
+        "owner1 answers early from the Owners rung"
+    );
     assert_eq!(word(answer(&v.view(), &given(ask, "dan", Reply::ApproveOnce), &live(), &here(1))), words::NOT_ON_RUNG);
     let would_ask = AnswererNow { may_answer: false, live_holders: BTreeSet::new() };
     assert_eq!(word(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &would_ask, &here(1))), words::ANSWERER_WOULD_ASK);
@@ -932,7 +942,14 @@ fn the_empty_notifier_sends_nothing_and_the_host_lists_the_open_asks() {
     assert_eq!(port::Notifier::send(&port::NoNotifier, &n), port::Delivery::NotSent);
     assert_eq!(v.store.markers(&WORK_NOTICE).len(), 1);
     assert_eq!(open_asks(&v.view(), person("holder2")).len(), 1);
-    assert!(open_asks(&v.view(), person("owner1")).is_empty(), "owner1's rung is not reached yet");
+    assert_eq!(
+        open_asks(&v.view(), person("owner1"))
+            .iter()
+            .map(|a| (a.id, a.reached))
+            .collect::<Vec<_>>(),
+        vec![(ask, false)],
+        "owner1 sees the ask early, marked not reached"
+    );
     v.apply(give_more_time(&v.view(), ask, person("holder2"), Moment(5_000), &here(10)).unwrap()).unwrap();
     assert_eq!(word(give_more_time(&v.view(), ask, person("holder2"), Moment(4_000), &here(11))), words::SHORTER_WAIT);
     assert!(on_due(&v.view(), ask, &here(1_000)).unwrap().is_empty(), "the rung waits until the time it was given");
@@ -984,4 +1001,791 @@ fn t13_a_packs_standing_grant_is_the_default_of_its_reversible_work_and_a_row_st
     let never = row(Mode::NeverAsk, Whom::Person(pack.person));
     let m = mode_in_force_under_standing_grant(&ModeRows { rows: vec![never.clone()], unreadable: 0 }, &d, &work, &pack, &chain);
     assert_eq!(decide_for(&work, &pack, &yes(), &m, None, 1), Decision::Go(GoBasis::NeverAskByRow(vec![never.id])), "the row is the reason and is named, not the default");
+}
+
+
+#[test]
+fn an_owners_open_asks_hold_every_ask_he_may_answer_and_say_whether_it_reached_him() {
+    let mut v = Vault::new();
+    v.handle.keep_index(ASKS_BY_PERSON);
+    let mut unindexed = Vault::new();
+
+    let a1 = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
+    let ask1 = v.open(
+        &ladder_plan(Mode::AlwaysAsk, Silence::Hold),
+        &a1,
+        &asker("ag"),
+        two_rungs(),
+        0,
+    );
+    unindexed.open(
+        &ladder_plan(Mode::AlwaysAsk, Silence::Hold),
+        &a1,
+        &asker("ag"),
+        two_rungs(),
+        0,
+    );
+
+    // Ask 2: Owner stands on Lead behind Grantor (Owners rung skipped by `seen`).
+    let a2 = Act {
+        held_act: id("held-lead"),
+        effect: id("effect-lead"),
+        ..a1.clone()
+    };
+    let lead_ladder = Ladder {
+        rungs: vec![
+            Rung {
+                kind: RungKind::Grantor,
+                people: vec![person("grantor")],
+                waits_ms: Some(1_000),
+            },
+            Rung {
+                kind: RungKind::Lead,
+                people: vec![person("owner1")],
+                waits_ms: Some(1_000),
+            },
+        ],
+        skipped: vec![RungKind::Owners],
+    };
+    let ask2 = v.open(
+        &ladder_plan(Mode::AlwaysAsk, Silence::Hold),
+        &a2,
+        &asker("ag"),
+        lead_ladder.clone(),
+        0,
+    );
+    unindexed.open(
+        &ladder_plan(Mode::AlwaysAsk, Silence::Hold),
+        &a2,
+        &asker("ag"),
+        lead_ladder,
+        0,
+    );
+
+    // Ask 3: Payer rung ahead -> Owner must NOT see it.
+    let a3 = Act {
+        held_act: id("held-payer"),
+        effect: id("effect-payer"),
+        ..a1.clone()
+    };
+    let payer_ladder = Ladder {
+        rungs: vec![
+            Rung {
+                kind: RungKind::Payer,
+                people: vec![person("payer")],
+                waits_ms: None,
+            },
+            Rung {
+                kind: RungKind::Owners,
+                people: vec![person("owner1")],
+                waits_ms: Some(1_000),
+            },
+        ],
+        skipped: Vec::new(),
+    };
+    v.open(
+        &ladder_plan(Mode::AlwaysAsk, Silence::Hold),
+        &a3,
+        &asker("ag"),
+        payer_ladder.clone(),
+        0,
+    );
+    unindexed.open(
+        &ladder_plan(Mode::AlwaysAsk, Silence::Hold),
+        &a3,
+        &asker("ag"),
+        payer_ladder,
+        0,
+    );
+
+    // Ask 4: OwnData -> Owner must NOT see it.
+    let mut a4 = Act {
+        held_act: id("held-own-data"),
+        effect: id("effect-own-data"),
+        ..a1.clone()
+    };
+    a4.own_data = Some(OwnData {
+        about: person("person1"),
+        standing_yes: false,
+    });
+    let own_data_plan = AskPlan {
+        to: AskTo::OwnData(person("person1")),
+        ..ladder_plan(Mode::AlwaysAsk, Silence::Hold)
+    };
+    let own_data_ladder = Ladder {
+        rungs: vec![Rung {
+            kind: RungKind::DataOwner,
+            people: vec![person("person1")],
+            waits_ms: None,
+        }],
+        skipped: Vec::new(),
+    };
+    v.open(
+        &own_data_plan,
+        &a4,
+        &asker("ag"),
+        own_data_ladder.clone(),
+        0,
+    );
+    unindexed.open(&own_data_plan, &a4, &asker("ag"), own_data_ladder, 0);
+
+    // Indexed and scan views agree for every caller and both live-Owner verdicts.
+    for (who, is_owner) in [
+        ("owner1", true),
+        ("owner1", false),
+        ("holder1", false),
+        ("grantor", false),
+        ("payer", false),
+        ("dan", false),
+    ] {
+        assert_eq!(
+            open_asks_for(&v.view(), person(who), is_owner),
+            open_asks_for(&unindexed.view(), person(who), is_owner),
+            "index matches scan for {who} (is_owner={is_owner})"
+        );
+    }
+
+    // Live Owner sees ask1 (Owners rung) and ask2 (Lead rung), both marked not yet reached, with rung & rung_ends.
+    let owner_list = open_asks_for(&v.view(), person("owner1"), true);
+    let mut summary: Vec<(AskId, bool, u32, bool)> = owner_list
+        .iter()
+        .map(|a| (a.id, a.reached, a.rung, a.rung_ends.is_some()))
+        .collect();
+    summary.sort_by_key(|(id, _, _, _)| id.0);
+    let mut expected = vec![(ask1, false, 0, true), (ask2, false, 0, true)];
+    expected.sort_by_key(|(id, _, _, _)| id.0);
+    assert_eq!(summary, expected);
+
+    // Demoted ex-Owner (is_owner = false) sees neither unreached ask.
+    assert!(open_asks_for(&v.view(), person("owner1"), false).is_empty());
+
+    // Reached rungs see only their own ask, marked reached = true.
+    let h1 = open_asks_for(&v.view(), person("holder1"), false);
+    assert_eq!(
+        h1.iter().map(|a| (a.id, a.reached)).collect::<Vec<_>>(),
+        vec![(ask1, true)]
+    );
+    let g = open_asks_for(&v.view(), person("grantor"), false);
+    assert_eq!(
+        g.iter().map(|a| (a.id, a.reached)).collect::<Vec<_>>(),
+        vec![(ask2, true)]
+    );
+
+    // Once ask1 climbs to rung 1, owner1 sees ask1 as reached = true while ask2 stays reached = false.
+    v.apply(on_due(&v.view(), ask1, &here(1_000)).unwrap())
+        .unwrap();
+    let after_climb: BTreeMap<AskId, bool> = open_asks_for(&v.view(), person("owner1"), true)
+        .into_iter()
+        .map(|a| (a.id, a.reached))
+        .collect();
+    assert_eq!(after_climb.get(&ask1), Some(&true));
+    assert_eq!(after_climb.get(&ask2), Some(&false));
+}
+
+#[test]
+fn a_person_on_no_rung_or_on_a_later_rung_not_the_owners_is_refused_as_today() {
+    let mut v = Vault::new();
+    let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
+    let mut plan = ladder_plan(Mode::AlwaysAsk, Silence::Hold);
+    plan.proof.answer = Some([ProofKind::ConfirmByHand].into_iter().collect());
+    let l = Ladder {
+        rungs: vec![
+            Rung {
+                kind: RungKind::Grantor,
+                people: vec![person("grantor")],
+                waits_ms: Some(1_000),
+            },
+            Rung {
+                kind: RungKind::Holders,
+                people: vec![person("holder1")],
+                waits_ms: Some(1_000),
+            },
+            Rung {
+                kind: RungKind::Owners,
+                people: vec![person("owner1")],
+                waits_ms: Some(1_000),
+            },
+        ],
+        skipped: Vec::new(),
+    };
+    let ask = v.open(&plan, &a, &asker("ag"), l, 0);
+
+    // Outsider on no rung is refused (even if marked Owner: not on the ask's ladder).
+    assert_eq!(
+        word(answer(
+            &v.view(),
+            &given(ask, "dan", Reply::ApproveOnce),
+            &live(),
+            &here(1)
+        )),
+        words::NOT_ON_RUNG
+    );
+    assert_eq!(
+        word(answer_for(
+            &v.view(),
+            &given(ask, "dan", Reply::ApproveOnce),
+            &live(),
+            true,
+            &here(1)
+        )),
+        words::NOT_ON_RUNG
+    );
+
+    // Non-Owner on a later rung (Holders, not reached) is refused and sees nothing.
+    assert_eq!(
+        word(answer(
+            &v.view(),
+            &given(ask, "holder1", Reply::ApproveOnce),
+            &live(),
+            &here(1)
+        )),
+        words::NOT_ON_RUNG
+    );
+    assert_eq!(
+        word(answer_for(
+            &v.view(),
+            &given(ask, "holder1", Reply::ApproveOnce),
+            &live(),
+            false,
+            &here(1)
+        )),
+        words::NOT_ON_RUNG
+    );
+    assert!(open_asks(&v.view(), person("holder1")).is_empty());
+
+    // Early Owner still obeys every answer_with check: proof, may_answer, exact effect.
+    let key_proof = AnswerGiven {
+        proof: ProofKind::HolderKey,
+        ..given(ask, "owner1", Reply::ApproveOnce)
+    };
+    assert_eq!(
+        word(answer_for(&v.view(), &key_proof, &live(), true, &here(1))),
+        words::PROOF_NOT_ACCEPTED
+    );
+    let would_ask = AnswererNow {
+        may_answer: false,
+        live_holders: BTreeSet::new(),
+    };
+    assert_eq!(
+        word(answer_for(
+            &v.view(),
+            &given(ask, "owner1", Reply::ApproveOnce),
+            &would_ask,
+            true,
+            &here(1)
+        )),
+        words::ANSWERER_WOULD_ASK
+    );
+    let wrong_effect = AnswerGiven {
+        effect: id("other-effect"),
+        ..given(ask, "owner1", Reply::ApproveOnce)
+    };
+    assert_eq!(
+        word(answer_for(
+            &v.view(),
+            &wrong_effect,
+            &live(),
+            true,
+            &here(1)
+        )),
+        words::OTHER_EFFECT
+    );
+
+    // Quorum is still counted when an Owner votes early.
+    let mut q_plan = ladder_plan(Mode::AlwaysAsk, Silence::Hold);
+    q_plan.proof.quorum = Some(2);
+    let qa = Act {
+        held_act: id("held-q"),
+        effect: id("effect-q"),
+        ..a
+    };
+    let q_ask = v.open(&q_plan, &qa, &asker("ag"), two_rungs(), 0);
+    let live_both = AnswererNow {
+        may_answer: true,
+        live_holders: [person("holder1"), person("owner1")].into_iter().collect(),
+    };
+    let q_given = |by: &str| AnswerGiven {
+        effect: qa.effect,
+        ..given(q_ask, by, Reply::ApproveOnce)
+    };
+    let first = answer_for(&v.view(), &q_given("owner1"), &live_both, true, &here(1)).unwrap();
+    assert!(
+        first.settlement.is_none(),
+        "one early Owner vote does not bypass a quorum of 2"
+    );
+    v.apply(first.batch).unwrap();
+    let second = answer_for(&v.view(), &q_given("holder1"), &live_both, false, &here(2)).unwrap();
+    assert!(second.settlement.is_some());
+}
+
+#[test]
+fn on_a_payers_waiting_rung_an_owner_who_is_not_the_payer_is_refused() {
+    let mut v = Vault::new();
+    let a = act(classes::SPEND_ABOVE_CAP, &[], Undo::OneWay);
+
+    // 1. AskTo::Payer stays payer-only.
+    let payer_only_plan = ask_the_payer(person("payer"), None);
+    let payer_only_ladder = Ladder {
+        rungs: vec![Rung {
+            kind: RungKind::Payer,
+            people: vec![person("payer")],
+            waits_ms: None,
+        }],
+        skipped: Vec::new(),
+    };
+    let ask_payer_only = v.open(&payer_only_plan, &a, &asker("ag"), payer_only_ladder, 0);
+    assert_eq!(
+        word(answer_for(
+            &v.view(),
+            &given(ask_payer_only, "owner1", Reply::ApproveOnce),
+            &live(),
+            true,
+            &here(1)
+        )),
+        words::NOT_ON_RUNG
+    );
+    assert!(open_asks_for(&v.view(), person("owner1"), true).is_empty());
+
+    // 2. AskTo::Ladder starting with Payer -> Grantor -> Owners: blocked while Payer waits, open after Payer says yes.
+    let a2 = Act {
+        held_act: id("held-pay-2"),
+        effect: id("effect-pay-2"),
+        ..a.clone()
+    };
+    let l2 = Ladder {
+        rungs: vec![
+            Rung {
+                kind: RungKind::Payer,
+                people: vec![person("payer")],
+                waits_ms: None,
+            },
+            Rung {
+                kind: RungKind::Grantor,
+                people: vec![person("grantor")],
+                waits_ms: Some(1_000),
+            },
+            Rung {
+                kind: RungKind::Owners,
+                people: vec![person("owner1")],
+                waits_ms: Some(1_000),
+            },
+        ],
+        skipped: Vec::new(),
+    };
+    let ask2 = v.open(
+        &ladder_plan(Mode::AlwaysAsk, Silence::Hold),
+        &a2,
+        &asker("ag"),
+        l2,
+        0,
+    );
+    let g2 = |by: &str| AnswerGiven {
+        effect: a2.effect,
+        ..given(ask2, by, Reply::ApproveOnce)
+    };
+    assert_eq!(
+        word(answer_for(
+            &v.view(),
+            &g2("owner1"),
+            &live(),
+            true,
+            &here(1)
+        )),
+        words::NOT_ON_RUNG
+    );
+    assert!(open_asks_for(&v.view(), person("owner1"), true).is_empty());
+
+    // Once the payer says yes, the ask climbs to Grantor and the Owner can now see and answer early.
+    let payer_now = AnswererNow {
+        may_answer: false,
+        live_holders: BTreeSet::new(),
+    };
+    let paid = answer_for(&v.view(), &g2("payer"), &payer_now, false, &here(2)).unwrap();
+    assert!(paid.settlement.is_none());
+    v.apply(paid.batch).unwrap();
+    assert_eq!(
+        open_asks_for(&v.view(), person("owner1"), true)
+            .iter()
+            .map(|o| (o.id, o.reached))
+            .collect::<Vec<_>>(),
+        vec![(ask2, false)]
+    );
+    let settled = answer_for(&v.view(), &g2("owner1"), &live(), true, &here(3)).unwrap();
+    assert!(settled.settlement.is_some());
+    v.apply(settled.batch).unwrap();
+    let rec = receipt_of(&v.ask(ask2));
+    assert_eq!((rec.reached, rec.answered_on), (1, vec![RungKind::Owners]));
+
+    // 3. Custom ladder with an unanswered Payer rung ahead of the current rung: still blocked.
+    let a3 = Act {
+        held_act: id("held-pay-3"),
+        effect: id("effect-pay-3"),
+        ..a
+    };
+    let l3 = Ladder {
+        rungs: vec![
+            Rung {
+                kind: RungKind::Grantor,
+                people: vec![person("grantor")],
+                waits_ms: Some(1_000),
+            },
+            Rung {
+                kind: RungKind::Payer,
+                people: vec![person("payer")],
+                waits_ms: None,
+            },
+            Rung {
+                kind: RungKind::Owners,
+                people: vec![person("owner1")],
+                waits_ms: Some(1_000),
+            },
+        ],
+        skipped: Vec::new(),
+    };
+    let ask3 = v.open(
+        &ladder_plan(Mode::AlwaysAsk, Silence::Hold),
+        &a3,
+        &asker("ag"),
+        l3,
+        0,
+    );
+    let g3 = |by: &str| AnswerGiven {
+        effect: a3.effect,
+        ..given(ask3, by, Reply::ApproveOnce)
+    };
+    assert_eq!(
+        word(answer_for(
+            &v.view(),
+            &g3("owner1"),
+            &live(),
+            true,
+            &here(1)
+        )),
+        words::NOT_ON_RUNG
+    );
+    assert!(open_asks_for(&v.view(), person("owner1"), true).is_empty());
+}
+
+#[test]
+fn an_act_on_an_owners_own_proof_and_an_owners_own_ask_are_as_today() {
+    let mut v = Vault::new();
+
+    // 1. OwnProof: only the acting Owner may confirm; another Owner is refused NOT_ON_RUNG (may only object).
+    let erase = act(classes::ERASE, &[effects::ERASE], Undo::OneWay);
+    let owner1 = actor("owner1", PersonKind::Human, roles::OWNER);
+    let Decision::Ask(own_plan) =
+        decide_for(&erase, &owner1, &yes(), &mode_in(Mode::NeverAsk), None, 2)
+    else {
+        panic!("two-Owner erase asks OwnProof");
+    };
+    assert_eq!(own_plan.to, AskTo::OwnProof(person("owner1")));
+    let none = BTreeMap::new();
+    let values = LadderValues {
+        spawn_parent: None,
+        companion_of: None,
+        seats: None,
+        pays: None,
+        holders: Vec::new(),
+        owners: vec![person("owner1"), person("owner2")],
+        affected: Vec::new(),
+        candidates: &none,
+    };
+    let by_owner1 = Asker {
+        kind: PersonKind::Human,
+        ..asker("owner1")
+    };
+    let own_ladder = ladder(
+        own_plan.to,
+        &values,
+        &erase,
+        &by_owner1.never_answers(),
+        &ModeRows::default(),
+        &shipped_role_defaults(),
+        &chain_of("p1", None),
+        1_000,
+    );
+    let own_ask = v.open(&own_plan, &erase, &by_owner1, own_ladder, 0);
+    assert_eq!(
+        word(answer_for(
+            &v.view(),
+            &given(own_ask, "owner2", Reply::ApproveOnce),
+            &live(),
+            true,
+            &here(1)
+        )),
+        words::NOT_ON_RUNG
+    );
+    let owner2_seen = open_asks_for(&v.view(), person("owner2"), true);
+    assert_eq!(owner2_seen.len(), 1);
+    assert!(owner2_seen[0].may_object);
+    assert!(
+        answer_for(
+            &v.view(),
+            &given(own_ask, "owner1", Reply::ApproveOnce),
+            &live(),
+            true,
+            &here(1)
+        )
+        .is_ok()
+    );
+
+    // 2. Owner's own ask (CK-2): owner1 is refused OWN_ASK even when standing on a later rung, and sees nothing.
+    let send = Act {
+        held_act: id("held-own-ask"),
+        effect: id("effect-own-ask"),
+        ..act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent)
+    };
+    let ask_own = v.open(
+        &ladder_plan(Mode::AlwaysAsk, Silence::Hold),
+        &send,
+        &by_owner1,
+        two_rungs(),
+        0,
+    );
+    let own_given = AnswerGiven {
+        effect: send.effect,
+        ..given(ask_own, "owner1", Reply::ApproveOnce)
+    };
+    assert_eq!(
+        word(answer_for(&v.view(), &own_given, &live(), true, &here(1))),
+        words::OWN_ASK
+    );
+    assert!(
+        open_asks_for(&v.view(), person("owner1"), true)
+            .iter()
+            .all(|o| o.id != ask_own)
+    );
+
+    // 3. Non-Ladder asks (OwnData, Affected, OtherOwners) do not widen to an Owner.
+    let mut own_data_act = Act {
+        held_act: id("held-od"),
+        effect: id("effect-od"),
+        ..send.clone()
+    };
+    own_data_act.own_data = Some(OwnData {
+        about: person("member1"),
+        standing_yes: false,
+    });
+    let od_plan = AskPlan {
+        to: AskTo::OwnData(person("member1")),
+        ..ladder_plan(Mode::AlwaysAsk, Silence::Hold)
+    };
+    let od_ladder = Ladder {
+        rungs: vec![
+            Rung {
+                kind: RungKind::DataOwner,
+                people: vec![person("member1")],
+                waits_ms: None,
+            },
+            Rung {
+                kind: RungKind::Owners,
+                people: vec![person("owner1")],
+                waits_ms: None,
+            },
+        ],
+        skipped: Vec::new(),
+    };
+    let od_ask = v.open(&od_plan, &own_data_act, &asker("ag"), od_ladder, 0);
+    let od_given = AnswerGiven {
+        effect: own_data_act.effect,
+        ..given(od_ask, "owner1", Reply::ApproveOnce)
+    };
+    assert_eq!(
+        word(answer_for(&v.view(), &od_given, &live(), true, &here(1))),
+        words::NOT_ON_RUNG
+    );
+
+    let aff_act = Act {
+        held_act: id("held-aff"),
+        effect: id("effect-aff"),
+        ..send
+    };
+    let aff_plan = AskPlan {
+        to: AskTo::Affected,
+        ..ladder_plan(Mode::AlwaysAsk, Silence::Hold)
+    };
+    let aff_ladder = Ladder {
+        rungs: vec![
+            Rung {
+                kind: RungKind::Affected,
+                people: vec![person("member1")],
+                waits_ms: None,
+            },
+            Rung {
+                kind: RungKind::Owners,
+                people: vec![person("owner1")],
+                waits_ms: None,
+            },
+        ],
+        skipped: Vec::new(),
+    };
+    let aff_ask = v.open(&aff_plan, &aff_act, &asker("ag"), aff_ladder, 0);
+    let aff_given = AnswerGiven {
+        effect: aff_act.effect,
+        ..given(aff_ask, "owner1", Reply::ApproveOnce)
+    };
+    assert_eq!(
+        word(answer_for(&v.view(), &aff_given, &live(), true, &here(1))),
+        words::NOT_ON_RUNG
+    );
+}
+
+#[test]
+fn a_person_on_a_later_rung_who_is_not_an_owner_is_refused_before_the_reach() {
+    let mut v = Vault::new();
+    v.handle.keep_index(ASKS_BY_PERSON);
+    let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
+    let member_cand = |name: &str| {
+        (
+            person(name),
+            Candidate {
+                actor: actor(name, PersonKind::Human, roles::MEMBER),
+                holds_power: true,
+            },
+        )
+    };
+    let owner_cand = |name: &str| {
+        (
+            person(name),
+            Candidate {
+                actor: actor(name, PersonKind::Human, roles::OWNER),
+                holds_power: true,
+            },
+        )
+    };
+    let candidates: BTreeMap<PersonId, Candidate> = [
+        member_cand("grantor"),
+        member_cand("lead_m"),
+        member_cand("board_m"),
+        member_cand("holder_m"),
+        owner_cand("owner1"),
+    ]
+    .into_iter()
+    .collect();
+    let seats = core_project::Seats {
+        lead: Some(person("lead_m")),
+        board: vec![person("board_m")],
+        members: Vec::new(),
+        parents: Vec::new(),
+    };
+    let rows = ModeRows {
+        rows: [ModeRow {
+            id: mode_row_id(
+                &Subject::Class(classes::OUTBOUND_SEND),
+                &Reach::Vault,
+                &Whom::Everyone,
+                &Author::PolicyHolder(person("owner1")),
+            ),
+            about: Subject::Class(classes::OUTBOUND_SEND),
+            at: Reach::Vault,
+            whom: Whom::Everyone,
+            mode: Mode::NeverAsk,
+            author: Author::PolicyHolder(person("owner1")),
+        }]
+        .into_iter()
+        .collect(),
+        unreadable: 0,
+    };
+    let values = LadderValues {
+        spawn_parent: None,
+        companion_of: Some(person("grantor")),
+        seats: Some(&seats),
+        pays: None,
+        holders: vec![person("holder_m")],
+        owners: vec![person("owner1")],
+        affected: Vec::new(),
+        candidates: &candidates,
+    };
+    let by = asker("ag");
+    let l = ladder(
+        AskTo::Ladder,
+        &values,
+        &a,
+        &by.never_answers(),
+        &rows,
+        &shipped_role_defaults(),
+        &chain_of("p1", None),
+        1_000,
+    );
+    assert_eq!(
+        l.rungs.iter().map(|r| r.kind).collect::<Vec<_>>(),
+        vec![
+            RungKind::Grantor,
+            RungKind::Lead,
+            RungKind::Board,
+            RungKind::Holders,
+            RungKind::Owners
+        ]
+    );
+    let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &by, l, 0);
+
+    // Every non-Owner on a later rung is refused NOT_ON_RUNG and sees no ask while Grantor waits.
+    for later_non_owner in ["lead_m", "board_m", "holder_m"] {
+        assert_eq!(
+            word(answer(
+                &v.view(),
+                &given(ask, later_non_owner, Reply::ApproveOnce),
+                &live(),
+                &here(1)
+            )),
+            words::NOT_ON_RUNG,
+            "{later_non_owner}"
+        );
+        assert_eq!(
+            word(answer_for(
+                &v.view(),
+                &given(ask, later_non_owner, Reply::ApproveOnce),
+                &live(),
+                false,
+                &here(1)
+            )),
+            words::NOT_ON_RUNG,
+            "{later_non_owner}"
+        );
+        assert!(
+            open_asks(&v.view(), person(later_non_owner)).is_empty(),
+            "{later_non_owner}"
+        );
+        assert!(
+            open_asks_for(&v.view(), person(later_non_owner), false).is_empty(),
+            "{later_non_owner}"
+        );
+    }
+
+    // Even a demoted ex-Owner standing on RungKind::Owners is refused when live is_owner is false.
+    assert_eq!(
+        word(answer_for(
+            &v.view(),
+            &given(ask, "owner1", Reply::ApproveOnce),
+            &live(),
+            false,
+            &here(1)
+        )),
+        words::NOT_ON_RUNG
+    );
+    assert!(open_asks_for(&v.view(), person("owner1"), false).is_empty());
+
+    // Once the ask climbs to Lead, lead_m may answer and board_m/holder_m are still refused.
+    v.apply(on_due(&v.view(), ask, &here(1_000)).unwrap())
+        .unwrap();
+    assert_eq!(
+        word(answer_for(
+            &v.view(),
+            &given(ask, "board_m", Reply::ApproveOnce),
+            &live(),
+            false,
+            &here(1_001)
+        )),
+        words::NOT_ON_RUNG
+    );
+    assert!(
+        answer_for(
+            &v.view(),
+            &given(ask, "lead_m", Reply::ApproveOnce),
+            &live(),
+            false,
+            &here(1_001)
+        )
+        .is_ok()
+    );
 }

@@ -135,7 +135,9 @@ pub fn settle(
         may_answer: true,
         live_holders: facts.live_owners.keys().copied().collect(),
     };
-    let outcome = super::answer_with(view, given, &now, Some(&power_evidence), here)?;
+    let is_owner = facts.live_owners.contains_key(&given.by);
+    let outcome =
+        super::answer_with_owner(view, given, &now, Some(&power_evidence), is_owner, here)?;
     let settled_new = !outcome.batch.is_empty();
     Ok((outcome.batch, settled_new))
 }

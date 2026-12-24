@@ -1324,7 +1324,7 @@ pub(super) fn run(
             let me = part_b::person_of(&cx)?;
             let owner = read.folded.owners().contains(&me);
             let direct = opening::direct(f, judged);
-            let seen: Vec<_> = core_checkin::open_asks(&view, me)
+            let seen: Vec<_> = core_checkin::open_asks_for(&view, me, owner)
                 .into_iter()
                 .filter_map(|open| open_ask(gate, read, judged, open, owner, direct))
                 .collect();

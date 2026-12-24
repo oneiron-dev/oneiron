@@ -916,9 +916,10 @@ fn resume_attached(
         }
     }
 
-    // An approval covers this held act's ordinary Check-in wait ONLY when Check-in itself judges
-    // that the exact settlement (treated as a one-time go, never `StopAsking`) would have settled
-    // that ordinary ask as an immediate Go.
+    // An approval covers this held act's independent ordinary Check-in wait ONLY when Check-in
+    // judges that the exact settlement (treated as a one-time go, never `StopAsking`) settles
+    // that ordinary wait on a rung 0 that already reaches the answerer (no early Owner bypass of
+    // an independent guard on resume).
     if let Waits::Ask { plan, ladder } = &judged.wait {
         let mut live_holders: std::collections::BTreeSet<core_people::PersonId> =
             core_grant::owners(&read.folded.grant, &read.folded.people)
@@ -931,7 +932,7 @@ fn resume_attached(
                 }
             }
         }
-        if !core_checkin::ask::settlement_would_settle_ordinary_go(
+        if !core_checkin::ask::settlement_would_settle_reached_ordinary_go(
             plan,
             ladder,
             ask.asker,

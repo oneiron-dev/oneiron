@@ -51,9 +51,10 @@ pub use ask::{
     AskRow, AskState, Asker, GateWithdrawReason, Here, JOB_CUTOFF, JOB_RUNG_WAIT, JOB_WINDOW,
     KIND_ANSWER_GIVEN, KIND_ASK, ObjectionEnd, OpenAsk, Opened, PowerAsk, PowerEvidence, Reply,
     RiskCause, SettledBy, SettledGo, Settlement, TABLE_ANSWER_GIVEN, TABLE_ASK, WORK_NOTICE,
-    WORK_SETTLED, WithdrawReason, answer, answer_with, answers_passed_on, ask_id, ask_key,
-    ask_of_due, bind, close_covered_by_standing, end_objection, erase_person, erased_stand_in,
-    give_more_time, jobs, notice, object, on_due, open, open_asks, open_for_power, owed_markers,
+    WORK_SETTLED, WithdrawReason, answer, answer_for, answer_with, answer_with_owner,
+    answers_passed_on, ask_id, ask_key, ask_of_due, bind, close_covered_by_standing, end_objection,
+    erase_person, erased_stand_in, give_more_time, jobs, notice, object, on_due, open, open_asks,
+    open_asks_for, open_for_power, owed_markers,
     pass_answer_on, read_ask, receipt_of, settled_go, spend, withdraw, withdraw_by_gate,
 };
 pub use decide::{

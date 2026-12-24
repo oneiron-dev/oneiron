@@ -15,7 +15,7 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::ask::{AnswererNow, AskRow, PowerEvidence, SettledBy};
 use core_checkin::{
-    ACT_ONCE_YES, AnswerGiven, AskId, AskTo, Here, OnceYes, ProofKind, Reply, answer_with,
+    ACT_ONCE_YES, AnswerGiven, AskId, AskTo, Here, OnceYes, ProofKind, Reply, answer_with_owner,
 };
 use core_decls::grant::{PactId, powers};
 use core_decls::setting::Loss;
@@ -297,7 +297,8 @@ pub fn decide_power(
         copy: facts.copy.storage,
         now: cx.at,
     };
-    let outcome = answer_with(view, &given, &now_values, Some(&evidence), &here)?;
+    let is_owner = core_grant::is_owner(verified.answerer, &read.folded.grant, &read.folded.people);
+    let outcome = answer_with_owner(view, &given, &now_values, Some(&evidence), is_owner, &here)?;
     if outcome.batch.is_empty() {
         return Ok((
             CoreAnswer {

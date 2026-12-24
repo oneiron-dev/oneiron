@@ -684,7 +684,7 @@ pub(super) fn answer(
         copy: facts.copy.storage,
         now: cx.at,
     };
-    let outcome = core_checkin::answer(view, &given, &now, &here)?;
+    let outcome = core_checkin::answer_for(view, &given, &now, is_owner, &here)?;
     let output = postcard::to_allocvec(&outcome.settlement).map_err(|e| {
         Refusal::new(
             core_checkin::words::UNREADABLE,

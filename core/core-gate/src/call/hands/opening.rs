@@ -92,11 +92,12 @@ fn answerer(
     let ProvedActor::Person(p) = &judged.actor else {
         return None;
     };
+    let is_owner = core_grant::is_owner(p.person, &read.folded.grant, &read.folded.people);
     if ask.decides_on != read.machine
         || ask.state == AskState::HeldByObjection
         || ask.asker == p.person
         || ask.never_answers.contains(&p.person.0)
-        || !ask.reached().contains(&p.person)
+        || (!ask.reached().contains(&p.person) && !ask.may_answer_early(p.person, Some(is_owner)))
     {
         return None;
     }

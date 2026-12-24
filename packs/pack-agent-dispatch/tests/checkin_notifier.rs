@@ -120,9 +120,14 @@ fn in_a_project_of_agents_only_a_held_act_gives_the_rungs_agent_one_wake_and_ope
     let [ask] = lead_asks.as_slice() else {
         panic!("one ask reached the lead's rung: {lead_asks:?}");
     };
-    assert!(
-        env.vault.open_asks().is_empty(),
-        "the ask sits on the lead's rung, not the Owner's"
+    assert_eq!(
+        env.vault
+            .open_asks()
+            .iter()
+            .map(|a| (a.ask.id(), a.reached))
+            .collect::<Vec<_>>(),
+        vec![(ask.ask.id(), false)],
+        "the ask sits on the lead's rung, not reached by the Owner yet"
     );
     assert_eq!(env.ask_count(), asks_before + 1);
 
@@ -145,7 +150,14 @@ fn in_a_project_of_agents_only_a_held_act_gives_the_rungs_agent_one_wake_and_ope
         asks_before + 1,
         "no ask was opened about the notice or the wake"
     );
-    assert!(env.vault.open_asks().is_empty());
+    assert_eq!(
+        env.vault
+            .open_asks()
+            .iter()
+            .map(|a| (a.ask.id(), a.reached))
+            .collect::<Vec<_>>(),
+        vec![(ask.ask.id(), false)],
+    );
     assert_eq!(
         env.vault.markers_and_reopen(&WORK_NOTICE),
         0,

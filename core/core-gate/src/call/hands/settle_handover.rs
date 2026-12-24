@@ -306,7 +306,7 @@ fn ordinary(
     } else {
         None
     };
-    let outcome = core_checkin::answer(view, &given, &now, &here)?;
+    let outcome = core_checkin::answer_for(view, &given, &now, is_owner, &here)?;
     let settled_once = outcome
         .settlement
         .as_ref()

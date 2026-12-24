@@ -194,16 +194,30 @@ pub struct OpenAskSeen {
     /// legacy opening ask, or an act reaching a guarded effect).
     #[serde(default, deserialize_with = "read_trailing_bool")]
     pub risky: bool,
+    /// True when the ask has reached a rung this person stands on; false when an Owner sees
+    /// a waiting ladder ask early before it has climbed to his rung.
+    #[serde(
+        default = "default_reached",
+        deserialize_with = "read_trailing_bool_true"
+    )]
+    pub reached: bool,
 }
 
-fn read_trailing_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+fn default_reached() -> bool {
+    true
+}
+
+fn read_trailing_bool_or<'de, D: serde::Deserializer<'de>>(
+    d: D,
+    default: bool,
+) -> Result<bool, D::Error> {
     struct BoolVisitor<'a>(&'a mut bool);
 
     impl<'de> serde::de::Visitor<'de> for BoolVisitor<'_> {
         type Value = bool;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a trailing risky flag")
+            f.write_str("a trailing boolean flag")
         }
 
         fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
@@ -218,10 +232,18 @@ fn read_trailing_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D:
             if !started
                 && e.to_string() == postcard::Error::DeserializeUnexpectedEnd.to_string() =>
         {
-            Ok(false)
+            Ok(default)
         }
         result => result,
     }
+}
+
+fn read_trailing_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    read_trailing_bool_or(d, false)
+}
+
+fn read_trailing_bool_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    read_trailing_bool_or(d, true)
 }
 
 impl Serialize for OpenAskSeen {
@@ -247,8 +269,14 @@ impl Serialize for OpenAskSeen {
             &self.silence_end,
             &self.answer_kinds,
             // Serde implements tuples up to 16 fields. Postcard writes a tuple inline,
-            // so the derived reader consumes these as fields 16, 17, 18, and 19.
-            (&self.target, &self.opening, &self.quote, self.risky),
+            // so the derived reader consumes these as fields 16, 17, 18, 19, and 20.
+            (
+                &self.target,
+                &self.opening,
+                &self.quote,
+                self.risky,
+                self.reached,
+            ),
         )
             .serialize(s)
     }
@@ -512,8 +540,9 @@ pub fn answer_proved(
     let (ask, _) = core_checkin::read_ask(view, a.ask)?;
     let f = facts.folded;
     let me = actor(by, facts);
+    let is_owner = me.is_owner;
     let candidate = Candidate {
-        holds_power: me.is_owner,
+        holds_power: is_owner,
         actor: me,
     };
     let rows = core_checkin::read_mode_rows(view);
@@ -533,7 +562,7 @@ pub fn answer_proved(
         strength,
         effect: a.effect,
     };
-    let outcome = core_checkin::answer(view, &given, &now, &here(cx, facts))?;
+    let outcome = core_checkin::answer_for(view, &given, &now, is_owner, &here(cx, facts))?;
     Ok(CoreAnswer {
         output: output(&outcome.settlement),
         batch: outcome.batch,
@@ -625,10 +654,12 @@ fn open_asks(
     cx: &ActContext,
     view: &dyn View,
     _input: &[u8],
-    _facts: &CoreFacts<'_>,
+    facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
+    let for_whom = person_of(cx)?;
+    let is_owner = core_grant::is_owner(for_whom, &facts.folded.grant, &facts.folded.people);
     Ok(CoreAnswer {
-        output: output(&open_asks_seen(cx, view)?),
+        output: output(&open_asks_seen_for(view, for_whom, Some(is_owner))),
         batch: Batch::new(),
         acts: Vec::new(),
     })
@@ -637,13 +668,24 @@ fn open_asks(
 /// Without a verified device the body may list only ordinary asks.
 pub fn open_asks_seen(cx: &ActContext, view: &dyn View) -> Result<Vec<OpenAskSeen>, Refusal> {
     let for_whom = person_of(cx)?;
-    Ok(core_checkin::open_asks(view, for_whom)
-        .into_iter()
+    Ok(open_asks_seen_for(view, for_whom, None))
+}
+
+fn open_asks_seen_for(
+    view: &dyn View,
+    for_whom: PersonId,
+    is_owner: Option<bool>,
+) -> Vec<OpenAskSeen> {
+    let list = match is_owner {
+        Some(owner) => core_checkin::open_asks_for(view, for_whom, owner),
+        None => core_checkin::open_asks(view, for_whom),
+    };
+    list.into_iter()
         .filter(|a| !a.handover)
         // Only the Gate can check the caller and join the current reservation.
         .filter(|a| core_checkin::read_ask(view, a.id).is_ok_and(|(row, _)| !row.is_power_ask()))
         .map(OpenAskSeen::from)
-        .collect())
+        .collect()
 }
 
 impl From<core_checkin::OpenAsk> for OpenAskSeen {
@@ -668,6 +710,7 @@ impl From<core_checkin::OpenAsk> for OpenAskSeen {
             opening: None,
             quote: None,
             risky: a.risky,
+            reached: a.reached,
         }
     }
 }
