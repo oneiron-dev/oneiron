@@ -93,7 +93,7 @@ pub const PACK: Name = Name::new("program");
 /// `program.not_the_required_test` and `program.required_test_unread`.
 /// 0.1.10: a landing cut by its host's stop is sent again at the start (row m3-landing-survives-restart): the
 /// operation `program.process.land`, declared safe to repeat; the landing program finds what it published before.
-pub const VERSION: Version = Version::new(0, 13, 0);
+pub const VERSION: Version = Version::new(0, 14, 0);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).
 pub const LAND_SCRIPT: &str = include_str!("land.sh");
