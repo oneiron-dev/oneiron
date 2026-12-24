@@ -6745,6 +6745,10 @@ struct Handed {
     broken: Option<Broken>,
     /// The transcript the end names, until it is known which part of it is the open turn's.
     transcript: Option<Transcript>,
+    /// User ask rows parsed from `transcript` in chronological order (byte offset, words,
+    /// image-only flag), kept immutable across `said_since_its_first_ask` so `OpenMark::tie`
+    /// always sees the exact transcript order.
+    transcript_inputs: Vec<exchange::TranscriptInput>,
     /// The log of the whole session, whatever of its last exchange stands above.
     log: live_import::SessionLog,
     /// Fail-closed reason when the hook received a cut/damaged carried envelope, truncated JSON,

@@ -24,6 +24,37 @@ enum Part {
     Image(String),
 }
 
+/// One user ask input in a transcript, recorded in order with its starting byte offset so
+/// `OpenMark::tie` can decide by transcript order without depending on mutated `Work` state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TranscriptInput {
+    pub(super) row: u64,
+    pub(super) asked: Option<String>,
+    pub(super) image_only: bool,
+}
+
+fn transcript_input_of(line: &str, row: u64) -> Option<TranscriptInput> {
+    let Value::Object(entry) = serde_json::from_str(line).ok()? else {
+        return None;
+    };
+    if entry.get("isMeta") == Some(&Value::Bool(true))
+        || entry.get("type").and_then(Value::as_str) != Some("user")
+    {
+        return None;
+    }
+    let content = &entry.get("message")?["content"];
+    if tool_result(content) {
+        return None;
+    }
+    let text = user_text(content);
+    let has_image = !user_images(content).is_empty() || has_user_image(content);
+    (text.is_some() || has_image).then(|| TranscriptInput {
+        row,
+        image_only: text.is_none(),
+        asked: text,
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Work {
     images: Vec<String>,
@@ -387,20 +418,17 @@ impl Work {
     }
 }
 
-/// Which of a transcript's inputs, each its words and its work, the turn of the mark `open` began with: the one that asks
-/// the turn's first ask, or the first since that turn was opened (`begins`) where its start was asked nothing. None where
-/// nothing tells it: an earlier turn's words are never taken for this one's.
+/// Which of a transcript's inputs, each its words and its work, the turn of the mark `open` began
+/// with: with a place (`begins`), order decides directly (the first input at or after `begins`);
+/// with no place, the row matching the turn's first named ask counting back past its continuations.
+/// None where nothing tells it: an earlier turn's words are never taken for this one's.
 fn first_of(
     open: &OpenMark,
     inputs: &[(Option<String>, Work)],
     begins: Option<u64>,
 ) -> Option<usize> {
-    let since = begins.and_then(|begins| {
-        let mut rows = inputs.iter().map(|(_, work)| work.row);
-        rows.position(|row| row >= Some(begins))
-    });
-    if since.is_some() && open.asks == Some(BoundAsk::Promptless) {
-        return since;
+    if let Some(begins) = begins {
+        return inputs.iter().position(|(_, work)| work.row >= Some(begins));
     }
     let mut named = open.asks.iter().chain(&open.went_on);
     let first = named.find(|ask| **ask != BoundAsk::Promptless)?;
@@ -411,11 +439,7 @@ fn first_of(
         asked.is_some_and(|asked| !first.contradicts_ask(asked))
     };
     let rows: Vec<usize> = (0..inputs.len()).filter(|at| asks(&inputs[*at])).collect();
-    let Some(since) = since else {
-        return rows.get(rows.len().saturating_sub(again + 1)).copied();
-    };
-    let after = rows.iter().find(|at| **at >= since).or(rows.last());
-    Some(after.copied().unwrap_or(since))
+    rows.get(rows.len().saturating_sub(again + 1)).copied()
 }
 
 impl Handed {
@@ -499,6 +523,9 @@ impl Handed {
         // What its log holds last may be an earlier turn's, or the end of a longer one: the open turn's mark tells which
         // part is its own, and a differing end uses it to record the cut.
         end.transcript = field("transcript_path").and_then(Transcript::now);
+        if died && let Some(path) = field("transcript_path") {
+            end.scan_transcript_inputs(path);
+        }
         if let Some(path) = field("transcript_path").filter(|_| !died) {
             end.transcript(path, said.is_some() || silent);
         } else if let Some(parts) = o.get("exchange_parts") {
@@ -546,6 +573,22 @@ impl Handed {
             }
         };
         self.lines(&log);
+    }
+
+    /// Scans user ask row positions from a `died` end's transcript without touching `asked`,
+    /// `work`, or `unread` (a broken turn may leave a half-written trailing line).
+    fn scan_transcript_inputs(&mut self, path: &str) {
+        let Ok(log) = std::fs::read_to_string(path) else {
+            return;
+        };
+        let mut next = 0u64;
+        for line in log.split_inclusive('\n') {
+            let row = next;
+            next += line.len() as u64;
+            if let Some(inp) = transcript_input_of(line, row) {
+                self.transcript_inputs.push(inp);
+            }
+        }
     }
 
     pub(super) fn lines(&mut self, log: &str) {
@@ -624,6 +667,13 @@ impl Handed {
             return consume_went_on(went_on, &digest, cut_by);
         }
         let image_only = text.is_none() && has_image;
+        if self.transcript.is_some() {
+            self.transcript_inputs.push(TranscriptInput {
+                row,
+                asked: text.clone(),
+                image_only,
+            });
+        }
         let work = Work {
             images,
             row: Some(row),

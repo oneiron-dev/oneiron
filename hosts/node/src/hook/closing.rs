@@ -130,6 +130,11 @@ impl Transcript {
         &self.path
     }
 
+    /// The byte length of this transcript when recorded.
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     /// The one such a line is of.
     pub(super) fn marked(line: &str) -> Option<Self> {
         let (bytes, path) = line.split_once(' ')?;

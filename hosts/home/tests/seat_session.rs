@@ -783,9 +783,9 @@ fn a_stop_hands_over_the_whole_session(vault: &Vault, key: &Path) {
     for (name, key) in [("keyed", Some(key)), ("local", None)] {
         let seat = vault.seat(name, key);
         let log = seat.log(A);
-        let first =
-            exchange(A, "count the pears", "eight") + &exchange(A, "and the apples", "nine");
-        fs::write(&log, &first).unwrap();
+        let prior = exchange(A, "count the pears", "eight");
+        let first = prior.clone() + &exchange(A, "and the apples", "nine");
+        fs::write(&log, &prior).unwrap();
         let apples = observation("apples", "The apples lie in the north shed.");
         vault.call(&seat.place, "notes.create", &apples);
         let ran = seat.start(A, Some(&log), "and the apples");
@@ -795,6 +795,7 @@ fn a_stop_hands_over_the_whole_session(vault: &Vault, key: &Path) {
             seat.door.sent().is_empty(),
             "{name}: a start of a new session owes nothing"
         );
+        fs::write(&log, &first).unwrap();
         let ran = seat.stop(A, Some(&log));
         assert!(ran.err.is_empty(), "{name}: {ran:?}");
 
@@ -820,8 +821,8 @@ fn a_stop_hands_over_the_whole_session(vault: &Vault, key: &Path) {
         assert_eq!(last.project, None, "the place is in no one project");
 
         let more = first + &exchange(A, "and the plums", "ten");
-        fs::write(&log, &more).unwrap();
         seat.start(A, Some(&log), "and the plums");
+        fs::write(&log, &more).unwrap();
         seat.stop(A, Some(&log));
         let grown = seat.door.kept("claude-code", A);
         assert_eq!(grown.id, kept.id);
@@ -914,12 +915,14 @@ fn a_session_its_harness_left_is_taken_up(vault: &Vault, key: &Path) {
     assert_eq!(end, "Incomplete", "a log that is handed over ends no turn");
 
     // Once: what is written after that is for the session's own next hook, or for a start after its harness is gone.
-    let whole = part + &exchange(A, "bottle the rest", "all of the jars");
-    fs::write(&log, &whole).unwrap();
+    let grew = format!("{part}{{\"type\":\"progress\",\"sessionId\":\"{A}\",\"note\":\"more\"}}\n");
+    fs::write(&log, &grew).unwrap();
     seat.door.sent();
     seat.start(B, Some(&seat.log(B)), "label the lids");
     assert!(seat.door.sent().is_empty());
     seat.start(A, Some(&log), "bottle the rest");
+    let whole = grew + &exchange(A, "bottle the rest", "all of the jars");
+    fs::write(&log, &whole).unwrap();
     seat.stop(A, Some(&log));
     let kept = seat.door.kept("claude-code", A);
     assert!(kept.bytes == whole.as_bytes());
@@ -971,8 +974,8 @@ fn an_older_vault_gets_the_log_on_its_upgrade(vault: &Vault, key: &Path) {
     let seat = vault.seat("older", Some(key));
     seat.door.does(Import::Older);
     let log = seat.log(A);
-    fs::write(&log, exchange(A, "dry the figs", "on the racks")).unwrap();
     seat.start(A, Some(&log), "dry the figs");
+    fs::write(&log, exchange(A, "dry the figs", "on the racks")).unwrap();
     let note = observation("figs", "Dried figs keep a year.");
     let key = seat.folder.as_ref().unwrap().display().to_string();
     let words = [
@@ -1025,8 +1028,8 @@ fn the_log_goes_whatever_the_room_shows(vault: &Vault, key: &Path) {
     let seat = vault.seat("restricted", Some(key));
     let private = "sk-ant-api03-".to_string() + &"Zx9".repeat(31) + "AA";
     let log = seat.log(A);
-    fs::write(&log, exchange(A, "read the label", &private)).unwrap();
     seat.start(A, Some(&log), "read the label");
+    fs::write(&log, exchange(A, "read the label", &private)).unwrap();
     let ran = seat.stop(A, Some(&log));
     assert_eq!(ran.out, format!("{NOT_KEPT_WHOLE}\n"));
     let kept = seat.door.kept("claude-code", A);
@@ -1079,13 +1082,13 @@ fn the_log_goes_whatever_the_room_shows(vault: &Vault, key: &Path) {
 fn helpers_are_children(vault: &Vault, key: &Path) {
     let seat = vault.seat("helpers", Some(key));
     let log = seat.log(A);
-    fs::write(&log, exchange(A, "ask the bees", "they know")).unwrap();
     let folder = seat.home.join("logs").join(A).join("subagents/workflows");
     fs::create_dir_all(&folder).unwrap();
     let helper = exchange(A, "go and look", "clover");
     fs::write(folder.join("agent-bee7.jsonl"), &helper).unwrap();
     fs::write(folder.join("journal.jsonl"), "{}\n").unwrap();
     seat.start(A, Some(&log), "ask the bees");
+    fs::write(&log, exchange(A, "ask the bees", "they know")).unwrap();
     seat.stop(A, Some(&log));
     let kept = seat.door.kept("claude-code", "agent-bee7");
     assert_eq!(
@@ -1144,8 +1147,8 @@ fn each_end_and_the_next_start_hand_the_session_over() {
 fn a_silent_import_leaves_the_room_its_turn(vault: &Vault, key: &Path) {
     let seat = vault.seat("silent", Some(key));
     let log = seat.log(A);
-    fs::write(&log, exchange(A, "ring the bell", "rung")).unwrap();
     seat.start(A, Some(&log), "ring the bell");
+    fs::write(&log, exchange(A, "ring the bell", "rung")).unwrap();
     seat.door.does(Import::Silent);
     let ran = seat.stop_in_vain(A, &log);
     assert!(ran.took < SHORT, "{ran:?}");
@@ -1168,9 +1171,11 @@ fn a_long_log_goes_on_piece_by_piece(vault: &Vault, key: &Path) {
     let seat = vault.seat("long", Some(key));
     let log = seat.log(A);
     let grains = exchange(A, "weigh every grain", &"grain ".repeat(20_000));
-    let whole = grains.repeat(5_000_000 / grains.len() + 1);
-    fs::write(&log, &whole).unwrap();
+    let copies = 5_000_000 / grains.len() + 1;
+    let whole = grains.repeat(copies);
+    fs::write(&log, grains.repeat(copies - 1)).unwrap();
     seat.start(A, Some(&log), "weigh every grain");
+    fs::write(&log, &whole).unwrap();
     seat.door.does(Import::Cut);
     let ran = seat.stop_in_vain(A, &log);
     assert!(ran.took < SHORT, "{ran:?}");
