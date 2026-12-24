@@ -612,7 +612,9 @@ impl Home {
         assert_eq!(named, ticket["ticket"]);
     }
 
-    /// The lead cancels an order nothing ran for, and this machine publishes that end: the kept result.
+    /// The lead cancels an order no machine placed, and this machine publishes that end: the kept result. The pack
+    /// keeps `last: null` for a cancel before the placement alone, so the order is one no pass can place first, as
+    /// one of [`Company::waiting_order`]: an order that a pass may place makes this end a race.
     pub fn called_off(&self, team: &Team, order: &Value) -> Value {
         let cancel = json!({"order": order, "why": "gpu.cancelled", "key": null});
         self.by(&team.lead, "gpu.order.cancel", cancel);
@@ -862,6 +864,17 @@ impl Company {
     /// A job of the team's, authorized and placed: the order's id.
     pub fn order(&self, team: &Team, label: &str, cutoff_ms: u64) -> Value {
         self.order_of(team, &self.ticket(team, label, cutoff_ms, |_, _| ()))
+    }
+
+    /// The same job that no machine takes: it wishes a warm input that is no cache, and no machine holds it. That
+    /// reason (`gpu.warm_input_absent`) clears by waiting, so a pass leaves the order open, neither placed nor given
+    /// up while its wait lasts: whenever a pass comes, it is still before its placement when it is called off
+    /// ([`Home::called_off`]).
+    pub fn waiting_order(&self, team: &Team, label: &str, cutoff_ms: u64) -> Value {
+        let ticket = self.ticket(team, label, cutoff_ms, |_, order| {
+            order["wishes"]["warm"] = json!([{"name": "held by no machine", "is_cache": false}]);
+        });
+        self.order_of(team, &ticket)
     }
 
     pub fn order_of(&self, team: &Team, ticket: &Value) -> Value {

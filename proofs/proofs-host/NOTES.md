@@ -47,6 +47,7 @@ or of a pack names it outside its tests.
 | `cards::card_tool(nap, pid, mib)` (the cards' tool as a program that takes its time), `cards::cgroups_of(key, pid)` (one attempt's cgroup tree) | `src/cards.rs` | `hosts/node/src/outside/peaks.rs`, `hosts/home/tests/limits_core_and_hosts.rs` |
 | `cards::two_cards()` (the programs of a machine with the cards `cards::CARDS`: their driver's tool and `python3`), `seats::Company::with_cards(linked)` (a company on that machine, which its scope reads as the program serves one) | `src/cards.rs`, `src/seats.rs` | `hosts/node/src/outside/local_scope.rs`, `hosts/home/tests/train_order_on_a_card.rs` |
 | `seats::trainer::Trainer` (a company's lead that trains by a skill: `runs(label, asks)` from the cut to the end of its unit, `taken(ran)` the run as `train.read` shows it) | `src/seats/trainer.rs` | `hosts/home/tests/train_order_on_a_card.rs` |
+| `seats::Company::waiting_order(team, label, cutoff_ms)` (an order no machine takes: it wishes a warm input that is no cache and no machine holds, so a pass leaves it open, `gpu.warm_input_absent`, never placed nor given up while its wait lasts; `Home::called_off` ends it before any placement, whenever a pass comes) | `src/seats.rs` | `hosts/home/tests/seat_lead_receives_once_and_can_see_why.rs` |
 
 ## The example packs (`tests/example_packs/`): the living examples of a port between packs and of a heard change
 

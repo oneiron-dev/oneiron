@@ -26,9 +26,9 @@ fn unread(c: &Company, who: &Seat) -> Value {
     page(c, who, Value::Null, 16)
 }
 
-/// An order called off before it ran, and its kept result.
+/// An order no machine takes, called off before it ran, and its kept result.
 fn called_off(c: &Company, label: &str) -> (Value, Value) {
-    let order = c.order(&c.team, label, 8_000);
+    let order = c.waiting_order(&c.team, label, 8_000);
     let record = c.called_off(&c.team, &order);
     (order, record)
 }
