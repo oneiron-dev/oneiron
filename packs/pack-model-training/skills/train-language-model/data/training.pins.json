@@ -1,0 +1,12 @@
+[
+ {
+  "name": "english.txt",
+  "bytes": 4650,
+  "sha256": "5d40369e0574cbb1eb17515fa33c89a39fbeb6d24e5252b44c05732f14f87229"
+ },
+ {
+  "name": "japanese.txt",
+  "bytes": 5874,
+  "sha256": "4568e7594b2228e2669e98eed1baaa4f6b885c8a3162d8884710c72277dba2b5"
+ }
+]

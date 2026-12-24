@@ -18,6 +18,7 @@ pub mod drafter;
 pub mod formats;
 pub mod forms;
 pub mod pure;
+pub mod recipe_folder;
 pub mod scoring;
 mod set_layout;
 pub mod timeline;
