@@ -286,6 +286,16 @@ pub struct Gate {
     pub(crate) index_embedder: IndexEmbedderState,
     /// Last ML-DSA-87 provider startup/switch status applied from `machine.crypto.mldsa87_provider`.
     pub(crate) mldsa87_status: core_secret::signing::MlDsa87ProviderStatus,
+    /// Notice deliveries already taken in this open Gate, keyed by `(ask, rung, held, target)`
+    /// where `None` is the host notifier port and `Some((pack, entry))` is an active pack filler.
+    /// Cleared per ask when its `checkin.notice` marker clears or needs no notice, so a filler or
+    /// host notifier that already took a notice is never told twice while another waits.
+    pub(crate) notice_told: std::collections::BTreeSet<(
+        core_checkin::AskId,
+        u32,
+        bool,
+        Option<(core_base::register::Name, core_base::register::Name)>,
+    )>,
 }
 
 impl Gate {
@@ -415,6 +425,7 @@ impl Gate {
             session_commit_wraps: std::collections::BTreeMap::new(),
             index_embedder: IndexEmbedderState::default(),
             mldsa87_status,
+            notice_told: std::collections::BTreeSet::new(),
         }
     }
 

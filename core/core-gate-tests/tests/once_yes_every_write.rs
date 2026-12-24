@@ -1800,3 +1800,146 @@ fn ordinary_approve_once_with_quorum_two_commits_once_yes_only_on_settlement() {
         Some(core_rec.acts[0].0)
     );
 }
+
+const LEDGER: core_base::register::Name = core_base::register::Name::new("ledger");
+const LEDGER_ROW: core_base::register::Name = core_base::register::Name::new("ledger.row");
+const LEDGER_WRITE: core_base::register::Name = core_base::register::Name::new("ledger.write");
+
+fn ledger_preset_pack(minor: u32, member_holds_write: bool) -> Pack {
+    let mut d = declared(LEDGER, &[]);
+    d.version = core_pack_api::Version::new(1, minor, 0);
+    d.kinds = vec![table(&LEDGER_ROW)];
+    d.verbs = vec![writes(&LEDGER, &LEDGER_WRITE)];
+    if member_holds_write {
+        d.words.role_presets = vec![core_pack_api::RolePreset {
+            role: core_decls::grant::roles::MEMBER,
+            powers: vec![LEDGER_WRITE],
+        }];
+    }
+    pack_of(d, |run| Ok(run.put(&LEDGER_ROW, &())))
+}
+
+#[test]
+#[ignore = "F3 of the hand check of c4e984cd69: waits for Design (the pins in force at an act)"]
+fn a_once_yes_by_a_pack_role_preset_folds_alike_on_a_peer_without_the_pack_and_after_its_removal() {
+    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
+
+    // Lead and Builder hold ONLY `MEMBER` (never an explicit `ledger.write` Grant);
+    // Lead approves `ledger.write` purely via `ledger`'s `role_presets`.
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[]);
+    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
+    let (_, project) = lab.start_project("agents-preset", Some(lead.person));
+
+    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
+        .expect("held act")
+        .0
+        .ask;
+    done(lab.answer(&lead, held_id, Reply::ApproveOnce));
+    let resumed = lab.tick();
+    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
+
+    let primary_entry = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&ask_id)
+        .cloned()
+        .expect("primary counted once_yes via pack role_preset");
+    let once_act_id = core_vault::ActId(primary_entry.act);
+    assert_eq!(
+        log::verdict(&lab.rows(), &once_act_id),
+        Some(Verdict::Counted)
+    );
+
+    // 1. A joining peer WITHOUT `ledger` compiled receives the authority log BEFORE pack
+    //    catalogues arrive: it must not reject with `ANSWERER_WOULD_ASK` and must fold alike.
+    let mut peer = lab.pair_in_full_with_packs(&[]);
+    let log_only: Vec<Vec<u8>> = log::acts(&lab.rows())
+        .into_iter()
+        .map(|a| encode_unit(&Unit::Act(a)))
+        .collect();
+    let t = lab.next();
+    peer.receive(lab.machine(), log_only, t);
+    let peer_verdict_before_catalogue = log::verdict(&peer.store.snapshot(), &once_act_id);
+    assert_ne!(
+        peer_verdict_before_catalogue,
+        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK)),
+        "peer without pack (before pack.catalogue arrives) must not reject pack-preset once_yes with ANSWERER_WOULD_ASK"
+    );
+    assert_eq!(
+        peer.folded.once_yes.for_ask(&ask_id),
+        Some(&primary_entry),
+        "peer without pack (before pack.catalogue arrives) must fold pack-preset once_yes identically to primary"
+    );
+
+    // 2. Reopen after `pack.remove` must still fold the historical once_yes identically.
+    lab.owner(core_pack::verbs::REMOVE, &LEDGER);
+    let removed = lab.tick();
+    assert!(removed.refused.is_empty(), "{:?}", removed.refused);
+    let lab = lab.reopen();
+    assert_eq!(
+        lab.gate.folded.once_yes.for_ask(&ask_id),
+        Some(&primary_entry),
+        "reopen after pack.remove must fold historical once_yes identically"
+    );
+}
+
+#[test]
+#[ignore = "F3 of the hand check of c4e984cd69: waits for Design (the pins in force at an act)"]
+fn a_pack_upgrade_that_changes_role_presets_does_not_change_how_a_past_once_yes_folds() {
+    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
+    lab.set(
+        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
+        core_decls::setting::Value::Bool(true),
+    );
+
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[]);
+    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
+    let (_, project) = lab.start_project("agents-upgrade", Some(lead.person));
+
+    // Under v1.0.0 (`MEMBER` holds `ledger.write` via preset), Lead approves Builder's write.
+    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
+        .expect("held act")
+        .0
+        .ask;
+    done(lab.answer(&lead, held_id, Reply::ApproveOnce));
+    let resumed = lab.tick();
+    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
+    let before_upgrade = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&ask_id)
+        .cloned()
+        .expect("counted under v1 preset");
+
+    // Upgrade `ledger` to v1.1.0 which REMOVES `ledger.write` from `MEMBER`'s role presets.
+    let v2 = ledger_preset_pack(1, false);
+    lab = lab.reopen_with(vec![v2.clone()]);
+    let frame = core_pack_api::ActInput {
+        args: v2.0.encode(),
+        ..core_pack_api::ActInput::default()
+    };
+    let accept = lab.request(
+        core_pack::verbs::ACCEPT_UPGRADE,
+        frame.encode(),
+        vault_place(),
+    );
+    done(lab.tell(OWNER, &accept));
+    let upgraded = lab.tick();
+    assert!(upgraded.refused.is_empty(), "{:?}", upgraded.refused);
+
+    // Reopen under v1.1.0: the past once_yes made while v1.0.0 was in force must fold the same.
+    let lab = lab.reopen();
+    assert_eq!(
+        lab.gate.folded.once_yes.for_ask(&ask_id),
+        Some(&before_upgrade),
+        "pack upgrade changing role_presets must not retroactively change how a past once_yes folds"
+    );
+}

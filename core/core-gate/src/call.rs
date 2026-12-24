@@ -2169,8 +2169,8 @@ pub(crate) fn judge_flight_or_shortfall(
         // one-way) its mode starts at never-ask, and a row of the Owner's still holds the act. Pack-declared guarded
         // effects (`EffectDecl::guarded`) are excluded here because Check-in knows core guarded effects alone
         // (checkin-14), mirroring `judge::wait_facts_reaching`.
-        facts.standing_grant =
-            is_a_packs_own_work(f, firing.is_some()) && !reaches_pack_guarded(read, &facts.act);
+        facts.standing_grant = is_a_packs_own_work(f, firing.is_some())
+            && pack_standing_grant_covers(read, &facts.act, &facts.actor);
         if let Some(active) = &active_cut {
             facts.run_proposal = run_proposal::is_forced_proposal(active, f, &judged);
             facts.never_answers = run_proposal::never_answers(read, active);
@@ -2290,14 +2290,36 @@ fn is_a_packs_own_work(f: &Flight, firing: bool) -> bool {
             ))
 }
 
-/// True when `act` reaches an effect declared guarded by its pack (`EffectDecl::guarded`), which
+/// First effect `act` reaches that its pack declared guarded (`EffectDecl::guarded`), which
 /// Check-in's `standing_grant_covers` cannot see because Check-in knows core guarded effects alone
 /// (checkin-14). Mirrors `judge::wait_facts_reaching`'s `guarded_by_its_pack`.
+fn first_pack_guarded(read: &ReadState, act: &core_checkin::Act) -> Option<Name> {
+    act.reaches
+        .iter()
+        .find(|name| {
+            GuardedEffect::of_name(name).is_none()
+                && read.tables.effects.get(name).is_some_and(|e| e.guarded)
+        })
+        .cloned()
+}
+
+/// True when `act` reaches an effect declared guarded by its pack (`EffectDecl::guarded`).
 fn reaches_pack_guarded(read: &ReadState, act: &core_checkin::Act) -> bool {
-    act.reaches.iter().any(|name| {
-        GuardedEffect::of_name(name).is_none()
-            && read.tables.effects.get(name).is_some_and(|e| e.guarded)
-    })
+    first_pack_guarded(read, act).is_some()
+}
+
+/// The ONE check for whether a pack's own work is covered to go unasked under its standing Grant:
+/// Check-in's three conditions (`core_checkin::standing_grant_covers`: reversible / standing-grant
+/// work class, not one-way, no core guarded effect) AND no pack-declared guarded effect
+/// (`reaches_pack_guarded`). Both `judge_flight_or_shortfall` (`decide_wait`) and
+/// `outcome_is_told` (the never-hold branch) ask this single function so a guard cannot be added
+/// to one branch without the other.
+fn pack_standing_grant_covers(
+    read: &ReadState,
+    act: &core_checkin::Act,
+    actor: &core_checkin::Actor,
+) -> bool {
+    core_checkin::standing_grant_covers(act, actor) && !reaches_pack_guarded(read, act)
 }
 
 /// A pack's entry hearing the outcome of its own send (card T12: "an act of the pack's own, under the pack's own
@@ -2314,16 +2336,22 @@ fn outcome_is_told(
     judged: &Judged,
 ) -> Result<Waits, Refusal> {
     let facts = act_facts(gate, read, f, judged)?;
-    let guarded = facts.act.guarded(facts.actor.kind).into_iter().next();
+    let guarded = facts
+        .act
+        .guarded(facts.actor.kind)
+        .into_iter()
+        .next()
+        .map(GuardedEffect::name)
+        .or_else(|| first_pack_guarded(read, &facts.act));
     if !matches!(f.origin, Origin::Outcome { .. }) {
         // Need G2: the entry that hears is the pack's own work and is judged by the ONE rule for such work that goes
-        // with no ask, all three conditions (`core_checkin::standing_grant_covers`), as a firing of a job is. It
-        // cannot be held (its stretch and the cursor's move are one commit), so what a job's act would be held for
-        // is refused here: the change stays untold and the job's tries end the owed work.
-        if !core_checkin::standing_grant_covers(&facts.act, &facts.actor) {
+        // with no ask (`pack_standing_grant_covers`), as a firing of a job is. It cannot be held (its stretch and the
+        // cursor's move are one commit), so what a job's act would be held for is refused here: the change stays
+        // untold and the job's tries end the owed work.
+        if !pack_standing_grant_covers(read, &facts.act, &facts.actor) {
             let what = guarded.map_or_else(
                 || "declares itself one-way or is no reversible work".to_string(),
-                |g| format!("reaches the guarded effect {}", g.name()),
+                |g| format!("reaches the guarded effect {g}"),
             );
             // Need G4: the entry of a kind of work is judged by the same one rule, and is not run where it would be held.
             if matches!(f.origin, Origin::Work { .. }) {
@@ -2335,7 +2363,7 @@ fn outcome_is_told(
                     ),
                 ));
             }
-            // A core port's filler entry that writes is judged by the same one rule (`standing_grant_covers`), never held.
+            // A core port's filler entry that writes is judged by the same one rule (`pack_standing_grant_covers`), never held.
             if matches!(f.origin, Origin::Asked { .. }) {
                 return Err(Refusal::new(
                     words::PORT_FILL_GUARDED,
@@ -2353,9 +2381,8 @@ fn outcome_is_told(
         }
     } else if let Some(guarded) = guarded {
         let why = format!(
-            "the entry {} that hears an outcome reaches the guarded effect {}; an outcome is told with no ask, so it is not told to this entry",
+            "the entry {} that hears an outcome reaches the guarded effect {guarded}; an outcome is told with no ask, so it is not told to this entry",
             judged.verb.name,
-            guarded.name()
         );
         return Err(Refusal::new(words::OUTCOME_ENTRY_GUARDED, why));
     }

@@ -837,10 +837,16 @@ fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
                         })
                         .map(|p| p.0)
                         .collect();
+                    let host_key = (notice.ask, notice.rung, notice.held, None);
                     let host_told = match &gate.ports.notifier {
                         None => true,
+                        Some(_) if gate.notice_told.contains(&host_key) => true,
                         Some(notifier) => {
-                            notifier.send(&notice) == core_checkin::port::Delivery::Sent
+                            let sent = notifier.send(&notice) == core_checkin::port::Delivery::Sent;
+                            if sent {
+                                gate.notice_told.insert(host_key);
+                            }
+                            sent
                         }
                     };
                     drop(snap);
@@ -859,6 +865,7 @@ fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
         let c = CoreCommit::new(gate, core_checkin::WORK_NOTICE, &marker.key).clear(marker.clone());
         match land(gate, c, pass.times) {
             Ok(done) => {
+                gate.notice_told.retain(|(ask, ..)| *ask != id);
                 pass.landed(done);
                 pass.drained(1);
             }
@@ -867,10 +874,12 @@ fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
 }
 
-/// Asks every installed pack entry filling `checkin.notifier checkin.notifier.send` for `agents`,
-/// as that pack's own act under `Origin::Asked` at `ask_place`. Returns true when no pack fills
-/// the port or every filler answered `Delivery::Sent`. A refused fill records its refusal on `pass`
-/// and returns false so the notice marker stays for the next tick.
+/// Asks every ACTIVE pack entry in `gate.verbs` filling `checkin.notifier checkin.notifier.send`
+/// for `agents`, as that pack's own act under `Origin::Asked` at `ask_place`. Packs not installed
+/// or switched off are absent from `gate.verbs` and are neither called nor block marker clearing.
+/// An active filler whose compiled body this machine lacks (`VerbBody::NotHere`) leaves the marker
+/// quietly with no refusal logged, as `tell_outcome` does. A filler that already answered
+/// `Delivery::Sent` for this `(ask, rung, held)` notice is not told a second time.
 fn ask_notifier_fillers(
     gate: &mut Gate,
     pass: &mut Pass<'_>,
@@ -880,12 +889,17 @@ fn ask_notifier_fillers(
 ) -> bool {
     use core_pack_api::{ActInput, PortCall, notifier};
     let line = PortCall::new(notifier::PORT, notifier::SEND);
-    let fillers: Vec<(Name, Name)> = gate
-        .tables
+    let fillers: Vec<(Name, Name, bool)> = gate
         .verbs
         .iter()
-        .filter(|verb| verb.what.decl.fills.as_ref() == Some(&line))
-        .map(|verb| (verb.owner.clone(), verb.name.clone()))
+        .filter(|row| row.owner != core_pack::CORE && row.entry.decl.fills.as_ref() == Some(&line))
+        .map(|row| {
+            (
+                row.owner.clone(),
+                row.entry.decl.name.clone(),
+                !matches!(row.body, crate::verbs::VerbBody::NotHere),
+            )
+        })
         .collect();
     if fillers.is_empty() {
         return true;
@@ -900,7 +914,22 @@ fn ask_notifier_fillers(
     };
     let request = postcard::to_allocvec(&port_notice).expect("a notice is plain data");
     let mut all_sent = true;
-    for (pack, entry) in fillers {
+    for (pack, entry, body_here) in fillers {
+        let told_key = (
+            notice.ask,
+            notice.rung,
+            notice.held,
+            Some((pack.clone(), entry.clone())),
+        );
+        if gate.notice_told.contains(&told_key) {
+            continue;
+        }
+        if !body_here {
+            // Active in this vault, but this machine lacks the matching body: keep the marker
+            // quietly without logging a refusal each tick, mirroring `tell_outcome`.
+            all_sent = false;
+            continue;
+        }
         let seq = core_rows::store::View::seq(&gate.store.snapshot());
         let req = CallReq {
             call: CallId::of(&[
@@ -927,7 +956,9 @@ fn ask_notifier_fillers(
         match crate::call::run(gate, req, origin, pass.times) {
             CallAnswer::Done { output, .. } => {
                 match postcard::from_bytes::<notifier::Delivery>(&output) {
-                    Ok(notifier::Delivery::Sent) => {}
+                    Ok(notifier::Delivery::Sent) => {
+                        gate.notice_told.insert(told_key);
+                    }
                     Ok(notifier::Delivery::NotSent) => {
                         all_sent = false;
                     }

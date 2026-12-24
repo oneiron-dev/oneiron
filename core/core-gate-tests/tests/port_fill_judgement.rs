@@ -5,13 +5,21 @@
 mod laboratory;
 
 use core_base::register::Name;
+use core_checkin::classes::WIDEN_OTHERS_GRANT;
 use core_checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK, STANDING_GRANT_WORK};
+use core_checkin::port::{
+    Delivery as HostDelivery, Notice as HostNotice, Notifier as HostNotifier,
+};
 use core_checkin::{Mode, Subject, TABLE_ASK, WORK_NOTICE, Whom, effects as checkin_effects};
 use core_decls::grant::roles;
+use core_gate::Ports;
 use core_gate::call::words::PORT_FILL_GUARDED;
 use core_gate::core_body::part_b::checkin::{OPEN_ASKS, OpenAskSeen};
+use core_pack::verbs::SWITCH_OFF;
 use core_pack_api::notifier::{DELIVERY, Delivery, NOTICE, Notice, PORT, SEND};
-use core_pack_api::{ActInput, InnerCall, PortAnswer, PortCall, RolePreset, Undo, VerbDecl};
+use core_pack_api::{
+    ActInput, EffectDecl, InnerCall, PortAnswer, PortCall, RolePreset, Undo, VerbDecl,
+};
 use core_rows::store::View;
 use laboratory::*;
 use std::sync::Arc;
@@ -355,4 +363,355 @@ fn no_persons_programs_or_other_packs_call_reaches_a_ports_fill() {
     let report = lab.tick();
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+const CHORE: Name = Name::new("chore");
+const CHORE_ROW: Name = Name::new("chore.row");
+const CHORE_DO: Name = Name::new("chore.do");
+
+struct CountingHostNotifier {
+    calls: AtomicUsize,
+    fail_first: usize,
+}
+
+impl HostNotifier for CountingHostNotifier {
+    fn send(&self, _notice: &HostNotice) -> HostDelivery {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst);
+        if n < self.fail_first {
+            HostDelivery::NotSent
+        } else {
+            HostDelivery::Sent
+        }
+    }
+}
+
+fn chore_pack() -> Pack {
+    let mut d = declared(CHORE, &[]);
+    d.kinds = vec![table(&CHORE_ROW)];
+    d.verbs = vec![writes(&CHORE, &CHORE_DO)];
+    d.words.role_presets = vec![RolePreset {
+        role: roles::MEMBER,
+        powers: vec![CHORE_DO],
+    }];
+    pack_of(d, |run| Ok(run.put(&CHORE_ROW, &())))
+}
+
+fn plain_bell_notify() -> VerbDecl {
+    let effect = Name::new("bell.effect");
+    VerbDecl::write(
+        BELL_NOTIFY,
+        NOTICE,
+        DELIVERY,
+        STANDING_GRANT_WORK,
+        Undo::Unstated,
+        &[effect],
+    )
+    .filling(PORT, SEND)
+}
+
+#[test]
+fn a_filler_pack_not_installed_or_switched_off_is_not_called_and_the_notice_is_told_once() {
+    // Arm 1: `bell` is linked/compiled in the build, NOT installed in the vault.
+    {
+        let bell_calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(CountingHostNotifier {
+            calls: AtomicUsize::new(0),
+            fail_first: 0,
+        });
+        let host_for_ports = host.clone();
+        let ports: Arc<dyn Fn() -> Ports> = Arc::new(move || Ports {
+            notifier: Some(host_for_ports.clone()),
+            ..Ports::default()
+        });
+        let chore = chore_pack();
+        let chore_decl = chore.0.clone();
+        let mut lab = Lab::bare_on(
+            Rooting::Rooted,
+            vec![
+                bell_pack(plain_bell_notify(), true, bell_calls.clone()),
+                chore,
+            ],
+            ports,
+        );
+        lab.install(&chore_decl);
+        for class in [REVERSIBLE_WORK, WIDEN_OTHERS_GRANT] {
+            lab.mode(Whom::Everyone, Subject::Class(class), Mode::NeverAsk);
+        }
+
+        let lead = lab.let_in_agent("Lead", &[]);
+        lab.give_role(lead.holder(), roles::MEMBER);
+        let builder = lab.let_in_unnamed_agent("Builder", &[]);
+        lab.give_role(builder.holder(), roles::MEMBER);
+        let (_, project) = lab.start_project("agents-not-installed", Some(lead.person));
+
+        held(lab.call_at(&builder, CHORE_DO, &(), project));
+        assert_eq!(lab.gate.store.markers(&WORK_NOTICE).len(), 1);
+
+        let r1 = lab.tick();
+        assert!(
+            r1.refused.is_empty(),
+            "uninstalled linked filler must not produce refusals: {:?}",
+            r1.refused
+        );
+        assert_eq!(
+            bell_calls.load(Ordering::SeqCst),
+            0,
+            "uninstalled filler must not be called"
+        );
+        assert_eq!(
+            host.calls.load(Ordering::SeqCst),
+            1,
+            "host notifier told once"
+        );
+        assert!(
+            lab.gate.store.markers(&WORK_NOTICE).is_empty(),
+            "notice marker cleared when no active filler waits"
+        );
+
+        let r2 = lab.tick();
+        assert!(r2.refused.is_empty(), "{:?}", r2.refused);
+        assert_eq!(
+            host.calls.load(Ordering::SeqCst),
+            1,
+            "host notifier not spammed on subsequent tick"
+        );
+    }
+
+    // Arm 2: `bell` is installed and then switched off by `pack.switch_off`.
+    {
+        let bell_calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(CountingHostNotifier {
+            calls: AtomicUsize::new(0),
+            fail_first: 0,
+        });
+        let host_for_ports = host.clone();
+        let ports: Arc<dyn Fn() -> Ports> = Arc::new(move || Ports {
+            notifier: Some(host_for_ports.clone()),
+            ..Ports::default()
+        });
+        let mut lab = Lab::open_on(
+            Rooting::Rooted,
+            vec![
+                bell_pack(plain_bell_notify(), true, bell_calls.clone()),
+                chore_pack(),
+            ],
+            ports,
+        );
+        lab.owner(SWITCH_OFF, &BELL);
+        let rebuild = lab.tick();
+        assert!(rebuild.refused.is_empty(), "{:?}", rebuild.refused);
+
+        let lead = lab.let_in_agent("Lead", &[]);
+        lab.give_role(lead.holder(), roles::MEMBER);
+        let builder = lab.let_in_unnamed_agent("Builder", &[]);
+        lab.give_role(builder.holder(), roles::MEMBER);
+        let (_, project) = lab.start_project("agents-switched-off", Some(lead.person));
+
+        held(lab.call_at(&builder, CHORE_DO, &(), project));
+        assert_eq!(lab.gate.store.markers(&WORK_NOTICE).len(), 1);
+
+        let r1 = lab.tick();
+        assert!(
+            r1.refused.is_empty(),
+            "switched-off filler must not produce refusals: {:?}",
+            r1.refused
+        );
+        assert_eq!(
+            bell_calls.load(Ordering::SeqCst),
+            0,
+            "switched-off filler must not be called"
+        );
+        assert_eq!(
+            host.calls.load(Ordering::SeqCst),
+            1,
+            "host notifier told once"
+        );
+        assert!(
+            lab.gate.store.markers(&WORK_NOTICE).is_empty(),
+            "notice marker cleared when filler is switched off"
+        );
+
+        let r2 = lab.tick();
+        assert!(r2.refused.is_empty(), "{:?}", r2.refused);
+        assert_eq!(
+            host.calls.load(Ordering::SeqCst),
+            1,
+            "host notifier not spammed on subsequent tick"
+        );
+    }
+
+    // Arm 3: `bell` is ACTIVE in the vault, but this machine lacks its compiled body:
+    // marker stays quietly with no refusal logged each tick, and host notifier is told once.
+    {
+        let bell_calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(CountingHostNotifier {
+            calls: AtomicUsize::new(0),
+            fail_first: 0,
+        });
+        let host_for_ports = host.clone();
+        let ports: Arc<dyn Fn() -> Ports> = Arc::new(move || Ports {
+            notifier: Some(host_for_ports.clone()),
+            ..Ports::default()
+        });
+        let packs = vec![
+            bell_pack(plain_bell_notify(), true, bell_calls.clone()),
+            chore_pack(),
+        ];
+        let lab = Lab::open_on(Rooting::Rooted, packs.clone(), ports);
+        let mut lab = lab.reopen_without_bodies(packs, &[BELL]);
+
+        let lead = lab.let_in_agent("Lead", &[]);
+        lab.give_role(lead.holder(), roles::MEMBER);
+        let builder = lab.let_in_unnamed_agent("Builder", &[]);
+        lab.give_role(builder.holder(), roles::MEMBER);
+        let (_, project) = lab.start_project("agents-body-missing", Some(lead.person));
+
+        held(lab.call_at(&builder, CHORE_DO, &(), project));
+        assert_eq!(lab.gate.store.markers(&WORK_NOTICE).len(), 1);
+
+        let r1 = lab.tick();
+        assert!(
+            r1.refused.is_empty(),
+            "active filler without local body stays quiet without logging refusals: {:?}",
+            r1.refused
+        );
+        assert_eq!(bell_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            lab.gate.store.markers(&WORK_NOTICE).len(),
+            1,
+            "marker stays quietly while active filler body is missing"
+        );
+
+        let r2 = lab.tick();
+        assert!(r2.refused.is_empty(), "{:?}", r2.refused);
+        assert_eq!(
+            host.calls.load(Ordering::SeqCst),
+            1,
+            "host notifier that already took the notice is not told twice"
+        );
+        assert_eq!(lab.gate.store.markers(&WORK_NOTICE).len(), 1);
+    }
+
+    // Arm 4: `bell` is ACTIVE and takes the notice on tick 1 while host notifier returns NotSent;
+    // tick 2 retries only the host notifier and does not tell `bell` a second time.
+    {
+        let bell_calls = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(CountingHostNotifier {
+            calls: AtomicUsize::new(0),
+            fail_first: 1,
+        });
+        let host_for_ports = host.clone();
+        let ports: Arc<dyn Fn() -> Ports> = Arc::new(move || Ports {
+            notifier: Some(host_for_ports.clone()),
+            ..Ports::default()
+        });
+        let mut lab = Lab::open_on(
+            Rooting::Rooted,
+            vec![
+                bell_pack(plain_bell_notify(), true, bell_calls.clone()),
+                chore_pack(),
+            ],
+            ports,
+        );
+
+        let lead = lab.let_in_agent("Lead", &[]);
+        lab.give_role(lead.holder(), roles::MEMBER);
+        let builder = lab.let_in_unnamed_agent("Builder", &[]);
+        lab.give_role(builder.holder(), roles::MEMBER);
+        let (_, project) = lab.start_project("agents-told-once", Some(lead.person));
+
+        held(lab.call_at(&builder, CHORE_DO, &(), project));
+        let r1 = lab.tick();
+        assert!(r1.refused.is_empty(), "{:?}", r1.refused);
+        assert_eq!(bell_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(lab.gate.store.markers(&WORK_NOTICE).len(), 1);
+
+        let r2 = lab.tick();
+        assert!(r2.refused.is_empty(), "{:?}", r2.refused);
+        assert_eq!(
+            bell_calls.load(Ordering::SeqCst),
+            1,
+            "filler that already took the notice must not be told twice"
+        );
+        assert_eq!(host.calls.load(Ordering::SeqCst), 2);
+        assert!(lab.gate.store.markers(&WORK_NOTICE).is_empty());
+    }
+}
+
+#[test]
+fn a_fill_with_a_pack_declared_guarded_effect_is_refused_unasked() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let guarded_effect = Name::new("bell.guarded_effect");
+    let notify_decl = VerbDecl::write(
+        BELL_NOTIFY,
+        NOTICE,
+        DELIVERY,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[guarded_effect.clone()],
+    )
+    .filling(PORT, SEND);
+    let mut pack = bell_pack(notify_decl, true, calls.clone());
+    pack.0.effects.push(EffectDecl {
+        name: guarded_effect,
+        guarded: true,
+    });
+    // Rebuild the body closure with the updated declaration pin.
+    let calls_for_body = calls.clone();
+    let pack = pack_of(pack.0, move |run| {
+        if *run.verb == BELL_NOTIFY {
+            let _: Notice = run.args();
+            calls_for_body.fetch_add(1, Ordering::SeqCst);
+            let mut answer = run.put(&BELL_ROW, &());
+            answer.output = encode(&Delivery::Sent);
+            return Ok(answer);
+        }
+        Ok(run.put(&BELL_ROW, &()))
+    });
+
+    let mut lab = Lab::with_packs(vec![pack]);
+    let lead = lab.let_in_agent("Lead", &[BELL_WORK]);
+    lab.give_role(lead.holder(), roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[BELL_WORK]);
+    lab.give_role(builder.holder(), roles::MEMBER);
+    let (_, project) = lab.start_project("agents-pack-guarded", Some(lead.person));
+
+    held(lab.call_at(&builder, BELL_WORK, &(), project));
+    assert_eq!(lab.rows().scan(&TABLE_ASK, b"").len(), 1);
+    assert_eq!(lab.gate.store.markers(&WORK_NOTICE).len(), 1);
+
+    let r1 = lab.tick();
+    assert!(
+        r1.refused.iter().any(|r| r.word == PORT_FILL_GUARDED),
+        "pack-declared guarded effect must be refused with PORT_FILL_GUARDED: {:?}",
+        r1.refused
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "pack-declared guarded fill must never run under GoBasis::StandingGrant"
+    );
+    assert_eq!(
+        lab.gate.store.markers(&WORK_NOTICE).len(),
+        1,
+        "notice marker stays after refusal"
+    );
+    assert_eq!(
+        lab.rows().scan(&TABLE_ASK, b"").len(),
+        1,
+        "no ask opened about the refused fill"
+    );
+    let listed: Vec<OpenAskSeen> = decode(&done(lab.call_at(&lead, OPEN_ASKS, &(), project)).0);
+    assert_eq!(listed.len(), 1, "ask stays listed by host");
+
+    let r2 = lab.tick();
+    assert!(
+        r2.refused.iter().any(|r| r.word == PORT_FILL_GUARDED),
+        "second tick tries again and refuses with PORT_FILL_GUARDED: {:?}",
+        r2.refused
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(lab.gate.store.markers(&WORK_NOTICE).len(), 1);
 }
