@@ -1898,7 +1898,7 @@ pub fn accept_non_widening_upgrades_with_once(
 
     let mut total_batch = Batch::new();
     let mut landed = Vec::new();
-    let mut landed_presets: Vec<BTreeMap<Name, BTreeSet<Name>>> = Vec::new();
+    let mut landed_decls: Vec<&Declaration> = Vec::new();
     let mut owned_tables: Option<core_pack::Tables> = None;
     let mut last_errors: Vec<(Pin, String)> = Vec::new();
     let max_passes = pending.len().max(1);
@@ -1921,13 +1921,11 @@ pub fn accept_non_widening_upgrades_with_once(
             match land_one_in_batch(cx, &mut tentative_over, &pass_facts, linked) {
                 Ok((entry, taken)) => match rebuild_tables(&tentative_over) {
                     Ok(rebuilt) => {
-                        let presets =
-                            core_gate_read::opening::ordinary_role_presets_of(linked, &rebuilt);
                         over = tentative_over;
                         owned_tables = Some(rebuilt);
                         total_batch = total_batch.and(taken);
                         landed.push(entry);
-                        landed_presets.push(presets);
+                        landed_decls.push(linked);
                         landed_in_pass = true;
                     }
                     Err(r) => {
@@ -1953,6 +1951,7 @@ pub fn accept_non_widening_upgrades_with_once(
 
     let mut total_acts = Vec::new();
     if facts.folded.rooted {
+        let final_tables = owned_tables.as_ref().unwrap_or(facts.tables);
         if let Some(ctx) = batch_once
             && let Some(once_id) = ctx.once_id
         {
@@ -1967,15 +1966,16 @@ pub fn accept_non_widening_upgrades_with_once(
                 });
             } else {
                 let last = landed.len() - 1;
-                for (idx, (entry, presets)) in landed.iter().zip(landed_presets.iter()).enumerate()
-                {
+                for (idx, (entry, linked)) in landed.iter().zip(landed_decls.iter()).enumerate() {
                     let witness = core_gate_read::opening::PackBatchOnceWitness {
                         once_id,
                         pins: ctx.approved_pins.pins().to_vec(),
                         close: idx == last,
                     };
+                    let presets =
+                        core_gate_read::opening::ordinary_role_presets_of(linked, final_tables);
                     let carried =
-                        intersect_presets(presets, facts.folded.install_presets_of(&entry.pack));
+                        intersect_presets(&presets, facts.folded.install_presets_of(&entry.pack));
                     total_acts.push(crate::types::ActDraft {
                         kind: core_pack::ACT_INSTALL,
                         payload: core_gate_read::opening::encode_pack_install_payload_with_presets(
@@ -1987,13 +1987,15 @@ pub fn accept_non_widening_upgrades_with_once(
                 }
             }
         } else {
-            for (entry, presets) in landed.iter().zip(landed_presets.iter()) {
+            for (entry, linked) in landed.iter().zip(landed_decls.iter()) {
+                let presets =
+                    core_gate_read::opening::ordinary_role_presets_of(linked, final_tables);
                 total_acts.push(crate::types::ActDraft {
                     kind: core_pack::ACT_INSTALL,
                     payload: core_gate_read::opening::encode_pack_install_payload_with_presets(
                         entry.pin.clone(),
                         None,
-                        presets,
+                        &presets,
                     ),
                 });
             }
@@ -3175,6 +3177,177 @@ mod tests {
         assert_eq!(
             (answer.row.map(|r| r.state), answer.warnings),
             (Some(PackState::Candidate), vec![])
+        );
+    }
+
+    #[test]
+    fn batch_accept_computes_install_presets_against_final_batch_tables() {
+        use core_pack_api::{EffectDecl, RolePreset, Undo, VerbDecl};
+
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let core = super::super::testing::core_declaration();
+
+        let pack_a = Name::new("alpha");
+        let pack_b = Name::new("beta");
+        let alpha_write = Name::new("alpha.write");
+        let beta_write = Name::new("beta.write");
+        let beta_fx = Name::new("beta.fx");
+        let member = core_decls::grant::roles::MEMBER;
+        let class = core_decls::checkin::classes::REVERSIBLE_WORK;
+
+        let make_beta = |minor: u32, guarded: bool| {
+            let mut d = Declaration::new(pack_b.clone(), Version::new(1, minor, 0));
+            d.body = BodyForm::Compiled;
+            d.effects = vec![EffectDecl {
+                name: beta_fx.clone(),
+                guarded,
+            }];
+            d.verbs = vec![VerbDecl::write(
+                beta_write.clone(),
+                pack_b.clone(),
+                pack_b.clone(),
+                class.clone(),
+                Undo::Unstated,
+                &[beta_fx.clone()],
+            )];
+            d.words.role_presets = vec![RolePreset {
+                role: member.clone(),
+                powers: vec![beta_write.clone()],
+            }];
+            d
+        };
+
+        let make_alpha = |minor: u32| {
+            let mut d = Declaration::new(pack_a.clone(), Version::new(1, minor, 0));
+            d.body = BodyForm::Compiled;
+            d.verbs = vec![VerbDecl::write(
+                alpha_write.clone(),
+                pack_a.clone(),
+                pack_a.clone(),
+                class.clone(),
+                Undo::Unstated,
+                &[beta_fx.clone()],
+            )];
+            d.words.role_presets = vec![RolePreset {
+                role: member.clone(),
+                powers: vec![alpha_write.clone()],
+            }];
+            d
+        };
+
+        let b_v1 = make_beta(0, false);
+        let a_v1 = make_alpha(0);
+        b.call_raw(&pv::INSTALL, owner, world(), b_v1.encode())
+            .unwrap();
+        b.tables = core_pack::put_together(&core, &[b_v1.clone()]).unwrap();
+        b.call_raw(&pv::INSTALL, owner, world(), a_v1.encode())
+            .unwrap();
+        b.tables = core_pack::put_together(&core, &[a_v1.clone(), b_v1.clone()]).unwrap();
+        b.folded.rooted = true;
+        b.folded
+            .pins
+            .entry(pack_a.clone())
+            .or_default()
+            .insert(a_v1.content_hash().0);
+        b.folded
+            .pins
+            .entry(pack_b.clone())
+            .or_default()
+            .insert(b_v1.content_hash().0);
+
+        // Alpha lands before Beta in the batch while Beta guards `beta.fx`: Alpha's emitted
+        // ACT_INSTALL must see Beta's post-batch guarded effect and carry no presets.
+        let a_v2 = make_alpha(1);
+        let b_v2 = make_beta(1, true);
+        let compiled = vec![a_v2.clone(), b_v2.clone()];
+        let args = AcceptNonWideningUpgradesArgs {
+            upgrades: vec![a_v2.pin(), b_v2.pin()],
+        };
+        let v = crate::core_body::all()
+            .into_iter()
+            .find(|v| v.decl.name == pv::ACCEPT_NON_WIDENING_UPGRADES)
+            .unwrap();
+        let (frame, cx) = b.framed(&v, owner, world(), postcard::to_allocvec(&args).unwrap());
+        let facts = CoreFacts {
+            grant_basis: b.grant_basis(&owner),
+            ..b.facts()
+        };
+        let rebuild = |over: &dyn View| {
+            let (rows, _) = core_pack::read_catalogue(over);
+            let decls: Vec<Declaration> = rows
+                .into_iter()
+                .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
+                .collect();
+            core_pack::put_together(&core, &decls)
+        };
+        let res = accept_non_widening_upgrades_with(
+            &cx,
+            &b.store.snapshot(),
+            &frame,
+            &facts,
+            &compiled,
+            &[a_v2.pin(), b_v2.pin()],
+            |_| ProvedCatalogueRecord::Absent,
+            rebuild,
+        )
+        .unwrap();
+        let ans: AcceptNonWideningUpgradesAnswer = output(&res);
+        assert_eq!(
+            ans.landed.len(),
+            2,
+            "both alpha and beta must land: {ans:?}"
+        );
+        assert_eq!(res.acts.len(), 2);
+        for act in &res.acts {
+            let decoded = core_gate_read::opening::decode_pack_install_payload_full(&act.payload)
+                .expect("decode install act");
+            assert!(
+                decoded.role_presets.is_empty(),
+                "post-batch guarded beta.fx must drop presets for both packs: {decoded:?}"
+            );
+        }
+
+        // Also when `rebuild_tables` returns pre-commit tables (bench stub), a pack that unguards
+        // its own effect still carries its presets from its new declaration.
+        b.apply(owner.id, res.batch).unwrap();
+        b.tables = rebuild(&b.store.snapshot()).unwrap();
+        b.folded
+            .pins
+            .entry(pack_b.clone())
+            .or_default()
+            .insert(b_v2.content_hash().0);
+        let b_v3 = make_beta(2, false);
+        let args3 = AcceptNonWideningUpgradesArgs {
+            upgrades: vec![b_v3.pin()],
+        };
+        let (frame3, cx3) = b.framed(&v, owner, world(), postcard::to_allocvec(&args3).unwrap());
+        let facts3 = CoreFacts {
+            grant_basis: b.grant_basis(&owner),
+            ..b.facts()
+        };
+        let res3 = accept_non_widening_upgrades_with(
+            &cx3,
+            &b.store.snapshot(),
+            &frame3,
+            &facts3,
+            &[b_v3.clone()],
+            &[b_v3.pin()],
+            |_| ProvedCatalogueRecord::Absent,
+            |_| Ok(facts3.tables.clone()),
+        )
+        .unwrap();
+        assert_eq!(res3.acts.len(), 1);
+        let decoded3 =
+            core_gate_read::opening::decode_pack_install_payload_full(&res3.acts[0].payload)
+                .expect("decode beta v3 install act");
+        assert!(
+            decoded3
+                .role_presets
+                .get(&member)
+                .is_some_and(|ps| ps.contains(&beta_write)),
+            "unguarding own effect must carry presets even with pre-commit tables: {decoded3:?}"
         );
     }
 }

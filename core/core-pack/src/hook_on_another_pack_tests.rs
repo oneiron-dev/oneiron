@@ -119,3 +119,49 @@ fn a_blocking_hook_that_waited_for_a_verb_is_checked_against_its_power_when_the_
     arrives(under(), &[run_before(&n("courier.send"))]).expect("prefix arrival: the power to run before the verb");
     arrives(under(), &[n("courier.dispatch")]).expect("prefix arrival: the power the verb is judged under");
 }
+
+#[test]
+fn a_blocking_hook_exact_check_ignores_the_packs_own_removed_verb_in_pre_commit_tables() {
+    let mut v1 = Declaration::new(n("judge"), Version::new(1, 0, 0));
+    v1.body = BodyForm::Compiled;
+    v1.effects = vec![EffectDecl { name: n("judge.rows"), guarded: false }];
+    let mut step = VerbDecl::write(
+        n("judge.step"),
+        n("judge.form"),
+        n("judge.form"),
+        n("checkin.class.reversible_work"),
+        Undo::Unstated,
+        &[n("judge.rows")],
+    );
+    step.power = n("judge.keep");
+    let keep = VerbDecl::read(n("judge.keep"), n("judge.form"), n("judge.form"));
+    v1.verbs = vec![step, keep.clone()];
+
+    let pre_commit = put_together(&core(), &[v1]).expect("v1 in force");
+    let clean = put_together(&core(), &[]).expect("clean core tables");
+
+    // v2 removes `judge.step` while leaving a blocking hook on `Exact(judge.step)`: pre-commit
+    // `tables.verbs` must not leak v1's stale `judge.keep` power into `check_install`.
+    let make_v2 = |asks: &[Name]| {
+        let mut d = judge(HookAt::Before(on("judge.step")), asks);
+        d.version = Version::new(1, 1, 0);
+        d.effects = vec![EffectDecl { name: n("judge.rows"), guarded: false }];
+        d.verbs = vec![keep.clone()];
+        d
+    };
+
+    let asks_verb_name = make_v2(&[n("judge.step")]);
+    refused_with(check_install(&clean, &asks_verb_name), words::UNKNOWN_REFERENCE);
+    refused_with(check_install(&pre_commit, &asks_verb_name), words::UNKNOWN_REFERENCE);
+
+    let asks_none = make_v2(&[]);
+    let clean_err =
+        refused_with(check_install(&clean, &asks_none), words::BLOCKING_HOOK_ASKS_NO_POWER);
+    let pre_err =
+        refused_with(check_install(&pre_commit, &asks_none), words::BLOCKING_HOOK_ASKS_NO_POWER);
+    assert!(
+        !pre_err.why.contains("judge.keep"),
+        "must not cite stale own-pack power: {pre_err}"
+    );
+    assert_eq!(pre_err.why, clean_err.why);
+}

@@ -3138,3 +3138,452 @@ fn a_recount_from_the_log_alone_equals_the_running_fold() {
         );
     }
 }
+
+fn ledger_guarded_preset_pack(minor: u32, guarded: bool) -> Pack {
+    let mut d = declared(LEDGER, &[]);
+    d.version = core_pack_api::Version::new(1, minor, 0);
+    d.effects[0].guarded = guarded;
+    d.kinds = vec![table(&LEDGER_ROW)];
+    d.verbs = vec![writes(&LEDGER, &LEDGER_WRITE)];
+    d.words.role_presets = vec![core_pack_api::RolePreset {
+        role: core_decls::grant::roles::MEMBER,
+        powers: vec![LEDGER_WRITE],
+    }];
+    pack_of(d, |run| Ok(run.put(&LEDGER_ROW, &())))
+}
+
+fn install_act_presets_for_pin(
+    lab: &Lab,
+    pin: &core_pack_api::Pin,
+) -> std::collections::BTreeMap<
+    core_base::register::Name,
+    std::collections::BTreeSet<core_base::register::Name>,
+> {
+    log::acts(&lab.rows())
+        .into_iter()
+        .filter(|act| act.body.kind == core_pack::ACT_INSTALL)
+        .filter_map(|act| {
+            core_gate_read::opening::decode_pack_install_payload_full(&act.body.payload).ok()
+        })
+        .find(|decoded| &decoded.act.pin == pin)
+        .expect("signed ACT_INSTALL for pin in log")
+        .role_presets
+}
+
+#[test]
+fn an_upgrade_that_unguards_an_effect_carries_its_presets_in_the_install_act() {
+    let v1 = ledger_guarded_preset_pack(0, true);
+    let effect_name = v1.0.effects[0].name.clone();
+    let mut lab = Lab::open(Rooting::Rooted, vec![v1.clone()]);
+    lab.set(
+        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
+        core_decls::setting::Value::Bool(true),
+    );
+    assert!(
+        lab.gate
+            .tables
+            .effects
+            .get(&effect_name)
+            .is_some_and(|e| e.guarded),
+        "pre-commit tables must hold v1's guarded effect"
+    );
+    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+
+    // Lead holds ONLY `MEMBER` (no explicit `ledger.write` Grant).
+    // Builder holds explicit `ledger.write` so its calls enter Check-in under both v1 and v2/v3.
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[LEDGER_WRITE]);
+    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
+    let (_, project) = lab.start_project("agents-unguard-upgrade", Some(lead.person));
+
+    // Under v1 (`guarded: true`), Lead is skipped on the Check-in ladder.
+    let held_v1 = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_v1 = core_gate::call::read_held(&lab.rows(), &held_v1)
+        .expect("held v1")
+        .0
+        .ask;
+    let (v1_ask_row, _) = read_ask(&lab.rows(), ask_v1).expect("v1 ask row");
+    assert!(v1_ask_row.skipped.contains(&RungKind::Lead));
+    assert!(
+        v1_ask_row
+            .rungs
+            .iter()
+            .all(|r| !r.people.contains(&lead.person))
+    );
+    done(lab.answer(OWNER, held_v1, Reply::Deny));
+    let _ = lab.tick();
+
+    // Stage v1.1.0 via `pack.upgrade` while pre-commit `tables.effects` still holds v1's `guarded: true`.
+    let v2 = ledger_guarded_preset_pack(1, false);
+    let stage_frame = core_pack_api::ActInput {
+        args: v2.0.encode(),
+        ..core_pack_api::ActInput::default()
+    };
+    let stage = lab.request(
+        core_pack::verbs::UPGRADE,
+        stage_frame.encode(),
+        vault_place(),
+    );
+    done(lab.tell(OWNER, &stage));
+    let staged = lab.tick();
+    assert!(staged.refused.is_empty(), "{:?}", staged.refused);
+    assert!(
+        install_act_presets_for_pin(&lab, &v2.0.pin())
+            .get(&core_decls::grant::roles::MEMBER)
+            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
+        "pack.upgrade ACT_INSTALL must carry MEMBER -> ledger.write when the new declaration unguards its effect"
+    );
+
+    // Pre-commit tables STILL hold v1's `guarded: true` because `pack.upgrade` left v1 in force.
+    assert!(
+        lab.gate
+            .tables
+            .effects
+            .get(&effect_name)
+            .is_some_and(|e| e.guarded),
+        "pre-commit tables still hold v1's guarded effect before accept_upgrade"
+    );
+
+    // Land v1.2.0 via `pack.accept_upgrade` while pre-commit `tables.effects` holds v1's `guarded: true`.
+    let v3 = ledger_guarded_preset_pack(2, false);
+    let accept_frame = core_pack_api::ActInput {
+        args: v3.0.encode(),
+        ..core_pack_api::ActInput::default()
+    };
+    let accept = lab.request(
+        core_pack::verbs::ACCEPT_UPGRADE,
+        accept_frame.encode(),
+        vault_place(),
+    );
+    done(lab.tell(OWNER, &accept));
+    let accepted = lab.tick();
+    assert!(accepted.refused.is_empty(), "{:?}", accepted.refused);
+    assert!(
+        install_act_presets_for_pin(&lab, &v3.0.pin())
+            .get(&core_decls::grant::roles::MEMBER)
+            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
+        "pack.accept_upgrade ACT_INSTALL must carry MEMBER -> ledger.write when the new declaration unguards its effect"
+    );
+    assert!(
+        lab.gate
+            .folded
+            .install_presets_of(&LEDGER)
+            .and_then(|m| m.get(&core_decls::grant::roles::MEMBER))
+            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
+        "folded install presets must carry MEMBER -> ledger.write after unguarding upgrade"
+    );
+
+    // Reopen with v3 compiled so the rebuilt Tables/VerbTable run v3, and confirm preset-only Lead
+    // is back on its rung and its answer runs the held act.
+    let mut lab = lab.reopen_with(vec![v3.clone()]);
+    assert!(
+        lab.gate
+            .tables
+            .effects
+            .get(&effect_name)
+            .is_some_and(|e| !e.guarded),
+        "post-upgrade tables must see v3's unguarded effect"
+    );
+
+    let held_v3 = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_v3 = core_gate::call::read_held(&lab.rows(), &held_v3)
+        .expect("held v3")
+        .0
+        .ask;
+    let (v3_ask_row, _) = read_ask(&lab.rows(), ask_v3).expect("v3 ask row");
+    assert_eq!(v3_ask_row.rung, 0);
+    assert_eq!(v3_ask_row.rungs[0].kind, RungKind::Lead);
+    assert_eq!(v3_ask_row.rungs[0].people, vec![lead.person]);
+
+    done(lab.answer(&lead, held_v3, Reply::ApproveOnce));
+    let resumed = lab.tick();
+    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
+    assert_eq!(lab.rows().scan(&LEDGER_ROW, b"").len(), 1);
+    let entry = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&ask_v3)
+        .cloned()
+        .expect("lead's preset-backed once_yes counted after unguarding upgrade");
+    assert_eq!(entry.approver, lead.person);
+    assert_eq!(
+        log::verdict(&lab.rows(), &core_vault::ActId(entry.act)),
+        Some(Verdict::Counted)
+    );
+
+    // A peer without `ledger` compiled folds the unguarding upgrade's presets and once_yes identically.
+    let mut peer = lab.pair_in_full_with_packs(&[]);
+    lab.sync_without_catalogues(&mut peer);
+    assert_eq!(peer.folded.once_yes.for_ask(&ask_v3), Some(&entry));
+}
+
+#[test]
+fn an_upgrade_that_guards_an_effect_drops_its_presets_from_the_install_act() {
+    let v1 = ledger_guarded_preset_pack(0, false);
+    let effect_name = v1.0.effects[0].name.clone();
+    let mut lab = Lab::open(Rooting::Rooted, vec![v1.clone()]);
+    lab.set(
+        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
+        core_decls::setting::Value::Bool(true),
+    );
+    assert!(
+        lab.gate
+            .tables
+            .effects
+            .get(&effect_name)
+            .is_some_and(|e| !e.guarded),
+        "pre-commit tables must hold v1's unguarded effect"
+    );
+    assert!(
+        lab.gate
+            .folded
+            .install_presets_of(&LEDGER)
+            .and_then(|m| m.get(&core_decls::grant::roles::MEMBER))
+            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
+        "v1 install act carries MEMBER -> ledger.write while effect is unguarded"
+    );
+
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[LEDGER_WRITE]);
+    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
+    let (_, project) = lab.start_project("agents-guard-upgrade", Some(lead.person));
+
+    // Under v1 (`guarded: false`), Lead answers by preset and the past yes counts.
+    let held_past = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_past = core_gate::call::read_held(&lab.rows(), &held_past)
+        .expect("held past")
+        .0
+        .ask;
+    done(lab.answer(&lead, held_past, Reply::ApproveOnce));
+    let resumed = lab.tick();
+    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
+    let past_entry = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&ask_past)
+        .cloned()
+        .expect("past preset once_yes counted under v1");
+    let past_once_id = core_vault::ActId(past_entry.act);
+    assert_eq!(
+        log::verdict(&lab.rows(), &past_once_id),
+        Some(Verdict::Counted)
+    );
+
+    // Upgrade to v1.1.0 guarding `ledger.effect` (still listing `MEMBER -> ledger.write` in
+    // `role_presets`) while pre-commit `tables.effects` still holds stale `guarded: false`.
+    let v2 = ledger_guarded_preset_pack(1, true);
+    let accept_frame = core_pack_api::ActInput {
+        args: v2.0.encode(),
+        ..core_pack_api::ActInput::default()
+    };
+    let accept = lab.request(
+        core_pack::verbs::ACCEPT_UPGRADE,
+        accept_frame.encode(),
+        vault_place(),
+    );
+    done(lab.tell(OWNER, &accept));
+    let accepted = lab.tick();
+    assert!(accepted.refused.is_empty(), "{:?}", accepted.refused);
+    assert!(
+        install_act_presets_for_pin(&lab, &v2.0.pin()).is_empty(),
+        "stale unguarded entry in pre-commit tables must add nothing when v2 guards its effect"
+    );
+    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+
+    // Reopen with v2 compiled: Lead is skipped on the ladder, refused at `checkin.answer`, and a
+    // directly signed `checkin.once_yes` counts for nothing while the past yes stays counted.
+    let mut lab = lab.reopen_with(vec![v2.clone()]);
+    assert!(
+        lab.gate
+            .tables
+            .effects
+            .get(&effect_name)
+            .is_some_and(|e| e.guarded),
+        "post-upgrade tables must see v2's guarded effect"
+    );
+
+    let held_new = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_new = core_gate::call::read_held(&lab.rows(), &held_new)
+        .expect("held new")
+        .0
+        .ask;
+    let (new_ask_row, _) = read_ask(&lab.rows(), ask_new).expect("new ask row");
+    assert!(new_ask_row.skipped.contains(&RungKind::Lead));
+    assert!(
+        new_ask_row
+            .rungs
+            .iter()
+            .all(|r| !r.people.contains(&lead.person))
+    );
+    let _ = refused(lab.answer(&lead, held_new, Reply::ApproveOnce));
+
+    let new_once = ledger_once_yes(&lab, held_new, builder.person, Reach::At(project));
+    let new_once_act = lab.sign(&lead, ACT_ONCE_YES, encode(&new_once), None);
+    let new_once_id = new_once_act.id();
+    assert_eq!(
+        lab.receive(new_once_act),
+        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
+    );
+    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_new), None);
+    assert_eq!(
+        lab.gate.folded.once_yes.for_ask(&ask_past),
+        Some(&past_entry)
+    );
+
+    let mut peer = lab.pair_in_full_with_packs(&[]);
+    lab.sync_without_catalogues(&mut peer);
+    assert_eq!(
+        log::verdict(&peer.store.snapshot(), &past_once_id),
+        Some(Verdict::Counted)
+    );
+    assert_eq!(
+        log::verdict(&peer.store.snapshot(), &new_once_id),
+        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
+    );
+    assert_eq!(peer.folded.once_yes.for_ask(&ask_new), None);
+}
+
+#[test]
+fn a_replace_that_unguards_an_effect_carries_its_presets_in_the_install_act() {
+    use core_checkin::classes::{REVERSIBLE_WORK, WIDEN_OTHERS_GRANT};
+    use core_checkin::{Mode, Subject, Whom};
+
+    let v1 = ledger_guarded_preset_pack(0, true);
+    let effect_name = v1.0.effects[0].name.clone();
+    let mut lab = Lab::bare(Rooting::Rooted, vec![v1.clone()]);
+    lab.set(
+        core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS,
+        core_decls::setting::Value::Bool(true),
+    );
+    lab.set(
+        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
+        core_decls::setting::Value::Bool(true),
+    );
+    for class in [REVERSIBLE_WORK, WIDEN_OTHERS_GRANT] {
+        lab.mode(Whom::Everyone, Subject::Class(class), Mode::NeverAsk);
+    }
+
+    // Install v1 (`guarded: true`) under hold_code without running its owed test run: lands as a
+    // Candidate while pre-commit `tables.effects` holds v1's `guarded: true`.
+    let install_frame = core_pack_api::ActInput {
+        args: v1.0.encode(),
+        ..core_pack_api::ActInput::default()
+    };
+    let install_req = lab.request(
+        core_pack::verbs::INSTALL,
+        install_frame.encode(),
+        vault_place(),
+    );
+    done(lab.tell(OWNER, &install_req));
+    let (_, row) = core_pack::read_row(&lab.rows(), &LEDGER)
+        .expect("read catalogue")
+        .expect("ledger row");
+    assert_eq!(row.state, core_pack::PackState::Candidate);
+    assert!(
+        lab.gate
+            .tables
+            .effects
+            .get(&effect_name)
+            .is_some_and(|e| e.guarded),
+        "pre-commit tables must hold v1's guarded effect before pack.replace"
+    );
+    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+
+    // Replace the candidate with v1.1.0 unguarding `ledger.effect` while pre-commit `tables.effects`
+    // still holds v1's `guarded: true`.
+    let v2 = ledger_guarded_preset_pack(1, false);
+    let replace_frame = core_pack_api::ActInput {
+        args: v2.0.encode(),
+        ..core_pack_api::ActInput::default()
+    };
+    let replace_req = lab.request(
+        core_pack::verbs::REPLACE,
+        replace_frame.encode(),
+        vault_place(),
+    );
+    done(lab.tell(OWNER, &replace_req));
+    assert!(
+        install_act_presets_for_pin(&lab, &v2.0.pin())
+            .get(&core_decls::grant::roles::MEMBER)
+            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
+        "pack.replace ACT_INSTALL must carry MEMBER -> ledger.write when the replacement unguards its effect"
+    );
+    assert!(
+        lab.gate
+            .folded
+            .install_presets_of(&LEDGER)
+            .and_then(|m| m.get(&core_decls::grant::roles::MEMBER))
+            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
+        "folded install presets must carry MEMBER -> ledger.write after unguarding replace"
+    );
+
+    // Lift the hold so v2 becomes Active, reopen with v2 compiled, and confirm preset-only Lead
+    // is on its rung and its answer runs the held act.
+    let lift_frame = core_pack_api::ActInput {
+        args: encode(&LEDGER),
+        ..core_pack_api::ActInput::default()
+    };
+    let lift_req = lab.request(
+        core_pack::verbs::LIFT_HOLD,
+        lift_frame.encode(),
+        vault_place(),
+    );
+    done(lab.tell(OWNER, &lift_req));
+    let lifted = lab.tick();
+    assert!(lifted.refused.is_empty(), "{:?}", lifted.refused);
+    let (_, row_after) = core_pack::read_row(&lab.rows(), &LEDGER)
+        .expect("read catalogue after lift")
+        .expect("ledger row after lift");
+    assert_eq!(row_after.state, core_pack::PackState::Active);
+
+    let mut lab = lab.reopen_with(vec![v2.clone()]);
+    assert!(
+        lab.gate
+            .tables
+            .effects
+            .get(&effect_name)
+            .is_some_and(|e| !e.guarded),
+        "post-replace tables must see v2's unguarded effect"
+    );
+
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[]);
+    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
+    let (_, project) = lab.start_project("agents-unguard-replace", Some(lead.person));
+
+    let held_v2 = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_v2 = core_gate::call::read_held(&lab.rows(), &held_v2)
+        .expect("held v2")
+        .0
+        .ask;
+    let (v2_ask_row, _) = read_ask(&lab.rows(), ask_v2).expect("v2 ask row");
+    assert_eq!(v2_ask_row.rung, 0);
+    assert_eq!(v2_ask_row.rungs[0].kind, RungKind::Lead);
+    assert_eq!(v2_ask_row.rungs[0].people, vec![lead.person]);
+
+    done(lab.answer(&lead, held_v2, Reply::ApproveOnce));
+    let resumed = lab.tick();
+    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
+    assert_eq!(lab.rows().scan(&LEDGER_ROW, b"").len(), 1);
+    let entry = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&ask_v2)
+        .cloned()
+        .expect("lead's preset-backed once_yes counted after unguarding replace");
+    assert_eq!(entry.approver, lead.person);
+    assert_eq!(
+        log::verdict(&lab.rows(), &core_vault::ActId(entry.act)),
+        Some(Verdict::Counted)
+    );
+
+    let mut peer = lab.pair_in_full_with_packs(&[]);
+    lab.sync_without_catalogues(&mut peer);
+    assert_eq!(peer.folded.once_yes.for_ask(&ask_v2), Some(&entry));
+}

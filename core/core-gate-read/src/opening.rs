@@ -1373,7 +1373,9 @@ pub struct DecodedPackInstallPayload {
 /// - every carried power sits under `decl.name` (`power.is_under(&decl.name)`);
 /// - privileged act powers (`<first>.power.<rest>`) are excluded;
 /// - a power joins only when at least one verb of `decl` declares it and no verb of `decl`
-///   declaring it reaches a guarded effect (checking both `decl.effects` and `tables.effects`).
+///   declaring it reaches a guarded effect: `decl.effects` alone decides for effects `decl`
+///   declares, and pre-commit `tables.effects` speaks only for other packs' effects (never
+///   stale entries owned by `decl.name`).
 pub fn ordinary_role_presets_of(
     decl: &core_pack_api::Declaration,
     tables: &core_pack::Tables,
@@ -1381,12 +1383,13 @@ pub fn ordinary_role_presets_of(
     if decl.name == core_pack::CORE || core_pack::is_reserved(&decl.name) {
         return BTreeMap::new();
     }
-    let effect_is_guarded = |effect: &Name| {
-        decl.effects
-            .iter()
-            .find(|e| &e.name == effect)
-            .is_some_and(|e| e.guarded)
-            || tables.effects.get(effect).is_some_and(|e| e.guarded)
+    let effect_is_guarded = |effect: &Name| match decl.effects.iter().find(|e| &e.name == effect) {
+        Some(e) => e.guarded,
+        None => tables
+            .effects
+            .declared(effect)
+            .filter(|d| d.owner != decl.name)
+            .is_some_and(|d| d.what.guarded),
     };
     let joins = |power: &Name| {
         if !power.is_under(&decl.name) || core_decls::grant::is_act_power_name(power) {
@@ -1992,5 +1995,136 @@ mod tests {
     proofs_harness::join!(
         pack_install_payload_codec_holds_across_witnesses_and_corrupt_presets:
             install_payload_codec_law()
+    );
+
+    fn ordinary_role_presets_law() -> proofs_harness::Held {
+        use core_pack_api::{
+            BodyForm, Declaration, EffectDecl, RolePreset, Undo, VerbDecl, Version,
+        };
+        use proofs_harness::proptest::prelude::any;
+        use proofs_harness::{claim, hold};
+
+        let core = Declaration::new(core_pack::CORE, Version::new(1, 0, 0));
+        let alpha = Name::new("alpha");
+        let other = Name::new("other");
+        let alpha_base = Name::new("alpha.base");
+        let alpha_fx = Name::new("alpha.fx");
+        let alpha_old_fx = Name::new("alpha.old_fx");
+        let other_fx = Name::new("other.fx");
+        let alpha_write = Name::new("alpha.write");
+        let member = core_decls::grant::roles::MEMBER;
+        let class = core_decls::checkin::classes::REVERSIBLE_WORK;
+
+        let cases = (
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+        );
+        hold(
+            "ordinary_role_presets_of uses decl alone for its own effects and pre-commit tables only for other packs",
+            cases,
+            |(
+                old_own_guarded,
+                new_own_guarded,
+                other_guarded,
+                verb_uses_own,
+                verb_uses_other,
+                preset_lists_power,
+            )| {
+                let mut other_decl = Declaration::new(other.clone(), Version::new(1, 0, 0));
+                other_decl.body = BodyForm::None;
+                other_decl.effects = vec![EffectDecl {
+                    name: other_fx.clone(),
+                    guarded: other_guarded,
+                }];
+
+                let build_alpha = |minor: u32, own_guarded: bool, include_old_fx: bool| {
+                    let mut d = Declaration::new(alpha.clone(), Version::new(1, minor, 0));
+                    d.body = BodyForm::Compiled;
+                    d.effects = vec![
+                        EffectDecl {
+                            name: alpha_base.clone(),
+                            guarded: false,
+                        },
+                        EffectDecl {
+                            name: alpha_fx.clone(),
+                            guarded: own_guarded,
+                        },
+                    ];
+                    if include_old_fx {
+                        d.effects.push(EffectDecl {
+                            name: alpha_old_fx.clone(),
+                            guarded: true,
+                        });
+                    }
+                    let mut effects = vec![alpha_base.clone()];
+                    if verb_uses_own {
+                        effects.push(alpha_fx.clone());
+                    }
+                    if verb_uses_other {
+                        effects.push(other_fx.clone());
+                    }
+                    d.verbs = vec![VerbDecl::write(
+                        alpha_write.clone(),
+                        alpha.clone(),
+                        alpha.clone(),
+                        class.clone(),
+                        Undo::Unstated,
+                        &effects,
+                    )];
+                    if preset_lists_power {
+                        d.words.role_presets = vec![RolePreset {
+                            role: member.clone(),
+                            powers: vec![alpha_write.clone()],
+                        }];
+                    }
+                    d
+                };
+
+                let old_decl = build_alpha(0, old_own_guarded, true);
+                let new_decl = build_alpha(1, new_own_guarded, false);
+                let pre_tables = core_pack::put_together(&core, &[other_decl.clone(), old_decl])
+                    .expect("pre-commit tables");
+                let post_tables = core_pack::put_together(&core, &[other_decl, new_decl.clone()])
+                    .expect("post-commit tables");
+
+                let from_pre = ordinary_role_presets_of(&new_decl, &pre_tables);
+                let from_post = ordinary_role_presets_of(&new_decl, &post_tables);
+                claim(
+                    from_pre == from_post,
+                    "pre-commit and post-commit tables must yield identical presets for new_decl",
+                )?;
+                claim(
+                    from_pre == post_tables.role_presets,
+                    "ordinary_role_presets_of must equal post-commit Tables::role_presets",
+                )?;
+
+                // Even if an unvalidated decl references an effect removed from decl.effects that
+                // pre_tables still holds as guarded under decl.name, pre_tables must not leak it.
+                let mut referencing_removed = new_decl;
+                referencing_removed.verbs[0].effects = vec![alpha_old_fx.clone()];
+                let removed_from_pre = ordinary_role_presets_of(&referencing_removed, &pre_tables);
+                let expected_removed: BTreeMap<Name, BTreeSet<Name>> = if preset_lists_power {
+                    [(member.clone(), [alpha_write.clone()].into_iter().collect())]
+                        .into_iter()
+                        .collect()
+                } else {
+                    BTreeMap::new()
+                };
+                claim(
+                    removed_from_pre == expected_removed,
+                    "stale own-pack effect in pre-commit tables must be ignored when absent from decl.effects",
+                )?;
+                Ok(())
+            },
+        )
+    }
+
+    proofs_harness::join!(
+        ordinary_role_presets_of_matches_post_commit_tables_across_effect_states:
+            ordinary_role_presets_law()
     );
 }

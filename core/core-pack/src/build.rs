@@ -352,7 +352,10 @@ fn blocking_hooks_ask_their_powers(tables: &Tables, decl: &Declaration) -> Resul
         // For each verb the hook binds to: the verb, the power its acts are judged under, and whether it is the core's.
         let named = on.verbs.iter().filter_map(|pattern| match pattern {
             VerbPattern::Exact(verb) if !own(verb) => {
-                let in_force = tables.verbs.iter().find(|entry| entry.what.decl.name == *verb);
+                let in_force = tables
+                    .verbs
+                    .iter()
+                    .find(|entry| entry.owner != decl.name && entry.what.decl.name == *verb);
                 Some((verb.clone(), in_force.map_or(verb.clone(), |entry| entry.what.decl.power.clone()), in_force.is_some_and(|entry| entry.owner == CORE)))
             }
             _ => None,
@@ -377,7 +380,13 @@ fn carries_admitted(tables: &Tables, decl: &Declaration) -> Result<(), Refusal> 
     let refused = |carry: &core_pack_api::CarryDecl, why: String| Err(Refusal::new(words::CARRY_NOT_ADMITTED, format!("the carry of {} by {}: {why}", carry.entry, decl.name)));
     let in_force = tables.verbs.iter().filter(|entry| entry.owner != decl.name).map(|entry| (entry.what.decl.clone(), entry.what.direct_only));
     let verbs: Vec<(VerbDecl, bool)> = in_force.chain(decl.verbs.iter().map(|v| (v.clone(), decl.is_direct_only(v)))).collect();
-    let entries: BTreeSet<&Name> = tables.carries.keys().chain(decl.carries.iter().map(|c| &c.entry)).collect();
+    let entries: BTreeSet<&Name> = tables
+        .carries
+        .iter()
+        .filter(|(_, (owner, _))| owner != &decl.name)
+        .map(|(entry, _)| entry)
+        .chain(decl.carries.iter().map(|c| &c.entry))
+        .collect();
     for carry in &decl.carries {
         match decl.verbs.iter().find(|v| v.name == carry.entry) {
             Some(entry) if !decl.is_direct_only(entry) => {}
