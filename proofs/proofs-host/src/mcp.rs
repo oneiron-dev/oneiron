@@ -65,6 +65,32 @@ impl Home {
             meta: Value::Null,
         }
     }
+
+    /// The seat's server started as a harness starts `oneiron --as <folder> mcp`:
+    /// `ONEIRON_DOOR` set to the company door, `ONEIRON_PLACE` set to the home's place,
+    /// `ONEIRON_AS` removed, and any extra environment variables applied.
+    pub fn mcp_with_env(&self, seat: &Seat, env: &[(&str, &str)], flags: &[&str]) -> Mcp {
+        let mut command = self.program();
+        command
+            .env(host_node::door::DOOR_VAR, &self.seats)
+            .env(host_node::hook::PLACE_VAR, self.place.to_string())
+            .env_remove(host_node::hook::AS_VAR)
+            .envs(env.iter().copied())
+            .arg("--as")
+            .arg(&seat.folder)
+            .arg("mcp")
+            .args(flags)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = command.spawn().expect("the server starts");
+        Mcp {
+            to: child.stdin.take(),
+            from: BufReader::new(child.stdout.take().expect("its output")),
+            child,
+            id: 0,
+            meta: Value::Null,
+        }
+    }
 }
 
 impl Mcp {

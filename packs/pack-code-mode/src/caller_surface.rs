@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::{PlaceFrom, Version};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
+use std::fmt::{self, Write};
 
 /// The postcard fields of the Gate's `VerbListed`, in wire order. A pack depends on
 /// the pack API, not the Gate that produces this answer.
@@ -168,7 +168,6 @@ fn surface_with(
     let mut declarations_dts = String::new();
     emit(
         &root,
-        "",
         ids,
         &mut js_globals,
         want_dts.then_some(&mut declarations_dts),
@@ -180,11 +179,15 @@ fn surface_with(
     })
 }
 
-type Namespace<'a> = BTreeMap<&'a str, Member<'a>>;
+type Namespace<'a> = BTreeMap<&'a str, Node<'a>>;
 
-enum Member<'a> {
-    Verb(&'a Name),
-    Namespace(Namespace<'a>),
+/// Every segment in a verb's dotted path can be a callable verb, a namespace of
+/// deeper verbs, or both (`tasks.ask` alongside `tasks.ask.withdraw`). Making both
+/// coexist in the type eliminates namespace collisions across overlapping verb paths.
+#[derive(Default)]
+struct Node<'a> {
+    verb: Option<&'a Name>,
+    children: Namespace<'a>,
 }
 
 // Name already guarantees nonempty segments of [a-z0-9_-]. A property name must
@@ -250,68 +253,84 @@ fn insert<'a>(mut space: &mut Namespace<'a>, path: &'a Name) -> Result<(), Surfa
     }
     let leaf = parts.next_back().expect("a Name has at least one segment");
     for part in parts {
-        let member = space
-            .entry(part)
-            .or_insert_with(|| Member::Namespace(Namespace::new()));
-        space = match member {
-            Member::Namespace(child) => child,
-            Member::Verb(parent) => {
-                return Err(SurfaceError::NamespaceCollision((*parent).clone()));
-            }
-        };
+        space = &mut space.entry(part).or_default().children;
     }
-    if space.insert(leaf, Member::Verb(path)).is_some() {
-        return Err(SurfaceError::NamespaceCollision(path.clone()));
-    }
+    space.entry(leaf).or_default().verb = Some(path);
     Ok(())
 }
 
-fn emit(
-    space: &Namespace<'_>,
-    indent: &str,
-    ids: IdView,
-    js: &mut String,
-    mut dts: Option<&mut String>,
-) {
-    let top = indent.is_empty();
+fn emit(space: &Namespace<'_>, ids: IdView, js: &mut String, mut dts: Option<&mut String>) {
     let view = ids.argument();
-    for (key, member) in space {
-        if top {
-            js.push_str(&format!("const {key} = "));
-            if let Some(d) = dts.as_deref_mut() {
-                d.push_str("declare ");
-            }
-        } else {
-            // Computed keys also treat __proto__ as an ordinary member.
-            js.push_str(&format!("{indent}[\"{key}\"]: "));
-            if let Some(d) = dts.as_deref_mut() {
-                d.push_str(indent);
-            }
+    for (key, node) in space {
+        let _ = write!(js, "const {key} = ");
+        emit_js_node(node, "", view, js);
+        js.push_str(";\n");
+
+        if let Some(d) = dts.as_deref_mut() {
+            emit_dts_node(key, node, "", d);
         }
-        match member {
-            Member::Verb(path) => {
-                js.push_str(&format!(
-                    "async (input) => globalThis.__callVerb(\"{path}\", input{view})"
-                ));
-                if let Some(d) = dts.as_deref_mut() {
-                    d.push_str(&format!(
-                        "function {key}(input: unknown): Promise<unknown>;\n"
-                    ));
-                }
-            }
-            Member::Namespace(child) => {
-                js.push_str("Object.freeze({ __proto__: null,\n");
-                if let Some(d) = dts.as_deref_mut() {
-                    d.push_str(&format!("namespace {key} {{\n"));
-                }
-                emit(child, &format!("{indent}  "), ids, js, dts.as_deref_mut());
-                js.push_str(&format!("{indent}}})"));
-                if let Some(d) = dts.as_deref_mut() {
-                    d.push_str(&format!("{indent}}}\n"));
-                }
-            }
+    }
+}
+
+fn emit_js_node(node: &Node<'_>, indent: &str, view: &str, js: &mut String) {
+    match (node.verb, node.children.is_empty()) {
+        (Some(path), true) => {
+            let _ = write!(
+                js,
+                "async (input) => globalThis.__callVerb(\"{path}\", input{view})"
+            );
         }
-        js.push_str(if top { ";\n" } else { ",\n" });
+        (None, false) => {
+            let next = format!("{indent}  ");
+            js.push_str("Object.freeze({ __proto__: null,\n");
+            for (key, child) in &node.children {
+                // Computed keys also treat __proto__ as an ordinary member.
+                let _ = write!(js, "{next}[\"{key}\"]: ");
+                emit_js_node(child, &next, view, js);
+                js.push_str(",\n");
+            }
+            let _ = write!(js, "{indent}}})");
+        }
+        (Some(path), false) => {
+            // A verb with sub-verbs beneath its path is emitted as a frozen callable whose
+            // child members are defined via defineProperties (so Function.name, Function.length,
+            // and __proto__ segments are safe own read-only enumerable properties).
+            let next = format!("{indent}  ");
+            let _ = write!(
+                js,
+                "Object.freeze(Object.defineProperties(async (input) => globalThis.__callVerb(\"{path}\", input{view}), {{ __proto__: null,\n"
+            );
+            for (key, child) in &node.children {
+                let _ = write!(js, "{next}[\"{key}\"]: {{ __proto__: null, value: ");
+                emit_js_node(child, &next, view, js);
+                js.push_str(", enumerable: true },\n");
+            }
+            let _ = write!(js, "{indent}}}))");
+        }
+        (None, true) => unreachable!("every inserted node holds a verb or children"),
+    }
+}
+
+fn emit_dts_node(key: &str, node: &Node<'_>, indent: &str, d: &mut String) {
+    let prefix = if indent.is_empty() {
+        "declare "
+    } else {
+        indent
+    };
+    // In TypeScript, a merged function declaration must precede its namespace (TS2434).
+    if node.verb.is_some() {
+        let _ = writeln!(
+            d,
+            "{prefix}function {key}(input: unknown): Promise<unknown>;"
+        );
+    }
+    if !node.children.is_empty() {
+        let _ = writeln!(d, "{prefix}namespace {key} {{");
+        let next = format!("{indent}  ");
+        for (child_key, child) in &node.children {
+            emit_dts_node(child_key, child, &next, d);
+        }
+        let _ = writeln!(d, "{indent}}}");
     }
 }
 
@@ -384,5 +403,162 @@ mod tests {
             verbs.reverse();
             prop_assert_eq!(surface, build_caller_surface(&verbs).unwrap());
         }
+
+        #[test]
+        fn overlapping_verb_and_namespace_paths_all_bind_without_collision(
+            rows in prop::collection::vec(
+                (
+                    prop::collection::vec(
+                        prop::sample::select(&["a", "b", "c", "name", "length"]),
+                        1..=4,
+                    ),
+                    any::<bool>(),
+                ),
+                1..30,
+            )
+        ) {
+            let mut expected = BTreeSet::new();
+            let mut verbs = Vec::new();
+            for (segments, granted) in rows {
+                let raw = segments.join(".");
+                let name = Name::parse(&raw).unwrap();
+                if granted {
+                    expected.insert(name.clone());
+                }
+                let mut entry = verb(0, granted, true);
+                entry.name = name.clone();
+                entry.power = name;
+                verbs.push(entry);
+            }
+            let surface = build_caller_surface(&verbs).unwrap();
+            let paths: Vec<_> = expected.iter().cloned().collect();
+            prop_assert_eq!(&surface.paths, &paths);
+            prop_assert_eq!(surface.js_globals.matches("async ").count(), paths.len());
+            prop_assert_eq!(surface.declarations_dts.matches("function ").count(), paths.len());
+            for name in &paths {
+                let literal = format!("\"{name}\"");
+                prop_assert!(surface.js_globals.contains(&literal));
+                let leaf = name.as_str().rsplit('.').next().unwrap();
+                let depth = name.as_str().matches('.').count();
+                let prefix = if depth == 0 {
+                    "declare ".to_owned()
+                } else {
+                    "  ".repeat(depth)
+                };
+                let fn_decl =
+                    format!("{prefix}function {leaf}(input: unknown): Promise<unknown>;\n");
+                prop_assert!(surface.declarations_dts.contains(&fn_decl));
+                let has_child = paths.iter().any(|other| {
+                    other
+                        .as_str()
+                        .strip_prefix(name.as_str())
+                        .is_some_and(|rest| rest.starts_with('.'))
+                });
+                if has_child {
+                    let merged = format!("{fn_decl}{prefix}namespace {leaf} {{");
+                    prop_assert!(
+                        surface.declarations_dts.contains(&merged),
+                        "expected merged function before namespace ({merged:?}) in:\n{}",
+                        surface.declarations_dts
+                    );
+                }
+            }
+            verbs.reverse();
+            prop_assert_eq!(surface, build_caller_surface(&verbs).unwrap());
+        }
+    }
+
+    #[test]
+    fn guest_surface_binds_overlapping_verbs_alongside_invalid_identifiers() {
+        let make = |name: &str| {
+            let parsed = Name::parse(name).unwrap();
+            let mut entry = verb(0, true, true);
+            entry.name = parsed.clone();
+            entry.power = parsed;
+            entry
+        };
+        #[derive(serde::Serialize)]
+        struct WireVerb {
+            name: Name,
+            owner: Name,
+            input: Name,
+            output: Name,
+            writes: bool,
+            power: Name,
+            effects: Vec<Name>,
+            holds_on_silence: bool,
+            granted: bool,
+            not_here: Option<()>,
+            opening: Option<(Name, bool)>,
+            class: Option<Name>,
+            spends: bool,
+            place: PlaceFrom,
+        }
+        let entries = [
+            "notes.find",
+            "talk.session.ingest",
+            "talk.session.ingest.keep",
+            "tasks.ask",
+            "tasks.ask.withdraw",
+            "tasks.cancel",
+            "tasks.cancel.force",
+            "linux-scope.outcome",
+            "loop.try",
+        ];
+        let wire: Vec<WireVerb> = entries
+            .iter()
+            .map(|name| {
+                let v = make(name);
+                WireVerb {
+                    name: v.name,
+                    owner: v.owner,
+                    input: v.input,
+                    output: v.output,
+                    writes: v.writes,
+                    power: v.power,
+                    effects: v.effects,
+                    holds_on_silence: v.holds_on_silence,
+                    granted: v.granted,
+                    not_here: None,
+                    opening: None,
+                    class: None,
+                    spends: false,
+                    place: v.place,
+                }
+            })
+            .collect();
+        let bytes = postcard::to_allocvec(&wire).unwrap();
+        let (js, dts, _) = guest_surface_and_placed(&bytes, IdView::Model, None, &[], true);
+        let dts = dts.expect("declarations_dts emitted");
+        for kept in [
+            "notes.find",
+            "talk.session.ingest",
+            "talk.session.ingest.keep",
+            "tasks.ask",
+            "tasks.ask.withdraw",
+            "tasks.cancel",
+            "tasks.cancel.force",
+        ] {
+            assert!(
+                js.contains(&format!("\"{kept}\", input, \"model\"")),
+                "missing {kept} in {js}"
+            );
+        }
+        for dropped in ["linux-scope.outcome", "loop.try"] {
+            assert!(
+                !js.contains(dropped),
+                "invalid identifier {dropped} leaked into {js}"
+            );
+        }
+        assert!(
+            dts.contains("  function ask(input: unknown): Promise<unknown>;\n  namespace ask {"),
+            "{dts}"
+        );
+        assert!(
+            dts.contains(
+                "    function ingest(input: unknown): Promise<unknown>;\n    namespace ingest {"
+            ),
+            "{dts}"
+        );
     }
 }

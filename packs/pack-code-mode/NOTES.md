@@ -32,9 +32,10 @@
     nothing to review: its caller runs the same program with `codemode.execute` for that.
   - A block is handed `help`, as a run is, and the functions of its imports alone (`Attempt::only`); a run is handed
     those of every verb its caller holds.
-    FOUND, NOT MENDED (a run is as it was): a caller who holds a verb and one under its name, as the Owner holds
-    `tasks.cancel` and `tasks.cancel.force`, is handed no function at all in a run (`SurfaceError::NamespaceCollision`);
-    there `globalThis.__callVerb(name, input)` still calls each import.
+    A caller who holds a verb and one under its name (such as `tasks.cancel` and `tasks.cancel.force`, `tasks.ask`
+    and `tasks.ask.withdraw`, or `talk.session.ingest` and `talk.session.ingest.keep`) is handed a frozen callable
+    namespace (`Object.freeze(Object.defineProperties(fn, ...))`) and merged TypeScript `function` + `namespace`
+    declarations, so both the parent verb and every sub-verb are callable by their dotted names.
   - TODAY'S LIMIT: a link is given for a row that this pack's own view is given: Memory's rows (records, claims and
     entities) and this pack's own. An answer made from another pack's own tables says no version of them.
 
