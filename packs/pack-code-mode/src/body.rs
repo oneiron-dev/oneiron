@@ -177,7 +177,9 @@ impl Ran {
 }
 
 impl RunState {
-    // As for vault.receipts, only a direct call with Owner access sees the held act id.
+    // A direct call whose caller holds the verb's power (`codemode.power.status`, `.execute`, `.resume`: the Owner's,
+    // and shipped with the member's role) is told the held act's id. A call by a body is not, nor is a caller without
+    // that power. Knowing the id settles nothing: an ask is judged at its own verb.
     // Project the stored end for each reader, not just for the starter at execution.
     fn visible_to(self, core: &dyn CoreCalls) -> Self {
         match self {

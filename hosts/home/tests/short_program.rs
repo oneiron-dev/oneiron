@@ -1,7 +1,8 @@
-//! A program that calls the vault's verbs: a held call ends it unless it says what to do with one, the Owner's yes
-//! runs the inner act alone and once, and what was committed before the time was up stands.
+//! A program that calls the vault's verbs: a held call ends it unless it says what to do with one, who holds the verb's
+//! power is told which act is held and can settle nothing with that, the Owner's yes runs the inner act alone and once,
+//! and what was committed before the time was up stands.
 use core_gate::types::{Receipt, ReceiptEnd};
-use proofs_host::program::{Home, read, wait_for, with};
+use proofs_host::program::{Home, Seat, read, wait_for, with};
 use proofs_host::{refuses, shows};
 use serde_json::{Value, json};
 
@@ -30,6 +31,19 @@ fn run(home: &Home, code: &str) -> Value {
     home.owner("codemode.execute", program(code))
 }
 
+/// A member's run that ended on the inner act, which waits for the Owner: the member, and what he was answered.
+fn held_run(home: &Home) -> (Seat, Value) {
+    let member = home.seat("member");
+    home.member(&member);
+    home.give(member.holder(), &["model.here.report"]);
+    let ran = home.by(
+        &member,
+        "codemode.execute",
+        program("model.here.report()\nprint('after')"),
+    );
+    (member, ran)
+}
+
 /// How often the inner act was done, by its receipts in the closed vault.
 fn reports(home: &mut Home) -> usize {
     home.stop();
@@ -50,20 +64,16 @@ fn reports(home: &mut Home) -> usize {
 #[test]
 fn approving_a_members_held_call_runs_only_the_inner_act_once() {
     let mut home = home(true);
-    let member = home.seat("member");
-    home.member(&member);
-    home.give(member.holder(), &["model.here.report"]);
-    let ran = home.by(
-        &member,
-        "codemode.execute",
-        program("model.here.report()\nprint('after')"),
-    );
-    // The run ended on the hold; which act it is, only the Owner is told.
-    shows!(ran, {"state": {"EndedOnHeld": {"held": null}}, "calls": 1});
+    let (member, ran) = held_run(&home);
+    // The run ended on the hold; the member holds the verb's power, so he is told which act it is, as the Owner is.
+    assert!(ran["state"]["EndedOnHeld"]["held"].is_string(), "{ran}");
+    assert_eq!(ran["calls"], 1);
     home.restart();
     let named = json!({"run": ran["run"]});
     let seen = home.owner("codemode.status", named.clone());
     assert!(seen["state"]["EndedOnHeld"]["held"].is_string(), "{seen}");
+    assert_eq!(ran["state"], seen["state"]);
+    assert_eq!(home.by(&member, "codemode.status", named.clone()), seen);
     for verb in ["codemode.resume", "codemode.cancel"] {
         refuses!(home.refused(&member, verb, named.clone()) => "codemode.run_ended");
     }
@@ -72,6 +82,50 @@ fn approving_a_members_held_call_runs_only_the_inner_act_once() {
     let done = || (reports(&mut home) == 1).then_some(());
     wait_for("the act that was held", done);
     assert_eq!(home.owner("codemode.status", named), seen);
+}
+
+/// A guest the Owner gave `codemode.status` holds the verb and not its power, which ships with the member's role: he is
+/// shown the member's run, and told that it ended on a hold but not on which act.
+#[test]
+fn a_caller_without_the_verbs_power_is_told_nothing_of_the_held_act() {
+    let home = home(true);
+    let guest = home.seat("guest");
+    home.owner(
+        "grant.give_role",
+        json!({"holder": guest.holder(), "role": "guest", "reach": {"At": home.place}}),
+    );
+    home.give(guest.holder(), &["codemode.status"]);
+    let (_, ran) = held_run(&home);
+    let seen = home.by(&guest, "codemode.status", json!({"run": ran["run"]}));
+    shows!(seen, {"state": {"EndedOnHeld": {"held": null}}, "calls": 1});
+}
+
+/// The id is the held act's and no key to its ask. At `checkin.answer` it names no ask, and the member's answer to the
+/// ask itself, word for word the Owner's, is refused because the ask is his own; his ended run stays ended.
+#[test]
+fn the_held_acts_id_gives_a_member_no_way_to_answer_the_ask() {
+    let home = home(true);
+    let (member, ran) = held_run(&home);
+    let asks = home.owner("checkin.open_asks", Value::Null);
+    let yes = json!({
+        "ask": asks[0]["ask"], "effect": asks[0]["effect"],
+        "reply": "ApproveOnce", "proof": "ConfirmByHand",
+    });
+    let by_the_id = with(&yes, json!({"ask": ran["state"]["EndedOnHeld"]["held"]}));
+    let no = with(&yes, json!({"reply": "Deny"}));
+    let named = json!({"run": ran["run"]});
+    home.refused_each(
+        &member,
+        json!([
+            ["checkin.answer", by_the_id, "checkin.no_such_ask"],
+            ["checkin.answer", yes, "checkin.own_ask"],
+            ["checkin.answer", no, "checkin.own_ask"],
+            ["codemode.resume", named, "codemode.run_ended"],
+            ["codemode.cancel", named, "codemode.run_ended"],
+        ]),
+    );
+    // The ask waits for the Owner as it did.
+    assert_eq!(home.owner("checkin.open_asks", Value::Null), asks);
 }
 
 #[test]
