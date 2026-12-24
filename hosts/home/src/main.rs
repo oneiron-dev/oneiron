@@ -5,9 +5,9 @@
 //! ([`session_out`]). `oneiron --as <folder> train-stage <run> --local-scope <file>` lays out the files a training run
 //! pinned for the unit that trains it ([`training`]). Told of a local runtime, it also evaluates the results of such
 //! runs ([`training_serve`]). `oneiron --as <folder> train-seat <run>` puts a result that won to work in its seat, or
-//! takes it back ([`seat_choice`]). `oneiron --as <folder> companion --name <name> | --agent <person-id>` names the
-//! vault's companion, the agent that leads its root project; `make` and `host init` with `--companion <name>` do so for
-//! the vault they make ([`companion`]).
+//! takes it back ([`seat_choice`]). `oneiron --as <folder> companion (--name <name> | --agent <person-id>) [--behind
+//! <person-id>]` names the vault's companion, the agent that leads its root project, and binds it to the person behind
+//! it; `make` and `host init` with `--companion <name>` do so for the vault they make ([`companion`]).
 
 mod companion;
 mod inference;

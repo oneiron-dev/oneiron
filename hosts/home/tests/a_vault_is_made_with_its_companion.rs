@@ -1,6 +1,6 @@
-//! A vault's companion is the agent that leads its root project. `oneiron make` and `oneiron host init` name one for
-//! the vault they make (`--companion <name>`), and `oneiron --as <folder> companion` names one at any later time: the
-//! real program, each time on a vault in a private folder.
+//! A vault's companion is the agent that leads its root project, and it has a person behind it. `oneiron make` and
+//! `oneiron host init` name one for the vault they make (`--companion <name>`), and `oneiron --as <folder> companion`
+//! names one at any later time: the real program, each time on a vault in a private folder.
 
 use core_gate::core_body::part_a::project::Nothing;
 use core_gate::core_body::part_b::people::WhoIsIn;
@@ -21,6 +21,9 @@ use std::process::Output;
 /// How a run of the program ended: its exit code, what it printed, and the word its standard error begins with.
 type Ran = (Option<i32>, String, String);
 
+/// The act that puts a person behind an agent.
+const BIND: &str = "people.bind_companion";
+
 fn ran(run: Output) -> Ran {
     let [printed, why] = [run.stdout, run.stderr].map(|text| String::from_utf8(text).unwrap());
     // `<word>: <why>`, or `held: <verb> waits for a yes, ...`.
@@ -32,28 +35,44 @@ fn ran(run: Output) -> Ran {
 }
 
 /// One run of the step by the one whose key is in the seat's folder.
-fn step(home: &Home, who: &Seat, wanted: [&str; 2]) -> Ran {
+fn step<const N: usize>(home: &Home, who: &Seat, wanted: [&str; N]) -> Ran {
     ran(home.run_as(who, [&["companion"][..], &wanted].concat()))
 }
 
 /// The one line that a run of the step prints.
-fn line(companion: Option<PersonId>, admitted: bool, seated: bool) -> String {
-    let companion = json!(companion);
-    format!("{{\"companion\":{companion},\"admitted\":{admitted},\"seated\":{seated}}}\n")
+fn line(
+    companion: Option<PersonId>,
+    admitted: bool,
+    seated: bool,
+    behind: Option<PersonId>,
+    bound: bool,
+) -> String {
+    let [companion, behind] = [companion, behind].map(|person| json!(person));
+    format!(
+        "{{\"companion\":{companion},\"admitted\":{admitted},\"seated\":{seated},\
+         \"behind\":{behind},\"bound\":{bound}}}\n"
+    )
 }
 
 /// The step came to its end.
-fn did(companion: PersonId, admitted: bool, seated: bool) -> Ran {
+fn did(companion: PersonId, admitted: bool, seated: bool, behind: PersonId, bound: bool) -> Ran {
     (
         Some(0),
-        line(Some(companion), admitted, seated),
+        line(Some(companion), admitted, seated, Some(behind), bound),
         String::new(),
     )
 }
 
 /// The step stopped before it seated the companion, at this word of the vault's.
 fn stopped(companion: Option<PersonId>, admitted: bool, word: &str) -> Ran {
-    (Some(1), line(companion, admitted, false), word.to_string())
+    let line = line(companion, admitted, false, None, false);
+    (Some(1), line, word.to_string())
+}
+
+/// The step stopped at its bind, at this word of the vault's: the agent was in, and nobody is behind it.
+fn unbound(companion: PersonId, seated: bool, word: &str) -> Ran {
+    let line = line(Some(companion), false, seated, None, false);
+    (Some(1), line, word.to_string())
 }
 
 /// What a read of the vault as a whole shows the Owner.
@@ -63,6 +82,22 @@ fn seen<T: DeserializeOwned>(home: &Home, verb: &str, args: Value) -> T {
 
 fn who_is_in(home: &Home) -> WhoIsIn {
     seen(home, "people.read", Value::Null)
+}
+
+/// The agents that are bound, each with the person behind it.
+fn bound(home: &Home) -> BTreeMap<PersonId, PersonId> {
+    who_is_in(home).companion_of.into_iter().collect()
+}
+
+/// How many binds the vault's record has. A call told again is given its first answer and leaves no other.
+fn binds(home: &Home) -> usize {
+    let ever = json!({"from": 0, "to": 9_999_999_999_999_u64, "after": null});
+    let page: Value = seen(home, "vault.receipts", ever);
+    assert!(page["next"].is_null(), "one page has them all");
+    let receipts = page["receipts"].as_array().unwrap().iter();
+    receipts
+        .filter(|one| one["verb"] == BIND && one["end"] == "Applied")
+        .count()
 }
 
 fn root(home: &Home) -> ProjectId {
@@ -146,9 +181,10 @@ fn asks_for_the_seating(home: &Home, ann: &Seat, bea: &Seat, beside: &[Value]) -
 fn a_vault_made_with_a_companion_name_has_that_agent_lead_its_root() {
     let (home, made) = Home::of_a_making(&["--companion", "Nova"]);
     let nova = nova_leads(&home);
+    let ann: PersonId = read(home.first_person());
     let (vault, below) = made.split_once('\n').unwrap();
     assert!(vault.starts_with("made vault "), "{made}");
-    assert_eq!(below, line(Some(nova), true, true));
+    assert_eq!(below, line(Some(nova), true, true, Some(ann), true));
 
     // On macOS `host init` hands the vault's job to the launchd of whoever runs it, which no test may do.
     if cfg!(target_os = "macos") {
@@ -163,6 +199,7 @@ fn a_vault_made_with_a_companion_name_has_that_agent_lead_its_root() {
     ));
     let (lead, _) = owner_call(&mut host, "lead", "project.read_root_lead", &Nothing);
     let (who, _) = owner_call(&mut host, "who", "people.read", &());
+    let first = host.gate().first_person();
     host.close();
     let vera = decode::<Option<PersonId>>(&lead).expect("the root project has a lead");
     assert_eq!(
@@ -172,7 +209,8 @@ fn a_vault_made_with_a_companion_name_has_that_agent_lead_its_root() {
     let mut lines = made
         .split_inclusive('\n')
         .skip_while(|line| !line.starts_with("made vault "));
-    assert_eq!(lines.nth(1), Some(&*line(Some(vera), true, true)));
+    let told = line(Some(vera), true, true, first, true);
+    assert_eq!(lines.nth(1), Some(&*told));
     // Run again it keeps that vault and makes none: it says that it named no companion.
     let (code, _, word) = ran(init("Nova"));
     assert_eq!((code, &*word), (Some(2), "companion.usage"));
@@ -195,20 +233,22 @@ fn a_vault_made_with_no_name_stands_as_today_and_the_step_later_gives_the_same_s
     assert_eq!((root_lead(&home), root_seats(&home)), (None, alone));
 
     let later = step(&home, &home.owner_key("device"), ["--name", "Nova"]);
-    assert_eq!(later, did(nova_leads(&home), true, true));
+    assert_eq!(later, did(nova_leads(&home), true, true, ann, true));
 }
 
 #[test]
 fn the_step_naming_the_agent_that_already_leads_does_only_what_is_missing() {
     let (home, _) = Home::of_a_making(&["--companion", "Nova"]);
     let (nova, device) = (nova_leads(&home), home.owner_key("device"));
+    let ann: PersonId = read(home.first_person());
     let in_force = || -> Value {
         let next: Value = seen(&home, "project.draft_revision", json!(root(&home)));
         next["follows"].clone()
     };
     let before = in_force();
     for wanted in [["--name", "Nova"], ["--agent", &nova.0.to_hex()]] {
-        assert_eq!(step(&home, &device, wanted), did(nova, false, false));
+        let done = did(nova, false, false, ann, false);
+        assert_eq!(step(&home, &device, wanted), done);
     }
     assert_eq!((nova_leads(&home), in_force()), (nova, before));
 }
@@ -228,7 +268,8 @@ fn the_step_naming_a_child_projects_member_seats_it_at_the_root_and_keeps_its_se
     );
 
     let ran = step(&home, &home.device, ["--agent", text(&agent.id)]);
-    assert_eq!(ran, did(nova, false, true));
+    let ann: PersonId = read(home.first_person());
+    assert_eq!(ran, did(nova, false, true, ann, true));
     assert_eq!(root_lead(&home), Some(nova));
     assert!(root_seats(&home).members.contains(&nova));
     assert_eq!(below(), before);
@@ -244,14 +285,15 @@ fn the_step_with_another_agent_changes_the_lead_and_keeps_the_old_one_whole() {
     assert_eq!(written.as_array().unwrap().len(), 1, "{written}");
 
     let nova: PersonId = read(&old.id);
+    let ann: PersonId = read(home.first_person());
     assert_eq!(
         step(&home, &device, ["--name", "Nova"]),
-        did(nova, false, true)
+        did(nova, false, true, ann, true)
     );
     assert_eq!(nova_leads(&home), nova);
     let changed = step(&home, &device, ["--name", "Vera"]);
     let vera = root_lead(&home).unwrap();
-    assert_eq!(changed, did(vera, true, true));
+    assert_eq!(changed, did(vera, true, true, ann, true));
 
     let both = [(nova, "Nova"), (vera, "Vera")].map(|(id, name)| (id, name.to_string()));
     assert_eq!(agents(&who_is_in(&home)), BTreeMap::from(both));
@@ -359,9 +401,10 @@ fn a_step_stopped_between_its_parts_is_told_truly_and_finished_by_running_it_aga
     // The second rule lifted, the same command seats the agent, and then has nothing left to do. Nobody is asked any
     // more.
     lifts(rules[1]);
+    let ann: PersonId = read(home.first_person());
     assert_eq!(
         [run(), run()],
-        [true, false].map(|seated| did(nova, false, seated))
+        [true, false].map(|first| did(nova, false, first, ann, first))
     );
     assert_eq!(
         (agents(&who_is_in(&home)), root_lead(&home)),
@@ -441,5 +484,215 @@ fn a_call_that_names_not_one_companion_ends_in_the_commands_own_words_and_does_n
         let words = [&["make", &data, &keys][..], more].concat();
         assert_eq!(ran(home.run(&words)), own("companion.usage"), "{words:?}");
     }
+    assert!(!home.file("new").exists());
+}
+
+#[test]
+fn a_vault_made_with_a_companion_name_has_its_first_owner_behind_the_agent() {
+    let (home, _) = Home::of_a_making(&["--companion", "Nova"]);
+    let (nova, ann) = (nova_leads(&home), read(home.first_person()));
+    assert_eq!(bound(&home), BTreeMap::from([(nova, ann)]));
+}
+
+#[test]
+fn the_step_binds_its_agent_to_the_caller_and_running_it_again_makes_no_second_call() {
+    let mut home = Home::with(&[]);
+    let (agent, device) = (home.seat("Nova"), home.owner_key("device"));
+    let [nova, ann]: [PersonId; 2] = [&agent.id, home.first_person()].map(read);
+    for first in [true, false] {
+        let run = step(&home, &device, ["--name", "Nova"]);
+        assert_eq!(run, did(nova, false, first, ann, first));
+    }
+    assert_eq!(bound(&home), BTreeMap::from([(nova, ann)]));
+    assert_eq!(binds(&home), 1);
+
+    // The second run did not tell the first one's call again either.
+    home.stop();
+    let told = home.calls().into_iter().filter(|call| call.verb == BIND);
+    assert_eq!(told.count(), 1);
+}
+
+#[test]
+fn the_step_with_behind_binds_the_agent_to_the_person_named() {
+    let home = Home::with(&[]);
+    let (device, person) = (home.owner_key("device"), home.person("Bea"));
+    let [ann, bea]: [PersonId; 2] = [home.first_person(), &person.id].map(read);
+    let run = |behind: PersonId| {
+        let behind = behind.0.to_hex();
+        step(&home, &device, ["--behind", &behind, "--name", "Nova"])
+    };
+    let first = run(bea);
+    let nova = root_lead(&home).unwrap();
+    assert_eq!(first, did(nova, true, true, bea, true));
+    assert_eq!(bound(&home), BTreeMap::from([(nova, bea)]));
+
+    // To the caller, and back to Bea: a bind of its own each time, though the first run made that one before.
+    for (behind, changed) in [(ann, true), (bea, true), (bea, false)] {
+        assert_eq!(run(behind), did(nova, false, false, behind, changed));
+        assert_eq!(bound(&home), BTreeMap::from([(nova, behind)]));
+    }
+    assert_eq!(binds(&home), 3);
+}
+
+#[test]
+fn an_agent_bound_to_another_keeps_its_person_when_the_call_names_none() {
+    let home = Home::with(&[]);
+    let (agent, device) = (home.seat("Nova"), home.owner_key("device"));
+    let [person, admin] = ["Bea", "admin"].map(|name| home.person(name));
+    let [nova, bea]: [PersonId; 2] = [&agent.id, &person.id].map(read);
+    home.owner(BIND, json!({"agent": agent.id, "behind": person.id}));
+
+    // The line says who is behind the agent also where the step stops before its bind.
+    let given = json!({"holder": admin.holder(), "role": "admin", "reach": "Vault"});
+    home.owner("grant.give_role", given);
+    let (code, printed, word) = step(&home, &admin, ["--agent", text(&agent.id)]);
+    assert_eq!((code, &*word), (Some(1), "project.holds_no_seat"));
+    assert_eq!(printed, line(Some(nova), false, false, Some(bea), false));
+
+    for seated in [true, false] {
+        let run = step(&home, &device, ["--name", "Nova"]);
+        assert_eq!(run, did(nova, false, seated, bea, false));
+    }
+    assert_eq!(bound(&home), BTreeMap::from([(nova, bea)]));
+    assert_eq!(binds(&home), 1);
+}
+
+#[test]
+fn the_step_with_another_agent_binds_the_new_one_and_the_old_one_keeps_its_person() {
+    let home = Home::with(&[]);
+    let (device, person) = (home.owner_key("device"), home.person("Bea"));
+    let [ann, bea]: [PersonId; 2] = [home.first_person(), &person.id].map(read);
+    let behind = ["--name", "Nova", "--behind", text(&person.id)];
+    let first = step(&home, &device, behind);
+    let nova = root_lead(&home).unwrap();
+    assert_eq!(first, did(nova, true, true, bea, true));
+
+    let changed = step(&home, &device, ["--name", "Vera"]);
+    let vera = root_lead(&home).unwrap();
+    assert_eq!(changed, did(vera, true, true, ann, true));
+    assert_eq!(bound(&home), BTreeMap::from([(nova, bea), (vera, ann)]));
+}
+
+#[test]
+fn a_bind_the_caller_may_not_make_is_told_by_the_landed_word_and_the_seat_stands() {
+    let home = Home::with(&[]);
+    let (agent, device) = (home.seat("Nova"), home.owner_key("device"));
+    let [person, admin] = ["Bea", "admin"].map(|name| home.person(name));
+    let [nova, bea, caller]: [PersonId; 3] = [&agent, &person, &admin].map(|seat| read(&seat.id));
+    let given = json!({"holder": admin.holder(), "role": "admin", "reach": "Vault"});
+    home.owner("grant.give_role", given);
+    output(home.revises(&device, &home.root_project(), |next| {
+        next.seats.board.push(caller)
+    }));
+
+    // An admin on the root's board seats the agent. Ann brought it in, so the bind is not the admin's to make.
+    let run = || step(&home, &admin, ["--agent", text(&agent.id)]);
+    let refused = |seated| unbound(nova, seated, "people.may_not_bind_companion");
+    assert_eq!([run(), run()], [refused(true), refused(false)]);
+    assert_eq!(root_lead(&home), Some(nova));
+    assert_eq!(bound(&home), BTreeMap::new());
+
+    // Given the power, the admin is the caller who may: the same command binds it, and to another who is named.
+    let power = json!({
+        "holder": admin.holder(), "role": null, "powers": [BIND], "reach": "Vault",
+        "kind": "Ordinary", "line_maxima": {}, "widens": null,
+    });
+    home.owner("grant.give", power);
+    assert_eq!(run(), did(nova, false, false, caller, true));
+    let to_bea = ["--agent", text(&agent.id), "--behind", text(&person.id)];
+    let named = step(&home, &admin, to_bea);
+    assert_eq!(named, did(nova, false, false, bea, true));
+}
+
+#[test]
+fn a_step_stopped_before_its_bind_is_finished_by_running_it_again() {
+    let home = Home::with(&[]);
+    let (device, bea) = (home.owner_key("device"), home.person("Bea"));
+    home.owner("grant.make_owner", bea.holder());
+    home.always_ask_about("project.seats");
+    let run = || step(&home, &device, ["--name", "Nova"]);
+
+    // The seating waits for Bea. Her yes seats the agent, and nobody is behind it yet.
+    let first = run();
+    home.answer_as(&bea, "ApproveOnce");
+    let nova = wait_for("the companion's seat", || root_lead(&home));
+    assert_eq!(first, stopped(Some(nova), true, "held: project.revise"));
+    assert_eq!(bound(&home), BTreeMap::new());
+
+    let ann: PersonId = read(home.first_person());
+    let finished = [true, false].map(|bound| did(nova, false, false, ann, bound));
+    assert_eq!([run(), run()], finished);
+    assert_eq!(bound(&home), BTreeMap::from([(nova, ann)]));
+}
+
+#[test]
+fn running_the_step_again_with_a_held_bind_leaves_one_ask_and_withdraws_nothing_else() {
+    let home = Home::with(&[]);
+    let (agent, device) = (home.seat("Nova"), home.owner_key("device"));
+    let person = home.person("Bea");
+    let [nova, bea]: [PersonId; 2] = [&agent.id, &person.id].map(read);
+    home.owner("grant.make_owner", person.holder());
+    home.always_ask_about("people.roster");
+    // A bind of Ann's own, of the same agent, waits for Bea too: no run of the step may take it back.
+    let own = json!({"agent": agent.id, "behind": person.id});
+    let told = home.call_as(&device, &Value::Null, BIND, own);
+    assert_eq!(told["result"]["answer"], "held", "{told}");
+    let own: [Value; 1] = home.asks_of(&person).try_into().expect("one ask");
+    let the_steps = || {
+        let asks = home.asks_of(&person).into_iter();
+        let (stands, steps): (Vec<_>, Vec<_>) = asks.partition(|ask| own.contains(ask));
+        assert_eq!(stands, own, "beside {steps:?}");
+        let [ask]: [Value; 1] = steps.try_into().expect("one ask of the step's");
+        ask
+    };
+
+    let run = || step(&home, &device, ["--name", "Nova"]);
+    let held = |seated| unbound(nova, seated, "held: people.bind_companion");
+    for seated in [true, false, false] {
+        assert_eq!(run(), held(seated));
+        the_steps();
+    }
+    // After a no the next run asks anew.
+    home.answer_ask_as(&person, &the_steps(), "Deny");
+    assert_eq!(home.asks_of(&person), own);
+    assert_eq!(run(), held(false));
+    the_steps();
+
+    // A run that names another person asks about that one, in place of the ask before.
+    let to_bea = ["--name", "Nova", "--behind", text(&person.id)];
+    assert_eq!(step(&home, &device, to_bea), held(false));
+    home.answer_ask_as(&person, &the_steps(), "ApproveOnce");
+    let behind = wait_for("who is behind it", || bound(&home).get(&nova).copied());
+    assert_eq!(behind, bea);
+    let done = did(nova, false, false, bea, false);
+    assert_eq!(step(&home, &device, to_bea), done);
+    assert_eq!(home.asks_of(&person), own);
+}
+
+#[test]
+fn a_call_that_names_not_one_person_behind_ends_in_the_commands_own_words_and_does_nothing() {
+    let home = Home::with(&[]);
+    let (device, ann) = (home.owner_key("device"), text(home.first_person()));
+    let before = who_is_in(&home);
+    let not_one: [&[&str]; 5] = [
+        &["--behind", ann],
+        &["--name", "Nova", "--behind"],
+        &["--name", "Nova", "--behind", "Ann"],
+        &["--name", "--behind", ann],
+        &["--behind", ann, "--name", "Nova", "--behind", ann],
+    ];
+    for words in not_one {
+        let words = [&["companion"][..], words].concat();
+        let (code, printed, word) = ran(home.run_as(&device, &words));
+        let ended = (code, &*printed, &*word);
+        assert_eq!(ended, (Some(2), "", "companion.usage"), "{words:?}");
+    }
+    assert_eq!(who_is_in(&home), before);
+
+    // A making has no such word: its first Owner is behind the agent.
+    let [data, keys] = ["new/data", "new/keys"].map(|at| home.file(at).display().to_string());
+    let words = ["make", &data, &keys, "--companion", "Nova", "--behind", ann];
+    let (code, _, _) = ran(home.run(words));
+    assert_eq!(code, Some(2));
     assert!(!home.file("new").exists());
 }
