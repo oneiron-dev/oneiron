@@ -37,7 +37,9 @@ use host_node::hook;
 use host_node::native_job;
 use host_node::outside::local_scope::{LocalScope, UNIT, UnitSpec};
 use host_node::program::Units;
-use pack_agent_definitions::forms::{AdmitArgs, Admitted, Bound, Definition, SaveArgs, Saved};
+use pack_agent_definitions::forms::{
+    AdmitArgs, Admitted, Bound, Definition, DialValue, SaveArgs, Saved,
+};
 use pack_agent_definitions::{DEFAULT_SEAT, powers as adef_powers, verbs as adef};
 use pack_budget_presets::policy;
 use pack_gpu_jobs::forms::*;
@@ -1213,7 +1215,10 @@ impl Lab {
                 places: vec![],
                 propose_only: false,
             },
-            dials: vec![],
+            dials: vec![DialValue {
+                key: Name::new("loop.act"),
+                value: text("one_action_a_step"),
+            }],
         };
         let own = Some(self.own);
         let args = SaveArgs {

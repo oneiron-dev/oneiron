@@ -38,6 +38,12 @@ pub fn call<T: DeserializeOwned>(
     verb: Name,
     args: &impl Serialize,
 ) -> Result<T, Refusal> {
+    if port.is_direct() {
+        // An answer may end in fields that a later form of it added.
+        let answer = port.call_verb(verb.clone(), place, forms::encode(args))?;
+        return postcard::from_bytes(&answer)
+            .map_err(|_| Refusal::new(words::PROGRAM_FAILED, format!("Unreadable {verb} answer")));
+    }
     // Only pack constants name imports here. Neither the assignment nor action supplies code.
     let code = format!(
         r#"

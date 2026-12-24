@@ -21,6 +21,23 @@ pub struct Pin {
     pub effort: Option<String>,
 }
 
+/// A pin, and what a call says beside it, by the names of a model's own parameters.
+#[derive(Clone, Copy, Debug)]
+pub struct Asking<'a> {
+    pub pin: &'a Pin,
+    pub beside: &'a BTreeMap<String, String>,
+}
+
+impl<'a> From<&'a Pin> for Asking<'a> {
+    fn from(pin: &'a Pin) -> Self {
+        static NOTHING: BTreeMap<String, String> = BTreeMap::new();
+        Self {
+            pin,
+            beside: &NOTHING,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Step {
     pub session: Id,
@@ -103,7 +120,7 @@ fn valid_wire(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"./:_@+-".contains(&c))
 }
 
-fn request(pin: &Pin, step: &Step) -> Option<Vec<u8>> {
+fn request(Asking { pin, beside }: Asking<'_>, step: &Step) -> Option<Vec<u8>> {
     // Chat reads token limits through f64. Keep the cap positive and exact.
     if !(1..=(1 << 53)).contains(&pin.cap)
         || !valid_wire(&pin.wire)
@@ -116,7 +133,8 @@ fn request(pin: &Pin, step: &Step) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let mut params = BTreeMap::from([("max_output_tokens".into(), pin.cap.to_string())]);
+    let mut params = beside.clone();
+    params.insert("max_output_tokens".into(), pin.cap.to_string());
     if let Some(effort) = &pin.effort {
         if !EFFORTS.contains(&effort.as_str()) {
             return None;
@@ -221,18 +239,38 @@ fn confirmed(made: &Receipt, repeat: CallAnswer) -> bool {
     output.is_empty() && receipt == sorted
 }
 
+/// The whole of an attempt that a filler on this machine answered inside the act:
+/// nothing was sent, so there is no wait and no second look at it.
+fn at_once(pin: &Pin, call: CallId, output: &[u8], made: Receipt) -> Option<Delivered> {
+    let answer: AttemptAnswered = postcard::from_bytes(output).ok()?;
+    let own = made.call == call
+        && made.verb == ATTEMPT_FREE_UNKEPT
+        && made.end == ReceiptEnd::Applied
+        && made.outer.is_none()
+        && made.actor == made.for_whom;
+    (own && served(pin, &made, &answer)).then(|| Delivered {
+        held: judge::held_of(call),
+        first: made.clone(),
+        made,
+        answer,
+        wire: pin.wire.clone(),
+    })
+}
+
 /// `tell` uses B's proof at the same place on every observation. No error or
 /// change of input can send the state back to New, even if Gate kept no call.
-pub fn drive(
+pub fn drive<'a>(
     state: &mut State,
-    pin: &Pin,
+    asking: impl Into<Asking<'a>>,
     step: &Step,
     tell: impl FnOnce(CallId, Name, Vec<u8>) -> CallAnswer,
     evidence: Evidence,
 ) -> Option<Delivered> {
     let prior = std::mem::replace(state, State::Closed);
     let call = step.name();
-    let bytes = request(pin, step)?;
+    let asking = asking.into();
+    let pin = asking.pin;
+    let bytes = request(asking, step)?;
     // The two facts not carried in AttemptAsked must stay frozen as well.
     let binding = Id::of(
         Purpose::new("native.attempt.binding"),
@@ -242,16 +280,18 @@ pub fn drive(
         return None;
     }
     match evidence {
-        Evidence::Waiting => {
-            let CallAnswer::Held { held, receipt } = tell(call, ATTEMPT_FREE_UNKEPT, bytes.clone())
-            else {
-                return None;
-            };
-            if awaited(&prior, call, held, &receipt) {
-                *state = State::Held(call, bytes, binding, held, receipt);
+        Evidence::Waiting => match tell(call, ATTEMPT_FREE_UNKEPT, bytes.clone()) {
+            CallAnswer::Held { held, receipt } => {
+                if awaited(&prior, call, held, &receipt) {
+                    *state = State::Held(call, bytes, binding, held, receipt);
+                }
+                None
             }
-            None
-        }
+            CallAnswer::Done { output, receipt } if matches!(prior, State::New) => {
+                at_once(pin, call, &output, receipt)
+            }
+            _ => None,
+        },
         Evidence::End(Some(made), Some(answer)) => {
             let State::Held(_, _, _, held, first) = prior else {
                 return None;

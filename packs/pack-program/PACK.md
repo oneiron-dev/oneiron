@@ -21,6 +21,16 @@ The Engine runs a builder's program in its worktree and keeps the run.
   `program.form.file_result` returns untrusted UTF-8 `content` and its length in `bytes` to that caller, unkept.
   The vault Setting `program.file_bytes` limits each object once the Owner sets it, and larger reads then fail whole;
   while it is not set an object of any size is read. No writes.
+- `program.builder.claim`, `program.builder.plan`, `program.builder.edit`, `program.builder.check`,
+  `program.builder.hand_in` and `program.builder.end` (what the program of a native builder does to its one task): each
+  is one act of the builder's, with its own receipt, and is refused by itself; the program catches the refusal and goes
+  on. The caller gives the words of a plan, a hand-in or an end, and the text an edit replaces. The task, the file, the
+  commands and which act may follow which are the host's: behind the port `program.builder` it answers what an act does
+  next (`program.builder.next`, which changes nothing) and runs an edit before its act ends (`program.builder.run`). An
+  act makes its calls (`tasks.take`, `program.run`, ...) as the caller, under the caller's own Grants at their places,
+  through `program.builder.within`, which nobody else may call. A check only starts with its act. With no program of the
+  caller's own open turn running, every act is refused `program.no_builder_turn`.
+- `program.builder.stood`: where the caller's last act left its work, for the harness that ran the program.
 - `program.hand_in` (a builder hands in from inside): the row's work id, the folder of the repository on the machine,
   the branch and its head commit. The row holds them and reads `handed-in`. A hand-in again replaces the last one.
 - `program.land` (the landing): the target branch, the remote, and a file of the machine's own patterns for the scan

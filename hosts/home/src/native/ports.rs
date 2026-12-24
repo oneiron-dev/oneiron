@@ -114,9 +114,11 @@ fn lead_files_in(file: &Path) -> Result<Vec<lead_files::Binding>, String> {
         .collect())
 }
 
-/// The serving host's port of the files a lead reads. It is filled also where the operator names no file, or one that
-/// does not read: it then serves nobody, and such a read leaves this machine by no other port.
+/// The serving host's ports of the native seats. That of the acts of a builder's program answers by the rules of the
+/// builder's own tools ([`host_native_tools::next`]). That of the files a lead reads is filled also where the operator
+/// names no file, or one that does not read: it then serves nobody, and such a read leaves this machine by no other port.
 pub fn configure_ports(ports: &mut core_gate::Ports) {
+    host_node::native_serving::install_acts(host_native_tools::next);
     let named = std::env::var_os(LEAD_FILES_VAR).map(PathBuf::from);
     let listed = named.map_or(Ok(vec![]), |file| {
         lead_files_in(&file).map_err(|why| format!("{}: {why}", file.display()))
@@ -680,15 +682,16 @@ pub(crate) fn name_of(step: &attempt::Step) -> String {
 }
 
 /// Asks the pinned model once and waits for that ask alone, under its first name and bytes, while the permission lives
-/// and the order `runs`.
-pub(crate) fn ask(
+/// and the order `runs`. A model of this machine's own answers at once.
+pub(crate) fn ask<'a>(
     seats: &Seats,
     place: Place,
-    pin: &attempt::Pin,
+    asking: impl Into<attempt::Asking<'a>>,
     step: &attempt::Step,
     permission: &Permission,
     runs: &dyn Fn() -> bool,
 ) -> Asked {
+    let asking = asking.into();
     let name = name_of(step);
     let mut state = attempt::State::default();
     let mut told = Told::Lost;
@@ -710,13 +713,16 @@ pub(crate) fn ask(
                 Told::Lost => lost(),
             }
         };
-    attempt::drive(
+    let at_once = attempt::drive(
         &mut state,
-        pin,
+        asking,
         step,
         |call, verb, bytes| tell(call, verb, bytes, &mut kept, &mut told),
         attempt::Evidence::Waiting,
     );
+    if let Some(delivered) = at_once {
+        return Asked::Answered(Box::new(delivered));
+    }
     let why = |told: &Told| match told {
         Told::Answered(answer, _) => match &**answer {
             CallAnswer::Refused { refusal, .. } => {
@@ -783,7 +789,7 @@ pub(crate) fn ask(
                 let evidence = attempt::Evidence::End(made, output);
                 let delivered = attempt::drive(
                     &mut state,
-                    pin,
+                    asking,
                     step,
                     |call, verb, bytes| tell(call, verb, bytes, &mut kept, &mut told),
                     evidence,

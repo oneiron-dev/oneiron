@@ -3,9 +3,6 @@
 //! of its calls by itself, and each leaves a receipt of its own. What is here hands the program over and tells the next
 //! ask what became of it. It is never sent again: a step with no end stops every later step of its turn.
 
-// The loops take this step in the rows that stand on this one; until then its tests alone do.
-#![allow(dead_code)]
-
 use super::ports::{Hands, Seats, Speaker};
 use super::resident::{Language, Line, Reply};
 use super::{OBSERVED, speech};
@@ -33,6 +30,9 @@ const SAY: &str = r#"async function say(text) {
 }"#;
 
 const FENCE: &str = "```";
+
+/// How the thoughts of a model begin that its server left standing in its text.
+const THOUGHTS: &str = "<think";
 
 /// What stands over the calls of a run that ended before its program did.
 const CALLS: &str = "
@@ -133,9 +133,14 @@ pub(crate) fn imports(named: &BTreeSet<Name>, harness: &[Name]) -> Vec<Name> {
     named.iter().filter(kept).cloned().collect()
 }
 
-/// The program in a reply, or why there is none in it. Nothing is looked for in words around it.
+/// The program in a reply, or why there is none in it. Nothing is looked for in words around it, nor behind a model's
+/// thoughts: they stay where they are, and what stands behind them is not run.
 fn script_in(reply: Reply, text: &str) -> Result<&str, &'static str> {
     match reply {
+        _ if text.trim_start().starts_with(THOUGHTS) => Err(
+            "the reply begins with a thinking block, and that is no program: nothing was run. \
+             Answer with the program alone",
+        ),
         Reply::Bare if text.trim().is_empty() => {
             Err("the reply is empty: there is no program in it, and nothing was run")
         }

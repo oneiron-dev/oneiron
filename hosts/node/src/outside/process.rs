@@ -24,7 +24,9 @@
 
 use super::confine::{BWRAP, Confine};
 use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
+use core_gate::host::LocalPort;
 use core_pack_api::FarAnswer;
 use core_secret::PublicKey;
 use serde::Deserialize;
@@ -317,6 +319,50 @@ pub(super) fn fenced_answer(
             let refused = format!("{}: the sandbox runner gave no receipt: {why}", crate::child::FENCE_NOT_PROVED);
             serde_json::json!({ "exit": null, "millis": millis, "out": [], "err": [why], "tree": tree, "refused": refused })
         }
+    }
+}
+
+/// The run of a native builder's edit (`program.builder.run` of the pack `program`), which ends before its act does: the
+/// request is the act's id and the same JSON body, and the answer the same JSON, of the same run. What [`Self::send`]
+/// holds a run to, the builder's win first, holds here. What runs is the host's own fixed script and never a command of
+/// the seat's, and the whole vault waits for it. So on Linux it is confined as a seat's landing program is
+/// ([`Confine`]): the runner behind the fence copies this whole program some times over before a command starts.
+impl LocalPort for ProcessPort {
+    fn call(&self, _: &Name, request: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let not_run = |why: String| Refusal::new(core_gate::words::NOT_AVAILABLE_HERE, why);
+        let read = postcard::from_bytes::<(Id, Vec<u8>)>(request).ok();
+        let read = read.and_then(|(act, run)| Some((act, serde_json::from_slice(&run).ok()?)));
+        let (act, mut run): (Id, serde_json::Map<String, serde_json::Value>) =
+            read.ok_or_else(|| not_run("the request is no act's run".into()))?;
+        if cfg!(target_os = "linux") {
+            run.insert("fenced".into(), false.into());
+            // Behind the fence its home folder is an empty one.
+            if let Some(env) = run.get_mut("env").and_then(|env| env.as_array_mut()) {
+                env.push(serde_json::json!(["GIT_CONFIG_GLOBAL", "/dev/null"]));
+            }
+        }
+        let payload = serde_json::to_vec(&run).expect("plain data");
+        let wire = WireRequest {
+            act,
+            number: 0,
+            destination: "@this-machine".into(),
+            method: "POST".into(),
+            path: "/program/run".into(),
+            query: vec![],
+            headers: vec![],
+            header: None,
+            payload,
+            is_look_up: false,
+            within_ms: None,
+        };
+        let wire = postcard::to_allocvec(&wire).expect("plain data");
+        let answer = match self.send(act, &wire) {
+            SendOutcome::Sent { answer } => FarAnswer::read(&answer),
+            SendOutcome::Failed { why } => return Err(not_run(why)),
+            SendOutcome::Unknown => None,
+        };
+        let answer = answer.ok_or_else(|| not_run("nobody can tell what the run came to".into()))?;
+        Ok(answer.body)
     }
 }
 

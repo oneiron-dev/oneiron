@@ -51,6 +51,15 @@ fn receipt_id<'a>(seen: &'a RunSeen, request: &RunArgs, holder: Id) -> Result<&'
         .ok_or_else(|| problem("Missing run receipt"))
 }
 
+// The host read the tree before the program started: no run of another commit,
+// nor of changed tracked files, stands for this one.
+fn of_head(seen: RunSeen, head: &str) -> Result<RunSeen, Refusal> {
+    if seen.commit.as_deref() != Some(head) || seen.changed {
+        return Err(problem("Expected the run on the clean requested commit"));
+    }
+    Ok(seen)
+}
+
 impl Assignment {
     pub(super) fn read_run(&self, port: &mut dyn CallerPort) -> Result<RunSeen, Refusal> {
         call(port, self.table_place, verbs::READ, &self.work_key)
@@ -75,18 +84,35 @@ impl Assignment {
         head: &str,
         request: RunArgs,
     ) -> Result<RunSeen, Refusal> {
+        if let Some(seen) = port.run_now(&request, &|| self.clean(head)) {
+            return of_head(seen?, head);
+        }
+        self.start(port, head, &request)?;
+        self.follow(port, holder, head, &request)
+    }
+
+    pub(super) fn start(
+        &self,
+        port: &mut dyn CallerPort,
+        head: &str,
+        request: &RunArgs,
+    ) -> Result<(), Refusal> {
         self.clean(head)?;
-        let started: Started = call(port, self.table_place, verbs::RUN, &request)?;
+        let started: Started = call(port, self.table_place, verbs::RUN, request)?;
         if started.work != request.work || started.state != State::Running {
             return Err(problem("The assigned run did not start"));
         }
-        let seen = self.poll(port, &request, holder)?;
-        // The host read the tree before the program started: no run of another commit,
-        // nor of changed tracked files, stands for this one.
-        if seen.commit.as_deref() != Some(head) || seen.changed {
-            return Err(problem("Expected the run on the clean requested commit"));
-        }
-        Ok(seen)
+        Ok(())
+    }
+
+    pub(super) fn follow(
+        &self,
+        port: &mut dyn CallerPort,
+        holder: Id,
+        head: &str,
+        request: &RunArgs,
+    ) -> Result<RunSeen, Refusal> {
+        of_head(self.poll(port, request, holder)?, head)
     }
 
     fn poll(

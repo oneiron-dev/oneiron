@@ -74,6 +74,13 @@ impl DeviceCall {
             .map_err(|_| wrong_request("local.invalid_return_token_ids"))?;
         let stream = given("stream").map_or(Ok(true), |raw| raw.parse::<bool>());
         let stream = stream.map_err(|_| wrong_request("local.invalid_stream"))?;
+        // What the caller tells the model's chat template, whether it thinks before it answers among it. A continuation
+        // has no template.
+        let chat_template_kwargs = given("chat_template_kwargs")
+            .map(|raw| serde_json::from_str::<Map<String, JsonValue>>(raw))
+            .transpose()
+            .map_err(|_| wrong_request("local.invalid_chat_template_kwargs"))?
+            .filter(|_| encoding == InputEncoding::ChatJson);
         // A parameter the caller did not give is not sent: the worker's own default stands.
         let params = [
             ("max_tokens", Some(json!(ask.max_tokens))),
@@ -85,6 +92,10 @@ impl DeviceCall {
             ("top_p", ask.top_p.map(JsonValue::from)),
             ("seed", ask.seed.map(JsonValue::from)),
             ("return_token_ids", return_token_ids.map(JsonValue::from)),
+            (
+                "chat_template_kwargs",
+                chat_template_kwargs.map(JsonValue::from),
+            ),
         ];
         let input = match encoding {
             InputEncoding::TextJson => plain(&json!({ "text": ask.text })),
@@ -437,6 +448,30 @@ mod tests {
         asked.params.insert("stream".into(), "perhaps".into());
         let refused = DeviceCall::of(&asked, InputEncoding::ChatJson).unwrap_err();
         assert_eq!(refused, wrong_request("local.invalid_stream"));
+    }
+
+    /// What a caller tells a model's chat template goes on to the worker as it stands, for a conversation alone; one
+    /// that tells it nothing sends nothing, and one that is no object of JSON is refused.
+    #[test]
+    fn what_a_chat_template_is_told_goes_on_with_a_conversation() {
+        let mut asked = request(CallKind::Generate, "a-handle", None);
+        let sent = |asked: &SlotRequest, encoding| {
+            let call = DeviceCall::of(asked, encoding).expect("a call");
+            let frame: JsonValue = serde_json::from_slice(&call.frame(7, "e")).unwrap();
+            frame["body"]["params"].get("chat_template_kwargs").cloned()
+        };
+        assert_eq!(sent(&asked, InputEncoding::ChatJson), None);
+        let name = "chat_template_kwargs";
+        let quiet = json!({"enable_thinking": false});
+        asked.params.insert(name.into(), quiet.to_string());
+        assert_eq!(sent(&asked, InputEncoding::ChatJson), Some(quiet));
+        assert_eq!(sent(&asked, InputEncoding::TextJson), None);
+        for wrong in ["false", "{enable_thinking: false}"] {
+            asked.params.insert(name.into(), wrong.into());
+            let refused = DeviceCall::of(&asked, InputEncoding::ChatJson).unwrap_err();
+            let why = wrong_request("local.invalid_chat_template_kwargs");
+            assert_eq!(refused, why);
+        }
     }
 
     proptest! {

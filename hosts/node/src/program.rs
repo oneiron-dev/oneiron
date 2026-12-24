@@ -97,7 +97,7 @@ pub(crate) mod unit;
 
 use crate::door::{self, DOOR_VAR, OwnKey};
 use crate::forms::{Forms, WalkForms};
-use crate::native_serving::{NativeServing, QuoteFn, Tap};
+use crate::native_serving::{Acts, NativeServing, QuoteFn, Tap};
 use crate::outside::home_embedder;
 use crate::outside::{Address, DoorPath, Network, ProcessPort, Reached, Resolver, SharedPath};
 use crate::{Host, OpenMode, Opening};
@@ -657,11 +657,18 @@ impl Program {
         let sandbox = self.units.as_ref().map(|units| units.sandbox.clone());
         let port = ProcessPort::of_vault(data, keys, &hidden, &kept)
             .with_speakers(opening.speakers.clone());
-        let port = port.with_native(native).with_program(sandbox);
+        let port = Arc::new(port.with_native(native.clone()).with_program(sandbox));
+        if let Some(native) = native {
+            // A native builder's own program: what each act of it does next, and an edit's run.
+            let acts = Name::new("program.builder");
+            let ports = &mut opening.ports;
+            ports.outside.insert(acts.clone(), Arc::new(Acts(native)));
+            ports.local.insert(acts, port.clone());
+        }
         opening
             .ports
             .outside
-            .insert(Name::new("program.process"), Arc::new(port));
+            .insert(Name::new("program.process"), port);
         let network = network_of(&opening.compiled, &reach, deadline, largest_answer);
         for (name, reached) in &network.leads_to {
             match reached.address {

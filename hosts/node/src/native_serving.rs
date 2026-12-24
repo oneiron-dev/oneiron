@@ -12,8 +12,8 @@ use crate::native_job::{self, BoundJob};
 use crate::outside::local_scope::{self, LocalScope};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_gate::effect::IntentKey;
 use core_gate::effect::rows::read_intent;
+use core_gate::effect::{IntentKey, LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_gate::meter::Quote;
 use core_gate::types::{CallId, ReadState, Receipt};
 use core_pack_api::leave::WindowCodec;
@@ -54,6 +54,16 @@ pub fn install(quote: QuoteFn) {
     QUOTE.set(quote).expect("one quote per host");
 }
 
+/// What an act of a native builder's program does next: from what the builder's harness laid down for that program, and
+/// what the act asks. `None`: one of the two does not read.
+pub type ActsFn = fn(&[u8], &[u8]) -> Option<Vec<u8>>;
+static ACTS: OnceLock<ActsFn> = OnceLock::new();
+
+/// This program's serving host serves the acts of a native builder's program by `acts`, on each of its openings.
+pub fn install_acts(acts: ActsFn) {
+    ACTS.get_or_init(|| acts);
+}
+
 /// The quote this program installed; none: it runs no native builder.
 pub(crate) fn installed() -> Option<QuoteFn> {
     QUOTE.get().copied()
@@ -74,6 +84,43 @@ impl Seen {
     fn instant_of(&self, at: Moment) -> Option<Instant> {
         let left = Duration::from_millis(at.0.checked_sub(self.at.0)?);
         Instant::now().checked_add(left.checked_sub(self.when.elapsed())?)
+    }
+}
+
+/// The host's side of those acts (the port `program.builder` of the pack `program`): it answers while the builder's win
+/// stands and its harness laid something down for the program that runs, and it changes nothing.
+pub(crate) struct Acts(pub(crate) Arc<NativeServing>);
+
+impl OutsidePort for Acts {
+    fn send(&self, _: Id, request: &[u8]) -> SendOutcome {
+        match self.next(request) {
+            Some(body) => SendOutcome::Sent {
+                answer: FarAnswer {
+                    status: 200,
+                    headers: vec![],
+                    body,
+                }
+                .encode(),
+            },
+            None => SendOutcome::Failed {
+                why: "no program of this builder's own turn is served here now".into(),
+            },
+        }
+    }
+
+    fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+        LookUp::CannotTell
+    }
+}
+
+impl Acts {
+    fn next(&self, request: &[u8]) -> Option<Vec<u8>> {
+        let asked = WireRequest::read(request)?.payload;
+        // It says first who asks: the act's proved actor, as the pack wrote it.
+        let (builder, _) = postcard::take_from_bytes::<Id>(&asked).ok()?;
+        matches!(self.0.admission(builder), Admission::Native(_)).then_some(())?;
+        let laid = native_job::laid_acts(&self.0.scope.state, builder)?;
+        ACTS.get()?(&laid, &asked)
     }
 }
 

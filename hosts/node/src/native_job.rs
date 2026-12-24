@@ -37,6 +37,9 @@ const NATIVE_STATE_NEXT: &str = "native_jobs.bin.next";
 const NATIVE_WINS: &str = "native_wins";
 /// The folder of the leads' own wins: a file for each lead, written again while the clock that armed it lives.
 const NATIVE_LEADS: &str = "native_leads";
+/// The folder of what the acts of a builder's program are served from: a file for each builder, while a program of its
+/// turn runs.
+const NATIVE_ACTS: &str = "native_acts";
 
 static STATE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -761,6 +764,32 @@ pub(crate) fn lead_win(
         Ok((win, [])) if win.lead == lead => Ok(Some((win, written.map_err(|_| Error::Io)?))),
         _ => Err(Error::Io),
     }
+}
+
+fn acts_file(state_dir: &Path, builder: Id) -> PathBuf {
+    state_dir.join(NATIVE_ACTS).join(builder.to_hex())
+}
+
+/// Lays down what the acts of `builder`'s next program are served from, whole or not at all. The bytes are its
+/// harness's own: this machine's word for the builder's assignment, which no caller at the door can write.
+pub fn lay_acts(scope: &LocalScope, builder: Id, laid: &[u8]) -> Result<(), Error> {
+    validate_scope(scope)?;
+    let file = acts_file(&scope.state, builder);
+    let next = file.with_extension("next");
+    fs::create_dir_all(scope.state.join(NATIVE_ACTS))
+        .and_then(|()| fs::write(&next, laid))
+        .and_then(|()| fs::rename(&next, &file))
+        .map_err(|_| Error::Io)
+}
+
+/// Takes it back, whether it was there or not: from here on no act of a program of `builder`'s is served.
+pub fn lift_acts(scope: &LocalScope, builder: Id) {
+    let _ = fs::remove_file(acts_file(&scope.state, builder));
+}
+
+/// What is laid down for `builder`'s program now. `None`: nothing is.
+pub(crate) fn laid_acts(state_dir: &Path, builder: Id) -> Option<Vec<u8>> {
+    fs::read(acts_file(state_dir, builder)).ok()
 }
 
 /// Recovers a bound native job record strictly for `bound.ordering_person`.

@@ -51,16 +51,19 @@
 //! only from filings of `program.review` about exactly that commit, reads them again right before the push, and
 //! publishes only when every declared step is green. Any other is refused by name ([`REQUIRED_UNMET`]): nothing is
 //! published and the row stays handed in. A place that declares nothing lands as before (the module `ahead`).
+//! A BUILDER'S OWN PROGRAM (row a-native-builder-acts-by-programs): what a native builder does to its one task is six
+//! verbs that its program calls, each an act of its own, served by the host that runs its turn (the module [`builder`]).
 
 mod ahead;
 mod body;
+pub mod builder;
 pub mod files;
 pub mod forms;
 mod hand_ins;
 pub mod reading;
 mod review;
 
-pub use body::ProgramBody;
+pub use body::{ProgramBody, run_seen};
 
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
@@ -256,6 +259,10 @@ pub mod words {
     pub const REVIEW_REFUSED: Name = Name::new("program.review_refused");
     /// The Setting `program.land.required` does not read as a declared list: nothing was merged or pushed.
     pub const REQUIRED_LIST_UNREAD: Name = Name::new("program.required_list_unread");
+    /// A builder's act was called by no program of an open native turn of the caller's own: nothing was done.
+    pub const NO_BUILDER_TURN: Name = Name::new("program.no_builder_turn");
+    /// A call that a builder's act made has no answer to go on: it waits for the Owner's yes, or its answer is gone.
+    pub const NOT_ANSWERED: Name = Name::new("program.not_answered");
     pub const ERRORS: &[Name] = &[
         INPUT_UNREADABLE,
         NO_SUCH_RUN,
@@ -273,6 +280,8 @@ pub mod words {
         REQUIRED_TEST_UNREAD,
         REVIEW_REFUSED,
         REQUIRED_LIST_UNREAD,
+        NO_BUILDER_TURN,
+        NOT_ANSWERED,
     ];
 }
 
@@ -466,6 +475,7 @@ pub fn declaration() -> Declaration {
         }],
     };
     files::declare(&mut d);
+    builder::declare(&mut d);
     d.files = vec![
         FileDecl::of("PACK.md", PACK_TEXT),
         FileDecl::of(reading::BRIEF_FILE, reading::BRIEF.as_bytes()),

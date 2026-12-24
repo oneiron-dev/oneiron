@@ -20,6 +20,7 @@ pack-code-mode = { path = "../../packs/pack-code-mode" }
 pack-notes = { path = "../../packs/pack-notes" }
 pack-program = { path = "../../packs/pack-program" }
 pack-tasks = { path = "../../packs/pack-tasks" }
+postcard = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 host-node = { workspace = true }
@@ -28,4 +29,5 @@ host-node = { workspace = true }
 core-gate = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
+proptest = { workspace = true }
 tempfile = { workspace = true }

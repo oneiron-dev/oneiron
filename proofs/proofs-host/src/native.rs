@@ -145,6 +145,44 @@ pub fn plan_note(title: &str, text: &str, tags: &[&str]) -> Value {
         "overrides": {"extraction": null, "level": null, "retention": null, "archive_after_days": null}, "written_from": [], "origin": null})
 }
 
+impl Home {
+    /// Every receipt of the vault, oldest first.
+    pub fn receipts(&self) -> Vec<Value> {
+        let (mut all, mut after) = (Vec::new(), None);
+        loop {
+            let ask = ReceiptsRecordAsk {
+                from: Moment(0),
+                to: Moment(u64::MAX),
+                after,
+                under: None,
+                order: ReceiptsOrder::Oldest,
+                size: Some(64),
+            };
+            let raw = hex::encode(&postcard::to_allocvec(&ask).expect("plain data"));
+            let mut page = door::ask(
+                &self.door,
+                "call",
+                &json!({"verb": "vault.receipts", "args_raw": raw}),
+            )
+            .expect("the door answers");
+            let raw = page["result"]["output_raw"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{page}"));
+            let read: ReceiptsPage =
+                postcard::from_bytes(&hex::decode_vec_any_case(raw).expect("hex")).expect("a page");
+            all.append(
+                page["result"]["output"]["receipts"]
+                    .as_array_mut()
+                    .expect("receipts"),
+            );
+            after = read.next;
+            if after.is_none() {
+                return all;
+            }
+        }
+    }
+}
+
 impl House {
     /// A new house with a HOME of its own for its clocks. A test that calls the clock or the turn in its own process
     /// begins with [`in_a_house`] instead.
@@ -325,38 +363,7 @@ impl House {
 
     /// Every receipt of the vault, oldest first.
     pub fn receipts(&self) -> Vec<Value> {
-        let (mut all, mut after) = (Vec::new(), None);
-        loop {
-            let ask = ReceiptsRecordAsk {
-                from: Moment(0),
-                to: Moment(u64::MAX),
-                after,
-                under: None,
-                order: ReceiptsOrder::Oldest,
-                size: Some(64),
-            };
-            let raw = hex::encode(&postcard::to_allocvec(&ask).expect("plain data"));
-            let mut page = door::ask(
-                &self.vault.door,
-                "call",
-                &json!({"verb": "vault.receipts", "args_raw": raw}),
-            )
-            .expect("the door answers");
-            let raw = page["result"]["output_raw"]
-                .as_str()
-                .unwrap_or_else(|| panic!("{page}"));
-            let read: ReceiptsPage =
-                postcard::from_bytes(&hex::decode_vec_any_case(raw).expect("hex")).expect("a page");
-            all.append(
-                page["result"]["output"]["receipts"]
-                    .as_array_mut()
-                    .expect("receipts"),
-            );
-            after = read.next;
-            if after.is_none() {
-                return all;
-            }
-        }
+        self.vault.receipts()
     }
 
     /// Waits until the carrier is answered the wake once more: a clock runs and has looked.

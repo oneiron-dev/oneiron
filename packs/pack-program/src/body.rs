@@ -8,7 +8,7 @@ use crate::forms::{
 use crate::{
     AFTER_FAILED, BUILD_RED, GRADE_RED, GUARD_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW,
     METHOD, PATH, PORT, PORT_LAND, PORT_RUN, RECEIPT_ROW, REQUIRED_UNMET, RUN_ROW, SCAN_HIT,
-    SENT_ROW, keys, tasks, verbs, words,
+    SENT_ROW, builder, keys, tasks, verbs, words,
 };
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -124,8 +124,34 @@ fn passed(run: &RunRow) -> bool {
     verdict(run).0 == "done command passed"
 }
 
+/// How a run of `asked` that ended as its host `ended` it reads, as `program.read` would say it: of an edit that a
+/// builder's own act ran ([`crate::builder`]), of which no row is kept.
+pub fn run_seen(asked: RunArgs, who: Id, ended: ProcessAnswer) -> RunSeen {
+    let work = asked.work.clone();
+    let run = RunRow {
+        asked,
+        who,
+        machine: None,
+        state: State::Ended,
+        exit: ended.exit,
+        millis: ended.millis,
+        last_lines: ended.out,
+        last_error_lines: ended.err,
+        not_started: ended.refused,
+    };
+    let receipt = ReceiptRow {
+        receipt: String::new(),
+        number: 0,
+        run: run.clone(),
+        tree: ended.tree,
+        fence: ended.fence,
+        admitted: ended.admitted,
+    };
+    seen(work, run, None, Some(&receipt))
+}
+
 /// What `program.read` answers for a run: kept as a receipt (`receipt`), or before receipts (`None`).
-fn seen(work: String, run: RunRow, kept: &Row, receipt: Option<&ReceiptRow>) -> RunSeen {
+fn seen(work: String, run: RunRow, kept: Option<&Row>, receipt: Option<&ReceiptRow>) -> RunSeen {
     let (reads, differs) = verdict(&run);
     let printed = run.state == State::Ended && run.not_started.is_none() && differs.is_none();
     let passed = reads == "done command passed";
@@ -142,7 +168,7 @@ fn seen(work: String, run: RunRow, kept: &Row, receipt: Option<&ReceiptRow>) -> 
     RunSeen {
         work,
         who: run.who,
-        machine: run.machine.or(Some(kept.stamp.machine)),
+        machine: run.machine.or(kept.map(|kept| kept.stamp.machine)),
         worktree: run.asked.worktree,
         command: run.asked.command,
         expect: run.asked.expect,
@@ -369,6 +395,36 @@ impl ProgramBody {
         Ok(cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body())
     }
 
+    /// The request to the host's process port that runs `asked` for the caller.
+    pub(crate) fn request(
+        cx: &ActContext,
+        core: &dyn CoreCalls,
+        asked: &RunArgs,
+    ) -> Result<ProcessRequest, Refusal> {
+        let keep = lines_of(&asked.expect).len().max(KEEP) as u32;
+        let owners = Self::owners_own(cx, core)?;
+        // A seat's run goes behind the fence, through the host's sandbox runner (row program-run-fenced); the Owner's
+        // own runs as the host's user, as he runs his programs.
+        // What the fence admits beyond itself is the Owner's Setting at the act's place (row
+        // fence-carries-real-done-command), never the seat's: a seat cannot set it (it is RISKY) nor ask for more here.
+        let admit = if owners {
+            String::new()
+        } else {
+            Self::command_set(cx, &keys::RUN_ADMIT)
+        };
+        Ok(ProcessRequest {
+            worktree: asked.worktree.clone(),
+            command: asked.command.clone(),
+            env: asked.env.clone(),
+            keep,
+            tree: true,
+            owners,
+            fenced: !owners,
+            admit,
+            actor: cx.actor.id.to_hex(),
+        })
+    }
+
     fn run(
         &self,
         cx: &ActContext,
@@ -383,28 +439,7 @@ impl ProgramBody {
             .last()
             .map_or(before, |(_, _, r)| r.number)
             + 1;
-        let keep = lines_of(&asked.expect).len().max(KEEP) as u32;
-        let owners = Self::owners_own(cx, core)?;
-        // A seat's run goes behind the fence, through the host's sandbox runner (row program-run-fenced); the Owner's
-        // own runs as the host's user, as he runs his programs.
-        // What the fence admits beyond itself is the Owner's Setting at the act's place (row
-        // fence-carries-real-done-command), never the seat's: a seat cannot set it (it is RISKY) nor ask for more here.
-        let admit = if owners {
-            String::new()
-        } else {
-            Self::command_set(cx, &keys::RUN_ADMIT)
-        };
-        let request = ProcessRequest {
-            worktree: asked.worktree.clone(),
-            command: asked.command.clone(),
-            env: asked.env.clone(),
-            keep,
-            tree: true,
-            owners,
-            fenced: !owners,
-            admit,
-            actor: cx.actor.id.to_hex(),
-        };
+        let request = Self::request(cx, core, &asked)?;
         let frame = RequestFrame {
             host: HOST.into(),
             method: METHOD.into(),
@@ -1444,15 +1479,18 @@ impl ProgramBody {
             )
         };
         let seen = match receipts(view, &work).pop() {
-            Some((_, kept, receipt)) => {
-                seen(work.clone(), receipt.run.clone(), &kept, Some(&receipt))
-            }
+            Some((_, kept, receipt)) => seen(
+                work.clone(),
+                receipt.run.clone(),
+                Some(&kept),
+                Some(&receipt),
+            ),
             None => {
                 let kept = view.get(&run_key(&work)).ok_or_else(no_run)?;
                 let run: RunRow = kept.read().ok_or_else(|| {
                     Refusal::new(words::NO_SUCH_RUN, "the kept run does not read")
                 })?;
-                seen(work.clone(), run, &kept, None)
+                seen(work.clone(), run, Some(&kept), None)
             }
         };
         Ok(Answer {
@@ -1467,14 +1505,14 @@ impl ProgramBody {
         let mut all = Vec::new();
         if let Some(kept) = view.get(&run_key(&work)) {
             if let Some(run) = kept.read::<RunRow>() {
-                all.push(seen(work.clone(), run, &kept, None));
+                all.push(seen(work.clone(), run, Some(&kept), None));
             }
         }
         for (_, kept, receipt) in receipts(view, &work) {
             all.push(seen(
                 work.clone(),
                 receipt.run.clone(),
-                &kept,
+                Some(&kept),
                 Some(&receipt),
             ));
         }
@@ -1674,6 +1712,22 @@ impl CompiledBody for ProgramBody {
             _ if name == &verbs::READING => self.reading(view, input),
             _ if name == &verbs::REVIEW => crate::review::write(cx, view, input),
             _ if name == &verbs::REVIEW_READ => crate::review::read(cx, view, input),
+            _ if name == &builder::CLAIM => builder::act(cx, view, builder::Act::Claim, core),
+            _ if name == &builder::PLAN => {
+                builder::act(cx, view, builder::Act::Plan(args(input)?), core)
+            }
+            _ if name == &builder::EDIT => {
+                builder::act(cx, view, builder::Act::Edit(args(input)?), core)
+            }
+            _ if name == &builder::CHECK => builder::act(cx, view, builder::Act::Check, core),
+            _ if name == &builder::HAND_IN => {
+                builder::act(cx, view, builder::Act::HandIn(args(input)?), core)
+            }
+            _ if name == &builder::END => {
+                builder::act(cx, view, builder::Act::End(args(input)?), core)
+            }
+            _ if name == &builder::STOOD => Ok(builder::left(cx, view)),
+            _ if name == &builder::WITHIN => builder::half(cx, args(input)?, core),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, "not a verb of program")),
         }
     }

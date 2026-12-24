@@ -1,16 +1,19 @@
 //! A runner belongs to one assignment and one enrolled caller. Supply the same caller's
 //! port throughout. Assignment data (especially the done command) comes from the host,
 //! never from a tool action. The process port must carry only git and private scratch.
+//! A builder that acts by programs meets the same runner behind its own calls: see `acts`.
+mod acts;
 mod bridge;
 mod repo;
 mod runs;
 
+pub use acts::next;
 pub use bridge::call;
 use core_pack_api::rows::memory::Source;
 use pack_code_mode::forms::RunAnswer;
 use pack_notes::forms as notes;
 use pack_program::{
-    forms::{HandInArgs, LandState, LandingSeen, RunSeen},
+    forms::{HandInArgs, LandState, LandingSeen, RunArgs, RunSeen},
     verbs as program,
 };
 use pack_tasks::{
@@ -67,29 +70,56 @@ pub struct ToolOutcome {
 pub trait CallerPort {
     fn call_verb(&mut self, verb: Name, place: Place, args: Vec<u8>) -> Result<Vec<u8>, Refusal>;
     fn now(&self) -> Moment;
+
+    /// Whether `call_verb` takes a verb's own bytes and answers with its own. Where not, each call is a program of
+    /// code mode with that one import.
+    fn is_direct(&self) -> bool {
+        false
+    }
+
+    /// Runs `request` to its end where the port can, once `ready` says that it may start. `None`: it cannot, and the
+    /// run is one of the vault's, started and then followed.
+    fn run_now(
+        &mut self,
+        _request: &RunArgs,
+        _ready: &dyn Fn() -> Result<(), Refusal>,
+    ) -> Option<Result<RunSeen, Refusal>> {
+        None
+    }
 }
 
 #[derive(Debug)]
 pub struct NativeToolRunner {
     assignment: Assignment,
+    work: Work,
+}
+
+// How far the work is: all that its rules judge the next act by, and nothing of the assignment.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Work {
     claim: Option<Claim>,
     // The program.hand_in calls this runner has made, the latest included.
     hand_ins: u32,
+    // The last words of the turn, once its end was accepted: nothing is done after them.
+    ended: Option<String>,
 }
 
 // The try this runner's own take opened, and its holder as tasks.get read it back.
 // Replacing the claim discards the edit and its evidence together, even when
 // the same person takes the same task again at the same Git head.
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Claim {
     attempt: Id,
     holder: Id,
     edit: Option<Edit>,
+    handed: Option<ToolOutcome>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Edit {
     head: String,
+    // A check of it was started, and nobody saw its end yet.
+    checking: bool,
     passing: Option<RunSeen>,
 }
 
@@ -140,6 +170,19 @@ impl Claim {
         Ok(&edit.head)
     }
 
+    // What a turn may end on: the check that passed, and the hand-in of the very commit it passed on.
+    fn closes(&self) -> Result<(ToolOutcome, ToolOutcome), Refusal> {
+        let head = self.checked_head()?;
+        let handed = self
+            .handed
+            .as_ref()
+            .filter(|handed| handed.commit.as_deref() == Some(head))
+            .ok_or_else(|| problem("No hand-in of the checked commit"))?;
+        let edit = self.edit.as_ref();
+        let checked = edit.and_then(|edit| Some(checked(&edit.head, edit.passing.as_ref()?)));
+        Ok((checked.expect("its head was checked"), handed.clone()))
+    }
+
     fn handed_in(&self, row: &LandingSeen, args: &HandInArgs) -> bool {
         row.work == args.work
             && row.repo == args.repo
@@ -149,6 +192,36 @@ impl Claim {
             && row.reads == "handed-in"
             && row.handed_in_by == self.holder
             && row.attempt == Some(self.attempt)
+    }
+}
+
+impl Edit {
+    // The host reads the tree as a check starts: nothing changes under one that runs.
+    fn unwatched(&self) -> Result<(), Refusal> {
+        if self.checking {
+            return Err(problem(
+                "The check of the edit still runs: its result comes with the next ask",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// What the assigned check of `head` came to.
+fn checked(head: &str, seen: &RunSeen) -> ToolOutcome {
+    let passed = runs::passed(seen);
+    ToolOutcome {
+        ok: passed,
+        code: if passed { "ok" } else { "check_failed" }.into(),
+        detail: if seen.passed && !passed {
+            "Final stdout line did not match the assignment exactly".into()
+        } else {
+            seen.reads.clone()
+        },
+        commit: Some(head.into()),
+        check_passed: Some(passed),
+        check_last_line: runs::last_line(seen).map(str::to_owned),
+        ..ToolOutcome::success("check")
     }
 }
 
@@ -172,9 +245,19 @@ impl NativeToolRunner {
         }
         Ok(Self {
             assignment,
-            claim: None,
-            hand_ins: 0,
+            work: Work::default(),
         })
+    }
+
+    /// The try the work goes on under.
+    pub fn attempt(&self) -> Option<Id> {
+        self.work.claim.as_ref().map(|claim| claim.attempt)
+    }
+
+    /// The last words of the turn, once its end was accepted, with the check and the hand-in it ends on.
+    pub fn ended(&self) -> Option<(&str, ToolOutcome, ToolOutcome)> {
+        let (checked, handed) = self.work.claim.as_ref()?.closes().ok()?;
+        Some((self.work.ended.as_deref()?, checked, handed))
     }
 
     pub fn parse_action(raw_json: &str) -> Result<ToolAction, Refusal> {
@@ -230,7 +313,7 @@ impl NativeToolRunner {
         let a = &self.assignment;
         let taken: Moved = call(port, a.table_place, tasks::TAKE, &TaskRef { task: a.task })?;
         // The take opened a new try: whatever this runner held before is over.
-        self.claim = None;
+        self.work.claim = None;
         let attempt = taken
             .attempt
             .filter(|_| taken.task == a.task && taken.state == TaskState::Taken)
@@ -238,17 +321,18 @@ impl NativeToolRunner {
         // take opens its try for its proved caller alone. Its id, not just the task
         // state or an assignee, must survive the readback: that try's holder is the caller.
         let holder = a.holder(port, attempt)?;
-        self.claim = Some(Claim {
+        self.work.claim = Some(Claim {
             attempt,
             holder,
             edit: None,
+            handed: None,
         });
         Ok(ToolOutcome::success("claim"))
     }
 
     // Neither notes.create nor program.run reads the claim, so read it before either.
     fn current(&mut self, port: &mut dyn CallerPort) -> Result<(&Assignment, &mut Claim), Refusal> {
-        let claim = self.claim.as_mut().ok_or_else(not_holder)?;
+        let claim = self.work.claim.as_mut().ok_or_else(not_holder)?;
         if self.assignment.holder(port, claim.attempt)? != claim.holder {
             return Err(not_holder());
         }
@@ -262,6 +346,9 @@ impl NativeToolRunner {
         after: &str,
     ) -> Result<ToolOutcome, Refusal> {
         let (a, claim) = self.current(port)?;
+        if let Some(edit) = &claim.edit {
+            edit.unwatched()?;
+        }
         // An edit that no check passed on is mended from where it stands; a checked one is not touched again.
         let from = match &claim.edit {
             None => &a.base_commit,
@@ -280,6 +367,7 @@ impl NativeToolRunner {
         let head = a.edited_head()?;
         claim.edit = Some(Edit {
             head: head.clone(),
+            checking: false,
             passing: None,
         });
         Ok(ToolOutcome {
@@ -289,40 +377,64 @@ impl NativeToolRunner {
     }
 
     fn check(&mut self, port: &mut dyn CallerPort) -> Result<ToolOutcome, Refusal> {
+        self.start_check(port)?;
+        self.follow_check(port)
+            .ok_or_else(|| problem("The assigned run did not start"))?
+    }
+
+    // Starts the assigned check of the edited head and does not wait for it. Its commit.
+    fn start_check(&mut self, port: &mut dyn CallerPort) -> Result<String, Refusal> {
         let (a, claim) = self.current(port)?;
         let edit = claim
             .edit
             .as_mut()
             .ok_or_else(|| problem("No committed edit to check"))?;
+        edit.unwatched()?;
         edit.passing = None;
         let request = a.check_request(&edit.head)?;
-        let seen = a.run(port, claim.holder, &edit.head, request)?;
-        a.clean(&edit.head)?;
-        let passed = runs::passed(&seen);
-        let result = ToolOutcome {
-            ok: passed,
-            code: if passed { "ok" } else { "check_failed" }.into(),
-            detail: if seen.passed && !passed {
-                "Final stdout line did not match the assignment exactly".into()
-            } else {
-                seen.reads.clone()
-            },
-            commit: Some(edit.head.clone()),
-            check_passed: Some(passed),
-            check_last_line: runs::last_line(&seen).map(str::to_owned),
-            ..ToolOutcome::success("check")
-        };
-        if passed {
-            edit.passing = Some(seen);
+        a.start(port, &edit.head, &request)?;
+        edit.checking = true;
+        Ok(edit.head.clone())
+    }
+
+    /// Follows a check that was started, and that nobody followed yet, to its end. `None`: there is none.
+    pub fn follow_check(
+        &mut self,
+        port: &mut dyn CallerPort,
+    ) -> Option<Result<ToolOutcome, Refusal>> {
+        let a = &self.assignment;
+        let Claim { holder, edit, .. } = self.work.claim.as_mut()?;
+        let edit = edit.as_mut().filter(|edit| edit.checking)?;
+        edit.checking = false;
+        let seen = a
+            .check_request(&edit.head)
+            .and_then(|request| a.follow(port, *holder, &edit.head, &request))
+            .and_then(|seen| a.clean(&edit.head).map(|()| seen));
+        Some(seen.map(|seen| {
+            let result = checked(&edit.head, &seen);
+            if result.ok {
+                edit.passing = Some(seen);
+            }
+            result
+        }))
+    }
+
+    // Accepts `text` as the last words of the turn, where a passed check and the hand-in of its commit stand.
+    fn end(&mut self, port: &mut dyn CallerPort, text: String) -> Result<(), Refusal> {
+        let (_, claim) = self.current(port)?;
+        claim.closes()?;
+        if text.trim().is_empty() {
+            return Err(problem("Expected the last words of the turn"));
         }
-        Ok(result)
+        self.work.ended = Some(text);
+        Ok(())
     }
 
     fn hand_in(&mut self, port: &mut dyn CallerPort, text: String) -> Result<ToolOutcome, Refusal> {
         // program.hand_in reads the claim itself (program.not_the_holder), and the landing
         // read must name the bound try: no separate claim read stands before the hand-in.
         let a = &self.assignment;
-        let claim = self.claim.as_ref().ok_or_else(not_holder)?;
+        let claim = self.work.claim.as_mut().ok_or_else(not_holder)?;
         let head = claim.checked_head()?;
         a.clean(head)?;
         let args = HandInArgs {
@@ -332,7 +444,7 @@ impl NativeToolRunner {
             head: head.into(),
             route: Some(a.route.clone()),
         };
-        self.hand_ins += 1;
+        self.work.hand_ins += 1;
         let sent: LandingSeen = call(port, a.table_place, program::HAND_IN, &args)?;
         let seen: LandingSeen = call(port, a.table_place, program::LANDING, &args.work)?;
         // The read also supplies the machine stamp; compare the hand-in fields, not that stamp.
@@ -342,11 +454,13 @@ impl NativeToolRunner {
             ));
         }
         a.note(port, "result", text)?;
-        Ok(ToolOutcome {
+        let outcome = ToolOutcome {
             commit: Some(args.head),
-            hand_in_attempt: Some(self.hand_ins),
+            hand_in_attempt: Some(self.work.hand_ins),
             ..ToolOutcome::success("hand_in")
-        })
+        };
+        claim.handed = Some(outcome.clone());
+        Ok(outcome)
     }
 }
 

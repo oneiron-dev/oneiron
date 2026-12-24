@@ -878,4 +878,5 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ReviewRead>(names::REVIEW_READ);
     w.form::<ReviewSeen>(names::REVIEW_SEEN);
     crate::files::walk(w);
+    crate::builder::walk(w);
 }
