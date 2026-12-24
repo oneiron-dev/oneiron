@@ -1208,7 +1208,8 @@ pub(super) fn outputs_of(call: &Call, order: Id) -> Vec<(u16, String, OutputRow)
 
 /// `gpu.output.read`: with a name, a stretch of that one output's bytes and its row, read by its key: no other row
 /// of the order is scanned or answered, at any stretch. With no name, the outputs of the order that came home, and
-/// what the attempt of the number asked for ran on.
+/// what the attempt of the number asked for ran on. What a run on a rented box has written so far is read the same way
+/// while it runs, and after it was lost: its row says `gpu.attempt_open`, and its length is what there is to read.
 pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
     let ask: OutputAsk = call.args()?;
     order(call, ask.order)?;
@@ -1232,8 +1233,9 @@ pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
             "the attempt returned no output of this name",
         )
     })?;
+    let so_far = stored.is_so_far();
     let (parts, row) = (stored.stretches.clone(), stored.seen());
-    if let Some(word) = &row.refused {
+    if let Some(word) = row.refused.as_ref().filter(|_| !so_far) {
         return Err(refuse(
             word.clone(),
             "this output did not come home: its payload is gone from the machine, or its bytes did not match what the machine stated",

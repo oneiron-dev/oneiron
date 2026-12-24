@@ -105,6 +105,8 @@ pub struct Known {
     pub facts: BTreeMap<Id, ScopeFacts>,
     pub runs: BTreeMap<(Id, Id), ScopeState>,
     pub payloads: BTreeMap<(Id, String), Vec<u8>>,
+    /// What a run has written so far, told of it while it runs ([`Scope::writes`]).
+    pub so_far: BTreeMap<Id, Vec<ScopeOutput>>,
     /// The ports' entries that are refused now, by their last word.
     pub refuses: BTreeSet<&'static str>,
     /// The machines list no running key, though they know it when they are asked for it.
@@ -192,12 +194,8 @@ impl Scope {
         files: &[(&str, &[u8])],
     ) -> Vec<ScopeOutput> {
         let mut known = self.known();
-        let stated = |(name, data): &(&str, &[u8])| ScopeOutput {
-            name: name.to_string(),
-            hash: BlobHash::of(data),
-            bytes: data.len() as u64,
-        };
-        let outputs: Vec<ScopeOutput> = files.iter().map(stated).collect();
+        let outputs = files.iter().map(|(name, data)| stated(name, data));
+        let outputs: Vec<ScopeOutput> = outputs.collect();
         for (name, data) in files {
             let payload = (key, name.to_string());
             known.payloads.insert(payload, data.to_vec());
@@ -208,6 +206,15 @@ impl Scope {
         };
         known.runs.insert((machine, key), state);
         outputs
+    }
+
+    /// A file of the run under `key` as it stands now. Its machine tells of it while the run goes on.
+    pub fn writes(&self, key: Id, name: &str, data: &[u8]) {
+        let mut known = self.known();
+        let files = known.so_far.entry(key).or_default();
+        files.retain(|file| file.name != name);
+        files.push(stated(name, data));
+        known.payloads.insert((key, name.into()), data.to_vec());
     }
 
     /// The keys an entry was asked for on a machine.
@@ -432,7 +439,16 @@ impl Scope {
                     "forget" => drop(known.runs.remove(&run)),
                     _ => {}
                 }
-                known.runs.get(&run).cloned()
+                let state = known.runs.get(&run).cloned();
+                if let ("look_up", Some(state @ ScopeState::Running { .. })) = (op, &state) {
+                    return Ok(bytes(&ScopeLookedUp {
+                        state: state.clone(),
+                        told: None,
+                        ran_on: None,
+                        so_far: known.so_far.get(&run.1).cloned(),
+                    }));
+                }
+                state
             }
         };
         Ok(bytes(&state.unwrap_or(ScopeState::NotKnown)))
@@ -570,8 +586,16 @@ impl Known {
     }
 }
 
+fn stated(name: &str, data: &[u8]) -> ScopeOutput {
+    ScopeOutput {
+        name: name.into(),
+        hash: BlobHash::of(data),
+        bytes: data.len() as u64,
+    }
+}
+
 /// The provider's exact offer for one box: its whole run at the stand-in's price, and the box until the job is over.
-fn offer_for(ask: Ask, now: Moment) -> Offer {
+pub fn offer_for(ask: Ask, now: Moment) -> Offer {
     Offer {
         pack: STAND_IN,
         class: "one-card".into(),

@@ -326,7 +326,9 @@ pub struct OutputRow {
     /// The workload's pin names this output.
     pub declared: bool,
     /// Why the output did not come home (`gpu.output_mismatch`: its bytes were not of the stated length and hash,
-    /// or the machine did not serve them). Such an output holds no bytes and is never asked for again.
+    /// or the machine did not serve them). Such an output holds no bytes and is never asked for again. The one word
+    /// under which it holds bytes is `gpu.attempt_open`: they are what the run had written when its machine last told
+    /// of it, and the end's take their place.
     pub refused: Option<Name>,
 }
 
@@ -590,7 +592,7 @@ pub struct ScopeSeen {
 }
 
 /// The whole answer of `gpu.scope.look_up`: a [`ScopeSeen`], and after it what the unit runs on, read when it was
-/// started. A scope that does not tell it answers the bytes of `ScopeSeen`.
+/// started, and what it has written so far. A scope that tells neither answers the bytes of `ScopeSeen`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ScopeLookedUp {
     pub state: ScopeState,
@@ -598,16 +600,21 @@ pub struct ScopeLookedUp {
     pub told: Option<ScopeTold>,
     #[serde(default, deserialize_with = "absent_at_the_end")]
     pub ran_on: Option<RanOn>,
+    /// While the unit of a rented box runs: each output of its workload that stands by now, with the length and the
+    /// hash its file has at this moment. It may still grow or be written again.
+    #[serde(default, deserialize_with = "absent_at_the_end")]
+    pub so_far: Option<Vec<ScopeOutput>>,
 }
 
-/// Each of the two last fields is left out when absent, but where `ran_on` is written `told` is too: left out, it would
-/// be read from the bytes of `ran_on`.
+/// Each of the three last fields is left out when absent, but where one is written those before it are too: left out,
+/// they would be read from its bytes.
 impl Serialize for ScopeLookedUp {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        let fields = match (&self.told, &self.ran_on) {
-            (_, Some(_)) => 3,
-            (Some(_), None) => 2,
-            (None, None) => 1,
+        let fields = match (&self.told, &self.ran_on, &self.so_far) {
+            (_, _, Some(_)) => 4,
+            (_, Some(_), None) => 3,
+            (Some(_), None, None) => 2,
+            (None, None, None) => 1,
         };
         let mut form = to.serialize_struct("ScopeLookedUp", fields)?;
         form.serialize_field("state", &self.state)?;
@@ -616,6 +623,9 @@ impl Serialize for ScopeLookedUp {
         }
         if fields > 2 {
             form.serialize_field("ran_on", &self.ran_on)?;
+        }
+        if fields > 3 {
+            form.serialize_field("so_far", &self.so_far)?;
         }
         form.end()
     }

@@ -639,6 +639,68 @@ fn record_ran_on(
     Ok(call.put_as_read(batch, draft))
 }
 
+/// `batch` with what the attempt `n`, which runs on a rented box, has written so far, as its machine states it in this
+/// pass. The box may go at any moment, and what is home by then is kept. An output that stands here as it is stated is
+/// not fetched again; one that did not answer, or that changed under the fetch, is left to the next pass.
+fn brought_so_far(
+    call: &Call,
+    mut batch: Batch,
+    (filler, bound): (&Name, bool),
+    (id, n): (Id, u16),
+    key: Id,
+    so_far: &[ScopeOutput],
+) -> Result<Batch, Refusal> {
+    let order_key = RowKey::by_id(kinds::ORDER, id);
+    let attempt_key = numbered(kinds::ATTEMPT, id, n);
+    let declared = pinned(call, &order_key).map(|pin| pin.outputs);
+    let declared = declared.unwrap_or_default();
+    for output in so_far.iter().filter(|out| declared.contains(&out.name)) {
+        let row_key = output_key(id, n, &output.name);
+        let as_stated = |kept: OutputStored| {
+            !kept.is_so_far() || (kept.hash, kept.bytes) == (output.hash, output.bytes)
+        };
+        if call.row(&row_key).is_some_and(as_stated) {
+            continue;
+        }
+        let Fetched::Home(parts, _) = brought_home(
+            call,
+            filler,
+            &order_key,
+            &attempt_key,
+            key,
+            output,
+            OUTPUT_STRETCH_BYTES,
+            bound,
+        )?
+        else {
+            continue;
+        };
+        batch = without_so_far(call, batch, &row_key);
+        for hash in parts.iter().collect::<BTreeSet<_>>() {
+            batch = batch.use_blob(row_key.clone(), *hash);
+        }
+        let row = OutputStored {
+            hash: output.hash,
+            bytes: output.bytes,
+            declared: true,
+            refused: Some(words::ATTEMPT_OPEN),
+            stretches: if parts.len() > 1 { parts } else { Vec::new() },
+        };
+        batch = batch.put(call.draft_beside(&order_key, row_key, &row)?);
+    }
+    Ok(batch)
+}
+
+/// `batch` without the row of what an output held so far, and so without its bytes: a row written over another keeps
+/// the large bytes of both.
+fn without_so_far(call: &Call, batch: Batch, row_key: &RowKey) -> Batch {
+    let batch = call.expect_as_read(batch, row_key.clone());
+    match call.view.get(row_key) {
+        Some(_) => batch.delete(row_key.clone()),
+        None => batch,
+    }
+}
+
 /// `gpu.attempt.write_off`: the Owner closes an attempt whose end cannot be confirmed, or one that ended at its scope
 /// and whose output is still owed, after the wait of the Setting. The same write ends the attempt and closes its
 /// order, so the order starts nothing more on its own; the key is never sent again. A scope that can still tell what
@@ -838,6 +900,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             state,
             told,
             ran_on,
+            so_far,
         } = match call.ask(
             &look_up_port,
             &ScopeKey { key: attempt.key },
@@ -956,6 +1019,10 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         }
         batch = record_stop(call, batch, id, cancel, told.as_ref(), &after)?;
         batch = record_ran_on(call, batch, id, n, ran_on)?;
+        if let Some(so_far) = so_far.filter(|_| placement.box_id.is_some() && after.end.is_none()) {
+            let from = (&filler, is_bound);
+            batch = brought_so_far(call, batch, from, (id, n), attempt.key, &so_far)?;
+        }
         if after == attempt {
             continue;
         }
@@ -981,8 +1048,11 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 .filter(|output| declared.contains(&output.name))
             {
                 let row_key = output_key(id, n, &output.name);
-                // An output an earlier pass wrote is settled: it is home, or its bytes were proved wrong.
-                if let Some(existing) = call.row::<OutputStored>(&row_key) {
+                // An output an earlier pass wrote is settled: it is home, or its bytes were proved wrong. What it held
+                // while the attempt ran is not.
+                let existing: Option<OutputStored> = call.row(&row_key);
+                let has_so_far = existing.as_ref().is_some_and(OutputStored::is_so_far);
+                if let Some(existing) = existing.filter(|_| !has_so_far) {
                     if existing.refused.is_some() {
                         any_output_refused = true;
                     } else if check_detached
@@ -1052,6 +1122,11 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                         continue;
                     }
                 };
+                // What was read home while it ran is kept where the end's bytes never come.
+                if has_so_far && refused.is_some() {
+                    continue;
+                }
+                batch = without_so_far(call, batch, &row_key);
                 batch = batch.put(call.draft_beside(
                     &order_key,
                     row_key,

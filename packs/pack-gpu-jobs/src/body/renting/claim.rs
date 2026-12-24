@@ -13,11 +13,12 @@ use crate::fleet::disk::Book;
 use crate::fleet::window::Terms;
 use crate::forms::all_in::{self, Ask, Offer, Up, box_of, create_effect};
 use crate::forms::{
-    AttemptRow, Blocker, BoxOutcome, BoxQuote, BoxRow, BoxState, CancelRow, ClaimFacts, ClaimOver,
-    ClaimRow, ClaimState, JobTicket, OfferRow, OpenRow, OrderRow, OutputStored, PlacementRow,
-    RentArgs, RentLease, RentQuoteAsk, RentState, Rental, Wait, WorkloadRow,
+    AttemptPhase, AttemptRow, Blocker, BoxOutcome, BoxQuote, BoxRow, BoxState, CancelRow,
+    ClaimFacts, ClaimOver, ClaimRow, ClaimState, JobTicket, OfferRow, OpenRow, OrderRow,
+    OutputStored, PlacementRow, RentArgs, RentLease, RentQuoteAsk, RentState, Rental, Wait,
+    WorkloadRow,
 };
-use crate::{blocker, keys, kinds, ports, words};
+use crate::{blocker, fit, keys, kinds, ports, words};
 use core_pack_api::base::fingerprint::{Id, file_hash};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
@@ -301,8 +302,8 @@ pub(in crate::body) fn elect(
         )
         .saturating_mul(1_000);
     let long = |since: Moment| now.0.saturating_sub(since.0) >= after_ms;
-    // Where no wait stands (none yet, a claim that is gone, a box that was never made) a new one starts, under a round
-    // the attempt never came to.
+    // Where no wait stands (none yet, a claim that is gone, a box that was never made or that ran nothing) a new one
+    // starts, under a round the attempt never came to.
     let (busy_since, round, state) = match &before {
         Some(row) if unclaimed(&row.state) => (row.busy_since, row.round, row.state.clone()),
         _ => (now, new_round(call, id, n), ClaimState::Waiting),
@@ -370,14 +371,30 @@ fn drawn(
     ))
 }
 
-/// The box of the claim was never made, on the core's own word that its create did not leave or did not take: the
-/// attempt is open to a home and to a new round again. No other end of a box gives the attempt back.
+/// The box of the claim was never made, on the core's own word that its create did not leave or did not take, or it is
+/// over and nothing was ever placed on it: the attempt is open to a home and to a new round again. No other end of a
+/// box gives the attempt back.
 fn released(call: &Call, row: &ClaimRow) -> bool {
     let ClaimState::Rented(rental) = &row.state else {
         return true;
     };
     let made: Option<BoxRow> = call.row(&RowKey::by_id(kinds::BOX, rental.box_id));
-    made.is_some_and(|row| row.state == BoxState::Gone && row.up_told == Some(false))
+    made.is_some_and(|row| {
+        let placed = numbered(kinds::PLACEMENT, row.order, row.n);
+        is_over(&row) && row.up_told.is_some() && call.view.get(&placed).is_none()
+    })
+}
+
+/// The box went, or its provider took it away.
+fn is_over(row: &BoxRow) -> bool {
+    matches!(row.state, BoxState::Gone | BoxState::Lost)
+}
+
+/// The box an attempt was placed on is over: nothing runs there any more.
+pub(in crate::body) fn box_is_over(call: &Call, placement: &PlacementRow) -> bool {
+    let key = placement.box_id.map(|id| RowKey::by_id(kinds::BOX, id));
+    key.and_then(|key| call.row(&key))
+        .is_some_and(|row| is_over(&row))
 }
 
 /// The box that has attempt `n`, when one has it.
@@ -448,8 +465,11 @@ pub(in crate::body) fn managed(row: &BoxRow) -> bool {
 }
 
 /// When a box a claim paid for may be let go: every output its run declares is held in the vault, or it never had a
-/// run and the order starts none. That time passed says nothing of what is still only there. A workload whose pin
-/// cannot be read proves nothing.
+/// run and the order starts none. A workload whose pin cannot be read proves nothing. Time that passed lets a box go in
+/// two cases alone. Nobody reaches it ([`out_of_reach`]). Or its card is unused for as long as a box is kept for what is
+/// on it (`gpu.rent.keep_output_ms`): nothing was ever placed there ([`unused`]), or its attempt ended without an output
+/// it declares (`kept_until`), and none comes any more, since an end is written once every output the machine still
+/// stated was settled.
 pub(in crate::body) fn safe_to_let_go(call: &Call, row: &BoxRow) -> bool {
     let attempt: Option<AttemptRow> = call.row(&numbered(kinds::ATTEMPT, row.order, row.n));
     let placed = call
@@ -459,7 +479,13 @@ pub(in crate::body) fn safe_to_let_go(call: &Call, row: &BoxRow) -> bool {
         .row::<OpenRow>(&part(kinds::OPEN, row.order, &[]))
         .is_some();
     if attempt.is_none() && !placed {
-        return !open;
+        return !open || unused(call, row);
+    }
+    if attempt.as_ref().is_some_and(|own| out_of_reach(call, own)) {
+        return true;
+    }
+    if super::kept_until(call, row).is_some_and(|until| call.cx.at >= until) {
+        return true;
     }
     let ended = attempt.is_some_and(|attempt| attempt.end.is_some());
     let pinned = call
@@ -470,6 +496,29 @@ pub(in crate::body) fn safe_to_let_go(call: &Call, row: &BoxRow) -> bool {
             .is_some_and(|output| output.refused.is_none())
     };
     ended && pinned.is_some_and(|pinned| pinned.pin.outputs.iter().all(held))
+}
+
+/// The box is up, nothing was placed on it, and its row was written so longer ago than the time a box is kept for what
+/// is on it.
+fn unused(call: &Call, row: &BoxRow) -> bool {
+    let rental = rental(call, row.order, row.n).filter(|_| row.state == BoxState::Up);
+    let up = rental.and_then(|own| call.view.get(&RowKey::by_id(kinds::BOX, own.box_id)));
+    let keep_ms = call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, defaults::RENT_KEEP_OUTPUT_MS);
+    up.is_some_and(|up| call.cx.at.0 >= up.stamp.when.0.saturating_add(keep_ms))
+}
+
+/// The machine of the attempt's box offers itself no more, and nobody could tell of the attempt for as long as the Owner
+/// waits before he writes one off (`gpu.write_off.wait_ms`).
+fn out_of_reach(call: &Call, attempt: &AttemptRow) -> bool {
+    let wait_ms = call.setting_int(&keys::WRITE_OFF_WAIT_MS, defaults::WRITE_OFF_WAIT_MS);
+    let now = call.cx.at;
+    let since = attempt
+        .unconfirmed_since
+        .filter(|_| attempt.phase == AttemptPhase::Unconfirmed);
+    since.is_some_and(|since| now.0 >= since.0.saturating_add(wait_ms))
+        && call
+            .offer(attempt.machine)
+            .is_none_or(|offer| fit::window_passed(offer.seen_at, now, call.window_ms()))
 }
 
 /// `batch` with attempt `n` claimed by the home machine that starts it, for an order that could have rented.

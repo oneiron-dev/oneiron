@@ -915,6 +915,36 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     )?;
                     continue;
                 }
+                // Its box is over and its machine tells nothing more: the attempt is lost, and the next pass says what
+                // follows. What was read home of it stays.
+                Some(attempt)
+                    if attempt.phase == AttemptPhase::Unconfirmed
+                        && claim::box_is_over(call, &placement) =>
+                {
+                    let last = attempt.unconfirmed_since.unwrap_or(now);
+                    let end = End {
+                        cause: words::LOST,
+                        occupied_ms: last.0.saturating_sub(attempt.started_at.0),
+                        exit: None,
+                        checkpoint: None,
+                    };
+                    let lost = AttemptRow {
+                        phase: AttemptPhase::Ended,
+                        end: Some(end),
+                        ..attempt
+                    };
+                    let batch = std::mem::take(&mut state.batch);
+                    state.batch = call.put_as_read(
+                        batch,
+                        call.draft_beside(
+                            &RowKey::by_id(kinds::ORDER, id),
+                            numbered(kinds::ATTEMPT, id, n),
+                            &lost,
+                        )?,
+                    );
+                    state.report.waiting += 1;
+                    continue;
+                }
                 // An unconfirmed end: the order waits for it, and no attempt is placed again.
                 Some(attempt) if attempt.phase == AttemptPhase::Unconfirmed => {
                     let blocked = vec![Blocker {

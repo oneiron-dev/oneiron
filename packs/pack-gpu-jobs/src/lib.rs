@@ -239,9 +239,11 @@ pub mod keys {
     pub const MACHINE_NETWORK: Name = Name::new("gpu.machine.network");
     /// RISKY. A provider account to the lines that may pay under it; default empty: no account is used.
     pub const RENT_ACCOUNTS: Name = Name::new("gpu.rent.accounts");
-    /// RISKY. How long an attempt's end must stay unconfirmed before the Owner may write it off.
+    /// RISKY. How long an attempt's end must stay unconfirmed before the Owner may write it off, and before a box a claim
+    /// paid for, whose machine is not heard of, is taken down.
     pub const WRITE_OFF_WAIT_MS: Name = Name::new("gpu.write_off.wait_ms");
-    /// RISKY. How long a stopped box keeps its disk, inside the quote.
+    /// RISKY. How long a stopped box keeps its disk, inside the quote, and how long a box a claim paid for stands with its
+    /// card unused.
     pub const RENT_KEEP_OUTPUT_MS: Name = Name::new("gpu.rent.keep_output_ms");
     /// RISKY. Workload digests allowed for one machine and work role. Not set by default: every one is.
     pub const LANE_ENTRIES: Name = Name::new("gpu.machine.lane_entries");
@@ -336,7 +338,7 @@ pub mod ports {
     pub const SCOPE_STOP: Name = Name::new("gpu.scope.stop");
     /// What became of a key: request `forms::ScopeKey`, answer `forms::ScopeLookedUp` (a `forms::ScopeState`, and after
     /// it the stop the scope put to the key and its workload's latest complete checkpoint, then what the unit runs on,
-    /// when it can tell). A read.
+    /// then what a unit on a rented box has written so far, when it can tell). A read.
     pub const SCOPE_LOOK_UP: Name = Name::new("gpu.scope.look_up");
     /// A stretch of one output's bytes: request `forms::ScopeOutputAsk`, answer the bytes. A read.
     pub const SCOPE_OUTPUT: Name = Name::new("gpu.scope.output");

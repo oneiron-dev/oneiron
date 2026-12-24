@@ -88,6 +88,9 @@ fn kept_bytes_read_and_write_the_same() {
     // Without `ran_on` its bytes are those of `ScopeSeen`; with it, `told` is written though it is absent.
     kept.holds::<forms::ScopeLookedUp, pack_gpu_jobs::forms::ScopeLookedUp>("ScopeSeen");
     kept.holds::<forms::ScopeLookedUp, pack_gpu_jobs::forms::ScopeLookedUp>("ScopeLookedUp");
+    kept.holds::<forms::ScopeLookedUp, pack_gpu_jobs::forms::ScopeLookedUp>(
+        "ScopeLookedUp, with `so_far`",
+    );
     kept.still_reads::<forms::ScopeStop>("ScopeStop, before `kind`");
     kept.still_reads::<forms::ScopeSeen>("ScopeSeen, before `told`");
     kept.still_reads::<forms::ScopeLookedUp>("ScopeSeen, before `told`");

@@ -79,6 +79,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 /// The workload scope form name for bounded local Linux units.
 pub const UNIT: Name = Name::new("linux-scope.form.unit");
@@ -536,8 +537,12 @@ struct VaultFacts {
     placements: BTreeMap<Id, (Id, u16, Option<Moment>)>,
     /// Local placement keys whose bound `JobTicket` satisfies all local-scope constraints.
     valid_bindings: BTreeSet<Id>,
-    /// Declared workload outputs per local placement `attempt_key` (used during crash recovery).
+    /// Declared workload outputs per local placement `attempt_key` (used during crash recovery, and to tell what a
+    /// unit on a rented box has written so far).
     placement_outputs: BTreeMap<Id, Vec<String>>,
+    /// The local placements this machine has as a rented box: the box may go at any moment, so what such a unit writes
+    /// is told while it runs.
+    on_a_box: BTreeSet<Id>,
     /// Decoded `UnitSpec` per local placement `attempt_key` (used during detached crash recovery).
     placement_specs: BTreeMap<Id, UnitSpec>,
     /// Frozen `plan-v1:` tickets for local placements, keyed by `attempt_key`.
@@ -603,6 +608,14 @@ struct Runtime {
     /// The strongest stop the backend took for each unit, and when. Not durable: after a restart a unit that is not
     /// empty is stopped anew, and an end no stop is known for is told without one.
     stops: BTreeMap<Id, StopPut>,
+    /// What each unit on a rented box had written when it was last looked up. Not durable: it is read again.
+    so_far: BTreeMap<Id, BTreeMap<String, SoFar>>,
+}
+
+/// An output of a unit that runs, and the length and the time of its file when it was read for it.
+struct SoFar {
+    file: (u64, Option<SystemTime>),
+    output: ScopeOutput,
 }
 
 /// One stop the backend took for a unit. It is no proof that the unit is empty.
@@ -691,6 +704,7 @@ impl LocalScopePort {
             facts,
             reports: Reports::after(&read.snapshot, actual_machine),
             stops: BTreeMap::new(),
+            so_far: BTreeMap::new(),
         };
         if recover_missing_attempts(&mut rt) {
             let _ = rt.durable.save(&self.scope.state);
@@ -1599,11 +1613,16 @@ impl LocalScopePort {
             stop: Some(put.kind),
             checkpoint: None,
         });
+        let so_far = match state {
+            ScopeState::Running { .. } => outputs_so_far(rt, &self.scope.scratch, key),
+            _ => None,
+        };
         let ran_on = rt.durable.receipts.get(&ran_on_key(key));
         let seen = ScopeLookedUp {
             state,
             told,
             ran_on: ran_on.and_then(|kept| decode_exact(kept)),
+            so_far,
         };
         SendOutcome::Sent {
             answer: far_answer(200, encode(&seen)),
@@ -3209,6 +3228,30 @@ fn collect_existing_outputs(scratch_root: &Path, key: Id, declared: &[String]) -
     out
 }
 
+/// What the unit of `key`, which runs on a rented box, has written so far of the outputs its workload names; `None` for
+/// any other unit. A file is read again only once its length or the time it was written changed: a look-up comes at every
+/// pass, and a checkpoint may be large.
+fn outputs_so_far(rt: &mut Runtime, scratch_root: &Path, key: Id) -> Option<Vec<ScopeOutput>> {
+    let mut before = rt.so_far.remove(&key).unwrap_or_default();
+    let declared = rt.facts.placement_outputs.get(&key);
+    let declared = declared.filter(|_| rt.facts.on_a_box.contains(&key))?;
+    let mut now = BTreeMap::new();
+    for name in declared {
+        // Its length and its time are taken before it is read: a write meanwhile is seen at the next look-up.
+        let Ok(told) = fs::symlink_metadata(scratch_root.join(key.to_hex()).join(name)) else {
+            continue;
+        };
+        let file = (told.len(), told.modified().ok());
+        let as_before = before.remove(name).filter(|kept| kept.file == file);
+        let read = || collect_existing_outputs(scratch_root, key, std::slice::from_ref(name)).pop();
+        let output = as_before.map(|kept| kept.output).or_else(read);
+        now.extend(output.map(|output| (name.clone(), SoFar { file, output })));
+    }
+    let told = now.values().map(|kept| kept.output.clone()).collect();
+    rt.so_far.insert(key, now);
+    Some(told)
+}
+
 fn proved_pre_send_loss(
     before_send_failed: &BTreeSet<IntentKey>,
     intents: &[(IntentKey, IntentState)],
@@ -3400,6 +3443,7 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
     let mut placements = BTreeMap::new();
     let mut valid_bindings = BTreeSet::new();
     let mut placement_outputs = BTreeMap::new();
+    let mut on_a_box = BTreeSet::new();
     let mut placement_specs = BTreeMap::new();
     let mut detached_tickets = BTreeMap::new();
     let mut detached_valid = BTreeSet::new();
@@ -3420,6 +3464,9 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         };
         if placement.machine != machine {
             continue;
+        }
+        if placement.box_id.is_some() {
+            on_a_box.insert(placement.key);
         }
         if let Some(order_row) = view
             .get(&RowKey::by_id(gpu_kinds::ORDER, order_id))
@@ -3491,6 +3538,7 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         placements,
         valid_bindings,
         placement_outputs,
+        on_a_box,
         placement_specs,
         detached_tickets,
         detached_valid,
@@ -4728,6 +4776,7 @@ mod tests {
                 placements: BTreeMap::new(),
                 valid_bindings: BTreeSet::new(),
                 placement_outputs: BTreeMap::new(),
+                on_a_box: BTreeSet::new(),
                 placement_specs: BTreeMap::from([(key, spec)]),
                 detached_tickets: BTreeMap::new(),
                 detached_valid: BTreeSet::new(),
@@ -4745,6 +4794,7 @@ mod tests {
                 next: None,
             },
             stops: BTreeMap::new(),
+            so_far: BTreeMap::new(),
         };
         let env = LocalEnv {
             now: Moment(0),
@@ -5078,6 +5128,43 @@ mod tests {
         let held = offer_of(&port).devices.into_iter();
         let held: Vec<_> = held.map(|card| (card.held_by, card.busy_until)).collect();
         assert_eq!(held, [(None, None), (Some(key), cutoff_at)]);
+    }
+
+    /// Guards against a run whose only copy goes with its box: what it writes is told as it stands, before its end.
+    #[test]
+    fn what_a_unit_on_a_rented_box_has_written_is_told_while_it_runs() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (port, _) = scope_on(root.path(), two_cards());
+        let key = tid("on a box");
+        let _runs: ScopeState = answered(launch(&port, key, &[]));
+        let scratch = root.path().join("scratch").join(key.to_hex());
+        let writes = |text: &str| fs::write(scratch.join("log"), text).expect("the log");
+        let told = || {
+            let seen: ScopeLookedUp = answered(port.handle_look_up(&encode(&ScopeKey { key })));
+            assert!(matches!(seen.state, ScopeState::Running { .. }));
+            seen.so_far
+        };
+        let facts = |change: &dyn Fn(&mut VaultFacts)| {
+            change(&mut port.lock_runtime().as_mut().expect("bound").facts)
+        };
+        writes("step 1\n");
+        facts(&|facts| {
+            let named = vec!["log".to_string(), "checkpoint".to_string()];
+            facts.placement_outputs.insert(key, named);
+        });
+        assert_eq!(told(), None, "at home its files are here already");
+        facts(&|facts| {
+            facts.on_a_box.insert(key);
+        });
+        for text in ["step 1\n", "step 1\nstep 2\n"] {
+            writes(text);
+            let log = ScopeOutput {
+                name: "log".into(),
+                hash: BlobHash::of(text.as_bytes()),
+                bytes: text.len() as u64,
+            };
+            assert_eq!(told(), Some(vec![log]));
+        }
     }
 
     #[test]

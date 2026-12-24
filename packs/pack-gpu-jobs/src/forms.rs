@@ -303,6 +303,12 @@ pub struct OutputStored {
 }
 
 impl OutputStored {
+    /// Its bytes are those the run had written when its machine last told of it, and not its end's: they are read as
+    /// they are, and nobody takes the output for one that is held.
+    pub fn is_so_far(&self) -> bool {
+        self.refused == Some(crate::words::ATTEMPT_OPEN)
+    }
+
     /// The row as the verbs answer it.
     pub fn seen(self) -> OutputRow {
         OutputRow {

@@ -1110,15 +1110,15 @@ compete. Any other order is as it was: its rent is a person's call, by the ordin
   Nor does it leave, or a held rent go on, once a newer revision of a signed limit it was reserved under stands.
 - THE BOX is `Asked` until its provider says more, with the end it was offered with, also after a yes that came late.
   A box whose create cannot be confirmed keeps the attempt and the money: no home takes it, past any window. The
-  attempt comes back only when the core says that the create did not leave or did not take.
+  attempt comes back only when the core says that the create did not leave or did not take, or when a box that was made
+  is over and nothing was ever placed on it.
 - A PLACEMENT on it is written when the provider shows it up under its key AND the machine it names offers itself
   (`OfferRow.rented`), with `box_id`, `hold` and the attempt's own key. No other order runs there: it is told
   `gpu.not_this_machine` of it, and `gpu.machine.pick` says the same.
 - LETTING IT GO: every output its run declares is held in the vault, or it never had a run and its order is closed.
-  Time that passed proves nothing. A sweep's report never makes such a box known: what does not match its row is set
-  apart as an unknown box.
-- NOT HERE: who calls `admit` (no loop does yet), what a box cost in the end (the reservation stands until the
-  issuer settles it), and an extension of a box (its end is never moved).
+  Time that passed lets it go only when its card is unused or nobody reaches it ("A rented card for a project").
+  A sweep's report never makes such a box known: what does not match its row is set apart as an unknown box.
+- NOT HERE: who calls `admit` (no loop does yet), and an extension of a box (its end is never moved).
 
 ## An approved order by its name (Thu 24 Dec 2026)
 
@@ -1152,6 +1152,33 @@ A lead that acts by programs gives an order by the name the operator approved it
   once, and `gpu.output.read` with no name answers it for the attempt asked for. What was not read is `NotRead`.
 - NOT SEEN YET: a real card. Every test has stand-ins for the card's tool and for the service manager. The run on a
   machine with a card is `hosts/home/tests/train_order_on_a_card.sh`, and it is owed.
+
+## A rented card for a project (Thu 24 Dec 2026)
+
+What follows is about a box a claim paid for. The tests are `hosts/node/tests/rented_card_for_a_project.rs`.
+
+- WHILE IT RUNS its outputs are read home. The scope of a rented box tells at each look-up what stands of the outputs the
+  workload declares (`ScopeLookedUp.so_far`), and the serving loop brings home what changed. Such a row of `gpu.output`
+  has the word `gpu.attempt_open`: nobody takes it for an output that is held, and `gpu.output.read` answers its bytes by
+  ranges as any other's. The end's bytes take its place. Where they never come, what was read home stays. A home's own
+  runs are told as before, since their files are there already. A file that changed is fetched whole.
+- UNUSED for `gpu.rent.keep_output_ms`, a card is let go: nothing was placed on it since its provider showed it up, or its
+  attempt ended without an output it declares. An order whose box ran nothing waits for a card again. Of the two times a
+  Setting gives a box this is the one that lets it go: `gpu.rent.down_again_after_ms` says when a request to take it down
+  is made again.
+- OUT OF REACH: the attempt is unconfirmed for `gpu.write_off.wait_ms` and its machine offers itself no more. The
+  provider's own call takes the box down.
+- OVER, by that call or because the provider took it away: an unconfirmed attempt ends as `gpu.lost`, and `gpu.retry` says
+  whether the order is tried again. By default it is not.
+- THE MONEY of a box that is over is settled by the issuer (`host_node::rental::settle`): what the provider billed, or the
+  whole maximum where it says nothing. Until then the whole maximum counts against the limits.
+- ONE READ of a project's rents is `host_node::rental::ledger`: each with its offer, its start, its end with who ended it
+  and why, what was reserved and spent, and the sum against the signed limits. It tells nobody what `gpu.box.history`,
+  `budget.limits.read` and `line.read` do not tell him. Of a box that ran nothing, once another has its attempt, the
+  offer's maximum and its times are what stays.
+- NOT HERE: who calls `settle` and `ledger`. Like `admit` they are the host's, no loop calls them and no door has them.
+  A rent no claim paid for (`gpu.box.rent` in the ordinary form) goes by its line's cap and its Grant's maximum alone:
+  the signed limits do not count it before it is made.
 
 ## Five-Loss Guard List (break-to-prove)
 

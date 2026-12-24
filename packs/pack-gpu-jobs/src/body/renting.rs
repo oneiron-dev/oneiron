@@ -239,7 +239,7 @@ fn kept_until(call: &Call, row: &BoxRow) -> Option<Moment> {
 /// attempt of this number); or the end it was asked with has passed, whatever its attempt does then: its provider
 /// ended it at that moment by itself, so the request takes nothing from an attempt and only settles the row. No
 /// box is kept for ever, and before that end none is let go under an attempt that runs. A box a claim paid for has
-/// a rule of its own, which no passing of time meets (`claim::safe_to_let_go`).
+/// a rule of its own (`claim::safe_to_let_go`).
 pub(super) fn may_be_let_go(call: &Call, row: &BoxRow) -> bool {
     if claim::managed(row) {
         return claim::safe_to_let_go(call, row);
