@@ -841,6 +841,18 @@ pub trait MemoryCalls {
     fn sources_seen(&self, _view: &dyn View, _row: &RowKey) -> Option<SourcesSeen> {
         None
     }
+    /// Whether an ERASE of the row at `key` is on record on this machine, for a row of another pack's plain table whose
+    /// kind the calling pack hears: so a body whose own row names such a row tells "it was erased" from "it is not given
+    /// to this reader". The record is the mark Memory leaves at the key of every row an erase reaches: it is kept for
+    /// good and travels; a delete leaves another. `stood_at` is the place the row stood at, where the body's own row
+    /// says it; `None`: the whole of its world, which is all a mark keeps. `false`, one answer, where no erase is on
+    /// record (the row stands, was deleted, or never came to this machine), for a row of any other kind, in a run whose
+    /// view is narrowed to places that do not hold `stood_at`, and from a Memory that keeps no marks (a stand-in of a
+    /// test). A reader who may not read where the row stood is answered too: ask it only of a row that a row shown to the
+    /// act names. It can NOT reach: what was erased, when, by whom or with what else; whether a row stands.
+    fn erase_recorded(&self, _view: &dyn View, _key: &RowKey, _stood_at: Option<Place>) -> bool {
+        false
+    }
     /// The rows that the row at `row` names as its sources (the keys it was written from, by `put_table_row`,
     /// `put_entity`, `state_claim` or `put_record`): the key of each source this act's view gives, and how many it
     /// does not give. For a row of ANY kind that this act's view gives; a body reads each named source with

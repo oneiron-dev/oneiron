@@ -142,7 +142,20 @@ impl Ask {
         ceilings: turn_plan::Ceilings,
         mark: Option<crate::forms::TurnMark>,
     ) -> Result<Ask, Refusal> {
-        turn_plan::check_ask(&args.placing, &args.parts, false, ceilings).map_err(refused)?;
+        Ask::post_with_files(cx, args, ceilings, mark, Vec::new())
+    }
+
+    /// The same ask of a post that puts `files` between its texts: with a file it needs no text.
+    pub(crate) fn post_with_files(
+        cx: &ActContext,
+        args: &crate::forms::PostArgs,
+        ceilings: turn_plan::Ceilings,
+        mark: Option<crate::forms::TurnMark>,
+        files: Vec<PlacedFile>,
+    ) -> Result<Ask, Refusal> {
+        let may_be_empty = !files.is_empty();
+        turn_plan::check_ask(&args.placing, &args.parts, may_be_empty, ceilings)
+            .map_err(refused)?;
         if mark.is_some() && args.placing.continues.is_some() {
             return Err(refuse(words::LINK_REFUSED, "a job's end is a turn of its own: it does not go on with (continues) an earlier turn".into()));
         }
@@ -154,7 +167,7 @@ impl Ask {
             parts: args.parts.clone(),
             end: args.end,
             asks_again: None,
-            may_be_empty: false,
+            may_be_empty,
             mark,
             from_stream: None,
         };
@@ -162,7 +175,7 @@ impl Ask {
             ask: Box::new(ask),
             stream: None,
             stated: args.level,
-            files: Vec::new(),
+            files,
         })
     }
 }

@@ -241,9 +241,10 @@ pub struct FilePartSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileState {
     Shown(FileFacts),
-    /// The file is kept where this reader may not read, or its bytes are not those the part names.
+    /// This reader is not given the file, whatever the reason: it is kept where he may not read, its bytes are not
+    /// those the part names, or it stands no more and no erase of it is on record.
     Withheld,
-    /// A file was here, and it was erased.
+    /// A file was here, and its erase is on record.
     Erased,
 }
 

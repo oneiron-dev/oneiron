@@ -3,7 +3,9 @@
 
 mod laboratory;
 
+use core_gate::core_body::part_a::memory::DELETE;
 use core_gate::core_body::part_a::setting::{SET, SlotValue};
+use core_pack_api::carry::RunCut;
 use core_pack_api::decls::grant::{Holder, Reach, roles};
 use core_pack_api::decls::setting::{SettingPlace, Value as Setting};
 use core_pack_api::rows::store::BlobHash;
@@ -14,6 +16,7 @@ use pack_talk::forms::*;
 use pack_talk::kept_forms::turn_row_key;
 use pack_talk::turn_files::*;
 use pack_talk::{keys, kinds, powers, verbs, words};
+use proofs_host::running_pack::{Runs, START};
 use serde_json::{Value, json};
 
 const NAME: &str = "heron.png";
@@ -25,6 +28,41 @@ fn lab() -> Lab {
     let files = pack_artifacts::declaration();
     let files = Build::default().with_pack(files, pack_artifacts::body());
     Lab::with(pack_talk::declaration(), files)
+}
+
+/// The same laboratory with the pack whose run calls talk for the agent who started it.
+fn lab_with_runs() -> (Lab, Runs) {
+    let runs = Runs::of(pack_talk::PACK);
+    let files = pack_artifacts::declaration();
+    let more = Build::default()
+        .with_pack(files, pack_artifacts::body())
+        .with_pack(runs.declaration(), runs.clone());
+    (Lab::with(pack_talk::declaration(), more), runs)
+}
+
+/// An agent of the room who may start a run, and who is a member at `place` too.
+fn runner(lab: &mut Lab, place: Place) -> LetIn {
+    let agent = lab.lead("Di");
+    lab.allow(agent, &[START]);
+    let holder = Holder::person(agent.person);
+    let reach = Reach::At(place);
+    lab.vault.give(holder, Some(roles::MEMBER), &[], reach);
+    agent
+}
+
+/// What the turn's one file part says in a run of `agent` whose view is narrowed to `places`.
+fn in_a_run(lab: &mut Lab, runs: &Runs, agent: LetIn, places: &[Place], turn: Id) -> FileState {
+    let cut = RunCut {
+        places: Some(places.iter().copied().collect()),
+        ..RunCut::default()
+    };
+    let Room { id: room, place } = lab.room;
+    let (vault, ask) = (&mut lab.vault, ReadTurnArgs { room, turn });
+    let read: RelayTurnRead = runs.answer(vault, &agent.key, &cut, verbs::READ_TURN, &ask, place);
+    let [part] = &read.turn_files[0].parts[..] else {
+        panic!("one part: {read:?}")
+    };
+    part.file.clone()
 }
 
 fn pin(kept: Uploaded) -> FilePart {
@@ -619,4 +657,151 @@ fn an_archived_version_is_shown_and_gives_no_byte_until_it_is_restored() {
     gives_no_byte(&mut lab, None, turn);
     let _: FileVersion = lab.done(None, pack_artifacts::verbs::VERSION_RESTORE, &named);
     assert_eq!(bytes(&mut lab, None, turn), PICTURE);
+}
+
+#[test]
+fn a_post_of_one_picture_and_no_text_is_a_turn_and_a_reader_of_the_room_reads_its_bytes() {
+    let mut lab = lab();
+    let (here, bo) = (lab.room.place, lab.person("Bo"));
+    let picture = keep(&mut lab, here, None, None, PICTURE);
+    let posted = said(&mut lab, None, json!([{"file": picture}]));
+    for who in [None, Some(bo.key)] {
+        assert_eq!(shown(&mut lab, who, posted.turn), [NAME, ""]);
+        assert_eq!(bytes(&mut lab, who, posted.turn), PICTURE);
+    }
+
+    // It is answered as every turn is, by its last message, and an answer of a picture alone keeps what it quotes.
+    let placing = TurnPlacing {
+        answers: posted.messages.last().copied(),
+        ..placing(lab.room.id, Some(posted.turn))
+    };
+    let answer = lab.post(Some(bo.key), placing, "A heron.");
+    let quote = json!({"message": answer.messages[0], "start": 2, "end": 7});
+    let parts = json!([{"text": "", "quote": quote}, {"file": picture}]);
+    let Posted { turn, .. } = said(&mut lab, None, parts);
+    assert_eq!(shown(&mut lab, None, turn), ["", NAME]);
+    let read = lab.read_turn(None, turn).turn.expect("the turn is shown");
+    assert_eq!(json!(read.messages[0].row.quote), quote);
+}
+
+#[test]
+fn a_post_with_no_part_at_all_is_refused_as_before() {
+    let mut lab = lab();
+    for parts in [json!([]), json!([{"text": ""}])] {
+        let post = post(&mut lab, parts);
+        let refused = lab.refused(None, verbs::TURN_POST, &post);
+        assert_eq!(refused, words::NOTHING_TO_POST);
+    }
+    assert!(lab.page(None).turns.is_empty());
+    // The word is for a post with nothing in it: one part with text is enough.
+    let posted = said(&mut lab, None, json!([{"text": ""}, {"text": "Look."}]));
+    assert_eq!(shown(&mut lab, None, posted.turn), ["Look."]);
+}
+
+#[test]
+fn a_narrowed_run_reads_a_kept_file_out_of_its_sight_as_withheld() {
+    let (mut lab, runs) = lab_with_runs();
+    let (here, studio) = (lab.room.place, world("studio"));
+    let di = runner(&mut lab, studio);
+    let picture = keep(&mut lab, studio, None, None, PICTURE);
+    let parts = json!([{"text": "Look."}, {"file": picture}]);
+    let Posted { turn, .. } = said(&mut lab, None, parts);
+    // The agent reads the file, and so does a run of its own that holds the studio.
+    assert_eq!(shown(&mut lab, Some(di.key), turn), ["Look.", NAME]);
+    let wide = in_a_run(&mut lab, &runs, di, &[here, studio], turn);
+    assert!(matches!(wide, FileState::Shown(_)), "{wide:?}");
+    let narrowed = in_a_run(&mut lab, &runs, di, &[here], turn);
+    assert_eq!(narrowed, FileState::Withheld);
+
+    // Nor does an erase at a place out of its sight tell this run anything.
+    lab.vault.erase(&file_key(picture.file), studio);
+    let narrowed = in_a_run(&mut lab, &runs, di, &[here], turn);
+    assert_eq!(narrowed, FileState::Withheld);
+}
+
+#[test]
+fn after_a_recorded_erase_a_reader_who_holds_the_files_place_is_told_erased() {
+    let (mut lab, runs) = lab_with_runs();
+    let studio = world("studio");
+    let di = runner(&mut lab, studio);
+    // A project's room: its place is narrower than its world, which is all that the record of an erase keeps. The agent
+    // is in the world's room too: its narrowed run is shown no turn of a place that a room without it holds.
+    let garden = lab.vault.start_project("garden", lab.room.place.world);
+    let garden = lab.make_room(garden);
+    lab.enter(garden);
+    lab.join(di);
+    let here = garden.place;
+    for at in [here, studio] {
+        let picture = keep(&mut lab, at, None, None, PICTURE);
+        let parts = json!([{"text": "Look."}, {"file": picture}]);
+        let Posted { turn, .. } = said(&mut lab, None, parts);
+        lab.vault.erase(&file_key(picture.file), at);
+        for who in [None, Some(di.key)] {
+            assert_eq!(shown(&mut lab, who, turn), ["Look.", "(erased)"]);
+            gives_no_byte(&mut lab, who, turn);
+        }
+        let run = in_a_run(&mut lab, &runs, di, &[here, at], turn);
+        assert_eq!(run, FileState::Erased);
+    }
+}
+
+/// A delete is no erase: the file is out of the vault, and nothing says of it what did not happen.
+#[test]
+fn a_file_that_was_deleted_and_not_erased_reads_withheld() {
+    let mut lab = lab();
+    let here = lab.room.place;
+    let picture = keep(&mut lab, here, None, None, PICTURE);
+    let parts = json!([{"text": "Look."}, {"file": picture}]);
+    let Posted { turn, .. } = said(&mut lab, None, parts);
+    lab.owner_placed(DELETE, here, &file_key(picture.file));
+    assert_eq!(shown(&mut lab, None, turn), ["Look.", "(withheld)"]);
+    gives_no_byte(&mut lab, None, turn);
+}
+
+#[test]
+fn a_post_that_continues_an_unfinished_turn_carries_a_file_part_and_the_turn_reads_with_it_in_order()
+ {
+    let mut lab = lab();
+    let here = lab.room.place;
+    let first = keep(&mut lab, here, None, None, PICTURE);
+    let second = keep(&mut lab, here, None, None, b"it flew off");
+    let begun = half(lab.to(&[]), "One.");
+    let Posted { turn, .. } = lab.post_with(None, verbs::TURN_POST, &begun);
+    let go_on = |lab: &mut Lab, parts: Value, end: End| {
+        let mut post = post(lab, parts);
+        post.post.placing.continues = Some(turn);
+        post.post.end = end;
+        lab.call(None, verbs::TURN_POST, &post)
+    };
+    let more = json!([{"file": first}, {"text": "Two."}]);
+    done(go_on(&mut lab, more, End::Incomplete), &verbs::TURN_POST);
+    // A picture alone goes on with the turn too, and ends it.
+    let last = json!([{"file": second}]);
+    done(go_on(&mut lab, last, End::Complete), &verbs::TURN_POST);
+
+    let whole = ["One.", NAME, "Two.", NAME, ""];
+    assert_eq!(shown(&mut lab, None, turn), whole);
+    let given = files(&mut lab, None, turn).into_iter();
+    let given = given.map(|part| match part.file {
+        FileState::Shown(facts) => facts.hash,
+        other => panic!("shown: {other:?}"),
+    });
+    assert_eq!(given.collect::<Vec<_>>(), [first.hash, second.hash]);
+    let over = go_on(&mut lab, json!([{"file": second}]), End::Complete);
+    assert_eq!(word(over), words::LINK_REFUSED);
+}
+
+#[test]
+fn the_refusal_of_a_file_kept_elsewhere_names_the_copy_and_the_word_elsewhere() {
+    let mut lab = lab();
+    let garden = lab.vault.start_project("garden", lab.room.place.world);
+    let garden = lab.make_room(garden);
+    let picture = keep(&mut lab, garden.place, None, None, PICTURE);
+    let post = post(&mut lab, json!([{"file": picture}]));
+    let refused = proofs_host::refused(lab.call(None, verbs::TURN_POST, &post));
+    assert_eq!(refused.word, words::FILE_REFUSED);
+    let copy = pack_artifacts::verbs::COPY;
+    for way in [copy.as_str(), "\"elsewhere\": true"] {
+        assert!(refused.why.contains(way), "{way} in: {}", refused.why);
+    }
 }

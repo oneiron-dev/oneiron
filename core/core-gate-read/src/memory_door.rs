@@ -826,6 +826,28 @@ impl MemoryCalls for ActMemory<'_> {
             row,
         )
     }
+    /// The mark is read from the act's whole view: a view gives a body no mark of a plain table's row. The kind is the
+    /// one the mark keeps, so an erase whose mark kept none is not told.
+    fn erase_recorded(&self, _handed: &dyn View, key: &RowKey, stood_at: Option<Place>) -> bool {
+        let BodyOf::Pack(pack) = self.0.body() else {
+            return false;
+        };
+        let Some(mark) = self.0.whole().get(&core_memory::mark_key_of(key)) else {
+            return false;
+        };
+        let Some(core_memory::Mark::Erased {
+            kind: Some(kind), ..
+        }) = mark.read::<core_memory::Mark>()
+        else {
+            return false;
+        };
+        let heard = self.0.tables().hears.get(pack);
+        heard.is_some_and(|kinds| kinds.contains(&kind))
+            && !key.table.is_under(&core_rows::memory::MEMORY)
+            && self
+                .0
+                .run_sight_admits_place(&stood_at.unwrap_or(mark.place))
+    }
     /// The sources of a row the act's own view gives, read through the act's whole shown view: each by its key
     /// where the act's view gives it, counted where not.
     fn sources_of(&self, _handed: &dyn View, row: &RowKey) -> Option<SourcesOf> {

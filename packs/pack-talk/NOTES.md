@@ -52,7 +52,12 @@
   it wrote.
   `FilePart { file, version, hash, bytes, width, height, length_ms }`: its first four are what `artifacts.upload` and
   `artifacts.copy` answer; the other three are stated by the poster or left out, whole numbers, kept as stated. The
-  Engine opens no file. A post of files with no text is refused `talk.nothing_to_post`, as a post of no text always was.
+  Engine opens no file.
+- A POST OF FILES ALONE IS A TURN (Thu 24 Dec 2026, row a-picture-alone-is-a-post-and-a-file-out-of-sight-reads-withheld). It
+  writes one message of no text behind its files: an answer names that message, the turn's end is written on it, and a post
+  that goes on with the turn counts on from it. `talk.nothing_to_post` is said only of a post with no file and no part with
+  text. A part with no text among others becomes no message, save one that quotes: its message of no text keeps the quote
+  (`turn_plan::pieces_of`).
 - NO BYTES AND NO WORD OF THE FILE STAND IN THE TURN. A part is one row of the kind `talk.turn.file` (`FileRow`) under its
   turn's key: the pin's ids and numbers and what was stated. A version's name and media type never change, so naming the
   version names them; each read takes them from the version's own row (`forms_artifacts::VersionRow`), and an erase of the
@@ -73,9 +78,12 @@
 - A COPY is the poster's own act: `artifacts.copy` at the room's place keeps a new file there from a version the poster is
   shown anywhere, and the new file's pin is posted. Two calls, also in one run, are two acts: what the copy read is nothing
   that the post read.
-- ERASED is said when no row stands under the version's key (`View::callers_value` tells of the key alone). Of a file kept
-  elsewhere only the machine that took the post says it: another may never have been given the file, and says `Withheld`.
-  A run whose sight is cut is told `Erased` of a file kept where its sight does not reach: the core tells the two alike.
+- ERASED is said only where the core has an erase of the version on record (`MemoryCalls::erase_recorded`: the mark an erase
+  leaves is kept for good and travels, so every machine that has it says the same). Whatever else keeps the file from a
+  reader is `Withheld`: a place he may not read, other bytes than the pin's, a delete, a version that never came to this
+  machine. Whoever is shown the turn is told of the erase, also who could not have read the file. A RUN WHOSE VIEW IS
+  NARROWED is told of it only where its places hold the one the file stood at: the turn's own, or, of a file kept
+  elsewhere, the whole of that place's world, which is all the mark keeps.
 - TAKING A PART OUT is `talk.turn.file.take_out`, by the turn's author or an Owner, at the turn's place. The row stays with no
   pin in it, so a second machine learns of it (a delete does not travel, ART-N5). The file is not touched.
 - BOUNDS: none. `talk.turn.parts_max` counts texts and files together, `talk.turn.file_bytes_max` is the most bytes of one

@@ -349,7 +349,7 @@ pub mod words {
     pub const LINK_REFUSED: Name = Name::new("talk.link_refused");
     /// A quote that names no text of the message it quotes (the text says which rule).
     pub const QUOTE_REFUSED: Name = Name::new("talk.quote_refused");
-    /// A post with no part, or a part with no text where one is asked for.
+    /// A post with no file part and no part with text.
     pub const NOTHING_TO_POST: Name = Name::new("talk.nothing_to_post");
     /// The stream named is not open on this machine at the act's place, or is not the caller's.
     pub const NO_SUCH_STREAM: Name = Name::new("talk.no_such_stream");

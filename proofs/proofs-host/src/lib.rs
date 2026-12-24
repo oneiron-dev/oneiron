@@ -20,6 +20,8 @@
 //!   pack" exists.
 //! - [`linking_pack`]: a small pack of entities linked by edges of its own, so that a walk of the graph index has
 //!   links to follow.
+//! - [`running_pack`]: a small pack whose run makes one call for the agent who started it, so that an agent's narrowed
+//!   run exists.
 //! - [`Steered`]: a pack's body with one step of the test's in front of it, for a race or a row of an earlier build.
 //! - The stand-in service of `proofs-outside-service` ([`Service`], [`Route`], [`Answer`]) and
 //!   [`Build::reaching`], which leads a destination's name to it; over TLS, with a throw-away [`Authority`],
@@ -46,6 +48,7 @@ pub mod mcp;
 mod people;
 pub mod program;
 pub mod projects;
+pub mod running_pack;
 pub mod seats;
 mod second_machine;
 pub mod sessions;

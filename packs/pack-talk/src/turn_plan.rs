@@ -294,7 +294,7 @@ pub struct PostAsk {
     pub end: End,
     /// Set by `talk.turn.ask_again`: a request turn.
     pub asks_again: Option<AskAgain>,
-    /// A stream's end and a request turn may hold no text; a post by hand may not.
+    /// A request turn holds no text, and a post that carries a file may hold none; every other post holds some.
     pub may_be_empty: bool,
     /// Set by `talk.turn.job_end`: the new turn's named mark.
     pub mark: Option<crate::forms::TurnMark>,
@@ -385,7 +385,7 @@ impl PlanRefused {
     /// The refusal's text. For `talk.already_answered` the first answer's id is the text after the last space.
     pub fn reason(&self) -> String {
         match self {
-            PlanRefused::NothingToPost => "a post holds at least one part with text".into(),
+            PlanRefused::NothingToPost => "a post holds at least one part with text, or a file".into(),
             PlanRefused::Link(why) | PlanRefused::Quote(why) => (*why).into(),
             PlanRefused::HeadHidden => HEAD_HIDDEN.into(),
             PlanRefused::TooMany { key, most, what } => format!("{what} at most {most}: the Setting {key} holds that number"),
@@ -416,7 +416,7 @@ pub fn check_ask(placing: &TurnPlacing, parts: &[PartArgs], may_be_empty: bool, 
     if placing.continues.is_some() && placing.once_for.is_some() {
         return Err(PlanRefused::Link("a post that goes on with a turn writes no turn and carries no once_for"));
     }
-    if !may_be_empty && (parts.is_empty() || parts.iter().any(|part| part.text.is_empty())) {
+    if !may_be_empty && parts.iter().all(|part| part.text.is_empty()) {
         return Err(PlanRefused::NothingToPost);
     }
     if parts.iter().filter_map(|part| part.quote).any(|quote| quote.start >= quote.end) {
@@ -506,19 +506,34 @@ fn standing_turn<'a>(standing: &'a Standing, turn: Id, why: &'static str) -> Res
     standing.turns.iter().find(|held| held.id == turn && held.live && !standing.unseen.contains(&turn)).ok_or(PlanRefused::Link(why))
 }
 
-/// The messages a write gives a turn: each part's text split at the bound, each going on from the one before; a
+/// The texts of the messages one part becomes: its text split at the bound. A part with no text becomes no message,
+/// save one that quotes: its one message of no text carries the quote.
+pub fn pieces_of(part: &PartArgs, split_at: usize) -> Vec<&str> {
+    if part.text.is_empty() && part.quote.is_some() {
+        return vec![""];
+    }
+    split_text(&part.text, split_at)
+}
+
+/// The messages a write gives a turn: each part's pieces ([`pieces_of`]), each going on from the one before; a
 /// part's quote sits on its first piece, and the last message carries the end. A message's `order` is its place in
 /// the turn as the writer's machine read it (`first_order` on); readers order a turn's messages by order, then id.
 fn plan_messages(ask: &PostAsk, answers: Option<Id>, turn: Id, first_order: u32, mut parent: Option<Id>, split_at: usize) -> Vec<PlannedMessage> {
     let mut messages: Vec<PlannedMessage> = Vec::new();
     for part in &ask.parts {
-        for (piece_of_part, text) in split_text(&part.text, split_at).into_iter().enumerate() {
+        for (piece_of_part, text) in pieces_of(part, split_at).into_iter().enumerate() {
             let index = messages.len() as u32;
             let id = message_id(ask.act, index);
             let row = Message { turn, order: first_order.saturating_add(index), parent, answers, quote: part.quote.filter(|_| piece_of_part == 0), end: None };
             messages.push(PlannedMessage { id, row, text: text.to_string() });
             parent = Some(id);
         }
+    }
+    // A post of files alone: one message of no text holds its place in the turn, and is what an answer to it names.
+    if messages.is_empty() && ask.asks_again.is_none() {
+        let id = message_id(ask.act, 0);
+        let row = Message { turn, order: first_order, parent, answers, quote: None, end: None };
+        messages.push(PlannedMessage { id, row, text: String::new() });
     }
     if let Some(last) = messages.last_mut() {
         last.row.end = Some(ask.end);

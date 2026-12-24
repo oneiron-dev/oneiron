@@ -1504,6 +1504,9 @@ impl MemoryCalls for ReadOnlyMemory<'_> {
     fn sources_seen(&self, view: &dyn View, row: &RowKey) -> Option<SourcesSeen> {
         self.inner.sources_seen(view, row)
     }
+    fn erase_recorded(&self, view: &dyn View, key: &RowKey, stood_at: Option<Place>) -> bool {
+        self.inner.erase_recorded(view, key, stood_at)
+    }
     fn sources_of(&self, view: &dyn View, row: &RowKey) -> Option<core_rows::memory::SourcesOf> {
         self.inner.sources_of(view, row)
     }
