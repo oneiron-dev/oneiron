@@ -1,6 +1,7 @@
-//! Calls beside the usual ones: for another person, at a narrower place, on a second machine; and the accept of a link.
+//! Calls beside the usual ones: for another person, at a narrower place, on a second machine, paid from a line; and the
+//! accept of a link.
 
-use super::{Device, Lab, OWNER, at, decode, done, encode, frame_on, granted};
+use super::{Device, Lab, OWNER, at, decode, done, encode, frame_on, granted, id};
 use core_base::register::Name;
 use core_checkin::{ProofKind, Reply};
 use core_decls::grant::{GrantId, GrantKind, Holder, Reach};
@@ -13,15 +14,25 @@ use core_gate::core_body::part_a::memory::{
 };
 use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
 use core_gate::core_body::part_b::grant::GIVE;
+use core_gate::core_body::part_b::line::OPEN;
 use core_gate::core_body::part_b::people::Invited;
+use core_gate::meter::{Admission, Mode, Quote};
 use core_gate::open::{plan_of, vault_place};
 use core_gate::receive::exchange_until_quiet;
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Origin, ReceiptEnd};
 use core_grant::fold::Give;
+use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, LineSpec, Unit, UnitClass};
 use core_rows::memory::Source;
 use core_rows::scope::{Place, level};
 use core_rows::store::{Batch, RowKey};
 use serde::Serialize;
+
+/// A call the Owner pays for, and what this machine reserved for it.
+pub struct Reserved {
+    req: CallReq,
+    quote: Quote,
+    lease: Admission,
+}
 
 impl Lab {
     /// A call `who` makes for another holder.
@@ -36,6 +47,55 @@ impl Lab {
         let mut req = self.request(verb, frame, vault_place());
         req.for_whom = Some(for_whom);
         self.tell(who, &req)
+    }
+
+    /// A call of the Owner's to `verb` with `amount` reserved for it on a new line of theirs, not told yet.
+    pub fn reserved(&mut self, verb: Name, amount: u64) -> Reserved {
+        let unit = Unit::new(UnitClass::Cash, Name::new("laboratory.cents"));
+        let spec = LineSpec {
+            payer: self.owner.0,
+            unit: unit.clone(),
+            place: vault_place(),
+            issuer: Some(self.machine()),
+        };
+        let line: LineId = self.read(OWNER, OPEN, &spec);
+        let frame = self.frame(&verb, encode(&()), vault_place());
+        let mut req = self.request(verb, frame, vault_place());
+        let hold = HoldRequest {
+            line,
+            amount,
+            unit,
+            held_for: HeldFor::Act(req.call.0),
+        };
+        let quote = Quote {
+            request: IssuerRequest {
+                issuer: self.machine(),
+                generation: 1,
+                hold,
+            },
+            effect: id("the effect paid for"),
+            client: self.machine(),
+            person: self.owner.0,
+            provider: "recording".into(),
+            account: "shared".into(),
+            parents: Vec::new(),
+            mode: Mode::Measured,
+            quantum_ms: 1_000,
+            units: 1,
+            restrictions: Vec::new(),
+        };
+        let t = self.next();
+        req.presented = self.proof(OWNER, req.call, t);
+        let lease = self.gate.reserve_metered(&req, &quote, t).unwrap();
+        Reserved { req, quote, lease }
+    }
+
+    /// One telling of a reserved call, on what was reserved for it.
+    pub fn tell_reserved(&mut self, of: &Reserved) -> CallAnswer {
+        let t = self.next();
+        let mut req = of.req.clone();
+        req.presented = self.proof(OWNER, req.call, t);
+        self.gate.call_metered(req, &of.quote, &of.lease, t)
     }
 
     /// The Owner's Grant of these powers at `place` alone.

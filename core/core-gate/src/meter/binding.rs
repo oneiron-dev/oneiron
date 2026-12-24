@@ -473,6 +473,8 @@ pub(crate) enum Release {
 /// A fill commits its request before the act that called it commits its own rows. When that act named a row to the
 /// fill, the request leaves only after the act ended done, and only while the row stands as the fill was admitted
 /// with it or as that act itself wrote it. The Gate compares versions and ends; what the row says is its pack's.
+/// An act kept waiting on the answer of this very request (MW-1) ends only after it: its wait is in the store, and
+/// the request leaves while the row stands.
 pub(crate) fn release(view: &dyn View, row: &IntentRow) -> Result<Release, Refusal> {
     let Some(hold) = row.hold.filter(|_| row.tries == 0) else {
         return Ok(Release::Go);
@@ -491,6 +493,7 @@ pub(crate) fn release(view: &dyn View, row: &IntentRow) -> Result<Release, Refus
         match commit::find_call(view, &m.call).map(|kept| kept.end) {
             Some(ReceiptEnd::Applied | ReceiptEnd::OutcomeRecorded) => Release::Go,
             Some(ReceiptEnd::Refused | ReceiptEnd::Dropped) => Release::Refuse(conflict()),
+            _ if crate::live::awaited_key(view, m.call) == Some(row.key) => Release::Go,
             _ => Release::Wait,
         },
     )
