@@ -16,6 +16,7 @@ use core_gate::core_body::part_a::setting::{self as setting_verbs, ItemKey, RowS
 use core_gate::core_body::part_b::act_switch::{self as act_switch_verbs, WhoMayArgs};
 use core_gate::core_body::part_b::line::{self as line_verbs, LineArgs};
 use core_gate::core_body::part_b::replica::{self as replica_verbs, ThinIndexArgs};
+use core_gate::core_body::part_b::replica_versions::{self as versions_verbs, VersionsBesideArgs};
 use core_gate::core_body::part_b::vault as vault_verbs;
 use core_pack_api::VerbDecl;
 use core_pack_api::base::register::Name;
@@ -113,7 +114,7 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
                 })
             })
             .collect()
-    } else if [project_verbs::DRAFT_REVISION, project_verbs::READ_PARENT_CHAIN, project_verbs::READ_SEATS].contains(name) {
+    } else if [project_verbs::DRAFT_REVISION, project_verbs::READ_PARENT_CHAIN, project_verbs::READ_SEATS, project_verbs::READ_CHILDREN].contains(name) {
         // The project of the garden's world, the project that only the woven vault holds, and an id no project has.
         [encode(&scene.project)].into_iter().chain(scene.hidden_project.map(|project| encode(&project))).chain([encode(&id("no project of the bench"))]).collect()
     } else if *name == proofs_test_client::verbs::LIST {
@@ -148,6 +149,15 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         [None, Some(core_memory::KIND_CONTACT)]
             .map(|kind| encode(&ThinIndexArgs { kind }))
             .to_vec()
+    } else if *name == versions_verbs::VERSIONS_BESIDE {
+        // Every row with a version beside at the place, then each row of the bench alone, the
+        // hidden ones too, and the key of a plot that no row has.
+        let no_row = proofs_gate::plots::plot_key("no plot of the bench");
+        let rows = keys.iter().cloned().chain([no_row]).map(Some);
+        std::iter::once(None)
+            .chain(rows)
+            .map(|row| encode(&VersionsBesideArgs { row }))
+            .collect()
     } else if *name == core_pack_api::AGENTS_BROUGHT {
         vec![proofs_test_client::declaration().encode()]
     } else {
