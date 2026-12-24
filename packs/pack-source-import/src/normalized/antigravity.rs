@@ -10,7 +10,8 @@
 //!
 //! A return is linked to its call by the id the log states. Where a run states none, a call is
 //! known by its step and its place in it, and the returns of a complete run (a `GENERIC` step for
-//! each call, right after the planner's step) are matched by position and say so (`association:
+//! each call, right after the planner's step in step order: the return of call `o` of step `P` is
+//! step `P + 1 + o`, wherever the log wrote it) are matched by position and say so (`association:
 //! "ordinal"`). Those steps alone decide it, so a log that grows moves no link. Any other return
 //! keeps `id: null`: what it answers is not known, and nothing here guesses it.
 
@@ -126,16 +127,32 @@ fn read(file: &HistoryFile, input: &str) -> IngestResult<Vec<Step>> {
     Ok(steps)
 }
 
-/// Matches the returns of every complete run by position to the batch right before it. No step
-/// past the run is looked at, so a return is never carried to another batch, whatever comes later.
+/// Matches the returns of every complete run by position to the batch right before it in step
+/// order: the return of call `o` of the planner's step `P` is step `P + 1 + o`, wherever the log
+/// wrote it (a block is at times written out of place). A planner's step that states no
+/// `step_index` keeps its line: its run is the steps right after it in the log. No step past the
+/// run is looked at, so a return is never carried to another batch, whatever comes later.
 fn link(steps: &mut [Step]) {
+    let indexed: BTreeMap<u64, usize> = steps
+        .iter()
+        .enumerate()
+        .filter_map(|(place, step)| Some((step.index?, place)))
+        .collect();
     for at in 0..steps.len() {
-        let (before, after) = steps.split_at_mut(at + 1);
-        let calls = before[at].batch();
-        let run = after.iter_mut().take(calls.len()).map(Step::open_link);
-        let run: Option<Vec<&mut Link>> = run.collect();
-        if let Some(run) = run.filter(|run| run.len() == calls.len()) {
-            for (link, call) in run.into_iter().zip(calls) {
+        let (calls, index) = (steps[at].batch(), steps[at].index);
+        // The places of the run's steps: the return of call `o` is the `1 + o`-th step after.
+        let run: Option<Vec<usize>> = (1..=calls.len())
+            .map(|after| match index {
+                Some(index) => {
+                    let step = index.checked_add(u64::try_from(after).ok()?)?;
+                    indexed.get(&step).copied()
+                }
+                None => Some(at + after).filter(|place| *place < steps.len()),
+            })
+            .collect();
+        let run = run.filter(|run| run.iter().all(|place| steps[*place].open_link().is_some()));
+        for (place, call) in run.into_iter().flatten().zip(calls) {
+            if let Some(link) = steps[place].open_link() {
                 *link = Link::Ordinal(call);
             }
         }
@@ -145,6 +162,8 @@ fn link(steps: &mut [Step]) {
 /// One step: its parts, and what else the log states of it.
 struct Step {
     id: String,
+    /// The `step_index` the log states, where it states one.
+    index: Option<u64>,
     role: &'static str,
     parts: Vec<Part>,
     stated: Fields,
@@ -154,7 +173,8 @@ impl Step {
     fn read(conversation: &str, line: usize, mut fields: Fields) -> IngestResult<Self> {
         // `step_index` counts within one conversation. A step that states none is known by its
         // line, which a log that grows keeps.
-        let id = match fields.get("step_index").and_then(Value::as_u64) {
+        let index = fields.get("step_index").and_then(Value::as_u64);
+        let id = match index {
             Some(index) => format!("{conversation}:{index}"),
             None => format!("{conversation}:L{line}"),
         };
@@ -177,6 +197,7 @@ impl Step {
         };
         Ok(Self {
             id,
+            index,
             role,
             parts,
             stated: fields,

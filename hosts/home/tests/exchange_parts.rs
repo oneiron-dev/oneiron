@@ -1,8 +1,10 @@
 //! What a turn exchanged is kept in its parts, whoever's kit handed it in: the next seat reads the words,
 //! the tool's call and its result from the vault once both transcripts are gone, and nothing else of them.
 use pack_source_import::history::HistoryFile;
-use proofs_host::kit::{Kit, list};
+use proofs_host::kit::{Kit, list, words};
 use proofs_host::program::{Seat, fed, program, text, with};
+use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -25,13 +27,18 @@ fn hook(kit: &Kit, seat: &Seat, room: &Value, mut command: Command, event: Value
 }
 
 fn transcript(kit: &Kit, rows: Value) -> std::path::PathBuf {
+    log_file(kit, "transcript.jsonl", rows)
+}
+
+/// A log of these rows in the kit's folder under this name, one JSON line each.
+fn log_file(kit: &Kit, name: &str, rows: Value) -> std::path::PathBuf {
     let rows: Vec<_> = rows
         .as_array()
         .unwrap()
         .iter()
         .map(Value::to_string)
         .collect();
-    let path = kit.file("transcript.jsonl");
+    let path = kit.file(name);
     std::fs::write(&path, rows.join("\n")).unwrap();
     path
 }
@@ -43,12 +50,17 @@ fn row(step: usize, kind: &str, held: Value) -> Value {
     with(&keys, held)
 }
 
-/// Antigravity's adapter at a Stop, as the shipped printer writes it: the words that keep the turn go after it.
-fn agy_stop() -> Command {
+/// Antigravity's adapter, as the shipped printer writes it.
+fn agy_adapter() -> &'static str {
     let printer = include_str!("../../../tools/m2/attach.sh");
     let (_, adapter) = printer.split_once("M2_ANTIGRAVITY_HOOK='").unwrap();
+    adapter.split_once('\'').unwrap().0
+}
+
+/// Antigravity's adapter at a Stop, as the shipped printer writes it: the words that keep the turn go after it.
+fn agy_stop() -> Command {
     let mut stop = Command::new("python3");
-    stop.args(["-c", adapter.split_once('\'').unwrap().0, "end"]);
+    stop.args(["-c", agy_adapter(), "end"]);
     stop
 }
 
@@ -62,6 +74,58 @@ fn handed(kit: &Kit, rows: Value) -> Value {
     let out = fed(agy_stop().args(["sh", "-c", "cat"]), event.as_bytes());
     assert!(out.status.success(), "{out:?}");
     serde_json::from_slice(&out.stderr).unwrap()
+}
+
+/// The turn the adapter keeps at a Stop over the transcript at `path`, as the room's other seat reads it.
+fn kept_turn(kit: &Kit, path: &Path) -> Value {
+    let [writer, next] = ["writer", "next"].map(|label| kit.member_seat(label));
+    let room = kit.room(&[&writer, &next]);
+    let mut stop = agy_stop();
+    stop.arg(program());
+    assert!(hook(kit, &writer, &room, stop, agy_event(path)).contains("kept turn "));
+    let turn = kit.said_in(&room)[0]["turn"].take();
+    kit.by(&next, "talk.read.turn", json!({"room":room, "turn":turn}))
+}
+
+/// The calls and the links of what came back, in their order, as the adapter hands them to `hook end` and as the
+/// import's reader reads the same transcript, from the last input the person gave on: `[id, name, input]` of a call,
+/// `[the id of the call it answers, what came back]` of a return.
+fn calls_and_links(kit: &Kit, rows: Value) -> (Vec<Value>, Vec<Value>) {
+    let handed = handed(kit, rows);
+    let parts = handed.get("exchange_parts").map_or(&[][..], list);
+    let adapter = parts
+        .iter()
+        .filter_map(|part| match text(&part["type"]) {
+            "tool_call" => Some(json!([part["id"], part["name"], part["input"]])),
+            "tool_result" => Some(json!([part["tool_call_id"], part["content"]])),
+            _ => None,
+        })
+        .collect();
+    // The import's reader is given the same file. It names a call by its conversation too.
+    let log = std::fs::read_to_string(kit.file("transcript.jsonl")).unwrap();
+    let file = HistoryFile {
+        stem: "agy".into(),
+        parent: None,
+    };
+    let own = |id: &Value| {
+        let id = id.as_str()?;
+        Some(id.strip_prefix("agy:").unwrap_or(id).to_owned())
+    };
+    let messages = file.antigravity_messages(&log, 0).unwrap();
+    // The adapter's exchange begins anew at each input the person gave, and at none a hook put in.
+    let asked = messages
+        .iter()
+        .rposition(|message| message["type"] == "USER_INPUT" && message["source"] != "SYSTEM_SDK");
+    let reader = messages[asked.map_or(0, |at| at + 1)..]
+        .iter()
+        .flat_map(|message| list(&message["parts"]))
+        .filter_map(|part| match text(&part["kind"]) {
+            "tool_call" => Some(json!([own(&part["id"]), part["name"], part["input"]])),
+            "tool_result" => Some(json!([own(&part["id"]), part["output"]])),
+            _ => None,
+        })
+        .collect();
+    (adapter, reader)
 }
 
 #[test]
@@ -290,10 +354,61 @@ fn an_agy_result_that_ran_then_ended_is_one_result_and_an_error_result_is_kept()
     }
 }
 
+/// Made transcripts in agy's real shape: steps in step order but for blocks written out of place, whose returns come in
+/// another order. Among the person's inputs, inputs a hook put in (`SYSTEM_SDK`), the system's messages and returns of
+/// no call, planners' steps call up to three times, each followed by the returns of its calls: all, or all but the
+/// last, not yet written. At times a block states no `step_index`.
+fn agy_logs() -> impl Strategy<Value = Vec<Value>> {
+    let kind = prop::sample::select(vec![
+        ("USER_INPUT", "USER_EXPLICIT"),
+        ("USER_INPUT", "SYSTEM_SDK"),
+        ("SYSTEM_MESSAGE", "SYSTEM"),
+        ("PLANNER_RESPONSE", "MODEL"),
+        ("PLANNER_RESPONSE", "MODEL"),
+        ("PLANNER_RESPONSE", "MODEL"),
+        ("GENERIC", "MODEL"),
+    ]);
+    let block = (
+        kind,
+        0..4_usize,
+        prop::bool::weighted(0.25),
+        any::<bool>(),
+        prop::bool::weighted(0.1),
+    );
+    prop::collection::vec(block, 1..12).prop_map(|blocks| {
+        let (mut rows, mut step) = (Vec::new(), 0);
+        for ((kind, source), calls, short, out_of_place, unindexed) in blocks {
+            let calls = if kind == "PLANNER_RESPONSE" { calls } else { 0 };
+            let mut held = json!({"source":source, "content":format!("step {step}")});
+            if calls > 0 {
+                held["tool_calls"] = (0..calls)
+                    .map(|call| json!({"name":"look", "args":{"step":step, "call":call}}))
+                    .collect();
+            }
+            let mut block = vec![row(step, kind, held)];
+            for o in 1..=calls.saturating_sub(usize::from(short)) {
+                let content = format!("step {}", step + o);
+                block.push(row(step + o, "GENERIC", json!({"content":content})));
+            }
+            if out_of_place {
+                block[1..].reverse();
+            }
+            if unindexed {
+                for each in &mut block {
+                    each.as_object_mut().unwrap().remove("step_index");
+                }
+            }
+            rows.extend(block);
+            step += 1 + calls;
+        }
+        rows
+    })
+}
+
 #[test]
 fn one_agy_transcript_gives_the_same_calls_order_and_links_in_the_adapter_and_the_import_reader() {
     let kit = Kit::new("exchange", &["notes", "talk"]);
-    let handed = handed(
+    let (adapter, reader) = calls_and_links(
         &kit,
         json!([
             row(0, "USER_INPUT", json!({"content":PROMPT})),
@@ -347,34 +462,6 @@ fn one_agy_transcript_gives_the_same_calls_order_and_links_in_the_adapter_and_th
             row(11, "PLANNER_RESPONSE", json!({"content":ANSWER})),
         ]),
     );
-    let adapter: Vec<_> = list(&handed["exchange_parts"])
-        .iter()
-        .filter_map(|part| match text(&part["type"]) {
-            "tool_call" => Some(json!([part["id"], part["name"], part["input"]])),
-            "tool_result" => Some(json!([part["tool_call_id"], part["content"]])),
-            _ => None,
-        })
-        .collect();
-    // The import's reader is given the same file. It names a call by its conversation too.
-    let log = std::fs::read_to_string(kit.file("transcript.jsonl")).unwrap();
-    let file = HistoryFile {
-        stem: "agy".into(),
-        parent: None,
-    };
-    let own = |id: &Value| {
-        let id = id.as_str()?;
-        Some(id.strip_prefix("agy:").unwrap_or(id).to_owned())
-    };
-    let messages = file.antigravity_messages(&log, 0).unwrap();
-    let reader: Vec<_> = messages
-        .iter()
-        .flat_map(|message| list(&message["parts"]))
-        .filter_map(|part| match text(&part["kind"]) {
-            "tool_call" => Some(json!([own(&part["id"]), part["name"], part["input"]])),
-            "tool_result" => Some(json!([own(&part["id"]), part["output"]])),
-            _ => None,
-        })
-        .collect();
     let expected = [
         json!(["1/0", "run_command", {"command":"make"}]),
         json!(["1/1", "read_file", {"path":"pears.md"}]),
@@ -391,6 +478,224 @@ fn one_agy_transcript_gives_the_same_calls_order_and_links_in_the_adapter_and_th
     ];
     assert_eq!(reader, expected);
     assert_eq!(adapter, expected);
+    // Made logs in the real shape, blocks written out of place and inputs a hook put in among them.
+    let mut runner = TestRunner::new(Config {
+        cases: 64,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    let differences = runner.run(&agy_logs(), |rows| {
+        let (adapter, reader) = calls_and_links(&kit, json!(rows));
+        prop_assert_eq!(adapter, reader);
+        Ok(())
+    });
+    differences.unwrap();
+}
+
+/// Stands for agy's marker between the head and the tail it keeps of a long text in the log it names to a hook. The
+/// adapter reads no marker, so its words are made here.
+const MARKER: &str = "[cut by agy]";
+
+/// A long text as the log agy names to a hook holds it: 2,048 characters of its head and of its tail, the marker
+/// between.
+fn cut(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let head: String = chars[..2_048].iter().collect();
+    let tail: String = chars[chars.len() - 2_048..].iter().collect();
+    format!("{head}{MARKER}{tail}")
+}
+
+/// A call's arguments as that log writes them: every one a string.
+fn strung(args: &Value) -> Value {
+    let args = args.as_object().unwrap().iter();
+    let strung = args.map(|(name, arg)| {
+        let arg = arg.as_str().map_or_else(|| arg.to_string(), str::to_owned);
+        (name.clone(), Value::String(arg))
+    });
+    Value::Object(strung.collect())
+}
+
+/// A text longer than that log keeps whole.
+fn long(word: &str) -> String {
+    (0..1_000).map(|n| format!("{word} {n}\n")).collect()
+}
+
+#[test]
+fn an_agy_named_log_cut_by_its_marker_gives_the_room_turn_the_whole_text_and_typed_args_of_the_full_file_beside_it()
+ {
+    let kit = Kit::new("exchange", &["notes", "talk"]);
+    let (said, came) = (long("said"), long("came back"));
+    let args = json!({"path":"pears.md", "lines":[1, 800], "whole":false});
+    let rows = |said: &str, args: Value, came: &str| {
+        let call = json!({"name":"read_file", "args":args});
+        json!([
+            row(
+                0,
+                "USER_INPUT",
+                json!({"source":"USER_EXPLICIT", "content":PROMPT})
+            ),
+            row(
+                1,
+                "PLANNER_RESPONSE",
+                json!({"content":said, "tool_calls":[call]})
+            ),
+            row(2, "GENERIC", json!({"content":came})),
+            row(3, "PLANNER_RESPONSE", json!({"content":ANSWER})),
+        ])
+    };
+    log_file(
+        &kit,
+        "transcript_full.jsonl",
+        rows(&said, args.clone(), &came),
+    );
+    let path = transcript(&kit, rows(&cut(&said), strung(&args), &cut(&came)));
+    let seen = kept_turn(&kit, &path);
+    let parts = list(&seen["exchange"][1]["parts"]);
+    let first =
+        |kind: &'static str| &parts.iter().find(|part| part["kind"] == kind).unwrap()["payload"];
+    assert_eq!(text(first("text")), said);
+    let input: Value = serde_json::from_str(text(first("tool_call"))).unwrap();
+    assert_eq!(input, args);
+    assert_eq!(text(first("tool_result")), came);
+    assert!(words(&seen["turn"]).contains(&said));
+}
+
+#[test]
+fn a_full_file_that_lacks_the_named_files_last_step_is_not_taken() {
+    let kit = Kit::new("exchange", &["notes", "talk"]);
+    let args = json!({"lines":[1, 800]});
+    let call = |args: Value| json!({"tool_calls":[{"name":"read_file", "args":args}]});
+    // The full file holds the call, typed, and not yet the return that the named one holds last.
+    log_file(
+        &kit,
+        "transcript_full.jsonl",
+        json!([
+            row(0, "USER_INPUT", json!({"content":PROMPT})),
+            row(1, "PLANNER_RESPONSE", call(args.clone())),
+        ]),
+    );
+    let mut handed = handed(
+        &kit,
+        json!([
+            row(0, "USER_INPUT", json!({"content":PROMPT})),
+            row(1, "PLANNER_RESPONSE", call(strung(&args))),
+            row(2, "GENERIC", json!({"content":RESULT})),
+        ]),
+    );
+    let parts = handed["exchange_parts"].take();
+    assert_eq!(parts[0]["input"], strung(&args));
+    assert_eq!(parts[1]["content"], RESULT);
+}
+
+#[test]
+fn an_agy_block_written_out_of_place_gives_each_call_its_own_return_in_the_adapter_and_the_reader()
+{
+    let kit = Kit::new("exchange", &["notes", "talk"]);
+    let calls = json!([{"name":"run_command", "args":{"command":"make"}},
+        {"name":"read_file", "args":{"path":"pears.md"}}]);
+    // The planner's step 67 calls twice, and the log holds the return of the second call, 69, before that of the
+    // first, 68.
+    let (adapter, reader) = calls_and_links(
+        &kit,
+        json!([
+            row(
+                66,
+                "USER_INPUT",
+                json!({"source":"USER_EXPLICIT", "content":PROMPT})
+            ),
+            row(67, "PLANNER_RESPONSE", json!({"tool_calls":calls})),
+            row(69, "GENERIC", json!({"content":"read"})),
+            row(68, "GENERIC", json!({"content":"built"})),
+            row(70, "PLANNER_RESPONSE", json!({"content":ANSWER})),
+        ]),
+    );
+    let expected = [
+        json!(["67/0", "run_command", {"command":"make"}]),
+        json!(["67/1", "read_file", {"path":"pears.md"}]),
+        json!(["67/1", "read"]),
+        json!(["67/0", "built"]),
+    ];
+    assert_eq!(adapter, expected);
+    assert_eq!(reader, expected);
+}
+
+#[test]
+fn an_injected_user_input_mid_turn_keeps_the_words_and_calls_before_it_in_the_room_turn() {
+    let kit = Kit::new("exchange", &["notes", "talk"]);
+    let call = json!({"name":"read_file", "args":{"path":"pears.md"}});
+    let path = transcript(
+        &kit,
+        json!([
+            row(
+                0,
+                "USER_INPUT",
+                json!({"source":"USER_EXPLICIT", "content":PROMPT})
+            ),
+            row(
+                1,
+                "PLANNER_RESPONSE",
+                json!({"content":"first", "tool_calls":[call]})
+            ),
+            row(2, "GENERIC", json!({"content":RESULT})),
+            // A hook put it in, right after a tool's step.
+            row(
+                3,
+                "USER_INPUT",
+                json!({"source":"SYSTEM_SDK", "content":"put in by a hook"})
+            ),
+            row(4, "PLANNER_RESPONSE", json!({"content":ANSWER})),
+        ]),
+    );
+    let seen = kept_turn(&kit, &path);
+    let lead: Vec<_> = list(&seen["exchange"][1]["parts"])
+        .iter()
+        .map(|part| json!([part["kind"], part["call_id"], part["payload"]]))
+        .collect();
+    assert_eq!(
+        lead,
+        [
+            json!(["text", null, "first"]),
+            json!(["tool_call", "1/0", r#"{"path":"pears.md"}"#]),
+            json!(["tool_result", "1/0", RESULT]),
+            json!(["text", null, ANSWER]),
+        ]
+    );
+    assert!(!seen.to_string().contains("put in by a hook"));
+}
+
+/// The Antigravity adapter of the kits that kits/resident/address.py renders, as that file holds it.
+fn address_adapter() -> String {
+    let address = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../kits/resident/address.py"
+    );
+    let read = "import runpy, sys; print(runpy.run_path(sys.argv[1])[sys.argv[2]], end='')";
+    let out = Command::new("python3")
+        .args(["-I", "-c", read, address, "ANTIGRAVITY_HOOK_ADAPTER"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn address_pys_start_hook_answers_inject_steps_as_attach_sh_does() {
+    let address = address_adapter();
+    // A shell line stands in for the program: what it prints is the recall.
+    let start = |adapter: &str, recall: &str| {
+        let mut command = Command::new("python3");
+        command.args(["-c", adapter, "start", "sh", "-c", recall]);
+        let event = json!({"conversationId":"agy", "lastUserInput":PROMPT, "invocationNum":0});
+        let out = fed(&mut command, event.to_string().as_bytes());
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let recalled = "cat > /dev/null; echo the vault recalls";
+    let steps = json!({"injectSteps":[{"systemMessage":{"systemMessage":"the vault recalls\n"}}]});
+    assert_eq!(start(&address, recalled), steps);
+    for recall in [recalled, "cat > /dev/null"] {
+        assert_eq!(start(&address, recall), start(agy_adapter(), recall));
+    }
 }
 
 #[test]

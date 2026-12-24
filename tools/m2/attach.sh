@@ -88,17 +88,24 @@ M2_ANSWER='{"placing":{"room":"@ROOM@","thread":"TURN","head":"TURN","answers":"
 # turn is kept as not Complete (the next start tells the seat so; row hole-stop-unread-transcript). Both events hand the
 # hook what names the conversation and its log (transcriptPath, conversationId, rootConversationId): the whole log goes
 # into the vault by it, whatever this reads of the last exchange. No single quote in it: it is quoted whole.
+# THE WHOLE LOG (row the-agy-adapter-reads-the-whole-log-in-step-order): the file the hook names keeps 2,048 characters
+# of the head and of the tail of a long text, a marker between, and makes every argument a string; so end reads
+# transcript_full.jsonl beside it, as the import does, when that file holds every step the named one holds, and else
+# the named file. A full file it cannot read is not taken: only the named one leaves the transcript unread.
 # A turn that called tools hands its parts too (`exchange_parts`), in the transcript's order: the text of each
 # PLANNER_RESPONSE, the calls, what came back and the images. A SYSTEM_MESSAGE gives none, and neither does thinking.
+# A USER_INPUT begins what was said and the parts anew, but for one a hook put in (source SYSTEM_SDK), which gives none.
 # HOW A RETURN FINDS ITS CALL (row the-agy-adapter-links-calls-as-the-import-reader-does): as in the import's reader of the
 # same log, packs/pack-source-import/src/normalized/antigravity.rs, so that a turn's calls are told one way in the vault;
 # the two change together. A step stated again (RUNNING, then DONE) stands as it was stated last, in the place it took
 # first. A call that states no id (agy writes none) is named by its step and its place there, <step_index>/<place>. A
 # return is a GENERIC or a TOOL_RESULT row, or a row of a type not known here. It answers the call whose id it states.
-# Where none is stated, the GENERIC rows of a complete run, one for each call right after the planner's row, answer those
-# calls by position. Any other return has `tool_call_id` null: what it answers is not known, and nothing here guesses it.
+# Where none is stated, the GENERIC steps of a complete run, one for each call right after the planner's step in step
+# order, answer those calls by position: the return of call o of step P is step P+1+o, wherever the log wrote it (a
+# block is at times written out of place). A planner's step that states no step_index keeps its line: its run is the
+# rows right after it. Any other return has `tool_call_id` null: what it answers is not known, and nothing here guesses it.
 # An ERROR row with no content gives its error as the content.
-M2_ANTIGRAVITY_HOOK='import json, subprocess, sys
+M2_ANTIGRAVITY_HOOK='import json, os, subprocess, sys
 event, run = sys.argv[1], sys.argv[2:] + ["hook", sys.argv[1]]
 hook = json.load(sys.stdin)
 asked, said, session = hook.get("lastUserInput") or "", [], hook.get("conversationId")
@@ -112,13 +119,14 @@ if event == "start":
     recall = subprocess.run(run, input=json.dumps(dict(whose, prompt=asked, session_id=session)), stdout=subprocess.PIPE, text=True).stdout
     print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": recall}}]} if recall.strip() else {}))
 else:
-    steps, exchange, links = {}, [], {}
+    steps, exchange, links, batches = {}, [], {}, {}
     path, unread = hook.get("transcriptPath") or "", None
     def stated(held, name, other=None):
         return other if held.get(name) in (None, "") else held[name]
     def called(call, place):
         return {"type": "tool_call", "id": stated(call, "id", place), "name": call.get("name"), "input": call["args"] if "args" in call else call.get("input")}
-    try:
+    def read(path):
+        steps = {}
         for n, line in enumerate(open(path, encoding="utf-8"), 1):
             if not line.strip():
                 continue
@@ -127,24 +135,37 @@ else:
                 raise ValueError("line %d is no JSON object" % n)
             index = row.get("step_index")
             steps[index if type(index) is int and index >= 0 else "L%d" % n] = row
+        return steps
+    try:
+        steps = read(path)
     except (OSError, ValueError) as e:
         unread = "the transcript %s could not be read: %s" % (path or "(the Stop event names none)", e)
         print("oneiron hook: hook.transcript_unread: " + unread + "; the turn is not marked Complete", file=sys.stderr)
+    try:
+        full = {} if unread else read(os.path.join(os.path.dirname(path), "transcript_full.jsonl"))
+    except (OSError, ValueError):
+        full = {}
+    if full and steps.keys() <= full.keys():
+        steps = full
+    def answers(step, row):
+        return row is not None and row.get("type") == "GENERIC" and stated(row, "tool_call_id") is None and step not in links
     rows = list(steps.items())
     for at, (step, row) in enumerate(rows):
+        calls = [c for c in row.get("tool_calls") or [] if isinstance(c, dict)] if row.get("type") == "PLANNER_RESPONSE" else []
+        calls = batches[step] = [called(c, "%s/%d" % (step, place)) for place, c in enumerate(calls)]
+        after = [(s, steps.get(s)) for s in range(step + 1, step + 1 + len(calls))] if type(step) is int else rows[at + 1:at + 1 + len(calls)]
+        if len(after) == len(calls) and all(answers(s, r) for s, r in after):
+            links.update((s, call["id"]) for (s, _), call in zip(after, calls))
+    for step, row in rows:
         kind, content = row.get("type"), row.get("content")
         if kind == "USER_INPUT":
-            said, exchange = [], []
+            if row.get("source") != "SYSTEM_SDK":
+                said, exchange = [], []
         elif kind == "PLANNER_RESPONSE":
             if content:
                 said.append(content)
                 exchange.append({"type": "text", "text": content})
-            calls = [c for c in row.get("tool_calls") or [] if isinstance(c, dict)]
-            calls = [called(c, "%s/%d" % (step, place)) for place, c in enumerate(calls)]
-            exchange += calls
-            after = rows[at + 1:at + 1 + len(calls)]
-            if len(after) == len(calls) and all(r.get("type") == "GENERIC" and stated(r, "tool_call_id") is None for _, r in after):
-                links.update((s, call["id"]) for (s, _), call in zip(after, calls))
+            exchange += batches[step]
         elif kind == "TOOL_CALL":
             exchange.append(called(row, "%s/0" % step))
         elif kind == "IMAGE_REF":

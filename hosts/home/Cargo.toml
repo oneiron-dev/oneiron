@@ -148,4 +148,5 @@ core-pack = { workspace = true }
 host-job-unit = { path = "../job-unit" }
 proofs-host = { workspace = true }
 proofs-outside-service = { workspace = true }
+proptest = { workspace = true }
 tempfile = { workspace = true }

@@ -2846,6 +2846,7 @@ dependencies = [
  "postcard",
  "proofs-host",
  "proofs-outside-service",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",

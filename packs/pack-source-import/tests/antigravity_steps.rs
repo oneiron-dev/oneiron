@@ -196,3 +196,29 @@ proptest! {
         is_linked_to_its_own_batch_or_none(&steps)?;
     }
 }
+
+/// A block written out of place: the planner's step 67 calls twice, and the log holds the return
+/// of its second call, step 69, before that of its first, step 68. Each answers its own call.
+#[test]
+fn returns_written_out_of_place_pair_by_step_index() {
+    let calls = json!([{"name": "look", "args": 0}, {"name": "look", "args": 1}]);
+    let steps = [
+        planner(67, calls),
+        generic(69, "the second's"),
+        generic(68, "the first's"),
+    ];
+    let returns: Vec<_> = read(&steps)[1..]
+        .iter()
+        .map(|message| {
+            let part = &message["parts"][0];
+            json!([part["id"], part["output"], part["association"]])
+        })
+        .collect();
+    assert_eq!(
+        returns,
+        [
+            json!(["conversation-1:67/1", "the second's", "ordinal"]),
+            json!(["conversation-1:67/0", "the first's", "ordinal"]),
+        ]
+    );
+}

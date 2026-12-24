@@ -54,7 +54,8 @@ ID_LIST_KEYS = ("carried", "handover", "nohandover", "held", "went_back")
 # The Antigravity hook adapter of a kit rendered here (no single quotes in it): a shorter one of its own, and NOT the text
 # of M2_ANTIGRAVITY_HOOK that tools/m2/attach.sh prints. Its end hands `hook end` what was asked and said and nothing more:
 # no `exchange_parts` (a turn's calls and what came back) and no word of where the conversation's log lies (the far hook
-# line below takes no log along). Its start answers `systemMessage`, where that one answers `injectSteps`.
+# line below takes no log along). Its start answers `injectSteps` in that one's form, which agy took in every real start
+# (row the-agy-adapter-reads-the-whole-log-in-step-order): a top-level `systemMessage` is no field agy's docs list.
 ANTIGRAVITY_HOOK_ADAPTER = (
     "import json, subprocess, sys\n"
     'event, run = sys.argv[1], sys.argv[2:] + ["hook", sys.argv[1]]\n'
@@ -68,7 +69,7 @@ ANTIGRAVITY_HOOK_ADAPTER = (
     "        sys.exit(0)\n"
     '    recall = subprocess.run(run, input=json.dumps({"prompt": asked, "session_id": session}), '
     "stdout=subprocess.PIPE, text=True).stdout\n"
-    '    print(json.dumps({"systemMessage": recall} if recall.strip() else {}))\n'
+    '    print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": recall}}]} if recall.strip() else {}))\n'
     "else:\n"
     '    path, unread = hook.get("transcriptPath"), None\n'
     "    if not path:\n"

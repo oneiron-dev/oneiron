@@ -278,7 +278,9 @@ through a small adapter, which `tools/m2/attach.sh --harness antigravity` prints
 
 `SessionStart` hands `hook start` the session's prompt and gives the recall to the lead as a system message
 (`{"injectSteps": [{"systemMessage": {"systemMessage": <the recall>}}]}`); `Stop` hands `hook end` what was asked and what
-the lead said (the `PLANNER_RESPONSE` rows with `content` after the last `USER_INPUT` of the transcript) and answers
+the lead said (the `PLANNER_RESPONSE` rows with `content` after the last `USER_INPUT` of the transcript that no hook put
+in, `source` `SYSTEM_SDK`; read from `transcript_full.jsonl` beside the file the hook names when it holds every step the
+named file holds, which cuts a long text and makes every argument a string) and answers
 `{"decision": "stop"}`. A transcript the adapter cannot read (none named, missing, a line that is no JSON) is no empty
 answer: it hands `hook end` the reason as `unread` and says it on the standard error; the turn is kept NOT Complete with
 a line `the end of this turn is not kept: <why>`, no later end goes on with it, and the lead's next start names it first
