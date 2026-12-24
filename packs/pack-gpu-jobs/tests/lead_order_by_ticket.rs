@@ -121,8 +121,9 @@ fn only_the_lead_reads_it() {
 fn declaration_forms_and_old_ticket_on_upgrade() {
     let mut old = gpu::declaration();
     old.version = core_pack_api::Version::new(0, 0, 9);
+    // Before for_ticket, gpu.order.approved (declared under its power) was not there either.
     old.verbs
-        .retain(|verb| verb.name != verbs::ORDER_FOR_TICKET);
+        .retain(|verb| verb.name != verbs::ORDER_FOR_TICKET && verb.name != verbs::ORDER_APPROVED);
     let body = Arc::new(Before(old.clone(), gpu::body()));
     let mut s = Seats::of((old, body), now().1);
     let lead = s.lead;
