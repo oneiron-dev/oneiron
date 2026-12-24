@@ -427,11 +427,12 @@ impl Home {
                 "audio_in_second": 0, "audio_out_second": 0,
             },
         });
-        self.owner("model.model.put", with(&row, model));
+        let row = with(&row, model);
         let offer = json!({
             "name": name, "model": its_model, "provider": its_provider, "wire_model": name,
-            "kinds": ["Generate"], "paid": paid,
+            "kinds": row["kinds"], "paid": paid,
         });
+        self.owner("model.model.put", row);
         self.owner("model.offer.put", offer);
     }
 

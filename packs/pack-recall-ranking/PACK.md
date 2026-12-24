@@ -77,6 +77,23 @@ Ranked search: the rows of the vault that bear on a question, best first, and wh
     say how much of each it is shown: `{"ProgramShown": {"characters": 800, "program": {"code": ".."}}}` shows it the
     row's fields and the first 800 characters of its text; `Program` shows it the whole text. You are served the rows
     whole all the same.
+  - A program that weighs the rows against each other names what more it is shown, each thing once:
+    `{"ProgramShownMore": {"characters": 800, "more": [{"name": "similarities", "rows": 40}, {"name": "links"}],
+    "program": {"code": ".."}}}`. `characters` may be left out (the whole text). `rows` says of how many of the first
+    rows it is told the thing (left out: of all it is shown). What it names stands in `JSON.parse(input)` beside the
+    rest, under its name, and tells of the rows it is shown and of no other:
+    - `similarities` is `{unit, rows, question, pairs, without_vector}`. A cosine is a whole number here: times `unit`,
+      0.0001, it is the cosine. `rows` are the numbers `n` of the rows that have a vector and `without_vector` those of
+      the others; `pairs[a][b - a - 1]` is of `rows[a]` and `rows[b]`, for `a` before `b`, and `question[a]` of the
+      question and `rows[a]`. Where the ask has no vector `question` is null, and so is the number of two vectors that
+      are not said to lie in one space.
+    - `vectors` is `{question, rows}`: the question's `{vector, space}`, and `{n, vector, space}` of each row, both null
+      where it has none. 1,024 numbers are some 12 KB, and the input of a program ends at 1 MiB: say `rows`.
+    - `links` is `{n, subject, supersedes, written_from}` of each row. `subject` is a number of this input alone: claims
+      with the same one are about the same thing. The others are numbers `n`. A link to a row the program is not shown is
+      left out, and nothing says so.
+
+    The question's vector is the one you hand in, else the one the vault's own embedder makes of its words.
   - A SPAN is a part of a row's text: `{"from": 12, "to": 40}`, in bytes of that text in UTF-8, counted from 0, `from` the
     first byte of the part and `to` the first after it. An order may say which part of a row to serve
     (`{"row": 3, "score": 1, "span": {"from": 12, "to": 40}}`); where it says none, the part an arm found the row by

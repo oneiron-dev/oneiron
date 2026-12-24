@@ -19,9 +19,11 @@ use crate::effort_plan::Effort;
 use crate::forms::{ArmAsked, ArmFinds, ArmRow, ArmRows, AskArgs, Clock, CutWhy, Read};
 use crate::forms::{TimeWindow, Why};
 use crate::plan::{self, Leg, Span};
+use crate::shown_more::InSpace;
 use crate::time_score::{MAX_SEARCH_LIMIT, fusion_fetch_limit, scoped_word_read_limit};
 use crate::turn_fold::{AskedKinds, MESSAGE};
 use crate::{arms, words};
+use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{Filter, Query, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::scope::Place;
@@ -326,6 +328,35 @@ impl Ask<'_> {
         };
         said(leg).or_else(of_effort).unwrap_or(1)
     }
+
+    /// The vector of the ask's own words, and the space it lies in where that is said: the caller's, else the one the
+    /// vault's own embedder makes of them, where one is bound.
+    pub(super) fn vector(&self) -> Option<InSpace> {
+        if let Some(vector) = &self.args.vector {
+            return Some((vector.clone(), self.args.vector_space));
+        }
+        let words = self.args.question.trim();
+        let made = if words.is_empty() {
+            None
+        } else {
+            self.embed(words)
+        };
+        made.map(|(vector, space)| (vector, Some(space)))
+    }
+
+    /// What the vault's own embedder makes of these words, asked for them once in an ask. The wait for it takes at most
+    /// half of what the deadline leaves, so that whatever comes after it has its time.
+    fn embed(&self, words: &str) -> Option<(Vec<f32>, Id)> {
+        let held = self.embedded.borrow().get(words).cloned();
+        held.unwrap_or_else(|| {
+            let within = millis_left(self.core, self.deadline) / 2;
+            let made = self.core.question_vector(words, within);
+            self.embedded
+                .borrow_mut()
+                .insert(words.into(), made.clone());
+            made
+        })
+    }
 }
 
 impl Run<'_> {
@@ -413,22 +444,14 @@ impl Run<'_> {
 
     /// The vector a leg reads by: the caller's, which is of the ask's own words and of no leg's; where the caller hands
     /// none, the one the vault's own embedder makes of the words the leg asks by, where one is bound. So all vectors of
-    /// an ask are of one space. The wait for it takes at most half of what the deadline leaves, so that the reads after
-    /// it have their time; one that took all of it leaves the round `late`.
+    /// an ask are of one space. A wait for it that took all the deadline left leaves the round `late`.
     fn vector_of(&mut self, leg: &Leg) -> Option<Vec<f32>> {
         let asked = self.asked;
         let words = self.question_of(leg);
         if let Some(vector) = &asked.args.vector {
             return leg.question.is_none().then(|| vector.clone());
         }
-        let words = words?;
-        let held = asked.embedded.borrow().get(&words).cloned();
-        let made = held.unwrap_or_else(|| {
-            let within = millis_left(asked.core, asked.deadline) / 2;
-            let made = asked.core.question_vector(&words, within);
-            asked.embedded.borrow_mut().insert(words, made.clone());
-            made
-        });
+        let made = asked.embed(&words?);
         // An act's first read is made whatever it has spent, by a vector that came late too.
         let late = (made.is_none() || self.begun) && self.past_deadline();
         self.late |= late;

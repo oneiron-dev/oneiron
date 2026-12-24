@@ -1374,9 +1374,12 @@ impl MemoryCalls for ActMemory<'_> {
         narrowed::read_row(view, key)
     }
     /// Read through the view the Gate made for the act, whatever view the body hands in, and only where the view it hands
-    /// in shows the row too: a vector tells of its row's words.
+    /// in shows the row too: a vector tells of its row's words. The act's own view is asked for the row once, by the read
+    /// of the vector.
     fn stored_vector(&self, view: &dyn View, key: &RowKey) -> Option<(Vec<f32>, Id)> {
-        narrowed::read_row(view, key)?;
+        if !std::ptr::addr_eq(view, self.0 as &dyn View) {
+            narrowed::read_row(view, key)?;
+        }
         narrowed::stored_vector(self.0, key)
     }
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {

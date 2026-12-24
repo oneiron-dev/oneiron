@@ -19,7 +19,7 @@ use crate::empty_reply::{DroppedFor, EmptyReason, empty_reason};
 use crate::forms::{AskArgs, Clock, Cut, Mark, Read, ReadMade, Reply, Served, ServedText, Why};
 use crate::plan::{
     self, Decision, Leg, LegMade, Next, NotRun, Operation, Plan, PlanRan, Process, ProgramStep,
-    Span,
+    ShownMore, Span,
 };
 use crate::reply_presentation::ReplyForm;
 use crate::time_score::MAX_SEARCH_LIMIT;
@@ -377,12 +377,23 @@ impl<'a> Run<'a> {
                 }
                 // The first program is asked whatever the act has spent, as the first leg is made.
                 _ if (self.begun || n > 1) && self.past_deadline() => None,
-                Process::Program(program) => Some(self.decide(n, program, None).map(Cow::Owned)),
+                Process::Program(program) => {
+                    let decided = self.decide(n, program, None, &[]);
+                    Some(decided.map(Cow::Owned))
+                }
                 Process::ProgramShown {
                     characters,
                     program,
                 } => {
-                    let decided = self.decide(n, program, Some(*characters));
+                    let decided = self.decide(n, program, Some(*characters), &[]);
+                    Some(decided.map(Cow::Owned))
+                }
+                Process::ProgramShownMore {
+                    characters,
+                    more,
+                    program,
+                } => {
+                    let decided = self.decide(n, program, *characters, more);
                     Some(decided.map(Cow::Owned))
                 }
                 Process::Block(block) => Some(self.ask_block(n, block).map(Cow::Owned)),
@@ -465,17 +476,19 @@ impl<'a> Run<'a> {
     }
 
     /// What the program of a round decided, shown so many of the first `characters` of each row's text (`None`: all of
-    /// them). `Err`: the word it is named by in the reply, for which the effort's own plan answers.
+    /// them) and whatever `more` its step names. `Err`: the word it is named by in the reply, for which the effort's own
+    /// plan answers.
     fn decide(
         &mut self,
         round: u32,
         program: &ProgramStep,
         characters: Option<u32>,
+        more: &[ShownMore],
     ) -> Result<Decision, Name> {
         if round > PROGRAM_ROUNDS_AT_MOST {
             return Err(words::STEP_NOT_RUN);
         }
-        let decision = self.ask_program(round, program, characters)?;
+        let decision = self.ask_program(round, program, characters, more)?;
         match decision.next {
             Next::NoExactHit => Err(words::NO_EXACT_HIT),
             _ => Ok(decision),

@@ -29,6 +29,7 @@ pub mod ranking_numbers;
 pub mod reply_presentation;
 pub mod rerank_order;
 pub mod scope_filters;
+pub mod shown_more;
 pub mod time_score;
 pub mod time_spread;
 pub mod turn_fold;

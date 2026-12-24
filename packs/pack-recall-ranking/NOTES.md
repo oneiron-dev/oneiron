@@ -440,6 +440,36 @@ plan. Asked by its name `medium` answers as its plan written out does, and the r
 - `PACK.md` does not tell of the block and of the default yet: its bytes are part of the pack's pin, which is the
   landing's to set.
 
+## A program is shown more where its step names it (row a-plan-names-what-more-its-program-is-shown)
+A new way to pack or to walk links is to be a change of a plan's JavaScript and no build: so a program can see how alike
+the rows are and how they are linked. `Process::ProgramShownMore` names it: `vectors`, `similarities`, `links`
+(`forms_recall_ranking::More`, a closed list), each once and each of all rows shown or of the first so many. The three
+shapes and the arithmetic stand in `src/shown_more.rs`; `body/program_step.rs` fills them.
+- A STEP THAT NAMES NOTHING is what it was: its bytes, its input to the byte, its cost. So the new case stands at the end
+  of `Process` and not a field in `ProgramStep`, for the reason given above of `ProgramShown`.
+- THE VIEW. A program is told of the rows it is shown and of no other. Every number is looked up among the keys of those
+  rows (`Run::links`), so a link to a row the asker is not given, or that was not found, is left out, with no word and no
+  count. A subject is no row the program is shown: it takes a number only where the asker is given it in the places
+  asked, else two claims would tell by an equal number of something withheld.
+- `supersedes` says something only where both claims stand. The status gate keeps a claim that was replaced out of every
+  read, so on one machine a program is shown no replaced claim and the link is null. Both stand where a machine that had
+  not heard of the replacement stated the old claim once more: the later write is the one at its key, and it is approved.
+- A COSINE is what the core reckons one to be (0 where a vector points nowhere or two widths differ), told in whole
+  ten-thousandths with that `unit` beside them: over eighty rows a program's runtime reads them about a millisecond
+  sooner than decimals. A caller's vector with no `vector_space` is compared with no row: nobody said that it lies in the
+  vault's.
+- THE QUESTION'S VECTOR is the one a leg reads by, made once in an ask. A plan that names `vectors` or `similarities` and
+  has no leg by the vector has it made for the step, within half of what the deadline leaves.
+- THE LIMIT is a program's own: 1 MiB of input, past which the effort's own plan answers and the reply says the word. Eighty
+  vectors of 1,024 numbers come to about as much; a matrix over eighty rows is some 16 KB.
+- WHAT IT COSTS in a release build, `similarities` of eighty rows with vectors of 1,024 numbers: some 3.3 ms beside the
+  same step with nothing named (6.5 ms) on the builder's machine, and 1.3 of the first forty rows. Of the 3.3 about 1.4 is
+  the vault reading the vectors, each only where the asker is given its row, 0.6 the 3,160 cosines, 0.8 the program's
+  runtime reading them and 0.4 their way to it. OPEN: the landing's machine measured 5.9 beside 10.55 ms on 24 December
+  2026, over the row's bar of 5.
+- NOT TOLD: how many rows a leg's index holds for the asker in the places asked. The core has no answer to it short of
+  reading them (`memory.vector_status` counts the caller's whole view, and only rows with a vector).
+
 ## What the body does (the design's 3.8, as far as `MemoryCalls` reads today)
 1. Reads the frame (place from the input), the args (ceilings in code: 1 MiB of question, 65,536 dimensions, 1,024
    kinds, 1,024 seeds, 1,024 places, 2 MiB of handle), the keys in force (a value it cannot take leaves today's value, but for an

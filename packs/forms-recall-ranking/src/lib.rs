@@ -619,6 +619,16 @@ pub enum Process {
     },
     /// A block that is shown of each row what such a program is.
     Block(BlockStep),
+    /// A program that is shown more than the rows: whatever its step names, beside all that a program is told as ever. (A
+    /// case of its own for the reason `ProgramShown` is one: a step that names nothing keeps its bytes.)
+    ProgramShownMore {
+        /// The first so many characters of each row's text; `None`: all of them.
+        #[serde(default)]
+        characters: Option<u32>,
+        /// Each thing once.
+        more: Vec<ShownMore>,
+        program: ProgramStep,
+    },
 }
 
 /// The two outputs of a process.
@@ -643,6 +653,31 @@ pub struct ProgramStep {
     /// Numbers, words and places beside the code, so that a change of one is no change of the logic.
     #[serde(default)]
     pub values: BTreeMap<String, String>,
+}
+
+/// One thing a step names to be shown beside the rows ([`Process::ProgramShownMore`]). It stands in the program's input
+/// under its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShownMore {
+    pub name: More,
+    /// Of the first so many rows the program is shown; `None` or 0: of all of them. No number is too large: what it costs
+    /// is paid from the program's own fuel and the deadline of the ask.
+    #[serde(default)]
+    pub rows: Option<u32>,
+}
+
+/// Everything a step may name. Each tells of the rows the program is shown and of no other row: one the asker is not given
+/// stands nowhere in it, not even as a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum More {
+    /// The vector the vault keeps of each row, with the space it lies in, and the question's.
+    Vectors,
+    /// The cosine of every two rows whose vectors lie in one space, and of the question with each.
+    Similarities,
+    /// What a claim is about, which row it supersedes, and which rows a row was written from.
+    Links,
 }
 
 /// A block: logic its publisher ships under a name and any plan may call. It is told what a program is told and ends by a
@@ -918,9 +953,12 @@ impl Leg {
 }
 
 impl Process {
-    /// Whether a program decides, however much of a row that is shown.
+    /// Whether a program decides, however much that is shown.
     pub fn is_program(&self) -> bool {
-        matches!(self, Process::Program(_) | Process::ProgramShown { .. })
+        matches!(
+            self,
+            Process::Program(_) | Process::ProgramShown { .. } | Process::ProgramShownMore { .. }
+        )
     }
 
     /// Whether logic decides, a program or a block: what it will decide nobody knows before it is told the rows.
@@ -961,6 +999,13 @@ impl Plan {
                     .check()
                     .map_err(|why| format!("round {n}: {why}"))?;
             }
+            if let Process::ProgramShownMore { more, .. } = &round.process {
+                let mut named = BTreeSet::new();
+                if let Some(twice) = more.iter().find(|more| !named.insert(more.name)) {
+                    let name = format!("{:?}", twice.name).to_lowercase();
+                    return Err(format!("round {n}: the program names {name} twice"));
+                }
+            }
         }
         Ok(())
     }
@@ -974,9 +1019,10 @@ impl Plan {
                     return Some(decision);
                 }
                 Process::Fixed(_) => {}
-                Process::Program(_) | Process::ProgramShown { .. } | Process::Block(_) => {
-                    return None;
-                }
+                Process::Program(_)
+                | Process::ProgramShown { .. }
+                | Process::ProgramShownMore { .. }
+                | Process::Block(_) => return None,
             }
         }
         None

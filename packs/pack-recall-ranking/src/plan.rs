@@ -17,11 +17,12 @@ use std::sync::LazyLock;
 
 /// The plan as an ask hands it in and a reply tells it, written once in the crate `forms-recall-ranking`.
 pub use forms_recall_ranking::{
-    BlockStep, Decision, Leg, LegMade, Next, NotRun, Operation, Plan, PlanAsked, PlanRan,
-    PlanVersion, Process, ProgramStep, Ranked, Round, Span,
+    BlockStep, Decision, Leg, LegMade, More, Next, NotRun, Operation, Plan, PlanAsked, PlanRan,
+    PlanVersion, Process, ProgramStep, Ranked, Round, ShownMore, Span,
 };
 
-/// The input of a program of a plan ([`ProgramStep`]), as JSON, and what a block is told ([`BlockStep`]).
+/// The input of a program of a plan ([`ProgramStep`]), as JSON, and what a block is told ([`BlockStep`]). What a program's
+/// step names beside it comes after these fields ([`crate::shown_more`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProgramAsked {
     pub question: String,
@@ -121,7 +122,9 @@ pub fn price(plan: &Plan) -> Price {
     for round in &plan.rounds {
         price.reads += round.gather.len() as u32;
         match &round.process {
-            Process::Program(_) | Process::ProgramShown { .. } => price.programs += 1,
+            Process::Program(_)
+            | Process::ProgramShown { .. }
+            | Process::ProgramShownMore { .. } => price.programs += 1,
             Process::Block(_) => {}
             Process::Fixed(decision) => {
                 let asks = |operation: &&Operation| matches!(operation, Operation::Rerank { .. });
@@ -278,6 +281,23 @@ mod tests {
         let asked: ProgramAsked = serde_json::from_str(before).expect("it reads");
         assert_eq!(asked.reader_tokens, None);
         assert_eq!(serde_json::to_string(&asked).expect("plain data"), before);
+    }
+
+    /// Named twice, a thing would be of two numbers of rows.
+    #[test]
+    fn a_program_names_what_more_it_is_shown_once() {
+        let naming = |more: &str| {
+            let program = format!(r#"{{"more": [{more}], "program": {{"code": ""}}}}"#);
+            let round = format!(r#"{{"process": {{"ProgramShownMore": {program}}}}}"#);
+            read(&format!(r#"{{"name": "p", "rounds": [{round}]}}"#)).check()
+        };
+        let links = r#"{"name": "links"}"#;
+        assert_eq!(
+            naming(&format!(r#"{links}, {{"name": "vectors"}}"#)),
+            Ok(())
+        );
+        let twice = naming(&format!(r#"{links}, {{"name": "links", "rows": 3}}"#));
+        assert_eq!(twice, Err("round 1: the program names links twice".into()));
     }
 
     /// That no row holds what was asked for is a program's to say.

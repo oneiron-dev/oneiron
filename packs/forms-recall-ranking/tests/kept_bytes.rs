@@ -69,6 +69,9 @@ fn kept_bytes_read_and_write_the_same() {
         "Process, a program shown in part",
     );
     kept.holds::<Vec<forms::Process>, Vec<pack_recall_ranking::plan::Process>>("Process, a block");
+    kept.holds::<Vec<forms::Process>, Vec<pack_recall_ranking::plan::Process>>(
+        "Process, a program shown more",
+    );
     kept.holds::<forms::ProgramStep, pack_recall_ranking::plan::ProgramStep>("ProgramStep");
     kept.holds::<forms::Ranked, pack_recall_ranking::plan::Ranked>("Ranked");
     kept.holds::<forms::Ranked, pack_recall_ranking::plan::Ranked>("Ranked, with a span");
@@ -112,6 +115,7 @@ fn a_word_a_build_does_not_know_is_refused() {
     refuses::<forms::Leg>(json!({"read": "kept.read"}));
     refuses::<forms::ProgramStep>(json!({"code": "code"}));
     refuses::<forms::BlockStep>(json!({"name": "kept.block", "characters": 1}));
+    refuses::<forms::ShownMore>(json!({"name": "links"}));
     refuses::<forms::Ranked>(json!({"row": 1, "score": 0.5}));
     refuses::<forms::Span>(json!({"from": 2, "to": 5}));
 

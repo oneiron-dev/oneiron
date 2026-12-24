@@ -30,7 +30,7 @@ use crate::stored::Body;
 use crate::body_moves::SideRows;
 use crate::index::{self, Query};
 use crate::life::PresenceState;
-use crate::marks::presence;
+use crate::marks::presence_of_given;
 use crate::moves::claim_row;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits};
@@ -138,7 +138,7 @@ pub mod scoped {
 fn shown(view: &dyn View, key: &RowKey, row: &Row) -> bool {
     is_content_table(&key.table)
         && key.table != TABLE_DOCUMENT
-        && presence(view, key) == Some(PresenceState::Shown)
+        && presence_of_given(view, key) == Some(PresenceState::Shown)
         && level_of(view, key, row).is_some()
 }
 

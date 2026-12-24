@@ -286,6 +286,20 @@ pub fn erase_case(view: &dyn View, asked: &RowKey) -> Option<(PresenceState, Era
 /// Where a row stands in its life (table 1.5), worked out from the row, its marks and its lineage.
 /// `None` when this machine has never held the row and holds no mark of it.
 pub fn presence(view: &dyn View, row: &RowKey) -> Option<PresenceState> {
+    presence_where(view, row, || view.get(row).is_some())
+}
+
+/// [`presence`] of a row that `view` has just given, which is not asked for it again: a view the Gate narrowed
+/// judges a row for every reader each time it is asked.
+pub(crate) fn presence_of_given(view: &dyn View, row: &RowKey) -> Option<PresenceState> {
+    presence_where(view, row, || true)
+}
+
+fn presence_where(
+    view: &dyn View,
+    row: &RowKey,
+    stands: impl FnOnce() -> bool,
+) -> Option<PresenceState> {
     match mark_of(view, row) {
         Some(Mark::Erased { case, stage, .. }) => {
             if &case == row {
@@ -297,7 +311,9 @@ pub fn presence(view: &dyn View, row: &RowKey) -> Option<PresenceState> {
         Some(Mark::Deleted { .. }) => return Some(PresenceState::Deleted),
         Some(Mark::Redacted { .. }) | None => {}
     }
-    view.get(row)?;
+    if !stands() {
+        return None;
+    }
     if lineage_of(view, row).is_some_and(|l| l.sealed.is_some()) {
         return Some(PresenceState::Sealed);
     }

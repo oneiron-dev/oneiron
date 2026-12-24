@@ -1908,6 +1908,10 @@ pub static UNITS: &[FormUnits] = &[
                 "plan.Written.rounds.process.ProgramShown.characters",
                 CHARACTERS,
             ),
+            (
+                "plan.Written.rounds.process.ProgramShownMore.characters",
+                CHARACTERS,
+            ),
             ("reader_tokens", TOKENS),
             ("window.from_ms", UNIX_MS),
             ("window.until_ms", UNIX_MS),
@@ -1936,6 +1940,10 @@ pub static UNITS: &[FormUnits] = &[
             ),
             ("plan.rounds.process.Fixed.operations.Pack.tokens", TOKENS),
             ("plan.rounds.process.ProgramShown.characters", CHARACTERS),
+            (
+                "plan.rounds.process.ProgramShownMore.characters",
+                CHARACTERS,
+            ),
         ],
     ),
     (
@@ -1972,6 +1980,10 @@ pub static UNITS: &[FormUnits] = &[
             ),
             (
                 "plans.plan.rounds.process.ProgramShown.characters",
+                CHARACTERS,
+            ),
+            (
+                "plans.plan.rounds.process.ProgramShownMore.characters",
                 CHARACTERS,
             ),
         ],
@@ -2028,6 +2040,10 @@ pub static UNITS: &[FormUnits] = &[
             ),
             (
                 "step.Search.plan.Written.rounds.process.ProgramShown.characters",
+                CHARACTERS,
+            ),
+            (
+                "step.Search.plan.Written.rounds.process.ProgramShownMore.characters",
                 CHARACTERS,
             ),
             ("step.Search.reader_tokens", TOKENS),

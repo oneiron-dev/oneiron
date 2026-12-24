@@ -32,6 +32,7 @@ mod archive;
 pub mod between;
 pub mod calling_pack;
 pub mod cards;
+pub mod embedder;
 pub mod joined;
 mod kept_login;
 pub mod kit;
