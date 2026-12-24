@@ -29,18 +29,22 @@ use pack_tool_connectors::forms::*;
 use pack_tool_connectors::{PACK, body, declaration, verbs, words};
 use proofs_host::models::id;
 use proofs_host::openings::at;
-use proofs_host::{Answer, Build, LetIn, Route, Service, Vault, decode, done, refused};
+use proofs_host::{
+    Answer, Build, LetIn, MillisecondALook, Route, Service, Vault, decode, done, refused,
+};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const NOTE: Name = Name::new("notes.note");
 
-/// The server's side: what the next polls are answered (a status, one more header, a result or an error), and the
-/// parameters of every poll it was asked.
+/// The server's side: what the next polls are answered (a status, one more header, a result or an error), how long
+/// this machine waits for the next of those answers, and the parameters of every poll it was asked.
 #[derive(Default)]
 struct Far {
     next: VecDeque<(u16, &'static str, Value)>,
+    slow: Duration,
     asked: Vec<Value>,
 }
 
@@ -73,6 +77,7 @@ fn service(far: Arc<Mutex<Far>>) -> Service {
                 let bearer = format!("Bearer {}", String::from_utf8_lossy(KEPT));
                 assert_eq!(request.header("authorization"), Some(bearer.as_str()));
                 let mut far = far.lock().unwrap();
+                std::thread::sleep(std::mem::take(&mut far.slow));
                 far.asked.push(rpc["params"].clone());
                 let next = far.next.pop_front();
                 let result;
@@ -120,7 +125,9 @@ fn notes() -> Declaration {
     notes
 }
 
-/// A server in force whose event type is listed and accepted, and a room with an agent who leads.
+/// A server in force whose event type is listed and accepted, and a room with an agent who leads. The next poll is due
+/// from the end of the last: its moment on the test's clock and the steady time it took. That time is told in looks
+/// here. Read from this machine's own clock, half a second of load put the next poll past the tick that waits for it.
 fn bench() -> Bench {
     let far = Arc::new(Mutex::new(Far::default()));
     let service = service(far.clone());
@@ -129,7 +136,10 @@ fn bench() -> Bench {
         .with_pack(pack_talk::declaration(), pack_talk::body())
         .with_declaration(notes())
         .with_pack(declaration(), body())
-        .reaching(HOST, &service);
+        .reaching(HOST, &service)
+        .opening_with(|opening| {
+            opening.ports.steady = Some(Arc::new(MillisecondALook::default()));
+        });
     let mut v = Vault::open(build);
     v.never_ask_for_reversible_work();
     for pack in [
@@ -451,6 +461,19 @@ fn no_poll_comes_before_the_servers_floor_or_the_owners_interval() {
     b.bind("another");
     b.every(0);
     assert!(b.polls_after(60_000).is_empty());
+}
+
+/// A poll that takes this machine half a second, as one does under load, moves no later one.
+#[test]
+fn a_slow_machine_moves_no_poll() {
+    let mut b = Bench::bound();
+    b.far.lock().unwrap().slow = Duration::from_millis(500);
+    assert_eq!(b.polls_after(1_500).len(), 1);
+    assert_eq!(
+        b.polls_after(1_500).len(),
+        1,
+        "due a second after the slow one"
+    );
 }
 
 /// A page is kept whole or not at all; a payload that hides instructions or a secret is kept as findings alone.
