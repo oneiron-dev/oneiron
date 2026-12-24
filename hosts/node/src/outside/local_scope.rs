@@ -7,10 +7,13 @@
 //! A scope installed with this node's own load reader ([`install_measured`], the program's way)
 //! reports the reading as this machine and takes a fresh one under the journal's lock right before
 //! a unit runs: a machine over the Owner's marks lets nothing go, and the order hears the word.
+//! The same node lists the machine's cards (`cards`): the offer names them, and an attempt placed on
+//! one runs in a unit that is given that card and no other. A scope without one offers no card.
 //!
 //! A trainer's workload runs here as the same unit: the offer names its form, and the meter and the
 //! launch go by one translation of it ([`training`]).
 
+mod cards;
 pub mod measure;
 pub mod training;
 
@@ -61,8 +64,9 @@ use pack_gpu_jobs::fleet::{self, STALE_AFTER_MS};
 use pack_gpu_jobs::forms::{
     AttemptPhase, AttemptRef, AttemptRow, CancelRow, ChargeRef, End as GpuEnd, EndEvidence, Finish,
     JobTicket, NETWORK_NONE, OrderRow, OrderState, OrderStateRow, OutputStored, PlacementRow,
-    RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSeen,
-    ScopeSignal, ScopeState, ScopeStop, ScopeTold, StopKind, Wait, WorkloadPin, WorkloadRow,
+    RanOn, RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeLookedUp, ScopeOutput,
+    ScopeOutputAsk, ScopeSignal, ScopeState, ScopeStop, ScopeTold, StopKind, Wait, WorkloadPin,
+    WorkloadRow,
 };
 use pack_gpu_jobs::{
     fit, jobs as gpu_jobs, keys as gpu_keys, kinds as gpu_kinds, pin as gpu_pin, scope_bounds,
@@ -120,7 +124,8 @@ pub struct LocalScope {
 
 /// Installs the private local-scope adapter for `linux-scope.host` on `opening`, with no reader of
 /// this node's load. A machine no reading was ever stored of runs its units as before; one that
-/// was measured once lets nothing go this way, for a reading that is missing never opens it.
+/// was measured once lets nothing go this way, for a reading that is missing never opens it. It
+/// offers no card and no tool, and tells of no unit what it ran on.
 pub fn install(
     opening: &mut crate::Opening,
     scope: LocalScope,
@@ -131,7 +136,8 @@ pub fn install(
 
 /// Installs the adapter as [`install`] does, with `node` to read this machine's own load: the
 /// offer says so, the machine reports its readings under its own Grant for `gpu.machine.report`,
-/// and no unit runs without a fresh reading within the Owner's marks.
+/// and no unit runs without a fresh reading within the Owner's marks. The offer also lists the
+/// node's cards and tools.
 pub fn install_measured(
     opening: &mut crate::Opening,
     scope: LocalScope,
@@ -649,6 +655,7 @@ impl LocalScopePort {
         }
         // Line, room, K1 and policy authority are checked live at booking/launch time so
         // `Host::open` succeeds cleanly across fresh vaults, setup sequences, and restarts.
+        self.hear_wait(read);
 
         let journal_dir = self.scope.state.join("journal");
         let units_dir = self.scope.state.join("units");
@@ -692,7 +699,15 @@ impl LocalScopePort {
         Ok(())
     }
 
+    /// How long the programs of this machine's cards and tools are waited for, as it is set now.
+    fn hear_wait(&self, read: &ReadState) {
+        if let Some(node) = &self.node {
+            node.programs.hear_wait(read, read.machine);
+        }
+    }
+
     fn refresh_from_read(&self, read: &ReadState) {
+        self.hear_wait(read);
         let facts = collect_vault_facts(read, &self.scope, read.machine);
         if let Some(rt) = self.lock_runtime().as_mut() {
             rt.facts = facts;
@@ -1188,6 +1203,11 @@ impl LocalScopePort {
                 why: "describe expects unit payload".into(),
             };
         }
+        // Asked with nothing locked: a card's tool may take its time.
+        let now = self.clock.now().authority;
+        let node = self.node.as_ref();
+        let offered = node.map(|node| node.programs.offered(now));
+        let (cards, tools) = offered.unwrap_or_default();
         let mut guard = self.lock_runtime();
         let Some(rt) = guard.as_mut() else {
             return SendOutcome::Failed {
@@ -1209,9 +1229,12 @@ impl LocalScopePort {
             machine: self.scope.machine,
             scopes: vec![UNIT, TRAINER_SCOPE],
             bounds,
-            tools: Vec::new(),
+            tools,
             warm: Vec::new(),
-            devices: Vec::new(),
+            devices: cards
+                .iter()
+                .map(|card| card.offered(held.cards.get(&card.id)))
+                .collect(),
             threads_total,
             threads_free: threads_total.saturating_sub(threads_used),
             memory_total_mib,
@@ -1229,6 +1252,36 @@ impl LocalScopePort {
         SendOutcome::Sent {
             answer: far_answer(200, encode(&facts)),
         }
+    }
+
+    /// The card this launch names, as the machine lists it now, and what its unit will run on. The error says what the
+    /// launch asks for that is not this machine's own.
+    fn read_for(
+        &self,
+        ask: &ScopeLaunch,
+    ) -> Result<(Option<cards::Card>, Option<RanOn>), &'static str> {
+        let Some(node) = &self.node else {
+            return if ask.devices.is_empty() && ask.request.tools.is_empty() {
+                Ok((None, None))
+            } else {
+                Err("this scope was installed with no reader of the machine's cards and tools")
+            };
+        };
+        let card = match ask.devices.first() {
+            Some(id) => {
+                let mut cards = node.programs.cards().into_iter();
+                let card = cards.find(|card| card.id == *id);
+                Some(card.ok_or("the machine lists no card of the id this launch names")?)
+            }
+            None => None,
+        };
+        let tools = node.programs.versions(&ask.request.tools);
+        let ran_on = RanOn {
+            card: card.as_ref().map(cards::Card::given),
+            kernel: node.kernel(),
+            tools: tools.ok_or("a tool is not here in the version this launch names")?,
+        };
+        Ok((card, Some(ran_on)))
     }
 
     fn handle_launch(&self, wire: &WireRequest) -> SendOutcome {
@@ -1360,6 +1413,11 @@ impl LocalScopePort {
             None
         };
 
+        let (card, ran_on) = match self.read_for(&ask) {
+            Ok(read) => read,
+            Err(why) => return SendOutcome::Failed { why: why.into() },
+        };
+
         let scratch_dir = self.scope.scratch.join(ask.key.to_hex());
         if let Err(e) = ensure_protected_dir(&scratch_dir) {
             return SendOutcome::Failed {
@@ -1376,7 +1434,9 @@ impl LocalScopePort {
             pin: validated.spec.pin,
             starter: self.scope.machine,
             machine: rt.machine,
-            resource: Resource::Cpu,
+            resource: card
+                .as_ref()
+                .map_or(Resource::Cpu, |card| Resource::WholeDevice(card.id.clone())),
             threads: ask.request.threads,
             memory_bytes: validated.memory_bytes,
             disk_bytes: validated.disk_bytes,
@@ -1406,7 +1466,7 @@ impl LocalScopePort {
                 memory_bytes: validated.memory_bytes,
                 tasks: validated.spec.tasks,
                 disk_bytes: validated.disk_bytes,
-                device: None,
+                device: card.as_ref().map(|card| card.node.clone()),
                 maximum_ms: validated.maximum_ms,
                 grace_ms: validated.spec.grace_ms,
             },
@@ -1425,6 +1485,7 @@ impl LocalScopePort {
             paused: !k1_stands(&rt.facts, &self.scope, ask.key) || !rt.facts.room_valid,
             scratch: &self.scope.scratch,
         };
+        let env = WithCard { env, card };
         let threads = host_capacity(&self.scope.scratch).0;
         let held = held_here(rt);
         // Asked under the journal's lock, the last time with the unit armed: whatever held this
@@ -1442,6 +1503,13 @@ impl LocalScopePort {
         };
 
         let started = rt.journal.start(&journal_req, &sig, &env, &manager);
+        // A unit that was barred ran on nothing.
+        let may_run = matches!(started, Ok(_) | Err(job_journal::Error::Uncertain));
+        if let Some(ran_on) = ran_on.filter(|_| may_run) {
+            rt.durable
+                .receipts
+                .insert(ran_on_key(ask.key), encode(&ran_on));
+        }
         match started {
             Ok(_) | Err(job_journal::Error::Barred) => {
                 rt.durable.attempts.insert(
@@ -1531,8 +1599,14 @@ impl LocalScopePort {
             stop: Some(put.kind),
             checkpoint: None,
         });
+        let ran_on = rt.durable.receipts.get(&ran_on_key(key));
+        let seen = ScopeLookedUp {
+            state,
+            told,
+            ran_on: ran_on.and_then(|kept| decode_exact(kept)),
+        };
         SendOutcome::Sent {
-            answer: far_answer(200, encode(&ScopeSeen { state, told })),
+            answer: far_answer(200, encode(&seen)),
         }
     }
 
@@ -1911,7 +1985,7 @@ impl OutsidePort for LocalScopePort {
             self.scope.machine,
             self.scope.place,
             self.scope.room,
-            ask.key,
+            &ask,
         )?;
         if view
             .get(&gpu_part(gpu_kinds::CANCEL, order_id, &[]))
@@ -2150,14 +2224,17 @@ fn validate_launch_inputs(
     let Some((order, attempt, ticket_deadline)) = placement_meta.copied() else {
         return Err(invalid("attempt key matches no committed local placement"));
     };
+    let claimed = ask.request.devices.iter();
+    let claimed: u64 = claimed.map(|claim| u64::from(claim.count)).sum();
+    let mut tools = ask.request.tools.iter();
     if ask.scope_form != UNIT
         || ask.network != NETWORK_NONE
-        || !ask.devices.is_empty()
-        || !ask.request.devices.is_empty()
-        || !ask.request.tools.is_empty()
+        || ask.devices.len() > 1
+        || claimed != ask.devices.len() as u64
+        || !tools.all(|tool| cards::is_tool(&tool.name))
     {
         return Err(invalid(
-            "local launch must use UNIT form, NETWORK_NONE, no devices, and no tools",
+            "local launch must use UNIT form, NETWORK_NONE, the one card it claims, and offered tools",
         ));
     }
     let Some(cutoff_at) = ask.cutoff_at else {
@@ -2253,7 +2330,7 @@ fn find_bound_placement(
     machine: Id,
     place: Place,
     room: Id,
-    attempt_key: Id,
+    ask: &ScopeLaunch,
 ) -> Result<(Id, u16, JobTicket), Refusal> {
     let invalid = |why: &str| Refusal::new(gpu_words::INVALID_BINDING, why);
     for (raw_key, row) in view.scan(&gpu_kinds::PLACEMENT, &[]) {
@@ -2270,8 +2347,11 @@ fn find_bound_placement(
         let Ok(placement) = row.read_in_form::<PlacementRow>() else {
             continue;
         };
-        if placement.key != attempt_key || placement.machine != machine {
+        if placement.key != ask.key || placement.machine != machine {
             continue;
+        }
+        if placement.devices != ask.devices {
+            return Err(invalid("the launch names other devices than its placement"));
         }
         let Some(bind_row) = view.get(&gpu_part(gpu_kinds::BINDING, order_id, &[])) else {
             return Err(invalid("local launch requires a bound order"));
@@ -2699,6 +2779,28 @@ impl Environment for LocalEnv<'_> {
             free_devices: Vec::new(),
         })
     }
+}
+
+/// The environment of a launch that was given this card of the machine: the one device free for it. Whether another job
+/// has it is the journal's to say.
+struct WithCard<'a> {
+    env: LocalEnv<'a>,
+    card: Option<cards::Card>,
+}
+
+impl Environment for WithCard<'_> {
+    fn observe(&self, key: Id) -> Result<Facts, job_journal::Error> {
+        let card = self.card.iter().map(|card| card.id.clone());
+        Ok(Facts {
+            free_devices: card.collect(),
+            ..self.env.observe(key)?
+        })
+    }
+}
+
+/// Where the receipts keep what the unit of `key` was started on.
+fn ran_on_key(key: Id) -> (Id, String, Id) {
+    (key, "ran_on".to_string(), key)
 }
 
 /// Asked right before a unit runs; a refusal is the word its order hears.
@@ -3514,6 +3616,9 @@ fn held_here(rt: &Runtime) -> measure::Held {
             held.memory_mib = held.memory_mib.saturating_add(memory.div_ceil(MIB));
             held.disk_mib = held.disk_mib.saturating_add(disk.div_ceil(MIB));
             held.running.push((*key, Some(request.cutoff)));
+            if let Resource::WholeDevice(card) = &request.resource {
+                held.cards.insert(card.clone(), (*key, request.cutoff));
+            }
         }
     }
     held
@@ -4299,8 +4404,12 @@ fn read_mem_total_mib() -> Option<u64> {
 mod tests {
     use super::*;
     use pack_gpu_jobs::forms::{
-        Difficulty, DispatchSeen, Limits, OrderClass, PlaceArgs, ReturnPath, Wishes,
+        DeviceClaim, DeviceFacts, Difficulty, DispatchSeen, Limits, OrderClass, PlaceArgs, Request,
+        ReturnPath, Sharing, Wishes,
     };
+    use proofs_host::cards::{CARDS, two_cards};
+    use proofs_host::seats::Unit;
+    use std::process::Command;
 
     fn tid(label: &str) -> Id {
         Id::of(
@@ -4833,6 +4942,153 @@ mod tests {
         );
         let guard = port.lock_runtime();
         assert!(guard.as_ref().unwrap().durable.attempts[&key].forgotten);
+    }
+
+    /// The scope of a machine whose programs `start` starts, its folders below `root`, and the stand-in of its units.
+    fn scope_on(
+        root: &Path,
+        start: impl Fn(&str) -> Command + Send + Sync + 'static,
+    ) -> (LocalScopePort, Arc<Unit>) {
+        let (mut rt, _) = running_unit(root, &AskedUnit::default());
+        rt.facts.line_generation = Some(1);
+        let unit = Arc::new(Unit::default());
+        let port = LocalScopePort {
+            scope: LocalScope {
+                machine: tid("machine"),
+                place: Place::whole_world(tid("world")),
+                room: tid("room"),
+                lead: tid("lead"),
+                mirror: root.join("mirror"),
+                state: root.join("state"),
+                scratch: root.join("scratch"),
+                account: "worker".into(),
+                line: tid("line"),
+                unit: Name::new("second"),
+            },
+            backend: unit.clone(),
+            clock: Arc::new(At(1_000)),
+            node: Some(measure::Node::at(root).with_programs(start)),
+            runtime: Mutex::new(Some(rt)),
+        };
+        (port, unit)
+    }
+
+    fn answered<T: DeserializeOwned>(sent: SendOutcome) -> T {
+        let SendOutcome::Sent { answer } = &sent else {
+            panic!("it is answered: {sent:?}")
+        };
+        let answer = FarAnswer::read(answer).expect("an answer");
+        decode_exact(&answer.body).expect("its form")
+    }
+
+    fn offer_of(port: &LocalScopePort) -> ScopeFacts {
+        answered(port.handle_describe(&encode(&())))
+    }
+
+    /// The launch of the attempt `key`, which was placed on `cards` and claims as many.
+    fn launch(port: &LocalScopePort, key: Id, cards: &[&str]) -> SendOutcome {
+        if let Some(rt) = port.lock_runtime().as_mut() {
+            rt.facts.placements.insert(key, (tid("order"), 1, None));
+            rt.facts.valid_bindings.insert(key);
+        }
+        let claim = DeviceClaim {
+            kind: Name::new("gpu"),
+            count: 1,
+            memory_mib: 0,
+            features: Vec::new(),
+            sharing: Sharing::Exclusive,
+        };
+        let ask = ScopeLaunch {
+            key,
+            scope_form: UNIT,
+            spec: encode(&unit_spec()),
+            args: Vec::new(),
+            request: Request {
+                threads: 1,
+                memory_mib: 1,
+                disk_mib: 1,
+                devices: vec![claim; cards.len()],
+                ..Request::default()
+            },
+            devices: cards.iter().map(|card| card.to_string()).collect(),
+            cutoff_at: Some(Moment(60_000)),
+            require: Vec::new(),
+            network: NETWORK_NONE,
+            outputs: Vec::new(),
+        };
+        port.handle_launch(&WireRequest {
+            act: key,
+            number: 0,
+            destination: HOST_PORT.into(),
+            method: "POST".into(),
+            path: "/scope/launch".into(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            header: None,
+            payload: encode(&ask),
+            is_look_up: false,
+            within_ms: None,
+        })
+    }
+
+    #[test]
+    fn the_scope_offers_the_cards_of_its_machine() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (port, _) = scope_on(root.path(), two_cards());
+        let card = |id: &str| DeviceFacts {
+            id: id.into(),
+            kind: Name::new("gpu"),
+            memory_mib: 24_564,
+            features: vec![id.to_lowercase(), "nvidia-geforce-rtx-4090".into()],
+            held_by: None,
+            busy_until: None,
+        };
+        assert_eq!(offer_of(&port).devices, CARDS.map(card));
+
+        let root = tempfile::tempdir().expect("tempdir");
+        let no_tool = root.path().join("no-tool");
+        let (port, _) = scope_on(root.path(), move |_| Command::new(&no_tool));
+        assert!(
+            offer_of(&port).devices.is_empty(),
+            "a machine with no card tool"
+        );
+    }
+
+    /// Guards against a unit on another card than its attempt was placed on, and against a second job on that card.
+    #[test]
+    fn an_attempt_placed_on_a_card_launches_its_unit_with_that_card() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (port, unit) = scope_on(root.path(), two_cards());
+        let elsewhere = launch(&port, tid("elsewhere"), &["GPU-of-another-machine"]);
+        assert!(matches!(elsewhere, SendOutcome::Failed { .. }));
+        let scratch = fs::read_dir(root.path().join("scratch")).expect("the scratch");
+        assert_eq!(scratch.count(), 0, "refused before anything is made");
+
+        let key = tid("on the second card");
+        let state: ScopeState = answered(launch(&port, key, &CARDS[1..]));
+        let cutoff_at = Some(Moment(60_000));
+        assert_eq!(state, ScopeState::Running { cutoff_at });
+        let again = launch(&port, tid("on the same card"), &CARDS[1..]);
+        assert!(matches!(again, SendOutcome::Failed { .. }), "{again:?}");
+        let given = unit.launches();
+        let given = given
+            .iter()
+            .map(|plan| plan.request.bounds.device.as_deref());
+        assert_eq!(given.collect::<Vec<_>>(), [Some("nvidia1")]);
+        let held = offer_of(&port).devices.into_iter();
+        let held: Vec<_> = held.map(|card| (card.held_by, card.busy_until)).collect();
+        assert_eq!(held, [(None, None), (Some(key), cutoff_at)]);
+    }
+
+    #[test]
+    fn an_attempt_whose_request_names_no_card_launches_its_unit_with_none() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (port, unit) = scope_on(root.path(), two_cards());
+        let _runs: ScopeState = answered(launch(&port, tid("no card"), &[]));
+        let [plan] = &unit.launches()[..] else {
+            panic!("one unit")
+        };
+        assert_eq!(plan.request.bounds.device, None);
     }
 
     /// The tick leaves a resumable job the time for its checkpoint. A job that no loop told of it within the window

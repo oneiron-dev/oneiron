@@ -11,8 +11,9 @@ use crate::fleet::window::{self, Terms};
 use crate::forms::{
     AttemptPhase, AttemptRef, AttemptRow, CancelRow, DrainClearRow, End, KeepFree, OfferRow,
     OpenRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputStored, PassReport,
-    PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSeen,
-    ScopeSignal, ScopeState, ScopeStop, ScopeTold, Signal, StopKind, WorkloadPin, WorkloadRow,
+    PlacementRow, RanOn, ScopeFacts, ScopeKey, ScopeLaunch, ScopeLookedUp, ScopeOutput,
+    ScopeOutputAsk, ScopeSignal, ScopeState, ScopeStop, ScopeTold, Signal, StopKind, WorkloadPin,
+    WorkloadRow,
 };
 use crate::{blocker, fit, keys, kinds, ports, step, stop, words, write_off};
 use core_pack_api::base::fingerprint::Id;
@@ -621,6 +622,23 @@ pub(super) fn record_stop(
     Ok(call.put_as_read(batch, draft))
 }
 
+/// `batch` with what the attempt `n` ran on beside its order, once its scope told it. The scope read it when it started
+/// the unit: what was told first stands.
+fn record_ran_on(
+    call: &Call,
+    batch: Batch,
+    order: Id,
+    n: u16,
+    told: Option<RanOn>,
+) -> Result<Batch, Refusal> {
+    let key = numbered(kinds::RAN_ON, order, n);
+    let Some(told) = told.filter(|_| call.row::<RanOn>(&key).is_none()) else {
+        return Ok(batch);
+    };
+    let draft = call.draft_beside(&RowKey::by_id(kinds::ORDER, order), key, &told)?;
+    Ok(call.put_as_read(batch, draft))
+}
+
 /// `gpu.attempt.write_off`: the Owner closes an attempt whose end cannot be confirmed, or one that ended at its scope
 /// and whose output is still owed, after the wait of the Setting. The same write ends the attempt and closes its
 /// order, so the order starts nothing more on its own; the key is never sent again. A scope that can still tell what
@@ -816,7 +834,11 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         // longer than the window the attempt is unconfirmed, so that the Owner can write it off.
         let is_bound = super::orders::order_binding(call, id).is_some();
         let look_up_port = scope_port_call(call, ports::SCOPE_LOOK_UP, &filler, &order_key, is_bound);
-        let ScopeSeen { state, told } = match call.ask(
+        let ScopeLookedUp {
+            state,
+            told,
+            ran_on,
+        } = match call.ask(
             &look_up_port,
             &ScopeKey { key: attempt.key },
             Some(&attempt_key),
@@ -933,6 +955,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             }
         }
         batch = record_stop(call, batch, id, cancel, told.as_ref(), &after)?;
+        batch = record_ran_on(call, batch, id, n, ran_on)?;
         if after == attempt {
             continue;
         }

@@ -173,6 +173,17 @@ pub(super) fn add_pinned(cx: &ActContext, body: &mut RunRow, plan: Option<Pinned
     add_launch(body, pinned);
 }
 
+/// What the machine of an attempt read of itself. Each reading is the machine's own text. The name of a tool was asked
+/// for, so it is taken as a pin is.
+pub(super) fn of_machine(told: gpu::RanOn) -> gpu::RanOn {
+    let tools = told.tools.into_iter().take(TOLD_MAX);
+    let tools = tools.map(|(name, version)| (as_pinned(&name), version));
+    gpu::RanOn {
+        tools: tools.collect(),
+        ..told
+    }
+}
+
 /// The run as it is written over `row`, its receipt completed from the two: the order a run leaves behind when its
 /// state stops naming it (a give-up can find an order whose launch never heard of it), and the checkpoint a take
 /// kept.

@@ -5,16 +5,22 @@
 //! [`tells`] decides when the vault hears of a reading; the release of a unit never waits for
 //! that, it takes a reading of its own.
 
+use super::cards::{Programs, reading};
 use core_base::fingerprint::Id;
 use core_rows::scope::Moment;
 use pack_gpu_jobs::fleet::snapshot::{Capacity, Load};
+use pack_gpu_jobs::forms::MachineText;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
-/// Where this node's load is read: the kernel's files below one folder.
+/// Where this node's load is read: the kernel's files below one folder. Its cards and its tools are asked of their own
+/// programs.
 #[derive(Clone, Debug)]
 pub struct Node {
     root: PathBuf,
+    pub(super) programs: Programs,
 }
 
 /// What the jobs this node holds have booked, by its own journal.
@@ -24,6 +30,8 @@ pub(super) struct Held {
     pub memory_mib: u64,
     pub disk_mib: u64,
     pub running: Vec<(Id, Option<Moment>)>,
+    /// Each card a job has, by its id: the job, and until when at the latest.
+    pub cards: BTreeMap<String, (Id, Moment)>,
 }
 
 impl Node {
@@ -34,7 +42,24 @@ impl Node {
 
     /// Files of the same names and the same text below `root`.
     pub fn at(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            programs: Programs::started_by(|name| Command::new(name)),
+        }
+    }
+
+    /// The same node on a machine whose own programs, the tool of its cards and the tools a request may name, are
+    /// started by `start`.
+    pub fn with_programs(self, start: impl Fn(&str) -> Command + Send + Sync + 'static) -> Self {
+        Self {
+            programs: Programs::started_by(start),
+            ..self
+        }
+    }
+
+    /// The version of the kernel.
+    pub(super) fn kernel(&self) -> MachineText {
+        reading(self.text("sys/kernel/osrelease").as_deref())
     }
 
     /// One fresh reading. The free memory is what the kernel calls available, with no booking

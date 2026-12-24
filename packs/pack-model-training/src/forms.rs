@@ -731,10 +731,10 @@ pub mod gpu {
     use core_pack_api::rows::scope::Place;
     pub use forms_gpu::{
         AttemptPhase, AttemptRow, Blocker, CancelArgs, CancelSeen, CheckpointSeen, Decision,
-        DeviceClaim, End, Limits, OrderClass, OrderListed, OrderOutcome, OrderRef, OrderRow,
-        OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs,
-        PlacementRow, Request, Sharing, StopKind, TicketSeen, Tool, Wait, WarmInput, Wishes,
-        WorkloadPin, WorkloadRef,
+        DeviceClaim, End, GivenCard, Limits, MachineText, OrderClass, OrderListed, OrderOutcome,
+        OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow,
+        OutputsSeen, PlaceArgs, PlacementRow, RanOn, Request, Sharing, StopKind, TicketSeen, Tool,
+        Wait, WarmInput, Wishes, WorkloadPin, WorkloadRef,
     };
 
     /// gpu-jobs' purpose of the id of an order placed under a caller's key (its `purposes::ORDER_BY_KEY`).

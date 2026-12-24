@@ -40,7 +40,8 @@ pub struct Bounds {
     pub tasks: u32,
     pub disk_bytes: u64,
     /// `None`: CPU only. `Some(name)`: one whole device below `/dev`, by its name (`card-1`) or
-    /// its path, the job's alone.
+    /// its path, the job's alone. One of NVIDIA's cards (`nvidia0`) brings the control nodes of its
+    /// driver with it, which are no card's own (README.md, "The device of a job").
     pub device: Option<String>,
     pub maximum_ms: u64,
     pub grace_ms: u64,

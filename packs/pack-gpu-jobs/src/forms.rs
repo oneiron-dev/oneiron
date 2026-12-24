@@ -13,11 +13,12 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::BlobHash;
 pub use forms_gpu::{
     AttemptPhase, AttemptRow, Blocker, CancelArgs, CancelSeen, CheckpointSeen, Decision,
-    DeviceClaim, DeviceFacts, End, Limits, OrderClass, OrderListed, OrderOutcome, OrderRef,
-    OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputsSeen, PlaceArgs,
-    PlacementRow, Request, RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput,
-    ScopeOutputAsk, ScopeSeen, ScopeSignal, ScopeState, ScopeStop, ScopeTold, Sharing, Signal,
-    StopKind, TicketSeen, Tool, Wait, WarmInput, Wishes, WorkloadPin, WorkloadRef,
+    DeviceClaim, DeviceFacts, End, GivenCard, Limits, MachineText, OrderClass, OrderListed,
+    OrderOutcome, OrderRef, OrderRow, OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow,
+    OutputsSeen, PlaceArgs, PlacementRow, RanOn, Request, RunningHere, ScopeFacts, ScopeKey,
+    ScopeLaunch, ScopeLookedUp, ScopeOutput, ScopeOutputAsk, ScopeSeen, ScopeSignal, ScopeState,
+    ScopeStop, ScopeTold, Sharing, Signal, StopKind, TicketSeen, Tool, Wait, WarmInput, Wishes,
+    WorkloadPin, WorkloadRef,
 };
 pub use forms_tasks::{DispatchQuery, DispatchSeen};
 use serde::{Deserialize, Serialize};

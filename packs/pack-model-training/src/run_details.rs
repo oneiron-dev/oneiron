@@ -5,7 +5,7 @@
 
 use super::{
     Binding, CheckpointPin, FileKind, FilePin, Measure, PartPin, PinnedPlan, ProbeOutcome,
-    ProbePlan, RunRow, RunSeen, RunState, RunsOn, Score, Seat, TestSeen,
+    ProbePlan, RunRow, RunSeen, RunState, RunsOn, Score, Seat, TestSeen, gpu,
 };
 use crate::timeline::DataTimeline;
 use core_pack_api::SettingsInForce;
@@ -70,6 +70,10 @@ pub struct RunDetails {
     /// What the compute told of the run when a take found it over, whatever it left. Left out like the plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<Evidence>,
+    /// What the attempt the run's files are of ran on, as its machine read it: the card it was given, and the versions
+    /// of the card's driver, of the kernel and of each tool asked for. Left out like the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_on: Option<gpu::RanOn>,
 }
 
 /// What the compute told of a run beside its files: `gpu-jobs` of the order and every attempt at it, or a service
@@ -148,6 +152,7 @@ impl RunDetails {
             result,
             plan,
             evidence,
+            ran_on,
         } = told;
         self.settings = self.settings.take().or(settings);
         self.base = self.base.take().or(base);
@@ -157,6 +162,7 @@ impl RunDetails {
         self.result = self.result.or(result);
         self.plan = self.plan.take().or(plan);
         self.evidence = self.evidence.take().or(evidence);
+        self.ran_on = self.ran_on.take().or(ran_on);
     }
 }
 
@@ -185,6 +191,8 @@ struct Tails {
     evidence: Option<Evidence>,
     tests: Vec<TestSeen>,
     binding: Option<Binding>,
+    /// What its take heard the run ran on.
+    ran_on: Option<gpu::RanOn>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -209,7 +217,8 @@ struct ReceiptAnswered {
     take: RunDetails,
 }
 
-/// The same for what one step told. Only a launch pins a plan and only a take hears evidence: both go to the tails.
+/// The same for what one step told. Only a launch pins a plan, and only a take hears evidence and what the run ran on:
+/// all three go to the tails.
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "RunDetails")]
 struct DetailsAnswered {
@@ -223,6 +232,8 @@ struct DetailsAnswered {
     plan: Option<PinnedPlan>,
     #[serde(skip)]
     evidence: Option<Evidence>,
+    #[serde(skip)]
+    ran_on: Option<gpu::RanOn>,
 }
 
 /// A run's row inside the answer, each field in its published place and always written. It names every field of
@@ -262,9 +273,11 @@ impl From<RunSeen> for Answered {
             binding,
         } = seen;
         let mut receipt = row.receipt.take();
-        let (plan, evidence) = receipt.as_mut().map_or((None, None), |receipt| {
-            (receipt.launch.plan.take(), receipt.take.evidence.take())
+        let of_steps = receipt.as_mut().map(|receipt| {
+            let RunReceipt { launch, take, .. } = receipt;
+            (launch.plan.take(), take.evidence.take(), take.ran_on.take())
         });
+        let (plan, evidence, ran_on) = of_steps.unwrap_or_default();
         let receipt = receipt.map(ReceiptSent);
         Answered {
             run,
@@ -277,6 +290,7 @@ impl From<RunSeen> for Answered {
                 evidence,
                 tests,
                 binding,
+                ran_on,
             },
         }
     }
@@ -291,10 +305,12 @@ impl From<Answered> for RunSeen {
             evidence,
             tests,
             binding,
+            ran_on,
         } = sent.tails;
         let receipt = receipt.map(|ReceiptSent(mut receipt)| {
             receipt.launch.plan = plan;
             receipt.take.evidence = evidence;
+            receipt.take.ran_on = ran_on;
             receipt
         });
         RunSeen {

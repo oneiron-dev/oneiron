@@ -1,0 +1,603 @@
+#!/usr/bin/env bash
+# Two training orders on a machine with a graphics card, one that names the card and one that names none: which card
+# each unit saw, what each run's report says it ran on, and what the unit costs the program that runs in it.
+#
+#   sudo hosts/home/tests/train_order_on_a_card.sh <card> [<command> [<word>...]]
+#
+# <card>     one of this machine's NVIDIA cards, as the driver's own tool has it: its id (`nvidia-smi -L` prints it,
+#            GPU-...), or its name where only one card has that name ("NVIDIA GeForce RTX 4090").
+# <command>  what is timed. It works on the one card it can see, and the last word it prints is the seconds that took,
+#            by its own clock. With none it is `python3 -I -B scripts/copy_on_the_card.py`, a program of this script's
+#            own (below): it copies 1 TiB inside the card's memory, through the driver's library libcuda.so.1.
+#
+# It makes a vault and serves it with the program `oneiron`. There a lead starts two runs by `train.start` and a carrier
+# places their orders, as in a company. Each runs in a unit that this machine's own service manager makes, and the unit
+# with the card runs the command five times. This script runs the same files five times by hand: under the same account,
+# in a folder on the same disk, with nothing walled. One run by hand comes first and is not counted, for a card that has
+# done nothing is slower. Three are counted before the unit's five and two after them, so that a card that grows warm
+# slows both alike. Nothing else should use the card meanwhile.
+#
+# It prints one JSON object:
+#   card           the card that was named: `id`, `name`
+#   command        `words`; `program`, where this machine has it; `says`, what its last run by hand printed before its
+#                  span
+#   named_the_card, named_no_card
+#                  one for each order. `saw`: the cards its unit could open or was told of, by their ids. `report`: what
+#                  `train.read` says the run ran on (the card and its driver, the kernel, the tool its request names)
+#   seconds        the command's own spans: `in_the_unit`, `by_hand`, five of each
+#   ratio          the sum of the first by the sum of the second; null when the command did not run in the unit
+#   failed         what did not hold, in words
+# Exit 0: `failed` is empty. Exit 1: it is not, for the unit that named no card saw one; or the unit that named the card
+# did not see that card alone; or a report does not name the card its unit was given; or the command failed in the unit;
+# or its five runs there took over 1 per cent longer than the five by hand. Exit 2: this did not run to its end; why
+# stands on the standard error, and there is no object.
+#
+# It needs root; systemd, as hosts/job-unit/README.md says; python3, 3.9 or newer; nvidia-smi; a folder /home on a disk
+# of this machine; and the program:
+#   cargo build --release --locked -p host-home --bin oneiron
+# What a unit's software is, is not settled yet: a unit sees what this machine has installed below /usr, and nothing in
+# /home, /root, /srv, /opt, /mnt, /media or /var/lib. So the command and all it uses must be there; `command` and the
+# reports say what that was. These variables change the rest:
+#   ONEIRON_PROGRAM  the program, when it is not target/release/oneiron of this tree
+#   JOB_ACCOUNT      the account the units run under (nobody); it must be let open the card
+#   JOB_MEMORY_MIB   the memory of a unit (half of this machine's)
+#   JOB_SECONDS      the longest that five runs may take (600)
+#
+# It reaches no network and spends nothing. The vault, the units and their files are taken away at the end, also when it
+# is stopped before; lines in the system's own log stay.
+set -uo pipefail
+umask 022
+
+cannot() { echo "train_order_on_a_card.sh: $*" >&2; exit 2; }
+
+[ $# -ge 1 ] || cannot "usage: sudo $0 <card> [<command> [<word>...]]"
+export CARD=$1
+shift
+[ $# -ge 1 ] || set -- python3 -I -B scripts/copy_on_the_card.py
+TREE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd) || cannot "it runs from its place in the tree"
+PROGRAM=${ONEIRON_PROGRAM:-$TREE/target/release/oneiron}
+JOB_ACCOUNT=${JOB_ACCOUNT:-nobody}
+JOB_MEMORY_MIB=${JOB_MEMORY_MIB:-$(awk '/^MemTotal:/ { print int($2 / 2048) }' /proc/meminfo)}
+JOB_SECONDS=${JOB_SECONDS:-600}
+export TREE PROGRAM JOB_ACCOUNT JOB_MEMORY_MIB JOB_SECONDS
+
+[ "$(id -u)" = 0 ] || cannot "only root may make a unit that runs under another account"
+[ -d /run/systemd/system ] || cannot "systemd does not run this machine"
+for tool in nvidia-smi python3 systemctl systemd-run busctl getent mount; do
+  command -v "$tool" > /dev/null || cannot "this machine has no $tool"
+done
+getent passwd "$JOB_ACCOUNT" > /dev/null || cannot "this machine has no account $JOB_ACCOUNT: name one in JOB_ACCOUNT"
+[ -x "$PROGRAM" ] || cannot "no program at $PROGRAM: build it, or name one in ONEIRON_PROGRAM"
+
+# Everything lies in one folder of /home, of which a unit is shown its own files and nothing else.
+T=$(mktemp -d -p /home oneiron-card.XXXXXXXX) || cannot "it makes a folder in /home"
+export T
+unset ONEIRON_AS ONEIRON_TURN_TRACE ONEIRON_STEP_PROFILE
+export HOME=$T ONEIRON_DOOR=$T/keys/door
+ENGINE="" TALK="" OTHERS=""
+systemctl is-active --quiet oneiron.slice && OTHERS=yes
+
+ended() { [ -z "$1" ] || { kill "$1"; wait "$1"; }; } 2> /dev/null
+
+clean() {
+  trap '' HUP INT TERM
+  ended "$TALK"
+  ended "$ENGINE"
+  local claim unit
+  for claim in "$T"/state/units/*.claim; do
+    [ -e "$claim" ] || continue
+    unit=oneiron-job-$(basename "$claim" .claim)
+    systemctl stop "$unit-cutoff.timer" "$unit.path" "$unit.service" "$unit.slice"
+    systemctl reset-failed "$unit.service" "$unit-cutoff.service"
+  done 2> /dev/null
+  # The manager keeps the slices that the units of all orders lie in. They go too when this run brought them and no unit
+  # is in them.
+  local all=/sys/fs/cgroup/oneiron.slice/oneiron-job.slice
+  if [ -z "$OTHERS" ] && [ -d "$all" ] && [ -z "$(find "$all" -mindepth 1 -type d -print -quit)" ]; then
+    systemctl stop oneiron.slice
+  fi
+  if mountpoint -q "$T/disk"; then umount "$T/disk" || umount --lazy "$T/disk"; fi
+  rm -rf --one-file-system "$T" || cannot "it leaves $T behind"
+}
+trap clean EXIT
+trap 'exit 2' HUP INT TERM
+
+# A unit's disk is bounded by the size of the filesystem its folder lies on, so that is one of its own.
+chmod 0711 "$T" && mkdir "$T/mirror" "$T/disk" && mkdir -m 0700 "$T/state" \
+  && mount -t tmpfs -o size=64m,mode=0711,nosuid,nodev oneiron-card "$T/disk" && mkdir -m 0700 "$T/disk/scratch" \
+  || cannot "its folders cannot be made"
+
+# The program that both runs pin, and that is run by hand: `prove.py <rows> <settings> <result>`.
+cat > "$T/prove.py" <<'PY'
+"""Tells which cards it sees, then runs the command of its settings and keeps the seconds the command tells."""
+import json
+import os
+import re
+import subprocess
+import sys
+
+
+def opens(node):
+    try:
+        os.close(os.open(f"/dev/{node}", os.O_RDWR))
+    except OSError:
+        return False
+    return True
+
+
+def printed(words):
+    """What a program printed, or None and why: it did not start, or did not end well."""
+    try:
+        done = subprocess.run(words, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace")
+    except OSError as error:
+        return None, str(error)
+    if done.returncode:
+        return None, f"it ended with {done.returncode}: {(done.stdout + done.stderr).strip()[-1500:]}"
+    return done.stdout.strip(), None
+
+
+_, settings, result = sys.argv[1:]
+with open(settings, encoding="utf-8") as file:
+    settings = json.load(file)
+# By hand the runs come in parts. The command hears nothing of it.
+runs = int(os.environ.pop("RUNS", settings["runs"]))
+listed, _ = printed(["nvidia-smi", "-L"])
+told = {
+    "opened": [node for node in os.listdir("/dev") if re.fullmatch(r"nvidia\d+", node) and opens(node)],
+    "listed": re.findall(r"\(UUID: (GPU-[^)]+)\)", listed or ""),
+    "seconds": [],
+    "says": None,
+    "failed": None,
+}
+for _ in range(runs):
+    said, told["failed"] = printed(settings["command"])
+    if said is None:
+        break
+    *says, span = said.rsplit(maxsplit=1) or [""]
+    try:
+        told["seconds"].append(float(span))
+    except ValueError:
+        told["failed"] = f"the last word it printed is no number of seconds: {said[-1500:]!r}"
+        break
+    told["says"] = "".join(says)[-1500:]
+with open(result, "w", encoding="utf-8") as file:
+    json.dump(told, file)
+PY
+
+cat > "$T/copy_on_the_card.py" <<'PY'
+"""Copies 256 MiB from one half of a buffer on the card to the other, 4,096 times. Prints what it used, and how long."""
+import ctypes
+import time
+
+SIZE, TIMES = 256 << 20, 4096
+cuda = ctypes.CDLL("libcuda.so.1")
+
+
+def ok(status):
+    if status:
+        word = ctypes.c_char_p()
+        cuda.cuGetErrorName(status, ctypes.byref(word))
+        raise SystemExit(f"libcuda.so.1 answers {(word.value or b'').decode()} ({status})")
+
+
+version, card, context, name = ctypes.c_int(), ctypes.c_int(), ctypes.c_void_p(), ctypes.create_string_buffer(128)
+buffer = ctypes.c_uint64()
+ok(cuda.cuInit(0))
+ok(cuda.cuDriverGetVersion(ctypes.byref(version)))
+ok(cuda.cuDeviceGet(ctypes.byref(card), 0))
+ok(cuda.cuDeviceGetName(name, 128, card))
+ok(cuda.cuCtxCreate_v2(ctypes.byref(context), 0, card))
+ok(cuda.cuMemAlloc_v2(ctypes.byref(buffer), ctypes.c_size_t(2 * SIZE)))
+
+
+def copies(times):
+    for _ in range(times):
+        ok(cuda.cuMemcpyDtoD_v2(ctypes.c_uint64(buffer.value + SIZE), buffer, ctypes.c_size_t(SIZE)))
+    ok(cuda.cuCtxSynchronize())
+
+
+copies(TIMES // 8)  # not timed: the card's clocks rise
+start = time.perf_counter()
+copies(TIMES)
+seconds = time.perf_counter() - start
+print(f"libcuda.so.1 of CUDA {version.value // 1000}.{version.value % 1000 // 10}, {name.value.decode()}:", seconds)
+PY
+
+# The talk with the vault, in two halves: `talk.py company` before the machine serves its scope, `talk.py orders` after.
+cat > "$T/talk.py" <<'PY'
+import json
+import os
+import pwd
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from xml.etree import ElementTree
+
+T = Path(os.environ["T"])
+sys.path.insert(0, os.environ["TREE"] + "/tools/house/kit")
+from orders import blake3, given_out, number  # noqa: E402
+
+ACCOUNT = pwd.getpwnam(os.environ["JOB_ACCOUNT"])
+MEMORY_MIB, LONGEST_S = int(os.environ["JOB_MEMORY_MIB"]), int(os.environ["JOB_SECONDS"])
+DISK_MIB = 64
+PLACE = json.loads((T / "place.json").read_text())
+SCOPE, FACTS = T / "scope.json", T / "facts.json"
+# The path a unit has.
+PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# The files of a run by the names its command has for them. A run hands in weights: what this one says of itself goes
+# home under the name of some.
+SCRIPT, ROWS, SETTINGS, RESULT = "scripts/prove.py", "rows.jsonl", "settings.json", "told.safetensors"
+ARGV = ["python3", "-I", "-B", SCRIPT, ROWS, SETTINGS, RESULT]
+RUNS = 5
+SKILL = """---
+name: see-the-card
+description: Tells which cards a run's unit sees, and times a command there.
+---
+Runs `scripts/prove.py`. It trains nothing.
+"""
+
+# What the two seats of a company may do (`LEAD` and `CARRIER` of proofs/proofs-host/src/seats.rs), and what a lead that
+# trains may do beside it.
+LEAD = """memory.read model.offers tasks.get tasks.brief tasks.dispatch notes.create gpu.workload.pin
+    gpu.order.authorize gpu.order.place gpu.order.read gpu.order.by_key gpu.order.bound gpu.order.for_ticket
+    gpu.order.cancel gpu.output.read gpu.order.status gpu.result.read talk.read.room setting.read"""
+TRAINS = """memory.put_record skills.get train.prepare train.start train.pin_dispatch train.inputs train.take
+    train.read train.result.file"""
+CARRIER = """memory.read tasks.get tasks.brief gpu.order.by_key gpu.order.place_bound gpu.result.delivery
+    gpu.result.reconcile"""
+
+
+def cannot(why):
+    print(f"train_order_on_a_card.sh: {why}", file=sys.stderr)
+    sys.exit(2)
+
+
+def oneiron(*words, seat=None, text=""):
+    """What the program prints: at the Owner's door, or at the seats' door with a seat's key."""
+    by = {} if seat is None else {"ONEIRON_DOOR": str(T / "seats")}
+    key = [] if seat is None else ["--as", seat["folder"]]
+    done = subprocess.run([os.environ["PROGRAM"], *key, *words], input=text, capture_output=True, text=True,
+                          env={**os.environ, **by})
+    if done.returncode:
+        cannot(f"`oneiron {' '.join(words[:2])}` is refused: {(done.stdout + done.stderr).strip()[-1500:]}")
+    return done.stdout
+
+
+def call(verb, args=None, seat=None, raw=None, place=PLACE):
+    """The whole answer of a call that is done: the Owner's, or a seat's. What the vault asks the Owner first, he
+    approves."""
+    given = ["--args-stdin"] if raw is None else ["--args-raw", raw]
+    words = ["call", verb, "--place", json.dumps(place), "--call", secrets.token_hex(16), *given]
+    for _ in range(100):
+        answer = json.loads(oneiron(*words, seat=seat, text=json.dumps(args) if raw is None else ""))
+        if answer["answer"] == "done":
+            return answer
+        for ask in call("checkin.open_asks")["output"]:
+            call("checkin.answer", {"ask": ask["ask"], "effect": ask["effect"], "reply": "ApproveOnce",
+                                    "proof": "ConfirmByHand"})
+        time.sleep(0.1)
+    cannot(f"{verb} is held, and no yes of the Owner's lets it go")
+
+
+def told_by(*words):
+    """What a program of this machine prints, found as a unit finds it."""
+    return subprocess.run(words, capture_output=True, text=True, check=True, env={"PATH": PATH}).stdout
+
+
+def cards():
+    """The cards of this machine by their own nodes: the id and the name of each."""
+    found = ElementTree.fromstring(told_by("nvidia-smi", "-q", "-x")).iter("gpu")
+    return {f"nvidia{card.findtext('minor_number')}": {"id": card.findtext("uuid"),
+                                                       "name": card.findtext("product_name")} for card in found}
+
+
+def named_card():
+    """The card this script was told to use."""
+    asked, found = os.environ["CARD"], list(cards().values())
+    fit = [card for card in found if asked == card["id"]] or [card for card in found if asked == card["name"]]
+    if len(fit) != 1:
+        cannot(f"{len(fit)} cards of this machine are {asked!r}; it has {json.dumps(found)}")
+    return fit[0]
+
+
+def company():
+    """The Owner's part: the packs, a lead and a carrier with a room, a line of seconds, and this machine set to run
+    the orders of the lead. Leaves the scope's file for the program, and the facts for `orders`."""
+    named_card()
+    about = json.loads(oneiron("status"))
+    owner, machine = about["first_person"], about["machine"]
+    for pack in "talk notes tasks model wire_chat budget linux-scope gpu skills train".split():
+        oneiron("install", pack)
+
+    def owner_does(verb, args=None, raw=None):
+        return call(verb, args, raw=raw)["output"]
+
+    def sets(key, value, at="Vault"):
+        owner_does("setting.set", {"key": key, "place": at, "value": value})
+
+    def seat(label):
+        invited = owner_does("people.invite", {"kind": "Agent", "label": label, "lasts": 86_400_000, "by_link": False,
+                                               "asks_account": False})
+        owner_does("people.accept", {"invitation": invited["invitation"]})
+        person, folder = invited["person"], str(T / label)
+        owner_does("machine.name_agent", {"agent": person, "machine": machine, "moved_from": None})
+        key = json.loads(oneiron("key", "new", folder, "--person", person))
+        owner_does("people.enrol_key", raw=key["args_raw"])
+        return {"id": person, "folder": folder}
+
+    def grant(kind, holder, powers, maxima=None):
+        given = call("grant.give", {
+            "holder": {"kind": kind, "id": holder}, "role": None, "powers": powers.split(), "reach": {"At": PLACE},
+            "kind": "Ordinary", "line_maxima": maxima or {}, "widens": None})
+        rows = given["receipt"]["changed"]
+        return next(bytes(row["key"]).hex() for row in rows if row["table"] == "grant.grant")
+
+    call("checkin.write_mode_row", {"Put": {
+        "id": "01" + secrets.token_hex(32), "about": {"Class": "checkin.class.reversible_work"}, "at": "Vault",
+        "whom": "Everyone", "mode": "NeverAsk", "author": {"PolicyHolder": owner}}}, place=None)
+    cap = 4 * LONGEST_S
+    line = owner_does("line.open", {"payer": owner, "unit": {"class": "ComputeSeconds", "name": "second"},
+                                    "place": PLACE, "issuer": None})
+    sets("line.cap", {"Int": cap}, at={"Item": line})
+    lead, carrier = seat("lead"), seat("carrier")
+    room = owner_does("scope.make_room")
+    for one in (lead, carrier):
+        owner_does("scope.add_to_room", {"room": room, "who": one["id"], "history": "Full", "role": None})
+    owner_does("grant.give_role", {"holder": {"kind": "Person", "id": lead["id"]}, "role": "member",
+                                   "reach": {"At": PLACE}})
+    orders = grant("Person", lead["id"], LEAD, {line: cap})
+    grant("Person", lead["id"], TRAINS)
+    grant("Person", carrier["id"], CARRIER)
+    # The holder of a pack's Grant is an id of the pack's name (`pack_holder`, core/core-decls/src/grant.rs).
+    purpose, pack = b"gate.pack_holder", b"gpu"
+    framed = (bytes([1]) + len(purpose).to_bytes(2, "little") + purpose + (1).to_bytes(4, "little")
+              + len(pack).to_bytes(8, "little") + pack)
+    grant("Pack", "01" + blake3(framed), "tasks.get tasks.brief memory.read model.offers")
+    grant("Machine", machine, "gpu.result.observe gpu.result.finish gpu.report.intake gpu.machine.report")
+
+    def limit(person):
+        of = {"provider": "linux-scope", "payer": owner, "class": "ComputeSeconds", "unit": "second"}
+        return {"scope": {"line": of, "place": PLACE, "account": None, "person": person, "tree": None,
+                          "project": None, "purpose": None},
+                "aliases": [], "owner": owner, "kind": "Authority", "from": 0, "until": 2**63 - 1, "zone": "UTC",
+                "windows": [], "cap": cap, "max_price": None, "slots": None, "permission": "01" + secrets.token_hex(32)}
+
+    owner_does("budget.limits.change", {
+        "source": "caps", "place": PLACE, "revision": 1, "replaces": None, "words": "The seconds of two orders.",
+        "spoken_at": int(time.time() * 1000), "limits": [limit(None), limit(lead["id"])]})
+
+    def way(via, kind):
+        return {"Map": {"via": {"Text": via}, "accepts": {"List": [{"Text": kind}]}}}
+
+    handlers = {"Map": {"ask": way("relay", "ask"), "job": way("ticket", "job")}}
+    sets("talk.carry", {"Map": {PLACE["world"] + ":*:*:*": {"Map": {
+        "room": {"Text": room}, "lead": {"Text": lead["id"]}, "handlers": handlers}}}})
+    sets("talk.wake.clock", {"Map": {PLACE["world"]: {"Map": {
+        "gap_s": {"Int": 1}, "per_hour": {"Int": 60}, "deadline_s": {"Int": 120}}}}})
+    owner_does("notes.create", {"kind": "observation", "title": "resumed", "tags": ["wake-pause"], "about": [],
+                                "text": "resumed", "overrides": {}, "source": "UserStated", "written_from": [],
+                                "origin": None})
+    for loop in ("gpu.loop.place_every", "gpu.loop.serve_every"):
+        sets(loop, {"Map": {"every_ms": {"Int": 1_000}}})
+    sets("gpu.scope.filled_by", {"Text": "linux-scope"}, at={"Machine": machine})
+    sets("gpu.machine.execution", {"Name": "on"}, at={"Machine": machine})
+    skill = owner_does("skills.save", {
+        "file": SKILL, "protected": False, "shipped_by": None,
+        "files": [{"path": f"scripts/{name}", "bytes": list((T / name).read_bytes())}
+                  for name in ("prove.py", "copy_on_the_card.py")]})
+
+    SCOPE.write_text(json.dumps({
+        "machine": machine, "place": PLACE, "room": room, "lead": lead["id"], "mirror": str(T / "mirror"),
+        "state": str(T / "state"), "scratch": str(T / "disk/scratch"), "account": ACCOUNT.pw_name, "line": line,
+        "unit": "second"}))
+    FACTS.write_text(json.dumps({"machine": machine, "lead": lead, "carrier": carrier, "room": room, "grant": orders,
+                                 "skill": skill}))
+
+
+class Company:
+    """The lead's and the carrier's part, by the facts that `company` left."""
+
+    def __init__(self):
+        self.facts = json.loads(FACTS.read_text())
+        # A plan names a tool in the one version that it is to have.
+        self.python = {"name": "python3", "version": told_by("python3", "--version").split()[-1]}
+
+    def lead(self, verb, args):
+        return call(verb, args, seat=self.facts["lead"])["output"]
+
+    def started(self, label, devices, settings):
+        """A run of the lead's, pinned to its machine and to a ticket of its own, its files laid out for the unit."""
+        facts, settings = self.facts, json.dumps(settings).encode()
+        row = self.lead("memory.put_record", {
+            "kind": "memory.record", "text": json.dumps({"order": label}), "fields": {}, "source": "Generated",
+            "level": 1, "written_from": [], "origin": [], "occurred": None})
+        cut = self.lead("train.prepare", {"seat": {"Role": {"role": "chat"}}, "rows": [row], "held_out_permille": 0,
+                                          "order": "Input", "holdout": "None"})
+        nothing = {"objective": label, "intent": "", "limits": [], "read_first": [], "done_means": [], "ask_when": []}
+        task = call("tasks.create", {
+            "line": label, "role": "Task", "assignee": None, "brief": nothing, "parent": None, "waits_on": [],
+            "due": None, "type_ref": None, "open_to_take": False, "watch": False, "origin": None,
+            "written_from": []})["output"]["task"]
+        self.lead("tasks.dispatch", {"gives": [{"task": task, "to": facts["carrier"]["id"]}]})
+        read = call("tasks.get", seat=facts["lead"], raw=number(33).hex() + task + "01")
+        ticket = "01" + secrets.token_hex(32)
+        request = self.lead("notes.create", {
+            "kind": "observation", "title": f"request job: ticket:{ticket}", "tags": ["request", "request-job"],
+            "about": [], "text": f"ticket:{ticket}", "overrides": {}, "source": "Generated", "written_from": [],
+            "origin": None})["note"]
+        plan = {
+            "argv": ARGV, "settings": list(settings), "base": "Scratch",
+            "layout": {"nodes": 1, "processes": 1, "rows": ROWS, "settings": SETTINGS, "base": None},
+            "resources": {"threads": 1, "memory_mib": MEMORY_MIB, "disk_mib": DISK_MIB, "devices": devices,
+                          "tools": [self.python], "whole_machine": False},
+            "placement": [facts["machine"]],
+            "destination": {"Ticket": {"ticket": ticket, "request": request}},
+            "evaluation": {"harness": "none@1", "settings": [],
+                           "cases": [{"id": "none", "input": list(bytes.fromhex(blake3(b"")))}]},
+            "writes": [["Weights", RESULT]],
+        }
+        pinned = self.lead("train.start", {"run": cut["run"], "skill": facts["skill"]["skill"], "program": None,
+                                           "plan": plan})
+        stage = oneiron("train-stage", cut["run"], "--local-scope", str(SCOPE), seat=facts["lead"]).strip()
+        return {"label": label, "run": cut["run"], "stage": stage, "ticket": ticket, "request": request, "task": task,
+                "given": given_out(bytes.fromhex(read["output_raw"])),
+                "workload": pinned["state"]["Ticketed"]["workload"],
+                "inputs": [[ROWS, cut["training"]["hash"]], [SETTINGS, list(bytes.fromhex(blake3(settings)))]]}
+
+    def ended(self, run):
+        """Has the order of a started run placed, and waits for its end: what its unit told, and the run's report."""
+        facts, label, given, now = self.facts, run["label"], run["given"], int(time.time() * 1000)
+        cutoff = LONGEST_S * 1000
+        order = {
+            "workload": run["workload"], "request": None, "cutoff_ms": cutoff,
+            "limits": {"machines": [facts["machine"]], "devices": [], "caps": []},
+            "wishes": {"machine": None, "warm": [], "role": ""}, "class": "Normal",
+            "wait": {"Until": now + cutoff + 600_000}, "retry_on": [], "rent_from": None, "after": None,
+            "output_to": run["request"],
+        }
+        ticket = {
+            "ticket": run["ticket"], "assignment": given, "need": label, "prompt": f"run {label}", "difficulty": "Easy",
+            "deliverable": RESULT,
+            "target": {"place": PLACE, "lead": facts["lead"]["id"], "carrier": facts["carrier"]["id"],
+                       "room": facts["room"], "request": run["request"], "task": run["task"],
+                       "dispatch": given["given"], "attempt": given["attempt"], "grant": facts["grant"]},
+            "budget": LONGEST_S, "unit": "second", "deadline": now + cutoff + 1_200_000, "entry": SCRIPT,
+            "inputs": run["inputs"], "model": "scratch", "revision": facts["skill"]["hash"], "rule": "none@1",
+            "verdict_file": RESULT, "recipient": facts["lead"]["id"], "order": order,
+        }
+        self.lead("gpu.order.authorize", ticket)
+        placed = call("gpu.order.place_bound", {
+            "ticket": run["ticket"], "request": run["request"], "expected": ticket}, seat=facts["carrier"])["output"]
+        until = time.monotonic() + LONGEST_S + 120
+        while True:
+            state = self.lead("train.take", {"run": run["run"]})["state"]
+            if state == "KeptUnproved":
+                break
+            if not (isinstance(state, dict) and state.keys() & {"Ticketed", "Ordered"}) or time.monotonic() > until:
+                order = self.lead("gpu.order.read", {"order": placed["order"]})
+                order = {name: order[name] for name in ("state", "placements", "attempts")}
+                cannot(f"the order that {label} came to {json.dumps(state)}: {json.dumps(order)}")
+            time.sleep(2)
+        seen = self.lead("train.read", {"run": run["run"]})["tails"]
+        ask = {"run": run["run"], "name": RESULT, "from": 0, "len": seen["files"][0]["bytes"]}
+        return json.loads(bytes(self.lead("train.result.file", ask)["bytes"])), seen["ran_on"]
+
+
+def by_hand(stage, card, runs):
+    """What the program of a stage tells when this script starts it as the unit does, in a folder on the units' disk."""
+    with tempfile.TemporaryDirectory(dir=T / "disk", prefix="by-hand-") as folder:
+        os.chown(folder, ACCOUNT.pw_uid, ACCOUNT.pw_gid)
+        # Nothing walls the other cards off here, so the command is told which one is meant.
+        env = {"PATH": PATH, "HOME": "/", "CUDA_VISIBLE_DEVICES": card["id"], "RUNS": str(runs)}
+        started = subprocess.Popen([f"{stage}/start", *ARGV], cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, user=ACCOUNT.pw_uid,
+                                   group=ACCOUNT.pw_gid, extra_groups=[], start_new_session=True)
+        try:
+            said, _ = started.communicate(timeout=LONGEST_S)
+        except subprocess.TimeoutExpired:
+            cannot(f"the command takes longer than {LONGEST_S} seconds by hand: give it more in JOB_SECONDS")
+        finally:
+            if started.poll() is None:
+                os.killpg(started.pid, signal.SIGKILL)
+        if started.returncode:
+            cannot(f"by hand, {SCRIPT} ended with {started.returncode}: {said[-1500:]}")
+        told = json.loads(Path(folder, RESULT).read_text())
+    if told["failed"]:
+        cannot(f"the command fails by hand: {told['failed']}")
+    return told
+
+
+def orders(command):
+    """The two orders, the runs by hand between them, and the object that this script prints."""
+    card, nodes, lab = named_card(), cards(), Company()
+    claim = {"kind": "gpu", "count": 1, "memory_mib": 0, "features": [card["id"].lower()], "sharing": "Exclusive"}
+    failed = []
+
+    def judged(told, report, given):
+        ids = {nodes[node]["id"] if node in nodes else node for node in told["opened"]} | set(told["listed"])
+        whose = f"the unit that named {given or 'no card'}"
+        if ids != ({given} if given else set()):
+            failed.append(f"{whose} saw {', '.join(sorted(ids)) or 'no card'}")
+        if report is None:
+            failed.append(f"no report says what {whose} ran on")
+        elif (named := report["card"] and report["card"]["id"]) != given:
+            failed.append(f"the report on {whose} names {named or 'no card'}")
+        return {"saw": sorted(ids), "report": report}
+
+    run = lab.started("names the card", [claim], {"runs": RUNS, "command": command})
+    by_hand(run["stage"], card, 1)
+    hand = by_hand(run["stage"], card, 3)["seconds"]
+    unit, report = lab.ended(run)
+    named_the_card = judged(unit, report, card["id"])
+    last = by_hand(run["stage"], card, RUNS - len(hand))
+    hand += last["seconds"]
+    ratio = None
+    if unit["failed"]:
+        failed.append(f"the command fails in the unit: {unit['failed']}")
+    else:
+        ratio = sum(unit["seconds"]) / sum(hand)
+        if ratio > 1.01:
+            failed.append(f"in the unit the command takes {100 * (ratio - 1):.2f} per cent longer than by hand")
+
+    unit_of_none, report = lab.ended(lab.started("names no card", [], {"runs": 0, "command": command}))
+    print(json.dumps({
+        "card": card,
+        "command": {"words": command, "program": shutil.which(command[0], path=PATH), "says": last["says"]},
+        "named_the_card": named_the_card,
+        "named_no_card": judged(unit_of_none, report, None),
+        "seconds": {"in_the_unit": unit["seconds"], "by_hand": hand},
+        "ratio": ratio,
+        "failed": failed,
+    }, indent=2))
+    return 10 if failed else 0
+
+
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(2))
+sys.exit(company() if sys.argv[1] == "company" else orders(sys.argv[2:]))
+PY
+
+serve() { # [<flag> <value>]: the vault, served until `stopped`
+  "$PROGRAM" run "$T/data" "$T/keys" --seats "$T/seats" "$@" > "$T/engine.log" 2>&1 < /dev/null &
+  ENGINE=$!
+  for _ in $(seq 600); do
+    if [ -S "$T/seats" ] && "$PROGRAM" status > /dev/null 2>&1; then return; fi
+    kill -0 "$ENGINE" 2> /dev/null || break
+    sleep 0.1
+  done
+  cannot "the program does not serve: $(tail -n 5 "$T/engine.log")"
+}
+
+stopped() {
+  "$PROGRAM" stop > /dev/null && wait "$ENGINE" || cannot "the program does not stop: $(tail -n 5 "$T/engine.log")"
+  ENGINE=""
+  rm -f "$T/seats"
+}
+
+# In the background, for a shell that waits hears a signal at once.
+talk() {
+  python3 -I -B "$T/talk.py" "$@" &
+  TALK=$!
+  wait "$TALK"
+  local told=$?
+  TALK=""
+  return "$told"
+}
+
+"$PROGRAM" make "$T/data" "$T/keys" --first-person Owner > "$T/made" 2>&1 || cannot "no vault is made: $(cat "$T/made")"
+"$PROGRAM" id > "$T/place.json" || cannot "the program names no place"
+serve
+talk company || exit 2
+stopped
+serve --local-scope "$T/scope.json"
+talk orders "$@"
+case $? in
+  0) exit 0 ;;
+  10) exit 1 ;;
+  *) exit 2 ;;
+esac

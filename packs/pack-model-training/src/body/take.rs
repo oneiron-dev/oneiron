@@ -29,6 +29,30 @@ enum Polled {
     Ended(Option<Evidence>, Left),
 }
 
+/// The answer of a read at `gpu-jobs`.
+fn read(verb: &Name, call: InnerCall) -> Result<Vec<u8>, Refusal> {
+    match call {
+        InnerCall::Done(bytes) => Ok(bytes),
+        InnerCall::Refused(refusal) => Err(refusal),
+        other => refuse(words::ORDER_REFUSED, format!("{verb}: {other:?}")),
+    }
+}
+
+/// What the attempt `n` of the run's order ran on, as its machine told `gpu-jobs`; `None` when it told nothing.
+fn ran_on(core: &dyn CoreCalls, order: Id, n: u16) -> Result<Option<gpu::RanOn>, Refusal> {
+    let ask = gpu::OutputAsk {
+        order,
+        n,
+        name: None,
+        from: 0,
+        len: 0,
+    };
+    let call = nested(core, &gpu_names::OUTPUT_READ, &ask);
+    let seen = read(&gpu_names::OUTPUT_READ, call)?;
+    let seen: gpu::OutputsSeen = decode(&seen, "gpu.output.read's answer")?;
+    Ok(seen.ran_on.map(receipt::of_machine))
+}
+
 impl TrainBody {
     /// `train.take`: by hand, or from the entry that hears. A run that waits for its ticket is followed to the order
     /// the ticket became, and taken by that.
@@ -61,6 +85,10 @@ impl TrainBody {
         row: &Row,
         mut body: RunRow,
     ) -> Result<(Batch, RunState), Refusal> {
+        let ordered = match &body.state {
+            RunState::Ordered { order } => Some(*order),
+            _ => None,
+        };
         let polled = match (&body.state, &body.runs_on) {
             (
                 RunState::SentOut { key }
@@ -131,8 +159,13 @@ impl TrainBody {
                 word: words::CUSTODY_FAILED,
             },
         };
+        let succeeded = evidence.as_ref().and_then(|told| told.succeeded);
         let told = RunDetails {
             evidence,
+            ran_on: match ordered.zip(succeeded) {
+                Some((order, n)) => ran_on(core, order, n)?,
+                None => None,
+            },
             ..RunDetails::default()
         };
         receipt::add_take(&mut body, told);
@@ -214,11 +247,6 @@ impl TrainBody {
         order: Id,
         body: &RunRow,
     ) -> Result<Polled, Refusal> {
-        let read = |verb: &Name, call: InnerCall| match call {
-            InnerCall::Done(bytes) => Ok(bytes),
-            InnerCall::Refused(refusal) => Err(refusal),
-            other => refuse(words::ORDER_REFUSED, format!("{verb}: {other:?}")),
-        };
         let call = nested(core, &gpu_names::ORDER_READ, &gpu::OrderRef { order });
         let seen = read(&gpu_names::ORDER_READ, call)?;
         let seen: gpu::OrderSeen = decode(&seen, "gpu.order.read's answer")?;

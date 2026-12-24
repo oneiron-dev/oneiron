@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 
 pub use forms_gpu::{
     CheckpointSeen, DeviceClaim, DeviceFacts, End, Request, RunningHere, ScopeFacts, ScopeKey,
-    ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSeen, ScopeSignal, ScopeState, ScopeStop,
-    ScopeTold, Sharing, Signal, StopKind, Tool,
+    ScopeLaunch, ScopeLookedUp, ScopeOutput, ScopeOutputAsk, ScopeSeen, ScopeSignal, ScopeState,
+    ScopeStop, ScopeTold, Sharing, Signal, StopKind, Tool,
 };
 
 /// The key returned by Gate, not a locally allocated request number.

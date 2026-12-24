@@ -72,6 +72,9 @@ pub mod kinds {
     /// An attempt, keyed as its placement; written by the serving side, and by the placing side once, only while
     /// no row stands, for a placement no machine took in its start window.
     pub const ATTEMPT: Name = Name::new("gpu.attempt");
+    /// What an attempt ran on (`forms::RanOn`), keyed as the attempt: written once, by the serving side, as the scope
+    /// that started it tells it.
+    pub const RAN_ON: Name = Name::new("gpu.attempt_ran_on");
     /// An output that came home, keyed by the order's id, `/`, the attempt's number, `/`, the output's name.
     pub const OUTPUT: Name = Name::new("gpu.output");
     /// What a machine can run and what runs there, keyed by the machine's id; made again, never restored.
@@ -128,6 +131,7 @@ pub mod kinds {
         RESULT_UNREAD,
         REPORT_PROGRESS,
         CLAIM,
+        RAN_ON,
     ];
     /// The rows that go with a box's erase.
     pub const OF_A_BOX: &[Name] = &[BOX_DOWN, LANE_TERM];
@@ -147,6 +151,7 @@ pub mod kinds {
         RESULT_UNREAD,
         REPORT_PROGRESS,
         CLAIM,
+        RAN_ON,
     ];
 }
 
@@ -329,8 +334,9 @@ pub mod ports {
     /// Graceful, or no kind: the whole unit is told to end, and is killed once the job's own grace has passed. Force:
     /// the whole unit is killed at once, also while a graceful stop is under way.
     pub const SCOPE_STOP: Name = Name::new("gpu.scope.stop");
-    /// What became of a key: request `forms::ScopeKey`, answer `forms::ScopeSeen` (a `forms::ScopeState`, and after it
-    /// the stop the scope put to the key and its workload's latest complete checkpoint, when it can tell). A read.
+    /// What became of a key: request `forms::ScopeKey`, answer `forms::ScopeLookedUp` (a `forms::ScopeState`, and after
+    /// it the stop the scope put to the key and its workload's latest complete checkpoint, then what the unit runs on,
+    /// when it can tell). A read.
     pub const SCOPE_LOOK_UP: Name = Name::new("gpu.scope.look_up");
     /// A stretch of one output's bytes: request `forms::ScopeOutputAsk`, answer the bytes. A read.
     pub const SCOPE_OUTPUT: Name = Name::new("gpu.scope.output");

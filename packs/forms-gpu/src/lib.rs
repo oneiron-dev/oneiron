@@ -11,6 +11,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::BlobHash;
+use serde::ser::SerializeStruct as _;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -432,7 +433,7 @@ pub struct OrderListed {
 }
 
 /// The input of `gpu.output.read`: one output's stretch of bytes, read by its key, or (`name: None`) the list of an
-/// order's outputs.
+/// order's outputs, and what its attempt `n` ran on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputAsk {
     pub order: Id,
@@ -448,6 +449,42 @@ pub struct OutputsSeen {
     pub outputs: Vec<(u16, String, OutputRow)>,
     /// The stretch asked for, when one output was named.
     pub bytes: Vec<u8>,
+    /// With no name asked: what the attempt `n` ran on, when its scope told it. At the end of the form and left out of
+    /// the bytes when absent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "absent_at_the_end"
+    )]
+    pub ran_on: Option<RanOn>,
+}
+
+/// What an attempt's program ran on, as its scope read it from the machine when it started the unit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RanOn {
+    /// `None`: the attempt was given no card, and saw none.
+    pub card: Option<GivenCard>,
+    pub kernel: MachineText,
+    /// Every tool the request names, with its version on the machine.
+    pub tools: Vec<(String, MachineText)>,
+}
+
+/// The one card an attempt was given.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GivenCard {
+    /// Its id on the machine, by which the placement names it.
+    pub id: String,
+    /// What the tool of the card's driver calls it.
+    pub name: MachineText,
+    /// The version of that driver.
+    pub driver: MachineText,
+}
+
+/// A text of the machine's own. What could not be read is said to be so, and never guessed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MachineText {
+    NotRead,
+    Read(String),
 }
 
 /// The request of `gpu.scope.launch`. It has no field for a secret.
@@ -538,8 +575,9 @@ pub struct ScopeTold {
     pub checkpoint: Option<CheckpointSeen>,
 }
 
-/// The answer of `gpu.scope.look_up`: the state, then what else the scope can tell. A scope that can tell nothing more
-/// answers the bytes of `ScopeState`. At the end of the form and left out of the bytes when absent.
+/// The answer of `gpu.scope.look_up` of a scope that does not tell what the unit runs on: the state, then what else the
+/// scope can tell. A scope that can tell nothing more answers the bytes of `ScopeState`. At the end of the form and left
+/// out of the bytes when absent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopeSeen {
     pub state: ScopeState,
@@ -549,6 +587,38 @@ pub struct ScopeSeen {
         deserialize_with = "absent_at_the_end"
     )]
     pub told: Option<ScopeTold>,
+}
+
+/// The whole answer of `gpu.scope.look_up`: a [`ScopeSeen`], and after it what the unit runs on, read when it was
+/// started. A scope that does not tell it answers the bytes of `ScopeSeen`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ScopeLookedUp {
+    pub state: ScopeState,
+    #[serde(default, deserialize_with = "absent_at_the_end")]
+    pub told: Option<ScopeTold>,
+    #[serde(default, deserialize_with = "absent_at_the_end")]
+    pub ran_on: Option<RanOn>,
+}
+
+/// Each of the two last fields is left out when absent, but where `ran_on` is written `told` is too: left out, it would
+/// be read from the bytes of `ran_on`.
+impl Serialize for ScopeLookedUp {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let fields = match (&self.told, &self.ran_on) {
+            (_, Some(_)) => 3,
+            (Some(_), None) => 2,
+            (None, None) => 1,
+        };
+        let mut form = to.serialize_struct("ScopeLookedUp", fields)?;
+        form.serialize_field("state", &self.state)?;
+        if fields > 1 {
+            form.serialize_field("told", &self.told)?;
+        }
+        if fields > 2 {
+            form.serialize_field("ran_on", &self.ran_on)?;
+        }
+        form.end()
+    }
 }
 
 /// The request of `gpu.scope.output`: a stretch of one output's bytes. The answer is the bytes.

@@ -899,7 +899,7 @@ the sentence is NOT PASSED with the need's id, and the door proves what the last
 
 | # | Sentence | Result | Door, and what it proves |
 | --- | --- | --- | --- |
-| 1 | at home with no money: pinned, placed, launched through the scope the host fills, ended, done; no row of Line changed | NOT PASSED: G1 (gpu-19), the base host's filler of `gpu.scope` is not built; the context names no machine | `gate::with_a_pack_filling_the_scope_an_order_is_pinned_placed_launched_ended_and_done_with_no_step_by_hand_and_no_row_of_line_changed` : the whole path against a pack that fills the scope; the output comes home byte for byte; one launch; no row of Line changed |
+| 1 | at home with no money: pinned, placed, launched through the scope the host fills, ended, done; no row of Line changed | NOT PASSED on a real machine: its run there is still owed (G1, gpu-19); the context names no machine | `gate::with_a_pack_filling_the_scope_an_order_is_pinned_placed_launched_ended_and_done_with_no_step_by_hand_and_no_row_of_line_changed` : the whole path against a pack that fills the scope; the output comes home byte for byte; one launch; no row of Line changed. Through the base host's own filler, with stand-ins for the card's tool and for the service manager, `hosts/home/tests/train_order_on_a_card.rs`: an order whose request names a card runs in a unit given that card, one that names none in a unit given none |
 | 2 | placing twice under one act id is one order; a workload is written once; a workload that opens a network is refused on `place` and asks as a send on `place_open` | PASSED | `gate::placing_twice_under_one_act_id_is_one_order_and_a_workload_is_written_once`, `gate::a_workload_that_opens_a_network_is_refused_on_place_and_asks_as_a_send_on_place_open`  |
 | 3 | closed after the launch's intent is committed; after a reopen and a tick the act is looked up by its id, the scope saw one launch, the journal has one "started" | NOT PASSED: G1 (gpu-19); G4 (a launch is not a try of the core's work here: a try cannot wait on a held act yet, so there is no journal entry "started") | `gate::after_a_close_and_a_reopen_once_the_attempt_row_is_committed_and_a_tick_the_scope_saw_one_launch_and_the_order_has_one_attempt` : the vault is closed AFTER the attempt row is committed (the test set-up cannot close it between the scope's launch and that commit), reopened, ticked; the filler saw one launch; one attempt |
 | 4 | attempt two is not placed while attempt one is open; an attempt whose end is not known stays `gpu.attempt_unconfirmed` and is not launched again | NOT PASSED for a real machine: G1 (gpu-19) | `gate::attempt_two_is_not_placed_while_attempt_one_is_open`, `gate::an_attempt_whose_end_is_not_known_stays_unconfirmed_and_is_not_launched_again` , against the filler pack |
@@ -943,7 +943,7 @@ the order's place without it (door 5); an erase reaches everything with the body
 
 | Need | What it blocks here |
 | --- | --- |
-| G1 (gpu-19): the base host's filler of `gpu.scope` | sentences 1, 3, 4, 9 on a real machine |
+| G1 (gpu-19): the base host's filler of `gpu.scope`. It is built (`hosts/node/src/outside/local_scope.rs`), and offers the cards of its machine and gives a unit the one card its attempt was placed on ("A card" below). What is still owed is a run on a real machine | sentence 1, until `hosts/home/tests/train_order_on_a_card.sh` has run on a house machine with a card; sentences 3, 4 and 9 have no such run planned |
 | the context names no machine (the trial's CR-code-1) | sentences 1 and 8; the machine's id comes from the scope's filler |
 | G4 (gpu-1, gpu-2): a try cannot ask, send or wait on a held act yet | sentence 3's journal entry; an attempt is not a try of the core's work |
 | G21 (gpu-6), G103 (gpu-7) | sentence 7: what a box cost, and a paid request on the hold of its work; the bill of a box is not settled by this pack; the amount of a rent whose create was told not sent is not given back |
@@ -1137,6 +1137,21 @@ A lead that acts by programs gives an order by the name the operator approved it
   nothing; where the ticket's id holds another order than the approved one, it is a conflict.
 - `gpu.order.approved` with nothing standing tries every rule but the request note's: an order that would be refused
   leaves no note behind.
+
+## A card (Thu 24 Dec 2026): how a request names one, and what an attempt ran on
+
+- THE OFFER lists each card of the machine by the id its driver's tool gives it, under the kind `gpu`, with its memory
+  and with two features: that id and the card's name, each written as one word of small letters. A claim whose
+  `features` hold the id names that one card; an order's `limits.devices` names it by the id as it stands.
+- THE UNIT gets the card its attempt was placed on and no other; one placed on none sees none. The base host's scope
+  gives an attempt one card at most. `hosts/job-unit/README.md` says which nodes that is and what the fence does not
+  hold.
+- WHAT IT RAN ON is a row of its own beside the attempt, `gpu.attempt_ran_on`: the card's id and name, and the versions
+  of its driver, of the kernel and of each tool the request names, as the scope read them when it started the unit.
+  The scope tells it at the look-up (`ScopeLookedUp`, whose bytes without it are those of `ScopeSeen`), it is written
+  once, and `gpu.output.read` with no name answers it for the attempt asked for. What was not read is `NotRead`.
+- NOT SEEN YET: a real card. Every test has stand-ins for the card's tool and for the service manager. The run on a
+  machine with a card is `hosts/home/tests/train_order_on_a_card.sh`, and it is owed.
 
 ## Five-Loss Guard List (break-to-prove)
 

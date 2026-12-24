@@ -47,6 +47,12 @@ base's files, each by its name in the run's folder with its length and hash), an
 The unit then runs `argv` as it was pinned. It is shown these files alone, and starts only when each is still the one
 the run pinned.
 
+A run that needs a card claims it in `resources`: one of `devices`, of the kind `gpu`. A claim that names one card has
+that card's id, in small letters, among its `features`. The unit gets that card and no other; the unit of a run that
+claims none sees none. After the take `train.read` shows in the receipt what the run ran on (`ran_on`): the card by its
+id and its name, and the versions of the card's driver, of the kernel and of each tool asked for. What the machine
+could not read is told as `NotRead`.
+
 ## Test a result
 
 `train.test` scores a taken result on the run's held-out part, in pairs with the version it would replace: the

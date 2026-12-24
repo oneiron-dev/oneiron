@@ -77,8 +77,20 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::Wishes, pack_gpu_jobs::forms::Wishes>("Wishes");
     kept.holds::<forms::WorkloadPin, pack_gpu_jobs::forms::WorkloadPin>("WorkloadPin");
     kept.holds::<forms::WorkloadRef, pack_gpu_jobs::forms::WorkloadRef>("WorkloadRef");
+    kept.holds::<Vec<forms::MachineText>, Vec<pack_gpu_jobs::forms::MachineText>>(
+        "MachineText, every case",
+    );
+    kept.holds::<forms::GivenCard, pack_gpu_jobs::forms::GivenCard>("GivenCard");
+    kept.holds::<forms::RanOn, pack_gpu_jobs::forms::RanOn>("RanOn");
+    kept.holds::<forms::OutputsSeen, pack_gpu_jobs::forms::OutputsSeen>(
+        "OutputsSeen, with `ran_on`",
+    );
+    // Without `ran_on` its bytes are those of `ScopeSeen`; with it, `told` is written though it is absent.
+    kept.holds::<forms::ScopeLookedUp, pack_gpu_jobs::forms::ScopeLookedUp>("ScopeSeen");
+    kept.holds::<forms::ScopeLookedUp, pack_gpu_jobs::forms::ScopeLookedUp>("ScopeLookedUp");
     kept.still_reads::<forms::ScopeStop>("ScopeStop, before `kind`");
     kept.still_reads::<forms::ScopeSeen>("ScopeSeen, before `told`");
+    kept.still_reads::<forms::ScopeLookedUp>("ScopeSeen, before `told`");
     kept.still_reads::<forms::RentUp>("RentUp, before `terms`");
     kept.still_reads::<forms::RentDown>("RentDown, before `up_told`");
     kept.still_reads::<forms::RentLookUp>("RentLookUp, before `up_told`");

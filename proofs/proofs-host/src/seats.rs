@@ -19,7 +19,9 @@ pub mod native_lead;
 #[cfg(target_os = "linux")]
 pub mod native_seat;
 pub mod table;
+pub mod trainer;
 
+use crate::cards::two_cards;
 use crate::output_of;
 use crate::program::{
     Home, Made, Seat, fed, files_of, given, note, now_ms, read, said, text, wait_for, with, word,
@@ -37,6 +39,7 @@ use host_job_unit::{Backend, Cause, End, Error, Observation, Plan};
 use host_node::detached::Dispatch;
 use host_node::door;
 use host_node::forms::Forms;
+use host_node::outside::local_scope::measure::Node;
 use host_node::outside::local_scope::{self, LocalScope, UNIT, UnitSpec};
 use host_node::program::{Linked, fenced_runner_with_forms};
 use host_node::{Host, Opening};
@@ -723,9 +726,28 @@ impl Company {
         company
     }
 
-    /// The company with no such rule: two leads alike. Made once in this process and copied for each test: the same
-    /// people, room and line, in folders of its own.
+    /// The company on a machine with two cards ([`two_cards`]) that its scope reads, as the program serves one: the offer
+    /// names the cards and the tools, and a unit's end tells what it ran on.
+    pub fn with_cards(linked: Linking) -> Company {
+        let company = Company::on(linked, |home| {
+            let release = ("kernel/sys/kernel/osrelease", b"6.8.0-90-generic\n");
+            home.put(&vec![(release.0.to_string(), 0o600, release.1.to_vec())]);
+            Some(Node::at(home.file("kernel")).with_programs(two_cards()))
+        });
+        company.carries(&company.team.room, &company.team.lead, &[]);
+        let machine = json!({"kind": "Machine", "id": company.status["machine"]});
+        company.give(machine, &["gpu.machine.report"]);
+        company
+    }
+
+    /// The company with no such rule: two leads alike.
     pub fn of_equals(linked: Linking) -> Company {
+        Company::on(linked, |_| None)
+    }
+
+    /// The company of equals on a machine that its scope reads by this node, or does not read. Made once in this process
+    /// and copied for each test: the same people, room and line, in folders of its own.
+    fn on(linked: Linking, node: fn(&Home) -> Option<Node>) -> Company {
         static MADE: OnceLock<(Made, Value)> = OnceLock::new();
         let (files, facts) = MADE.get_or_init(|| Company::made(linked));
         let mut home = Home::unmade(&[]);
@@ -743,9 +765,14 @@ impl Company {
         };
         let (team, rival, unit) = (team("lead-pine"), team("rival"), Arc::new(Unit::default()));
         let scope = scope_of(&home, &facts["machine"], &team, &facts["line"]);
-        let backend = unit.clone();
+        let (backend, node) = (unit.clone(), node(&home));
         let change = move |opening: &mut Opening| {
-            local_scope::install(opening, scope.clone(), backend.clone()).expect("the local scope")
+            let (scope, backend) = (scope.clone(), backend.clone());
+            let installed = match node.clone() {
+                Some(node) => local_scope::install_measured(opening, scope, backend, node),
+                None => local_scope::install(opening, scope, backend),
+            };
+            installed.expect("the local scope")
         };
         Company {
             home: Served::on(home, linked, Box::new(change)),

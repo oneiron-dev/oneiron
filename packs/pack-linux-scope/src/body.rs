@@ -1,6 +1,6 @@
 use crate::forms::{
-    JournalRow, Pending, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutputAsk, ScopeSeen, ScopeSignal,
-    ScopeState, ScopeStop, StopKind,
+    JournalRow, Pending, ScopeFacts, ScopeKey, ScopeLaunch, ScopeLookedUp, ScopeOutputAsk,
+    ScopeSignal, ScopeState, ScopeStop, StopKind,
 };
 use crate::{
     BAD_ANSWER, BAD_INPUT, BAD_ROW, FORCED_STOP, HOST, JOURNAL, LinuxScopeBody, OUTCOME, Op, PACK,
@@ -125,7 +125,7 @@ impl Op {
         args: Vec<u8>,
     ) -> Result<Answer, Refusal> {
         let far = self.read_host(core, args)?;
-        let ScopeSeen {
+        let ScopeLookedUp {
             state: observed, ..
         } = decode(&far.body).ok_or_else(bad_answer)?;
         let stored = view.get(&RowKey::by_id(JOURNAL, key));

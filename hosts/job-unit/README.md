@@ -37,9 +37,10 @@ whole unit is empty), the id on that file's first line (66 lowercase hex charact
 systemd's system instance holds everything, driven by `systemd-run`, `systemctl` and `busctl`:
 
 - `isolate`: the account exists, is not root and is not the caller; the scratch is a directory of
-  that account with no access for others, on a filesystem no larger than `disk_bytes`; then the
-  transient slice `<unit>.slice` with `MemoryMax`, `MemorySwapMax=0`, `TasksMax` and
-  `DevicePolicy=closed` (with `DeviceAllow` for a named device).
+  that account with no access for others, on a filesystem no larger than `disk_bytes` (a directory
+  its caller made for the job, and so owns, is given to the account first, which only root can do);
+  then the transient slice `<unit>.slice` with `MemoryMax`, `MemorySwapMax=0`, `TasksMax` and
+  `DevicePolicy=closed` (with a `DeviceAllow` for each node of a named device).
 - `arm`: writes `<unit>.record.sh` and `<unit>.cutoff.sh` into the journal; defines the service
   `<unit>.service` in that slice, held behind the path unit `<unit>.path` (it waits for
   `<journal>/<unit>.exec`, which nobody writes): `--uid=<account>`, `ExitType=cgroup`,
@@ -47,9 +48,10 @@ systemd's system instance holds everything, driven by `systemd-run`, `systemctl`
   (margin = min(grace/8, 50 ms)), no network (`PrivateNetwork`, `IPAddressDeny=any`,
   `RestrictAddressFamilies=none`), a read-only system, `ProtectHome=tmpfs`, the mirror hidden but
   for the entry and the inputs (read-only), the scratch the one writable place, the journal
-  inaccessible, `LimitFSIZE=<disk_bytes>`, `PrivateDevices` for CPU only, and the recorder as its
-  privileged `ExecStopPost`; then the timer `<unit>-cutoff.timer`, due one margin before `term`,
-  whose service notes the moment in `<journal>/<unit>.cutoff` and stops the service.
+  inaccessible, `LimitFSIZE=<disk_bytes>`, `PrivateDevices` for CPU only or the nodes of the named
+  device alone (below), and the recorder as its privileged `ExecStopPost`; then the timer
+  `<unit>-cutoff.timer`, due one margin before `term`, whose service notes the moment in
+  `<journal>/<unit>.cutoff` and stops the service.
 - `exec`: `systemctl start <unit>.service`.
 - `stop`: `systemctl stop --no-block <unit>.service`. `kill`: `systemctl kill --signal=SIGKILL
   <unit>.service`, which reaches every process of the unit.
@@ -58,6 +60,40 @@ systemd's system instance holds everything, driven by `systemd-run`, `systemctl`
   holds no process.
 - `disarm`: `systemctl stop` of the path unit, the cutoff timer, the service and the slice, then a
   look at each: `Ok` only when all four are inactive.
+
+## The device of a job
+
+A job names no device or one. With none its unit has `PrivateDevices=yes`: a `/dev` of its own, where
+no card stands. With one it has `DevicePolicy=closed` and a `DeviceAllow=<node> rw` for each node that
+device needs, in the slice, which bounds the whole tree, and in the service. The unit cannot open any
+other device. It may still see its name below `/dev`.
+
+One of NVIDIA's cards is named by its own node, `nvidia<minor number>`. It needs three:
+
+| Node | Whose it is | Why the unit needs it |
+|---|---|---|
+| `/dev/nvidia<minor number>` | this card's alone | the card itself: its memory and its work go through it |
+| `/dev/nvidiactl` | the driver's, one for all cards | a program opens it first, to ask the driver which cards there are and to take one |
+| `/dev/nvidia-uvm` | the driver's, one for all cards | the driver's memory manager, without which CUDA does not start |
+
+Any other device is its one node and nothing beside it.
+
+What this list holds, and what it does not:
+
+- A unit on card A cannot open card B's own node: it is not in the list.
+- The two control nodes are shared by every card, so a unit on card A talks to the driver that also
+  runs card B. What the driver tells there of card B, and what it lets a program do to a card whose
+  own node the program does not hold open, is the driver's rule. The service manager has no say in it,
+  and this list does not hold it.
+- The nodes must be there when the unit starts: the manager reads their numbers then, and passes over
+  a path that is not there. Where the driver has not made `/dev/nvidia-uvm` yet, the unit starts and
+  cannot use its card.
+- Left out, as no job here needs them: `/dev/nvidia-uvm-tools` (profilers), `/dev/nvidia-modeset`
+  (displays) and `/dev/nvidia-caps/`. Without the last a card that is cut into parts (MIG) cannot be used.
+
+Which nodes a card needs was written from what is known of the driver. No unit has run on a card with
+this list yet: `hosts/home/tests/train_order_on_a_card.sh` looks at one on a machine that has a card,
+and that run is owed.
 
 ## Qualification on an authorised disposable Linux host
 

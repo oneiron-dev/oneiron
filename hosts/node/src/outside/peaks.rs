@@ -23,7 +23,7 @@ const CGROUPS: &str = "/sys/fs/cgroup";
 /// The slice every attempt's own slice lies in, by the manager's rule for names (`host_job_unit`: `oneiron-job-<key>`).
 const JOBS: &str = "oneiron.slice/oneiron-job.slice";
 /// The tool that comes with the cards' driver. A machine without it has no measure of a card.
-const CARD_TOOL: &str = "nvidia-smi";
+pub(super) const CARD_TOOL: &str = "nvidia-smi";
 
 /// The first-answer wait for one query to the GPU card tool (`machine.card_tool_wait_ms`), in force
 /// on `gate`'s machine: default 4,000 ms; `0` or `Absent` means no deadline (`None`).
@@ -269,7 +269,10 @@ fn processes_under(cgroup: &Path) -> BTreeSet<u32> {
 /// What `program` prints, when it ends well and closes its output within `limit` (`None`: no deadline).
 /// Nothing past `limit` is waited for here: a thread of its own reads the output, and stays behind alone
 /// when another process still holds it open.
-fn answer_within(mut program: Command, limit: impl Into<Option<Duration>>) -> Option<String> {
+pub(super) fn answer_within(
+    mut program: Command,
+    limit: impl Into<Option<Duration>>,
+) -> Option<String> {
     let limit = limit.into();
     let until = limit.map(|d| Instant::now() + d);
     let program = program.stdin(Stdio::null()).stderr(Stdio::null());

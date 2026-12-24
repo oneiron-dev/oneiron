@@ -44,6 +44,8 @@ or of a pack names it outside its tests.
 | `seats::runs_programs(opening)` (a home of `Served::changed` runs programs as the program does), `seats::native_lead::NativeLead::here(line, grants, serving, ms)` (the native lead in a house this process serves by a clock the test sets; `Serving` is what the program under test makes its opening of), `NativeLead::day(n)` (the day of the act that ran a step's program, by its receipt) | `src/seats.rs`, `src/seats/native_lead.rs` | `hosts/home/tests/program_clock.rs`, `hosts/home/tests/native_lead_program.rs` |
 | `models::BodyAlone` (a body called by itself; its memory gives each row that the test laid out) | `src/models.rs` | `packs/pack-code-mode/tests/code_mode/calls_read.rs` |
 | `cards::card_tool(nap, pid, mib)` (the cards' tool as a program that takes its time), `cards::cgroups_of(key, pid)` (one attempt's cgroup tree) | `src/cards.rs` | `hosts/node/src/outside/peaks.rs`, `hosts/home/tests/limits_core_and_hosts.rs` |
+| `cards::two_cards()` (the programs of a machine with the cards `cards::CARDS`: their driver's tool and `python3`), `seats::Company::with_cards(linked)` (a company on that machine, which its scope reads as the program serves one) | `src/cards.rs`, `src/seats.rs` | `hosts/node/src/outside/local_scope.rs`, `hosts/home/tests/train_order_on_a_card.rs` |
+| `seats::trainer::Trainer` (a company's lead that trains by a skill: `runs(label, asks)` from the cut to the end of its unit, `taken(ran)` the run as `train.read` shows it) | `src/seats/trainer.rs` | `hosts/home/tests/train_order_on_a_card.rs` |
 
 ## The example packs (`tests/example_packs/`): the living examples of a port between packs and of a heard change
 

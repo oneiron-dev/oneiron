@@ -1207,7 +1207,8 @@ pub(super) fn outputs_of(call: &Call, order: Id) -> Vec<(u16, String, OutputRow)
 }
 
 /// `gpu.output.read`: with a name, a stretch of that one output's bytes and its row, read by its key: no other row
-/// of the order is scanned or answered, at any stretch. With no name, the outputs of the order that came home.
+/// of the order is scanned or answered, at any stretch. With no name, the outputs of the order that came home, and
+/// what the attempt of the number asked for ran on.
 pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
     let ask: OutputAsk = call.args()?;
     order(call, ask.order)?;
@@ -1221,6 +1222,7 @@ pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
         return Ok(answer(&OutputsSeen {
             outputs: outputs_of(call, ask.order),
             bytes: Vec::new(),
+            ran_on: call.row(&numbered(kinds::RAN_ON, ask.order, ask.n)),
         }));
     };
     let key = output_key(ask.order, ask.n, &name);
@@ -1254,6 +1256,7 @@ pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
     Ok(answer(&OutputsSeen {
         outputs: vec![(ask.n, name, row)],
         bytes,
+        ran_on: None,
     }))
 }
 

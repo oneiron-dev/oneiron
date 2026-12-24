@@ -4,8 +4,9 @@
 //! caller needs the right to manage system units (README.md says the prerequisites).
 //!
 //! - `isolate`: the host side of the walls (a separate account; a scratch of that account alone,
-//!   on a filesystem no larger than the disk bound), then the slice `<unit>.slice` with the
-//!   memory, swap, task and device bounds of the whole tree.
+//!   on a filesystem no larger than the disk bound; one its caller made for the job is given to
+//!   the account), then the slice `<unit>.slice` with the memory, swap, task and device bounds of
+//!   the whole tree.
 //! - `arm`: the recorder and cutoff scripts in the recorder directory; the service
 //!   `<unit>.service` in that slice, defined but held (its path unit waits for a file nobody
 //!   writes), with every wall, its stop sequence and the recorder as its privileged stop-post
@@ -26,12 +27,17 @@ use core_pack_api::rows::scope::Moment;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, lchown};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SYSTEMD: &str = "org.freedesktop.systemd1";
+
+/// The node of one of NVIDIA's cards is this and the card's minor number.
+const CARD: &str = "/dev/nvidia";
+/// The control nodes of their driver, one of each on a machine whatever the number of its cards.
+const CARD_CONTROL: [&str; 2] = ["/dev/nvidiactl", "/dev/nvidia-uvm"];
 
 /// Run by the manager, privileged, after the unit's stop sequence: writes the release evidence
 /// once. Its first line is the unit's invocation id, padded to an id; then the facts it saw.
@@ -68,12 +74,12 @@ impl Backend for Linux {
     fn isolate(&self, plan: &Plan) -> Result<(), Error> {
         let request = &plan.request;
         let uid = account_uid(&request.account)?;
+        given_to(&request.scratch, uid)?;
         let scratch = fs::symlink_metadata(&request.scratch).map_err(|_| Error::Isolation)?;
         let private = scratch.is_dir() && scratch.uid() == uid && scratch.mode() & 0o007 == 0;
-        let device = request.bounds.device.as_deref().map(device_path);
         let named = readable(request)
             .chain([request.scratch.clone()])
-            .chain(device)
+            .chain(nodes(&request.bounds))
             .all(|path| safe(&path));
         if !private || !named || disk(&request.scratch)? > request.bounds.disk_bytes {
             return Err(Error::Isolation);
@@ -250,14 +256,27 @@ fn account_uid(account: &str) -> Result<u32, Error> {
         .nth(1)
         .and_then(|uid| uid.parse().ok())
         .ok_or(Error::Account)?;
-    let own = fs::metadata("/proc/self")
-        .map_err(|_| Error::Isolation)?
-        .uid();
-    if !named || uid == 0 || uid == own {
+    if !named || uid == 0 || uid == own_uid()? {
         Err(Error::Account)
     } else {
         Ok(uid)
     }
+}
+
+/// The uid this process runs as.
+fn own_uid() -> Result<u32, Error> {
+    let own = fs::metadata("/proc/self").map_err(|_| Error::Isolation)?;
+    Ok(own.uid())
+}
+
+/// Gives the account a scratch its caller has just made for the job, and so owns. Only root can; any other scratch stays
+/// as it is, for `isolate` to judge.
+fn given_to(scratch: &Path, uid: u32) -> Result<(), Error> {
+    let made = fs::symlink_metadata(scratch).map_err(|_| Error::Isolation)?;
+    if made.is_dir() && made.uid() == own_uid()? {
+        lchown(scratch, Some(uid), None).map_err(|_| Error::Isolation)?;
+    }
+    Ok(())
 }
 
 /// The size in bytes of the filesystem that holds `path`.
@@ -281,9 +300,14 @@ fn slice_call(plan: &Plan) -> Vec<String> {
         words(["TasksMax", "t", &bounds.tasks.to_string()]),
         words(["DevicePolicy", "s", "closed"]),
     ];
-    if let Some(device) = &bounds.device {
-        let path = device_path(device).display().to_string();
-        properties.push(words(["DeviceAllow", "a(ss)", "1", &path, "rw"]));
+    let nodes = nodes(bounds);
+    if !nodes.is_empty() {
+        let mut allowed = words(["DeviceAllow", "a(ss)", &nodes.len().to_string()]);
+        let each = nodes
+            .iter()
+            .map(|node| [node.display().to_string(), "rw".into()]);
+        allowed.extend(each.flatten());
+        properties.push(allowed);
     }
     let manager = "org.freedesktop.systemd1.Manager";
     let head = [
@@ -366,14 +390,32 @@ fn walls(plan: &Plan, recorder: &Path) -> Vec<String> {
     walls
 }
 
-fn device_walls(bounds: &Bounds) -> Vec<String> {
-    match &bounds.device {
-        None => words(["PrivateDevices=yes"]),
-        Some(device) => vec![
-            "DevicePolicy=closed".to_string(),
-            format!("DeviceAllow={} rw", device_path(device).display()),
-        ],
+/// The device nodes of the unit, all it may open beside the manager's pseudo devices: none for a job without a device.
+/// One of NVIDIA's cards cannot be used by its own node alone: every program reaches the card through the two control
+/// nodes of the driver as well. They belong to no card, and the node of another card is never here (README.md).
+fn nodes(bounds: &Bounds) -> Vec<PathBuf> {
+    let Some(device) = &bounds.device else {
+        return Vec::new();
+    };
+    let mut nodes = vec![device_path(device)];
+    let minor = nodes[0].to_str().and_then(|own| own.strip_prefix(CARD));
+    if minor.is_some_and(|minor| minor.parse::<u32>().is_ok()) {
+        nodes.extend(CARD_CONTROL.map(PathBuf::from));
     }
+    nodes
+}
+
+fn device_walls(bounds: &Bounds) -> Vec<String> {
+    let nodes = nodes(bounds);
+    if nodes.is_empty() {
+        return words(["PrivateDevices=yes"]);
+    }
+    let mut walls = words(["DevicePolicy=closed"]);
+    let allowed = nodes
+        .iter()
+        .map(|node| format!("DeviceAllow={} rw", node.display()));
+    walls.extend(allowed);
+    walls
 }
 
 /// The `systemd-run` arguments of the cutoff timer, `after_ms` from now.
@@ -557,6 +599,42 @@ mod tests {
         );
         assert_eq!(call[9..12], ["MemoryMax", "t", "1048576"]);
         assert_eq!(call.last().map(String::as_str), Some("0"));
+    }
+
+    /// What the service of `plan` is told of devices.
+    fn device_walls_of(plan: &Plan) -> Vec<String> {
+        let service = held_service(plan, Path::new("/journal"));
+        let of_devices = service.into_iter().filter(|arg| arg.contains("Device"));
+        of_devices.collect()
+    }
+
+    /// Guards against a unit on one card that could open another, and against one that could not use its own. The slice
+    /// bounds the whole tree, so it says the same as the service.
+    #[test]
+    fn a_unit_that_names_a_card_is_allowed_that_cards_nodes_and_no_other_device() {
+        let mut plan = plan(2_000);
+        plan.request.bounds.device = Some("nvidia1".into());
+        assert_eq!(
+            device_walls_of(&plan),
+            [
+                "--property=DevicePolicy=closed",
+                "--property=DeviceAllow=/dev/nvidia1 rw",
+                "--property=DeviceAllow=/dev/nvidiactl rw",
+                "--property=DeviceAllow=/dev/nvidia-uvm rw",
+            ]
+        );
+        let slice = slice_call(&plan).join(" ");
+        let allowed = "DevicePolicy s closed \
+            DeviceAllow a(ss) 3 /dev/nvidia1 rw /dev/nvidiactl rw /dev/nvidia-uvm rw 0";
+        assert!(slice.ends_with(allowed), "{slice}");
+    }
+
+    #[test]
+    fn a_unit_that_names_no_card_gets_private_devices() {
+        let plan = plan(2_000);
+        assert_eq!(device_walls_of(&plan), ["--property=PrivateDevices=yes"]);
+        let slice = slice_call(&plan).join(" ");
+        assert!(slice.ends_with("DevicePolicy s closed 0"), "{slice}");
     }
 
     #[test]
