@@ -7,6 +7,7 @@ use record::{Decision, Request, Store, Time};
 use serde_json::json;
 use std::fs;
 use std::io::ErrorKind;
+use std::os::fd::AsFd;
 
 fn open(root: &tempfile::TempDir) -> std::io::Result<Store> {
     record::create_dir(&root.path().join("vault"))?;
@@ -61,6 +62,17 @@ fn competing_profile() {
     assert_eq!(open(&root).unwrap_err().kind(), ErrorKind::WouldBlock);
     drop(slot);
     open(&root).unwrap();
+}
+
+/// A child that another thread starts has a copy of every descriptor until its exec. It does not hold a closed store.
+#[test]
+fn a_copied_descriptor_does_not_hold_a_closed_store() {
+    let root = tempfile::tempdir().unwrap();
+    let store = open(&root).unwrap();
+    let copy = store.slot().unwrap().as_fd().try_clone_to_owned().unwrap();
+    drop(store);
+    open(&root).unwrap();
+    drop(copy);
 }
 
 #[test]

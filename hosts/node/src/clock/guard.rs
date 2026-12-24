@@ -3,10 +3,9 @@
 //! The only writer of the lifetime socket is here, not in the runner or its descendants.
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
@@ -213,7 +212,7 @@ impl Gates<'_> {
 
 pub(crate) fn supervise(
     spec: Spec,
-    slot: File,
+    slot: impl AsFd,
     permit: &mut dyn FnMut(Stage) -> Option<Instant>,
     stop: &(dyn Fn() -> bool + Send + Sync),
 ) -> io::Result<Outcome> {
@@ -228,7 +227,7 @@ pub(crate) fn supervise(
         stdout.as_raw_fd(),
         stderr.as_raw_fd(),
         runner.as_raw_fd(),
-        slot.as_raw_fd(),
+        slot.as_fd().as_raw_fd(),
         init.as_raw_fd(),
     ];
     let pid = linux::launch(&spec, fds, epoch)?;

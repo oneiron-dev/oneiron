@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File};
 use std::io::{Error, ErrorKind, Result, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[path = "native_record.rs"]
 mod native_record;
@@ -111,10 +112,29 @@ enum Phase {
 #[derive(Debug)]
 pub(crate) struct Store {
     pub(super) dir: PathBuf,
-    lock: File,
+    lock: Arc<Slot>,
     journal: Journal,
     phase: Phase,
     room: Option<String>,
+}
+
+/// The lock on a store's folder, held by the store and by the guard of its turn. The system keeps it while any copy of
+/// the descriptor is open, and a child has a copy of each from its fork to its exec: the last holder in this process
+/// therefore unlocks it, and does not only close it. A killed controller unlocks nothing, so the copy that its guard's
+/// child owns still holds it.
+#[derive(Debug)]
+pub(crate) struct Slot(File);
+
+impl AsFd for Slot {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 fn invalid() -> Error {
@@ -282,6 +302,7 @@ impl Store {
         let fresh = create_dir(&dir)?;
         let lock = File::open(&dir)?;
         lock.try_lock()?;
+        let lock = Arc::new(Slot(lock));
         let journal = if fresh {
             Journal {
                 vault: vault.into(),
@@ -336,8 +357,9 @@ impl Store {
         Ok(bytes)
     }
 
-    pub(crate) fn slot(&self) -> Result<File> {
-        self.lock.try_clone()
+    /// For the guard of a turn, which holds it until its child has ended.
+    pub(crate) fn slot(&self) -> Result<Arc<Slot>> {
+        Ok(Arc::clone(&self.lock))
     }
 
     pub(crate) fn events(&self) -> &[Value] {
@@ -388,7 +410,7 @@ impl Store {
         }
         file.sync_all()?;
         fs::rename(next, self.path())?;
-        self.lock.sync_all()
+        self.lock.0.sync_all()
     }
 
     fn stamp(&mut self, event: &mut Value) -> Result<()> {
