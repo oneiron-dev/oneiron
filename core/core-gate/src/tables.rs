@@ -74,8 +74,8 @@ pub mod ports {
     use core_base::register::Name;
     /// The model that says sure or unsure (empty: unsure, so it asks).
     pub const SURE_MODEL: Name = Name::new("checkin.sure_model");
-    /// The notifier (empty: a host lists the asks).
-    pub const NOTIFIER: Name = Name::new("checkin.notifier");
+    /// The notifier (empty: a host lists the asks); a pack fills `checkin.notifier.send` for agents.
+    pub const NOTIFIER: Name = core_pack_api::notifier::PORT;
     /// The embedder (empty: no vectors are made).
     pub const EMBEDDER: Name = Name::new("memory.index.embedder");
     /// Further paths between machines (empty: the driver in memory of `core_replica::path`).
@@ -644,7 +644,7 @@ fn checkin_part() -> NotionPart {
     p.part.effects.push(effect(effects::CHECKIN));
     p.part.ports_offered = vec![
         PortDecl::new(ports::SURE_MODEL, Name::new("checkin.typed_question"), Name::new("checkin.typed_answer")),
-        PortDecl::new(ports::NOTIFIER, Name::new("checkin.notice"), Name::new("checkin.delivery")),
+        core_pack_api::notifier::port_decl(),
     ];
     p.part.words.error_words = core_checkin::words();
     p.part.words.purposes = purpose_names(&pairs_only(core_checkin::purposes()));

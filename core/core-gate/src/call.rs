@@ -233,6 +233,10 @@ pub mod words {
     /// The entry of a kind of work would be held: it reaches a guarded effect, declares itself one-way, or waits
     /// on an inner act that is held. A try is run with no ask and ended in one commit, so this try fails.
     pub const WORK_ENTRY_GUARDED: Name = Name::new("gate.work_entry_guarded");
+    /// The entry of a pack that fills a core port would be held: it reaches a guarded effect, declares itself
+    /// one-way, is outside reversible work, leaves the vault as an effect, or waits on an inner act that is held.
+    /// A port's answer is run with no ask and never held, so this entry is refused.
+    pub const PORT_FILL_GUARDED: Name = Name::new("gate.port_fill_guarded");
     /// A body's call of another pack's verb names among the rows its run binds (`ActInput::binds`) a row of that
     /// pack's own kind that the pack does not declare nameable by its callers (`Declaration::named_by_callers`): the
     /// act is not held with it (need MR-11).
@@ -263,6 +267,7 @@ pub mod words {
             ARM_REFUSED,
             ENQUEUE_REFUSED,
             WORK_ENTRY_GUARDED,
+            PORT_FILL_GUARDED,
             NAMED_ROW_NOT_NAMEABLE,
             OWNER_ACCESS_CHANGED,
             core_pack_api::runner::STEP_NOT_WAITING,
@@ -721,7 +726,10 @@ impl Flight {
     /// A resumed act refused with a receipt is over: its settled marker goes with the receipt. An outcome
     /// its pack's entry refused stays owed.
     fn cleared_by_a_refusal(&self) -> Vec<Marker> {
-        if matches!(self.origin, Origin::Outcome { .. } | Origin::Work { .. }) {
+        if matches!(
+            self.origin,
+            Origin::Outcome { .. } | Origin::Work { .. } | Origin::Asked { .. }
+        ) {
             Vec::new()
         } else {
             self.clear.clone()
@@ -1491,6 +1499,19 @@ fn flight_of_with_outer(
         .get(&req.verb)
         .is_some_and(|(owner, _)| owner == &row.owner);
     let hearing = heard::is_hearing(&read.tables, &origin);
+    // A core-offered port's filler entry is reached only by the core's own asker (`Origin::Asked`), never by
+    // another pack's nested port call.
+    if matches!(
+        &origin,
+        Origin::Nested { fills: Some(fill), .. }
+            if read.tables.ports.owner_of(&fill.line.port) == Some(&core_pack::CORE)
+    ) {
+        return Err(unstored(Refusal::new(
+            crate::words::NO_SUCH_VERB,
+            format!("{} is an entry only the core calls", row.entry.decl.name),
+        ))
+        .into());
+    }
     callers_admit_at(&row.entry.decl, &row.owner, &origin, hearing, work_entry)
         .map_err(unstored)?;
     let actor = prove_flight_actor(
@@ -2128,8 +2149,10 @@ pub(crate) fn judge_flight_or_shortfall(
         });
         return Ok(judged);
     }
-    judged.wait = if matches!(f.origin, Origin::Outcome { .. } | Origin::Work { .. })
-        || heard::is_hearing(&read.tables, &f.origin)
+    judged.wait = if matches!(
+        f.origin,
+        Origin::Outcome { .. } | Origin::Work { .. } | Origin::Asked { .. }
+    ) || heard::is_hearing(&read.tables, &f.origin)
     {
         if active_cut
             .as_ref()
@@ -2308,6 +2331,16 @@ fn outcome_is_told(
                     words::WORK_ENTRY_GUARDED,
                     format!(
                         "the entry {} of a kind of work {what}; a try is run with no ask, so this entry is not run",
+                        judged.verb.name
+                    ),
+                ));
+            }
+            // A core port's filler entry that writes is judged by the same one rule (`standing_grant_covers`), never held.
+            if matches!(f.origin, Origin::Asked { .. }) {
+                return Err(Refusal::new(
+                    words::PORT_FILL_GUARDED,
+                    format!(
+                        "the entry {} that fills a core port {what}; a port's answer is run with no ask, so this entry is not run",
                         judged.verb.name
                     ),
                 ));
@@ -2915,6 +2948,16 @@ fn finish_to_the_end(
         );
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
+    if matches!(f.origin, Origin::Asked { .. }) && !out.outside.is_empty() {
+        let r = Refusal::new(
+            words::PORT_FILL_GUARDED,
+            format!(
+                "the entry {} that fills a core port called an operation that leaves the vault as an effect; a port's answer is run with no ask, and a send asks",
+                judged.verb.name
+            ),
+        );
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
     let told = std::mem::take(&mut out.asked);
     // Objective 52: what the body was handed whole is a use of it, fed before the commit, so that the commit's erase
     // or delete of a thing takes that use with it. What the act writes holds its use in its own stamp.
@@ -3122,6 +3165,16 @@ fn to_the_end(
                 words::WORK_ENTRY_GUARDED,
                 format!(
                     "the entry {} of a kind of work would wait on an inner act that is held; a try ends in one commit",
+                    judged.verb.name
+                ),
+            );
+            return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
+        }
+        Ok(Ran::WaitsOn(..)) if matches!(f.origin, Origin::Asked { .. }) => {
+            let r = Refusal::new(
+                words::PORT_FILL_GUARDED,
+                format!(
+                    "the entry {} that fills a core port would wait on an inner act that is held; a port's answer ends in one commit",
                     judged.verb.name
                 ),
             );

@@ -968,6 +968,14 @@ impl Vault {
         rows
     }
 
+    /// How many owed markers of `work` stand in the closed store, then reopens the vault.
+    pub fn markers_and_reopen(&mut self, work: &Name) -> usize {
+        self.close();
+        let count = self.machine.closed_store().markers(work).len();
+        self.reopen();
+        count
+    }
+
     /// A Setting set at the vault with the core's own verb, SIGNED by whoever sets it: the Owner (`None`, whose key
     /// this machine keeps and signs with) or a person whose device signs their own `setting.set`
     /// ([`Vault::call_signed`]). The Gate's answer as it is: done, held for an ask, or its refusal, e.g.

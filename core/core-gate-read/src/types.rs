@@ -119,9 +119,10 @@ pub enum Origin {
     /// One try of a piece of work of a pack's own declared kind (need G4), claimed by a Run at `tick`: an act of
     /// the pack's own, under its own Grant, at the kind's entry. Only `tick` makes it.
     Work { pack: Name, work: Id },
-    /// The core asking the filler of one of its own ports (objective 52: `store.tier_of`, the Gate's `tier_of`): an
-    /// act of the pack's own, under its own Grant, at the entry that fills `line`, which names no filler. Only the
-    /// core's asker makes it, and it is never held: a read answers, or nothing moves.
+    /// The core asking the filler of one of its own ports (`store.tier_of`, `checkin.notifier`): an act of the pack's
+    /// own, under its own Grant, at the entry that fills `line`, which names no filler. Only the core's asker makes
+    /// it, and it is never held: a read answers as today, and a write goes where `standing_grant_covers` holds and is
+    /// otherwise refused.
     Asked { pack: Name, line: core_pack_api::PortCall },
     FirstCommit,
     Rooting,

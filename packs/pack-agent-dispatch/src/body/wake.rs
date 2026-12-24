@@ -2,12 +2,13 @@
 //! nothing. Also houses the shared `tasks.fact` wire projection and cursor key helpers.
 
 use super::{decode_exact, encode};
-use crate::forms::{Cause, CursorRow, MessageClass, WakeArgs, WakeRecord, Woken};
+use crate::forms::{AskNoticeRecord, Cause, CursorRow, MessageClass, WakeArgs, WakeRecord, Woken};
 use crate::{kinds, outside, wake_id, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::notifier::{ASK_KIND, Delivery, Notice};
 use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{Draft, KindDecl, Row, RowIndex, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowIndex, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use forms_tasks::TryDisposition;
 use serde::{Deserialize, Serialize};
@@ -309,6 +310,107 @@ pub(crate) fn run_wake(
     )?;
     Ok(Answer {
         output: encode(&Woken { wake }),
+        batch,
+        ..Answer::default()
+    })
+}
+
+/// `dispatch.notify`: core-only filler of `checkin.notifier checkin.notifier.send`.
+/// Records at most one durable `dispatch.cursor` wake per `(agent, ask)` via `wake_id` at the
+/// ask's place (`cx.place`), backed by a content-free `dispatch.notice` source row at that place.
+pub(crate) fn run_notify(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    cursor_kind: &KindDecl,
+    args_bytes: &[u8],
+) -> Result<Answer, Refusal> {
+    let notice: Notice = decode_exact(args_bytes, "the notice of checkin.notifier")?;
+    let cause = Cause {
+        kind: ASK_KIND,
+        row: RowKey::by_id(ASK_KIND, notice.ask),
+    };
+    let mut seen = BTreeSet::new();
+    let mut to_write = Vec::new();
+    for agent in notice.to {
+        if !seen.insert(agent) {
+            continue;
+        }
+        let wake = wake_id(&agent, &cause);
+        if let Some(existing) = read_wake(view, wake)? {
+            if existing.wake == wake && existing.agent == agent && existing.cause == cause {
+                continue;
+            }
+            return Err(Refusal::new(
+                words::UNREADABLE,
+                "stored wake record disagrees with its deterministic wake id",
+            ));
+        }
+        to_write.push((agent, wake));
+    }
+    if to_write.is_empty() {
+        return Ok(Answer {
+            output: encode(&Delivery::Sent),
+            ..Answer::default()
+        });
+    }
+    let notice_key = RowKey::by_id(kinds::NOTICE, notice.ask);
+    let notice_batch = if view.get(&notice_key).is_none() {
+        let record = AskNoticeRecord {
+            ask: notice.ask,
+            rung: notice.rung,
+            class: notice.class,
+            effect: notice.effect,
+            held: notice.held,
+            place: cx.place,
+        };
+        let draft =
+            Draft::in_form(notice_key.clone(), kinds::NOTICE, cx.place, &record).map_err(|_| {
+                Refusal::new(
+                    words::UNREADABLE,
+                    "ask notice record does not encode in its stored form",
+                )
+            })?;
+        Batch::new()
+            .expect(notice_key.clone(), Expected::Absent)
+            .put(draft)
+    } else {
+        Batch::new()
+    };
+    let writer = memory_writer(cx, core);
+    let mut batch = notice_batch.clone();
+    for (agent, wake) in to_write {
+        let record = CursorRow::Wake(WakeRecord {
+            wake,
+            agent,
+            cause: cause.clone(),
+            line: None,
+            class: None,
+            job: None,
+            from: None,
+            woken_by: cx.actor.id,
+            woken_at: cx.at,
+            place: cx.place,
+        });
+        let draft =
+            Draft::in_form(wake_key(wake), kinds::CURSOR, cx.place, &record).map_err(|_| {
+                Refusal::new(
+                    words::UNREADABLE,
+                    "wake record does not encode in its stored form",
+                )
+            })?;
+        let wake_batch = core.memory().put_table_row_in_batch(
+            view,
+            cursor_kind,
+            &writer,
+            draft,
+            std::slice::from_ref(&notice_key),
+            &notice_batch,
+        )?;
+        batch = batch.and(wake_batch);
+    }
+    Ok(Answer {
+        output: encode(&Delivery::Sent),
         batch,
         ..Answer::default()
     })

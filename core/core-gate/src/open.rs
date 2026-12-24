@@ -933,6 +933,7 @@ fn rebuild_with(gate: &mut Gate, core: &core_pack_api::Declaration) -> Result<()
     commit::set_kinds(gate, kinds_for_store(&tables))?;
     gate.tables = Arc::new(tables);
     gate.verbs = Arc::new(verbs);
+    gate.folded.refresh_role_table(&view, &gate.tables.keys);
     gate.folded.refresh_active_catalogue(&view, &gate.tables);
     Ok(())
 }

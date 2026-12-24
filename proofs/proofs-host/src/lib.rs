@@ -62,7 +62,10 @@ mod steered;
 pub mod tier_of;
 mod vault;
 
-pub use core_checkin::{ProofKind, Reply};
+pub use core_checkin::port::{
+    Delivery as NoticeDelivery, Notice as CheckinNotice, Notifier as CheckinNotifier,
+};
+pub use core_checkin::{ProofKind, Reply, TABLE_ASK, WORK_NOTICE};
 pub use core_grant::{
     ActPowerJudgement, ActPowerSource, Giver, Grant, GrantId, Reach, setting_key_power,
 };

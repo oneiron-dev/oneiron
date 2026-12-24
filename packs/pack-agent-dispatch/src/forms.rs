@@ -34,6 +34,8 @@ pub mod names {
     pub const SEAT_ENDED: Name = Name::new("dispatch.form.seat_ended");
     pub const SEAT_NOTE: Name = Name::new("dispatch.form.seat_note");
     pub const SEAT_NOTED: Name = Name::new("dispatch.form.seat_noted");
+    /// The core's two forms of `checkin.notifier`, as the core declares them.
+    pub use core_pack_api::notifier::{DELIVERY as CHECKIN_DELIVERY, NOTICE as CHECKIN_NOTICE};
 }
 
 // ---- dispatch.step work payload & private repeat record ----
@@ -291,6 +293,16 @@ pub struct WakeShown {
 // ---- Content-free durable cursor records and internal cursor transition forms ----
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AskNoticeRecord {
+    pub ask: Id,
+    pub rung: u32,
+    pub class: Name,
+    pub effect: Id,
+    pub held: bool,
+    pub place: Place,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct WakeRecord {
     pub wake: Id,
     pub agent: Id,
@@ -462,4 +474,6 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<SeatEnded>(names::SEAT_ENDED);
     w.form::<SeatNote>(names::SEAT_NOTE);
     w.form::<SeatNoted>(names::SEAT_NOTED);
+    w.form::<core_pack_api::notifier::Notice>(names::CHECKIN_NOTICE);
+    w.form::<core_pack_api::notifier::Delivery>(names::CHECKIN_DELIVERY);
 }

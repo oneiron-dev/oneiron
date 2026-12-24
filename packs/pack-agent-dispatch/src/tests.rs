@@ -48,6 +48,7 @@ fn declaration_validates_and_matches_body_pin() {
     let expected_powers: std::collections::BTreeSet<Name> = [
         verbs::STEP,
         verbs::CURSOR_MOVE,
+        verbs::NOTIFY,
         crate::outside::AGENTDEF_GET,
         crate::outside::AGENTDEF_SEAT_OF,
         crate::outside::TASKS_GET,

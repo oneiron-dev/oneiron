@@ -796,9 +796,12 @@ fn in_app(gate: &Gate, id: AskId) -> Result<bool, Refusal> {
     Ok(true)
 }
 
-/// `checkin.notice`: `notice` handed to the notifier port. With no notifier the host lists the
-/// open asks (`open_asks`), so nothing is owed and the marker goes; a notifier that did not send
-/// keeps it for the next tick. An ask that no longer waits needs no notice.
+/// `checkin.notice`: `notice` handed to the host notifier port and, for the agents on the rung,
+/// to every installed pack entry filling `checkin.notifier checkin.notifier.send` (`Origin::Asked`),
+/// standing side by side so people are told as before. With neither filled, the host lists the
+/// open asks (`open_asks`), so nothing is owed and the marker goes; a notifier or pack fill that
+/// did not send (or was refused) keeps the marker for the next tick. An ask that no longer waits
+/// needs no notice.
 fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
     for marker in gate.store.markers(&core_checkin::WORK_NOTICE) {
         if !pass.take() {
@@ -818,14 +821,38 @@ fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
                 continue;
             }
         };
-        let told = delivered
-            || match core_checkin::notice(&gate.store.snapshot(), id) {
+        let told = delivered || {
+            let snap = gate.store.snapshot();
+            match core_checkin::notice(&snap, id) {
                 None => true,
-                Some(notice) => match &gate.ports.notifier {
-                    None => true,
-                    Some(notifier) => notifier.send(&notice) == core_checkin::port::Delivery::Sent,
-                },
-            };
+                Some(notice) => {
+                    let ask_place = core_checkin::read_ask(&snap, id)
+                        .ok()
+                        .map_or_else(core_vault::log::log_place, |(ask, _)| ask.act.place);
+                    let agents: Vec<Id> = notice
+                        .to
+                        .iter()
+                        .filter(|p| {
+                            gate.folded.people.kind(p) == Some(core_people::PersonKind::Agent)
+                        })
+                        .map(|p| p.0)
+                        .collect();
+                    let host_told = match &gate.ports.notifier {
+                        None => true,
+                        Some(notifier) => {
+                            notifier.send(&notice) == core_checkin::port::Delivery::Sent
+                        }
+                    };
+                    drop(snap);
+                    let pack_told = if agents.is_empty() {
+                        true
+                    } else {
+                        ask_notifier_fillers(gate, pass, &notice, &agents, ask_place)
+                    };
+                    host_told && pack_told
+                }
+            }
+        };
         if !told {
             continue;
         }
@@ -838,6 +865,98 @@ fn notices(gate: &mut Gate, pass: &mut Pass<'_>) {
             Err(r) => pass.refuse(r),
         }
     }
+}
+
+/// Asks every installed pack entry filling `checkin.notifier checkin.notifier.send` for `agents`,
+/// as that pack's own act under `Origin::Asked` at `ask_place`. Returns true when no pack fills
+/// the port or every filler answered `Delivery::Sent`. A refused fill records its refusal on `pass`
+/// and returns false so the notice marker stays for the next tick.
+fn ask_notifier_fillers(
+    gate: &mut Gate,
+    pass: &mut Pass<'_>,
+    notice: &core_checkin::port::Notice,
+    agents: &[Id],
+    ask_place: core_rows::scope::Place,
+) -> bool {
+    use core_pack_api::{ActInput, PortCall, notifier};
+    let line = PortCall::new(notifier::PORT, notifier::SEND);
+    let fillers: Vec<(Name, Name)> = gate
+        .tables
+        .verbs
+        .iter()
+        .filter(|verb| verb.what.decl.fills.as_ref() == Some(&line))
+        .map(|verb| (verb.owner.clone(), verb.name.clone()))
+        .collect();
+    if fillers.is_empty() {
+        return true;
+    }
+    let port_notice = notifier::Notice {
+        ask: notice.ask.0,
+        to: agents.to_vec(),
+        rung: notice.rung,
+        class: notice.class.clone(),
+        effect: notice.effect,
+        held: notice.held,
+    };
+    let request = postcard::to_allocvec(&port_notice).expect("a notice is plain data");
+    let mut all_sent = true;
+    for (pack, entry) in fillers {
+        let seq = core_rows::store::View::seq(&gate.store.snapshot());
+        let req = CallReq {
+            call: CallId::of(&[
+                notifier::PORT.as_str().as_bytes(),
+                pack.as_str().as_bytes(),
+                &request,
+                &pass.times.recording.0.to_le_bytes(),
+                &seq.to_le_bytes(),
+            ]),
+            verb: entry,
+            input: ActInput {
+                args: request.clone(),
+                ..ActInput::default()
+            }
+            .encode(),
+            presented: core_people::Presented::OneMachine,
+            for_whom: None,
+            place: ask_place,
+        };
+        let origin = Origin::Asked {
+            pack: pack.clone(),
+            line: line.clone(),
+        };
+        match crate::call::run(gate, req, origin, pass.times) {
+            CallAnswer::Done { output, .. } => {
+                match postcard::from_bytes::<notifier::Delivery>(&output) {
+                    Ok(notifier::Delivery::Sent) => {}
+                    Ok(notifier::Delivery::NotSent) => {
+                        all_sent = false;
+                    }
+                    Err(_) => {
+                        pass.refuse(Refusal::new(
+                            crate::words::INPUT_UNREADABLE,
+                            format!(
+                                "the answer of {} from {pack} does not read as its form",
+                                notifier::PORT
+                            ),
+                        ));
+                        all_sent = false;
+                    }
+                }
+            }
+            CallAnswer::Refused { refusal, .. } => {
+                pass.refuse(refusal);
+                all_sent = false;
+            }
+            CallAnswer::Held { .. } => {
+                pass.refuse(Refusal::new(
+                    crate::words::NOT_AVAILABLE_HERE,
+                    format!("the ask of {} was held", notifier::PORT),
+                ));
+                all_sent = false;
+            }
+        }
+    }
+    all_sent
 }
 
 // ---------------------------------------------------------------------------------------------

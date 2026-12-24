@@ -1556,6 +1556,15 @@ pub(crate) fn port_door_again(
         .verbs
         .get(&fill.by_verb)
         .is_some_and(|v| v.owner == fill.by_pack && v.entry.decl.ports.contains(&fill.line));
+    if gate.tables.ports.owner_of(&fill.line.port) == Some(&core_pack::CORE) {
+        return Err(Refusal::new(
+            crate::words::NOT_AVAILABLE_HERE,
+            format!(
+                "the port {} is the core's own: only the core asks its filler",
+                fill.line.port
+            ),
+        ));
+    }
     if !listed || gate.tables.ports.get(&fill.line.port).is_none() {
         let why = format!(
             "the verb {} of {} no longer lists the operation {} of the port {}, or the port is no longer declared: the held fill does not resume",
@@ -2074,6 +2083,15 @@ impl<'g> GateCalls<'g> {
                 return Ok(answer.map_or_else(PortAnswer::Refused, PortAnswer::Answered));
             }
             if reach == Reach::Inside {
+                if gate.tables.ports.owner_of(&call.port) == Some(&core_pack::CORE) {
+                    return Err(Refusal::new(
+                        crate::words::NOT_AVAILABLE_HERE,
+                        format!(
+                            "the port {} is the core's own: only the core asks its filler",
+                            call.port
+                        ),
+                    ));
+                }
                 // Need G1: the one pack the call names fills it.
                 let (filler, entry) = self.filler_entry(&gate, call)?;
                 let at = call

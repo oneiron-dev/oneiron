@@ -609,6 +609,11 @@ impl Lab {
         self.let_in_as(label, PersonKind::Human, powers)
     }
 
+    /// An agent let in with these powers and NOT named on any machine (so its writes propose).
+    pub fn let_in_unnamed_agent(&mut self, label: &str, powers: &[Name]) -> Device {
+        self.let_in_as(label, PersonKind::Agent, powers)
+    }
+
     /// The same for an agent, named on this machine when the vault has a root.
     pub fn let_in_agent(&mut self, label: &str, powers: &[Name]) -> Device {
         let m = self.machine();

@@ -22,6 +22,8 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::CHILD, kinds::CHILD, Shape::Table),
         KindDecl::new(kinds::CURSOR, kinds::CURSOR, Shape::Table)
             .read_by(ReaderRule::ReadersOfSources),
+        KindDecl::new(kinds::NOTICE, kinds::NOTICE, Shape::Table)
+            .read_by(ReaderRule::AnyoneInThePlace),
     ];
     d.hears = vec![outside::TASKS_FACT];
     d.effects = vec![EffectDecl {
@@ -49,6 +51,7 @@ pub fn declaration() -> Declaration {
                 form::SEAT_NOTED,
             )),
     ];
+    d.ports_filled = vec![core_pack_api::notifier::PORT];
     d.verbs = declared_verbs();
     // The inbox asks one read as its caller: whether they hold the power that reads the agent's runs.
     d.runs_caller_program = vec![verbs::INBOX];
@@ -82,6 +85,7 @@ pub fn declaration() -> Declaration {
         powers: [
             verbs::STEP,
             verbs::CURSOR_MOVE,
+            verbs::NOTIFY,
             outside::AGENTDEF_GET,
             outside::AGENTDEF_SEAT_OF,
             outside::TASKS_GET,
@@ -151,5 +155,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
         &fx,
     );
     let inbox = VerbDecl::read(verbs::INBOX, form::INBOX, form::INBOX_SHOWN);
-    vec![spawn, step, wake, advance, cursor_move, inbox]
+    let notify = VerbDecl::write(
+        verbs::NOTIFY,
+        form::CHECKIN_NOTICE,
+        form::CHECKIN_DELIVERY,
+        STANDING_GRANT_WORK,
+        Undo::Unstated,
+        &fx,
+    )
+    .filling(core_pack_api::notifier::PORT, core_pack_api::notifier::SEND);
+    vec![spawn, step, wake, advance, cursor_move, inbox, notify]
 }

@@ -31,6 +31,8 @@ pub mod kinds {
     pub const CHILD: Name = Name::new("dispatch.child");
     /// Content-free durable wakes and holder run cursors, read by the readers of their sources.
     pub const CURSOR: Name = Name::new("dispatch.cursor");
+    /// Content-free Check-in ask notices recorded at the ask's place as the lineage source of ask wakes.
+    pub const NOTICE: Name = Name::new("dispatch.notice");
 }
 
 /// Its verbs: `dispatch.spawn`, `dispatch.step` (CoreOnly work entry), `dispatch.wake`,
@@ -44,6 +46,8 @@ pub mod verbs {
     pub const ADVANCE: Name = Name::new("dispatch.advance");
     pub(crate) const CURSOR_MOVE: Name = Name::new("dispatch.cursor.move");
     pub const INBOX: Name = Name::new("dispatch.inbox");
+    /// Core-only entry filling `checkin.notifier checkin.notifier.send`.
+    pub const NOTIFY: Name = Name::new("dispatch.notify");
 }
 
 /// The port this pack offers to seat fillers.

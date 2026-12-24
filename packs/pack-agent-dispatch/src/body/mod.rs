@@ -100,6 +100,9 @@ impl CompiledBody for AgentDispatch {
         if name == &verbs::INBOX {
             return inbox::run_inbox(cx, view, core, &args);
         }
+        if name == &verbs::NOTIFY {
+            return wake::run_notify(cx, view, core, self.cursor_kind(), &args);
+        }
         Err(Refusal::new(
             words::UNREADABLE,
             format!("{name} has no entry in this body"),
@@ -144,6 +147,11 @@ impl CompiledBody for AgentDispatch {
         if verb == &verbs::INBOX {
             return decode_frame().is_some_and(|args| {
                 decode_exact::<crate::forms::InboxArgs>(&args, "inbox").is_ok()
+            });
+        }
+        if verb == &verbs::NOTIFY {
+            return decode_frame().is_some_and(|args| {
+                decode_exact::<core_pack_api::notifier::Notice>(&args, "notify").is_ok()
             });
         }
         true

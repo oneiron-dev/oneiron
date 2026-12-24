@@ -37,6 +37,7 @@ pub mod facts;
 pub mod forms;
 pub mod gate_facts;
 pub mod leave;
+pub mod notifier;
 pub mod outside;
 pub mod reaction_chain;
 pub mod room_binding;
