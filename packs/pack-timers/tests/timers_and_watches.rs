@@ -138,11 +138,10 @@ fn a_timer_once_at_a_moment_wakes_its_armer_once_with_its_words() {
     home.vault.tick_after(HOUR / 2);
     assert!(home.vault.open_asks().is_empty() && home.wakes().is_empty());
 
-    // Due. The wake is work a pack starts by itself, and the Owner has not said that such work never asks: it waits for
-    // his yes.
+    // Due. The wake is a plain nested call under the pack's own Grant from inside its firing job:
+    // in a vault as made it wakes the armer at once and opens no ask.
     home.vault.tick_after(HOUR / 2);
-    assert!(home.wakes().is_empty());
-    home.vault.confirm_the_one_open_ask();
+    assert!(home.vault.open_asks().is_empty());
 
     let wakes = home.wakes();
     let [wake] = wakes.as_slice() else {
@@ -166,11 +165,15 @@ fn a_timer_once_at_a_moment_wakes_its_armer_once_with_its_words() {
 #[test]
 fn a_timer_every_period_across_a_stop_and_start_fires_by_the_late_rule_never_twice() {
     let mut home = Home::new();
+    let ask_row = home.vault.always_ask_for_effect_of(
+        pack_agent_dispatch::effects::RUN_ROWS,
+        pack_holder(&PACK).id,
+    );
     let first = home.vault.now() + HOUR;
     let due = |n| Moment(first + n * HOUR);
     let timer = home.arm("look at the queue", every(HOUR, first)).timer;
 
-    // The Owner's no is for one occurrence, and the timer goes on.
+    // Under an Owner's row that holds the wake, his no is for one occurrence, and the timer goes on.
     home.vault.tick_after(HOUR);
     home.vault.refuse_the_one_open_ask();
     home.vault.ticks(8);
@@ -179,7 +182,7 @@ fn a_timer_every_period_across_a_stop_and_start_fires_by_the_late_rule_never_twi
     assert_eq!((last.due, last.woken), (due(0), false));
     assert_eq!(after_the_no.next_due, Some(due(1)));
 
-    home.vault.never_ask_for_reversible_work();
+    home.vault.take_back_mode_row(ask_row);
     home.vault.tick_after(HOUR);
     assert_eq!(home.rung(), [due(1)]);
 
@@ -202,15 +205,19 @@ fn a_timer_every_period_across_a_stop_and_start_fires_by_the_late_rule_never_twi
 #[test]
 fn a_paused_timer_does_not_fire_and_a_disarmed_one_is_not_listed_as_due() {
     let mut home = Home::new();
+    let ask_row = home.vault.always_ask_for_effect_of(
+        pack_agent_dispatch::effects::RUN_ROWS,
+        pack_holder(&PACK).id,
+    );
     let at = Moment(home.vault.now() + HOUR);
     let once = home.arm("call the bank", Trigger::At(at)).timer;
 
-    // Paused while its wake waits for the Owner: his yes then wakes nobody.
+    // Under an Owner's row that holds the wake, pausing while it waits makes his yes wake nobody.
     home.vault.tick_after(HOUR);
     home.turn(verbs::PAUSE, once);
     home.vault.confirm_the_one_open_ask();
 
-    home.vault.never_ask_for_reversible_work();
+    home.vault.take_back_mode_row(ask_row);
     let hourly = every(HOUR, home.vault.now() + HOUR);
     let hourly = home.arm("stretch", hourly).timer;
     home.turn(verbs::DISARM, hourly);
@@ -1876,9 +1883,13 @@ fn a_held_wake_answered_later_hands_back_the_programs_answer_and_records_the_wak
     use std::sync::atomic::Ordering;
     use watch_support::WatchHome;
 
-    // Default Check-in policy: do NOT call `never_ask_for_reversible_work()`, so `dispatch.wake`
-    // is held for the Owner's approval while the watch's carried program answer waits in Gate.
+    // Under an Owner's row that holds the pack's wakes, `dispatch.wake` is held for the Owner's
+    // approval while the watch's carried program answer waits in Gate.
     let mut home = WatchHome::new(true);
+    home.vault.always_ask_for_effect_of(
+        pack_agent_dispatch::effects::RUN_ROWS,
+        pack_holder(&PACK).id,
+    );
     let script_id = home.put_program(home.resident.key, "# count_then_wake 1\n", "held-wake");
 
     // 1. Confirmed at a later moment (T2 > T1 > due): the firing run again hands the program the
@@ -2005,6 +2016,10 @@ fn a_held_firing_whose_program_read_a_row_erased_before_the_answer_is_dropped_an
     // Case 1: Erase the read row BEFORE the erase sweep drains, then answer the wake ask.
     {
         let mut home = WatchHome::new(true);
+        home.vault.always_ask_for_effect_of(
+            pack_agent_dispatch::effects::RUN_ROWS,
+            pack_holder(&PACK).id,
+        );
         let secret = "ERASE_SECRET_771";
         let put: PutOutput = home.vault.done_by(
             Some(home.resident.key),
@@ -2108,6 +2123,10 @@ fn a_held_firing_whose_program_read_a_row_erased_before_the_answer_is_dropped_an
     // Case 2: Redact the read row BEFORE `WORK_REDACTION_SWEEP` drains, then answer the wake ask.
     {
         let mut home = WatchHome::new(true);
+        home.vault.always_ask_for_effect_of(
+            pack_agent_dispatch::effects::RUN_ROWS,
+            pack_holder(&PACK).id,
+        );
         let secret = "REDACT_SECRET_882";
         let put: PutOutput = home.vault.done_by(
             Some(home.resident.key),

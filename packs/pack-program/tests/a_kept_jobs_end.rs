@@ -4,8 +4,9 @@
 use core_gate::types::LocalPort;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::pack_holder;
 use pack_program::forms::{JobAsked, ProcessAnswer, RunAsked, RunRead, RunSeen, StartSeen, State};
-use pack_program::{HOST, PATH, PORT, body, declaration, verbs};
+use pack_program::{HOST, PACK, PATH, PORT, body, declaration, verbs};
 use pack_talk::forms::{ReadRoomArgs, RoomPage, TurnMark};
 use pack_talk::verbs::READ_ROOM;
 use proofs_host::{Answer, Build, LetIn, Route, Service, Steered, Steps, Vault, log_place};
@@ -149,11 +150,13 @@ fn an_end_told_again_after_a_stop_wakes_the_starter_once() {
     assert!(!not_woken, "{undone:?}");
 }
 
-/// Both writes of the end are the pack's own work, and the Owner has not said that such work never asks: the run's end
-/// is kept all the same, and his yes does both.
+/// Both writes of the end are the pack's own work; under an Owner's row that asks for the pack's reversible work, the
+/// run's end is kept all the same, and his yes does both.
 #[test]
 fn what_an_end_asks_the_owner_for_is_done_at_his_yes() {
     let mut home = Home::new();
+    home.vault
+        .always_ask_for_reversible_work_of(pack_holder(&PACK).id);
     home.start("long");
     home.vault.ticks(8);
     let waits = "program.not_answered: the call waits for the Owner's yes";

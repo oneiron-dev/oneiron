@@ -135,8 +135,9 @@ fn workload() -> WorkloadPin {
 }
 
 impl Bench {
-    /// The vault opted in, and one order of the workload placed in it. `asks`: every effect on the host waits for the
-    /// Owner.
+    /// The vault opted in (machine execution on, and with `!asks` the Owner's row allows reversible work so the pack's
+    /// guarded host effects run without asking), and one order of the workload placed in it. `asks`: every effect on
+    /// the host waits for the Owner.
     fn of(
         body: impl CompiledBody + Send + Sync + 'static,
         lose_reply: bool,
@@ -164,6 +165,8 @@ impl Bench {
         v.put_setting(keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
         if asks {
             always_ask(&mut v);
+        } else {
+            v.never_ask_for_reversible_work();
         }
         let WorkloadRef { workload } = v.owner(verbs::WORKLOAD_PIN, &workload(), world());
         let args = PlaceArgs {
