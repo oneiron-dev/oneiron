@@ -127,10 +127,28 @@ impl Tiers {
         self.list.iter().map(|tier| tier.name.clone()).collect()
     }
 
-    /// Where `name` stands, readiest first; a name the Setting does not hold stands where warm does.
+    /// The tier names in readiness order, readiest first, with the stand-in `warm` ([`Self::warm`]) in place when
+    /// `storage.tiers` omits `warm`: right after the last tier with a copy in memory (at 0 when no tier holds a copy
+    /// in memory). Both Rust ([`Self::rank`]) and the policy (`asked.tiers`) rank every tier by this list.
+    pub fn order(&self) -> Vec<String> {
+        let mut names = self.names();
+        if !names.iter().any(|name| name == WARM) {
+            let after_memory = self
+                .list
+                .iter()
+                .rposition(|tier| tier.pairs.iter().any(|pair| pair.spot == Spot::Memory))
+                .map_or(0, |at| at + 1);
+            names.insert(after_memory, WARM.to_owned());
+        }
+        names
+    }
+
+    /// Where `name` stands, readiest first; a name the Setting does not hold stands where `warm` does (the Setting's
+    /// `warm`, or the stand-in's position in [`Self::order`]).
     pub fn rank(&self, name: &str) -> usize {
-        let at = |name: &str| self.list.iter().position(|tier| tier.name == name);
-        at(name).or_else(|| at(WARM)).unwrap_or(self.list.len())
+        let order = self.order();
+        let at = |name: &str| order.iter().position(|tier| tier == name);
+        at(name).unwrap_or_else(|| at(WARM).expect("warm stands in order"))
     }
 
     /// The tier a thing named `name` is kept at: that one, or warm where the Setting holds no such name.

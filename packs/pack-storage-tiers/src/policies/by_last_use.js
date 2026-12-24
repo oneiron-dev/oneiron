@@ -1,11 +1,11 @@
 // The shipped policy of storage tiers: BY LAST USE. A program kept as data, run through `codemode.view`; the Owner's
-// own policy (the Setting `storage.policy`) stands in its place, and may go further.
+// own policy (named by the Setting `storage.policy`, a kept record) stands in its place, and may go further.
 //
 // It is handed `input`, JSON text: the knobs `cool_after_days`, `smallest_bytes` and `early_share` (percent), the
-// tiers' names readiest first, each place's `size` and `fill` in bytes, and the things of one page, each with its
-// number `n`, `kind`, `bytes`, `age_ms`, `unused_ms` (since its last use), `world`, `project`, `tier` and `places`.
-// It ends by `finish(text)`: a JSON list of `[n, tier]`, a tier for each thing it wants moved. It is not handed the
-// pins: they stand over what it names.
+// tiers' names readiest first (with the stand-in `warm` in place when `storage.tiers` omits it), each place's `size`
+// and `fill` in bytes, and the things of one page, each with its number `n`, `kind`, `bytes`, `age_ms`, `unused_ms`
+// (since its last use), `world`, `project`, `tier` and `places`. It ends by `finish(text)`: a JSON list of `[n, tier]`,
+// a tier for each thing it wants moved. It is not handed the pins: they stand over what it names.
 //
 // 1. A large file or a long body (as many bytes as `smallest_bytes`, or more) unused for `cool_after_days` goes
 //    cool. Nothing goes cold: only a person's act puts a thing there.
@@ -17,9 +17,10 @@
 
 const asked = JSON.parse(input);
 const day = 24 * 60 * 60 * 1000;
+const warmRank = asked.tiers.indexOf("warm");
 const rank = (tier) => {
   const at = asked.tiers.indexOf(tier);
-  return at < 0 ? asked.tiers.indexOf("warm") : at;
+  return at < 0 ? (warmRank < 0 ? asked.tiers.length : warmRank) : at;
 };
 const readier = (tier, than) => rank(tier ?? "warm") < rank(than);
 const wordIndex = (kind) =>

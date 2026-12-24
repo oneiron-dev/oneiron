@@ -1,8 +1,8 @@
 //! Who names the tier of a thing, once the policy has spoken: a pin over the policy, the policy over where the thing
 //! is, and warm for a thing at no tier the Setting holds. Values in, values out.
 
-use crate::forms::{Freed, Move, Pin};
-use crate::pins;
+use crate::forms::{Freed, Move};
+use crate::pins::{self, PlacedPin};
 use crate::tiers::{Tiers, WARM, same};
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::tier_of::{Asked, Spot, Thing, Told, ToldThing};
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 pub fn moves(
     page: &Asked,
     tiers: &Tiers,
-    pins: &[Pin],
+    pins: &[PlacedPin],
     named: &BTreeMap<usize, String>,
     smallest: u64,
 ) -> Vec<Move> {
@@ -25,7 +25,7 @@ pub fn moves(
         let policy = named.get(&n).filter(|_| !small);
         let base = policy.or(from.as_ref()).map_or(WARM, String::as_str);
         let to = match pins::holding(pins, thing, small) {
-            Some(pin) => pins::apply(&pin.rule, base, tiers),
+            Some(placed) => pins::apply(&placed.pin.rule, base, tiers),
             None => tiers.standing(base),
         };
         let pairs = tiers.pairs(&to, thing.made_from_rows);

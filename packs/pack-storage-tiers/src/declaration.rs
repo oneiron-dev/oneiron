@@ -5,7 +5,7 @@ use crate::{
     PACK, SHIPPED_POLICY, SHIPPED_POLICY_FILE, effects, keys, kinds, outside, verbs, words,
 };
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::grant::roles;
+use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::tier_of::{PAGE, PORT};
@@ -47,9 +47,12 @@ pub fn declaration() -> Declaration {
         role: roles::MEMBER,
         powers: vec![verbs::PINS, verbs::PREVIEW],
     }];
-    // The Grant it asks for itself: the entry the core asks (`store.tier_of`), and Code Mode's read, which runs the
-    // policy. The pins are rows of its own plain table, given to its own act whole.
-    d.grant_asked.powers = [verbs::WHERE, outside::CODEMODE_VIEW].into_iter().collect();
+    // The Grant it asks for itself: the entry the core asks (`store.tier_of`), the core's read power (to read the
+    // kept `memory.record` that `storage.policy` names), and Code Mode's read, which runs the policy. The pins are
+    // rows of its own plain table, given to its own act whole.
+    d.grant_asked.powers = [verbs::WHERE, powers::READ, outside::CODEMODE_VIEW]
+        .into_iter()
+        .collect();
     d.files = vec![
         FileDecl::of("PACK.md", PACK_TEXT),
         FileDecl::of(SHIPPED_POLICY_FILE, SHIPPED_POLICY.as_bytes()),
@@ -95,7 +98,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         key(keys::COOL_AFTER_DAYS, Value::Int(COOL_AFTER_DAYS)),
         key(keys::SMALLEST_BYTES, Value::Int(SMALLEST_BYTES)),
         key(keys::EARLY_SHARE, Value::Int(EARLY_SHARE_PERCENT)),
-        // Empty: the shipped policy, `src/policies/by_last_use.js`.
+        // Empty: the shipped policy, `src/policies/by_last_use.js`. Otherwise: the hex id of a kept `memory.record`
+        // holding the policy's JavaScript.
         key(keys::POLICY, Value::Text(String::new())),
     ]
 }

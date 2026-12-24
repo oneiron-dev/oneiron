@@ -1,19 +1,25 @@
 //! The compiled body of storage tiers. A body does not write: a write answers a batch the Gate applies.
 //!
-//! The pins in force are the shipped ones ([`crate::pins::shipped`]) and the rows of the pack's one table: a row on a
-//! subject replaces the shipped pin there, and a row with no rule takes it out. The core's ask (`storage.where`,
-//! the pack's own act) reads every row; a person's read and a dry run read those of the call's place.
+//! Each pin row is keyed by its keeping place and subject, and reaches only things inside its keeping place (the
+//! vault's place contains every place). The shipped pins ([`crate::pins::shipped`]) stand at the vault's place: a row
+//! at the vault's place replaces or takes out (`rule: None`) a shipped pin, and a drop at a narrower place never takes
+//! out a wider place's pin. `storage.pins` and `storage.preview` (with `pins: None`) read the pins that really hold at
+//! the call's place, the vault place's among them: the same set `storage.where` uses for things there.
 
 use crate::declaration::declaration;
 use crate::forms::{
     Pin, PinDropped, PinOn, PinPut, PinShown, Pins, PinsAsked, Preview, PreviewAsked, Rule,
 };
-use crate::policy::{self, Knobs};
+use crate::pins::{self, PlacedPin};
+use crate::policy::{self, Failed, Knobs, PolicyProgram};
 use crate::tiers::Tiers;
-use crate::{PACK, SHIPPED_POLICY, keys, kinds, naming, pins, purposes, verbs, words};
+use crate::{SHIPPED_POLICY, keys, kinds, naming, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::tier_of::{Asked, PAGE_MOST};
 use core_pack_api::{
@@ -24,11 +30,18 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The row of one pin: its subject, and its rule. `None`: the shipped pin on that subject is taken out.
+/// The row of one pin: its subject, and its rule. `None`: the shipped pin on that subject is taken out (at the vault's
+/// place only).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct PinRow {
     on: PinOn,
     rule: Option<Rule>,
+}
+
+/// One standing pin in force: its keeping place, its pin, and whether the pack shipped it.
+struct Standing {
+    placed: PlacedPin,
+    shipped: bool,
 }
 
 /// The compiled body; it holds its own declaration.
@@ -71,7 +84,7 @@ impl TiersBody {
         })
     }
 
-    /// `storage.pin.put`: one pin on its subject, in place of the one there.
+    /// `storage.pin.put`: one pin on its subject at the call's place, in place of the one kept there.
     fn put(&self, cx: &ActContext, view: &dyn View, pin: Pin) -> Result<Answer, Refusal> {
         let tiers = tiers_of(cx);
         let tier = match &pin.rule {
@@ -86,16 +99,17 @@ impl TiersBody {
                 ),
             ));
         }
-        let key = row_key(&pin.on);
+        let key = row_key(&cx.place, &pin.on);
         let replaced = match view
             .get(&key)
             .and_then(|row| row.read_in_form::<PinRow>().ok())
         {
             Some(row) => row.rule,
-            None => pins::shipped()
+            None if cx.place == pins::vault_place() => pins::shipped()
                 .into_iter()
                 .find(|shipped| shipped.on == pin.on)
                 .map(|shipped| shipped.rule),
+            None => None,
         };
         let row = PinRow {
             on: pin.on,
@@ -109,13 +123,17 @@ impl TiersBody {
         })
     }
 
-    /// `storage.pin.drop`: the pin on a subject taken out, a shipped one too.
+    /// `storage.pin.drop`: the pin on a subject kept at the call's place taken out (a shipped one at the vault's
+    /// place only). A drop at a narrower place never takes out a wider place's pin.
     fn take_out(&self, cx: &ActContext, view: &dyn View, on: PinOn) -> Result<Answer, Refusal> {
-        let key = row_key(&on);
+        let at_vault = cx.place == pins::vault_place();
+        let key = row_key(&cx.place, &on);
         let row = view
             .get(&key)
             .and_then(|row| row.read_in_form::<PinRow>().ok());
-        let shipped = pins::shipped().into_iter().find(|shipped| shipped.on == on);
+        let shipped = at_vault
+            .then(|| pins::shipped().into_iter().find(|shipped| shipped.on == on))
+            .flatten();
         let (was, from_the_pack) = match (row.map(|row| row.rule), shipped) {
             (Some(Some(rule)), _) => (rule, false),
             (None, Some(shipped)) => (shipped.rule, true),
@@ -123,7 +141,7 @@ impl TiersBody {
                 return Err(Refusal::new(words::NO_PIN, "no pin stands on that subject"));
             }
         };
-        let batch = if pins::is_shipped(&on) {
+        let batch = if at_vault && pins::is_shipped(&on) {
             Batch::new().put(draft(key, cx, &PinRow { on, rule: None })?)
         } else {
             Batch::new().delete(key)
@@ -138,21 +156,23 @@ impl TiersBody {
         })
     }
 
-    /// `storage.pins`: the pins in force at the call's place.
+    /// `storage.pins`: the pins that hold at the call's place, the vault place's and the shipped ones among them.
     fn pins(&self, cx: &ActContext, view: &dyn View) -> Answer {
-        let rows = rows_of(cx, view);
-        let shipped = pins::shipped()
+        let mut standing = standing_at(&all_rows(view), &cx.place);
+        standing.sort_by(|a, b| {
+            a.placed
+                .pin
+                .on
+                .cmp(&b.placed.pin.on)
+                .then(a.placed.place.cmp(&b.placed.place))
+        });
+        let shown: Vec<PinShown> = standing
             .into_iter()
-            .filter(|pin| !rows.contains_key(&pin.on));
-        let mut shown: Vec<PinShown> = shipped.map(|pin| PinShown { pin, shipped: true }).collect();
-        let put = rows
-            .into_iter()
-            .filter_map(|(on, rule)| Some(Pin { on, rule: rule? }));
-        shown.extend(put.map(|pin| PinShown {
-            pin,
-            shipped: false,
-        }));
-        shown.sort_by(|a, b| a.pin.on.cmp(&b.pin.on));
+            .map(|s| PinShown {
+                pin: s.placed.pin,
+                shipped: s.shipped,
+            })
+            .collect();
         Answer {
             output: encoded(&Pins { pins: shown }),
             ..Answer::default()
@@ -171,11 +191,14 @@ impl TiersBody {
     ) -> Result<Answer, Refusal> {
         fits(&page)?;
         let tiers = tiers_of(cx);
-        let standing = in_force(rows_of(cx, view));
-        let code = policy_of(cx);
+        let standing: Vec<PlacedPin> = standing_all(&all_rows(view))
+            .into_iter()
+            .map(|s| s.placed)
+            .collect();
+        let program = policy_of(cx, view, core).map_err(|failed| failed.refusal())?;
         let named = policy::run(
             core,
-            &code,
+            &program,
             &policy::input(&page, &tiers, knobs_of(cx)),
             page.things.len(),
         )
@@ -187,7 +210,8 @@ impl TiersBody {
         })
     }
 
-    /// `storage.preview`: a page run dry, with the policy and the pins asked or those in force. Nothing moves.
+    /// `storage.preview`: a page run dry, with the policy and the pins asked or those in force at the call's place.
+    /// Nothing moves.
     fn preview(
         &self,
         cx: &ActContext,
@@ -202,14 +226,31 @@ impl TiersBody {
         } = asked;
         fits(&page)?;
         let tiers = tiers_of(cx);
-        let standing = asked_pins.unwrap_or_else(|| in_force(rows_of(cx, view)));
-        let code = asked_policy.unwrap_or_else(|| policy_of(cx));
-        let preview = match policy::run(
-            core,
-            &code,
-            &policy::input(&page, &tiers, knobs_of(cx)),
-            page.things.len(),
-        ) {
+        let standing: Vec<PlacedPin> = match asked_pins {
+            Some(pins) => pins
+                .into_iter()
+                .map(|pin| PlacedPin {
+                    place: cx.place,
+                    pin,
+                })
+                .collect(),
+            None => standing_at(&all_rows(view), &cx.place)
+                .into_iter()
+                .map(|s| s.placed)
+                .collect(),
+        };
+        let program = match asked_policy {
+            Some(code) => Ok(PolicyProgram::Inline(code)),
+            None => policy_of(cx, view, core),
+        };
+        let preview = match program.and_then(|program| {
+            policy::run(
+                core,
+                &program,
+                &policy::input(&page, &tiers, knobs_of(cx)),
+                page.things.len(),
+            )
+        }) {
             Ok(named) => {
                 let moves = naming::moves(&page, &tiers, &standing, &named, smallest_of(cx));
                 let frees = naming::frees(&page, &moves);
@@ -273,38 +314,91 @@ impl CompiledBody for TiersBody {
     }
 }
 
-/// The pin rows of the place, by subject: those inside the call's place, or every one in the pack's own act (the
-/// core's ask, which stands at the vault's own place).
-fn rows_of(cx: &ActContext, view: &dyn View) -> BTreeMap<PinOn, Option<Rule>> {
-    let own = cx.is_own_act_of(&PACK);
-    let rows = view
-        .scan(&kinds::TABLE_PIN, &[])
+/// Every pin row in the pack's table, keyed by its keeping place and subject.
+fn all_rows(view: &dyn View) -> BTreeMap<(Place, PinOn), Option<Rule>> {
+    view.scan(&kinds::TABLE_PIN, &[])
         .into_iter()
-        .map(|(_, row)| row);
-    let rows = rows.filter(|row| row.kind == kinds::PIN && (own || row.place.is_inside(&cx.place)));
-    let rows = rows.filter_map(|row| row.read_in_form::<PinRow>().ok());
-    rows.map(|row| (row.on, row.rule)).collect()
+        .map(|(_, row)| row)
+        .filter(|row| row.kind == kinds::PIN)
+        .filter_map(|row| {
+            let place = row.place;
+            let pin = row.read_in_form::<PinRow>().ok()?;
+            Some(((place, pin.on), pin.rule))
+        })
+        .collect()
 }
 
-/// The pins in force: the shipped ones each row has not replaced or taken out, and those the rows put.
-fn in_force(rows: BTreeMap<PinOn, Option<Rule>>) -> Vec<Pin> {
-    let mut standing: Vec<Pin> = pins::shipped()
+/// Every pin in force across the whole vault: shipped pins (at the vault's place) unless replaced or dropped at the
+/// vault's place, plus every active pin row with its keeping place.
+fn standing_all(rows: &BTreeMap<(Place, PinOn), Option<Rule>>) -> Vec<Standing> {
+    let vault = pins::vault_place();
+    let mut out: Vec<Standing> = pins::shipped()
         .into_iter()
-        .filter(|pin| !rows.contains_key(&pin.on))
+        .filter(|pin| !rows.contains_key(&(vault, pin.on.clone())))
+        .map(|pin| Standing {
+            placed: PlacedPin { place: vault, pin },
+            shipped: true,
+        })
         .collect();
-    standing.extend(
-        rows.into_iter()
-            .filter_map(|(on, rule)| Some(Pin { on, rule: rule? })),
-    );
-    standing
+    for ((place, on), rule) in rows {
+        if let Some(rule) = rule {
+            out.push(Standing {
+                placed: PlacedPin {
+                    place: *place,
+                    pin: Pin {
+                        on: on.clone(),
+                        rule: rule.clone(),
+                    },
+                },
+                shipped: false,
+            });
+        }
+    }
+    out
 }
 
-/// The key of the pin on `on`: one pin a subject.
-fn row_key(on: &PinOn) -> RowKey {
+/// The pins in force that reach `at` (those enclosing `at` — vault and shipped included — plus any kept inside `at`),
+/// omitting pins that can match nothing inside `at` and wider enclosing pins shadowed on the same subject by a
+/// narrower enclosing pin.
+fn standing_at(rows: &BTreeMap<(Place, PinOn), Option<Rule>>, at: &Place) -> Vec<Standing> {
+    let reaching: Vec<Standing> = standing_all(rows)
+        .into_iter()
+        .filter(|s| pins::reaches(&s.placed, at))
+        .collect();
+    let mut narrowest_enclosing: BTreeMap<PinOn, (u8, Place)> = BTreeMap::new();
+    for s in &reaching {
+        if pins::within(at, &s.placed.place) {
+            let rank = (pins::place_narrowness(&s.placed.place), s.placed.place);
+            narrowest_enclosing
+                .entry(s.placed.pin.on.clone())
+                .and_modify(|best| {
+                    if rank > *best {
+                        *best = rank;
+                    }
+                })
+                .or_insert(rank);
+        }
+    }
+    reaching
+        .into_iter()
+        .filter(|s| {
+            if pins::within(at, &s.placed.place) {
+                let rank = (pins::place_narrowness(&s.placed.place), s.placed.place);
+                narrowest_enclosing.get(&s.placed.pin.on) == Some(&rank)
+            } else {
+                true
+            }
+        })
+        .collect()
+}
+
+/// The key of the pin on `on` at `place`: one pin a subject at a place.
+fn row_key(place: &Place, on: &PinOn) -> RowKey {
+    let place = encoded(place);
     let subject = encoded(on);
     RowKey::new(
         kinds::TABLE_PIN,
-        Id::of(purposes::PIN, &[subject.as_slice()])
+        Id::of(purposes::PIN, &[place.as_slice(), subject.as_slice()])
             .to_stored()
             .to_vec(),
     )
@@ -348,11 +442,43 @@ fn smallest_of(cx: &ActContext) -> u64 {
     u64::try_from(knobs_of(cx).smallest_bytes).unwrap_or(0)
 }
 
-/// The policy in force: the Owner's, or the shipped one where `storage.policy` is empty.
-fn policy_of(cx: &ActContext) -> String {
-    match cx.settings.get(&keys::POLICY).and_then(Value::as_text) {
-        Some(code) if !code.trim().is_empty() => code.to_owned(),
-        _ => SHIPPED_POLICY.to_owned(),
+/// The policy in force: the shipped one where `storage.policy` is empty, otherwise the kept `memory.record` whose hex
+/// id `storage.policy` names. A name that is no id, reads no record, sits outside the call's place (other than at the
+/// vault's place), does not read as a record, or holds empty text gives [`Failed`] (`storage.policy_failed`).
+fn policy_of(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+) -> Result<PolicyProgram, Failed> {
+    let raw = match cx.settings.get(&keys::POLICY) {
+        None => return Ok(PolicyProgram::Inline(SHIPPED_POLICY.to_owned())),
+        Some(Value::Text(text)) if text.trim().is_empty() => {
+            return Ok(PolicyProgram::Inline(SHIPPED_POLICY.to_owned()));
+        }
+        Some(Value::Text(text)) => text.trim(),
+        Some(_) => return Err(Failed(words::POLICY_FAILED)),
+    };
+    let id = hex::decode::<33>(raw)
+        .and_then(|bytes| Id::from_stored(&bytes))
+        .ok_or(Failed(words::POLICY_FAILED))?;
+    let row = core
+        .memory()
+        .read_row(view, &record_key(RecordId(id)))
+        .filter(|row| pins::within(&row.place, &cx.place) || pins::within(&cx.place, &row.place))
+        .ok_or(Failed(words::POLICY_FAILED))?;
+    let body = row
+        .read::<RecordBody>()
+        .ok_or(Failed(words::POLICY_FAILED))?;
+    if body.text.trim().is_empty() {
+        return Err(Failed(words::POLICY_FAILED));
+    }
+    // Hand Code Mode the record id directly whenever its place sits inside `cx.place` (as the board does); when a
+    // vault-place record is previewed from a narrower World, or a World's record is read by the core's vault-place
+    // ask, this body has already read the record through `view` and hands its text on.
+    if row.place.is_inside(&cx.place) {
+        Ok(PolicyProgram::Record(id))
+    } else {
+        Ok(PolicyProgram::Inline(body.text))
     }
 }
 
