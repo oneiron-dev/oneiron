@@ -151,6 +151,13 @@ impl Build {
         self
     }
 
+    /// The same build with Code Mode's JavaScript in this process ([`crate::javascript::fence`]), each step of a guest
+    /// bounded by `fuel` units in place of the runner's 100,000: for a pack whose program runs through `codemode.view`.
+    pub fn with_javascript(self, fuel: u64) -> Build {
+        let fence = core_pack_api::runner::FENCE_JS_IN_PROGRAM;
+        self.with_in_program_runner(fence, crate::javascript::fence(fuel))
+    }
+
     /// The same build on a network that leads the destination `name` to the stand-in service on this machine's
     /// loopback. The host's table names no look-up path: a pack shapes its own look-up. A plain read
     /// reaches this socket only when the Owner's floor permits its address.
@@ -294,6 +301,17 @@ impl Vault {
 
     pub fn now(&self) -> u64 {
         self.machine.now()
+    }
+
+    /// Objective 52, 10 ms on: the core asks its port `store.tier_of` of the page `asked` and tells `mover` what it
+    /// was told (`Host::ask_tier_of`): how many things the mover was told of, or why nothing moves.
+    pub fn ask_tier_of(
+        &mut self,
+        asked: &core_pack_api::tier_of::Asked,
+        mover: &mut dyn core_gate::tier_of::Mover,
+    ) -> Result<usize, Refusal> {
+        self.machine.later(10);
+        self.host().ask_tier_of(asked, mover)
     }
 
     /// The next moment (10 ms on) and the next call's id: every act of a test is later than the one before.

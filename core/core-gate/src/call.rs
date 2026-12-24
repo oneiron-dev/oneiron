@@ -1698,6 +1698,8 @@ fn callers_admit_at(
         Origin::Nested {
             fills: Some(fill), ..
         } => verb.fills.as_ref() == Some(&fill.line),
+        // Objective 52: the core's ask of a port it offers reaches the one entry of that pack that fills the line.
+        Origin::Asked { pack, line } => pack == owner && verb.fills.as_ref() == Some(line),
         _ => !core_only,
     };
     if !admitted {

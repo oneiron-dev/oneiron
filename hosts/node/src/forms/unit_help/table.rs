@@ -2162,6 +2162,39 @@ pub static UNITS: &[FormUnits] = &[
     ("skills.form.section_request", &[("budget_tokens", TOKENS)]),
     ("skills.form.seen_list", &[("written", UNIX_MS)]),
     (
+        "storage.form.preview",
+        &[
+            ("frees.bytes", BYTES),
+            ("moves.pairs.packing.piece_bytes", BYTES),
+        ],
+    ),
+    (
+        "storage.form.preview_asked",
+        &[
+            ("page.spaces.fill", BYTES),
+            ("page.spaces.size", BYTES),
+            ("page.things.age_ms", MILLISECONDS),
+            ("page.things.bytes", BYTES),
+            ("page.things.kept.packing.piece_bytes", BYTES),
+            ("page.things.unused_ms", MILLISECONDS),
+        ],
+    ),
+    (
+        "store.tier_asked",
+        &[
+            ("spaces.fill", BYTES),
+            ("spaces.size", BYTES),
+            ("things.age_ms", MILLISECONDS),
+            ("things.bytes", BYTES),
+            ("things.kept.packing.piece_bytes", BYTES),
+            ("things.unused_ms", MILLISECONDS),
+        ],
+    ),
+    (
+        "store.tier_told",
+        &[("things.pairs.packing.piece_bytes", BYTES)],
+    ),
+    (
         "talk.form.ingest_session",
         &[
             ("spans.fields.1", BYTES),

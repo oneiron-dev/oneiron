@@ -87,6 +87,11 @@ pub mod ports {
     /// The runner of guests (need G23), declared once by the contract (`core_pack_api::runner::port_decl`); the Gate
     /// fills it with the host's local runner (empty: every call of it is refused).
     pub const SANDBOX_RUNNER: Name = core_pack_api::runner::PORT;
+    /// Which copies a thing of the Store is kept as (objective 52), declared once by the contract
+    /// (`core_pack_api::tier_of::port_decl`) and offered by the Store: the core asks it a page of things and is told a
+    /// list of pairs, a packing and a place, for each (`crate::tier_of`). It names no pack and no tier (empty: nobody
+    /// answers, and nothing moves).
+    pub const TIER_OF: Name = core_pack_api::tier_of::PORT;
 }
 
 /// The Setting keys the Gate declares for notions that cannot name `KeyDecl`.
@@ -431,6 +436,8 @@ fn store_part() -> NotionPart {
     // reads, then the form its files are written in.
     let upkeep = [feed_retention_key(), compaction_threshold_key(), compression_key()];
     p.part.keys = core_store::setting_keys().into_iter().chain(upkeep).collect();
+    // Objective 52: the port that names which copies a thing is kept as; a pack fills it, the core asks it.
+    p.part.ports_offered = vec![core_pack_api::tier_of::port_decl()];
     p.part.words.error_words = core_rows::store::words();
     p.part.words.purposes = purpose_names(&store_purposes());
     p

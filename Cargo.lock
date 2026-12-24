@@ -2826,6 +2826,7 @@ dependencies = [
  "pack-span-summary",
  "pack-speaker-recognition",
  "pack-standing-questions",
+ "pack-storage-tiers",
  "pack-talk",
  "pack-task-types",
  "pack-tasks",
@@ -6259,6 +6260,19 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+]
+
+[[package]]
+name = "pack-storage-tiers"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "pack-code-mode",
+ "postcard",
+ "proofs-host",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,79 @@
+//! Who names the tier of a thing, once the policy has spoken: a pin over the policy, the policy over where the thing
+//! is, and warm for a thing at no tier the Setting holds. Values in, values out.
+
+use crate::forms::{Freed, Move, Pin};
+use crate::pins;
+use crate::tiers::{Tiers, WARM, same};
+use core_pack_api::rows::store::RowKey;
+use core_pack_api::tier_of::{Asked, Spot, Thing, Told, ToldThing};
+use std::collections::BTreeMap;
+
+/// Each thing of `page` that is to be kept at other pairs than it is, in the page's order. `named`: the tier the
+/// policy named for a thing, by its number; `smallest`: below it neither the policy nor a pin on a category reaches
+/// a thing, and a pin on that one thing does.
+pub fn moves(
+    page: &Asked,
+    tiers: &Tiers,
+    pins: &[Pin],
+    named: &BTreeMap<usize, String>,
+    smallest: u64,
+) -> Vec<Move> {
+    let mut moves = Vec::new();
+    for (n, thing) in page.things.iter().enumerate() {
+        let from = tiers.at(&thing.kept, thing.made_from_rows);
+        let small = thing.bytes < smallest;
+        let policy = named.get(&n).filter(|_| !small);
+        let base = policy.or(from.as_ref()).map_or(WARM, String::as_str);
+        let to = match pins::holding(pins, thing, small) {
+            Some(pin) => pins::apply(&pin.rule, base, tiers),
+            None => tiers.standing(base),
+        };
+        let pairs = tiers.pairs(&to, thing.made_from_rows);
+        if !same(&pairs, &thing.kept) {
+            moves.push(Move {
+                key: thing.key.clone(),
+                from,
+                to,
+                pairs,
+            });
+        }
+    }
+    moves
+}
+
+/// What the core is told of `moves`: the pairs of each thing.
+pub fn told(moves: &[Move]) -> Told {
+    let thing = |m: &Move| ToldThing {
+        key: m.key.clone(),
+        pairs: m.pairs.clone(),
+    };
+    Told {
+        things: moves.iter().map(thing).collect(),
+    }
+}
+
+/// The bytes `moves` would free at each place: those of each thing whose copy would leave it.
+pub fn frees(page: &Asked, moves: &[Move]) -> Vec<Freed> {
+    let things: BTreeMap<&RowKey, &Thing> = page
+        .things
+        .iter()
+        .map(|thing| (&thing.key, thing))
+        .collect();
+    let mut freed: BTreeMap<Spot, u64> = BTreeMap::new();
+    for m in moves {
+        let Some(thing) = things.get(&m.key) else {
+            continue;
+        };
+        for spot in [Spot::Memory, Spot::Folder] {
+            let was = thing.kept.iter().any(|pair| pair.spot == spot);
+            let stays = m.pairs.iter().any(|pair| pair.spot == spot);
+            if was && !stays {
+                *freed.entry(spot).or_default() += thing.bytes;
+            }
+        }
+    }
+    freed
+        .into_iter()
+        .map(|(spot, bytes)| Freed { spot, bytes })
+        .collect()
+}

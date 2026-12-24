@@ -353,7 +353,10 @@ pub fn prove_actor(
             prove_invitee(read, req, challenge)
         }
         Origin::Host => prove_presented(read, &req.presented, challenge),
-        Origin::Job { pack, .. } | Origin::Outcome { pack } | Origin::Work { pack, .. } => {
+        Origin::Job { pack, .. }
+        | Origin::Outcome { pack }
+        | Origin::Work { pack, .. }
+        | Origin::Asked { pack, .. } => {
             if !read.tables.pins.iter().any(|p| &p.name == pack) {
                 return refuse(
                     words::PACK_NOT_INSTALLED,

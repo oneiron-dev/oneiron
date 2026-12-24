@@ -33,6 +33,7 @@ pub mod between;
 pub mod calling_pack;
 pub mod cards;
 pub mod embedder;
+pub mod javascript;
 pub mod joined;
 mod kept_login;
 pub mod kit;
@@ -51,6 +52,7 @@ mod signed_set_at;
 pub mod stage;
 mod started_project;
 mod steered;
+pub mod tier_of;
 mod vault;
 
 pub use core_checkin::{ProofKind, Reply};

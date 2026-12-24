@@ -304,7 +304,8 @@ impl FrozenOrigin {
             Origin::Nested { outer, chain, fills: Some(fill), audience, .. } => FrozenOrigin::Fills { outer: *outer, chain: chain.clone(), port: fill.line.port.clone(), operation: fill.line.operation.clone(), by_pack: fill.by_pack.clone(), by_verb: fill.by_verb.clone(), depth: fill.depth, asked: fill.on_the_way.asked.clone(), power: fill.on_the_way.power.clone(), reach: fill.on_the_way.reach, audience: audience.clone() },
             // An outcome told is never held: its judgement (`outcome_is_told`) is never handed to Check-in and answers go or a refusal.
             // Nor is a try of a pack's work (need G4): its entry is judged as the entry that hears is, and is refused where an act would be held.
-            Origin::Host | Origin::HeldResume(_) | Origin::Outcome { .. } | Origin::Work { .. } | Origin::FirstCommit | Origin::Rooting => FrozenOrigin::Host,
+            // Nor is the core's ask of a port it offers (objective 52): its entry is a read, which is never held.
+            Origin::Host | Origin::HeldResume(_) | Origin::Outcome { .. } | Origin::Work { .. } | Origin::Asked { .. } | Origin::FirstCommit | Origin::Rooting => FrozenOrigin::Host,
         };
         // One case around the act for each row it is bound to, the first row innermost.
         let bound = match origin {

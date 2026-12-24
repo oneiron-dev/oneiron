@@ -94,6 +94,7 @@ pub mod effect; // G7
 pub mod receive; // G7
 mod sealed_row; // row policy-seal: a row sealed to a machine at the door, opened there
 pub mod tick; // G7
+pub mod tier_of; // objective 52: the core asks which copies a thing is kept as
 
 pub use life::{ActMove, ActState, GATE_LIFE, INVARIANTS};
 pub use types::*;
@@ -716,6 +717,20 @@ impl Gate {
                 && commit::read_receipt(&snapshot, &kept.receipt)
                     .is_some_and(|r| r.place == place && r.actor == actor)
         })
+    }
+}
+
+impl Gate {
+    /// Objective 52: asks the core's port `store.tier_of` of the page `asked`, as the one pack in force that fills it,
+    /// and tells `mover` the pairs it was told for each thing of the page ([`tier_of`]). How many things the mover was
+    /// told of; `Ok(0)` when nobody fills the port. A refusal moves nothing.
+    pub fn ask_tier_of(
+        &mut self,
+        asked: &core_pack_api::tier_of::Asked,
+        mover: &mut dyn tier_of::Mover,
+        times: Times,
+    ) -> Result<usize, core_base::register::Refusal> {
+        tier_of::ask(self, asked, mover, times)
     }
 }
 

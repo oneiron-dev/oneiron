@@ -884,6 +884,17 @@ impl Host {
         self.dispatch(req, false).0
     }
 
+    /// Objective 52: the core asks its port `store.tier_of` of the page `asked` and tells `mover` what it was told, at
+    /// this moment of the clock (`Gate::ask_tier_of`): how many things the mover was told of.
+    pub fn ask_tier_of(
+        &mut self,
+        asked: &core_pack_api::tier_of::Asked,
+        mover: &mut dyn core_gate::tier_of::Mover,
+    ) -> Result<usize, Refusal> {
+        let times = self.clock.now();
+        self.gate.ask_tier_of(asked, mover, times)
+    }
+
     /// Submit a quote-bound metered effect at the Gate check-in boundary.
     pub fn call_quoted(
         &mut self,

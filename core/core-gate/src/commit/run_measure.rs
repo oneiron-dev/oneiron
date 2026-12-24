@@ -551,6 +551,7 @@ fn call_kind_of(
         Origin::Outcome { .. } => CallKind::Outcome,
         Origin::Work { .. }
         | Origin::Job { .. }
+        | Origin::Asked { .. }
         | Origin::Host
         | Origin::Nested { .. }
         | Origin::HeldResume(_) => {

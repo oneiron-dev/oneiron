@@ -194,6 +194,12 @@ pub fn linked() -> Linked {
             pack_room_participation::declaration(),
             pack_room_participation::body(),
             room::forms,
+        )
+        // Objective 52: last, after release (whose test names every pack linked before it), timers and room.
+        .pack(
+            pack_storage_tiers::declaration(),
+            pack_storage_tiers::body(),
+            pack_storage_tiers::forms,
         );
 
     // Keep the signed limits forms. At the door the input of the work entry is the core's

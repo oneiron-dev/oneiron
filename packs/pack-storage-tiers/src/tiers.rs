@@ -1,0 +1,246 @@
+//! The tiers, as data: the Setting `storage.tiers`, a list, readiest first, of a tier's name and its pairs (a packing
+//! and a place, one pair a copy). Whoever may set the Setting changes a list or adds a name; no code knows a name but
+//! warm, where the things of a name taken out go back to.
+//!
+//! The value of the Setting is a list of maps `{"name": text, "pairs": [pair, ...]}`, each pair a map
+//! `{"codec": "none" | "zstd", "level": int, "piece_bytes": int, "one_unit": bool, "place": "memory" | "folder"}`.
+//! A value that does not read so leaves the shipped tiers in force.
+
+use core_pack_api::decls::setting::Value;
+use core_pack_api::tier_of::{Codec, Packing, Pair, Spot};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const HOT: &str = "hot";
+pub const WARM: &str = "warm";
+pub const COOL: &str = "cool";
+pub const COLD: &str = "cold";
+
+const KIB: u64 = 1024;
+const MIB: u64 = 1024 * KIB;
+
+/// Not packed.
+pub const PLAIN: Packing = Packing {
+    codec: Codec::Plain,
+    level: 0,
+    piece_bytes: 0,
+    one_unit: false,
+};
+
+/// Packed with zstd at `level`, in pieces of `piece_bytes`; `one_unit`: with its World or project, as one unit.
+pub const fn zstd(level: i32, piece_bytes: u64, one_unit: bool) -> Packing {
+    Packing {
+        codec: Codec::Zstd,
+        level,
+        piece_bytes,
+        one_unit,
+    }
+}
+
+/// One tier: its name, and its pairs, one a copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tier {
+    pub name: String,
+    pub pairs: Vec<Pair>,
+}
+
+/// The tiers in force, readiest first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tiers {
+    pub list: Vec<Tier>,
+}
+
+impl Tiers {
+    /// The shipped tiers, one pair each, all on this disk: hot (in memory, not packed: kept over warm's copy in the
+    /// folder, see [`Tiers::pairs`]), warm (light: 64 KiB pieces at zstd 3), cool (heavy: 1 MiB at zstd 9) and cold
+    /// (hardest: 1 MiB at zstd 19, one unit).
+    pub fn shipped() -> Tiers {
+        let folder = |packing| {
+            vec![Pair {
+                packing,
+                spot: Spot::Folder,
+            }]
+        };
+        let tier = |name: &str, pairs| Tier {
+            name: name.to_owned(),
+            pairs,
+        };
+        Tiers {
+            list: vec![
+                tier(
+                    HOT,
+                    vec![Pair {
+                        packing: PLAIN,
+                        spot: Spot::Memory,
+                    }],
+                ),
+                tier(WARM, folder(zstd(3, 64 * KIB, false))),
+                tier(COOL, folder(zstd(9, MIB, false))),
+                tier(COLD, folder(zstd(19, MIB, true))),
+            ],
+        }
+    }
+
+    /// The tiers the Settings in force say, or the shipped ones where the value does not read as tiers.
+    pub fn in_force(value: Option<&Value>) -> Tiers {
+        value
+            .and_then(Tiers::of_value)
+            .unwrap_or_else(Tiers::shipped)
+    }
+
+    /// The tiers a value of `storage.tiers` says: `None` when it does not read so, names a tier twice, or gives one
+    /// no pair.
+    pub fn of_value(value: &Value) -> Option<Tiers> {
+        let mut names = BTreeSet::new();
+        let mut list = Vec::new();
+        for tier in value.as_list()? {
+            let tier = tier.as_map()?;
+            let name = tier.get("name")?.as_text()?.to_owned();
+            let pairs: Option<Vec<Pair>> =
+                tier.get("pairs")?.as_list()?.iter().map(pair_of).collect();
+            let pairs = pairs?;
+            if pairs.is_empty() || name.is_empty() || !names.insert(name.clone()) {
+                return None;
+            }
+            list.push(Tier { name, pairs });
+        }
+        Some(Tiers { list })
+    }
+
+    /// These tiers as a value of `storage.tiers`.
+    pub fn to_value(&self) -> Value {
+        let tier = |tier: &Tier| {
+            let pairs = tier.pairs.iter().map(value_of).collect();
+            Value::Map(BTreeMap::from([
+                ("name".to_owned(), Value::Text(tier.name.clone())),
+                ("pairs".to_owned(), Value::List(pairs)),
+            ]))
+        };
+        Value::List(self.list.iter().map(tier).collect())
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Tier> {
+        self.list.iter().find(|tier| tier.name == name)
+    }
+
+    /// The names, readiest first.
+    pub fn names(&self) -> Vec<String> {
+        self.list.iter().map(|tier| tier.name.clone()).collect()
+    }
+
+    /// Where `name` stands, readiest first; a name the Setting does not hold stands where warm does.
+    pub fn rank(&self, name: &str) -> usize {
+        let at = |name: &str| self.list.iter().position(|tier| tier.name == name);
+        at(name).or_else(|| at(WARM)).unwrap_or(self.list.len())
+    }
+
+    /// The tier a thing named `name` is kept at: that one, or warm where the Setting holds no such name.
+    pub fn standing(&self, name: &str) -> String {
+        match self.get(name) {
+            Some(tier) => tier.name.clone(),
+            None => WARM.to_owned(),
+        }
+    }
+
+    /// Warm's pairs: the Setting's, or the shipped ones when warm itself was taken out of it.
+    fn warm(&self) -> Vec<Pair> {
+        match self.get(WARM) {
+            Some(tier) => tier.pairs.clone(),
+            None => Tiers::shipped()
+                .get(WARM)
+                .map(|tier| tier.pairs.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The pairs a thing at the tier `name` is kept at, one a copy. A name the Setting does not hold: warm's. A tier
+    /// with no copy in the folder is kept over warm's copy there: nothing is kept in memory alone. A thing whose
+    /// header says it is MADE FROM ROWS is made again from them: it is kept at the tier's first pair alone, and no
+    /// second copy of it is asked.
+    pub fn pairs(&self, name: &str, made_from_rows: bool) -> Vec<Pair> {
+        let mut pairs = self
+            .get(name)
+            .map_or_else(|| self.warm(), |tier| tier.pairs.clone());
+        if made_from_rows {
+            pairs.truncate(1);
+            return pairs;
+        }
+        if !pairs.iter().any(|pair| pair.spot == Spot::Folder) {
+            let folder = self
+                .warm()
+                .into_iter()
+                .filter(|pair| pair.spot == Spot::Folder);
+            pairs.extend(folder.take(1));
+        }
+        pairs
+    }
+
+    /// The tier a thing kept at `kept` is at: the readiest whose pairs are those. `None`: at none of them (a tier
+    /// taken out of the Setting, or one whose list changed).
+    pub fn at(&self, kept: &[Pair], made_from_rows: bool) -> Option<String> {
+        let tier = self
+            .list
+            .iter()
+            .find(|tier| same(&self.pairs(&tier.name, made_from_rows), kept))?;
+        Some(tier.name.clone())
+    }
+}
+
+/// True when the two lists hold the same pairs, in any order.
+pub fn same(a: &[Pair], b: &[Pair]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
+/// The word of a place in the Setting and in the policy's input.
+pub fn spot_word(spot: Spot) -> &'static str {
+    match spot {
+        Spot::Memory => "memory",
+        Spot::Folder => "folder",
+    }
+}
+
+fn pair_of(value: &Value) -> Option<Pair> {
+    let map = value.as_map()?;
+    let codec = match map.get("codec")?.as_text()? {
+        "none" => Codec::Plain,
+        "zstd" => Codec::Zstd,
+        _ => return None,
+    };
+    let spot = match map.get("place")?.as_text()? {
+        "memory" => Spot::Memory,
+        "folder" => Spot::Folder,
+        _ => return None,
+    };
+    let level = i32::try_from(map.get("level")?.as_int()?).ok()?;
+    let piece_bytes = u64::try_from(map.get("piece_bytes")?.as_int()?).ok()?;
+    let one_unit = map.get("one_unit")?.as_bool()?;
+    let packing = Packing {
+        codec,
+        level,
+        piece_bytes,
+        one_unit,
+    };
+    Some(Pair { packing, spot })
+}
+
+fn value_of(pair: &Pair) -> Value {
+    let codec = match pair.packing.codec {
+        Codec::Plain => "none",
+        Codec::Zstd => "zstd",
+    };
+    Value::Map(BTreeMap::from([
+        ("codec".to_owned(), Value::Text(codec.to_owned())),
+        (
+            "level".to_owned(),
+            Value::Int(i64::from(pair.packing.level)),
+        ),
+        (
+            "piece_bytes".to_owned(),
+            Value::Int(pair.packing.piece_bytes as i64),
+        ),
+        ("one_unit".to_owned(), Value::Bool(pair.packing.one_unit)),
+        (
+            "place".to_owned(),
+            Value::Text(spot_word(pair.spot).to_owned()),
+        ),
+    ]))
+}

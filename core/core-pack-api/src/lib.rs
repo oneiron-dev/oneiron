@@ -44,6 +44,7 @@ pub mod roster;
 pub mod run_evidence;
 pub mod runner;
 pub mod setting_read;
+pub mod tier_of;
 
 pub use core_base as base;
 pub use core_decls as decls;
