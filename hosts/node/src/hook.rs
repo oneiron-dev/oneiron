@@ -1042,6 +1042,11 @@ impl Handover {
         }
     }
 
+    /// The key of its unit in a frame, whole or as the one line.
+    fn key(&self) -> String {
+        format!("handover:{}", text_of(&self.note()["note"]))
+    }
+
     /// The note whose text a first start reads and shows; none when it gives the one line.
     fn text(&self) -> Option<&Value> {
         match self {
@@ -5222,7 +5227,7 @@ impl Hook {
         let mut seen = carried::Seen::find(self, read_room, reader, headers, may_be_first);
         let handover = Handover::of(&plans);
         seen.given = handover.as_ref().is_some_and(|handover| {
-            let key = format!("handover:{}", text_of(&handover.note()["note"]));
+            let key = handover.key();
             carrying && frame::given(self, session, reader, generation.as_deref(), &key)
         });
         let mut handover = handover.map(|handover| handover.after(&seen));
@@ -6094,6 +6099,8 @@ impl Hook {
             if let Some(line) = swap {
                 b.add(Unit::new("notice", "swap", &[line], String::new()));
             }
+            // Shown as the newest plan it has no unit of its own: a session given its one line is not told it is gone.
+            b.still.extend(handover.as_ref().map(Handover::key));
             if let Some(handover) = handover.as_ref().filter(|_| carrying)
                 && let Some((part, named)) = handover.in_one_line(plan.as_ref())
             {

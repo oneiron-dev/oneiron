@@ -1,5 +1,6 @@
 //! A mark on a turn across two machines of one vault, beside the wakes and the held asks of its room, and in the start
-//! of an agent of that room.
+//! of an agent of that room. What else a Board's start says there of a turn the hooks kept, and of the handover carried
+//! for the agent (row a-fresh-session-start-shows-carried-parts-until-seen-fix-hold).
 
 use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -9,17 +10,20 @@ use core_pack_api::rows::memory::TABLE_CLAIM;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use core_secret::KeyHandle;
+use host_node::door::DOOR_VAR;
 use host_node::hook::{self, stream};
 use host_node::program::Linked;
 use pack_room_participation as room_pack;
 use pack_talk::forms::*;
 use pack_talk::{kinds, verbs};
+use proofs_host::between::{Between, unavailable};
 use proofs_host::openings::at;
-use proofs_host::program::{program_is, said, text};
+use proofs_host::program::{Seat, program_is, said, text};
 use proofs_host::seats::Served;
 use proofs_host::{Build, Vault, decode, done, output_of};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::path::Path;
 use std::process::Command;
 
 /// The place of the room.
@@ -324,4 +328,121 @@ fn a_start_shows_the_marks_on_a_turn_and_who_put_them() {
     }
     let shown = ranked(&whole("s4", "stones gate"));
     assert_eq!(line(&shown), format!("{marked}: {words}"));
+}
+
+/// A vault with the Board in force, an agent of it, and the room the agent is in.
+fn with_a_board() -> (Served, Seat, Value) {
+    program_is(env!("CARGO_BIN_EXE_host-node"));
+    let home = Served::with(linked, "");
+    for pack in ["notes", "talk", "board"] {
+        home.install(pack);
+        home.passes(2);
+    }
+    home.never_ask();
+    home.plans();
+    for key in ["board.start.rank_ms", "board.start.deadline_ms"] {
+        home.set(key, json!({"Int": 60_000}));
+    }
+    let ada = home.seat("Ada");
+    home.member(&ada);
+    let room = home.room(&[&ada]);
+    (home, ada, room)
+}
+
+/// A session that was given the handover in ONE line hears no more of it at its next start, and is not told that it is
+/// gone once the wake before it is: it is the newest plan then, shown as any other. A session that was given it whole
+/// hears no more of it either.
+#[test]
+fn a_session_given_the_handovers_one_line_is_not_shown_it_whole_at_its_next_start() {
+    let (home, ada, room) = with_a_board();
+    let plan = |title: &str, words: &str, tags: &[&str]| {
+        // Newer than every plan before it.
+        home.pass();
+        let note = home.note_by(&ada, "plan", title, words, tags);
+        text(&note["note"]).to_owned()
+    };
+    let start = |session: &str| {
+        let asked = ["start", "--session", session, "--query", ""];
+        let mut start = home.hook(&ada, &room, &asked);
+        start.env(hook::REPLY_VIEW_VAR, "whole");
+        said(output_of(&mut start))
+    };
+    let words = "The wren ledger is folded to page nine.\n\nNext: bind the sparrow index.";
+    let handover = plan("carried HANDOVER.md", words, &[]);
+    let one_line = |shown: &str| {
+        let lines = shown.lines().filter(|line| line.contains(&handover));
+        let lines: Vec<&str> = lines.collect();
+        let [line] = lines[..] else {
+            panic!("not ONE line of {handover}: {shown}");
+        };
+        line.to_owned()
+    };
+
+    let shown = start("one");
+    assert!(
+        shown.contains("  | Next: bind the sparrow index."),
+        "{shown}"
+    );
+    let ended = json!({"session_id": "one", "asked": "go on", "said": "The index is bound."});
+    home.hooked(&ada, &room, &["end"], ended);
+    let shown = start("one");
+    assert!(!shown.contains(&handover), "{shown}");
+
+    let wake = plan("wake not before 1", "the tide", &["wake"]);
+    let shown = start("three");
+    assert!(
+        one_line(&shown).contains("you have seen it whole"),
+        "{shown}"
+    );
+    assert!(!shown.contains("sparrow"), "{shown}");
+    let shown = start("three");
+    assert!(!shown.contains(&handover), "{shown}");
+
+    home.by(&ada, "notes.archive", json!({"note": wake}));
+    let shown = start("three");
+    assert!(one_line(&shown).contains("; your newest plan, "), "{shown}");
+}
+
+/// A Board's start that names no session finds a turn on a page of the room that cuts each message. All that the agent
+/// did in that turn stands in one message past the cut: an early text, a long result, then its answer. The line says
+/// the answer last; where the turn cannot be read whole, it says that what was said last is not known.
+#[test]
+fn a_boards_start_naming_no_session_says_last_the_text_said_last_even_past_the_page_cut() {
+    let (home, ada, room) = with_a_board();
+    let field = |text: &str| format!("{}:{text}", text.len());
+    let (asked, answer) = (
+        "Where does the gull ledger stand?",
+        "It stands at page nine.",
+    );
+    let early = field("I begin with the old pages.");
+    let (id, name, input) = (field("c1"), field("read"), field("{}"));
+    let result = field(&"An old page. ".repeat(400));
+    let work = [
+        format!("\nlead text {early}\nlead tool_call {id}{name}{input}"),
+        format!(
+            "\nlead tool_result {id}{result}\nlead text {}\nend 0:",
+            field(answer)
+        ),
+    ];
+    let source = format!("[oneiron.exchange/1]\nexternal text {}", field(asked));
+    let mut record = home.post(&room, &source, json!([]));
+    let parts = record["parts"].as_array_mut().unwrap();
+    parts.push(json!({"text": work.concat(), "quote": null}));
+    let posted = home.by(&ada, "talk.turn.post", record);
+    let turn = format!("- turn {} in room ", text(&posted["turn"]));
+
+    let told = |door: &Path| {
+        let mut start = home.hook(&ada, &room, &["start", "--query", "gull ledger"]);
+        start.env(hook::REPLY_VIEW_VAR, "whole").env(DOOR_VAR, door);
+        let shown = ranked(&start);
+        let line = shown.lines().find(|line| line.starts_with(&turn));
+        let line = line.unwrap_or_else(|| panic!("{shown}"));
+        let words = line.split_once(&format!(": asked: {asked}; "));
+        words.unwrap_or_else(|| panic!("{line}")).1.to_owned()
+    };
+    assert_eq!(told(&home.seats), format!("said last: {answer}"));
+    let refused = |call: &Value| (call["verb"] == "talk.read.turn").then(unavailable);
+    let between = Between::new(&home.seats, refused);
+    let not_known = "what was said last is not known: the turn was not read whole";
+    assert_eq!(told(&between.door), not_known);
 }

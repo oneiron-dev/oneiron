@@ -474,19 +474,26 @@ fn turns(
         if shown_whole(t) {
             candidates.push(t);
         } else if held_of(terms, &scored_text(t)) > 0 {
-            if batched {
-                // The shared room page already holds the scoring prefix.
-                candidates.push(t);
-            } else {
-                cut.push(t["turn"].clone());
-            }
+            cut.push(t);
         }
     }
-    let whole = hook.whole_turns(room, &cut).map_err(|_| REFUSED)?;
-    if whole.len() != cut.len() {
-        return Err(MALFORMED);
+    let ids: Vec<Value> = cut.iter().map(|t| t["turn"].clone()).collect();
+    let whole = {
+        // Within half of the time left, so that a slow read never costs the ranking of what the shared page gave.
+        let left = Deadline::remaining().filter(|_| batched);
+        let _half = left.map(|left| Deadline::enter(Instant::now() + left / 2));
+        hook.whole_turns(room, &ids)
+    };
+    let whole = match whole {
+        Ok(whole) => whole,
+        // The shared room page already holds the scoring prefix: the line says that what was said last is not known.
+        Err(_) if batched => Vec::new(),
+        Err(_) => return Err(REFUSED),
+    };
+    for t in cut {
+        let read = whole.iter().find(|read| read["turn"] == t["turn"]);
+        candidates.push(read.or(batched.then_some(t)).ok_or(MALFORMED)?);
     }
-    candidates.extend(&whole);
     let outside = outside_turns(page);
     for t in candidates {
         if Deadline::remaining() == Some(Duration::ZERO) {

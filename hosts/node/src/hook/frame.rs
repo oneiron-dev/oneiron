@@ -139,7 +139,13 @@ fn cursor_of(
     (scope, path, cursor)
 }
 
-/// Whether a frame of the session gave it the unit `key`.
+/// The revision of a line in place of a text ([`Unit::once`]): that of no text, so a later start knows that its session
+/// was not given the text.
+fn in_one_line() -> String {
+    digest(b"in one line")
+}
+
+/// Whether a frame of the session gave it the unit `key` whole, and not the one line in place of its text.
 pub(super) fn given(
     hook: &Hook,
     session: Option<&str>,
@@ -148,7 +154,8 @@ pub(super) fn given(
     key: &str,
 ) -> bool {
     let (_, _, cursor) = cursor_of(hook, session, whom, epoch);
-    cursor.delivered.contains_key(key)
+    let told = cursor.delivered.get(key);
+    told.is_some_and(|revision| *revision != in_one_line())
 }
 
 pub(super) struct Unit {
@@ -226,6 +233,7 @@ impl Unit {
     /// A line in place of a text (row start-omits-carried-handover-under-plan): only for a session that was shown
     /// neither, so a later start says nothing of it.
     pub fn once(mut self) -> Self {
+        self.revision = Some(in_one_line());
         self.once = true;
         self
     }
