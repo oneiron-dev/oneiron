@@ -285,3 +285,13 @@ Numbers on the builders' machine: Rust added 229 lines of code and took 19 (src)
 A tree names at most `TREE_ENTRIES_MAX` (100,000) entries, refused `artifacts.over_ceiling` before any entry is asked. The old
 snapshot asked the Owner past 100,000 files and never refused (FIX 8678, OLD crates/oneiron-store/src/code_snapshot/snapshot.rs);
 here one act makes one port call and one stage per entry, so the act is bounded before it starts.
+
+## A copy kept at another place (Thu 24 Dec 2026, row a-turn-carries-a-file-part-named-by-its-pin-read-in-ranges)
+
+- `artifacts.copy` (`VersionAsked` to `Uploaded`) keeps a NEW file at the call's place from one version of a plain file the
+  caller is shown at any place, in one act: how a poster lets a room read a file that is kept elsewhere. A member holds it, as
+  the upload. It asks no filler: another kind's version is exported first.
+- The copy names no original (`made_from` is none): a version made from another is read by the original's readers alone and
+  goes with its erase, and this one is there to be read by others. So AN ERASE OF THE ORIGINAL DOES NOT REACH IT.
+- `VersionRow` and `version_key` moved to the crate `forms-artifacts`, for a pack that hears `artifacts.version`.
+- CHOICE[turn-file-names]: the row that asked for it gives the verb no name; this one stands in until one is ruled.

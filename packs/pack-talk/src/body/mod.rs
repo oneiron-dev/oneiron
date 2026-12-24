@@ -12,11 +12,12 @@ mod reactions;
 mod relay;
 mod room_standing;
 mod stream;
+mod turn_files;
 mod watch;
 
 use crate::forms::{
-    AskAgainArgs, HeadMoveArgs, LinkOriginArgs, PostArgs, ReadRepliesArgs, ReadRoomInput,
-    ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs,
+    AskAgainArgs, HeadMoveArgs, LinkOriginArgs, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs,
+    ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs,
 };
 use crate::turn_plan::Ceilings;
 use crate::{board_section, declaration, keys, verbs, words};
@@ -265,8 +266,9 @@ impl CompiledBody for TalkBody {
         };
         let is = |verb: &Name| name == verb;
         if is(&verbs::TURN_POST) {
-            let args: PostArgs = self.args(name, cx, input)?;
-            kept::keep(&call, Ask::post(cx, &args, self.ceilings(cx)?, None)?)
+            kept::keep(&call, turn_files::post(&call, self.args(name, cx, input)?)?)
+        } else if is(&verbs::TURN_FILE_TAKE_OUT) {
+            kept::keep(&call, Ask::TakeOut(self.args(name, cx, input)?))
         } else if is(&verbs::TURN_JOB_END) {
             job_end::call(&call, &self.raw_args(name, cx, input)?)
         } else if is(&verbs::TURN_ASK_AGAIN) {
@@ -361,6 +363,8 @@ impl CompiledBody for TalkBody {
                     1,
                 ),
             )
+        } else if is(&verbs::READ_TURN_FILE) {
+            turn_files::read(&call, self.args(name, cx, input)?)
         } else if is(&verbs::READ_TURN_MODELS) {
             let rows = self.most(cx, &keys::READ_TURN_MODELS_MAX)?;
             kept::keep(

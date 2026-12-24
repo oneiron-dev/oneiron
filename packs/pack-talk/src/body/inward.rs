@@ -149,9 +149,15 @@ pub(super) fn read(call: &Call<'_>, mut turn: Option<TurnSeen>) -> Answer {
         super::imported::link(call, turn);
         super::reactions::mark(call, std::slice::from_mut(turn));
     }
+    let turn_files = super::turn_files::beside(call, turn.as_slice());
     let relay = turn.as_ref().and_then(|seen| {
         let key = evidence_key(seen.row.room, seen.turn);
         call.view.get(&key)?.read_in_form().ok()
     });
-    done(&RelayTurnRead { turn, relay }, Batch::new())
+    let read = RelayTurnRead {
+        turn,
+        relay,
+        turn_files,
+    };
+    done(&read, Batch::new())
 }

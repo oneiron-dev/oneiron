@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 /// The forms other packs write or read: the port `artifacts.kind`, and the reads of a published tree.
 pub use forms_artifacts::{
     Admission, ArtifactAsked, Carried, CarryAsked, EntryRead, FileMade, Pinned, Pointer,
-    PointerNamed, TextSpan, TreeAt, TreeEntry, TreeReadAsked, Unit, VersionAsked, VersionSeen,
+    PointerNamed, TextSpan, TreeAt, TreeEntry, TreeReadAsked, Unit, VersionAsked, VersionRow,
+    VersionSeen,
 };
 
 /// The names of the forms, as the declaration gives them.
@@ -133,7 +134,7 @@ pub struct Upload {
     pub made_from: Option<VersionAsked>,
 }
 
-/// What `artifacts.upload` and `artifacts.export` answer.
+/// What `artifacts.upload`, `artifacts.copy` and `artifacts.export` answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Uploaded {
     pub file: Id,
@@ -332,19 +333,6 @@ pub struct Serve {
 // ---------------------------------------------------------------------------------------------------------------
 // The rows
 // ---------------------------------------------------------------------------------------------------------------
-
-/// The body of an `artifacts.version` row, at `<file id>/v/<number, 8 bytes big-endian>`. The stamp says who and when.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VersionRow {
-    pub number: u64,
-    pub hash: BlobHash,
-    pub bytes: u64,
-    pub before: Option<u64>,
-    pub made_from: Option<VersionAsked>,
-    pub name: String,
-    pub media_type: String,
-    pub archived: bool,
-}
 
 /// The body of an `artifacts.numbering` row, at `<file id>/n`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

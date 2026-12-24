@@ -6,7 +6,7 @@ pub(crate) mod pointers;
 pub(crate) mod threads;
 
 use crate::reattach_rules::offers_listed;
-use crate::{PACK, fills, keys, kinds, port, tables, verbs, words};
+use crate::{PACK, fills, keys, kinds, port, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -35,10 +35,8 @@ pub fn file_key(file: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, file)
 }
 
-/// The key of one version of a file: the file's stored id, then `/v/` and the number as 8 bytes, big-endian.
-pub fn version_key(file: Id, number: u64) -> RowKey {
-    RowKey::new(tables::VERSION, [file.to_stored().as_slice(), b"/v/", &number.to_be_bytes()].concat())
-}
+/// The key of one version of a file.
+pub use forms_artifacts::version_key;
 
 /// A key of this pack's `table` under an artifact's own key: the artifact's key, then a part that begins with `/`.
 pub(crate) fn under(table: Name, artifact: &RowKey, parts: &[&[u8]]) -> RowKey {
@@ -163,6 +161,8 @@ impl CompiledBody for ArtifactsBody {
             act.units(decode(args, "the version asked")?)
         } else if name == &verbs::UPLOAD {
             act.upload(decode(args, "the upload")?)
+        } else if name == &verbs::COPY {
+            act.copy(decode(args, "the version asked")?)
         } else if name == &verbs::EXPORT {
             act.export(decode(args, "the version asked")?)
         } else if name == &verbs::VERSION_ARCHIVE || name == &verbs::VERSION_RESTORE {

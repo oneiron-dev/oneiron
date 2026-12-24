@@ -60,6 +60,10 @@ pub fn declaration() -> Declaration {
             .both_stand(),
     );
     d.kinds.push(reaction());
+    d.kinds.push(turn_file());
+    // A file part's name, media type and bytes are the kept version's own. This pack is given that row where every
+    // reader of its act may read the file, and nowhere else: the artifacts pack declares who reads it.
+    d.hears = vec![forms_artifacts::kinds::VERSION];
     d.effects = vec![EffectDecl {
         name: effects::ROWS,
         guarded: false,
@@ -235,6 +239,11 @@ fn reaction() -> KindDecl {
     .goes_with(&[kinds::TURN, kinds::MESSAGE])
 }
 
+/// One file part of a turn (`body::turn_files`), keyed under its turn: it travels with the turn and goes with its erase.
+fn turn_file() -> KindDecl {
+    KindDecl::new(kinds::TURN_FILE, kinds::TURN_FILE, Shape::Table).goes_with(&[kinds::TURN])
+}
+
 fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo, power: Name| VerbDecl {
         power,
@@ -305,6 +314,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
             verbs::REACTION_TAKE_BACK,
             form::REACTION_ARGS,
             form::REACTED,
+            Undo::Unstated,
+            powers::POST,
+        )),
+        // A file part taken out of a turn by whoever wrote it, or an Owner. It deletes nothing: the file is kept as it
+        // was, and may be posted again. It shows to its caller alone, as a mark does.
+        at_the_room(write(
+            verbs::TURN_FILE_TAKE_OUT,
+            form::TURN_FILE_NAMED,
+            form::TURN_FILE_NAMED,
             Undo::Unstated,
             powers::POST,
         )),
@@ -430,6 +448,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
         ),
         read(verbs::READ_TURN, form::READ_TURN_ARGS, form::TURN_READ),
         read(verbs::READ_SPAN, form::READ_SPAN_ARGS, form::SPAN_READ),
+        read(
+            verbs::READ_TURN_FILE,
+            form::READ_TURN_FILE_ARGS,
+            form::TURN_FILE_READ,
+        ),
         read(
             verbs::READ_TURN_MODELS,
             form::READ_TURN_MODELS_ARGS,
@@ -567,9 +590,11 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .at(&[PlaceKind::Vault]),
         int(keys::READ_TURN_MODELS_MAX, READ_TURN_MODELS_MAX).at(&[PlaceKind::Vault]),
-        // The four ceilings on a count a caller chooses: none is set, and a refusal or a cut names its key.
+        // The ceilings on a count or a size a caller chooses: none is set, and a refusal or a cut names its key. What a
+        // turn may hold is a place's to bound too.
         ceiling(keys::TURN_ADDRESSED_MAX),
-        ceiling(keys::TURN_PARTS_MAX),
+        ceiling(keys::TURN_PARTS_MAX).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        ceiling(keys::TURN_FILE_BYTES_MAX).at(&[PlaceKind::Vault, PlaceKind::Project]),
         ceiling(keys::STREAM_PARTS_MAX),
         ceiling(keys::READ_ROOM_PAGE_MAX),
         KeyDecl::new(

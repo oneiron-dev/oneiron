@@ -77,6 +77,28 @@ pub struct VersionSeen {
     pub written: Moment,
 }
 
+/// The body of an `artifacts.version` row, at [`version_key`]. The stamp says who and when. A pack that hears
+/// [`kinds::VERSION`] reads it, where every reader of its act may read the file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionRow {
+    pub number: u64,
+    pub hash: BlobHash,
+    pub bytes: u64,
+    pub before: Option<u64>,
+    pub made_from: Option<VersionAsked>,
+    pub name: String,
+    pub media_type: String,
+    pub archived: bool,
+}
+
+/// The key of one version of a file: the file's stored id, then `/v/` and the number as 8 bytes, big-endian.
+pub fn version_key(file: Id, number: u64) -> RowKey {
+    RowKey::new(
+        kinds::VERSION,
+        [file.to_stored().as_slice(), b"/v/", &number.to_be_bytes()].concat(),
+    )
+}
+
 /// One unit of a version, as `artifacts.kind.units` answers it (the answer is a `Vec` of these, in the order of the
 /// body): its locator in the kind's own form and, where the unit has words, its text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

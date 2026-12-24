@@ -33,6 +33,7 @@ pub mod placed;
 pub mod room_pages;
 pub mod session;
 pub mod stream_text;
+pub mod turn_files;
 pub mod turn_messages;
 pub mod turn_plan;
 
@@ -113,13 +114,23 @@ pub mod kinds {
     /// machines' entries both stand; which marks stand is the chain's word (`core_pack_api::reaction_chain`). It goes
     /// with the erase of the turn. A mark a platform mirrors is this same kind.
     pub const REACTION: Name = Name::new("talk.reaction");
+    /// One file part of a turn (`turn_files::FileRow`): the pin of a kept file's version in ids and numbers, with what
+    /// its poster states of it, and no word of the file. Keyed under the turn, it goes with the turn's erase; an erase
+    /// of the file leaves it, and it then says that a file was here.
+    // CHOICE[turn-file-names]: the row that asked for file parts names their Setting alone. The names of their kind,
+    // their two verbs, their refusal's word and their forms, here and in `forms::names`, are its builder's.
+    pub const TURN_FILE: Name = Name::new("talk.turn.file");
 }
 
 /// Its verbs.
 pub mod verbs {
     use core_pack_api::base::register::Name;
-    /// Write: a turn, whole. `forms::PostArgs` to `forms::Posted`.
+    /// Write: a turn, whole. `forms::PostArgs` to `forms::Posted`; with files between its texts,
+    /// `turn_files::PostInput`.
     pub const TURN_POST: Name = Name::new("talk.turn.post");
+    /// Write: a turn no longer shows one of its file parts, by its author or an Owner; the file stays where it is kept.
+    /// `turn_files::FileNamed` to the same.
+    pub const TURN_FILE_TAKE_OUT: Name = Name::new("talk.turn.file.take_out");
     /// Write: asks the author of a turn to go on with it or to make it again; a turn with no text.
     pub const TURN_ASK_AGAIN: Name = Name::new("talk.turn.ask_again");
     /// Write: the caller's mark on a turn or on one message of it. `forms::ReactionArgs` to `forms::Reacted`. A mark
@@ -160,6 +171,8 @@ pub mod verbs {
     pub const READ_REPLIES: Name = Name::new("talk.read.replies");
     /// Read: one turn, with the same visible answer link as on its header.
     pub const READ_TURN: Name = Name::new("talk.read.turn");
+    /// Read: a stretch of the bytes of one file part of a turn. `turn_files::ReadFileArgs` to `turn_files::FileRead`.
+    pub const READ_TURN_FILE: Name = Name::new("talk.read.turn_file");
     /// Read: a span between two turns.
     pub const READ_SPAN: Name = Name::new("talk.read.span");
     /// Read: which model answered each turn, in the order shown; no route, login, credential or seat.
@@ -257,9 +270,12 @@ pub mod keys {
     /// The most people one turn addresses; a post that addresses more is refused `talk.too_many`.
     /// Not set by default: no ceiling.
     pub const TURN_ADDRESSED_MAX: Name = Name::new("talk.turn.addressed_max");
-    /// The most parts one post holds; a post of more is refused `talk.too_many` (a longer turn arrives as a stream).
-    /// Not set by default: no ceiling.
+    /// The most parts one post holds, its files among them; a post of more is refused `talk.too_many` (a longer turn
+    /// arrives as a stream). Not set by default: no ceiling.
     pub const TURN_PARTS_MAX: Name = Name::new("talk.turn.parts_max");
+    /// The most bytes a file has that a post puts into its turn; a larger one is refused `talk.too_many`.
+    /// Not set by default: no ceiling.
+    pub const TURN_FILE_BYTES_MAX: Name = Name::new("talk.turn.file_bytes_max");
     /// The most parts one stream saves; a part past it is refused `talk.too_many` (end the stream, go on in a new one).
     /// Not set by default: no ceiling.
     pub const STREAM_PARTS_MAX: Name = Name::new("talk.stream.parts_max");
@@ -358,6 +374,9 @@ pub mod words {
     pub const MARK_REFUSED: Name = Name::new("talk.mark_refused");
     /// The caller never put this mark there: there is nothing of its own to take back.
     pub const NO_REACTION: Name = Name::new("talk.no_reaction");
+    /// A file part that cannot be posted, read or taken out: its pin names no kept version or not that version's bytes,
+    /// or its file is withheld from the reader, erased or archived (the text says which).
+    pub const FILE_REFUSED: Name = Name::new("talk.file_refused");
     pub const RELAY_DENIED: Name = Name::new("relay.denied");
     pub const RELAY_BAD_SOURCE: Name = Name::new("relay.bad_source");
     pub const RELAY_SOURCE_CONFLICT: Name = Name::new("relay.source_conflict");
@@ -381,6 +400,7 @@ pub mod words {
         INVALID_JOB_END,
         MARK_REFUSED,
         NO_REACTION,
+        FILE_REFUSED,
         RELAY_DENIED,
         RELAY_BAD_SOURCE,
         RELAY_SOURCE_CONFLICT,

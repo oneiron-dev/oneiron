@@ -100,6 +100,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::THREAD_BRIEF, form::THREAD_NAMED, form::BRIEFING),
         // An upload that says what it was made from asks the kind's filler whether that version stands.
         work(verbs::UPLOAD, form::UPLOAD, form::UPLOADED, by(verbs::VERSION_ARCHIVE)).calling(port::KIND, port::VERSIONS),
+        // A new file at the call's place, from a version its caller is shown at any place. It asks no filler: a plain file.
+        work(verbs::COPY, form::VERSION_ASKED, form::UPLOADED, by(verbs::VERSION_ARCHIVE)),
         work(verbs::EXPORT, form::VERSION_ASKED, form::UPLOADED, by(verbs::VERSION_ARCHIVE)).calling(port::KIND, port::FILE),
         work(verbs::VERSION_ARCHIVE, form::FILE_VERSION, form::FILE_VERSION, by(verbs::VERSION_RESTORE)),
         work(verbs::VERSION_RESTORE, form::FILE_VERSION, form::FILE_VERSION, by(verbs::VERSION_ARCHIVE)),
@@ -158,6 +160,19 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// A member reads, writes and reviews; a guest reads. The publish, the repoint and the unpublish are given by name.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [verbs::LIST, verbs::VERSIONS, verbs::READ, verbs::UNITS, verbs::THREADS, verbs::THREAD_BRIEF, verbs::SERVE, verbs::TREE_READ, verbs::ADMITS];
-    let writes = [verbs::UPLOAD, verbs::EXPORT, verbs::VERSION_ARCHIVE, verbs::VERSION_RESTORE, verbs::COMMENT, verbs::COMMENT_REMOVE, verbs::COMMENT_RESTORE, verbs::THREAD_RESOLVE, verbs::THREAD_REOPEN, verbs::THREAD_ASSIGN, verbs::THREAD_CARRY];
+    let writes = [
+        verbs::UPLOAD,
+        verbs::COPY,
+        verbs::EXPORT,
+        verbs::VERSION_ARCHIVE,
+        verbs::VERSION_RESTORE,
+        verbs::COMMENT,
+        verbs::COMMENT_REMOVE,
+        verbs::COMMENT_RESTORE,
+        verbs::THREAD_RESOLVE,
+        verbs::THREAD_REOPEN,
+        verbs::THREAD_ASSIGN,
+        verbs::THREAD_CARRY,
+    ];
     vec![RolePreset { role: MEMBER, powers: reads.iter().cloned().chain(writes).collect() }, RolePreset { role: GUEST, powers: reads.to_vec() }]
 }

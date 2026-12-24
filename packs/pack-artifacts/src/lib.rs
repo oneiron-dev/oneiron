@@ -56,6 +56,9 @@ pub mod verbs {
     pub const UNITS: Name = Name::new("artifacts.units");
     pub const THREADS: Name = Name::new("artifacts.threads");
     pub const UPLOAD: Name = Name::new("artifacts.upload");
+    /// Keeps a new file at the call's place from one version of a file the caller is shown at any place.
+    // CHOICE[turn-file-names]: the row that asked for it gives no name; this one stands in until one is ruled.
+    pub const COPY: Name = Name::new("artifacts.copy");
     pub const EXPORT: Name = Name::new("artifacts.export");
     pub const VERSION_ARCHIVE: Name = Name::new("artifacts.version.archive");
     pub const VERSION_RESTORE: Name = Name::new("artifacts.version.restore");

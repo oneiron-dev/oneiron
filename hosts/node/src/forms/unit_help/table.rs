@@ -23,6 +23,7 @@ const BYTES: &str = "in bytes";
 const MIB: &str = "in MiB";
 const CHARACTERS: &str = "in characters";
 const TOKENS: &str = "in tokens";
+const PIXELS: &str = "in pixels";
 const TOKENS_OR_ROWS: &str = "in tokens; under `rows`, in rows";
 
 // Parts of a whole.
@@ -2178,12 +2179,20 @@ pub static UNITS: &[FormUnits] = &[
     (
         "talk.form.post_args",
         &[
+            ("parts.file.bytes", BYTES),
+            ("parts.file.height", PIXELS),
+            ("parts.file.length_ms", MILLISECONDS),
+            ("parts.file.width", PIXELS),
             ("parts.quote.end", CHARACTERS),
             ("parts.quote.start", CHARACTERS),
         ],
     ),
     ("talk.form.read_room_args", &[("after.at", UNIX_MS)]),
     ("talk.form.read_session_args", &[("offset", BYTES)]),
+    (
+        "talk.form.read_turn_file_args",
+        &[("from", BYTES), ("len", BYTES)],
+    ),
     (
         "talk.form.replies_page",
         &[
@@ -2192,6 +2201,10 @@ pub static UNITS: &[FormUnits] = &[
             ("replies.row.at", UNIX_MS),
             ("strips.quote.end", CHARACTERS),
             ("strips.quote.start", CHARACTERS),
+            ("turn_files.parts.file.Shown.bytes", BYTES),
+            ("turn_files.parts.file.Shown.height", PIXELS),
+            ("turn_files.parts.file.Shown.length_ms", MILLISECONDS),
+            ("turn_files.parts.file.Shown.width", PIXELS),
         ],
     ),
     (
@@ -2202,6 +2215,10 @@ pub static UNITS: &[FormUnits] = &[
             ("turn_headers.at", UNIX_MS),
             ("turn_headers.messages.bytes", BYTES),
             ("turn_headers.messages.shown", BYTES),
+            ("turn_files.parts.file.Shown.bytes", BYTES),
+            ("turn_files.parts.file.Shown.height", PIXELS),
+            ("turn_files.parts.file.Shown.length_ms", MILLISECONDS),
+            ("turn_files.parts.file.Shown.width", PIXELS),
             ("turns.messages.row.quote.end", CHARACTERS),
             ("turns.messages.row.quote.start", CHARACTERS),
             ("turns.row.at", UNIX_MS),
@@ -2210,6 +2227,10 @@ pub static UNITS: &[FormUnits] = &[
     (
         "talk.form.span_read",
         &[
+            ("turn_files.parts.file.Shown.bytes", BYTES),
+            ("turn_files.parts.file.Shown.height", PIXELS),
+            ("turn_files.parts.file.Shown.length_ms", MILLISECONDS),
+            ("turn_files.parts.file.Shown.width", PIXELS),
             ("turns.messages.row.quote.end", CHARACTERS),
             ("turns.messages.row.quote.start", CHARACTERS),
             ("turns.row.at", UNIX_MS),
@@ -2227,9 +2248,23 @@ pub static UNITS: &[FormUnits] = &[
         "talk.form.thread_page",
         &[
             ("last_at", UNIX_MS),
+            ("turn_files.parts.file.Shown.bytes", BYTES),
+            ("turn_files.parts.file.Shown.height", PIXELS),
+            ("turn_files.parts.file.Shown.length_ms", MILLISECONDS),
+            ("turn_files.parts.file.Shown.width", PIXELS),
             ("turns.messages.row.quote.end", CHARACTERS),
             ("turns.messages.row.quote.start", CHARACTERS),
             ("turns.row.at", UNIX_MS),
+        ],
+    ),
+    ("talk.form.turn_file_read", &[("total", BYTES)]),
+    (
+        "talk.form.turn_read",
+        &[
+            ("turn_files.parts.file.Shown.bytes", BYTES),
+            ("turn_files.parts.file.Shown.height", PIXELS),
+            ("turn_files.parts.file.Shown.length_ms", MILLISECONDS),
+            ("turn_files.parts.file.Shown.width", PIXELS),
         ],
     ),
     (

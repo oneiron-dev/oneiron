@@ -228,7 +228,7 @@ fn conversation_match(call: &Call<'_>, room: Id) -> ConversationMatch {
 const VISIBLE_TURN_SCAN_INITIAL_PAGE: usize = 1;
 const VISIBLE_TURN_SCAN_MAX_PAGE: usize = 64;
 
-fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+pub(in crate::body) fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
     let mut end = prefix.to_vec();
     while let Some(last) = end.pop() {
         if last < u8::MAX {
@@ -408,6 +408,11 @@ where
         // covering that place (`reactions::react` writes only a `talk.reaction` claim).
         Ask::React { args, .. } => {
             require_room_or_thread_member(call, args.room)?;
+            AccessPlan::Allowed
+        }
+        // Whoever may post there may take a file part out; whose turn it is, is judged with the turn.
+        Ask::TakeOut(named) => {
+            require_room_or_thread_member(call, named.room)?;
             AccessPlan::Allowed
         }
         Ask::Carry { .. } | Ask::Bound { .. } | Ask::Press { .. } => AccessPlan::Allowed,

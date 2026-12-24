@@ -32,9 +32,9 @@ use std::collections::BTreeMap;
 /// The kind of a person's row in Memory's table of entities (People's).
 const PERSON: Name = Name::new("people.person");
 
-/// The reads that give a turn to their caller, and its marks with it. A wake's look at a room and a carried answer's
+/// The reads that give a turn to their caller, with its marks and its files. A wake's look at a room and a carried answer's
 /// look for its head go through the same page and read no mark.
-const GIVES_TURNS: [Name; 5] = [
+pub(super) const GIVES_TURNS: [Name; 5] = [
     verbs::READ_ROOM,
     verbs::READ_THREAD,
     verbs::READ_REPLIES,

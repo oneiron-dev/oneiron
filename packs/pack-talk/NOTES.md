@@ -45,6 +45,49 @@
   `private_thread_turn_arriving_before_roster_stays_owner_only_then_opens_to_members`, and
   `core-gate`'s `talk_n10_place_floor_holds_a_private_threads_place_inside_its_rooms_for_its_anchor_turn_alone`.
 
+## A file part of a turn (Thu 24 Dec 2026, row a-turn-carries-a-file-part-named-by-its-pin-read-in-ranges)
+- THE POST: `talk.turn.post` takes files among its texts. In JSON a part is `{"text": .., "quote": ..}` or `{"file":
+  FilePart}`, in the order the turn shows them; in the bytes the input is `PostArgs` and, only when it holds a file, a
+  `Vec<PlacedFile { after, part, elsewhere }>` behind it (`turn_files::PostInput`): a caller that posts texts writes what
+  it wrote.
+  `FilePart { file, version, hash, bytes, width, height, length_ms }`: its first four are what `artifacts.upload` and
+  `artifacts.copy` answer; the other three are stated by the poster or left out, whole numbers, kept as stated. The
+  Engine opens no file. A post of files with no text is refused `talk.nothing_to_post`, as a post of no text always was.
+- NO BYTES AND NO WORD OF THE FILE STAND IN THE TURN. A part is one row of the kind `talk.turn.file` (`FileRow`) under its
+  turn's key: the pin's ids and numbers and what was stated. A version's name and media type never change, so naming the
+  version names them; each read takes them from the version's own row (`forms_artifacts::VersionRow`), and an erase of the
+  file takes them with the bytes.
+- WHO READS IT is decided by the place the file is kept at (Design 15:37, way (ii)), by the core's rule and none of this
+  pack's: `talk` HEARS `artifacts.version`, whose readers are the readers of its file, and is given that row under each
+  reader's own view or not. A read gives each part as `Shown` with its facts, `Withheld`, or `Erased`; the bytes are read by
+  `talk.read.turn_file`, which names the turn and the part, in ranges, and refuses `talk.file_refused` for the other two.
+  An archived version's facts are shown, and its bytes are refused with the same word until the version is restored.
+- THE POST CHECKS WHAT IT MAY. It looks for each file at the room's own place, and of one kept there it reads that the
+  version holds the bytes the pin names, or refuses. Of a file kept elsewhere it knows that such a version stands and no
+  more: a post reads only what everybody in the room may read. A pin that names other bytes than its version holds is
+  `Withheld` from everybody.
+- `"elsewhere": true` BESIDE A FILE (`PlacedFile::elsewhere`) posts it unread. It is needed for a file kept in a room INSIDE
+  this one's place (a project's, posted in the house room): the look finds that file too, and the core writes no turn
+  outside a room whose rows its act read (`gate.kept_row_outside_its_reading`), so without the word the post is refused
+  `talk.file_refused`, and the text says this. For any other file it may be said and changes nothing but the check.
+- A COPY is the poster's own act: `artifacts.copy` at the room's place keeps a new file there from a version the poster is
+  shown anywhere, and the new file's pin is posted. Two calls, also in one run, are two acts: what the copy read is nothing
+  that the post read.
+- ERASED is said when no row stands under the version's key (`View::callers_value` tells of the key alone). Of a file kept
+  elsewhere only the machine that took the post says it: another may never have been given the file, and says `Withheld`.
+  A run whose sight is cut is told `Erased` of a file kept where its sight does not reach: the core tells the two alike.
+- TAKING A PART OUT is `talk.turn.file.take_out`, by the turn's author or an Owner, at the turn's place. The row stays with no
+  pin in it, so a second machine learns of it (a delete does not travel, ART-N5). The file is not touched.
+- BOUNDS: none. `talk.turn.parts_max` counts texts and files together, `talk.turn.file_bytes_max` is the most bytes of one
+  file; both not set, both at the vault or a project.
+- IN EVERY READ: `turn_files: Vec<TurnFiles { turn, parts }>` is the last field of a room's page, a thread, the replies, a
+  span and a turn. It is left out of the bytes and the JSON when no turn of the answer holds a file, so an answer of texts
+  alone is what it was, byte for byte. `order` says where a part stands: before the turn's message of that order. A
+  page asks the room once whether it ever held a file, and its turns only then.
+- CHOICE[turn-file-names]: the row names the Setting alone. The names of the kind, the two verbs, the refusal's word, the
+  three forms and `artifacts.copy` are its builder's.
+- WHAT A RANGE COSTS TODAY: every range opens the whole of the file in working memory (`CoreCalls::read_blob`, the core's).
+
 ## A mark on a message (Wed 23 Dec 2026, row talk-reactions-put-take-back-and-read-with-each-message)
 - `talk.reaction.put` and `talk.reaction.take_back` (input `talk.form.reaction_args`, `ReactionArgs { room, turn, message:
   Option<Id>, mark: String }`; output `talk.form.reacted`, `Reacted { stands, written }`): the caller's own mark on a turn,
@@ -456,7 +499,7 @@ The four every pack owes, for the rows this build writes (a stream's):
    (a member with the power in the same place, a person without it, another person and the writer in another
    place, and the job's verb called by hand with the stream's own key).
 4. An erase: `an_erase_of_the_person_whose_turn_arrives_takes_the_stream_and_its_saved_text`. The body was not
-   switched off in the test; no entry of the pack runs in an erase (it hears nothing and declares no hook).
+   switched off in the test; no entry of the pack runs in an erase (no job of it hears a kind and it declares no hook).
 
 Also through the base host: `a_stream_that_saved_no_text_ends_with_no_turn_its_row_is_dropped_and_its_deadline_never_fires`,
 `until_the_core_admits_the_keeper_a_post_and_a_read_run_their_own_checks_then_refuse_with_one_word_and_write_nothing`,
@@ -625,8 +668,8 @@ Rules of the old stream code, case by case:
 - Every write that names a room, and the stream's `append`, `finish` and `cancel`, name the ROOM's place in their
   frame (`ActInput::place`) and are judged there; a frame of theirs that names no place is refused
   `pack.input_frame`. The six reads act at the call's place.
-- The four ceilings: `talk.turn.addressed_max`, `talk.turn.parts_max`, `talk.stream.parts_max`,
-  `talk.read.room_page_max`; `talk.too_many` names the key. A post that `regenerates` names the old turn's parent
+- The ceilings: `talk.turn.addressed_max`, `talk.turn.parts_max` (texts and files), `talk.turn.file_bytes_max`,
+  `talk.stream.parts_max`, `talk.read.room_page_max`; `talk.too_many` names the key. A post that `regenerates` names the old turn's parent
   as its `head` (in a thread: the old turn) or is refused `talk.link_refused`.
 - `talk.turn.post`: `PostArgs { placing: TurnPlacing, parts: Vec<PartArgs>, end: End, level: Option<u8> }` to `Posted { turn,
   messages, session, head, head_moved, end }`. `TurnPlacing { room, thread, head, answers, addressed, once_for,
@@ -641,6 +684,8 @@ Rules of the old stream code, case by case:
 - `talk.session.close`: `SessionCloseArgs { room }` to `SessionClosed { session: Option<Id> }` (the open session it
   ended). `talk.room.link_origin` refuses `talk.not_built`; `talk.keeper_missing` is gone.
 - `talk.read.span` on the trunk reads the main line.
+- A file part: `parts` of `talk.turn.post`, `turn_files` in every read of a turn, `talk.read.turn_file` (`ReadFileArgs` to
+  `FileRead`) and `talk.turn.file.take_out` (`FileNamed` to the same). The kind `talk.turn.file` is this pack's to write.
 - A mark: `talk.reaction.put` and `talk.reaction.take_back` (`ReactionArgs` to `Reacted`), read as `reactions` on a turn, a
   message and their headers. The kind `talk.reaction` is this pack's to write; `reaction_chain::ReactionEntry` is its entry.
 

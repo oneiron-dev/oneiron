@@ -139,6 +139,26 @@ impl Act<'_> {
         Ok(if uploaded.new_version { done(&uploaded, batch).ending_in(receipts::UPLOADED) } else { done(&uploaded, batch) })
     }
 
+    /// `artifacts.copy`: ONE act that keeps a new file at the act's place, holding the bytes of one version of a plain
+    /// file its caller is shown, wherever that file is kept. The copy is a file of its own, read by the readers of its
+    /// own place: it names no original (a version made from another is read by that one's readers alone, and goes with
+    /// its erase), so an erase of the original does not reach it.
+    pub(super) fn copy(&self, asked: VersionAsked) -> Result<Answer, Refusal> {
+        let shown = self.view.get(&asked.artifact).filter(is_file);
+        let file = file_of(&asked.artifact).filter(|_| shown.is_some());
+        let not_shown = "no file at that key is shown to this act";
+        let file = file.ok_or_else(|| refuse(words::NO_SUCH_ARTIFACT, not_shown))?;
+        let (version, _) = self.version_named(file, Some(asked.version))?;
+        let key = version_key(file, version.number);
+        let whole = ByteRange { from: 0, len: version.bytes };
+        let bytes = self.core.read_blob(self.view, &key, &version.hash, whole)?;
+        let origin = self.cx.act.to_stored().to_vec();
+        let target = Target::New { origin, place: self.cx.place };
+        let VersionRow { name, media_type, .. } = version;
+        let (copy, batch) = self.add_version(target, &name, &media_type, &bytes, None, None)?;
+        Ok(done(&copy, batch).ending_in(receipts::UPLOADED))
+    }
+
     /// `artifacts.export`: the kind's filler makes a file of one version; it lands as a version of the artifact's
     /// export file, which says what it was made from. An export is history, not the editable base.
     pub(super) fn export(&self, asked: VersionAsked) -> Result<Answer, Refusal> {

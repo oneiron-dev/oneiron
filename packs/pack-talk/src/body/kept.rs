@@ -16,6 +16,7 @@ use crate::kept_forms::{
     conversation_of, conversation_prefix, conversation_row_key, message_body, message_of,
     message_row_key, own_id, stamped_level, turn_body, turn_of, turn_row_key,
 };
+use crate::turn_files::{FileNamed, PlacedFile};
 use crate::turn_plan::{
     self, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing,
     StandingTurn, TailRead, WrittenOn,
@@ -39,6 +40,7 @@ pub(crate) mod owner_words;
 
 #[path = "house_access.rs"]
 mod house_access;
+pub(super) use self::house_access::prefix_upper_bound;
 
 /// The index of a room's turns by time (row hole-room-read-flat): a read of a room costs what it returns.
 #[path = "room_index.rs"]
@@ -49,11 +51,13 @@ pub(crate) use self::room_index::{
 
 /// What a verb asks of the kept rows.
 pub(crate) enum Ask {
-    /// A turn to write, or further messages of one. `stream`: the post hands over a stream's saved text.
+    /// A turn to write, or further messages of one. `stream`: the post hands over a stream's saved text. `files`: what
+    /// it puts between its texts.
     Post {
         ask: Box<PostAsk>,
         stream: Option<StreamRows>,
         stated: Option<u8>,
+        files: Vec<PlacedFile>,
     },
     /// A carried answer (`talk.turn.carry_answer`, q84): a post addressed to `asker` alone, the author of the ask the
     /// act's view showed in this room. The room's roster is NOT read by the core's `scope.read_roster`: that read is
@@ -80,6 +84,8 @@ pub(crate) enum Ask {
         args: ReactionArgs,
         put: bool,
     },
+    /// A file part the turn is to show no more.
+    TakeOut(FileNamed),
     HeadMove(HeadMoveArgs),
     SessionClose(SessionCloseArgs),
     /// One of the six reads, with the rows of a page it is served at (the Setting's value, already judged).
@@ -156,6 +162,7 @@ impl Ask {
             ask: Box::new(ask),
             stream: None,
             stated: args.level,
+            files: Vec::new(),
         })
     }
 }
@@ -639,7 +646,9 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             ask,
             stream,
             stated,
+            files,
         } => {
+            let files = super::turn_files::looked_for(call, files)?;
             let handles = ask
                 .placing
                 .addressed
@@ -660,7 +669,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             };
             if let Some(read) = try_read_private_thread_post(call, &ask, stream.is_some(), roster)?
             {
-                return write_post(call, &read, &ask, None, stated, origin, true);
+                return write_post(call, &read, &ask, None, stated, origin, true, &files);
             }
             // A plain post in an indexed room reads what it names, not the room (row m3-talk-turn-plan-flat-in-old-vault).
             let read = match room_index::read_for_post(call, &ask).filter(|_| stream.is_none()) {
@@ -673,7 +682,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 }
                 None => read_room(call, ask.placing.room, roster)?,
             };
-            write_post(call, &read, &ask, stream, stated, origin, false)
+            write_post(call, &read, &ask, stream, stated, origin, false, &files)
         }
         Ask::Carry { ask, asker } => {
             // In an indexed room a carried answer reads what it names, as a plain post does (row
@@ -694,6 +703,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 None,
                 ChoiceOrigin::Forbidden,
                 false,
+                &[],
             )
         }
         Ask::Bound { ask, lead } => {
@@ -713,6 +723,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 None,
                 ChoiceOrigin::Forbidden,
                 false,
+                &[],
             )
         }
         Ask::Press {
@@ -736,6 +747,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 None,
                 ChoiceOrigin::Press(choice_turn),
                 false,
+                &[],
             )
         }
         Ask::AskAgain(args) => {
@@ -793,9 +805,11 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 None,
                 ChoiceOrigin::Forbidden,
                 false,
+                &[],
             )
         }
         Ask::React { args, put } => super::reactions::react(call, args, put),
+        Ask::TakeOut(named) => super::turn_files::take_out(call, named),
         Ask::HeadMove(args) => {
             // By the index when this machine's line stands whole (q117 of row m3-talk-other-verbs-flat-in-old-vault):
             // only the marks from the first turn the head and `to` share down to `to` that differ. Else the room is
@@ -1046,7 +1060,9 @@ fn guard_choice(
 }
 
 /// The write of one planned post: the conversation's, the session's, the turn's and each message's rows, each born
-/// once (expected absent), stamped at the band `stamped_level` gives; and this pack's head, line and tail rows.
+/// once (expected absent), stamped at the band `stamped_level` gives; this pack's head, line and tail rows; and a row
+/// for each of `files`.
+#[allow(clippy::too_many_arguments)]
 fn write_post(
     call: &Call<'_>,
     read: &Read,
@@ -1055,6 +1071,7 @@ fn write_post(
     stated: Option<u8>,
     origin: ChoiceOrigin,
     private_thread: bool,
+    files: &[super::turn_files::Looked],
 ) -> Result<Answer, Refusal> {
     let cx = call.cx;
     let room = ask.placing.room;
@@ -1213,6 +1230,9 @@ fn write_post(
                 batch = born(batch, draft);
             }
         }
+    }
+    for draft in super::turn_files::rows(call, room, place, &plan, &ask.parts, files)? {
+        batch = born(batch, draft);
     }
     // The head after the act is named only when this act is shown its turn (or it is the turn just written).
     let head = plan
@@ -1534,6 +1554,7 @@ fn room_page(
     }
     // Before the cut to headers and the exchanges: each form of the page is made from these turns.
     super::reactions::mark(call, &mut turns);
+    let turn_files = super::turn_files::beside(call, &turns);
     let word_sources = owner_words::sources(call, call.cx.actor.id, &turns);
     let (turns, turn_headers) = match args.limit {
         Some(limit) => (
@@ -1556,10 +1577,13 @@ fn room_page(
         turn_headers,
     };
     done(
-        &crate::forms::RoomPageWithSources {
-            page,
-            word_sources,
-            exchanges,
+        &crate::forms::RoomPageWithFiles {
+            page: crate::forms::RoomPageWithSources {
+                page,
+                word_sources,
+                exchanges,
+            },
+            turn_files,
         },
         Batch::new(),
     )
@@ -1640,6 +1664,7 @@ fn answer_read(
                 .collect();
             let (mut turns, next_after) = page(&list, args.after)?;
             super::reactions::mark(call, &mut turns);
+            let turn_files = super::turn_files::beside(call, &turns);
             let live = list
                 .last()
                 .is_some_and(|t| fresh.now.0.saturating_sub(t.row.at.0) <= fresh.fresh_for_ms);
@@ -1650,6 +1675,7 @@ fn answer_read(
                     count: list.len() as u64,
                     last_at: list.last().map(|t| t.row.at),
                     live,
+                    turn_files,
                 },
                 Batch::new(),
             )
@@ -1662,6 +1688,7 @@ fn answer_read(
                 .collect();
             let (mut replies, next_after) = page(&list, args.after)?;
             super::reactions::mark(call, &mut replies);
+            let turn_files = super::turn_files::beside(call, &replies);
             // From the rows as stored: a served row's quote of a message not shown is cleared, its strip says Withheld.
             let strips = replies
                 .iter()
@@ -1678,6 +1705,7 @@ fn answer_read(
                     replies,
                     strips,
                     next_after,
+                    turn_files,
                 },
                 Batch::new(),
             )
@@ -1701,7 +1729,8 @@ fn answer_read(
             let mut turns: Vec<TurnSeen> =
                 span(read, &args)?.iter().map(|t| seen(read, t)).collect();
             super::reactions::mark(call, &mut turns);
-            done(&SpanRead { turns }, Batch::new())
+            let turn_files = super::turn_files::beside(call, &turns);
+            done(&SpanRead { turns, turn_files }, Batch::new())
         }
         ReadAsk::TurnModels(args) => {
             let thread_shown = args

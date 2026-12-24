@@ -94,13 +94,14 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             kinds::CHOICE,
             kinds::CHOICE_WINNER,
             kinds::REACTION,
+            kinds::TURN_FILE,
         ],
         "a kind is declared with the code that writes it"
     );
     assert!(declared.iter().all(|kind| !core_pack_api::rows::conversation::KEPT_TABLES.contains(kind)), "none of the core's four");
     assert!(d.ports_filled.contains(&core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER), "it fills the keeper's port");
     assert!(
-        d.hears.is_empty()
+        d.hears == [forms_artifacts::kinds::VERSION]
             && d.hooks.is_empty()
             && d.ports_offered.iter().map(|p| &p.name).collect::<Vec<_>>() == [&crate::ports::ROOM]
     );
@@ -175,7 +176,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             "phone.working_min",
         ]
     );
-    assert_eq!(d.keys.len(), 16, "no key that no code reads");
+    assert_eq!(d.keys.len(), 17, "no key that no code reads");
     // The people of the room see what a post, a job's end, an origin link and EVERY verb that can hand a stream's text to the
     // room write (its begin, an append that flushes, its two ends, the idle firing); every other verb shows to its caller.
     let shown: Vec<_> = d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Input { people: true, contacts: true }).map(|verb| verb.name.clone()).collect();
@@ -429,7 +430,17 @@ fn a_ceiling_set_to_zero_or_below_reads_as_one_and_never_as_its_loosest_value() 
         })
         .map(|key| key.name.clone())
         .collect();
-    assert_eq!(ceilings, [keys::REPLY_STRIPS_PAGE_MAX, keys::TURN_ADDRESSED_MAX, keys::TURN_PARTS_MAX, keys::STREAM_PARTS_MAX, keys::READ_ROOM_PAGE_MAX]);
+    assert_eq!(
+        ceilings,
+        [
+            keys::REPLY_STRIPS_PAGE_MAX,
+            keys::TURN_ADDRESSED_MAX,
+            keys::TURN_PARTS_MAX,
+            keys::TURN_FILE_BYTES_MAX,
+            keys::STREAM_PARTS_MAX,
+            keys::READ_ROOM_PAGE_MAX,
+        ]
+    );
     for key in ceilings {
         let read = |value: Option<Value>| crate::declaration::ceiling_in_force(&d.keys, value.as_ref(), &key);
         assert_eq!([0, -1, i64::MIN].map(|set| read(Some(Value::Int(set)))), [Some(1); 3], "{key}");

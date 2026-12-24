@@ -1,0 +1,345 @@
+//! The file parts of a turn: looked for and written with the post, given with every read of the turn, read in ranges,
+//! and taken out.
+//!
+//! Who reads a file is decided by the place it is kept at, and by nothing here: each read asks the core for the
+//! version's row under the reader's own view (this pack hears `artifacts.version`), and the core gives it or not.
+
+use super::kept::{Ask, prefix_upper_bound};
+use super::{Call, done, refuse};
+use crate::forms::{PartArgs, TurnSeen};
+use crate::kept_forms::{conversation_prefix, own_id, turn_of, turn_row_key};
+use crate::turn_files::{
+    FileFacts, FileNamed, FilePart, FilePartSeen, FileRead, FileRow, FileState, PlacedFile,
+    PostInput, ReadFileArgs, TurnFiles, part_id, row_key, rows_prefix,
+};
+use crate::turn_plan::{PlanRefused, PostPlan, head_key};
+use crate::{keys, kinds, words};
+use core_pack_api::Answer;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::{Filter, TABLE_ENTITY};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{Batch, ByteRange, Draft, Expected, Row, RowKey, View};
+use forms_artifacts::{VersionRow, version_key};
+
+/// A file of a post, and whether the vault keeps it at the act's own place.
+pub(crate) type Looked = (PlacedFile, bool);
+
+/// The ask of `talk.turn.post`. What needs no stored row is judged here: the texts and the files together are the
+/// parts `talk.turn.parts_max` counts, and each file's stated length is held against `talk.turn.file_bytes_max`.
+pub(super) fn post(call: &Call<'_>, input: PostInput) -> Result<Ask, Refusal> {
+    let PostInput { post, files } = input;
+    let ceilings = call.body.ceilings(call.cx)?;
+    let ask = Ask::post(call.cx, &post, ceilings, None)?;
+    let too_many = |key, most, what| {
+        Err(super::kept::refused(PlanRefused::TooMany {
+            key,
+            most,
+            what,
+        }))
+    };
+    if post.parts.len().saturating_add(files.len()) > ceilings.parts_max {
+        let what = "the parts of one post are";
+        return too_many(keys::TURN_PARTS_MAX, ceilings.parts_max, what);
+    }
+    let most = call.body.most(call.cx, &keys::TURN_FILE_BYTES_MAX)?;
+    if files.iter().any(|placed| placed.part.bytes > most as u64) {
+        let what = "the bytes of one file of a post are";
+        return too_many(keys::TURN_FILE_BYTES_MAX, most, what);
+    }
+    Ok(match ask {
+        Ask::Post {
+            ask,
+            stream,
+            stated,
+            ..
+        } => Ask::Post {
+            ask,
+            stream,
+            stated,
+            files,
+        },
+        other => other,
+    })
+}
+
+/// Each file of a post, looked for where the vault keeps it. Whoever may not post here was refused before this runs.
+///
+/// A file kept at the act's own place is read: its version holds the bytes the pin names. One kept elsewhere is not:
+/// a post reads only what everybody in the room may read, and what it read of another room's place would bar the turn
+/// from this one. Of that file the post knows that such a version stands, and each reader's own read says the rest. The
+/// look at this place finds a file kept in a room inside it too; so the poster says of such a file that it lives
+/// elsewhere, and the post does not look.
+pub(super) fn looked_for(call: &Call<'_>, files: Vec<PlacedFile>) -> Result<Vec<Looked>, Refusal> {
+    let look = |placed: PlacedFile| {
+        let (pin, key) = (&placed.part, pinned(&placed.part));
+        let found = (!placed.elsewhere).then(|| found_inside(call, pin.file));
+        let version = match found.flatten() {
+            Some(at) if at == call.cx.place => call.view.get(&key),
+            Some(_) => {
+                return Err(file_refused(
+                    "a file of the post is kept in a narrower place than the room's, and no turn stands here that is written by an act which read it there: say \"elsewhere\": true beside the file, and it is posted as it is, or post a copy of it (artifacts.copy)",
+                ));
+            }
+            None => None,
+        };
+        match version {
+            Some(row) if version_of(&row, pin).is_some() => Ok((placed, true)),
+            Some(_) => Err(file_refused(
+                "a file of the post is not the one its pin names: its version holds other bytes",
+            )),
+            None if call.view.callers_value(&key).is_some() => Ok((placed, false)),
+            None => Err(file_refused(
+                "a file of the post names no version of a file the vault keeps",
+            )),
+        }
+    };
+    files.into_iter().map(look).collect()
+}
+
+/// The place the file is kept at, when that is the act's own or one inside it and the act is shown the file. Memory
+/// gives only rows inside that place, so a file kept anywhere else is no row this act read.
+fn found_inside(call: &Call<'_>, file: Id) -> Option<Place> {
+    let here = Filter {
+        kinds: vec![forms_artifacts::kinds::FILE],
+        inside: Some(call.cx.place),
+        ..Filter::default()
+    };
+    let (view, key) = (call.view.view, file.to_stored());
+    call.view.inner_read();
+    let memory = call.core.memory();
+    let found = memory.read_rows_after(view, &TABLE_ENTITY, &here, &key, None, 1);
+    found.first().map(|seen| seen.row.place)
+}
+
+/// The rows of a post's files, at the turn's place: each stands before the message that begins the text after it.
+pub(super) fn rows(
+    call: &Call<'_>,
+    room: Id,
+    place: Place,
+    plan: &PostPlan,
+    texts: &[PartArgs],
+    files: &[Looked],
+) -> Result<Vec<Draft>, Refusal> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let split_at = call.body.int(call.cx, &keys::MESSAGE_SPLIT_AT)?;
+    let split_at = usize::try_from(split_at).unwrap_or(usize::MAX);
+    // The order each text begins at, and the one after the last text.
+    let mut begins = vec![plan.messages.first().map_or(0, |first| first.row.order)];
+    for part in texts {
+        let pieces = crate::stream_text::split_text(&part.text, split_at).len();
+        let pieces = u32::try_from(pieces).unwrap_or(u32::MAX);
+        begins.push(begins[begins.len() - 1].saturating_add(pieces));
+    }
+    // A post that goes on with a turn goes on with the count of its files.
+    let held = match plan.new_turn {
+        Some(_) => Vec::new(),
+        None => held(call, room, plan.turn),
+    };
+    let first = held.iter().map(|(_, row, _)| row.index.saturating_add(1));
+    let first = first.max().unwrap_or(0);
+    let row = |(at, (placed, here)): (u32, &Looked)| {
+        let row = FileRow {
+            order: begins[placed.after as usize],
+            index: first.saturating_add(at),
+            here: *here,
+            part: Some(placed.part),
+        };
+        let key = row_key(room, plan.turn, part_id(call.cx.act, at));
+        draft(key, place, &row)
+    };
+    (0u32..).zip(files).map(row).collect()
+}
+
+fn draft(key: RowKey, place: Place, row: &FileRow) -> Result<Draft, Refusal> {
+    Draft::in_form(key, kinds::TURN_FILE, place, row).map_err(|e| {
+        let why = format!("a file part does not encode as its form: {e}");
+        refuse(words::INPUT_UNREADABLE, why)
+    })
+}
+
+/// The rows of a turn's file parts with their ids, those taken out among them.
+fn held(call: &Call<'_>, room: Id, turn: Id) -> Vec<(Id, FileRow, Row)> {
+    let rows = call
+        .view
+        .scan(&kinds::TURN_FILE, &rows_prefix(room, turn))
+        .into_iter();
+    rows.filter_map(|(key, row)| Some((own_id(&key)?, row.read_in_form().ok()?, row)))
+        .collect()
+}
+
+/// The files of each of `turns` that holds one, for the reads that give a turn to their caller, beside its marks.
+pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
+    if !super::reactions::GIVES_TURNS.contains(call.verb) {
+        return Vec::new();
+    }
+    let Some(room) = turns.first().map(|seen| seen.row.room) else {
+        return Vec::new();
+    };
+    // One look for the whole page: in a room that never held a file no turn of it is asked.
+    let prefix = conversation_prefix(room);
+    let end = prefix_upper_bound(&prefix);
+    let any = call
+        .view
+        .scan_range(&kinds::TURN_FILE, &prefix, end.as_deref(), 1);
+    if any.is_empty() {
+        return Vec::new();
+    }
+    let of = |seen: &TurnSeen| {
+        let mut held = held(call, room, seen.turn);
+        held.sort_by_key(|(part, row, _)| (row.order, row.index, *part));
+        let parts: Vec<FilePartSeen> = held
+            .into_iter()
+            .filter_map(|(part, row, stored)| {
+                Some(FilePartSeen {
+                    part,
+                    order: row.order,
+                    file: state(call, room, seen.turn, &row, &row.part?, &stored),
+                })
+            })
+            .collect();
+        let turn = seen.turn;
+        (!parts.is_empty()).then_some(TurnFiles { turn, parts })
+    };
+    turns.iter().filter_map(of).collect()
+}
+
+/// What this act is given of the file `pin` names, a part of a turn it is shown.
+fn state(
+    call: &Call<'_>,
+    room: Id,
+    turn: Id,
+    row: &FileRow,
+    pin: &FilePart,
+    stored: &Row,
+) -> FileState {
+    let key = pinned(pin);
+    if let Some(found) = call.view.get(&key) {
+        return version_of(&found, pin).map_or(FileState::Withheld, |version| {
+            FileState::Shown(FileFacts {
+                file: pin.file,
+                version: pin.version,
+                name: version.name,
+                media_type: version.media_type,
+                bytes: pin.bytes,
+                hash: pin.hash,
+                width: pin.width,
+                height: pin.height,
+                length_ms: pin.length_ms,
+            })
+        });
+    }
+    // Not given: it stands where this reader may not read, or it stands no more. The core tells the two apart for a
+    // view that judges a caller, and such a view knows the turn it was just read by.
+    let stands = |key: &RowKey| call.view.callers_value(key).is_some();
+    let gone = !stands(&key) && stands(&turn_row_key(room, turn));
+    // A file kept at the turn's place came to this machine with the turn. One kept elsewhere may never have come:
+    // only the machine that took the post knows that it stood.
+    let stood = || {
+        let head = call.view.get(&head_key(room));
+        row.here || head.is_some_and(|head| head.stamp.machine == stored.stamp.machine)
+    };
+    if gone && stood() {
+        FileState::Erased
+    } else {
+        FileState::Withheld
+    }
+}
+
+/// `talk.read.turn_file`: a stretch of one part's bytes, for whoever is shown the turn and may read the file.
+pub(super) fn read(call: &Call<'_>, asked: ReadFileArgs) -> Result<Answer, Refusal> {
+    let ReadFileArgs {
+        room,
+        turn,
+        part,
+        from,
+        len,
+    } = asked;
+    let (_, row, pin, stored) = part_of(call, FileNamed { room, turn, part })?;
+    let facts = match state(call, room, turn, &row, &pin, &stored) {
+        FileState::Shown(facts) => facts,
+        FileState::Withheld => {
+            return Err(file_refused(
+                "the file of this part is withheld: it is kept where this reader may not read, or its version holds other bytes than the part names",
+            ));
+        }
+        FileState::Erased => return Err(file_refused("the file of this part was erased")),
+    };
+    let key = pinned(&pin);
+    let version = call.view.get(&key).and_then(|row| version_of(&row, &pin));
+    if version.is_none_or(|version| version.archived) {
+        return Err(file_refused(
+            "the file's version is archived: artifacts.version.restore brings its bytes back",
+        ));
+    }
+    let Some(rest) = pin.bytes.checked_sub(from) else {
+        return Err(file_refused(
+            "the stretch asked for starts past the end of the file",
+        ));
+    };
+    let range = ByteRange {
+        from,
+        len: len.map_or(rest, |len| len.min(rest)),
+    };
+    let bytes = call.core.read_blob(call.view, &key, &pin.hash, range)?;
+    let read = FileRead {
+        hash: facts.hash,
+        total: facts.bytes,
+        name: facts.name,
+        media_type: facts.media_type,
+        bytes,
+    };
+    Ok(done(&read, Batch::new()))
+}
+
+/// `talk.turn.file.take_out`: the turn no longer shows the part, by whoever wrote the turn or an Owner. The file stays
+/// where it is kept, as it is. Whoever may not post here was refused before this runs.
+pub(super) fn take_out(call: &Call<'_>, named: FileNamed) -> Result<Answer, Refusal> {
+    let (author, row, _, stored) = part_of(call, named)?;
+    if author != call.cx.actor.id && !call.cx.actor_is_owner(&call.core.owners()?) {
+        return Err(file_refused(
+            "a part is taken out by whoever wrote the turn, or by an Owner",
+        ));
+    }
+    if stored.place != call.cx.place {
+        return Err(file_refused(
+            "a part is taken out at the place its turn was written at",
+        ));
+    }
+    let key = row_key(named.room, named.turn, named.part);
+    let batch = Batch::new()
+        .expect(key.clone(), Expected::Version(stored.version()))
+        .put(draft(key, stored.place, &FileRow { part: None, ..row })?);
+    Ok(done(&named, batch))
+}
+
+/// A part that stands in a turn this act is shown, as a turn is read (from a place that holds the act's place): the
+/// turn's author, the part's row, its pin, and the row as stored. One answer for everything else.
+fn part_of(call: &Call<'_>, named: FileNamed) -> Result<(Id, FileRow, FilePart, Row), Refusal> {
+    let turn = call.view.get(&turn_row_key(named.room, named.turn));
+    let turn = turn.filter(|row| call.cx.place.is_inside(&row.place));
+    let found = turn.and_then(|row| turn_of(&row)).and_then(|(turn, ..)| {
+        let key = row_key(named.room, named.turn, named.part);
+        let stored = call.view.get(&key)?;
+        let row: FileRow = stored.read_in_form().ok()?;
+        Some((turn.author, row, row.part?, stored))
+    });
+    found.ok_or_else(|| file_refused("no such file part of a turn of this room is shown here"))
+}
+
+/// The key of the version a pin names.
+fn pinned(pin: &FilePart) -> RowKey {
+    version_key(pin.file, pin.version)
+}
+
+/// The version's row, when it holds the bytes the pin names.
+fn version_of(row: &Row, pin: &FilePart) -> Option<VersionRow> {
+    let version: VersionRow = row.read_in_form().ok()?;
+    (version.hash == pin.hash && version.bytes == pin.bytes).then_some(version)
+}
+
+fn file_refused(why: &str) -> Refusal {
+    refuse(words::FILE_REFUSED, why.into())
+}

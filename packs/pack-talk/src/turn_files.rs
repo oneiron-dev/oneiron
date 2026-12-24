@@ -1,0 +1,321 @@
+//! A file part of a turn: the forms a post, a read and the take-out say it in, and the one row it stands in.
+//!
+//! The turn holds no bytes. A part names one version of a file the vault keeps (`artifacts.version`, the artifacts
+//! pack's) by its pin, and the part's row holds the ids and the numbers of that pin alone. The file's name and media
+//! type are words; a version's never change, so they are read from the version's own row at each read, under the
+//! reader's own view. An erase of the file takes them with the bytes, and no copy of either stays in the turn.
+
+use crate::forms::{End, PartArgs, PostArgs, QuoteArgs, TurnPlacing, read_tail};
+use crate::kept_forms::turn_row_key;
+use crate::kinds;
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::store::{BlobHash, RowKey};
+use serde::de::Error;
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+/// The purpose of a part's id: the act that posted it and its place among that post's files.
+const PURPOSE_FILE: Purpose = Purpose::new("talk.turn.file");
+
+/// The id of the file that is the `index`th of those the act `act` posted.
+pub fn part_id(act: Id, index: u32) -> Id {
+    Id::of(
+        PURPOSE_FILE,
+        &[act.to_stored().as_slice(), index.to_be_bytes().as_slice()],
+    )
+}
+
+/// The prefix of the rows of a turn's file parts: under the turn's kept key, so they go with the turn's erase.
+pub fn rows_prefix(room: Id, turn: Id) -> Vec<u8> {
+    [turn_row_key(room, turn).key.as_slice(), b"/file/"].concat()
+}
+
+/// The key of one file part's row.
+pub fn row_key(room: Id, turn: Id, part: Id) -> RowKey {
+    let key = [rows_prefix(room, turn), part.to_stored().to_vec()].concat();
+    RowKey::new(kinds::TURN_FILE, key)
+}
+
+/// One version of a kept file by its pin, as the act that kept it answered it (`artifacts.upload`, `artifacts.copy`),
+/// and what whoever posts it states of it. The Engine opens no file: what is stated is kept as stated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePart {
+    pub file: Id,
+    pub version: u64,
+    /// The hash and the length of the version's bytes, whole.
+    pub hash: BlobHash,
+    pub bytes: u64,
+    /// In pixels, of a picture or a video.
+    #[serde(default)]
+    pub width: Option<u64>,
+    #[serde(default)]
+    pub height: Option<u64>,
+    /// In milliseconds, of a video or an audio file.
+    #[serde(default)]
+    pub length_ms: Option<u64>,
+}
+
+/// A file among the texts of one post.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacedFile {
+    /// How many of the post's text parts stand before it.
+    pub after: u32,
+    pub part: FilePart,
+    /// The poster says that the file is kept at another place than the turn's, and the post does not look for it at
+    /// this one. A file kept in a room inside the turn's place is posted so.
+    pub elsewhere: bool,
+}
+
+/// The input of `talk.turn.post`. In the bytes a post of texts alone is [`PostArgs`] and nothing more, as every caller
+/// writes it; its files, in the order they are shown, follow it. In JSON a file stands among the `parts`, where the
+/// turn shows it: `{"text": ..}`, `{"file": ..}`, `{"file": .., "elsewhere": true}`, `{"text": ..}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostInput {
+    pub post: PostArgs,
+    pub files: Vec<PlacedFile>,
+}
+
+/// One part of a post's JSON as it is written.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum PartOut<'a> {
+    Words(&'a PartArgs),
+    File {
+        file: &'a FilePart,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        elsewhere: bool,
+    },
+}
+
+impl Serialize for PostInput {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let PostInput { post, files } = self;
+        if files.is_empty() {
+            return post.serialize(to);
+        }
+        if !to.is_human_readable() {
+            return (post, files).serialize(to);
+        }
+        let mut parts = Vec::with_capacity(post.parts.len() + files.len());
+        let mut files = files.iter().peekable();
+        for before in 0..=post.parts.len() {
+            while let Some(placed) = files.next_if(|placed| placed.after as usize == before) {
+                parts.push(PartOut::File {
+                    file: &placed.part,
+                    elsewhere: placed.elsewhere,
+                });
+            }
+            parts.extend(post.parts.get(before).map(PartOut::Words));
+        }
+        let mut input = to.serialize_struct("PostInput", 4)?;
+        input.serialize_field("placing", &post.placing)?;
+        input.serialize_field("parts", &parts)?;
+        input.serialize_field("end", &post.end)?;
+        input.serialize_field("level", &post.level)?;
+        input.end()
+    }
+}
+
+/// A post's JSON as it is read: every field by its name, for the door's schema walker.
+#[derive(Deserialize)]
+struct PostText {
+    placing: TurnPlacing,
+    parts: Vec<PartText>,
+    end: End,
+    #[serde(default)]
+    level: Option<u8>,
+}
+
+/// One part of that JSON: a text, with what it quotes, or a file.
+#[derive(Deserialize)]
+struct PartText {
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    quote: Option<QuoteArgs>,
+    #[serde(default)]
+    file: Option<FilePart>,
+    #[serde(default)]
+    elsewhere: bool,
+}
+
+impl PostText {
+    /// The post with each file taken out from between its texts, as the bytes hold it.
+    fn apart<E: Error>(self) -> Result<PostInput, E> {
+        let (mut parts, mut files) = (Vec::with_capacity(self.parts.len()), Vec::new());
+        for part in self.parts {
+            match part {
+                PartText {
+                    text: Some(text),
+                    quote,
+                    file: None,
+                    elsewhere: false,
+                } => parts.push(PartArgs { text, quote }),
+                PartText {
+                    text: None,
+                    quote: None,
+                    file: Some(part),
+                    elsewhere,
+                } => files.push(PlacedFile {
+                    after: u32::try_from(parts.len()).unwrap_or(u32::MAX),
+                    part,
+                    elsewhere,
+                }),
+                PartText {
+                    text: None,
+                    file: None,
+                    ..
+                } => return Err(E::missing_field("text")),
+                _ => {
+                    return Err(E::custom(
+                        "a part is a text, with what it quotes, or a file, kept here or elsewhere, not both",
+                    ));
+                }
+            }
+        }
+        let post = PostArgs {
+            placing: self.placing,
+            parts,
+            end: self.end,
+            level: self.level,
+        };
+        Ok(PostInput { post, files })
+    }
+}
+
+impl<'de> Deserialize<'de> for PostInput {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            return PostText::deserialize(from)?.apart();
+        }
+        #[derive(Deserialize)]
+        struct Wire {
+            post: PostArgs,
+            #[serde(deserialize_with = "read_tail")]
+            files: Vec<PlacedFile>,
+        }
+        let Wire { post, files } = Wire::deserialize(from)?;
+        let texts = post.parts.len();
+        let in_order = files.is_sorted_by_key(|placed| placed.after);
+        if !in_order || files.last().is_some_and(|last| last.after as usize > texts) {
+            return Err(D::Error::custom(
+                "expected files in the order of the texts they stand between",
+            ));
+        }
+        Ok(PostInput { post, files })
+    }
+}
+
+/// The body of a `talk.turn.file` row: one file part of a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRow {
+    /// It stands before the turn's message of this order, and after every message of a smaller one.
+    pub order: u32,
+    /// Its place among the turn's files, for those that stand between the same two messages.
+    pub index: u32,
+    /// The file is kept at the turn's own place, so whoever is shown the turn may read it. False: at another place.
+    pub here: bool,
+    /// `None`: the part was taken out of the turn. The row stays, so a second machine learns of it.
+    pub part: Option<FilePart>,
+}
+
+/// The files of one turn as a read gives them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnFiles {
+    pub turn: Id,
+    /// In the order the turn shows them.
+    pub parts: Vec<FilePartSeen>,
+}
+
+/// One file part as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePartSeen {
+    /// What `talk.read.turn_file` and the take-out name it by.
+    pub part: Id,
+    /// It stands before the turn's message of this order, and after every message of a smaller one.
+    pub order: u32,
+    pub file: FileState,
+}
+
+/// What a reader is given of a part's file now. Only a file the reader may read has facts to tell.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileState {
+    Shown(FileFacts),
+    /// The file is kept where this reader may not read, or its bytes are not those the part names.
+    Withheld,
+    /// A file was here, and it was erased.
+    Erased,
+}
+
+/// The facts of a part's file, given without its bytes. In JSON what the poster did not state is left out.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FileFacts {
+    pub file: Id,
+    pub version: u64,
+    pub name: String,
+    pub media_type: String,
+    pub bytes: u64,
+    pub hash: BlobHash,
+    #[serde(default)]
+    pub width: Option<u64>,
+    #[serde(default)]
+    pub height: Option<u64>,
+    #[serde(default)]
+    pub length_ms: Option<u64>,
+}
+
+impl Serialize for FileFacts {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        // The bytes hold all three, stated or not: a form's bytes are its fields in order.
+        let all = !to.is_human_readable();
+        let stated = [
+            ("width", self.width),
+            ("height", self.height),
+            ("length_ms", self.length_ms),
+        ];
+        let given = stated.iter().filter(|(_, value)| all || value.is_some());
+        let mut facts = to.serialize_struct("FileFacts", 6 + given.clone().count())?;
+        facts.serialize_field("file", &self.file)?;
+        facts.serialize_field("version", &self.version)?;
+        facts.serialize_field("name", &self.name)?;
+        facts.serialize_field("media_type", &self.media_type)?;
+        facts.serialize_field("bytes", &self.bytes)?;
+        facts.serialize_field("hash", &self.hash)?;
+        for (name, value) in given {
+            facts.serialize_field(name, value)?;
+        }
+        facts.end()
+    }
+}
+
+/// `talk.read.turn_file`: a stretch of the bytes of one file part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadFileArgs {
+    pub room: Id,
+    pub turn: Id,
+    pub part: Id,
+    /// The first byte of the stretch, counted from 0.
+    pub from: u64,
+    /// At most this many bytes; `None`: to the end.
+    #[serde(default)]
+    pub len: Option<u64>,
+}
+
+/// What it answers: the stretch, and what names the whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRead {
+    /// The hash and the length of the WHOLE of the file's bytes.
+    pub hash: BlobHash,
+    pub total: u64,
+    pub name: String,
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// `talk.turn.file.take_out`, and what it answers: the part that no longer stands in its turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileNamed {
+    pub room: Id,
+    pub turn: Id,
+    pub part: Id,
+}
