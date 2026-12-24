@@ -15,9 +15,10 @@ impl CodeModeBody {
         core: &dyn CoreCalls,
         args: ViewArgs,
     ) -> Result<Answer, Refusal> {
-        let answered = args.sources.into_iter().map(|source| match source {
+        let numbered = args.sources.into_iter().zip(0..);
+        let answered = numbered.map(|(source, nth)| match source {
             ViewSource::Question(question) => ask(cx, core, question),
-            ViewSource::Code(block) => self.evaluate(cx, view, core, block),
+            ViewSource::Code(block) => self.evaluate(cx, view, core, block, nth),
         });
         let sources = answered.collect();
         Ok(Answer {
@@ -27,13 +28,14 @@ impl CodeModeBody {
     }
 
     /// A block, from its program to its end. It was read from its program's record, when it is a saved one, and from
-    /// the rows named by the answers its calls were given.
+    /// the rows named by the answers its calls were given. It is the `nth` source of its call.
     fn evaluate(
         &self,
         cx: &ActContext,
         view: &dyn View,
         core: &dyn CoreCalls,
         block: Block,
+        nth: u64,
     ) -> SourceAnswer {
         let Block {
             handle,
@@ -76,7 +78,7 @@ impl CodeModeBody {
                 guest_input: GuestInput {
                     input,
                     frozen_unix_ms: cx.at.0,
-                    seed: seed_of(cx.act),
+                    seed: seed_of(cx.act, Some(nth)),
                 },
             };
             if !block.vault_own && review_waits(cx) {

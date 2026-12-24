@@ -282,7 +282,7 @@ impl CodeModeBody {
         // Before anything is written: a script that would be refused is not kept for a review either.
         let screened = prepare(args.language, &code, &args.imports, &args.input)?;
         drop(prep_span);
-        let seed = seed_of(cx.act);
+        let seed = seed_of(cx.act, None);
         let guest_input = GuestInput {
             input: args.input.clone(),
             frozen_unix_ms: cx.at.0,
@@ -1465,12 +1465,15 @@ fn run_answer(
     }
 }
 
-/// The run's seed: from the act that started it, so a re-run of that act sees the same (CMODE-I4).
-fn seed_of(act: Id) -> [u8; 32] {
-    let stored = Id::of(purposes::RUN_SEED, &[&act.to_stored()]).to_stored();
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(&stored[1..33]);
-    seed
+/// A program's seed: from the act that runs it, so a re-run of that act sees the same (CMODE-I4), and, where one call
+/// may run several, from the program's place in that call (`nth`), so that no two of them draw the same bytes.
+fn seed_of(act: Id, nth: Option<u64>) -> [u8; 32] {
+    let act = act.to_stored();
+    let seed = match nth.map(u64::to_be_bytes) {
+        None => Id::of(purposes::RUN_SEED, &[&act]),
+        Some(nth) => Id::of(purposes::RUN_SEED, &[&act, &nth]),
+    };
+    *seed.as_bytes()
 }
 
 fn read_step(bytes: &[u8]) -> Result<RunnerStep, Refusal> {

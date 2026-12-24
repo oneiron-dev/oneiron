@@ -111,7 +111,7 @@ pub mod words {
 /// The purposes of its fingerprints.
 pub mod purposes {
     use core_pack_api::base::Purpose;
-    /// A run's seed, from the act that started it.
+    /// A program's seed, from the act that runs it and, in a view, its place among the sources.
     pub const RUN_SEED: Purpose = Purpose::new("codemode.run_seed");
 }
 

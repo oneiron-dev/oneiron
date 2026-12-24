@@ -1,5 +1,13 @@
 # pack-code-mode: notes of the first build (core wave, run 1) and its mend runs (runs 2 to 5)
 
+- ROW two-programs-in-one-call-draw-different-random-bytes. A program of a `codemode.view` is told a seed made of the
+  view's act and of its place among the sources (`seed_of` in `src/body.rs`), so no two of one view draw the same bytes.
+  The place and not the handle: two sources may bear one handle.
+  - A RUN'S SEED IS AS IT WAS, of its act alone: a `codemode.execute` runs one program. It is kept with the run and a
+    resume reads it there (`shown_run`), so a run kept before this row goes on with its own.
+  - TODAY'S LIMIT: a view keeps nothing and shows things as they stand. Its call told again is the same act, so each
+    program is told the seed it was told before; the time it is told is that of the later asking.
+
 - ROW a-native-reply-runs-as-one-program. `codemode.calls.read` (a read; `CallsRead` to `CallsSlice`) gives a stretch of
   a run's settled calls to whoever is shown the run: the number, the verb, the moments and how each was answered. The
   call rows are this pack's own, so no read of Memory's gives them. How long the stretch is, its caller says.
