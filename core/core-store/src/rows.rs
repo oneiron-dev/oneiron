@@ -7,7 +7,7 @@
 //! one map it always was.
 
 use crate::kinds::KindDecl;
-use crate::pages::file::{Entry, Held, PageFile, Slot, Unread};
+use crate::pages::file::{Entry, Held, PageFile, Passed, Slot, Unread};
 use crate::pages::merge::{Merge, Run};
 use crate::pages::stand::Begin;
 use crate::pages::{PART_ROWS, PART_WORD_GUARD, PART_WORD_KINDS};
@@ -135,20 +135,46 @@ impl KeptRows {
         start: Option<&'a RowKey>,
         passing: bool,
     ) -> Box<dyn Iterator<Item = (RowKey, Kept)> + 'a> {
-        fn here<'a>(
-            map: &'a TableMap<Kept>,
-            start: Option<&'a RowKey>,
-        ) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Kept)> + 'a> {
-            match start {
-                Some(start) => Box::new(map.range_from(start)),
-                None => Box::new(map.iter()),
-            }
-        }
         let Some(under) = self.below() else {
-            return Box::new(here(&self.now, start).map(|(key, kept)| (key.clone(), kept.clone())));
+            return Box::new(
+                from_in(&self.now, start).map(|(key, kept)| (key.clone(), kept.clone())),
+            );
         };
+        let from = start.map(row_slot);
+        let begin = from.as_ref().map_or(Begin::Part(PART_ROWS), Begin::At);
+        let files = under.stand.runs(PART_ROWS, begin, passing);
+        let all = under.fault.ending(self.over(under, files, start));
+        Box::new(
+            all.take_while(|(slot, _)| slot.part == PART_ROWS)
+                .filter_map(row_of),
+        )
+    }
+
+    /// Every kept row in key order, through every layer, for a pass that goes on past what a file of pages cannot
+    /// give: `passed` is told of each such stretch ([`PageFile::past`]), and this moment notes nothing as unread for
+    /// it. What the pass gives of a table that a stretch touches may be an older version, or lack rows.
+    pub fn past<'a>(
+        &'a self,
+        passed: &'a Passed<'a>,
+    ) -> Box<dyn Iterator<Item = Result<(RowKey, Kept), Unread>> + 'a> {
+        let Some(under) = self.below() else {
+            let here = from_in(&self.now, None);
+            return Box::new(here.map(|(key, kept)| Ok((key.clone(), kept.clone()))));
+        };
+        let all = self.over(under, under.stand.runs_past(PART_ROWS, passed), None);
+        Box::new(all.filter_map(|next| next.map(row_of).transpose()))
+    }
+
+    /// The three layers as one run of slots from `start` on, each slot once, what is gone left out: `files` are the
+    /// runs of the files under the maps, newest first.
+    fn over<'a>(
+        &'a self,
+        under: &'a Under,
+        files: Vec<Run<'a>>,
+        start: Option<&'a RowKey>,
+    ) -> Run<'a> {
         let slots = |map: &'a TableMap<Kept>| {
-            here(map, start).map(|(key, kept)| {
+            from_in(map, start).map(|(key, kept)| {
                 (
                     row_slot(key),
                     Entry {
@@ -158,12 +184,7 @@ impl KeptRows {
                 )
             })
         };
-        let from = start.map(row_slot);
-        let begin = from.as_ref().map_or(Begin::Part(PART_ROWS), Begin::At);
-        let mut below: Run<'a> = Box::new(Merge::new(
-            under.stand.runs(PART_ROWS, begin, passing),
-            false,
-        ));
+        let mut below: Run<'a> = Box::new(Merge::new(files, false));
         if let Some(written) = &under.written {
             let hidden = |slot: &Slot| {
                 written.rows_gone.len() > 0 && written.rows_gone.contains_key(&key_of(slot))
@@ -171,26 +192,32 @@ impl KeptRows {
             below = Over::run(slots(&written.rows), below, hidden);
         }
         let hidden = |slot: &Slot| self.gone.len() > 0 && self.gone.contains_key(&key_of(slot));
-        let all = under
-            .fault
-            .ending(Over::run(slots(&self.now), below, hidden));
-        Box::new(
-            all.take_while(|(slot, _)| slot.part == PART_ROWS)
-                .filter_map(|(slot, entry)| match entry.held {
-                    Held::Row(row) => Some((
-                        RowKey {
-                            table: slot.table,
-                            key: slot.key,
-                        },
-                        Kept {
-                            row,
-                            seq: entry.seq,
-                        },
-                    )),
-                    _ => None,
-                }),
-        )
+        Over::run(slots(&self.now), below, hidden)
     }
+}
+
+/// The rows of one map from `start` on (from the first, with `None`), in key order.
+fn from_in<'a>(
+    map: &'a TableMap<Kept>,
+    start: Option<&'a RowKey>,
+) -> Box<dyn Iterator<Item = (&'a RowKey, &'a Kept)> + 'a> {
+    match start {
+        Some(start) => Box::new(map.range_from(start)),
+        None => Box::new(map.iter()),
+    }
+}
+
+/// The row an entry of a run holds, with its commit.
+fn row_of((slot, entry): (Slot, Entry)) -> Option<(RowKey, Kept)> {
+    let Held::Row(row) = entry.held else {
+        return None;
+    };
+    let key = RowKey {
+        table: slot.table,
+        key: slot.key,
+    };
+    let seq = entry.seq;
+    Some((key, Kept { row, seq }))
 }
 
 #[derive(Clone, Default)]
@@ -380,6 +407,14 @@ impl Rows {
         passing: bool,
     ) -> Box<dyn Iterator<Item = (RowKey, Kept)> + 'a> {
         self.kept.from(start, passing)
+    }
+
+    /// Every row kept as it is, in key order, past what the files of pages cannot give ([`KeptRows::past`]).
+    pub fn kept_past<'a>(
+        &'a self,
+        passed: &'a Passed<'a>,
+    ) -> Box<dyn Iterator<Item = Result<(RowKey, Kept), Unread>> + 'a> {
+        self.kept.past(passed)
     }
 
     /// The row at `key` as the files hold it, whatever was changed since they were written.

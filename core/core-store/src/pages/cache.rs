@@ -174,6 +174,15 @@ impl Cache {
         inner.make_room(0);
     }
 
+    /// The one number in bytes, as large as can be with [`Memory::Free`]: what a pass that holds its
+    /// pages beside the cache keeps to.
+    pub fn most(&self) -> u64 {
+        match hold(&self.inner).memory {
+            Memory::Free => u64::MAX,
+            Memory::Most(most) => most,
+        }
+    }
+
     /// Counts the first keys, the filter and the dictionary of a file that is held open from here on.
     pub fn hold_file(
         &self,

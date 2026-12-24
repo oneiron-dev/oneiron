@@ -474,6 +474,31 @@ fn a_list_put_or_deleted_marks_the_tables_that_follow_from_it() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// What a whole count tells of them
+// ---------------------------------------------------------------------------------------------
+
+/// Two machines of one vault: one holds a row's words in its list, the other has them as rows of their own, some in a
+/// file. Each makes them again from its lists, so they stand apart from the tables the two are compared by.
+#[test]
+fn the_rows_each_machine_makes_again_are_left_out_or_told_apart() {
+    let (mut one, mut other) = (Bench::new(false), Bench::new(false));
+    other.apply(&Act::Posting(0, 1, 1));
+    other.w.compact().unwrap();
+    let [one, other] = [&mut one, &mut other].map(|bench| {
+        commit(&mut bench.w, put("a", "a row that travels"));
+        let told = bench.store.snapshot().whole_count(&|| true).unwrap();
+        for table in TABLES {
+            let rows = bench.plain.keys().filter(|key| key.table == table).count();
+            assert_eq!(told.made_again[&table], Ok(rows as u64), "{table:?}");
+        }
+        assert!(told.is_whole() && told.made_again.len() == TABLES.len());
+        told.tables
+    });
+    assert_eq!(one.keys().collect::<Vec<_>>(), [&T]);
+    assert_eq!(one, other);
+}
+
+// ---------------------------------------------------------------------------------------------
 // The image a vault of before is due
 // ---------------------------------------------------------------------------------------------
 

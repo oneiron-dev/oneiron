@@ -101,6 +101,8 @@ mod tests_step_profile;
 mod tests_folder;
 #[cfg(test)]
 mod tests_index;
+#[cfg(test)]
+mod tests_whole_count;
 
 pub use carriers::{Carrier, Removal, Scrubbed};
 pub use constraints::{KEY_REFUSE_A_SECOND_OPEN, KEY_REFUSE_A_STALE_CHANGE, KEY_REFUSE_A_TOKEN_USED_TWICE, Relaxed, setting_keys};
@@ -108,7 +110,7 @@ pub use engine::{CommitStep, CompactionStep, StoreStep};
 pub use files::{FolderFiles, LockTaken, StoreFiles};
 pub use folder::FolderLease;
 pub use kept::{KeptValue, ReadTrace};
-pub use door::{DEFAULT_READ_WAIT, Landed, NameSource};
+pub use door::{DEFAULT_READ_WAIT, Landed, NameSource, TableCount, UnreadTables, WholeCount};
 pub use door::{Compacted, FeedPage, OpenedAs, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle, journal_bytes_by_kind, rows_read, trace_images, write_times};
 pub use life::{
     CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace, INVARIANTS, OVERLAY_LIFE,

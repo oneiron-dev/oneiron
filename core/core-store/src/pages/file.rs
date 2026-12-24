@@ -26,8 +26,9 @@
 //! Three things are asked of a file, and nothing else reaches its bytes: write a sorted run
 //! ([`write_run`], [`put_in_place`]), read at a key ([`PageFile::page_of`], then
 //! [`PageFile::read_page`] or, for the pages of many keys together, [`PageFile::read_pages`]),
-//! and read ahead ([`PageFile::ahead`]). A page that cannot be read or does not open is an
-//! [`Unread`], never "not here".
+//! and read ahead ([`PageFile::ahead`], or [`PageFile::past`] for a pass that goes on past what
+//! it cannot read and says so). A page that cannot be read or does not open is an [`Unread`],
+//! never "not here".
 
 use crate::files::StoreFiles;
 use crate::{Row, Stamp, words};
@@ -158,6 +159,10 @@ pub(crate) enum Unread {
     /// The reader's moment is older than an erase that wrote files again: it was let go whole.
     LetGo,
 }
+
+/// What a pass that goes on past what it cannot read is handed for each such stretch of a file
+/// ([`PageFile::past`]): the stretch's first slot, the slot it ends before or with, and why.
+pub(crate) type Passed<'a> = dyn Fn(&Slot, &Slot, Unread) + 'a;
 
 impl Unread {
     /// What the writer of the store says of it: to a merge or a rewrite, a file that is gone is
@@ -1337,6 +1342,62 @@ impl PageFile {
             part,
             ready: VecDeque::new(),
         }
+    }
+
+    /// Every entry of `part` that can be read, in the order of the slots: a pass that does not end
+    /// at what it cannot read. A page that gives nothing is told to `passed`, from its first slot to
+    /// the next page's (the file's last, for the last page); a file that is gone is told once, from
+    /// the page at hand to its last slot. So each entry of the part is given or lies in a stretch
+    /// that was told. The pass goes by the cache as [`PageFile::ahead`] does, and asks for as many
+    /// pages together as fit `most` bytes once opened, by the size of those before them: one at
+    /// least, [`TOGETHER`] at most.
+    pub fn past<'a>(
+        &'a self,
+        files: &'a dyn StoreFiles,
+        key: &'a FileKey,
+        part: u8,
+        most: u64,
+        passed: &'a Passed<'a>,
+    ) -> impl Iterator<Item = (Slot, Entry)> + 'a {
+        let end = self.pages.partition_point(|page| page.first.part <= part) as u32;
+        let mut next = self.page_from_part(part);
+        // Pages asked for together from here on, and the page up to which each is asked for alone.
+        let (mut together, mut alone) = (1, 0);
+        let mut ready = VecDeque::new();
+        std::iter::from_fn(move || {
+            while ready.is_empty() {
+                if next >= end {
+                    return None;
+                }
+                let many = if next < alone { 1 } else { together };
+                let until = end.min(next + many);
+                let numbers: Vec<u32> = (next..until).collect();
+                match self.read_pages(files, key, &numbers) {
+                    Ok(read) => {
+                        let held: usize = read.iter().map(Page::held_bytes).sum();
+                        let each = (held / numbers.len()).max(1) as u64;
+                        together = (most / each).clamp(1, TOGETHER as u64) as u32;
+                        let entries = read.into_iter().flat_map(Page::into_entries);
+                        ready.extend(entries.filter(|(slot, _)| slot.part == part));
+                        next = until;
+                    }
+                    // One of them gives nothing: asked for alone, the others give theirs.
+                    Err(_) if numbers.len() > 1 => alone = until,
+                    Err(unread) => {
+                        let first = &self.pages[next as usize].first;
+                        next = match unread {
+                            Unread::Gone(_) => end,
+                            _ => until,
+                        };
+                        let after = self.pages.get(until as usize).map(|page| &page.first);
+                        let after = after.filter(|_| next == until);
+                        let to = after.or(self.last.as_ref()).unwrap_or(first);
+                        passed(first, to, unread);
+                    }
+                }
+            }
+            ready.pop_front()
+        })
     }
 }
 

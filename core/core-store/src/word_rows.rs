@@ -549,6 +549,22 @@ impl Words {
         self.postings + 2 * self.lists
     }
 
+    /// How many rows of each word table it stands for, counted by going through its documents as a read that makes
+    /// the rows does, and never by the sums kept beside them ([`Words::rows`]).
+    pub fn walked(&self) -> [(Name, u64); 3] {
+        let (mut lists, mut postings) = (0, 0);
+        for (_, doc) in self.docs() {
+            postings += doc.terms.len() as u64;
+            lists += u64::from(doc.list.is_some());
+        }
+        // Each whole list has its word document with it.
+        [
+            (TABLE_LIST, lists),
+            (TABLE_DOCUMENT, lists),
+            (TABLE_POSTING, postings),
+        ]
+    }
+
     /// Every document that is one, by its number.
     fn docs(&self) -> impl Iterator<Item = (u32, &Arc<Doc>)> {
         self.pages.iter().enumerate().flat_map(|(p, page)| {

@@ -31,8 +31,10 @@ use std::sync::{Arc, Mutex};
 pub use crate::state::FeedPage;
 pub use group::DEFAULT_READ_WAIT;
 use group::Tail;
+pub use whole_count::{TableCount, UnreadTables, WholeCount};
 
 mod group;
+mod whole_count;
 
 /// What a store and its write handle share: the moment readers see, the engine, and the journal's tail with the
 /// commits that wait for it ([`group`]). A writer takes the tail before the moment, never the other way.

@@ -5,6 +5,18 @@
 //! shape of JSON-RPC 2.0 (`{"jsonrpc":"2.0","id":..,"method":..,"params":{..}}`), one answer per line. Its methods:
 //!
 //! - `status`: the vault, this machine, the commit number and the first person.
+//! - `whole_count` (row the-store-tells-each-tables-whole-count-and-digest-when-asked): how many rows each table has,
+//!   counted by one walk over the whole store at one commit (`commit`), never by a number kept beside the rows.
+//!   `tables` holds for each table that has rows its name (`table`), its `rows`, how many of them are of a kind that
+//!   stays on one machine (`stay`) and, on the Owner's side alone, their `digest` in hex
+//!   ([`core_store::TableCount::digest`]). A table with a row that could not be read has `not_counted` (`word`, `why`)
+//!   and no number; then `whole` is false, and `unread` holds each stretch of tables that was not read (`from`, `to`,
+//!   each `null` where it has no end, and `not_counted`): a table within one that is named nowhere may have rows all
+//!   the same. `made_again` holds the rows of the word index apart, which each machine makes itself. `commit_at_end` is
+//!   the vault's commit once the walk was over: where it is not `commit`, nothing of what was committed meanwhile is
+//!   counted. It is answered on the thread of its connection beside the host's loop, one at a time
+//!   (`host.whole_count_running`), and a stop cuts it short (`host.whole_count_cut_short`). The run log says of each
+//!   `host.whole_count: commit=<n> tables=<n> not_counted=<n> rows=<n> ms=<n>`.
 //! - `challenge` (`call`: the call's name): the challenge a caller's key signs for that call, and its `message`.
 //!   With `calls` (a list of names) in place of `call`: `challenges`, one for each name in their order, in one answer.
 //!   It waits for its call within a window ([`crate::challenges`]), also over a change of the host behind listeners
@@ -97,6 +109,7 @@ use crate::ws;
 mod company_frame;
 pub mod inherited;
 mod vault_ids;
+mod whole_count;
 mod ws_listener;
 pub mod ws_rpc;
 mod ws_sub;
@@ -360,6 +373,8 @@ enum What {
         from: core_machine::MachineId,
         req_bytes: Vec<u8>,
     },
+    /// The store's moment now, for a walk on the thread of a connection ([`whole_count`]).
+    Moment(mpsc::Sender<Result<core_store::Snapshot, core_base::register::Refusal>>),
 }
 
 impl What {
@@ -373,6 +388,7 @@ impl What {
             What::WsConnClosed(_) => ("ws.close".into(), "-".into()),
             What::WsAuth(_) => ("ws.auth".into(), "-".into()),
             What::PeerRead { .. } => ("peer_read".into(), String::new()),
+            What::Moment(_) => (whole_count::METHOD.into(), "-".into()),
         }
     }
 }
@@ -945,6 +961,13 @@ impl Host {
                 }
                 return None;
             }
+            What::Moment(reply) => {
+                // The commit a count names is kept outside the Store, to compare it by: the commits of the plain
+                // reads that wait are written first.
+                let written = self.gate.drain_waiting();
+                let _ = reply.send(written.map(|()| self.gate.store_snapshot()));
+                return None;
+            }
             _ => {}
         }
         // The step profile: the loop takes the line up, and the line's parse begins.
@@ -961,9 +984,11 @@ impl Host {
                 let (answer, ends) = self.answer_rpc(call);
                 (answer, ends, None)
             }
-            What::WsAuth(_) | What::SubOpen(_) | What::SubClose(_) | What::WsConnClosed(_) => {
-                unreachable!()
-            }
+            What::WsAuth(_)
+            | What::SubOpen(_)
+            | What::SubClose(_)
+            | What::WsConnClosed(_)
+            | What::Moment(_) => unreachable!(),
             What::PeerRead {
                 id,
                 from,
@@ -2743,7 +2768,8 @@ fn may_change_ws_setting(what: &What) -> bool {
         | What::SubOpen(_)
         | What::SubClose(_)
         | What::WsConnClosed(_)
-        | What::PeerRead { .. } => false,
+        | What::PeerRead { .. }
+        | What::Moment(_) => false,
     }
 }
 
@@ -2939,6 +2965,8 @@ struct Talks {
     stopped: AtomicBool,
     taken: AtomicU64,
     open: Mutex<OpenTalks>,
+    /// Held while a connection's `whole_count` walks the store ([`whole_count`]).
+    counting: Mutex<()>,
 }
 
 /// Where an open connection stands.
@@ -3401,7 +3429,13 @@ fn conversation(
             continue;
         }
         talk.stands(Stands::Busy);
-        let immediate = beat_here(&line).or_else(|| given_here(&line, given.as_ref()));
+        let immediate = beat_here(&line)
+            .or_else(|| given_here(&line, given.as_ref()))
+            .or_else(|| {
+                let counted = whole_count::here(&line, side, &talk.talks, &send, &waiting)?;
+                log_answered(connection, side, accepted, &line, &counted);
+                Some(counted)
+            });
         let (immediate, verified_peer_read) = match immediate {
             Some(answer) => (Some(answer), None),
             None => peer_read_here(&line, side, given.as_ref(), &mut fetch_nonce),

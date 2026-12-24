@@ -9,7 +9,7 @@
 //! and the erase waits for nobody.
 
 use super::cache::Cache;
-use super::file::{Entry, Page, PageFile, Slot, TOGETHER, Unread};
+use super::file::{Entry, Page, PageFile, Passed, Slot, TOGETHER, Unread};
 use super::merge::Run;
 use super::{Listed, PART_INDEX};
 use crate::engine::hold;
@@ -250,6 +250,19 @@ impl Stand {
             }
         };
         self.of(part).iter().map(run).collect()
+    }
+
+    /// One run a file of `part`, newest first, for a pass over the whole vault that goes on past
+    /// what a file cannot give ([`PageFile::past`]). The runs share the one number: the pages they
+    /// hold beside the cache fit in it together, but for the one page of each file a pass needs.
+    pub fn runs_past<'a>(&'a self, part: u8, passed: &'a Passed<'a>) -> Vec<Run<'a>> {
+        let open = self.of(part);
+        let most = self.cache.most() / open.len().max(1) as u64;
+        let run = |open: &'a Arc<Open>| -> Run<'a> {
+            let files = self.files.as_ref();
+            Box::new(open.file.past(files, &self.key, part, most, passed).map(Ok))
+        };
+        open.iter().map(run).collect()
     }
 }
 
