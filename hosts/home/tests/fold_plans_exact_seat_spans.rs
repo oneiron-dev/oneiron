@@ -37,11 +37,11 @@ use pack_agent_loop::kinds as loop_kinds;
 use pack_agent_loop::outside as loop_outside;
 use pack_agent_loop::steps::{Half, step_key};
 use pack_context_folding::forms::{
-    ClosedStepEnd, CompactArgs, CompactAsked, FoldKind, FoldedTurn, KeyframeBody, MarkArgs, Marked,
-    Mode, PrefixCutKind, RawItem, StubArgs, StubPut, UnfoldArgs, Unfolded, Window, WindowArgs,
-    WindowWithPlan,
+    ClosedStepEnd, CompactArgs, CompactAsked, FoldKind, FoldRef, FoldedTurn, KeyframeBody,
+    MarkArgs, Marked, Mode, PrefixCutKind, RawItem, StubArgs, StubPut, UnfoldArgs, Unfolded,
+    Window, WindowArgs, WindowWithPlan,
 };
-use pack_context_folding::{keys as fold_keys, verbs as fold_verbs};
+use pack_context_folding::{keys as fold_keys, kinds as fold_kinds, verbs as fold_verbs};
 use pack_model_routing::forms::{Role as ModelRole, Season};
 use pack_talk::forms::{End as TalkEnd, PartArgs, PostArgs, Posted as TalkPosted, TurnPlacing};
 use pack_talk::kept_forms::{message_row_key, turn_row_key};
@@ -497,9 +497,18 @@ fn plan_matches_the_sent_runs_sources() {
     let s0_open = step_key(&expected_run, 0, Half::Opened);
     let step_vec = vec![s0.clone(), s1.clone(), s2.clone()];
 
-    // 3. Exercise open-step rejection, non-Owner write refusal, and direct Owner mark/stub/unfold
-    //    on the real closed-half keys, then verify `WindowWithPlan`.
-    let (f1, f2, f1_stub_key, f2_stub_key) = vault.serve(&mut host, |door| {
+    // 3. Exercise open-step rejection, shipped `member` `fold.power.mark` vs revoked power refusal,
+    //    and direct Owner mark/stub/unfold on the real closed-half keys, then verify `WindowWithPlan`.
+    let member_mark_args = MarkArgs {
+        run: expected_run,
+        turns: step_vec.clone(),
+        from: 0,
+        through: 2,
+        kind: Some(FoldKind::ReplOutput),
+        note: Some("not owner".to_owned()),
+        step: 2,
+    };
+    vault.serve(&mut host, |door| {
         // Open step key is never accepted in the fold vector.
         let open_win = door.owner_call_raw(
             fold_verbs::WINDOW.as_str(),
@@ -537,26 +546,155 @@ fn plan_matches_the_sent_runs_sources() {
             "open step in fold.mark",
         );
 
-        // No general actor exception: non-Owner member write is still refused `fold.not_your_run`.
-        let member_mark = door.cli_call_raw(
+        // Under landed Objective 46 (`d5f74465b`), `fold.power.mark` ships open on `member`:
+        // a member holding the shipped act power marks directly; unmark it cleanly before checking
+        // the refusal path without `fold.power.mark`.
+        let member_mark =
+            door.cli_call_raw(&holder, fold_verbs::MARK.as_str(), place, &member_mark_args);
+        assert!(
+            member_mark.is_done(),
+            "member holding shipped fold.power.mark must apply: {member_mark:?}"
+        );
+        let member_marked: Marked = member_mark.decode_output();
+        assert_eq!((member_marked.from, member_marked.through), (0, 2));
+        door.owner_call_done(
+            fold_verbs::UNMARK.as_str(),
+            Some(place),
+            json!(FoldRef {
+                run: expected_run,
+                fold: member_marked.fold,
+            }),
+        );
+
+        // Take `fold.power.mark` off `member` via `grant.set_power` (as `fold/owed.rs` does) so
+        // `holder` holds only ordinary `fold.mark` and no `fold.power.mark`.
+        let who_may = door.owner_call_done(
+            "grant.who_may",
+            None,
+            json!({ "verb": fold_verbs::MARK.as_str() }),
+        );
+        let member_switch = who_may["output"]["acts"]
+            .as_array()
+            .expect("grant.who_may acts")
+            .iter()
+            .find(|a| a["verb"] == fold_verbs::MARK.as_str())
+            .and_then(|a| a["roles"].as_array())
+            .and_then(|roles| roles.iter().find(|r| r["role"] == "member"))
+            .map(|r| r["switch"].clone())
+            .expect("shipped member role holds fold.power.mark");
+        let switched_off = door.owner_call_done(
+            "grant.set_power",
+            None,
+            json!({
+                "verb": fold_verbs::MARK.as_str(),
+                "target": member_switch["target"],
+                "reach": member_switch["reach"],
+                "desired": "Off",
+                "observed": [member_switch["source_ref"]],
+            }),
+        );
+        assert_eq!(
+            switched_off["output"]["effective"], false,
+            "fold.power.mark must be off for member: {switched_off}"
+        );
+
+        // Without `fold.power.mark`, the first call holds in Check-in for `fold.power.mark`
+        // (writing nothing), and Owner denies the ask.
+        let held_mark =
+            door.cli_call_raw(&holder, fold_verbs::MARK.as_str(), place, &member_mark_args);
+        assert!(
+            held_mark.is_held(),
+            "member without fold.power.mark must hold in Check-in: {held_mark:?}"
+        );
+        let ask = door
+            .open_asks()
+            .into_iter()
+            .find(|a| {
+                a["verb"] == fold_verbs::MARK.as_str() && a["opening"]["key"] == "fold.power.mark"
+            })
+            .expect("open missing-power ask for fold.power.mark");
+        assert_eq!(
+            ask["risky"], true,
+            "missing-power ask for fold.power.mark must be marked risky: {ask}"
+        );
+        let deny_choice = ask["opening"]["choices"]
+            .as_array()
+            .expect("opening choices")
+            .iter()
+            .find(|c| c["choice"] == "Deny" && c["proof"] == "HolderKey")
+            .or_else(|| {
+                ask["opening"]["choices"]
+                    .as_array()
+                    .and_then(|cs| cs.iter().find(|c| c["choice"] == "Deny"))
+            })
+            .expect("offered Deny choice on fold.power.mark ask");
+        let deny_reply = door.owner_call_named(
+            "checkin.answer",
+            Some(place),
+            json!({
+                "ask": ask["ask"],
+                "effect": ask["effect"],
+                "reply": "Deny",
+                "proof": deny_choice["proof"],
+            }),
+            deny_choice["call_name"].as_str().expect("deny call_name"),
+        );
+        assert_eq!(
+            deny_reply["result"]["answer"], "done",
+            "Owner Deny of fold.power.mark ask must apply: {deny_reply}"
+        );
+    });
+
+    for _ in 0..4 {
+        let _ = host.tick(TickBudget::default());
+    }
+    assert!(
+        scan_table(&host, &fold_kinds::PENDING).is_empty(),
+        "denied fold.mark must write zero fold.pending rows"
+    );
+
+    // A repeated `fold.mark` without `fold.power.mark` during denial cooldown is refused with a
+    // non-zero CLI status, `checkin.opening_asked_too_soon`, and zero `fold.pending` rows written.
+    vault.serve(&mut host, |door| {
+        assert!(
+            door.open_asks().is_empty(),
+            "denied fold.power.mark ask must be settled"
+        );
+        let refused_mark = door.cli_call_raw(
             &holder,
             fold_verbs::MARK.as_str(),
             place,
-            &MarkArgs {
-                run: expected_run,
-                turns: step_vec.clone(),
-                from: 0,
-                through: 2,
-                kind: Some(FoldKind::ReplOutput),
-                note: Some("not owner".to_owned()),
-                step: 2,
-            },
+            &member_mark_args,
         );
         assert!(
-            member_mark.is_refused(),
-            "non-Owner member fold.mark must be refused: {member_mark:?}"
+            refused_mark.is_refused(),
+            "fold.mark without fold.power.mark after denial must be refused: {refused_mark:?}"
         );
+        assert_eq!(
+            refused_mark
+                .json
+                .as_ref()
+                .and_then(|v| v.pointer("/data/word"))
+                .and_then(Value::as_str),
+            Some("checkin.opening_asked_too_soon"),
+            "fold.mark refusal must carry landed word checkin.opening_asked_too_soon: {refused_mark:?}"
+        );
+        assert_eq!(
+            refused_mark
+                .json
+                .as_ref()
+                .and_then(|v| v.pointer("/data/receipt/end"))
+                .and_then(Value::as_str),
+            Some("Refused"),
+            "fold.mark refusal receipt must end Refused: {refused_mark:?}"
+        );
+    });
+    assert!(
+        scan_table(&host, &fold_kinds::PENDING).is_empty(),
+        "refused fold.mark must write zero fold.pending rows"
+    );
 
+    let (f1, f2, f1_stub_key, f2_stub_key) = vault.serve(&mut host, |door| {
         // Direct Owner mark + stub_put (omitting position 1 in outputs!) + second kind + unfolds.
         let m1: Marked = serde_json::from_value(
             door.owner_call_done(
