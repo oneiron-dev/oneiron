@@ -358,7 +358,7 @@ impl Act<'_> {
     pub(super) fn table_list(&self, raw: &[u8]) -> Result<Answer, Refusal> {
         let (args, cut, stamp_only, newest_first) = list_request(raw)?;
         if !cut && !stamp_only {
-            return self.list(args, newest_first);
+            return done(&self.list(args, newest_first)?, Batch::new());
         }
         if args.asked.is_some()
             || args.origin.is_some()
@@ -379,12 +379,13 @@ impl Act<'_> {
             };
             return done(&stamp, Batch::new());
         }
-        // The ordinary page byte for byte, read in the same view, then the cut.
-        let mut answer = self.list(args, newest_first)?;
-        answer
-            .output
-            .extend(postcard::to_allocvec(&Some(cut)).expect("plain data"));
-        Ok(answer)
+        // The ordinary page, read in the same view, with the cut.
+        let page = self.list(args, newest_first)?;
+        let page = ListSeen {
+            cut: Some(cut),
+            ..page
+        };
+        done(&page, Batch::new())
     }
 
     pub(super) fn table_tries(&self, raw: &[u8]) -> Result<Answer, Refusal> {

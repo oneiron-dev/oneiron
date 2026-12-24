@@ -16,6 +16,15 @@ stored nowhere.
 The owner of a task changes its line, its brief or its priority with `tasks.revise`. A changed brief is a new
 revision; an earlier one is read with `tasks.brief` by its number.
 
+## Who accepts the result
+
+A task may be made with a `reviewer`: a person of the vault, member or agent, who accepts its result. When its holder
+finishes, the task is not done: it reads `blocked`, its read says that the wait is a review, and the reviewer is woken
+once. The reviewer accepts the result (`tasks.accept`), sends it back with words that the next try starts from
+(`tasks.redo`), or hands the review to another person (`tasks.reassign`). The holder is never its own reviewer, unless
+the one who gave it the task named it so. A review nobody answers waits, or the result counts as accepted after the
+time the task names (`accept_after_ms`). A reviewer may start critics on the result and read what they find first.
+
 ## An ask
 
 An ask is a child task of the role `ask`: a question, its options (each with what happens next if it is picked), the

@@ -390,6 +390,17 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   of the tracker's body), `Revised::edits: u32` (the edit number after the revise), the word
   `tasks.moved_since_read`; a caller's copy of `ReviseArgs` that ends at `priority` reads as the real type. ADDED IN
   THE TENTH RUN, at the end: `TrackerChanged::edits: u32` (the task's edit number now, 0 when gone).
+- ADDED FOR A REVIEWER (row a-task-names-who-accepts-its-result-and-it-waits-for-them), each at an end: `reviewer` and
+  `accept_after_ms` of `tasks.create` (`ReviewedCreateArgs`; `CreateArgs` stays as its callers spell it out), what
+  `tasks.get` says after its `TaskSeen` (`TaskReview`: the reviewer, the time, and the wait by its kind,
+  `WaitSeen::Review`), `ListSeen::waits`, `TriesWire::accepted`, the report kinds `InReview`, `ReviewHandedOn` and
+  `ReviewTimed`, and a report's `behind` and `judged`. A task with no reviewer keeps its bytes. A result that waits is
+  a row of `tasks.report`, never of `tasks.result`: a pack that hears results takes accepted ones only. The reviewer's
+  send-back is the owner's `tasks.redo`: the same fact, the same words, the same reads. The pack hears its own reports
+  for the one wake of a reviewer (`dispatch.wake`, by its own Grant) and arms `tasks.watch` there for the time, about
+  a line it writes beside the report (`ReviewTimed`): the finish cannot arm it from inside a holder's run, and an act
+  at the vault's level arms about a row it puts. A wake that is held for the Owner's yes, or refused, stops neither
+  the hearing nor the time.
 - The stand-in of the tests: none of an outside service (the pack makes no request outside). The board's half of
   sentence 5 runs the board pack itself; `tracker_filler` is a pack-shaped fixture of the tracker's port, `report_hearer` one that hears `tasks.report`.
 

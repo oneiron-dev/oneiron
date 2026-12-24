@@ -7,7 +7,10 @@ use crate::forms::DispatchSeen;
 use crate::kinds;
 use super::{Act, done, refuse};
 use crate::facts::{Fact, FactSeen, TryDisposition};
-use crate::forms::{ListArgs, QuestionAnswer, QuestionSeen, QuestionsArgs, QuestionsSeen, ResultEntry, SetAsideSeen, TaskRef, TaskSeen, TasksSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen};
+use crate::forms::{
+    ListArgs, ListSeen, QuestionAnswer, QuestionSeen, QuestionsArgs, QuestionsSeen, ResultEntry,
+    SetAsideSeen, TaskRef, TaskSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen,
+};
 use crate::forms::{DeclinedReport, PriorCheck, TryDispositionSeen};
 use crate::{keys, words};
 use crate::state::{Outcome, ReportKind, TaskState};
@@ -42,7 +45,13 @@ fn current_gift(task: &Loaded) -> Option<(Id, Id, Id)> {
 impl Act<'_> {
     pub fn get(&self, args: TaskRef) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
-        done(&self.seen(&task, true, &BTreeMap::new()), Batch::new())
+        let mut answer = done(&self.seen(&task, true, &BTreeMap::new()), Batch::new())?;
+        // A task that names a reviewer says so after the landed form; any other answer ends where that form ends.
+        if let Some(review) = task.review() {
+            let review = postcard::to_allocvec(&review);
+            answer.output.extend(review.expect("an output form encodes: plain data"));
+        }
+        Ok(answer)
     }
 
     /// Consume the optional suffix here, not in the shared prefix decoder. Plain
@@ -263,7 +272,7 @@ impl Act<'_> {
     /// from the row after `after`. One call loads at most the ceiling of tasks; `more` with `next` says where the
     /// next call goes on, so a live task is never hidden behind ended ones. `newest_first` gives the same tasks in the
     /// order they were made ([`Act::newest_page`]).
-    pub fn list(&self, args: ListArgs, newest_first: bool) -> Result<Answer, Refusal> {
+    pub fn list(&self, args: ListArgs, newest_first: bool) -> Result<ListSeen, Refusal> {
         let default = self.cx.settings.get(&keys::LIST_DEFAULT_COUNT).and_then(Value::as_int).unwrap_or(crate::declaration::defaults::LIST_DEFAULT_COUNT).clamp(1, ceilings::TASKS_READ as i64) as usize;
         let count = if args.count == 0 { default } else { (args.count as usize).min(ceilings::TASKS_READ) };
         let wanted = |task: &Loaded| {
@@ -302,7 +311,8 @@ impl Act<'_> {
         let seen: Vec<(u32, TaskSeen)> = walked.tasks.iter().take(count).map(|task| (0, self.seen(task, false, &states))).collect();
         // Cut at the count: the next call goes on after the last task given; else after the last row walked.
         let next = if walked.tasks.len() > seen.len() { seen.last().map(|(_, last)| last.task) } else { walked.next };
-        done(&TasksSeen { more: next.is_some(), tasks: seen, unreadable: walked.unreadable, next }, Batch::new())
+        let waits = walked.tasks.iter().take(count).filter_map(Loaded::task_wait).collect();
+        Ok(ListSeen { more: next.is_some(), tasks: seen, unreadable: walked.unreadable, next, cut: None, waits })
     }
 
     /// What is next (`ready_only`): open to take (a task held for an assign is no one's next), and everything it waits on has a result (read once when it is not among
@@ -311,7 +321,7 @@ impl Act<'_> {
     /// and not one walk's. A page is cut as a room's read is: `next` names its last task when more ready tasks
     /// follow, and a call with that `after` goes on after it in this order (a task taken since keeps its place in
     /// the order: its priority and id are read again).
-    fn ready_page(&self, after: Option<Id>, count: usize, keep: impl Fn(&Loaded) -> bool) -> Result<Answer, Refusal> {
+    fn ready_page(&self, after: Option<Id>, count: usize, keep: impl Fn(&Loaded) -> bool) -> Result<ListSeen, Refusal> {
         let (mut open, mut unreadable, mut from) = (Vec::new(), 0, None);
         loop {
             let walked = self.walk(from, ceilings::TASKS_READ, &keep);
@@ -337,7 +347,8 @@ impl Act<'_> {
         let end = start.saturating_add(count).min(ready.len());
         let next = (end < ready.len() && end > start).then(|| ready[end - 1].0.id);
         let tasks = ready.drain(start..end).map(|(_, seen)| (0, seen)).collect();
-        done(&TasksSeen { more: next.is_some(), tasks, unreadable, next }, Batch::new())
+        // A task that is next is open: no result of it waits.
+        Ok(ListSeen { more: next.is_some(), tasks, unreadable, next, ..ListSeen::default() })
     }
 
     /// `tasks.tree`: a task and what hangs under it, depth first, each task after its parent, from the row after
@@ -354,7 +365,7 @@ impl Act<'_> {
             // A task whose parent is not among the tasks here hangs at the top: its parent is not shown or not here.
             children.entry(task.meta.parent.filter(|parent| by_id.contains_key(parent))).or_default().push(task.id);
         }
-        let mut out = Vec::new();
+        let (mut out, mut waits) = (Vec::new(), Vec::new());
         // An explicit stack: a chain of parents a caller made cannot overflow the call stack, and a cycle ends at the depth.
         // How deep under the root a task of this part hangs: its parents are climbed, one outside the part read once
         // through this act's view, as far as the depth asked. `None`: it does not hang under the root.
@@ -383,13 +394,14 @@ impl Act<'_> {
         while let Some((depth, id)) = stack.pop() {
             let Some(task) = by_id.get(&id) else { continue };
             out.push((depth, self.seen(task, false, &states)));
+            waits.extend(task.task_wait());
             if depth < depth_most && out.len() < ceilings::TASKS_WALKED {
                 stack.extend(children.get(&Some(id)).into_iter().flatten().rev().map(|child| (depth + 1, *child)));
             }
         }
         // Cut at the ceiling of one walk: `next` is where the next call goes on (its `after`); with no root, a task
         // whose parent was in an earlier part hangs at the top of its own part.
-        done(&TasksSeen { tasks: out, more: next.is_some(), unreadable, next }, Batch::new())
+        done(&ListSeen { tasks: out, more: next.is_some(), unreadable, next, cut: None, waits }, Batch::new())
     }
 }
 

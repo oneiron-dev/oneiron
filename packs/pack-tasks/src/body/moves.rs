@@ -5,11 +5,12 @@
 // highway_redo.rs, highway_report.rs, highway_status.rs, lifecycle_facade.rs, cancel_settlement.rs and
 // watch_task.rs @ fc850abbb26 (the rules; the queue, the lease and the receipts around them are the core's)
 
+use super::rows::task_of_part_key;
 use super::rows::{Loaded, Meta, act_row_id, ceilings, fact_id, id_key, set_aside, streak_key, task_key, task_of_key};
 use super::{Act, done, refuse};
 use crate::facts::{self, Fact, FactSeen, Holder, TryDisposition};
 use crate::ask_rule::Settled;
-use crate::forms::PauseArgs;
+use crate::forms::{PauseArgs, ReviewedCreateArgs};
 use crate::forms::{AssignArgs, Brief, BriefRef, BriefSeen, CheckedIn, CheckinArgs, CreateArgs, Created, DispatchArgs, Dispatched, FinishArgs, Placing, SteerArgs, Steered, Moved, NoteArgs, ReportArgs, ReportRow, ResultRow, ReviseArgs, Revised, StreakRow, TaskRef, WaitArgs};
 use crate::refusal::{self, RefusalDomain, RefusalLevel, RefusalOutcome, VaultKind};
 use crate::state::{self, Outcome, ReportKind, TaskState};
@@ -241,16 +242,33 @@ impl Act<'_> {
 
     pub(super) fn report(&self, task: &Loaded, attempt: Option<Id>, kind: ReportKind, text: String, on: Vec<Id>) -> Result<Draft, Refusal> {
         self.fits("the text", text.len(), ceilings::TEXT_BYTES)?;
-        let row = ReportRow { task: task.id, attempt, kind, text, on, by: self.me() };
+        let row = ReportRow {
+            task: task.id,
+            attempt,
+            kind,
+            text,
+            on,
+            by: self.me(),
+            behind: None,
+            judged: None,
+        };
         self.draft(&kinds::REPORT, id_key(&kinds::REPORT, task.id, act_row_id(self.cx.act, b"report")), task.place, &row)
     }
 
     fn result(&self, task: Id, place: Place, attempt: Option<Id>, outcome: Outcome, text: String, args: Option<&FinishArgs>) -> Result<(Id, Draft), Refusal> {
-        self.fits("the result", text.len(), ceilings::TEXT_BYTES)?;
-        // One result for each try: a second finish of the same try meets the first one's key.
-        let own = attempt.map_or_else(|| act_row_id(self.cx.act, b"result"), |attempt| Id::of(purposes::ROW, &[&attempt.to_stored(), b"result"]));
         let row = ResultRow { task, attempt, outcome, text, by: self.me(), behind: args.and_then(|args| args.behind), judged: args.and_then(|args| args.judged) };
-        Ok((own, self.draft(&kinds::RESULT, id_key(&kinds::RESULT, task, own), place, &row)?))
+        self.result_row(place, &row)
+    }
+
+    /// The draft of a result, with its own id.
+    pub(super) fn result_row(&self, place: Place, row: &ResultRow) -> Result<(Id, Draft), Refusal> {
+        self.fits("the result", row.text.len(), ceilings::TEXT_BYTES)?;
+        // One result for each try: a second finish of the same try meets the first one's key.
+        let own = row.attempt.map_or_else(
+            || act_row_id(self.cx.act, b"result"),
+            |attempt| Id::of(purposes::ROW, &[&attempt.to_stored(), b"result"]),
+        );
+        Ok((own, self.draft(&kinds::RESULT, id_key(&kinds::RESULT, row.task, own), place, row)?))
     }
 
     pub(super) fn moved(&self, task: Id, state: TaskState, attempt: Option<Id>, batch: Batch) -> Result<Answer, Refusal> {
@@ -282,8 +300,8 @@ impl Act<'_> {
         if text.trim().is_empty() { Err(refuse(words::INPUT_UNREADABLE, format!("{what} must not be blank"))) } else { Ok(()) }
     }
 
-    pub fn create(&self, args: CreateArgs) -> Result<Answer, Refusal> {
-        let (watch, due, assignee) = (args.watch, args.due, args.assignee);
+    pub fn create(&self, args: ReviewedCreateArgs) -> Result<Answer, Refusal> {
+        let (watch, due, assignee) = (args.create.watch, args.create.due, args.create.assignee);
         let (mut created, mut batch) = self.made(args, None)?;
         let task = created.task;
         if let Some(to) = assignee.filter(|_| !created.already_stood) {
@@ -309,9 +327,10 @@ impl Act<'_> {
     /// The create's writing: the task made, or the one of the caller's key that stands (nothing written).
     fn made(
         &self,
-        args: CreateArgs,
+        args: ReviewedCreateArgs,
         priority: Option<u8>,
     ) -> Result<(Created, Batch), Refusal> {
+        let ReviewedCreateArgs { create: args, reviewer, accept_after_ms } = args;
         self.not_blank("a task's line", &args.line)?;
         if args.due.is_some_and(|due| due <= self.cx.at) {
             return Err(refuse(words::INPUT_UNREADABLE, "a task's due time must be in the future"));
@@ -326,6 +345,21 @@ impl Act<'_> {
         // assigned to someone would start work nobody does.
         if args.watch && (args.due.is_none() || args.assignee.is_some()) {
             return Err(refuse(words::INPUT_UNREADABLE, "a watcher needs a due time and is assigned to no one: set due and leave the assignee out, or drop watch"));
+        }
+        if args.watch && reviewer.is_some() {
+            return Err(refuse(
+                words::INPUT_UNREADABLE,
+                "a watcher's result is its own job's and waits for no reviewer: leave the reviewer out, or drop watch",
+            ));
+        }
+        if accept_after_ms == Some(0) || (accept_after_ms.is_some() && reviewer.is_none()) {
+            return Err(refuse(
+                words::INPUT_UNREADABLE,
+                "accept_after_ms is how long a reviewer has to answer: name the reviewer and a time above 0, or leave the time out and the result waits",
+            ));
+        }
+        if let Some(reviewer) = reviewer {
+            self.may_review(reviewer)?;
         }
         // The parent is read through this act's view: a parent the caller is not shown is no parent.
         let parent = args.parent.map(|parent| self.load(parent)).transpose()?;
@@ -349,6 +383,8 @@ impl Act<'_> {
             watch: args.watch,
             origin: args.origin,
             priority,
+            reviewer,
+            accept_after_ms,
             ..Meta::of_role(args.role)
         };
         let (task, mut batch) = match &args.caller_key {
@@ -383,7 +419,16 @@ impl Act<'_> {
         let mut batch = Batch::new().put(self.fact(task.id, task.place, assigned.clone())?);
         let (mut closed, mut given_back) = (task.closed.clone(), state::given_back_tries(&task.reports.iter().map(|(seen, _)| seen.clone()).collect::<Vec<_>>()));
         for open in task.standing.tries.iter().filter(|holder| holder.by != to && !task.closed.contains(&holder.attempt)) {
-            let row = ReportRow { task: task.id, attempt: Some(open.attempt), kind: ReportKind::GivenBack, text: String::new(), on: Vec::new(), by: self.me() };
+            let row = ReportRow {
+                task: task.id,
+                attempt: Some(open.attempt),
+                kind: ReportKind::GivenBack,
+                text: String::new(),
+                on: Vec::new(),
+                by: self.me(),
+                behind: None,
+                judged: None,
+            };
             batch = batch.put(self.draft(&kinds::REPORT, id_key(&kinds::REPORT, task.id, Id::of(purposes::ROW, &[&self.cx.act.to_stored(), b"report", &open.attempt.to_stored()])), task.place, &row)?);
             closed.insert(open.attempt);
             given_back.insert(open.attempt);
@@ -428,8 +473,13 @@ impl Act<'_> {
 
     // CHOICE[S3-Q2]: answer A built for the owner: the live try is closed as given back and a new Assigned names the
     // one it replaces. On a fork it is the owner's word that resolves it.
+    /// `tasks.reassign`: the owner gives the task to someone else. While a result waits, its REVIEWER hands the review
+    /// to someone else by it, also when that reviewer is the owner; any other owner's gives the task and ends the wait.
     pub fn reassign(&self, verb: &Name, args: AssignArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
+        if let Some((waiting, _)) = task.in_review().filter(|_| task.reviewer() == Some(self.me())) {
+            return self.hand_review_on(&task, waiting, args.to);
+        }
         self.owner_only(&task)?;
         task.unpaused()?;
         if task.state == TaskState::Forked {
@@ -796,7 +846,7 @@ impl Act<'_> {
             open_to_take: Some(row.open_to_take),
             ..CreateArgs::line(&row.line)
         };
-        self.made(create, priority)
+        self.made(create.into(), priority)
     }
 
     fn add_at(&self, row: crate::forms::SteerRow, to: Placing) -> Result<Answer, Refusal> {
@@ -945,9 +995,12 @@ impl Act<'_> {
     }
 
     /// `tasks.accept` (the assignee) and `tasks.take` (anyone, for a task open to take): the Accepted fact with its
-    /// try, which follows the try before it.
+    /// try, which follows the try before it. While a result waits `tasks.accept` is its reviewer's, and accepts that.
     pub fn accept(&self, verb: &Name, args: TaskRef, take: bool) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
+        if let Some((_, waiting)) = task.in_review().filter(|_| !take) {
+            return self.accept_result(&task, waiting);
+        }
         task.unpaused()?;
         self.not_forked(&task)?;
         self.no_watcher(&task, verb)?;
@@ -1013,6 +1066,7 @@ impl Act<'_> {
     pub fn report_progress(&self, args: ReportArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         let holder = self.holder_only(&task)?;
+        self.not_in_review(&task)?;
         self.fits("what it waits on", args.blocked_on.len(), ceilings::WAITS_ON)?;
         let (kind, state) = if args.blocked_on.is_empty() { (ReportKind::Progress, TaskState::Taken) } else { (ReportKind::Blocked, TaskState::Blocked) };
         let batch = Batch::new().put(self.report(&task, Some(holder.attempt), kind, args.text, args.blocked_on)?);
@@ -1153,9 +1207,16 @@ impl Act<'_> {
     }
 
     /// What a task reads as once its holder gave it back: a TAKE that is given back is spent, so the task is open
-    /// again for another taker; an assignment by the owner stands.
+    /// again for another taker; an assignment by the owner stands, and so does a take one of whose results was sent
+    /// back by its reviewer (that try was not given back).
     fn given_back_reads(task: &Loaded) -> TaskState {
-        if task.standing.by_take && task.standing.owner != task.standing.assignee { TaskState::Open } else { TaskState::Assigned }
+        let since = task.standing.reopened_at;
+        let sent_back = task.results.iter().any(|(seen, _)| {
+            seen.attempt.is_some()
+                && Some(seen.by) == task.standing.assignee
+                && since.is_none_or(|at| seen.at > at)
+        });
+        if task.standing.by_take && !sent_back && task.standing.owner != task.standing.assignee { TaskState::Open } else { TaskState::Assigned }
     }
 
     /// `tasks.refuse`: what the holder's refusal dial allows. Voice records one objection and the task goes on;
@@ -1187,32 +1248,57 @@ impl Act<'_> {
         }
     }
 
-    /// `tasks.finish`: the result of the caller's open try, expecting no result of that try yet.
+    /// `tasks.finish`: the result of the caller's open try, expecting no result of that try yet. On a task that names a
+    /// reviewer the result waits for them, and the task with it.
     pub fn finish(&self, args: FinishArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         let holder = self.holder_only(&task)?;
         if args.attempt.is_some_and(|attempt| attempt != holder.attempt) {
             return Err(refuse(words::CLOSED_TRY, "the try named is not the try that stands"));
         }
+        self.not_in_review(&task)?;
         if let Some(held) = self.check_roster(task.place, holder.by)? {
             return Ok(Answer::waiting_on(held));
+        }
+        if let Some(reviewer) = task.reviewer() {
+            return self.put_to_review(&task, reviewer, holder, args);
         }
         let (own, draft) = self.result(task.id, task.place, Some(holder.attempt), Outcome::Done, args.result.clone(), Some(&args))?;
         let batch = Batch::new().expect(id_key(&kinds::RESULT, task.id, own), Expected::Absent).put(draft);
         self.moved(task.id, TaskState::Done, Some(holder.attempt), batch)
     }
 
-    /// `tasks.redo`: the owner sets the result aside and assigns again; the old result stays as a row.
+    /// `tasks.redo`: the owner sets the result aside and assigns again; the old result stays as a row. While a result
+    /// waits the move is its reviewer's, by the same rule: the result set aside is the waiting one, and it is sent back
+    /// to its holder with words, which the next try reads first.
     pub fn redo(&self, verb: &Name, args: NoteArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
-        self.owner_only(&task)?;
-        self.in_state(&task, verb, &[TaskState::Done])?;
-        let Some((closing, _)) = task.closing() else { return Err(refuse(words::NOT_IN_THAT_STATE, "the task has no result to set aside")) };
-        let to = task.standing.assignee.unwrap_or(closing.by);
+        let (aside, by) = match task.in_review() {
+            Some((waiting, _)) => {
+                self.reviewer_only(&task)?;
+                self.not_blank("the words a result is sent back with", &args.text)?;
+                (waiting.id, waiting.by)
+            }
+            None => {
+                self.owner_only(&task)?;
+                self.in_state(&task, verb, &[TaskState::Done])?;
+                let none = "the task has no result to set aside";
+                let closing = task.closing();
+                let (closing, _) = closing.ok_or_else(|| refuse(words::NOT_IN_THAT_STATE, none))?;
+                (closing.id, closing.by)
+            }
+        };
+        let to = task.standing.assignee.unwrap_or(by);
         if let Some(held) = self.check_roster(task.place, to)? {
             return Ok(Answer::waiting_on(held));
         }
-        let mut batch = Batch::new().put(self.fact(task.id, task.place, Fact::Assigned { to, by: self.me(), replaces: task.standing.assignment, sets_aside: Some(closing.id) })?);
+        let assigned = Fact::Assigned {
+            to,
+            by: self.me(),
+            replaces: task.standing.assignment,
+            sets_aside: Some(aside),
+        };
+        let mut batch = Batch::new().put(self.fact(task.id, task.place, assigned)?);
         if !args.text.is_empty() {
             batch = batch.put(self.report(&task, None, ReportKind::Progress, args.text, Vec::new())?);
         }
@@ -1286,9 +1372,13 @@ impl Act<'_> {
         done(&CheckedIn { checkin, streak, partial }, batch)
     }
 
-    /// The job `tasks.watch`, armed for one watcher task at its due time: it writes the watcher's result, once.
+    /// The job `tasks.watch`, armed for one watcher task at its due time: it writes the watcher's result, once. Armed
+    /// beside a result that waits for its reviewer, it accepts that at the time the task names.
     pub fn watch(&self, input: &[u8]) -> Result<Answer, Refusal> {
         let task = self.own_job_task(&jobs::WATCH, input)?;
+        if let Some(task) = task.as_ref().filter(|task| task.in_review().is_some()) {
+            return self.accept_by_rule(task);
+        }
         let Some(task) = task.filter(|task| task.meta.watch && !task.state.is_end() && task.meta.due.is_some_and(|due| due <= self.cx.at)) else { return done(&false, Batch::new()) };
         // The watcher's one result is keyed by the TASK, so a second firing (on another machine too) meets the
         // first one's key and writes no second result.
@@ -1297,13 +1387,16 @@ impl Act<'_> {
         done(&true, Batch::new().expect(key.clone(), Expected::Absent).put(self.draft(&kinds::RESULT, key, task.place, &row)?))
     }
 
-    /// The task a firing of one of the pack's armed jobs is about. Only the pack's own act is trusted with the key:
-    /// a call by hand of a job's verb is refused. A task that is gone reads as `None`: the firing then does nothing.
+    /// The task a firing of one of the pack's armed jobs is about: it is armed about the task's row, or about a row
+    /// that hangs on the task. Only the pack's own act is trusted with the key: a call by hand of a job's verb is
+    /// refused. A task that is gone reads as `None`: the firing then does nothing.
     pub fn own_job_task(&self, job: &Name, input: &[u8]) -> Result<Option<Loaded>, Refusal> {
         if !self.cx.is_own_act_of(&PACK) {
             return Err(refuse(words::NO_SUCH_ENTRY, format!("{job} is run by the pack's own armed job alone")));
         }
-        Ok(task_of_key(&armed_about(input)?).and_then(|task| self.try_load(task)))
+        let about = armed_about(input)?;
+        let task = task_of_key(&about).or_else(|| task_of_part_key(&about.key));
+        Ok(task.and_then(|task| self.try_load(task)))
     }
 }
 

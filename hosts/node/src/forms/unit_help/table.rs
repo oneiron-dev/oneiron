@@ -2260,7 +2260,10 @@ pub static UNITS: &[FormUnits] = &[
         &[("streak.current", DAYS), ("streak.longest", DAYS)],
     ),
     ("tasks.form.consult_args", &[("until", UNIX_MS)]),
-    ("tasks.form.create_args", &[("due", UNIX_MS)]),
+    (
+        "tasks.form.create_args",
+        &[("accept_after_ms", MILLISECONDS), ("due", UNIX_MS)],
+    ),
     (
         "tasks.form.questions_seen",
         &[
@@ -2272,9 +2275,11 @@ pub static UNITS: &[FormUnits] = &[
     (
         "tasks.form.task_seen",
         &[
+            ("accept_after_ms", MILLISECONDS),
             ("ask.spec.until", UNIX_MS),
             ("done_at", UNIX_MS),
             ("due", UNIX_MS),
+            ("wait.Review.at", UNIX_MS),
         ],
     ),
     (
@@ -2283,6 +2288,7 @@ pub static UNITS: &[FormUnits] = &[
             ("tasks.1.ask.spec.until", UNIX_MS),
             ("tasks.1.done_at", UNIX_MS),
             ("tasks.1.due", UNIX_MS),
+            ("waits.wait.Review.at", UNIX_MS),
         ],
     ),
     (
@@ -2296,6 +2302,8 @@ pub static UNITS: &[FormUnits] = &[
     (
         "tasks.form.tries_seen",
         &[
+            ("accepted.accept_after_ms", MILLISECONDS),
+            ("accepted.at", UNIX_MS),
             ("declined.at", UNIX_MS),
             ("dispositions.at", UNIX_MS),
             ("handed_in_pauses.at", UNIX_MS),

@@ -13,7 +13,7 @@ impl NameTables for TheCore {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
         match table {
             NameTable::CheckinClass => classes::ALL.contains(name),
-            NameTable::Power => name == &core_pack_api::decls::grant::powers::READ || name == &HAND_IN_CUT,
+            NameTable::Power => name == &core_pack_api::decls::grant::powers::READ || name == &HAND_IN_CUT || name == &DISPATCH_WAKE,
             // The board's port, which the pack `board` offers when it is installed.
             NameTable::Port => name == &ports::BOARD_SECTION,
             _ => false,

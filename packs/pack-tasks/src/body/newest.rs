@@ -2,15 +2,13 @@
 //! for is walked and ordered before the page is cut, so the first page holds the newest of the place, not of one walk.
 
 use super::rows::{Loaded, ceilings};
-use super::{Act, done, refuse};
+use super::{Act, refuse};
 use crate::facts::{Fact, FactSeen};
-use crate::forms::TasksSeen;
+use crate::forms::ListSeen;
 use crate::words;
-use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::Batch;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -45,7 +43,7 @@ impl Act<'_> {
         after: Option<Id>,
         count: usize,
         keep: impl Fn(&Loaded) -> bool,
-    ) -> Result<Answer, Refusal> {
+    ) -> Result<ListSeen, Refusal> {
         let (mut ordered, mut states) = (Vec::new(), BTreeMap::new());
         let (mut unreadable, mut from) = (0, None);
         loop {
@@ -71,20 +69,22 @@ impl Act<'_> {
         let given = page(&ordered, after, count);
         let next =
             (given.end < ordered.len() && !given.is_empty()).then(|| ordered[given.end - 1].1);
-        let tasks = ordered[given]
+        let (mut tasks, mut waits) = (Vec::new(), Vec::new());
+        for task in ordered[given]
             .iter()
             .filter_map(|(_, task)| self.try_load(*task))
-            .map(|task| (0, self.seen(&task, false, &states)))
-            .collect();
-        done(
-            &TasksSeen {
-                more: next.is_some(),
-                tasks,
-                unreadable,
-                next,
-            },
-            Batch::new(),
-        )
+        {
+            tasks.push((0, self.seen(&task, false, &states)));
+            waits.extend(task.task_wait());
+        }
+        Ok(ListSeen {
+            more: next.is_some(),
+            tasks,
+            unreadable,
+            next,
+            cut: None,
+            waits,
+        })
     }
 }
 

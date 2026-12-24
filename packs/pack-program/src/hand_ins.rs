@@ -16,7 +16,7 @@ use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
-use forms_tasks::{ListQuery, ListSeen, Role, TaskSeen, TaskState};
+use forms_tasks::{ListQuery, ListSeen, Role, TaskReview, TaskSeen, TaskState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -604,7 +604,8 @@ pub(crate) fn compare(
         return Err(moved());
     }
     // A live ordinary task has no result, no Ask and no done_at.
-    let live: TaskSeen = peer(core, tasks::GET, out(&TaskRef { task }))?;
+    // Of one that names a reviewer the answer goes on with its review, which is read too: the reply is read whole.
+    let (live, _): (TaskSeen, TaskReview) = peer(core, tasks::GET, out(&TaskRef { task }))?;
     if live.task != task
         || live.key != RowKey::by_id(TABLE_ENTITY, task)
         || live.result.is_some()

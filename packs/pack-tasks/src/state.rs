@@ -24,6 +24,14 @@ pub enum ReportKind {
     Objected,
     /// The holder refused (dial at veto or full): the task is given back.
     Refused,
+    /// The holder's result, handed in on a task with a reviewer (`on`: who it was put to): it waits for them and is no
+    /// result of the task until it is accepted. (Added at the end of the form.)
+    InReview,
+    /// The review of the waiting result was handed on, to the one in `on`. (Added at the end of the form.)
+    ReviewHandedOn,
+    /// The pack's own line beside a report that put a result to its reviewer, on a task that names a time: the job that
+    /// accepts the result then is armed about this row. (Added at the end of the form.)
+    ReviewTimed,
 }
 
 /// A result, as the state reads it (no word of its text).
@@ -92,10 +100,14 @@ pub fn state_of(role: Role, standing: &Standing, results: &[ResultSeen], reports
         return ended(result);
     }
     match standing.holder {
-        // Blocked: the newest word of the open try's holder on its progress is a block.
+        // Blocked: the newest word of the open try's holder on its progress is a block, or its result waits for a
+        // reviewer (one that was sent back closed its try, so it is never the open one's).
         Some(holder) => {
             let newest = reports.iter().filter(|report| report.attempt == Some(holder.attempt) && matches!(report.kind, ReportKind::Progress | ReportKind::Blocked)).max_by_key(|report| (report.at, report.id));
-            if newest.is_some_and(|report| report.kind == ReportKind::Blocked) { TaskState::Blocked } else { TaskState::Taken }
+            let in_review = reports.iter().any(|report| {
+                report.attempt == Some(holder.attempt) && report.kind == ReportKind::InReview
+            });
+            if in_review || newest.is_some_and(|report| report.kind == ReportKind::Blocked) { TaskState::Blocked } else { TaskState::Taken }
         }
         None if standing.assignee.is_some() => TaskState::Assigned,
         None => TaskState::Open,

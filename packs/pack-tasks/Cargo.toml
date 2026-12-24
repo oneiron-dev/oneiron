@@ -14,6 +14,7 @@ layer = "pack"
 [dependencies]
 core-pack-api = { workspace = true }
 forms-board = { path = "../forms-board" }
+forms-dispatch = { path = "../forms-dispatch" }
 forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }
@@ -27,6 +28,7 @@ core-grant = { workspace = true }
 core-pack = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }
+pack-agent-dispatch = { path = "../pack-agent-dispatch" }
 pack-context-board = { path = "../pack-context-board" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

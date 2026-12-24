@@ -49,10 +49,10 @@ pub fn declaration() -> Declaration {
     d.jobs = vec![
         JobDecl::new(jobs::ASK_CUTOFF, When::PerArming).at_its_subject().under_power(jobs::ASK_CUTOFF),
         JobDecl::new(jobs::WATCH, When::PerArming).at_its_subject().under_power(jobs::WATCH),
-        // The one job that hears: the pack's own three kinds, for the tracker's filler.
+        // The one job that hears: the pack's own kinds, for the tracker's filler, and its reports for the reviewers.
         JobDecl::hearing(jobs::TRACKER_TELL).under_power(jobs::TRACKER_TELL),
     ];
-    d.hears = vec![kinds::TASK, kinds::FACT, kinds::RESULT];
+    d.hears = vec![kinds::TASK, kinds::FACT, kinds::RESULT, kinds::REPORT];
     d.ports_offered = vec![PortDecl::new(ports::TRACKER, form::TRACKER_CHANGED, form::TRACKER_TOLD).with(PortOperation::new(ports::TRACKER_CHANGED, Reach::Inside, form::TRACKER_CHANGED, form::TRACKER_TOLD))];
     d.words = Words {
         purposes: purposes::ALL.iter().map(|p| Name::parse(p.as_str()).expect("a purpose of the pack is a name")).collect(),
@@ -63,6 +63,8 @@ pub fn declaration() -> Declaration {
     // The Grant the pack asks for itself: its three jobs, its entry for the board, and the read of the rows they read.
     d.ports_filled = vec![ports::BOARD_SECTION];
     d.grant_asked = GrantAsked { powers: [jobs::ASK_CUTOFF, jobs::WATCH, jobs::TRACKER_TELL, verbs::BOARD_SECTION, powers::READ, crate::HAND_IN_CUT].into_iter().collect() };
+    // The wake of a reviewer is the pack's own act: no role holds the power to wake.
+    d.grant_asked.powers.insert(crate::DISPATCH_WAKE);
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     // A task names its parent task by its id in hex (`Meta::fields`): Memory's delete and erase of a parent take
     // the person's pick for its children (cascade or promote), and a leaf goes at once with no pick.

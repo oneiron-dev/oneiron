@@ -37,10 +37,14 @@ impl Act<'_> {
         let (owner, assignee) = (task.standing.owner == Some(reader), task.standing.assignee == Some(reader));
         let holder = task.standing.holder.is_some_and(|holder| holder.by == reader);
         let asked = task.meta.ask.as_ref().is_some_and(|spec| spec.who.contains(&reader));
+        let in_review = task.in_review().is_some();
         let mut names = match task.state {
             TaskState::Open if task.meta.open_to_take => vec![verbs::TAKE],
             TaskState::Assigned if assignee => vec![verbs::ACCEPT, verbs::DECLINE],
             TaskState::Taken if holder => vec![verbs::REPORT, verbs::FINISH, verbs::GIVE_BACK, verbs::ASK],
+            // The result waits: its reviewer's word is next, and its holder adds nothing to it.
+            TaskState::Blocked if in_review && task.reviewer() == Some(reader) => vec![verbs::ACCEPT, verbs::REDO, verbs::REASSIGN],
+            TaskState::Blocked if in_review && holder => vec![verbs::GIVE_BACK],
             TaskState::Blocked if holder => vec![verbs::REPORT, verbs::GIVE_BACK],
             TaskState::Asked if asked => vec![verbs::ANSWER],
             TaskState::Done if owner => vec![verbs::REDO],
@@ -66,8 +70,16 @@ impl Act<'_> {
         cells.extend(seen.assignee.map(|assignee| cell("assignee", CellValue::Person(assignee))));
         cells.extend(seen.holder.map(|holder| cell("holder", CellValue::Person(holder))));
         cells.extend(seen.parent.map(|parent| cell("parent", CellValue::Row(task_key(parent)))));
-        // What it waits on: what its holder reported while blocked, else what it was made to wait on.
-        let waits = if seen.blocked_on.is_empty() { &seen.waits_on } else { &seen.blocked_on };
+        // What it waits on: the reviewer of its holder's result, else what its holder reported while blocked, else what
+        // it was made to wait on.
+        let reviewer = task.in_review().and_then(|_| task.reviewer());
+        let review = |reviewer| cell("waits_for_review_by", CellValue::Person(reviewer));
+        cells.extend(reviewer.map(review));
+        let waits: &[Id] = match reviewer {
+            Some(_) => &[],
+            None if seen.blocked_on.is_empty() => &seen.waits_on,
+            None => &seen.blocked_on,
+        };
         cells.extend(waits.iter().take(WAITS_SHOWN).map(|on| cell("waits_on", CellValue::Row(task_key(*on)))));
         if waits.len() > WAITS_SHOWN {
             cells.push(cell("waits_on_more", CellValue::Int((waits.len() - WAITS_SHOWN) as i64)));

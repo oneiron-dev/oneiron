@@ -235,8 +235,8 @@ impl Act<'_> {
         })
     }
 
-    /// Preserves exact `TriesSeen` wire bytes when no handed-in pauses exist, and appends
-    /// `handed_in_pauses` compatibly when present.
+    /// Preserves exact `TriesSeen` wire bytes when no handed-in pauses and no accepted reviews exist, and appends
+    /// `handed_in_pauses` and `accepted` compatibly when present.
     pub(super) fn exit_tries(&self, raw: &[u8]) -> Result<Answer, Refusal> {
         let mut answer = self.table_tries(raw)?;
         let (args, _) = postcard::take_from_bytes::<TaskRef>(raw).map_err(|_| {
@@ -246,7 +246,7 @@ impl Act<'_> {
             )
         })?;
         let task = self.load(args.task)?;
-        if task.pauses.handed_in.is_empty() {
+        if task.pauses.handed_in.is_empty() && task.accepted.is_empty() {
             return Ok(answer);
         }
         let base: TriesSeen = postcard::from_bytes(&answer.output).map_err(|_| {
@@ -255,7 +255,10 @@ impl Act<'_> {
                 "tasks.tries output did not read cleanly",
             )
         })?;
-        let wire = TriesWire::with_handed_in(base, task.pauses.handed_in);
+        let wire = TriesWire {
+            accepted: task.accepted,
+            ..TriesWire::with_handed_in(base, task.pauses.handed_in)
+        };
         answer.output = postcard::to_allocvec(&wire).expect("an output form encodes: plain data");
         Ok(answer)
     }

@@ -291,6 +291,64 @@ pub struct CreateArgs {
     pub caller_key: Option<Vec<u8>>,
 }
 
+/// `tasks.create` of a task whose result is accepted by someone: the published [`CreateArgs`], which stays as the
+/// callers that spell out its every field write it, then the two fields of the review.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewedCreateArgs {
+    pub create: CreateArgs,
+    /// Who accepts the task's result: a person of the vault, member or agent, who may accept at the task's place.
+    /// With one named the holder's `tasks.finish` ends nothing: the result waits, the task reads `Blocked` on this
+    /// one ([`WaitSeen::Review`]), who accepts it (`tasks.accept`), sends it back with words (`tasks.redo`) or hands
+    /// the review to another person (`tasks.reassign`). `None`: a finish ends the task, as before.
+    pub reviewer: Option<Id>,
+    /// What happens when the reviewer does not answer: the result counts as accepted this long after it was put to
+    /// them. `None`: it waits. Only with a `reviewer`, and more than 0.
+    pub accept_after_ms: Option<u64>,
+}
+
+impl From<CreateArgs> for ReviewedCreateArgs {
+    fn from(create: CreateArgs) -> ReviewedCreateArgs {
+        ReviewedCreateArgs {
+            create,
+            reviewer: None,
+            accept_after_ms: None,
+        }
+    }
+}
+
+/// One form with the fields of `create` first. With no reviewer it is `create`'s, byte for byte; with one every field
+/// stands in its place, a caller's key that is not there too.
+impl Serialize for ReviewedCreateArgs {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let ReviewedCreateArgs {
+            create,
+            reviewer,
+            accept_after_ms,
+        } = self;
+        if reviewer.is_none() && accept_after_ms.is_none() {
+            return create.serialize(to);
+        }
+        let mut form = to.serialize_struct("CreateArgs", 15)?;
+        form.serialize_field("line", &create.line)?;
+        form.serialize_field("role", &create.role)?;
+        form.serialize_field("brief", &create.brief)?;
+        form.serialize_field("parent", &create.parent)?;
+        form.serialize_field("waits_on", &create.waits_on)?;
+        form.serialize_field("due", &create.due)?;
+        form.serialize_field("type_ref", &create.type_ref)?;
+        form.serialize_field("assignee", &create.assignee)?;
+        form.serialize_field("open_to_take", &create.open_to_take)?;
+        form.serialize_field("watch", &create.watch)?;
+        form.serialize_field("origin", &create.origin)?;
+        form.serialize_field("written_from", &create.written_from)?;
+        form.serialize_field("caller_key", &create.caller_key)?;
+        form.serialize_field("reviewer", reviewer)?;
+        form.serialize_field("accept_after_ms", accept_after_ms)?;
+        form.end()
+    }
+}
+
 /// What `tasks.create` answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Created {
@@ -513,7 +571,8 @@ pub struct TaskSeen {
     pub partner: Option<Id>,
     pub open_to_take: bool,
     pub watch: bool,
-    /// What its holder reported it waits on, while blocked.
+    /// What it waits on, while blocked: what its holder reported, or the reviewer its result waits for (a person's
+    /// id; [`WaitSeen::Review`] says which of the two it is).
     pub blocked_on: Vec<Id>,
     /// Both people named, when two Assigned facts name different ones.
     pub fork: Option<(Id, Id)>,
@@ -524,6 +583,54 @@ pub struct TaskSeen {
     pub ask: Option<AskSeen>,
     pub key: RowKey,
     pub done_at: Option<Moment>,
+}
+
+/// What a task waits on, by the KIND of the wait: the case's name is the kind. A read that gives one tells a result
+/// that waits for its reviewer from every other block; a block its holder reported (`tasks.report`, `tasks.wait`) is
+/// `TaskState::Blocked` with `TaskSeen::blocked_on` and none of these.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WaitSeen {
+    /// The holder's result is in and waits for the one who accepts it.
+    Review(ReviewSeen),
+}
+
+/// A result that waits for its reviewer. It is not the task's yet: `TaskSeen::result` stays empty, and no row of
+/// `tasks.result` stands, until it is accepted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewSeen {
+    /// Who accepts it or sends it back.
+    pub reviewer: Id,
+    /// The waiting result's own id: `tasks.tries` names it so when it was sent back.
+    pub result: Id,
+    pub attempt: Id,
+    /// Who handed it in, when, and what `tasks.finish` said.
+    pub by: Id,
+    pub at: Moment,
+    pub text: String,
+    pub behind: Option<Id>,
+    pub judged: Option<Judged>,
+}
+
+/// What `tasks.get` says after its [`TaskSeen`], for a task with a reviewer only: a reader of `TaskSeen` alone reads
+/// on, as postcard leaves trailing bytes unread, and an answer without it reads as a task with no reviewer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskReview {
+    /// Who accepts the task's result now: the one named at the create, or the one the review was handed to.
+    #[serde(default, deserialize_with = "tail")]
+    pub reviewer: Option<Id>,
+    /// What happens when they do not answer: `None`, it waits; else the result counts as accepted after this time.
+    #[serde(default, deserialize_with = "tail")]
+    pub accept_after_ms: Option<u64>,
+    /// The result that waits for them, while one does.
+    #[serde(default, deserialize_with = "tail")]
+    pub wait: Option<WaitSeen>,
+}
+
+/// A task of a page of `tasks.list` or `tasks.tree` and what it waits on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskWait {
+    pub task: Id,
+    pub wait: WaitSeen,
 }
 
 /// `tasks.list` with the optional cut flags. The original `ListArgs` of `pack-tasks` remains constructible by callers
@@ -584,7 +691,8 @@ impl Serialize for ListQuery {
     }
 }
 
-/// What `tasks.list` answers: the `TasksSeen` prefix of `pack-tasks` followed, for an unfiltered cut request only, by `cut`.
+/// What `tasks.list` and `tasks.tree` answer: the `TasksSeen` prefix of `pack-tasks` followed, for an unfiltered cut
+/// request only, by `cut`, and, where a task of the page has a result that waits for its reviewer, by `waits`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct ListSeen {
     pub tasks: Vec<(u32, TaskSeen)>,
@@ -593,14 +701,21 @@ pub struct ListSeen {
     pub next: Option<Id>,
     #[serde(default, deserialize_with = "tail")]
     pub cut: Option<TableCut>,
+    /// The tasks of this page whose result waits for a reviewer, in the page's order. A task that reads `Blocked` and
+    /// is not among them waits on what its holder reported. (Added at the end of the form.)
+    #[serde(default, deserialize_with = "tail")]
+    pub waits: Vec<TaskWait>,
 }
 
-// Positional bytes without a cut end where the published `TasksSeen` ends; the named form always says `cut`.
+// Positional bytes without a cut end where the published `TasksSeen` ends; the named form always says `cut`. A page on
+// which no result waits for a reviewer says nothing of `waits`, in either.
 impl Serialize for ListSeen {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let with_cut = self.cut.is_some() || to.is_human_readable();
-        let mut form = to.serialize_struct("ListSeen", 4 + usize::from(with_cut))?;
+        let with_waits = !self.waits.is_empty();
+        let with_cut = self.cut.is_some() || with_waits || to.is_human_readable();
+        let len = 4 + usize::from(with_cut) + usize::from(with_waits);
+        let mut form = to.serialize_struct("ListSeen", len)?;
         form.serialize_field("tasks", &self.tasks)?;
         form.serialize_field("more", &self.more)?;
         form.serialize_field("unreadable", &self.unreadable)?;
@@ -608,17 +723,21 @@ impl Serialize for ListSeen {
         if with_cut {
             form.serialize_field("cut", &self.cut)?;
         }
+        if with_waits {
+            form.serialize_field("waits", &self.waits)?;
+        }
         form.end()
     }
 }
 
-/// A row of `tasks.result`.
+/// A row of `tasks.result`. On a task with a reviewer it is written when the result is accepted, never before.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResultRow {
     pub task: Id,
     pub attempt: Option<Id>,
     pub outcome: Outcome,
     pub text: String,
+    /// Whose result it is: with a try, its holder's, also when a reviewer accepted it (the row's stamp names them).
     pub by: Id,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub behind: Option<Id>,
@@ -676,7 +795,7 @@ pub enum TaskState {
     Assigned,
     /// Accepted or taken: a try is open.
     Taken,
-    /// Taken, and its holder reported what it waits on.
+    /// Taken, and it waits: on what its holder reported, or for the reviewer of its holder's result.
     Blocked,
     /// A try lapsed and may not be taken again without a person.
     Unconfirmed,

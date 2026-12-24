@@ -50,6 +50,9 @@ pub const PACK: Name = Name::new("tasks");
 /// The scoped peer read used by checked writes.
 pub(crate) const HAND_IN_CUT: Name = Name::new("program.hand_in_cut");
 
+/// The recorded wake of the agent-dispatch pack: how the reviewer of a result that waits is told. It starts no run.
+pub(crate) const DISPATCH_WAKE: Name = Name::new("dispatch.wake");
+
 /// Its kinds of row. `TASK` is an Entity of Memory's with a text document (the brief); every other kind is a plain
 /// table of the pack's own, named as the kind, whose rows are keyed by the stored id of their task and go with it.
 pub mod kinds {
@@ -60,7 +63,8 @@ pub mod kinds {
     pub const FACT: Name = Name::new("tasks.fact");
     /// What a try left, or "failed" with the reason.
     pub const RESULT: Name = Name::new("tasks.result");
-    /// Progress, a block, a give-back, a decline, an objection, a refusal.
+    /// Progress, a block, a give-back, a decline, an objection, a refusal; a result that waits for its reviewer, each
+    /// hand-over of its review, and the line its time is armed about.
     pub const REPORT: Name = Name::new("tasks.report");
     /// One person's word on one ask.
     pub const ANSWER: Name = Name::new("tasks.answer");
@@ -139,9 +143,11 @@ pub mod jobs {
     use core_pack_api::base::register::Name;
     /// Armed for one ask at its "until": settles it by the asker's default, once.
     pub const ASK_CUTOFF: Name = Name::new("tasks.ask.cutoff");
-    /// Armed for one watcher task at its due time: writes the watcher's result.
+    /// Armed for one watcher task at its due time: writes the watcher's result. Armed beside a result that waits for
+    /// its reviewer, at the time the task names: accepts it when no word came.
     pub const WATCH: Name = Name::new("tasks.watch");
-    /// Hears the pack's own kinds and tells the tracker's filler of each changed task.
+    /// Hears the pack's own kinds: wakes the reviewer a result was put to, and tells the tracker's filler of each
+    /// changed task.
     pub const TRACKER_TELL: Name = Name::new("tasks.tracker.tell");
 }
 
@@ -230,11 +236,11 @@ pub mod words {
     /// Two Assigned facts name different people: nobody is picked and no move but the owner's goes on (his
     /// `tasks.assign` or `tasks.reassign` resolves it). The refusal names the task and both.
     pub const ASSIGNMENT_FORK: Name = Name::new("tasks.assignment_fork");
-    /// The person named is not on the project's roster.
+    /// The person named is not on the project's roster; as a reviewer: is no person of the vault who may accept there.
     pub const NOT_ON_ROSTER: Name = Name::new("tasks.not_on_roster");
     /// The caller is not the task's owner (nor the project's lead).
     pub const NOT_OWNER: Name = Name::new("tasks.not_owner");
-    /// The caller is not one of those the ask names.
+    /// The caller is not one of those the ask names, nor the reviewer the result waits for.
     pub const NOT_ASKED: Name = Name::new("tasks.not_asked");
     /// The caller is not the one the task is assigned to.
     pub const NOT_ASSIGNEE: Name = Name::new("tasks.not_assignee");

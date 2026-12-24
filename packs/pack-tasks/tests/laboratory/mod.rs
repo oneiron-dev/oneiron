@@ -9,8 +9,8 @@ use core_pack_api::rows::store::{Row, RowKey};
 use pack_tasks::forms::*;
 use pack_tasks::{body, declaration, verbs};
 use proofs_host::{Build, LetIn, Vault, refused};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 pub const HOUR: u64 = 3_600_000;
 
@@ -73,6 +73,35 @@ pub fn given(line: &str, to: &LetIn) -> CreateArgs {
     }
 }
 
+/// The same task, its result accepted by `reviewer`.
+pub fn reviewed(create: CreateArgs, reviewer: &LetIn) -> ReviewedCreateArgs {
+    let reviewer = Some(who(reviewer));
+    ReviewedCreateArgs {
+        reviewer,
+        ..create.into()
+    }
+}
+
+/// A wake as the pack that keeps them stores it: a stored row reads only as every field of its form.
+#[derive(Serialize, Deserialize)]
+struct Wake {
+    wake: Id,
+    agent: Id,
+    cause: forms_dispatch::Cause,
+    line: Option<RowKey>,
+    class: Option<u8>,
+    job: Option<u8>,
+    from: Option<RowKey>,
+    woken_by: Id,
+    woken_at: Moment,
+    place: Place,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Cursor {
+    Wake(Wake),
+}
+
 pub fn result(task: Id, attempt: Option<Id>, text: &str) -> FinishArgs {
     FinishArgs {
         task,
@@ -122,6 +151,16 @@ impl Tasks {
         Tasks::of(Build::default())
     }
 
+    /// The same beside the pack that keeps the wakes. Each wake is this pack's own act: it waits for the Owner's yes,
+    /// until he says that reversible work never asks.
+    pub fn beside_wakes() -> Tasks {
+        let (declaration, body) = (
+            pack_agent_dispatch::declaration(),
+            pack_agent_dispatch::body(),
+        );
+        Tasks::of(Build::default().with_pack(declaration, body))
+    }
+
     /// The same beside the packs of `build`.
     pub fn of(build: Build) -> Tasks {
         let others = build.compiled.clone();
@@ -160,6 +199,11 @@ impl Tasks {
         made.task
     }
 
+    pub fn create_reviewed(&mut self, args: &ReviewedCreateArgs) -> Id {
+        let made: Created = self.call(None, verbs::CREATE, args);
+        made.task
+    }
+
     pub fn ask(&mut self, spec: AskSpec) -> Id {
         let asked: Asked = self.call(None, verbs::ASK, &AskArgs { task: None, spec });
         asked.ask
@@ -171,6 +215,11 @@ impl Tasks {
 
     pub fn get(&mut self, task: Id) -> TaskSeen {
         self.call(None, verbs::GET, &of(task))
+    }
+
+    /// The task and what its read says of its review.
+    pub fn get_reviewed(&mut self, who: Who, task: Id) -> (TaskSeen, TaskReview) {
+        self.call(who, verbs::GET, &of(task))
     }
 
     pub fn state(&mut self, task: Id) -> TaskState {
@@ -194,6 +243,26 @@ impl Tasks {
             ..ListArgs::default()
         };
         self.list(None, &args)
+    }
+
+    /// The wakes that stand once the machine has done what it owes, in the order they were made: who is woken, and
+    /// the task the wake names.
+    pub fn wakes(&mut self) -> Vec<(Id, Id)> {
+        self.v.ticks(9);
+        let mut rows = self.v.rows_and_reopen();
+        rows.retain(|(key, _)| key.table == pack_agent_dispatch::kinds::CURSOR);
+        let read = |(_, row): (RowKey, Row)| row.read_in_form().unwrap();
+        let mut wakes: Vec<Wake> = rows
+            .into_iter()
+            .map(read)
+            .map(|Cursor::Wake(wake)| wake)
+            .collect();
+        wakes.sort_by_key(|wake| wake.woken_at);
+        let task = |from: Option<RowKey>| Id::from_stored(&from.unwrap().key).unwrap();
+        wakes
+            .into_iter()
+            .map(|wake| (wake.agent, task(wake.from)))
+            .collect()
     }
 
     /// The pack's rows as they are stored.

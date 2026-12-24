@@ -1,6 +1,6 @@
-//! The entry that hears the pack's own kinds and tells the tracker's filler of each changed task: the port
-//! `tasks.tracker`, filled by the ONE pack the risky key `tasks.tracker.filler` names. With no filler named the
-//! stretch is acknowledged and nothing is told: tasks live in the vault only.
+//! The entry that hears the pack's own kinds. It wakes the reviewer a report put a result to (`review.rs`), and it
+//! tells the tracker's filler of each changed task: the port `tasks.tracker`, filled by the ONE pack the risky key
+//! `tasks.tracker.filler` names. With no filler named nothing is told: tasks live in the vault only.
 
 use super::rows::{task_of_key, task_of_part_key};
 use super::{Act, done, refuse};
@@ -9,7 +9,7 @@ use crate::{PACK, jobs, kinds, ports, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::Batch;
-use core_pack_api::{Answer, HeardChanges, HeardHow, PortAnswer, PortCall};
+use core_pack_api::{Answer, HeardChange, HeardChanges, HeardHow, PortAnswer, PortCall};
 use std::collections::BTreeMap;
 
 impl Act<'_> {
@@ -18,11 +18,22 @@ impl Act<'_> {
             return Err(refuse(words::NO_SUCH_ENTRY, format!("{} is run by the pack's own hearing job alone", jobs::TRACKER_TELL)));
         }
         let heard = HeardChanges::read(input)?;
-        // Answering acknowledges the stretch. With no filler there is nobody to tell.
-        let Some(filler) = self.tracker_filler() else { return done(&0u32, Batch::new()) };
-        // The tasks the stretch is about, each once: the task of a fact or a result is the first id of its key.
+        let timed = self.ask_reviewers(&heard.changes)?;
+        let mut answer = done(&self.tell_the_tracker(&heard.changes), Batch::new())?;
+        for (line, at) in timed {
+            answer = answer.arming(jobs::WATCH, line.key.clone(), at);
+            answer.batch = std::mem::take(&mut answer.batch).put(line);
+        }
+        Ok(answer)
+    }
+
+    /// How many tasks the filler was told of. With no filler there is nobody to tell.
+    fn tell_the_tracker(&self, heard: &[HeardChange]) -> u32 {
+        let Some(filler) = self.tracker_filler() else { return 0 };
+        // The tasks the stretch is about, each once: the task of a fact or a result is the first id of its key. A
+        // report is heard for the reviewers alone.
         let mut tasks: BTreeMap<Id, bool> = BTreeMap::new();
-        for change in &heard.changes {
+        for change in heard.iter().filter(|change| change.kind != kinds::REPORT) {
             let task = if change.kind == kinds::TASK { task_of_key(&change.key) } else { task_of_part_key(&change.key.key) };
             let Some(task) = task else { continue };
             let gone = change.kind == kinds::TASK && matches!(change.how, HeardHow::Archived | HeardHow::Erased);
@@ -50,6 +61,6 @@ impl Act<'_> {
                 told += 1;
             }
         }
-        done(&told, Batch::new())
+        told
     }
 }

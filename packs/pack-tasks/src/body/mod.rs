@@ -8,6 +8,7 @@ mod moves;
 mod newest;
 mod pauses;
 mod read;
+mod review;
 mod roster;
 mod rows;
 mod run_fact;
@@ -180,7 +181,10 @@ impl Act<'_> {
         .find_map(|(verb, word)| (&verb == name).then_some(word));
         let answer = self.body.entry(self, name, self.cx, input)?;
         Ok(match ends_in {
-            Some(word) if answer.waits_on.is_none() => answer.ending_in(word),
+            // A word the body said where it decided stands: a finish that waits for its reviewer, a result accepted.
+            Some(word) if answer.waits_on.is_none() && answer.ends_in.is_none() => {
+                answer.ending_in(word)
+            }
             _ => answer,
         })
     }

@@ -5,10 +5,10 @@ use super::pauses::Pauses;
 use super::{Act, refuse};
 use crate::facts::{self, Fact, FactSeen, FoldRules, Standing};
 use crate::forms::{
-    AnswerRow, AskSeen, AskSpec, Brief, FactRow, ReportRow, ResultRow, ResultSeen, SettlementRow,
-    TaskSeen, WordSeen,
+    AcceptedSeen, AnswerRow, AskSeen, AskSpec, Brief, FactRow, ReportRow, ResultRow, ResultSeen,
+    SettlementRow, TaskSeen, WordSeen,
 };
-use crate::state::{self, TaskState};
+use crate::state::{self, ReportKind, TaskState};
 use crate::tree::Role;
 use crate::{PACK, ask_rule, kinds, purposes, revisions, words};
 use core_pack_api::base::fingerprint::Id;
@@ -144,6 +144,10 @@ pub struct Meta {
     pub context: Vec<Id>,
     /// How many revises wrote this task (the brief's, the line's, the priority's): `ReviseArgs::expected`.
     pub edits: u32,
+    /// Who the task was made with to accept its result, and after how long the result counts as accepted with no word
+    /// of theirs (`None`: it waits).
+    pub reviewer: Option<Id>,
+    pub accept_after_ms: Option<u64>,
 }
 
 impl Meta {
@@ -164,6 +168,8 @@ impl Meta {
             ask: None,
             context: Vec::new(),
             edits: 0,
+            reviewer: None,
+            accept_after_ms: None,
         }
     }
 
@@ -204,6 +210,11 @@ impl Meta {
         );
         set("edits", (self.edits > 0).then(|| self.edits.to_string()));
         set("made_as", Some(hex::encode(&self.made_as)));
+        set("reviewer", self.reviewer.map(|id| id.to_hex()));
+        set(
+            "accept_after_ms",
+            self.accept_after_ms.map(|ms| ms.to_string()),
+        );
         fields
     }
 
@@ -249,6 +260,10 @@ impl Meta {
                 .get("edits")
                 .and_then(|number| number.parse().ok())
                 .unwrap_or(0),
+            reviewer: id("reviewer"),
+            accept_after_ms: fields
+                .get("accept_after_ms")
+                .and_then(|number| number.parse().ok()),
         })
     }
 }
@@ -261,7 +276,10 @@ pub struct Loaded {
     pub meta: Meta,
     pub facts: Vec<FactSeen>,
     pub(super) pauses: Pauses,
+    /// What the tries left: the rows of `tasks.result`, and each result its reviewer sent back.
     pub results: Vec<(state::ResultSeen, ResultRow)>,
+    /// How each result that waited for a reviewer was accepted.
+    pub accepted: Vec<AcceptedSeen>,
     pub reports: Vec<(state::ReportSeen, ReportRow)>,
     pub answers: Vec<(ask_rule::WordSeen, AnswerRow)>,
     /// The ask's ONE settlement, as its stored row says it, with the answers that settled it. It is written once
@@ -365,15 +383,19 @@ impl Loaded {
         self.results.iter().find(|(seen, _)| seen.id == closing)
     }
 
-    /// What the holder of the open try reported it waits on, while the task reads as blocked.
+    /// What the task waits on, while it reads as blocked: the reviewer of the result that waits, else what the holder
+    /// of the open try reported.
     pub fn blocked_on(&self) -> Vec<Id> {
         let open = self.standing.holder.map(|holder| holder.attempt);
         if self.state != TaskState::Blocked {
             return Vec::new();
         }
+        if self.in_review().is_some() {
+            return self.reviewer().into_iter().collect();
+        }
         self.reports
             .iter()
-            .filter(|(seen, _)| seen.attempt == open && seen.kind == state::ReportKind::Blocked)
+            .filter(|(seen, _)| seen.attempt == open && seen.kind == ReportKind::Blocked)
             .max_by_key(|(seen, _)| (seen.at, seen.id))
             .map(|(seen, _)| seen.on.clone())
             .unwrap_or_default()
@@ -559,22 +581,6 @@ impl Act<'_> {
                 None
             }
         });
-        let results: Vec<(state::ResultSeen, ResultRow)> = rows
-            .parts::<ResultRow>(&kinds::RESULT, task, |row| row.task)?
-            .into_iter()
-            .map(|(id, row, body)| {
-                (
-                    state::ResultSeen {
-                        id,
-                        attempt: body.attempt,
-                        outcome: body.outcome,
-                        by: self.writer_of(&row, owner),
-                        at: row.when,
-                    },
-                    body,
-                )
-            })
-            .collect();
         let mut report_bases = BTreeMap::new();
         let reports: Vec<(state::ReportSeen, ReportRow)> = rows
             .parts::<ReportRow>(&kinds::REPORT, task, |row| row.task)?
@@ -594,6 +600,60 @@ impl Act<'_> {
                 )
             })
             .collect();
+        let handed_in: BTreeMap<Id, Id> = reports
+            .iter()
+            .filter(|(seen, _)| seen.kind == ReportKind::InReview)
+            .filter_map(|(seen, _)| Some((seen.attempt?, seen.by)))
+            .collect();
+        let mut accepted = Vec::new();
+        let mut results: Vec<(state::ResultSeen, ResultRow)> = rows
+            .parts::<ResultRow>(&kinds::RESULT, task, |row| row.task)?
+            .into_iter()
+            .map(|(id, row, body)| {
+                // Of a try whose result waited for a reviewer, the row was written by whoever accepted it (the pack's
+                // own job: by the rule the task names), and the result is the holder's who handed it in.
+                let holder = body.attempt.and_then(|attempt| handed_in.get(&attempt));
+                if holder.is_some() {
+                    let by_rule = row.who == pack_holder(&PACK).id;
+                    accepted.push(AcceptedSeen {
+                        result: id,
+                        at: row.when,
+                        by: (!by_rule).then_some(row.who),
+                        accept_after_ms: meta.accept_after_ms.filter(|_| by_rule),
+                    });
+                }
+                (
+                    state::ResultSeen {
+                        id,
+                        attempt: body.attempt,
+                        outcome: body.outcome,
+                        by: holder
+                            .copied()
+                            .unwrap_or_else(|| self.writer_of(&row, owner)),
+                        at: row.when,
+                    },
+                    body,
+                )
+            })
+            .collect();
+        accepted.sort_by_key(|entry| (entry.at, entry.result));
+        // A result its reviewer sent back closed its try, and is kept as a redone one is: set aside, never closing.
+        let set_aside = set_aside(&facts);
+        let sent_back = reports
+            .iter()
+            .filter(|(seen, _)| seen.kind == ReportKind::InReview && set_aside.contains(&seen.id))
+            .map(|(seen, row)| {
+                let row = row.as_result();
+                let kept = state::ResultSeen {
+                    id: seen.id,
+                    attempt: seen.attempt,
+                    outcome: row.outcome,
+                    by: seen.by,
+                    at: seen.at,
+                };
+                (kept, row)
+            });
+        results.extend(sent_back);
         let answers: Vec<(ask_rule::WordSeen, AnswerRow)> = rows
             .parts::<AnswerRow>(&kinds::ANSWER, task, |row| row.ask)?
             .into_iter()
@@ -657,7 +717,7 @@ impl Act<'_> {
             &standing,
             &results_seen,
             &reports_seen,
-            &set_aside(&facts),
+            &set_aside,
             settled.is_some(),
         );
         Some(Loaded {
@@ -668,6 +728,7 @@ impl Act<'_> {
             facts,
             pauses,
             results,
+            accepted,
             reports,
             answers,
             settled,

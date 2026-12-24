@@ -5,7 +5,7 @@
 use super::{Act, refuse};
 use crate::forms::{
     CHECK, CreateArgs, CreateArgsFirst, ExpectedState, FinishArgs, NoteArgs, PauseArgs,
-    SteerAction, SteerArgs, TableCut, TaskRef, Verdict,
+    ReviewedCreateArgs, SteerAction, SteerArgs, TableCut, TaskRef, Verdict,
 };
 use crate::{HAND_IN_CUT, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -177,10 +177,12 @@ impl Act<'_> {
 
     pub(super) fn create_request(&self, mut bytes: &[u8]) -> Result<Answer, Refusal> {
         let first: CreateArgsFirst = take(&mut bytes)?;
-        let mut args = CreateArgs::from(first);
+        let mut args = ReviewedCreateArgs::from(CreateArgs::from(first));
         if !bytes.is_empty() {
-            args.written_from = take(&mut bytes)?;
-            args.caller_key = legacy_option(&mut bytes)?;
+            args.create.written_from = take(&mut bytes)?;
+            args.create.caller_key = legacy_option(&mut bytes)?;
+            args.reviewer = legacy_option(&mut bytes)?;
+            args.accept_after_ms = legacy_option(&mut bytes)?;
         }
         if let Some(expected) = check(bytes)? {
             self.compare(expected, None)?;

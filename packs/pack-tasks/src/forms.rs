@@ -16,8 +16,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use forms_tasks::{
     AskArgs, AskArgsFirst, AskSeen, Asked, Brief, CreateArgs, Created, DispatchQuery, DispatchSeen,
     ExpectedState, Judged, KeyedAskArgs, KeyedAsked, ListQuery, ListSeen, Moved, ResultRow,
-    ResultSeen, ReviseArgs, Revised, SettlementRow, TaskRef, TaskSeen, TrackerChanged, TrackerHow,
-    TrackerTold, WordSeen,
+    ResultSeen, ReviewSeen, ReviewedCreateArgs, ReviseArgs, Revised, SettlementRow, TaskRef,
+    TaskReview, TaskSeen, TaskWait, TrackerChanged, TrackerHow, TrackerTold, WaitSeen, WordSeen,
 };
 
 /// Reads a field added at the END of a published form. A caller's bytes from before end where the field would begin,
@@ -222,7 +222,10 @@ request!(PauseRequest {
     via: String,
     hand_in_seq: Option<u64>,
 });
-request!(CreateRequest {
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateRequest {
     line: String,
     role: Role,
     brief: Brief,
@@ -236,9 +239,42 @@ request!(CreateRequest {
     origin: Option<Id>,
     #[serde(default)]
     written_from: Vec<RowKey>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     caller_key: Option<Vec<u8>>,
-});
+    reviewer: Option<Id>,
+    accept_after_ms: Option<u64>,
+    expected: Option<ExpectedState>,
+}
+
+/// The bytes of [`ReviewedCreateArgs`], then the check.
+impl Serialize for CreateRequest {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let asked = self.clone();
+        let create = CreateArgs {
+            line: asked.line,
+            role: asked.role,
+            brief: asked.brief,
+            parent: asked.parent,
+            waits_on: asked.waits_on,
+            due: asked.due,
+            type_ref: asked.type_ref,
+            assignee: asked.assignee,
+            open_to_take: asked.open_to_take,
+            watch: asked.watch,
+            origin: asked.origin,
+            written_from: asked.written_from,
+            caller_key: asked.caller_key,
+        };
+        let args = ReviewedCreateArgs {
+            create,
+            reviewer: asked.reviewer,
+            accept_after_ms: asked.accept_after_ms,
+        };
+        match asked.expected {
+            Some(expected) => (args, CHECK, expected).serialize(to),
+            None => args.serialize(to),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -666,7 +702,19 @@ impl Serialize for TriesSeen {
     }
 }
 
-/// The `TriesSeen` prefix followed, only when handed-in pauses exist, by `handed_in_pauses`.
+/// How a result that waited for its reviewer was accepted: by whom, or, with nobody (`by` is `None`), by the rule the
+/// task names (`accept_after_ms`: no word came for that long).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedSeen {
+    /// The result, as `results` names it.
+    pub result: Id,
+    pub at: Moment,
+    pub by: Option<Id>,
+    pub accept_after_ms: Option<u64>,
+}
+
+/// The `TriesSeen` prefix followed, only when handed-in pauses exist, by `handed_in_pauses`, and, only when a result
+/// that waited for its reviewer was accepted, by `accepted`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct TriesWire {
     pub task: Id,
@@ -690,6 +738,8 @@ pub struct TriesWire {
     pub next: Option<EntryCursor>,
     #[serde(default, deserialize_with = "tail")]
     pub handed_in_pauses: Vec<HandedInPauseSeen>,
+    #[serde(default, deserialize_with = "tail")]
+    pub accepted: Vec<AcceptedSeen>,
 }
 
 impl TriesWire {
@@ -708,24 +758,25 @@ impl TriesWire {
             entries: base.entries,
             next: base.next,
             handed_in_pauses,
+            accepted: Vec::new(),
         }
     }
 }
 
-// Tasks without handed-in pauses preserve exact `TriesSeen` bytes and JSON fields.
+// Tasks without handed-in pauses and accepted reviews preserve exact `TriesSeen` bytes and JSON fields. In bytes the
+// fields before a written one are written too, each in its own place.
 impl Serialize for TriesWire {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let with_handed_in = !self.handed_in_pauses.is_empty();
+        let with_accepted = !self.accepted.is_empty();
+        let with_handed_in =
+            !self.handed_in_pauses.is_empty() || (with_accepted && !to.is_human_readable());
         let with_entries =
             to.is_human_readable() || !self.entries.is_empty() || self.next.is_some() || with_handed_in;
-        let len = if with_handed_in {
-            13
-        } else if with_entries {
-            12
-        } else {
-            10
-        };
+        let len = 10
+            + 2 * usize::from(with_entries)
+            + usize::from(with_handed_in)
+            + usize::from(with_accepted);
         let mut form = to.serialize_struct("TriesSeen", len)?;
         form.serialize_field("task", &self.task)?;
         form.serialize_field("state", &self.state)?;
@@ -743,6 +794,9 @@ impl Serialize for TriesWire {
         }
         if with_handed_in {
             form.serialize_field("handed_in_pauses", &self.handed_in_pauses)?;
+        }
+        if with_accepted {
+            form.serialize_field("accepted", &self.accepted)?;
         }
         form.end()
     }
@@ -802,6 +856,59 @@ pub struct SetAsideSeen {
     pub by: Id,
     pub at: Moment,
     pub why: String,
+}
+
+/// What `tasks.get` answers, as one form: the fields of a [`TaskSeen`] followed, only for a task with a reviewer, by
+/// those of a [`TaskReview`].
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct TaskWire {
+    pub task: Id,
+    pub line: String,
+    pub role: Role,
+    pub state: TaskState,
+    pub ready: bool,
+    pub parent: Option<Id>,
+    pub waits_on: Vec<Id>,
+    pub due: Option<Moment>,
+    pub type_ref: Option<Id>,
+    pub owner: Option<Id>,
+    pub assignee: Option<Id>,
+    pub holder: Option<Id>,
+    pub attempt: Option<Id>,
+    pub partner: Option<Id>,
+    pub open_to_take: bool,
+    pub watch: bool,
+    pub blocked_on: Vec<Id>,
+    pub fork: Option<(Id, Id)>,
+    pub brief: Option<Brief>,
+    pub result: Option<ResultSeen>,
+    pub ask: Option<AskSeen>,
+    pub key: RowKey,
+    pub done_at: Option<Moment>,
+    #[serde(default, deserialize_with = "tail")]
+    pub reviewer: Option<Id>,
+    #[serde(default, deserialize_with = "tail")]
+    pub accept_after_ms: Option<u64>,
+    #[serde(default, deserialize_with = "tail")]
+    pub wait: Option<WaitSeen>,
+}
+
+// A task with no reviewer preserves exact `TaskSeen` bytes and JSON fields.
+impl Serialize for TaskWire {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let reviewed = self.reviewer.is_some();
+        let mut form = to.serialize_struct("TaskSeen", if reviewed { 26 } else { 23 })?;
+        macro_rules! fields {
+            ($($field:ident)*) => { $(form.serialize_field(stringify!($field), &self.$field)?;)* };
+        }
+        fields!(task line role state ready parent waits_on due type_ref owner assignee holder);
+        fields!(attempt partner open_to_take watch blocked_on fork brief result ask key done_at);
+        if reviewed {
+            fields!(reviewer accept_after_ms wait);
+        }
+        form.end()
+    }
 }
 
 /// `tasks.list`: the tasks at the call's place.
@@ -907,6 +1014,19 @@ pub struct ReportRow {
     pub text: String,
     pub on: Vec<Id>,
     pub by: Id,
+    /// Of a result that waits for its reviewer (`ReportKind::InReview`): what its finish named beside the text, kept
+    /// for the result it becomes. (Added at the end of the form, written only when set.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judged: Option<Judged>,
+}
+
+impl ReportRow {
+    /// The result that waited in this report for its reviewer, as the row of `tasks.result` it becomes.
+    pub(crate) fn as_result(&self) -> ResultRow {
+        ResultRow { task: self.task, attempt: self.attempt, outcome: Outcome::Done, text: self.text.clone(), by: self.by, behind: self.behind, judged: self.judged }
+    }
 }
 
 /// A row of `tasks.answer`: one word of one person on one ask.
@@ -960,7 +1080,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<WaitArgs>(names::WAIT_ARGS);
     w.form::<CheckinArgs>(names::CHECKIN_ARGS);
     w.form::<CheckedIn>(names::CHECKED_IN);
-    w.form::<TaskSeen>(names::TASK_SEEN);
+    w.form::<TaskWire>(names::TASK_SEEN);
     w.form::<ListQuery>(names::LIST_ARGS);
     w.form::<TreeArgs>(names::TREE_ARGS);
     w.form::<ListSeen>(names::TASKS_SEEN);
