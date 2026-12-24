@@ -83,6 +83,7 @@ For the merge (G2, G6), `part_a.rs` gives:
 | `project.revise` | `moves::revise` | 3 name the lead, put people in it |
 | `project.read_seats` | `core_project::read_seats` | 3 |
 | `project.read_parent_chain` | `core_project::parent_chain` | 3 |
+| `project.read_children` | `core_project::read::children` | 3 |
 | `schedule.read_due` | `core_schedule::due` (with `ThisCopy` from `facts.copy`) | 8 keep what is due |
 | `schedule.run_now` | `core_schedule::ask_for_run_now` | 8 |
 
@@ -175,8 +176,9 @@ The ids are `verbs-a-N`, so that they do not clash with the other Gate builders'
   - Step 2 4.1 rule 1 is broken here.
 - **TRIAL[verbs-a-20]** One revision may add, remove and change the lead at once, and Check-in gives each move its own
   class. Built: `member_add` for `project.revise`, with Grant floor `memory.write`. Project's own seat rule decides (PJ-2).
-- **TRIAL[verbs-a-21]** "Only the agent that was asked may propose" a person's card. Whether an agent was asked is the
-  Gate's (or a pack's) knowledge, and `CoreFacts` does not carry it. Built: `false`, so an agent proposes only its own card.
+- **TRIAL[verbs-a-21]** "Only the agent that was asked may propose" a person's card. No row and no act holds an ask, and
+  `CoreFacts` does not carry one. Built: it is read from the seats. An agent proposes a card for an Owner under the
+  projects it leads (every parent of the card), and otherwise only its own card. The Owner confirms, as before.
 - **TRIAL[verbs-a-22]** A run now is asked by "an Owner, or a holder of the power over the class of job". That power is the
   job's (`ArmBy::Power`), and a `VerbDecl` names one. Built: `schedule.run_now`, which only an Owner holds for now.
 - **TRIAL[verbs-a-23]** The brief named the read of every verb `core.verbs.list`. `core` is no notion's prefix, and
@@ -204,7 +206,7 @@ The ids are `verbs-a-N`, so that they do not clash with the other Gate builders'
    - Memory's reads and search lack the reader's `ScopeValue` (verbs-a-1).
    - Setting's `classify_change` lacks `Kin`, the actor's children and a pack's keys (verbs-a-17), and a pack's name
      (verbs-a-9).
-   - Project's `propose` lacks "the agent was asked" (verbs-a-21).
+   - Project's `propose` lacks "the agent was asked"; the body reads it from the seats (verbs-a-21).
    - Project's `confirm` wraps, but judges a Grant and needs the role table (verbs-a-19).
    - Project's signed revision needs a keystore and a purpose of Project's own, which is no `ActDraft` (verbs-a-24).
    - Pack's `here` lacks the bodies this machine has (verbs-a-18).
@@ -259,7 +261,7 @@ Nothing.
   - the reader's `ScopeValue` (verbs-a-1);
   - the actor's `Kin` (verbs-a-17);
   - the bodies this machine has, or the table of verbs (verbs-a-18);
-  - "the agent was asked" (verbs-a-21);
+  - "the agent was asked" (verbs-a-21, read from the seats until then);
   - the role table already read (verbs-a-19);
   - and, for a search by meaning, the embedder.
 - **G2** (`tables.rs`) should:

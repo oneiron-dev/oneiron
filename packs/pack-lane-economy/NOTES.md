@@ -86,7 +86,9 @@ of its rows; bytes that are no order never stop the reader of an order's machine
 Beside the gate: `a_restored_copy_holds_the_lanes_rows_as_they_stood_and_reopens_no_job` (#10515),
 `a_period_of_two_rules_stores_the_commit_of_its_seed_and_a_read_shows_the_seed_only_once_the_period_has_ended`,
 `the_lead_seats_a_family_inside_the_seat_keys_and_a_seat_beyond_them_is_the_owners`,
-`the_planners_proposal_for_the_next_period_is_checked_at_its_mint_and_a_later_one_replaces_it` (#10524),
+`the_planners_proposal_for_the_next_period_is_checked_at_its_mint_and_a_later_one_replaces_it` (#10524; one share
+larger than the lane's own allowance is refused at the verb with `lane.no_room`, tested with a direction of a project
+in `hosts/home/tests/directions_of_a_project.rs`; the sum of the shares is still judged at the mint),
 `the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_at_once_and_an_invalid_closes_it_unscored`
 (#10446), and the four every pack owes: installed and used with no step by hand (every door), close, reopen and
 tick with the same result once (the two tests of sentence 7), the second reader (sentence 8), and

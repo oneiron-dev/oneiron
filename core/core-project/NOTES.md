@@ -82,8 +82,9 @@ Job core-trial-build, wave w2, Sun 29 Nov 2026. Builder: Claude Opus 5.5. Read w
   refused on a cycle or an unknown parent); `Slice::fits_under` (PJ-3) and `Slice::meet`, over Scope's compare along a chain.
 - **Reads** (`src/read.rs`): `read_seats(view, &ProjectId) -> Option<Seats>`, `read_in_force` (refused when a revision is held
   that the row did not fold), `roster` (Scope's `Roster` for the home room: `of` is the home room id; lead, board and members
-  once each with a role `project.seat.*`), `links`, `parent_chain`, `through_parent`, `effective_slice` (the own slice met with
-  every ancestor's), `history`, `root_project`, `descendants`.
+  once each with a role `project.seat.*`), `links`, `parent_chain`, `children` (the projects directly below one, each with its
+  name, goal, lead and home room), `through_parent`, `effective_slice` (the own slice met with every ancestor's), `history`,
+  `root_project`, `descendants`.
 - **The root project** (`first_commit`): the vault itself, at the vault place the Gate hands in, board and members the first
   person, lead empty, parents none, slice whole, birth unsigned; plus the `project.root` row naming it (PJ-6).
 - `kinds()` (entity, revision, in force, card, root; the revision and root keep the live rows over a restore, the state in

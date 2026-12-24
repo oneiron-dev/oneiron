@@ -1,7 +1,8 @@
 //! Project's verbs (DESIGN.md 3.3; step 3, 1.10; "What a bare node can do", item 3: "Start a
 //! project in a project, name its lead and its board, put people in it, write a goal or leave it
 //! empty"): propose a card, dismiss it, start the project from it, draft and make a revision of
-//! its seats, read the seats, read the chain of its parents, read the lead of the root project.
+//! its seats, read the seats, read the chain of its parents, read its direct children, read the
+//! lead of the root project.
 //!
 //! "A project's seats are signed revisions of the project's own row, not acts of the vault's log"
 //! (step 2, 4.2): Project signs them with Secret's one format under its own purpose, so they are
@@ -42,6 +43,8 @@ pub const DRAFT_REVISION: Name = Name::new("project.draft_revision");
 pub const REVISE: Name = Name::new("project.revise");
 pub const READ_SEATS: Name = Name::new("project.read_seats");
 pub const READ_PARENT_CHAIN: Name = Name::new("project.read_parent_chain");
+/// The projects directly below one: each whose parents in force hold it.
+pub const READ_CHILDREN: Name = Name::new("project.read_children");
 /// The standing lead of the vault's root project, read with no `ProjectId` in hand.
 pub const READ_ROOT_LEAD: Name = Name::new("project.read_root_lead");
 
@@ -55,6 +58,7 @@ const F_REVISED: Name = Name::new("project.revised");
 const F_REVISION_ID: Name = Name::new("project.revision_id");
 const F_SEATS: Name = Name::new("project.seats");
 const F_PARENT_CHAIN: Name = Name::new("project.parent_chain");
+const F_CHILDREN: Name = Name::new("project.children");
 const F_NOTHING: Name = Name::new("project.nothing");
 const F_ROOT_LEAD: Name = Name::new("project.root_lead");
 
@@ -67,6 +71,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: revise_decl(), run: revise },
         CoreVerb { decl: read_seats_decl(), run: read_seats },
         CoreVerb { decl: read_parent_chain_decl(), run: read_parent_chain },
+        CoreVerb { decl: read_children_decl(), run: read_children },
         CoreVerb {
             decl: read_root_lead_decl(),
             run: read_root_lead,
@@ -119,6 +124,9 @@ fn read_seats_decl() -> VerbDecl {
 }
 fn read_parent_chain_decl() -> VerbDecl {
     read(READ_PARENT_CHAIN, F_PROJECT_ID, F_PARENT_CHAIN)
+}
+fn read_children_decl() -> VerbDecl {
+    read(READ_CHILDREN, F_PROJECT_ID, F_CHILDREN)
 }
 fn read_root_lead_decl() -> VerbDecl {
     read(READ_ROOT_LEAD, F_NOTHING, F_ROOT_LEAD)
@@ -175,11 +183,27 @@ fn signed_by_actor(revised: Revised, actor: PersonId) -> Result<SignedRevision, 
     Ok(signed)
 }
 
-// TRIAL[verbs-a-21]: "only the agent that was asked may propose" a person's card; whether an agent was asked is the Gate's knowledge and `CoreFacts` does not carry it, so an agent's card for someone else is refused.
+/// Whether the agent `proposer` was asked for this card, as far as the core holds it: the card is
+/// shown to an Owner, and every parent it names has the proposer as its lead in force. An Owner's
+/// signature gave it those seats. The card gives nothing: the Owner it is shown to confirms it.
+// TRIAL[verbs-a-21]: "only the agent that was asked may propose" a person's card. No row and no
+// act holds an ask, so it is read from the seats: an agent that does not lead every parent of the
+// card is refused, and so is one whose card is for a person who is no Owner.
+fn was_asked(view: &dyn View, a: &CardProposal, proposer: PersonId, facts: &CoreFacts<'_>) -> bool {
+    let leads = |parent: &ProjectId| {
+        core_project::read_seats(view, parent).is_some_and(|seats| seats.lead == Some(proposer))
+    };
+    let parents = &a.card.parents;
+    handed(facts).owners.contains(&a.shown_to) && !parents.is_empty() && parents.iter().all(leads)
+}
+
 fn propose(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: CardProposal = args(&propose_decl(), cx, input)?;
     let (proposer, _) = person_of(cx, facts)?;
-    let (card, batch) = core_project::moves::propose(view, a.card, a.shown_to, proposer, false, &facts.folded.people, cx.at)?;
+    let asked = was_asked(view, &a, proposer, facts);
+    let people = &facts.folded.people;
+    let (card, batch) =
+        core_project::moves::propose(view, a.card, a.shown_to, proposer, asked, people, cx.at)?;
     Ok(answer(&card, batch))
 }
 
@@ -313,6 +337,21 @@ fn read_seats(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 fn read_parent_chain(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let project: ProjectId = args(&read_parent_chain_decl(), cx, input)?;
     Ok(read_answer(&core_project::parent_chain(&crate::core_body::within_reach(cx, view, facts, read_parent_chain_decl().power), project)?))
+}
+
+/// The direct children of a project: each project whose parents in force hold it, with its name,
+/// goal, lead and home room. As the reads above, it reads within the caller's reach: a child beyond
+/// it is left out, and a project beyond it, one that is not there and one with no child the caller
+/// may read are answered with the same empty list. A deeper level is asked of the child.
+fn read_children(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let project: ProjectId = args(&read_children_decl(), cx, input)?;
+    let reached = crate::core_body::within_reach(cx, view, facts, read_children_decl().power);
+    Ok(read_answer(&core_project::read::children(&reached, project)))
 }
 
 /// The standing lead of the vault's root project, for a caller who holds no `ProjectId`. As the
@@ -496,6 +535,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     // A project beyond the caller's reach reads as none (`core_project::read_seats`).
     w.form::<Option<core_project::Seats>>(F_SEATS);
     w.form::<core_scope::ParentChain>(F_PARENT_CHAIN);
+    w.form::<Vec<core_project::read::Child>>(F_CHILDREN);
     w.form::<Nothing>(F_NOTHING);
     // The root's standing lead; none when it names no lead or is beyond the caller's reach.
     w.form::<Option<PersonId>>(F_ROOT_LEAD);

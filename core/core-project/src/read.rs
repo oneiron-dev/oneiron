@@ -8,14 +8,16 @@
 
 use crate::fold::InForce;
 use crate::graph::{Link, Links, ancestors, chain_from_links};
-use crate::revision::{RevisionId, SignedRevision, Slice, folded_digest};
+use crate::revision::{GoalRecord, RevisionId, SignedRevision, Slice, folded_digest};
 use crate::{ProjectId, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles, words};
 use core_base::fingerprint::Id;
 use core_people::PersonId;
 use core_base::register::Refusal;
+use core_rows::memory::{EntityId, read_entity};
 use core_rows::scope::Window;
 use core_scope::{Member, ParentChain, Roster};
 use core_rows::store::{RowKey, View};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The key of one revision: the project's id, then the revision's, so one project's history is one
@@ -125,6 +127,32 @@ pub fn held_projects(view: &dyn View) -> BTreeSet<ProjectId> {
 /// once with its distance. Refused for a cycle and for a parent this machine cannot read.
 pub fn parent_chain(view: &dyn View, project: ProjectId) -> Result<ParentChain, Refusal> {
     chain_from_links(project, &links(view))
+}
+
+/// One direct child of a project, with what the core holds of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Child {
+    pub project: ProjectId,
+    /// The name its card gave it: the label of its entity, `None` where the view shows none.
+    pub name: Option<String>,
+    pub goal: Option<GoalRecord>,
+    pub lead: Option<PersonId>,
+    /// The id of its home room.
+    pub home_room: Id,
+}
+
+/// The direct children of `parent`, in the order of their ids: each project this view can read
+/// whose parents in force hold `parent`. The projects below a child are the child's own children.
+pub fn children(view: &dyn View, parent: ProjectId) -> Vec<Child> {
+    let below = links(view).into_iter().filter(|(_, link)| link.parents.contains(&parent));
+    below
+        .filter_map(|(project, _)| {
+            let held = read_in_force(view, project)?;
+            let name = read_entity(view, &EntityId(project.0)).map(|(_, entity)| entity.label);
+            let lead = held.seats.lead;
+            Some(Child { project, name, goal: held.goal, lead, home_room: held.home_room })
+        })
+        .collect()
 }
 
 /// For each of `parents`: who is seated on a child's board through it: its lead and board, and

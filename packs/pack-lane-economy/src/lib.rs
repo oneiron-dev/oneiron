@@ -153,6 +153,7 @@ pub mod words {
     pub const SEAT_STANDS: Name = Name::new("lane.seat_stands");
     pub const NO_SUCH_ARM: Name = Name::new("lane.no_such_arm");
     /// No first allowance fits the period's room now: the refusal names the short pool and the largest amount that fits.
+    /// Or a proposed share is larger than the lane's own allowance: it names the family and that.
     pub const NO_ROOM: Name = Name::new("lane.no_room");
     /// The division of a period was refused (too many seats, a pool short).
     pub const DIVISION_REFUSED: Name = Name::new("lane.division_refused");

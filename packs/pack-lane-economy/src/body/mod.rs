@@ -638,6 +638,7 @@ impl LaneBody {
 
     /// `lane.plan.propose`: the ceilings of the families for the next period (#10524). One standing proposal for
     /// each lane and period; a later one replaces it. The mint checks it, and else falls back to the rule's own.
+    /// A family draws on the lane's own allowance: a share larger than that is refused here.
     fn propose(
         &self,
         cx: &ActContext,
@@ -650,6 +651,18 @@ impl LaneBody {
             return Err(unreadable(&format!(
                 "a proposal of more than {PROPOSAL_CEILING} families"
             )));
+        }
+        let allowance = lane.policy.allowance_secs;
+        let over = args.ceilings.iter().find(|(_, secs)| *secs > allowance);
+        if let Some((family, secs)) = over {
+            return Err(Refusal::new(
+                words::NO_ROOM,
+                format!(
+                    "a share of {secs} seconds for family {} is larger than the lane's own \
+                     allowance; the largest amount that fits is {allowance} seconds",
+                    family.to_hex()
+                ),
+            ));
         }
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;
         let period = now.index.saturating_add(1);

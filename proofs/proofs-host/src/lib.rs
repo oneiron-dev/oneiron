@@ -43,6 +43,7 @@ pub mod openings;
 pub mod mcp;
 mod people;
 pub mod program;
+pub mod projects;
 pub mod seats;
 mod second_machine;
 mod signed_set_at;
