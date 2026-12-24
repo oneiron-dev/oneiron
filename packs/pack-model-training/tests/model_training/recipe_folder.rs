@@ -48,6 +48,53 @@ fn saving_the_recipe_where_its_folder_is_absent_says_it_is_not_there() {
 }
 
 #[test]
+fn a_recipe_name_with_a_path_separator_or_a_parent_step_is_refused_and_read_is_not_called() {
+    let machine = Machine::new();
+    let calls = std::cell::Cell::new(0);
+    let read = |folder: &Path| {
+        calls.set(calls.get() + 1);
+        on_disk(folder)
+    };
+    let names = [
+        ("a/b", "a path separator"),
+        ("..", "a parent step"),
+        ("../x", "a parent step"),
+        ("a\\b", "a path separator"),
+        ("", "is empty"),
+    ];
+    for (name, why) in names {
+        let words = match recipe_folder::files_of(read, machine.folder(), name) {
+            Err(refused @ NotTaken::NotAFolderName { .. }) => refused.to_string(),
+            taken => panic!("the name {name:?} is not refused as a folder's name: {taken:?}"),
+        };
+        assert_eq!(calls.get(), 0, "read was called for the name {name:?}");
+        assert!(words.contains(&format!("\"{name}\"")), "{words}");
+        assert!(words.contains("is not a folder name"), "{words}");
+        assert!(words.contains(why), "{words}");
+    }
+}
+
+#[test]
+fn a_plain_recipe_name_is_still_read() {
+    let machine = Machine::new();
+    let folder = machine.folder().join("skills").join(RECIPE);
+    std::fs::create_dir_all(&folder).expect("the recipe's folder");
+    std::fs::write(folder.join("SKILL.md"), b"# A recipe\n").expect("its text");
+    let asked = std::cell::RefCell::new(Vec::new());
+    let read = |at: &Path| {
+        asked.borrow_mut().push(at.to_path_buf());
+        on_disk(at)
+    };
+    let taken = recipe_folder::files_of(read, machine.folder(), RECIPE);
+    assert!(taken.is_ok(), "{taken:?}");
+    assert_eq!(
+        asked.into_inner(),
+        vec![folder],
+        "one read, of the recipe's own folder"
+    );
+}
+
+#[test]
 fn the_recipe_is_handed_back_file_by_file_with_its_bytes_where_its_folder_stands() {
     const TEXT: &[u8] = b"# A recipe\n";
     const PROGRAM: &[u8] = b"print('a run')\n";

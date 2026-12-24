@@ -39,6 +39,9 @@ pub enum NotTaken {
         looked_at: PathBuf,
         why: String,
     },
+    /// The name is not ONE folder's name under `skills/`: it is empty, or it holds a path
+    /// separator (`/` or `\`) or a parent step (`..`). It is refused before any read.
+    NotAFolderName { recipe: String, why: &'static str },
 }
 
 impl fmt::Display for NotTaken {
@@ -59,6 +62,12 @@ impl fmt::Display for NotTaken {
                 let path = looked_at.display();
                 write!(to, "the recipe {recipe} was not read: {path}: {why}")
             }
+            NotTaken::NotAFolderName { recipe, why } => {
+                write!(
+                    to,
+                    "the recipe's name \"{recipe}\" is not a folder name: {why}"
+                )
+            }
         }
     }
 }
@@ -74,6 +83,20 @@ pub fn files_of(
     pack_folder: &Path,
     recipe: &str,
 ) -> Result<Vec<RecipeFile>, NotTaken> {
+    let separator = ['/', '\\'];
+    let why = if recipe.is_empty() {
+        Some("it is empty")
+    } else if recipe.split(separator).any(|step| step == "..") {
+        Some("it holds a parent step (..)")
+    } else if recipe.contains(separator) {
+        Some("it holds a path separator (/ or \\)")
+    } else {
+        None
+    };
+    if let Some(why) = why {
+        let recipe = recipe.to_string();
+        return Err(NotTaken::NotAFolderName { recipe, why });
+    }
     let looked_at = pack_folder.join("skills").join(recipe);
     let recipe = recipe.to_string();
     let held = match read(&looked_at) {
