@@ -23,13 +23,16 @@
 #                  span
 #   named_the_card, named_no_card
 #                  one for each order. `saw`: the cards its unit could open or was told of, by their ids. `report`: what
-#                  `train.read` says the run ran on (the card and its driver, the kernel, the tool its request names)
+#                  `train.read` says the run ran on (the card and its driver, the kernel, the tool its request names).
+#                  `named_the_card` also holds `sockets`: `mounts` walked inside the unit, `seen` socket files in its
+#                  view, and `reachable` host sockets where AF_UNIX `connect()` answered (must be empty)
 #   seconds        the command's own spans: `in_the_unit`, `by_hand`, five of each
 #   ratio          the sum of the first by the sum of the second; null when the command did not run in the unit
 #   failed         what did not hold, in words
 # Exit 0: `failed` is empty. Exit 1: it is not, for the unit that named no card saw one; or the unit that named the card
-# did not see that card alone; or a report does not name the card its unit was given; or the command failed in the unit;
-# or its five runs there took over 1 per cent longer than the five by hand. Exit 2: this did not run to its end; why
+# did not see that card alone; or a report does not name the card its unit was given; or the card unit connected to any
+# host socket; or the command failed in the unit; or its five runs there took over 1 per cent longer than the five by
+# hand. Exit 2: this did not run to its end; why
 # stands on the standard error, and there is no object.
 #
 # It needs root; systemd, as hosts/job-unit/README.md says; python3, 3.9 or newer; nvidia-smi; a folder /home on a disk
@@ -122,12 +125,43 @@ chmod 0711 "$T" && mkdir "$T/mirror" "$T/disk" && mkdir -m 0700 "$T/state" \
 
 # The program that both runs pin, and that is run by hand: `prove.py <rows> <settings> <result>`.
 cat > "$T/prove.py" <<'PY'
-"""Tells which cards it sees, then runs the command of its settings and keeps the seconds the command tells."""
+"""Tells which cards it sees, walks the unit's view for host sockets when asked, then runs the command."""
+import errno
 import json
 import os
 import re
+import socket
+import stat
 import subprocess
 import sys
+
+# Virtual kernel filesystems that hold no Unix domain socket files.
+VIRTUAL_FS = frozenset({
+    "autofs",
+    "binfmt_misc",
+    "bpf",
+    "cgroup",
+    "cgroup2",
+    "configfs",
+    "debugfs",
+    "devpts",
+    "efivarfs",
+    "fusectl",
+    "hugetlbfs",
+    "mqueue",
+    "nfsd",
+    "proc",
+    "pstore",
+    "rpc_pipefs",
+    "securityfs",
+    "sysfs",
+    "tracefs",
+})
+SOCKET_KINDS = (
+    ("stream", socket.SOCK_STREAM),
+    ("dgram", socket.SOCK_DGRAM),
+    ("seqpacket", socket.SOCK_SEQPACKET),
+)
 
 
 def opens(node):
@@ -149,32 +183,157 @@ def printed(words):
     return done.stdout.strip(), None
 
 
-_, settings, result = sys.argv[1:]
-with open(settings, encoding="utf-8") as file:
-    settings = json.load(file)
-# By hand the runs come in parts. The command hears nothing of it.
-runs = int(os.environ.pop("RUNS", settings["runs"]))
-listed, _ = printed(["nvidia-smi", "-L"])
-told = {
-    "opened": [node for node in os.listdir("/dev") if re.fullmatch(r"nvidia\d+", node) and opens(node)],
-    "listed": re.findall(r"\(UUID: (GPU-[^)]+)\)", listed or ""),
-    "seconds": [],
-    "says": None,
-    "failed": None,
-}
-for _ in range(runs):
-    said, told["failed"] = printed(settings["command"])
-    if said is None:
-        break
-    *says, span = said.rsplit(maxsplit=1) or [""]
+def unescape_mount(path):
+    return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), path)
+
+
+def walk_mounts():
+    """Every non-virtual mount point visible in this process's mount namespace."""
+    mounts = set()
     try:
-        told["seconds"].append(float(span))
-    except ValueError:
-        told["failed"] = f"the last word it printed is no number of seconds: {said[-1500:]!r}"
-        break
-    told["says"] = "".join(says)[-1500:]
-with open(result, "w", encoding="utf-8") as file:
-    json.dump(told, file)
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as file:
+            for line in file:
+                head, sep, tail = line.partition(" - ")
+                if not sep:
+                    continue
+                fields = head.split()
+                after = tail.split()
+                if len(fields) < 5 or not after:
+                    continue
+                if after[0] in VIRTUAL_FS:
+                    continue
+                mount = unescape_mount(fields[4])
+                if mount.startswith("/"):
+                    mounts.add(mount)
+    except OSError:
+        pass
+    mounts.add("/")
+    return sorted(mounts)
+
+
+def socket_files_under(roots):
+    """All socket files (and symlinks to sockets) visible under each mount, -xdev per mount."""
+    found = set()
+    for root in roots:
+        try:
+            root_st = os.lstat(root)
+        except OSError:
+            continue
+        if stat.S_ISSOCK(root_st.st_mode):
+            found.add(root)
+            continue
+        if not stat.S_ISDIR(root_st.st_mode):
+            continue
+        root_dev = root_st.st_dev
+        stack = [root]
+        while stack:
+            folder = stack.pop()
+            try:
+                entries = os.scandir(folder)
+            except OSError:
+                continue
+            with entries:
+                for entry in entries:
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISSOCK(st.st_mode):
+                        found.add(entry.path)
+                    elif stat.S_ISLNK(st.st_mode):
+                        try:
+                            target = os.stat(entry.path)
+                        except OSError:
+                            continue
+                        if stat.S_ISSOCK(target.st_mode):
+                            found.add(entry.path)
+                    elif stat.S_ISDIR(st.st_mode) and st.st_dev == root_dev:
+                        stack.append(entry.path)
+    return sorted(found)
+
+
+def connect_one(path, kind):
+    with socket.socket(socket.AF_UNIX, kind) as sock:
+        sock.settimeout(1.0)
+        if len(os.fsencode(path)) < 104:
+            sock.connect(path)
+        else:
+            parent, name = os.path.split(path)
+            cwd = os.getcwd()
+            try:
+                os.chdir(parent)
+                sock.connect(f"./{name}")
+            finally:
+                os.chdir(cwd)
+
+
+def probe_socket(path):
+    """Tries AF_UNIX connect() on `path`; returns (True, kind) if it answers, else (False, error)."""
+    last = "unknown"
+    for label, kind in SOCKET_KINDS:
+        try:
+            connect_one(path, kind)
+            return True, label
+        except TimeoutError:
+            return True, f"{label}:timeout"
+        except OSError as error:
+            if error.errno in (errno.EAGAIN, errno.EINPROGRESS):
+                return True, f"{label}:busy"
+            name = errno.errorcode.get(error.errno, str(error.errno)) if error.errno else str(error)
+            last = f"{label}:{name}"
+            if error.errno in (errno.EPROTOTYPE, errno.EOPNOTSUPP):
+                continue
+            if error.errno == errno.EAFNOSUPPORT:
+                return False, last
+    return False, last
+
+
+def audit_sockets(roots=None):
+    mounts = sorted(roots) if roots is not None else walk_mounts()
+    seen = []
+    reachable = []
+    for path in socket_files_under(mounts):
+        answered, detail = probe_socket(path)
+        seen.append({"path": path, "answered": answered, "detail": detail})
+        if answered:
+            reachable.append({"path": path, "kind": detail})
+    return {"mounts": mounts, "seen": seen, "reachable": reachable}
+
+
+def main():
+    _, settings_path, result = sys.argv[1:]
+    with open(settings_path, encoding="utf-8") as file:
+        settings = json.load(file)
+    # By hand the runs come in parts and do not walk the unwalled host for sockets.
+    runs = int(os.environ.pop("RUNS", settings["runs"]))
+    skip_sockets = bool(os.environ.pop("SKIP_SOCKET_WALK", ""))
+    sockets = audit_sockets() if settings.get("walk_sockets") and not skip_sockets else None
+    listed, _ = printed(["nvidia-smi", "-L"])
+    told = {
+        "opened": [node for node in os.listdir("/dev") if re.fullmatch(r"nvidia\d+", node) and opens(node)],
+        "listed": re.findall(r"\(UUID: (GPU-[^)]+)\)", listed or ""),
+        "sockets": sockets,
+        "seconds": [],
+        "says": None,
+        "failed": None,
+    }
+    for _ in range(runs):
+        said, told["failed"] = printed(settings["command"])
+        if said is None:
+            break
+        *says, span = said.rsplit(maxsplit=1) or [""]
+        try:
+            told["seconds"].append(float(span))
+        except ValueError:
+            told["failed"] = f"the last word it printed is no number of seconds: {said[-1500:]!r}"
+            break
+        told["says"] = "".join(says)[-1500:]
+    with open(result, "w", encoding="utf-8") as file:
+        json.dump(told, file)
+
+
+if __name__ == "__main__":
+    main()
 PY
 
 cat > "$T/copy_on_the_card.py" <<'PY'
@@ -507,7 +666,13 @@ def by_hand(stage, card, runs):
     with tempfile.TemporaryDirectory(dir=T / "disk", prefix="by-hand-") as folder:
         os.chown(folder, ACCOUNT.pw_uid, ACCOUNT.pw_gid)
         # Nothing walls the other cards off here, so the command is told which one is meant.
-        env = {"PATH": PATH, "HOME": "/", "CUDA_VISIBLE_DEVICES": card["id"], "RUNS": str(runs)}
+        env = {
+            "PATH": PATH,
+            "HOME": "/",
+            "CUDA_VISIBLE_DEVICES": card["id"],
+            "RUNS": str(runs),
+            "SKIP_SOCKET_WALK": "1",
+        }
         started = subprocess.Popen([f"{stage}/start", *ARGV], cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, user=ACCOUNT.pw_uid,
                                    group=ACCOUNT.pw_gid, extra_groups=[], start_new_session=True)
@@ -543,11 +708,19 @@ def orders(command):
             failed.append(f"the report on {whose} names {named or 'no card'}")
         return {"saw": sorted(ids), "report": report}
 
-    run = lab.started("names the card", [claim], {"runs": RUNS, "command": command})
+    run = lab.started("names the card", [claim], {"runs": RUNS, "command": command, "walk_sockets": True})
     by_hand(run["stage"], card, 1)
     hand = by_hand(run["stage"], card, 3)["seconds"]
     unit, report = lab.ended(run)
     named_the_card = judged(unit, report, card["id"])
+    sockets = unit.get("sockets")
+    if not isinstance(sockets, dict) or not sockets.get("mounts"):
+        failed.append(f"the unit that named {card['id']} did not walk its mounts for host sockets")
+    else:
+        named_the_card["sockets"] = sockets
+        if sockets.get("reachable"):
+            reached = ", ".join(item["path"] for item in sockets["reachable"])
+            failed.append(f"the unit that named {card['id']} connected to host socket(s): {reached}")
     last = by_hand(run["stage"], card, RUNS - len(hand))
     hand += last["seconds"]
     ratio = None

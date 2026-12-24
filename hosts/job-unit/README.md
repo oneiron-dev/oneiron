@@ -51,8 +51,9 @@ systemd's system instance holds everything, driven by `systemd-run`, `systemctl`
   `KillMode=control-group`, TERM then KILL after `TimeoutStopSec` = the grace less three margins
   (margin = min(grace/8, 50 ms)), no network (`PrivateNetwork`, `IPAddressDeny=any`, and
   `RestrictAddressFamilies=` with nothing after it for a unit with no card, or
-  `RestrictAddressFamilies=AF_UNIX` with host socket files closed by `InaccessiblePaths` when a card
-  is named; below), a read-only system, `ProtectHome=tmpfs`, the mirror hidden but
+  `RestrictAddressFamilies=AF_UNIX` paired with empty private mounts on `/run`, `/var/run` and
+  `/dev/shm` plus closed `/dev/log` and `/var/spool` when a card is named; below), a read-only
+  system, `ProtectHome=tmpfs`, the mirror hidden but
   for the entry and the inputs (read-only), the scratch the one writable place, the journal
   inaccessible, `LimitFSIZE=<disk_bytes>`, `PrivateDevices` for CPU only or the nodes of the named
   device alone (below), and the recorder as its privileged `ExecStopPost`; then the timer
@@ -109,26 +110,30 @@ answered `CUDA_ERROR_OPERATING_SYSTEM (304)` from `cuInit`, because the empty al
 A unit that names no card keeps `RestrictAddressFamilies=` (the empty allow list, no family at all)
 and is unchanged byte for byte in its properties. A unit that names a card gets
 `RestrictAddressFamilies=AF_UNIX` and no other family. `PrivateNetwork=yes` and `IPAddressDeny=any`
-still close IP and isolate the host's abstract sockets; to stop the unit connecting to host socket
-files still visible in its mount namespace, it also receives an `InaccessiblePaths=-...` property
-(the `-` form ignores missing paths) closing every path in `HOST_SOCKET_PATHS`
-(`hosts/job-unit/src/linux.rs`), covering stock Arch and Debian hosts:
+still close IP and isolate the host's abstract sockets.
 
-- Core host sockets: `/run/dbus`, `/run/systemd`, `/run/user`, `/var/run/dbus`, `/dev/log`.
-- System, hardware and networking daemons: `/run/udev/control`, `/run/uuidd`, `/run/nscd`,
-  `/run/acpid.socket`, `/run/rpcbind.sock`, `/run/lvm`, `/run/avahi-daemon`, `/run/cups`,
-  `/run/pcscd`, `/run/chrony`, `/run/dhcpcd`, `/run/dhcpcd.sock`, `/run/dhcpcd.unpriv.sock`,
-  `/run/NetworkManager`, `/run/wpa_supplicant`, `/run/irqbalance`, `/run/seatd.sock`,
-  `/run/gssproxy.sock`, `/run/mcelog-client`.
-- Containers, virtual machines and common local services: `/run/docker.sock`, `/run/docker`,
-  `/run/containerd`, `/run/podman`, `/run/libvirt`, `/run/snapd.socket`, `/run/snapd-snap.socket`,
-  `/run/tailscale`, `/run/postgresql`, `/run/mysqld`, `/run/redis`, `/run/samba`, `/run/openldap`,
-  `/run/slapd`, `/run/fail2ban`, `/run/dovecot`, `/run/clamav`, `/run/php`, `/run/php-fpm`,
-  `/run/supervisord.sock`, `/run/supervisor.sock`.
+The third card proof (25 Dec 03:47, RTX 4090, systemd 262) passed every CUDA step with both
+`/run/nvidia-persistenced` and `/run/ssh-unix-local` closed, and showed that a deny list of names
+cannot close sockets added by a host, package or systemd release (such as
+`/run/ssh-unix-local/socket`). A card unit therefore hides host socket trees by construction (an
+allow-list mount view, `CardSocketView` in `hosts/job-unit/src/linux.rs`):
 
-Left open: `/run/nvidia-persistenced` (the NVIDIA driver's own folder; any other unknown folder
-under `/run` that the driver may need is likewise left open until the next card proof tells), and
-`/run/udev/data` (only `/run/udev/control` is closed). Nothing else of the unit's walls changes.
+- `TemporaryFileSystem=/run:ro` and `TemporaryFileSystem=/var/run:ro` replace `/run` (and `/var/run`
+  where it is not a symlink to `/run`) with empty, read-only private `tmpfs` mounts. Nothing under
+  `/run` is given back (`CARD_DRIVER_RUN_PATHS` is empty) unless a future card proof shows the
+  driver needs a specific path by name.
+- `TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev` gives the card unit an empty private
+  `/dev/shm`, since `PrivateIPC=yes` does not isolate POSIX shared memory and card units do not set
+  `PrivateDevices=yes`.
+- `PrivateTmp=yes`, `ProtectHome=tmpfs`, `InaccessiblePaths=-/root -/srv -/opt -/mnt -/media -/var/lib`
+  and `InaccessiblePaths=-/dev/log -/var/spool` keep `/tmp`, `/var/tmp`, `/home`, `/root`,
+  `/run/user`, `/var/lib`, `/var/spool` and `/dev/log` out of the unit's host view without relying
+  on `HOST_SOCKET_PATHS`.
+- None of the `TemporaryFileSystem=` properties uses an ignore-missing prefix, and there is no
+  fallback: if the service manager refuses any of them, `systemd-run` fails, `arm` disarms the
+  slice, and the card unit never starts.
+- `HOST_SOCKET_PATHS` stays only as a secondary defense-in-depth `InaccessiblePaths=-...` wall; no
+  security guarantee or new test relies on it.
 
 ## The device of a job
 

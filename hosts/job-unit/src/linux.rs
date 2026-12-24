@@ -48,12 +48,28 @@ const CARD: &str = "/dev/nvidia";
 /// The control nodes of their driver, one of each on a machine whatever the number of its cards.
 const CARD_CONTROL: [&str; 2] = ["/dev/nvidiactl", "/dev/nvidia-uvm"];
 
-/// Host socket directories and files closed by `InaccessiblePaths=-<path>` when a unit names a
-/// card and therefore allows `AF_UNIX`. `PrivateNetwork=yes` already hides abstract sockets; this
-/// closes socket files visible in the mount namespace on stock Arch and Debian hosts. Left open:
-/// `/run/nvidia-persistenced` (the driver's own folder; any other unknown socket the driver may
-/// need under `/run` is likewise left open until the next card proof tells) and `/run/udev/data`
-/// (only `/run/udev/control` is closed).
+/// Private tmpfs mounts replacing host runtime and shared-memory socket folders on a card unit by
+/// construction (an allow-list, never a list of names to hide). None carries an ignore-missing
+/// prefix: if the service manager refuses any of them, `systemd-run` fails and the unit does not
+/// start.
+const CARD_PRIVATE_MOUNTS: &[&str] = &["/run:ro", "/var/run:ro", "/dev/shm:mode=1777,nosuid,nodev"];
+
+/// Host socket paths outside `/run`, `/tmp`, `/var/tmp`, `/home`, `/var/lib` and `/dev/shm` closed
+/// on a card unit independently of [`HOST_SOCKET_PATHS`]: `/dev/log` (when it is a real socket
+/// node rather than a symlink into the empty `/run`) and `/var/spool` (spool daemons such as
+/// Postfix).
+const CARD_CLOSED_OUTSIDE_RUN: &[&str] = &["/dev/log", "/var/spool"];
+
+/// Host paths under `/run` explicitly given back to a card unit by name, read-only, because the
+/// card proof showed the driver needs them. Empty: the third card proof (25 Dec 03:47, RTX 4090,
+/// systemd 262) showed CUDA's steps need neither `/run/nvidia-persistenced` nor
+/// `/run/ssh-unix-local`.
+const CARD_DRIVER_RUN_PATHS: &[&str] = &[];
+
+/// Secondary host socket deny list closed by `InaccessiblePaths=-<path>` when a unit names a card
+/// and therefore allows `AF_UNIX`. Kept as a second wall only: the primary wall is the allow-list
+/// mount view ([`CardSocketView`]), which hides `/run`, `/var/run` and `/dev/shm` by construction
+/// even if this list is empty.
 const HOST_SOCKET_PATHS: &[&str] = &[
     "/run/dbus",
     "/run/systemd",
@@ -422,6 +438,10 @@ fn slice_call(plan: &Plan) -> Vec<String> {
 
 /// The `systemd-run` arguments of the held service: every wall, its stop sequence, its recorder.
 fn held_service(plan: &Plan, recorder: &Path) -> Vec<String> {
+    held_service_with_sockets(plan, recorder, SocketWall::for_bounds(&plan.request.bounds))
+}
+
+fn held_service_with_sockets(plan: &Plan, recorder: &Path, sockets: SocketWall) -> Vec<String> {
     let request = &plan.request;
     let (dir, unit) = (recorder.display(), &plan.unit);
     let mut args = vec![
@@ -433,8 +453,10 @@ fn held_service(plan: &Plan, recorder: &Path) -> Vec<String> {
         "--service-type=exec".to_string(),
         "--expand-environment=no".to_string(),
     ];
-    let properties = walls(plan, recorder)
+    let properties = sockets
+        .view_walls()
         .into_iter()
+        .chain(walls_with_sockets(plan, recorder, sockets))
         .chain(device_walls(&request.bounds));
     args.extend(properties.map(|property| format!("--property={property}")));
     args.push("--".to_string());
@@ -443,23 +465,75 @@ fn held_service(plan: &Plan, recorder: &Path) -> Vec<String> {
     args
 }
 
+/// Allow-list mount view paired with `AF_UNIX` on a card unit: `/run`, `/var/run` and `/dev/shm`
+/// are replaced by empty private tmpfs mounts, only driver paths proven needed are bound back
+/// read-only by name (currently none), and non-`/run` socket paths are closed independently of
+/// [`HOST_SOCKET_PATHS`].
+#[derive(Clone, Copy)]
+struct CardSocketView {
+    private_mounts: &'static [&'static str],
+    closed_outside_run: &'static [&'static str],
+    allow_under_run: &'static [&'static str],
+    secondary_inaccessible: &'static [&'static str],
+}
+
+impl CardSocketView {
+    const fn standard() -> Self {
+        Self {
+            private_mounts: CARD_PRIVATE_MOUNTS,
+            closed_outside_run: CARD_CLOSED_OUTSIDE_RUN,
+            allow_under_run: CARD_DRIVER_RUN_PATHS,
+            secondary_inaccessible: HOST_SOCKET_PATHS,
+        }
+    }
+
+    #[cfg(test)]
+    const fn without_secondary() -> Self {
+        Self {
+            secondary_inaccessible: &[],
+            ..Self::standard()
+        }
+    }
+
+    fn properties(self) -> Vec<String> {
+        let mut properties =
+            Vec::with_capacity(self.private_mounts.len() + self.allow_under_run.len() + 1);
+        properties.extend(
+            self.private_mounts
+                .iter()
+                .map(|mount| format!("TemporaryFileSystem={mount}")),
+        );
+        if !self.closed_outside_run.is_empty() {
+            properties.push(inaccessible_paths(self.closed_outside_run));
+        }
+        properties.extend(
+            self.allow_under_run
+                .iter()
+                .map(|path| format!("BindReadOnlyPaths={path}")),
+        );
+        properties
+    }
+}
+
 /// Socket family and socket-file policy of a unit: paired in one type so a unit never allows
-/// `AF_UNIX` without also hiding the host's socket files.
+/// `AF_UNIX` without also replacing `/run`, `/var/run` and `/dev/shm` with empty private mounts.
 #[derive(Clone, Copy)]
 enum SocketWall {
     /// No card: empty allow list (no family at all, `AF_UNIX` included) and no extra path wall.
     Closed,
-    /// A named card: `AF_UNIX` alone, paired with `InaccessiblePaths=-...` over
-    /// [`HOST_SOCKET_PATHS`]. The second card proof (24 Dec 22:26, RTX 4090, systemd 262) showed
-    /// `libcuda.so.1`'s `cuInit` returns `CUDA_ERROR_OPERATING_SYSTEM (304)` when `AF_UNIX` is
-    /// blocked, and passes with `RestrictAddressFamilies=AF_UNIX` alone.
-    LocalForCard,
+    /// A named card: `AF_UNIX` alone, paired with [`CardSocketView`] (empty private `/run`,
+    /// `/var/run`, `/dev/shm`, plus optional secondary `InaccessiblePaths=-...`). The second card
+    /// proof (24 Dec 22:26, RTX 4090, systemd 262) showed `libcuda.so.1`'s `cuInit` returns
+    /// `CUDA_ERROR_OPERATING_SYSTEM (304)` when `AF_UNIX` is blocked, and passes with
+    /// `RestrictAddressFamilies=AF_UNIX` alone; the third card proof (25 Dec 03:47) showed CUDA
+    /// needs neither `/run/nvidia-persistenced` nor `/run/ssh-unix-local`.
+    LocalForCard(CardSocketView),
 }
 
 impl SocketWall {
     fn for_bounds(bounds: &Bounds) -> Self {
         if bounds.device.is_some() {
-            Self::LocalForCard
+            Self::LocalForCard(CardSocketView::standard())
         } else {
             Self::Closed
         }
@@ -473,22 +547,30 @@ impl SocketWall {
             // `libcuda.so.1` needs `AF_UNIX` (`cuInit` answers `CUDA_ERROR_OPERATING_SYSTEM` (304)
             // without it on systemd 262); IP stays closed (`PrivateNetwork=yes`,
             // `IPAddressDeny=any`), abstract sockets stay isolated (`PrivateNetwork=yes`), and
-            // `inaccessible_sockets` hides host socket files.
-            Self::LocalForCard => "RestrictAddressFamilies=AF_UNIX",
+            // `view_walls` replaces host socket folders with empty private mounts.
+            Self::LocalForCard(_) => "RestrictAddressFamilies=AF_UNIX",
         }
     }
 
     fn inaccessible_sockets(self) -> Option<String> {
         match self {
             Self::Closed => None,
-            Self::LocalForCard => Some(closed_host_sockets()),
+            Self::LocalForCard(view) if view.secondary_inaccessible.is_empty() => None,
+            Self::LocalForCard(view) => Some(inaccessible_paths(view.secondary_inaccessible)),
+        }
+    }
+
+    fn view_walls(self) -> Vec<String> {
+        match self {
+            Self::Closed => Vec::new(),
+            Self::LocalForCard(view) => view.properties(),
         }
     }
 }
 
-fn closed_host_sockets() -> String {
+fn inaccessible_paths(paths: &[&str]) -> String {
     let mut property = String::from("InaccessiblePaths=");
-    for (index, path) in HOST_SOCKET_PATHS.iter().enumerate() {
+    for (index, path) in paths.iter().enumerate() {
         if index > 0 {
             property.push(' ');
         }
@@ -498,11 +580,18 @@ fn closed_host_sockets() -> String {
     property
 }
 
+fn closed_host_sockets() -> String {
+    inaccessible_paths(HOST_SOCKET_PATHS)
+}
+
 fn walls(plan: &Plan, recorder: &Path) -> Vec<String> {
+    walls_with_sockets(plan, recorder, SocketWall::for_bounds(&plan.request.bounds))
+}
+
+fn walls_with_sockets(plan: &Plan, recorder: &Path, sockets: SocketWall) -> Vec<String> {
     let request = &plan.request;
     let bounds = &request.bounds;
     let (dir, unit) = (recorder.display(), &plan.unit);
-    let sockets = SocketWall::for_bounds(bounds);
     let mut walls = words([
         "ExitType=cgroup",
         "KillMode=control-group",
@@ -1170,6 +1259,463 @@ esac"#;
         assert!(
             kept.ends_with(&format!("exited with 1: {REFUSED}")),
             "{kept}"
+        );
+    }
+
+    /// Mount-namespace view read directly from `--property=...` arguments of `systemd-run`.
+    struct UnitMountView {
+        private_mounts: Vec<PathBuf>,
+        inaccessible: Vec<PathBuf>,
+        binds: Vec<PathBuf>,
+        private_tmp: bool,
+        protect_home_tmpfs: bool,
+    }
+
+    impl UnitMountView {
+        fn parse(args: &[String]) -> Self {
+            let mut private_mounts = Vec::new();
+            let mut inaccessible = Vec::new();
+            let mut binds = Vec::new();
+            let mut private_tmp = false;
+            let mut protect_home_tmpfs = false;
+            for arg in args {
+                let Some(prop) = arg.strip_prefix("--property=") else {
+                    continue;
+                };
+                if let Some(value) = prop.strip_prefix("TemporaryFileSystem=") {
+                    for entry in value.split_whitespace() {
+                        assert!(
+                            !entry.starts_with('-'),
+                            "TemporaryFileSystem must never ignore failures: {entry}"
+                        );
+                        let target = entry.split(':').next().unwrap();
+                        private_mounts.push(PathBuf::from(target));
+                    }
+                } else if let Some(value) = prop.strip_prefix("InaccessiblePaths=") {
+                    for entry in value.split_whitespace() {
+                        let target = entry.strip_prefix('-').unwrap_or(entry);
+                        inaccessible.push(PathBuf::from(target));
+                    }
+                } else if let Some(value) = prop
+                    .strip_prefix("BindPaths=")
+                    .or_else(|| prop.strip_prefix("BindReadOnlyPaths="))
+                {
+                    for entry in value.split_whitespace() {
+                        let target = entry.strip_prefix('-').unwrap_or(entry);
+                        let mut parts = target.split(':');
+                        let first = parts.next().unwrap();
+                        let dest = parts.next().unwrap_or(first);
+                        binds.push(PathBuf::from(dest));
+                    }
+                } else if prop == "PrivateTmp=yes" {
+                    private_tmp = true;
+                } else if prop == "ProtectHome=tmpfs" {
+                    protect_home_tmpfs = true;
+                }
+            }
+            Self {
+                private_mounts,
+                inaccessible,
+                binds,
+                private_tmp,
+                protect_home_tmpfs,
+            }
+        }
+
+        fn private_roots(&self) -> Vec<PathBuf> {
+            let mut roots = self.private_mounts.clone();
+            if self.private_tmp {
+                roots.push(PathBuf::from("/tmp"));
+                roots.push(PathBuf::from("/var/tmp"));
+            }
+            if self.protect_home_tmpfs {
+                roots.push(PathBuf::from("/home"));
+                roots.push(PathBuf::from("/root"));
+                roots.push(PathBuf::from("/run/user"));
+            }
+            roots
+        }
+
+        /// Whether `host_path` from the host filesystem is visible inside this unit's mount view.
+        fn exposes_host_path(&self, host_path: &Path) -> bool {
+            let depth = |p: &Path| p.components().count();
+            let deepest_hide = self
+                .private_roots()
+                .into_iter()
+                .chain(self.inaccessible.iter().cloned())
+                .filter(|root| host_path.starts_with(root))
+                .map(|root| depth(&root))
+                .max();
+            let Some(hidden_depth) = deepest_hide else {
+                return true;
+            };
+            self.binds
+                .iter()
+                .filter(|bind| host_path.starts_with(bind))
+                .map(|bind| depth(bind))
+                .max()
+                .is_some_and(|bind_depth| bind_depth > hidden_depth)
+        }
+
+        /// Whether a path created later by the host under `host_path` is isolated by a private
+        /// mount (not merely by an `InaccessiblePaths=-...` entry that `-` would skip if absent).
+        fn hidden_by_private_mount_alone(&self, host_path: &Path) -> bool {
+            let depth = |p: &Path| p.components().count();
+            let Some(private_depth) = self
+                .private_roots()
+                .into_iter()
+                .filter(|root| host_path.starts_with(root))
+                .map(|root| depth(&root))
+                .max()
+            else {
+                return false;
+            };
+            !self
+                .binds
+                .iter()
+                .filter(|bind| host_path.starts_with(bind))
+                .map(|bind| depth(bind))
+                .max()
+                .is_some_and(|bind_depth| bind_depth > private_depth)
+        }
+    }
+
+    #[test]
+    fn a_card_unit_sees_no_host_socket_file_under_any_name_it_was_not_given() {
+        let mut card = plan(2_000);
+        card.request.bounds.device = Some("nvidia1".into());
+        let plain = plan(2_000);
+
+        // Unlisted names: must not appear in HOST_SOCKET_PATHS.
+        for unlisted in [
+            "/run/a-new-daemon/sock",
+            "/run/ssh-unix-local/socket",
+            "/run/nvidia-persistenced/socket",
+            "/var/run/a-new-daemon/sock",
+        ] {
+            assert!(
+                !HOST_SOCKET_PATHS
+                    .iter()
+                    .any(|listed| Path::new(unlisted).starts_with(listed)),
+                "{unlisted} must not rely on HOST_SOCKET_PATHS"
+            );
+        }
+
+        // Check both production properties and with HOST_SOCKET_PATHS completely emptied.
+        for args in [
+            held_service(&card, Path::new("/journal")),
+            held_service_with_sockets(
+                &card,
+                Path::new("/journal"),
+                SocketWall::LocalForCard(CardSocketView::without_secondary()),
+            ),
+        ] {
+            assert!(args.contains(&"--property=TemporaryFileSystem=/run:ro".to_string()));
+            assert!(args.contains(&"--property=TemporaryFileSystem=/var/run:ro".to_string()));
+            assert!(args.contains(
+                &"--property=TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev".to_string()
+            ));
+            assert!(args.contains(&"--property=PrivateTmp=yes".to_string()));
+            assert!(args.contains(&"--property=ProtectHome=tmpfs".to_string()));
+
+            let view = UnitMountView::parse(&args);
+            assert!(
+                !view
+                    .binds
+                    .iter()
+                    .any(|p| p.starts_with("/run") || p.starts_with("/var/run")),
+                "nothing under /run or /var/run is given back: {:?}",
+                view.binds
+            );
+
+            for host_socket in [
+                "/run/a-new-daemon/sock",
+                "/run/ssh-unix-local/socket",
+                "/run/nvidia-persistenced/socket",
+                "/run/dbus/system_bus_socket",
+                "/run/user/1000/bus",
+                "/var/run/a-new-daemon/sock",
+                "/var/run/ssh-unix-local/socket",
+                "/tmp/host-agent.sock",
+                "/var/tmp/host-daemon.sock",
+                "/dev/shm/host-ipc.sock",
+                "/dev/log",
+                "/var/lib/some-daemon/control.sock",
+                "/var/spool/postfix/public/pickup",
+                "/root/.ssh/agent.sock",
+                "/srv/app/sock",
+                "/opt/tool/sock",
+                "/mnt/share/sock",
+                "/media/usb/sock",
+                "/journal/oneiron.sock",
+            ] {
+                assert!(
+                    !view.exposes_host_path(Path::new(host_socket)),
+                    "card unit must not see host socket {host_socket}"
+                );
+            }
+            let home_socket = Path::new("/home").join("user").join(".gnupg/S.gpg-agent");
+            assert!(
+                !view.exposes_host_path(&home_socket),
+                "card unit must not see host socket {}",
+                home_socket.display()
+            );
+
+            // What was explicitly allowed stays visible.
+            assert!(view.exposes_host_path(Path::new("/mirror/bin/job")));
+            assert!(view.exposes_host_path(Path::new("/mirror/input")));
+            assert!(view.exposes_host_path(Path::new("/scratch/out")));
+            assert!(!view.exposes_host_path(Path::new("/mirror/other")));
+        }
+
+        // A unit that names no card stays unchanged: no extra private /run mount, empty AF list,
+        // PrivateDevices=yes.
+        let plain_args = held_service(&plain, Path::new("/journal"));
+        assert!(!plain_args.contains(&"--property=TemporaryFileSystem=/run:ro".to_string()));
+        assert!(!plain_args.contains(&"--property=TemporaryFileSystem=/var/run:ro".to_string()));
+        assert!(plain_args.contains(&"--property=RestrictAddressFamilies=".to_string()));
+        assert!(plain_args.contains(&"--property=PrivateDevices=yes".to_string()));
+    }
+
+    #[test]
+    fn a_socket_file_the_host_makes_later_under_run_is_not_seen_by_a_card_unit() {
+        let mut card = plan(2_000);
+        card.request.bounds.device = Some("nvidia0".into());
+
+        // Emptying HOST_SOCKET_PATHS leaves zero InaccessiblePaths under /run or /var/run, proving
+        // isolation comes from private mount replacement rather than a deny list.
+        let no_list = held_service_with_sockets(
+            &card,
+            Path::new("/journal"),
+            SocketWall::LocalForCard(CardSocketView::without_secondary()),
+        );
+        let no_list_view = UnitMountView::parse(&no_list);
+        assert!(
+            !no_list_view
+                .inaccessible
+                .iter()
+                .any(|p| p.starts_with("/run") || p.starts_with("/var/run")),
+            "empty-list card view must not rely on InaccessiblePaths under /run: {:?}",
+            no_list_view.inaccessible
+        );
+
+        for args in [held_service(&card, Path::new("/journal")), no_list] {
+            let view = UnitMountView::parse(&args);
+            for created_later in [
+                "/run/created-after-start.sock",
+                "/run/future-daemon/nested/socket",
+                "/run/.hidden-daemon/sock",
+                "/run/docker.sock",
+                "/run/user/1000/late.sock",
+                "/var/run/created-after-start/sock",
+                "/tmp/late-host.sock",
+                "/var/tmp/late-host.sock",
+                "/dev/shm/late-host.sock",
+            ] {
+                assert!(
+                    view.hidden_by_private_mount_alone(Path::new(created_later)),
+                    "host path created later must be hidden by private mount alone: {created_later}"
+                );
+            }
+            let late_home = Path::new("/home").join("user").join("late.sock");
+            assert!(
+                view.hidden_by_private_mount_alone(&late_home),
+                "host path created later must be hidden by private mount alone: {}",
+                late_home.display()
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_unit_does_not_start_when_the_manager_refuses_its_private_run_mount() {
+        let programs = programs(REFUSED);
+        let place = tempfile::tempdir().unwrap();
+        let mut request = plan(2_000).request;
+        request.bounds.device = Some("nvidia1".into());
+        request.mirror = place.path().join("mirror");
+        request.scratch = place.path().join("scratch");
+        fs::create_dir_all(request.mirror.join("bin")).unwrap();
+        fs::write(request.mirror.join("bin/job"), b"job").unwrap();
+        fs::write(request.mirror.join("input"), b"input").unwrap();
+        fs::create_dir(&request.scratch).unwrap();
+        let control = JobControl::open(&place.path().join("journal")).unwrap();
+        let failed = match control.launch(&request, Moment(1_000), &Sliced) {
+            Err(Error::Failed(failed)) => failed,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((failed.status, failed.stderr.as_str()), (Some(1), REFUSED));
+        assert!(
+            failed
+                .command
+                .contains("--property=TemporaryFileSystem=/run:ro"),
+            "{}",
+            failed.command
+        );
+        assert!(
+            failed
+                .command
+                .contains("--property=TemporaryFileSystem=/var/run:ro"),
+            "{}",
+            failed.command
+        );
+        assert!(
+            failed
+                .command
+                .contains("--property=RestrictAddressFamilies=AF_UNIX"),
+            "{}",
+            failed.command
+        );
+        let log = fs::read_to_string(programs.path().join("log")).unwrap();
+        let systemd_run_lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.starts_with("systemd-run "))
+            .collect();
+        assert_eq!(
+            systemd_run_lines.len(),
+            1,
+            "must never retry with weaker walls or list alone: {log}"
+        );
+        assert!(
+            systemd_run_lines[0].contains("--property=TemporaryFileSystem=/run:ro")
+                && systemd_run_lines[0].contains("--property=TemporaryFileSystem=/var/run:ro")
+                && systemd_run_lines[0]
+                    .contains("--property=TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev"),
+            "systemd-run call must include every private mount wall: {}",
+            systemd_run_lines[0]
+        );
+        assert!(
+            !log.lines().any(|line| line.starts_with("systemctl start ")),
+            "refused card unit must never start: {log}"
+        );
+        let slice = format!("oneiron-job-{}.slice", request.key.to_hex());
+        assert!(
+            log.contains(&format!("\nstopped {slice}\n")),
+            "disarm must stop the slice: {log}"
+        );
+        let end = control.end(request.key).unwrap().unwrap();
+        assert_eq!(end.cause, Cause::Failed);
+    }
+
+    #[test]
+    fn the_card_proof_walks_the_units_view_and_lists_every_socket_it_can_reach() {
+        let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../hosts/home/tests/train_order_on_a_card.sh");
+        let script = fs::read_to_string(&script_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", script_path.display()));
+
+        // Shell syntax check of the whole card proof script.
+        let bash_check = Command::new("bash")
+            .args(["-n", script_path.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            bash_check.status.success(),
+            "bash -n failed: {}",
+            String::from_utf8_lossy(&bash_check.stderr)
+        );
+
+        // Extract the embedded prove.py and talk.py scripts verbatim.
+        let extract = |marker: &str| -> String {
+            let start = script
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing {marker}"));
+            let body = &script[start + marker.len()..];
+            let end = body.find("\nPY\n").expect("missing closing PY heredoc");
+            body[..end].to_string()
+        };
+        let prove_py = extract("cat > \"$T/prove.py\" <<'PY'\n");
+        let talk_py = extract("cat > \"$T/talk.py\" <<'PY'\n");
+
+        // prove.py walks mountinfo mounts for sockets and tries AF_UNIX connect().
+        assert!(prove_py.contains("/proc/self/mountinfo"), "walks mounts");
+        assert!(prove_py.contains("S_ISSOCK"), "finds socket files");
+        assert!(prove_py.contains("AF_UNIX"), "probes AF_UNIX");
+        assert!(prove_py.contains(".connect("), "tries connect() on sockets");
+        // talk.py enables the socket walk on the card unit and fails if any host socket answers.
+        assert!(
+            talk_py.contains("\"walk_sockets\": True"),
+            "card order must walk sockets"
+        );
+        assert!(
+            talk_py.contains("sockets.get(\"reachable\")") && talk_py.contains("failed.append("),
+            "card proof must fail when any host socket answers"
+        );
+
+        // Run the script's real audit_sockets() against live AF_UNIX stream/dgram sockets,
+        // a symlink to a live socket, a dead socket, and an empty directory.
+        let tmp = tempfile::tempdir().unwrap();
+        let prove_file = tmp.path().join("prove.py");
+        fs::write(&prove_file, &prove_py).unwrap();
+        let talk_file = tmp.path().join("talk.py");
+        fs::write(&talk_file, &talk_py).unwrap();
+
+        let py_check = r#"
+import importlib.util, json, os, py_compile, socket, sys
+
+prove_file, talk_file, work = sys.argv[1:]
+py_compile.compile(prove_file, doraise=True)
+py_compile.compile(talk_file, doraise=True)
+
+spec = importlib.util.spec_from_file_location("prove", prove_file)
+prove = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(prove)
+
+live_dir = os.path.join(work, "live")
+os.makedirs(os.path.join(live_dir, "a-new-daemon"))
+empty_dir = os.path.join(work, "empty")
+os.makedirs(empty_dir)
+
+stream_path = os.path.join(live_dir, "a-new-daemon", "sock")
+dgram_path = os.path.join(live_dir, "dgram.sock")
+dead_path = os.path.join(live_dir, "dead.sock")
+link_path = os.path.join(live_dir, "link-to-sock")
+
+s_stream = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s_stream.bind(stream_path)
+s_stream.listen(4)
+
+s_dgram = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+s_dgram.bind(dgram_path)
+
+s_dead = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s_dead.bind(dead_path)
+s_dead.close()
+
+os.symlink(stream_path, link_path)
+
+try:
+    live_report = prove.audit_sockets([live_dir])
+    empty_report = prove.audit_sockets([empty_dir])
+finally:
+    s_stream.close()
+    s_dgram.close()
+
+seen_paths = {item["path"] for item in live_report["seen"]}
+reach_paths = {item["path"] for item in live_report["reachable"]}
+assert {stream_path, dgram_path, dead_path, link_path} <= seen_paths, seen_paths
+assert {stream_path, dgram_path, link_path} <= reach_paths, reach_paths
+assert dead_path not in reach_paths, reach_paths
+assert empty_report["seen"] == [], empty_report
+assert empty_report["reachable"] == [], empty_report
+print("ok")
+"#;
+        let out = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                py_check,
+                prove_file.to_str().unwrap(),
+                talk_file.to_str().unwrap(),
+                tmp.path().to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "python check failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 }
