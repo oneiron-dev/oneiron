@@ -365,7 +365,19 @@ fn observe(call: &Call, after: &After, id: Id, now: Moment) -> Seen {
         (Some(order), Some(state)) => match cancel {
             Some(cancel) => Stand::Over(cancel.at.min(now)),
             None if open.is_none() => Stand::Over(now),
-            None => stand(after, id, &order, &state, &placements, &starts, now),
+            None => {
+                let wait_ms = call.write_off_wait_ms();
+                stand(
+                    after,
+                    id,
+                    &order,
+                    &state,
+                    &placements,
+                    &starts,
+                    now,
+                    wait_ms,
+                )
+            }
         },
         _ => Stand::Gone,
     };
@@ -379,6 +391,8 @@ fn observe(call: &Call, after: &After, id: Id, now: Moment) -> Seen {
     }
 }
 
+/// `wait_ms`: the Setting `gpu.write_off.wait_ms`, from whose end an unconfirmed attempt may be written off.
+#[allow(clippy::too_many_arguments)]
 fn stand(
     after: &After,
     id: Id,
@@ -387,6 +401,7 @@ fn stand(
     placements: &BTreeMap<u16, PlacementRow>,
     starts: &BTreeMap<u16, Moment>,
     now: Moment,
+    wait_ms: u64,
 ) -> Stand {
     let reasons = match &state.state {
         OrderState::Open { blocked, .. } => blocked.clone(),
@@ -409,16 +424,16 @@ fn stand(
                 return Stand::Running;
             }
             // No start is proved: the attempt is open, or its end is not known, on the machine it was placed on.
+            // One whose end is not known clears at the latest when the Owner may write it off.
             let unknown = attempt
                 .as_ref()
-                .is_some_and(|attempt| attempt.phase == AttemptPhase::Unconfirmed);
-            let word = if unknown {
-                words::ATTEMPT_UNCONFIRMED
-            } else {
-                words::ATTEMPT_OPEN
+                .filter(|attempt| attempt.phase == AttemptPhase::Unconfirmed);
+            let reason = match unknown {
+                Some(attempt) => blocker::unconfirmed(attempt, wait_ms),
+                None => blocker::because(words::ATTEMPT_OPEN, Some(placement.machine)),
             };
             let blocked = match reasons.is_empty() {
-                true => vec![blocker::because(word, Some(placement.machine))],
+                true => vec![reason],
                 false => reasons,
             };
             return Stand::Waits(Waiting {

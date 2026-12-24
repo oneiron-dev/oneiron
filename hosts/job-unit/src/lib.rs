@@ -6,7 +6,9 @@
 //! same plan. [`JobControl::launch_when`] also asks its caller, with the unit armed and right
 //! before exec, whether it may still start. [`JobControl::collect`] asks the backend's host
 //! authority for the end and keeps the one durable [`End`] of a key; [`JobControl::end`] reads
-//! that end and asks nobody.
+//! that end and asks nobody. A step the host failed and said why of ([`Error::Failed`]) ends the
+//! key as a refusal does: its words are kept, the unit is taken back and the key gets its end,
+//! [`Cause::Failed`] at no length.
 //!
 //! The evidence protocol of every backend, the production [`Linux`] one as any controlled one:
 //! - `arm(plan, recorder)` establishes, before it returns, a cutoff and a host recorder that need
@@ -23,6 +25,7 @@
 use core_pack_api::base::register::Name;
 use core_pack_api::base::{Id, Purpose};
 use core_pack_api::{ContentHash, rows::scope::Moment};
+use std::fmt;
 use std::path::{Path, PathBuf};
 
 mod check;
@@ -32,6 +35,13 @@ pub mod tail;
 
 /// The evidence id of a bar: this journal's own record that the key was never let go.
 const PURPOSE_BARRED: Purpose = Purpose::new("host.job_unit.barred");
+/// The evidence id of a failure: this journal's own record that the host never made or started
+/// the unit.
+const PURPOSE_FAILED: Purpose = Purpose::new("host.job_unit.failed");
+
+/// The most of a failed step's command line and of its standard error that [`Failed`] gives back,
+/// each: the first bytes, cut back to a whole character, and then how many bytes more there were.
+pub const SAID_BYTES: usize = 2048;
 
 /// The bounds of one job: all positive, the grace strictly below the maximum.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,13 +89,16 @@ pub struct Plan {
 }
 
 /// Why a unit became empty: the job ended on its own, its cutoff fired, it was stopped, or its
-/// start was barred, so it was empty from the first ([`JobControl::barred`] has the word).
+/// start was barred, so it was empty from the first ([`JobControl::barred`] has the word); or the
+/// host failed to make or start it, so it was empty from the first too ([`JobControl::failed`] has
+/// what the host said).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
     Exited,
     Cutoff,
     Stopped,
     Barred,
+    Failed,
 }
 
 /// The one end of a job: its unit empty, since when and why, and the host's release evidence id.
@@ -108,7 +121,59 @@ pub enum Observation {
     Empty(End),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a host said of a step of a unit that failed: the command line it ran, without the words of
+/// the job's own program; its exit status; and what it wrote to its standard error. A step that is
+/// no command (a file the backend writes, a check of its own) is named instead of a command line,
+/// and its error stands for the standard error. The two texts are bounded by [`SAID_BYTES`] each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub command: String,
+    /// `None`: it ended with no exit status of its own (it could not be started, or a signal ended
+    /// it), or it was no command.
+    pub status: Option<i32>,
+    pub stderr: String,
+}
+
+impl Failed {
+    /// What a step said, each text cut to [`SAID_BYTES`].
+    pub fn new(command: &str, status: Option<i32>, stderr: &str) -> Failed {
+        Failed {
+            command: bounded(command),
+            status,
+            stderr: bounded(stderr),
+        }
+    }
+}
+
+/// The words a failure is told in: the command, how it ended, and what it said.
+impl fmt::Display for Failed {
+    fn fmt(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.status {
+            Some(status) => write!(to, "`{}` exited with {status}", self.command)?,
+            None => write!(to, "`{}` failed", self.command)?,
+        }
+        if self.stderr.is_empty() {
+            Ok(())
+        } else {
+            write!(to, ": {}", self.stderr)
+        }
+    }
+}
+
+/// The first [`SAID_BYTES`] of `text`, cut back to a whole character, and how many bytes more it
+/// had.
+fn bounded(text: &str) -> String {
+    if text.len() <= SAID_BYTES {
+        return text.to_string();
+    }
+    let mut cut = SAID_BYTES;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    format!("{} ... ({} bytes more)", &text[..cut], text.len() - cut)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Io,
     Bounds,
@@ -123,6 +188,10 @@ pub enum Error {
     Late,
     /// The start was refused before `exec`; nothing of the unit is left and its end is recorded.
     Barred,
+    /// The host failed a step of the unit and said why. From a backend: nothing of the unit runs.
+    /// From [`JobControl::launch_when`]: the words are kept ([`JobControl::failed`]), nothing of
+    /// the unit is left and its end is recorded.
+    Failed(Failed),
 }
 
 /// A host that holds units. `isolate` enforces the limits and the walls, `arm` the cutoff and
@@ -173,7 +242,11 @@ impl JobControl {
 
     /// Plans again, claims the key durably (`Exists` when it was claimed before), then isolates,
     /// arms and execs with the same plan. The first error stops the sequence and is returned; the
-    /// claim stays, so a unit that may have started is never taken for gone.
+    /// claim stays, so a unit that may have started is never taken for gone. A step the host failed
+    /// and said why of is kept with its words, the unit is taken back ([`Backend::disarm`]) and the
+    /// key gets its one end, [`Cause::Failed`] at no length: `Err(Failed)`. When the unit cannot be
+    /// taken back the error is another one, the key keeps no end, and [`JobControl::collect`] takes
+    /// the unit back later.
     pub fn launch(&self, req: &Request, now: Moment, backend: &dyn Backend) -> Result<Plan, Error> {
         self.launch_when(req, now, backend, &|| Ok(()))
     }
@@ -194,32 +267,59 @@ impl JobControl {
         let plan = self.plan(req, now)?;
         self.journal.claim(&plan)?;
         admit().or_else(|why| self.bar(&plan, &why, backend))?;
-        backend.isolate(&plan)?;
-        backend.arm(&plan, self.journal.dir())?;
+        let failed = |error| self.fail(&plan, error, backend);
+        backend.isolate(&plan).or_else(failed)?;
+        backend.arm(&plan, self.journal.dir()).or_else(failed)?;
         admit().or_else(|why| self.bar(&plan, &why, backend))?;
-        backend.exec(&plan)?;
+        backend.exec(&plan).or_else(failed)?;
         Ok(plan)
     }
 
     /// Bars the start of `plan`: the word first, so a bar cut short is finished and never a start.
     fn bar(&self, plan: &Plan, why: &Name, backend: &dyn Backend) -> Result<(), Error> {
         self.journal.bar(plan, why)?;
-        self.take_back(plan, why, backend)?;
+        self.take_back(plan, Cause::Barred, why.as_str(), backend)?;
         Err(Error::Barred)
     }
 
-    fn take_back(&self, plan: &Plan, why: &Name, backend: &dyn Backend) -> Result<End, Error> {
+    /// Ends `plan` on a step the host failed and said why of: the words first, so a failure cut
+    /// short is finished and never taken for a unit that may run. Any other error says nothing of
+    /// the unit and is returned as it is.
+    fn fail(&self, plan: &Plan, error: Error, backend: &dyn Backend) -> Result<(), Error> {
+        let failed = match error {
+            Error::Failed(failed) => failed,
+            error => return Err(error),
+        };
+        let said = failed.to_string();
+        self.journal.fail(plan, &said)?;
+        self.take_back(plan, Cause::Failed, &said, backend)?;
+        Err(Error::Failed(failed))
+    }
+
+    /// Takes back the unit of `plan` that never ran, and records its end at no length: barred with
+    /// the word `why`, or failed with what the host said.
+    fn take_back(
+        &self,
+        plan: &Plan,
+        cause: Cause,
+        why: &str,
+        backend: &dyn Backend,
+    ) -> Result<End, Error> {
         backend.disarm(plan)?;
+        let purpose = match cause {
+            Cause::Failed => PURPOSE_FAILED,
+            _ => PURPOSE_BARRED,
+        };
         let start = plan.start.0.to_be_bytes();
-        let said = [plan.unit.as_bytes(), &start, why.as_str().as_bytes()];
+        let said = [plan.unit.as_bytes(), &start, why.as_bytes()];
         self.journal.record(End {
             key: plan.request.key,
             unit: plan.unit.clone(),
             start: plan.start,
             empty: plan.start,
-            cause: Cause::Barred,
+            cause,
             exit: None,
-            release: Id::of(PURPOSE_BARRED, &said),
+            release: Id::of(purpose, &said),
         })
     }
 
@@ -232,7 +332,14 @@ impl JobControl {
             return on_time(&plan, end);
         }
         if let Some(why) = self.journal.barred(key)? {
-            return self.take_back(&plan, &why, backend).map(Some);
+            return self
+                .take_back(&plan, Cause::Barred, why.as_str(), backend)
+                .map(Some);
+        }
+        if let Some(said) = self.journal.failed(key)? {
+            return self
+                .take_back(&plan, Cause::Failed, &said, backend)
+                .map(Some);
         }
         let end = match backend.observe(&plan) {
             Ok(Observation::Live) => return Ok(None),
@@ -276,6 +383,12 @@ impl JobControl {
     /// The word the start of `key` was barred with, when it was barred.
     pub fn barred(&self, key: Id) -> Result<Option<Name>, Error> {
         self.journal.barred(key)
+    }
+
+    /// What the host said when it failed to make or start the unit of `key` ([`Failed`], in its
+    /// words), when it did.
+    pub fn failed(&self, key: Id) -> Result<Option<String>, Error> {
+        self.journal.failed(key)
     }
 
     /// An observed end counts only with the plan's identity and start, an interval that does not

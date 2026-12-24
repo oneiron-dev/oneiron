@@ -13,7 +13,15 @@
 //!   command; then the timer `<unit>-cutoff.timer`, whose service stops the unit before `term`.
 //! - `exec`: starts the held service, so the entry's first instruction runs inside every wall.
 //! - `observe`: the manager's state of the service and of its cutoff, and the slice's cgroup.
-//! - `disarm`: stops the path unit, the timer, the held service and the slice, then looks at each.
+//! - `disarm`: stops the path unit, the timer, the held service and the slice, one call each,
+//!   then looks at each.
+//!
+//! A command that fails gives back what it said ([`Failed`]): its command line, but for the words
+//! of the job's own program, its exit status and its standard error, each bounded by
+//! [`crate::SAID_BYTES`]. A failed `isolate`, `arm` or `exec` says so with [`Error::Failed`]; an
+//! `arm` that failed first takes back what it made, so nothing of the unit can start without its
+//! cutoff. `exec` answers [`Error::Unknown`] only when the manager cannot say whether the service
+//! started: `observe` decides then.
 //!
 //! The stop sequence: TERM to every process of the unit, KILL after the grace less three
 //! margins, the manager waiting for the cgroup to empty, then the recorder. The service counts
@@ -21,13 +29,14 @@
 //! tree empty, not the exit of its first process.
 
 use crate::check::device_path;
-use crate::{Backend, Bounds, Cause, End, Error, Linux, Observation, Plan, Request};
+use crate::{Backend, Bounds, Cause, End, Error, Failed, Linux, Observation, Plan, Request};
 use core_pack_api::base::{Id, hex};
 use core_pack_api::rows::scope::Moment;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, lchown};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -84,36 +93,34 @@ impl Backend for Linux {
         if !private || !named || disk(&request.scratch)? > request.bounds.disk_bytes {
             return Err(Error::Isolation);
         }
-        run("busctl", &slice_call(plan))
-            .map(drop)
-            .ok_or(Error::Isolation)
+        slice(plan)
     }
 
+    /// Every step that fails says why. What the steps before it made is taken back first.
     fn arm(&self, plan: &Plan, recorder: &Path) -> Result<(), Error> {
-        if !safe(recorder) {
-            return Err(Error::Arm);
+        let armed = arming(plan, recorder);
+        if armed.is_err() {
+            // Asked again, `JobControl` takes it back all the same; a caller that does not is
+            // left nothing that could start without its cutoff.
+            let _ = self.disarm(plan);
         }
-        for (name, script) in [("record", RECORDER), ("cutoff", CUTOFF)] {
-            let path = recorder.join(format!("{}.{name}.sh", plan.unit));
-            let mut file = File::create_new(path).map_err(|_| Error::Arm)?;
-            file.write_all(script.as_bytes()).map_err(|_| Error::Arm)?;
-        }
-        run("systemd-run", &held_service(plan, recorder)).ok_or(Error::Arm)?;
-        let at = plan.term.0.saturating_sub(margin(plan));
-        let after = at
-            .checked_sub(now_ms()?)
-            .filter(|ms| *ms > 0)
-            .ok_or(Error::Arm)?;
-        run("systemd-run", &cutoff_timer(plan, recorder, after))
-            .map(drop)
-            .ok_or(Error::Arm)
+        armed.map_err(Error::Failed)
     }
 
+    /// A start the manager refused, of a service it says is not running, never ran the entry:
+    /// what the manager said is the answer. A start it cannot say more of is for `observe`.
     fn exec(&self, plan: &Plan) -> Result<(), Error> {
         let service = format!("{}.service", plan.unit);
-        run("systemctl", &words(["start", &service]))
-            .map(drop)
-            .ok_or(Error::Unknown)
+        let Err(failed) = run("systemctl", &words(["start", &service])) else {
+            return Ok(());
+        };
+        let state = show(&service, "ActiveState").unwrap_or_default();
+        let still = state.get("ActiveState").map(String::as_str);
+        if failed.status.is_some() && matches!(still, Some("inactive" | "failed")) {
+            Err(Error::Failed(failed))
+        } else {
+            Err(Error::Unknown)
+        }
     }
 
     fn observe(&self, plan: &Plan) -> Result<Observation, Error> {
@@ -156,7 +163,7 @@ impl Backend for Linux {
         let service = format!("{}.service", plan.unit);
         run("systemctl", &words(["stop", "--no-block", &service]))
             .map(drop)
-            .ok_or(Error::Unknown)
+            .map_err(Error::Failed)
     }
 
     /// SIGKILL to every process of the unit. The manager then takes the unit down as it does any that died.
@@ -164,17 +171,17 @@ impl Backend for Linux {
         let service = format!("{}.service", plan.unit);
         run("systemctl", &words(["kill", "--signal=SIGKILL", &service]))
             .map(drop)
-            .ok_or(Error::Unknown)
+            .map_err(Error::Failed)
     }
 
+    /// One stop for each unit: a stop that names a unit the manager does not hold fails whole,
+    /// and stops none of the others (systemd 262: "Unit … not loaded.", exit 5).
     fn disarm(&self, plan: &Plan) -> Result<(), Error> {
         let units = armed_units(plan);
-        let stop: Vec<String> = ["stop".to_string()]
-            .into_iter()
-            .chain(units.clone())
-            .collect();
-        // A unit that was never made is an error of this call too; what is left decides.
-        let _ = run("systemctl", &stop);
+        for unit in &units {
+            // A unit that was never made fails its stop; what is left decides.
+            let _ = run("systemctl", &words(["stop", unit]));
+        }
         for unit in &units {
             let state = show(unit, "ActiveState")?;
             let gone = |state: &String| matches!(state.as_str(), "inactive" | "failed");
@@ -189,6 +196,41 @@ impl Backend for Linux {
 /// Every unit `isolate` and `arm` made, what could start the service before the service itself.
 fn armed_units(plan: &Plan) -> [String; 4] {
     [".path", "-cutoff.timer", ".service", ".slice"].map(|kind| format!("{}{kind}", plan.unit))
+}
+
+/// The last step of `isolate`: the manager starts the slice with the bounds of the whole tree.
+fn slice(plan: &Plan) -> Result<(), Error> {
+    run("busctl", &slice_call(plan))
+        .map(drop)
+        .map_err(Error::Failed)
+}
+
+/// The steps of `arm`, in their order; the first that fails says why.
+fn arming(plan: &Plan, recorder: &Path) -> Result<(), Failed> {
+    if !safe(recorder) {
+        let why = "the manager's property syntax does not take this path as written";
+        return Err(step(&format!("arm in {}", recorder.display()), why));
+    }
+    for (name, script) in [("record", RECORDER), ("cutoff", CUTOFF)] {
+        let path = recorder.join(format!("{}.{name}.sh", plan.unit));
+        let failed =
+            |error: std::io::Error| step(&format!("write {}", path.display()), &error.to_string());
+        let mut file = File::create_new(&path).map_err(failed)?;
+        file.write_all(script.as_bytes()).map_err(failed)?;
+    }
+    run("systemd-run", &held_service(plan, recorder))?;
+    let at = plan.term.0.saturating_sub(margin(plan));
+    let now = now_ms().ok_or_else(|| step("arm", "the clock reads before 1970"))?;
+    let Some(after) = at.checked_sub(now).filter(|ms| *ms > 0) else {
+        let why = format!("the cutoff, due at {at} ms, is not ahead of the clock at {now} ms");
+        return Err(step("arm the cutoff", &why));
+    };
+    run("systemd-run", &cutoff_timer(plan, recorder, after)).map(drop)
+}
+
+/// A step of the backend's own that failed, named as what it did, and why.
+fn step(what: &str, why: &str) -> Failed {
+    Failed::new(what, None, why)
 }
 
 /// The cutoff fired before the unit ended; else a main process killed in a clean stop was
@@ -225,11 +267,9 @@ fn stop_ms(plan: &Plan) -> u64 {
         .max(1)
 }
 
-fn now_ms() -> Result<u64, Error> {
-    let since = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Arm)?;
-    u64::try_from(since.as_millis()).map_err(|_| Error::Arm)
+fn now_ms() -> Option<u64> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    u64::try_from(since.as_millis()).ok()
 }
 
 /// A path the manager's property syntax takes as written: no space, quote, `$`, `%` or `:`.
@@ -249,7 +289,7 @@ fn readable(request: &Request) -> impl Iterator<Item = PathBuf> + '_ {
 
 /// The account's uid: it exists, it is not root and it is not the caller's own.
 fn account_uid(account: &str) -> Result<u32, Error> {
-    let entry = run("getent", &words(["passwd", account])).ok_or(Error::Account)?;
+    let entry = run("getent", &words(["passwd", account])).map_err(|_| Error::Account)?;
     let mut fields = entry.trim_end().split(':');
     let named = fields.next() == Some(account);
     let uid: u32 = fields
@@ -283,7 +323,7 @@ fn given_to(scratch: &Path, uid: u32) -> Result<(), Error> {
 fn disk(path: &Path) -> Result<u64, Error> {
     let path = path.to_str().ok_or(Error::Isolation)?;
     let out = run("stat", &words(["--file-system", "--format=%S %b", path]));
-    let out = out.ok_or(Error::Isolation)?;
+    let out = out.map_err(|_| Error::Isolation)?;
     let mut numbers = out.split_whitespace().map(str::parse::<u64>);
     match (numbers.next(), numbers.next()) {
         (Some(Ok(block)), Some(Ok(blocks))) => block.checked_mul(blocks).ok_or(Error::Isolation),
@@ -361,7 +401,9 @@ fn walls(plan: &Plan, recorder: &Path) -> Vec<String> {
         "MemorySwapMax=0",
         "PrivateNetwork=yes",
         "IPAddressDeny=any",
-        "RestrictAddressFamilies=none",
+        // No family at all: an empty allow list. `none` is the word of a unit file; systemd 262
+        // takes it from `systemd-run` as the name of a family and refuses the whole unit.
+        "RestrictAddressFamilies=",
         "PrivateIPC=yes",
         "ProtectSystem=strict",
         "ProtectHome=tmpfs",
@@ -441,7 +483,7 @@ fn show(unit: &str, properties: &str) -> Result<BTreeMap<String, String>, Error>
         "systemctl",
         &words(["show", unit, "--property", properties]),
     );
-    let out = out.ok_or(Error::Unknown)?;
+    let out = out.map_err(|_| Error::Unknown)?;
     let pairs = out.lines().filter_map(|line| line.split_once('='));
     Ok(pairs
         .map(|(name, value)| (name.to_string(), value.to_string()))
@@ -456,7 +498,7 @@ fn micros(unit: &str, property: &str) -> Result<u64, Error> {
         "busctl",
         &words(["get-property", SYSTEMD, &path, interface, property]),
     );
-    let out = out.ok_or(Error::Unknown)?;
+    let out = out.map_err(|_| Error::Unknown)?;
     let value = out
         .trim()
         .strip_prefix("t ")
@@ -496,24 +538,98 @@ fn words<const N: usize>(items: [&str; N]) -> Vec<String> {
     items.map(String::from).to_vec()
 }
 
-/// The standard output of a host program that succeeded; its diagnostics go to our stderr.
-fn run(program: &str, args: &[String]) -> Option<String> {
+/// The standard output of a host program that succeeded; its diagnostics go to our stderr. One
+/// that failed gives back what it said, and says it on our stderr as well.
+fn run(program: &str, args: &[String]) -> Result<String, Failed> {
     let mut command = Command::new(program);
     command
         .args(args)
         .stdin(Stdio::null())
-        .stderr(Stdio::inherit());
-    let out = command.output().ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    stand_ins(&mut command);
+    let line = || told(program, args);
+    let out = command
+        .output()
+        .map_err(|error| Failed::new(&line(), None, &error.to_string()))?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.success() {
+        eprint!("{stderr}");
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let mut said = stderr.trim_end().to_string();
+    if let Some(signal) = out.status.signal() {
+        said = format!("{said}\n(ended by signal {signal})")
+            .trim_start()
+            .to_string();
+    }
+    let failed = Failed::new(&line(), out.status.code(), &said);
+    eprintln!("{failed}");
+    Err(failed)
 }
+
+/// The command line of a host program as it is told: every word up to `--` and the program
+/// after it. The words of the job's own program behind it are counted, never shown.
+fn told(program: &str, args: &[String]) -> String {
+    let mut line = quoted(program);
+    let mut args = args.iter();
+    for arg in args.by_ref() {
+        line = format!("{line} {}", quoted(arg));
+        if arg == "--" {
+            break;
+        }
+    }
+    if let Some(entry) = args.next() {
+        line = format!("{line} {}", quoted(entry));
+    }
+    match args.count() {
+        0 => line,
+        1 => format!("{line} (and 1 word more, not shown)"),
+        more => format!("{line} (and {more} words more, not shown)"),
+    }
+}
+
+/// A word as a shell reads it back: as it is when it is plain, else between single quotes.
+fn quoted(word: &str) -> String {
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-=:,+@%".contains(&b);
+    if !word.is_empty() && word.bytes().all(plain) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// Under test, a test's stand-ins answer for the host's programs, once it put them on the path.
+#[cfg(test)]
+fn stand_ins(command: &mut Command) {
+    tests::STAND_INS.with_borrow(|folder| {
+        if let Some(folder) = folder {
+            command.env("PATH", folder);
+        }
+    });
+}
+
+#[cfg(not(test))]
+fn stand_ins(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{JobControl, SAID_BYTES};
     use core_pack_api::ContentHash;
     use core_pack_api::base::Purpose;
+    use std::cell::RefCell;
+    use std::os::unix::fs::PermissionsExt;
+
+    thread_local! {
+        /// The folder of this test's stand-ins for the host's programs: the one path `run` looks in.
+        pub(super) static STAND_INS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
+
+    /// What systemd 262 says when it refuses the held service (README.md, "`RestrictAddressFamilies`
+    /// on systemd 262").
+    const REFUSED: &str =
+        "Failed to start transient path unit: Failed to set unit properties: Invalid argument";
 
     fn plan(grace_ms: u64) -> Plan {
         let request = Request {
@@ -680,5 +796,163 @@ mod tests {
         assert_eq!(device_path("/dev/dri/card1"), Path::new("/dev/dri/card1"));
         assert!(safe(Path::new("/srv/job-1/scratch_2.d")));
         assert!(!safe(Path::new("/srv/job 1")) && !safe(Path::new("/srv/a:b")));
+    }
+
+    /// The first line of each stand-in: how it was called goes to the log beside it.
+    const LOGGED: &str = r#"echo "${0##*/} $*" >> "${0%/*}/log""#;
+
+    /// `systemd-run` as it failed: it says what the file `says` beside it holds, and exits 1.
+    const SYSTEMD_RUN: &str = r#"while IFS= read -r line
+do
+  printf '%s\n' "$line" >&2
+done < "${0%/*}/says"
+exit 1"#;
+
+    /// `systemctl` of a manager that holds slices alone: it shows every unit inactive and, as
+    /// systemd 262 does, stops nothing of a call that names a unit it does not hold.
+    const SYSTEMCTL: &str = r#"case $1 in
+show)
+  echo ActiveState=inactive
+  ;;
+stop)
+  shift
+  for unit in "$@"
+  do
+    case $unit in
+    *.slice)
+      ;;
+    *)
+      echo "Failed to stop $unit: Unit $unit not loaded." >&2
+      exit 5
+      ;;
+    esac
+  done
+  echo "stopped $*" >> "${0%/*}/log"
+  ;;
+esac"#;
+
+    /// Stand-ins for `busctl`, `systemd-run` and `systemctl` on this test's path, in a folder of
+    /// their own; `systemd-run` says `said`.
+    fn programs(said: &str) -> tempfile::TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("says"), format!("{said}\n")).unwrap();
+        let programs = [
+            ("busctl", ""),
+            ("systemd-run", SYSTEMD_RUN),
+            ("systemctl", SYSTEMCTL),
+        ];
+        for (name, script) in programs {
+            let path = folder.path().join(name);
+            fs::write(&path, format!("#!/bin/sh\n{LOGGED}\n{script}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        STAND_INS.set(Some(folder.path().to_path_buf()));
+        folder
+    }
+
+    #[test]
+    fn a_failed_systemd_run_gives_back_its_command_its_status_and_its_words() {
+        let more = "x".repeat(3 * SAID_BYTES);
+        let said = format!("{REFUSED}\n{more}");
+        let _programs = programs(&said);
+        let journal = tempfile::tempdir().unwrap();
+        let plan = plan(2_000);
+        let failed = match Linux.arm(&plan, journal.path()) {
+            Err(Error::Failed(failed)) => failed,
+            other => panic!("{other:?}"),
+        };
+        let unit = format!("--unit={}", plan.unit);
+        assert!(
+            failed.command.starts_with(&format!("systemd-run {unit} ")),
+            "{}",
+            failed.command
+        );
+        // The family list systemd 262 takes: `none` would be the name of a family to it.
+        assert!(
+            failed
+                .command
+                .contains(" --property=RestrictAddressFamilies= ")
+        );
+        assert!(
+            !failed.command.contains("--once"),
+            "the job's own words stay unsaid"
+        );
+        assert_eq!(failed.status, Some(1));
+        let bound = format!(" ... ({} bytes more)", said.len() - SAID_BYTES);
+        assert_eq!(failed.stderr, format!("{}{bound}", &said[..SAID_BYTES]));
+        assert!(
+            failed
+                .to_string()
+                .contains(&format!("exited with 1: {REFUSED}"))
+        );
+    }
+
+    /// The host's own `isolate` but for its account and its scratch, which a test cannot give
+    /// away: the slice is made by the manager as it is for a job.
+    struct Sliced;
+
+    impl Backend for Sliced {
+        fn isolate(&self, plan: &Plan) -> Result<(), Error> {
+            slice(plan)
+        }
+        fn arm(&self, plan: &Plan, recorder: &Path) -> Result<(), Error> {
+            Linux.arm(plan, recorder)
+        }
+        fn exec(&self, plan: &Plan) -> Result<(), Error> {
+            Linux.exec(plan)
+        }
+        fn observe(&self, plan: &Plan) -> Result<Observation, Error> {
+            Linux.observe(plan)
+        }
+        fn stop(&self, plan: &Plan) -> Result<(), Error> {
+            Linux.stop(plan)
+        }
+        fn disarm(&self, plan: &Plan) -> Result<(), Error> {
+            Linux.disarm(plan)
+        }
+    }
+
+    #[test]
+    fn an_arm_that_fails_after_isolate_stops_the_slice_it_made() {
+        let programs = programs(REFUSED);
+        let place = tempfile::tempdir().unwrap();
+        let mut request = plan(2_000).request;
+        request.mirror = place.path().join("mirror");
+        request.scratch = place.path().join("scratch");
+        fs::create_dir_all(request.mirror.join("bin")).unwrap();
+        fs::write(request.mirror.join("bin/job"), b"job").unwrap();
+        fs::write(request.mirror.join("input"), b"input").unwrap();
+        fs::create_dir(&request.scratch).unwrap();
+        let control = JobControl::open(&place.path().join("journal")).unwrap();
+        let failed = match control.launch(&request, Moment(1_000), &Sliced) {
+            Err(Error::Failed(failed)) => failed,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((failed.status, failed.stderr.as_str()), (Some(1), REFUSED));
+        let log = fs::read_to_string(programs.path().join("log")).unwrap();
+        let slice = format!("oneiron-job-{}.slice", request.key.to_hex());
+        let made = log
+            .find(&format!("busctl call {SYSTEMD} "))
+            .expect("the slice was made");
+        let stopped = log
+            .find(&format!("\nstopped {slice}\n"))
+            .expect("the slice is stopped");
+        assert!(made < stopped, "{log}");
+        let end = control
+            .end(request.key)
+            .unwrap()
+            .expect("the key has its end");
+        assert_eq!(
+            (end.cause, end.empty, end.exit),
+            (Cause::Failed, end.start, None)
+        );
+        let kept = control
+            .failed(request.key)
+            .unwrap()
+            .expect("the words are kept");
+        assert!(
+            kept.ends_with(&format!("exited with 1: {REFUSED}")),
+            "{kept}"
+        );
     }
 }

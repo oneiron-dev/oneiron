@@ -161,6 +161,12 @@ impl Call<'_> {
         self.setting(key).and_then(Value::as_int).unwrap_or(default).max(0) as u64
     }
 
+    /// The Setting `gpu.write_off.wait_ms`: how long an attempt stays unconfirmed, or owes its output, before the
+    /// Owner may write it off.
+    pub fn write_off_wait_ms(&self) -> u64 {
+        self.setting_int(&keys::WRITE_OFF_WAIT_MS, crate::declaration::defaults::WRITE_OFF_WAIT_MS)
+    }
+
     /// The Setting `gpu.offer.stale_after_ms` as both loops read it: the age past which an offer is a gone
     /// machine's, and the start window of a placement. Never under two cadences of the serving loop.
     pub fn window_ms(&self) -> u64 {

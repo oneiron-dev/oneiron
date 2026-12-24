@@ -83,19 +83,32 @@ clean() {
   trap '' HUP INT TERM
   ended "$TALK"
   ended "$ENGINE"
-  local claim unit
+  # What tells why a unit did or did not run is kept beside the folder before it goes: the program's log, and the
+  # journal of the units it made.
+  local kept=$T.kept
+  if mkdir -m 0700 "$kept"; then
+    [ ! -e "$T/engine.log" ] || cp "$T/engine.log" "$kept/engine.log"
+    ls -la "$T/state/units/" > "$kept/units.txt" 2>&1
+    echo "train_order_on_a_card.sh: the program's log and the list of its units are kept in $kept" >&2
+  fi
+  local claim unit one
   for claim in "$T"/state/units/*.claim; do
     [ -e "$claim" ] || continue
     unit=oneiron-job-$(basename "$claim" .claim)
-    systemctl stop "$unit-cutoff.timer" "$unit.path" "$unit.service" "$unit.slice"
+    # One unit at a time: the manager stops none of the units of a call that names one it does not hold.
+    for one in "$unit-cutoff.timer" "$unit.path" "$unit.service" "$unit.slice"; do
+      systemctl stop "$one"
+    done
     systemctl reset-failed "$unit.service" "$unit-cutoff.service"
-  done 2> /dev/null
-  # The manager keeps the slices that the units of all orders lie in. They go too when this run brought them and no unit
-  # is in them.
-  local all=/sys/fs/cgroup/oneiron.slice/oneiron-job.slice
-  if [ -z "$OTHERS" ] && [ -d "$all" ] && [ -z "$(find "$all" -mindepth 1 -type d -print -quit)" ]; then
-    systemctl stop oneiron.slice
-  fi
+  done
+  # The manager keeps the slices that the units of all orders lie in: each goes too once no unit is left in it, the
+  # inner one first.
+  local slice
+  for slice in oneiron.slice/oneiron-job.slice oneiron.slice; do
+    if [ -d "/sys/fs/cgroup/$slice" ] && [ -z "$(find "/sys/fs/cgroup/$slice" -mindepth 1 -type d -print -quit)" ]; then
+      systemctl stop "${slice##*/}"
+    fi
+  done
   if mountpoint -q "$T/disk"; then umount "$T/disk" || umount --lazy "$T/disk"; fi
   rm -rf --one-file-system "$T" || cannot "it leaves $T behind"
 }

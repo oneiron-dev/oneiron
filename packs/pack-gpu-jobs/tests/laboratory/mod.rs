@@ -122,6 +122,13 @@ pub struct Known {
     pub boxes: BTreeMap<Id, Rented>,
     /// What the provider's sweep shows, handed on at its next own act.
     pub sweep: Option<RentReport>,
+    /// The words the host of the next launch fails to make its unit with ([`Scope::fails_to_arm`]).
+    pub fails_to_arm: Option<String>,
+    /// The host of the next launch cannot tell whether it started the unit
+    /// ([`Scope::cannot_tell_the_next_launch`]).
+    pub cannot_tell: bool,
+    /// What the host said of each unit it failed to make, by machine and key: a look-up tells it after the state.
+    pub said: BTreeMap<(Id, Id), String>,
 }
 
 /// One box as its provider knows it.
@@ -179,6 +186,18 @@ impl Scope {
     pub fn tell(&self, machine: Id, change: impl FnOnce(&mut ScopeFacts)) {
         let mut known = self.known();
         change(known.facts.entry(machine).or_insert_with(|| facts(machine)));
+    }
+
+    /// The host of the next launch fails to make its unit and says `words`, as the base host's scope hands a launch to
+    /// it: the launch is not known yet, and the look-up tells the end at no length, `gpu.never_started`, and the words.
+    pub fn fails_to_arm(&self, words: &str) {
+        self.known().fails_to_arm = Some(words.to_string());
+    }
+
+    /// The host of the next launch cannot say whether it started the unit: the launch is not known yet, and the
+    /// look-up cannot tell until the test says what runs.
+    pub fn cannot_tell_the_next_launch(&self) {
+        self.known().cannot_tell = true;
     }
 
     /// The run under `key` ends so; its machine's next pass reads it.
@@ -414,10 +433,24 @@ impl Scope {
                 let ask: ScopeLaunch = decode(args);
                 known.asked.push((op.into(), machine, ask.key));
                 known.launches.push(ask.clone());
-                let cutoff_at = ask.cutoff_at;
-                let running = ScopeState::Running { cutoff_at };
-                known.runs.insert((machine, ask.key), running.clone());
-                Some(running)
+                let run = (machine, ask.key);
+                if let Some(said) = known.fails_to_arm.take() {
+                    let never = ScopeState::Ended {
+                        end: end(words::NEVER_STARTED, None, 0),
+                        outputs: Vec::new(),
+                    };
+                    known.runs.insert(run, never);
+                    known.said.insert(run, said);
+                    None
+                } else if std::mem::take(&mut known.cannot_tell) {
+                    known.runs.insert(run, ScopeState::CannotTell);
+                    None
+                } else {
+                    let cutoff_at = ask.cutoff_at;
+                    let running = ScopeState::Running { cutoff_at };
+                    known.runs.insert(run, running.clone());
+                    Some(running)
+                }
             }
             "signal" => {
                 let key = decode::<ScopeSignal>(args).key;
@@ -437,7 +470,25 @@ impl Scope {
                             *run = stopped;
                         }
                     }
-                    "forget" => drop(known.runs.remove(&run)),
+                    "forget" => {
+                        known.runs.remove(&run);
+                        known.said.remove(&run);
+                    }
+                    // What the host said of a unit it failed to make comes after the state.
+                    "look_up" if known.said.contains_key(&run) => {
+                        let seen = ScopeLookedUp {
+                            state: known
+                                .runs
+                                .get(&run)
+                                .cloned()
+                                .unwrap_or(ScopeState::NotKnown),
+                            told: None,
+                            ran_on: None,
+                            so_far: None,
+                            said: known.said.get(&run).cloned(),
+                        };
+                        return Ok(bytes(&seen));
+                    }
                     _ => {}
                 }
                 let state = known.runs.get(&run).cloned();
@@ -447,6 +498,7 @@ impl Scope {
                         told: None,
                         ran_on: None,
                         so_far: known.so_far.get(&run.1).cloned(),
+                        said: None,
                     }));
                 }
                 state

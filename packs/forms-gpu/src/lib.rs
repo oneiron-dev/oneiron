@@ -465,7 +465,7 @@ pub struct OutputAsk {
     pub len: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct OutputsSeen {
     /// With no name asked: every output of the order that has a row. With a name: that one output's row alone.
     pub outputs: Vec<(u16, String, OutputRow)>,
@@ -473,12 +473,34 @@ pub struct OutputsSeen {
     pub bytes: Vec<u8>,
     /// With no name asked: what the attempt `n` ran on, when its scope told it. At the end of the form and left out of
     /// the bytes when absent.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "absent_at_the_end"
-    )]
+    #[serde(default, deserialize_with = "absent_at_the_end")]
     pub ran_on: Option<RanOn>,
+    /// With no name asked: what the host of the attempt `n` said when it failed to make or start its unit, when its
+    /// scope told it. At the end of the form and left out of the bytes when absent.
+    #[serde(default, deserialize_with = "absent_at_the_end")]
+    pub said: Option<String>,
+}
+
+/// Each of the two last fields is left out when absent, but where `said` is written `ran_on` is too: left out, it would
+/// be read from the bytes of `said`.
+impl Serialize for OutputsSeen {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let fields = match (&self.ran_on, &self.said) {
+            (_, Some(_)) => 4,
+            (Some(_), None) => 3,
+            (None, None) => 2,
+        };
+        let mut form = to.serialize_struct("OutputsSeen", fields)?;
+        form.serialize_field("outputs", &self.outputs)?;
+        form.serialize_field("bytes", &self.bytes)?;
+        if fields > 2 {
+            form.serialize_field("ran_on", &self.ran_on)?;
+        }
+        if fields > 3 {
+            form.serialize_field("said", &self.said)?;
+        }
+        form.end()
+    }
 }
 
 /// What an attempt's program ran on, as its scope read it from the machine when it started the unit.
@@ -612,7 +634,8 @@ pub struct ScopeSeen {
 }
 
 /// The whole answer of `gpu.scope.look_up`: a [`ScopeSeen`], and after it what the unit runs on, read when it was
-/// started, and what it has written so far. A scope that tells neither answers the bytes of `ScopeSeen`.
+/// started, what it has written so far, and what its host said when it failed to make or start the unit. A scope that
+/// tells none of them answers the bytes of `ScopeSeen`.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ScopeLookedUp {
     pub state: ScopeState,
@@ -624,17 +647,22 @@ pub struct ScopeLookedUp {
     /// hash its file has at this moment. It may still grow or be written again.
     #[serde(default, deserialize_with = "absent_at_the_end")]
     pub so_far: Option<Vec<ScopeOutput>>,
+    /// The host's own words of a unit it failed to make or start, which never ran: the command it ran, how it ended
+    /// and what it said.
+    #[serde(default, deserialize_with = "absent_at_the_end")]
+    pub said: Option<String>,
 }
 
-/// Each of the three last fields is left out when absent, but where one is written those before it are too: left out,
+/// Each of the four last fields is left out when absent, but where one is written those before it are too: left out,
 /// they would be read from its bytes.
 impl Serialize for ScopeLookedUp {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        let fields = match (&self.told, &self.ran_on, &self.so_far) {
-            (_, _, Some(_)) => 4,
-            (_, Some(_), None) => 3,
-            (Some(_), None, None) => 2,
-            (None, None, None) => 1,
+        let fields = match (&self.told, &self.ran_on, &self.so_far, &self.said) {
+            (_, _, _, Some(_)) => 5,
+            (_, _, Some(_), None) => 4,
+            (_, Some(_), None, None) => 3,
+            (Some(_), None, None, None) => 2,
+            (None, None, None, None) => 1,
         };
         let mut form = to.serialize_struct("ScopeLookedUp", fields)?;
         form.serialize_field("state", &self.state)?;
@@ -646,6 +674,9 @@ impl Serialize for ScopeLookedUp {
         }
         if fields > 3 {
             form.serialize_field("so_far", &self.so_far)?;
+        }
+        if fields > 4 {
+            form.serialize_field("said", &self.said)?;
         }
         form.end()
     }

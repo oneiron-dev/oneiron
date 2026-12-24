@@ -17,8 +17,12 @@ mirror to check the pins and changes nothing. `launch` plans again, claims the k
 plan; the first error stops it and the claim stays. `launch_when` does the same and asks its caller
 twice whether the unit may start: with the key claimed and nothing made, and with the unit armed,
 right before `exec`. A refusal is recorded with its word (`<key>.barred`), the unit is taken back
-(`disarm`) and the key gets its one end, `barred` at no length; `exec` is not called. A unit that
-cannot be shown gone keeps its claim and no end, and `collect` takes it back later.
+(`disarm`) and the key gets its one end, `barred` at no length; `exec` is not called. A step the
+host failed and said why of (`Error::Failed`, below) ends the key the same way: its words are
+recorded (`<key>.failed`, read back by `failed`), the unit is taken back and the key gets its one
+end, `failed` at no length. Any other error of a step says nothing of the unit and leaves the key
+without an end. A unit that cannot be shown gone keeps its claim and no end, and `collect` takes it
+back later.
 `collect` asks the host (`observe`) until an
 end is final and keeps that one end (`Late` when the unit was empty only after its deadline; the end
 is kept); `end` reads the kept end and asks nobody. `stop` has the backend tell the whole unit to end
@@ -45,21 +49,53 @@ systemd's system instance holds everything, driven by `systemd-run`, `systemctl`
   `<unit>.service` in that slice, held behind the path unit `<unit>.path` (it waits for
   `<journal>/<unit>.exec`, which nobody writes): `--uid=<account>`, `ExitType=cgroup`,
   `KillMode=control-group`, TERM then KILL after `TimeoutStopSec` = the grace less three margins
-  (margin = min(grace/8, 50 ms)), no network (`PrivateNetwork`, `IPAddressDeny=any`,
-  `RestrictAddressFamilies=none`), a read-only system, `ProtectHome=tmpfs`, the mirror hidden but
+  (margin = min(grace/8, 50 ms)), no network (`PrivateNetwork`, `IPAddressDeny=any`, and
+  `RestrictAddressFamilies=` with nothing after it, the empty allow list: no family at all, `AF_UNIX`
+  neither; below), a read-only system, `ProtectHome=tmpfs`, the mirror hidden but
   for the entry and the inputs (read-only), the scratch the one writable place, the journal
   inaccessible, `LimitFSIZE=<disk_bytes>`, `PrivateDevices` for CPU only or the nodes of the named
   device alone (below), and the recorder as its privileged `ExecStopPost`; then the timer
   `<unit>-cutoff.timer`, due one margin before `term`, whose service notes the moment in
-  `<journal>/<unit>.cutoff` and stops the service.
-- `exec`: `systemctl start <unit>.service`.
+  `<journal>/<unit>.cutoff` and stops the service. A step that fails takes back what the steps
+  before it made (`disarm`) and says why.
+- `exec`: `systemctl start <unit>.service`. A start that fails of a service the manager then shows
+  `inactive` or `failed` never ran the entry: `Error::Failed` with what `systemctl` said. When the
+  manager cannot say (no answer, another state), `Error::Unknown`, and `observe` decides.
 - `stop`: `systemctl stop --no-block <unit>.service`. `kill`: `systemctl kill --signal=SIGKILL
   <unit>.service`, which reaches every process of the unit.
 - `observe`: `systemctl show` and `busctl get-property` of the service and of its cutoff, and the
   kernel's `cgroup.events` of the slice: `Empty` only when the service is inactive and the slice
   holds no process.
-- `disarm`: `systemctl stop` of the path unit, the cutoff timer, the service and the slice, then a
-  look at each: `Ok` only when all four are inactive.
+- `disarm`: `systemctl stop` of the path unit, the cutoff timer, the service and the slice, one call
+  each, then a look at each: `Ok` only when all four are inactive. One call for all four would stop
+  none of them when one was never made: systemd 262 refuses such a call whole ("Unit … not loaded.",
+  exit 5).
+
+### What a failed step says
+
+Every command of the backend that fails (`busctl`, `systemd-run`, `systemctl`, and `getent` and
+`stat` of `isolate`) gives back `Failed`: its command line, its exit status (`None` when it had none:
+it could not be started, or a signal ended it) and its standard error. The command line is every word
+up to `--` and the program after it; the words of the job's own program behind it are counted, never
+shown, so no argument of the job is told. Each of the two texts is cut to its first `SAID_BYTES` (2048)
+bytes, back to a whole character, and then says how many bytes more there were. A step of the
+backend's own (a script it writes into the journal, the cutoff that is already due) is named in place
+of a command, with its error in place of the standard error. The words go to the engine's stderr as
+one line as well. `isolate`, `arm`, `exec`, `stop` and `kill` answer `Error::Failed` with them (a
+failed `getent` is `Account`, a failed `stat` `Isolation`, as before); `observe` keeps
+`Error::Unknown` for anything it cannot read.
+
+### `RestrictAddressFamilies` on systemd 262
+
+`RestrictAddressFamilies=none` is a word of a unit file. `systemd-run` 262 sends it to the manager as
+it is, as an allow list that names one family, `none`; the manager refuses it, and with it the whole
+transient unit: "Failed to start transient path unit: Failed to set unit properties: Invalid argument".
+That is what the first card proof met: the slices were made, then no path, service or timer unit.
+`RestrictAddressFamilies=` with nothing after it reaches the manager as an empty allow list, and
+the service it starts is refused every family (`AF_UNIX`, `AF_INET`, `AF_INET6`, `AF_NETLINK` and
+`AF_PACKET` were tried: "Address family not supported by protocol"). The manager writes that list
+into the transient unit as `RestrictAddressFamilies=none`, and a service started after a
+`systemctl daemon-reload` is refused every family all the same.
 
 ## The device of a job
 
@@ -140,17 +176,36 @@ end, the recorder's `<unit>.release` and the cutoff's `<unit>.cutoff`.
 Cleanup (the run's own units and folders only):
 
 ```sh
-systemctl stop oneiron-job-<hex>-cutoff.timer oneiron-job-<hex>.path oneiron-job-<hex>.slice
+for unit in oneiron-job-<hex>-cutoff.timer oneiron-job-<hex>.path oneiron-job-<hex>.service oneiron-job-<hex>.slice; do
+  systemctl stop "$unit"
+done
 systemctl reset-failed oneiron-job-<hex>.service oneiron-job-<hex>-cutoff.service
 rm -rf <journal> <scratch>
 ```
+
+One `systemctl stop` for each unit: a call that names a unit that is not there stops none of the
+others.
 
 ## Two observations, kept apart
 
 - The local CPU contract: `tests/seat_unit_dies_at_its_own_bound.rs` (`pinned_launch_plan`,
   `enforce_before_exec`, `whole_tree_deadline`, `durable_single_end`) runs the production
   `JobControl` with a controlled backend and a pinned CPU input, offline, with no account, service
-  or device of the host. `tests/barred_before_exec.rs` does the same for a refused start. The
-  `disarm` and the `kill` of `Linux` have not run against a service manager.
+  or device of the host. `tests/barred_before_exec.rs` does the same for a refused start. The tests
+  of `src/linux.rs` run `Linux` against stand-ins of `systemd-run`, `systemctl` and `busctl` on the
+  path: a failed `systemd-run` gives back its words, and an `arm` that failed after `isolate` stops
+  the slice `isolate` made, by a stand-in `systemctl` that refuses a stop as systemd 262 does.
+- systemd 262.1 as PID 1 in a container of user, mount, cgroup, network and PID namespaces, with no
+  root of the host (24 Dec 2026, for the fix of the first card proof): the `systemd-run` arguments of
+  `held_service` and `cutoff_timer`, one property at a time and all together, against that manager:
+  only `RestrictAddressFamilies=none` is refused (above). With `RestrictAddressFamilies=` the held
+  service armed whole and its `systemctl start` ran the entry inside the walls: its working
+  directory the scratch, `/home` showing the bound folder alone, the mirror showing the entry and the
+  input alone, `AF_UNIX` refused, the recorder run after it, exit 0. A `systemctl stop`
+  that names a unit never made fails whole and stops nothing (exit 5); one call for each unit stops
+  the others; empty `oneiron-job.slice` and `oneiron.slice` stop. What that run could not show: it
+  ran as the root of its own user namespace, with no account but root mapped (no `--uid` of another
+  account), no device control of the host's cgroup, no card and no node of a driver. The
+  `disarm` and the `kill` of `Linux` have still not run against the host's own service manager.
 - The disposable Linux run of `host-job-unit-qualify`: NOT RUN in this cut, and owed. No result of
   the local contract stands in for it.

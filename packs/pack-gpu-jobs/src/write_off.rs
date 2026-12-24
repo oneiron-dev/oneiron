@@ -14,16 +14,22 @@ use core_pack_api::rows::scope::Moment;
 /// counted from that moment. Any other attempt is never written off (`Err(None)`): the old door refused a job that
 /// had ended (`Ended`), and a running one is the backend's to confirm. Old: `write_off_gpu_job`'s checks.
 pub fn may_write_off(phase: AttemptPhase, since: Moment, output_owed_since: Option<Moment>, wait_ms: u64, now: Moment) -> Result<(), Option<Moment>> {
+    let from = open_from(phase, since, output_owed_since, wait_ms).ok_or(None)?;
+    if now < from { Err(Some(from)) } else { Ok(()) }
+}
+
+/// The moment from which [`may_write_off`] lets the attempt be written off, whatever the time is now: what clears the
+/// wait of its order once nothing else does. `None` for an attempt that is never written off.
+pub fn open_from(phase: AttemptPhase, since: Moment, output_owed_since: Option<Moment>, wait_ms: u64) -> Option<Moment> {
     let since = match (phase, output_owed_since) {
-        (AttemptPhase::Ended, _) => return Err(None),
+        (AttemptPhase::Ended, _) => return None,
         // Owed first and unconfirmed later (the placing side wrote it so while its machine was away): the wait
         // counts from the earlier moment.
         (AttemptPhase::Unconfirmed, owed_since) => owed_since.map_or(since, |owed_since| owed_since.min(since)),
         (_, Some(owed_since)) => owed_since,
-        (_, None) => return Err(None),
+        (_, None) => return None,
     };
-    let from = Moment(since.0.saturating_add(wait_ms));
-    if now < from { Err(Some(from)) } else { Ok(()) }
+    Some(Moment(since.0.saturating_add(wait_ms)))
 }
 
 #[cfg(test)]

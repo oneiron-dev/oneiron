@@ -1229,3 +1229,21 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
 - **cash leaves**: Only one rented box stands for one attempt of an order; a second rent is refused. Guard: `tests/gpu_jobs/main.rs::money::a_second_rent_for_the_same_attempt_is_refused`. Break: in `src/body/renting.rs`, `wanted`, `if call.rows::<BoxRow>(&kinds::BOX, &[]).iter().any(|(_, row)| stands(row)) {` becomes `if false && call.rows::<BoxRow>(&kinds::BOX, &[]).iter().any(|(_, row)| stands(row)) {`.
 - **cash leaves**: Only the box's own provider, in an act of its own, tells the word on its create. Guard: `tests/gpu_jobs/main.rs::money::the_word_on_a_create_is_heard_only_from_the_boxs_own_provider`. Break: in `src/body/renting.rs`, `up_told`, `if !call.cx.is_own_act_of(&row.provider) {` becomes `if false && !call.cx.is_own_act_of(&row.provider) {`.
 - **cash leaves**: A claim rent is refused when the offer's maximum is above the ticket budget. Guard: `tests/rental_claim.rs::a_rent_whose_maximum_is_above_the_tickets_budget_is_refused` (in `host-node`). Break: in `src/body/renting/claim.rs`, `rent`, `if offer.maximum > bound.ticket.budget {` becomes `if false && offer.maximum > bound.ticket.budget {`.
+
+## A unit that fails to arm (Thu 24 Dec 2026): it says why, and its attempt ends
+
+- THE FIRST CARD PROOF placed its order, and attempt 1 stayed `Unconfirmed`, blocked by `gpu.attempt_unconfirmed` with
+  no moment it would clear. The base host had made the slices and no service: systemd 262 refused the held service's
+  `RestrictAddressFamilies=none` from `systemd-run` (`hosts/job-unit/README.md` says what was found, and how).
+- A UNIT ITS HOST FAILED TO MAKE OR START never ran. The base host keeps what its host said, takes back what was made and
+  records the end at no length; its scope tells the end, `gpu.never_started`, at the look-up, and after it the host's
+  words (`ScopeLookedUp::said`). The attempt ends there and is never unconfirmed: the order goes on by the after rule,
+  as for any end that never started. The words are a row of their own beside the attempt, `gpu.attempt_said`, written
+  once, and `gpu.output.read` with no name answers them for the attempt asked for (`OutputsSeen::said`).
+- AN UNCONFIRMED ATTEMPT names when its wait clears at the latest: `clears_at` of `gpu.attempt_unconfirmed` is the moment
+  from which the Owner may write it off (`gpu.write_off.wait_ms` after it became unconfirmed, or after its output was
+  owed when that came first), and the order's `earliest` with it. Its scope may still tell its end before then. A start
+  the host cannot answer is such an attempt: the look-up decides it.
+- NOT IN `kept_bytes.tsv` YET: a line for `ScopeLookedUp` and `OutputsSeen` with `said`. A line is read by the landed
+  test `packs/forms-gpu/tests/kept_bytes.rs`, which this change does not touch; without `said` both forms keep the
+  bytes of their lines.

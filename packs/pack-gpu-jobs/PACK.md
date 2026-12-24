@@ -45,8 +45,9 @@ This pack decides which machine runs a work order, and when.
   told apart. Ask for the next page with the `next` of the page before.
 - Read what came home (`gpu.output.read`): the outputs an attempt declared, each with its length and hash, and what it
   ran on: the card it was given, by its id and its name, and the versions of the card's driver, of the kernel and of
-  each tool it asked for. What its machine could not read is told as not read. With a name, a stretch of that one
-  output's bytes.
+  each tool it asked for. What its machine could not read is told as not read. An attempt whose machine failed to make
+  or start its unit never ran: it ends at once, and this tells what the machine's host said of it (the command, how it
+  ended and what it wrote). With a name, a stretch of that one output's bytes.
 - Retire a lane from its boxes (`gpu.box.retire`): the request names the lane, which is the place of the call, and
   every box that maps it, and removes nothing itself. The files leave a box only after that box's own archive was
   read back and holds exactly the same files, and only where `gpu.box.retire.may` allows the read, the copy and the

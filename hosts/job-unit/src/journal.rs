@@ -1,5 +1,6 @@
-//! The journal directory: one claim, at most one bar and at most one end per key, each published
-//! once, complete and synced before it counts, and the host recorder's release evidence beside them.
+//! The journal directory: one claim, at most one bar or one failure and at most one end per key,
+//! each published once, complete and synced before it counts, and the host recorder's release
+//! evidence beside them.
 //!
 //! A record is text: a head line, then one `<tag> <value>` line per field; names, paths and
 //! words are written as lowercase hex of their bytes, so no value holds a space or a line break.
@@ -20,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const CLAIM: &str = "oneiron-job-claim 1";
 const END: &str = "oneiron-job-end 1";
 const BARRED: &str = "oneiron-job-barred 1";
+const FAILED: &str = "oneiron-job-failed 1";
 
 /// Tells apart the staging files of one process.
 static STAGED: AtomicU64 = AtomicU64::new(0);
@@ -102,6 +104,22 @@ impl Journal {
         };
         let why = text_of(Fields::of(&text, BARRED)?.one("why")?)?;
         Name::parse(&why).map(Some).map_err(|_| Error::Io)
+    }
+
+    /// Records what the host said when it failed to make or start the unit of the plan's key; the
+    /// first words stand.
+    pub(crate) fn fail(&self, plan: &Plan, said: &str) -> Result<(), Error> {
+        let mut text = format!("{FAILED}\n");
+        put(&mut text, "said", &hex::encode(said.as_bytes()));
+        let name = format!("{}.failed", plan.request.key.to_hex());
+        self.publish(&name, text.as_bytes()).map(drop)
+    }
+
+    pub(crate) fn failed(&self, key: Id) -> Result<Option<String>, Error> {
+        let Some(text) = self.read(&format!("{}.failed", key.to_hex()))? else {
+            return Ok(None);
+        };
+        text_of(Fields::of(&text, FAILED)?.one("said")?).map(Some)
     }
 
     /// The release evidence id the host recorder wrote for `unit`, once it wrote one.
@@ -218,6 +236,7 @@ fn cause_word(cause: Cause) -> &'static str {
         Cause::Cutoff => "cutoff",
         Cause::Stopped => "stopped",
         Cause::Barred => "barred",
+        Cause::Failed => "failed",
     }
 }
 
@@ -227,6 +246,7 @@ fn cause_of(word: &str) -> Result<Cause, Error> {
         "cutoff" => Ok(Cause::Cutoff),
         "stopped" => Ok(Cause::Stopped),
         "barred" => Ok(Cause::Barred),
+        "failed" => Ok(Cause::Failed),
         _ => Err(Error::Io),
     }
 }

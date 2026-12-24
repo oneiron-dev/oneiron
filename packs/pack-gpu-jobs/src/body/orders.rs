@@ -1221,8 +1221,8 @@ pub(super) fn outputs_of(call: &Call, order: Id) -> Vec<(u16, String, OutputRow)
 }
 
 /// `gpu.output.read`: with a name, a stretch of that one output's bytes and its row, read by its key: no other row
-/// of the order is scanned or answered, at any stretch. With no name, the outputs of the order that came home, and
-/// what the attempt of the number asked for ran on. What a run on a rented box has written so far is read the same way
+/// of the order is scanned or answered, at any stretch. With no name, the outputs of the order that came home, what
+/// the attempt of the number asked for ran on, and what its host said when it failed to make or start its unit. What a run on a rented box has written so far is read the same way
 /// while it runs, and after it was lost: its row says `gpu.attempt_open`, and its length is what there is to read.
 pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
     let ask: OutputAsk = call.args()?;
@@ -1238,6 +1238,7 @@ pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
             outputs: outputs_of(call, ask.order),
             bytes: Vec::new(),
             ran_on: call.row(&numbered(kinds::RAN_ON, ask.order, ask.n)),
+            said: call.row(&numbered(kinds::SAID, ask.order, ask.n)),
         }));
     };
     let key = output_key(ask.order, ask.n, &name);
@@ -1273,6 +1274,7 @@ pub(super) fn output_read(call: &Call) -> Result<Answer, Refusal> {
         outputs: vec![(ask.n, name, row)],
         bytes,
         ran_on: None,
+        said: None,
     }))
 }
 

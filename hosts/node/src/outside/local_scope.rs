@@ -318,6 +318,8 @@ enum StoredCause {
     Cutoff,
     Stopped,
     Barred,
+    /// The host failed to make or start the unit, and said why (`JobControl::failed`).
+    Failed,
 }
 
 impl From<&UnitEnd> for ObservedEnd {
@@ -332,6 +334,7 @@ impl From<&UnitEnd> for ObservedEnd {
                 Cause::Cutoff => StoredCause::Cutoff,
                 Cause::Stopped => StoredCause::Stopped,
                 Cause::Barred => StoredCause::Barred,
+                Cause::Failed => StoredCause::Failed,
             },
             exit: end.exit,
             release: end.release,
@@ -345,7 +348,7 @@ impl ObservedEnd {
             StoredCause::Exited => gpu_words::EXITED,
             StoredCause::Cutoff => gpu_words::TIME_LIMIT,
             StoredCause::Stopped => gpu_words::STOPPED,
-            StoredCause::Barred => gpu_words::NEVER_STARTED,
+            StoredCause::Barred | StoredCause::Failed => gpu_words::NEVER_STARTED,
         };
         GpuEnd {
             cause,
@@ -1517,7 +1520,7 @@ impl LocalScopePort {
         };
 
         let started = rt.journal.start(&journal_req, &sig, &env, &manager);
-        // A unit that was barred ran on nothing.
+        // A unit that was barred, or that its host failed to make or start, ran on nothing.
         let may_run = matches!(started, Ok(_) | Err(job_journal::Error::Uncertain));
         if let Some(ran_on) = ran_on.filter(|_| may_run) {
             rt.durable
@@ -1545,7 +1548,8 @@ impl LocalScopePort {
                         cutoff_at: Some(validated.effective_cutoff),
                     }
                 } else {
-                    // Barred: its end is recorded, at no length and with the word.
+                    // Barred, or failed by the host: its end is recorded, at no length, with the
+                    // word or with what the host said.
                     observe_scope_state(
                         rt,
                         self.backend.as_ref(),
@@ -1623,6 +1627,7 @@ impl LocalScopePort {
             told,
             ran_on: ran_on.and_then(|kept| decode_exact(kept)),
             so_far,
+            said: rt.job_control.failed(key).ok().flatten(),
         };
         SendOutcome::Sent {
             answer: far_answer(200, encode(&seen)),
@@ -2843,7 +2848,8 @@ impl UnitManager for LocalUnitManager<'_> {
             .launch_when(req, self.now, self.backend, admit);
         match launched {
             Ok(_) => Ok(()),
-            Err(UnitError::Barred) => Err(job_journal::Error::Barred),
+            // A unit its host failed to make or start never ran either: its end is recorded.
+            Err(UnitError::Barred | UnitError::Failed(_)) => Err(job_journal::Error::Barred),
             Err(UnitError::Pin) => Err(job_journal::Error::Pin),
             Err(UnitError::Exists) => Err(job_journal::Error::Conflict),
             Err(_) => Err(job_journal::Error::Uncertain),
@@ -3105,7 +3111,8 @@ fn observe_scope_state(
         if let Some(meta) = rt.durable.attempts.get_mut(&key) {
             meta.observed_end = Some(end.clone());
         }
-        if end.cause == StoredCause::Barred {
+        // A unit that never ran, barred or failed by its host, left nothing to look for.
+        if matches!(end.cause, StoredCause::Barred | StoredCause::Failed) {
             let mut end = end.to_gpu_end();
             if let Ok(Some(word)) = rt.job_control.barred(key) {
                 end.cause = word;

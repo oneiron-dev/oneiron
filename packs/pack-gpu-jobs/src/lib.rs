@@ -79,6 +79,10 @@ pub mod kinds {
     /// What an attempt ran on (`forms::RanOn`), keyed as the attempt: written once, by the serving side, as the scope
     /// that started it tells it.
     pub const RAN_ON: Name = Name::new("gpu.attempt_ran_on");
+    /// What the host of an attempt said when it failed to make or start the attempt's unit, which never ran (text:
+    /// the command it ran, how it ended, what it wrote), keyed as the attempt: written once, by the serving side, as
+    /// the scope tells it.
+    pub const SAID: Name = Name::new("gpu.attempt_said");
     /// An output that came home, keyed by the order's id, `/`, the attempt's number, `/`, the output's name.
     pub const OUTPUT: Name = Name::new("gpu.output");
     /// What a machine can run and what runs there, keyed by the machine's id; made again, never restored.
@@ -137,6 +141,7 @@ pub mod kinds {
         REPORT_PROGRESS,
         CLAIM,
         RAN_ON,
+        SAID,
     ];
     /// The rows that go with a box's erase.
     pub const OF_A_BOX: &[Name] = &[BOX_DOWN, LANE_TERM];
@@ -158,6 +163,7 @@ pub mod kinds {
         REPORT_PROGRESS,
         CLAIM,
         RAN_ON,
+        SAID,
     ];
 }
 
@@ -346,7 +352,8 @@ pub mod ports {
     pub const SCOPE_STOP: Name = Name::new("gpu.scope.stop");
     /// What became of a key: request `forms::ScopeKey`, answer `forms::ScopeLookedUp` (a `forms::ScopeState`, and after
     /// it the stop the scope put to the key and its workload's latest complete checkpoint, then what the unit runs on,
-    /// then what a unit on a rented box has written so far, when it can tell). A read.
+    /// then what a unit on a rented box has written so far, then what its host said when it failed to make or start the
+    /// unit, when it can tell). A read.
     pub const SCOPE_LOOK_UP: Name = Name::new("gpu.scope.look_up");
     /// A stretch of one output's bytes: request `forms::ScopeOutputAsk`, answer the bytes. A read.
     pub const SCOPE_OUTPUT: Name = Name::new("gpu.scope.output");

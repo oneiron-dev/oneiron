@@ -3,7 +3,7 @@
 //! work cannot run in the same words (`crate::words`), each with how it clears.
 //!
 //! Ported from the old `crates/oneiron/src/work_order/blocker.rs`: values in, values out.
-use crate::forms::Blocker;
+use crate::forms::{AttemptRow, Blocker};
 use crate::{keys, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -67,6 +67,16 @@ pub fn clearing(word: &Name) -> Clearing {
 pub fn because(word: Name, machine: Option<Id>) -> Blocker {
     let key = key_of(&word);
     Blocker { word, machine, key, clears_at: None }
+}
+
+/// The reason of an attempt whose end cannot be confirmed: it holds its order until its scope tells the end, or until
+/// the Owner writes it off once the wait `wait_ms` (`gpu.write_off.wait_ms`) has passed. That moment is when it clears
+/// at the latest; the write-off counts the wait as `gpu.attempt.write_off` does.
+pub fn unconfirmed(attempt: &AttemptRow, wait_ms: u64) -> Blocker {
+    let since = attempt.unconfirmed_since.unwrap_or(attempt.started_at);
+    let owed_since = attempt.output_owed_since.filter(|_| attempt.end.is_none());
+    let clears_at = crate::write_off::open_from(attempt.phase, since, owed_since, wait_ms);
+    Blocker { clears_at, ..because(words::ATTEMPT_UNCONFIRMED, Some(attempt.machine)) }
 }
 
 /// The Setting key that would let the order through, when the reason is a Setting's (`gpu.execution_off` names

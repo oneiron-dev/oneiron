@@ -154,7 +154,8 @@ pub enum Error {
     NoAnswer,
     /// The leased place is another volume than it was.
     Moved,
-    /// The unit was refused at its release: it never ran, and its job is closed.
+    /// The unit was refused at its release, or its host failed to make or start it: it never ran,
+    /// and its job is closed.
     Barred,
 }
 /// A handle, not a cache. Different handles and processes share the same writer lock.

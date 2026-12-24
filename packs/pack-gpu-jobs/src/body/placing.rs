@@ -996,24 +996,18 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                     state.report.waiting += 1;
                     continue;
                 }
-                // An unconfirmed end: the order waits for it, and no attempt is placed again.
+                // An unconfirmed end: the order waits for it, and no attempt is placed again. Its scope may tell
+                // the end yet; else the Owner's write-off clears it, from the end of the wait.
                 Some(attempt) if attempt.phase == AttemptPhase::Unconfirmed => {
                     state.still_has(&order, &placement, by, false);
-                    let blocked = vec![Blocker {
-                        word: words::ATTEMPT_UNCONFIRMED,
-                        machine: Some(attempt.machine),
-                        key: Some(keys::WRITE_OFF_WAIT_MS),
-                        clears_at: None,
-                    }];
+                    let blocked = vec![blocker::unconfirmed(&attempt, call.write_off_wait_ms())];
+                    let earliest = blocker::earliest(&blocked);
                     write_state(
                         call,
                         &mut state.batch,
                         id,
                         OrderStateRow {
-                            state: OrderState::Open {
-                                blocked,
-                                earliest: None,
-                            },
+                            state: OrderState::Open { blocked, earliest },
                             ..order_state
                         },
                     )?;

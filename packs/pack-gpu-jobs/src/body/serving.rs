@@ -650,6 +650,23 @@ fn record_ran_on(
     Ok(call.put_as_read(batch, draft))
 }
 
+/// `batch` with what the host of the attempt `n` said beside its order, once its scope told it: why the host failed to
+/// make or start the unit, which never ran. What was told first stands.
+fn record_said(
+    call: &Call,
+    batch: Batch,
+    order: Id,
+    n: u16,
+    said: Option<String>,
+) -> Result<Batch, Refusal> {
+    let key = numbered(kinds::SAID, order, n);
+    let Some(said) = said.filter(|_| call.row::<String>(&key).is_none()) else {
+        return Ok(batch);
+    };
+    let draft = call.draft_beside(&RowKey::by_id(kinds::ORDER, order), key, &said)?;
+    Ok(call.put_as_read(batch, draft))
+}
+
 /// `batch` with what the attempt `n`, which runs on a rented box, has written so far, as its machine states it in this
 /// pass. The box may go at any moment, and what is home by then is kept. An output that stands here as it is stated is
 /// not fetched again; one that did not answer, or that changed under the fetch, is left to the next pass.
@@ -725,10 +742,7 @@ pub(super) fn write_off(call: &Call) -> Result<Answer, Refusal> {
             "no attempt of this number is placed here",
         )
     })?;
-    let wait_ms = call.setting_int(
-        &keys::WRITE_OFF_WAIT_MS,
-        crate::declaration::defaults::WRITE_OFF_WAIT_MS,
-    );
+    let wait_ms = call.write_off_wait_ms();
     let owed_since = attempt.output_owed_since.filter(|_| attempt.end.is_none());
     match write_off::may_write_off(
         attempt.phase,
@@ -916,6 +930,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             told,
             ran_on,
             so_far,
+            said,
         } = match call.ask(
             &look_up_port,
             &ScopeKey { key: attempt.key },
@@ -1034,6 +1049,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         }
         batch = record_stop(call, batch, id, cancel, told.as_ref(), &after)?;
         batch = record_ran_on(call, batch, id, n, ran_on)?;
+        batch = record_said(call, batch, id, n, said)?;
         if let Some(so_far) = so_far.filter(|_| placement.box_id.is_some() && after.end.is_none()) {
             let from = (&filler, is_bound);
             batch = brought_so_far(call, batch, from, (id, n), attempt.key, &so_far)?;
