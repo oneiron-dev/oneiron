@@ -535,6 +535,13 @@ impl Gate {
         self.store.snapshot().seq()
     }
 
+    /// Waits for a background compaction running beside the writer to finish and publish its files.
+    #[cfg(feature = "opened_for_its_tests")]
+    #[doc(hidden)]
+    pub fn finish_compaction(&mut self) -> Result<(), core_base::register::Refusal> {
+        self.writer.handle.finish_compaction().map(|_| ())
+    }
+
     /// What the store holds in memory now, by holder (row m3-an-act-is-small-in-memory): `(holder, entries, bytes,
     /// spare)` ([`core_store::Store::held_by_holder`]).
     pub fn held_by_holder(&self) -> Vec<(String, u64, u64, u64)> {

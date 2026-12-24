@@ -90,17 +90,39 @@ impl Owner {
     }
 }
 
-/// Machine A: start A through `Gate::open`.
-fn open_a(with_pack: bool) -> (Owner, Gate) {
-    let a = OpenArgs::new(StoreAt::InMemory, core_secret::Keystore::in_memory(), t(1))
+/// Machine A: start A through `Gate::open` at `at`.
+fn open_a_at(at: StoreAt, with_pack: bool) -> (Owner, Gate) {
+    let a = OpenArgs::new(at, core_secret::Keystore::in_memory(), t(1))
         .compiled(compiled(with_pack))
         .start(Start::OwnersKey)
         .first_person("the owner")
         .open()
         .unwrap_or_else(|r| panic!("machine A opens in start A: {r}"));
-    let first = a.folded.people.first_person().expect("the first commit wrote the first person");
-    let key = a.signing_key.expect("start A keeps the owner's key on the first machine");
+    let first = a
+        .folded
+        .people
+        .first_person()
+        .expect("the first commit wrote the first person");
+    let key = a
+        .signing_key
+        .expect("start A keeps the owner's key on the first machine");
     (Owner { first, key }, a)
+}
+
+/// Machine A: start A through `Gate::open`.
+fn open_a(with_pack: bool) -> (Owner, Gate) {
+    open_a_at(StoreAt::InMemory, with_pack)
+}
+
+/// Machine A on disk in `dir`, with machine B paired at Vault reach, zero page cache, and the
+/// pairing commits compacted into the first page file.
+pub(super) fn pair_on_disk(dir: &std::path::Path) -> (Owner, Gate, MachineId) {
+    let (o, mut a) = open_a_at(StoreAt::Folder(dir.to_path_buf()), true);
+    let mut b = open_joining(true, 10);
+    pair(&mut a, &o, &mut b, Reach::Vault, 20);
+    a.writer.handle.hold_pages_under(Some(0));
+    a.writer.handle.compact().unwrap();
+    (o, a, me(&b))
 }
 
 /// A machine that joins later: `Gate::open` with `Start::Joining`.
@@ -253,7 +275,14 @@ pub(super) fn put_note(g: &mut Gate, o: &Owner, key: &str, at_world: &str, text:
     k
 }
 
-fn put_memo(g: &mut Gate, o: &Owner, origin: &str, text: &str, from: Vec<RowKey>, at: u64) -> RowKey {
+pub(super) fn put_memo(
+    g: &mut Gate,
+    o: &Owner,
+    origin: &str,
+    text: &str,
+    from: Vec<RowKey>,
+    at: u64,
+) -> RowKey {
     let kind = g.tables.kinds.get(&MEMO).cloned().expect("this machine knows the memo kind");
     let new = NewRecord {
         place: world("w1"),

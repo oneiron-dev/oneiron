@@ -991,8 +991,27 @@ fn commit_from_reserve(gate: &Gate, before: &dyn View, plan: &CommitPlan) -> boo
             Id::from_stored(&marker.key)
                 .map(core_checkin::AskId)
                 .and_then(|id| core_checkin::read_ask(before, id).ok())
-                .is_some_and(|(ask, _)| is_erase_ask(&ask))
+                .is_some_and(|(ask, _)| {
+                    is_erase_ask(&ask)
+                        || ask.closed.as_ref()
+                            == Some(&core_checkin::words::WITHDRAWN_HELD_ACT_DROPPED)
+                })
         });
+    }
+    if matches!(plan.end, ReceiptEnd::Refused | ReceiptEnd::Dropped)
+        && plan.acts.is_empty()
+        && !plan.clear.is_empty()
+        && plan.clear.iter().all(|marker| {
+            marker.work == crate::kinds::WORK_INNER_DECIDED
+                && Id::from_stored(&marker.key)
+                    .map(crate::types::HeldId)
+                    .and_then(|id| crate::call::read_waiting(before, &id))
+                    .is_some_and(|(act, _)| {
+                        act.inner_dropped.as_ref() == Some(&crate::effect::words::ENVELOPE_CHANGED)
+                    })
+        })
+    {
+        return true;
     }
     *verb == crate::tick::VERB_TICK && plan.batch.wants.is_empty() && plan.acts.is_empty()
 }

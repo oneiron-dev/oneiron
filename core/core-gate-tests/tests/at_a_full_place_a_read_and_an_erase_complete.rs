@@ -6,14 +6,20 @@ mod laboratory;
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
+use core_checkin::WORK_SETTLED;
+use core_checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_decls::grant::{pack_holder, powers, roles};
 use core_decls::setting::{SettingPlace, SlotValue, Value};
+use core_gate::call::read_measurement;
 use core_gate::core_body::part_a::memory::{self, PUT_RECORD, PutRecordInput, READ_ROW};
+use core_gate::kinds::{TABLE_HELD, TABLE_WAITING, WORK_INNER_DECIDED};
 use core_gate::tables::keys::{COMPACTION_THRESHOLD_BYTES, ROOM_BYTES};
 use core_memory::PresenceState;
 use core_memory::shapes::KIND_RECORD;
 use core_pack_api::{
-    ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookAt, HookDecl,
-    HookOutcome, HookPoint, OutcomeKind, Pin, VerbDecl, VerbPattern, VerbSelector, Version,
+    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
+    HookAt, HookDecl, HookOutcome, HookPoint, InnerCall, OutcomeKind, Pin, Undo, VerbDecl,
+    VerbPattern, VerbSelector, Version,
 };
 use core_rows::memory::Source;
 use core_rows::scope::{Moment, Place, level};
@@ -375,5 +381,261 @@ fn at_a_full_place_a_read_and_an_erase_both_run_and_the_erase_completes() {
                 "{word} is in no file after the erase"
             );
         }
+    }
+}
+
+const SWEEP_PACK: Name = Name::new("sweepcheck");
+const SWEEP_GLANCE: Name = Name::new("sweepcheck.glance");
+const SWEEP_QUOTE: Name = Name::new("sweepcheck.quote");
+const SWEEP_HELD: Name = Name::new("sweepcheck.held");
+const SWEEP_EFFECT: Name = Name::new("sweepcheck.effect");
+
+fn sweep_pack() -> Pack {
+    let mut d = Declaration::new(SWEEP_PACK, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.effects.push(EffectDecl {
+        name: SWEEP_EFFECT,
+        guarded: false,
+    });
+    let form = Name::new("sweepcheck.form");
+    d.verbs = vec![
+        VerbDecl::read(SWEEP_GLANCE, form.clone(), form.clone()),
+        VerbDecl::write(
+            SWEEP_QUOTE,
+            form.clone(),
+            form.clone(),
+            REVERSIBLE_WORK,
+            Undo::OneWay,
+            &[SWEEP_EFFECT],
+        ),
+        VerbDecl::write(
+            SWEEP_HELD,
+            form.clone(),
+            form,
+            OUTBOUND_SEND,
+            Undo::OneWay,
+            &[SWEEP_EFFECT],
+        ),
+    ];
+    d.hooks = vec![HookDecl {
+        name: Name::new("sweepcheck.noted"),
+        at: HookAt::Before(VerbSelector {
+            verbs: vec![VerbPattern::Exact(SWEEP_GLANCE)],
+            keys: Vec::new(),
+        }),
+        actors: Vec::new(),
+        priority: 0,
+        outcomes: vec![OutcomeKind::AddNote],
+    }];
+    d.grant_asked.powers.insert(powers::READ);
+    d.grant_asked.powers.insert(SWEEP_HELD);
+    let body = Arc::new(SweepBody(d.pin()));
+    Pack(d, body)
+}
+
+struct SweepBody(Pin);
+
+impl CompiledBody for SweepBody {
+    fn pin(&self) -> Pin {
+        self.0.clone()
+    }
+    fn call(
+        &self,
+        verb: &Name,
+        _: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let args = decode::<ActInput>(input).args;
+        if *verb == SWEEP_GLANCE {
+            let key: RowKey = decode(&args);
+            let row = view
+                .get(&key)
+                .ok_or_else(|| Refusal::new(Name::new("sweepcheck.gone"), "row gone"))?;
+            return Ok(Answer {
+                output: encode(&row.body.len()),
+                ..Answer::default()
+            });
+        }
+        if *verb == SWEEP_QUOTE {
+            let key: RowKey = decode(&args);
+            let Some(row) = view.get(&key) else {
+                return Err(Refusal::new(
+                    Name::new("sweepcheck.gone"),
+                    "turn was erased",
+                ));
+            };
+            let inner_frame = ActInput {
+                args: encode(&row.body),
+                ..ActInput::default()
+            }
+            .encode();
+            return match core.call_verb(&SWEEP_HELD, &inner_frame) {
+                InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                InnerCall::Done(output) => Ok(Answer {
+                    output,
+                    ..Answer::default()
+                }),
+                InnerCall::Refused(refusal) => Err(refusal),
+                InnerCall::DoneNotAtHand(_) => Err(Refusal::new(
+                    Name::new("sweepcheck.not_at_hand"),
+                    "answer not at hand",
+                )),
+            };
+        }
+        Ok(Answer {
+            output: encode(&"sent"),
+            ..Answer::default()
+        })
+    }
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(vec![HookOutcome::AddNote("glanced at erased turn".into())])
+    }
+}
+
+#[test]
+fn at_a_full_place_the_erase_sweep_drops_the_held_acts_and_the_read_rows_of_the_erased_turn() {
+    let mut lab = Lab::open(Rooting::Rooted, vec![probe(), sweep_pack()]);
+    lab.set(COMPACTION_THRESHOLD_BYTES, Value::Int(1));
+    lab.give(pack_holder(&SWEEP_PACK), &[powers::READ, SWEEP_HELD]);
+    let bea = lab.let_in(
+        "Bea",
+        &[
+            powers::READ,
+            PUT_RECORD,
+            SWEEP_GLANCE,
+            SWEEP_QUOTE,
+            SWEEP_HELD,
+        ],
+    );
+    lab.give_role(bea.holder(), roles::MEMBER);
+
+    let home = world("home");
+    let turn = lab.keep(&bea, KIND_RECORD, &WORDS.join(" "), home);
+    lab.rest();
+
+    // 1. A read with a hook that writes while reading `&turn` leaves a `gate.measurement` row
+    // naming `&turn` that the erase sweep (`drop_kept_of_rows_read`) must drop before compaction.
+    let (_, glance_receipt) = done(lab.call_at(&bea, SWEEP_GLANCE, &turn, home));
+    lab.rest();
+    let measured_before = read_measurement(&lab.rows(), &glance_receipt.call)
+        .expect("SWEEP_GLANCE wrote a measurement row");
+    assert!(
+        measured_before.served.contains(&turn),
+        "measurement row records that SWEEP_GLANCE read the turn: {:?}",
+        measured_before.served
+    );
+
+    // 2. A held act (and waiting outer act) bound to `&turn` via `FrozenOrigin::ReadRows`, whose
+    // request carries the words of the turn; the erase sweep (`drop_acts_during_sweep`) must drop
+    // it from reserve before compaction.
+    let (held_id, _) = held(lab.call_at(&bea, SWEEP_QUOTE, &turn, home));
+    lab.rest();
+    assert_eq!(
+        lab.rows().scan(&TABLE_HELD, &[]).len(),
+        1,
+        "held act bound to turn stands before filling ({held_id:?})"
+    );
+    assert_eq!(
+        lab.rows().scan(&TABLE_WAITING, &[]).len(),
+        1,
+        "waiting outer act stands before filling"
+    );
+
+    // 3. Cap `store.room_bytes` and fill ordinary writes until even a tiny write gets `store.no_room`.
+    let current = on_disk(&lab.store_folder());
+    let gate_room = current * 2 + 400 * 1024;
+    let slot = SlotValue {
+        key: ROOM_BYTES,
+        place: SettingPlace::Machine(lab.machine().0),
+        value: Value::Text(gate_room.to_string()),
+    };
+    lab.owner(Name::new("setting.set"), &slot);
+
+    let mut n = 1u64;
+    let mut landed_writes = 0u64;
+    let mut hit_full = false;
+    for len in [8_000usize, 1_000, 10] {
+        for _ in 0..200 {
+            let text = random_text(2_000 + n, len);
+            let rec = put_record_input(text, lab.clock + n);
+            let answer = lab.call_at(OWNER, PUT_RECORD, &rec, home);
+            n += 1;
+            match answer {
+                core_gate::CallAnswer::Refused { refusal, .. } => {
+                    assert_eq!(refusal.word, words::NO_ROOM, "{refusal}");
+                    hit_full = true;
+                    break;
+                }
+                core_gate::CallAnswer::Done { .. } => landed_writes += 1,
+                other => panic!("unexpected answer while filling: {other:?}"),
+            }
+        }
+    }
+    assert!(
+        landed_writes > 0 && hit_full,
+        "filled Gate vault ({landed_writes} writes) to store.no_room"
+    );
+    let tiny = put_record_input("x".into(), lab.clock + n + 1);
+    assert_eq!(
+        refused(lab.call_at(OWNER, PUT_RECORD, &tiny, home)).word,
+        words::NO_ROOM
+    );
+
+    // Confirm held act, waiting act, and measurement row are still present right before erase.
+    assert_eq!(lab.rows().scan(&TABLE_HELD, &[]).len(), 1);
+    assert_eq!(lab.rows().scan(&TABLE_WAITING, &[]).len(), 1);
+    assert!(read_measurement(&lab.rows(), &glance_receipt.call).is_some());
+
+    // 4. Erase `&turn` through the Gate at the truly full place.
+    let erase = lab.call_at(OWNER, memory::ERASE, &turn, home);
+    lab.settled(erase);
+    lab.rest();
+
+    let (stage, _) = core_memory::erase_case(&lab.rows(), &turn).expect("erase case stands");
+    assert_eq!(
+        stage,
+        PresenceState::ErasedCompleteInVault,
+        "erase sweep completed at the full place"
+    );
+    assert!(
+        lab.rows().scan(&TABLE_HELD, &[]).is_empty(),
+        "held act bound to erased turn was dropped by erase sweep"
+    );
+    assert!(
+        lab.rows().scan(&TABLE_WAITING, &[]).is_empty(),
+        "waiting act bound to erased turn was dropped"
+    );
+    assert!(
+        read_measurement(&lab.rows(), &glance_receipt.call).is_none(),
+        "measurement row of SWEEP_GLANCE reading erased turn was dropped by erase sweep"
+    );
+    assert!(
+        lab.gate.store.markers(&WORK_SETTLED).is_empty(),
+        "withdrawn ask settled marker cleared cleanly at full place"
+    );
+    assert!(
+        lab.gate.store.markers(&WORK_INNER_DECIDED).is_empty(),
+        "inner_decided marker cleared cleanly at full place"
+    );
+    assert!(
+        on_disk(&lab.store_folder()) <= gate_room,
+        "stayed within room ({} <= {gate_room})",
+        on_disk(&lab.store_folder())
+    );
+    let after = lab.unpacked();
+    assert_eq!((after.unopened, &after.unlisted), (0, &Vec::new()));
+    for word in WORDS {
+        assert!(
+            !after.holds(word.as_bytes()),
+            "{word} is in no file after the erase sweep"
+        );
     }
 }

@@ -46,7 +46,11 @@ pub(crate) fn admitted_row_units(
             )
         })
         .collect();
+    let unread = gate.store.unread_so_far();
     let units = filtered(gate, snapshot, units, None);
+    if snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
+        return Vec::new();
+    }
     in_sending_order(units)
         .iter()
         .map(core_replica::encode)
@@ -55,7 +59,13 @@ pub(crate) fn admitted_row_units(
 
 /// The encoded units this machine sends `peer` now, in the order of sending.
 pub(super) fn units_for(gate: &Gate, peer: MachineId, times: Times) -> Vec<Vec<u8>> {
-    in_sending_order(sent_to(gate, &gate.store.snapshot(), peer, times, None)).iter().map(core_replica::encode).collect()
+    let snapshot = gate.store.snapshot();
+    let unread = gate.store.unread_so_far();
+    let units = sent_to(gate, &snapshot, peer, times, None);
+    if snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
+        return Vec::new();
+    }
+    in_sending_order(units).iter().map(core_replica::encode).collect()
 }
 
 /// One hand-over to a peer: the encoded units, in the order of sending, the mark of the peer's wants they were judged
@@ -126,15 +136,30 @@ pub(super) fn units_since(gate: &Gate, peer: MachineId, times: Times, base: Opti
     let wants = peer_wants(gate, &snapshot, peer, times);
     let mark = mark_with_kinds(&snapshot, core_replica::wants_mark(&snapshot, &gate.folded.machine, &wants));
     let full = |why: &'static str| {
+        let unread = gate.store.unread_so_far();
         let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, times, None);
+        if snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
+            return Handing::nothing("a page of the vault could not be read");
+        }
         Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Full { why, looked }, left_out }
     };
     let after = match changes_after(gate, &snapshot, peer, mark, base, owes) {
         Ok(after) => after,
         Err(why) => return full(why),
     };
+    if snapshot.fault().is_some() {
+        return Handing::nothing("a page of the vault could not be read");
+    }
+    let unread = gate.store.unread_so_far();
     let changed: BTreeSet<RowKey> = gate.store.feed_since(after).into_iter().map(|entry| entry.key).collect();
+    if gate.store.unread_since(unread).is_some() {
+        return Handing::nothing("a page of the feed could not be read");
+    }
+    let unread = gate.store.unread_so_far();
     let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, times, Some(&changed));
+    if snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
+        return Handing::nothing("a page of the vault could not be read");
+    }
     Handing { units: in_sending_order(units).iter().map(core_replica::encode).collect(), wants: mark, pass: Pass::Changes { after, looked }, left_out }
 }
 
@@ -313,7 +338,12 @@ fn uses_read(
 /// read. One word for every miss (Replica's `replica.no_such_large_bytes`).
 pub(super) fn piece_for(gate: &Gate, peer: MachineId, ask: &[u8], times: Times) -> Result<Vec<u8>, Refusal> {
     let ask = core_replica::decode_ask(ask)?;
-    let sent = sent_to(gate, &gate.store.snapshot(), peer, times, Some(&ask.row));
+    let snapshot = gate.store.snapshot();
+    let unread = gate.store.unread_so_far();
+    let sent = sent_to(gate, &snapshot, peer, times, Some(&ask.row));
+    if let Some(refusal) = snapshot.fault().or_else(|| gate.store.unread_since(unread)) {
+        return Err(refusal);
+    }
     let range = core_replica::piece_to_serve(&sent, &ask, bound_of_one(gate, &keys::LARGE_BYTES_ONE_MAX)?)?;
     let none = || Refusal::new(core_replica::words::NO_SUCH_LARGE_BYTES, "no such large bytes for this machine: the row is not there, is not sent to it, or does not use them");
     let bytes = gate.store.blob_range(&ask.hash, range)?.ok_or_else(none)?;

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use tempfile::tempdir;
 
 const TEST: Purpose = Purpose::new("test.a_vault_larger_than_its_memory_holds");
@@ -942,5 +942,352 @@ fn a_read_on_the_stores_own_moment_tells_its_fault() {
         assert_eq!(page.items.len(), 2);
         assert_eq!(store.feed_items_since(0).len(), 2);
         assert_eq!(store.blob(&h).unwrap(), Some(blob_bytes));
+    }
+}
+
+/// Measures disk use (journal, temporary journal, and all page files including `.tmp`) on every
+/// write, append, cut, rename, remove and flush through `StoreFiles`, recording the peak bytes
+/// reached at any moment during an operation.
+struct MeteredFiles {
+    dir: std::path::PathBuf,
+    inner: FolderFiles,
+    peak: Arc<AtomicU64>,
+}
+
+impl MeteredFiles {
+    fn new(dir: &Path) -> (Arc<Self>, Arc<AtomicU64>) {
+        let peak = Arc::new(AtomicU64::new(0));
+        let files = Arc::new(Self {
+            dir: dir.to_path_buf(),
+            inner: FolderFiles::new(dir),
+            peak: peak.clone(),
+        });
+        (files, peak)
+    }
+
+    fn current_bytes(dir: &Path) -> u64 {
+        let counted =
+            |name: &str| name.starts_with("oneiron.journal") || name.starts_with("oneiron.pages.");
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_str().is_some_and(counted))
+            .filter_map(|entry| entry.metadata().ok().map(|m| m.len()))
+            .sum()
+    }
+
+    fn record_peak(&self) {
+        let used = Self::current_bytes(&self.dir);
+        self.peak.fetch_max(used, Ordering::SeqCst);
+    }
+
+    fn reset_peak(&self) {
+        let used = Self::current_bytes(&self.dir);
+        self.peak.store(used, Ordering::SeqCst);
+    }
+}
+
+impl StoreFiles for MeteredFiles {
+    fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.inner.read(name)
+    }
+    fn read_in_blocks(&self, name: &str) -> io::Result<Option<Box<dyn Read + Send>>> {
+        self.inner.read_in_blocks(name)
+    }
+    fn read_at(&self, name: &str, from: u64, len: usize) -> io::Result<Option<Vec<u8>>> {
+        self.inner.read_at(name, from, len)
+    }
+    fn read_each_at(
+        &self,
+        name: &str,
+        stretches: &[(u64, usize)],
+    ) -> io::Result<Option<Vec<Vec<u8>>>> {
+        self.inner.read_each_at(name, stretches)
+    }
+    fn len_of(&self, name: &str) -> io::Result<Option<u64>> {
+        self.inner.len_of(name)
+    }
+    fn exists(&self, name: &str) -> io::Result<bool> {
+        self.inner.exists(name)
+    }
+    fn list(&self, under: &str) -> io::Result<Vec<String>> {
+        self.inner.list(under)
+    }
+    fn make_folder(&self, under: &str) -> io::Result<()> {
+        self.inner.make_folder(under)
+    }
+    fn write_new(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let res = self.inner.write_new(name, bytes);
+        self.record_peak();
+        res
+    }
+    fn write_new_beside(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let res = self.inner.write_new_beside(name, bytes);
+        self.record_peak();
+        res
+    }
+    fn stream_new_beside(
+        &self,
+        name: &str,
+        prefix: &mut [u8],
+        body: &mut dyn FnMut(&mut dyn Write, &mut [u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let res = self.inner.stream_new_beside(name, prefix, body);
+        self.record_peak();
+        res
+    }
+    fn follow(&self, name: &str) -> io::Result<Option<Box<dyn Read + Send>>> {
+        self.inner.follow(name)
+    }
+    fn append(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        let res = self.inner.append(name, bytes);
+        self.record_peak();
+        res
+    }
+    fn flush(&self, name: &str) -> io::Result<()> {
+        let res = self.inner.flush(name);
+        self.record_peak();
+        res
+    }
+    fn cut(&self, name: &str, len: u64) -> io::Result<()> {
+        let res = self.inner.cut(name, len);
+        self.record_peak();
+        res
+    }
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        let res = self.inner.rename(from, to);
+        self.record_peak();
+        res
+    }
+    fn remove(&self, name: &str) -> io::Result<()> {
+        self.record_peak();
+        let res = self.inner.remove(name);
+        self.record_peak();
+        res
+    }
+    fn flush_folder(&self, under: &str) -> io::Result<()> {
+        let res = self.inner.flush_folder(under);
+        self.record_peak();
+        res
+    }
+    fn list_folders(&self, under: &str) -> io::Result<Vec<String>> {
+        self.inner.list_folders(under)
+    }
+    fn remove_tree(&self, under: &str) -> io::Result<()> {
+        self.inner.remove_tree(under)
+    }
+    fn lock_writer(&self) -> Result<Box<dyn Send + Sync>, Refusal> {
+        self.inner.lock_writer()
+    }
+    fn lock_writer_beside_another(&self) -> Result<LockTaken, Refusal> {
+        self.inner.lock_writer_beside_another()
+    }
+    fn folder(&self) -> Option<&Path> {
+        self.inner.folder()
+    }
+    fn step_done(&self, step: StoreStep) -> io::Result<()> {
+        self.record_peak();
+        self.inner.step_done(step)
+    }
+    fn call_ended(&self) {
+        self.record_peak();
+        self.inner.call_ended();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fix-hold 2, Finding 1: an erase at a full place with 4+ page files never passes store.room_bytes
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn at_a_full_place_with_many_page_files_an_erase_never_passes_the_room_and_completes() {
+    const ROOM: u64 = 900 * 1024;
+    const ERASED_0: &[u8] = b"ERASED-MANY-FILES-TARGET-0-a91f";
+    const ERASED_1: &[u8] = b"ERASED-MANY-FILES-TARGET-1-b82e";
+    const ERASED_2: &[u8] = b"ERASED-MANY-FILES-TARGET-2-c73d";
+
+    let key = Arc::new(FileKey::generate());
+    let dir = tempdir().unwrap();
+    let (metered, peak) = MeteredFiles::new(dir.path());
+    let (store, mut w) = Store::open_on(metered.clone(), key.clone(), BUILD).unwrap();
+    w.keep_within_room(Some(ROOM));
+
+    let mut random = Random(41);
+    let mut model: BTreeMap<RowKey, Row> = BTreeMap::new();
+    let mut next_id = 10u64;
+
+    let target_0 = row_key(&NOTE, 0);
+    let target_1 = row_key(&NOTE, 1);
+    let target_2 = row_key(&NOTE, 2);
+    let erased_term = id(b"many-files-erased-term-4411");
+    let term_bytes = erased_term.to_stored();
+    let (wl_key, wl_row) = word_list_row(&target_0, erased_term);
+
+    // Build 6 separate page files (>= FEW = 4) of ~64 KiB each, placing erased targets across
+    // oldest, second, and fifth files so the erase must rewrite multiple files as well as words.
+    for file_idx in 0..6u64 {
+        match file_idx {
+            0 => {
+                apply(
+                    &mut w,
+                    vec![
+                        Op::Put {
+                            key: target_0.clone(),
+                            row: Row::new(NOTE, place(), stamp(1), ERASED_0.to_vec()),
+                        },
+                        Op::Put {
+                            key: wl_key.clone(),
+                            row: wl_row.clone(),
+                        },
+                    ],
+                );
+            }
+            1 => {
+                apply(
+                    &mut w,
+                    vec![Op::Put {
+                        key: target_1.clone(),
+                        row: Row::new(NOTE, place(), stamp(2), ERASED_1.to_vec()),
+                    }],
+                );
+            }
+            4 => {
+                apply(
+                    &mut w,
+                    vec![Op::Put {
+                        key: target_2.clone(),
+                        row: Row::new(NOTE, place(), stamp(3), ERASED_2.to_vec()),
+                    }],
+                );
+            }
+            _ => {}
+        }
+        for _ in 0..16 {
+            let r = row(&NOTE, &mut random, 4_000, next_id);
+            let k = row_key(&NOTE, next_id);
+            model.insert(k.clone(), r.clone());
+            apply(&mut w, vec![Op::Put { key: k, row: r }]);
+            next_id += 1;
+        }
+        w.compact().unwrap();
+    }
+
+    // Fill the rest of the ordinary room down to 1-byte writes until truly full (`store.no_room`).
+    let mut hit_full = false;
+    for size in [4_000usize, 500, 50, 1] {
+        for _ in 0..400 {
+            let r = row(&NOTE, &mut random, size, next_id);
+            let k = row_key(&NOTE, next_id);
+            let change = Change {
+                expects: Vec::new(),
+                ops: vec![Op::Put {
+                    key: k.clone(),
+                    row: r.clone(),
+                }],
+            };
+            match w.apply(change) {
+                Ok(_) => {
+                    model.insert(k, r);
+                    next_id += 1;
+                }
+                Err(refusal) => {
+                    assert_eq!(refusal.word, words::NO_ROOM, "{refusal}");
+                    hit_full = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert!(hit_full, "vault filled to store.no_room");
+
+    // Confirm even a 1-byte ordinary write is refused now.
+    let tiny = w
+        .apply(Change {
+            expects: Vec::new(),
+            ops: vec![Op::Put {
+                key: row_key(&NOTE, next_id),
+                row: Row::new(NOTE, place(), stamp(next_id), vec![1]),
+            }],
+        })
+        .expect_err("place is truly full for a 1-byte write");
+    assert_eq!(tiny.word, words::NO_ROOM);
+
+    let files_before = page_files(dir.path()).len();
+    assert!(
+        files_before >= 6,
+        "expected at least 6 page files (>= 4) before erase, found {files_before}"
+    );
+
+    // Measure peak disk use DURING the entire erase (delete + compact_erasing).
+    metered.reset_peak();
+    let since = store.snapshot().seq();
+    w.apply(Change {
+        expects: Vec::new(),
+        ops: vec![
+            Op::Delete {
+                key: target_0.clone(),
+            },
+            Op::Delete {
+                key: target_1.clone(),
+            },
+            Op::Delete {
+                key: target_2.clone(),
+            },
+            Op::Delete {
+                key: wl_key.clone(),
+            },
+        ],
+    })
+    .expect("deletes land from reserve at full place");
+
+    w.compact_erasing(since)
+        .expect("compact_erasing completes at full place with many page files");
+
+    let peak_during_erase = peak.load(Ordering::SeqCst);
+    println!("peak during erase: {peak_during_erase} / {ROOM} bytes ({files_before} page files)");
+    let after_bytes = MeteredFiles::current_bytes(dir.path());
+    assert!(
+        peak_during_erase >= after_bytes && peak_during_erase > 0,
+        "metered wrapper recorded peak ({peak_during_erase}) >= final ({after_bytes})"
+    );
+    assert!(
+        peak_during_erase <= ROOM,
+        "peak disk use DURING erase ({peak_during_erase} bytes) exceeded store.room_bytes ({ROOM} bytes)"
+    );
+    assert!(
+        after_bytes <= ROOM,
+        "disk use after erase ({after_bytes} bytes) exceeded store.room_bytes ({ROOM} bytes)"
+    );
+
+    // Verify erased targets are gone and all surviving rows still match.
+    let snap = store.snapshot();
+    assert_eq!(snap.get(&target_0), None);
+    assert_eq!(snap.get(&target_1), None);
+    assert_eq!(snap.get(&target_2), None);
+    assert_eq!(snap.get(&wl_key), None);
+    for (k, expected) in &model {
+        assert_eq!(snap.get(k).as_ref(), Some(expected), "surviving row {k:?}");
+    }
+
+    let unpacked = unpack(&FolderFiles::new(dir.path()), &key).unwrap();
+    assert_eq!(unpacked.unopened, 0);
+    assert!(unpacked.unlisted.is_empty());
+    assert!(!unpacked.holds(ERASED_0), "no file holds ERASED_0");
+    assert!(!unpacked.holds(ERASED_1), "no file holds ERASED_1");
+    assert!(!unpacked.holds(ERASED_2), "no file holds ERASED_2");
+    assert!(!unpacked.holds(&term_bytes), "no file holds erased word");
+
+    drop((snap, store, w));
+    let (reopened, _w2) = open(dir.path(), &key);
+    let snap2 = reopened.snapshot();
+    assert_eq!(snap2.get(&target_0), None);
+    assert_eq!(snap2.get(&target_1), None);
+    assert_eq!(snap2.get(&target_2), None);
+    for (k, expected) in &model {
+        assert_eq!(
+            snap2.get(k).as_ref(),
+            Some(expected),
+            "reopened surviving row {k:?}"
+        );
     }
 }

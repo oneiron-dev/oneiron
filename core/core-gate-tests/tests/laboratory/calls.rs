@@ -242,6 +242,7 @@ impl Lab {
 
     /// Every file of the store's folder, opened with the folder's file key and unpacked.
     pub fn unpacked(&mut self) -> core_store::Unpacked {
+        self.gate.finish_compaction().unwrap();
         let folder = self.store_folder();
         let (_, key) = self.gate.keystore.file_key_for_folder(&folder).unwrap();
         core_store::unpack(&core_store::FolderFiles::new(&folder), &key).unwrap()

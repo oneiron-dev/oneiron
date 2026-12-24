@@ -1710,6 +1710,11 @@ impl WriteHandle {
         }
     }
 
+    /// Waits for a compaction running beside the writer, when one is, and publishes its files.
+    pub fn finish_compaction(&mut self) -> Result<Option<Compacted>, Refusal> {
+        self.finish_beside()
+    }
+
     /// Waits for the compaction beside, when one is: the moment stands on its list of files from here, and its bytes
     /// are the last compaction's.
     fn finish_beside(&mut self) -> Result<Option<Compacted>, Refusal> {

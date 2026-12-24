@@ -389,8 +389,12 @@ impl JournalEngine {
     fn room_for_a_merge(&self, bytes: u64) -> bool {
         let room = self.room.load(Ordering::SeqCst);
         let takes = self.takes();
-        let written = takes.log + bytes + takes.words + takes.log;
-        room == FREE || takes.all + written + SLACK <= room
+        let written = takes
+            .log
+            .saturating_add(bytes)
+            .saturating_add(takes.words)
+            .saturating_add(takes.log);
+        room == FREE || takes.all.saturating_add(written).saturating_add(SLACK) <= room
     }
 
     /// True when a file of `below`, newest first, holds `slot` as more than "gone".
@@ -420,7 +424,7 @@ impl JournalEngine {
         newest: Box<dyn Iterator<Item = (Slot, Entry)> + 'a>,
         name: FileName,
         made_from_rows: bool,
-        (pruned, all, at_once): (u64, bool, bool),
+        (pruned, all, already_along): (u64, bool, u64),
     ) -> Result<(Option<FileWritten>, usize), Refusal> {
         let mut taken = match all {
             true => listed.len(),
@@ -430,7 +434,7 @@ impl JournalEngine {
             .iter()
             .map(|open| open.lying.listed.bytes)
             .sum();
-        if !at_once && !self.room_for_a_merge(along) {
+        if !all && taken > 0 && !self.room_for_a_merge(already_along.saturating_add(along)) {
             taken = 0;
         }
         let files = self.files.as_ref();
@@ -614,17 +618,32 @@ impl JournalEngine {
         self.seam.alive()?;
         let (beside, old) = (job.beside, job.stand);
         self.step(beside, CompactionStep::ImageSealed)?;
-        let cut = (job.facts.pruned_through, job.all, job.at_once);
         let [rows_name, made_name, words_name] = job.names;
         // Until the fresh journal takes the journal's name, an interrupted compaction leaves
         // the old journal and its list as they were, and the next open removes the rest.
         let again = |listed: &[Arc<Open>]| job.all && listed.len() > 1;
         let (rows_new, rows_taken) = match job.written.holds_rows() || again(&old.rows) {
-            true => self.write_one(&old.rows, job.written.run(), rows_name, false, cut)?,
+            true => self.write_one(
+                &old.rows,
+                job.written.run(),
+                rows_name,
+                false,
+                (job.facts.pruned_through, job.all, 0),
+            )?,
             false => (None, 0),
         };
+        let rows_along: u64 = old.rows[..rows_taken]
+            .iter()
+            .map(|open| open.lying.listed.bytes)
+            .sum();
         let (made_new, made_taken) = match job.written.makes() || again(&old.made) {
-            true => self.write_one(&old.made, job.written.run_made(), made_name, true, cut)?,
+            true => self.write_one(
+                &old.made,
+                job.written.run_made(),
+                made_name,
+                true,
+                (job.facts.pruned_through, job.all, rows_along),
+            )?,
             false => (None, 0),
         };
         let words_new = self.write_words(job.words, words_name)?;

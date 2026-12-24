@@ -81,8 +81,15 @@ impl Gate {
         let snapshot = self.store.snapshot();
         let peer = peer_wants(self, &snapshot, machine, times);
         let (mark, _) = admission(self, &snapshot, &peer);
-        changes_after(self, &snapshot, machine, mark, base, None)
-            .is_ok_and(|after| !self.store.feed_names_more(after, most))
+        let Ok(after) = changes_after(self, &snapshot, machine, mark, base, None) else {
+            return false;
+        };
+        if snapshot.fault().is_some() {
+            return false;
+        }
+        let unread = self.store.unread_so_far();
+        let more = self.store.feed_names_more(after, most);
+        !more && self.store.unread_since(unread).is_none()
     }
 
     /// Plan the same pass as `units_owed`, without making all its units at once.
@@ -110,8 +117,12 @@ impl Gate {
         let snapshot = self.store.snapshot();
         let peer = peer_wants(self, &snapshot, machine, times);
         let (mark, admitted) = admission(self, &snapshot, &peer);
+        let plan_after = changes_after(self, &snapshot, machine, mark, base, owes);
+        if let Some(refusal) = snapshot.fault() {
+            return Err(refusal);
+        }
         let start = start.filter(|_| admitted);
-        let (keys, pass) = match changes_after(self, &snapshot, machine, mark, base, owes) {
+        let (keys, pass) = match plan_after {
             Ok(after) => {
                 let unread = self.store.unread_so_far();
                 let changed = self
@@ -130,17 +141,30 @@ impl Gate {
                     Some(&TABLE_CATALOGUE),
                     &changed,
                 );
-                if let Some(start) = start
-                    && keys.iter().any(|k| self.owes_key(&snapshot, &peer, k))
+                let unread_owes = self.store.unread_so_far();
+                let owes_any =
+                    start.is_some() && keys.iter().any(|k| self.owes_key(&snapshot, &peer, k));
+                if let Some(refusal) = snapshot
+                    .fault()
+                    .or_else(|| self.store.unread_since(unread_owes))
                 {
+                    return Err(refusal);
+                }
+                if owes_any && let Some(start) = start {
                     start(snapshot.seq());
                 }
                 (keys, Pass::Changes { after, looked })
             }
             Err(why) => {
-                if let Some(start) = start
-                    && self.owes_full_pass(&snapshot, &peer)
+                let unread_owes = self.store.unread_so_far();
+                let owes_any = start.is_some() && self.owes_full_pass(&snapshot, &peer);
+                if let Some(refusal) = snapshot
+                    .fault()
+                    .or_else(|| self.store.unread_since(unread_owes))
                 {
+                    return Err(refusal);
+                }
+                if owes_any && let Some(start) = start {
                     start(snapshot.seq());
                 }
                 let keys: Vec<_> = if admitted {
@@ -148,6 +172,9 @@ impl Gate {
                 } else {
                     Vec::new()
                 };
+                if let Some(refusal) = snapshot.fault() {
+                    return Err(refusal);
+                }
                 let looked = keys.len();
                 (keys, Pass::Full { why, looked })
             }
@@ -179,6 +206,9 @@ impl Gate {
             Some(&TABLE_CATALOGUE),
             &acts,
         );
+        if let Some(refusal) = snapshot.fault() {
+            return Err(refusal);
+        }
         catalogue.extend(rest);
         catalogue.extend(numbers);
         Ok(Outgoing {
@@ -221,16 +251,20 @@ impl Outgoing {
         if gate.hands_out().is_err()
             || MachineId(gate.machine) != self.source
             || gate.folded.rooted != self.rooted
+            || self.snapshot.fault().is_some()
         {
             return false;
         }
         let now = gate.store.snapshot();
         let peer = peer_wants(gate, &now, self.peer.machine, times);
-        if admission(gate, &now, &peer) != (self.mark, self.admitted) || now.seq() < self.checked {
+        if admission(gate, &now, &peer) != (self.mark, self.admitted)
+            || now.seq() < self.checked
+            || now.fault().is_some()
+        {
             return false;
         }
         if now.seq() == self.checked {
-            return true;
+            return self.snapshot.fault().is_none();
         }
         let tables = [
             core_memory::shapes::TABLE_MARK,
@@ -243,13 +277,22 @@ impl Outgoing {
                 .iter()
                 .any(|table| now.scan(table, &[]) != self.snapshot.scan(table, &[]))
         } else {
-            gate.store
+            let unread = gate.store.unread_so_far();
+            let found = gate
+                .store
                 .feed_since(self.checked)
                 .iter()
-                .any(|entry| tables.contains(&entry.key.table))
+                .any(|entry| tables.contains(&entry.key.table));
+            if gate.store.unread_since(unread).is_some() {
+                return false;
+            }
+            found
         };
+        if marked || now.fault().is_some() || self.snapshot.fault().is_some() {
+            return false;
+        }
         self.checked = now.seq();
-        !marked
+        true
     }
 
     /// Judge at most `limit` entries. A filtered slice may be empty before
@@ -259,6 +302,7 @@ impl Outgoing {
             self.abandoned = true;
             return None;
         }
+        let unread = gate.store.unread_so_far();
         let mut units: Vec<_> = self.acts.by_ref().take(limit).collect();
         let count = self.keys.len().min(limit - units.len());
         units.extend(behind::units_at_keys(
@@ -270,7 +314,244 @@ impl Outgoing {
         ));
         self.keys.by_ref().take(count).for_each(drop);
         let (units, missed) = filtered_counted(gate, &self.snapshot, units, None);
+        if self.snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
+            self.abandoned = true;
+            return None;
+        }
         self.left_out += missed;
         Some(units.iter().map(core_replica::encode).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Gate;
+    use crate::receive::tests::{pair_on_disk, put_memo, put_note, t, write};
+    use core_rows::scope::Moment;
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    fn page_files(dir: &Path) -> BTreeSet<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("oneiron.pages."))
+            .collect()
+    }
+
+    fn compact_new_files(dir: &Path, gate: &mut Gate) -> Vec<String> {
+        let before = page_files(dir);
+        gate.writer.handle.compact().unwrap();
+        let after = page_files(dir);
+        let added: Vec<String> = after.difference(&before).cloned().collect();
+        assert!(!added.is_empty(), "compaction wrote a new page file");
+        added
+    }
+
+    /// Corrupts every page payload byte in `path` while leaving front, head and index intact so
+    /// the open file stays valid and every page read from it fails with `store.damaged`.
+    fn corrupt_all_pages(path: &Path) {
+        let mut bytes = std::fs::read(path).unwrap();
+        let head_len = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+        let index_at = u64::from_le_bytes(bytes[28..36].try_into().unwrap()) as usize;
+        let start = 44 + head_len;
+        assert!(index_at > start, "page file holds at least one page byte");
+        for b in &mut bytes[start..index_at] {
+            *b ^= 0x55;
+        }
+        std::fs::write(path, &bytes).unwrap();
+    }
+
+    #[test]
+    fn a_hand_over_with_an_unreadable_mark_page_sends_no_row_past_it() {
+        // Case 1: `still_allowed` on the feed branch with an unreadable `PART_FEED` page carrying
+        // an erase mark must fail closed, leave `self.checked` unmoved, and send no row past it.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let (o, mut a, peer) = pair_on_disk(dir.path());
+            let _m1 = put_memo(&mut a, &o, "m1", "alpha", Vec::new(), 40);
+            let m2 = put_memo(&mut a, &o, "m2", "bravo", Vec::new(), 41);
+            let _m3 = put_memo(&mut a, &o, "m3", "charlie", Vec::new(), 42);
+            let _ = compact_new_files(dir.path(), &mut a);
+
+            let mut cut = a.outgoing(peer, t(100), None, None).unwrap();
+            assert!(cut.next_part(&a, t(100), 1).is_some());
+            assert!(!cut.finished());
+            let checked_before = cut.checked;
+
+            let (_, batch) =
+                core_memory::erase_begin(&a.store.snapshot(), &o.writes(110), &m2).unwrap();
+            write(&mut a, &o, "erase m2", batch, 110);
+            let mark_files = compact_new_files(dir.path(), &mut a);
+            for file in &mark_files {
+                corrupt_all_pages(&dir.path().join(file));
+            }
+            assert!(
+                a.store.feed_pruned_through() <= cut.checked,
+                "case 1 must exercise the feed branch"
+            );
+
+            assert!(
+                !cut.still_allowed(&a, t(111)),
+                "still_allowed must fail closed when the feed page cannot be read"
+            );
+            assert_eq!(
+                cut.checked, checked_before,
+                "self.checked must never move past an unread feed interval"
+            );
+            assert!(
+                cut.next_part(&a, t(111), 64).is_none(),
+                "next_part must send no row past an unreadable feed mark page"
+            );
+        }
+
+        // Case 2: `still_allowed` on the pruned branch (`feed_pruned_through > checked`) with an
+        // unreadable `TABLE_MARK` page must fail closed, leave `self.checked` unmoved, and send
+        // no row past it.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let (o, mut a, peer) = pair_on_disk(dir.path());
+            let _m1 = put_memo(&mut a, &o, "m1", "alpha", Vec::new(), 40);
+            let m2 = put_memo(&mut a, &o, "m2", "bravo", Vec::new(), 41);
+            let _m3 = put_memo(&mut a, &o, "m3", "charlie", Vec::new(), 42);
+            let _ = compact_new_files(dir.path(), &mut a);
+
+            let mut cut = a.outgoing(peer, t(100), None, None).unwrap();
+            assert!(cut.next_part(&a, t(100), 1).is_some());
+            assert!(!cut.finished());
+            let checked_before = cut.checked;
+
+            let (_, batch) =
+                core_memory::erase_begin(&a.store.snapshot(), &o.writes(110), &m2).unwrap();
+            write(&mut a, &o, "erase m2 pruned", batch, 110);
+            let mark_files = compact_new_files(dir.path(), &mut a);
+            a.writer
+                .handle
+                .prune_feed(Moment(1_000_000), 0)
+                .expect("feed prunes past checked");
+            assert!(
+                a.store.feed_pruned_through() > cut.checked,
+                "case 2 must exercise the pruned mark-scan branch"
+            );
+            for file in &mark_files {
+                corrupt_all_pages(&dir.path().join(file));
+            }
+
+            assert!(
+                !cut.still_allowed(&a, t(111)),
+                "still_allowed must fail closed when a mark page in the pruned branch is unread"
+            );
+            assert_eq!(
+                cut.checked, checked_before,
+                "self.checked must never move past an unread mark scan"
+            );
+            assert!(
+                cut.next_part(&a, t(111), 64).is_none(),
+                "next_part must send no row past an unreadable mark page"
+            );
+        }
+
+        // Case 3: `next_part` encountering a fault on `self.snapshot` (and `outgoing_with_start`
+        // encountering an unreadable page during `Pass::Full` or `Pass::Changes`) must fail closed
+        // and never return `Some` / `Ok` with a short pass.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let (o, mut a, peer) = pair_on_disk(dir.path());
+            let before_notes = a.outgoing(peer, t(35), None, None).unwrap();
+            let base = Some((before_notes.commit(), before_notes.wants()));
+
+            for i in 0..4u64 {
+                put_note(
+                    &mut a,
+                    &o,
+                    &format!("n{i}"),
+                    "w1",
+                    &format!("body-{i}"),
+                    40 + i,
+                );
+            }
+            let notes_files = compact_new_files(dir.path(), &mut a);
+
+            let mut cut = a.outgoing(peer, t(100), None, None).unwrap();
+            while cut.acts.len() > 0 {
+                assert!(cut.next_part(&a, t(100), 1).is_some());
+            }
+            assert!(!cut.finished(), "notes remain to be read from snapshot");
+
+            for file in &notes_files {
+                corrupt_all_pages(&dir.path().join(file));
+            }
+
+            assert!(
+                cut.next_part(&a, t(100), 64).is_none(),
+                "next_part must abandon the cut on a snapshot page fault"
+            );
+            assert!(cut.abandoned);
+            assert!(
+                cut.next_part(&a, t(100), 64).is_none(),
+                "abandoned cut stays abandoned"
+            );
+
+            let mut started_full = false;
+            let full_err = a
+                .outgoing_with_start(peer, t(100), None, None, Some(|_| started_full = true))
+                .err()
+                .expect("a short Pass::Full with an unreadable page must never be Ok");
+            assert_eq!(full_err.word, core_rows::store::words::DAMAGED);
+            assert!(!started_full, "start must not fire on a faulted full pass");
+
+            let mut started_changes = false;
+            let changes_err = a
+                .outgoing_with_start(peer, t(100), base, None, Some(|_| started_changes = true))
+                .err()
+                .expect("a short Pass::Changes with an unreadable feed page must never be Ok");
+            assert_eq!(changes_err.word, core_rows::store::words::DAMAGED);
+            assert!(
+                !started_changes,
+                "start must not fire on a faulted changes pass"
+            );
+        }
+    }
+
+    #[test]
+    fn owes_at_most_does_not_answer_from_a_cut_feed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (o, mut a, peer) = pair_on_disk(dir.path());
+        let cut0 = a.outgoing(peer, t(50), None, None).unwrap();
+        let base = Some((cut0.commit(), cut0.wants()));
+
+        for i in 0..5u64 {
+            put_note(
+                &mut a,
+                &o,
+                &format!("f{i}"),
+                "w1",
+                &format!("text-{i}"),
+                60 + i,
+            );
+        }
+        let feed_files = compact_new_files(dir.path(), &mut a);
+
+        assert!(
+            !a.owes_at_most(peer, t(70), base, 2),
+            "5 changes exceed limit 2 before corruption"
+        );
+        assert!(
+            a.owes_at_most(peer, t(70), base, 100),
+            "5 changes fit within limit 100 before corruption"
+        );
+
+        for file in &feed_files {
+            corrupt_all_pages(&dir.path().join(file));
+        }
+
+        assert!(
+            !a.owes_at_most(peer, t(70), base, 2),
+            "owes_at_most must never answer true from a cut feed (limit 2)"
+        );
+        assert!(
+            !a.owes_at_most(peer, t(70), base, 100),
+            "owes_at_most must never answer true from a cut feed (limit 100)"
+        );
     }
 }
