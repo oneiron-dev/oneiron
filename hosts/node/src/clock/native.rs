@@ -2,16 +2,17 @@
 //! preflight, and one-shot revocable delivery without kit or harness execution.
 
 use super::{
-    ClockError::InvalidProfile, ClockResult, Control, Profile, READ, ROOM, Reply, ResolvedEntry,
-    SECOND, STOP, Store, canon_profile, check_ancestors, check_refusal_actor, current_euid,
-    disjoint, handoff, id, json as parse_json, json_bytes, place, record::Request, stopping, time,
-    valid,
+    ClockError::InvalidProfile, ClockResult, Control, LEASE, Profile, READ, ROOM, Reply,
+    ResolvedEntry, SECOND, STOP, Store, canon_profile, check_ancestors, check_refusal_actor,
+    current_euid, disjoint, handoff, id, json as parse_json, json_bytes, place, record::Request,
+    stopping, time, valid,
 };
 use crate::detached::Dispatch;
 use crate::outside::local_scope::UnitSpec;
 use core_base::Id;
 use core_base::fingerprint::file_hash;
 use core_gate::types::CallId;
+use core_people::words::BAD_PROOF;
 use core_rows::scope::Place;
 use host_door_client::{OwnKey, ask, ask_calls, fresh_proofs_as};
 use pack_gpu_jobs::forms::{Difficulty, JobTicket};
@@ -935,11 +936,11 @@ fn grants_in<'a>(
     grants.map(|g| Some(&g[..])).ok_or(InvalidProfile)
 }
 
-/// What the vault shows a native clock of its wake, and of what that rests on.
+/// What the vault shows a clock of its wake, and of what that rests on.
 pub(super) struct Shown {
     /// When the host read it.
     pub(super) at: Instant,
-    /// Whether the lead reads its room.
+    /// Whether the lead reads its room. The clock of a house asks that before a take, and not with its wake.
     pub(super) lead: bool,
     /// The wake, when it was asked for and is not taken.
     pub(super) wake: Option<super::Wake>,
@@ -966,7 +967,7 @@ pub(super) fn judged(answer: &Value, asked: Instant) -> Instant {
 }
 
 /// One question to the vault, ready to be asked: the lead's grants and its room, the carrier's grants and, when it is
-/// asked for, the wake.
+/// asked for, the wake. The clock of a house asks for the wake alone.
 struct Question {
     names: Vec<String>,
     calls: Vec<String>,
@@ -980,6 +981,10 @@ impl Question {
             let key = OwnKey::open(key).map_err(|_| InvalidProfile)?;
             Ok::<_, super::ClockError>(fresh_proofs_as(&p.seats, &key, reads)?)
         };
+        let the_wake = (READ, p.wake_args(None));
+        if p.native.is_none() {
+            return Ok(Self::of(p, [the_wake], proofs(&p.carrier_key, 1)?));
+        }
         let door = |method: &str| ask(&p.seats, method, &json!({}));
         let (proofs, side) = at_once(
             || {
@@ -999,9 +1004,18 @@ impl Question {
             (GRANTS, Value::Null),
             (ROOM, p.room_args()),
             (GRANTS, Value::Null),
-            (READ, p.wake_args(None)),
+            the_wake,
         ];
-        let (names, calls) = (reads.into_iter().zip(lead?.into_iter().chain(carrier?)))
+        Ok(Self::of(p, reads, lead?.into_iter().chain(carrier?)))
+    }
+
+    /// These reads, each under the name that its proof is for.
+    fn of(
+        p: &Profile,
+        reads: impl IntoIterator<Item = (&'static str, Value)>,
+        proofs: impl IntoIterator<Item = (String, Value)>,
+    ) -> Self {
+        let (names, calls) = (reads.into_iter().zip(proofs))
             .map(|((verb, args), (name, proof))| {
                 let call = json!({
                     "place": p.place, "verb": verb, "args": args, "call": &name, "as": proof,
@@ -1009,7 +1023,7 @@ impl Question {
                 (name, call.to_string())
             })
             .unzip();
-        Ok(Self { names, calls })
+        Self { names, calls }
     }
 
     /// Asks it, in one line at the door.
@@ -1017,6 +1031,13 @@ impl Question {
         let asked = Instant::now();
         let answers = ask_calls(&p.seats, &self.calls)?;
         let names = &self.names;
+        if p.native.is_none() {
+            return Ok(Shown {
+                at: judged(&answers[0], asked),
+                lead: true,
+                wake: wake_of_a_house(p, &names[0], &answers[0])?,
+            });
+        }
         let grants = grants_in(p, &p.lead, &names[0], &answers[0])?.ok_or(InvalidProfile)?;
         evaluate_grants(grants, &p.lead, &p.carrier, p.place)?;
         if let Some(grants) = grants_in(p, &p.carrier, &names[2], &answers[2])? {
@@ -1037,6 +1058,19 @@ impl Question {
     }
 }
 
+/// The wake in the answer to the question of a house's clock. A vault that refuses the carrier its read says that the
+/// profile is not what was won. A host that does not know the challenge says nothing of the wake: the one that gave it
+/// out is gone, and the next question is proved at its successor.
+fn wake_of_a_house(p: &Profile, name: &str, answer: &Value) -> ClockResult<Option<super::Wake>> {
+    match p.wake_reply(READ, name, answer)? {
+        Reply::Done(w, _) if !w.taken => Ok(Some(w)),
+        Reply::Refused if answer["error"]["data"]["word"] != BAD_PROOF.as_str() => {
+            Err(InvalidProfile)
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Reads the door's side, its vault, the lead's and the carrier's grants, the lead's room and, when `wake` says so,
 /// the wake.
 pub(super) fn shown(p: &Profile, wake: bool) -> ClockResult<Shown> {
@@ -1054,20 +1088,15 @@ pub(super) struct NativeWatch<'a> {
     pub(super) lease: Duration,
 }
 
-/// How long a native permission outlives the last word that its wake stands. An act of the turn's own can hold the
-/// serving host for longer than a tick, and a read that waited behind it is no stop. The host asks for the win and
-/// both stops itself at each effect.
-const NATIVE_LEASE: Duration = Duration::from_secs(10);
-
 /// How long the clock waits for an answer before it looks whether anybody still wants it.
 const ANSWER_LOOK: Duration = Duration::from_millis(250);
 
 /// How long the clock waits, with a wake taken and nothing released for it yet, to hear that the wake stands. What is
 /// not released is lost, and an answer counts from when the host read it: it is as good after a long wait.
-const RELEASE_WAIT: Duration = Duration::from_secs(60);
+pub(super) const RELEASE_WAIT: Duration = Duration::from_secs(60);
 
-/// What the clock hears of a wake it won.
-enum Heard {
+/// What a clock hears of a wake it won.
+pub(super) enum Heard {
     /// It stood at this moment.
     Stands(Instant, super::Wake),
     /// No answer yet, or one that says nothing of the wake. Another follows, and the permission ends with its lease.
@@ -1082,11 +1111,16 @@ enum Heard {
 /// does its own work between two looks at its door, and on a loaded machine that takes seconds: so a question is one
 /// line, proved beside the one before it, and waits for that work once. There is one at a time, for a host that is slow
 /// is not to be asked on top of that.
-pub(super) struct Asked(mpsc::Receiver<ClockResult<Shown>>);
+pub(super) struct Asked {
+    told: mpsc::Receiver<ClockResult<Shown>>,
+    /// Has the next question follow the one before it at once, and not a second after it.
+    pub(super) sooner: mpsc::Sender<()>,
+}
 
 impl Asked {
     pub(super) fn of(p: &Profile) -> io::Result<Self> {
         let (tell, told) = mpsc::channel();
+        let (sooner, wanted) = mpsc::channel();
         let p = p.clone();
         thread::Builder::new().spawn(move || {
             let mut question = Question::proved(&p, true);
@@ -1098,14 +1132,17 @@ impl Asked {
                     return;
                 };
                 question = next;
-                thread::sleep(SECOND.saturating_sub(began.elapsed()));
+                let rest = SECOND.saturating_sub(began.elapsed());
+                if wanted.recv_timeout(rest) == Err(mpsc::RecvTimeoutError::Disconnected) {
+                    return;
+                }
             }
         })?;
-        Ok(Self(told))
+        Ok(Self { told, sooner })
     }
 
-    fn heard(&self, c: &Control) -> Heard {
-        match self.0.recv_timeout(ANSWER_LOOK) {
+    pub(super) fn heard(&self, c: &Control) -> Heard {
+        match self.told.recv_timeout(ANSWER_LOOK) {
             Ok(Ok(Shown {
                 at,
                 lead: true,
@@ -1119,15 +1156,16 @@ impl Asked {
         }
     }
 
-    /// Whether the wake that was won still stands before anything is released for it: when it did. `None`: it does
-    /// not, the clock stops, or nobody said so within `budget`.
+    /// Whether the wake that was won still stands before anything is released for it: when it did, less than a lease
+    /// ago. `None`: it does not, the clock stops, or nobody said so within `budget`.
     pub(super) fn stands(&self, c: &Control, budget: Duration) -> Option<Instant> {
         let began = Instant::now();
         while began.elapsed() < budget && !stopping() {
             match self.heard(c) {
-                Heard::Stands(at, _) => return Some(at),
+                Heard::Stands(at, _) if at.elapsed() < LEASE => return Some(at),
                 Heard::Ended => return None,
-                Heard::Nothing => {}
+                // A word as old as that permits nothing any more: the next one may.
+                Heard::Stands(..) | Heard::Nothing => {}
             }
         }
         None
@@ -1238,7 +1276,7 @@ pub(super) fn run(
         resolved,
         carried_holds,
         host,
-        NATIVE_LEASE,
+        LEASE,
     )
 }
 
@@ -1287,7 +1325,7 @@ pub(super) fn run_within(
         return Ok(());
     }
 
-    let state = PermissionState::new(at + deadline, checked + NATIVE_LEASE, host_stop.clone());
+    let state = PermissionState::new(at + deadline, checked + LEASE, host_stop.clone());
     let (ask, asks) = mpsc::channel();
     let delivery = Delivery {
         session: req.session.clone(),
@@ -1315,7 +1353,7 @@ pub(super) fn run_within(
         store: Mutex::new(store),
         state: Arc::clone(&state),
         session: req.session.clone(),
-        lease: NATIVE_LEASE,
+        lease: LEASE,
     };
     let over = AtomicBool::new(false);
     let (outcome, elapsed, monitor_result) = thread::scope(|scope| {

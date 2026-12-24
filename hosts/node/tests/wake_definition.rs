@@ -30,6 +30,8 @@ const NAME: &str = "Room lead";
 const PRIVATE: &str = "private words of the lead";
 const TIMER: &str = "the wake the lead set: check the ledger";
 const JOB: &str = "a job's end in the room";
+/// How long a turn outlives the last moment that its wake stood, in milliseconds.
+const LEASE: u64 = 10_000;
 
 #[test]
 fn definition_wins_at_take() {
@@ -282,7 +284,8 @@ impl Wakes {
 
     fn armed(&self, definition: Option<&str>, entries: Option<&[Entry]>) -> Clock {
         let profile = self.profile(definition.map(Value::from), entries);
-        Clock::start(&self.h, &profile)
+        // This crate's own program is built for its tests, and so has the lease that `woke` counts with.
+        Clock::started_by(env!("CARGO_BIN_EXE_host-node"), &self.h, &profile)
     }
 
     /// The Owner's save of the lead's definition with this list: its id.
@@ -353,14 +356,14 @@ impl Wakes {
     }
 
     /// The next wake ran for `task` from what is wanted, and ended well. The clock lets an attempt
-    /// go when a step of its own takes it longer than a second, and what was taken is not told
-    /// again: on a machine as slow as that, `again` sets another wake.
+    /// go when it did not hear for a whole lease that the wake stands, and what was taken is not
+    /// told again: on a machine as slow as that, `again` sets another wake.
     fn woke(&mut self, again: impl Fn(&House), task: &str, want: &Want) {
         let mut attempt = self.attempt();
         while attempt.last().unwrap()["outcome"] != "complete" {
             let took = now_ms() - attempt[0]["wall_ms"].as_u64().unwrap();
             let outcome = text(&attempt.last().unwrap()["outcome"]);
-            let let_go = matches!(outcome, "stopped-before-run" | "stopped") && took >= 1000;
+            let let_go = matches!(outcome, "stopped-before-run" | "stopped") && took >= LEASE;
             assert!(let_go && self.let_go.len() < 20, "{took} ms: {attempt:?}");
             self.let_go.push(attempt[0]["session"].clone());
             again(&self.h);

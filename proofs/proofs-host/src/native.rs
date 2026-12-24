@@ -15,13 +15,15 @@
 
 use crate::output_of;
 use crate::program::{
-    Home, PATIENCE, Seat, counters, definition, now_ms, output, program, script, wait_for, with,
+    Home, PATIENCE, Seat, counters, definition, kit_env, now_ms, output, program, script, wait_for,
+    with,
 };
 use core_gate::core_body::part_b::vault::{ReceiptsOrder, ReceiptsPage, ReceiptsRecordAsk};
 use core_pack_api::base::hex;
 use core_pack_api::rows::scope::Moment;
 use host_node::door;
 use serde_json::{Value, json};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -452,10 +454,34 @@ impl House {
         })
     }
 
+    /// The same for the `n`-th attempt that took a wake. One whose second ran out before its take took none, and its wake
+    /// is told again.
+    pub fn taken_end(&self, n: usize) -> Value {
+        wait_for("the end of an attempt that took a wake", || {
+            let mut ends = self.events("end");
+            ends.retain(|end| end["outcome"] != "no-take");
+            ends.into_iter().nth(n - 1)
+        })
+    }
+
     /// The clock's profile of this house, without what runs for the lead.
     pub fn profile(&self) -> Value {
         json!({"vault": self.vault.status["vault"], "place": self.p.place, "room": self.p.room, "lead": self.p.lead.id, "carrier": self.carrier.id,
             "seats": self.vault.seats, "carrier_key": self.carrier.folder, "lead_key": self.p.lead.folder, "new": self.file("NEW")})
+    }
+
+    /// The profile of the installed clock that runs the stand-in harness and asks at the door `seats`. The lead's kit is
+    /// led to that door too: a clock starts only where the two name one.
+    pub fn clocked_at(&self, seats: &Path) -> PathBuf {
+        let door = seats.to_str().expect("a plain path");
+        kit_env(&self.file("NEW/.mcp.json"), "ONEIRON_DOOR", door);
+        let runs = json!({
+            "seats": seats, "program": program(),
+            "harness": self.harness(), "resume": "local-fixed",
+        });
+        let profile = self.file("profile");
+        protected(&profile, &with(&self.profile(), runs).to_string());
+        profile
     }
 
     /// The stand-in harness as a program in the house.
@@ -485,7 +511,11 @@ impl House {
 
     /// `oneiron host clock <profile>`, not started.
     pub fn clock(&self, profile: &Path) -> Command {
-        let mut command = Command::new(program());
+        self.clock_of(program(), profile)
+    }
+
+    fn clock_of(&self, program: impl AsRef<OsStr>, profile: &Path) -> Command {
+        let mut command = Command::new(program);
         command
             .env_clear()
             .env("HOME", &self.home)
@@ -620,8 +650,14 @@ pub struct Clock(Option<Child>);
 
 impl Clock {
     pub fn start(house: &House, profile: &Path) -> Clock {
+        Clock::started_by(program(), house, profile)
+    }
+
+    /// The same, run by the program at `program`: for the tests of a crate that has the clock in its own program. Cargo
+    /// builds that one for them, while the `oneiron` that lies beside them can be older than the clock they are of.
+    pub fn started_by(program: impl AsRef<OsStr>, house: &House, profile: &Path) -> Clock {
         let clock = house
-            .clock(profile)
+            .clock_of(program, profile)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn();

@@ -12,6 +12,14 @@
 //! Start dates authorization (boot id, elapsed and wall ms), not successful exec.
 //! End gives outcome, nullable code, signal, duration in ms and verified turn id.
 //!
+//! From a take on the clock asks once a second whether the wake still stands, one
+//! question at a time, and hears one of three things. It stands: the turn may go on
+//! for one lease (`LEASE`) from the moment the door read it. It ended, by the
+//! Owner's pause or because the wake or the profile is not what was won: the turn
+//! stops at once. Or nothing, from a door that is slow or silent. That alone stops
+//! nothing: a wake not yet released waits for a word, and a turn that hears no
+//! other one stops at the end of its lease.
+//!
 //! The profile's `harness_protocol` says how its lead's harness is driven:
 //! `claude-code` when it says nothing, or `antigravity`, the boxed lead kit
 //! (boxed_turn.rs, with the outcomes such a turn can end with). An end whose
@@ -48,6 +56,7 @@ use core_gate::types::CallId;
 use core_rows::scope::Place;
 use guard::{Cause, Stage};
 use host_door_client::{OwnKey, ask, call_as, fresh_name};
+use native::{Asked, Heard, RELEASE_WAIT};
 use record::{Decision, Request, StartEntry, Store, Time};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -65,6 +74,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 const IDLE: Duration = Duration::from_secs(4);
 const SECOND: Duration = Duration::from_secs(1);
+/// How long a permission outlives the last moment that its wake stood, in the clock of a house and in a native one. An
+/// act of the turn's own can hold the serving host for longer than a tick, and a read that waited behind it is no stop.
+/// A native host asks for the win and both stops itself at each effect.
+const LEASE: Duration = Duration::from_secs(10);
 const READ: &str = "talk.wake.read";
 const ROOM: &str = "talk.read.room";
 const TAKE: &str = "talk.wake.take";
@@ -733,8 +746,9 @@ impl Profile {
         }
     }
 
-    // A slow challenge, filesystem or answer must never hold the watcher's stop path.
-    // Late read replies have no consumer and cannot subsequently grant permission.
+    // The reads before a take and after a turn. One that is slower than `timeout` costs
+    // nothing: the next tick asks again. A late reply has no consumer and cannot grant
+    // anything. While a turn runs `Watch` hears of its wake, and slowness is no stop there.
     fn fresh_within(&self, prove: bool, timeout: Duration) -> ClockResult<Option<Wake>> {
         let p = self.clone();
         let (tx, rx) = mpsc::channel();
@@ -1136,9 +1150,10 @@ impl Profile {
         reason: &str,
         resolved: &ResolvedEntry,
     ) -> ClockResult<()> {
-        self.run_within(profile_arg, store, req, c, reason, resolved, SECOND)
+        self.run_within(profile_arg, store, req, c, reason, resolved, LEASE)
     }
 
+    /// `release_budget`: how old the word that the wake stands may be when the turn is released.
     fn run_within(
         &self,
         profile_arg: &Path,
@@ -1158,29 +1173,35 @@ impl Profile {
             expires: Mutex::new(None),
             cancelled: AtomicBool::new(false),
         };
-        let mut start = None;
-        let mut released = false;
+        let mut released: Option<(Instant, mpsc::Sender<()>)> = None;
         let mut failure = None;
         let outcome = thread::scope(|scope| {
             let (send, recv) = mpsc::channel();
             let worker = scope.spawn(|| watch.monitor(recv));
             let mut permit = |stage| {
-                let checked = Instant::now();
-                self.continuing(c)?;
-                if stage == Stage::Release {
-                    let at = Instant::now();
-                    if let Err(e) = watch.start(&req.session, &resolved.start, at) {
-                        failure = Some(e);
-                        return None;
-                    }
-                    start = Some(at);
-                    if checked.elapsed() >= release_budget {
-                        return None;
-                    }
-                    send.send(at).ok()?;
-                    released = true;
+                if stage == Stage::Exec {
+                    let (start, sooner) = released.as_ref()?;
+                    return watch.stands_now(sooner, *start).then_some(*start);
                 }
-                start
+                let asked = Asked::of(self).ok()?;
+                let mut stood = asked.stands(c, RELEASE_WAIT)?;
+                let start = Instant::now();
+                if let Err(e) = watch.start(&req.session, &resolved.start) {
+                    failure = Some(e);
+                    return None;
+                }
+                // A journal that is slow to keep the start loses no wake either: it is heard once more.
+                if stood.elapsed() >= release_budget {
+                    stood = asked.stands(c, RELEASE_WAIT)?;
+                }
+                if stood.elapsed() >= release_budget {
+                    return None;
+                }
+                watch.renew(stood);
+                let sooner = asked.sooner.clone();
+                send.send(asked).ok()?;
+                released = Some((start, sooner));
+                Some(start)
             };
             let result = guard::supervise(spec, slot, &mut permit, &|| watch.stop());
             drop(send);
@@ -1195,7 +1216,7 @@ impl Profile {
             return Err(err.into());
         }
         let store = watch.store.into_inner().unwrap();
-        if !released {
+        if released.is_none() {
             store.close(&req.session, "stopped-before-run", None, None, None)?;
             outcome?;
             return Ok(());
@@ -1225,6 +1246,7 @@ struct Watch<'a> {
     p: &'a Profile,
     c: &'a Control,
     store: Mutex<&'a mut Store>,
+    /// One lease after the last moment that the wake stood. `None` before the release.
     expires: Mutex<Option<Instant>>,
     cancelled: AtomicBool,
 }
@@ -1309,13 +1331,20 @@ struct RunnerInput {
 }
 
 impl Watch<'_> {
-    fn start(&self, session: &str, choice: &StartEntry, at: Instant) -> io::Result<()> {
-        self.store
-            .lock()
-            .unwrap()
-            .start_with(session, time()?, choice)?;
-        *self.expires.lock().unwrap() = Some(at + 2 * SECOND);
-        Ok(())
+    fn start(&self, session: &str, choice: &StartEntry) -> io::Result<()> {
+        let mut store = self.store.lock().unwrap();
+        store.start_with(session, time()?, choice)
+    }
+
+    /// The wake stood at `stood`: a permission that lives, or was not given yet, ends one lease after that. One that
+    /// ran out stays ended, whatever is heard after that.
+    fn renew(&self, stood: Instant) -> bool {
+        let mut end = self.expires.lock().unwrap();
+        let lives = end.is_none_or(|end| Instant::now() < end);
+        if lives {
+            *end = Some(stood + LEASE);
+        }
+        lives
     }
 
     fn stop(&self) -> bool {
@@ -1328,22 +1357,37 @@ impl Watch<'_> {
                 .is_some_and(|end| Instant::now() >= end)
     }
 
-    fn monitor(&self, recv: mpsc::Receiver<Instant>) -> io::Result<()> {
-        let Ok(start) = recv.recv() else {
+    /// Whether the wake still stands now that the harness of the turn begun at `start` is ready: a pause that came
+    /// before it is heard first. A slow door holds the harness up and no more. The wait ends with the permission, or
+    /// at the turn's deadline.
+    fn stands_now(&self, sooner: &mpsc::Sender<()>, start: Instant) -> bool {
+        let ready = Instant::now();
+        // Nobody asks any more where the watch is over, and that ends the wait as well.
+        let _ = sooner.send(());
+        while !self.stop() && start.elapsed() < Duration::from_secs(self.c.deadline_s) {
+            let end = *self.expires.lock().unwrap();
+            if end.is_some_and(|end| end >= ready + LEASE) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// Watches by what is asked from the release on, which `recv` hands over, until its sender is gone.
+    fn monitor(&self, recv: mpsc::Receiver<Asked>) -> io::Result<()> {
+        let Ok(asked) = recv.recv() else {
             return Ok(());
         };
-        let mut next = start + SECOND;
-        while recv.recv_timeout(next.saturating_duration_since(Instant::now()))
-            == Err(mpsc::RecvTimeoutError::Timeout)
-        {
-            if self.stop() {
+        while matches!(recv.try_recv(), Err(mpsc::TryRecvError::Empty)) && !self.stop() {
+            let (stood, w) = match asked.heard(self.c) {
+                Heard::Stands(stood, w) => (stood, w),
+                Heard::Nothing => continue,
+                Heard::Ended => break,
+            };
+            if !self.renew(stood) {
                 break;
             }
-            let Some(w) = self.p.continuing(self.c) else {
-                break;
-            };
-            next += SECOND;
-            *self.expires.lock().unwrap() = Some(next + SECOND);
             if let Some(req) = w.request(self.p, true) {
                 let result = time().and_then(|now| self.store.lock().unwrap().admit(&req, now));
                 if let Err(e) = result {
@@ -1658,7 +1702,7 @@ mod hold_defect_tests {
     }
 
     /// A seat as the installer leaves it: the lead's and the carrier's keys with their records, the lead's folder, a
-    /// program that leaves a file when it runs, and a door whose wake says `line`.
+    /// program that leaves a file when it runs, and a door whose wake says `line`, or that refuses by the word in it.
     pub(super) struct Seat {
         dir: tempfile::TempDir,
         pub(super) profile_path: PathBuf,
@@ -1731,6 +1775,9 @@ mod hold_defect_tests {
                 let name = call["call"].as_str().unwrap_or_default();
                 let receipt = json!({"id": test_id(7), "actor": {"kind": "Person", "id": carrier}, "verb": verb, "place": place, "call": CallId::of(&[name.as_bytes()]).id()});
                 let line = says.lock().unwrap().clone();
+                if let Some(word) = line.strip_prefix("refused: ") {
+                    return Some(json!({"error": {"data": {"word": word}}}));
+                }
                 let clock = json!({"gap_s": 1, "per_hour": 10, "deadline_s": 30, "stop_revision": "rev-1", "due_token": null});
                 let output =
                     json!({"line": line, "taken": false, "takes": 0, "rows": 1, "clock": clock});
@@ -1837,7 +1884,7 @@ mod hold_defect_tests {
             );
         }
         let (mut store, clock, expiry) =
-            (seat.store(), control(false), Instant::now() + 5 * SECOND);
+            (seat.store(), control(false), Instant::now() + 60 * SECOND);
         let watch = Watch {
             p: &seat.profile,
             c: &clock,
@@ -1846,10 +1893,47 @@ mod hold_defect_tests {
             cancelled: AtomicBool::new(false),
         };
         let (send, receive) = mpsc::channel();
-        send.send(Instant::now() - SECOND).unwrap();
+        send.send(Asked::of(&seat.profile).unwrap()).unwrap();
         watch.monitor(receive).unwrap();
-        assert!(watch.cancelled.load(Ordering::Acquire));
+        assert!(watch.cancelled.load(Ordering::Acquire) && Instant::now() < expiry);
         assert_eq!(*watch.expires.lock().unwrap(), Some(expiry));
+    }
+
+    /// A house hears one of three things of the wake that it won. A refusal is an answer and ends it, but for the one
+    /// of a host that does not know the challenge: that host came anew, and has said nothing of the wake.
+    #[test]
+    fn a_house_hears_that_its_wake_stands_that_it_ended_or_nothing() {
+        let seat = Seat::new("");
+        let of_another_stop = Control {
+            stop_revision: "rev-0".into(),
+            ..control(false)
+        };
+        let heard = |line: &str, c: &Control| {
+            *seat.line.lock().unwrap() = line.into();
+            let before = seat.door.told(READ).len();
+            let asked = Asked::of(&seat.profile).unwrap();
+            loop {
+                // The first answer is told before the second question is asked.
+                let answered = seat.door.told(READ).len() > before + 1;
+                match asked.heard(c) {
+                    Heard::Stands(..) => return "stands",
+                    Heard::Ended => return "ended",
+                    Heard::Nothing if answered => return "nothing",
+                    Heard::Nothing => {}
+                }
+            }
+        };
+        let won = control(false);
+        for (line, c, wanted) in [
+            ("nothing due", &won, "stands"),
+            ("nothing due", &of_another_stop, "ended"),
+            ("refused: grant.missing_power", &won, "ended"),
+            ("refused: people.bad_proof", &won, "nothing"),
+        ] {
+            assert_eq!(heard(line, c), wanted, "{line}");
+        }
+        fs::remove_file(seat.dir.path().join("carrier-P.made")).unwrap();
+        assert_eq!(heard("nothing due", &won), "ended", "another profile");
     }
 
     /// A native clock's profile of the seat's house, at the door `seats`.
