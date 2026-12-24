@@ -10,16 +10,22 @@
 //! lead.says(json!({"op": "reply", "text": "At nine."}));
 //! shows!(lead.ends(1), {"outcome": "complete"});
 //! ```
+//!
+//! [`NativeLead::of`] opens the house of one whose answers are programs ([`Line`]).
 
 use super::clock::Clock;
 use super::{CARRIER, INPUT, Team, WORKER, id, private, scope_of, shows};
 use crate::native::protected;
 use crate::output_of;
 use crate::program::{Home, Made, Seat, files_of, read, said, tagged, text, with};
+use core_checkin::{Mode, Subject, Whom};
+use core_gate::CallId;
 use core_pack_api::ContentHash;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::pack_holder;
+use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::store::RowKey;
 use proofs_outside_service::{Answer, Route, Seen, Service};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -59,10 +65,41 @@ pub const LEAD_WORKS: &str = "\
     notes.create tasks.brief tasks.dispatch gpu.workload.pin gpu.order.authorize \
     gpu.order.bound gpu.order.by_key gpu.order.read gpu.order.status program.file_read";
 
+/// The powers that a lead whose answers are programs runs them with; its definition is bound to these too.
+pub const LEAD_PROGRAMS: &str = "codemode.execute codemode.calls.read";
+
 /// The one file of the lead's papers it may read, and only as it was committed: it was changed since.
 pub const PAPER: &str = "tides/june.md";
 pub const COMMITTED: &str = "High water is at nine.";
 pub const CHANGED: &str = "High water is at ten.";
+
+/// What an answer of the lead's model is, as its definition says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// One of the forms it is offered.
+    OneAct,
+    /// A program, whole, as a definition that says nothing of it has it. This one names all that a lead can do; the two
+    /// others leave `notes.find` out.
+    Program,
+    /// A program in one fenced block.
+    FencedProgram,
+}
+
+impl Line {
+    fn dials(self) -> Value {
+        let turned = |key: &str, word: &str| json!([{"key": key, "value": {"Text": word}}]);
+        match self {
+            Line::OneAct => turned("loop.act", "one_action_a_step"),
+            Line::Program => json!([]),
+            Line::FencedProgram => turned("loop.act.reply", "one_fenced_block"),
+        }
+    }
+
+    /// Whether the guest of code mode runs for it.
+    fn runs(self) -> bool {
+        self != Line::OneAct
+    }
+}
 
 /// The far side of the model: each ask waits until the test answers it.
 struct Far {
@@ -148,6 +185,15 @@ impl Ask {
             .collect()
     }
 
+    /// The functions its program may call, by their names.
+    pub fn functions(&self) -> Vec<&str> {
+        let lines = self.system.lines();
+        let named = lines.filter_map(|line| Some(line.split_once('(')?.0));
+        named
+            .filter(|name| name.bytes().all(|c| c == b'_' || c.is_ascii_lowercase()))
+            .collect()
+    }
+
     /// What the host observed last.
     pub fn observed(&self) -> &str {
         let (_, seen) = self
@@ -176,10 +222,15 @@ pub struct NativeLead {
 
 impl NativeLead {
     /// A lead with these Grants, a word for each power: its house stands and is served, and its clock is not started.
-    /// The house is made once in this process and copied for each test.
     pub fn open(grants: &[&str]) -> NativeLead {
-        static MADE: OnceLock<(Made, Value)> = OnceLock::new();
-        let (files, facts) = MADE.get_or_init(made);
+        NativeLead::of(Line::OneAct, grants)
+    }
+
+    /// The same, its answers as `line` says. The house is made once in this process for each line and copied for each
+    /// test.
+    pub fn of(line: Line, grants: &[&str]) -> NativeLead {
+        static MADE: [OnceLock<(Made, Value)>; 3] = [const { OnceLock::new() }; 3];
+        let (files, facts) = MADE[line as usize].get_or_init(|| made(line));
         let mut home = Home::unmade(&[]);
         home.put(files);
         home.place = facts["place"].clone();
@@ -207,6 +258,14 @@ impl NativeLead {
         home.env.push(("ONEIRON_LEAD_FILES".into(), files));
         home.open();
         home.status = home.ask("status", json!({}))["result"].take();
+        if line.runs() {
+            // The first program of a host waits until its guest is built, and no turn is to wait for that.
+            let first = json!({
+                "code": "finish('ready')", "input": [], "imports": [], "source": "Vault",
+                "framed": [], "language": "typescript",
+            });
+            home.owner("codemode.execute", first);
+        }
 
         let far = Far::start();
         reaches(&home, &far.service.address().to_string());
@@ -294,6 +353,22 @@ impl NativeLead {
         self.home.owner("talk.turn.post", post)["turn"].take()
     }
 
+    /// The same, a question that five reads answer: a note pinned in the room whose words were others at first, a task
+    /// beside it, and the turn that asks. What they are read by.
+    pub fn is_asked_of_the_tide(&self) -> Value {
+        let home = &self.home;
+        let note = home.note("result", "Tides", "High water is at ten.", &[])["note"].take();
+        let seen = home.owner("notes.brief.view", json!({"note": note}));
+        let words = json!({"note": note, "text": "High water is at nine."});
+        home.owner("notes.edit", words);
+        let row = RowKey::by_id(TABLE_ENTITY, read(&note));
+        let pin = json!({"room": self.team.room, "row": row, "reason": "for the harbour"});
+        home.owner("board.room_pin.put", pin);
+        let task = home.task(&home.place, "Paint the buoy", None, json!({}));
+        let asked = self.is_asked("When is high water?");
+        json!({"note": note, "first": seen["note"]["version"], "task": task, "asked": asked})
+    }
+
     /// Waits for the next ask of the model.
     pub fn asked(&mut self) -> Ask {
         let clock = self.clock.as_mut().expect("the clock runs");
@@ -355,6 +430,35 @@ impl NativeLead {
         turns
     }
 
+    /// The lead's newest turn holds these words after those that opened it, and has this end.
+    #[track_caller]
+    pub fn has_said(&self, words: &[&str], end: &str) {
+        let turns = self.turns();
+        let turn = turns.last().expect("a turn of the lead's");
+        let messages = turn["messages"].as_array().expect("its messages");
+        let opened = |message: &&Value| message["row"]["end"].is_null();
+        let after = messages.iter().skip_while(opened).skip(1);
+        let said: Vec<&str> = after.map(|message| text(&message["text"])).collect();
+        assert_eq!((&said[..], text(&turn["end"])), (words, end));
+    }
+
+    /// The Owner is asked before each order that the lead gives.
+    pub fn orders_ask_first(&self) {
+        let orders = Subject::Effect(read(&json!("gpu.rows")));
+        let lead = Whom::Person(read(&self.team.lead.id));
+        self.home.mode(orders, lead, Mode::AlwaysAsk);
+    }
+
+    /// Another hand ends the running turn with these words, as a hook of the lead's harness would.
+    pub fn is_ended_by_hand(&self, words: &str) {
+        let end = json!({
+            "session_id": self.session(), "asked": "an answer in the room", "said": words,
+        });
+        let (lead, room) = (&self.team.lead, &self.team.room);
+        let kept = self.home.hooked(lead, room, &["end"], end);
+        assert!(kept.starts_with("kept turn "), "{kept}");
+    }
+
     /// The session of the turn the clock started last.
     pub fn session(&self) -> String {
         let started = self.home.clock_events("start");
@@ -364,6 +468,27 @@ impl NativeLead {
     /// How many turns of the lead's are marked open.
     pub fn open_marks(&self) -> usize {
         std::fs::read_dir(self.team.lead.folder.join("sessions-open")).map_or(0, Iterator::count)
+    }
+
+    /// The verbs that the program of the last turn's `n`-th step called, by their receipts: each with how it ended, in
+    /// the order of their names.
+    pub fn called(&self, n: u32) -> Vec<(String, String)> {
+        let step = format!("native/{}/{n}", self.session());
+        let step = json!(CallId::of(&[step.as_bytes()]));
+        let mut receipts = self.home.receipts();
+        // The host lists the verbs for each program it starts, which is a call as well; and a read that leaves the
+        // vault has a receipt of that too, before its own.
+        receipts.retain(|call| {
+            let is_of_the_host = call["verb"] == "pack.list_verbs";
+            call["outer"] == step && !is_of_the_host && call["end"] != "ReadLeft"
+        });
+        let told = |call: &Value, what: &str| text(&call[what]).to_string();
+        let calls = receipts
+            .iter()
+            .map(|call| (told(call, "verb"), told(call, "end")));
+        let mut calls: Vec<(String, String)> = calls.collect();
+        calls.sort();
+        calls
     }
 
     /// The steps of the lead's turns in the clock's journal: the word of each, and what became of it.
@@ -450,8 +575,11 @@ fn reaches(home: &Home, host: &str) {
 }
 
 /// The files of the house without what only one test has, and the ids of what is in it.
-fn made() -> (Made, Value) {
+fn made(answers: Line) -> (Made, Value) {
     let mut home = Home::with(&PACKS);
+    if answers.runs() {
+        home.install("codemode");
+    }
     home.never_ask();
     for kind in ["plan", "decision", "result"] {
         let kind = json!({
@@ -503,7 +631,7 @@ fn made() -> (Made, Value) {
         home.set(limit, json!({"Int": 60_000}));
     }
 
-    let (agent, resident) = admitted(&home);
+    let (agent, resident) = admitted(&home, answers);
     let (lead, carrier) = (home.keyed("lead-pine", &agent), home.seat("carrier-pine"));
     let room = home.room(&[&lead, &carrier]);
     home.grant_of(&carrier, CARRIER, json!({}));
@@ -534,13 +662,19 @@ fn made() -> (Made, Value) {
 }
 
 /// A resident made from a definition, its wide admission given back: who it is, and what its profile names.
-fn admitted(home: &Home) -> (Value, Value) {
-    let powers = [LEAD_READS, LEAD_WORKS].map(str::split_whitespace);
-    let bound: Vec<&str> = powers.into_iter().flatten().collect();
+fn admitted(home: &Home, answers: Line) -> (Value, Value) {
+    let mut powers = vec![LEAD_READS, LEAD_WORKS];
+    if answers.runs() {
+        powers.push(LEAD_PROGRAMS);
+    }
+    if answers == Line::Program {
+        powers.push("notes.find");
+    }
+    let bound: Vec<&str> = powers.into_iter().flat_map(str::split_whitespace).collect();
     let fields = json!({
         "name": "Cedar", "description": "leads one room", "models": [MODEL],
         "instructions": "You lead the harbour's room.", "skills": [], "connectors": [],
-        "voice": null, "persona_hole": null, "seat": "loop", "dials": [],
+        "voice": null, "persona_hole": null, "seat": "loop", "dials": answers.dials(),
         "bound": {"verbs": bound, "places": [], "propose_only": false},
     });
     let new = json!({"definition": null, "after": null, "fields": fields});

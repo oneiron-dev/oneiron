@@ -32,6 +32,11 @@ pub mod names {
     pub const JOB_TICKET: Name = Name::new("gpu.form.job_ticket");
     pub const TICKET_ID: Name = Name::new("gpu.form.ticket_id");
     pub const TICKET_SEEN: Name = Name::new("gpu.form.ticket_seen");
+    pub const ORDER_NAMED: Name = Name::new("gpu.form.order_named");
+    pub const SUBMIT_ARGS: Name = Name::new("gpu.form.submit_args");
+    pub const LEAD_ORDER: Name = Name::new("gpu.form.lead_order");
+    pub const APPROVED_ASK: Name = Name::new("gpu.form.approved_ask");
+    pub const APPROVED_ORDER: Name = Name::new("gpu.form.approved_order");
     pub const REDEMPTION: Name = Name::new("gpu.form.redemption");
     pub const BOUND_ORDER: Name = Name::new("gpu.form.bound_order");
     pub const PLACE_ARGS: Name = Name::new("gpu.form.place_args");
@@ -154,6 +159,46 @@ pub const LANE_V1: &str = ";lane-v1:";
 /// The route a ticket's `rule` names: all of it, but for the lane part of a lane job.
 pub fn route_of(rule: &str) -> &str {
     rule.split_once(LANE_V1).map_or(rule, |(route, _)| route)
+}
+
+/// The input of `gpu.order.approved`: the name the operator approved the order under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderNamed {
+    pub name: String,
+}
+
+/// The input of `gpu.order.submit`: the same name, and the note that the lead keeps as the order's request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubmitArgs {
+    pub name: String,
+    pub request: Id,
+}
+
+/// What stands of an approved order. With no `request` nothing does, and it can be submitted; with no `order` its
+/// ticket is accepted, and its carrier has placed nothing yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeadOrder {
+    pub ticket: Id,
+    pub request: Option<Id>,
+    pub order: Option<OrderOutcome>,
+}
+
+/// The request of `gpu.approved.order`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedAsk {
+    pub lead: Id,
+    pub place: Place,
+    pub name: String,
+}
+
+/// An order as the operator approved it. `ticket` holds all of it but what its submission alone can say: its request is
+/// the ticket's own id, its outputs are bound to nothing, and its model, that one's revision and the route are empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedOrder {
+    pub ticket: JobTicket,
+    pub role: String,
+    pub effort: Option<String>,
+    pub offer: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1171,6 +1216,11 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<JobTicket>(names::JOB_TICKET);
     w.form::<Id>(names::TICKET_ID);
     w.form::<TicketSeen>(names::TICKET_SEEN);
+    w.form::<OrderNamed>(names::ORDER_NAMED);
+    w.form::<SubmitArgs>(names::SUBMIT_ARGS);
+    w.form::<LeadOrder>(names::LEAD_ORDER);
+    w.form::<ApprovedAsk>(names::APPROVED_ASK);
+    w.form::<Option<ApprovedOrder>>(names::APPROVED_ORDER);
     w.form::<Redemption>(names::REDEMPTION);
     w.form::<BoundOrder>(names::BOUND_ORDER);
     w.form::<PlaceAtDoor>(names::PLACE_ARGS);

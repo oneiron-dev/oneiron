@@ -478,6 +478,18 @@ pub static UNITS: &[FormUnits] = &[
     ("git.verb_form.lfs_put_args", &[("size", BYTES)]),
     ("git.verb_form.lfs_verify_args", &[("size", BYTES)]),
     (
+        "gpu.form.approved_order",
+        &[
+            ("ticket.budget", IN_ITS_UNIT),
+            ("ticket.deadline", UNIX_MS),
+            ("ticket.order.cutoff_ms", MILLISECONDS),
+            ("ticket.order.request.devices.memory_mib", MIB),
+            ("ticket.order.request.disk_mib", MIB),
+            ("ticket.order.request.memory_mib", MIB),
+            ("ticket.order.wait.Until", UNIX_MS),
+        ],
+    ),
+    (
         "gpu.form.bound_order",
         &[
             ("order.attempts.1.cutoff_at", UNIX_MS),
@@ -782,6 +794,13 @@ pub static UNITS: &[FormUnits] = &[
         ],
     ),
     ("gpu.form.lane_admission", &[("expiry.expires_at", UNIX_MS)]),
+    (
+        "gpu.form.lead_order",
+        &[
+            ("order.state.Open.blocked.clears_at", UNIX_MS),
+            ("order.state.Open.earliest", UNIX_MS),
+        ],
+    ),
     (
         "gpu.form.machine_clear_incident",
         &[("clear_at", UNIX_MS), ("tripped_at", UNIX_MS)],

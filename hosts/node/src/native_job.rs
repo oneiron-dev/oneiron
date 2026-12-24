@@ -2,7 +2,7 @@
 //! and host-owned bounded request/result exchange records.
 
 use crate::detached::{
-    COMPLETE_FILE, Dispatch, Product, Selection, VERDICT_FILE, decode_plan_v1,
+    COMPLETE_FILE, Dispatch, Product, Selection, VERDICT_FILE, approved, decode_plan_v1,
     dispatch_matches_ticket, is_plain_rel, product_from_filename, validate_dispatch_shape,
 };
 use crate::outside::local_scope::{
@@ -10,9 +10,13 @@ use crate::outside::local_scope::{
 };
 use core_base::fingerprint::{Id, file_hash};
 use core_base::hex;
+use core_base::register::{Name, Refusal};
+use core_gate::host::LocalPort;
+use core_gate::words::{INPUT_UNREADABLE, NOT_AVAILABLE_HERE};
 use core_pack_api::ContentHash;
 use core_rows::scope::{Moment, Place};
-use pack_gpu_jobs::forms::{JobTicket, ScopeLaunch, Wait};
+use pack_gpu_jobs::forms::{ApprovedAsk, ApprovedOrder, JobTicket, ScopeLaunch, Wait};
+use pack_gpu_jobs::ports::APPROVED_ORDER;
 use pack_gpu_jobs::purposes::{ATTEMPT_KEY, ORDER_BY_KEY};
 use pack_model_routing::forms::{PaidBy, route_name_of};
 use serde::{Deserialize, Serialize};
@@ -37,6 +41,8 @@ const NATIVE_STATE_NEXT: &str = "native_jobs.bin.next";
 const NATIVE_WINS: &str = "native_wins";
 /// The folder of the leads' own wins: a file for each lead, written again while the clock that armed it lives.
 const NATIVE_LEADS: &str = "native_leads";
+/// The folder of the orders that the operator approved for the leads: a file for each lead, which its clock writes.
+const NATIVE_ORDERS: &str = "native_orders";
 /// The folder of what the acts of a builder's program are served from: a file for each builder, while a program of its
 /// turn runs.
 const NATIVE_ACTS: &str = "native_acts";
@@ -706,14 +712,17 @@ fn lead_file(state_dir: &Path, lead: Id) -> PathBuf {
     state_dir.join(NATIVE_LEADS).join(lead.to_hex())
 }
 
-/// Whole or not at all: the serving host reads it at every send.
 fn write_lead(state_dir: &Path, win: &LeadWin) -> Result<(), Error> {
-    let file = lead_file(state_dir, win.lead);
+    write_whole(&lead_file(state_dir, win.lead), win)
+}
+
+/// Whole or not at all: the serving host reads what stands of a lead at every send, and at every order by a name.
+fn write_whole<T: Serialize>(file: &Path, told: &T) -> Result<(), Error> {
     let next = file.with_extension("next");
-    let bytes = postcard::to_allocvec(win).map_err(|_| Error::Io)?;
-    fs::create_dir_all(state_dir.join(NATIVE_LEADS))
+    let bytes = postcard::to_allocvec(told).map_err(|_| Error::Io)?;
+    fs::create_dir_all(file.parent().ok_or(Error::Io)?)
         .and_then(|()| fs::write(&next, bytes))
-        .and_then(|()| fs::rename(&next, &file))
+        .and_then(|()| fs::rename(&next, file))
         .map_err(|_| Error::Io)
 }
 
@@ -763,6 +772,71 @@ pub(crate) fn lead_win(
     match postcard::take_from_bytes::<LeadWin>(&bytes) {
         Ok((win, [])) if win.lead == lead => Ok(Some((win, written.map_err(|_| Error::Io)?))),
         _ => Err(Error::Io),
+    }
+}
+
+/// What the operator approved for one lead at one place: its orders, by the name each goes by.
+#[derive(Serialize, Deserialize)]
+struct Approvals {
+    lead: Id,
+    place: Place,
+    orders: BTreeMap<String, ApprovedOrder>,
+}
+
+/// Says which orders the scope's lead may give by their names from now on; one that is not among them is approved no
+/// more. This stands after the turn that said it: the Owner's yes to an order may come when that is over.
+pub fn approve_orders(
+    scope: &LocalScope,
+    orders: &BTreeMap<String, Dispatch>,
+) -> Result<(), Error> {
+    validate_scope(scope)?;
+    let named = |(name, order): (&String, &Dispatch)| (name.clone(), approved(order));
+    let approvals = Approvals {
+        lead: scope.lead,
+        place: scope.place,
+        orders: orders.iter().map(named).collect(),
+    };
+    let _writing = lock_to_write(&scope.state)?;
+    write_whole(&approvals_file(&scope.state, scope.lead), &approvals)
+}
+
+fn approvals_file(state_dir: &Path, lead: Id) -> PathBuf {
+    state_dir.join(NATIVE_ORDERS).join(lead.to_hex())
+}
+
+/// Fills the port `gpu.approved` for the packs of the serving host: what [`approve_orders`] said last, read again at
+/// every ask. A caller can write none of it.
+pub(crate) struct ApprovedOrders {
+    /// The state folder of the local scope, which the clocks of its leads share.
+    pub state: PathBuf,
+}
+
+impl LocalPort for ApprovedOrders {
+    fn call(&self, operation: &Name, request: &[u8]) -> Result<Vec<u8>, Refusal> {
+        if *operation != APPROVED_ORDER {
+            let why = format!("nothing is approved by {operation}");
+            return Err(Refusal::new(NOT_AVAILABLE_HERE, why));
+        }
+        let Ok((asked, [])) = postcard::take_from_bytes::<ApprovedAsk>(request) else {
+            let why = "the ask of an approved order does not read as its form";
+            return Err(Refusal::new(INPUT_UNREADABLE, why));
+        };
+        let order = match fs::read(approvals_file(&self.state, asked.lead)) {
+            Ok(bytes) => match postcard::take_from_bytes::<Approvals>(&bytes) {
+                Ok((mut all, [])) if (all.lead, all.place) == (asked.lead, asked.place) => {
+                    all.orders.remove(&asked.name)
+                }
+                Ok(_) => None,
+                Err(_) => {
+                    let why = "what is approved for this lead does not read";
+                    return Err(Refusal::new(NOT_AVAILABLE_HERE, why));
+                }
+            },
+            // Nothing was ever approved for this lead.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(Refusal::new(NOT_AVAILABLE_HERE, e.to_string())),
+        };
+        Ok(postcard::to_allocvec(&order).expect("an approved order is plain data"))
     }
 }
 

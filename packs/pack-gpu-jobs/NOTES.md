@@ -1120,6 +1120,24 @@ compete. Any other order is as it was: its rent is a person's call, by the ordin
 - NOT HERE: who calls `admit` (no loop does yet), what a box cost in the end (the reservation stands until the
   issuer settles it), and an extension of a box (its end is never moved).
 
+## An approved order by its name (Thu 24 Dec 2026)
+
+A lead that acts by programs gives an order by the name the operator approved it under.
+
+- WHO SAYS IT IS APPROVED is the port `gpu.approved`, which the host fills and no pack can. The base host answers with
+  what the lead's clock wrote last (`native_job::approve_orders`), read again at every ask, a held order's yes included.
+  Where no host fills it, no order is approved.
+- `gpu.order.authorize` stays a person's own direct act: a program that calls it is refused. `gpu.order.submit` stands
+  under the same power and brings a name and a note, never a word of an order: ticket, assignment, workload, budget and
+  end are the port's.
+- THE TICKET is made in the act, on the plan that the offers standing now give those words (`detached::planned`), and
+  is judged by every rule of a ticket its lead brings. That one's plan is checked by the same function: it is made once
+  more and is that very one.
+- ONCE is the ticket's id, which the operator chose. `gpu.order.submit` given again answers what stands and writes
+  nothing; where the ticket's id holds another order than the approved one, it is a conflict.
+- `gpu.order.approved` with nothing standing tries every rule but the request note's: an order that would be refused
+  leaves no note behind.
+
 ## Five-Loss Guard List (break-to-prove)
 
 One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test (in this crate, or in the crate the line names), see it red, undo the break, see it green. Each break below was made on 2026-12-23 in the test build and turned its guard red; without it the guard was green.

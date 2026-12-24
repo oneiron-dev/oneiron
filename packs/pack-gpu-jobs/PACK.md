@@ -17,6 +17,10 @@ This pack decides which machine runs a work order, and when.
   `gpu.window.hours`, 11:00 to 13:00 in Japan. The order stands under the same id meanwhile, holds nothing, and says
   why it waits and until when. A job whose end comes before the next opening and its estimate
   (`gpu.window.estimate_ms`, an hour, when it gives none) starts at once. The estimate stops nothing; the end does.
+- Give an order that the operator approved for you by its name. `gpu.order.approved` says what stands of it, or that
+  it can be submitted, and writes nothing; `gpu.order.submit` submits it once, with the note you keep as its request.
+  Both answer at once: the job runs without you. The host says what was approved, so a program may call both, and can
+  order nothing else by them.
 - Read why an order waits (`gpu.order.read`): its state lists every reason, each a word of this pack, with the
   machine it is about and the earliest moment it could clear.
 - Cancel an order (`gpu.order.cancel`): an open order is closed; a running attempt is stopped. By the key the

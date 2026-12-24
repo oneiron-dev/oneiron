@@ -150,7 +150,7 @@ pub mod kinds {
     ];
 }
 
-/// Its verbs. Each is also the power a caller's Grant must name.
+/// Its verbs. Each is also the power a caller's Grant must name, but for the two that say another's.
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const WORKLOAD_READ: Name = Name::new("gpu.workload.read");
@@ -168,6 +168,12 @@ pub mod verbs {
     pub const ORDER_PLACE_BOUND: Name = Name::new("gpu.order.place_bound");
     pub const ORDER_BOUND: Name = Name::new("gpu.order.bound");
     pub const ORDER_FOR_TICKET: Name = Name::new("gpu.order.for_ticket");
+    /// An order that the operator approved for the lead who calls, by its name: what stands of it, or that it can be
+    /// submitted. Under the power of `ORDER_FOR_TICKET`.
+    pub const ORDER_APPROVED: Name = Name::new("gpu.order.approved");
+    /// Submits that order in the words it was approved in, under the power of `ORDER_AUTHORIZE`. A program may call it:
+    /// it brings a name and never an order.
+    pub const ORDER_SUBMIT: Name = Name::new("gpu.order.submit");
     /// The same body as `place`, for a workload that opens a network: a send, which asks.
     pub const ORDER_PLACE_OPEN: Name = Name::new("gpu.order.place_open");
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
@@ -357,6 +363,10 @@ pub mod ports {
     pub const DECIDE: Name = Name::new("gpu.decide");
     /// One slot: request `forms::SlotAsk`, answer `forms::SlotAnswer`. A read.
     pub const DECIDE_CHOOSE: Name = Name::new("gpu.decide.choose");
+    /// The orders that the operator approved for a lead. The host fills it: no pack can say that one is approved.
+    pub const APPROVED: Name = Name::new("gpu.approved");
+    /// One by its name: request `forms::ApprovedAsk`, answer `forms::ApprovedOrder` or nothing. A read.
+    pub const APPROVED_ORDER: Name = Name::new("gpu.approved.order");
     /// The model pack's catalogue port and operation called by `gpu.order.authorize` and `gpu.order.place_bound`.
     pub const MODEL_CATALOGUE: Name = Name::new("model.catalogue");
     pub const MODEL_CATALOGUE_FOR_LEAD: Name = Name::new("model.catalogue.for_lead");
@@ -499,6 +509,8 @@ pub mod words {
     /// A caller's key of `gpu.order.place` names an order that stands with another workload, request or limits.
     pub const KEY_OF_ANOTHER_ORDER: Name = Name::new("gpu.key_of_another_order");
     pub const INVALID_BINDING: Name = Name::new("gpu.invalid_binding");
+    /// No order of this name is approved for the lead who calls.
+    pub const ORDER_NOT_APPROVED: Name = Name::new("gpu.order_not_approved");
     /// A cancel by a caller's key found no order standing under it: nothing was cancelled and nothing was placed.
     pub const NO_ORDER_UNDER_KEY: Name = Name::new("gpu.no_order_under_key");
     /// The port's word for a filler of `gpu.rent`: it no longer gives the terms a rent was handed (its price list
@@ -628,6 +640,7 @@ pub mod words {
         OUTPUT_GONE,
         WRITTEN_OFF,
         INVALID_BINDING,
+        ORDER_NOT_APPROVED,
         DRAIN_NOT_CLEARABLE,
         PORT_ANSWER_UNREADABLE,
         PORT_ROW_NOT_SHOWN,

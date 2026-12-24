@@ -623,6 +623,10 @@ impl Program {
             native = self
                 .quote
                 .map(|quote| NativeServing::new(scope.clone(), quote));
+            let state = scope.state.clone();
+            let approved = Arc::new(crate::native_job::ApprovedOrders { state });
+            let port = pack_gpu_jobs::ports::APPROVED;
+            opening.ports.local.insert(port, approved);
             let units = self.units.as_ref().map_or_else(
                 || Arc::new(host_job_unit::Linux) as _,
                 |units| units.backend.clone(),

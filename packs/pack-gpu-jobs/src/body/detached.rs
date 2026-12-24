@@ -6,7 +6,7 @@
 use super::Call;
 use super::orders::{exact, workload_id_at};
 use super::{encode, refuse};
-use crate::forms::{Difficulty, JobTicket, NETWORK_NONE, WorkloadPin, route_of};
+use crate::forms::{ApprovedOrder, Difficulty, JobTicket, NETWORK_NONE, WorkloadPin, route_of};
 use crate::pin::{UNIT_SCOPE_FORM, WireUnitSpec};
 use crate::{keys, ports, verbs, words};
 use core_pack_api::base::fingerprint::{Id, file_hash};
@@ -23,6 +23,7 @@ use forms_model_call::{
 use forms_model_slot::{LoginHandle, ModelHere};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow;
 
 pub(super) const PLAN_V1_PREFIX: &str = "plan-v1:";
 pub(super) const VERDICT_FILE: &str = "VERDICT";
@@ -463,7 +464,8 @@ fn fetch_detached_facts(call: &Call, ticket: &JobTicket) -> Result<DetachedFacts
 }
 
 /// Full anti-forgery verification of a `plan-v1:` ticket during `gpu.order.authorize`.
-/// Rejects forged or altered `plan-v1:` data even when submitted directly to the Gate.
+/// Rejects forged or altered `plan-v1:` data even when submitted directly to the Gate: its plan is made once more of
+/// what stands now, by the ticket's own words, and is that very one.
 pub(super) fn verify_authorize_plan_v1(
     call: &Call,
     ticket: &JobTicket,
@@ -473,18 +475,93 @@ pub(super) fn verify_authorize_plan_v1(
     if selection.at > call.cx.at {
         return Err(invalid());
     }
+    let live = match live_offers(call, ticket, &selection.role)? {
+        ControlFlow::Continue(live) => live,
+        ControlFlow::Break(wait) => return Ok(Some(wait)),
+    };
+    let (requested, effort) = (selection.requested.clone(), selection.effort.clone());
+    let expected = live.selection(ticket, &selection.role, requested, effort, selection.at)?;
+    if selection != expected {
+        return Err(invalid());
+    }
+    Ok(None)
+}
 
+/// The ticket of an approved order for the request note `request`: the words it was approved in, on the plan that the
+/// offers standing now give them. `Break`: this act waits.
+pub(super) fn planned(
+    call: &Call,
+    approved: ApprovedOrder,
+    request: Id,
+) -> Result<ControlFlow<Answer, JobTicket>, Refusal> {
+    let ApprovedOrder {
+        mut ticket,
+        role,
+        effort,
+        offer,
+    } = approved;
+    ticket.target.request = request;
+    ticket.order.output_to = Some(request);
+    let live = match live_offers(call, &ticket, &role)? {
+        ControlFlow::Continue(live) => live,
+        ControlFlow::Break(wait) => return Ok(ControlFlow::Break(wait)),
+    };
+    let selection = live.selection(&ticket, &role, offer, effort, call.cx.at)?;
+    ticket.model = selection.selected.model.clone();
+    ticket.revision = selection.revision.to_hex();
+    ticket.rule = format!("{PLAN_V1_PREFIX}{}", hex::encode(&encode(&selection)));
+    Ok(ControlFlow::Continue(ticket))
+}
+
+/// Whether the ticket that stands was made of this approved order: the same words, on whatever plan.
+pub(super) fn is_of(ticket: &JobTicket, approved: &ApprovedOrder) -> bool {
+    let Ok(selection) = decode_selection(&ticket.rule) else {
+        return false;
+    };
+    let mut own = approved.ticket.clone();
+    own.target.request = ticket.target.request;
+    own.order.output_to = Some(ticket.target.request);
+    own.model = ticket.model.clone();
+    own.revision = ticket.revision.clone();
+    own.rule = ticket.rule.clone();
+    own == *ticket
+        && selection.role == approved.role
+        && selection.effort == approved.effort
+        && selection.requested == approved.offer
+}
+
+/// The offers of a role as this act reads them: those that serve its lead now, in the Setting's order, and why each
+/// other one does not.
+struct LiveOffers {
+    rule_revision: Id,
+    skips: Vec<(String, WireExclusion)>,
+    eligible: Vec<Eligible>,
+}
+
+struct Eligible {
+    offer: OfferAble,
+    route: OfferRoute,
+    revision: Id,
+    account: String,
+}
+
+/// Reads them through the Gate as the ticket's lead, at its place. `Break`: this act waits.
+fn live_offers(
+    call: &Call,
+    ticket: &JobTicket,
+    role: &str,
+) -> Result<ControlFlow<Answer, LiveOffers>, Refusal> {
     // 1. Live caller-bound `setting.read("model.roles")` through the Gate.
     let vif: ValueInForce = match call_verb(call, &SETTING_READ_VERB, encode(&MODEL_ROLES_KEY)) {
         InnerCall::Done(bytes) => exact(&bytes)?,
-        InnerCall::Held(held) => return Ok(Some(Answer::waiting_on(held))),
+        InnerCall::Held(held) => return Ok(ControlFlow::Break(Answer::waiting_on(held))),
         InnerCall::Refused(r) => return Err(r),
         _ => return Err(invalid()),
     };
     if vif.key != MODEL_ROLES_KEY || vif.standing != SlotStanding::Settled {
         return Err(invalid());
     }
-    let role_key = format!("{}.{}", selection.role, difficulty_str(&ticket.difficulty));
+    let role_key = format!("{role}.{}", difficulty_str(&ticket.difficulty));
     let names = role_list(&vif.value, &role_key)?;
 
     // 2. Live caller-bound `model.offers` through the Gate.
@@ -494,7 +571,7 @@ pub(super) fn verify_authorize_plan_v1(
     };
     let shown = match call_verb(call, &MODEL_OFFERS_VERB, encode(&asked)) {
         InnerCall::Done(bytes) => read_shown(&bytes)?,
-        InnerCall::Held(held) => return Ok(Some(Answer::waiting_on(held))),
+        InnerCall::Held(held) => return Ok(ControlFlow::Break(Answer::waiting_on(held))),
         InnerCall::Refused(r) => return Err(r),
         _ => return Err(invalid()),
     };
@@ -516,106 +593,113 @@ pub(super) fn verify_authorize_plan_v1(
     else {
         return Err(invalid());
     };
-    if rule_revision != Some(selection.rule_revision) {
-        return Err(invalid());
-    }
-
     let offers = nearest_offers(offer_rows);
     let providers = nearest_by_name::<WireProvider>(provider_rows, |p| p.name.clone());
     let models = nearest_by_name::<WireModel>(model_rows, |m| m.id.clone());
 
-    verify_plan_bindings(&selection, &names, &shown, &offers, &providers, &models)?;
-    Ok(None)
+    let mut live = LiveOffers {
+        rule_revision: rule_revision.ok_or_else(invalid)?,
+        skips: Vec::new(),
+        eligible: Vec::new(),
+    };
+    for name in &names {
+        match eligible(name, &shown, &offers, &providers, &models) {
+            Ok(offer) => live.eligible.push(offer),
+            Err(why) => live.skips.push((name.clone(), why)),
+        }
+    }
+    Ok(ControlFlow::Continue(live))
 }
 
-fn verify_plan_bindings(
-    selection: &WireSelection,
-    names: &[String],
+/// The offer `name` as it serves the lead now, or why it does not.
+fn eligible(
+    name: &str,
     shown: &OffersShownOnRoutes,
     offers: &BTreeMap<String, (Id, WireOfferRow)>,
     providers: &BTreeMap<String, WireProvider>,
     models: &BTreeMap<String, WireModel>,
-) -> Result<(), Refusal> {
-    // Recompute the exact expected skips and auto/selected bindings from live state.
-    let mut expected_skips: Vec<(String, WireExclusion)> = Vec::new();
-    let mut expected_auto: Option<String> = None;
-    let mut selected_verified: Option<(OfferAble, OfferRoute, Id, String)> = None;
-
-    for name in names {
-        if let Some(passed) = shown.offers.unable.iter().find(|p| p.offer == *name) {
-            expected_skips.push((name.clone(), WireExclusion::Catalogue(passed.clone())));
-            continue;
-        }
-        let able_matches: Vec<&OfferAble> = shown
-            .offers
-            .able
-            .iter()
-            .filter(|o| o.offer == *name)
-            .collect();
-        let route_matches: Vec<&OfferRoute> =
-            shown.routes.iter().filter(|r| r.offer == *name).collect();
-        let (Some(able), Some(route)) = (
-            (able_matches.len() == 1).then(|| able_matches[0]),
-            (route_matches.len() == 1).then(|| route_matches[0]),
-        ) else {
-            expected_skips.push((name.clone(), WireExclusion::Missing));
-            continue;
-        };
-        let Some((offer_ver, offer_row)) = offers.get(name) else {
-            expected_skips.push((name.clone(), WireExclusion::Missing));
-            continue;
-        };
-        let Some(provider) = providers.get(&offer_row.provider) else {
-            expected_skips.push((name.clone(), WireExclusion::Missing));
-            continue;
-        };
-        let Some(model) = models.get(&offer_row.model) else {
-            expected_skips.push((name.clone(), WireExclusion::Missing));
-            continue;
-        };
-        let account = provider
-            .login
-            .map(|l| l.account.to_hex())
-            .unwrap_or_default();
-        if able.paid == PaidBy::Plan && (offer_row.paid != PaidBy::Plan || account.is_empty()) {
-            expected_skips.push((name.clone(), WireExclusion::Account));
-            continue;
-        }
-        let cost_micro_usd = match able.paid {
+) -> Result<Eligible, WireExclusion> {
+    if let Some(passed) = shown.offers.unable.iter().find(|p| p.offer == name) {
+        return Err(WireExclusion::Catalogue(passed.clone()));
+    }
+    let able_matches: Vec<&OfferAble> = shown
+        .offers
+        .able
+        .iter()
+        .filter(|o| o.offer == name)
+        .collect();
+    let route_matches: Vec<&OfferRoute> = shown.routes.iter().filter(|r| r.offer == name).collect();
+    let ([able], [route]) = (&able_matches[..], &route_matches[..]) else {
+        return Err(WireExclusion::Missing);
+    };
+    let (revision, offer_row) = offers.get(name).ok_or(WireExclusion::Missing)?;
+    let provider = providers
+        .get(&offer_row.provider)
+        .ok_or(WireExclusion::Missing)?;
+    let model = models.get(&offer_row.model).ok_or(WireExclusion::Missing)?;
+    let account = provider
+        .login
+        .map(|l| l.account.to_hex())
+        .unwrap_or_default();
+    if able.paid == PaidBy::Plan && (offer_row.paid != PaidBy::Plan || account.is_empty()) {
+        return Err(WireExclusion::Account);
+    }
+    let cost_micro_usd = match able.paid {
+        PaidBy::Use => model.prices.input.max(model.prices.output).max(1),
+        PaidBy::Plan | PaidBy::Free => match offer_row.paid {
             PaidBy::Use => model.prices.input.max(model.prices.output).max(1),
-            PaidBy::Plan | PaidBy::Free => match offer_row.paid {
-                PaidBy::Use => model.prices.input.max(model.prices.output).max(1),
-                PaidBy::Plan | PaidBy::Free => 0,
-            },
-        };
-        if cost_micro_usd > 0 {
-            expected_skips.push((name.clone(), WireExclusion::Cost));
-            continue;
-        }
-        if expected_auto.is_none() {
-            expected_auto = Some(name.clone());
-        }
-        if *name == selection.selected.offer {
-            selected_verified = Some((able.clone(), route.clone(), *offer_ver, account));
-        }
+            PaidBy::Plan | PaidBy::Free => 0,
+        },
+    };
+    if cost_micro_usd > 0 {
+        return Err(WireExclusion::Cost);
     }
+    Ok(Eligible {
+        offer: (*able).clone(),
+        route: (*route).clone(),
+        revision: *revision,
+        account,
+    })
+}
 
-    let Some(auto_name) = expected_auto else {
-        return Err(invalid());
-    };
-    let Some((able, route, offer_ver, account)) = selected_verified else {
-        return Err(invalid());
-    };
-    if selection.auto != auto_name
-        || selection.skips != expected_skips
-        || selection.selected != able
-        || selection.route != route
-        || selection.revision != offer_ver
-        || selection.account != account
-    {
-        return Err(invalid());
+impl LiveOffers {
+    /// The plan of `ticket` for these offers: the one `requested`, or the first that serves where none is.
+    fn selection(
+        self,
+        ticket: &JobTicket,
+        role: &str,
+        requested: Option<String>,
+        effort: Option<String>,
+        at: Moment,
+    ) -> Result<WireSelection, Refusal> {
+        let auto = self
+            .eligible
+            .first()
+            .ok_or_else(invalid)?
+            .offer
+            .offer
+            .clone();
+        let wanted = requested.as_ref().unwrap_or(&auto);
+        let mut serving = self.eligible.into_iter();
+        let chosen = serving
+            .find(|one| one.offer.offer == *wanted)
+            .ok_or_else(invalid)?;
+        Ok(WireSelection {
+            role: role.to_owned(),
+            person: ticket.target.lead,
+            rule_revision: self.rule_revision,
+            revision: chosen.revision,
+            skips: self.skips,
+            selected: chosen.offer,
+            route: chosen.route,
+            auto,
+            requested,
+            effort,
+            account: chosen.account,
+            maximum_ms: ticket.order.cutoff_ms.ok_or_else(invalid)?,
+            at,
+        })
     }
-    Ok(())
 }
 
 fn list_admits(listed: &[String], model: &str) -> bool {

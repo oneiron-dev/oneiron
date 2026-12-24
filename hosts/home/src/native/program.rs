@@ -29,7 +29,7 @@ const SAY: &str = r#"async function say(text) {
     await globalThis.__callVerb("talk.turn.post", said);
 }"#;
 
-const FENCE: &str = "```";
+pub(crate) const FENCE: &str = "```";
 
 /// How the thoughts of a model begin that its server left standing in its text.
 const THOUGHTS: &str = "<think";
@@ -74,18 +74,32 @@ pub(crate) fn step(
             });
         }
     };
+    let language = written_in(line.language);
+    let (ran, _) = run(hands, turn, language, imports, input, script, SAY)?;
+    Ok(ran)
+}
+
+/// The same for the `script` that was found in a reply, with the functions of `behind` to call ([`SAY`], or those of
+/// a harness that has more). Beside it, whether it waits for a yes: a call that ended the program, or the program
+/// itself for its review.
+pub(crate) fn run(
+    hands: &mut Hands<'_>,
+    turn: &speech::Binding,
+    language: ProgramLanguage,
+    imports: Vec<Name>,
+    input: &Value,
+    script: &str,
+    behind: &str,
+) -> Result<(Ran, bool), Refusal> {
     let program = Execute {
-        code: format!("{script}\n{SAY}"),
+        code: format!("{script}\n{behind}"),
         input: input.to_string().into_bytes(),
         imports,
         source: CodeSource::Outside {
             origin: "native-program".into(),
         },
         framed: vec![],
-        language: match line.language {
-            Language::TypeScript => ProgramLanguage::TypeScript,
-            Language::JavaScript => ProgramLanguage::JavaScript,
-        },
+        language,
     };
     let run = match hands.run(turn.place, &program) {
         Err(stop) if stop.word.as_str() == "native.stopped" => return Err(stop),
@@ -114,14 +128,29 @@ pub(crate) fn step(
             cut(&format!("{what}: {}: {}", why.word, why.why), most)
         }
     };
-    Ok(Ran {
+    let waits = |state| {
+        matches!(
+            state,
+            RunState::EndedOnHeld { .. } | RunState::AwaitingReview
+        )
+    };
+    let ran = Ran {
         observed: [Some(told), left.map(str::to_string)]
             .into_iter()
             .flatten()
             .collect(),
         acts,
         open: left.is_none(),
-    })
+    };
+    Ok((ran, run.is_ok_and(|run| waits(run.state))))
+}
+
+/// What a program is written in, as code mode names it.
+pub(crate) fn written_in(language: Language) -> ProgramLanguage {
+    match language {
+        Language::TypeScript => ProgramLanguage::TypeScript,
+        Language::JavaScript => ProgramLanguage::JavaScript,
+    }
 }
 
 /// The verbs a program is handed: those its definition names, but for what the harness does by an act of its own, what
@@ -135,7 +164,7 @@ pub(crate) fn imports(named: &BTreeSet<Name>, harness: &[Name]) -> Vec<Name> {
 
 /// The program in a reply, or why there is none in it. Nothing is looked for in words around it, nor behind a model's
 /// thoughts: they stay where they are, and what stands behind them is not run.
-fn script_in(reply: Reply, text: &str) -> Result<&str, &'static str> {
+pub(crate) fn script_in(reply: Reply, text: &str) -> Result<&str, &'static str> {
     match reply {
         _ if text.trim_start().starts_with(THOUGHTS) => Err(
             "the reply begins with a thinking block, and that is no program: nothing was run. \

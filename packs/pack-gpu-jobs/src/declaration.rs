@@ -61,7 +61,7 @@ pub fn declaration() -> Declaration {
         JobDecl::new(jobs::LOOP_PLACE, When::Setting(keys::LOOP_PLACE_EVERY)).on_the_home_machine().may_be_taken_again().under_power(jobs::LOOP_PLACE),
         JobDecl::new(jobs::LOOP_SERVE, When::Setting(keys::LOOP_SERVE_EVERY)).may_be_taken_again().under_power(jobs::LOOP_SERVE),
     ];
-    d.ports_offered = vec![scope_port(), rent_port(), decide_port()];
+    d.ports_offered = vec![scope_port(), rent_port(), decide_port(), approved_port()];
     // One operation of its own port `gpu.rent` is filled here: `gpu.rent.up_told`.
     d.ports_filled = vec![ports::RENT];
     d.words = Words {
@@ -136,6 +136,13 @@ fn decide_port() -> PortDecl {
     PortDecl::new(ports::DECIDE, form::SLOT_ASK, form::SLOT_ANSWER).with(PortOperation::new(ports::DECIDE_CHOOSE, Reach::Inside, form::SLOT_ASK, form::SLOT_ANSWER))
 }
 
+/// What the operator approved for a lead. The host that keeps the approvals fills it, and no pack does.
+fn approved_port() -> PortDecl {
+    let (ask, order) = (form::APPROVED_ASK, form::APPROVED_ORDER);
+    let one = PortOperation::new(ports::APPROVED_ORDER, Reach::Inside, ask.clone(), order.clone());
+    PortDecl::new(ports::APPROVED, ask, order).with(one.host_filled())
+}
+
 /// The verbs. Every one acts at the call's place.
 fn declared_verbs() -> Vec<VerbDecl> {
     let rows = [effects::ROWS];
@@ -149,6 +156,13 @@ fn declared_verbs() -> Vec<VerbDecl> {
         })
     };
     let room = |verb: VerbDecl| verb.calling(ports::TALK_ROOM, ports::TALK_ROOM_STANDING);
+    // Whoever may do the one with an order of its own may do the other with one that the operator approved.
+    let approved = |verb: VerbDecl, power: Name| {
+        let verb = room(verb)
+            .calling(ports::MODEL_CATALOGUE, ports::MODEL_CATALOGUE_FOR_LEAD)
+            .calling(ports::APPROVED, ports::APPROVED_ORDER);
+        VerbDecl { power, ..verb }
+    };
     // Money can leave through a rent: the amount and the payer's line are in the frame, and the hold stands before
     // the body runs.
     let mut rent = facts(
@@ -218,6 +232,20 @@ fn declared_verbs() -> Vec<VerbDecl> {
             verbs::ORDER_FOR_TICKET,
             form::TICKET_ID,
             form::TICKET_SEEN,
+        ),
+        approved(
+            VerbDecl::read(verbs::ORDER_APPROVED, form::ORDER_NAMED, form::LEAD_ORDER),
+            verbs::ORDER_FOR_TICKET,
+        ),
+        approved(
+            write(
+                verbs::ORDER_SUBMIT,
+                form::SUBMIT_ARGS,
+                form::LEAD_ORDER,
+                Undo::Unstated,
+                &rows,
+            ),
+            verbs::ORDER_AUTHORIZE,
         ),
         // The same body for a workload that opens a network: a send, which asks.
         VerbDecl::write(verbs::ORDER_PLACE_OPEN, form::PLACE_ARGS, form::ORDER_OUTCOME, OUTBOUND_SEND, by(verbs::ORDER_CANCEL), &rows),

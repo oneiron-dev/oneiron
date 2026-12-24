@@ -1,10 +1,13 @@
 //! One turn of a native lead: the made resident that the profile names the lead of its room answers what woke it. It
-//! opens one turn, asks its model for one thing at a time (a read, a ruling, an approved order, a word in the room),
-//! and its one whole last reply ends that same turn. It builds nothing, and waits for nobody it ordered.
+//! opens one turn, asks its model for a program that does what it likes of its acts ([`program`]), or for one thing at
+//! a time where its definition says so (a read, a ruling, an approved order, a word in the room), and its one whole
+//! last reply ends that same turn. It builds nothing, and waits for nobody it ordered.
 //!
 //! It is offered only what its definition and its standing Grants both give it, and the Gate judges every call again.
 //! What was held, or what nobody can tell of, parks the turn as it stands: nothing is made twice, and no end is written
 //! that was not seen.
+
+mod program;
 
 use super::ports::{self, Asked, Journal, Seats, Speaker, Told};
 use super::speech::{self, Talk};
@@ -96,6 +99,9 @@ fn powers() -> BTreeSet<Name> {
         gpu::WORKLOAD_PIN,
         tasks::BRIEF,
         tasks::DISPATCH,
+        // What runs its programs, and what tells of one that stopped.
+        pack_code_mode::verbs::EXECUTE,
+        pack_code_mode::verbs::CALLS_READ,
     ]
     .into_iter()
     .collect()
@@ -143,57 +149,86 @@ enum Act {
     },
 }
 
-/// The form of an [`Act`] as the model is told it, and the powers without which it is not offered.
+/// An [`Act`] as the model is told it, and the powers without which it is not offered.
 struct Form {
     op: &'static str,
-    says: &'static str,
+    /// The object that asks for it, where an answer is one act.
+    object: &'static str,
+    /// What the program calls for it, where an answer is one.
+    function: program::Function,
+    does: &'static str,
     needs: &'static [Name],
+}
+
+impl Form {
+    /// Whether these powers are all it needs.
+    fn is_within(&self, powers: &BTreeSet<Name>) -> bool {
+        self.needs.iter().all(|power| powers.contains(power))
+    }
 }
 
 static FORMS: [Form; 11] = [
     Form {
         op: "find_notes",
-        says: r#"{"op":"find_notes","words":"..."} finds notes by their words."#,
+        object: r#"{"op":"find_notes","words":"..."}"#,
+        function: program::FIND_NOTES,
+        does: "finds notes by their words.",
         needs: &[notes::FIND],
     },
     Form {
         op: "read_note",
-        says: r#"{"op":"read_note","note":"<id>"} reads one note."#,
+        object: r#"{"op":"read_note","note":"<id>"}"#,
+        function: program::READ_NOTE,
+        does: "reads one note.",
         needs: &[notes::BRIEF_VIEW],
     },
     Form {
         op: "read_pins",
-        says: r#"{"op":"read_pins"} reads what is pinned in this room."#,
+        object: r#"{"op":"read_pins"}"#,
+        function: program::READ_PINS,
+        does: "reads what is pinned in this room.",
         needs: &[board::ROOM_PIN_READ],
     },
     Form {
         op: "read_task",
-        says: r#"{"op":"read_task","task":"<id>"} reads one task."#,
+        object: r#"{"op":"read_task","task":"<id>"}"#,
+        function: program::READ_TASK,
+        does: "reads one task.",
         needs: &[tasks::GET],
     },
     Form {
         op: "read_turn",
-        says: r#"{"op":"read_turn","turn":"<id>"} reads one turn of this room."#,
+        object: r#"{"op":"read_turn","turn":"<id>"}"#,
+        function: program::READ_TURN,
+        does: "reads one turn of this room.",
         needs: &[pack_talk::powers::READ],
     },
     Form {
         op: "read_pinned",
-        says: r#"{"op":"read_pinned","document":{...},"at":{...},"offset":null} reads a document as it stood: the document and the version that follow memory.read_document_at in the opening. A long one is read on from its next_offset."#,
+        object: r#"{"op":"read_pinned","document":{...},"at":{...},"offset":null}"#,
+        function: program::READ_PINNED,
+        does: "reads a document as it stood: the document and the version that follow memory.read_document_at in the opening. A long one is read on from its next_offset.",
         needs: &[READ],
     },
     Form {
         op: "read_file",
-        says: r#"{"op":"read_file","alias":"...","path":"...","commit":null} reads one file you were named, at the commit you were named with it."#,
+        object: r#"{"op":"read_file","alias":"...","path":"...","commit":null}"#,
+        function: program::READ_FILE,
+        does: "reads one file you were named, at the commit you were named with it.",
         needs: &[files::READ],
     },
     Form {
         op: "rule",
-        says: r#"{"op":"rule","title":"...","text":"..."} keeps a ruling of yours as a note with today's date."#,
+        object: r#"{"op":"rule","title":"...","text":"..."}"#,
+        function: program::RULE,
+        does: "keeps a ruling of yours as a note with today's date.",
         needs: &[notes::CREATE],
     },
     Form {
         op: "order",
-        says: r#"{"op":"order","name":"..."} gives an approved order, and waits for nobody."#,
+        object: r#"{"op":"order","name":"..."}"#,
+        function: program::ORDER,
+        does: "gives an approved order, and waits for nobody.",
         needs: &[
             gpu::ORDER_AUTHORIZE,
             gpu::ORDER_FOR_TICKET,
@@ -203,12 +238,16 @@ static FORMS: [Form; 11] = [
     },
     Form {
         op: "say",
-        says: r#"{"op":"say","text":"..."} says something in the room, and the turn goes on."#,
+        object: r#"{"op":"say","text":"..."}"#,
+        function: program::SAY,
+        does: "says something in the room, and the turn goes on.",
         needs: &[pack_talk::powers::POST],
     },
     Form {
         op: "reply",
-        says: r#"{"op":"reply","text":"..."} is your whole last answer, and ends the turn."#,
+        object: r#"{"op":"reply","text":"..."}"#,
+        function: program::REPLY,
+        does: "is your whole last answer, and ends the turn.",
         needs: &[pack_talk::powers::POST],
     },
 ];
@@ -217,17 +256,26 @@ static FORMS: [Form; 11] = [
 /// give.
 fn offered(powers: &BTreeSet<Name>, leave: &NativeLead) -> impl Iterator<Item = &'static Form> {
     FORMS.iter().filter(move |form| {
-        let has_all = form.needs.iter().all(|power| powers.contains(power));
-        has_all && (form.op != "order" || !leave.orders.is_empty())
+        form.is_within(powers) && (form.op != "order" || !leave.orders.is_empty())
     })
 }
 
 /// What stands above every ask of the turn: the definition's instructions, and the forms on offer.
 fn system(resident: &resident::Proved, leave: &NativeLead) -> String {
-    let mut system = format!("{}\n\n{CONTRACT}", resident.instructions);
+    let in_programs = resident.line.act == resident::Act::Program;
+    let contract = if in_programs {
+        program::contract(resident.line)
+    } else {
+        CONTRACT.into()
+    };
+    let mut system = format!("{}\n\n{contract}", resident.instructions);
     for form in offered(&resident.powers, leave) {
-        system.push('\n');
-        system.push_str(form.says);
+        let asked = if in_programs {
+            form.function.called(form.op)
+        } else {
+            form.object.into()
+        };
+        system.push_str(&format!("\n{asked} {}", form.does));
         if form.op == "order" {
             let names: Vec<&str> = leave.orders.keys().map(String::as_str).collect();
             system.push_str(&format!(" The approved orders: {}.", names.join(", ")));
@@ -279,6 +327,10 @@ impl<'a> Lead<'a> {
         let resident = resident::prove(&self.seats.at, &self.seats.key, &self.reference)?;
         if !resident.powers.contains(&pack_talk::powers::POST) {
             return Err("the lead may not speak in its room: a turn of its has no end".into());
+        }
+        let runs = resident.powers.contains(&pack_code_mode::verbs::EXECUTE);
+        if resident.line.act == resident::Act::Program && !runs {
+            return Err("the lead may run no program: a turn of its can do nothing".into());
         }
         let route = self.route(&resident, due)?;
         let above = measure(&system(&resident, self.leave), "");
@@ -464,6 +516,9 @@ struct Turn<'a> {
     /// The word the wakes of the place went on by when the turn was opened.
     word: Id,
     powers: BTreeSet<Name>,
+    /// The verbs its definition names, and what that says an answer is.
+    named: BTreeSet<Name>,
+    line: resident::Line,
     route: Route,
     input: lead_start::Input<'a>,
     opening: lead_start::Opening,
@@ -518,6 +573,10 @@ impl Turn<'_> {
     /// first where they do not all fit the window.
     fn request(&self) -> Result<Vec<Message>, String> {
         let room = self.route.window - self.route.pin.cap as usize;
+        let form = match self.line.act {
+            resident::Act::Program => "program",
+            resident::Act::OneActionAStep => "JSON object",
+        };
         let mut from = 0;
         loop {
             let mut steps = self.told.clone();
@@ -528,7 +587,7 @@ impl Turn<'_> {
                 steps.push_str(&format!("\nOBSERVED: {seen}"));
             }
             steps.push_str(&format!(
-                "\nASK {} of {MOST_ASKS}: answer with one JSON object.",
+                "\nASK {} of {MOST_ASKS}: answer with one {form}.",
                 self.asks
             ));
             let more = from < self.observed.len();
@@ -996,6 +1055,10 @@ pub(super) fn turn(delivery: &Delivery, leave: &NativeLead) -> Result<String, St
         || delivery.permission.is_live(),
     )?;
     let (resident, route) = rests.ok_or("the lead was not proved")?;
+    if resident.line.act == resident::Act::Program {
+        native_job::approve_orders(&lead.scope()?, &leave.orders)
+            .map_err(|e| format!("what orders are approved is not kept: {e}"))?;
+    }
 
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let place = json!(lead.place).to_string();
@@ -1035,6 +1098,8 @@ pub(super) fn turn(delivery: &Delivery, leave: &NativeLead) -> Result<String, St
         due: &due,
         word,
         powers: resident.powers,
+        named: resident.named,
+        line: resident.line,
         route,
         input,
         opening,
@@ -1046,14 +1111,17 @@ pub(super) fn turn(delivery: &Delivery, leave: &NativeLead) -> Result<String, St
     };
     loop {
         let answer = turn.ask()?;
-        let ended = match turn.act(&answer) {
-            Ok(act) => turn.take(act)?,
-            Err(why) => {
-                turn.observe(&format!(
-                    "the last answer was none of the forms on offer, and nothing was done: {why}"
-                ));
-                false
-            }
+        let ended = match turn.line.act {
+            resident::Act::Program => turn.run(&answer)?,
+            resident::Act::OneActionAStep => match turn.act(&answer) {
+                Ok(act) => turn.take(act)?,
+                Err(why) => {
+                    turn.observe(&format!(
+                        "the last answer was none of the forms on offer, and nothing was done: {why}"
+                    ));
+                    false
+                }
+            },
         };
         if ended {
             break;

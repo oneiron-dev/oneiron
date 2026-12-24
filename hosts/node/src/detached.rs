@@ -7,7 +7,7 @@ use core_pack_api::decls::setting::Value as SettingValue;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::View;
 use pack_gpu_jobs::forms::{
-    Difficulty, DispatchSeen, JobTicket, PlaceArgs, ReturnPath, Wait, route_of,
+    ApprovedOrder, Difficulty, DispatchSeen, JobTicket, PlaceArgs, ReturnPath, Wait, route_of,
 };
 use pack_model_routing::cooldown::{self, HealthBounds, Try as CooldownTry};
 use pack_model_routing::forms::{
@@ -358,6 +358,16 @@ pub fn prepare(dispatch: &Dispatch, live: &dyn Catalogue) -> Result<JobTicket, E
     let rule = format!("{PLAN_V1_PREFIX}{}", core_base::hex::encode(&encoded));
 
     Ok(JobTicket {
+        model: planned.selected.offer.model,
+        revision: planned.selected.revision.to_hex(),
+        rule,
+        ..unplanned(dispatch, maximum_ms)
+    })
+}
+
+/// The ticket of `dispatch` without what only a plan says: its model, that one's revision and the route are empty.
+fn unplanned(dispatch: &Dispatch, maximum_ms: u64) -> JobTicket {
+    JobTicket {
         ticket: dispatch.ticket,
         target: dispatch.target.clone(),
         assignment: dispatch.assignment.clone(),
@@ -370,13 +380,24 @@ pub fn prepare(dispatch: &Dispatch, live: &dyn Catalogue) -> Result<JobTicket, E
         deadline: dispatch.deadline,
         entry: dispatch.entry.clone(),
         inputs: dispatch.inputs.clone(),
-        model: planned.selected.offer.model,
-        revision: planned.selected.revision.to_hex(),
-        rule,
+        model: String::new(),
+        revision: String::new(),
+        rule: String::new(),
         verdict_file: VERDICT_FILE.to_string(),
         recipient: dispatch.target.lead,
         order: dispatch.order.clone(),
-    })
+    }
+}
+
+/// The order as the vault is told of it: every word that was approved, for its lead's submission to plan.
+pub(crate) fn approved(dispatch: &Dispatch) -> ApprovedOrder {
+    let maximum_ms = dispatch.order.cutoff_ms.unwrap_or_default();
+    ApprovedOrder {
+        ticket: unplanned(dispatch, maximum_ms),
+        role: dispatch.role.clone(),
+        effort: dispatch.effort.clone(),
+        offer: dispatch.offer.clone(),
+    }
 }
 
 /// Exact comparison of a retry `Dispatch` against an already-accepted stored `JobTicket`.

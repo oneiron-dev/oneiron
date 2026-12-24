@@ -1,5 +1,6 @@
 //! The verbs a person or another pack calls: pin and withdraw a workload, place and cancel an order, and the reads.
 
+mod approved;
 mod lane_kind;
 pub(super) mod wake;
 
@@ -166,6 +167,7 @@ pub(super) fn order_verb(call: &Call, name: &Name) -> Result<Answer, Refusal> {
             place(call, n == &verbs::ORDER_PLACE_OPEN)
         }
         n if n == &verbs::ORDER_AUTHORIZE => authorize(call),
+        n if n == &verbs::ORDER_SUBMIT => approved::submit(call),
         n if n == &verbs::ORDER_PLACE_BOUND => place_bound(call),
         n if n == &verbs::ORDER_CANCEL => cancel(call),
         n if n == &verbs::ORDER_STEER => super::steer::steer(call),
@@ -177,6 +179,7 @@ fn order_query(call: &Call, name: &Name) -> Result<Answer, Refusal> {
     match name {
         n if n == &verbs::ORDER_BOUND => bound(call),
         n if n == &verbs::ORDER_FOR_TICKET => for_ticket(call),
+        n if n == &verbs::ORDER_APPROVED => approved::look(call),
         n if n == &verbs::ORDER_READ => order_read(call),
         n if n == &verbs::ORDER_LIST => order_list(call),
         n if n == &verbs::ORDER_BY_KEY => order_by_key(call),
@@ -759,10 +762,19 @@ pub(super) fn dispatch_stands(call: &Call, seen: &DispatchSeen) -> bool {
 }
 
 fn prepare_bound(call: &Call, ticket: &JobTicket) -> Result<(OrderRow, Batch), Refusal> {
+    let batch = request_note(call, ticket)?;
+    prepare_beside(call, ticket, batch)
+}
+
+/// The same but for the request note: `batch` is what the write expects of that one.
+fn prepare_beside(
+    call: &Call,
+    ticket: &JobTicket,
+    batch: Batch,
+) -> Result<(OrderRow, Batch), Refusal> {
     if !well_addressed(ticket) || !specified(ticket) || !within_budget(ticket, call.cx.at) {
         return Err(invalid());
     }
-    let batch = request_note(call, ticket)?;
     let batch = guard_task(call, &ticket.assignment, batch)?;
     let key = RowKey::by_id(kinds::WORKLOAD, ticket.order.workload);
     let pinned = call.view.get(&key).ok_or_else(invalid)?;
@@ -790,6 +802,16 @@ fn direct_lead(call: &Call, ticket: &JobTicket) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The Grant that the ticket names authorises its lead now, who is in the return room now.
+fn authority(call: &Call, path: &ReturnPath) -> Result<Option<Answer>, Refusal> {
+    if let Some(wait) = confirm(call, Name::new("grant.show"), encode(&()), |bytes| {
+        authorising_grant(call, bytes) == Some(path.grant)
+    })? {
+        return Ok(Some(wait));
+    }
+    confirm_room(call, path)
+}
+
 fn authorize(call: &Call) -> Result<Answer, Refusal> {
     let asked = Authorisation::decode(&call.input.args).ok_or_else(invalid)?;
     let (ticket, options) = asked.into_parts();
@@ -802,12 +824,7 @@ fn authorize(call: &Call) -> Result<Answer, Refusal> {
     {
         return Err(conflict());
     }
-    if let Some(wait) = confirm(call, Name::new("grant.show"), encode(&()), |bytes| {
-        authorising_grant(call, bytes) == Some(ticket.target.grant)
-    })? {
-        return Ok(wait);
-    }
-    if let Some(wait) = confirm_room(call, &ticket.target)? {
+    if let Some(wait) = authority(call, &ticket.target)? {
         return Ok(wait);
     }
     if existing.is_some() {
