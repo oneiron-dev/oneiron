@@ -162,6 +162,10 @@ pub struct PeoplePart {
     /// Whose power to add people was judged at each person's first admission. Never authority.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     brought_by: BTreeMap<PersonId, PersonId>,
+    /// Per agent bound as a companion: the one person behind it, as the last bind said and until an unbind
+    /// ([`PeoplePart::companion_of`]). Not who brought it in: that is history, and who it stands for can change.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    companion_of: BTreeMap<PersonId, PersonId>,
 }
 
 impl PeoplePart {
@@ -187,6 +191,17 @@ impl PeoplePart {
     /// Who brought this person in, even if the one who brought them in is now out.
     pub fn brought_by(&self, person: &PersonId) -> Option<PersonId> {
         self.brought_by.get(person).copied()
+    }
+    /// The person behind an agent bound as a companion, only while both are in: the companion of a person put out
+    /// reads as bound to nobody. The kept entry is not erased, and speaks again when they are let back in.
+    pub fn companion_of(&self, agent: &PersonId) -> Option<PersonId> {
+        let behind = self.companion_of.get(agent)?;
+        (self.is_in(agent) && self.is_in(behind)).then_some(*behind)
+    }
+    /// The agents bound to a person as [`PeoplePart::companion_of`] reads them, in id order.
+    pub fn companions_of(&self, person: &PersonId) -> Vec<PersonId> {
+        let theirs = |agent: &&PersonId| self.companion_of(agent) == Some(*person);
+        self.companion_of.keys().filter(theirs).copied().collect()
     }
     fn admit_by(&mut self, person: PersonId, kind: PersonKind, by: Option<PersonId>) {
         if !self.persons.contains_key(&person) && let Some(by) = by {
@@ -664,6 +679,14 @@ pub mod words {
     pub const OTHER_ACCOUNT: Name = Name::new("people.other_account");
     /// More than a sign-in is asked: the Owner's key on a device lets the act through.
     pub const OWNER_KEY_ASKED: Name = Name::new("people.owner_key_asked");
+    /// The caller is none of those who may bind an agent as a companion, change who is behind it, or unbind it.
+    pub const MAY_NOT_BIND_COMPANION: Name = Name::new("people.may_not_bind_companion");
+    /// Only an agent is bound as a companion, and the one named is a human.
+    pub const NOT_AN_AGENT: Name = Name::new("people.not_an_agent");
+    /// The person behind an agent is not the agent itself.
+    pub const COMPANION_OF_ITSELF: Name = Name::new("people.companion_of_itself");
+    /// An agent bound to nobody is not unbound.
+    pub const NOT_BOUND: Name = Name::new("people.not_bound");
 }
 
 /// Every word above, for the Register of words.
@@ -679,6 +702,7 @@ pub fn words() -> Vec<Name> {
         INVITATION_SECRET_WRONG, NOT_THE_INVITEE, NO_INVITEE_PROOF, WAIT_NOT_IN_FORCE, BOX_OPENS_A_HOLD_ONLY,
         RECOVERY_ROOT_ONE_KEY, HOLD_NAMES_NO_SETTLER, CANCEL_TOO_LATE, OTHER_PROOF_ASKED, NOT_SIGNED_IN_HERE,
         OTHER_ACCOUNT, OWNER_KEY_ASKED,
+        MAY_NOT_BIND_COMPANION, NOT_AN_AGENT, COMPANION_OF_ITSELF, NOT_BOUND,
     ]
 }
 

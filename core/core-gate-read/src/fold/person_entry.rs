@@ -47,6 +47,10 @@ pub(super) fn fold_people(
             Some(core_decls::grant::powers::INVITE)
         } else if *k == KIND_PERSON_PUT_OUT || *k == KIND_KEY_REMOVED {
             Some(core_decls::grant::powers::REMOVE)
+        } else if *k == KIND_COMPANION_BOUND {
+            Some(BIND_COMPANION)
+        } else if *k == KIND_COMPANION_UNBOUND {
+            Some(UNBIND_COMPANION)
         } else {
             None
         };

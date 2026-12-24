@@ -1,7 +1,8 @@
 //! People's verbs (DESIGN.md 3.2; step 3, 1.6 and the way back in of 1.4; "What a bare node can
 //! do" items 1 and 2): invite a person, human or agent, with ONE verb; accept; decline; withdraw;
 //! put a person out (never the last Owner); enrol and remove a key; set the recovery root; start
-//! the way back in by sign-in and cancel it; read who is in.
+//! the way back in by sign-in and cancel it; bind an agent as the companion of one person, and
+//! unbind it; read who is in.
 //!
 //! For the Gate: `invite_draft` is the invite's first step in a rooted vault (the inviter's
 //! admission is signed, NOT appended, and carried in the invitation's row: `InviteDraft::batch`).
@@ -46,6 +47,11 @@ pub const READ: Name = Name::new("people.read");
 /// The caller's own person, as the Gate proved it for this call (`read_own_person`).
 pub const READ_OWN: Name = Name::new("people.read_own");
 pub use core_people::person::{RENAME, RenameArgs, SET_OWN_FACE};
+/// An agent bound as the companion of one person, and unbound. People holds the names and the forms, which its fold and
+/// the judgement below the bodies read too.
+pub use core_people::acts::{
+    BIND_COMPANION, BindCompanionArgs, UNBIND_COMPANION, UnbindCompanionArgs,
+};
 
 /// The recovery wait when no Setting is handed in: 24 hours, the identity hub's default.
 // TRIAL[verbs-b-4]: no notion declares the owner Setting of the recovery wait (0, 1 h, 24 h, 72 h) that `start_way_back_by_sign_in` is handed; read from `people.recovery_wait_ms` when the Gate hands it, else 24 h.
@@ -151,7 +157,8 @@ pub struct SetOwnFaceArgs {
     pub face: Option<u32>,
 }
 
-/// `people.read`: who is in, with kind, label, known inviter, optional face and former names.
+/// `people.read`: who is in, with kind, label, known inviter, optional face, former names, and the
+/// person behind each agent bound as a companion.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhoIsIn {
     pub people: Vec<(PersonId, PersonKind)>,
@@ -163,12 +170,27 @@ pub struct WhoIsIn {
     pub faces: Vec<(PersonId, u32)>,
     #[serde(default)]
     pub aliases: Vec<(PersonId, String)>,
+    /// Each agent bound to somebody, and the person behind it.
+    #[serde(default)]
+    pub companion_of: Vec<(PersonId, PersonId)>,
 }
 
 impl WhoIsIn {
     /// Finds a name across current labels and former aliases by distinct person id.
     pub fn find_name(&self, name: &str) -> core_people::person::NameMatch {
         core_people::person::find_in_pairs(name, &self.labels, &self.aliases)
+    }
+
+    /// The person behind an agent; `None` for one bound to nobody.
+    pub fn companion_of(&self, agent: &PersonId) -> Option<PersonId> {
+        let mut pairs = self.companion_of.iter();
+        pairs.find(|(a, _)| a == agent).map(|(_, behind)| *behind)
+    }
+
+    /// The agents bound to a person, in id order.
+    pub fn companions_of(&self, person: &PersonId) -> Vec<PersonId> {
+        let theirs = self.companion_of.iter().filter(|(_, b)| b == person);
+        theirs.map(|(agent, _)| *agent).collect()
     }
 }
 
@@ -247,6 +269,32 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
                 RENAME,
             ),
             run: rename,
+        },
+        CoreVerb {
+            decl: write(
+                BIND_COMPANION,
+                "people.bind_companion_args",
+                "people.nothing",
+                classes::REVERSIBLE_WORK,
+                Undo::ByVerb { verb: UNBIND_COMPANION },
+                &roster,
+                &[],
+                BIND_COMPANION,
+            ),
+            run: bind_companion,
+        },
+        CoreVerb {
+            decl: write(
+                UNBIND_COMPANION,
+                "people.unbind_companion_args",
+                "people.nothing",
+                classes::REVERSIBLE_WORK,
+                Undo::ByVerb { verb: BIND_COMPANION },
+                &roster,
+                &[],
+                UNBIND_COMPANION,
+            ),
+            run: unbind_companion,
         },
     ]
 }
@@ -602,12 +650,13 @@ fn rename(
         ));
     }
     if a.person != me
+        && facts.folded.people.companion_of(&a.person) != Some(me)
         && (!facts.grant_basis().is_direct_owner()
             || !core_grant::is_owner(me, &facts.folded.grant, &facts.folded.people))
     {
         return Err(Refusal::new(
-            words::OWNERS_ONLY,
-            "only an Owner may rename another person",
+            core_grant::words::MISSING_POWER,
+            "another person is renamed by an Owner alone, an agent also by the person behind it",
         ));
     }
     let batch =
@@ -616,6 +665,64 @@ fn rename(
         output: Vec::new(),
         batch,
         acts: Vec::new(),
+    })
+}
+
+/// The caller of a bind or an unbind as People's rule takes them: the person who acts for themself by no other call,
+/// and whether the caller holds the verb's power over the whole vault, as the fold of the act asks it.
+fn companion_caller(
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+    power: &Name,
+) -> (Option<PersonId>, bool) {
+    let f = facts.folded;
+    let holds = core_grant::judge_with(
+        &cx.actor,
+        power,
+        &core_grant::Reach::Vault,
+        &f.grant,
+        f.role_table(),
+        &f.people,
+        &super::chain_of(&core_grant::Reach::Vault),
+        facts.times.authority,
+    );
+    let direct = cx.actor == cx.for_whom && facts.called_by.is_none();
+    (person_of(cx).ok().filter(|_| direct), holds.is_yes())
+}
+
+/// Binds an agent as the companion of one person, or changes who is behind it: one signed act, which People's fold
+/// judges by the same rule.
+fn bind_companion(
+    cx: &ActContext,
+    _view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    needs_root(&BIND_COMPANION, facts)?;
+    let a: BindCompanionArgs = args(&BIND_COMPANION, input)?;
+    let (direct, holds) = companion_caller(cx, facts, &BIND_COMPANION);
+    core_people::acts::may_bind_companion(&facts.folded.people, &a, direct, holds)?;
+    Ok(CoreAnswer {
+        output: Vec::new(),
+        batch: Batch::new(),
+        acts: vec![draft(core_people::acts::KIND_COMPANION_BOUND, &a)],
+    })
+}
+
+fn unbind_companion(
+    cx: &ActContext,
+    _view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    needs_root(&UNBIND_COMPANION, facts)?;
+    let a: UnbindCompanionArgs = args(&UNBIND_COMPANION, input)?;
+    let (direct, holds) = companion_caller(cx, facts, &UNBIND_COMPANION);
+    core_people::acts::may_unbind_companion(&facts.folded.people, &a, direct, holds)?;
+    Ok(CoreAnswer {
+        output: Vec::new(),
+        batch: Batch::new(),
+        acts: vec![draft(core_people::acts::KIND_COMPANION_UNBOUND, &a)],
     })
 }
 
@@ -649,12 +756,17 @@ fn read_who_is_in(
         .iter()
         .filter_map(|(p, _)| part.brought_by(p).map(|by| (*p, by)))
         .collect();
+    let companion_of = people
+        .iter()
+        .filter_map(|(p, _)| part.companion_of(p).map(|behind| (*p, behind)))
+        .collect();
     let answer = WhoIsIn {
         people,
         labels,
         brought_by,
         faces,
         aliases,
+        companion_of,
     };
     Ok(CoreAnswer {
         output: output(&answer),
@@ -810,4 +922,6 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<WhoIsIn>(Name::new("people.who_is_in"));
     w.form::<SetOwnFaceArgs>(Name::new("people.set_own_face_args"));
     w.form::<RenameArgs>(Name::new("people.rename_args"));
+    w.form::<BindCompanionArgs>(Name::new("people.bind_companion_args"));
+    w.form::<UnbindCompanionArgs>(Name::new("people.unbind_companion_args"));
 }

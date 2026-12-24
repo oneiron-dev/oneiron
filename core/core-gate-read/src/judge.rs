@@ -57,6 +57,7 @@ use core_pack_api::{
     Access, ActContext, Amount, Audience as Named, InputRead, LineRead, SettingsInForce, ShownTo,
     VerbDecl,
 };
+use core_people::acts::{BIND_COMPANION, BindCompanionArgs, UNBIND_COMPANION, UnbindCompanionArgs};
 use core_people::person::{RENAME, SET_OWN_FACE};
 use core_people::{Challenge, InvitationId, PersonId, PersonKind, Presented, Proved, Rooting};
 use core_project::ProjectId;
@@ -873,8 +874,9 @@ pub fn judge_power(
 /// person calling, for itself alone, stands on the holder itself (Grant's `Basis::Itself`, no Grant cited) and asks
 /// no power over anyone else's. [`judge_again`] asks the same at the write, and Grant's fold judges the act again
 /// (`may_restrict`: the holder restricts its own); the act is signed and recorded as every take-back is.
-/// An opening proposal may also stand on its holder. Setting a face *must* stand on the caller alone:
-/// neither a Grant nor ownership can substitute for a direct call by that person.
+/// An opening proposal may also stand on its holder, and so may a bind or an unbind of a companion that is the
+/// caller's own to make. Setting a face *must* stand on the caller alone: neither a Grant nor ownership can
+/// substitute for a direct call by that person.
 pub fn judge_power_of_call(
     read: &ReadState,
     verb: &VerbDecl,
@@ -903,6 +905,8 @@ pub fn judge_power_of_call(
             let ordinary = judge_power(read, verb, actor, for_whom, &input.place);
             if setting_proposal::is_setting_value_verb_name(&verb.name) {
                 setting_proposal::judge_call(read, verb, actor, for_whom, input, ordinary)?
+            } else if verb.name == BIND_COMPANION || verb.name == UNBIND_COMPANION {
+                ordinary.map_err(may_not_bind_companion)?
             } else {
                 ordinary?
             }
@@ -933,6 +937,39 @@ fn holder_itself_standing(
 ) -> Option<Holder> {
     renounced_by_its_holder(read, verb, actor, for_whom, args)
         .or_else(|| proposal::standing_holder(read, verb, actor, for_whom, args))
+        .or_else(|| own_companion_standing(read, verb, actor, for_whom, args))
+}
+
+/// The person calling, for itself alone, when the core's bind or unbind of a companion it calls is its own to make
+/// and needs no power: People says which are (`is_their_own`), here and in the fold of the act.
+fn own_companion_standing(
+    read: &ReadState,
+    verb: &VerbDecl,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+    args: &[u8],
+) -> Option<Holder> {
+    let binds = proposal::is_core_verb(read, verb, BIND_COMPANION);
+    if !binds && !proposal::is_core_verb(read, verb, UNBIND_COMPANION) {
+        return None;
+    }
+    let holder = proposal::direct_self_person(read, actor, for_whom)?;
+    let (people, me) = (&read.folded.people, holder.as_person()?);
+    let own = if binds {
+        postcard::from_bytes::<BindCompanionArgs>(args).is_ok_and(|a| a.is_their_own(people, me))
+    } else {
+        postcard::from_bytes::<UnbindCompanionArgs>(args).is_ok_and(|a| a.is_their_own(people, me))
+    };
+    own.then_some(holder)
+}
+
+/// A caller for whom a bind or an unbind of a companion is not their own to make, and who holds no power for it, is
+/// none of those who may: People's word for that, and Grant's reason.
+fn may_not_bind_companion(refusal: Refusal) -> Refusal {
+    if refusal.word != core_grant::words::MISSING_POWER {
+        return refusal;
+    }
+    Refusal::new(core_people::words::MAY_NOT_BIND_COMPANION, refusal.why)
 }
 
 /// The holder of the Grant a call takes back (`args`: its arguments), when that holder is the person calling for
@@ -1050,6 +1087,17 @@ fn recheck_holder_itself(
         return proposal::recheck_at_write(read, judged).ok_or_else(|| {
             ended("the opening proposal standing no longer holds at the write".into())
         });
+    }
+    if judged.verb.name == BIND_COMPANION || judged.verb.name == UNBIND_COMPANION {
+        return own_companion_standing(
+            read,
+            &judged.verb,
+            &judged.actor,
+            Some(judged.for_whom),
+            &judged.input.args,
+        )
+        .and_then(|holder| recheck_direct_power(judged, holder))
+        .ok_or_else(|| ended("the companion is no longer the caller's own at the write".into()));
     }
     renounced_by_its_holder(
         read,
@@ -3651,7 +3699,7 @@ fn ladder_for(
     }
     let values = LadderValues {
         spawn_parent,
-        companion_of: None,
+        companion_of: people.companion_of(&facts.actor.person),
         seats: seats.as_ref(),
         pays,
         holders,

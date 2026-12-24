@@ -244,9 +244,9 @@ acts); ARCH-0076 `#ask`, `#ask-a-person`; LIFT-MAP 10.
 3. **What the ladder needs that the handed values do not carry.** `Seats` has the lead and board as ids; `SpawnParent.parent` and
    `HoldSummary.payer` are plain `Id`s; `core_grant::owners` gives ids. "A holder may answer only what it could do itself without
    asking" needs, for each of them, their kind (People), their role and whether they hold the power (Grant), and the mode rows
-   applied to them: built as a `Candidate` per person that the Gate fills, looked up again at the answer (`AnswererNow`). Also
-   missing: who is "behind a companion" or "the binder of an org's companion" (no notion keeps it; a field `companion_of` is
-   taken as given); whether the payer is a person of this vault (checkin-5); the room's owners for an add to a closed room
+   applied to them: built as a `Candidate` per person that the Gate fills, looked up again at the answer (`AnswererNow`). Who is
+   "behind a companion" or "the binder of an org's companion" is People's (`PeoplePart::companion_of`), and the Gate hands it.
+   Also missing: whether the payer is a person of this vault (checkin-5); the room's owners for an add to a closed room
    (`#closed-room`); and "the next holders up the grant chain" as an order (checkin-8).
 4. **CK-11 when the asked person answers on another machine.** It holds in data: the ask's kind stays on one machine, every move
    refuses on another (`checkin.wrong_machine`), and an answer given elsewhere is a travelling row (`checkin.answer_given`) that

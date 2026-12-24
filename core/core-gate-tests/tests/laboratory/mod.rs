@@ -45,7 +45,7 @@ use core_gate::core_body::part_b::grant::{GIVE, MAKE_OWNER, TAKE_BACK};
 use core_gate::core_body::part_b::machine::{
     NAME_AGENT, REDEEM, ResidenceArgs, SET_RESIDENCE, SHOW_LINK, ShowLinkArgs,
 };
-use core_gate::core_body::part_b::people::{INVITE, InviteArgs, Invited};
+use core_gate::core_body::part_b::people::{ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited};
 use core_gate::core_body::part_b::replica::EXPORT;
 use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
 use core_gate::tick::{TickBudget, TickReport};
@@ -652,6 +652,23 @@ impl Lab {
             decode(&handed.answer),
             handed.value.as_slice().try_into().unwrap(),
         )
+    }
+
+    /// An agent with no device, invited by `who` and accepted for it by them too: `who` brought it in. They hold
+    /// both powers, and no such act asks first ([`Lab::people_move_without_an_ask`]).
+    #[track_caller]
+    pub fn bring_agent(&mut self, who: &Device, label: &str) -> PersonId {
+        let invite = InviteArgs {
+            kind: PersonKind::Agent,
+            label: label.into(),
+            lasts: 86_400_000,
+            by_link: false,
+            asks_account: false,
+        };
+        let invited: Invited = self.read(who, INVITE, &invite);
+        let invitation = invited.invitation;
+        done(self.call(who, ACCEPT, &InvitationArgs { invitation }));
+        invited.person
     }
 
     /// The Owner's Grant of these powers over the whole vault.

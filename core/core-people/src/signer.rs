@@ -108,6 +108,9 @@ pub fn signer_of(kind: &Name) -> Option<SignerWanted> {
     } else if *k == crate::acts::KIND_SUDO_MARK {
         // Card T23-FIRST-KEY: our host for the first Owner, or the machine that signs people in for its actor.
         wanted(OurHost, &[OurHost, Machine])
+    } else if [crate::acts::KIND_COMPANION_BOUND, crate::acts::KIND_COMPANION_UNBOUND].contains(k) {
+        // The caller's own key; for one who signed in, our host or the machine that signs people in.
+        wanted(ActingKey, &[ActingKey, OurHost, Machine])
     } else {
         None
     }

@@ -51,8 +51,12 @@ pub const KIND_INVITEE_ACCEPTED: Name = Name::new("people.invitee_accepted");
 /// An invitee admitted and their account at the admitting machine bound, in one act signed by
 /// that machine and naming the invitee as its actor (card T23, [`crate::invitee`]).
 pub const KIND_INVITEE_ACCEPTED_BY_ACCOUNT: Name = Name::new("people.invitee_accepted_by_account");
+/// An agent bound as the companion of one person. A later bind of the same agent replaces the person behind it.
+pub const KIND_COMPANION_BOUND: Name = Name::new("people.companion_bound");
+/// An agent bound to nobody again.
+pub const KIND_COMPANION_UNBOUND: Name = Name::new("people.companion_unbound");
 
-/// People's kinds of signed act. The last two are an invitee's accept, by a key and by an account.
+/// People's kinds of signed act.
 pub const ACT_KINDS: &[Name] = &[
     KIND_PERSON_ADMITTED,
     KIND_PERSON_PUT_OUT,
@@ -68,6 +72,8 @@ pub const ACT_KINDS: &[Name] = &[
     KIND_INVITEE_ACCEPTED,
     KIND_INVITEE_ACCEPTED_BY_ACCOUNT,
     KIND_SUDO_MARK,
+    KIND_COMPANION_BOUND,
+    KIND_COMPANION_UNBOUND,
 ];
 
 /// Card T23-FIRST-KEY: the mark "made in a sudo mode opened by a fresh login (or a key) at `opened_at`", signed by
@@ -227,10 +233,12 @@ pub struct Handed {
     pub rooting: Rooting,
     /// Grant's: does the signer (or the person our host vouched for, when our host signs) hold
     /// the power the kind needs: for an admission, to add people; for a removal, to remove; for a
-    /// key vouched for another person, to add people. Read only by those.
+    /// key vouched for another person, to add people; for a companion bound or unbound, the power of
+    /// that verb. Read only by those.
     // TRIAL[people-11]: the frame names the actor since card T23 (`ActBody::actor`); the Gate fills this for the person People's answer proves once its sign step names the actor.
     pub power: Power,
-    /// The person the Gate judged `power` for, to record who brought a person in.
+    /// The person the Gate judged `power` for, to record who brought a person in and to know who
+    /// binds or unbinds a companion.
     pub judged_for: Option<PersonId>,
     /// Grant's: is the person the act is about an Owner, at the act's parents.
     pub person_is_owner: bool,
@@ -335,6 +343,39 @@ pub struct PutOut {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LetBackIn {
     pub person: PersonId,
+}
+
+/// The verb that binds an agent as the companion of one person, and the one that ends it. Each one's power is its own
+/// name. People holds the names and the forms, as for `people.rename`: the judgement below the bodies reads them.
+pub const BIND_COMPANION: Name = Name::new("people.bind_companion");
+pub const UNBIND_COMPANION: Name = Name::new("people.unbind_companion");
+
+/// What `people.bind_companion` takes and `people.companion_bound` keeps: the agent, and the person behind it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindCompanionArgs {
+    pub agent: PersonId,
+    pub behind: PersonId,
+}
+
+/// What `people.unbind_companion` takes and `people.companion_unbound` keeps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnbindCompanionArgs {
+    pub agent: PersonId,
+}
+
+impl BindCompanionArgs {
+    /// Whether `by`, who acts for themself, needs no power for it: they are the person named, for an agent they
+    /// brought in.
+    pub fn is_their_own(&self, p: &PeoplePart, by: PersonId) -> bool {
+        self.behind == by && p.brought_by(&self.agent) == Some(by)
+    }
+}
+
+impl UnbindCompanionArgs {
+    /// Whether `by`, who acts for themself, needs no power for it: they are the agent, or the person behind it.
+    pub fn is_their_own(&self, p: &PeoplePart, by: PersonId) -> bool {
+        self.agent == by || p.companion_of.get(&self.agent) == Some(&by)
+    }
 }
 
 /// What kind of key it is (ARCH-0096 1.3: "a device's key, their passkey, or the authority key of
@@ -653,6 +694,10 @@ pub fn person_about(part: &PeoplePart, act: &SignedAct) -> Option<PersonId> {
         act.read::<InviteeAcceptedByAccount>().map(|a| a.admission.terms.person)
     } else if *k == KIND_SUDO_MARK {
         act.read::<SudoMark>().map(|a| a.person)
+    } else if *k == KIND_COMPANION_BOUND {
+        act.read::<BindCompanionArgs>().map(|a| a.agent)
+    } else if *k == KIND_COMPANION_UNBOUND {
+        act.read::<UnbindCompanionArgs>().map(|a| a.agent)
     } else {
         None
     }
@@ -722,6 +767,10 @@ fn fold_into(p: &mut PeoplePart, act: &SignedAct, h: &Handed, ancestry: Option<&
         sign_in_switch(p, act, read(act)?, h)
     } else if *k == KIND_SUDO_MARK {
         sudo_mark(p, act, read(act)?, h)
+    } else if *k == KIND_COMPANION_BOUND {
+        companion_bound(p, act, read(act)?, h)
+    } else if *k == KIND_COMPANION_UNBOUND {
+        companion_unbound(p, act, read(act)?, h)
     } else if *k == KIND_INVITEE_ACCEPTED {
         invitee_accepted(p, act, read(act)?, h)
     } else if *k == KIND_INVITEE_ACCEPTED_BY_ACCOUNT {
@@ -923,6 +972,89 @@ fn let_back_in(p: &mut PeoplePart, act: &SignedAct, x: LetBackIn, h: &Handed, an
     // Folded without the log's ancestry (in order, one act after another), it lifts every open put-out.
     p.let_back_in(&x.person, act.id(), |out| ancestry.is_none_or(|a| crate::had_seen(out, &act.body.parents, a)));
     Ok(())
+}
+
+/// Who may bind or unbind: one for whom it is their own to do ([`BindCompanionArgs::is_their_own`],
+/// [`UnbindCompanionArgs::is_their_own`]), or a holder of the verb's power. Asked before anything else, so that nobody
+/// else learns anything of the persons named.
+fn require_own_or_power(own: bool, holds: bool) -> Result<(), Refusal> {
+    if own || holds {
+        return Ok(());
+    }
+    refuse(
+        words::MAY_NOT_BIND_COMPANION,
+        "with no power a person binds to themself an agent they brought in or unbinds one they are \
+         behind, and an agent unbinds itself: anything else needs the power by a Grant",
+    )
+}
+
+fn require_an_agent(p: &PeoplePart, agent: &PersonId) -> Result<(), Refusal> {
+    require_in(p, agent)?;
+    if p.kind(agent) != Some(PersonKind::Agent) {
+        return refuse(words::NOT_AN_AGENT, "only an agent is bound as a companion");
+    }
+    Ok(())
+}
+
+/// People's rule of a bind, for the verb's body and for the fold alike. `direct`: the caller, when they act for
+/// themself by no other call; `holds`: whether the caller holds the verb's power by a Grant.
+pub fn may_bind_companion(
+    p: &PeoplePart,
+    a: &BindCompanionArgs,
+    direct: Option<PersonId>,
+    holds: bool,
+) -> Result<(), Refusal> {
+    require_own_or_power(direct.is_some_and(|by| a.is_their_own(p, by)), holds)?;
+    require_an_agent(p, &a.agent)?;
+    require_in(p, &a.behind)?;
+    if a.behind == a.agent {
+        return refuse(words::COMPANION_OF_ITSELF, "an agent is not its own companion");
+    }
+    Ok(())
+}
+
+/// People's rule of an unbind, for the verb's body; the values as in [`may_bind_companion`].
+pub fn may_unbind_companion(
+    p: &PeoplePart,
+    a: &UnbindCompanionArgs,
+    direct: Option<PersonId>,
+    holds: bool,
+) -> Result<(), Refusal> {
+    require_own_or_power(direct.is_some_and(|by| a.is_their_own(p, by)), holds)?;
+    require_an_agent(p, &a.agent)?;
+    match p.companion_of(&a.agent) {
+        Some(_) => Ok(()),
+        None => refuse(words::NOT_BOUND, "the agent is bound to nobody"),
+    }
+}
+
+fn companion_bound(
+    p: &mut PeoplePart,
+    act: &SignedAct,
+    a: BindCompanionArgs,
+    h: &Handed,
+) -> Result<(), Refusal> {
+    let by = h.judged_for.or_else(|| power_judged_for(p, act));
+    may_bind_companion(p, &a, by, h.power == Power::Holds)?;
+    p.companion_of.insert(a.agent, a.behind);
+    Ok(())
+}
+
+/// The kept entry goes, also when the agent or the person behind it went out on a machine the signer had not heard of:
+/// an entry left would bind the agent again once they are let back in.
+fn companion_unbound(
+    p: &mut PeoplePart,
+    act: &SignedAct,
+    a: UnbindCompanionArgs,
+    h: &Handed,
+) -> Result<(), Refusal> {
+    let by = h.judged_for.or_else(|| power_judged_for(p, act));
+    let own = by.is_some_and(|by| a.is_their_own(p, by));
+    require_own_or_power(own, h.power == Power::Holds)?;
+    match p.companion_of.remove(&a.agent) {
+        Some(_) => Ok(()),
+        None => refuse(words::NOT_BOUND, "the agent is bound to nobody"),
+    }
 }
 
 /// What vouches for a new key.

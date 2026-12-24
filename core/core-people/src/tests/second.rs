@@ -452,6 +452,31 @@ fn case(kind: &Name, s: Signer) -> Case {
             _ => panic!("no case for {k} by {s:?}"),
         };
     }
+    if k == KIND_COMPANION_BOUND || k == KIND_COMPANION_UNBOUND {
+        // By a holder of the power: on their own key, on our host's word, or as the actor a machine names.
+        let (mut v, by) = match s {
+            ActingKey => {
+                let (v, oh, _) = start_a();
+                (v, oh)
+            }
+            OurHost | Machine => start_b(),
+            _ => panic!("no case for {k} by {s:?}"),
+        };
+        if s == Machine {
+            v.w.actor = Some(v.first);
+        }
+        let agent = PersonId::of(&[b"companion"]);
+        v.part.admit(agent, PersonKind::Agent);
+        let h = v.with_power();
+        let behind = v.first;
+        let bind = ActDraft::of(KIND_COMPANION_BOUND, &BindCompanionArgs { agent, behind });
+        if k == KIND_COMPANION_BOUND {
+            return Case { v, by, draft: bind, h };
+        }
+        v.fold(&by, bind, &h).unwrap();
+        let draft = ActDraft::of(KIND_COMPANION_UNBOUND, &UnbindCompanionArgs { agent });
+        return Case { v, by, draft, h };
+    }
     panic!("no case for {k}");
 }
 

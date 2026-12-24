@@ -5,7 +5,9 @@
 //! - Renaming oneself (`args.person == proved.person`) stands on `Basis::Itself` for any live
 //!   direct [`ProvedActor::Person`] (human or agent) acting directly for themself, matching
 //!   `people.set_own_face`.
-//! - Renaming another person (`args.person != proved.person`) requires the real Owner path:
+//! - Renaming an agent bound as somebody's companion (People's `companion_of`) stands on
+//!   `Basis::Itself` in the same way for the person behind it.
+//! - Renaming anybody else requires the real Owner path:
 //!   a live direct [`ProvedActor::Person`] proved at owner grade ([`super::proved_owner`])
 //!   holding a standing Owner Grant (`Basis::Owner`).
 //!
@@ -27,6 +29,7 @@ use core_scope::ParentChain;
 /// proved-Owner standing. Constructible only through [`RenameStanding::check`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RenameStanding {
+    /// The caller renames themself, or the agent they are the person behind.
     DirectSelf(Holder),
     ProvedOwner(Holder),
 }
@@ -60,7 +63,8 @@ impl RenameStanding {
         let caller = holder
             .as_person()
             .expect("direct_self_person yields a person holder");
-        if decoded.person == caller {
+        let behind = read.folded.people.companion_of(&decoded.person);
+        if decoded.person == caller || behind == Some(caller) {
             return Ok(Self::DirectSelf(holder));
         }
         if super::proved_owner(read, actor) {
@@ -68,7 +72,7 @@ impl RenameStanding {
         }
         Err(Refusal::new(
             core_grant::words::MISSING_POWER,
-            "only a proved Owner may rename another person",
+            "another person is renamed by a proved Owner, an agent also by the person behind it",
         ))
     }
 }

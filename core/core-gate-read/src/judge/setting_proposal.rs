@@ -873,7 +873,7 @@ pub(super) fn ladder_for_proposal(
     if plan.to != AskTo::Ladder || pays.is_some() {
         let values = LadderValues {
             spawn_parent: None,
-            companion_of: None,
+            companion_of: people.companion_of(&standing.proposer),
             seats: None,
             pays,
             holders: eligible_delegated,
