@@ -1475,6 +1475,14 @@ fn mark_line(folder: &std::path::Path, session: &str, line: &str) {
     }
 }
 
+/// The room a mark's text says its start opened its turn in ([`ROOM_LINE`]), trimmed.
+fn mark_room(text: &str) -> Option<&str> {
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix(ROOM_LINE))
+        .map(|r| r.trim().trim_matches('"'))
+        .filter(|r| !r.is_empty())
+}
+
 /// Whether a mark's text says its start opened its turn in `room`.
 fn open_in_room(text: &str, room: &str) -> bool {
     let room = room.trim().trim_matches('"');
@@ -1735,12 +1743,37 @@ pub fn start_given(folder: &std::path::Path, session: Option<&str>) -> bool {
 /// in the SSH form it never takes another session's mark, named or nameless (a dead session's, a stray start's): those
 /// are told apart by name there, where no process is shared. A server handed no name is as before.
 pub fn start_given_in(folder: &std::path::Path, session: Option<&str>, room: Option<&str>) -> bool {
+    start_given_at(folder, session, room, true)
+}
+
+/// [`start_given_in`], joining by the room alone only when `by_room`. A server told a room (`room`) never takes a
+/// mark open in another room (a fork's server never takes its main thread's mark), nor one already held by a live
+/// server ([`KEPT_BY`]). A server handed its session's name (`session`) takes only that session's mark. When several
+/// marks match, kinship wins first and then the newest mark.
+pub fn start_given_at(
+    folder: &std::path::Path,
+    session: Option<&str>,
+    room: Option<&str>,
+    by_room: bool,
+) -> bool {
+    start_given_for(folder, session, room, by_room, over_ssh())
+}
+
+fn start_given_for(
+    folder: &std::path::Path,
+    session: Option<&str>,
+    room: Option<&str>,
+    by_room: bool,
+    far: bool,
+) -> bool {
     let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else {
         return false;
     };
     let mine = lineage();
     let session = session.map(str::trim).filter(|s| !s.is_empty());
-    let far = over_ssh();
+    let room = room
+        .map(|r| r.trim().trim_matches('"'))
+        .filter(|r| !r.is_empty());
     if let Some(own) = session
         && std::fs::read_to_string(open_file(folder, own))
             .is_ok_and(|text| text.lines().next().map(str::trim) == Some(own))
@@ -1748,39 +1781,47 @@ pub fn start_given_in(folder: &std::path::Path, session: Option<&str>, room: Opt
         keep_mark(folder, own, &mine);
         return true;
     }
+    if session.is_some() {
+        return false;
+    }
     let now = std::time::SystemTime::now();
     let found = files
         .flatten()
         .filter(|f| f.path().extension().is_none())
-        .find_map(|file| {
+        .filter_map(|file| {
             let text = std::fs::read_to_string(file.path()).ok()?;
             let mut lines = text.lines().map(str::trim);
             let theirs = lines
                 .next()
                 .filter(|s| !s.is_empty() && !s.starts_with(DOOR_SESSION))?;
-            if session != Some(theirs) {
-                let beat_age = file
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|m| now.duration_since(m).ok())
-                    .map(|d| d.as_secs());
-                if harness_gone(&text, beat_age).is_some() {
-                    return None;
-                }
+            let at = lines
+                .next()
+                .and_then(|a| a.parse::<u128>().ok())
+                .unwrap_or(0);
+            let beat_age = file
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| now.duration_since(m).ok())
+                .map(|d| d.as_secs());
+            if harness_gone(&text, beat_age).is_some() {
+                return None;
             }
             // the mark's processes: the hook start, its parent, its grandparent
-            let hook: Vec<&str> = lines.skip(1).collect();
+            let hook: Vec<&str> = lines.collect();
+            let other_room = room.is_some_and(|r| mark_room(&text).is_some_and(|mr| mr != r));
+            let free = !kept_by_live(&text);
             // the room joins a turn no other door of the seat holds now: a server that took it and still runs is another
             // session's (a second harness of the seat in its room gets its own start, as the m3-killed-* checks hold)
-            let joined = session.is_none()
-                && room.is_some_and(|room| open_in_room(&text, room))
-                && !kept_by_live(&text);
-            // the SSH form shares no process: a server handed a name takes there no mark but its own (found above)
-            let far = far && session.is_none();
-            (far || session == Some(theirs) || joined || same_harness(&mine, &hook))
-                .then(|| theirs.to_string())
-        });
+            let joined = by_room && room.is_some_and(|room| open_in_room(&text, room)) && free;
+            // the SSH form shares no process: a server told no name takes only a mark not held by another live server
+            // and not open in another room
+            let far_match = far && !other_room && free;
+            let kin = !other_room && free && same_harness(&mine, &hook);
+            (far_match || joined || kin).then(|| (kin, at, theirs.to_string()))
+        })
+        .max_by_key(|(kin, at, _)| (*kin, *at))
+        .map(|(_, _, theirs)| theirs);
     let Some(theirs) = found else { return false };
     keep_mark(folder, &theirs, &mine);
     true
@@ -1908,25 +1949,47 @@ fn runner(process: &str) -> bool {
     }
 }
 
+/// What this machine can tell of a hook start mark's harness (row no-clock-closes-a-turn-that-nothing-beats):
+/// a clock judges only what promised to beat.
+/// - [`HarnessState::Lives`]: a checked local process (the harness or a server that took the mark) lives, or a far
+///   server that took the mark beat within [`BEAT_BOUND_SECONDS`].
+/// - [`HarnessState::Gone`]: a checked local process is gone (or its machine started again), or a far server that took
+///   the mark stopped beating past [`BEAT_BOUND_SECONDS`].
+/// - [`HarnessState::Unknown`]: no server took the mark and its harness cannot be looked at from here; nothing promised
+///   to beat it, so no clock closes it.
+#[derive(Debug, PartialEq, Eq)]
+enum HarnessState {
+    Lives,
+    Gone(String),
+    Unknown,
+}
+
 /// Why the harness of a hook start (that named no session, or since row m3-killed-named-session-closed-at-next one that
 /// named its session), whose mark is `text` (last changed `beat_age` seconds ago), is gone, by a fact this start can
-/// check; `None` while it may live (row m3-killed-hook-start-is-closed-at-next). The
-/// harness the mark names, when it is a process of this machine; else (the SSH form) the kit's MCP servers that took
-/// the start as their harness's ([`KEPT_BY`]), when they ran on this machine: all of them gone; else, as for a server
-/// that cannot be looked at (row m3-killed-start-is-closed-at-the-next), the mark's beat older than
-/// [`BEAT_BOUND_SECONDS`]. An older mark that names no harness falls to the beat.
+/// check; `None` while it may live or is unknown (row no-clock-closes-a-turn-that-nothing-beats). A clock judges only
+/// what promised to beat: the harness the mark names when it is a process of this machine; else the kit's MCP servers
+/// that took the start as their harness's ([`KEPT_BY`]), by the look when on this machine or by their beat older than
+/// [`BEAT_BOUND_SECONDS`] when on another machine. A mark that no server took whose harness cannot be looked at from
+/// here is [`HarnessState::Unknown`]: never gone by its age.
 fn harness_gone(text: &str, beat_age: Option<u64>) -> Option<String> {
     harness_gone_on(text, beat_age, &this_machine())
 }
 
 fn harness_gone_on(text: &str, beat_age: Option<u64>, here: &str) -> Option<String> {
+    match harness_state_on(text, beat_age, here) {
+        HarnessState::Gone(why) => Some(why),
+        HarnessState::Lives | HarnessState::Unknown => None,
+    }
+}
+
+fn harness_state_on(text: &str, beat_age: Option<u64>, here: &str) -> HarnessState {
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
     let (ours, our_boot) = here.split_once(' ').unwrap_or((here, "-"));
-    // a process of the machine `<machine> <boot>`: Some(why) gone, Some(None) lives, None when not looked at from here
+    // a process of the machine `<machine> <boot>`: Some(Some(why)) gone, Some(None) lives, None when not looked at
     let look = |process: &str, machine: &str, whose: &str| -> Option<Option<String>> {
         let (m, boot) = machine.split_once(' ').unwrap_or((machine, "-"));
         if !same_machine(m, boot, ours, our_boot) {
@@ -1951,31 +2014,257 @@ fn harness_gone_on(text: &str, beat_age: Option<u64>, here: &str) -> Option<Stri
         machine,
     ) && let Some(found) = look(harness, machine, "harness")
     {
-        return found;
+        return match found {
+            Some(why) => HarnessState::Gone(why),
+            None => HarnessState::Lives,
+        };
     }
-    let kept: Vec<Option<String>> = lines
+    let mut kept_any = false;
+    let mut kept_far = false;
+    let mut kept_gone = None;
+    for (process, at) in lines
         .iter()
         .filter_map(|l| l.strip_prefix(KEPT_BY))
         .filter_map(|k| k.split_once(' '))
-        .filter_map(|(process, at)| {
-            look(
-                process,
-                at,
-                "harness's MCP server (which took this start as its harness's)",
-            )
-        })
-        .collect();
-    if !kept.is_empty() {
-        return if kept.iter().all(Option::is_some) {
-            kept.into_iter().flatten().next()
-        } else {
-            None
+    {
+        kept_any = true;
+        match look(
+            process,
+            at,
+            "harness's MCP server (which took this start as its harness's)",
+        ) {
+            Some(None) => return HarnessState::Lives,
+            Some(Some(why)) => {
+                if kept_gone.is_none() {
+                    kept_gone = Some(why);
+                }
+            }
+            None => kept_far = true,
+        }
+    }
+    if !kept_any {
+        return HarnessState::Unknown;
+    }
+    if !kept_far {
+        return match kept_gone {
+            Some(why) => HarnessState::Gone(why),
+            None => HarnessState::Lives,
         };
     }
-    let age = beat_age?;
-    (age > BEAT_BOUND_SECONDS).then(|| {
-        format!("its harness cannot be looked at from here (another machine, or a mark that names none), and the mark's beat is {age} s old, over the bound of {BEAT_BOUND_SECONDS} s")
-    })
+    match beat_age {
+        Some(age) if age > BEAT_BOUND_SECONDS => HarnessState::Gone(format!(
+            "its harness's MCP server on another machine cannot be looked at from here, and the mark's beat is {age} s old, over the bound of {BEAT_BOUND_SECONDS} s"
+        )),
+        Some(_) => HarnessState::Lives,
+        None => HarnessState::Unknown,
+    }
+}
+
+/// An open turn of another session whose mark nobody took and whose harness cannot be looked at from here
+/// ([`HarnessState::Unknown`]): no start closes it, so a start names it with its age until one who knows ends it
+/// (`hook end --session <id>` with `died`).
+struct OpenUnknown {
+    label: String,
+    session: String,
+    place: Option<String>,
+    room: String,
+    turn: String,
+    age: u64,
+}
+
+impl OpenUnknown {
+    fn args(&self) -> String {
+        turn_args(&self.room, &json!(self.turn))
+    }
+}
+
+/// Age of an open mark in seconds, from both when it began (line 2, nanoseconds) and its file's last change.
+fn mark_age_seconds(
+    text: &str,
+    modified: Option<std::time::SystemTime>,
+    now: std::time::SystemTime,
+) -> u64 {
+    let now_ns = now
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let began_age = text
+        .lines()
+        .nth(1)
+        .and_then(|l| l.trim().parse::<u128>().ok())
+        .map(|at| (now_ns.saturating_sub(at) / 1_000_000_000) as u64)
+        .unwrap_or(0);
+    let beat_age = modified
+        .and_then(|m| now.duration_since(m).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    began_age.max(beat_age)
+}
+
+/// Open turns in `folder` whose marks nobody took and whose harness cannot be looked at from here
+/// ([`HarnessState::Unknown`]): those not already in `elsewhere` (oldest first), plus the ages of those already in
+/// `elsewhere` (keyed by turn id) so every such turn is named with its age.
+fn open_unknown_turns(
+    folder: &std::path::Path,
+    session: Option<&str>,
+    elsewhere: &[resumed::OpenElsewhere],
+) -> (Vec<OpenUnknown>, BTreeMap<String, u64>) {
+    let own = session.and_then(|s| resumed::OpenMark::read(folder, s)?.turn);
+    let in_elsewhere: BTreeSet<&str> = elsewhere.iter().map(|open| open.turn.as_str()).collect();
+    let here = this_machine();
+    let now = std::time::SystemTime::now();
+    let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else {
+        return (Vec::new(), BTreeMap::new());
+    };
+    let mut here_open: Vec<(u128, OpenUnknown)> = Vec::new();
+    let mut elsewhere_ages: BTreeMap<String, u64> = BTreeMap::new();
+    for file in files.flatten() {
+        let path = file.path();
+        if path.extension().is_some() {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(mark) = resumed::OpenMark::parse(&text) else {
+            continue;
+        };
+        if mark.session.starts_with(DOOR_SESSION) || Some(mark.session.as_str()) == session {
+            continue;
+        }
+        let modified = file.metadata().and_then(|m| m.modified()).ok();
+        let beat_age = modified
+            .and_then(|m| now.duration_since(m).ok())
+            .map(|d| d.as_secs());
+        if harness_state_on(&text, beat_age, &here) != HarnessState::Unknown {
+            continue;
+        }
+        let (Some(room), Some(turn)) = (mark.room, mark.turn) else {
+            continue;
+        };
+        if Some(&turn) == own.as_ref() {
+            continue;
+        }
+        let age = mark_age_seconds(&text, modified, now);
+        if in_elsewhere.contains(turn.as_str()) {
+            elsewhere_ages.insert(turn, age);
+            continue;
+        }
+        let at = text
+            .lines()
+            .nth(1)
+            .and_then(|l| l.trim().parse::<u128>().ok())
+            .unwrap_or(0);
+        here_open.push((
+            at,
+            OpenUnknown {
+                label: format!("unknown.{READ_TURN} {}", mark.session),
+                session: mark.session,
+                place: mark.place,
+                room,
+                turn,
+                age,
+            },
+        ));
+    }
+    here_open.sort_by_key(|(at, _)| *at);
+    (
+        here_open.into_iter().map(|(_, open)| open).collect(),
+        elsewhere_ages,
+    )
+}
+
+/// The one line naming an open turn whose mark nobody took and whose harness cannot be looked at from here:
+/// its session, room, when it began, its age in seconds, and what it was asked.
+fn unknown_open_line(session: &str, room: &str, read: &Value, age: u64) -> Option<String> {
+    let turn = &read["output"]["turn"];
+    let open = turn["end"] == "Incomplete" && !closing::closed(turn);
+    let own = open && turn["row"]["author"] == read["receipt"]["actor"]["id"];
+    let at = turn["row"]["at"].as_u64().filter(|_| own)?;
+    let (_, asked) = opened_of(&whole_text(turn));
+    let asked = match asked.filter(|asked| !asked.is_empty()) {
+        Some(asked) => format!("asked: {}", one_line(&asked, 400)),
+        None => "nothing asked yet".to_string(),
+    };
+    Some(view::line(format!(
+        "- another session of yours ({session}) has its turn open in room {} since {} ({age} s old, no server took it), {asked}",
+        view::room(room),
+        utc_text(at / 1_000),
+    )))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_open_turn_notices(
+    elsewhere: &[resumed::OpenElsewhere],
+    unknown_here: &[OpenUnknown],
+    unknown_ages: &BTreeMap<String, u64>,
+    answered: &mut BTreeMap<&str, Result<Value, String>>,
+    unread: &mut Vec<Unread>,
+    parts: &mut Vec<Part>,
+    board: &mut Option<frame::Frame>,
+    recalled: &mut Vec<String>,
+    lines: &mut Vec<String>,
+) {
+    let mut emit = |turn_id: &str, room: &str, args: String, at: Option<&str>, line: String| {
+        let turn = format!("turn {turn_id}");
+        let what = view::line(format!("your open turn in room {}", view::room(room)));
+        parts.push(Part::of(&line, 1, what, READ_TURN, &args, at));
+        if let Some(b) = board.as_mut() {
+            let read = format!("{READ_TURN} {args}");
+            let unit = Unit::new("notice", turn_id, std::slice::from_ref(&line), read);
+            b.add(unit.with_refs(vec![turn.clone()]));
+        }
+        recalled.push(turn);
+        lines.push(line);
+    };
+    for open in elsewhere {
+        let line = match answered.remove(&*open.label) {
+            Some(Ok(read)) => match unknown_ages.get(&open.turn) {
+                Some(&age) => {
+                    let named = open.label.split_once(' ').map_or("", |(_, named)| named);
+                    unknown_open_line(named, &open.room, &read, age)
+                }
+                None => open.line(&read),
+            },
+            Some(Err(e)) => {
+                if !resumed::is_already_settled_read_error(&e) {
+                    unread.push(Unread::of("a turn another session of yours has open", &e));
+                }
+                None
+            }
+            None => None,
+        };
+        if let Some(line) = line {
+            emit(
+                &open.turn,
+                &open.room,
+                open.args(),
+                open.place.as_deref(),
+                line,
+            );
+        }
+    }
+    for open in unknown_here {
+        let line = match answered.remove(&*open.label) {
+            Some(Ok(read)) => unknown_open_line(&open.session, &open.room, &read, open.age),
+            Some(Err(e)) => {
+                if !resumed::is_already_settled_read_error(&e) {
+                    unread.push(Unread::of("a turn another session of yours has open", &e));
+                }
+                None
+            }
+            None => None,
+        };
+        if let Some(line) = line {
+            emit(
+                &open.turn,
+                &open.room,
+                open.args(),
+                open.place.as_deref(),
+                line,
+            );
+        }
+    }
 }
 
 /// Whether a server (its lineage, itself first) and a hook start (its lineage, itself first) were started by the same
@@ -4971,6 +5260,11 @@ impl Hook {
             .as_deref()
             .map(|folder| resumed::open_elsewhere(folder, session, read_room))
             .unwrap_or_default();
+        let (unknown_here, unknown_ages) = self
+            .folder
+            .as_deref()
+            .map(|folder| open_unknown_turns(folder, session, &elsewhere))
+            .unwrap_or_default();
         let mut calls: Vec<(&str, &str, String)> = Vec::new();
         let find_args = stream::find_args(&words.join(" "), count);
         // A named start can isolate optional reads after learning the rank budget.
@@ -4995,6 +5289,11 @@ impl Hook {
         }
         let open_turns = elsewhere.iter();
         calls.extend(open_turns.map(|open| (&*open.label, READ_TURN, open.args())));
+        calls.extend(
+            unknown_here
+                .iter()
+                .map(|open| (&*open.label, READ_TURN, open.args())),
+        );
         // The questions of the start's blocks, each where the start always put it.
         calls.extend(start_blocks::question("asks"));
         // THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): with a table, its direction note, the newest note there
@@ -5082,12 +5381,20 @@ impl Hook {
             .iter()
             .zip(&told)
             .map(|((label, verb, args), told)| {
-                let open = elsewhere.iter().find(|open| open.label == *label);
+                let open_place = elsewhere
+                    .iter()
+                    .find(|open| open.label == *label)
+                    .and_then(|open| open.place.as_deref())
+                    .or_else(|| {
+                        unknown_here
+                            .iter()
+                            .find(|open| open.label == *label)
+                            .and_then(|open| open.place.as_deref())
+                    });
                 let at = if *label == DIRECTION_TAG {
                     self.table.as_deref()
                 } else {
-                    open.and_then(|open| open.place.as_deref())
-                        .or(self.place.as_deref())
+                    open_place.or(self.place.as_deref())
                 };
                 self.params_at(at, verb, args, Some(told))
             })
@@ -5267,33 +5574,17 @@ impl Hook {
             .map(|id| format!("note {}", text_of(id)))
             .collect();
         // THE TURN ANOTHER SESSION HOLDS OPEN: its one line, before the projects.
-        for open in &elsewhere {
-            let line = match answered.remove(&*open.label) {
-                Some(Ok(read)) => open.line(&read),
-                Some(Err(e)) => {
-                    if !resumed::is_already_settled_read_error(&e) {
-                        unread.push(Unread::of("a turn another session of yours has open", &e));
-                    }
-                    None
-                }
-                None => None,
-            };
-            let Some(line) = line else { continue };
-            let turn = format!("turn {}", open.turn);
-            let what = view::line(format!(
-                "your open turn in room {}",
-                view::room(&*open.room)
-            ));
-            let (args, at) = (open.args(), open.place.as_deref());
-            parts.push(Part::of(&line, 1, what, READ_TURN, &args, at));
-            if let Some(b) = &mut board {
-                let read = format!("{READ_TURN} {args}");
-                let unit = Unit::new("notice", &open.turn, std::slice::from_ref(&line), read);
-                b.add(unit.with_refs(vec![turn.clone()]));
-            }
-            recalled.push(turn);
-            lines.push(line);
-        }
+        append_open_turn_notices(
+            &elsewhere,
+            &unknown_here,
+            &unknown_ages,
+            &mut answered,
+            &mut unread,
+            &mut parts,
+            &mut board,
+            &mut recalled,
+            &mut lines,
+        );
         // THE PROJECTS (row m3-move-in-takes-every-folder-shape): a company moved in with nested project folders has each
         // project's handover or plan as its own note of kind plan, tagged `project` and the project's name. Whatever the
         // words, a line a project names its newest such note, after the person's newest plan.
@@ -8040,5 +8331,134 @@ mod tests {
         let (_code, kept) = hook.end(&handed, Some("s1"), &[]);
         assert!(!kept);
         assert!(door.told(POST).is_empty(), "{:?}", door.told(POST));
+    }
+
+    proptest::proptest! {
+        /// Law (row no-clock-closes-a-turn-that-nothing-beats): a clock judges only what
+        /// promised to beat. An unkept mark whose harness cannot be looked at from here is
+        /// always `HarnessState::Unknown` (never gone) at any age; a mark taken by a far server
+        /// is gone iff its beat exceeds `BEAT_BOUND_SECONDS`; a local harness or local keeper
+        /// is judged strictly by the look regardless of beat age.
+        #[test]
+        fn no_clock_closes_an_unkept_far_mark_and_only_a_kept_far_mark_is_judged_by_its_beat(
+            age in proptest::option::of(proptest::prop_oneof![
+                0_u64..=(BEAT_BOUND_SECONDS + 3_000),
+                proptest::num::u64::ANY,
+            ]),
+        ) {
+            let here = this_machine();
+            let me = lineage().remove(0);
+            let dead = "999999999/1";
+            let other = "other-machine other-boot";
+
+            // Unkept marks whose harness cannot be looked at from here are always Unknown.
+            for unkept in [
+                format!("s\n1\n111/1\n{MACHINE}{here}\n{HARNESS}far 10.0.0.7 4001\n"),
+                format!("s\n1\n111/1\n{MACHINE}{here}\n{HARNESS}-\n"),
+                format!("s\n1\n111/1\n{MACHINE}{other}\n{HARNESS}{dead}\n"),
+                "s\n1\n111/1\n".to_string(),
+            ] {
+                let state = harness_state_on(&unkept, age, &here);
+                proptest::prop_assert_eq!(state, HarnessState::Unknown);
+                proptest::prop_assert_eq!(harness_gone_on(&unkept, age, &here), None);
+            }
+
+            // A far mark taken by a server on another machine promised to beat.
+            let kept_far = format!(
+                "s\n1\n111/1\n{MACHINE}{here}\n{HARNESS}far 10.0.0.7 4001\n\
+                 {KEPT_BY}12345/67 {other}\n"
+            );
+            let state = harness_state_on(&kept_far, age, &here);
+            match age {
+                Some(a) if a > BEAT_BOUND_SECONDS => {
+                    proptest::prop_assert!(matches!(state, HarnessState::Gone(_)));
+                }
+                Some(_) => proptest::prop_assert_eq!(state, HarnessState::Lives),
+                None => proptest::prop_assert_eq!(state, HarnessState::Unknown),
+            }
+
+            // Local harness or local keeper: judged strictly by the look, never by age.
+            let local_dead = format!("s\n1\n111/1\n{MACHINE}{here}\n{HARNESS}{dead}\n");
+            let dead_state = harness_state_on(&local_dead, age, &here);
+            proptest::prop_assert!(matches!(dead_state, HarnessState::Gone(_)));
+            let local_live = format!("s\n1\n111/1\n{MACHINE}{here}\n{HARNESS}{me}\n");
+            let live_state = harness_state_on(&local_live, age, &here);
+            proptest::prop_assert_eq!(live_state, HarnessState::Lives);
+            let kept_local_dead = format!(
+                "s\n1\n111/1\n{MACHINE}{here}\n{HARNESS}far 10.0.0.7 4001\n\
+                 {KEPT_BY}{dead} {here}\n"
+            );
+            let kdead = harness_state_on(&kept_local_dead, age, &here);
+            proptest::prop_assert!(matches!(kdead, HarnessState::Gone(_)));
+            let kept_local_live = format!(
+                "s\n1\n111/1\n{MACHINE}{here}\n{HARNESS}far 10.0.0.7 4001\n\
+                 {KEPT_BY}{me} {here}\n"
+            );
+            let klive = harness_state_on(&kept_local_live, age, &here);
+            proptest::prop_assert_eq!(klive, HarnessState::Lives);
+        }
+    }
+
+    #[test]
+    fn start_given_for_respects_room_over_ssh_and_takes_newest_unkept_far_mark_at_any_age() {
+        let folder = noted(&[]);
+        let folder = folder.path();
+        std::fs::create_dir_all(folder.join(OPEN_TURNS)).unwrap();
+        let here = this_machine();
+        let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(2_190);
+        let write_far = |session: &str, at: u128, room: &str| {
+            let path = open_file(folder, session);
+            std::fs::write(
+                &path,
+                format!(
+                    "{session}\n{at}\n111111111/1\n{MACHINE}{here}\n\
+                     {HARNESS}far 10.0.0.7 4001\n{ROOM_LINE}{room}\n"
+                ),
+            )
+            .unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(aged)
+                .unwrap();
+        };
+        write_far("older-far", 100, "r-main");
+        write_far("newer-far", 200, "r-main");
+
+        // A fork's server in another room takes no mark of the main room, even over ssh or at
+        // initialize.
+        assert!(!start_given_for(folder, None, Some("r-fork"), false, true));
+        assert!(!start_given_for(folder, None, Some("r-fork"), true, true));
+        assert!(!start_given_for(
+            folder,
+            Some("fork"),
+            Some("r-main"),
+            true,
+            true,
+        ));
+        assert!(
+            !std::fs::read_to_string(open_file(folder, "older-far"))
+                .unwrap()
+                .contains(KEPT_BY)
+        );
+        assert!(
+            !std::fs::read_to_string(open_file(folder, "newer-far"))
+                .unwrap()
+                .contains(KEPT_BY)
+        );
+
+        // A server in the main room takes the newest unkept far mark at 2,190 s age.
+        assert!(start_given_for(folder, None, Some("r-main"), true, true));
+        assert!(
+            !std::fs::read_to_string(open_file(folder, "older-far"))
+                .unwrap()
+                .contains(KEPT_BY)
+        );
+        assert!(
+            std::fs::read_to_string(open_file(folder, "newer-far"))
+                .unwrap()
+                .contains(KEPT_BY)
+        );
     }
 }

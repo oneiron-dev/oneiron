@@ -1397,7 +1397,8 @@ impl Server {
 
     /// [`Self::hook_gave_start`], the seat's room joining a mark only when `by_room`. A server that may not go on with
     /// the session it was told ([`Self::goes_on`]) joins neither that session's turn nor another's by the room or the
-    /// ssh alone: it asks under a name, and one that no mark has.
+    /// ssh alone: it asks under a name, and one that no mark has. The seat's room is always handed on so a fork's
+    /// server in another room never takes its main thread's mark at `initialize` either.
     fn hook_gave_start_by(&self, replies: &Replies, by_room: bool) -> bool {
         let told = replies.goes_on.as_ref();
         let told = told.map(|session| format!("{GOES_ON_WORD} {session}"));
@@ -1407,9 +1408,9 @@ impl Server {
         // the hook start whose turn stands open there, whatever the processes' kinship
         let room = std::env::var(host_node::hook::ROOM_VAR)
             .ok()
-            .filter(|r| by_room && !r.trim().is_empty());
+            .filter(|r| !r.trim().is_empty());
         self.local_folder().is_some_and(|folder| {
-            host_node::hook::start_given_in(folder, session.as_deref(), room.as_deref())
+            host_node::hook::start_given_at(folder, session.as_deref(), room.as_deref(), by_room)
         })
     }
 
