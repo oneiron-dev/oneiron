@@ -7,8 +7,8 @@
 //! name: it reads the tables for the line, never a name. Nobody fills the port, or two packs do: nobody is asked and
 //! nothing moves. A page that does not fit, a refusal, a held act and an answer that does not read move nothing. A
 //! thing told no pair, told the pairs it is kept at, or told memory alone when its header does not say "made from
-//! rows", is not told on: every other thing keeps a copy in the folder. The move itself is the second half: here the
-//! mover is a stand-in that records what it is told.
+//! rows", is not told on: every other thing keeps a copy in the folder. The move itself is the tick's step
+//! `crate::tick::tiers`, the mover; a test's mover is a stand-in that records what it is told.
 //!
 //! [`LastUse`]: when each thing was last used, held in memory and handed out to be written in batches. A pass over the
 //! whole vault, the mover and a check are no use.
@@ -30,12 +30,15 @@ use crate::types::{CallAnswer, CallId, CallReq, Origin, Times};
 use crate::words;
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
-use core_pack_api::tier_of::{Asked, PAGE, PAGE_MOST, PORT, Pair, Spot, Thing, Told};
+use core_pack_api::tier_of::{
+    Asked, Codec, PAGE, PAGE_MOST, PORT, Packing, Pair, Spot, Thing, Told,
+};
 use core_pack_api::{ActInput, PortCall};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{
     Batch, Draft, KIND_LAST_USE, Op, PURPOSE_LAST_USE, Row, RowKey, TABLE_LAST_USE, View, Want,
 };
+use core_store::{CopyPacking, CopyPair, CopyPlace, PackCodec};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -121,6 +124,63 @@ pub(crate) fn ask(
         )
     })?;
     Ok(tell(asked, &told, mover))
+}
+
+/// How many entries of the tables in force fill the port's operation: exactly one, and it is asked ([`ask`]).
+pub(crate) fn fillers(gate: &Gate) -> usize {
+    let line = PortCall::new(PORT, PAGE);
+    let fills = gate.tables.verbs.iter();
+    fills
+        .filter(|verb| verb.what.decl.fills.as_ref() == Some(&line))
+        .count()
+}
+
+/// True when the two lists hold the same pairs, in any order: a thing kept at the pairs it is told moves nowhere.
+pub(crate) fn same_pairs(a: &[Pair], b: &[Pair]) -> bool {
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
+/// The pair of the port for one copy as the Store keeps it.
+pub fn pair_kept(copy: &CopyPair) -> Pair {
+    let codec = match copy.packing.codec() {
+        PackCodec::Plain => Codec::Plain,
+        PackCodec::Zstd => Codec::Zstd,
+    };
+    let spot = match copy.place {
+        CopyPlace::Memory => Spot::Memory,
+        CopyPlace::Folder => Spot::Folder,
+    };
+    Pair {
+        packing: Packing {
+            codec,
+            level: copy.packing.level(),
+            piece_bytes: copy.packing.piece_bytes(),
+            one_unit: copy.packing.one_unit(),
+        },
+        spot,
+    }
+}
+
+/// The copies the Store is to keep for `pairs`, in their order. `None`: one of them is a packing the Store keeps
+/// no copy as (`CopyPacking::new`), or packs the thing with its World or project as ONE UNIT, which a later piece
+/// of the cut builds: a thing told such a pair stays as it is kept.
+pub fn copies_for(pairs: &[Pair]) -> Option<Vec<CopyPair>> {
+    let copy = |pair: &Pair| {
+        if pair.packing.one_unit {
+            return None;
+        }
+        let codec = match pair.packing.codec {
+            Codec::Plain => PackCodec::Plain,
+            Codec::Zstd => PackCodec::Zstd,
+        };
+        let place = match pair.spot {
+            Spot::Memory => CopyPlace::Memory,
+            Spot::Folder => CopyPlace::Folder,
+        };
+        let packing = CopyPacking::new(codec, pair.packing.level, pair.packing.piece_bytes, false)?;
+        Some(CopyPair { packing, place })
+    };
+    pairs.iter().map(copy).collect()
 }
 
 /// Tells `mover` what `told` says of the things of `asked`, each once: a thing the page does not hold, one told no

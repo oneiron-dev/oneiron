@@ -279,3 +279,136 @@ fn a_folder_of_before_stopped_at_any_step_of_its_carrying_over_opens_with_every_
         );
     }
 }
+
+/// The plain bytes of a journal's head of FORMAT 8 that names what `head` names, in that format's own form (the
+/// `ListHead` and the `pages::Listed` of the build before large files were entries of the list): of a copy it said
+/// only that it lies here, and it named no large file.
+fn head_of_format_8(head: &paged::ListHead) -> Vec<u8> {
+    use serde::Serialize;
+    #[derive(Serialize)]
+    enum Site {
+        Here,
+    }
+    #[derive(Serialize)]
+    struct CopyAt {
+        site: Site,
+    }
+    #[derive(Serialize)]
+    struct Listed {
+        name: FileName,
+        made_from_rows: bool,
+        bytes: u64,
+        entries: u64,
+        oldest: u64,
+        newest: u64,
+        copies: Vec<CopyAt>,
+    }
+    #[derive(Serialize)]
+    struct List {
+        files: Vec<Listed>,
+    }
+    #[derive(Serialize)]
+    struct ListHead {
+        generation: u64,
+        first_record: u64,
+        seq: u64,
+        pruned_through: u64,
+        cursors: Vec<(Vec<u8>, crate::Cursor)>,
+        kinds: Option<Vec<u8>>,
+        rows: List,
+        made: List,
+        words: Option<Listed>,
+        indexes: Vec<(String, String)>,
+        superseded: bool,
+    }
+    let listed = |file: &crate::pages::Listed| Listed {
+        name: file.name,
+        made_from_rows: file.made_from_rows,
+        bytes: file.bytes,
+        entries: file.entries,
+        oldest: file.oldest,
+        newest: file.newest,
+        copies: vec![CopyAt { site: Site::Here }],
+    };
+    let list = |list: &crate::pages::List| List {
+        files: list.files().iter().map(listed).collect(),
+    };
+    let of_8 = ListHead {
+        generation: head.generation,
+        first_record: head.first_record,
+        seq: head.seq,
+        pruned_through: head.pruned_through,
+        cursors: head.cursors.clone(),
+        kinds: head.kinds.clone(),
+        rows: list(&head.rows),
+        made: list(&head.made),
+        words: head.words.as_ref().map(listed),
+        indexes: head.indexes.clone(),
+        superseded: head.superseded,
+    };
+    let mut plain = b"core-store list head".to_vec();
+    plain.extend(postcard::to_allocvec(&of_8).unwrap());
+    plain
+}
+
+#[test]
+fn a_folder_of_format_8_opens_as_it_lies_and_a_program_of_format_8_refuses_it_from_then_on() {
+    let fk = Arc::new(FileKey::generate());
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = b"LARGE-BYTES-OF-A-FILE".repeat(4096);
+    // A store with a list of files, a large file as it was staged, and a record in the journal after the head.
+    let (store, mut w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+    let hash = w.stage_blob(&bytes).unwrap();
+    let mut filed = crate::Change::from_batch(crate::tests::put("film", "has a file"), &stamp());
+    filed.ops.push(Op::UseBlob { hash });
+    w.apply(filed).unwrap();
+    w.compact().unwrap();
+    crate::tests::commit(&mut w, crate::tests::put("d", "in the journal after the head"));
+    let moment = store.now().image();
+    drop((store, w));
+    // As a build of format 8 left it: the head in that format's form, and that format's stamp.
+    let journal_file = dir.path().join(JOURNAL_FILE);
+    let journal = std::fs::read(&journal_file).unwrap();
+    let Frame::Whole { sealed, end } = frame_at(&journal, 0) else {
+        panic!("the head of the journal is whole");
+    };
+    let head = paged::ListHead::read(&fk.open(0, sealed).unwrap()).unwrap();
+    assert!(head.large.is_empty() && !head.rows.files().is_empty());
+    let mut of_8 = frame_of(&fk.seal(0, &head_of_format_8(&head)));
+    of_8.extend_from_slice(&journal[end..]);
+    std::fs::write(&journal_file, of_8).unwrap();
+    let stamp_file = dir.path().join(crate::files::FORMAT_FILE);
+    std::fs::write(&stamp_file, format!("core-store journal 8\nbuild {BUILD}\n")).unwrap();
+
+    // This build opens it as it lies, with no conversion by hand: every row, and the large file sealed whole.
+    let (store, mut w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+    assert!(store.now().image() == moment);
+    assert_eq!(store.blob(&hash).unwrap().as_deref(), Some(&bytes[..]));
+    let kept = store.large_kept(&hash).unwrap();
+    assert!(!kept.listed, "{kept:?}");
+    // The folder is of this build's format from that open on, and a program of format 8 refuses it.
+    let stamped = std::fs::read(&stamp_file).unwrap();
+    assert_eq!(stamped, format!("{ENGINE_FORMAT}\nbuild {BUILD}\n").as_bytes());
+    let files = FolderFiles::new(dir.path());
+    let of_before = (
+        "core-store journal 8",
+        ["core-store journal 6", "core-store journal 7"],
+    );
+    let refusal = check_format_stamp(&files, of_before.0, &of_before.1, BUILD, true, false);
+    assert_eq!(refusal.unwrap_err().word, words::FORMAT_MISMATCH);
+    // Its large file moves by the one way, and the head, of this build's format now, names its copy.
+    let packing = crate::CopyPacking::new(crate::PackCodec::Zstd, 9, 1 << 20, false).unwrap();
+    let cool = crate::CopyPair {
+        packing,
+        place: crate::CopyPlace::Folder,
+    };
+    w.move_large(&hash, &[cool], Moment(2)).unwrap();
+    drop((store, w));
+    let (store, _w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+    assert!(store.now().image() == moment);
+    let kept = store.large_kept(&hash).unwrap();
+    assert!(kept.listed, "{kept:?}");
+    let pairs: Vec<_> = kept.copies.iter().map(|copy| copy.pair).collect();
+    assert_eq!(pairs, [cool]);
+    assert_eq!(store.blob(&hash).unwrap().as_deref(), Some(&bytes[..]));
+}

@@ -28,13 +28,16 @@ use crate::engine::{CommitStep, Engine, EngineFacts, LogHead, Opened, Opening, R
 use crate::files::{BlobFiles, LockTaken, StoreFiles, check_format_stamp, io, write_whole};
 use crate::pages::cache::{Cache, Counted as PagesCounted, Memory};
 use crate::pages::carry_over;
+use crate::pages::LargeListed;
 use crate::pages::file::FileName;
+use crate::pages::packing::{LargeKept, LargeMoved};
 use crate::pages::stand::{Lying, Open, Stand};
 use crate::state::State;
 use crate::{BlobHash, words};
 use core_base::register::Refusal;
 use core_rows::time::{Step, StepHandle, StepObserver};
 use core_secret::{FileKey, SealPurpose};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -47,7 +50,7 @@ mod stream;
 mod stream_tests;
 #[cfg(test)]
 pub(crate) use crate::pages::carry_over::image_file;
-use paged::{Erase, Erased, Flush, Flushed, Head};
+use paged::{Erase, Erased, Flush, Flushed, Head, MoveLarge};
 use stream::Tail;
 
 pub(crate) const JOURNAL_FILE: &str = "oneiron.journal";
@@ -69,9 +72,19 @@ const JOURNAL_TMP: &str = "oneiron.journal.tmp";
 /// list where it named one image. A folder of version 6 or 7 opens by the reader of its one image
 /// (`crate::pages::carry_over`) and is carried over by its first compaction; it is version 8 from its first open
 /// on. A build of version 7 refuses it (`store.format_mismatch`): it would read a list as no head at all.
-pub(crate) const ENGINE_FORMAT: &str = "core-store journal 8";
+/// Version 9: the list in the head of the journal names, for every copy of a file, its packing, its place and when it
+/// was last read good, and it names the large files kept in pieces (`crate::pages::packing`), each copy a file of
+/// pages of its own. A folder of version 8 opens as it lies, with no conversion by hand (its head is read by what
+/// the head itself says, [`paged::ListHead::read`]; its large bytes lie sealed whole until a move), and is version 9
+/// from its first open on. A build of version 8 refuses it (`store.format_mismatch`): it would not read the head,
+/// and would remove the files of the large bytes as files no head names.
+pub(crate) const ENGINE_FORMAT: &str = "core-store journal 9";
 /// The versions a build opens and goes on in its own.
-const FORMATS_BEFORE: &[&str] = &["core-store journal 6", "core-store journal 7"];
+const FORMATS_BEFORE: &[&str] = &[
+    "core-store journal 6",
+    "core-store journal 7",
+    "core-store journal 8",
+];
 /// The length (u32 LE), the first 4 bytes of the BLAKE3 hash of those 4 bytes, and the BLAKE3
 /// hash of the sealed bytes. The length has its own check, so a damaged length is never read as
 /// a frame cut short (which would drop every record after it).
@@ -155,6 +168,11 @@ pub(crate) struct JournalEngine {
     /// journal carries after its head.
     tail: Mutex<Option<Tail>>,
     blobs: BlobFiles,
+    /// The large files the list names, as the next head of the journal will say them: the head on the disk names
+    /// them as of the last switch (a removal since is in no head yet; an open drops an entry no row uses).
+    large: Mutex<Vec<LargeListed>>,
+    /// The plain bytes of the large files that have a copy in memory, each once it was read or moved.
+    held_large: Mutex<HashMap<[u8; 32], Arc<Vec<u8>>>>,
     seam: Seam,
     /// Dropped last, after the journal is closed (ST-1).
     _lock: Box<dyn Send + Sync>,
@@ -197,6 +215,10 @@ impl JournalEngine {
             remove_leftovers(files.as_ref(), &head)?;
         }
         let blobs = BlobFiles::open(files.clone(), key.clone(), !reads_only)?;
+        let large = match &head {
+            Head::List(list) => list.large.clone(),
+            Head::Image(_) => Vec::new(),
+        };
         let files_for_steps = files.clone();
         let engine = JournalEngine {
             files,
@@ -210,6 +232,8 @@ impl JournalEngine {
             compress: AtomicBool::new(false),
             tail: Mutex::new(None),
             blobs,
+            large: Mutex::new(large),
+            held_large: Mutex::new(HashMap::new()),
             seam: Seam::new(Some(files_for_steps)),
             _lock: lock,
         };
@@ -582,19 +606,35 @@ impl Engine for JournalEngine {
     }
 
     fn has_blob(&self, hash: &BlobHash) -> bool {
-        self.blobs.has(hash)
+        self.blobs.has(hash) || self.lists_large(hash)
     }
 
     fn read_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
-        self.blobs.read(hash)
+        self.read_large(hash)
     }
 
+    /// Every copy goes: the file as it was staged, and each copy the list names.
     fn remove_blob(&self, hash: &BlobHash) -> Result<(), Refusal> {
-        self.blobs.remove(hash)
+        self.blobs.remove(hash)?;
+        self.remove_large(hash)
     }
 
+    /// The file as it was staged goes too where the list names the bytes: a move cut after its switch left it.
     fn sweep_blobs(&self, in_use: &dyn Fn(&BlobHash) -> Result<bool, Refusal>) -> Result<(), Refusal> {
-        self.blobs.sweep(in_use)
+        self.blobs.sweep(&|hash| Ok(in_use(hash)? && !self.lists_large(hash)))?;
+        self.sweep_large(in_use)
+    }
+
+    fn large_kept(&self, hash: &BlobHash) -> Option<LargeKept> {
+        self.large_kept_now(hash)
+    }
+
+    fn lists_files(&self) -> bool {
+        matches!(&*hold(&self.head), Head::List(_))
+    }
+
+    fn move_large(&self, job: MoveLarge<'_>) -> Result<LargeMoved, Refusal> {
+        self.move_large_now(job)
     }
 
     fn seam(&self) -> &Seam {
@@ -602,7 +642,11 @@ impl Engine for JournalEngine {
     }
 
     fn blob_files(&self) -> Result<Vec<BlobHash>, Refusal> {
-        self.blobs.list()
+        let mut kept = self.blobs.list()?;
+        kept.extend(self.large_listed());
+        kept.sort();
+        kept.dedup();
+        Ok(kept)
     }
 
     fn facts(&self) -> EngineFacts {

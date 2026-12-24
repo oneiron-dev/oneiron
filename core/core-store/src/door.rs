@@ -7,7 +7,8 @@ use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
 use crate::rows::{Made, Rows};
 use crate::shared::SharedMap;
-use crate::journal::paged::{Erase, Flush, HeadFacts};
+use crate::journal::paged::{Erase, Flush, HeadFacts, MoveLarge};
+use crate::pages::packing::{CopyPair, LargeKept, LargeMoved};
 use crate::pages::cache::{Counted as PagesHeld, Memory};
 use crate::pages::file::FileName;
 use crate::pages::stand::{Fault, Stand};
@@ -435,6 +436,19 @@ impl Snapshot {
             return Vec::new();
         }
         self.lower.get::<BlobRows>(&self.blob_rows, key).map(|used| used.into_iter().collect()).unwrap_or_default()
+    }
+
+    /// The rows that use large bytes by a use that names them ([`Op::UseBlobFor`]), in the order of their keys
+    /// after `after` (from the first, with `None`), `most` at the most, each with the hashes it uses: a page of
+    /// the walk of whoever moves large files. It reads no row and no large byte.
+    pub fn rows_with_blobs(&self, after: Option<&RowKey>, most: usize) -> Vec<(RowKey, Vec<BlobHash>)> {
+        self.note_whole();
+        self.lower
+            .from::<BlobRows>(&self.blob_rows, after)
+            .filter(|(key, used)| Some(key) != after && !used.is_empty())
+            .take(most)
+            .map(|(key, used)| (key, used.into_iter().collect()))
+            .collect()
     }
 
     pub fn mode(&self) -> SnapshotMode {
@@ -1074,6 +1088,16 @@ impl Store {
         Ok(end.map(|end| bytes[range.from as usize..end as usize].to_vec()))
     }
 
+    /// How the large bytes with this hash are kept, while a row uses them (objective 52): their copies, each a
+    /// packing at a place with its bytes there and when it was last read good, in the order a read takes them.
+    /// `None` when no row uses them, and on an engine that keeps no copies to move (in memory, LMDB).
+    pub fn large_kept(&self, hash: &BlobHash) -> Option<LargeKept> {
+        if self.inner.now_telling().uses_of(hash) == 0 {
+            return None;
+        }
+        self.inner.engine.large_kept(hash)
+    }
+
     /// How many rows use the large bytes with this hash.
     pub fn blob_uses(&self, hash: &BlobHash) -> u64 {
         self.inner.now_telling().uses_of(hash)
@@ -1523,6 +1547,43 @@ impl WriteHandle {
         let erased = inner.engine.erase(job)?;
         done.image_bytes += erased.bytes;
         Ok(done)
+    }
+
+    /// THE ONE WAY TO MOVE a large file (objective 52, piece A1): the bytes of `hash`, which a row uses, are from
+    /// here on kept as `pairs`, one copy each, in the order a read takes them. Every new copy in the folder is
+    /// written in pieces (packed as its pair says, then sealed), read back and hashed; then the head of the journal
+    /// is switched to name them; then the old bytes are removed. Stopped at any step before the switch the store
+    /// has all it had, and the next open removes what was written; stopped after it the next open removes the old
+    /// bytes. No record is written and no commit number moves: readers and answers stay as they are. `at`: the
+    /// moment on the mover's clock, kept as each new copy's last good read.
+    ///
+    /// Refused, with nothing changed: no row uses the bytes ([`words::BLOB_NOT_IN_USE`]); no pair is in the
+    /// folder (nothing is kept in memory alone); the engine keeps no files of pages ([`words::STOPPED`]).
+    pub fn move_large(&mut self, hash: &BlobHash, pairs: &[CopyPair], at: Moment) -> Result<LargeMoved, Refusal> {
+        // One switch of the journal at a time: a compaction written beside ends first.
+        self.finish_beside()?;
+        let _call = WritingCall(self.inner.clone());
+        self.inner.engine.seam().alive()?;
+        if self.inner.now().try_uses_of(hash)? == 0 {
+            let hex = hash.to_hex();
+            let why = format!("no row uses the large bytes {}: nothing of them moves", &hex[..12]);
+            return Err(Refusal::new(words::BLOB_NOT_IN_USE, why));
+        }
+        if self.inner.engine.keeps_pages() && !self.inner.engine.lists_files() {
+            // A store never compacted, or a folder of before the lists: its first compaction makes the list.
+            STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
+            self.flush(Taking::Few)?;
+        }
+        let inner = self.inner.clone();
+        let mut names = || self.fresh_name();
+        let job = MoveLarge { hash, pairs, at: at.0, names: &mut names };
+        inner.engine.move_large(job)
+    }
+
+    /// True when a copy of the large bytes `hash` may be kept by the engine: as they were staged, or as an entry of
+    /// the list. What an erase's debt waits for (need G38).
+    pub(crate) fn may_keep_large(&self, hash: &BlobHash) -> bool {
+        self.inner.engine.has_blob(hash)
     }
 
     /// The compaction of a sweep (after an erase, a redaction, a cleanup of rows): when it is done, no file of the

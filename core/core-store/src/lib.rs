@@ -117,6 +117,8 @@ pub use life::{
 pub use state::{Cursor, FeedItem};
 pub use step_files::{StepFiles, StopAfter};
 pub use pages::cache::Counted as PagesHeld;
+pub use pages::packing::{CopyKept, CopyPacking, CopyPair, CopyPlace};
+pub use pages::packing::{LargeKept, LargeMoved, PackCodec};
 pub use unpacked::{Unpacked, UnpackedFile, unpack};
 
 // The Store's plain values live in `core-rows` (one definition); named here for the crates that hold the engine.

@@ -239,6 +239,9 @@ pub struct Gate {
     /// that is handed it stops its background work at the next piece (after the markers, which a read may depend on)
     /// and says `more`: the door answers first, and the work goes on in the next turn. Memory of this open Gate only.
     pub(crate) door_waiting: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Where the mover's walk over the things that have large files stands (`tick::tiers`, objective 52): the page
+    /// it goes on with, and when its next round begins. Memory of this open Gate only.
+    pub(crate) tier_walk: tick::tiers::Walk,
     /// The parts the open acts of this run staged into the Store (need G3), each under the first act that staged it,
     /// in the order they were staged: an act's end removes the ones it holds that no row uses (`call::go_on`).
     /// Memory of this open Gate only; a part a stop left is removed by the Store's next open.
@@ -402,6 +405,7 @@ impl Gate {
             in_erase_sweep: false,
             feed_held: Default::default(),
             door_waiting: None,
+            tier_walk: Default::default(),
             came_in: Default::default(),
             came_in_from,
             reads_answered: Default::default(),

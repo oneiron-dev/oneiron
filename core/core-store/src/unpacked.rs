@@ -24,6 +24,8 @@ pub struct UnpackedFile {
     pub made_from_rows: bool,
     /// True for the file of the words.
     pub of_words: bool,
+    /// True for the file of one copy of a large file, in pieces.
+    pub of_large: bool,
     pub pages: u32,
     /// True when its head says that a page is compressed before it is sealed, where that makes it smaller.
     pub compresses: bool,
@@ -38,7 +40,7 @@ pub struct Unpacked {
     /// How many heads the journal has had before this one.
     pub generation: u64,
     /// The files the journal's head names: those of rows from the newest, then those made from
-    /// rows from the newest, then the file of the words.
+    /// rows from the newest, then the file of the words, then the copies of the large files.
     pub listed: Vec<UnpackedFile>,
     /// The files of pages in the folder that the head does not name.
     pub unlisted: Vec<String>,
@@ -119,9 +121,11 @@ impl Unpacked {
                 };
                 let words = head.words.as_ref().is_some_and(|words| words.name == file);
                 let listed = at(&head.rows).map(|at| (0, at));
+                let large = head.large.iter().position(|large| large.names(&file));
                 listed
                     .or(at(&head.made).map(|at| (1, at)))
                     .or(words.then_some((2, 0)))
+                    .or(large.map(|at| (3, at)))
             }
             _ => None,
         };
@@ -134,6 +138,7 @@ impl Unpacked {
             bytes: said.3,
             made_from_rows: order.0 == 1,
             of_words: order.0 == 2,
+            of_large: order.0 == 3,
             pages: said.0,
             compresses,
             compressed_pages: said.1,

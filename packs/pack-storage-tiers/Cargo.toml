@@ -15,9 +15,10 @@ serde = { workspace = true }
 postcard = { workspace = true }
 serde_json = { workspace = true }
 
-# The pack's tests (`tests/who_names_the_tier.rs` and `tests/the_last_use_of_a_thing.rs`, one binary each): the pack in
-# a real, rooted vault through the base host, with the set-up of `proofs-host`, Code Mode and its JavaScript fence, the
-# core's asker of `store.tier_of`, and the last use of a thing as the core keeps it.
+# The pack's tests (`tests/who_names_the_tier.rs`: who names the tier; `tests/the_last_use_of_a_thing.rs`: the last use
+# of a thing as the core keeps it; `tests/a_program_names_the_tier.rs`: a large file moves as it is named), one binary
+# each: the pack in a real, rooted vault through the base host, with the set-up of `proofs-host`, Code Mode and its
+# JavaScript fence, and the core's asker of `store.tier_of`.
 [dev-dependencies]
 core-gate = { workspace = true }
 pack-code-mode = { path = "../pack-code-mode" }

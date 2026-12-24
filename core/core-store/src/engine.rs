@@ -8,7 +8,8 @@
 //! holds the crash seam of ST-2.
 
 use crate::files::StoreFiles;
-use crate::journal::paged::{Erase, Erased, Flush, Flushed, ListHead};
+use crate::journal::paged::{Erase, Erased, Flush, Flushed, ListHead, MoveLarge};
+use crate::pages::packing::{LargeKept, LargeMoved};
 use crate::pages::cache::{Counted as PagesCounted, Memory};
 use crate::pages::file::FileName;
 use crate::pages::stand::{Fault, Stand};
@@ -108,6 +109,23 @@ pub(crate) trait Engine: Send + Sync {
     /// A name for a file of pages, when the caller of a compaction handed in no source of names.
     fn fresh_name(&self) -> Option<FileName> {
         None
+    }
+    /// How the large bytes `hash` are kept: their copies, each a packing at a place, in the order a read takes
+    /// them. `None` when the engine keeps none of them, and for an engine that keeps no copies of its own to move
+    /// (in memory, LMDB): nothing of such a store moves.
+    fn large_kept(&self, hash: &BlobHash) -> Option<LargeKept> {
+        let _ = hash;
+        None
+    }
+    /// True once the head of the engine's journal names a list of files: only then a large file moves.
+    fn lists_files(&self) -> bool {
+        false
+    }
+    /// The one way to move a large file: every copy of the new pairs written, read back and hashed, switched in
+    /// the list, then the old bytes removed.
+    fn move_large(&self, job: MoveLarge<'_>) -> Result<LargeMoved, Refusal> {
+        let _ = job;
+        Err(Refusal::new(words::STOPPED, "this engine keeps no files of pages".to_string()))
     }
     /// The one number of memory: no more than this is held of the files of pages.
     fn hold_under(&self, memory: Memory) {

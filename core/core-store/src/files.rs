@@ -738,6 +738,11 @@ impl BlobFiles {
         self.files.exists(&Self::name(hash)).unwrap_or(false)
     }
 
+    /// The bytes of the sealed file of `hash` on the disk; `None` when it is not there.
+    pub fn len(&self, hash: &BlobHash) -> Option<u64> {
+        self.files.len_of(&Self::name(hash)).ok().flatten()
+    }
+
     /// True when the file of `hash` may be on the disk: a stat that fails answers true, so a
     /// debt that waits for the file's removal fails closed (need G38).
     pub fn may_be_on_disk(files: &dyn StoreFiles, hash: &BlobHash) -> bool {

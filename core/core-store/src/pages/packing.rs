@@ -1,0 +1,236 @@
+//! How one copy of a thing is packed and where it lies (objective 52, row `a-program-names-the-tier-of-a-thing`,
+//! piece A1, a large file moves).
+//!
+//! A *packing* is a codec, its level, a piece size, and whether a thing is packed with its World or project as one
+//! unit that wakes whole. A *place* is memory or the store's folder. A pair of the two is ONE COPY, and place and
+//! packing do not know each other: a place holds sealed pieces as bytes and never unpacks them.
+//!
+//! A large file kept as a copy in the folder is one file of pages of its own ([`super::file`]), each page ONE PIECE
+//! of the plain bytes: packed as the copy's packing says (what packing does not shrink is kept raw), THEN sealed
+//! alone under the file's name and the piece's number, with the hash of its sealed bytes in the file's index. So a
+//! copy opens a piece at a time, a piece that is not what was written is never read as content, and an erase that
+//! removes the file removes every piece. The content hash is of the plain bytes in every packing.
+
+use super::PART_LARGE;
+use super::file::{
+    Codec, Entry, FileName, Held, Packing, PageFile, Slot, Unread, Written, write_run,
+};
+use crate::BlobHash;
+use crate::files::StoreFiles;
+use core_base::register::{Name, Refusal};
+use core_secret::FileKey;
+use serde::{Deserialize, Serialize};
+
+/// The table every piece of a large file is filed under, in its own file.
+const TABLE_PIECES: Name = Name::new("store.large_piece");
+/// A copy that is not cut for its packing ("the thing whole") is still sealed in pieces of this size.
+const WHOLE_PIECE: usize = 4 * 1024 * 1024;
+
+/// The codec of a packing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum PackCodec {
+    /// Not packed.
+    Plain,
+    Zstd,
+}
+
+/// The packing of one copy. Only a packing the Store can keep is built ([`CopyPacking::new`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CopyPacking {
+    codec: PackCodec,
+    level: i32,
+    piece_bytes: u64,
+    one_unit: bool,
+}
+
+impl CopyPacking {
+    /// The smallest and the largest piece a packed copy is cut in.
+    pub const SMALLEST_PIECE: u64 = 1024;
+    pub const LARGEST_PIECE: u64 = 64 * 1024 * 1024;
+
+    /// The packing with this codec at `level`, in pieces of `piece_bytes`; `one_unit`: with its World or project
+    /// as one unit. `None` for a packing the Store keeps no copy in: zstd outside its levels 1 to 22 or with a
+    /// piece outside [`Self::SMALLEST_PIECE`] to [`Self::LARGEST_PIECE`]; not packed at a level other than 0 or
+    /// with a piece above the largest (0: the thing whole).
+    pub fn new(
+        codec: PackCodec,
+        level: i32,
+        piece_bytes: u64,
+        one_unit: bool,
+    ) -> Option<CopyPacking> {
+        let kept = match codec {
+            PackCodec::Plain => level == 0 && piece_bytes <= Self::LARGEST_PIECE,
+            PackCodec::Zstd => {
+                (1..=22).contains(&level)
+                    && (Self::SMALLEST_PIECE..=Self::LARGEST_PIECE).contains(&piece_bytes)
+            }
+        };
+        kept.then_some(CopyPacking {
+            codec,
+            level,
+            piece_bytes,
+            one_unit,
+        })
+    }
+
+    pub fn codec(&self) -> PackCodec {
+        self.codec
+    }
+
+    pub fn level(&self) -> i32 {
+        self.level
+    }
+
+    /// The size of a piece, in bytes (0: the thing whole).
+    pub fn piece_bytes(&self) -> u64 {
+        self.piece_bytes
+    }
+
+    pub fn one_unit(&self) -> bool {
+        self.one_unit
+    }
+
+    /// The plain bytes of one piece of a copy packed so.
+    fn piece(&self) -> usize {
+        match self.piece_bytes {
+            0 => WHOLE_PIECE,
+            bytes => bytes as usize,
+        }
+    }
+
+    /// The packing of the file of pages that holds a copy packed so.
+    fn of_pages(&self) -> Packing {
+        let codec = match self.codec {
+            PackCodec::Plain => Codec::Stored,
+            PackCodec::Zstd => Codec::Zstd,
+        };
+        Packing {
+            codec,
+            level: self.level,
+            piece_bytes: self.piece() as u32,
+            dictionary: None,
+        }
+    }
+}
+
+/// Where one copy lies: in memory, or in the store's own folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum CopyPlace {
+    Memory,
+    Folder,
+}
+
+/// One copy of a thing: how it is packed, and where.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CopyPair {
+    pub packing: CopyPacking,
+    pub place: CopyPlace,
+}
+
+impl CopyPair {
+    /// How large bytes lie before their first move: sealed whole and not packed, in the folder, as the commit that
+    /// staged them left them.
+    pub const AS_STAGED: CopyPair = CopyPair {
+        packing: CopyPacking {
+            codec: PackCodec::Plain,
+            level: 0,
+            piece_bytes: 0,
+            one_unit: false,
+        },
+        place: CopyPlace::Folder,
+    };
+}
+
+/// One copy of a large file, as the Store says it is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyKept {
+    pub pair: CopyPair,
+    /// The bytes of the copy at its place (in the folder: of its file on the disk).
+    pub bytes: u64,
+    /// The moment it was last read good (its content hashed), as whoever moved it said; 0: not since it was staged.
+    pub last_read_good: u64,
+}
+
+/// How a large file is kept: its copies, in the order a read takes them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LargeKept {
+    /// Its bytes, not packed. For bytes that never moved, those of their one sealed file (the seal's few with them).
+    pub plain_bytes: u64,
+    /// True once a move made it an entry of the list of the journal's head.
+    pub listed: bool,
+    pub copies: Vec<CopyKept>,
+}
+
+/// What a move of a large file left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LargeMoved {
+    /// The bytes its copies took in the folder before the move, and after it.
+    pub bytes_before: u64,
+    pub bytes: u64,
+}
+
+fn piece_slot(number: u32) -> Slot {
+    Slot {
+        part: PART_LARGE,
+        table: TABLE_PIECES,
+        key: number.to_be_bytes().to_vec(),
+    }
+}
+
+/// Writes `plain` as one file of pieces, whole and flushed under its temporary name
+/// ([`super::file::put_in_place`] gives it its own): each piece packed as `packing` says and then sealed alone.
+pub(crate) fn write_pieces(
+    files: &dyn StoreFiles,
+    key: &FileKey,
+    name: FileName,
+    packing: &CopyPacking,
+    plain: &[u8],
+) -> Result<Written, Refusal> {
+    let mut pieces: Vec<&[u8]> = plain.chunks(packing.piece()).collect();
+    if pieces.is_empty() {
+        pieces.push(&[]);
+    }
+    let mut run = pieces.into_iter().enumerate().map(|(number, piece)| {
+        let entry = Entry {
+            seq: 0,
+            held: Held::Bytes(piece.to_vec()),
+        };
+        Ok((piece_slot(number as u32), entry))
+    });
+    write_run(files, key, name, packing.of_pages(), false, &mut run)
+}
+
+/// Reads the file of pieces `name` back whole, each piece checked against the hash its index names, opened under
+/// its own number and unpacked, and the whole against the hash of its content. A copy that does not give exactly
+/// the bytes of `hash` is an [`Unread`], never content.
+pub(crate) fn read_pieces(
+    files: &dyn StoreFiles,
+    key: &FileKey,
+    name: FileName,
+    hash: &BlobHash,
+) -> Result<Vec<u8>, Unread> {
+    let file = PageFile::open(files, key, name)?;
+    let no_piece = || {
+        Unread::Damaged(format!(
+            "the file of pieces {} holds what is no piece",
+            name.short()
+        ))
+    };
+    let mut plain = Vec::new();
+    for (number, next) in file.ahead(files, key, None).enumerate() {
+        let (slot, entry) = next?;
+        match entry.held {
+            Held::Bytes(piece) if slot == piece_slot(number as u32) => {
+                plain.extend_from_slice(&piece);
+            }
+            _ => return Err(no_piece()),
+        }
+    }
+    if BlobHash::of(&plain) != *hash {
+        return Err(Unread::Damaged(format!(
+            "the pieces of the file {} do not have the hash of their content",
+            name.short()
+        )));
+    }
+    Ok(plain)
+}

@@ -5,7 +5,8 @@
 //! others:
 //! - [`file`]: one file. Write a sorted run, read at a key, read ahead.
 //! - [`cache`]: what is held of the files in memory. Hold under the number.
-//! - the list, here: which files a moment stands on, newest first, with the copies of each.
+//! - the list, here: which files a moment stands on, newest first, with the copies of each, and the large files
+//!   kept in pieces ([`LargeListed`]), each a copy a file of its own ([`packing`]).
 //!
 //! [`merge`] reads several runs as one: what a merge of files writes, and what a file written
 //! again for an erase leaves out.
@@ -19,6 +20,7 @@ pub(crate) mod cache;
 pub(crate) mod carry_over;
 pub(crate) mod file;
 pub(crate) mod merge;
+pub(crate) mod packing;
 pub(crate) mod stand;
 #[cfg(test)]
 mod tests;
@@ -27,6 +29,7 @@ use crate::files::StoreFiles;
 use cache::Cache;
 use core_secret::FileKey;
 use file::{Entry, FileName, Page, PageFile, Slot, TOGETHER, Unread, Written};
+use packing::{CopyPacking, CopyPlace};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -49,22 +52,56 @@ pub(crate) const PART_BLOB_ROW_USES: u8 = 7;
 pub(crate) const PART_WORD_GUARD: u8 = 8;
 /// In the file of the words: how many rows of a kind stand in a table at a place.
 pub(crate) const PART_WORD_KINDS: u8 = 9;
+/// In the file of one copy of a large file: a piece of its plain bytes ([`packing`]).
+pub(crate) const PART_LARGE: u8 = 10;
 
-/// Where a copy of a file lies. Here always this folder; a later row adds other places.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Site {
-    /// In the store's own folder.
-    Here,
-}
-
-/// One copy of a file.
+/// One copy, an entry of the list: where it lies, how it is packed, its file and its bytes there, and when it was
+/// last read good. The list's head is laid out with all of them from format 9 on, also where only a later piece
+/// of the cut first uses one (a second copy, a second folder, the batches of last reads).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CopyAt {
-    pub site: Site,
+    pub place: CopyPlace,
+    /// How the copy is packed. `None` for a file of rows: its pages as they are, packed as its own head says.
+    pub packing: Option<CopyPacking>,
+    /// The copy's file in its place; `None` for a copy in memory.
+    pub file: Option<FileName>,
+    /// The bytes of the copy at its place.
+    pub bytes: u64,
+    /// The moment its content was last hashed good, as whoever read it said; 0: not since it was written.
+    pub last_read_good: u64,
+}
+
+impl CopyAt {
+    /// The one copy of a file of pages in the store's folder.
+    pub fn of_pages(name: FileName, bytes: u64) -> CopyAt {
+        CopyAt {
+            place: CopyPlace::Folder,
+            packing: None,
+            file: Some(name),
+            bytes,
+            last_read_good: 0,
+        }
+    }
+}
+
+/// One large file as the list names it: the hash of its plain bytes, their length, and its copies in the order a
+/// read takes them (the order of its tier). A large file no entry names lies as it was staged: sealed whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LargeListed {
+    pub hash: [u8; 32],
+    pub plain_bytes: u64,
+    pub copies: Vec<CopyAt>,
+}
+
+impl LargeListed {
+    /// True when a copy of it is the file `name`.
+    pub fn names(&self, name: &FileName) -> bool {
+        self.copies.iter().any(|copy| copy.file == Some(*name))
+    }
 }
 
 /// One file as the list names it: its name, what its head says of it, and its copies, each a
-/// place. Here always one copy; a later row adds packings, copies and places.
+/// packing at a place. A file of rows has one copy, in the folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Listed {
     pub name: FileName,
@@ -88,7 +125,7 @@ impl Listed {
             entries: written.entries,
             oldest: written.oldest,
             newest: written.newest,
-            copies: vec![CopyAt { site: Site::Here }],
+            copies: vec![CopyAt::of_pages(written.name, written.bytes)],
         }
     }
 }

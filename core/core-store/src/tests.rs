@@ -241,7 +241,20 @@ fn the_store_keeps_the_storage_id_of_this_copy_on_this_machine() {
     let id = Id::of(P, &[b"copy"]);
     commit(&mut w, Batch::new().put(storage_id_draft(id, place())));
     assert_eq!(read_storage_id(&store.snapshot()), Some(id));
-    assert!(kinds().iter().all(|k| !k.travels() && k.over_live == OverLive::NotImaged));
+    // Kind by kind. The storage id is never in an image: it is made again. A machine's last uses
+    // cannot be made again, and an image of another moment must not stand over them: the live
+    // vault's rows stand. Both stay on one machine. A kind this test does not name fails it, so
+    // the next kind the Store keeps is ruled here and not passed by.
+    let ruled = [(KIND_STORAGE_ID, OverLive::NotImaged), (KIND_LAST_USE, OverLive::Live)];
+    let kept = kinds();
+    for (name, over_live) in &ruled {
+        let k = kept.iter().find(|k| k.name == *name);
+        assert_eq!(k.map(|k| k.over_live), Some(*over_live), "{name} over a live vault");
+    }
+    for k in &kept {
+        assert!(!k.travels(), "{} stays on one machine", k.name);
+        assert!(ruled.iter().any(|(name, _)| *name == k.name), "{} is not ruled here", k.name);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

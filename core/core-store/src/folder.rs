@@ -287,7 +287,9 @@ impl WriteHandle {
             !ids.is_empty()
         });
         // A file a stat cannot see is taken as there: the debt fails closed.
-        let on_disk = |h: &BlobHash| !self.act_holds(h) && BlobFiles::may_be_on_disk(files.as_ref(), h);
+        let on_disk = |h: &BlobHash| {
+            !self.act_holds(h) && (BlobFiles::may_be_on_disk(files.as_ref(), h) || self.may_keep_large(h))
+        };
         let rows = std::mem::take(&mut debt.rows);
         debt.rows = rows
             .into_iter()

@@ -47,6 +47,7 @@ mod settle;
 pub(crate) mod standing_access;
 mod test_runs;
 mod texts;
+pub(crate) mod tiers;
 #[cfg(test)]
 mod hear_kept_tests;
 #[cfg(test)]
@@ -250,6 +251,9 @@ pub(crate) const STEPS: &[Step] = &[
     Step { name: "lend_cutoff", run: settle::end_lends_at_cutoff },
     // The files of the packs' texts that changed under a branch of this vault's: staged beside it, and put to an Owner.
     Step { name: "texts", run: texts::updates },
+    // Objective 52: the mover. A page of the things that have large files is asked of the port `store.tier_of`,
+    // and each file told other pairs moves by the Store's one way to move.
+    Step { name: "tiers", run: tiers::move_tiers },
     // 7. Upkeep of the Store.
     Step { name: "store", run: upkeep::store_upkeep },
     // 8. When to wake next.
