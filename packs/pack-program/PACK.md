@@ -14,6 +14,30 @@ The Engine runs a builder's program in its worktree and keeps the run.
   the expected output; only then `passed`), `did not print what it should` with the first line that differs, `exited
   <code>`, `ended by a signal`, `not started`, `cut` (the host stopped while the program ran), or `running`.
 - `program.receipts`: every run under a work id, the first first.
+- A KEPT JOB (`program.run` with `job`): the same run, kept, fenced and read in the same way, for a command that takes
+  longer than the turn that starts it. The start answers the job's name (the receipt of its run) and the room its end
+  will be told in: the one at the act's place that the starter is in; with no such room its end wakes nobody, and the
+  start says so (`wakes_in` null). When the program ends the job end is written there once (`talk.turn.job_end`),
+  addressed to the starter, naming the job, its work id, how it reads and its last line. A fork of a resident is the same
+  person, so its job wakes the resident. While it runs `program.read` also answers a stretch of its output:
+  `{"work", "output": {"from", "len"}}` instead of the work id alone, at most 64 KiB at once, `next` where to read on;
+  its two outputs come mixed as they were printed when it runs behind the fence. After its end the last lines are on the
+  receipt.
+  THE STEP: `job.inputs` names the files and folders of the worktree the command reads, and makes the run a step of the
+  build cache. The host reads them; with the command, the environment pairs, the system and the fence they are the step's
+  key. An unchanged step is answered `served` with its kept exit code and last lines: nothing is started and no run is
+  kept. A run that ended with exit 0 is stored, unless an input changed while it ran; any other is not. What is not named
+  is not looked at (a tool of the machine, a file behind a link, git's own files), and files a run makes are not kept.
+  What the end could not do (wake the starter, store it) never costs the run its end: `undone` says it, with the word.
+  THE OWNER IS ASKED FIRST: both are work this pack starts by itself, and such work asks, unless the Owner's mode row
+  says that reversible work never does. The run's end does not wait for him: `undone` names what waited then, and his
+  yes does it.
+- `program.stop` (the verb that ends a run): the job's name. The host ends the run's whole group of processes: TERM, and
+  KILL to what is left when the program has ended or after five seconds. The run ends as `stopped`, with who stopped it
+  (`stopped_by`), and is told as any end; it has no exit code and is not stored. The one who started it stops it; anyone
+  else needs the act power `program.power.stop`, which no role's preset holds (without it the Owner is asked), and
+  another verb never stops for anyone but the starter (`program.not_the_starter`). A run that ended before the stop
+  reached it reads as it ended.
 - `program.file_read`: a separate direct Grant (no role default; neither needs nor gives `program.run`).
   `program.form.file_read` names an operator-bound alias, an admitted relative path and either no commit for a
   document or the full pinned commit for a tracked regular Git blob. The local `program.files` port has only

@@ -626,8 +626,15 @@ impl Home {
     /// One call of the Owner at `place`: the whole result, after his confirm by hand when it was held.
     #[track_caller]
     pub fn owner_act(&self, place: &Value, verb: &str, args: Value) -> Value {
-        let params =
-            json!({"verb": verb, "args": args, "place": place, "call": door::fresh_name()});
+        self.owner_told(
+            verb,
+            json!({"verb": verb, "args": args, "place": place, "call": door::fresh_name()}),
+        )
+    }
+
+    /// The same with the parameters of the door's `call` as they stand.
+    #[track_caller]
+    fn owner_told(&self, verb: &str, params: Value) -> Value {
         let mut answer = self.ask("call", params.clone());
         if answer["result"]["answer"] == "held" {
             self.confirm_the_open_ask();
@@ -655,6 +662,29 @@ impl Home {
     #[track_caller]
     pub fn owner(&self, verb: &str, args: Value) -> Value {
         self.owner_at(&self.place, verb, args)
+    }
+
+    /// The Owner starts the project `name` under the vault's root project, its rows in the root's world: the project's
+    /// place. He is alone on its board; a seat acts there by a Grant ([`Home::member_at`]).
+    #[track_caller]
+    pub fn start_project(&self, name: &str) -> Value {
+        let root = self.ask("project_frame", json!({}))["result"].take();
+        let owner = self.first_person();
+        let card = json!({
+            "name": name, "goal": null, "lead": null, "board": [owner], "members": [],
+            "parents": [root["project"]], "world": root["place"]["world"],
+            "slice": {"places": null, "powers": null},
+        });
+        let proposal = json!({"card": card, "shown_to": owner});
+        let card = self.owner_at(&Value::Null, "project.propose", proposal);
+        let mut framed = self.ask("project_frame", json!({ "card": card }));
+        assert!(framed["result"].is_object(), "{}", shown(&framed));
+        let framed = framed["result"].take();
+        let start = json!({
+            "verb": "project.start", "args_raw": framed["args_raw"], "call": door::fresh_name(),
+        });
+        self.owner_told("project.start", start);
+        framed["place"].clone()
     }
 
     /// The Owner says yes, by hand, to his one open ask.

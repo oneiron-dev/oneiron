@@ -9,7 +9,7 @@
 //!    grant), accepts always on offer #2 (lands offer #2, mints one standing grant of
 //!    `fed.power.offer.make`), runs fresh offer #3 directly under that grant, revokes the grant,
 //!    and denies offer #4 (never lands). Reads actual offers throughout.
-//! 3. Verifies ALL 124 listed act powers (97 from the Act list + 27 from Design's ruling, including
+//! 3. Verifies ALL 126 listed act powers (97 from the Act list + 27 from Design's ruling, including
 //!    `tools.events.{list,bind,read}` and every shut loss reason) against verified joined
 //!    declarations and the effective shipped role table, and confirms zero live `*.owner_open.*`
 //!    keys remain registered.
@@ -147,7 +147,7 @@ fn answer_with_target(
     v.answer_power_ask_with_target(ask, reply, ProofKind::HolderKey, grant_target)
 }
 
-/// Complete specification of all 125 act powers from ROW.md (rows 1–97 + Design's ruling on the 27
+/// Complete specification of all 126 act powers from ROW.md (rows 1–97 + Design's ruling on the 27
 /// additional declarations): `(verb, shipped_roles, shut_loss)`.
 /// `shut_loss == None` means open; `Some(loss)` means shut (and `shipped_roles` must be empty).
 fn expected_act_powers() -> Vec<(&'static str, &'static [&'static str], Option<Loss>)> {
@@ -211,6 +211,7 @@ fn expected_act_powers() -> Vec<(&'static str, &'static [&'static str], Option<L
         open("fed.link.remove", &["admin"]),
         open("experiment.cases.audit", &["admin"]),
         open("program.hand_in", &["member"]),
+        open("program.stop", &[]),
         open("vault.receipts", &["deputy", "admin"]),
         open("memory.owner_access", &["deputy", "admin"]),
         open("checkin.erase_entries", &["deputy", "admin"]),
@@ -352,7 +353,7 @@ fn verify_all_joined_declarations_and_roles() {
         })
         .collect();
 
-    // 3. Check every single one of the 124 listed act powers against joined `tables.act_powers`,
+    // 3. Check every single one of the 126 listed act powers against joined `tables.act_powers`,
     //    `Folded::act_power_descriptor`, the effective shipped roles, AND `grant.who_may`.
     let spec = expected_act_powers();
 
@@ -403,7 +404,7 @@ fn verify_all_joined_declarations_and_roles() {
         }
     }
 
-    // Ensure no unexpected undeclared act powers exist outside the 124-entry table.
+    // Ensure no unexpected undeclared act powers exist outside the 126-entry table.
     let declared_verbs: BTreeSet<Name> = tables
         .act_powers
         .iter()
@@ -411,7 +412,7 @@ fn verify_all_joined_declarations_and_roles() {
         .collect();
     assert_eq!(
         declared_verbs, checked_verbs,
-        "joined act_powers set must match the exact 124 listed verbs"
+        "joined act_powers set must match the exact 126 listed verbs"
     );
 
     // Confirm `grant.who_may` agrees with the shipped roles on representative open & shut acts
@@ -890,7 +891,7 @@ fn verify_read_equivalence(
 #[test]
 fn shipped_act_powers() {
     // =========================================================================
-    // MUST PROVE #3: Verify all 125 listed act powers against joined declarations
+    // MUST PROVE #3: Verify all 126 listed act powers against joined declarations
     // and effective shipped roles (including event verbs and shut loss reasons).
     // =========================================================================
     verify_all_joined_declarations_and_roles();

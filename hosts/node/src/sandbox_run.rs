@@ -141,6 +141,16 @@ const LINE_CHARS: usize = 4000;
 /// Starts with `/` so it can never collide with `keep` (decimal digits) or `plain(command)`.
 const DISCLAIMED_REQUEST_PREFIX: &str = "/disclaimed";
 
+/// The token that asks the guest to copy what the command prints to its own error output as it prints it (a kept job's
+/// run, `--live`). It stands where [`DISCLAIMED_REQUEST_PREFIX`] does, after it when both are sent.
+const LIVE_REQUEST_PREFIX: &str = "/live";
+
+/// The fence a run of `--sh` goes behind on this machine.
+#[cfg(target_os = "macos")]
+pub(crate) const RUN_FENCE: Name = SEATBELT_RUN_FENCE;
+#[cfg(not(target_os = "macos"))]
+pub(crate) const RUN_FENCE: Name = LANDLOCK_RUN_FENCE;
+
 /// What `--sh` asks: print plainly, how many last lines to keep, the run's folder, the line and its pairs.
 struct Shell<'a> {
     plain: bool,
@@ -152,6 +162,8 @@ struct Shell<'a> {
     carry: Carriage,
     host_fd: Option<libc::c_int>,
     disclaim_responsibility: bool,
+    /// Copy what the command prints to the error output as it prints it.
+    live: bool,
 }
 
 /// THE SEAT'S CARRIAGE (row seat-sandbox-green-behind-fence; q69, direction 4): what the fence of a seat's run carries
@@ -321,6 +333,7 @@ fn shell_args_with_disclaim<'a>(
         carry: Carriage::default(),
         host_fd: initial_host_fd,
         disclaim_responsibility: initial_disclaim,
+        live: false,
     };
     let mut rest = rest;
     loop {
@@ -331,6 +344,10 @@ fn shell_args_with_disclaim<'a>(
             }
             ["--disclaim-responsibility", more @ ..] => {
                 shell.disclaim_responsibility = true;
+                rest = more;
+            }
+            ["--live", more @ ..] => {
+                shell.live = true;
                 rest = more;
             }
             ["--admit", set, more @ ..] => {
@@ -2174,6 +2191,7 @@ pub fn fenced_shell_carrying_with_disclaim(
         carry,
         disclaim_responsibility,
         None,
+        false,
     ) {
         Ok(receipt) => Ok(receipt),
         Err(ShellRunError::Refused(refusal)) => Err(refusal),
@@ -2191,6 +2209,7 @@ fn fenced_shell_carrying_inner(
     carry: &Carriage,
     disclaim_responsibility: bool,
     signals: Option<&CliSignalGuard>,
+    live: bool,
 ) -> Result<ShellReceipt, ShellRunError> {
     if let Some(reason) = signals.and_then(CliSignalGuard::stopped) {
         return Err(ShellRunError::Stopped(reason));
@@ -2341,6 +2360,7 @@ fn fenced_shell_carrying_inner(
             admitted_budget(),
         )
     };
+    let fence = if live { fence.map(Fence::heard) } else { fence };
     let supervisor = Arc::new(Supervisor::new(
         vec![runner.clone()],
         fence.into_iter().collect(),
@@ -2380,6 +2400,7 @@ fn fenced_shell_carrying_inner(
     let message = disclaimed
         .then_some(DISCLAIMED_REQUEST_PREFIX)
         .into_iter()
+        .chain(live.then_some(LIVE_REQUEST_PREFIX))
         .chain([keep.as_str(), line])
         .chain(pairs.iter().copied())
         .collect::<Vec<_>>()
@@ -2510,6 +2531,7 @@ fn shell_main(shell: &Shell, signals: &CliSignalGuard) -> ExitCode {
         &shell.carry,
         shell.disclaim_responsibility,
         Some(signals),
+        shell.live,
     ) {
         Err(ShellRunError::Stopped(reason)) => stop_exit_code(reason),
         Err(ShellRunError::Refused(refusal)) if shell.plain => {
@@ -2565,7 +2587,7 @@ pub fn main(rest: &[&str]) -> ExitCode {
     if let ["--sh", rest @ ..] = rest {
         let Some(shell) = shell_args_with_disclaim(rest, initial_host_fd, initial_disclaim) else {
             eprintln!(
-                "usage: sandbox-run --sh [--plain] [--disclaim-responsibility] [--keep <n>] \
+                "usage: sandbox-run --sh [--plain] [--live] [--disclaim-responsibility] [--keep <n>] \
                  [--admit <set>] [--carry <words>] [--host-fd <fd>] <run folder> <command line> [<NAME=value>...]"
             );
             return ExitCode::from(2);
@@ -3584,9 +3606,41 @@ fn start_guest_stdin_watchdog(watch: Arc<GuestWatch>, usr2_rd: Option<OwnedFd>) 
         });
 }
 
+/// [`std::process::Child::wait_with_output`], and each piece of the two outputs copied to this guest's own error output
+/// as it comes. A copy that fails costs the run nothing.
+fn wait_copying(mut child: std::process::Child) -> std::io::Result<std::process::Output> {
+    fn copied(from: Option<impl Read>) -> std::io::Result<Vec<u8>> {
+        let (mut all, mut piece) = (Vec::new(), [0; 8192]);
+        let Some(mut from) = from else { return Ok(all) };
+        loop {
+            match from.read(&mut piece) {
+                Ok(0) => return Ok(all),
+                Ok(n) => {
+                    let _ = std::io::stderr().write_all(&piece[..n]);
+                    all.extend_from_slice(&piece[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let (stdout, stderr) = std::thread::scope(|threads| {
+        let err = threads.spawn(|| copied(err));
+        (copied(out), err.join().expect("a copy does not panic"))
+    });
+    let status = child.wait()?;
+    Ok(std::process::Output {
+        status,
+        stdout: stdout?,
+        stderr: stderr?,
+    })
+}
+
 fn spawn_watched(
     command: &mut std::process::Command,
     watch: &GuestWatch,
+    live: bool,
 ) -> std::io::Result<std::process::Output> {
     if watch.stopping() {
         kill_guest_group_and_exit(watch);
@@ -3603,7 +3657,11 @@ fn spawn_watched(
         kill_guest_group_and_exit(watch);
     }
     drop(child.stdin.take());
-    let output = child.wait_with_output();
+    let output = if live {
+        wait_copying(child)
+    } else {
+        child.wait_with_output()
+    };
     if let Ok(pid_i32) = i32::try_from(pid) {
         watch.note_reaped_pid(pid_i32);
     } else {
@@ -3656,12 +3714,16 @@ pub fn guest(run: &str, shell: bool) -> ExitCode {
         Some((first, rest)) if first == DISCLAIMED_REQUEST_PREFIX => (true, rest),
         _ => (false, all_words.as_slice()),
     };
+    let (live, words) = match words.split_first() {
+        Some((first, rest)) if shell && first == LIVE_REQUEST_PREFIX => (true, rest),
+        _ => (false, words),
+    };
     ensure_own_process_group();
     let (watch, usr2_rd) = GuestWatch::new(shell, disclaimed);
     let watch = Arc::new(watch);
     start_guest_stdin_watchdog(Arc::clone(&watch), usr2_rd);
     let receipt = if shell {
-        run_shell(Path::new(run), words, &watch)
+        run_shell(Path::new(run), words, &watch, live)
     } else {
         run_one(Path::new(run), words, &watch)
     };
@@ -3684,7 +3746,7 @@ pub fn guest(run: &str, shell: bool) -> ExitCode {
 
 /// The shell mode's run: the words are how many lines to keep, the command line and its `NAME=value` pairs; the
 /// system's `sh` runs the line in the run's folder with those pairs alone (and the system's `PATH` if none names one).
-fn run_shell(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Value {
+fn run_shell(run: &Path, words: &[String], watch: &GuestWatch, live: bool) -> serde_json::Value {
     let [keep, line, pairs @ ..] = words else {
         return json!({"exit": null, "last": "no command line was named", "out": [], "err": []});
     };
@@ -3716,7 +3778,7 @@ fn run_shell(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Va
             command.env(name, value);
         }
     }
-    let output = spawn_watched(&mut command, watch);
+    let output = spawn_watched(&mut command, watch, live);
     let kept = |bytes: &[u8]| {
         let text = String::from_utf8_lossy(bytes);
         let lines: Vec<String> = text
@@ -3792,7 +3854,7 @@ fn run_one(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Valu
         .stdin(piped())
         .stdout(piped())
         .stderr(piped());
-    let output = spawn_watched(&mut cmd, watch);
+    let output = spawn_watched(&mut cmd, watch, false);
     match output {
         Ok(output) => {
             let last = |bytes: &[u8]| {

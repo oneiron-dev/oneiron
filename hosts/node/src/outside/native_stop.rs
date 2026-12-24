@@ -2636,7 +2636,7 @@ fn pidfd_signal(fd: &OwnedFd, sig: i32) {
 #[cfg(not(target_os = "linux"))]
 fn pidfd_signal(_fd: &OwnedFd, _sig: i32) {}
 
-fn signal_group(pgid: u32, sig: i32) {
+pub(super) fn signal_group(pgid: u32, sig: i32) {
     let Ok(group) = i32::try_from(pgid) else {
         return;
     };

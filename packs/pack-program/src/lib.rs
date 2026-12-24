@@ -53,6 +53,9 @@
 //! only from filings of `program.review` about exactly that commit, reads them again right before the push, and
 //! publishes only when every declared step is green. Any other is refused by name ([`REQUIRED_UNMET`]): nothing is
 //! published and the row stays handed in. A place that declares nothing lands as before (the module `ahead`).
+//! A KEPT JOB (row a-residents-long-command-runs-as-a-kept-job-its-end-wakes-it): a run asked with `job` wakes who
+//! started it when it ends, is read while it runs and may be a step of the build cache; [`verbs::STOP`] ends a run by
+//! its name (the module [`job`]).
 //! A BUILDER'S OWN PROGRAM (row a-native-builder-acts-by-programs): what a native builder does to its one task is six
 //! verbs that its program calls, each an act of its own, served by the host that runs its turn (the module [`builder`]).
 
@@ -62,6 +65,7 @@ pub mod builder;
 pub mod files;
 pub mod forms;
 mod hand_ins;
+pub mod job;
 pub mod reading;
 mod review;
 
@@ -125,6 +129,12 @@ pub const PORT_RUN: Name = Name::new("program.process.run");
 /// keeps its place in the turn, publishes nothing twice (what it pushed before is found on the remote and stands) and
 /// the outcome lands on the hand-in it was sent for.
 pub const PORT_LAND: Name = Name::new("program.process.land");
+/// A kept job's own operations: the end of a run's group of processes, asked of the host (safe to repeat: a group that
+/// ended is ended); and what the host answers inside the asking act, the output of a run as it stands and the inputs
+/// of a step as they are.
+pub const PORT_STOP: Name = Name::new("program.process.stop");
+pub const PORT_OUTPUT: Name = Name::new("program.process.output");
+pub const PORT_DIGEST: Name = Name::new("program.process.digest");
 /// The request's marker host (no host of the network: the port is the machine's own), method and path.
 pub const HOST: &str = "@this-machine";
 pub const METHOD: &str = "POST";
@@ -184,6 +194,9 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Write: keep the run and ask the host to start the program.
     pub const RUN: Name = Name::new("program.run");
+    /// Write: end a run by its name (its receipt), its whole group of processes with it, and keep who stopped it. The
+    /// one who started it; anyone else holds the act power `program.power.stop`.
+    pub const STOP: Name = Name::new("program.stop");
     /// Read: the newest run under a work id.
     pub const READ: Name = Name::new("program.read");
     /// Read: every run under a work id, each its own receipt, the first first.
@@ -265,6 +278,10 @@ pub mod words {
     pub const NO_BUILDER_TURN: Name = Name::new("program.no_builder_turn");
     /// A call that a builder's act made has no answer to go on: it waits for the Owner's yes, or its answer is gone.
     pub const NOT_ANSWERED: Name = Name::new("program.not_answered");
+    /// A verb asked to stop a run that its own caller did not start: nothing was stopped.
+    pub const NOT_THE_STARTER: Name = Name::new("program.not_the_starter");
+    /// A step's inputs changed while it ran: its result is not stored.
+    pub const INPUTS_CHANGED: Name = Name::new("program.inputs_changed");
     pub const ERRORS: &[Name] = &[
         INPUT_UNREADABLE,
         NO_SUCH_RUN,
@@ -284,6 +301,8 @@ pub mod words {
         REQUIRED_LIST_UNREAD,
         NO_BUILDER_TURN,
         NOT_ANSWERED,
+        NOT_THE_STARTER,
+        INPUTS_CHANGED,
     ];
 }
 
@@ -328,7 +347,8 @@ pub fn declaration() -> Declaration {
         command(keys::LAND_GUARD),
         command(keys::LAND_AFTER),
         command(keys::LAND_GRADE),
-        command(keys::RUN_ADMIT),
+        // A run is fenced as its own place says.
+        command(keys::RUN_ADMIT).at(&[PlaceKind::Vault, PlaceKind::Project]),
         command(keys::REVIEW_POLICY),
         command(keys::LAND_REQUIRED),
         KeyDecl::new(
@@ -342,6 +362,7 @@ pub fn declaration() -> Declaration {
     d.act_powers = vec![
         ActPowerDecl::open(verbs::HAND_IN),
         ActPowerDecl::shut(verbs::LAND, Loss::SecretLeaving),
+        ActPowerDecl::open(verbs::STOP),
     ];
     // No look-up, and never sent again: a program whose host stopped while it ran is not started a second time.
     // The core closes that send not confirmed, and the run is kept as cut.
@@ -354,7 +375,19 @@ pub fn declaration() -> Declaration {
     d.ports_offered = vec![
         PortDecl::new(PORT, form::REQUEST, form::ANSWER)
             .with(run_op)
-            .with(land_op),
+            .with(land_op)
+            .with(PortOperation {
+                safe_to_repeat: true,
+                ..PortOperation::new(PORT_STOP, Reach::EffectOutside, form::REQUEST, form::ANSWER)
+            })
+            .with(
+                PortOperation::new(PORT_OUTPUT, Reach::Inside, form::REQUEST, form::ANSWER)
+                    .host_filled(),
+            )
+            .with(
+                PortOperation::new(PORT_DIGEST, Reach::Inside, form::REQUEST, form::ANSWER)
+                    .host_filled(),
+            ),
     ];
     d.never_sent_again = vec![(PORT, PORT_RUN)];
     let mut run = VerbDecl::write(
@@ -365,8 +398,19 @@ pub fn declaration() -> Declaration {
         Undo::OneWay,
         &[EFFECT_ROWS],
     )
-    .calling(PORT, PORT_RUN);
+    .calling(PORT, PORT_RUN)
+    .calling(PORT, PORT_DIGEST);
     run.on_outcome = Some(verbs::OUTCOME);
+    // The run's own outcome tells what the stop came to; its entry is not told of the stop's.
+    let stop = VerbDecl::write(
+        verbs::STOP,
+        form::JOB,
+        form::RUN_SEEN,
+        REVERSIBLE_WORK,
+        Undo::OneWay,
+        &[EFFECT_ROWS],
+    )
+    .calling(PORT, PORT_STOP);
     let outcome = VerbDecl {
         callers: Callers::CoreOnly,
         ..VerbDecl::write(
@@ -377,6 +421,7 @@ pub fn declaration() -> Declaration {
             Undo::OneWay,
             &[EFFECT_ROWS],
         )
+        .calling(PORT, PORT_DIGEST)
     };
     let hand_in = VerbDecl::write(
         verbs::HAND_IN,
@@ -407,7 +452,8 @@ pub fn declaration() -> Declaration {
     );
     d.verbs = vec![
         run,
-        VerbDecl::read(verbs::READ, form::WORK, form::RUN_SEEN),
+        stop,
+        VerbDecl::read(verbs::READ, form::READ_ARGS, form::RUN_SEEN).calling(PORT, PORT_OUTPUT),
         VerbDecl::read(verbs::RECEIPTS, form::WORK, form::RUNS_SEEN),
         outcome,
         hand_in,
@@ -447,6 +493,13 @@ pub fn declaration() -> Declaration {
     d.grant_asked
         .powers
         .insert(core_pack_api::decls::grant::powers::READ);
+    // A kept job's start looks its step up inside the starter's act; its end, an act of the pack, stores it and wakes.
+    d.grant_asked.powers.extend([
+        job::cache::KEY,
+        job::cache::LOOKUP,
+        job::cache::STORE,
+        job::WAKE,
+    ]);
     // The second reading's model call runs inside the asker's act (as the Dreamer's): every holder on the way narrows
     // model-routing's four calls, so the pack holds them too.
     d.grant_asked.powers.extend(reading::outside::POWERS);
@@ -464,6 +517,7 @@ pub fn declaration() -> Declaration {
             role: MEMBER,
             powers: vec![
                 verbs::RUN,
+                verbs::STOP,
                 verbs::READ,
                 verbs::RECEIPTS,
                 verbs::HAND_IN,

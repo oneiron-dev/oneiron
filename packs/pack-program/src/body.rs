@@ -1,10 +1,12 @@
 //! The body: keep the run and ask the host, keep what became of it, read it.
 
 use crate::forms::{
-    Differs, HandInArgs, LandArgs, LandSent, LandState, LandingAfter, LandingBefore,
-    LandingReceipt, LandingSeen, ProcessAnswer, ProcessRequest, ReceiptBefore, ReceiptFenced,
-    ReceiptRow, RestoreLandingArgs, RunArgs, RunRow, RunSeen, Started, State, TaskRef,
+    Differs, HandInArgs, JobSeen, JobStarted, LandArgs, LandSent, LandState, LandingAfter,
+    LandingBefore, LandingReceipt, LandingSeen, LiveRequest, ProcessAnswer, ProcessRequest,
+    ReceiptAdmitted, ReceiptBefore, ReceiptFenced, ReceiptRow, RestoreLandingArgs, RunArgs,
+    RunAsked, RunRead, RunRow, RunSeen, Started, State, TaskRef,
 };
+use crate::job::{self, Start};
 use crate::{
     AFTER_FAILED, BUILD_RED, GRADE_RED, GUARD_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW,
     METHOD, PATH, PORT, PORT_LAND, PORT_RUN, RECEIPT_ROW, REQUIRED_UNMET, RUN_ROW, SCAN_HIT,
@@ -77,7 +79,7 @@ fn receipt_key(work: &str, number: u32, act: &[u8]) -> RowKey {
 }
 
 /// Every receipt under a work id, the first first, each with its row's key.
-fn receipts(view: &dyn View, work: &str) -> Vec<(RowKey, Row, ReceiptRow)> {
+pub(crate) fn receipts(view: &dyn View, work: &str) -> Vec<(RowKey, Row, ReceiptRow)> {
     view.scan(&RECEIPT_ROW, &receipts_of(work))
         .into_iter()
         .filter_map(|(key, row)| {
@@ -86,9 +88,10 @@ fn receipts(view: &dyn View, work: &str) -> Vec<(RowKey, Row, ReceiptRow)> {
         .collect()
 }
 
-/// A receipt row, as it is kept now or as it was kept before runs were fenced (no fence).
+/// A receipt row, as it is kept now or as it was kept before kept jobs (no job) or before runs were fenced (no fence).
 fn receipt_of_row(row: &Row) -> Option<ReceiptRow> {
     row.read::<ReceiptRow>()
+        .or_else(|| row.read::<ReceiptAdmitted>().map(ReceiptRow::from))
         .or_else(|| row.read::<ReceiptFenced>().map(ReceiptRow::from))
         .or_else(|| row.read::<ReceiptBefore>().map(ReceiptRow::from))
 }
@@ -102,7 +105,7 @@ pub(crate) fn landing_of_row(row: &Row) -> Option<LandingSeen> {
 }
 
 /// How a run reads, and the first line that differs. PASSED is exit 0 WITH the expected lines printed last.
-fn verdict(run: &RunRow) -> (String, Option<Differs>) {
+pub(crate) fn verdict(run: &RunRow) -> (String, Option<Differs>) {
     let differs = if run.state == State::Ended && run.not_started.is_none() {
         held_against(&run.asked.expect, &run.last_lines)
     } else {
@@ -111,6 +114,7 @@ fn verdict(run: &RunRow) -> (String, Option<Differs>) {
     let reads = match (run.state, run.exit) {
         (State::Running, _) => "running".to_string(),
         (State::Cut, _) => "cut".to_string(),
+        (State::Stopped, _) => "stopped".to_string(),
         (State::Ended, _) if run.not_started.is_some() => "not started".to_string(),
         (State::Ended, Some(0)) if differs.is_none() => "done command passed".to_string(),
         (State::Ended, Some(0)) => "did not print what it should".to_string(),
@@ -118,6 +122,16 @@ fn verdict(run: &RunRow) -> (String, Option<Differs>) {
         (State::Ended, None) => "ended by a signal".to_string(),
     };
     (reads, differs)
+}
+
+/// The last line a run printed: its output's, else its error output's.
+pub(crate) fn last_line(run: &RunRow) -> Option<String> {
+    run.last_lines
+        .iter()
+        .rev()
+        .chain(run.last_error_lines.iter().rev())
+        .find(|l| !l.trim().is_empty())
+        .cloned()
 }
 
 fn passed(run: &RunRow) -> bool {
@@ -146,23 +160,37 @@ pub fn run_seen(asked: RunArgs, who: Id, ended: ProcessAnswer) -> RunSeen {
         tree: ended.tree,
         fence: ended.fence,
         admitted: ended.admitted,
+        job: None,
     };
     seen(work, run, None, Some(&receipt))
 }
 
 /// What `program.read` answers for a run: kept as a receipt (`receipt`), or before receipts (`None`).
-fn seen(work: String, run: RunRow, kept: Option<&Row>, receipt: Option<&ReceiptRow>) -> RunSeen {
-    let (reads, differs) = verdict(&run);
+pub(crate) fn seen(
+    work: String,
+    run: RunRow,
+    kept: Option<&Row>,
+    receipt: Option<&ReceiptRow>,
+) -> RunSeen {
+    let (mut reads, differs) = verdict(&run);
+    let job = receipt.and_then(|r| r.job.as_ref()).map(|job| JobSeen {
+        wakes_in: job.wakes_in,
+        inputs: job
+            .step
+            .iter()
+            .flat_map(|step| step.inputs.iter().map(|input| input.path.clone()))
+            .collect(),
+        stopped_by: job.stopped_by,
+        undone: job.undone.clone(),
+        output: None,
+    });
+    if run.state == State::Running && receipt.is_some_and(ReceiptRow::stop_asked) {
+        reads = "stopping".to_string();
+    }
     let printed = run.state == State::Ended && run.not_started.is_none() && differs.is_none();
     let passed = reads == "done command passed";
     let tree = receipt.and_then(|r| r.tree.clone());
-    let last = run
-        .last_lines
-        .iter()
-        .rev()
-        .chain(run.last_error_lines.iter().rev())
-        .find(|l| !l.trim().is_empty())
-        .cloned();
+    let last = last_line(&run);
     let fence = receipt.and_then(|r| r.fence.clone());
     let admitted = receipt.and_then(|r| r.admitted.clone());
     RunSeen {
@@ -190,6 +218,7 @@ fn seen(work: String, run: RunRow, kept: Option<&Row>, receipt: Option<&ReceiptR
         fence,
         admitted,
         last,
+        job,
     }
 }
 
@@ -432,7 +461,7 @@ impl ProgramBody {
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        let asked: RunArgs = args(input)?;
+        let (asked, job) = args::<RunAsked>(input)?.split();
         // Each run is its own receipt: the next number under the work id (a run kept before receipts counts as one).
         let before = u32::from(view.get(&run_key(&asked.work)).is_some());
         let number = receipts(view, &asked.work)
@@ -440,6 +469,30 @@ impl ProgramBody {
             .map_or(before, |(_, _, r)| r.number)
             + 1;
         let request = Self::request(cx, core, &asked)?;
+        let job = match job {
+            None => None,
+            Some(job) => match job::start(cx, core, &asked, &request, job)? {
+                Start::Served(served) => {
+                    let ended = Started {
+                        work: asked.work,
+                        state: State::Ended,
+                    };
+                    return Ok(Answer {
+                        output: out(&ended.with(Some(JobStarted {
+                            job: None,
+                            wakes_in: None,
+                            served: Some(served),
+                        }))),
+                        ..Answer::default()
+                    });
+                }
+                Start::Runs(job) => Some(job),
+            },
+        };
+        let request = LiveRequest {
+            run: &request,
+            live: job.is_some(),
+        };
         let frame = RequestFrame {
             host: HOST.into(),
             method: METHOD.into(),
@@ -452,7 +505,12 @@ impl ProgramBody {
         let started = Started {
             work: asked.work.clone(),
             state: State::Running,
-        };
+        }
+        .with(job.as_ref().map(|job| JobStarted {
+            job: Some(cx.act.to_hex()),
+            wakes_in: job.wakes_in,
+            served: None,
+        }));
         let work = asked.work.clone();
         let row = RunRow {
             asked,
@@ -472,6 +530,7 @@ impl ProgramBody {
             tree: None,
             fence: None,
             admitted: None,
+            job,
         };
         let batch = Batch::new()
             .put(Draft::of(
@@ -1431,6 +1490,9 @@ impl ProgramBody {
             return Ok(Answer::default());
         };
         run.machine = Some(kept.stamp.machine);
+        // The end is told once: an outcome told again finds the run no longer running.
+        let ends = run.state == State::Running;
+        let stopped = receipt.as_ref().is_some_and(ReceiptRow::stop_asked);
         let mut tree = None;
         let mut fence = None;
         let mut admitted = None;
@@ -1439,7 +1501,13 @@ impl ProgramBody {
                 .and_then(|far| serde_json::from_slice::<ProcessAnswer>(&far.body).ok())
             {
                 Some(ended) => {
-                    run.state = State::Ended;
+                    // A program that ended by itself before the stop reached it ended; it was not stopped.
+                    let stopped = stopped && ended.exit.is_none() && ended.refused.is_none();
+                    run.state = if stopped {
+                        State::Stopped
+                    } else {
+                        State::Ended
+                    };
                     run.exit = ended.exit;
                     run.millis = ended.millis;
                     run.last_lines = ended.out;
@@ -1467,6 +1535,9 @@ impl ProgramBody {
                 r.tree = tree;
                 r.fence = fence;
                 r.admitted = admitted;
+                if ends {
+                    job::ended(core, kept.place, r);
+                }
                 Batch::new().put(Draft::of(key, RECEIPT_ROW, kept.place, &*r))
             }
             None => Batch::new().put(Draft::of(key, RUN_ROW, kept.place, &run)),
@@ -1478,15 +1549,15 @@ impl ProgramBody {
         })
     }
 
-    fn read(&self, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
-        let work: String = args(input)?;
+    fn read(&self, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let RunRead { work, output } = args(input)?;
         let no_run = || {
             Refusal::new(
                 words::NO_SUCH_RUN,
                 format!("no run is kept under the work id {work}"),
             )
         };
-        let seen = match receipts(view, &work).pop() {
+        let mut seen = match receipts(view, &work).pop() {
             Some((_, kept, receipt)) => seen(
                 work.clone(),
                 receipt.run.clone(),
@@ -1501,6 +1572,10 @@ impl ProgramBody {
                 seen(work.clone(), run, Some(&kept), None)
             }
         };
+        if let (Some(stretch), Some(_)) = (output, &seen.job) {
+            let output = job::output(core, &seen, stretch)?;
+            seen.job.iter_mut().for_each(|j| j.output = output.clone());
+        }
         Ok(Answer {
             output: out(&seen),
             ..Answer::default()
@@ -1695,6 +1770,9 @@ impl CompiledBody for ProgramBody {
             }
             return Ok(PowerRequirement::ordinary_bound(bound));
         }
+        if name == &verbs::STOP {
+            return job::stop_power(cx, view, &args::<String>(input)?, pick);
+        }
         Ok(PowerRequirement::ordinary())
     }
     fn shipped_files(&self) -> Vec<(&'static str, &'static [u8])> {
@@ -1710,7 +1788,8 @@ impl CompiledBody for ProgramBody {
     ) -> Result<Answer, Refusal> {
         match name {
             _ if name == &verbs::RUN => self.run(cx, view, input, core),
-            _ if name == &verbs::READ => self.read(view, input),
+            _ if name == &verbs::STOP => job::stop(cx, view, &args::<String>(input)?, core),
+            _ if name == &verbs::READ => self.read(view, input, core),
             _ if name == &crate::files::READ => crate::files::read(cx, args(input)?, core),
             _ if name == &verbs::RECEIPTS => self.receipts(view, input),
             _ if name == &verbs::OUTCOME => self.outcome(view, input, core),

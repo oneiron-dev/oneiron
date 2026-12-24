@@ -20,6 +20,7 @@ pub mod pool_worker;
 mod process;
 pub mod rented;
 pub mod retire;
+mod step_inputs;
 pub(crate) mod websocket;
 pub mod weights;
 

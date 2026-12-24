@@ -10,6 +10,7 @@
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::armed_about;
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, GrantAsked, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version};
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +20,9 @@ pub const CALL: Name = Name::new("caller.call");
 pub const KIND_CALLED: Name = Name::new("caller.called");
 pub const TABLE_CALLED: Name = Name::new("caller.called");
 const EFFECT_CALLED_ROWS: Name = Name::new("caller.called_rows");
+/// The job of a pack that calls as itself, and the table of the calls it is asked for ([`calling_as_itself`]).
+const OWN_CALL: Name = Name::new("caller.own_call");
+const ASKED: Name = Name::new("caller.asked");
 /// The job's interval.
 pub const EVERY_MS: u64 = 60_000;
 
@@ -57,6 +61,23 @@ pub fn calling_any(verbs: impl IntoIterator<Item = Name>) -> (Declaration, Calli
     (d.clone(), CallingPack { declaration: d, calls: None })
 }
 
+/// The pack of [`calling_any`] that calls as ITSELF, whoever asks: [`CALL`] keeps what it is asked to call and answers
+/// nothing, and the pack's job, due at once at the call's place, makes the call under the pack's own Grant.
+pub fn calling_as_itself(verbs: impl IntoIterator<Item = Name>) -> (Declaration, CallingPack) {
+    let (mut d, _) = calling_any(verbs);
+    d.kinds.push(KindDecl::new(ASKED, ASKED, Shape::Table));
+    let mut job = d.verbs[0].clone();
+    (job.name, job.power) = (OWN_CALL, OWN_CALL);
+    d.verbs.push(job);
+    d.jobs = vec![
+        JobDecl::new(OWN_CALL, When::PerArming)
+            .at_its_subject()
+            .under_power(OWN_CALL),
+    ];
+    d.grant_asked.powers.insert(OWN_CALL);
+    (d.clone(), CallingPack { declaration: d, calls: None })
+}
+
 /// The arguments of [`CALL`] that make a pack of [`calling_any`] call `verb` with `frame`.
 pub fn args_for(verb: &Name, frame: &ActInput) -> Vec<u8> {
     postcard::to_allocvec(&(verb, frame.encode())).expect("plain data")
@@ -69,8 +90,19 @@ impl CompiledBody for CallingPack {
 
     /// Calls the verb with this call's own arguments and no place of its own, and keeps what it answered. An
     /// inner act that waits makes this act wait on it.
-    fn call(&self, _name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args = postcard::from_bytes::<ActInput>(input).map(|frame| frame.args).unwrap_or_default();
+        let args = if name == &OWN_CALL {
+            let asked = view.get(&armed_about(input)?);
+            asked.and_then(|row| row.read()).expect("the call the verb kept")
+        } else if self.declaration.jobs.iter().any(|job| job.name == OWN_CALL) {
+            let key = RowKey::new(ASKED, cx.act.to_stored());
+            let batch = Batch::new().put(Draft::of(key.clone(), ASKED, cx.place, &args));
+            let kept = Answer { batch, ..Answer::default() };
+            return Ok(kept.arming(OWN_CALL, key, cx.at));
+        } else {
+            args
+        };
         let (verb, frame) = match &self.calls {
             Some(verb) => (verb.clone(), ActInput { args, ..ActInput::default() }.encode()),
             None => postcard::from_bytes(&args).expect("the arguments of args_for"),

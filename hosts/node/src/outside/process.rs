@@ -21,6 +21,11 @@
 //! behind (none: the Owner's own) and `refused` the fence's refusal when nothing ran. With `"tree": true` the port reads, BEFORE the program
 //! starts, the commit the worktree stands at and whether its tracked files differ from it (`git`), and answers it as
 //! `{"commit","changed"}`: the tree the run is a receipt of. Null: the worktree is no git tree.
+//!
+//! A KEPT JOB (row a-residents-long-command-runs-as-a-kept-job-its-end-wakes-it): with `"live": true` the run's output can
+//! be read by stretches while it runs (the local operation `program.process.output`); `{"stop":"<act>"}`, in the place
+//! of a run, ends the run of that act, its whole group of processes with it, and its answer's `exit` is then null with
+//! no `refused`; the local operation `program.process.digest` reads the inputs of a step (`super::step_inputs`).
 
 use super::confine::{BWRAP, Confine};
 use core_base::fingerprint::Id;
@@ -32,11 +37,12 @@ use core_secret::PublicKey;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Instant;
 
 /// WHO EACH KEY SPEAKS FOR (row carriage-carries-own-key-only): every key bound to a person who is in, with that
@@ -92,6 +98,82 @@ impl Speakers {
     }
 }
 
+/// The runs this port has started and has not seen end, by the act each was asked under. Its clones share them.
+#[derive(Clone, Debug, Default)]
+struct Runs(Arc<Mutex<BTreeMap<Id, Running>>>);
+
+#[derive(Debug, Default)]
+struct Running {
+    /// The input of the run's watcher ([`WATCH`]): closed, the watcher ends the run's whole group of processes.
+    watched: Option<ChildStdin>,
+    /// The file a kept job's output comes to while its program prints it.
+    output: Option<PathBuf>,
+    stopped: bool,
+}
+
+impl Runs {
+    fn kept(&self) -> MutexGuard<'_, BTreeMap<Id, Running>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ends the run of `act`: now, or as soon as it starts.
+    fn stop(&self, act: Id) {
+        let mut runs = self.kept();
+        let run = runs.entry(act).or_default();
+        run.stopped = true;
+        run.watched = None;
+    }
+
+    fn is_stopped(&self, act: Id) -> bool {
+        self.kept().get(&act).is_some_and(|run| run.stopped)
+    }
+
+    fn started(&self, act: Id, watched: Option<ChildStdin>, output: Option<PathBuf>) {
+        let mut runs = self.kept();
+        let run = runs.entry(act).or_default();
+        run.watched = watched.filter(|_| !run.stopped);
+        run.output = output;
+    }
+
+    /// The run of `act` has ended. What is handed back still holds the watcher's input open.
+    fn ended(&self, act: Id) -> Running {
+        self.kept().remove(&act).unwrap_or_default()
+    }
+}
+
+/// How many bytes of a running job's output one read hands out at most.
+const STRETCH: u64 = 64 << 10;
+
+fn not_here<W: Into<String>>(why: W) -> Refusal {
+    Refusal::new(core_gate::words::NOT_AVAILABLE_HERE, why.into())
+}
+
+fn sent(body: &serde_json::Value) -> SendOutcome {
+    let answer = FarAnswer {
+        status: 200,
+        body: body.to_string().into_bytes(),
+        headers: Vec::new(),
+    };
+    SendOutcome::Sent { answer: answer.encode() }
+}
+
+/// Waits until the child `pid` has ended, and leaves it unreaped: until it is reaped its number, which is its group's
+/// too, is nobody else's.
+fn wait_unreaped(pid: u32) {
+    loop {
+        #[allow(unsafe_code)]
+        // SAFETY: `info` is a `siginfo_t` of this frame, which the call writes and nothing here reads.
+        let waited = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT)
+        };
+        let why = std::io::Error::last_os_error();
+        if waited == 0 || why.kind() != std::io::ErrorKind::Interrupted {
+            return;
+        }
+    }
+}
+
 /// Runs a program on this machine, as this file says; a program that is not the Owner's own runs confined so.
 #[derive(Clone, Debug, Default)]
 pub struct ProcessPort {
@@ -108,6 +190,7 @@ pub struct ProcessPort {
     pub(super) program: Option<std::path::PathBuf>,
     /// Explicit opt-in override for `sandbox.unproven_fence.disclaim_responsibility` (default `false`).
     disclaim_override: bool,
+    runs: Runs,
 }
 
 impl ProcessPort {
@@ -145,6 +228,32 @@ impl ProcessPort {
     /// This port, with explicit opt-in for `sandbox.unproven_fence.disclaim_responsibility` (default `false`).
     pub fn with_disclaim_responsibility(self, disclaim_override: bool) -> ProcessPort {
         ProcessPort { disclaim_override, ..self }
+    }
+
+    /// A stretch of the output of the run of an act as it stands, and how long the output is by now; none: that run is no
+    /// kept job, or it does not run here now.
+    fn output_of(&self, request: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let asked = postcard::from_bytes::<(Id, u64, u64)>(request);
+        let (act, from, most) = asked.map_err(|_| not_here("the request names no run's output"))?;
+        let path = self.runs.kept().get(&act).and_then(|run| run.output.clone());
+        let read = path.and_then(|path| {
+            let (mut file, mut bytes) = (File::open(path).ok()?, Vec::new());
+            file.seek(SeekFrom::Start(from)).ok()?;
+            (&file).take(most.min(STRETCH)).read_to_end(&mut bytes).ok()?;
+            Some((bytes, file.metadata().ok()?.len()))
+        });
+        Ok(postcard::to_allocvec(&read).expect("plain data"))
+    }
+
+    /// What this machine is, and what the inputs of a step hold now.
+    fn digest_of(&self, request: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let asked = postcard::from_bytes::<(String, Vec<String>)>(request);
+        let (worktree, inputs) = asked.map_err(|_| not_here("the request names no inputs"))?;
+        let hidden = self.confine.hidden_now();
+        let read = super::step_inputs::digests(Path::new(&worktree), &inputs, &hidden);
+        let read = read.map_err(not_here)?;
+        let platform = vec![("os", std::env::consts::OS), ("arch", std::env::consts::ARCH)];
+        Ok(postcard::to_allocvec(&(platform, read)).expect("plain data"))
     }
 
     /// Whether `sandbox.unproven_fence.disclaim_responsibility` is active for this port (`false` by default).
@@ -256,6 +365,15 @@ pub(super) struct Asked {
     pub(super) actor: String,
 }
 
+/// What a request says of kept jobs: that the run it asks for is one, whose output is read while it runs; or, in the
+/// place of a run, the act of the run to stop.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct JobAsked {
+    live: bool,
+    stop: Option<Id>,
+}
+
 /// The commit the worktree stands at and whether its tracked files differ from it; none when it is no git tree.
 fn tree_of(worktree: &str) -> Option<serde_json::Value> {
     let git = |args: &[&str]| Command::new("git").args(args).current_dir(worktree).stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success());
@@ -327,9 +445,16 @@ pub(super) fn fenced_answer(
 /// holds a run to, the builder's win first, holds here. What runs is the host's own fixed script and never a command of
 /// the seat's, and the whole vault waits for it. So on Linux it is confined as a seat's landing program is
 /// ([`Confine`]): the runner behind the fence copies this whole program some times over before a command starts.
+///
+/// A kept job's two questions of this machine are answered here too, by their names.
 impl LocalPort for ProcessPort {
-    fn call(&self, _: &Name, request: &[u8]) -> Result<Vec<u8>, Refusal> {
-        let not_run = |why: String| Refusal::new(core_gate::words::NOT_AVAILABLE_HERE, why);
+    fn call(&self, operation: &Name, request: &[u8]) -> Result<Vec<u8>, Refusal> {
+        match operation.as_str() {
+            "program.process.output" => return self.output_of(request),
+            "program.process.digest" => return self.digest_of(request),
+            _ => {}
+        }
+        let not_run = not_here::<String>;
         let read = postcard::from_bytes::<(Id, Vec<u8>)>(request).ok();
         let read = read.and_then(|(act, run)| Some((act, serde_json::from_slice(&run).ok()?)));
         let (act, mut run): (Id, serde_json::Map<String, serde_json::Value>) =
@@ -377,6 +502,11 @@ impl OutsidePort for ProcessPort {
         if wire.destination.is_empty() {
             return SendOutcome::Failed { why: "the request names no destination".to_string() };
         }
+        let job: JobAsked = serde_json::from_slice(&wire.payload).unwrap_or_default();
+        if let Some(stop) = job.stop {
+            self.runs.stop(stop);
+            return sent(&serde_json::json!({}));
+        }
         let asked: Asked = match serde_json::from_slice(&wire.payload) {
             Ok(asked) => asked,
             Err(e) => return SendOutcome::Failed { why: format!("the request's body is no run: {e}") },
@@ -399,9 +529,18 @@ impl OutsidePort for ProcessPort {
                         serving: None,
                         ..self.clone()
                     };
-                    return port
-                        .with_native_stop(act, request, until, move || read())
-                        .send(act, request);
+                    // A stop ends it as the end of its win does.
+                    let runs = self.runs.clone();
+                    let stands = move || if runs.is_stopped(act) { None } else { read() };
+                    let port = port.with_native_stop(act, request, until, stands);
+                    let came = port.send(act, request);
+                    if !self.runs.ended(act).stopped {
+                        return came;
+                    }
+                    let none: [&str; 0] = [];
+                    return sent(&serde_json::json!({
+                        "exit": null, "millis": 0, "out": none, "err": none,
+                    }));
                 }
             }
         }
@@ -489,6 +628,9 @@ impl OutsidePort for ProcessPort {
                 if !asked.admit.trim().is_empty() {
                     command.args(["--admit", asked.admit.trim()]);
                 }
+                if job.live {
+                    command.arg("--live");
+                }
                 command.args([&asked.worktree, &asked.command]).args(&pairs);
                 command.stdin(Stdio::from(host_rd));
                 command
@@ -530,7 +672,8 @@ impl OutsidePort for ProcessPort {
         };
         // A program does not outlive its host: a watcher reads a pipe only this host holds the other end of. When the
         // host is gone, however it went, the read ends and the watcher ends the program's whole group.
-        let watcher = Command::new("sh")
+        // A stop closes that pipe itself.
+        let mut watcher = Command::new("sh")
             .arg("-c")
             .arg(WATCH)
             .arg("sh")
@@ -540,12 +683,22 @@ impl OutsidePort for ProcessPort {
             .stderr(Stdio::null())
             .process_group(0)
             .spawn();
+        // The runner copies what a kept job prints to its own error output.
+        let live = job.live.then(|| if fenced { err_path.clone() } else { out_path.clone() });
+        self.runs.started(act, watcher.as_mut().ok().and_then(|w| w.stdin.take()), live);
+        wait_unreaped(child.id());
+        let ended = self.runs.ended(act);
+        if ended.stopped {
+            // The program has ended and may have left others of its group behind: a stopped run ends whole.
+            super::native_stop::signal_group(child.id(), libc::SIGKILL);
+        }
         let status = child.wait();
         drop(host_death_wr);
         removed(&fresh);
         let millis = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         if let Ok(mut watcher) = watcher {
-            let _ = watcher.kill();
+            // Its whole group: it may be in its wait before the KILL.
+            super::native_stop::signal_group(watcher.id(), libc::SIGKILL);
             let _ = watcher.wait();
         }
         let status = match status {
@@ -556,8 +709,27 @@ impl OutsidePort for ProcessPort {
                 return SendOutcome::Unknown;
             }
         };
-        let body = if fenced {
-            fenced_answer(&out_path, &err_path, status.code(), millis, tree)
+        let body = if ended.stopped {
+            // However the program took the signal, it did not end by itself: it has no exit code.
+            let out = if !fenced {
+                last_lines(&out_path, asked.keep)
+            } else if job.live {
+                last_lines(&err_path, asked.keep)
+            } else {
+                Vec::new()
+            };
+            serde_json::json!({
+                "exit": null,
+                "millis": millis,
+                "out": out,
+                "err": if fenced { Vec::new() } else { last_lines(&err_path, asked.keep) },
+                "tree": tree,
+                "fence": fenced.then_some(crate::sandbox_run::RUN_FENCE.as_str()),
+            })
+        } else if fenced {
+            // A kept job's own words are no reason why its runner gave no receipt.
+            let why = if job.live { Path::new("") } else { err_path.as_path() };
+            fenced_answer(&out_path, why, status.code(), millis, tree)
         } else {
             serde_json::json!({
                 "exit": status.code(),
@@ -569,8 +741,7 @@ impl OutsidePort for ProcessPort {
         };
         let _ = std::fs::remove_file(&out_path);
         let _ = std::fs::remove_file(&err_path);
-        let answer = FarAnswer { status: 200, body: body.to_string().into_bytes(), headers: Vec::new() };
-        SendOutcome::Sent { answer: answer.encode() }
+        sent(&body)
     }
 
     fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {

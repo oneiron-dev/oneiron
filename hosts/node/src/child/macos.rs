@@ -776,7 +776,7 @@ pub(super) fn build_command(
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(fence.errors())
         .process_group(0);
     let desc_limit = fence.readable.as_ref().map(|_| budget.descriptors);
     #[allow(unsafe_code)]

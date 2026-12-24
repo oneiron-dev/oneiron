@@ -225,6 +225,8 @@ pub struct Fence {
     /// their own paths, a regular file read and run (the program that speaks at the door), a socket connected to (the
     /// seats' side of the door); nothing beside them in their folders is seen.
     files: Vec<PathBuf>,
+    /// The child's error output goes where this program's goes ([`Fence::heard`]), not to nowhere.
+    heard: bool,
     /// Whether this fence was proved active on this machine or carries an unproven-fence badge.
     proof: FenceProof,
     /// Reason recorded on [`FenceRecord`] when `proof == FenceProof::Unproven`.
@@ -252,9 +254,24 @@ impl Fence {
             sockets,
             tmp,
             files,
+            heard: false,
             proof: FenceProof::Proved,
             unproven_reason: None,
             sandbox_exec: None,
+        }
+    }
+
+    /// This fence, its child's error output going where this program's own goes: the guest of a kept job's run copies
+    /// there what the command prints as it prints it (row a-residents-long-command-runs-as-a-kept-job-its-end-wakes-it).
+    pub(crate) fn heard(self) -> Fence {
+        Fence { heard: true, ..self }
+    }
+
+    fn errors(&self) -> std::process::Stdio {
+        if self.heard {
+            std::process::Stdio::inherit()
+        } else {
+            std::process::Stdio::null()
         }
     }
 
@@ -725,7 +742,7 @@ fn command(
         .current_dir("/")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(fence.errors())
         .process_group(0);
     let name = build.program.file_name().unwrap_or(build.program.as_os_str());
     command.arg0(name);

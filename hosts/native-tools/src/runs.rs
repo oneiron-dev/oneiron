@@ -137,6 +137,7 @@ impl Assignment {
             match seen.state {
                 State::Ended => return Ok(seen),
                 State::Cut => return Err(problem("Run was cut short")),
+                State::Stopped => return Err(problem("Run was stopped")),
                 State::Running => (),
             }
             if port.now().0.saturating_sub(start) >= self.deadline_ms || clock.elapsed() >= limit {

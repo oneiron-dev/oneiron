@@ -477,6 +477,7 @@ fn parse_outcome(row: &Value, work: &str, receipt: &str) -> Option<RunOutcome> {
     match row.get("state").and_then(Value::as_str)? {
         "Running" => Some(RunOutcome::Running),
         "Cut" => Some(RunOutcome::Failed("program run cut before completion")),
+        "Stopped" => Some(RunOutcome::Failed("program run stopped")),
         "Ended" => parse_ended(row, work, receipt),
         _ => None,
     }

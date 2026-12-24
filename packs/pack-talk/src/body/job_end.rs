@@ -1,6 +1,8 @@
 //! Unbound and bound `talk.turn.job_end`: plain `PostArgs` keeps the existing unbound path;
 //! `PostArgs` followed by the four bound ids verifies caller, report bytes, named act,
 //! visible request note writer, and active room membership without reading any roster.
+//! A pack is in no room and is shown no roster: the one person its own job end is for is
+//! looked for in the room by the core, as the bound lead is.
 
 use super::kept::{self, Ask};
 use super::{Call, refuse};
@@ -76,6 +78,15 @@ fn post_unbound(call: &Call<'_>, mut args: PostArgs) -> Result<Answer, Refusal> 
         call.body.ceilings(call.cx)?,
         Some(TurnMark::JobEnd),
     )?;
+    let room = args.placing.room;
+    let ask = match (ask, args.placing.addressed.as_slice()) {
+        (Ask::Post { ask, .. }, [Addressed::Person(lead)])
+            if call.cx.actor.person_id().is_none() && call.core.room_has_member(room, *lead) =>
+        {
+            Ask::Bound { ask, lead: *lead }
+        }
+        (ask, _) => ask,
+    };
     kept::keep(call, ask)
 }
 

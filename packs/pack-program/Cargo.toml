@@ -12,7 +12,9 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-code-verification = { path = "../forms-code-verification" }
 forms-model-call = { path = "../forms-model-call" }
+forms-talk = { path = "../forms-talk" }
 forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }
@@ -23,6 +25,9 @@ serde_json = { workspace = true }
 # The real pack `tasks` (landed), for the tests alone: a vault of theirs holds it, and a hand-in and a landing read a
 # claim through its `tasks.get`.
 pack-tasks = { path = "../pack-tasks" }
+# The real packs that a kept job's end writes to, for the tests of that end alone.
+pack-build-cache = { path = "../pack-build-cache" }
+pack-talk = { path = "../pack-talk" }
 core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-vault = { workspace = true }

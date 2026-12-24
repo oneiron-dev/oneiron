@@ -12,6 +12,8 @@ pub mod names {
     pub const RUN_ARGS: Name = Name::new("program.form.run_args");
     pub const STARTED: Name = Name::new("program.form.started");
     pub const WORK: Name = Name::new("program.form.work");
+    pub const READ_ARGS: Name = Name::new("program.form.read_args");
+    pub const JOB: Name = Name::new("program.form.job");
     pub const RUN_SEEN: Name = Name::new("program.form.run_seen");
     pub const OUTCOME: Name = Name::new("program.form.outcome");
     pub const NOTHING: Name = Name::new("program.form.nothing");
@@ -44,17 +46,189 @@ pub struct RunArgs {
     pub env: Vec<(String, String)>,
 }
 
+/// `program.run` as a caller asks it: a run's arguments and, last, `job` when it is to be a KEPT JOB (the module
+/// [`crate::job`]). Without `job` its bytes are [`RunArgs`]'.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunAsked {
+    pub work: String,
+    pub worktree: String,
+    pub command: String,
+    pub expect: String,
+    pub env: Vec<(String, String)>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "tail"
+    )]
+    pub job: Option<JobAsked>,
+}
+
+impl RunAsked {
+    pub(crate) fn split(self) -> (RunArgs, Option<JobAsked>) {
+        let run = RunArgs {
+            work: self.work,
+            worktree: self.worktree,
+            command: self.command,
+            expect: self.expect,
+            env: self.env,
+        };
+        (run, self.job)
+    }
+}
+
+/// A run asked as a kept job: its end wakes who started it, and its output is read while it runs. `inputs` makes it a
+/// step of the build cache: the files and folders of the worktree the command reads, as paths in it. None named: it
+/// is no step, and is neither looked up nor stored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobAsked {
+    #[serde(default)]
+    pub inputs: Vec<String>,
+}
+
+/// What stands last in a form that stood before without it: whoever knows the form of before sends nothing there.
+fn tail<'de, T, D>(from: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    if from.is_human_readable() {
+        return T::deserialize(from);
+    }
+    struct Tail<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Default + Deserialize<'de>> serde::de::Visitor<'de> for Tail<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a last field, or nothing")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<T, A::Error> {
+            if seq.size_hint().is_none() {
+                return Ok(T::default());
+            }
+            seq.next_element()?
+                .ok_or_else(|| serde::de::Error::custom("the last field is missing"))
+        }
+    }
+    from.deserialize_tuple(1, Tail(std::marker::PhantomData))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Running,
     Ended,
     Cut,
+    /// `program.stop` ended it: its group of processes was ended before the program ended by itself.
+    Stopped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Started {
     pub work: String,
     pub state: State,
+}
+
+/// What `program.run` answers: [`Started`] and, last, what a kept job's start adds to it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartSeen {
+    pub work: String,
+    /// `Running`; `Ended` when it was served: nothing runs then.
+    pub state: State,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "tail"
+    )]
+    pub job: Option<JobStarted>,
+}
+
+impl Started {
+    pub(crate) fn with(self, job: Option<JobStarted>) -> StartSeen {
+        StartSeen {
+            work: self.work,
+            state: self.state,
+            job,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobStarted {
+    /// The job's name: the receipt of its run. None when it was served.
+    pub job: Option<String>,
+    /// The room its end wakes the starter in: the starter's at the act's place. None: there is no such room, and
+    /// its end wakes nobody.
+    pub wakes_in: Option<Id>,
+    /// The step is unchanged: this is its kept result, and no process was started.
+    pub served: Option<ServedRun>,
+}
+
+/// The result of a step as the build cache keeps it: the run that made it, its exit code and its last lines.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServedRun {
+    pub run: Id,
+    pub exit: i32,
+    pub last_lines: Vec<String>,
+}
+
+/// `program.read`: a work id, alone as before or with a stretch of the output of its newest run. At the door a text,
+/// or `{"work", "output": {"from", "len"}}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunRead {
+    pub work: String,
+    pub output: Option<Stretch>,
+}
+
+/// Bytes of an output: where they begin, and how many at most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stretch {
+    pub from: u64,
+    pub len: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RunReadParts {
+    work: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "tail"
+    )]
+    output: Option<Stretch>,
+}
+
+impl Serialize for RunRead {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self.output {
+            None => self.work.serialize(to),
+            output => RunReadParts {
+                work: self.work.clone(),
+                output,
+            }
+            .serialize(to),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RunRead {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Text {
+            Work(String),
+            Parts(RunReadParts),
+        }
+        let parts = if from.is_human_readable() {
+            match Text::deserialize(from)? {
+                Text::Work(work) => RunReadParts { work, output: None },
+                Text::Parts(parts) => parts,
+            }
+        } else {
+            RunReadParts::deserialize(from)?
+        };
+        Ok(RunRead {
+            work: parts.work,
+            output: parts.output,
+        })
+    }
 }
 
 /// The kept run: the row under its work id.
@@ -100,6 +274,69 @@ pub struct ReceiptRow {
     /// The set the Owner admitted beyond the fence for the run (row fence-carries-real-done-command: the Setting
     /// `program.run.admit` at the act's place, as the host's runner named it); none: nothing beyond the fence.
     pub admitted: Option<String>,
+    /// What is kept of it as a job; none: it was not asked as one, and nobody stopped it.
+    pub job: Option<JobRow>,
+}
+
+impl ReceiptRow {
+    /// Whether `program.stop` was asked for it.
+    pub fn stop_asked(&self) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| job.stopped_by.is_some())
+    }
+}
+
+/// What a receipt keeps of a kept job, and of any run that was asked to stop.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobRow {
+    pub wakes_in: Option<Id>,
+    pub step: Option<StepRow>,
+    /// Who asked `program.stop` for it.
+    pub stopped_by: Option<Id>,
+    /// What its end could not do (the wake, the store), one line each with the refusal's word.
+    pub undone: Vec<String>,
+}
+
+/// The step a job was started as: what beside its command and its environment decides its result, and its inputs as
+/// the host read them before the start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepRow {
+    pub platform: Vec<(String, String)>,
+    pub inputs: Vec<InputRow>,
+}
+
+/// An input: its path in the worktree, and the SHA-256 and the length of what the host wrote down of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputRow {
+    pub path: String,
+    pub sha256: [u8; 32],
+    pub bytes: u64,
+}
+
+/// A receipt as it was kept before kept jobs: it reads on, as no job.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptAdmitted {
+    pub receipt: String,
+    pub number: u32,
+    pub run: RunRow,
+    pub tree: Option<Tree>,
+    pub fence: Option<String>,
+    pub admitted: Option<String>,
+}
+
+impl From<ReceiptAdmitted> for ReceiptRow {
+    fn from(b: ReceiptAdmitted) -> ReceiptRow {
+        ReceiptRow {
+            receipt: b.receipt,
+            number: b.number,
+            run: b.run,
+            tree: b.tree,
+            fence: b.fence,
+            admitted: b.admitted,
+            job: None,
+        }
+    }
 }
 
 /// A receipt as it was kept before the Owner's admitted set: it reads on, with none.
@@ -121,6 +358,7 @@ impl From<ReceiptFenced> for ReceiptRow {
             tree: b.tree,
             fence: b.fence,
             admitted: None,
+            job: None,
         }
     }
 }
@@ -143,6 +381,7 @@ impl From<ReceiptBefore> for ReceiptRow {
             tree: b.tree,
             fence: None,
             admitted: None,
+            job: None,
         }
     }
 }
@@ -171,7 +410,8 @@ pub struct RunSeen {
     pub last_lines: Vec<String>,
     pub last_error_lines: Vec<String>,
     /// `done command passed` (exit 0 WITH the expected lines printed last), `did not print what it should` (exit 0),
-    /// `exited <code>`, `ended by a signal`, `not started`, `cut` or `running`.
+    /// `exited <code>`, `ended by a signal`, `not started`, `cut`, `stopped`, `stopping` (a stop was asked and its
+    /// end is not told yet) or `running`.
     pub reads: String,
     pub differs: Option<Differs>,
     pub not_started: Option<String>,
@@ -193,6 +433,33 @@ pub struct RunSeen {
     pub admitted: Option<String>,
     /// The last line it printed (its output's, else its error output's); none while it runs.
     pub last: Option<String>,
+    /// What there is to say of it as a job; none: it was not asked as one, and nobody stopped it.
+    pub job: Option<JobSeen>,
+}
+
+/// A kept job beside its run: its name is the run's `receipt`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobSeen {
+    /// The room its end wakes the starter in; none: it wakes nobody.
+    pub wakes_in: Option<Id>,
+    /// The inputs it was named with, as a step of the build cache.
+    pub inputs: Vec<String>,
+    pub stopped_by: Option<Id>,
+    /// What its end could not do (the wake, the store), one line each with the refusal's word.
+    pub undone: Vec<String>,
+    /// The stretch of the output that was asked for, while it runs; none: none was asked, or it runs no more.
+    pub output: Option<OutputSeen>,
+}
+
+/// A stretch of a running job's output, as it stands on the machine that runs it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputSeen {
+    pub from: u64,
+    /// Where the next stretch begins.
+    pub next: u64,
+    /// How many bytes it has printed so far.
+    pub total: u64,
+    pub text: String,
 }
 
 /// The request to the host's process port (the body of the request frame, as JSON).
@@ -224,6 +491,15 @@ pub struct ProcessRequest {
     /// empty: no key folder is carried.
     #[serde(default)]
     pub actor: String,
+}
+
+/// The request of a run, and `live` when it is a kept job's: the host then keeps its output at hand while it runs.
+#[derive(Serialize)]
+pub(crate) struct LiveRequest<'a> {
+    #[serde(flatten)]
+    pub run: &'a ProcessRequest,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
 }
 
 /// The host's answer (the body of the far answer, as JSON).
@@ -855,9 +1131,11 @@ pub struct ReviewSeen {
 }
 
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
-    w.form::<RunArgs>(names::RUN_ARGS);
-    w.form::<Started>(names::STARTED);
+    w.form::<RunAsked>(names::RUN_ARGS);
+    w.form::<StartSeen>(names::STARTED);
     w.form::<String>(names::WORK);
+    w.form::<RunRead>(names::READ_ARGS);
+    w.form::<String>(names::JOB);
     w.form::<RunSeen>(names::RUN_SEEN);
     w.form::<core_pack_api::OutcomeTold>(names::OUTCOME);
     w.form::<()>(names::NOTHING);

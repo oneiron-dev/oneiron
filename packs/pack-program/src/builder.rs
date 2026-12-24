@@ -301,7 +301,7 @@ fn within(core: &dyn CoreCalls, place: Place, half: &Half) -> Told {
         .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the inner act's answer"))?
 }
 
-fn answered(call: InnerCall) -> Told {
+pub(crate) fn answered(call: InnerCall) -> Told {
     match call {
         InnerCall::Done(answer) => Ok(answer),
         InnerCall::Refused(refusal) => Err(refusal),

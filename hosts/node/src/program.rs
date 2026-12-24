@@ -444,10 +444,9 @@ impl Program {
         // no key folder but its own (the host keeps `speakers` current: row carriage-carries-own-key-only).
         let port =
             ProcessPort::of_vault(data, keys, &[], &[]).with_speakers(opening.speakers.clone());
-        opening
-            .ports
-            .outside
-            .insert(Name::new("program.process"), Arc::new(port));
+        let (port, name) = (Arc::new(port), Name::new("program.process"));
+        opening.ports.local.insert(name.clone(), port.clone());
+        opening.ports.outside.insert(name, port);
         opening.beside.push(Name::new("program.process"));
         (self.configure_ports)(&mut opening.ports);
         opening
@@ -669,10 +668,9 @@ impl Program {
             ports.outside.insert(acts.clone(), Arc::new(Acts(native)));
             ports.local.insert(acts, port.clone());
         }
-        opening
-            .ports
-            .outside
-            .insert(Name::new("program.process"), port);
+        let name = Name::new("program.process");
+        opening.ports.local.insert(name.clone(), port.clone());
+        opening.ports.outside.insert(name, port);
         let network = network_of(&opening.compiled, &reach, deadline, largest_answer);
         for (name, reached) in &network.leads_to {
             match reached.address {

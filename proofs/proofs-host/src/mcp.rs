@@ -2,10 +2,10 @@
 //! started by [`Home::mcp`]. A message is of the revision on each request when [`Mcp::meta`] holds one
 //! ([`revision`]), else a legacy one.
 
-use crate::program::{Home, Seat};
+use crate::program::{Home, Seat, text};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 /// The envelope of revision 2026-07-28 for a client with these capabilities.
 pub fn revision(capabilities: Value) -> Value {
@@ -36,8 +36,18 @@ impl Home {
     }
 
     pub fn mcp_at(&self, seat: &Seat, place: &Value, flags: &[&str]) -> Mcp {
-        let mut child = self
-            .program()
+        self.served(self.program(), seat, place, flags)
+    }
+
+    /// The seat's server told its room, as a resident's harness tells it: what the session opens there, it ends there.
+    pub fn mcp_in(&self, seat: &Seat, room: &Value, flags: &[&str]) -> Mcp {
+        let mut program = self.program();
+        program.env(host_node::hook::ROOM_VAR, text(room));
+        self.served(program, seat, &self.place, flags)
+    }
+
+    fn served(&self, mut program: Command, seat: &Seat, place: &Value, flags: &[&str]) -> Mcp {
+        let mut child = program
             .env(host_node::door::DOOR_VAR, &self.seats)
             .arg("--as")
             .arg(&seat.folder)
