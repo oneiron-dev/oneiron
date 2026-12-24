@@ -375,7 +375,7 @@ pub(super) fn trim_ows(value: &str) -> &str {
     value.trim_matches(|c| c == ' ' || c == '\t')
 }
 
-fn valid_scope(scope: &str) -> bool {
+pub(super) fn valid_scope(scope: &str) -> bool {
     !scope.is_empty()
         && scope.trim() == scope
         && !scope.split(' ').any(str::is_empty)
@@ -392,7 +392,7 @@ fn scope_satisfied(required: &str, granted: &[String]) -> bool {
                 .all(|part| granted.iter().any(|scope| scope == part)))
 }
 
-fn valid_subject(subject: &str) -> bool {
+pub(super) fn valid_subject(subject: &str) -> bool {
     !subject.is_empty()
         && subject.trim() == subject
         && !subject.bytes().any(|b| b.is_ascii_control())
@@ -404,7 +404,7 @@ fn has_forbidden_uri_char(text: &str) -> bool {
     })
 }
 
-fn parse_url(raw: &str, default_root: bool) -> Option<CanonicalUrl> {
+pub(super) fn parse_url(raw: &str, default_root: bool) -> Option<CanonicalUrl> {
     if raw.is_empty() || has_forbidden_uri_char(raw) {
         return None;
     }
@@ -426,7 +426,7 @@ fn parse_url(raw: &str, default_root: bool) -> Option<CanonicalUrl> {
     })
 }
 
-fn parse_origin(raw: &str) -> Option<Origin> {
+pub(super) fn parse_origin(raw: &str) -> Option<Origin> {
     if raw.is_empty() || has_forbidden_uri_char(raw) {
         return None;
     }

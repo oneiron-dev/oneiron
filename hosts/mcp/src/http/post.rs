@@ -252,59 +252,118 @@ impl LoopbackServer {
 
     fn handle_verified_stream(
         &self,
-        mut stream: TcpStream,
+        stream: TcpStream,
         limits: io::Result<Limits>,
         now: u64,
         access: &mut dyn Access,
         stop: Option<&AtomicBool>,
     ) {
-        if stream.set_nonblocking(false).is_err() {
+        handle_stream_with_resource(
+            self.configured,
+            Ok(&self.resource),
+            stream,
+            limits,
+            now,
+            access,
+            stop,
+        );
+    }
+}
+
+/// Serve one already-accepted loopback TCP stream using a per-request [`Resource`] and [`Limits`]
+/// read fresh by the host (e.g., from `<keys>/mcp-books.json` and `talk.lead.defaults`).
+/// Verifies both local and peer loopback addresses, fails closed with HTTP 500 when either the
+/// resource or limits fail validation, serves at most one HTTP/1.1 request, and closes the socket.
+pub fn serve_verified_stream(
+    configured: SocketAddr,
+    resource: io::Result<Resource>,
+    stream: TcpStream,
+    limits: io::Result<Limits>,
+    now: u64,
+    access: &mut dyn Access,
+    stop: Option<&AtomicBool>,
+) {
+    if !configured.ip().is_loopback()
+        || configured.port() == 0
+        || !peer_allowed(&stream, None, configured)
+    {
+        close_stream(stream);
+        return;
+    }
+    handle_stream_with_resource(
+        configured,
+        resource.as_ref().map_err(|_| ()),
+        stream,
+        limits,
+        now,
+        access,
+        stop,
+    );
+}
+
+fn handle_stream_with_resource(
+    configured_addr: SocketAddr,
+    resource: Result<&Resource, ()>,
+    mut stream: TcpStream,
+    limits: io::Result<Limits>,
+    now: u64,
+    access: &mut dyn Access,
+    stop: Option<&AtomicBool>,
+) {
+    if stream.set_nonblocking(false).is_err() {
+        close_stream(stream);
+        return;
+    }
+    let configured = match resource
+        .ok()
+        .and_then(|res| Configured::parse_strict_loopback(res, configured_addr).ok())
+    {
+        Some(configured) => configured,
+        None => {
+            // Fail closed when the host-kept books or resource configuration is absent or invalid.
+            let response = denied_response(None, Denied::InternalError);
+            let _ = write_http_response(&mut stream, &response, None, None, stop);
             close_stream(stream);
             return;
         }
-        let Ok(configured) = Configured::parse_strict_loopback(&self.resource, self.configured)
-        else {
+    };
+    let limits = match limits {
+        Ok(limits) => limits,
+        Err(_) => {
+            // Fail closed if the Setting snapshot cannot be parsed; never fall back to
+            // hardcoded limits and never touch access or vault state.
+            let response = denied_response(Some(&configured), Denied::InternalError);
+            let _ = write_http_response(&mut stream, &response, None, None, stop);
             close_stream(stream);
             return;
-        };
-        let limits = match limits {
-            Ok(limits) => limits,
-            Err(_) => {
-                // Fail closed if the Setting snapshot cannot be parsed; never fall back to
-                // hardcoded limits and never touch access or vault state.
-                let response = denied_response(Some(&configured), Denied::InternalError);
-                let _ = write_http_response(&mut stream, &response, None, None, stop);
-                close_stream(stream);
-                return;
-            }
-        };
-        let deadline = limits.io_timeout().map(|dur| Instant::now() + dur);
-        let response = match read_http_request(&mut stream, limits, deadline, stop) {
-            WireOutcome::Closed => {
-                close_stream(stream);
-                return;
-            }
-            WireOutcome::Error(denied) => denied_response(Some(&configured), denied),
-            WireOutcome::Request(owned) => {
-                let header_refs: Vec<(&str, &str)> = owned
-                    .headers
-                    .iter()
-                    .map(|(k, v)| (k.as_str(), v.as_str()))
-                    .collect();
-                let req = Request {
-                    method: &owned.method,
-                    target: &owned.target,
-                    headers: &header_refs,
-                    body: &owned.body,
-                };
-                handle_configured(&configured, req, now, access, Mode::LoopbackPost)
-            }
-        };
-        // Write once and close immediately. A lost reply (peer disconnect/write error) is never
-        // interpreted as permission to retry dispatch.
-        let _ = write_http_response(&mut stream, &response, deadline, limits.io_timeout(), stop);
-        close_stream(stream);
-    }
+        }
+    };
+    let deadline = limits.io_timeout().map(|dur| Instant::now() + dur);
+    let response = match read_http_request(&mut stream, limits, deadline, stop) {
+        WireOutcome::Closed => {
+            close_stream(stream);
+            return;
+        }
+        WireOutcome::Error(denied) => denied_response(Some(&configured), denied),
+        WireOutcome::Request(owned) => {
+            let header_refs: Vec<(&str, &str)> = owned
+                .headers
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let req = Request {
+                method: &owned.method,
+                target: &owned.target,
+                headers: &header_refs,
+                body: &owned.body,
+            };
+            handle_configured(&configured, req, now, access, Mode::LoopbackPost)
+        }
+    };
+    // Write once and close immediately. A lost reply (peer disconnect/write error) is never
+    // interpreted as permission to retry dispatch.
+    let _ = write_http_response(&mut stream, &response, deadline, limits.io_timeout(), stop);
+    close_stream(stream);
 }
 
 fn peer_allowed(

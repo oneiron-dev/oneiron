@@ -242,8 +242,9 @@ pub use signature::{check_statement, sign_statement};
 pub use settings::{
     CARD_TOOL_WAIT_DEFAULT_MS, CODE_GUEST_BUDGET_DEFAULT, DEFAULT_WS_LISTEN, HomeCandidate,
     KEY_CARD_TOOL_WAIT_MS, KEY_CODE_GUEST_BUDGET, KEY_DOOR_STOP_WAIT_MS, KEY_HOME_PICK,
-    KEY_MLDSA87_PROVIDER, KEY_REMOVE_LAST_FULL_COPY, KEY_RESIDENCE, KEY_START_SHOWN_CHARS,
-    KEY_STEP_PROFILE, KEY_WS_LISTEN, MLDSA87_PROVIDER_FASTPQ, MLDSA87_PROVIDER_ML_DSA,
+    KEY_MCP_HTTP_LISTEN, KEY_MLDSA87_PROVIDER, KEY_REMOVE_LAST_FULL_COPY, KEY_RESIDENCE,
+    KEY_START_SHOWN_CHARS, KEY_STEP_PROFILE, KEY_WS_LISTEN, LoopbackListen,
+    MLDSA87_PROVIDER_FASTPQ, MLDSA87_PROVIDER_ML_DSA,
     RESIDENCE_LEVELS, ResidenceLevel, ResidenceLevelRow, START_SHOWN_DEFAULT_CHARS,
     STEP_PROFILE_ALL, STEP_PROFILE_OFF, StepProfile, home_candidate,
     home_keeps_everything, mldsa87_provider_of_value, residence_draft, residence_from_setting,
@@ -993,6 +994,8 @@ pub mod words {
     /// generation of one of its parts was made active, or two keys were stated apart. What is
     /// sealed for the machine goes to its active key records.
     pub const RECEIVING_KEY_REPLACED: Name = Name::new("machine.receiving_key_replaced");
+    /// `machine.mcp_http_listen` was given a non-loopback or unreadable address.
+    pub const MCP_HTTP_NOT_LOOPBACK: Name = Name::new("machine.mcp_http_not_loopback");
 
     pub const ALL: &[Name] = &[
         NO_ROOT, NOT_MACHINE_KIND, PAYLOAD_UNREADABLE, NOT_AN_OWNER, SIGNER_NOT_ALLOWED, FIRST_MACHINE_TWICE,
@@ -1005,7 +1008,7 @@ pub mod words {
         KEY_SIGNER_NOT_ON_TRUST_PATH, KEY_RECORD_OTHER_VAULT, KEY_RECORD_OTHER_RECIPIENT, KEY_RECORD_OTHER_PURPOSE,
         KEY_RECORD_OTHER_ALGORITHM, KEY_GENERATION_CONFLICT, KEY_GENERATION_NOT_HIGHER, UNKNOWN_KEY_RECORD,
         KEY_RECORD_NOT_STAGED, KEY_RECORD_NAMED_BY_LIVE_CAPSULE, KEY_GENERATION_NOT_NEXT, RECEIVING_KEY_REPLACED,
-        KEY_RECORD_INVENTORY_NOT_HANDED, CAPSULE_NAMED_OTHERWISE,
+        KEY_RECORD_INVENTORY_NOT_HANDED, CAPSULE_NAMED_OTHERWISE, MCP_HTTP_NOT_LOOPBACK,
     ];
 }
 

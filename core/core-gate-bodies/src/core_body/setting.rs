@@ -417,6 +417,10 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
         let level = core_machine::ResidenceLevel::of_value(value.as_ref().unwrap_or(&keys.require(&key)?.default))?;
         core_machine::home_keeps_everything(&facts.folded.machine, &core_machine::MachineId(machine), level)?;
     }
+    if key == core_machine::KEY_MCP_HTTP_LISTEN {
+        let default = &keys.require(&key)?.default;
+        core_machine::LoopbackListen::of_value(value.as_ref().unwrap_or(default))?;
+    }
     // Setting's own checks of the key, the place and the value's type are its row moves'; their batch
     // is the row write, kept only when the change is a row.
     // A key whose owning notion supplies a check is told who signs: the Owner, or anyone else whose change counts.
@@ -669,6 +673,11 @@ pub fn preflight_proposal(
             &facts.folded.machine,
             &core_machine::MachineId(machine),
             level,
+        )?;
+    }
+    if key == core_machine::KEY_MCP_HTTP_LISTEN {
+        core_machine::LoopbackListen::of_value(
+            value.as_ref().unwrap_or(&keys.require(&key)?.default),
         )?;
     }
     let folded = facts
@@ -1206,6 +1215,41 @@ mod tests {
         assert_eq!(b.call(&SET, owner, world(), &thin).unwrap_err().word, core_machine::words::HOME_KEEPS_EVERYTHING);
         let back = Slot { key: core_machine::KEY_RESIDENCE, place: slot };
         assert_eq!(b.call(&CLEAR, owner, world(), &back).unwrap_err().word, core_machine::words::HOME_KEEPS_EVERYTHING, "a clear returns to the default, which is not everything");
+    }
+
+    #[test]
+    fn mcp_http_listen_refuses_non_loopback_addresses() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let slot = SettingPlace::Machine(b.machine);
+        let bad_addrs = [
+            "0.0.0.0:8080",
+            "[::]:8080",
+            "192.0.2.1:8080",
+            "localhost:8080",
+            "/tmp/mcp.sock",
+        ];
+        for bad in bad_addrs {
+            let set = SlotValue {
+                key: core_machine::KEY_MCP_HTTP_LISTEN,
+                place: slot,
+                value: Value::Text(bad.into()),
+            };
+            assert_eq!(
+                b.call(&SET, owner, world(), &set).unwrap_err().word,
+                core_machine::words::MCP_HTTP_NOT_LOOPBACK,
+                "expected refusal for {bad:?}"
+            );
+        }
+        let ok = SlotValue {
+            key: core_machine::KEY_MCP_HTTP_LISTEN,
+            place: slot,
+            value: Value::Text("127.0.0.1:41234".into()),
+        };
+        b.call(&SET, owner, world(), &ok).expect("loopback address admitted");
+        let clear = Slot { key: core_machine::KEY_MCP_HTTP_LISTEN, place: slot };
+        b.call(&CLEAR, owner, world(), &clear).expect("clear returns to unset");
     }
 }
 

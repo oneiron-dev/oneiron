@@ -503,6 +503,8 @@ pub struct Host {
     outside_ports: Vec<Arc<dyn OutsidePort + Send + Sync>>,
     /// Bound address of the live WebSocket door while serving, if bound.
     ws_bound: Option<String>,
+    /// Bound loopback address of the live HTTP MCP door while serving, if bound.
+    mcp_http_bound: Option<String>,
     /// What serves the vault's embedder here, when the opener gave programs for it: it follows the role before each
     /// tick, so that the tick fills through what the role names now.
     home_embedder: Option<Arc<outside::home_embedder::HomeEmbedder>>,
@@ -778,6 +780,7 @@ impl Host {
             items: Vec::new(),
             outside_ports,
             ws_bound: None,
+            mcp_http_bound: None,
             home_embedder,
         };
         host.gate.wait_reads_for(read_wait);

@@ -50,6 +50,59 @@ pub const KEY_WS_LISTEN: Name = Name::new("machine.ws_listen");
 /// Default listen address of a machine's WebSocket door when [`KEY_WS_LISTEN`] is unset or
 /// unreadable.
 pub const DEFAULT_WS_LISTEN: &str = "127.0.0.1:0";
+/// Where this machine's HTTP MCP door listens on loopback: empty (`""`, default) means not served;
+/// otherwise a loopback socket address (`127.0.0.1:<port>` or `[::1]:<port>`). Non-loopback
+/// addresses are refused before commit and before bind.
+pub const KEY_MCP_HTTP_LISTEN: Name = Name::new("machine.mcp_http_listen");
+
+/// A validated loopback TCP socket address for [`KEY_MCP_HTTP_LISTEN`]. Construction is impossible
+/// for any non-loopback IP, hostname, Unix path, URL, or padded text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoopbackListen(std::net::SocketAddr);
+
+impl LoopbackListen {
+    /// Parses `raw`: empty string means unset (`Ok(None)`); otherwise requires an exact loopback
+    /// `SocketAddr` literal (`addr.ip().is_loopback()`), refusing any non-loopback address.
+    pub fn parse(raw: &str) -> Result<Option<Self>, Refusal> {
+        if raw.is_empty() {
+            return Ok(None);
+        }
+        if raw.trim() != raw {
+            return Err(Refusal::new(
+                words::MCP_HTTP_NOT_LOOPBACK,
+                "machine.mcp_http_listen must be empty or a loopback socket address with no surrounding whitespace",
+            ));
+        }
+        let addr: std::net::SocketAddr = raw.parse().map_err(|_| {
+            Refusal::new(
+                words::MCP_HTTP_NOT_LOOPBACK,
+                "machine.mcp_http_listen must be empty or a loopback socket address (127.0.0.1:<port> or [::1]:<port>)",
+            )
+        })?;
+        if !addr.ip().is_loopback() {
+            return Err(Refusal::new(
+                words::MCP_HTTP_NOT_LOOPBACK,
+                "machine.mcp_http_listen refuses non-loopback addresses: use 127.0.0.1:<port> or [::1]:<port>",
+            ));
+        }
+        Ok(Some(Self(addr)))
+    }
+
+    /// Parses a Setting [`Value`] for [`KEY_MCP_HTTP_LISTEN`].
+    pub fn of_value(value: &Value) -> Result<Option<Self>, Refusal> {
+        let text = value.as_text().ok_or_else(|| {
+            Refusal::new(
+                words::MCP_HTTP_NOT_LOOPBACK,
+                "machine.mcp_http_listen takes a text loopback socket address or empty string",
+            )
+        })?;
+        Self::parse(text)
+    }
+
+    pub fn addr(&self) -> std::net::SocketAddr {
+        self.0
+    }
+}
 
 /// The step profile of this machine's host (chapter 9, "The measurement row"): [`STEP_PROFILE_OFF`] (the default),
 /// [`STEP_PROFILE_ALL`], or the names of the verbs to record, separated by commas or spaces. Turned while the host
@@ -288,6 +341,17 @@ pub fn setting_keys() -> Vec<KeyDecl> {
             KEY_WS_LISTEN,
             Value::Text(DEFAULT_WS_LISTEN.into()),
             Value::Text(DEFAULT_WS_LISTEN.into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Machine])
+        .sync(Sync::Install)
+        .risky(),
+        // Risky: naming a loopback address starts this machine's HTTP MCP door. Unset (`""`) by
+        // default (not served). Non-loopback addresses are refused before commit and before bind.
+        KeyDecl::new(
+            KEY_MCP_HTTP_LISTEN,
+            Value::Text(String::new()),
+            Value::Text(String::new()),
             CompareRule::NotComparable,
         )
         .at(&[PlaceKind::Machine])

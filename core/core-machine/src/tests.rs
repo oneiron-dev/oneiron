@@ -809,6 +809,54 @@ fn ws_listen_is_a_risky_machine_setting_with_loopback_ephemeral_default() {
 }
 
 #[test]
+fn mcp_http_listen_is_a_risky_machine_setting_unset_by_default_and_loopback_only() {
+    use core_decls::setting::{CompareRule, PlaceKind, SetBy, Sync};
+
+    let decl = setting_keys()
+        .into_iter()
+        .find(|k| k.name == KEY_MCP_HTTP_LISTEN)
+        .expect("machine.mcp_http_listen is declared");
+    assert_eq!(decl.places, vec![PlaceKind::Machine]);
+    assert_eq!(decl.sync, Sync::Install);
+    assert_eq!(decl.set_by, SetBy::Risky);
+    assert_eq!(decl.rule, CompareRule::NotComparable);
+    assert_eq!(decl.default, Value::Text(String::new()));
+    assert_eq!(decl.strictest, Value::Text(String::new()));
+
+    assert_eq!(LoopbackListen::parse("").unwrap(), None);
+    let v4 = LoopbackListen::parse("127.0.0.1:41234").unwrap().unwrap();
+    assert_eq!(v4.addr().to_string(), "127.0.0.1:41234");
+    let v6 = LoopbackListen::parse("[::1]:41234").unwrap().unwrap();
+    assert_eq!(v6.addr().to_string(), "[::1]:41234");
+    let eph = LoopbackListen::parse("127.0.0.1:0").unwrap().unwrap();
+    assert!(eph.addr().ip().is_loopback());
+    for bad in [
+        "0.0.0.0:41234",
+        "[::]:41234",
+        "192.0.2.1:41234",
+        "10.0.0.1:41234",
+        "[::ffff:127.0.0.1]:41234",
+        "localhost:41234",
+        "example.com:41234",
+        "/tmp/mcp.sock",
+        "unix:/tmp/mcp.sock",
+        "http://127.0.0.1:41234",
+        " 127.0.0.1:41234",
+        "127.0.0.1:41234 ",
+    ] {
+        assert_eq!(
+            word(LoopbackListen::parse(bad)),
+            words::MCP_HTTP_NOT_LOOPBACK,
+            "expected refusal for {bad:?}"
+        );
+    }
+    assert_eq!(
+        word(LoopbackListen::of_value(&Value::Int(1))),
+        words::MCP_HTTP_NOT_LOOPBACK
+    );
+}
+
+#[test]
 fn the_step_profile_is_off_by_default_and_says_all_or_names_verbs() {
     let keys = setting_keys();
     let decl = keys.iter().find(|k| k.name == KEY_STEP_PROFILE).expect("declared");

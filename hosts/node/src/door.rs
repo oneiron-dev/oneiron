@@ -128,11 +128,43 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use host_door_client::answers::RawAnswer;
 pub use host_door_client::ws as ws_client;
+pub use core_machine::{KEY_MCP_HTTP_LISTEN, LoopbackListen};
 pub use host_door_client::{
     DOOR_VAR, OWN_KEY_FILE, OwnKey, PATH_SILENT, SIGN_THIS_FIRST, SILENT_AFTER, arrived, ask,
     ask_calls, ask_calls_with, ask_raw, ask_waiting, call_as, calls_with_arrivals, door_in,
-    found_door, fresh_name, fresh_proofs_as, plain_bytes, proofs_as, read_ws_door, ws_door_in,
+    found_door, fresh_name, fresh_proofs_as, mcp_books_in, mcp_http_door_in, plain_bytes,
+    proofs_as, read_mcp_http_door, read_ws_door, ws_door_in,
 };
+
+/// Host-supplied manager for the loopback HTTP MCP door, installed by the home program (`oneiron`).
+/// Starts nothing unless `machine.mcp_http_listen` names a valid loopback socket address.
+pub trait McpHttpController: Send {
+    fn initialized(&self) -> bool;
+    fn reconcile(&mut self, configured: &str);
+    fn bound(&self) -> Option<&str>;
+    fn stop_accepting(&mut self);
+    fn shutdown(&mut self);
+}
+
+/// Factory creating one [`McpHttpController`] for a serving host's doors and linked forms.
+pub type McpHttpFactory = fn(
+    owner_door: &Path,
+    seats_door: Option<&Path>,
+    forms: Arc<Forms>,
+) -> Box<dyn McpHttpController>;
+
+static MCP_HTTP_FACTORY: std::sync::OnceLock<McpHttpFactory> = std::sync::OnceLock::new();
+
+/// Installs the home program's loopback HTTP MCP door controller factory for this process.
+pub fn install_mcp_http(factory: McpHttpFactory) {
+    MCP_HTTP_FACTORY
+        .set(factory)
+        .expect("one MCP HTTP door controller per host");
+}
+
+fn mcp_http_factory() -> Option<McpHttpFactory> {
+    MCP_HTTP_FACTORY.get().copied()
+}
 
 /// THE LOOP'S OWN CLOCK (row m3-seat-answered-while-six-others-call): with this variable set (to anything) at `run`,
 /// the door's loop says on its standard error, after each turn, `host.turn: <end, ms since 1970> <ms> in=<ms>
@@ -476,7 +508,7 @@ impl Host {
     ) -> io::Result<()> {
         let sides = door_sides(door, seats);
         // The host binds each path itself once it serves, and removes at the stop what it bound.
-        self.serve_on(door, |route| {
+        self.serve_on(door, seats, |route| {
             sockets(route)?;
             sides
                 .into_iter()
@@ -503,7 +535,7 @@ impl Host {
         listeners: Vec<UnixListener>,
     ) -> io::Result<()> {
         let supplied = supplied(owner, seats, listeners)?;
-        self.serve_on(owner, |_| Ok(supplied))
+        self.serve_on(owner, seats, |_| Ok(supplied))
     }
 
     /// The door's one loop, whoever made the listeners: `listening` gives them once it serves, and is handed the way
@@ -511,6 +543,7 @@ impl Host {
     fn serve_on(
         &mut self,
         owner_door: &Path,
+        seats_door: Option<&Path>,
         listening: impl FnOnce(ws_rpc::Route) -> io::Result<Vec<Listening>>,
     ) -> io::Result<()> {
         self.start_phase("host_ready");
@@ -542,6 +575,10 @@ impl Host {
             ws_listener::Manager::new(owner_door, route, send.clone(), waiting.clone());
         let mut ws_seq = self.gate.seq();
         self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
+        let mut mcp_http =
+            mcp_http_factory().map(|f| f(owner_door, seats_door, self.forms.clone()));
+        let mut mcp_http_seq = self.gate.seq();
+        self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_seq);
         let supplied = listeners.iter().all(|(at, _, _)| at.is_none());
         let talks = Arc::new(Talks::default());
         let mut accepting = Vec::new();
@@ -610,6 +647,7 @@ impl Host {
             self.state_keys_once();
             self.lend_peer_proof();
             self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
+            self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_seq);
             self.notify_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
             self.sync_step_profile(&mut profile_seq);
             let current_mldsa87 = self.gate.mldsa87_provider_status();
@@ -668,6 +706,7 @@ impl Host {
                     trace,
                     &pending,
                     Some((&mut ws_manager, &mut ws_seq)),
+                    mcp_http.as_mut().map(|m| (m, &mut mcp_http_seq)),
                     Some((&mut subs, &mut subs_seq, &commit_seq)),
                 ) {
                     if stop.if_idle {
@@ -690,11 +729,16 @@ impl Host {
                     .flatten();
             }
             self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
+            self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_seq);
             self.sync_step_profile(&mut profile_seq);
         }
         self.start_phase("stop_door");
         ws_manager.stop_accepting();
         self.ws_bound = None;
+        if let Some(controller) = mcp_http.as_mut() {
+            controller.stop_accepting();
+        }
+        self.mcp_http_bound = None;
         if supplied {
             talks.stopped.store(true, Ordering::SeqCst);
             let sides: Vec<_> = accepting
@@ -720,6 +764,9 @@ impl Host {
             end_accepting(at.as_deref(), thread);
         }
         ws_manager.shutdown();
+        if let Some(controller) = mcp_http.as_mut() {
+            controller.shutdown();
+        }
         Ok(())
     }
 
@@ -782,6 +829,31 @@ impl Host {
         self.ws_bound = ws.bound().map(str::to_owned);
     }
 
+    fn mcp_http_listen_setting(&self) -> String {
+        self.gate
+            .machine_setting_in_force(&core_machine::KEY_MCP_HTTP_LISTEN)
+            .and_then(|value| value.as_text().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    fn sync_mcp_http_listener(
+        &mut self,
+        controller: Option<&mut Box<dyn McpHttpController>>,
+        mcp_seq: &mut u64,
+    ) {
+        let Some(controller) = controller else {
+            return;
+        };
+        let seq = self.gate.seq();
+        if seq == *mcp_seq && controller.initialized() {
+            return;
+        }
+        *mcp_seq = seq;
+        let configured = self.mcp_http_listen_setting();
+        controller.reconcile(&configured);
+        self.mcp_http_bound = controller.bound().map(str::to_owned);
+    }
+
     fn answer_ws_auth(&mut self, auth: ws_listener::WsAuth) {
         match auth {
             ws_listener::WsAuth::Challenge { call, reply } => {
@@ -808,6 +880,7 @@ impl Host {
         trace: bool,
         pending: &mpsc::Sender<()>,
         ws: Option<(&mut ws_listener::Manager, &mut u64)>,
+        mcp_http: Option<(&mut Box<dyn McpHttpController>, &mut u64)>,
         subs: Option<(&mut ws_sub::SubBook, &mut u64, &AtomicU64)>,
     ) -> Option<(Asked, Stop)> {
         match one.what {
@@ -882,10 +955,13 @@ impl Host {
         if let Some(stop) = stop {
             return Some((one, stop));
         }
-        if let Some((ws_manager, ws_seq)) = ws
-            && may_change_ws_setting(&one.what)
-        {
-            self.sync_ws_listener(ws_manager, ws_seq);
+        if may_change_ws_setting(&one.what) {
+            if let Some((ws_manager, ws_seq)) = ws {
+                self.sync_ws_listener(ws_manager, ws_seq);
+            }
+            if let Some((controller, mcp_seq)) = mcp_http {
+                self.sync_mcp_http_listener(Some(controller), mcp_seq);
+            }
         }
         // Push affected subscription updates BEFORE replying to the committing call so causal
         // ordering (`sub.data` before `rpc.response`) holds on the committing connection.
@@ -937,7 +1013,7 @@ impl Host {
                 break;
             }
             if let Ok(one) = asked.recv_timeout(ACCEPT_LOOK) {
-                match self.take_up(one, trace, pending, None, None) {
+                match self.take_up(one, trace, pending, None, None, None) {
                     // The door stops on another's word: this asker is not the one to start the next host.
                     Some((one, stop)) if stop.if_idle => one.answer_if_idle(stop, false, pending),
                     stop => stops.extend(stop),
@@ -1120,6 +1196,7 @@ impl Host {
             "joined": standing.joined,
             "rooted": standing.rooted,
             "ws_door": self.ws_bound,
+            "mcp_http_door": self.mcp_http_bound,
             "packs_changed": self.gate.changed_packs().iter().map(|c| json!({
                 "pack": c.pack.as_str(),
                 "in_force": c.in_force.to_string(),

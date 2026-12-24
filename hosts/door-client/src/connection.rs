@@ -40,6 +40,29 @@ pub fn read_ws_door(keys: &Path) -> io::Result<String> {
     Ok(addr.to_owned())
 }
 
+/// The file where the serving host writes the bound loopback address of its HTTP MCP door.
+pub fn mcp_http_door_in(keys: &Path) -> PathBuf {
+    keys.join("mcp-http-door")
+}
+
+/// Reads the serving host's bound loopback HTTP MCP door address from `keys`.
+pub fn read_mcp_http_door(keys: &Path) -> io::Result<String> {
+    let text = std::fs::read_to_string(mcp_http_door_in(keys))?;
+    let addr = text.trim();
+    if addr.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "empty MCP HTTP door address file",
+        ));
+    }
+    Ok(addr.to_owned())
+}
+
+/// The host-kept books file for the loopback HTTP MCP door inside `keys`.
+pub fn mcp_books_in(keys: &Path) -> PathBuf {
+    keys.join("mcp-books.json")
+}
+
 /// The word the Gate answers a call with when the caller's own device must sign an act first.
 pub const SIGN_THIS_FIRST: &str = "gate.sign_this_first";
 

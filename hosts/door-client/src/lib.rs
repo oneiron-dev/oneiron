@@ -15,6 +15,6 @@ pub use arrivals::{arrived, calls_with_arrivals};
 pub use connection::{
     AnswerWait, BEAT, DOOR_VAR, Deadline, PATH_SILENT, SIGN_THIS_FIRST, SILENT_AFTER, ask,
     ask_calls, ask_calls_with, ask_raw, ask_waiting, door_in, found_door, fresh_bytes, fresh_name,
-    plain_bytes, read_ws_door, ws_door_in,
+    mcp_books_in, mcp_http_door_in, plain_bytes, read_mcp_http_door, read_ws_door, ws_door_in,
 };
 pub use keys::{Caller, OWN_KEY_FILE, OwnKey, RECOVERY_KIT_HEAD};

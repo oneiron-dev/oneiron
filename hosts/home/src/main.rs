@@ -8,6 +8,8 @@
 //! takes it back ([`seat_choice`]).
 
 mod inference;
+mod mcp_books;
+mod mcp_http_door;
 #[cfg(target_os = "linux")]
 mod native;
 mod resident_command;
@@ -30,6 +32,7 @@ fn main() -> ExitCode {
     host_node::heap::hold_large_apart();
     host_node::hook::stream::install(start_rank::blend);
     host_node::hook::stream::install_judge(start_judgment::judge);
+    host_node::door::install_mcp_http(mcp_http_door::start);
     #[cfg(target_os = "linux")]
     host_node::native_serving::install(native::ports::quote);
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,6 +48,9 @@ fn main() -> ExitCode {
         return attach(vault, wanted);
     }
     if let Some(code) = resident_command::command(&args) {
+        return code;
+    }
+    if let Some(code) = mcp_books::command(&args) {
         return code;
     }
     if let Some(code) = session_out::command(&args) {

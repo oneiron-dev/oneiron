@@ -7,11 +7,12 @@
 //! session id, SSE stream, or credential caching lives here.
 
 mod access;
+pub mod books;
 mod post;
 mod routes;
 
 pub use access::{Access, Resource, Seat, Token};
-pub use post::{Limits, LoopbackServer};
+pub use post::{Limits, LoopbackServer, serve_verified_stream};
 
 use access::Configured;
 use routes::{Mode, denied_response, handle_configured};
