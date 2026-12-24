@@ -205,6 +205,9 @@ These are `text` (`text`), `tool_call` (`id`, `name`, `input`), `tool_result` (`
 `image_ref` (`ref`). The recorder keeps public fields only. The existing Talk limits and scan apply to the whole
 post; a refusal is not a shorter successful recording.
 
+A start looks up the words of `--query`, else of `ONEIRON_FOCUS`, else of its input. A loop whose prompt is the same every
+turn sets `ONEIRON_FOCUS` to what the turn is about; the turn still says that the prompt was asked.
+
 Antigravity's calls are the entries of `tool_calls` in its `PLANNER_RESPONSE` rows, and its `GENERIC` rows are what came
 back. The adapter says of them what the import's reader of the same log says
 (`packs/pack-source-import/src/normalized/antigravity.rs`). A row that states a step again (`RUNNING`, then `DONE`) takes

@@ -11,8 +11,8 @@
 #   1 move     newcomer moves in by the same command: its person, its own place and room, its kit in its folder, its
 #              start line printed, and seven notes carried (the handover as its plan, five memory, the journal as a
 #              diary), each written by its own key; the fixture's files are as they were;
-#   2 recall   its first hook start, by the start line the command printed, recalls for its person the handover (the
-#              plan's text) and the five memory notes; its turn is kept by hook end;
+#   2 recall   its first hook start, by the start line the command printed, recalls for its person the handover (its
+#              note with its text) and the five memory notes; its turn is kept by hook end;
 #   3 held     the Owner reads the seven whole (memory.read_document_at); keeper, with no role at newcomer's place, reads
 #              none of them (its hook start asked with their own words, notes.find, notes.list and
 #              memory.read_document_at by id, at its place and at newcomer's) and newcomer none of keeper's (what a member
@@ -132,11 +132,17 @@ echo "1 move: green (newcomer is the person ${P:0:12}, its own place $(echo "$PL
 words="${W}harbour"
 ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole TASK="$words" ONEIRON_SESSION=newcomer-s1 bash -c "$START --session newcomer-s1" ) > "$T/n.start" 2> "$T/n.start.err" \
   || red "2 recall: the start line exited non-zero: $(first "$T/n.start.err" "$T/n.start")"
-recalls() {  # recalls <recall file> <what>: for newcomer, the handover as its plan with its text, and the five memory notes
+recalls() {  # recalls <recall file> <what>: for newcomer, the handover's note with its text, and the five memory notes
   local f=$1 rel
   grep -q "^the vault recalls for $P " "$f" || { WHY="$2: the recall is not for newcomer ${P:0:12}: $(head -1 "$f")"; return 1; }
-  grep -F -- "- note ${NOTE_OF[HANDOVER.md]}" "$f" | grep "your newest plan" | grep -qF "${W}ferry timetable" \
-    || { WHY="$2: the recall does not show the handover ${NOTE_OF[HANDOVER.md]:0:12} as the newest plan with its text: $(first "$f")"; return 1; }
+  # A NOTE STANDS ONCE (row a-fresh-session-start-shows-carried-parts-until-seen): the handover's text is in its block (the
+  # note's line, then the text a line each, "  | ...") while that block stands, else on the line of the newest plan
+  awk -v note="- note ${NOTE_OF[HANDOVER.md]}" -v text="${W}ferry timetable" '
+    on && /^  \|( |$)/ { if (index($0, text)) held = 1; next }
+    { on = 0 }
+    index($0, note) { on = 1; if (index($0, "your newest plan") && index($0, text)) held = 1 }
+    END { exit !held }' "$f" \
+    || { WHY="$2: the recall does not show the handover ${NOTE_OF[HANDOVER.md]:0:12} with its text, in its block or as the newest plan: $(first "$f")"; return 1; }
   for rel in user_owner feedback_short project_tides reference_charts project_ferry; do
     grep -qF -- "- note ${NOTE_OF[memory/$rel.md]}" "$f" || { WHY="$2: the recall does not show the memory note $rel ${NOTE_OF[memory/$rel.md]:0:12}: $(first "$f")"; return 1; }
   done
@@ -146,7 +152,7 @@ printf 'asked: %s\ndone and said: newcomer read its carried notes\n' "$words" \
   | ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" ONEIRON_AS="$FA/lead-newcomer" ONEIRON_PLACE="$PLACE_N" ONEIRON_ROOM="$ROOM_N" "$PA" hook end --session newcomer-s1 ) > "$T/n.end" 2> "$T/n.end.err" \
   || red "2 recall: hook end exited non-zero: $(first "$T/n.end.err")"
 grep -q '^kept turn ' "$T/n.end" || red "2 recall: hook end kept no turn: $(first "$T/n.end" "$T/n.end.err")"
-echo "2 recall: green (the first hook start, by the printed start line, recalled for ${P:0:12} the handover as its newest plan with its text and the five memory notes; its turn kept by hook end)"
+echo "2 recall: green (the first hook start, by the printed start line, recalled for ${P:0:12} the handover with its text and the five memory notes; its turn kept by hook end)"
 
 # ---- 3 held: the Owner reads the seven; neither resident reads the other's
 for rel in "${!NOTE_OF[@]}"; do

@@ -12,7 +12,7 @@
 //!   kind, the newest first, the same bounded read as the plan's; the notes starts keep for themselves under
 //!   `research`, a long start's map and an ended mark, are none of them), and with each every other of its kind the
 //!   person wrote in the same turn of the start's room (since the start that opened that turn), whatever the words.
-//!   Then the turn's words, from `--query` or the standard input
+//!   Then the turn's words, from `--query`, else from `ONEIRON_FOCUS` ([`FOCUS_VAR`]), else from the standard input
 //!   (plain text, or a hook's JSON with `prompt`), are looked up: the notes `notes.find` gives for them take the slots
 //!   left of `2 * count` (count 3), each with its id and kind, no note twice; of two found notes of near rank (scores
 //!   within a quarter of the higher) the newer comes first. Then the best `count` of the room's newest kept turns
@@ -108,6 +108,14 @@
 //!   `session:` line, read cut in the start's last request, no request more), or the page holds none. A start of a
 //!   session that opened a turn before, and a start that names no session, show what they showed before; only a first
 //!   start pays the two requests more (the key's proofs, and the reads).
+//!   WHAT WAS CARRIED IS SHOWN UNTIL IT WAS SEEN (row a-fresh-session-start-shows-carried-parts-until-seen): a harness
+//!   that gives every turn a new session makes every start its session's first. The handover whole and the memory
+//!   titles are shown at the person's first starts in the room until a turn whose start showed them has ended
+//!   ([`carried`]). From then on a first start gives ONE line for the list: how many memory notes were carried, and the
+//!   call that lists them. A NOTE STANDS ONCE: the person's newest plan that is the carried handover is shown as the
+//!   handover until then, and as the plan after. A KEPT TURN IS SHOWN BY ITS END: a recalled turn the hooks kept, and
+//!   each of a first start's last turns, says its moment as a date and a time, what was asked, in short, and the last
+//!   text its harness said ([`kept`]); a turn said in the room otherwise is shown as it was posted.
 //!   A HANDOVER UNDER A NEWER PLAN (row start-omits-carried-handover-under-plan): once the person has written a plan of
 //!   its own after that handover, a first start gives of the handover ONE line: its id, its title and the ONE call that
 //!   reads it whole. Its text is neither read nor shown. A wake the person set is a note of kind `plan` too (tagged
@@ -205,7 +213,9 @@
 //! for another's: the session-less end books them, and takes away the marks of the session-less starts of its asks
 //! (of its own harness first).
 //!
-//! The place and the room may also come from `ONEIRON_PLACE` and `ONEIRON_ROOM`, the key folder from `ONEIRON_AS`.
+//! The place and the room may also come from `ONEIRON_PLACE` and `ONEIRON_ROOM`, the key folder from `ONEIRON_AS`, and
+//! what a start looks up from `ONEIRON_FOCUS`: a loop whose prompt is the same every turn hands the turn's subject so,
+//! and the opening still says what the prompt asked.
 //! A hook never blocks its harness: what cannot reach the door, or is refused, is one line on the standard error and
 //! exit 0; only a command line that does not read exits 1 (never 2, which a harness reads as "block").
 //! A SLOW DOOR (row hook-end-gives-up-in-time-and-says-so): an end waits on the door no longer than a start's deadline
@@ -229,11 +239,13 @@
 //! exchange, and a start hands over what an end did not ([`SESSION_LOGS`]). The room's turn names the session the vault
 //! keeps the log as ([`TRANSCRIPT`]), and the session names the turn.
 
+mod carried;
 mod closing;
 mod end_notice;
 mod ending;
 mod exchange;
 mod frame;
+mod kept;
 mod late_end;
 mod linked_answers;
 mod live_import;
@@ -269,6 +281,8 @@ use std::time::{Duration, Instant};
 /// The variables a harness may set in place of the flags.
 pub const PLACE_VAR: &str = "ONEIRON_PLACE";
 pub const ROOM_VAR: &str = "ONEIRON_ROOM";
+/// The words a start looks up in place of those of its prompt, when no `--query` gives them.
+pub const FOCUS_VAR: &str = "ONEIRON_FOCUS";
 pub const AS_VAR: &str = "ONEIRON_AS";
 pub const SESSION_VAR: &str = "ONEIRON_SESSION";
 /// The variable a harness may set in place of `--table`: the place where the lane's rows stand.
@@ -790,6 +804,12 @@ const FIRST_SIGN: &str = "first.sign";
 /// each carried part the start showed, with its count.
 const CARRIED_READ: &str = "carried.read";
 pub const CARRIED_SHOWN: &str = "carried and shown at this first start of the session: ";
+/// How that line names the handover and the memory notes, and says that a text was not shown, or that a turn which
+/// ended had been shown the part before.
+const HANDOVER_NAMED: &str = "the handover ";
+const MEMORY_NAMED: &str = " memory notes (";
+const NOT_SHOWN: &str = "its text not shown";
+const SEEN_BEFORE: &str = "seen before, ";
 
 /// THE CARRIED ASKS FROM OUTSIDE THE VAULT (row m3-opening-names-carried-outside-asks; q119): the label of the read, in
 /// a first start's last request, of the room's oldest turns, each message cut to [`OUTSIDE_CUT`] bytes: the move of a
@@ -976,12 +996,16 @@ fn carried_turns(room: Option<&str>, turns: &[Value], recalled: &[String]) -> Ve
 
 /// The newest handover carried for a person (its own newest plan titled [`CARRIED`]), as a first start gives it (row
 /// start-omits-carried-handover-under-plan). Only [`Handover::Whole`] has a text to read and to show, so a start can do
-/// neither with a handover that a newer plan of the person's own stands over.
+/// neither with a handover that a newer plan of the person's own stands over, or that the person has seen.
 enum Handover {
     /// The person has written no plan of its own since: the text, whole.
     Whole(Value),
     /// It has: ONE line, the note's id and title and the call that reads it.
     Named(Value),
+    /// It has not, and a turn whose start showed the text whole has ended (row
+    /// a-fresh-session-start-shows-carried-parts-until-seen): the person's newest plan as any other is shown, where it
+    /// is that; else ONE line.
+    Seen(Value),
 }
 
 impl Handover {
@@ -1004,9 +1028,17 @@ impl Handover {
         })
     }
 
+    /// The same once it is known what the person has seen.
+    fn after(self, seen: &carried::Seen) -> Handover {
+        match self {
+            Handover::Whole(note) if seen.handover(&note) => Handover::Seen(note),
+            other => other,
+        }
+    }
+
     fn note(&self) -> &Value {
         match self {
-            Handover::Whole(note) | Handover::Named(note) => note,
+            Handover::Whole(note) | Handover::Named(note) | Handover::Seen(note) => note,
         }
     }
 
@@ -1014,13 +1046,42 @@ impl Handover {
     fn text(&self) -> Option<&Value> {
         match self {
             Handover::Whole(note) => Some(note),
-            Handover::Named(_) => None,
+            Handover::Named(_) | Handover::Seen(_) => None,
+        }
+    }
+
+    /// The ONE line in place of the text, and how the opening names it: none where the text is shown, whole or as that of
+    /// the `plan` the start shows.
+    fn in_one_line(&self, plan: Option<&Value>) -> Option<(Part, String)> {
+        match self {
+            Handover::Named(note) => Some(Self::line(note)),
+            Handover::Seen(note) if plan != Some(note) => {
+                Some(Self::line_for(note, "you have seen it whole", SEEN_BEFORE))
+            }
+            Handover::Whole(_) | Handover::Seen(_) => None,
+        }
+    }
+
+    /// How the opening names a handover the person has seen whose text the start shows as that of its newest `plan`.
+    fn as_plan(&self, plan: Option<&Value>) -> Option<String> {
+        match self {
+            Handover::Seen(note) if plan == Some(note) => Some(format!(
+                "{HANDOVER_NAMED}\"{}\" (note {}, {SEEN_BEFORE}its text as your newest plan)",
+                one_line(&text_of(&note["title"]), 200),
+                text_of(&note["note"])
+            )),
+            _ => None,
         }
     }
 
     /// The ONE line of a handover whose text is not shown, as a part of the start, and how the opening names it: never
     /// as lines that were shown. The line ends with the part's own call, the read [`Part::document`] names, as it is run.
     fn line(note: &Value) -> (Part, String) {
+        Self::line_for(note, "you have a newer plan of your own", "")
+    }
+
+    /// The same, where `why` is why the text is not shown.
+    fn line_for(note: &Value, why: &str, before: &str) -> (Part, String) {
         let id = text_of(&note["note"]);
         let title = one_line(&text_of(&note["title"]), 200);
         let verb = "memory.read_document_at";
@@ -1029,7 +1090,7 @@ impl Handover {
             note["note"]
         );
         let line = view::line(format!(
-            "- note {}: \"{title}\" (the handover carried for you; you have a newer plan of your own, so its text is not shown); read it whole: {}",
+            "- note {}: \"{title}\" (the handover carried for you; {why}, so its text is not shown); read it whole: {}",
             view::titled(&*id, &title),
             view::call(format!("{verb} {args}"))
         ));
@@ -1039,10 +1100,18 @@ impl Handover {
         ));
         let part = Part::of(&line, 1, name, verb, &args, None);
         let named = format!(
-            "the handover \"{title}\" (note {id}, one line with the call that reads it, its text not shown)"
+            "{HANDOVER_NAMED}\"{title}\" (note {id}, {before}one line with the call that reads it, {NOT_SHOWN})"
         );
         (part, named)
     }
+}
+
+/// The arguments of `notes.list` that give the place's newest memory notes, a person's carried ones among them.
+fn memory_args() -> String {
+    format!(
+        "{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{MEMORY_LISTED}}}",
+        json!(MEMORY_KIND)
+    )
 }
 
 /// The reads of what was carried, in their order: the place's newest memory notes, the handover's text (when there is
@@ -1052,13 +1121,7 @@ fn carried_calls(
     handover: Option<&Handover>,
     turns: &[Value],
 ) -> Vec<(&'static str, String)> {
-    let mut calls: Vec<(&str, String)> = vec![(
-        "notes.list",
-        format!(
-            "{{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{MEMORY_LISTED}}}",
-            json!(MEMORY_KIND)
-        ),
-    )];
+    let mut calls: Vec<(&str, String)> = vec![("notes.list", memory_args())];
     if let Some(note) = handover.and_then(Handover::text) {
         calls.push(("memory.read_document_at", format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"])));
     }
@@ -1241,6 +1304,9 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             } else {
                 String::new()
             };
+            let focus = std::env::var(FOCUS_VAR).ok();
+            let focus = focus.filter(|focus| query.is_none() && !words_of(focus).is_empty());
+            FOCUS.set(focus);
             // How long the transcript is now, before anything is asked: what follows is this start's turn.
             let transcript = Transcript::of(&input);
             let words = query.unwrap_or_else(|| words_of_input(&input));
@@ -2757,6 +2823,8 @@ struct RoomRecall {
     recalled: Vec<String>,
     lines: Vec<String>,
     owner: owner_words::Words,
+    /// The turns it had whole.
+    whole: Vec<Value>,
 }
 
 /// What came into a room from another machine since the person's last start in it.
@@ -2970,6 +3038,17 @@ fn start_stdin() -> Result<String, &'static str> {
         }
         Unframed::Damaged(why) => Err(why),
     }
+}
+
+thread_local! {
+    /// What the turn is about, when the harness names it beside a prompt ([`FOCUS_VAR`]): a hook is one start, on one
+    /// thread.
+    static FOCUS: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// What a start that was asked `asked` looks up: what the harness says the turn is about, else that.
+fn sought(asked: &str) -> String {
+    FOCUS.with_borrow(|focus| focus.as_deref().unwrap_or(asked).to_owned())
 }
 
 /// The words of a start's input: a hook's JSON gives its `prompt` (or `query`); a JSON with neither (a
@@ -4494,14 +4573,15 @@ impl Hook {
         one_line(&text, PLAN_SHOWN)
     }
 
-    /// What the plan's line says after `your newest plan`, its version marked for that line.
+    /// What the plan's line says after `your newest plan`, from the read of its text (`answer`), its version marked for
+    /// that line.
     fn plan_suffix(
         &self,
         id: &Value,
         answer: Result<Value, String>,
         unread: &mut Vec<Unread>,
     ) -> String {
-        match answer.and_then(|a| result_of("memory.read_document_at", &a)) {
+        match answer {
             Ok(read) => {
                 let read = &read["output"];
                 format!(
@@ -4771,30 +4851,29 @@ impl Hook {
                 unkept_lines.push(closing.line(room, &turn, &at));
             }
         }
-        let mut kept: Vec<(usize, Value, Value, String)> = may_show
+        let mut best: Vec<(usize, Option<u64>, Value)> = may_show
             .iter()
             .filter_map(|t| whole_of(t))
             .filter(|t| t["end"] != "Incomplete")
             .filter(|t| !found_any || !kept_by_hooks(t))
             .filter(|t| !answers.iter().any(|a| a["turn"] == t["turn"]))
             .filter_map(|t| {
-                let text = scored_text(t);
-                let n = held_of(&terms, &text);
-                (n > 0).then(|| (n, t["row"]["at"].clone(), t.clone(), text))
+                let n = held_of(&terms, &scored_text(t));
+                (n > 0).then(|| (n, t["row"]["at"].as_u64(), t.clone()))
             })
             .collect();
-        kept.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.as_u64().cmp(&a.1.as_u64())));
+        best.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
         let turns_at = lines.len();
-        for (_, at, t, text) in kept.into_iter().take(count) {
+        for (_, _, t) in best.into_iter().take(count) {
             recalled.push(format!("turn {}", text_of(&t["turn"])));
             lines.push(view::line(format!(
                 "- turn {} in room {}, kept by {} at {}{}: {}",
                 view::thing(text_of(&t["turn"])),
                 view::room(room),
                 view::person(text_of(&t["row"]["author"])),
-                text_of(&at),
+                kept::moment(&t),
                 marks::of(&t),
-                one_line(&text, 400)
+                kept::words(&t, 400)
             )));
         }
         if lines.len() > turns_at {
@@ -4821,6 +4900,7 @@ impl Hook {
                 None,
             ));
         }
+        whole.extend(cut_whole);
         RoomRecall {
             sign,
             last_turns,
@@ -4832,6 +4912,7 @@ impl Hook {
             recalled,
             lines,
             owner,
+            whole,
         }
     }
 
@@ -4849,7 +4930,13 @@ impl Hook {
                 "{NOT_KEPT_WHOLE}: the prompt contains private material"
             ));
         }
-        let words: Vec<String> = words_of(asked).into_iter().take(WORDS).collect();
+        // THE SEAT'S FOCUS (row a-fresh-session-start-shows-carried-parts-until-seen): a loop whose prompt is the same
+        // every turn names what the turn is about, and that is looked up; what was ASKED stays the prompt.
+        let sought = sought(asked);
+        if sought != asked && exchange::sensitive(&sought) {
+            return self.start_failed("the focus contains private material: nothing is looked up");
+        }
+        let words: Vec<String> = words_of(&sought).into_iter().take(WORDS).collect();
         if !words.is_empty() && self.place.is_none() {
             return self.start_failed(&format!(
                 "no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"
@@ -4865,7 +4952,7 @@ impl Hook {
         // `SessionStart` gives a session and no prompt, and its turn is opened all the same (an end of that session
         // finds it). A start with neither opens no turn, for no end could tell that turn as its own.
         let read_room = self.room.as_deref();
-        let room = read_room.filter(|_| !words.is_empty() || session.is_some());
+        let room = read_room.filter(|_| !words_of(asked).is_empty() || session.is_some());
         // Each call under a label of its own (the newest of two kinds are two lists), its verb and its arguments.
         let list_of = |kind: &str| {
             format!(
@@ -5110,10 +5197,41 @@ impl Hook {
             }
         };
         let plans = own_of(PLAN_KIND, &mut person);
-        let handover = Handover::of(&plans);
-        let carried = handover.as_ref().map(Handover::note);
+        let generation = session
+            .zip(self.folder.as_ref())
+            .filter(|_| epoch.is_some())
+            .map(|(id, folder)| {
+                let file = folder
+                    .join("start-epochs")
+                    .join(core_base::hex::encode(id.as_bytes()));
+                std::fs::read_to_string(file).unwrap_or_default()
+            });
         let carrying = board.is_some() && session.is_some();
-        let plan = plans
+        // WHAT WAS CARRIED IS SHOWN UNTIL IT WAS SEEN (row a-fresh-session-start-shows-carried-parts-until-seen).
+        let headers = room_page
+            .as_ref()
+            .and_then(|page| page.as_ref().ok()?["turns"].as_array())
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let reader = if person.is_null() {
+            &room_actor
+        } else {
+            &person
+        };
+        let may_be_first = session.is_some() && opened != Some(true);
+        let mut seen = carried::Seen::find(self, read_room, reader, headers, may_be_first);
+        let handover = Handover::of(&plans);
+        seen.given = handover.as_ref().is_some_and(|handover| {
+            let key = format!("handover:{}", text_of(&handover.note()["note"]));
+            carrying && frame::given(self, session, reader, generation.as_deref(), &key)
+        });
+        let mut handover = handover.map(|handover| handover.after(&seen));
+        // The handover stands beside the newest plan, but for one that was seen: that is a plan as any other.
+        let carried = handover
+            .as_ref()
+            .filter(|handover| handover.as_plan(plans.first()).is_none())
+            .map(Handover::note);
+        let mut plan = plans
             .iter()
             .find(|p| !carrying || Some(*p) != carried)
             .cloned();
@@ -5299,7 +5417,7 @@ impl Hook {
                 room,
                 page,
                 me,
-                session.is_some() && opened != Some(true),
+                may_be_first,
                 if board.is_some() { &[] } else { &words },
                 count,
                 found_any,
@@ -5324,8 +5442,14 @@ impl Hook {
             answers,
             mut unkept_lines,
             mut owner,
+            whole,
             ..
         } = turns;
+        // An opening among the turns read whole says what its start showed of the carried parts, before any is read.
+        whole.iter().for_each(|turn| seen.read(turn));
+        if !carrying {
+            handover = handover.map(|handover| handover.after(&seen));
+        }
         // A start with no mark to bind goes on with its session's open turn: it opens none after the head.
         let head = head.filter(|_| mark.is_some());
         let read_to = owner.read_to;
@@ -5424,15 +5548,6 @@ impl Hook {
                 })
                 .cloned(),
         };
-        let generation = session
-            .zip(self.folder.as_ref())
-            .filter(|_| epoch.is_some())
-            .map(|(id, folder)| {
-                let file = folder
-                    .join("start-epochs")
-                    .join(core_base::hex::encode(id.as_bytes()));
-                std::fs::read_to_string(file).unwrap_or_default()
-            });
         let first_start = epoch.as_ref().map(|e| e.first_start(self));
         let mut charter = start_blocks::charter::select(
             self,
@@ -5483,7 +5598,7 @@ impl Hook {
         // turns when a handover was carried for it, or when it names no query at all (the door's start for a session
         // no hook started, a hook start with no words): there are no words to recall by. A start whose words match
         // nothing shows no earlier turn (TEAM3-09).
-        let kept_turns: &[Value] = if handover.is_some() || asked.trim().is_empty() {
+        let kept_turns: &[Value] = if handover.is_some() || sought.trim().is_empty() {
             &last_turns
         } else {
             &[]
@@ -5719,10 +5834,27 @@ impl Hook {
             .map(|read| headed(read["output"].clone()))
             .unwrap_or_default();
         let (first, swap) = sign.first_start(&sign_page, session, &seat);
+        // The sign's opening says what its start showed of the carried parts. Where the key folder did not, a Board read
+        // the handover's text in the same request: seen, it is the newest plan's.
+        for turn in sign_page["turns"].as_array().into_iter().flatten() {
+            seen.read(turn);
+        }
+        let mut plan_read = last_answers
+            .remove("memory.read_document_at")
+            .map(|answer| answer.and_then(|a| result_of("memory.read_document_at", &a)));
+        if carrying {
+            handover = handover.map(|handover| handover.after(&seen));
+            if let Some(Handover::Seen(note)) = &handover
+                && let Some(read) = carried_answers.pop()
+                && plans.first() == Some(note)
+            {
+                plan = Some(note.clone());
+                plan_read = Some(read);
+            }
+        }
         if let Some(plan) = &plan {
-            let now = last_answers
-                .remove("memory.read_document_at")
-                .map(|answer| self.plan_suffix(&plan["note"], answer, &mut unread))
+            let now = plan_read
+                .map(|read| self.plan_suffix(&plan["note"], read, &mut unread))
                 .unwrap_or_else(|| ")".into());
             let line = note_line_with(plan, &format!("your newest plan{now}"));
             // The plan's list gives its id, title, kind and writer again.
@@ -5737,7 +5869,10 @@ impl Hook {
                 None,
             ));
             if let Some(b) = &mut board {
-                b.add(Unit::note("plan", plan, std::slice::from_ref(&line)));
+                let named = handover.as_ref().filter(|_| carrying);
+                let named = named.and_then(|handover| handover.as_plan(Some(plan)));
+                let unit = Unit::note("plan", plan, std::slice::from_ref(&line));
+                b.add(named.into_iter().fold(unit, Unit::carried));
             }
             lines.insert(0, line);
         }
@@ -5959,10 +6094,11 @@ impl Hook {
             if let Some(line) = swap {
                 b.add(Unit::new("notice", "swap", &[line], String::new()));
             }
-            if let Some(Handover::Named(note)) = handover.as_ref().filter(|_| carrying) {
-                let (part, named) = Handover::line(note);
+            if let Some(handover) = handover.as_ref().filter(|_| carrying)
+                && let Some((part, named)) = handover.in_one_line(plan.as_ref())
+            {
                 b.add(
-                    Unit::note("handover", note, &[part.first])
+                    Unit::note("handover", handover.note(), &[part.first])
                         .carried(named)
                         .once(),
                 );
@@ -5990,6 +6126,7 @@ impl Hook {
                             text.lines().count()
                         );
                         b.add(Unit::note("handover", note, &block).carried(named));
+                        seen.shows_handover(note);
                     }
                     Err(e) => {
                         b.complete.remove("handover");
@@ -6009,13 +6146,16 @@ impl Hook {
                 )),
                 _ => {}
             }
+            b.seen = seen;
             return b.finish(
                 self, start_view, session, mark, room, head, asked, &words, &whom, post_told,
                 unread, delivery, generation, late,
             );
         }
-        let carried_at = unkept_lines.len() + usize::from(plan.is_some());
+        let plan_at = unkept_lines.len();
+        let carried_at = plan_at + usize::from(plan.is_some());
         lines.splice(0..0, unkept_lines);
+        let stands = handover.as_ref().map(|handover| handover.note().clone());
         let mut outside_lines: Vec<String> = Vec::new();
         let mut carried_named = String::new();
         if let (true, Some(session)) = (first, session) {
@@ -6024,7 +6164,9 @@ impl Hook {
                     room,
                     session,
                     &whom,
-                    handover.as_ref(),
+                    plan.as_ref(),
+                    handover,
+                    &mut seen,
                     &recalled,
                     carried_answers,
                     &mut unread,
@@ -6035,7 +6177,9 @@ impl Hook {
                     room,
                     session,
                     &whom,
-                    handover.as_ref(),
+                    plan.as_ref(),
+                    handover,
+                    &mut seen,
                     kept_turns,
                     &recalled,
                     &mut unread,
@@ -6043,6 +6187,11 @@ impl Hook {
                 )
             };
             lines.splice(carried_at..carried_at, carried);
+            // A NOTE STANDS ONCE IN A START: the newest plan that is the handover shown whole is no line of its own.
+            if seen.handover_shown() && plan == stands {
+                let line = lines.remove(plan_at);
+                parts.retain(|part| part.first != line);
+            }
             // THE CARRIED ASKS FROM OUTSIDE THE VAULT: their block, before the recall, and one part more the opening names.
             match (outside_answer, room) {
                 (Some(Ok(read)), Some(room)) => {
@@ -6194,7 +6343,22 @@ impl Hook {
         };
         let first = posted_now.or_else(|| last_answers.remove(POST));
         resumed::finish_opening(self, session, mark, room, asked, &opening, read_to, first);
+        seen.keep(self.opened_turn(session, mark, room));
         ExitCode::SUCCESS
+    }
+
+    /// The turn a session's first start in `room` opened there, as its mark in the key folder names it once the room
+    /// has it.
+    fn opened_turn(
+        &self,
+        session: Option<&str>,
+        mark: Option<&str>,
+        room: Option<&str>,
+    ) -> Option<String> {
+        let folder = self.folder.as_deref()?;
+        opened_before(folder, session?, room?)
+            .then(|| resumed::OpenMark::read(folder, mark?)?.turn)
+            .flatten()
     }
 
     /// The notes the person wrote at the place since `at`, oldest first, as the line an end adds: `wrote: <kind>
@@ -6270,8 +6434,9 @@ impl Hook {
     /// THE FIRST START OF A SESSION (row m3-first-start-shows-what-was-carried): the lines of what was carried for
     /// `person`, ONE request at the door after the one that gives the key's proofs: the newest handover carried for it
     /// (`handover`, its own newest plan titled [`CARRIED`]) whole, as the charter is shown, or its ONE line when a newer
-    /// plan of the person's own stands over it ([`Handover`]); the titles of its carried
-    /// memory notes, each with the one call that reads it; its last Complete turns of the room's page (`turns`, newest
+    /// plan of the person's own stands over it or it was seen ([`Handover`]; as the `plan` the start shows, no line);
+    /// the titles of its carried memory notes, each with the one call that reads it, or the ONE line of those `seen`
+    /// already; its last Complete turns of the room's page (`turns`, newest
     /// first, at most [`FIRST_TURNS`]) read whole, shown oldest first. A note or turn the recall already shows
     /// (`recalled`) is not shown twice. A memory list refused says nothing (a place with no kind `memory`); the
     /// handover's text or a turn refused is named among what was not read. Nothing carried: no line.
@@ -6281,7 +6446,9 @@ impl Hook {
         room: Option<&str>,
         session: &str,
         person: &Value,
-        handover: Option<&Handover>,
+        plan: Option<&Value>,
+        handover: Option<Handover>,
+        seen: &mut carried::Seen,
         turns: &[Value],
         recalled: &[String],
         unread: &mut Vec<Unread>,
@@ -6290,8 +6457,9 @@ impl Hook {
         if person.is_null() {
             return (Vec::new(), None);
         }
+        let handover = handover.map(|handover| handover.after(seen));
         let turns = carried_turns(room, turns, recalled);
-        let calls = carried_calls(room, handover, &turns);
+        let calls = carried_calls(room, handover.as_ref(), &turns);
         let answered = self.told(calls.len()).and_then(|told| {
             let params: Vec<String> = calls
                 .iter()
@@ -6308,7 +6476,7 @@ impl Hook {
         });
         match answered {
             Ok(answered) => self.carried_shown(
-                room, session, person, handover, recalled, answered, unread, parts,
+                room, session, person, plan, handover, seen, recalled, answered, unread, parts,
             ),
             Err(e) => {
                 unread.push(Unread::of("what was carried for you", &e));
@@ -6320,15 +6488,18 @@ impl Hook {
     /// The lines of what was carried for `person` from the answers to [`carried_calls`] (in their order), and the ONE
     /// line the opening names them by (row m3-opening-names-what-was-carried): each carried part the lines show, with
     /// its count, after [`CARRIED_SHOWN`]: the handover by its title, the memory notes and the kept turns, each by its
-    /// ids. A part not shown (refused, or none) is not named, and a handover given in one line is named as that; nothing
-    /// shown, no line.
+    /// ids. A part not shown (refused, or none) is not named, and one given in one line is named as that; nothing shown,
+    /// no line. Among the turns read whole are openings that say what the person has seen, where the key folder does not:
+    /// they are asked before a part is shown.
     #[allow(clippy::too_many_arguments)]
     fn carried_shown(
         &self,
         room: Option<&str>,
         session: &str,
         person: &Value,
-        handover: Option<&Handover>,
+        plan: Option<&Value>,
+        handover: Option<Handover>,
+        seen: &mut carried::Seen,
         recalled: &[String],
         answered: Vec<Result<Value, String>>,
         unread: &mut Vec<Unread>,
@@ -6339,32 +6510,38 @@ impl Hook {
         }
         let room_id = room.unwrap_or_default();
         let mut answered = answered.into_iter();
+        let listed = answered.next();
+        let text = handover.as_ref().and_then(Handover::text);
+        let text = text.and_then(|_| answered.next());
+        let answered: Vec<Result<Value, String>> = answered.collect();
+        for read in answered.iter().flatten() {
+            seen.read(&read["output"]["turn"]);
+        }
+        let handover = handover.map(|handover| handover.after(seen));
         let mut lines = Vec::new();
         let mut named: Vec<String> = Vec::new();
-        let memory: Vec<Value> = match answered.next() {
-            Some(Ok(listed)) => listed["output"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|n| !standing::tagged(n))
-                .filter(|n| {
-                    n["writer"] == *person
-                        && n["kind"] == MEMORY_KIND
-                        && n["title"].as_str().is_some_and(|t| t.starts_with(CARRIED))
-                })
-                .filter(|n| !recalled.contains(&format!("note {}", text_of(&n["note"]))))
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
-        };
-        if let Some(Handover::Named(note)) = handover {
-            let (part, name) = Handover::line(note);
+        let listed = listed.and_then(Result::ok).unwrap_or_default();
+        let listed = listed["output"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let (had, news): (Vec<&Value>, Vec<&Value>) = listed
+            .iter()
+            .filter(|n| !standing::tagged(n))
+            .filter(|n| {
+                n["writer"] == *person
+                    && n["kind"] == MEMORY_KIND
+                    && n["title"].as_str().is_some_and(|t| t.starts_with(CARRIED))
+            })
+            .partition(|n| seen.memory(n));
+        named.extend(handover.as_ref().and_then(|h| h.as_plan(plan)));
+        if let Some((part, name)) = handover.as_ref().and_then(|h| h.in_one_line(plan)) {
             named.push(name);
             lines.push(part.first.clone());
             parts.push(part);
         }
-        if let Some(Handover::Whole(note)) = handover {
-            match answered.next() {
+        if let Some(Handover::Whole(note)) = &handover {
+            match text {
                 Some(Ok(read)) => {
                     let read = read.get("output").cloned().unwrap_or(Value::Null);
                     let (text, stopped) = self.charter_whole(&note["note"], &read, unread);
@@ -6377,8 +6554,9 @@ impl Hook {
                         text_of(&note["kind"]),
                         view::person(text_of(&note["writer"]))
                     ));
+                    seen.shows_handover(note);
                     named.push(format!(
-                        "the handover \"{}\" (note {}, {} lines)",
+                        "{HANDOVER_NAMED}\"{}\" (note {}, {} lines)",
                         one_line(&text_of(&note["title"]), 200),
                         text_of(&note["note"]),
                         text.lines().count()
@@ -6404,6 +6582,21 @@ impl Hook {
                 None => {}
             }
         }
+        // Those the person has seen are ONE line, which counts them all; a note carried since is shown by its title.
+        if !had.is_empty() {
+            let count = had.len() + news.len();
+            let (part, name) = carried::memory_line(count, listed.len() == MEMORY_LISTED);
+            named.push(name);
+            lines.push(part.first.clone());
+            parts.push(part);
+        }
+        for note in &news {
+            seen.shows_memory(note);
+        }
+        let memory: Vec<&Value> = news
+            .into_iter()
+            .filter(|n| !recalled.contains(&format!("note {}", text_of(&n["note"]))))
+            .collect();
         let memory_at = lines.len();
         for note in &memory {
             let title = one_line(&text_of(&note["title"]), 200);
@@ -6417,7 +6610,7 @@ impl Hook {
         }
         if !memory.is_empty() {
             named.push(format!(
-                "{} memory notes ({})",
+                "{}{MEMORY_NAMED}{})",
                 memory.len(),
                 memory
                     .iter()
@@ -6438,9 +6631,9 @@ impl Hook {
                             view::thing(text_of(&t["turn"])),
                             view::room(room_id),
                             view::person(text_of(&t["row"]["author"])),
-                            text_of(&t["row"]["at"]),
+                            kept::moment(t),
                             marks::of(t),
-                            one_line(&scored_text(t), 400)
+                            kept::words(t, 400)
                         )));
                     }
                 }
@@ -6458,10 +6651,7 @@ impl Hook {
         // The carried memory notes are one part, read again by the one list of them (each line names its own read too);
         // the last turns one part, read again by the room's newest page of them.
         if let Some(first) = lines.get(memory_at) {
-            let call = format!(
-                "{READ_AGAIN}notes.list {{\"kind\":{},\"tag\":null,\"about\":null,\"count\":{MEMORY_LISTED}}}",
-                json!(MEMORY_KIND)
-            );
+            let call = format!("{READ_AGAIN}notes.list {}", memory_args());
             parts.push(Part {
                 first: first.clone(),
                 lines: memory.len(),

@@ -360,7 +360,14 @@ pub fn present(
         let title = if base == 0 {
             hit.text.clone()
         } else {
-            view::line(format!("- turn {} at {}", view::thing(&*r.id), r.at))
+            // The turn's own line says its moment as a date when the hooks kept it.
+            let date = utc_text(r.at / 1000);
+            let at = if hit.text.contains(&format!(" at {date}")) {
+                date
+            } else {
+                r.at.to_string()
+            };
+            view::line(format!("- turn {} at {at}", view::thing(&*r.id)))
         };
         let mut levels = vec![(0, title)];
         if base == 1 {
@@ -506,12 +513,13 @@ fn turns(
             },
             version: json!(at),
             text: view::line(format!(
-                "- turn {} in room {}, kept by {} at {at}{}: {}",
+                "- turn {} in room {}, kept by {} at {}{}: {}",
                 view::thing(id),
                 view::room(room),
                 view::person(text_of(&t["row"]["author"])),
+                kept::moment(t),
                 marks::of(t),
-                one_line(&text, 400)
+                kept::words(t, 400)
             )),
             read: format!("talk.read.turn {}", turn_args(room, &t["turn"])),
         });

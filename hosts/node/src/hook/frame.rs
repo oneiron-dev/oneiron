@@ -36,7 +36,7 @@ pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     result
 }
 
-fn save(path: &Path, data: &impl Serialize) {
+pub(super) fn save(path: &Path, data: &impl Serialize) {
     if let Err(e) = serde_json::to_vec(data)
         .map_err(io::Error::from)
         .and_then(|bytes| replace(path, &bytes))
@@ -99,6 +99,56 @@ struct Cursor {
     scope: String,
     sequence: u64,
     delivered: BTreeMap<String, String>,
+}
+
+/// The cursor of a session's frames as the key folder keeps it (a new one where none of this epoch stands), what it is
+/// kept for, and its file.
+fn cursor_of(
+    hook: &Hook,
+    session: Option<&str>,
+    whom: &Value,
+    epoch: Option<&str>,
+) -> (Value, Option<PathBuf>, Cursor) {
+    let scope = json!({
+        "session": session, "place": hook.place, "room": hook.room, "table": hook.table,
+        "person": whom,
+    });
+    let name = digest(scope.to_string().as_bytes());
+    let path = hook
+        .folder
+        .as_ref()
+        .filter(|_| epoch.is_some())
+        .map(|f| f.join("start-cursors").join(&name));
+    let epoch = epoch.unwrap_or_default();
+    let cursor = path
+        .as_ref()
+        .and_then(|p| fs::read(p).ok())
+        .and_then(|data| serde_json::from_slice::<Cursor>(&data).ok())
+        .filter(|c| {
+            c.scope == name
+                && c.epoch == epoch
+                && c.sequence < u64::MAX
+                && c.delivered.values().all(|d| hex::decode::<32>(d).is_some())
+        })
+        .unwrap_or_else(|| Cursor {
+            epoch: epoch.to_owned(),
+            scope: name,
+            sequence: 0,
+            delivered: BTreeMap::new(),
+        });
+    (scope, path, cursor)
+}
+
+/// Whether a frame of the session gave it the unit `key`.
+pub(super) fn given(
+    hook: &Hook,
+    session: Option<&str>,
+    whom: &Value,
+    epoch: Option<&str>,
+    key: &str,
+) -> bool {
+    let (_, _, cursor) = cursor_of(hook, session, whom, epoch);
+    cursor.delivered.contains_key(key)
 }
 
 pub(super) struct Unit {
@@ -233,6 +283,8 @@ pub(super) struct Frame {
     /// What still stands though no unit shows it, by its key: it is not gone.
     pub still: BTreeSet<String>,
     pub pending: Pending,
+    /// What the person has seen of what was carried for it, and what this start shows of it.
+    pub seen: carried::Seen,
     owner: owner_words::Words,
     pub reserved: BTreeSet<String>,
     pub batch: Option<stream::Batch>,
@@ -269,6 +321,7 @@ impl Frame {
             complete,
             still: BTreeSet::new(),
             pending: Pending::default(),
+            seen: carried::Seen::default(),
             owner: owner_words::Words::default(),
             reserved: BTreeSet::new(),
             batch: None,
@@ -615,30 +668,10 @@ impl Frame {
         epoch: Option<String>,
         late: Vec<Late<'_>>,
     ) -> ExitCode {
-        let scope = json!({"session":session,"place":hook.place,"room":hook.room,"table":hook.table,"person":whom});
-        let name = digest(scope.to_string().as_bytes());
-        let path = hook
-            .folder
-            .as_ref()
-            .filter(|_| epoch.is_some())
-            .map(|f| f.join("start-cursors").join(&name));
+        let (scope, path, mut cursor) = cursor_of(hook, session, whom, epoch.as_deref());
         let epoch = epoch.unwrap_or_default();
-        let mut cursor = path
-            .as_ref()
-            .and_then(|p| fs::read(p).ok())
-            .and_then(|data| serde_json::from_slice::<Cursor>(&data).ok())
-            .filter(|c| {
-                c.scope == name
-                    && c.epoch == epoch
-                    && c.sequence < u64::MAX
-                    && c.delivered.values().all(|d| hex::decode::<32>(d).is_some())
-            })
-            .unwrap_or_else(|| Cursor {
-                epoch: epoch.clone(),
-                scope: name,
-                sequence: 0,
-                delivered: BTreeMap::new(),
-            });
+        // The words are looked up and judged by what the turn is about; its opening says what was asked.
+        let sought = sought(asked);
         let base = (cursor.sequence > 0).then_some(cursor.sequence);
         let mode = if base.is_some() { "delta" } else { "keyframe" };
         self.changes(&cursor);
@@ -646,7 +679,7 @@ impl Frame {
         let (rank, count_cut) =
             match self
                 .policy
-                .rank(hook, asked, words, &self.reserved, self.batch.take())
+                .rank(hook, &sought, words, &self.reserved, self.batch.take())
             {
                 Ok(hits) => (
                     if hits.is_empty() {
@@ -655,7 +688,7 @@ impl Frame {
                         "ranked"
                     }
                     .to_string(),
-                    self.recall(hits, hook, &scope, asked),
+                    self.recall(hits, hook, &scope, &sought),
                 ),
                 Err(reason) => {
                     unread.insert(
@@ -767,6 +800,9 @@ impl Frame {
             return ExitCode::SUCCESS;
         };
         self.pending.commit(&self.units, turn.as_deref());
+        let handover = |u: &Unit| u.group == "handover" && !u.once;
+        let saw = turn.clone().filter(|_| self.shown().any(handover));
+        std::mem::take(&mut self.seen).keep(saw);
         let mut state = Vec::new();
         for unit in self.shown() {
             if let Some(rev) = &unit.revision {
@@ -903,7 +939,8 @@ impl Late<'_> {
             stamp
         } else {
             let id = Value::String(unit.id.clone());
-            let now = hook.plan_suffix(&id, answer, unread);
+            let read = answer.and_then(|a| result_of("memory.read_document_at", &a));
+            let now = hook.plan_suffix(&id, read, unread);
             let line = &mut unit.lines[0];
             *line = view::grown(line, line.strip_suffix(')').unwrap_or(line), &now);
             unit.part.first.clone_from(line);

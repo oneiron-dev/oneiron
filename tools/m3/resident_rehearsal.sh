@@ -21,7 +21,8 @@
 #   swap    that seat ends; the SAME person gets a seat by the Codex kit (attach.sh --harness codex: .codex/config.toml
 #           with ANOTHER model named, and the wrapper .codex/oneiron-seat) in the same folder, its key folder a copy of
 #           the first seat's; the wrapper runs a stand-in for codex's command, which reads its brief and makes the same
-#           calls through the codex MCP entry (no model);
+#           calls through the codex MCP entry (no model), and the ONE call its brief's line of the carried memory notes
+#           names, as written;
 #   cases   the new seat's first hook start (a plain task, no word of the old turns) and its reads, held against what the
 #           first seat knew, and its verbs against what the first seat could do: "<case>: green (...)" or "<case>:
 #           LACKS: <what is missing>". A LACKS line does not fail the check. The lines name kinds of files and counts,
@@ -438,9 +439,21 @@ read -r ND NR NH <<< "$N1"
 plan "$T/plan2" reads opening find "${W}wren" view "$NH" note result "seat two's result $W" "The second seat read the ${W}wren shelf's handover." post "seat two carries on with the ${W}wren shelf." || red "swap: no plan of the new seat"
 TASK2="carry on where the last session stopped"
 S2=seat2-$W
+# A SWAP COUNTS AS SEEN (row a-fresh-session-start-shows-carried-parts-until-seen): a first start of the person's after a
+# turn that was shown the carried memory notes has ended gives them in ONE line, with the ONE call that lists them; the
+# stand-in makes that call as written, after its plan's (none: its brief holds no such line)
+cat > "$T/memory_call.py" <<'PY'
+import json, re, sys
+brief, plan = open(sys.argv[1], encoding="utf-8", errors="replace").read(), sys.argv[2]
+m = re.search(r"^- (?:at least )?\d+ memory notes were carried for you \(you have seen their titles\); list them: notes\.list (\{.*\})$", brief, re.M)
+if m:
+    steps = json.load(open(plan))
+    steps.append({"tool": "notes_list", "as": "memory list", "args": json.loads(m[1])})
+    json.dump(steps, open(plan, "w"))
+PY
 ( cd "$N" && printf '%s' "$TASK2" | env -i PATH=/usr/bin:/bin ONEIRON_REPLY_VIEW=whole HOME="$T/home-codex" ONEIRON_SESSION="$S2" "$N/.codex/oneiron-seat" \
-    bash -c 'cat > "$1"; python3 -I "$2" "$3" toml "$4" "$5" "$6" > "$7" 2> "$7.err"; echo "stand-in codex ($8) read its brief of $(grep -c . "$1") lines and made its calls"' _ \
-    "$T/handed.codex" "$T/drive.py" "$m2" "$N/.codex/config.toml" "$PLACE_R" "$T/plan2" "$T/s2.mcp" "$MODEL_B" ) > "$T/run.codex" 2> "$T/run.codex.err" \
+    bash -c 'cat > "$1"; python3 -I "$9" "$1" "$6"; python3 -I "$2" "$3" toml "$4" "$5" "$6" > "$7" 2> "$7.err"; echo "stand-in codex ($8) read its brief of $(grep -c . "$1") lines and made its calls"' _ \
+    "$T/handed.codex" "$T/drive.py" "$m2" "$N/.codex/config.toml" "$PLACE_R" "$T/plan2" "$T/s2.mcp" "$MODEL_B" "$T/memory_call.py" ) > "$T/run.codex" 2> "$T/run.codex.err" \
   || red "swap: the codex wrapper around the stand-in exited non-zero: $(first "$T/run.codex.err" "$T/run.codex")"
 [ -s "$T/handed.codex" ] && [ -s "$T/s2.mcp" ] || red "swap: the stand-in was handed no brief or made no calls: $(first "$T/run.codex.err" "$T/s2.mcp.err")"
 room_of a "$T/room.after" || red "swap: the Owner's read of the room: $WHY"
@@ -712,8 +725,18 @@ mem = [n for k, n, f in carried if k == "memory"]
 if OWED == "owed" and not kinds.get("memory"):
     pass
 elif kinds.get("memory"):
-    case("memory", len(mem) == len(kinds["memory"]) and all(shown(n) for n in mem), f"{len(mem)} of {len(kinds['memory'])} memory files carried, each shown at the new seat's first hook start",
-         f"{sum(shown(n) for n in mem)} of {len(kinds['memory'])} memory files shown at the new seat's first hook start (a plain task), {sum(shown1(n) for n in mem)} at the first seat's (its task held their words): a carried memory is recalled by the task's words alone")
+    # A SWAP COUNTS AS SEEN (row a-fresh-session-start-shows-carried-parts-until-seen; Design 24 Dec 20:35): "seen" is kept for
+    # the person in the room, never for a seat, a harness or a model. The first seat's first start, before a turn of the
+    # person that was shown them had ended, shows each carried memory note; the new seat's first start gives them in ONE
+    # line, its count the number carried, and the ONE call that line names, made by the new seat as written, lists each.
+    one = re.search(r"^- (\d+) memory notes were carried for you \(you have seen their titles\); list them: notes\.list \{.*\}$", recall, re.M)
+    called = res(s2, "memory list")
+    listed_m = {n["note"] for n in ((called or {}).get("output") or [])} if ok(called) else set()
+    case("memory", len(mem) == len(kinds["memory"]) and all(shown1(n) for n in mem) and bool(one) and int(one[1]) == len(mem) and set(mem) <= listed_m,
+         f"{len(mem)} of {len(kinds['memory'])} memory files carried; the first seat's first hook start, before any turn shown them had ended, showed each; the new seat's first hook start gives them in ONE line that counts the {len(mem)} carried, and the ONE call that line names, made by the new seat as written, lists each",
+         f"{len(mem)} of {len(kinds['memory'])} memory files carried; the first seat's first hook start showed {sum(shown1(n) for n in mem)} of them; the new seat's first hook start "
+         + (f"gives them in ONE line that counts {one[1]}" if one else "gives no ONE line of them with their count")
+         + "; " + (f"the ONE call that line names, made by the new seat, lists {len(set(mem) & listed_m)} of them" if called else "the new seat made no call such a line names"))
 else:
     case("memory", False, "", "the folder holds no memory/*.md: no memory of the seat was carried (the move reads memory/ in the folder alone)")
 listed2 = {n["note"] for n in ((res(s2, "list") or {}).get("output") or [])}

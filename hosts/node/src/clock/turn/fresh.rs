@@ -364,14 +364,21 @@ fn fresh_stdin(recall: &str, previous: Option<&Previous>, task: &str) -> Vec<u8>
 fn opening_above(recall: &str, pinned: &Previous) -> String {
     let [id, number] = &pinned.names;
     let own = [id, number].map(|name| format!("- turn {name} in room "));
-    let moment = format!(" at {}", pinned.at);
+    // The line of a turn the hooks kept says its moment as a date, that of any other as the vault's count.
+    let date = pinned.at.parse::<u64>().ok();
+    let date = date.map(|at| format!(" at {}", host_node::hook::utc_text(at / 1000)));
+    let moments: Vec<String> = date
+        .into_iter()
+        .chain([format!(" at {}", pinned.at)])
+        .collect();
     let line_of = |line: &str| {
         let shows = own.iter().any(|own| line.starts_with(own));
-        let said = line.split_once(&moment).filter(|_| shows);
-        match said.and_then(|(head, rest)| Some((head, rest.split_once(": ")?.0))) {
-            Some((head, marks)) => format!("{head}{moment}{marks}: {SHOWN_BELOW}\n"),
-            None => line.to_string(),
-        }
+        let said = moments.iter().filter(|_| shows).find_map(|moment| {
+            let (head, rest) = line.split_once(moment)?;
+            let (marks, _) = rest.split_once(": ")?;
+            Some(format!("{head}{moment}{marks}: {SHOWN_BELOW}\n"))
+        });
+        said.unwrap_or_else(|| line.to_string())
     };
     recall.split_inclusive('\n').map(line_of).collect()
 }

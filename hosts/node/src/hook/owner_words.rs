@@ -388,7 +388,8 @@ impl Cover {
     }
 }
 
-fn ended_opening(t: &Value, me: &Value) -> bool {
+/// Whether `t` is a turn of `me` that a start opened and that has ended: what its opening showed was seen.
+pub(super) fn ended_opening(t: &Value, me: &Value) -> bool {
     t["row"]["author"] == *me && t["end"] == "Complete" && headed_kept_by_hooks(t)
 }
 

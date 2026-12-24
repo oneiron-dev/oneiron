@@ -1028,7 +1028,16 @@ impl Home {
 
     /// The kind `plan` of notes, which the starts of seats read.
     pub fn plans(&self) {
-        self.owner("notes.kind.register", json!({"kind": "plan", "name": "Plan", "level": "vault", "extraction": "allowed", "retention": "durable", "archive_after_days": null}));
+        self.notes_of("plan", "Plan");
+    }
+
+    /// A kind of notes the vault keeps and every reader of a place is shown.
+    pub fn notes_of(&self, kind: &str, name: &str) {
+        let of = json!({
+            "kind": kind, "name": name, "level": "vault", "extraction": "allowed",
+            "retention": "durable", "archive_after_days": null,
+        });
+        self.owner("notes.kind.register", of);
     }
 
     /// What a hook of the seat's harness prints ([`Home::hook`]), its event on standard input.
