@@ -548,7 +548,8 @@ impl ProgramBody {
 
     /// TEAM-21, THE CLAIM: a work id that names a task is handed in by the person who holds the task's open try (the
     /// claim its `tasks.take` made), or by the Owner's own act; else [`words::NOT_THE_HOLDER`], naming the holder or
-    /// that nobody holds it. The Owner's own act is not asked. The claim is read through `tasks.get` inside the
+    /// that nobody holds it. The Owner's own act is not asked. Who has the verb's act power hands in for the holder,
+    /// but no withheld task ([`Self::is_withheld`]). The claim is read through `tasks.get` inside the
     /// caller's act, so the caller sees what it may see and no more. A work id that names no task (not a task's id, no
     /// task of it that the caller sees here, or no `tasks` in this vault) is plain work and passes.
     /// THE TRY (TEAM3-02): what passes is answered with the holder's open try as that read saw it (none: plain work or
@@ -572,6 +573,12 @@ impl ProgramBody {
             state,
             TaskState::Done | TaskState::Failed | TaskState::Cancelled
         )
+    }
+
+    /// A task that nobody holds and nobody may take, as a pause leaves it until it is resumed. No act power opens it:
+    /// only the Owner's own act hands it in.
+    fn is_withheld(seen: &TaskSeen) -> bool {
+        !Self::is_closed(seen.state) && seen.holder.is_none() && !seen.open_to_take
     }
 
     fn claim_checked(
@@ -607,7 +614,8 @@ impl ProgramBody {
             return Ok((Some(accepted), Some(attempt), false));
         }
         let nested = core.called_by_a_body();
-        if !nested && core.grant_basis().is_granted() {
+        let basis = core.grant_basis();
+        if !nested && basis.is_granted() && (basis.is_direct_owner() || !Self::is_withheld(&seen)) {
             return Ok((Self::accepted_from(seen), None, true));
         }
         // A CLOSED TASK (row m3-table-close-is-closed-in-the-vault): a task that ended (done, failed, cancelled) is
@@ -1581,7 +1589,12 @@ impl CompiledBody for ProgramBody {
                                 format!("only the holder of task {} hands it in", asked.work),
                             ));
                         }
-                        return Ok(PowerRequirement::act_power_bound(bound));
+                        // No act power opens a withheld task, so none is asked for: the claim refuses it.
+                        return Ok(if Self::is_withheld(&seen) {
+                            PowerRequirement::ordinary_bound(bound)
+                        } else {
+                            PowerRequirement::act_power_bound(bound)
+                        });
                     }
                     Err(refusal)
                         if [

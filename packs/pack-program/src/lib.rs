@@ -22,8 +22,10 @@
 //! [`words::NOT_THE_REQUIRED_TEST`] and nothing moves. A work id that names no task, and a task whose brief names no
 //! command, land on any passed run of the head, as before.
 //! [`verbs::HAND_IN`] checks the claim (TEAM-21): a work id that names a task of `tasks` is handed in by the person who
-//! holds that task's open try (its `tasks.take`), or by the Owner's own act; anyone else is refused
-//! [`words::NOT_THE_HOLDER`]. A work id that names no task is plain work and is handed in as before.
+//! holds that task's open try (its `tasks.take`), by the Owner's own act, or by one who has the verb's act power (a
+//! member, as shipped; without it a direct call waits for the Owner's word). A task that nobody holds and nobody may
+//! take, as a pause leaves it, is opened by no power: all but the Owner are refused [`words::NOT_THE_HOLDER`]. A work
+//! id that names no task is plain work and is handed in as before.
 //! [`verbs::RESTORE_LANDING`] (TEAM2-05): at a restore of the lane's table, a row that landed and was not finished yet
 //! keeps its landing: the branch and the landed commit its copy carried are kept under the row's work id here and read
 //! `landed`; nothing is merged or pushed. No role's preset holds it: the Owner's act (the restore is his).

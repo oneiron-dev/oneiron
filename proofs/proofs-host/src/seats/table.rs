@@ -1,7 +1,7 @@
 //! The table of tasks on a [`Home`], and the hand-ins kept beside it: what a checked act names, and the moves that
 //! bring a task to the state a test starts from.
 
-use crate::program::{Home, Seat};
+use crate::program::{Home, Seat, shown};
 use serde_json::{Value, json};
 
 impl Home {
@@ -44,6 +44,33 @@ impl Home {
             self.cuts(None),
             before,
             "{verb} is refused and changes nothing"
+        );
+    }
+
+    /// The seat's call is held, the Owner is asked for this act power, which the seat lacks, and no task and no hand-in
+    /// of the home's world is changed.
+    #[track_caller]
+    pub fn held_for(&self, seat: &Seat, verb: &str, args: Value, power: &str) {
+        let before = self.cuts(None);
+        let answer = self.call_as(seat, &self.place, verb, args);
+        assert_eq!(
+            answer["result"]["answer"],
+            "held",
+            "{verb}: {}",
+            shown(&answer)
+        );
+        let asks = self.owner("checkin.open_asks", Value::Null);
+        let is_its = |ask: &Value| {
+            ask["asker"] == seat.id && ask["verb"] == verb && ask["opening"]["key"] == power
+        };
+        assert!(
+            asks.as_array().expect("a list of asks").iter().any(is_its),
+            "{verb} asks for {power}: {asks}"
+        );
+        assert_eq!(
+            self.cuts(None),
+            before,
+            "{verb} is held and changes nothing"
         );
     }
 }

@@ -9,6 +9,9 @@ use proofs_host::shows;
 use proofs_host::{Answer, Build, Route, Service};
 use serde_json::{Value, json};
 
+/// The act power of the hand-in: as shipped a member has it, and hands in what another holds.
+const POWER: &str = "program.power.hand_in";
+
 fn cut(home: &Home, task: &Value) -> Value {
     home.owner("program.hand_in_cut", json!({"work": task}))
 }
@@ -25,9 +28,14 @@ fn stands(home: &Home, task: &Value, history: &[&Value], current: &Value) -> Val
 fn hand_in_basis() {
     let mut home = Home::with(&["tasks", "program"]);
     home.never_ask();
-    let [builder, second, blind] = ["builder", "second", "blind"].map(|label| home.seat(label));
+    let [builder, second, onlooker, blind] =
+        ["builder", "second", "onlooker", "blind"].map(|label| home.seat(label));
     home.member(&builder);
     home.member(&second);
+    home.give(
+        onlooker.holder(),
+        &["program.hand_in", "tasks.get", "memory.read"],
+    );
     home.give(
         blind.holder(),
         &["program.hand_in", "program.hand_in_cut", "tasks.get"],
@@ -36,12 +44,10 @@ fn hand_in_basis() {
     let empty = stands(&home, task, &[], &Value::Null);
     shows!(empty, {"revision": 0, "through": 0});
     let attempt = home.takes(&builder, task);
-    home.refuses(
-        &second,
-        "program.hand_in",
-        hand_in(task, "wrong"),
-        "gate.opening_required",
-    );
+    // A seat that sees who holds the task, and has no act power, hands in nothing: the Owner is asked.
+    let seen = home.by(&onlooker, "tasks.get", json!({"task": task}));
+    shows!(seen, {"holder": builder.id, "attempt": attempt});
+    home.held_for(&onlooker, "program.hand_in", hand_in(task, "wrong"), POWER);
     // Work that is no task leaves no proof and moves no cut.
     let plain = home.by(&builder, "program.hand_in", hand_in(&json!("plain"), "A"));
     assert!(plain["proof"].is_null());
@@ -51,14 +57,19 @@ fn hand_in_basis() {
     shows!(c, {"task": task, "holder": builder.id, "attempt": attempt, "head": "A"});
     let three = stands(&home, task, &[&a, &b, &c], &c);
     assert_eq!(three["revision"], 3);
-    // A seat that sees no task reads an empty history and cannot take the slot, however it spells the work.
+    // A seat that sees no task reads an empty history and cannot take the slot, however it spells the work: its second
+    // spelling meets the ask that the first one left waiting.
     let unseen = home.by(&blind, "program.hand_in_cut", json!({"work": task}));
     shows!(unseen, {"history": [], "current": null, "cut": empty});
     let spelled = json!(task.as_str().unwrap().to_uppercase());
-    for work in [task, &spelled] {
-        let args = with(&hand_in(work, "forged"), json!({"branch": "evil"}));
-        home.refuses(&blind, "program.hand_in", args, "gate.opening_required");
-    }
+    let forged = |work: &Value| with(&hand_in(work, "forged"), json!({"branch": "evil"}));
+    home.held_for(&blind, "program.hand_in", forged(task), POWER);
+    home.refuses(
+        &blind,
+        "program.hand_in",
+        forged(&spelled),
+        "checkin.opening_request_waits",
+    );
     let facet = with(&home.place, json!({"facet": {"One": id("a facet")}}));
     let inside = home.call_as(&builder, &facet, "program.hand_in", hand_in(task, "inside"));
     assert_eq!(word(&inside), "program.claim_unread");
@@ -71,17 +82,30 @@ fn hand_in_basis() {
         "tasks.give_back",
         json!({"task": task, "text": "over to you", "attempt": attempt}),
     );
-    assert_ne!(home.takes(&second, task), attempt);
+    let again = home.takes(&second, task);
+    assert_ne!(again, attempt);
     let d = home.submits(&second, task, "D");
-    let four = stands(&home, task, &[&a, &b, &c, &d], &d);
+    stands(&home, task, &[&a, &b, &c, &d], &d);
+    // A member hands in what another holds, by the act power: the proof is of the holder and its try.
+    let e = home.submits(&builder, task, "E");
+    shows!(e, {"holder": second.id, "attempt": again, "head": "E"});
+    let five = stands(&home, task, &[&a, &b, &c, &d, &e], &e);
     home.owner(
         "program.restore_landing",
         json!({"work": task, "branch": "change", "commit": "merged"}),
     );
-    let landed = stands(&home, task, &[&a, &b, &c, &d], &Value::Null);
+    let landed = stands(&home, task, &[&a, &b, &c, &d, &e], &Value::Null);
     assert_eq!(
         landed["revision"].as_u64(),
-        four["revision"].as_u64().map(|n| n + 1)
+        five["revision"].as_u64().map(|n| n + 1)
+    );
+    // No act power opens a task that nobody holds and nobody may take: the call is refused, and nobody is asked.
+    let withheld = &home.task(&home.place, "not yet", None, json!({}));
+    home.refuses(
+        &onlooker,
+        "program.hand_in",
+        hand_in(withheld, "early"),
+        "program.not_the_holder",
     );
 }
 
