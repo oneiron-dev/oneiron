@@ -157,22 +157,10 @@ fn ordinary(
     let is_owner = core_grant::is_owner(by, &f.grant, &f.people);
     let chain = crate::judge::parent_chain_of(read, &ask.act.place)
         .unwrap_or_else(|_| core_scope::ParentChain::alone(ask.act.place));
-    let role_table =
-        crate::judge::role_table_in_force(read, &chain).unwrap_or_else(|_| f.role_value().clone());
     let power = &verb_row.entry.decl.power;
     let reads_only = !verb_row.entry.decl.is_write();
     let held_act_power = held.origin.act_power();
     let act_desc = held_act_power.and_then(|p| judge::act_power_descriptor_for_power(read, p));
-    let non_proposal = |allowed: &core_grant::Allowed| {
-        reads_only
-            || !allowed.under.iter().any(|u| {
-                u.basis.grant().is_some_and(|id| {
-                    f.grant
-                        .grant(&id)
-                        .is_some_and(|(g, _)| g.kind.is_proposal())
-                })
-            })
-    };
     let non_act_pause = held_act_power
         .is_none()
         .then(|| judge::pause_after(read, &chain).unwrap_or(core_decls::setting::Value::Absent));
@@ -189,31 +177,15 @@ fn ordinary(
         let after = non_act_pause
             .as_ref()
             .unwrap_or(&core_decls::setting::Value::Absent);
-        let verdict = core_grant::judge(
-            &core_decls::grant::Holder::person(by),
+        judge::eval_ordinary_answer_candidate(
+            read,
+            by,
             power,
             &ask.act.reach,
-            &f.grant,
-            &role_table,
-            &f.people,
             &chain,
-            times.authority,
-        );
-        match &verdict {
-            core_grant::Verdict::Yes(allowed)
-                if non_proposal(allowed) && judge::allowed_not_paused(read, allowed, after) =>
-            {
-                let role = allowed.under.iter().find_map(|u| {
-                    let id = u.basis.grant()?;
-                    f.grant
-                        .grant(&id)
-                        .filter(|(_, state)| *state == core_grant::GrantState::Standing)
-                        .and_then(|(g, _)| g.role.clone())
-                });
-                (true, role)
-            }
-            _ => (false, None),
-        }
+            after,
+            reads_only,
+        )
     };
     let me = core_checkin::Actor {
         person: by,
@@ -242,33 +214,28 @@ fn ordinary(
             ));
         }
     } else {
-        for holder in core_checkin::holders_of_power(
-            &f.grant,
+        let after = non_act_pause
+            .as_ref()
+            .unwrap_or(&core_decls::setting::Value::Absent);
+        for holder in judge::holders_of_ordinary_answer_power(
+            f,
             power,
             &ask.act.reach,
-            &role_table,
-            &f.people,
             &chain,
-            times.authority,
+            read.times.authority,
+            reads_only,
         ) {
-            let verdict = core_grant::judge(
-                &core_decls::grant::Holder::person(holder),
+            if judge::eval_ordinary_answer_candidate(
+                read,
+                holder,
                 power,
                 &ask.act.reach,
-                &f.grant,
-                &role_table,
-                &f.people,
                 &chain,
-                times.authority,
-            );
-            let after = non_act_pause
-                .as_ref()
-                .unwrap_or(&core_decls::setting::Value::Absent);
-            if matches!(
-                &verdict,
-                core_grant::Verdict::Yes(allowed)
-                    if non_proposal(allowed) && judge::allowed_not_paused(read, allowed, after)
-            ) {
+                after,
+                reads_only,
+            )
+            .0
+            {
                 live_holders.insert(holder);
             }
         }

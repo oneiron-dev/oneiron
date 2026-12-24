@@ -13,7 +13,7 @@ use crate::folded::{FoldContext, Folded};
 use crate::opening::{OnceTarget, normalize_reach};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_decls::grant::{Holder, PactEndKind, act_power_name, owner_open_key};
+use core_decls::grant::{PactEndKind, act_power_name, owner_open_key};
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SetBy, Value, ValueType};
 use core_grant::fold::act_kinds as grant_kinds;
 use core_grant::{Reach, ReachRule};
@@ -226,15 +226,7 @@ fn check_ordinary_once_yes(
         ));
     }
     if !is_owner_grade
-        && !holder_may_approve_ordinary(
-            f,
-            view,
-            Some(cx.tables),
-            act,
-            approver,
-            &once.power,
-            &once.reach,
-        )
+        && !holder_may_approve_ordinary(f, view, act, approver, &once.power, &once.reach)
         && !super::person_holds_act_power_non_proposal_at(
             f,
             view,
@@ -528,7 +520,6 @@ fn opening_once_yes_entry_authorized(
                     || holder_may_approve_ordinary(
                         authority,
                         view,
-                        Some(cx.tables),
                         act,
                         entry.approver,
                         &entry.yes.power,
@@ -667,7 +658,6 @@ pub(super) fn matching_direct_power_once_yes(
             || (holder_may_approve_ordinary(
                 authority,
                 view,
-                None,
                 act,
                 entry.approver,
                 required_fold_power,
@@ -676,7 +666,6 @@ pub(super) fn matching_direct_power_once_yes(
                 || holder_may_approve_ordinary(
                     authority,
                     view,
-                    None,
                     act,
                     entry.approver,
                     expected_once_power,
@@ -758,78 +747,25 @@ fn valid_opening_key_for_once_yes(
     }
 }
 
-fn effective_ordinary_role_table(
-    f: &Folded,
-    tables: Option<&core_pack::Tables>,
-) -> Result<core_grant::RoleTable, Refusal> {
-    let table = f.role_table().map_err(Clone::clone)?.clone();
-    let Some(tables) = tables else {
-        return Ok(table);
-    };
-    let active_pins = f.active_in_force_pins();
-    let active_owner = |owner: &Name| {
-        if active_pins.is_empty() {
-            *owner == core_pack::CORE
-        } else {
-            active_pins.contains_key(owner)
-        }
-    };
-    let mut ordinary: std::collections::BTreeMap<Name, BTreeSet<Name>> =
-        std::collections::BTreeMap::new();
-    for (role, powers) in &tables.role_presets {
-        for power in powers {
-            if core_grant::verb_of_act_power(power).is_some() {
-                continue;
-            }
-            if tables
-                .verbs
-                .iter()
-                .any(|d| active_owner(&d.owner) && d.what.decl.power == *power)
-            {
-                ordinary
-                    .entry(role.clone())
-                    .or_default()
-                    .insert(power.clone());
-            }
-        }
-    }
-    if ordinary.is_empty() {
-        Ok(table)
-    } else {
-        Ok(table.with_presets(&ordinary))
-    }
-}
-
 fn holder_may_approve_ordinary(
     f: &Folded,
     view: &dyn View,
-    tables: Option<&core_pack::Tables>,
     act: &SignedAct,
     approver: PersonId,
     power: &Name,
     reach: &Reach,
 ) -> bool {
     let chain = project_chain_at(view, f, Some(*reach));
-    let role_table = effective_ordinary_role_table(f, tables);
-    let verdict = core_grant::judge_act(
-        &Holder::person(approver),
+    let at = act_at(f, act.id(), act);
+    crate::judge::ordinary_answer_power(
+        f,
+        approver,
         power,
         reach,
-        &f.grant,
-        role_table.as_ref(),
-        &f.people,
         &chain,
         act.body.at,
-        &act_at(f, act.id(), act),
-    );
-    match verdict {
-        core_grant::Verdict::Yes(allowed) => !allowed.under.iter().any(|u| {
-            u.basis.grant().is_some_and(|id| {
-                f.grant
-                    .grant(&id)
-                    .is_some_and(|(g, _)| g.kind.is_proposal())
-            })
-        }),
-        core_grant::Verdict::No(_) => false,
-    }
+        Some(&at),
+        false,
+    )
+    .is_some()
 }

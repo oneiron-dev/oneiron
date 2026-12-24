@@ -37,9 +37,8 @@ use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question
 use core_checkin::{
     Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder,
     LadderValues, Mode, ModeInForce, ModeRows, OwnerOwnAct, RoleDefaults, RungWaits, act_classes,
-    guards_off_in, holders_of_power, ladder_with_waits, mode_in_force,
-    mode_in_force_by_row_or_role, mode_in_force_under_standing_grant, read_mode_rows,
-    shipped_role_defaults, standing_row,
+    guards_off_in, ladder_with_waits, mode_in_force, mode_in_force_by_row_or_role,
+    mode_in_force_under_standing_grant, read_mode_rows, shipped_role_defaults, standing_row,
 };
 use core_decls::grant::powers;
 use core_decls::grant::{Holder, HolderKind};
@@ -2991,7 +2990,7 @@ fn allowed_may_pause(read: &ReadState, allowed: &Allowed) -> bool {
 /// stands under that went unused longer than `grant.agent_access_pauses_after_unused_ms` refuses the call with
 /// `grant.paused` (Grant's `access::paused`, from the Grant's last-use row) until the Owner resumes it. A person's
 /// Grant never pauses; nothing here lets through what the judgement refused.
-fn not_paused(read: &ReadState, allowed: &Allowed, chain: &ParentChain) -> Result<(), Refusal> {
+pub fn not_paused(read: &ReadState, allowed: &Allowed, chain: &ParentChain) -> Result<(), Refusal> {
     if !allowed_may_pause(read, allowed) {
         return Ok(());
     }
@@ -3135,9 +3134,14 @@ fn role_grant_effectively_stands(
         {
             Some(t) => Some(t),
             None => {
-                role_table_owned = role_table_in_force(read, chain)
-                    .ok()
-                    .and_then(|v| core_grant::RoleTable::read(&v).ok());
+                role_table_owned = value_in_force(
+                    &read.snapshot,
+                    &read.tables.keys,
+                    &KEY_ROLE_TABLE,
+                    &ReadAt::vault(),
+                )
+                .ok()
+                .and_then(|f| core_grant::RoleTable::read(&f.value).ok());
                 role_table_owned.as_ref()
             }
         },
@@ -3467,7 +3471,7 @@ pub fn eval_act_power_candidate(
             pause_after: &after,
             last_use_of: &|id| core_grant::access::last_use_of(&read.snapshot, id),
         },
-        role_presets: Some(read.verbs.role_presets()),
+        role_presets: None,
     };
     match read.folded.act_power_at(&query) {
         core_grant::ActPowerJudgement::Allowed(allowed) => {
@@ -3562,6 +3566,140 @@ pub fn holders_of_act_power(
     out
 }
 
+/// The ONE judgement of whether `approver` holds ordinary `power` at `reach` to answer a Check-in
+/// ask or sign a `checkin.once_yes` (G1 & G2).
+///
+/// Reads ONLY the authority log's Grants (`f.grant`), People (`f.people`), and role table Setting
+/// (`f.role_table()`) — never `core_pack::Tables`, `VerbTable`, or this machine's pack presets,
+/// verbs, or pins.
+///
+/// - `at_act == Some(act)`: judges at the signed act's parents (`core_grant::judge_act`, fold).
+/// - `at_act == None`: judges live (`core_grant::judge_with`, ladder and Gate signing/resuming).
+/// - `allow_proposal == false`: refuses any basis citing a `GrantKind::Proposal`.
+#[allow(clippy::too_many_arguments)]
+pub fn ordinary_answer_power(
+    f: &crate::folded::Folded,
+    approver: PersonId,
+    power: &Name,
+    reach: &Reach,
+    chain: &ParentChain,
+    at_moment: Moment,
+    at_act: Option<&core_grant::ActAt<'_>>,
+    allow_proposal: bool,
+) -> Option<Allowed> {
+    let holder = Holder::person(approver);
+    let reach = crate::opening::normalize_reach(*reach);
+    let verdict = match at_act {
+        Some(act) => core_grant::judge_act(
+            &holder,
+            power,
+            &reach,
+            &f.grant,
+            f.role_table(),
+            &f.people,
+            chain,
+            at_moment,
+            act,
+        ),
+        None => core_grant::judge_with(
+            &holder,
+            power,
+            &reach,
+            &f.grant,
+            f.role_table(),
+            &f.people,
+            chain,
+            at_moment,
+        ),
+    };
+    match verdict {
+        Verdict::Yes(allowed)
+            if allow_proposal || !proposal_grant::cites_proposal_grant(&f.grant, &allowed) =>
+        {
+            Some(allowed)
+        }
+        Verdict::Yes(_) | Verdict::No(_) => None,
+    }
+}
+
+/// Non-Owner standing people who hold ordinary `power` at `(reach, chain)` under
+/// [`ordinary_answer_power`] (log Grants and `grant.role_scope` Setting alone; no local pack
+/// presets).
+pub fn holders_of_ordinary_answer_power(
+    f: &crate::folded::Folded,
+    power: &Name,
+    reach: &Reach,
+    chain: &ParentChain,
+    now: Moment,
+    allow_proposal: bool,
+) -> Vec<PersonId> {
+    let mut out = BTreeSet::new();
+    for (grant, state) in f.grant.all() {
+        if state != core_grant::GrantState::Standing {
+            continue;
+        }
+        let Some(person) = grant.holder.as_person() else {
+            continue;
+        };
+        if out.contains(&person) || is_owner(person, &f.grant, &f.people) {
+            continue;
+        }
+        if ordinary_answer_power(f, person, power, reach, chain, now, None, allow_proposal)
+            .is_some()
+        {
+            out.insert(person);
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// Evaluates whether `person` holds ordinary `power` at `(reach, chain)` live to answer a Check-in
+/// ask, returning `(holds_power, role)`.
+///
+/// Uses [`ordinary_answer_power`] (G2) together with live pause checks (`not_paused_after`), and
+/// resolves `role` from the authorizing role Grant or, where the power stands on an explicit Grant,
+/// from the holder's live standing role Grant (`role_grant_effectively_stands`).
+#[allow(clippy::too_many_arguments)]
+pub fn eval_ordinary_answer_candidate(
+    read: &ReadState,
+    person: PersonId,
+    power: &Name,
+    reach: &Reach,
+    chain: &ParentChain,
+    after: &Value,
+    reads_only: bool,
+) -> (bool, Option<Name>) {
+    if is_owner(person, &read.folded.grant, &read.folded.people) {
+        return (true, None);
+    }
+    let Some(allowed) = ordinary_answer_power(
+        &read.folded,
+        person,
+        power,
+        reach,
+        chain,
+        read.times.authority,
+        None,
+        reads_only,
+    ) else {
+        return (false, None);
+    };
+    if not_paused_after(read, &allowed, after).is_err() {
+        return (false, None);
+    }
+    let holder = Holder::person(person);
+    let role =
+        role_under_standing(read, &allowed, &holder, reach, chain, after, None).or_else(|| {
+            read.folded
+                .grant
+                .standing_of(&holder)
+                .into_iter()
+                .find(|g| role_grant_effectively_stands(read, g, reach, chain, after, None))
+                .and_then(|g| g.role.clone())
+        });
+    (true, role)
+}
+
 /// The ladder of an ask. `pays`: the payer Line says must be asked for the act's pending hold, judged before any hold
 /// is written (the hold itself comes after the payer's yes).
 fn ladder_for(
@@ -3624,14 +3762,13 @@ fn ladder_for(
             None => Vec::new(),
         }
     } else {
-        holders_of_power(
-            grant,
+        holders_of_ordinary_answer_power(
+            &read.folded,
             &power.power,
             &facts.act.reach,
-            &power.role_table,
-            people,
             &power.chain,
             now,
+            facts.act.reads_only,
         )
     };
     let all_owners = owners(grant, people);
@@ -3647,7 +3784,6 @@ fn ladder_for(
         (!is_act_power).then(|| pause_after(read, &power.chain).unwrap_or(Value::Absent));
     let mut candidates = BTreeMap::new();
     for p in named {
-        let holder = Holder::person(p);
         let owner_flag = is_owner(p, grant, people);
         let (holds_power, role) = if is_act_power {
             if owner_flag {
@@ -3666,26 +3802,16 @@ fn ladder_for(
                 }
             }
         } else {
-            let verdict = judge(
-                &holder,
+            let after = non_act_pause.as_ref().unwrap_or(&Value::Absent);
+            eval_ordinary_answer_candidate(
+                read,
+                p,
                 &power.power,
                 &facts.act.reach,
-                grant,
-                &power.role_table,
-                people,
                 &power.chain,
-                now,
-            );
-            let after = non_act_pause.as_ref().unwrap_or(&Value::Absent);
-            let active =
-                matches!(&verdict, Verdict::Yes(a) if not_paused_after(read, a, after).is_ok());
-            let role = match &verdict {
-                Verdict::Yes(a) if active => role_under(read, a, &holder),
-                _ => None,
-            };
-            let holds_power = active
-                && proposal_grant::candidate_holds_power(grant, facts.act.reads_only, &verdict);
-            (holds_power, role)
+                after,
+                facts.act.reads_only,
+            )
         };
         let actor = core_checkin::Actor {
             person: p,
@@ -4935,13 +5061,16 @@ mod tests {
     }
 
     fn read_state(v: &Vault, p: &People, machines: MachinePart, joined: bool) -> ReadState {
+        let snapshot = v.store.snapshot();
         let mut folded = Folded::empty();
         folded.people = p.people.clone().into();
         folded.grant = p.grants.clone().into();
         folded.machine = machines.into();
-        folded.store_seq = v.store.snapshot().seq();
+        folded.setting = core_setting::SettingPart::from_rows(&snapshot).into();
+        folded.refresh_role_table(&snapshot, &v.tables.keys);
+        folded.store_seq = snapshot.seq();
         ReadState {
-            snapshot: v.store.snapshot(),
+            snapshot,
             folded,
             tables: v.tables.clone(),
             verbs: v.verbs.clone(),

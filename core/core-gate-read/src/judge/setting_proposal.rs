@@ -23,7 +23,7 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::{
     AskPlan, AskTo, Candidate, Ladder, LadderValues, ModeRows, RoleDefaults, Rung, RungKind,
-    holders_of_power, ladder, may_answer,
+    ladder, may_answer,
 };
 use core_decls::grant::{Holder, HolderKind};
 use core_decls::setting::{
@@ -719,14 +719,13 @@ pub(super) fn ladder_for_proposal(
         read.times.authority,
     );
     let all_owners = owners(grant, people);
-    let raw_holders = holders_of_power(
-        grant,
+    let raw_holders = super::holders_of_ordinary_answer_power(
+        &read.folded,
         &SETTING_SET,
         &facts.act.reach,
-        &power.role_table,
-        people,
         &power.chain,
         now,
+        false,
     );
     let vault_chain = ParentChain::default();
     let needs_vault = needs_vault_reach(read, &standing.key, standing.kind);
@@ -735,22 +734,19 @@ pub(super) fn ladder_for_proposal(
     let mut delegated = Vec::new();
     for p in raw_holders {
         let holder = Holder::person(p);
-        let verdict = judge(
-            &holder,
+        let Some(allowed) = super::ordinary_answer_power(
+            &read.folded,
+            p,
             &SETTING_SET,
             &facts.act.reach,
-            grant,
-            &power.role_table,
-            people,
             &power.chain,
             now,
-        );
-        if !proposal_grant::candidate_holds_power(grant, false, &verdict) {
+            None,
+            false,
+        ) else {
             continue;
-        }
-        if let Verdict::Yes(ref allowed) = verdict
-            && not_paused_after(read, allowed, &pause_val).is_err()
-        {
+        };
+        if not_paused_after(read, &allowed, &pause_val).is_err() {
             continue;
         }
         if needs_vault && !is_owner(p, grant, people) && !holds_direct_set_at_vault(read, &holder) {
@@ -816,22 +812,18 @@ pub(super) fn ladder_for_proposal(
     let mut candidates = BTreeMap::new();
     for p in delegated.iter().chain(all_owners.iter()).copied() {
         let holder = Holder::person(p);
-        let verdict = judge(
-            &holder,
+        let role = super::ordinary_answer_power(
+            &read.folded,
+            p,
             &SETTING_SET,
             &facts.act.reach,
-            grant,
-            &power.role_table,
-            people,
             &power.chain,
             now,
-        );
-        let role = match &verdict {
-            Verdict::Yes(a) if not_paused_after(read, a, &pause_val).is_ok() => {
-                role_under(read, a, &holder)
-            }
-            _ => None,
-        };
+            None,
+            false,
+        )
+        .filter(|a| not_paused_after(read, a, &pause_val).is_ok())
+        .and_then(|a| role_under(read, &a, &holder));
         let is_own = is_owner(p, grant, people);
         let actor = core_checkin::Actor {
             person: p,
@@ -1033,24 +1025,20 @@ pub fn is_claim_setting_key(tables: &Tables, key: &Name) -> bool {
 /// Resolves the role (if any) under which `person` holds `setting.set` at `place`.
 pub fn answerer_role(read: &ReadState, person: PersonId, place: &Place) -> Option<Name> {
     let chain = parent_chain_of(read, place).ok()?;
-    let role_table = role_table_in_force(read, &chain).ok()?;
     let holder = Holder::person(person);
-    let verdict = judge(
-        &holder,
+    let allowed = super::ordinary_answer_power(
+        &read.folded,
+        person,
         &SETTING_SET,
         &Reach::At(*place),
-        &read.folded.grant,
-        &role_table,
-        &read.folded.people,
         &chain,
         read.times.authority,
-    );
-    match verdict {
-        Verdict::Yes(a) if super::not_paused(read, &a, &chain).is_ok() => {
-            role_under(read, &a, &holder)
-        }
-        _ => None,
-    }
+        None,
+        false,
+    )?;
+    super::not_paused(read, &allowed, &chain)
+        .ok()
+        .and_then(|()| role_under(read, &allowed, &holder))
 }
 
 /// True when `holder` can read `row_key` at `place` under the same Memory / plain-row visibility

@@ -292,6 +292,14 @@ fn with_no_time_named_an_unanswered_review_waits() {
     let mut t = Tasks::beside_wakes();
     t.v.always_ask_for_reversible_work_of(core_gate::judge::pack_holder(&pack_tasks::PACK).id);
     let (bea, rae) = (t.member("Bea"), t.member("Rae"));
+    for member in [&bea, &rae] {
+        t.v.give(
+            core_pack_api::decls::grant::Holder::person(member.person),
+            None,
+            &[pack_agent_dispatch::verbs::WAKE],
+            core_grant::Reach::At(project()),
+        );
+    }
     let asked = reviewed(given("mend the fence", &bea), &rae);
     let after = |reviewer: Option<Id>, accept_after_ms: Option<u64>| ReviewedCreateArgs {
         reviewer,

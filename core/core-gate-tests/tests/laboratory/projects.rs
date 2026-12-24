@@ -25,6 +25,17 @@ impl Lab {
         self.start_project_under(name, root, lead)
     }
 
+    /// The Owner starts a project in the root with explicit `lead` and `board` seats.
+    pub fn start_project_with_board(
+        &mut self,
+        name: &str,
+        lead: Option<PersonId>,
+        board: Vec<PersonId>,
+    ) -> (ProjectId, Place) {
+        let root = self.root_project();
+        self.start_project_under_with_board(name, root, lead, board)
+    }
+
     /// The Owner starts a child project under `parent`, with him on its board and `lead` as its lead.
     pub fn start_project_under(
         &mut self,
@@ -33,11 +44,22 @@ impl Lab {
         lead: Option<PersonId>,
     ) -> (ProjectId, Place) {
         let owner = self.owner;
+        self.start_project_under_with_board(name, parent, lead, vec![owner])
+    }
+
+    fn start_project_under_with_board(
+        &mut self,
+        name: &str,
+        parent: ProjectId,
+        lead: Option<PersonId>,
+        board: Vec<PersonId>,
+    ) -> (ProjectId, Place) {
+        let owner = self.owner;
         let project = NewCard {
             name: name.into(),
             goal: None,
             lead,
-            board: vec![owner],
+            board,
             members: lead.into_iter().collect(),
             parents: vec![parent],
             world: vault_place().world,

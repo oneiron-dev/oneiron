@@ -4,7 +4,9 @@
 //! runs the held act once the lead answers.
 
 use core_gate::types::CallAnswer;
+use core_grant::Reach;
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::decls::grant::Holder;
 use core_pack_api::notifier::ASK_KIND;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
@@ -41,6 +43,12 @@ impl AgentsProject {
         let project = vault.start_project("agents-only", world);
         let lead = vault.let_in_agent("lead", Some(project));
         vault.name_agent(lead.person);
+        vault.give(
+            Holder::person(lead.person),
+            None,
+            &[pack_tasks::verbs::CREATE],
+            Reach::At(project),
+        );
         let builder = vault.let_in_agent("builder", Some(project));
         vault.set_project_seats(project, &[lead.person, builder.person], Some(lead.person));
         AgentsProject {

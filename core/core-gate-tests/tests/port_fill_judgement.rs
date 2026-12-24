@@ -136,7 +136,7 @@ fn an_owners_asking_row_does_not_hold_a_ports_fill_and_holds_every_act_it_held()
     // Set up the human member and the agents-only project before tightening the vault's modes.
     let ada = lab.let_in("Ada", &[]);
     lab.give_role(ada.holder(), roles::MEMBER);
-    let lead = lab.let_in_agent("Lead", &[]);
+    let lead = lab.let_in_agent("Lead", &[BELL_DELETE]);
     lab.give_role(lead.holder(), roles::MEMBER);
     let builder = lab.let_in_unnamed_agent("Builder", &[]);
     lab.give_role(builder.holder(), roles::MEMBER);
@@ -438,7 +438,7 @@ fn a_filler_pack_not_installed_or_switched_off_is_not_called_and_the_notice_is_t
             lab.mode(Whom::Everyone, Subject::Class(class), Mode::NeverAsk);
         }
 
-        let lead = lab.let_in_agent("Lead", &[]);
+        let lead = lab.let_in_agent("Lead", &[CHORE_DO]);
         lab.give_role(lead.holder(), roles::MEMBER);
         let builder = lab.let_in_unnamed_agent("Builder", &[]);
         lab.give_role(builder.holder(), roles::MEMBER);
@@ -501,7 +501,7 @@ fn a_filler_pack_not_installed_or_switched_off_is_not_called_and_the_notice_is_t
         let rebuild = lab.tick();
         assert!(rebuild.refused.is_empty(), "{:?}", rebuild.refused);
 
-        let lead = lab.let_in_agent("Lead", &[]);
+        let lead = lab.let_in_agent("Lead", &[CHORE_DO]);
         lab.give_role(lead.holder(), roles::MEMBER);
         let builder = lab.let_in_unnamed_agent("Builder", &[]);
         lab.give_role(builder.holder(), roles::MEMBER);
@@ -560,7 +560,7 @@ fn a_filler_pack_not_installed_or_switched_off_is_not_called_and_the_notice_is_t
         let lab = Lab::open_on(Rooting::Rooted, packs.clone(), ports);
         let mut lab = lab.reopen_without_bodies(packs, &[BELL]);
 
-        let lead = lab.let_in_agent("Lead", &[]);
+        let lead = lab.let_in_agent("Lead", &[CHORE_DO]);
         lab.give_role(lead.holder(), roles::MEMBER);
         let builder = lab.let_in_unnamed_agent("Builder", &[]);
         lab.give_role(builder.holder(), roles::MEMBER);
@@ -615,7 +615,7 @@ fn a_filler_pack_not_installed_or_switched_off_is_not_called_and_the_notice_is_t
             ports,
         );
 
-        let lead = lab.let_in_agent("Lead", &[]);
+        let lead = lab.let_in_agent("Lead", &[CHORE_DO]);
         lab.give_role(lead.holder(), roles::MEMBER);
         let builder = lab.let_in_unnamed_agent("Builder", &[]);
         lab.give_role(builder.holder(), roles::MEMBER);

@@ -536,31 +536,27 @@ fn verify_answerer_and_step_up(
     }
 
     // Non-risky missing power: a reached authorized holder (or live Owner) may answer.
+    // Judged through the ONE G2 judgement (`ordinary_answer_power`): log Grants and role table
+    // Setting alone, never local pack presets.
     verify_live_credential(read, proved, false)?;
-    let answer_verb = part_b::checkin::verbs()
-        .into_iter()
-        .find(|v| v.decl.name == ANSWER)
-        .ok_or_else(|| {
-            Refusal::new(
-                core_checkin::words::OTHER_ACT,
-                "checkin.answer verb missing",
-            )
-        })?;
-    let power = judge::judge_power_under(
-        read,
-        &answer_verb.decl,
+    let chain = judge::parent_chain_of(read, place)?;
+    let allowed = judge::ordinary_answer_power(
+        &read.folded,
+        by,
         power_name,
-        reach,
-        direct.actor,
+        &reach,
+        &chain,
+        read.times.authority,
         None,
-        place,
-    )?;
-    if power.is_proposal_grant() {
-        return Err(Refusal::new(
+        false,
+    )
+    .ok_or_else(|| {
+        Refusal::new(
             core_grant::words::MISSING_POWER,
-            "a proposal-only grant cannot authorize a missing-power ask",
-        ));
-    }
+            format!("no standing Grant gives {power_name} here"),
+        )
+    })?;
+    judge::not_paused(read, &allowed, &chain)?;
     let mut live_authorizers = live_owners_map(read);
     live_authorizers.insert(by, live_kind);
     Ok(VerifiedAnswerer {

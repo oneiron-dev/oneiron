@@ -28,7 +28,7 @@ use core_decls::grant::{GrantId, Holder, Reach};
 use core_decls::setting::Value;
 use core_gate_read::opening::{OpeningSource, normalize_reach};
 use core_grant::judge::{is_owner, is_owner_grant, setting_key_power};
-use core_grant::{Allowed, Basis, Under, Verdict};
+use core_grant::{Allowed, Basis, Under};
 use core_pack::CORE;
 use core_pack_api::{Access, InputRead, VerbDecl};
 use core_people::{PersonId, ProofKind as Credential};
@@ -345,36 +345,29 @@ pub(crate) fn plan_and_ladder(
         }
         RiskCause::MissingPower => {
             let chain = judge::parent_chain_of(read, place)?;
-            let role_table = judge::role_table_in_force(read, &chain)?;
-            let mut holders: Vec<PersonId> = core_checkin::holders_of_power(
-                &read.folded.grant,
+            let after = judge::pause_after(read, &chain).unwrap_or(Value::Absent);
+            let mut holders: Vec<PersonId> = judge::holders_of_ordinary_answer_power(
+                &read.folded,
                 power,
                 reach,
-                &role_table,
-                &read.folded.people,
                 &chain,
                 read.times.authority,
+                false,
             )
             .into_iter()
             .filter(|p| !never.contains(&p.0) && !owners.contains(p))
             .filter(|p| {
-                // Only live holders holding the missing power non-proposally may authorize.
-                matches!(
-                    core_grant::judge(
-                        &Holder::person(*p),
-                        power,
-                        reach,
-                        &read.folded.grant,
-                        &role_table,
-                        &read.folded.people,
-                        &chain,
-                        read.times.authority,
-                    ),
-                    Verdict::Yes(a) if a.under.iter().all(|u| match u.basis {
-                        Basis::Grant(id) => read.folded.grant.grant(&id).is_none_or(|(g, _)| !g.kind.is_proposal()),
-                        _ => true,
-                    })
+                judge::ordinary_answer_power(
+                    &read.folded,
+                    *p,
+                    power,
+                    reach,
+                    &chain,
+                    read.times.authority,
+                    None,
+                    false,
                 )
+                .is_some_and(|allowed| judge::allowed_not_paused(read, &allowed, &after))
             })
             .collect();
             holders.sort();
@@ -1297,23 +1290,17 @@ fn verify_direct_once_basis(
                 ));
             }
         } else {
-            let verdict = core_grant::judge(
-                &Holder::person(auth),
+            let holds = judge::ordinary_answer_power(
+                &read.folded,
+                auth,
                 &meta.power,
                 &meta.reach,
-                &read.folded.grant,
-                &role_table,
-                &read.folded.people,
                 &chain,
                 read.times.authority,
-            );
-            let holds = matches!(
-                verdict,
-                Verdict::Yes(a) if a.under.iter().all(|u| match u.basis {
-                    Basis::Grant(id) => read.folded.grant.grant(&id).is_none_or(|(g, _)| !g.kind.is_proposal()),
-                    _ => true,
-                })
-            );
+                None,
+                false,
+            )
+            .is_some();
             if !holds {
                 return Err(changed(
                     "the approving holder no longer holds the missing power at this reach",

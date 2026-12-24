@@ -15,7 +15,7 @@ use core_decls::grant::{Holder, owner_open_key, powers};
 use core_gate_read::opening::{
     OpeningBinding, OpeningRequest, OpeningTarget, REQUEST_OPENING, normalize_reach,
 };
-use core_grant::{ReachRule, Verdict};
+use core_grant::ReachRule;
 use core_pack_api::ActInput;
 use core_people::PersonId;
 
@@ -111,33 +111,17 @@ fn answerer(
         return Some(p.person);
     }
     let chain = crate::judge::parent_chain_of(read, &ask.act.place).ok()?;
-    let role_table = crate::judge::role_table_in_force(read, &chain).ok()?;
-    let verdict = core_grant::judge(
-        &Holder::person(p.person),
+    crate::judge::ordinary_answer_power(
+        &read.folded,
+        p.person,
         power,
-        &normalize_reach(ask.act.reach),
-        &read.folded.grant,
-        &role_table,
-        &read.folded.people,
+        &ask.act.reach,
         &chain,
         read.times.authority,
-    );
-    holds_non_proposal(read, &verdict).then_some(p.person)
-}
-
-fn holds_non_proposal(read: &ReadState, verdict: &Verdict) -> bool {
-    matches!(
-        verdict,
-        Verdict::Yes(allowed)
-            if allowed.under.iter().all(|u| match u.basis {
-                core_grant::Basis::Grant(id) => read
-                    .folded
-                    .grant
-                    .grant(&id)
-                    .is_some_and(|(g, _)| !g.kind.is_proposal()),
-                _ => true,
-            })
+        None,
+        false,
     )
+    .map(|_| p.person)
 }
 
 fn matching_held(read: &ReadState, ask: &AskRow, open: &OpenAsk) -> Option<HeldAct> {
@@ -740,20 +724,17 @@ fn holder_can_give(read: &ReadState, person: PersonId, ask: &AskRow) -> bool {
     let Ok(chain) = crate::judge::parent_chain_of(read, &ask.act.place) else {
         return false;
     };
-    let Ok(role_table) = crate::judge::role_table_in_force(read, &chain) else {
-        return false;
-    };
-    let verdict = core_grant::judge(
-        &Holder::person(person),
+    crate::judge::ordinary_answer_power(
+        &read.folded,
+        person,
         &powers::GIVE,
-        &normalize_reach(ask.act.reach),
-        &read.folded.grant,
-        &role_table,
-        &read.folded.people,
+        &ask.act.reach,
         &chain,
         read.times.authority,
-    );
-    holds_non_proposal(read, &verdict)
+        None,
+        false,
+    )
+    .is_some()
 }
 
 pub(super) fn seen(

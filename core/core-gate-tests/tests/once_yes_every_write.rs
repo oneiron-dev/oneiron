@@ -1819,13 +1819,39 @@ fn ledger_preset_pack(minor: u32, member_holds_write: bool) -> Pack {
     pack_of(d, |run| Ok(run.put(&LEDGER_ROW, &())))
 }
 
+fn ledger_once_yes(
+    lab: &Lab,
+    held_id: core_gate::HeldId,
+    requester: core_people::PersonId,
+    reach: Reach,
+) -> OnceYes {
+    let (held_row, _) = core_gate::call::read_held(&lab.rows(), &held_id).expect("held act");
+    let target_digest = OnceTarget::Frame {
+        verb: held_row.verb.clone(),
+        place: held_row.place,
+        frame: held_row.input.clone(),
+    }
+    .digest();
+    OnceYes {
+        ask: held_row.ask,
+        held_act: held_id.0,
+        effect: held_row.effect,
+        requester,
+        verb: held_row.verb,
+        power: LEDGER_WRITE,
+        opening_key: None,
+        reach: core_gate_read::opening::normalize_reach(reach),
+        target_digest,
+        program: false,
+    }
+}
+
 #[test]
-#[ignore = "F3 of the hand check of c4e984cd69: waits for Design (the pins in force at an act)"]
 fn a_once_yes_by_a_pack_role_preset_folds_alike_on_a_peer_without_the_pack_and_after_its_removal() {
     let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
 
     // Lead and Builder hold ONLY `MEMBER` (never an explicit `ledger.write` Grant);
-    // Lead approves `ledger.write` purely via `ledger`'s `role_presets`.
+    // `ledger` gives `MEMBER` `ledger.write` only through its local pack `role_presets`.
     let lead = lab.let_in_agent("Lead", &[]);
     lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
     let builder = lab.let_in_unnamed_agent("Builder", &[]);
@@ -1837,25 +1863,27 @@ fn a_once_yes_by_a_pack_role_preset_folds_alike_on_a_peer_without_the_pack_and_a
         .expect("held act")
         .0
         .ask;
-    done(lab.answer(&lead, held_id, Reply::ApproveOnce));
-    let resumed = lab.tick();
-    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
 
-    let primary_entry = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&ask_id)
-        .cloned()
-        .expect("primary counted once_yes via pack role_preset");
-    let once_act_id = core_vault::ActId(primary_entry.act);
+    // G2: Gate refuses Lead's live answer and signs no `checkin.once_yes`.
+    let _ = refused(lab.answer(&lead, held_id, Reply::ApproveOnce));
+    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_id), None);
+
+    // G1: Even when a `checkin.once_yes` signed by the preset-only holder enters the log directly,
+    // primary (with the pack in force), a peer without the pack (before pack catalogues arrive),
+    // and primary after `pack.remove` + reopen all fold it identically.
+    let once = ledger_once_yes(&lab, held_id, builder.person, Reach::At(project));
+    let once_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once), None);
+    let once_act_id = once_act.id();
+    let primary_verdict = lab.receive(once_act);
     assert_eq!(
-        log::verdict(&lab.rows(), &once_act_id),
-        Some(Verdict::Counted)
+        primary_verdict,
+        Verdict::CountsForNothing(ANSWERER_WOULD_ASK),
+        "primary with pack in force must read once_yes authority from the log alone"
     );
+    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_id), None);
 
     // 1. A joining peer WITHOUT `ledger` compiled receives the authority log BEFORE pack
-    //    catalogues arrive: it must not reject with `ANSWERER_WOULD_ASK` and must fold alike.
+    //    catalogues arrive: both machines fold alike.
     let mut peer = lab.pair_in_full_with_packs(&[]);
     let log_only: Vec<Vec<u8>> = log::acts(&lab.rows())
         .into_iter()
@@ -1863,32 +1891,35 @@ fn a_once_yes_by_a_pack_role_preset_folds_alike_on_a_peer_without_the_pack_and_a
         .collect();
     let t = lab.next();
     peer.receive(lab.machine(), log_only, t);
-    let peer_verdict_before_catalogue = log::verdict(&peer.store.snapshot(), &once_act_id);
-    assert_ne!(
-        peer_verdict_before_catalogue,
-        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK)),
-        "peer without pack (before pack.catalogue arrives) must not reject pack-preset once_yes with ANSWERER_WOULD_ASK"
+    assert_eq!(
+        log::verdict(&peer.store.snapshot(), &once_act_id),
+        Some(primary_verdict.clone()),
+        "peer without pack (before pack.catalogue arrives) must fold pack-preset once_yes alike"
     );
     assert_eq!(
         peer.folded.once_yes.for_ask(&ask_id),
-        Some(&primary_entry),
-        "peer without pack (before pack.catalogue arrives) must fold pack-preset once_yes identically to primary"
+        lab.gate.folded.once_yes.for_ask(&ask_id),
+        "peer without pack must match primary once_yes state"
     );
 
-    // 2. Reopen after `pack.remove` must still fold the historical once_yes identically.
+    // 2. Reopen after `pack.remove` must fold the historical once_yes identically.
     lab.owner(core_pack::verbs::REMOVE, &LEDGER);
     let removed = lab.tick();
     assert!(removed.refused.is_empty(), "{:?}", removed.refused);
     let lab = lab.reopen();
     assert_eq!(
+        log::verdict(&lab.rows(), &once_act_id),
+        Some(primary_verdict),
+        "reopen after pack.remove must keep the same fold verdict"
+    );
+    assert_eq!(
         lab.gate.folded.once_yes.for_ask(&ask_id),
-        Some(&primary_entry),
+        None,
         "reopen after pack.remove must fold historical once_yes identically"
     );
 }
 
 #[test]
-#[ignore = "F3 of the hand check of c4e984cd69: waits for Design (the pins in force at an act)"]
 fn a_pack_upgrade_that_changes_role_presets_does_not_change_how_a_past_once_yes_folds() {
     let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
     lab.set(
@@ -1896,28 +1927,52 @@ fn a_pack_upgrade_that_changes_role_presets_does_not_change_how_a_past_once_yes_
         core_decls::setting::Value::Bool(true),
     );
 
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let preset_lead = lab.let_in_agent("PresetLead", &[]);
+    lab.give_role(preset_lead.holder(), core_decls::grant::roles::MEMBER);
+    let granted_lead = lab.let_in_agent("GrantedLead", &[LEDGER_WRITE]);
+    lab.give_role(granted_lead.holder(), core_decls::grant::roles::MEMBER);
     let builder = lab.let_in_unnamed_agent("Builder", &[]);
     lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let (_, project) = lab.start_project("agents-upgrade", Some(lead.person));
+    let (_, project) = lab.start_project("agents-upgrade", Some(granted_lead.person));
 
-    // Under v1.0.0 (`MEMBER` holds `ledger.write` via preset), Lead approves Builder's write.
-    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
+    // Under v1.0.0 (`MEMBER` holds `ledger.write` via preset):
+    // - A once-yes signed by a preset-only holder counts for nothing on the log.
+    // - A once-yes signed by a Grant holder counts on the log.
+    let held_preset = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let preset_ask_id = core_gate::call::read_held(&lab.rows(), &held_preset)
         .expect("held act")
         .0
         .ask;
-    done(lab.answer(&lead, held_id, Reply::ApproveOnce));
+    let preset_once = ledger_once_yes(&lab, held_preset, builder.person, Reach::At(project));
+    let preset_once_act = lab.sign(&preset_lead, ACT_ONCE_YES, encode(&preset_once), None);
+    let preset_once_id = preset_once_act.id();
+    assert_eq!(
+        lab.receive(preset_once_act),
+        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
+    );
+    let before_preset = lab.gate.folded.once_yes.for_ask(&preset_ask_id).cloned();
+    assert_eq!(before_preset, None);
+
+    let held_grant = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let grant_ask_id = core_gate::call::read_held(&lab.rows(), &held_grant)
+        .expect("held act")
+        .0
+        .ask;
+    done(lab.answer(&granted_lead, held_grant, Reply::ApproveOnce));
     let resumed = lab.tick();
     assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
-    let before_upgrade = lab
+    let before_grant = lab
         .gate
         .folded
         .once_yes
-        .for_ask(&ask_id)
+        .for_ask(&grant_ask_id)
         .cloned()
-        .expect("counted under v1 preset");
+        .expect("Grant-backed lead once_yes counted");
+    let grant_once_id = core_vault::ActId(before_grant.act);
+    assert_eq!(
+        log::verdict(&lab.rows(), &grant_once_id),
+        Some(Verdict::Counted)
+    );
 
     // Upgrade `ledger` to v1.1.0 which REMOVES `ledger.write` from `MEMBER`'s role presets.
     let v2 = ledger_preset_pack(1, false);
@@ -1935,11 +1990,397 @@ fn a_pack_upgrade_that_changes_role_presets_does_not_change_how_a_past_once_yes_
     let upgraded = lab.tick();
     assert!(upgraded.refused.is_empty(), "{:?}", upgraded.refused);
 
-    // Reopen under v1.1.0: the past once_yes made while v1.0.0 was in force must fold the same.
+    // Reopen under v1.1.0: both past once_yes acts fold identically to before the upgrade.
+    let mut lab = lab.reopen();
+    assert_eq!(
+        log::verdict(&lab.rows(), &preset_once_id),
+        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
+    );
+    assert_eq!(
+        lab.gate.folded.once_yes.for_ask(&preset_ask_id),
+        before_preset.as_ref(),
+        "dropping role_presets on upgrade must not change how a past preset once_yes folds"
+    );
+    assert_eq!(
+        log::verdict(&lab.rows(), &grant_once_id),
+        Some(Verdict::Counted)
+    );
+    assert_eq!(
+        lab.gate.folded.once_yes.for_ask(&grant_ask_id),
+        Some(&before_grant),
+        "dropping role_presets on upgrade must not change how a past Grant-backed once_yes folds"
+    );
+
+    // Upgrade `ledger` to v1.2.0 which RE-ADDS `ledger.write` to `MEMBER`'s role presets.
+    let v3 = ledger_preset_pack(2, true);
+    lab = lab.reopen_with(vec![v3.clone()]);
+    let frame = core_pack_api::ActInput {
+        args: v3.0.encode(),
+        ..core_pack_api::ActInput::default()
+    };
+    let accept = lab.request(
+        core_pack::verbs::ACCEPT_UPGRADE,
+        frame.encode(),
+        vault_place(),
+    );
+    done(lab.tell(OWNER, &accept));
+    let upgraded = lab.tick();
+    assert!(upgraded.refused.is_empty(), "{:?}", upgraded.refused);
+
     let lab = lab.reopen();
     assert_eq!(
-        lab.gate.folded.once_yes.for_ask(&ask_id),
-        Some(&before_upgrade),
-        "pack upgrade changing role_presets must not retroactively change how a past once_yes folds"
+        log::verdict(&lab.rows(), &preset_once_id),
+        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
     );
+    assert_eq!(
+        lab.gate.folded.once_yes.for_ask(&preset_ask_id),
+        before_preset.as_ref(),
+        "re-adding role_presets on upgrade must not retroactively count a past preset once_yes"
+    );
+    assert_eq!(
+        lab.gate.folded.once_yes.for_ask(&grant_ask_id),
+        Some(&before_grant)
+    );
+}
+
+#[test]
+fn a_lead_who_holds_the_power_by_a_grant_answers_and_the_act_runs() {
+    // Shipped vault with NO mode rows: Lead holds `MEMBER` (for NeverAsk role default) AND an
+    // explicit Grant of `ledger.write`; Builder holds only `MEMBER` (its own call still uses
+    // `ledger`'s role preset, and holds because Builder is unnamed on this machine).
+    let pack = ledger_preset_pack(0, true);
+    let pack_decl = pack.0.clone();
+    let mut lab = Lab::bare(Rooting::Rooted, vec![pack]);
+    lab.install(&pack_decl);
+
+    let lead = lab.let_in_agent("Lead", &[LEDGER_WRITE]);
+    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[]);
+    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
+    let (_, project) = lab.start_project("agents-grant-lead", Some(lead.person));
+
+    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
+        .expect("held act")
+        .0
+        .ask;
+    let (ask_row, _) = read_ask(&lab.rows(), ask_id).expect("ask row");
+    assert_eq!(ask_row.rung, 0);
+    assert_eq!(ask_row.rungs[0].kind, RungKind::Lead);
+    assert_eq!(ask_row.rungs[0].people, vec![lead.person]);
+
+    let lead_asks = lab.asks(&lead);
+    assert_eq!(lead_asks.len(), 1, "lead sees the ask on its rung");
+    assert_eq!(lead_asks[0].ask, ask_id);
+    assert!(lead_asks[0].reached);
+    let owner_asks = lab.asks(OWNER);
+    assert_eq!(owner_asks.len(), 1);
+    assert!(
+        !owner_asks[0].reached,
+        "Owner not reached while Lead stands"
+    );
+
+    assert!(lab.rows().scan(&LEDGER_ROW, b"").is_empty());
+
+    done(lab.answer(&lead, held_id, Reply::ApproveOnce));
+    let resumed = lab.tick();
+    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
+    assert_eq!(
+        lab.rows().scan(&LEDGER_ROW, b"").len(),
+        1,
+        "lead's Grant-backed answer ran the held act"
+    );
+
+    let entry = lab
+        .gate
+        .folded
+        .once_yes
+        .for_ask(&ask_id)
+        .cloned()
+        .expect("once_yes counted on primary");
+    assert_eq!(entry.approver, lead.person);
+    assert_eq!(
+        log::verdict(&lab.rows(), &core_vault::ActId(entry.act)),
+        Some(Verdict::Counted)
+    );
+
+    // Peer without `ledger` compiled folds the Grant-backed once_yes identically before catalogues.
+    let mut peer = lab.pair_in_full_with_packs(&[]);
+    let log_only: Vec<Vec<u8>> = log::acts(&lab.rows())
+        .into_iter()
+        .map(|a| encode_unit(&Unit::Act(a)))
+        .collect();
+    let t = lab.next();
+    peer.receive(lab.machine(), log_only, t);
+    assert_eq!(
+        peer.folded.once_yes.for_ask(&ask_id),
+        Some(&entry),
+        "peer without pack folds Grant-backed lead once_yes identically"
+    );
+}
+
+#[test]
+fn a_lead_by_a_preset_alone_is_on_no_rung_and_the_ask_climbs_at_once() {
+    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
+
+    // Lead holds `MEMBER` ONLY (no Grant of `ledger.write`, no `grant.role_scope` entry).
+    let lead = lab.let_in_agent("Lead", &[]);
+    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
+    let builder = lab.let_in_unnamed_agent("Builder", &[]);
+    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
+    let guest = lab.let_in("Guest", &[powers::READ]);
+    let (_, project) =
+        lab.start_project_with_board("agents-preset-skip", Some(lead.person), vec![]);
+
+    // A call's own judgement by the presets in force stays as landed: Lead's own write runs.
+    done(lab.call_at(&lead, LEDGER_WRITE, &(), project));
+    assert_eq!(lab.rows().scan(&LEDGER_ROW, b"").len(), 1);
+
+    // Builder's held write: Lead is on NO rung (`Lead` skipped), and the ask climbs to Owners AT ONCE.
+    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
+        .expect("held act")
+        .0
+        .ask;
+    let (ask_row, _) = read_ask(&lab.rows(), ask_id).expect("ask row");
+    assert!(
+        ask_row
+            .rungs
+            .iter()
+            .all(|r| !r.people.contains(&lead.person)),
+        "preset-only lead must be on no rung: {:?}",
+        ask_row.rungs
+    );
+    assert!(
+        ask_row.skipped.contains(&RungKind::Lead),
+        "Lead rung must be skipped at once: {:?}",
+        ask_row.skipped
+    );
+    assert_eq!(ask_row.rung, 0);
+    assert_eq!(ask_row.rungs[0].kind, RungKind::Owners);
+    assert_eq!(ask_row.rungs[0].people, vec![lab.owner]);
+    assert!(lab.asks(&lead).is_empty(), "lead sees no open ask");
+    let owner_asks = lab.asks(OWNER);
+    assert_eq!(owner_asks.len(), 1);
+    assert_eq!(owner_asks[0].ask, ask_id);
+    assert!(owner_asks[0].reached, "Owner reached at once with no wait");
+
+    // Lead attempting to answer directly is refused and signs no `checkin.once_yes`.
+    let acts_before = log::acts(&lab.rows()).len();
+    let _ = refused(lab.answer(&lead, held_id, Reply::ApproveOnce));
+    assert_eq!(log::acts(&lab.rows()).len(), acts_before);
+    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_id), None);
+
+    // Owner answers immediately and the held act runs.
+    done(lab.answer(OWNER, held_id, Reply::ApproveOnce));
+    let resumed = lab.tick();
+    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
+
+    // Same G2 rule on a non-risky missing-power ask: preset-only Lead is on no rung, sees no
+    // opening ask, and cannot sign a once-yes.
+    let frame = lab.frame(&LEDGER_WRITE, encode(&()), project);
+    let power_req = lab.request(LEDGER_WRITE, frame, project);
+    let (power_held, _) = held(lab.hold_for_power(&guest, &power_req));
+    let power_ask_id = core_gate::call::read_held(&lab.rows(), &power_held)
+        .expect("power held")
+        .0
+        .ask;
+    let (power_ask, _) = read_ask(&lab.rows(), power_ask_id).expect("power ask");
+    assert!(
+        power_ask
+            .rungs
+            .iter()
+            .all(|r| !r.people.contains(&lead.person)),
+        "preset-only lead must be on no missing-power rung: {:?}",
+        power_ask.rungs
+    );
+    assert_eq!(power_ask.rungs[0].kind, RungKind::Owners);
+    assert!(lab.openings_asked(&lead).is_empty());
+    let acts_before = log::acts(&lab.rows()).len();
+    let _ = refused(lab.answer(&lead, power_held, Reply::ApproveOnce));
+    assert_eq!(log::acts(&lab.rows()).len(), acts_before);
+}
+
+#[test]
+fn nobody_is_put_on_a_rung_whose_yes_the_fold_would_refuse() {
+    use core_decls::grant::roles;
+    use core_gate::core_body::part_b::people::{BIND_COMPANION, BindCompanionArgs};
+
+    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
+
+    // Non-authorizable candidates covering Grantor, Lead, Board, and Holders (preset-only and proposal-only):
+    let preset_grantor = lab.let_in("PresetGrantor", &[]);
+    lab.give_role(preset_grantor.holder(), roles::MEMBER);
+    let preset_lead = lab.let_in_agent("PresetLead", &[]);
+    lab.give_role(preset_lead.holder(), roles::MEMBER);
+    let preset_board = lab.let_in("PresetBoard", &[]);
+    lab.give_role(preset_board.holder(), roles::MEMBER);
+    let proposal_holder = lab.let_in_agent("ProposalHolder", &[]);
+    lab.give_proposal(proposal_holder.holder(), &[LEDGER_WRITE]);
+
+    // Authorizable non-Owner candidates (log Grant and log `grant.role_scope` Setting):
+    let grant_holder = lab.let_in("GrantHolder", &[LEDGER_WRITE, ANSWER, powers::READ]);
+    let role_table_holder = lab.let_in("RoleTableHolder", &[ANSWER, powers::READ]);
+    lab.give_role(role_table_holder.holder(), roles::ADMIN);
+    lab.add_role_powers(roles::ADMIN, &[LEDGER_WRITE]);
+
+    let builder = lab.let_in_unnamed_agent("Builder", &[]);
+    lab.give_role(builder.holder(), roles::MEMBER);
+    let guest = lab.let_in("Guest", &[powers::READ]);
+
+    let (_, project) = lab.start_project_with_board(
+        "g2-guard",
+        Some(preset_lead.person),
+        vec![preset_board.person],
+    );
+    done(lab.call(
+        OWNER,
+        BIND_COMPANION,
+        &BindCompanionArgs {
+            agent: builder.person,
+            behind: preset_grantor.person,
+        },
+    ));
+
+    let devices: [(&str, &Device); 6] = [
+        ("preset_grantor", &preset_grantor),
+        ("preset_lead", &preset_lead),
+        ("preset_board", &preset_board),
+        ("proposal_holder", &proposal_holder),
+        ("grant_holder", &grant_holder),
+        ("role_table_holder", &role_table_holder),
+    ];
+
+    // Part A: Ordinary Check-in ladder.
+    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
+    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
+        .expect("held act")
+        .0
+        .ask;
+    let (ask_row, _) = read_ask(&lab.rows(), ask_id).expect("ask row");
+
+    for skipped in [RungKind::Grantor, RungKind::Lead, RungKind::Board] {
+        assert!(
+            ask_row.skipped.contains(&skipped),
+            "{skipped:?} must be skipped when its candidate lacks log answer power: {:?}",
+            ask_row.skipped
+        );
+    }
+    assert_eq!(ask_row.rungs[0].kind, RungKind::Holders);
+    assert!(ask_row.rungs[0].people.contains(&grant_holder.person));
+    assert!(ask_row.rungs[0].people.contains(&role_table_holder.person));
+
+    // G2 invariant over EVERY non-Owner put on ANY rung: the fold MUST count their `checkin.once_yes`.
+    let base_once = ledger_once_yes(&lab, held_id, builder.person, Reach::At(project));
+    let non_owner_rung_people: Vec<core_people::PersonId> = ask_row
+        .rungs
+        .iter()
+        .filter(|r| r.kind != RungKind::Owners)
+        .flat_map(|r| r.people.iter().copied())
+        .collect();
+    assert!(!non_owner_rung_people.is_empty());
+    for (idx, person) in non_owner_rung_people.iter().enumerate() {
+        let (label, dev) = devices
+            .iter()
+            .find(|(_, d)| d.person == *person)
+            .expect("every non-Owner on a rung is in our candidate set");
+        let mut probe = base_once.clone();
+        probe.ask = AskId(id(&format!("g2-ord-on-{label}-{idx}")));
+        probe.held_act = id(&format!("g2-ord-on-held-{label}-{idx}"));
+        let act = lab.sign(dev, ACT_ONCE_YES, encode(&probe), None);
+        assert_eq!(
+            lab.receive(act),
+            Verdict::Counted,
+            "G2 violation: {label} was put on a rung whose once_yes the fold refused"
+        );
+    }
+
+    // Every candidate whose once_yes the fold refuses is on NO rung and refused at `checkin.answer`.
+    for (label, dev) in [
+        ("preset_grantor", &preset_grantor),
+        ("preset_lead", &preset_lead),
+        ("preset_board", &preset_board),
+        ("proposal_holder", &proposal_holder),
+    ] {
+        assert!(
+            ask_row
+                .rungs
+                .iter()
+                .all(|r| !r.people.contains(&dev.person)),
+            "{label} must not be placed on any rung: {:?}",
+            ask_row.rungs
+        );
+        let acts_before = log::acts(&lab.rows()).len();
+        let _ = refused(lab.answer(dev, held_id, Reply::ApproveOnce));
+        assert_eq!(
+            log::acts(&lab.rows()).len(),
+            acts_before,
+            "Gate must sign no once_yes for {label}"
+        );
+        let mut probe = base_once.clone();
+        probe.ask = AskId(id(&format!("g2-ord-off-{label}")));
+        probe.held_act = id(&format!("g2-ord-off-held-{label}"));
+        let act = lab.sign(dev, ACT_ONCE_YES, encode(&probe), None);
+        assert_eq!(
+            lab.receive(act),
+            Verdict::CountsForNothing(ANSWERER_WOULD_ASK),
+            "fold must refuse once_yes from {label}"
+        );
+    }
+
+    // Part B: Non-risky missing-power ladder obeys the exact same G2 invariant.
+    let frame = lab.frame(&LEDGER_WRITE, encode(&()), project);
+    let power_req = lab.request(LEDGER_WRITE, frame, project);
+    let (power_held, _) = held(lab.hold_for_power(&guest, &power_req));
+    let power_ask_id = core_gate::call::read_held(&lab.rows(), &power_held)
+        .expect("power held")
+        .0
+        .ask;
+    let (power_ask, _) = read_ask(&lab.rows(), power_ask_id).expect("power ask");
+    let power_base_once = ledger_once_yes(&lab, power_held, guest.person, Reach::At(project));
+    let power_non_owners: Vec<core_people::PersonId> = power_ask
+        .rungs
+        .iter()
+        .filter(|r| r.kind != RungKind::Owners)
+        .flat_map(|r| r.people.iter().copied())
+        .collect();
+    assert!(power_non_owners.contains(&grant_holder.person));
+    assert!(power_non_owners.contains(&role_table_holder.person));
+    for (idx, person) in power_non_owners.iter().enumerate() {
+        let (label, dev) = devices
+            .iter()
+            .find(|(_, d)| d.person == *person)
+            .expect("missing-power non-Owner candidate");
+        let mut probe = power_base_once.clone();
+        probe.ask = AskId(id(&format!("g2-pow-on-{label}-{idx}")));
+        probe.held_act = id(&format!("g2-pow-on-held-{label}-{idx}"));
+        let act = lab.sign(dev, ACT_ONCE_YES, encode(&probe), None);
+        assert_eq!(
+            lab.receive(act),
+            Verdict::Counted,
+            "G2 violation on missing-power ladder: {label} was put on a rung whose once_yes the fold refused"
+        );
+    }
+    for (label, dev) in [
+        ("preset_grantor", &preset_grantor),
+        ("preset_lead", &preset_lead),
+        ("preset_board", &preset_board),
+        ("proposal_holder", &proposal_holder),
+    ] {
+        assert!(
+            power_ask
+                .rungs
+                .iter()
+                .all(|r| !r.people.contains(&dev.person)),
+            "{label} must not be on any missing-power rung: {:?}",
+            power_ask.rungs
+        );
+        let acts_before = log::acts(&lab.rows()).len();
+        let _ = refused(lab.answer(dev, power_held, Reply::ApproveOnce));
+        assert_eq!(
+            log::acts(&lab.rows()).len(),
+            acts_before,
+            "Gate must sign no missing-power once_yes for {label}"
+        );
+    }
 }
