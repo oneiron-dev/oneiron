@@ -245,9 +245,9 @@ folder that already holds checkpoints is refused, so give each run a folder of i
 - `proof/on_a_card.sh` (from the worktree root, on a card): each kept kernel against its reference on outputs
   filled with NaN; a planted broken module refused with the driver's log; the whole step against row 3's stack from
   one start and the same batches, with dropout 0; row 3's evaluation of a result; the time to a held-out loss both
-  recipes reach, for three seeds, beside row 3's; the fence's cost when a way into the fence is given. Its first
-  lines say what to book. Every tolerance, the number of steps and the goal's loss stand in it with their reasons
-  before any run. It judges nothing of the times.
+  recipes reach, for three seeds, beside row 3's; the fence's cost when a way into the fence is given ("The fence's
+  cost" below). Its first lines say what to book. Every tolerance, the number of steps and the goal's loss stand in
+  it with their reasons before any run. It judges nothing of the times.
 - `proof/on_a_card.sh profile` (on a card held alone; it runs only when it is named): where a step's time goes on
   `proof/larger-settings.json`. One line for each kernel the step launches, the largest share first,
   `profile <kernel> launches a step <n> share of the step's time <p> % (<ms> ms a step, <us> us a launch)`, by the
@@ -264,6 +264,40 @@ folder that already holds checkpoints is refused, so give each run a folder of i
   first, and `time` then times the step with the forms it kept in place and says so. No candidate stands now: the
   part says so and runs nothing.
 - The references are for proofs. They are plain loops on one CPU thread and are never timed.
+
+## The fence's cost
+
+`proof/on_a_card.sh fence`, given `RUST_STEP_FENCE` (a way into the training unit's fence on the card), measures what
+the fence costs the step's timed span against a bar of 1 per cent stated before the run, and tells that cost apart
+from the noise. Its arithmetic is `proof/judge_fence.py`, whose `--self-test` needs no card.
+
+- THE SPAN: `proof/larger-settings.json` as the part `time` hands it over, cut to 25,000 steps by `--steps`: about
+  36 s a run at the 1.45 ms a step of card run 63s, over the 30 s a side the measure asks. Two runs of one program
+  on that file differed by 0.04 to 0.28 per cent in the triples of card runs 63e and 63s, where the tiny file's
+  span of 0.42 s spread by 4.67 per cent on its own (25 Dec 04:19): too much to see 1 per cent.
+- THE TURNS: seven, each a run bare and then a run inside, alternating, so that what drifts over the part falls on
+  both sides alike, with the card held alone. Seven a side is the least the measure asks, and at that file's noise
+  they tell 1 per cent apart: 15 runs with the start below, about 15 minutes of the card.
+- THE CACHE: before the turns, one start inside the fence warms the order's own kernel cache, so no timed run
+  compiles; each run's module loads are printed beside its span and are not in it.
+- THE OUTCOME, one line `(f) fence: ...`: the cost is the median inside over the median bare, less 1; the noise is
+  the bare runs' own spread, their largest less their smallest, over their median. MET when both are within the
+  bar; OVER THE BAR when the cost is over it and the noise within it; NOT TOLD APART when the noise is over it, and
+  then nothing is claimed either way. A run that failed, a time that cannot be read or a card not held alone:
+  `not measured`, and nothing is claimed.
+- THE WAY IN: the walls of a card unit of `hosts/job-unit/src/linux.rs`, with a `cuda-cache` folder the host made
+  in the order's scratch and `CUDA_CACHE_PATH` naming it; part (f) of the script says what `RUST_STEP_FENCE`
+  carries.
+- MEASURED (the house's card run of 25 Dec 08:07 for this row, at commit 6d97e41040, on its RTX 4090 held alone
+  throughout: no other process on it before or after any of the 15 runs, nor in the house's samples every 0.5 s;
+  07:58:45 to 08:07:23, 517.7 s in all; the script exited 0): MET. The cost -0.04 per cent (median inside 36.3919 s
+  over median bare 36.4049 s) and the noise 0.75 per cent (the bare runs' own spread, 36.2232 to 36.4961 s, over
+  their median), both within the bar of 1 per cent stated before the run; 7 turns of about 36.4 s a side, bare and
+  inside alternating. The module loads, apart from the timed span: the warm start 319.2 ms, the median bare 0.9 ms,
+  the median inside 2.7 ms. The part's first form, the tiny run three times on each side, was by this arithmetic
+  NOT TOLD APART both times: a cost of 3.40 per cent at a noise of 4.67 per cent in a unit that kept no compiled
+  kernels (25 Dec 04:19, at 858fea0227), and a cost of +0.68 per cent at a noise of 5.82 per cent with the order's
+  kernel cache (25 Dec 07:36, at 85ac30af2b).
 
 ## Compute cost
 

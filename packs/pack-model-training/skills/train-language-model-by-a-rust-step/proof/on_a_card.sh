@@ -18,7 +18,9 @@
 #                              the tiny file takes seconds; one of proof/larger-settings.json 39 s or more as its
 #                              note reckons, likely one to three minutes: book an hour. This recipe's buffers there
 #                              are under 128 MiB (1.25 times the width, 1.5 times the layers of the tiny model).
-#                              `fence` is six runs more when a way into the fence is given, and nothing when not.
+#                              `fence`, when a way into the fence is given (nothing when not), is 15 runs of this
+#                              recipe alone: one start inside the fence, then seven turns of a run bare and a run
+#                              inside, each 25,000 steps of proof/larger-settings.json, about 36 s: book 15 minutes.
 #   profile                    The card HELD ALONE: it measures times. One run of this recipe's program and none of
 #                              row 3's: three spans of 200 steps of proof/larger-settings.json, seconds in all, in
 #                              the 0.5 GiB of the first line. It runs ONLY WHEN IT IS NAMED.
@@ -64,7 +66,9 @@
 #       `marked noisy`, `unknown`, `FAILED`); and one line `verdict <file>: median ratio <r>, worst seed <s> at <r>,
 #       largest noise <n> %: gap: ...` or `...: no gap shown`. Then `hand form: not measured: <why>`.
 #       NO BAR ON THE GAP: what is judged is the measurement, as stated below.
-#   (f) fence: ... or `fence: not measured: <why>`.
+#   (f) `run side=<warm|bare|inside> turn=<n> ...` as each run of the fence ends (its timed span and its module
+#       loads, apart); then from proof/judge_fence.py one line, `(f) fence: MET: ...`, `(f) fence: OVER THE BAR: ...`
+#       or `(f) fence: NOT TOLD APART: ...` with the numbers, or `(f) fence: not measured: <why>`.
 #   (g) profile <kernel> launches a step <n> share of the step's time <p> % (<ms> ms a step, <us> us a launch)
 #       One line for each kernel the step launches on proof/larger-settings.json, the largest share first, by the
 #       card's own clock; then `profile step: ...` and `profile step with no mark: ...`, the step's time by that
@@ -84,8 +88,10 @@
 #   The program itself prints `launches a step <n>` and, for each kept module, `load <kernel> ptx <ms> ms`: every
 #   module is loaded before the timed span.
 #
-# Exit 0: every part asked for ran and everything judged held. 1: something judged FAILED. 2: a part could not run
-# to its end (no card, no driver, no build, no PyTorch; of `time` and `profile`, a card that was not held alone).
+# Exit 0: every part asked for ran and everything judged held. 1: something judged FAILED (of `fence`, its cost OVER
+# THE BAR). 2: a part could not run to its end (no card, no driver, no build, no PyTorch; of `time`, `profile` and
+# `fence`, a card that was not held alone; of `fence` with a way in given, a run that failed or whose time could not
+# be read, or a cost NOT TOLD APART from the noise: nothing is claimed of it).
 set -uo pipefail
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -298,12 +304,48 @@ noise_bar=2
 least_seconds=30
 larger_oracle_tolerance=5e-3
 
-# (f) THE FENCE: at most 1 per cent of the timed span. It is measured only when the caller gives a way into the
-# training unit's fence on the card: RUST_STEP_FENCE, a command that runs its arguments inside the fence (the
-# worktree and the run's folders readable and writable in it). Then the tiny run of seed 58 is timed three times
-# bare and three times inside the fence, turn by turn, and the cost is the median inside over the median bare.
-# Without it nothing is measured and nothing is claimed.
+# (f) THE FENCE: its cost, at most 1 per cent of the timed span, told apart from the noise. It is measured only when
+# the caller gives a way into the training unit's fence on the card: RUST_STEP_FENCE, a command that runs its
+# arguments inside the fence (the worktree readable and the run's folders, under TMPDIR, readable and writable in
+# it), read as a shell reads its words: quotes keep a word whole, nothing is expanded. Without it nothing is
+# measured and nothing is claimed.
+#
+#   WHY SO: the part's first form timed the tiny run of seed 58 three times bare and three times inside (the house's
+#   RTX 4090 held alone, 25 Dec 04:19): a cost of 3.40 per cent, but the bare runs alone spread 4.67 per cent, and
+#   three turns of a 0.42 s span cannot tell 1 per cent from the noise. Its cost went with the kernels' compile
+#   before the span, too: the unit kept no CUDA cache then (module loads 274 to 295 ms inside, 0.9 to 4.3 ms bare),
+#   and with a kept cache the fence cost 0.04 per cent. A card unit now keeps its compiled kernels in its order's
+#   own scratch: one compile an order.
+#   THE SPAN: proof/larger-settings.json as part (d) hands it over (its note dropped, its dropout kept, seed 58),
+#   cut to 25,000 steps by the program's --steps: about 36 s a run at the 1.45 ms a step of card run 63s (100,000
+#   steps in 144.9 to 145.3 s), over the 30 s a span must last on each side. On that file two runs of one program
+#   differed by 0.04 to 0.28 per cent (the triples of card runs 63e and 63s), and its span is the step's own work,
+#   two checkpoints in it, where the tiny file writes one every 40 steps.
+#   THE TURNS: SEVEN, each a run bare and then a run inside (bare, inside, bare, ...), so that what drifts over the
+#   part, the card's warmth or the host's load, falls on both sides alike; the card held alone, as part (d) holds
+#   it. Seven a side is the least asked of this part; at the file's noise they tell 1 per cent apart.
+#   THE CACHE WARMED FIRST: before the turns, ONE start inside the fence (one step, not timed) compiles the kernels
+#   into the order's own cache, so no timed run inside compiles. Each run's module loads are printed beside its
+#   span and are not in it: the compile's cost and the fence's cost are told apart.
+#   THE OUTCOME is proof/judge_fence.py's, one line: the cost is the median inside over the median bare, less 1;
+#   the noise is the bare runs' own spread, their largest less their smallest, over their median. MET when both are
+#   within the bar; OVER THE BAR when the cost is over it and the noise within it; NOT TOLD APART when the noise is
+#   over it (nothing is claimed either way). A run that failed, a time that cannot be read, a card not held alone,
+#   fewer turns or a shorter span than stated here: `not measured`, and nothing is claimed.
+#   THE WAY IN this is for: a card unit as hosts/job-unit/src/linux.rs makes one (`held_service_with` for a unit
+#   that names a card), so RUST_STEP_FENCE carries its properties: `CardSocketView`'s (`TemporaryFileSystem=`
+#   /run:ro, /var/run:ro and /dev/shm:mode=1777,nosuid,nodev; `InaccessiblePaths=-/dev/log -/var/spool`); those of
+#   `walls_with_sockets` with `RestrictAddressFamilies=AF_UNIX`, the job host's own journal, mirror and recorder
+#   aside (`MemoryMax=`, `TasksMax=` and `LimitFSIZE=` the order's bounds; the order's scratch, here TMPDIR, as
+#   `BindPaths=`; the worktree, its entry and inputs, as `BindReadOnlyPaths=`); `device_walls`'
+#   (`DevicePolicy=closed`, `DeviceAllow=<node> rw` for the card's node, /dev/nvidiactl and /dev/nvidia-uvm); and,
+#   as `KernelCache` has it, `Environment=CUDA_CACHE_PATH=<scratch>/cuda-cache`, a folder the host made before the
+#   run (mode 0700, of the unit's account). The unit runs as the account that runs this script: the runs inside
+#   write in its run folders.
 fence_bar=1
+fence_turns=7
+fence_steps=25000
+fence_least_seconds=30
 
 # (g) THE PROFILE: where a step's time goes, kernel by kernel (Design's sheet of 25 Dec 00:58, point 3a). It is
 # measured before a kernel is remade, it judges nothing, and it runs only when it is named.
@@ -815,33 +857,68 @@ if asked time; then
   forms_in_place=()
 fi
 
+# One run of part (f), the fence: fence_run SIDE TURN [the fence's words]. This recipe's program alone, nothing of
+# row 3's, on the fence's settings for $fence_steps steps (`warm`, the start that warms the order's kernel cache:
+# one step), the card's tool asked before and after it. What the program printed stays in its folder's `said`; its
+# line, from proof/judge_fence.py, goes to the part's lines and out. It fails when the run failed.
+fence_run() {
+  local side=$1 turn=$2 steps=$fence_steps status=0 before after line
+  local folder=$work/fence-$side-$turn
+  shift 2
+  [ "$side" != warm ] || steps=1
+  mkdir -p "$folder" || cannot "no folder for the fence's run $side $turn"
+  before=$(others_on_card)
+  "$@" "$program" "$pins" "$data" "$work/fence.json" "$folder/checkpoints" "$folder/out" --kernels "$kept" \
+    --steps "$steps" > "$folder/said" 2>&1 || status=$?
+  after=$(others_on_card)
+  line=$(python3 -I -B "$judge" run-line "$side" "$turn" "$folder" "$status" "$before" "$after") \
+    || cannot "the judge could not write the line of the fence's run $side $turn"
+  echo "$line" >> "$fence_lines"
+  echo "$line"
+  rm -rf -- "$folder/checkpoints"
+  [ "$status" = 0 ] || { tail -n 5 "$folder/said" >&2; return 1; }
+}
+
 if asked fence; then
   if [ -z "${RUST_STEP_FENCE:-}" ]; then
-    echo "fence: not measured: no way into the training unit's fence was given (RUST_STEP_FENCE is not set)," \
+    echo "(f) fence: not measured: no way into the training unit's fence was given (RUST_STEP_FENCE is not set)," \
       "and row 1's order path on a card was not proved when this was written. Nothing is claimed of the fence."
   else
-    echo "on_a_card: (f) the fence's cost: the tiny run of seed 58, three times bare and three times inside" \
-      "($RUST_STEP_FENCE), bar $fence_bar per cent of the timed span (stated before the run)"
-    bare=() fenced=() why=
-    for turn in 1 2 3; do
-      run_of rust-step 58 "$work/fence-bare-$turn" || { why="a bare run failed"; break; }
-      bare+=("$(number_of "$work/fence-bare-$turn/out/report.json" timer seconds)")
-      # shellcheck disable=SC2086  # the fence is a command and its own arguments
-      run_of rust-step 58 "$work/fence-inside-$turn" $RUST_STEP_FENCE \
-        || { why="a run inside the fence failed"; break; }
-      fenced+=("$(number_of "$work/fence-inside-$turn/out/report.json" timer seconds)")
+    judge=$recipe/proof/judge_fence.py
+    for needed in "$judge" "$recipe/proof/larger-settings.json"; do
+      [ -f "$needed" ] || cannot "$needed is not here (run from the worktree root)"
     done
-    if [ -n "$why" ]; then
-      echo "fence: not measured: $why. Nothing is claimed of the fence."
-    else
-      median() { printf '%s\n' "$@" | sort -g | sed -n 2p; }
-      awk -v b="$(median "${bare[@]}")" -v f="$(median "${fenced[@]}")" -v bar="$fence_bar" 'BEGIN {
-        cost = (f - b) / b * 100
-        printf "fence: bare %s s, inside %s s (medians of 3), cost %.2f per cent of the timed span, ", b, f, cost
-        printf "bar %s per cent %s\n", bar, (cost <= bar + 0) ? "ok" : "FAILED"
-        exit !(cost <= bar + 0)
-      }' || { echo "on_a_card: the fence's cost is FAILED" >&2; failed=1; }
+    command -v nvidia-smi > /dev/null \
+      || cannot "part fence asks nvidia-smi whether the card is held alone: it is not here"
+    # The fence's words as a shell reads them, nothing expanded: a property of the unit may hold a space.
+    python3 -I -c 'import shlex, sys
+sys.stdout.write("".join(word + "\0" for word in shlex.split(sys.argv[1])))' "$RUST_STEP_FENCE" > "$work/fence.words" \
+      || cannot "RUST_STEP_FENCE does not read as words (a quote left open?)"
+    mapfile -d '' -t fence < "$work/fence.words"
+    [ ${#fence[@]} -gt 0 ] || cannot "RUST_STEP_FENCE holds no word"
+    echo "on_a_card: (f) the fence's cost: one start inside the fence ($RUST_STEP_FENCE) to warm the order's kernel" \
+      "cache, then $fence_turns turns of a run bare and a run inside, each $fence_steps steps of" \
+      "proof/larger-settings.json, with the card held alone; bar $fence_bar per cent of the timed span, a span of" \
+      "$fence_least_seconds s or more (stated before the run); judged by proof/judge_fence.py"
+    settings_copy "$recipe/proof/larger-settings.json" "$work/fence.json" \
+      || cannot "$recipe/proof/larger-settings.json is no settings file with its note"
+    fence_lines=$work/fence.lines
+    echo "rules bar_percent=$fence_bar turns=$fence_turns least_seconds=$fence_least_seconds" > "$fence_lines"
+    if fence_run warm 0 "${fence[@]}"; then
+      for ((turn = 1; turn <= fence_turns; turn++)); do
+        fence_run bare "$turn" && fence_run inside "$turn" "${fence[@]}" || break
+      done
     fi
+    python3 -I -B "$judge" verdict "$fence_lines"
+    case $? in
+      0) ;;
+      1) echo "on_a_card: the fence's cost is OVER THE BAR (its line above)" >&2
+         failed=1 ;;
+      3) cannot "the fence's cost is not told apart from the noise (its line above): nothing is claimed of it" ;;
+      4) cannot "the fence was not measured (its line above): nothing is claimed of it" ;;
+      *) echo "(f) fence: not measured: the judge could not read the part's runs. Nothing is claimed of the fence."
+         cannot "the judge could not read the runs of part (f)" ;;
+    esac
   fi
 fi
 
