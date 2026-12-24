@@ -4,7 +4,9 @@
 //! of the words, and the rewrite of files for an erase. And the large files the list names (format 9, piece A1 of
 //! `a-program-names-the-tier-of-a-thing`): the one way to move one, a read of its first good copy, and its removal.
 
-use super::{Frame, JOURNAL_FILE, JOURNAL_TMP, JournalEngine, damaged, frame_at, frame_of};
+use super::{
+    Frame, JOURNAL_FILE, JOURNAL_TMP, JournalEngine, NOT_THE_KEY, damaged, frame_at, frame_of,
+};
 use crate::BlobHash;
 use crate::engine::{CompactionStep, LogHead, hold};
 use crate::files::{BLOB_FOLDER, io};
@@ -16,7 +18,8 @@ use crate::pages::file::{
 };
 use crate::pages::merge::{Merge, Run};
 use crate::pages::packing::{
-    CopyKept, CopyPair, CopyPlace, LargeKept, LargeMoved, read_pieces, write_pieces,
+    CopyKept, CopyPair, CopyPlace, LargeKept, LargeListCopy, LargeListEntry, LargeMoved,
+    read_pieces, write_pieces,
 };
 use crate::pages::stand::{Lying, Open, Stand};
 use crate::pages::{CopyAt, LargeListed};
@@ -685,8 +688,12 @@ impl JournalEngine {
         let list =
             |files: &[Arc<Open>]| List::of(files.iter().map(|open| open.lying.listed.clone()));
         let name = |name: &Name| name.as_str().to_string();
+        let (generation, large) = match &*hold(&self.head) {
+            Head::List(list) => (list.generation + 1, list.large.clone()),
+            Head::Image(image) => (image.generation + 1, Vec::new()),
+        };
         Ok(ListHead {
-            generation: hold(&self.head).generation() + 1,
+            generation,
             first_record,
             seq: facts.seq,
             pruned_through: facts.pruned_through,
@@ -695,7 +702,7 @@ impl JournalEngine {
             rows: list(&stand.rows),
             made: list(&stand.made),
             words: stand.words.as_ref().map(|words| words.listed.clone()),
-            large: hold(&self.large).clone(),
+            large,
             indexes: facts
                 .indexes
                 .iter()
@@ -817,7 +824,7 @@ impl JournalEngine {
         });
         let was = matches!(&before, Head::List(head) if head.superseded);
         let older = |new: &Option<FileWritten>, rest: &[Arc<Open>]| {
-            !rest.is_empty() && (was || new.is_some())
+            !rest.is_empty() && (new.is_some() || (was && rest.len() > 1))
         };
         let superseded =
             older(&rows_new, &old.rows[rows_taken..]) || older(&made_new, &old.made[made_taken..]);
@@ -994,7 +1001,8 @@ impl JournalEngine {
                     made: made_files,
                     words: stand.words.clone(),
                 });
-                let head = self.head_of(&job.facts, job.first_record, &after, was)?;
+                let superseded = was && (after.rows.len() > 1 || after.made.len() > 1);
+                let head = self.head_of(&job.facts, job.first_record, &after, superseded)?;
                 self.switch_to(head, true)?;
                 (job.publish)(after.clone());
                 self.wrote("remove a file of pages", listed[at].lying.remove_now())?;
@@ -1015,10 +1023,24 @@ impl JournalEngine {
 }
 
 impl JournalEngine {
+    /// The list of large files named by the journal's head (the one list in memory and on disk).
+    fn large_entries(&self) -> Vec<LargeListed> {
+        match &*hold(&self.head) {
+            Head::List(head) => head.large.clone(),
+            Head::Image(_) => Vec::new(),
+        }
+    }
+
     /// The entry of the list for the large file `hash`, when it has one.
     fn large_entry(&self, hash: &BlobHash) -> Option<LargeListed> {
-        let large = hold(&self.large);
-        large.iter().find(|large| large.hash == hash.0).cloned()
+        let head = hold(&self.head);
+        let Head::List(list) = &*head else {
+            return None;
+        };
+        list.large
+            .iter()
+            .find(|large| large.hash == hash.0)
+            .cloned()
     }
 
     /// True when the list names the large file `hash`.
@@ -1026,12 +1048,78 @@ impl JournalEngine {
         self.large_entry(hash).is_some()
     }
 
+    /// True when the list names `hash` AND at least one of its copies in the folder is there
+    /// (a stat, no read).
+    pub(super) fn has_large_copy_in_folder(&self, hash: &BlobHash) -> bool {
+        let Some(entry) = self.large_entry(hash) else {
+            return false;
+        };
+        entry
+            .copies
+            .iter()
+            .filter_map(|copy| copy.file)
+            .any(|name| self.files.exists(&name.on_disk()).unwrap_or(false))
+    }
+
     /// The hashes of the large files the list names.
     pub(super) fn large_listed(&self) -> Vec<BlobHash> {
-        hold(&self.large)
+        let head = hold(&self.head);
+        let Head::List(list) = &*head else {
+            return Vec::new();
+        };
+        list.large
             .iter()
             .map(|large| BlobHash(large.hash))
             .collect()
+    }
+
+    fn large_list_of(head: &Head) -> Vec<LargeListEntry> {
+        let Head::List(list) = head else {
+            return Vec::new();
+        };
+        list.large
+            .iter()
+            .map(|entry| LargeListEntry {
+                hash: BlobHash(entry.hash),
+                plain_bytes: entry.plain_bytes,
+                copies: entry
+                    .copies
+                    .iter()
+                    .map(|copy| LargeListCopy {
+                        place: copy.place,
+                        packing: copy.packing,
+                        file: copy.file.map(|name| name.on_disk()),
+                        bytes: copy.bytes,
+                        last_read_good: copy.last_read_good,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// The list of large files held in memory now.
+    pub(super) fn large_list_now(&self) -> Vec<LargeListEntry> {
+        Self::large_list_of(&hold(&self.head))
+    }
+
+    /// The list of large files named by the journal's head on the disk now, read directly from the
+    /// journal file.
+    pub(super) fn read_large_list_on_disk(&self) -> Result<Vec<LargeListEntry>, Refusal> {
+        let bytes = self
+            .files
+            .read(JOURNAL_FILE)
+            .map_err(|e| io("read the journal", e))?
+            .unwrap_or_default();
+        let Frame::Whole { sealed, .. } = frame_at(&bytes, 0) else {
+            return Err(damaged("the head of the journal cannot be read"));
+        };
+        let plain = self
+            .key
+            .open(0, sealed)
+            .ok_or_else(|| Refusal::new(words::KEY_MISMATCH, NOT_THE_KEY))?;
+        let head =
+            Head::read(&plain).ok_or_else(|| damaged("the head of the journal cannot be read"))?;
+        Ok(Self::large_list_of(&head))
     }
 
     /// How the large file `hash` is kept ([`crate::engine::Engine::large_kept`]).
@@ -1118,19 +1206,33 @@ impl JournalEngine {
         })
     }
 
-    /// Puts a journal whose head names `large`, and every record of the journal as it is, in place of the journal,
-    /// under the writer's hold: the one step that switches the list of large files. No record is written again
-    /// under another number, none is lost, and no file of rows changes.
-    fn switch_large(&self, large: Vec<LargeListed>) -> Result<(), Refusal> {
+    /// Puts a journal whose head carries the next list of large files (computed under `self.writing`
+    /// from the current head's list), and every record of the journal as it is, in place of the
+    /// journal: the one step that switches the list of large files. Returns `Ok(None)` without
+    /// writing when `next` signals no change. No record is written again under another number, none
+    /// is lost, and no file of rows changes.
+    fn switch_large_with<T>(
+        &self,
+        step: Option<CompactionStep>,
+        next: impl FnOnce(&[LargeListed]) -> Option<(Vec<LargeListed>, T)>,
+    ) -> Result<Option<T>, Refusal> {
         let _writing = hold(&self.writing);
         self.seam.alive()?;
+        if hold(&self.tail).is_some() {
+            let why =
+                "the list of large files switches only while no compaction runs beside the writer";
+            return Err(Refusal::new(words::IO, why));
+        }
         let Head::List(before) = hold(&self.head).clone() else {
             let why = "a large file moves once the journal's head names a list";
             return Err(Refusal::new(words::IO, why));
         };
+        let Some((large, carried)) = next(&before.large) else {
+            return Ok(None);
+        };
         let head = ListHead {
             generation: before.generation + 1,
-            large: large.clone(),
+            large,
             ..*before
         };
         let journal = self.files.read(JOURNAL_FILE);
@@ -1145,14 +1247,16 @@ impl JournalEngine {
             "write the fresh journal",
             self.files.write_new(JOURNAL_TMP, &fresh),
         )?;
-        self.seam.reached(CompactionStep::LogWritten)?;
+        if let Some(step) = step {
+            self.seam.reached(step)?;
+        }
         let renamed = self.files.rename(JOURNAL_TMP, JOURNAL_FILE);
         self.wrote("put the fresh journal in place", renamed)?;
         *hold(&self.head) = Head::List(Box::new(head));
-        *hold(&self.large) = large;
         // An append after the switch lands in the journal that has the name now; a commit acknowledged before
         // the folder is flushed could be lost with the rename, so a failure here stops the store.
-        self.wrote("flush the store's folder", self.files.flush_folder(""))
+        self.wrote("flush the store's folder", self.files.flush_folder(""))?;
+        Ok(Some(carried))
     }
 
     /// THE ONE WAY TO MOVE ([`crate::engine::Engine::move_large`]), what a merge is already: every copy of the
@@ -1240,16 +1344,23 @@ impl JournalEngine {
             }
         }
         self.seam.reached(CompactionStep::ImageInPlace)?;
-        let old = self.large_entry(hash);
-        let mut large = hold(&self.large).clone();
-        large.retain(|listed| listed.hash != hash.0);
-        large.push(LargeListed {
-            hash: hash.0,
-            plain_bytes: plain.len() as u64,
-            copies: copies.clone(),
-        });
-        large.sort_by(|a, b| a.hash.cmp(&b.hash));
-        self.switch_large(large)?;
+        let old = self
+            .switch_large_with(Some(CompactionStep::LogWritten), |current| {
+                let old = current.iter().find(|listed| listed.hash == hash.0).cloned();
+                let mut large: Vec<LargeListed> = current
+                    .iter()
+                    .filter(|listed| listed.hash != hash.0)
+                    .cloned()
+                    .collect();
+                large.push(LargeListed {
+                    hash: hash.0,
+                    plain_bytes: plain.len() as u64,
+                    copies: copies.clone(),
+                });
+                large.sort_by(|a, b| a.hash.cmp(&b.hash));
+                Some((large, old))
+            })?
+            .flatten();
         match copies.iter().any(|copy| copy.file.is_none()) {
             true => drop(hold(&self.held_large).insert(hash.0, Arc::new(plain))),
             false => drop(hold(&self.held_large).remove(&hash.0)),
@@ -1283,85 +1394,78 @@ impl JournalEngine {
         })
     }
 
-    /// Removes every copy of the large file `hash` the list names, and then its entry: what an erase and the
-    /// commit that drops the last use do, so that it is in no piece and no file. The head on the disk names the
-    /// entry until the next head is written; an open that finds an entry no row uses removes it the same way, and
-    /// one that finds an entry whose files are gone drops it whoever uses the bytes ([`Self::sweep_large`]): the
-    /// same bytes may have been staged again since, and that file is then their one copy.
-    pub(super) fn remove_large(&self, hash: &BlobHash) -> Result<(), Refusal> {
-        hold(&self.held_large).remove(&hash.0);
-        let Some(entry) = self.large_entry(hash) else {
+    /// Drops every entry of `hashes` from the journal's head on the disk FIRST (durable), and ONLY
+    /// THEN removes its copies from memory and from the folder: what an erase, a scrub, an open's
+    /// sweep and the commit that drops the last use do, so no copy the head on the disk names is
+    /// ever removed. Writes no head when the list names none of `hashes`.
+    pub(super) fn remove_large_many(&self, hashes: &[BlobHash]) -> Result<(), Refusal> {
+        if hashes.is_empty() || !hashes.iter().any(|hash| self.lists_large(hash)) {
+            return Ok(());
+        }
+        let Some(dropped) = self.switch_large_with(None, |current| {
+            let (dropped, keep): (Vec<LargeListed>, Vec<LargeListed>) = current
+                .iter()
+                .cloned()
+                .partition(|entry| hashes.iter().any(|hash| hash.0 == entry.hash));
+            (!dropped.is_empty()).then_some((keep, dropped))
+        })?
+        else {
             return Ok(());
         };
-        for copy in &entry.copies {
+        {
+            let mut held = hold(&self.held_large);
+            for entry in &dropped {
+                held.remove(&entry.hash);
+            }
+        }
+        for copy in dropped.iter().flat_map(|entry| &entry.copies) {
             if let Some(name) = copy.file {
                 let removed = self.files.remove(&name.on_disk());
-                removed.map_err(|e| io("remove a copy of large bytes", e))?;
+                self.wrote("remove a copy of large bytes", removed)?;
             }
         }
-        // Only now: an entry whose file could not be removed stays named, and is tried again.
-        hold(&self.large).retain(|listed| listed.hash != hash.0);
-        let flushed = self.files.flush_folder("");
-        flushed.map_err(|e| io("flush the store's folder", e))
+        self.wrote("flush the store's folder", self.files.flush_folder(""))
     }
 
-    /// What the folder holds of the copies `entry` names. With `read`, a copy that is there is read whole and
-    /// hashed; without, it is only looked for, and one that is there counts as not read.
-    fn copies_found(&self, entry: &LargeListed, read: bool) -> CopiesFound {
+    /// True when at least one copy `entry` names in the folder is there and reads whole with its hash.
+    fn has_good_copy(&self, entry: &LargeListed) -> bool {
         let (files, hash) = (self.files.as_ref(), BlobHash(entry.hash));
-        let mut found = CopiesFound::Gone;
-        for name in entry.copies.iter().filter_map(|copy| copy.file) {
-            match files.len_of(&name.on_disk()) {
-                Ok(None) => continue,
-                Ok(Some(_)) if read && read_pieces(files, &self.key, name, &hash).is_ok() => {
-                    return CopiesFound::Good;
-                }
-                _ => found = CopiesFound::Unread,
-            }
-        }
-        found
+        entry
+            .copies
+            .iter()
+            .filter_map(|copy| copy.file)
+            .any(|name| {
+                files.exists(&name.on_disk()).unwrap_or(false)
+                    && read_pieces(files, &self.key, name, &hash).is_ok()
+            })
     }
 
-    /// At open, the list is made true to the folder, and no more is removed than is known to be spare. A large
-    /// file of the list that no row uses is removed, copy by copy. One a row uses whose copies are GONE from the
-    /// folder is a stale entry ([`Self::remove_large`]): it leaves the list, so that neither the list nor
-    /// `has_blob` answers from it, and no file goes. Gives the large files in use that lie as they were staged
-    /// BESIDE a copy of the list that is there and READS GOOD: of those alone the staged file is spare (a move cut
-    /// after its switch left it). Where a copy is there and does not read good, or could not be looked for, nothing
-    /// of that large file is removed: neither the staged file nor a copy nor the entry.
+    /// At open: every large file of the list that no row uses leaves the head on the disk FIRST
+    /// (durable), and only then do its copies go. An entry a row uses is NEVER dropped here: a copy
+    /// that is missing or does not open is damage or a place that is away, never a reason to remove
+    /// or drop anything. Gives the large files in use that lie as they were staged BESIDE a copy of
+    /// the list that is there and READS GOOD: of those alone the staged file is spare (a move cut
+    /// after its switch left it). Where no listed copy reads good, neither the staged file nor any
+    /// copy nor the entry goes.
     pub(super) fn sweep_large(
         &self,
         in_use: &dyn Fn(&BlobHash) -> Result<bool, Refusal>,
     ) -> Result<Vec<BlobHash>, Refusal> {
-        let (mut unused, mut stale, mut spare) = (Vec::new(), Vec::new(), Vec::new());
-        let listed = hold(&self.large).clone();
-        for entry in &listed {
+        let (mut unused, mut spare) = (Vec::new(), Vec::new());
+        for entry in &self.large_entries() {
             let hash = BlobHash(entry.hash);
             if !in_use(&hash)? {
                 unused.push(hash);
                 continue;
             }
-            // Only beside a staged file is a copy read whole: every other open looks for the files alone.
-            match self.copies_found(entry, self.blobs.has(&hash)) {
-                CopiesFound::Good => spare.push(hash),
-                CopiesFound::Gone => stale.push(entry.hash),
-                CopiesFound::Unread => {}
+            // Only beside a staged file is a copy read whole: every other open reads none.
+            if self.blobs.has(&hash) && self.has_good_copy(entry) {
+                spare.push(hash);
             }
         }
-        hold(&self.large).retain(|entry| !stale.contains(&entry.hash));
-        unused.iter().try_for_each(|hash| self.remove_large(hash))?;
+        self.remove_large_many(&unused)?;
         Ok(spare)
     }
-}
-
-/// What an open finds in the folder of the copies the list names for one large file.
-enum CopiesFound {
-    /// One of them is there and gives the bytes of its hash.
-    Good,
-    /// None of them is there: the head on the disk still names an entry whose files a removal took.
-    Gone,
-    /// One is there, or could not be looked for, and none was read good: nothing is known of the bytes it holds.
-    Unread,
 }
 
 /// Removes what an interrupted compaction left: temporary files, images no head names, and

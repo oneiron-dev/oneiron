@@ -151,6 +151,13 @@ pub enum Call {
     /// The move with the engine made to stop after step `step` of it; then the store is opened
     /// again, with the bytes at the pairs before the switch or at the new ones, whole.
     CrashMoveLarge { blob: usize, pairs: PairsPlan, step: usize },
+    /// Objective 52, row 2 (S2): an erase of row `key` (delete the row, then `compact_erasing`
+    /// from before the delete; once done, no file of the folder holds the bytes of an erased blob).
+    Erase { key: usize },
+    /// The erase with the engine made to stop after step `step` (1..=7 of the delete commit when
+    /// `in_compaction` is false, or 1..=7 of `compact_erasing` when `in_compaction` is true),
+    /// then an open.
+    CrashErase { key: usize, in_compaction: bool, step: usize },
 }
 
 /// What a whole run is set up with. The generation of calls does not depend on it.
@@ -254,8 +261,77 @@ pub fn call() -> BoxedStrategy<Call> {
         4 => (0usize..2, pairs()).prop_map(|(blob, pairs)| Call::MoveLarge { blob, pairs }),
         3 => (0usize..2, pairs(), 1usize..=7)
             .prop_map(|(blob, pairs, step)| Call::CrashMoveLarge { blob, pairs, step }),
+        3 => (0usize..4).prop_map(|key| Call::Erase { key }),
+        3 => (0usize..4, any::<bool>(), 1usize..=7)
+            .prop_map(|(key, in_compaction, step)| Call::CrashErase { key, in_compaction, step }),
     ]
     .boxed()
+}
+
+#[allow(dead_code)] // used by the large-file mix, not by `after_merge`
+fn large_file_change() -> impl Strategy<Value = ChangePlan> {
+    let ops = prop_oneof![
+        6 => (0usize..2).prop_map(|blob| vec![OpPlan::UseBlob { blob }]),
+        6 => (0usize..2).prop_map(|blob| vec![OpPlan::DropBlob { blob }]),
+        5 => (0usize..2, 0usize..2, 0u8..4, 0usize..2, 0usize..2).prop_map(
+            |(key, kind, value, place, blob)| {
+                vec![
+                    OpPlan::Put { key, kind, value, place },
+                    OpPlan::UseBlobFor { key, blob },
+                ]
+            },
+        ),
+        5 => (0usize..2).prop_map(|key| vec![OpPlan::Delete { key }]),
+        2 => (0usize..2, 0usize..2).prop_map(|(key, blob)| vec![OpPlan::DropBlobFor { key, blob }]),
+        1 => (0usize..2, 0usize..2, 0u8..4, 0usize..2)
+            .prop_map(|(key, kind, value, place)| vec![OpPlan::Put { key, kind, value, place }]),
+    ];
+    ops.prop_map(|ops| ChangePlan { expects: Vec::new(), ops })
+}
+
+/// A second mix, heavy in large files (objective 52, row 2): stage, use, move, drop, delete,
+/// erase, file again, open, and stops after every step, so the generator itself reaches the class
+/// finding 1 belongs to.
+#[allow(dead_code)]
+pub fn large_file_call() -> BoxedStrategy<Call> {
+    prop_oneof![
+        18 => (0usize..2).prop_map(|blob| Call::StageBlob { blob }),
+        36 => large_file_change().prop_map(Call::Apply),
+        5 => (large_file_change(), 1usize..=7, prop::bool::weighted(0.2))
+            .prop_map(|(change, step, proved)| Call::CrashApply { change, step, proved }),
+        18 => (0usize..2, pairs()).prop_map(|(blob, pairs)| Call::MoveLarge { blob, pairs }),
+        5 => (0usize..2, pairs(), 1usize..=7)
+            .prop_map(|(blob, pairs, step)| Call::CrashMoveLarge { blob, pairs, step }),
+        14 => prop::bool::weighted(0.05)
+            .prop_map(|wrong_stamp_first| Call::Reopen { wrong_stamp_first }),
+        2 => (0usize..2).prop_map(|key| Call::Erase { key }),
+        2 => (0usize..2, any::<bool>(), 1usize..=7)
+            .prop_map(|(key, in_compaction, step)| Call::CrashErase { key, in_compaction, step }),
+        1 => Just(Call::Compact),
+        2 => (1usize..=7).prop_map(|step| Call::CrashCompact { step }),
+        1 => Just(Call::Scrub),
+        1 => any::<bool>().prop_map(|shown| Call::TakeSnapshot { shown }),
+    ]
+    .boxed()
+}
+
+/// The calls of the large-file mix, with the same reference model.
+#[allow(dead_code)]
+pub struct StoreCallsLargeFiles;
+
+impl ReferenceStateMachine for StoreCallsLargeFiles {
+    type State = Plan;
+    type Transition = Call;
+
+    fn init_state() -> BoxedStrategy<Plan> {
+        Just(Plan::default()).boxed()
+    }
+    fn transitions(_: &Plan) -> BoxedStrategy<Call> {
+        large_file_call()
+    }
+    fn apply(plan: Plan, _: &Call) -> Plan {
+        plan
+    }
 }
 
 /// The calls of the run, with a model that is right.

@@ -268,9 +268,15 @@ impl WriteHandle {
     /// touched: it stays, named by [`Self::folder_copies_of`]. Called after every commit that
     /// deletes a row and at open.
     pub(crate) fn reach_folders(&mut self) {
+        if !self.seam_alive() {
+            return;
+        }
         let erased = self.erased_now();
         for hash in &erased {
             let _ = self.release_folder_staging(hash);
+        }
+        if !self.seam_alive() {
+            return;
         }
         let Ok(files) = self.folder_files() else { return };
         for hex in self.folder_bytes.owed_trees.keys().cloned().collect::<Vec<_>>() {

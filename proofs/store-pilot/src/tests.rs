@@ -6,7 +6,10 @@
 use crate::calls::{Call, ChangePlan, OpPlan, Plan, PrunePlan, ScanView, Source, Target};
 use crate::calls::{PackingPlan, PairsPlan};
 use crate::pilot::{DiskEngine, Pilot, take_tally};
-use crate::runs::{CASES_BEFORE_MERGE, config, main_run, report, run_cases};
+use crate::runs::{
+    CASES_BEFORE_MERGE, LARGE_FILE_CASES_BEFORE_MERGE, config, large_file_run, main_run, report,
+    run_cases,
+};
 use proptest::test_runner::{Config, RngSeed};
 
 /// Runs `calls` on a fresh pilot; the error names the first difference.
@@ -195,4 +198,152 @@ fn the_five_steps_of_finding_one_hold_as_a_named_case() {
     // The case is the move's: where large files move, the move landed whole.
     let t = take_tally();
     assert_eq!(t.moves, u64::from(DiskEngine::chosen().keeps_pages()), "{t:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Objective 52, row 2: one list (memory == disk head after every call, stop and open), finding 1's
+// twin through the sweep, erase with a stop after each step (S2), and the large-file mix.
+// ---------------------------------------------------------------------------------------------
+
+/// Requirement (a) and (b): across moves, ordinary deletes, stopped deletes swept at open, held
+/// stagings scrubbed, erases, compactions and opens, the list of large files in memory equals the
+/// list of the head on disk after every call, every stop and every open, and no copy named by the
+/// disk head is ever missing from the folder.
+#[test]
+fn the_list_in_memory_equals_the_head_on_the_disk_after_every_call_and_open() {
+    take_tally();
+    let calls = vec![
+        Call::StageBlob { blob: 0 },
+        Call::StageBlob { blob: 1 },
+        Call::Apply(change(vec![
+            put(0, 0, 1),
+            OpPlan::UseBlobFor { key: 0, blob: 0 },
+            put(1, 0, 2),
+            OpPlan::UseBlobFor { key: 1, blob: 1 },
+        ])),
+        Call::MoveLarge { blob: 0, pairs: PairsPlan::One(PackingPlan::Packed) },
+        Call::MoveLarge {
+            blob: 1,
+            pairs: PairsPlan::MemoryWithFolder(PackingPlan::Whole, PackingPlan::Packed),
+        },
+        Call::Reopen { wrong_stamp_first: false },
+        // Ordinary delete drops blob 0 from head and removes its copy.
+        Call::Apply(change(vec![OpPlan::Delete { key: 0 }])),
+        Call::Reopen { wrong_stamp_first: false },
+        // File blob 0 again, move it to two copies, then stop delete at step 5 (before BlobsFreed)
+        // so the reopen's sweep drops it from head and removes its copies.
+        Call::StageBlob { blob: 0 },
+        Call::Apply(change(vec![put(0, 0, 3), OpPlan::UseBlobFor { key: 0, blob: 0 }])),
+        Call::MoveLarge {
+            blob: 0,
+            pairs: PairsPlan::Two(PackingPlan::Whole, PackingPlan::Packed),
+        },
+        Call::CrashApply {
+            change: change(vec![OpPlan::Delete { key: 0 }]),
+            step: 5,
+            proved: false,
+        },
+        // Hold staging on blob 1 across delete, then scrub drops it from head and removes its copy.
+        Call::StageBlob { blob: 1 },
+        Call::Apply(change(vec![OpPlan::Delete { key: 1 }])),
+        Call::Scrub,
+        Call::Reopen { wrong_stamp_first: false },
+        // File blob 0 again, move, erase cleanly, then reopen.
+        Call::StageBlob { blob: 0 },
+        Call::Apply(change(vec![put(0, 0, 4), OpPlan::UseBlobFor { key: 0, blob: 0 }])),
+        Call::MoveLarge { blob: 0, pairs: PairsPlan::One(PackingPlan::Packed) },
+        Call::Erase { key: 0 },
+        Call::Reopen { wrong_stamp_first: false },
+    ];
+    run(&calls).unwrap_or_else(|e| panic!("{e}"));
+    let t = take_tally();
+    if DiskEngine::chosen().keeps_pages() {
+        assert!(t.moves >= 4 && t.erases == 1 && t.reopens >= 5, "{t:?}");
+        #[cfg(feature = "one-list")]
+        assert!(t.one_list_checks >= calls.len() as u64, "{t:?}");
+    }
+}
+
+/// Finding 1's twin through the sweep: a moved large file is deleted, closed, opened, filed again,
+/// closed, and opened again — both cleanly and with the delete stopped before `BlobsFreed` so the
+/// first open's sweep itself drops the entry from the disk head before removing its copy.
+#[test]
+fn finding_ones_twin_through_the_sweep_holds_as_a_named_case() {
+    // 1. Clean delete -> close -> open -> file again -> close -> open.
+    take_tally();
+    let clean = [
+        Call::StageBlob { blob: 0 },
+        Call::Apply(change(vec![put(0, 0, 1), OpPlan::UseBlobFor { key: 0, blob: 0 }])),
+        Call::MoveLarge { blob: 0, pairs: PairsPlan::One(PackingPlan::Packed) },
+        Call::Apply(change(vec![OpPlan::Delete { key: 0 }])),
+        Call::Reopen { wrong_stamp_first: false },
+        Call::StageBlob { blob: 0 },
+        Call::Apply(change(vec![put(0, 0, 2), OpPlan::UseBlobFor { key: 0, blob: 0 }])),
+        Call::Reopen { wrong_stamp_first: false },
+    ];
+    run(&clean).unwrap_or_else(|e| panic!("clean twin: {e}"));
+    let t1 = take_tally();
+    assert_eq!(t1.moves, u64::from(DiskEngine::chosen().keeps_pages()), "{t1:?}");
+
+    // 2. Delete stopped at step 6 (Published, before BlobsFreed) -> close -> open (sweep drops the
+    //    entry from disk head and removes its copy) -> file again -> close -> open.
+    take_tally();
+    let via_sweep = [
+        Call::StageBlob { blob: 0 },
+        Call::Apply(change(vec![put(0, 0, 1), OpPlan::UseBlobFor { key: 0, blob: 0 }])),
+        Call::MoveLarge { blob: 0, pairs: PairsPlan::One(PackingPlan::Packed) },
+        Call::CrashApply {
+            change: change(vec![OpPlan::Delete { key: 0 }]),
+            step: 6,
+            proved: false,
+        },
+        Call::StageBlob { blob: 0 },
+        Call::Apply(change(vec![put(0, 0, 2), OpPlan::UseBlobFor { key: 0, blob: 0 }])),
+        Call::Reopen { wrong_stamp_first: false },
+    ];
+    run(&via_sweep).unwrap_or_else(|e| panic!("sweep twin: {e}"));
+    let t2 = take_tally();
+    assert_eq!(t2.moves, u64::from(DiskEngine::chosen().keeps_pages()), "{t2:?}");
+}
+
+/// Requirement (d) and S2: an erase stopped after every step of its delete commit (steps 1..=7)
+/// and after every step of its `compact_erasing` (steps 1..=7), with a moved large file and older
+/// versions in page files; after each stop the store reopens clean, and once the erase runs to
+/// completion ("says done") no file or piece in the folder holds any copy of the erased bytes.
+#[test]
+fn an_erase_that_says_done_left_no_copy_under_a_stop_at_each_step() {
+    take_tally();
+    let shapes = [
+        PairsPlan::One(PackingPlan::Packed),
+        PairsPlan::Two(PackingPlan::Whole, PackingPlan::Packed),
+        PairsPlan::MemoryWithFolder(PackingPlan::Packed, PackingPlan::Whole),
+    ];
+    let mut calls = Vec::new();
+    for in_compaction in [false, true] {
+        for step in 1..=7 {
+            calls.push(Call::StageBlob { blob: 0 });
+            calls.push(Call::Apply(change(vec![
+                put(0, 0, step as u8),
+                OpPlan::UseBlobFor { key: 0, blob: 0 },
+            ])));
+            calls.push(Call::Compact);
+            calls.push(Call::Apply(change(vec![put(0, 0, (step + 1) as u8)])));
+            calls.push(Call::MoveLarge { blob: 0, pairs: shapes[step % shapes.len()] });
+            calls.push(Call::CrashErase { key: 0, in_compaction, step });
+            calls.push(Call::Erase { key: 0 });
+        }
+    }
+    run(&calls).unwrap_or_else(|e| panic!("{e}"));
+    let t = take_tally();
+    report("erase stopped by hand", &t, 0.0);
+    assert_eq!(t.erases, 14, "{t:?}");
+    assert_eq!(t.erase_commit_crashes, 7, "{t:?}");
+    assert_eq!(t.erase_compaction_crashes, 7, "{t:?}");
+}
+
+/// Objective 52, row 2: the second mix, heavy in large files (stage, use, move, drop, delete,
+/// erase, file again, open), holds the reference model and checks (a), (b), S1, S2 and S3.
+#[test]
+fn the_large_file_mix_holds_the_model() {
+    large_file_run("store pilot large files", LARGE_FILE_CASES_BEFORE_MERGE);
 }

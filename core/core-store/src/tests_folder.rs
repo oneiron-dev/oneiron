@@ -367,3 +367,117 @@ fn an_erase_debt_stays_while_a_stat_of_its_bytes_fails() {
     w.reach_folders();
     assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);
 }
+
+/// Requirement (d), need G38 for a listed (moved) large file: erasing its row switches the head
+/// durably and removes its copy while leaving the folder lease owed; its bytes bind only under an
+/// act's own staging; and an act's existing staging hold is never taken back by the erase.
+#[test]
+fn g38_erased_listed_large_bytes_bind_only_under_an_acts_staging_and_leave_no_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let cool = CopyPair {
+        packing: CopyPacking::new(PackCodec::Zstd, 3, CopyPacking::SMALLEST_PIECE, false).unwrap(),
+        place: CopyPlace::Folder,
+    };
+    let bytes_a = b"erased-listed-a-".repeat(256);
+    let bytes_b = b"erased-listed-b-".repeat(256);
+    let (a, b);
+    {
+        let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+        a = source(&mut w, "src-a", "a.txt", &bytes_a);
+        b = source(&mut w, "src-b", "b.txt", &bytes_b);
+        ops(&mut w, vec![put_op("area")]).unwrap();
+        w.move_large(&a.hash, &[cool], core_rows::scope::Moment(1))
+            .unwrap();
+        w.move_large(&b.hash, &[cool], core_rows::scope::Moment(2))
+            .unwrap();
+        assert!(store.large_kept(&a.hash).unwrap().listed);
+        assert!(store.large_kept(&b.hash).unwrap().listed);
+    }
+    left_on_disk(
+        dir.path(),
+        &lease("area"),
+        "lease",
+        &[(&a, &bytes_a), (&b, &bytes_b)],
+    );
+
+    let (store, mut w) = JOURNAL.open(dir.path(), &fk);
+    let copy_a = store
+        .large_list_on_disk()
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.hash == a.hash)
+        .unwrap()
+        .copies[0]
+        .file
+        .clone()
+        .unwrap();
+    let copy_b = store
+        .large_list_on_disk()
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.hash == b.hash)
+        .unwrap()
+        .copies[0]
+        .file
+        .clone()
+        .unwrap();
+
+    // Hold an act staging on b before deleting src-b; no act hold on a.
+    assert_eq!(w.stage_blob(&bytes_b).unwrap(), b.hash);
+    ops(
+        &mut w,
+        vec![
+            Op::Delete { key: key("src-a") },
+            Op::Delete { key: key("src-b") },
+        ],
+    )
+    .unwrap();
+    // a is dropped from head and its copy removed; b stays because an act holds it staged.
+    assert!(!dir.path().join(&copy_a).exists());
+    assert!(dir.path().join(&copy_b).exists());
+    assert_eq!(
+        store.large_list_in_memory(),
+        store.large_list_on_disk().unwrap()
+    );
+    // Neither a (gone) nor an un-held re-use can bind without an act staging.
+    assert_eq!(
+        ops(
+            &mut w,
+            vec![Op::UseBlobFor {
+                key: key("area"),
+                hash: a.hash,
+            }]
+        )
+        .unwrap_err()
+        .word,
+        words::BLOB_MISSING
+    );
+    // Staging a under an act allows binding it again.
+    assert_eq!(w.stage_blob(&bytes_a).unwrap(), a.hash);
+    ops(
+        &mut w,
+        vec![Op::UseBlobFor {
+            key: key("area"),
+            hash: a.hash,
+        }],
+    )
+    .unwrap();
+    // Giving back the act's hold on b drops b from head durably and removes its copy.
+    w.unstage_blob(&b.hash).unwrap();
+    assert!(!dir.path().join(&copy_b).exists());
+    assert_eq!(
+        store.large_list_in_memory(),
+        store.large_list_on_disk().unwrap()
+    );
+    assert!(
+        !store
+            .large_list_on_disk()
+            .unwrap()
+            .unwrap()
+            .iter()
+            .any(|e| e.hash == b.hash)
+    );
+}

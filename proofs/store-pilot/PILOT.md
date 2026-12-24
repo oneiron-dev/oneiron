@@ -31,7 +31,7 @@ comes after it") and the bounded scan (a filter of the model's rows).
 **The calls** (`src/calls.rs`) draw from small spaces so that they collide: 4 keys in 2 tables, 3 kinds (the third declared only
 when a table names it), 2 kinds of work with 3 keys, 2 readers, 2 blobs, 2 places, and for a move 3 shapes of pairs (one copy
 in the folder, two, a copy in memory with one in the folder) of 2 packings (whole, zstd in pieces). A case is 1 to 60 calls,
-weighted (out of 132):
+weighted (out of 138):
 
 | Weight | Call | What it does |
 |---|---|---|
@@ -55,6 +55,8 @@ weighted (out of 132):
 | 2 | `Scrub` (fourth pass) | `scrub`: a compaction when the log is not empty, and every blob file no use holds removed |
 | 4 | `MoveLarge` (objective 52) | `move_large`: blob 0 or 1 kept from here on as one copy, two, or memory with the folder (10 lists of pairs) |
 | 3 | `CrashMoveLarge` (objective 52) | `move_large` with the engine stopped after step 1 to 7 of it, then an open |
+| 3 | `Erase` (objective 52, row 2) | delete a row then `compact_erasing(0)`; once done, `unpack` finds no erased blob bytes and no unlisted page file |
+| 3 | `CrashErase` (objective 52, row 2) | an erase stopped after step 1 to 7 of its delete commit or of `compact_erasing(0)`, then an open |
 
 **The comparison after every call** (`Pilot::check`): the commit number; every row raw, and every row of the shown view through
 `get` and `scan` of both tables; the rows of unknown kinds; which kinds are known (store and snapshot); every marker with its
@@ -442,3 +444,50 @@ once, one process per seed side by side, the stores on the build host's disk (P1
 than memory and the folder: the Store has no other today (row 2 of the sheet comes before one). Whether
 the list in memory equals the list of the head on the disk between calls (row 2's "one list"): the pilot sees the door,
 and a head on the disk only through what an open makes of it. Large bytes are a few dozen bytes: one piece each.
+
+
+# Objective 52, row 2 (Fri 25 Dec 2026): a large file's copies go only after the head that drops them
+
+Row `a-large-files-copies-go-only-after-the-head-that-drops-them` (Design's sheet of 25 Dec 03:57, ROW 2). The Store's
+journal engine now keeps a single list of large files (in `head` alone, no separate `large` copy in memory): every removal
+(ordinary delete, open's sweep, erase, scrub, unstage) switches the journal head durably on disk FIRST and removes the
+dropped copies ONLY AFTER; an open's sweep never drops a listed entry that a row uses when its copy is missing or damaged;
+and filing bytes again over a listed entry with no copy in the folder stages them via a stat (no read).
+
+**New calls and the second mix** (`src/calls.rs`):
+- `Erase { key }` (3) and `CrashErase { key, in_compaction, step }` (3, stopping after step 1..=7 of the delete commit or of
+  `compact_erasing(0)`, then reopening) are added to the landed mix (all earlier weights unchanged, total 138).
+- A second mix, heavy in large files (`StoreCallsLargeFiles` / `large_file_call`, weight 105: `StageBlob` 18, `Apply` 36
+  with single-op use/drop/delete and put+use_blob_for, `CrashApply` 5, `MoveLarge` 18, `CrashMoveLarge` 5, `Reopen` 14,
+  `Erase` 2, `CrashErase` 2, `Compact` 1, `CrashCompact` 2, `Scrub` 1, `TakeSnapshot` 1), sits beside the landed mix so the
+  generator itself reaches the class finding 1 belongs to.
+
+**Checks added** (`src/pilot.rs`):
+- **(a) ONE LIST and (b) no copy named by the disk head missing**: after every call, every stop (before reopen), and every
+  open on the journal engine, `Store::large_list_in_memory()` must equal `Store::large_list_on_disk()` (read directly from
+  `oneiron.journal` frame 0), and every copy file named by the disk head must exist in the folder.
+- **S2 (erase)**: after `Erase { key }` finishes, `core_store::unpack` opens every piece in the folder and checks that
+  `unopened == 0`, `unlisted` is empty, no leftover temporary files exist, and no piece holds the bytes of any blob neither
+  used by a live row nor held by an active staging.
+
+**Finding of row 2's pilot, mended here**: adding `Erase` to the pilot caught a pre-existing bug in `core-store`
+(`journal/paged.rs` `erase_pages` and `switch_files`): when `compact_erasing` dropped the older page file so only one file
+remained in `rows`, `head.superseded` stayed `true` (violating `ListHead::superseded`: "false for a list of one file each"),
+causing a subsequent `scrub` to leave `Carrier::Pages { files: 1 }`. Shrunk to 6 calls:
+`[StageBlob(1), Apply([UseBlob(1)]), Erase(0), Apply([UseBlob(1)]), Erase(0), Scrub]`. Mended in `journal/paged.rs` and
+pinned by `an_erase_that_reduces_the_list_to_one_file_clears_superseded`.
+
+**The runs** (`runs/the_large_copies_runs.sh`, full output in `runs/the_large_copies_runs.log`, stores on NVMe btrfs `/tmp`):
+- **P1 (large-file mix against `8f43f7f8a091`, `--no-default-features`)**: seed `52001`, **failed at case C = 104** in 3.0 s
+  (shrunk to 6 calls: `[StageBlob { blob: 0 }, Apply([UseBlob { blob: 0 }]), MoveLarge { blob: 0, pairs: One(Whole) },
+  Apply([DropBlob { blob: 0 }]), StageBlob { blob: 0 }, CrashApply { change: [UseBlob { blob: 0 }], step: 4, proved: false }]`,
+  failing with `blob 0 cannot be read: refused (store.damaged): the file of pages 57b4e172 is no longer in the store's folder`
+  — Finding 1 reached by the generator itself).
+- **P2 (large-file mix at HEAD `afe2492c2514`, default features with `one-list` on)**: **16,000 cases** (153.8 x C; 8 shards
+  x 2,000, seeds 53001..53008), 487,509 calls, 102,597 commits, 98,171 opens again, 107,036 `move_large` calls (15,769 whole,
+  4,300 cut at a stop), 9,334 erases (4,624 commit stops, 4,620 compaction stops), 655,304 one-list + copy-presence checks,
+  112,025 folders unpacked, 78.3 s: **0 failures**.
+- **P2 (landed mix `the_store_holds` at HEAD `afe2492c2514`, default features)**: **8,000 cases** (8 shards x 1,000, seeds
+  54001..54008), 244,103 calls, 57,565 commits, 34,114 opens again, 12,457 `move_large` calls (67 whole, 36 cut), 5,395 erases
+  (2,614 commit stops, 2,589 compaction stops), 321,981 one-list + copy-presence checks, 43,101 folders unpacked, 40.6 s:
+  **0 failures**.

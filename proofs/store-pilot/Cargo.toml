@@ -17,6 +17,11 @@ core-store = { workspace = true }
 tempfile = { workspace = true }
 
 [features]
+default = ["one-list"]
+# Checks row 2's (a) memory list == disk head list and (b) every copy named by the disk head lies
+# in the folder, after every call, stop and open. Turned off only by the P1 script against the
+# historical tree 8f43f7f8a091, whose Store predates those readings.
+one-list = []
 # The same calls against the Store's second engine (`Store::open_lmdb`), chosen at run time with
 # `STORE_PILOT_ENGINE=lmdb`.
 lmdb = ["core-store/lmdb"]

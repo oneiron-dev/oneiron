@@ -28,9 +28,8 @@ use crate::engine::{CommitStep, Engine, EngineFacts, LogHead, Opened, Opening, R
 use crate::files::{BlobFiles, LockTaken, StoreFiles, check_format_stamp, io, write_whole};
 use crate::pages::cache::{Cache, Counted as PagesCounted, Memory};
 use crate::pages::carry_over;
-use crate::pages::LargeListed;
 use crate::pages::file::FileName;
-use crate::pages::packing::{LargeKept, LargeMoved};
+use crate::pages::packing::{LargeKept, LargeListEntry, LargeMoved};
 use crate::pages::stand::{Lying, Open, Stand};
 use crate::state::State;
 use crate::{BlobHash, words};
@@ -170,11 +169,8 @@ pub(crate) struct JournalEngine {
     /// journal carries after its head.
     tail: Mutex<Option<Tail>>,
     blobs: BlobFiles,
-    /// The large files the list names, as the next head of the journal will say them: the head on the disk names
-    /// them as of the last switch (a removal since is in no head yet; an open drops an entry no row uses, and one
-    /// whose files are gone).
-    large: Mutex<Vec<LargeListed>>,
     /// The plain bytes of the large files that have a copy in memory, each once it was read or moved.
+    /// The list of large files itself lives in `head` alone (one list, updated only after a durable switch).
     held_large: Mutex<HashMap<[u8; 32], Arc<Vec<u8>>>>,
     seam: Seam,
     /// Dropped last, after the journal is closed (ST-1).
@@ -218,10 +214,6 @@ impl JournalEngine {
             remove_leftovers(files.as_ref(), &head)?;
         }
         let blobs = BlobFiles::open(files.clone(), key.clone(), !reads_only)?;
-        let large = match &head {
-            Head::List(list) => list.large.clone(),
-            Head::Image(_) => Vec::new(),
-        };
         let files_for_steps = files.clone();
         let engine = JournalEngine {
             files,
@@ -235,7 +227,6 @@ impl JournalEngine {
             compress: AtomicBool::new(false),
             tail: Mutex::new(None),
             blobs,
-            large: Mutex::new(large),
             held_large: Mutex::new(HashMap::new()),
             seam: Seam::new(Some(files_for_steps)),
             _lock: lock,
@@ -609,17 +600,52 @@ impl Engine for JournalEngine {
     }
 
     fn has_blob(&self, hash: &BlobHash) -> bool {
-        self.blobs.has(hash) || self.lists_large(hash)
+        self.blobs.has(hash) || self.has_large_copy_in_folder(hash)
+    }
+
+    fn lists_large(&self, hash: &BlobHash) -> bool {
+        JournalEngine::lists_large(self, hash)
     }
 
     fn read_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
         self.read_large(hash)
     }
 
-    /// Every copy goes: the file as it was staged, and each copy the list names.
+    /// Every copy goes: the file as it was staged, and each copy the list names (head switched
+    /// durably on disk before any listed copy is removed).
     fn remove_blob(&self, hash: &BlobHash) -> Result<(), Refusal> {
-        self.blobs.remove(hash)?;
-        self.remove_large(hash)
+        self.remove_blobs(std::slice::from_ref(hash))
+    }
+
+    fn remove_blobs(&self, hashes: &[BlobHash]) -> Result<(), Refusal> {
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        let mut first_err = None;
+        for hash in hashes {
+            if let Err(e) = self.blobs.remove(hash)
+                && first_err.is_none()
+            {
+                first_err = Some(e);
+            }
+        }
+        if let Err(e) = self.remove_large_many(hashes)
+            && first_err.is_none()
+        {
+            first_err = Some(e);
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    fn large_list_in_memory(&self) -> Option<Vec<LargeListEntry>> {
+        Some(self.large_list_now())
+    }
+
+    fn large_list_on_disk(&self) -> Result<Option<Vec<LargeListEntry>>, Refusal> {
+        self.read_large_list_on_disk().map(Some)
     }
 
     /// The file as it was staged goes too where a copy the list names is there and reads good: a move cut after its

@@ -2,8 +2,8 @@
 //! (constants: no variable or feature changes them), the configuration and the report, and the main
 //! run itself. `tests.rs` runs it before a merge, `after_merge.rs` after one.
 
-use crate::pilot::{DiskEngine, Pilot, Tally, take_tally};
-use crate::calls::StoreCalls;
+use crate::pilot::{DiskEngine, LargeFilePilot, Pilot, Tally, take_tally};
+use crate::calls::{StoreCalls, StoreCallsLargeFiles};
 use proptest::test_runner::{Config, TestError, TestRunner};
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
 use std::time::Instant;
@@ -14,6 +14,10 @@ pub(crate) const LENGTH: std::ops::RangeInclusive<usize> = 1..=60;
 /// few, so that the edit to green stays quick (4.8 s of the pilot's 26.7 s measured per test on the
 /// builders' host). A longer run is a change of this line, as the runs under `runs/` were.
 pub(crate) const CASES_BEFORE_MERGE: u32 = 16;
+
+/// The cases of the large-file mix in the tests a change runs before its merge (`done.sh`).
+#[allow(dead_code)] // used by the large-file mix test, not by `after_merge`
+pub(crate) const LARGE_FILE_CASES_BEFORE_MERGE: u32 = 32;
 
 /// The cases of the main run after a merge (`tools/test_change.py --after-merge`, which never
 /// blocks a merge): sixteen times the run before it.
@@ -29,7 +33,11 @@ fn by_step(of: &[u64; 8], and: &[u64; 8]) -> String {
 }
 
 pub(crate) fn report(what: &str, t: &Tally, seconds: f64) {
-    let armed = t.crashes + t.compaction_crashes + t.move_crashes + t.armed_not_reached;
+    let armed = t.crashes
+        + t.compaction_crashes
+        + t.move_crashes
+        + t.erase_compaction_crashes
+        + t.armed_not_reached;
     eprintln!(
         "{what} ({:?}): {} cases, {} calls, {} commits, {} refusals, {seconds:.1} s",
         DiskEngine::chosen(),
@@ -72,12 +80,17 @@ pub(crate) fn report(what: &str, t: &Tally, seconds: f64) {
     );
     eprintln!(
         "{what}: objective 52: {} calls of move_large, {} moves whole, {} cut at a stop \
-         (new pairs/all by step {}; {} alike), {} folders looked through after an open or a scrub",
+         (new pairs/all by step {}; {} alike), {} erases ({} commit stops, {} compaction stops), \
+         {} one-list checks, {} folders looked through",
         t.move_calls,
         t.moves,
         t.move_crashes,
         by_step(&t.move_switched, &t.move_kept),
         t.move_alike,
+        t.erases,
+        t.erase_commit_crashes,
+        t.erase_compaction_crashes,
+        t.one_list_checks,
         t.folders_looked_through,
     );
     eprintln!("{what}: refusals by word: {:?}", t.refused_by);
@@ -113,4 +126,35 @@ pub(crate) fn run_cases(what: &str, config: Config) -> Tally {
 /// the first difference (shrunk).
 pub(crate) fn main_run(what: &str, cases: u32) {
     run_cases(what, config(cases));
+}
+
+/// The large-file mix: `config.cases` call sequences heavy in large files (stage, use, move, drop,
+/// erase, file again, open) on the real Store beside the reference model.
+#[allow(dead_code)] // used by the large-file mix test, not by `after_merge`
+pub(crate) fn run_large_file_cases(what: &str, config: Config) -> Tally {
+    let started = Instant::now();
+    take_tally();
+    let mut runner = TestRunner::new(config.clone());
+    let result = runner.run(
+        &StoreCallsLargeFiles::sequential_strategy(LENGTH),
+        |(plan, calls, seen)| {
+            LargeFilePilot::test_sequential(config.clone(), plan, calls, seen);
+            Ok(())
+        },
+    );
+    let tally = take_tally();
+    eprintln!("{what}: seed {}", config.rng_seed);
+    report(what, &tally, started.elapsed().as_secs_f64());
+    if let Err(e) = result {
+        if let TestError::Fail(_, (_, calls, _)) = &e {
+            eprintln!("{what}: the shrunk sequence, {} calls: {calls:?}", calls.len());
+        }
+        panic!("{e}");
+    }
+    tally
+}
+
+#[allow(dead_code)]
+pub(crate) fn large_file_run(what: &str, cases: u32) {
+    run_large_file_cases(what, config(cases));
 }

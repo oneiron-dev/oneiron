@@ -5,7 +5,10 @@
 //! state is computed before the Store runs, and after a crash the model must follow what the
 //! Store really kept (the change whole, or nothing of it).
 
-use crate::calls::{Call, ChangePlan, ExpectPlan, OpPlan, Plan, ScanView, Source, StoreCalls, StoreCallsWithBrokenModel, Target};
+use crate::calls::{
+    Call, ChangePlan, ExpectPlan, OpPlan, Plan, ScanView, Source, StoreCalls, StoreCallsLargeFiles,
+    StoreCallsWithBrokenModel, Target,
+};
 use crate::calls::{PackingPlan, PairsPlan};
 use crate::model::{self, Model, Token};
 use core_store::{CopyPacking, CopyPair, CopyPlace, FolderFiles, LargeKept, PackCodec, unpack};
@@ -244,8 +247,14 @@ pub struct Tally {
     pub move_kept: [u64; 8],
     /// A move cut whose new pairs are its old ones: both outcomes look alike.
     pub move_alike: u64,
-    /// Opens and scrubs after which every piece of the folder was opened and looked through.
+    /// Opens, scrubs and erases after which every piece of the folder was opened and looked through.
     pub folders_looked_through: u64,
+    /// Objective 52, row 2: clean erases (S2), erases stopped in their delete commit or in their
+    /// compaction, and one-list + copy-presence checks run after calls, stops and opens.
+    pub erases: u64,
+    pub erase_commit_crashes: u64,
+    pub erase_compaction_crashes: u64,
+    pub one_list_checks: u64,
     /// Cases begun, and the one that failed first (shrinking runs more after it): C of P1.
     pub started: u64,
     pub first_failed: u64,
@@ -613,6 +622,10 @@ impl Pilot {
             Call::CrashMoveLarge { blob, pairs, step } => {
                 self.crash_move(*blob, &copy_pairs(*pairs), *step)
             }
+            Call::Erase { key } => self.erase(*key),
+            Call::CrashErase { key, in_compaction, step } => {
+                self.crash_erase(*key, *in_compaction, *step)
+            }
         }
     }
 
@@ -820,6 +833,7 @@ impl Pilot {
         self.open = Some(opened);
         self.keystore = keystore;
         self.swept = true;
+        self.check_one_list_and_copies("after open")?;
         for (_, _, earlier) in &mut self.held {
             *earlier = true;
         }
@@ -894,6 +908,7 @@ impl Pilot {
                         t.no_proof_at_crash += 1;
                     }
                 });
+                self.check_one_list_and_copies("at commit stop")?;
                 self.dead_takes_nothing()?;
                 self.reopen(false)?;
                 self.settle(before, after, step, &readable)
@@ -927,6 +942,7 @@ impl Pilot {
             }
             Err(r) if !nothing_to_write && step < 7 && r.word == words::STOPPED => {
                 count(|t| t.crashes += 1);
+                self.check_one_list_and_copies("at set_kinds stop")?;
                 self.reopen(false)?;
                 self.settle(before.clone(), after.clone(), step, &BTreeMap::new())?;
                 if self.model.kinds == after.kinds {
@@ -959,6 +975,7 @@ impl Pilot {
             }
             Err(r) if !nothing_to_write && step < 7 && r.word == words::STOPPED => {
                 count(|t| t.crashes += 1);
+                self.check_one_list_and_copies("at prune stop")?;
                 self.reopen(false)?;
                 self.settle(before, after, step, &BTreeMap::new())
             }
@@ -1013,6 +1030,7 @@ impl Pilot {
             other => return Err(format!("ST-2: a compaction with the crash point after step {step} answered {other:?}")),
         }
         count(|t| t.compaction_crashes += 1);
+        self.check_one_list_and_copies("at compaction stop")?;
         self.differences(&self.model).map_err(|e| format!("a compaction cut at step {step} changed what readers see: {e}"))?;
         self.dead_takes_nothing()?;
         self.reopen(false)?;
@@ -1124,6 +1142,7 @@ impl Pilot {
             }
             (Ok(after), Err(r)) if r.word == words::STOPPED => {
                 count(|t| t.move_crashes += 1);
+                self.check_one_list_and_copies("at move stop")?;
                 self.dead_takes_nothing()?;
                 self.reopen(false)?;
                 self.settle_move(before, after, step)?;
@@ -1183,6 +1202,156 @@ impl Pilot {
         self.bind(binds);
         self.model = kept;
         Ok(())
+    }
+
+    /// Objective 52, row 2 (a) and (b): the list of large files in memory equals the list of the
+    /// head on the disk, and every copy file the disk's head names exists in the folder.
+    #[cfg(feature = "one-list")]
+    fn check_one_list_and_copies(&self, when: &str) -> Result<(), String> {
+        if !self.engine.keeps_pages() {
+            return Ok(());
+        }
+        let store = self.store();
+        let in_memory = store
+            .large_list_in_memory()
+            .ok_or_else(|| format!("{when}: journal store gave no in-memory large list"))?;
+        let on_disk = store
+            .large_list_on_disk()
+            .map_err(|r| format!("{when}: large_list_on_disk failed: {r}"))?
+            .ok_or_else(|| format!("{when}: journal store gave no on-disk large list"))?;
+        if in_memory != on_disk {
+            return Err(format!(
+                "{when}: ONE LIST violated: in memory {in_memory:?}, on disk {on_disk:?}"
+            ));
+        }
+        for entry in &on_disk {
+            for copy in &entry.copies {
+                if let Some(file) = &copy.file
+                    && !self.folder.path().join(file).exists()
+                {
+                    return Err(format!(
+                        "{when}: copy {file} of large file {} named by the disk head is missing from the folder",
+                        &entry.hash.to_hex()[..12]
+                    ));
+                }
+            }
+        }
+        count(|t| t.one_list_checks += 1);
+        Ok(())
+    }
+
+    #[cfg(not(feature = "one-list"))]
+    fn check_one_list_and_copies(&self, _when: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Objective 52, row 2 (S2): an erase of row `key` (delete the row, then `compact_erasing`
+    /// from before the delete). Once it says done, no file of the folder holds any blob not kept by
+    /// a live row or an active staging, every piece opens, and no unlisted file remains.
+    fn erase(&mut self, key: usize) -> Result<(), String> {
+        let rk = row_key(key);
+        let delete = Change { expects: Vec::new(), ops: vec![Op::Delete { key: rk }] };
+        self.apply(delete)?;
+        let done = self
+            .handle()
+            .compact_erasing(0)
+            .map_err(|r| format!("compact_erasing(0): {r}"))?;
+        if done.seq != self.model.seq {
+            return Err(format!(
+                "erase's compaction holds commit {}, the model is at {}",
+                done.seq, self.model.seq
+            ));
+        }
+        if self.log_bytes() != 0 {
+            return Err(format!(
+                "erase left a log of {} bytes after compact_erasing",
+                self.log_bytes()
+            ));
+        }
+        self.held_let_go(false)?;
+        self.no_erased_copy_left()?;
+        count(|t| t.erases += 1);
+        Ok(())
+    }
+
+    /// S2: after an erase says done, no file of the folder holds the bytes of a blob not kept by a
+    /// live row or an active staging, every piece opens under the key, and no unlisted file of pages
+    /// remains.
+    fn no_erased_copy_left(&self) -> Result<(), String> {
+        count(|t| t.folders_looked_through += 1);
+        let files = FolderFiles::new(self.folder.path());
+        let folder =
+            unpack(&files, &self.key).map_err(|r| format!("the folder does not unpack: {r}"))?;
+        if folder.unopened > 0 {
+            return Err(format!(
+                "{} pieces of the folder do not open with its key after erase",
+                folder.unopened
+            ));
+        }
+        if !folder.unlisted.is_empty() {
+            return Err(format!(
+                "files of pages no head names are left after erase: {:?}",
+                folder.unlisted
+            ));
+        }
+        for i in 0..2 {
+            let bytes = blob_bytes(i);
+            let h = BlobHash::of(bytes);
+            if !self.model.blob_files.contains(&h) && folder.holds(bytes) {
+                return Err(format!(
+                    "S2: blob {i} has no use and no active staging after erase, yet a file of the folder holds its bytes"
+                ));
+            }
+        }
+        self.no_leftovers()
+    }
+
+    /// An erase stopped after step `step` of its delete commit (`!in_compaction`) or of its
+    /// `compact_erasing` (`in_compaction`), then an open.
+    fn crash_erase(&mut self, key: usize, in_compaction: bool, step: usize) -> Result<(), String> {
+        let rk = row_key(key);
+        let delete = Change { expects: Vec::new(), ops: vec![Op::Delete { key: rk }] };
+        if !in_compaction {
+            count(|t| t.erase_commit_crashes += 1);
+            return self.crash_apply(delete, step, false);
+        }
+        self.apply(delete)?;
+        self.check_one_list_and_copies("after erase delete")?;
+        let log_before = self.log_bytes();
+        if !self.handle().stop_after_compaction_step(step) {
+            return Err(format!("the Store has no compaction step {step}"));
+        }
+        match self.handle().compact_erasing(0) {
+            Err(r) if r.word == words::STOPPED => {}
+            other => {
+                return Err(format!(
+                    "S2: compact_erasing with a stop after step {step} answered {other:?}, not {}",
+                    words::STOPPED
+                ));
+            }
+        }
+        count(|t| t.erase_compaction_crashes += 1);
+        self.check_one_list_and_copies("at erase compaction stop")?;
+        self.dead_takes_nothing()?;
+        self.reopen(false)?;
+        self.model = self.model.at_open();
+        let log_after = self.log_bytes();
+        let name = CompactionStep::ALL[step - 1].name();
+        if log_before != 0 && (log_after == 0) != (step >= SWITCHES_FROM_COMPACTION_STEP) {
+            return Err(format!(
+                "an erase compaction cut at step {step} ({name}): the switch is step 6, but log is {log_after} bytes (was {log_before})"
+            ));
+        }
+        let files = FolderFiles::new(self.folder.path());
+        let folder =
+            unpack(&files, &self.key).map_err(|r| format!("the folder does not unpack: {r}"))?;
+        if !folder.unlisted.is_empty() {
+            return Err(format!(
+                "after an erase compaction cut at step {step} ({name}) and an open, unlisted files remain: {:?}",
+                folder.unlisted
+            ));
+        }
+        self.no_leftovers()
     }
 
     /// A bounded range read (schedule-8) of the moment `view` names, against the model's rows of
@@ -1299,6 +1468,7 @@ impl Pilot {
     /// cursor moved back, and every reader that applies what it was told sees what is shown. After
     /// an open or a scrub, no file of the folder holds a blob no row uses.
     fn check(&mut self) -> Result<(), String> {
+        self.check_one_list_and_copies("after call")?;
         let binds = self.differences(&self.model)?;
         self.bind(binds);
         if std::mem::take(&mut self.swept) {
@@ -1590,6 +1760,26 @@ fn run_call(mut pilot: Pilot, call: Call) -> Pilot {
 impl StateMachineTest for Pilot {
     type SystemUnderTest = Pilot;
     type Reference = StoreCalls;
+
+    fn init_test(plan: &Plan) -> Pilot {
+        count(|t| t.started += 1);
+        Pilot::new(*plan).unwrap_or_else(|e| panic!("{e}"))
+    }
+    fn apply(pilot: Pilot, _: &Plan, call: Call) -> Pilot {
+        run_call(pilot, call)
+    }
+    fn teardown(_: Pilot, _: Plan) {
+        count(|t| t.cases += 1);
+    }
+}
+
+/// The pilot run with the large-file mix (`StoreCallsLargeFiles`).
+#[allow(dead_code)] // used by the large-file mix, not by `after_merge`
+pub struct LargeFilePilot;
+
+impl StateMachineTest for LargeFilePilot {
+    type SystemUnderTest = Pilot;
+    type Reference = StoreCallsLargeFiles;
 
     fn init_test(plan: &Plan) -> Pilot {
         count(|t| t.started += 1);

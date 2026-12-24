@@ -9,7 +9,7 @@
 
 use crate::files::StoreFiles;
 use crate::journal::paged::{Erase, Erased, Flush, Flushed, ListHead, MoveLarge};
-use crate::pages::packing::{LargeKept, LargeMoved};
+use crate::pages::packing::{LargeKept, LargeListEntry, LargeMoved};
 use crate::pages::cache::{Counted as PagesCounted, Memory};
 use crate::pages::file::FileName;
 use crate::pages::stand::{Fault, Stand};
@@ -168,8 +168,33 @@ pub(crate) trait Engine: Send + Sync {
     fn stage_blob(&self, hash: &BlobHash, plain: &[u8]) -> Result<(), Refusal>;
     fn has_blob(&self, hash: &BlobHash) -> bool;
     fn read_blob(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal>;
+    /// True when the engine lists `hash` in the head's list of large files.
+    fn lists_large(&self, hash: &BlobHash) -> bool {
+        let _ = hash;
+        false
+    }
+    /// True when the engine may still keep bytes of `hash` (staged, or named by the head's list).
+    fn may_keep_blob(&self, hash: &BlobHash) -> bool {
+        self.has_blob(hash) || self.lists_large(hash)
+    }
     /// Removes the bytes of a blob no row uses (after the commit that dropped the last use).
     fn remove_blob(&self, hash: &BlobHash) -> Result<(), Refusal>;
+    /// Removes several unused blobs together: on the journal, one head switch drops all listed ones
+    /// before their copies go.
+    fn remove_blobs(&self, hashes: &[BlobHash]) -> Result<(), Refusal> {
+        for hash in hashes {
+            self.remove_blob(hash)?;
+        }
+        Ok(())
+    }
+    /// The list of large files held in memory now, for proofs that check it against the disk's head.
+    fn large_list_in_memory(&self) -> Option<Vec<LargeListEntry>> {
+        None
+    }
+    /// The list of large files named by the journal's head on the disk now.
+    fn large_list_on_disk(&self) -> Result<Option<Vec<LargeListEntry>>, Refusal> {
+        Ok(None)
+    }
     /// At open: removes every blob that no row uses (staged for a commit that never landed, or
     /// freed by a commit that stopped before it removed the file). Stops before deleting anything
     /// if any use count cannot be read.

@@ -169,6 +169,27 @@ pub struct LargeMoved {
     pub bytes: u64,
 }
 
+/// One copy of a large file as the list names it (a proof's reading of the list in memory and of
+/// the journal's head on the disk).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LargeListCopy {
+    pub place: CopyPlace,
+    pub packing: Option<CopyPacking>,
+    /// The copy's file name in the folder (`oneiron.pages.<hex>`); `None` for a copy in memory.
+    pub file: Option<String>,
+    pub bytes: u64,
+    pub last_read_good: u64,
+}
+
+/// One large file as the list names it (a proof's reading of the list in memory and of the
+/// journal's head on the disk).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LargeListEntry {
+    pub hash: BlobHash,
+    pub plain_bytes: u64,
+    pub copies: Vec<LargeListCopy>,
+}
+
 fn piece_slot(number: u32) -> Slot {
     Slot {
         part: PART_LARGE,

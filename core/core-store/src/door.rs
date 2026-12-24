@@ -8,7 +8,7 @@ use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, S
 use crate::rows::{Made, Rows};
 use crate::shared::SharedMap;
 use crate::journal::paged::{Erase, Flush, HeadFacts, MoveLarge};
-use crate::pages::packing::{CopyPair, LargeKept, LargeMoved};
+use crate::pages::packing::{CopyPair, LargeKept, LargeListEntry, LargeMoved};
 use crate::pages::cache::{Counted as PagesHeld, Memory};
 use crate::pages::file::FileName;
 use crate::pages::stand::{Fault, Stand};
@@ -1100,6 +1100,19 @@ impl Store {
         self.inner.engine.large_kept(hash)
     }
 
+    /// The list of large files held in memory now, for proofs that check it against the journal's
+    /// head on the disk ([`Store::large_list_on_disk`]). `None` on an engine that keeps no files of
+    /// pages.
+    pub fn large_list_in_memory(&self) -> Option<Vec<LargeListEntry>> {
+        self.inner.engine.large_list_in_memory()
+    }
+
+    /// The list of large files named by the journal's head on the disk now, read directly from the
+    /// journal file. `None` on an engine that keeps no files of pages.
+    pub fn large_list_on_disk(&self) -> Result<Option<Vec<LargeListEntry>>, Refusal> {
+        self.inner.engine.large_list_on_disk()
+    }
+
     /// How many rows use the large bytes with this hash.
     pub fn blob_uses(&self, hash: &BlobHash) -> u64 {
         self.inner.now_telling().uses_of(hash)
@@ -1379,13 +1392,26 @@ impl WriteHandle {
                 }
             }
         }
-        for hash in built.freed.iter().filter(|hash| !self.open_stagings.contains_key(*hash)) {
-            // A file that cannot be removed now is removed by the sweep of the next open.
-            let _ = inner.engine.remove_blob(hash);
+        let freed: Vec<BlobHash> = built
+            .freed
+            .iter()
+            .copied()
+            .filter(|hash| !self.open_stagings.contains_key(hash))
+            .collect();
+        if !freed.is_empty() {
+            if self.beside.is_some() && freed.iter().any(|h| inner.engine.lists_large(h)) {
+                // One switch of the journal at a time: a compaction written beside ends first,
+                // before the head switches to drop freed entries from its list of large files.
+                let _ = self.finish_beside();
+            }
+            // A file that cannot be removed now is removed by the sweep of the next open; a failed
+            // switch or removal of a listed copy stops the store, so `BlobsFreed` surfaces it and
+            // `reach_folders` clears no erase debt while stopped.
+            let _ = inner.engine.remove_blobs(&freed);
         }
         // A delete revokes every lease that names the row (need G38). The commit stands; the erase stays
         // owed, in `folder_copies_of`, while the folder of such a lease is on the disk.
-        if !deleted.is_empty() && self.folders_may_carry() {
+        if !deleted.is_empty() && self.folders_may_carry() && inner.engine.seam().alive().is_ok() {
             self.reach_folders();
         }
         inner.engine.seam().reached(CommitStep::BlobsFreed)?;
@@ -1585,7 +1611,11 @@ impl WriteHandle {
     /// True when a copy of the large bytes `hash` may be kept by the engine: as they were staged, or as an entry of
     /// the list. What an erase's debt waits for (need G38).
     pub(crate) fn may_keep_large(&self, hash: &BlobHash) -> bool {
-        self.inner.engine.has_blob(hash)
+        self.inner.engine.may_keep_blob(hash)
+    }
+
+    pub(crate) fn seam_alive(&self) -> bool {
+        self.inner.engine.seam().alive().is_ok()
     }
 
     /// The compaction of a sweep (after an erase, a redaction, a cleanup of rows): when it is done, no file of the
@@ -1620,11 +1650,8 @@ impl WriteHandle {
                 to_remove.push(hash);
             }
         }
-        let mut removed = Vec::new();
-        for hash in to_remove {
-            self.inner.engine.remove_blob(&hash)?;
-            removed.push(hash);
-        }
+        self.inner.engine.remove_blobs(&to_remove)?;
+        let removed = to_remove;
         // Card T11, store-23: the second engine's file copied without its free pages.
         let had_free_pages = self.inner.engine.facts().free_page_bytes.is_some_and(|b| b > 0);
         let free_pages_copied_away = had_free_pages && self.inner.engine.copy_compact()?;
@@ -1921,8 +1948,14 @@ impl WriteHandle {
     /// Removes the staged file of `hash` when no act holds it and no row uses it: what an erase
     /// still owes of the bytes it erased. Need G38.
     pub(crate) fn release_folder_staging(&mut self, hash: &BlobHash) -> Result<(), Refusal> {
-        if self.act_holds(hash) || self.inner.now().try_uses_of(hash)? > 0 || !self.inner.engine.has_blob(hash) {
+        if self.act_holds(hash)
+            || self.inner.now().try_uses_of(hash)? > 0
+            || !self.inner.engine.may_keep_blob(hash)
+        {
             return Ok(());
+        }
+        if self.beside.is_some() && self.inner.engine.lists_large(hash) {
+            self.finish_beside()?;
         }
         self.inner.engine.remove_blob(hash)
     }
@@ -1946,6 +1979,9 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         if still_held || self.inner.now().try_uses_of(hash)? > 0 {
             return Ok(());
+        }
+        if self.beside.is_some() && self.inner.engine.lists_large(hash) {
+            self.finish_beside()?;
         }
         self.inner.engine.remove_blob(hash)
     }
