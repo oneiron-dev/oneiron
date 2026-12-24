@@ -77,11 +77,14 @@ pub(super) fn launched(
     if opened.plan != row.plan || row.launch != launch_id(row.plan) {
         return;
     }
-    let tokens = match row.children.as_slice() {
+    // One fact for a task: the members of a team stand side by side, and the start of the team named it.
+    let mut tasks: Vec<Id> = row.children.iter().map(|child| child.task).collect();
+    tasks.dedup();
+    let tokens = match tasks.as_slice() {
         [_] => single_child_tokens(stated),
         _ => None,
     };
-    for child in &row.children {
-        note(core, row.plan, child.task, None, tokens);
+    for task in tasks {
+        note(core, row.plan, task, None, tokens);
     }
 }

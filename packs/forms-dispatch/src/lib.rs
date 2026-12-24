@@ -12,6 +12,10 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 
+mod fork_forms;
+
+pub use fork_forms::{ForkArgs, SpawnInput};
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Narrowing {
     pub verbs: Vec<Name>,

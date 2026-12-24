@@ -5,8 +5,8 @@ use super::workflow::result_read;
 use super::{Act, Nested, done, encode};
 use crate::cut::{CutRefusal, order_of_a_cut};
 use crate::forms::{
-    self, Applied, ChildSeen, Cut, CutArgs, LaunchRow, LaunchSeen, MarkRow, PlanRecord, PlanRef,
-    PlanSeen, PlanState, TaskSpec, Withdrawn,
+    self, Applied, ChildSeen, Cut, CutInput, LaunchRow, LaunchSeen, MarkRow, PlanRecord, PlanRef,
+    PlanSeen, PlanState, Started, TaskChoice, TaskSpec, Withdrawn,
 };
 use crate::team_shape::{CoordinationPattern, TeamShape};
 use crate::{ceilings, keys, kinds, leans_on, purposes, receipts, words};
@@ -19,7 +19,7 @@ use core_pack_api::rows::memory::{
 };
 use core_pack_api::rows::scope::{Axis, Moment, Place, level};
 use core_pack_api::rows::store::{Batch, RowKey};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The field of a plan's record that holds the cut in its form.
 const FIELD_CUT: &str = "cut";
@@ -44,7 +44,81 @@ pub(crate) struct Loaded {
     read_previous: bool,
 }
 
+/// What a launch starts for one task of a plan.
+pub(crate) struct Starts<'p> {
+    /// The definition of each child: the task's own, or those of a team's members. Empty: it starts none.
+    pub definitions: &'p [Id],
+    /// The model the cut chose for them.
+    pub model: Option<&'p str>,
+    pub team: Option<TeamShape>,
+}
+
+impl Starts<'_> {
+    /// Whether the cut chose more for the task than its definition.
+    pub fn are_chosen(&self) -> bool {
+        self.model.is_some() || self.team.is_some()
+    }
+}
+
+/// The children a plan's launch has started so far, by their task and their definition.
+pub(crate) struct Children(BTreeMap<(Id, Option<Id>), Started>);
+
+impl Children {
+    pub fn of(rows: &[(LaunchRow, Id, Moment)]) -> Children {
+        let children = rows.iter().flat_map(|(row, _, _)| &row.children);
+        Children(
+            children
+                .map(|child| ((child.task, child.definition), child.clone()))
+                .collect(),
+        )
+    }
+
+    /// The child of `definition` on `task`. A row from before the definition was kept holds the one child of a task.
+    pub fn find(&self, task: Id, definition: Id) -> Option<Started> {
+        let Children(children) = self;
+        let stands = children
+            .get(&(task, Some(definition)))
+            .or_else(|| children.get(&(task, None)))?;
+        Some(Started {
+            definition: Some(definition),
+            ..stands.clone()
+        })
+    }
+}
+
+/// A child by its two ids.
+pub(crate) fn child_seen(child: &Started) -> ChildSeen {
+    ChildSeen {
+        task: child.task,
+        child: child.child,
+    }
+}
+
 impl Loaded {
+    /// What a launch starts for each task of the plan, in the order of its specs.
+    pub fn starts(&self) -> Vec<Starts<'_>> {
+        let chosen: BTreeMap<&str, &TaskChoice> = self
+            .record
+            .chosen
+            .iter()
+            .map(|choice| (choice.task.as_str(), choice))
+            .collect();
+        let starts = self.record.specs.iter().map(|spec| {
+            let choice = chosen.get(spec.key.as_str()).copied();
+            let shape = choice.and_then(|choice| shape_of(choice.shape.as_deref()?));
+            let team = shape.filter(|shape| shape.pattern.is_team());
+            Starts {
+                definitions: match choice {
+                    Some(choice) if team.is_some() => &choice.members,
+                    _ => spec.definition.as_slice(),
+                },
+                model: choice.and_then(|choice| choice.model.as_deref()),
+                team,
+            }
+        });
+        starts.collect()
+    }
+
     fn brief(&self, spec: &TaskSpec, waits_on: &[Id]) -> forms::tasks::Brief {
         let read_first = match (self.read_previous, waits_on) {
             (true, [previous]) => vec![result_read(*previous)],
@@ -114,8 +188,11 @@ fn refused(refusal: CutRefusal) -> Refusal {
     }
 }
 
-/// A shape from its token: `solo`, or a team's pattern, `:` and its width.
+/// A shape from its token: `solo` or a blank one, or a team's pattern, `:` and its width.
 fn shape_of(token: &str) -> Option<TeamShape> {
+    if token.trim().is_empty() {
+        return Some(TeamShape::SOLO);
+    }
     let (pattern, width) = match token.split_once(':') {
         Some((pattern, width)) => (pattern, width.parse::<u32>().ok()?),
         None => (token, 1),
@@ -132,6 +209,54 @@ fn order(specs: &[TaskSpec]) -> Result<Vec<usize>, Refusal> {
         .map(|spec| (spec.key.as_str(), spec.waits_on.as_slice()))
         .collect();
     order_of_a_cut(&pairs).map_err(refused)
+}
+
+/// What a cut chose for single tasks holds together: each choice is for one task of the cut, once; a team has a shape it
+/// can run and as many members as the shape is wide, each another definition, in place of the task's own; a model has a
+/// child to run on it. Whether a definition may use the model is asked at the launch, of the version that is started.
+fn check_chosen(specs: &[TaskSpec], chosen: &[TaskChoice]) -> Result<(), Refusal> {
+    let mut open: BTreeMap<&str, &TaskSpec> =
+        specs.iter().map(|spec| (spec.key.as_str(), spec)).collect();
+    for choice in chosen {
+        let task = &choice.task;
+        let spec = open.remove(task.as_str()).ok_or_else(|| {
+            Refusal::new(
+                words::UNKNOWN_KEY,
+                format!("the cut chooses for {task:?}, and no task of it has that key, or it chose for that task before"),
+            )
+        })?;
+        let malformed =
+            |why: String| Refusal::new(words::TEAM_MALFORMED, format!("the task {task:?}: {why}"));
+        let token = choice.shape.as_deref().unwrap_or_default();
+        let shape = shape_of(token)
+            .filter(|shape| shape.pattern.admits_width(shape.width))
+            .ok_or_else(|| malformed(format!("{token:?} is no shape a team can run")))?;
+        let members = choice.members.iter().collect::<BTreeSet<_>>().len();
+        if shape.pattern.is_team() {
+            if u32::try_from(members) != Ok(shape.width) || members != choice.members.len() {
+                return Err(malformed(format!(
+                    "the shape {token:?} takes {} members, each another definition, and the cut names {}",
+                    shape.width,
+                    choice.members.len()
+                )));
+            }
+            if spec.definition.is_some() {
+                return Err(malformed(
+                    "a team runs it in place of a definition's child, and it names a definition too".into(),
+                ));
+            }
+        } else if members > 0 {
+            return Err(malformed("it names members and no team's shape".into()));
+        } else if choice.model.is_some() && spec.definition.is_none() {
+            return Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                format!(
+                    "the cut chooses a model for the task {task:?}, which names no definition to run on it"
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl Act<'_> {
@@ -163,7 +288,7 @@ impl Act<'_> {
     }
 
     /// `plan.cut`: checks the cut and stores it as one record at the call's place. Nothing else is written.
-    pub fn cut(&self, args: CutArgs) -> Result<Answer, Refusal> {
+    pub fn cut(&self, args: CutInput) -> Result<Answer, Refusal> {
         if args.title.trim().is_empty() {
             return Err(Refusal::new(words::INPUT_UNREADABLE, "a plan has a title"));
         }
@@ -174,17 +299,14 @@ impl Act<'_> {
             ceilings::SOURCES,
         )?;
         order(&args.specs)?;
+        check_chosen(&args.specs, &args.chosen)?;
         // The choices the cut was made with hold together: a shape that reads back, at a width it admits.
         self.fits(
             "the models of a plan's choices",
             args.choices.models.len(),
             &keys::SHAPE_MODELS_MAX,
         )?;
-        let shape = if args.choices.shape.trim().is_empty() {
-            Some(TeamShape::SOLO)
-        } else {
-            shape_of(&args.choices.shape)
-        };
+        let shape = shape_of(&args.choices.shape);
         if !shape.is_some_and(|shape| {
             shape.width == args.choices.width.max(1) && shape.pattern.admits_width(shape.width)
         }) {
@@ -234,6 +356,7 @@ impl Act<'_> {
             choices: args.choices,
             budget_ask: args.budget_ask,
             need: args.need,
+            chosen: args.chosen,
         };
         // The text a person reads; the form the pack reads back is beside it, in the same record.
         let text = std::iter::once(record.title.clone())
@@ -337,15 +460,6 @@ impl Act<'_> {
                     row.stamp.when,
                 ))
             })
-            .collect()
-    }
-
-    /// The children a plan's launch has started so far, by task.
-    pub(crate) fn started(&self, plan: &Loaded) -> BTreeMap<Id, Id> {
-        self.launches(plan)
-            .into_iter()
-            .flat_map(|(row, _, _)| row.children)
-            .map(|child| (child.task, child.child))
             .collect()
     }
 
@@ -586,17 +700,15 @@ impl Act<'_> {
         // The plan's one launch, read from its rows: who opened it and when, and every child started so far, in
         // the order of the plan's tasks.
         let rows = self.launches(&plan);
-        let started = self.started(&plan);
+        let started = &Children::of(&rows);
         let children = |tasks: &[Id]| {
-            tasks
-                .iter()
-                .filter_map(|task| {
-                    started.get(task).map(|child| ChildSeen {
-                        task: *task,
-                        child: *child,
-                    })
-                })
-                .collect()
+            let each = tasks.iter().zip(plan.starts());
+            each.flat_map(|(task, starts)| {
+                let of = starts.definitions.iter();
+                of.filter_map(move |definition| started.find(*task, *definition))
+            })
+            .map(|child| child_seen(&child))
+            .collect()
         };
         let launches: Vec<LaunchSeen> = rows
             .first()
@@ -629,6 +741,7 @@ impl Act<'_> {
             choices,
             budget_ask,
             need,
+            chosen,
         } = plan.record;
         done(
             &PlanSeen {
@@ -646,6 +759,7 @@ impl Act<'_> {
                 tasks: tasks.unwrap_or_default(),
                 launches,
                 need,
+                chosen,
             },
             Batch::new(),
         )

@@ -95,7 +95,7 @@ pub mod verbs {
     pub const READS: &[Name] = &[SHAPE, GET, FORECAST, TEAM_GET, WORKFLOW_GET];
 }
 
-/// The verbs of other packs the body calls, spelt as their names pages publish them.
+/// The verbs of other packs the body calls and the one seat it knows, spelt as their names pages publish them.
 pub mod leans_on {
     use core_pack_api::base::register::Name;
     // NAMES[tasks]
@@ -106,6 +106,12 @@ pub mod leans_on {
     pub const DISPATCH_SPAWN: Name = Name::new("dispatch.spawn");
     // NAMES[agent-definitions]
     pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
+    /// Under the power of `agentdef.get`.
+    pub const AGENTDEF_MADE_FROM: Name = Name::new("agentdef.made_from");
+    // NAMES[agent-loop]
+    /// The seat inside the vault. It runs a child on the models of its start; any other runs its agent on the first
+    /// that the definition names.
+    pub const LOOP: Name = Name::new("loop");
 }
 
 /// Its Setting keys.
@@ -147,7 +153,7 @@ pub mod purposes {
     pub const PLAN: Purpose = Purpose::new("plan.plan");
     /// A plan's one launch: the plan.
     pub const LAUNCH: Purpose = Purpose::new("plan.launch");
-    /// A child of a launch: the plan and the task's local key.
+    /// A child of a launch: the plan and the task's local key; for a member of a team its definition too.
     pub const CHILD: Purpose = Purpose::new("plan.child");
     /// A team: the task and its proved lead. One lead has one team on a task.
     pub const TEAM: Purpose = Purpose::new("plan.team");
@@ -186,7 +192,8 @@ pub mod words {
     use core_pack_api::base::register::Name;
     /// The cut's tasks wait on each other in a ring; the refusal names one key of the ring.
     pub const CYCLE: Name = Name::new("plan.cycle");
-    /// A task of the cut waits on a key no task of the cut has, or two tasks have one key.
+    /// A task of the cut waits on a key no task of the cut has, or the cut chooses for such a key, or two tasks have
+    /// one key.
     pub const UNKNOWN_KEY: Name = Name::new("plan.unknown_key");
     /// A member's share of a market's pool cannot pay the referee's verdict: nothing is written.
     pub const MARKET_SHARE_SPENT: Name = Name::new("plan.market_share_spent");
@@ -202,7 +209,7 @@ pub mod words {
     pub const PLAN_APPLIED: Name = Name::new("plan.plan_applied");
     /// The plan is launched only after it was applied: its children are started for its tasks.
     pub const PLAN_NOT_APPLIED: Name = Name::new("plan.plan_not_applied");
-    /// A team's shape and its width or its referee do not go together; the refusal says which.
+    /// A team's shape and its width, its members or its referee do not go together; the refusal says which.
     pub const TEAM_MALFORMED: Name = Name::new("plan.team_malformed");
     /// A team stands at this lead's slot on the task with other terms: one lead has one team on a task.
     pub const TEAM_TERMS_CHANGED: Name = Name::new("plan.team_terms_changed");
@@ -217,8 +224,9 @@ pub mod words {
     pub const NOT_AT_THE_WORKFLOWS_PLACE: Name = Name::new("plan.not_at_the_workflows_place");
     /// A task stands under the key of one of the plan's tasks and is not the one the cut describes: the apply stops.
     pub const TASK_NOT_THE_PLANS: Name = Name::new("plan.task_not_the_plans");
-    /// The launch would not start what was reviewed: the cut froze another need or none, or its choices hold what
-    /// a spawn cannot carry yet (models, a team's shape).
+    /// The launch would not start what was reviewed: the cut froze another need or none, or it chose what a spawn cannot
+    /// carry: models or a team for the plan as a whole, a market (a cut names no referee), a model that the task's
+    /// definition may not use, a member nobody admitted.
     pub const LAUNCH_NOT_AS_REVIEWED: Name = Name::new("plan.launch_not_as_reviewed");
     /// A team is started at its task's own place: its rows stand where the task stands.
     pub const NOT_AT_THE_TASKS_PLACE: Name = Name::new("plan.not_at_the_tasks_place");

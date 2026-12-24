@@ -10,7 +10,10 @@ verbs for the lead, a person or an agent.
   reach, what "done" means, and the keys of the tasks it waits on. A cut with a ring (`plan.cycle`) or with a key
   that no task has (`plan.unknown_key`) is refused and nothing is stored. A cut is written once; a changed cut is
   another plan. The cut names the role its tasks are made with (a milestone under a goal, a task under a
-  milestone or with no goal) and freezes the need its children are started for.
+  milestone or with no goal) and freezes the need its children are started for. In `chosen` it may say more of a
+  task: the `model` its child runs on, one of those its definition may use; or the `shape` of a team, by a token of
+  `plan.shape` (`committee:3`), with its `members` by definition, each another one, and no definition of the task's
+  own. With both, every member runs on the model.
 - `plan.apply` makes the plan's tasks through `tasks.create`, each under a key made from the plan and the task's
   local key: sent again, it makes exactly the tasks that are missing. A task that stands under such a key and is
   not the one the cut describes stops the apply (`plan.task_not_the_plans`). `plan.withdraw` closes a plan that
@@ -24,9 +27,18 @@ verbs for the lead, a person or an agent.
   stops no launch: the forecast is a quote and not a second cap. The launch writes its own row first (`plan.launch.open`,
   refused when it is called outside a launch), then starts one child for each task that names an agent definition
   and waits on nothing without a result, through `dispatch.spawn`. Sent again, it starts the children whose waits
-  are done since; a child that stands is never started twice. It starts what the cut froze: the cut's need, and
-  nothing for a cut that chose models or a team's shape (`plan.launch_not_as_reviewed`: a spawn cannot carry
-  them yet).
+  are done since; a child that stands is never started twice. It starts what the cut froze, for the cut's need. A
+  model chosen for a task takes the place of its definition's list, for this one child. A team chosen for a task is
+  started on it as `plan.team.start` does, in place of one child: a child for each member, who is told the team's id.
+  Its lead is the one who launches: they take the task and record the pick. The power to launch covers the teams that
+  a cut chose. The answer says in `started` what each child is: its task, its definition and version, its model, its
+  shape, and for a member its team's id.
+- Nothing is started for a cut that no spawn can carry (`plan.launch_not_as_reviewed`): a model that the task's
+  definition does not name (the refusal gives the list), or names after another where a seat other than our own loop
+  runs it (such a seat runs the first), a member whose newest version nobody admitted, a market (a cut names no
+  referee: use `plan.team.start`), and models or a team chosen for the plan as a whole.
+- A child may be a lead: it cuts, applies and launches a plan of its own. A worker may do what both its own
+  definition and its lead may, and no more.
 - `plan.shape` ranks the shapes of a team for a need, solo first: the lead decides, a committee, a vote, a market,
   a rotation.
 - `plan.team.start`, `plan.team.vote`, `plan.team.submit`, `plan.team.record`, `plan.team.get` keep a team at work

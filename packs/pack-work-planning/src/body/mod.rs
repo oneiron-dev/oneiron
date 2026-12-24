@@ -57,6 +57,16 @@ pub(crate) enum Nested<T> {
     DoneBefore,
 }
 
+impl<T> Nested<T> {
+    /// The end of a call that left no answer, for an act that cannot go on without one.
+    fn unanswered<U>(self) -> Nested<U> {
+        match self {
+            Nested::Held(held) => Nested::Held(held),
+            Nested::Done(_) | Nested::DoneBefore => Nested::DoneBefore,
+        }
+    }
+}
+
 impl<'a> Act<'a> {
     pub fn me(&self) -> Id {
         self.cx.actor.id
@@ -211,20 +221,54 @@ impl Act<'_> {
     /// Asks the tasks pack for a task as the caller is shown it at the call's place: whether everything it waits
     /// on has a result, the fields it was made with, the result that closed it.
     pub fn task_seen(&self, task: Id) -> Result<Nested<crate::forms::tasks::TaskSeen>, Refusal> {
+        self.read(
+            &crate::leans_on::TASKS_GET,
+            &crate::forms::tasks::TaskRef { task },
+        )
+    }
+
+    /// The newest version of a definition, as the caller is shown it at the call's place.
+    pub fn definition_seen(
+        &self,
+        definition: Id,
+    ) -> Result<Nested<crate::forms::agentdef::DefinitionSeen>, Refusal> {
+        self.read(
+            &crate::leans_on::AGENTDEF_GET,
+            &crate::forms::agentdef::GetArgs {
+                definition,
+                version: None,
+            },
+        )
+    }
+
+    /// Who was made from a definition: the agents admitted as its versions.
+    pub fn made_from(
+        &self,
+        definition: Id,
+    ) -> Result<Nested<Vec<crate::forms::agentdef::MadeSeen>>, Refusal> {
+        self.read(
+            &crate::leans_on::AGENTDEF_MADE_FROM,
+            &crate::forms::agentdef::MadeFromArgs { definition },
+        )
+    }
+
+    /// A read of another pack's, whose answer is read up to the end of its published form.
+    fn read<A: Serialize, T: DeserializeOwned>(
+        &self,
+        verb: &Name,
+        args: &A,
+    ) -> Result<Nested<T>, Refusal> {
         let frame = ActInput {
-            args: encode(&crate::forms::tasks::TaskRef { task }),
+            args: encode(args),
             ..ActInput::default()
         };
-        match self
-            .core
-            .call_verb(&crate::leans_on::TASKS_GET, &frame.encode())
-        {
+        match self.core.call_verb(verb, &frame.encode()) {
             InnerCall::Done(bytes) => postcard::take_from_bytes(&bytes)
                 .map(|(seen, _)| Nested::Done(seen))
                 .map_err(|_| {
                     Refusal::new(
                         words::ROW_UNREADABLE,
-                        "the answer of tasks.get does not read as its published form",
+                        format!("the answer of {verb} does not read as its published form"),
                     )
                 }),
             InnerCall::Held(held) => Ok(Nested::Held(held)),

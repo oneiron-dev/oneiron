@@ -41,6 +41,11 @@ struct Ballot {
     at: Moment,
 }
 
+/// The id of `lead`'s team on a task: one lead has one team on it, whatever its terms.
+pub(super) fn team_id(task: Id, lead: Id) -> Id {
+    Id::of(purposes::TEAM, &[&task.to_stored(), &lead.to_stored()])
+}
+
 fn team_key(task: Id, team: Id) -> RowKey {
     RowKey::new(
         kinds::TEAM,
@@ -233,7 +238,7 @@ impl Act<'_> {
         // The lead is the proved actor, who holds the lead's power here. One lead has one team on a task: the
         // team's id is made from the task and its lead, never from the terms handed in.
         let lead = self.me();
-        let team = Id::of(purposes::TEAM, &[&args.task.to_stored(), &lead.to_stored()]);
+        let team = team_id(args.task, lead);
         let key = team_key(args.task, team);
         if let Some(stands) = self.view.get(&key) {
             let stands = stands.read_in_form::<TeamRow>().map_err(|_| {

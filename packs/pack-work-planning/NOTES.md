@@ -133,6 +133,8 @@ the forms sent to other packs byte for byte, the saved workflow, the shapes, the
   first (`reading::a_leads_second_override_of_a_market_is_logged_beside_the_first`).
 - THE FROZEN CUT at a launch: another need, a cut that froze none, models and a team's shape are refused
   (`plan.launch_not_as_reviewed`, one door for each case); the budget the cut asked stops nothing (the third mend, above).
+  Since 24 Dec 2026 that is so of models and a shape chosen for the plan as a whole: what a cut chose for one task is
+  started ("How it is built", below).
 
 ## The first mend: what a second reader's 39 lines changed
 
@@ -156,7 +158,8 @@ the forms sent to other packs byte for byte, the saved workflow, the shapes, the
   tasks pack's own `ready`); sent again it starts what became ready and writes a row only for children it
   started. A child whose answer the Gate keeps back is neither told nor written. The launch starts what the cut
   froze: the cut's need; a cut that chose models or a team's shape is refused
-  (`plan.launch_not_as_reviewed`). (Its money declaration of the first mend was taken out by the second.)
+  (`plan.launch_not_as_reviewed`; since 24 Dec 2026 only one that chose them for the plan as a whole). (Its money
+  declaration of the first mend was taken out by the second.)
 - A WORKFLOW'S RUN nests a cut, its apply and its launch, each naming the workflow's row; for an agent's run the
   Gate asks at the run and at the acts below it:
   `reading::an_agents_run_of_a_workflow_waits_for_the_owner_takes_no_hold_and_its_nested_asks_name_the_workflow`.
@@ -186,8 +189,23 @@ the forms sent to other packs byte for byte, the saved workflow, the shapes, the
   row for each act that started children, listing them. A child is started through nested `dispatch.spawn` under
   `id` = `Id::of("plan.child", plan, local key)`, with `prompt` = the task's row and the need the cut froze, only
   when its task waits on nothing without a result. A child that stands is answered, not started again.
-  `narrowing: None` and `version: None` are sent: a child's places, depth and "propose only" wait for G31, and the
-  cut does not freeze a definition's version yet.
+  `narrowing: None` is sent: a child's places, depth and "propose only" wait for G31. A child of a task that the cut
+  chose nothing more for is started with `version: None`, byte for byte as before the cut could choose.
+- WHAT A CUT CHOSE FOR A TASK (`CutInput::chosen`, `Choices` stays the plan's as a whole) is made ready by
+  `plan.launch.open`, before any child starts: each definition is read once and names the chosen model (this is the
+  one place that checks it: `dispatch.spawn` takes any model a start names, and a seat other than `loop` runs the
+  first of the definition's list whatever the start says, so there only the first can be chosen), each member of a team has a resident
+  admitted from that version, and the rows of the teams go into the act that writes the launch's own row, by the body
+  of `plan.team.start`. That verb is not called (the pack's own Grant does not name it), so the power to launch covers
+  the teams a cut chose, for a lead and for its workers alike, and each member's own calls are judged as any child's.
+  The launch's own row keeps the versions, and every child of a chosen model or team starts from them,
+  whatever is saved before a later step is ready. A model goes as a change of a named start (`SpawnInput::Fork`,
+  `one_shot`, pinned to that version), and so does the one line that tells a member its team's id: its prompt is the
+  task's row, which names no team. A member's child has its definition in its id too. The team's lead is the
+  launcher, so its pick comes back as the task's result by `plan.team.record`, as any team's.
+- WHAT A LAUNCH STARTED is kept in its rows and answered (`Started`: task, definition, version, model, shape, team).
+  The version of a plain child is read after all the starts, by a read that may be refused: a launcher who is not
+  shown the definition is told none. A row from before this was kept answers its task and its child alone.
 - A TEAM is a row written from its task at the task's own place; its id is made from the task and its proved
   lead. A ballot is a row written from the task: a vote for each voter, a submission (its words are a record,
   `plan.submission`; in a team that is no market an earlier one of the same member is archived when a later one
@@ -196,11 +214,13 @@ the forms sent to other packs byte for byte, the saved workflow, the shapes, the
   from the rows.
 - NO ROW OF ANOTHER PACK IS READ FOR ITS CONTENT: a goal and a team's task are asked of the tasks pack through
   `tasks.get` (the head of its answer is read: whether a task is ready, and the fields an adopted task was made
-  with), a workflow's step of the agent-definitions pack through `agentdef.get` (the answer is not read). Of a
+  with), a workflow's step of the agent-definitions pack through `agentdef.get` (the answer is not read), and what a
+  launch starts through `agentdef.get` (the version and the models) and `agentdef.made_from` (who was admitted as a
+  member's version). Of a
   task's own row the body reads two facts through Memory: the place it stands at (a team's start) and the keys of
   its sources (an adopted task names the plan).
 - EVERY NESTED WRITE names in `ActInput::binds` the rows its request is made from: the plan for a create and for
-  the launch's own row; the plan and the task for a spawn; the workflow for the three nested verbs of a run; the
+  the launch's own row, with the task of each team that this one starts; the plan and the task for a spawn; the workflow for the three nested verbs of a run; the
   task and the picked submission's record for the pick's `tasks.finish`.
 - No row is written with `put_table_row_in_batch` or `put_record_in_batch`: every source of a row stands when the
   row is written (a submission's ballot is written from the task, beside its record, in one batch).
@@ -286,10 +306,10 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
   (PLAN-N4, G76; no hold counts a run's spend for this pack: G55). Until then every verdict is refused. The
   share's limit (`spend_share`) and the award's fold (`close_market`) are called behind that proof and proved in
   the pure tests only.
-- A PLANNED team or market (pull request 10651: the referee's terms carried in the plan's ask, frozen with it and
-  recorded at the launch after the lead and before the members): not built. A plan's choices name a shape, a
-  width and models; a launch starts no team, so a cut that chose a team's shape, models or a budget is refused at
-  the launch (`plan.launch_not_as_reviewed`) and a team is started by its lead with `plan.team.start`.
+- A PLANNED market (pull request 10651: the referee's terms carried in the plan's ask, frozen with it and
+  recorded at the launch after the lead and before the members): not built. A cut names no referee, so a launch
+  refuses a market chosen for a task (`plan.launch_not_as_reviewed`) and its lead starts it with `plan.team.start`.
+  A shape, a width and models chosen for the plan as a whole (`Choices`) name no task and no member: refused too.
 - A cooperative stop of a workflow's run (pull request 8193): the pack hears no kind. A step with no result
   starts nothing after it, and the results of finished steps stay (they are the tasks pack's rows).
 - The six pattern skill files, the team lead's definition and the skill `project-proposal`: the old `skills/`
@@ -297,8 +317,10 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
 - The keys `plan.result_in_shared_room` and `plan.pattern.line_bytes_max` of the brief: no code of this pack posts
   a result or reads a pattern file's line from a skill row, so neither is declared.
 - No test with a second machine.
-- A definition's VERSION is not frozen in the cut: a spawn sends `version: None` (the newest the reader is shown).
-  The cut would have to read `agentdef.get`'s answer; its form stands in `forms-agentdef`, and nothing here reads it.
+- A definition's VERSION is not frozen in the cut: a spawn sends `version: None` (the newest the reader is shown),
+  or the version its launch was opened with where the cut chose a model or a team.
+- A definition that names no seat is not started by a launch beside the real dispatch pack: its spawn asks
+  `agentdef.seat_of`, a power that this pack's Grant does not name.
 - A market's close writes no result on the task (only the pick of a team that is no market does).
 - A workflow's next step started BY ITSELF at a step's end (the first reading's line 7): NOT BUILT, G76. The
   declaration could hear the tasks pack's result rows, but the entry that hears is the pack's OWN act: its spawn's
@@ -319,8 +341,9 @@ AN ERASE OF A PLAN TAKES THE TASKS MADE FROM IT (they are written from it), with
 ## The names other packs lean on
 None leans on this pack. Its verbs, forms, kinds, keys and words are in `src/lib.rs` and `src/forms.rs`.
 What it leans on: `tasks.create`, `tasks.get` and `tasks.finish` (the real pack in the doors; their forms stand in
-`forms-tasks`), `agentdef.get` (the real pack; its form stands in `forms-agentdef`) and `dispatch.spawn` (its forms
-stand in `forms-dispatch`; a fixture in the tests, marked `NAMES[agent-dispatch]`). Its own Grant names these five
+`forms-tasks`), `agentdef.get` with `agentdef.made_from` under its power (the real pack; their forms stand in
+`forms-agentdef`) and `dispatch.spawn` (its forms stand in `forms-dispatch`; the real pack in
+`tests/plan/launch_as_the_cut_chose.rs`, a fixture in the other tests, marked `NAMES[agent-dispatch]`). Its own Grant names these five
 powers and its own `plan.cut`, `plan.apply`, `plan.launch` and `plan.launch.open`, which a workflow's run and a launch
 nest. A caller's Grant
 needs the nested powers too: a lead who launches holds `dispatch.spawn`, a lead who records a pick `tasks.finish`. A build that holds this pack holds packs

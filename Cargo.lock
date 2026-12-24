@@ -2137,6 +2137,7 @@ name = "forms-dispatch"
 version = "0.0.1"
 dependencies = [
  "core-pack-api",
+ "forms-agentdef",
  "pack-agent-dispatch",
  "postcard",
  "serde",
@@ -6509,6 +6510,9 @@ dependencies = [
  "forms-tasks",
  "host-node",
  "pack-agent-definitions",
+ "pack-agent-dispatch",
+ "pack-agent-loop",
+ "pack-model-routing",
  "pack-tasks",
  "postcard",
  "proofs-host",

@@ -30,6 +30,9 @@ core-secret = { workspace = true }
 core-vault = { workspace = true }
 host-node = { workspace = true }
 pack-agent-definitions = { path = "../pack-agent-definitions" }
+pack-agent-dispatch = { path = "../pack-agent-dispatch" }
+pack-agent-loop = { path = "../pack-agent-loop" }
+pack-model-routing = { path = "../pack-model-routing" }
 pack-tasks = { path = "../pack-tasks" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

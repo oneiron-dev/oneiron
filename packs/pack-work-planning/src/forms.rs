@@ -4,6 +4,7 @@
 //! names in the declaration are [`names`]. The forms of the other packs it calls are written once, each in the crate
 //! of its port: [`tasks`], [`agentdef`] and [`dispatch`] are their paths here.
 
+use crate::team_shape::TeamShape;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
@@ -69,7 +70,24 @@ pub struct TaskSpec {
     pub definition: Option<Id>,
 }
 
-/// The choices a cut was made with: the shape of the team, how wide, which models.
+/// What a cut chose for one of its tasks beside its line and its brief: the model its child runs on, or a team in place
+/// of that one child. With both, each member runs on the model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskChoice {
+    /// The key of the task in this cut: one choice for a key.
+    pub task: String,
+    /// One of the models that the definition which runs the task may use. `None`: as the definition says.
+    pub model: Option<String>,
+    /// The shape of a team, by the token `plan.shape` answers it with (`committee:3`). `None`: one child.
+    pub shape: Option<String>,
+    /// The team's members, by definition: as many as the shape is wide, none twice. The task then names no definition
+    /// of its own. Empty for one child.
+    #[serde(default)]
+    pub members: Vec<Id>,
+}
+
+/// The choices a cut was made with, for the plan as a whole: the shape of the team, how wide, which models. A launch
+/// carries what was chosen for a task ([`TaskChoice`]) and starts nothing for a cut that chose more than solo here.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Choices {
     /// The shape's token as `team_shape::TeamShape::token` writes it (`solo`, `vote:3`, ...); blank: solo.
@@ -103,6 +121,26 @@ pub struct CutArgs {
     /// The need each child of a launch is started for (a name of `agent-dispatch`'s, `SpawnArgs::need`), frozen
     /// with the cut: a launch starts children for this need and no other. `None`: the plan is not launched.
     pub need: Option<Name>,
+}
+
+/// The input of `plan.cut` as the door and the body read it: [`CutArgs`], then what the cut chose for single tasks. The
+/// bytes of a [`CutArgs`] are a whole one that chose nothing for any.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CutInput {
+    pub title: String,
+    pub goal: Option<Id>,
+    pub role: tasks::Role,
+    pub specs: Vec<TaskSpec>,
+    pub choices: Choices,
+    pub budget_ask: Option<u64>,
+    pub written_from: Vec<RowKey>,
+    pub need: Option<Name>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "core_pack_api::room_binding::read_tail"
+    )]
+    pub chosen: Vec<TaskChoice>,
 }
 
 /// What `plan.cut` answers. Never words.
@@ -148,7 +186,8 @@ pub struct LaunchSeen {
     pub launch: Id,
     pub by: Id,
     pub at: Moment,
-    /// The children in the order of the plan's specs: the task and the run started for it.
+    /// The children in the order of the plan's specs: the task and the run started for it. A team has one for each
+    /// member, in the order the cut names them.
     pub children: Vec<ChildSeen>,
     /// The forecast the launch was made with.
     pub expected_units: u64,
@@ -182,6 +221,13 @@ pub struct PlanSeen {
     pub launches: Vec<LaunchSeen>,
     /// The need the cut froze for its children.
     pub need: Option<Name>,
+    /// What the cut chose for single tasks.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "core_pack_api::room_binding::read_tail"
+    )]
+    pub chosen: Vec<TaskChoice>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -283,6 +329,42 @@ pub struct Launched {
     pub withheld: u32,
     /// The plan (a workflow's run cuts one): the id `plan.launch` takes to start the steps after the first.
     pub plan: Id,
+    /// What each of `children` is, in their order.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "core_pack_api::room_binding::read_tail"
+    )]
+    pub started: Vec<Started>,
+}
+
+/// What a launch started for a task: one child, by itself or as one member of a team. A row of a launch from before
+/// this was kept holds its first two fields.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Started {
+    pub task: Id,
+    pub child: Id,
+    /// The definition it was started from; a launch always answers it.
+    #[serde(default)]
+    pub definition: Option<Id>,
+    /// The version of that definition. Where the cut chose a model or a team for the task it is the one that was the
+    /// newest when the launch was opened, whatever is saved later; else the newest as the launch started the child.
+    /// `None`: the launcher is not shown the definition.
+    #[serde(default)]
+    pub version: Option<u32>,
+    /// The model the cut chose for it. `None`: as its definition says.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// The shape its task was started in: `solo`, or the team's (`committee:3`).
+    #[serde(default = "solo")]
+    pub shape: String,
+    /// The team it is a member of, by the id that `plan.team.*` take: its lead is who launched the plan.
+    #[serde(default)]
+    pub team: Option<Id>,
+}
+
+fn solo() -> String {
+    TeamShape::SOLO.token()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -542,6 +624,12 @@ pub struct PlanRecord {
     pub choices: Choices,
     pub budget_ask: Option<u64>,
     pub need: Option<Name>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "core_pack_api::room_binding::read_tail"
+    )]
+    pub chosen: Vec<TaskChoice>,
 }
 
 /// A `plan.mark` row: where a plan stands. Written once for each state; the rows meet as a set.
@@ -561,9 +649,13 @@ pub struct MarkRow {
 pub struct LaunchRow {
     pub plan: Id,
     pub launch: Id,
-    pub children: Vec<ChildSeen>,
+    pub children: Vec<Started>,
     pub expected_units: u64,
     pub wide: bool,
+    /// In the row that opens the launch: the version of each definition the cut chose a model or a team of, as it was
+    /// checked then. A child of it that starts later starts from this version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<agentdef::VersionRef>,
 }
 
 /// A `plan.team` row.
@@ -617,15 +709,18 @@ pub mod tasks {
     };
 }
 
-/// The input of `agentdef.get` (`forms-agentdef`). This pack asks whether a definition stands at the call's place for
-/// the caller, and reads nothing of the answer.
+/// The forms of `agentdef.get` and `agentdef.made_from` (`forms-agentdef`), and the change of a definition that a start
+/// carries. A workflow asks whether a definition stands at the call's place for the caller and reads nothing of the
+/// answer; a launch reads its version, its models and the agent admitted as it.
 pub mod agentdef {
-    pub use forms_agentdef::GetArgs;
+    pub use forms_agentdef::{
+        DefinitionSeen, Edit, Entry, GetArgs, MadeAs, MadeFromArgs, MadeSeen, Patch, VersionRef,
+    };
 }
 
 /// The forms of `dispatch.spawn` (`forms-dispatch`).
 pub mod dispatch {
-    pub use forms_dispatch::{Narrowing, SpawnArgs, Spawned};
+    pub use forms_dispatch::{ForkArgs, Narrowing, SpawnArgs, SpawnInput, Spawned};
 }
 
 /// Walks every form the declaration names, once each, with the Rust type
@@ -634,7 +729,7 @@ pub mod dispatch {
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ShapeArgs>(names::SHAPE_ARGS);
     w.form::<Shapes>(names::SHAPES);
-    w.form::<CutArgs>(names::CUT_ARGS);
+    w.form::<CutInput>(names::CUT_ARGS);
     w.form::<Cut>(names::CUT);
     w.form::<PlanRef>(names::PLAN_REF);
     w.form::<Withdrawn>(names::WITHDRAWN);
