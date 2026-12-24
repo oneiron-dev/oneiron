@@ -123,6 +123,64 @@ pub struct PinnedPlan {
     pub plan: StartPlan,
 }
 
+/// What a start by a skill's version names on the machine's own disk: its training part as files there, and which of
+/// the files its program writes are checkpoints. It is pinned beside the plan, whose bytes it leaves as they are: the
+/// run's spec is made of both ([`crate::pure::spec_of_pinned`]), the run keeps it in a row beside its own, and the
+/// trainer's workload carries it to the machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnDisk {
+    /// The training part as files on the machine's disk; `None`: the run's rows alone, as before.
+    pub data: Option<DiskData>,
+    /// The files the program writes that are checkpoints, each by its name in the run's folder. One is whole when it
+    /// stands under that name: the program writes it beside, under another name, and renames it onto the name. Each
+    /// whole one is kept by its hash while the run goes, and a new attempt of the run's order is shown the last one kept.
+    pub checkpoints: Vec<String>,
+}
+
+/// Files on the machine's own disk, each by its name in `folder`, its length and its hash. The unit is shown each of
+/// them read only under that name in the run's folder, and no other file of the folder; none of them passes through the
+/// vault, and none is copied.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskData {
+    /// The folder on the machine's disk, by its absolute path there.
+    pub folder: String,
+    pub files: Vec<FilePin>,
+    /// The public place the files are fetched from first, when they are not on the disk yet: such a run opens a
+    /// network, and nothing of it is placed before the Owner's yes (`gpu.order.place_open`).
+    pub fetch: Option<String>,
+}
+
+/// A start by a skill's version whose plan names files on the machine's own disk: a [`SkillStart`], then [`OnDisk`].
+/// Its bytes are those of the start with what it names on the disk after them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskStart {
+    pub run: Id,
+    pub skill: Id,
+    pub program: Option<Id>,
+    pub plan: StartPlan,
+    pub on_disk: OnDisk,
+}
+
+impl DiskStart {
+    /// The start without what it names on the disk, and that.
+    pub fn split(self) -> (SkillStart, OnDisk) {
+        let DiskStart {
+            run,
+            skill,
+            program,
+            plan,
+            on_disk,
+        } = self;
+        let start = SkillStart {
+            run,
+            skill,
+            program,
+            plan,
+        };
+        (start, on_disk)
+    }
+}
+
 /// What a run that pinned a plan sends to a service after the first form of the ask: the plan, and the program itself.
 /// `text` and `files` make the hash the plan pins the program by.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +199,9 @@ pub struct Selected {
 pub enum StartInput<N> {
     Skill(Box<SkillStart>),
     Named(N),
+    /// By a skill's version, with files on the machine's own disk: the bytes of a start by a skill's version, then
+    /// what it names there.
+    OnDisk(Box<DiskStart>),
 }
 
 impl<N: ByName> StartInput<N> {
@@ -148,6 +209,7 @@ impl<N: ByName> StartInput<N> {
         match self {
             StartInput::Skill(start) => start.run,
             StartInput::Named(start) => start.run(),
+            StartInput::OnDisk(start) => start.run,
         }
     }
 }
@@ -206,6 +268,9 @@ pub struct StartFields {
     filler: Option<Name>,
     probes: Option<ProbePlan>,
     writes: Option<Vec<(FileKind, String)>>,
+    /// What a start by a skill's version names on the machine's own disk.
+    #[serde(default)]
+    on_disk: Option<OnDisk>,
 }
 
 impl StartFields {
@@ -216,14 +281,24 @@ impl StartFields {
             program,
             ..
         } = self;
-        if skill.is_none() && program.is_none() && self.plan.is_none() {
+        if skill.is_none() && program.is_none() && self.plan.is_none() && self.on_disk.is_none() {
             return N::of(self).map(StartInput::Named);
+        }
+        let (skill, plan) = (skill?, self.plan?);
+        if let Some(on_disk) = self.on_disk {
+            return Some(StartInput::OnDisk(Box::new(DiskStart {
+                run,
+                skill,
+                program,
+                plan,
+                on_disk,
+            })));
         }
         Some(StartInput::Skill(Box::new(SkillStart {
             run,
-            skill: skill?,
+            skill,
             program,
-            plan: self.plan?,
+            plan,
         })))
     }
 }
@@ -257,6 +332,9 @@ impl<'de, N: ByName> Visitor<'de> for Frame<N> {
         }
         if let Ok((start, [])) = postcard::take_from_bytes::<SkillStart>(&bytes) {
             return Ok(StartInput::Skill(Box::new(start)));
+        }
+        if let Ok((start, [])) = postcard::take_from_bytes::<DiskStart>(&bytes) {
+            return Ok(StartInput::OnDisk(Box::new(start)));
         }
         let named = postcard::from_bytes(&bytes);
         named.map(StartInput::Named).map_err(A::Error::custom)

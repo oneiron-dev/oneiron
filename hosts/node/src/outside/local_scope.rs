@@ -1441,6 +1441,19 @@ impl LocalScopePort {
                 why: format!("cannot prepare scratch directory: {e}"),
             };
         }
+        // A new attempt of a run that keeps checkpoints is shown the last whole one of its order.
+        let shown = training::before_launch(
+            &self.scope.state,
+            &scratch_dir,
+            validated.order,
+            ask.key,
+            &ask,
+        );
+        if let Err(e) = shown {
+            return SendOutcome::Failed {
+                why: format!("cannot show the run's last checkpoint: {e}"),
+            };
+        }
 
         let journal_req = JournalRequest {
             key: ask.key,
@@ -1612,6 +1625,10 @@ impl LocalScopePort {
             None,
         );
         let _ = rt.durable.save(&self.scope.state);
+        // While a trainer's attempt runs, each whole checkpoint it wrote is kept here by its hash.
+        if matches!(state, ScopeState::Running { .. }) {
+            let _ = training::keep(&self.scope.state, &self.scope.scratch, key);
+        }
         // The unit has no way to tell of a checkpoint yet, so the scope tells of none.
         let told = rt.stops.get(&key).map(|put| ScopeTold {
             stop: Some(put.kind),
@@ -3188,11 +3205,12 @@ fn observe_scope_state(
                 outputs: Vec::new(),
             };
         }
+        // A trainer's attempt that keeps checkpoints has its last whole ones kept, and its end names the latest.
+        let checkpoint = training::at_end(state_root, scratch_root, key);
         let outputs = collect_existing_outputs(scratch_root, key, &declared);
-        return ScopeState::Ended {
-            end: end.to_gpu_end(),
-            outputs,
-        };
+        let mut end = end.to_gpu_end();
+        end.checkpoint = end.checkpoint.or(checkpoint);
+        return ScopeState::Ended { end, outputs };
     }
     match status {
         Ok(Some(record)) => match record.state {

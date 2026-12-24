@@ -381,3 +381,210 @@ fn declaration_pin() {
 
 #[path = "../../declaration_pin.rs"]
 mod declaration_pin;
+
+/// What a start by a skill adds when it names files of the machine's own disk or its checkpoints (`OnDisk`): a start of
+/// its own form after the bytes of a start by a skill, and a field at the end of the trainer's spec, of the pin and of
+/// the inputs' answer. Each is left out when it is empty, so a start that names nothing there has the bytes and the spec
+/// of before; one that is begun is read whole or not at all.
+mod on_disk_forms {
+    use crate::forms::{
+        Base, CheckpointPin, Destination, DiskData, DiskStart, FileKind, FilePin, InputsSeen, Layout,
+        OnDisk, PinDispatchArgs, PinnedPlan, PinnedVersion, ProbePlan, RunsOn, SkillStart, StartArgs,
+        StartInput, StartPlan, TrainerSpec, gpu,
+    };
+    use crate::pure;
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::rows::store::BlobHash;
+    use proptest::prelude::*;
+    use serde::Serialize;
+    use serde::de::DeserializeOwned;
+
+    fn id(of: &[u8]) -> Id {
+        Id::of(pure::PURPOSE_RUN, &[of])
+    }
+
+    fn plan() -> StartPlan {
+        StartPlan {
+            argv: ["python3", "count.py", "settings.json"].map(String::from).to_vec(),
+            settings: b"{\"to\":3}".to_vec(),
+            base: Base::Scratch,
+            layout: Layout {
+                nodes: 1,
+                processes: 1,
+                rows: "rows.jsonl".into(),
+                settings: "settings.json".into(),
+                base: None,
+            },
+            resources: gpu::Request {
+                threads: 1,
+                memory_mib: 64,
+                disk_mib: 64,
+                devices: Vec::new(),
+                tools: Vec::new(),
+                whole_machine: false,
+            },
+            placement: Vec::new(),
+            destination: Destination::Here,
+            evaluation: ProbePlan {
+                harness: "count/exact@1".into(),
+                settings: Vec::new(),
+                cases: Vec::new(),
+            },
+            writes: vec![(FileKind::Weights, "count.safetensors".into())],
+        }
+    }
+
+    fn pinned() -> PinnedPlan {
+        let version = |of: &[u8], hash: &str| PinnedVersion {
+            version: id(of),
+            hash: hash.repeat(64),
+        };
+        let entry = FilePin {
+            name: "count.py".into(),
+            bytes: 3,
+            hash: BlobHash::of(b"pass"),
+        };
+        PinnedPlan {
+            skill: version(b"skill", "a"),
+            program: version(b"program", "b"),
+            entry,
+            plan: plan(),
+        }
+    }
+
+    fn on_disk_strategy() -> impl Strategy<Value = OnDisk> {
+        let pin = ("[a-z]{1,8}\\.bin", any::<u64>(), any::<[u8; 32]>()).prop_map(|(name, bytes, hash)| {
+            FilePin {
+                name,
+                bytes,
+                hash: BlobHash(hash),
+            }
+        });
+        let fetch = prop::option::of("https://[a-z]{1,8}\\.example/[a-z]{1,8}");
+        let data = ("/[a-z]{1,8}/[a-z]{1,8}", prop::collection::vec(pin, 1..4), fetch)
+            .prop_map(|(folder, files, fetch)| DiskData { folder, files, fetch });
+        let checkpoints = prop::collection::vec("[a-z]{1,8}\\.ckpt", 0..3);
+        (prop::option::of(data), checkpoints)
+            .prop_map(|(data, checkpoints)| OnDisk { data, checkpoints })
+            .prop_filter("names something", |on_disk| {
+                on_disk.data.is_some() || !on_disk.checkpoints.is_empty()
+            })
+    }
+
+    fn bytes(value: &impl Serialize) -> Vec<u8> {
+        postcard::to_allocvec(value).expect("plain data")
+    }
+
+    /// Read to its very end, or not at all.
+    fn whole<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+        match postcard::take_from_bytes(bytes) {
+            Ok((value, [])) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The bytes of a form with its trailing field are those without it, then the field's; without it, they read back
+    /// as the form without it, and no cut of the field reads back as the whole.
+    fn trails<T>(without: &T, with: &T)
+    where
+        T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        let (before, after) = (bytes(without), bytes(with));
+        assert!(after.len() > before.len() && after.starts_with(&before));
+        assert_eq!(whole::<T>(&before).as_ref(), Some(without));
+        assert_eq!(whole::<T>(&after).as_ref(), Some(with));
+        for end in before.len() + 1..after.len() {
+            let cut = postcard::from_bytes::<T>(&after[..end]);
+            assert!(cut.is_err(), "a field that is begun is read whole");
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// A start that names the disk is a start by a skill, then what it names there: each reads back as its own
+        /// form from its bytes and from its words, and a start that names nothing there reads as before.
+        #[test]
+        fn a_start_names_the_disk_after_the_bytes_of_a_start_by_a_skill(on_disk in on_disk_strategy()) {
+            let (run, skill) = (id(b"run"), id(b"skill"));
+            let skill = SkillStart { run, skill, program: None, plan: plan() };
+            let disk = DiskStart { run, skill: skill.skill, program: None, plan: plan(), on_disk };
+            prop_assert!(bytes(&disk).starts_with(&bytes(&skill)));
+            type Start = StartInput<StartArgs>;
+            let read = |of: &[u8]| postcard::from_bytes::<Start>(of).expect("a start");
+            prop_assert_eq!(read(&bytes(&skill)), StartInput::Skill(Box::new(skill.clone())));
+            prop_assert_eq!(read(&bytes(&disk)), StartInput::OnDisk(Box::new(disk.clone())));
+            let said = |of| serde_json::from_value::<Start>(of).expect("a start");
+            let (by_skill, by_disk) = (serde_json::json!(skill), serde_json::json!(disk));
+            prop_assert_eq!(said(by_skill), StartInput::Skill(Box::new(skill.clone())));
+            prop_assert_eq!(said(by_disk), StartInput::OnDisk(Box::new(disk.clone())));
+            let told = on_disk_of(&bytes(&disk));
+            prop_assert_eq!(disk.split(), (skill, told));
+        }
+
+        /// The trainer's spec, the pin and the inputs' answer: what the disk adds trails each, and is left out when
+        /// there is none.
+        #[test]
+        fn what_the_disk_adds_trails_each_form_and_is_left_out_when_there_is_none(on_disk in on_disk_strategy()) {
+            let base = CheckpointPin { model: String::new(), files: Vec::new() };
+            let spec = TrainerSpec {
+                spec: id(b"spec"),
+                training: (BlobHash::of(b"rows"), id(b"record")),
+                base: base.clone(),
+                recipe: "a".repeat(64),
+                plan: Some(pinned()),
+                on_disk: None,
+            };
+            trails(&spec, &TrainerSpec { on_disk: Some(on_disk.clone()), ..spec.clone() });
+            let pin = PinDispatchArgs {
+                run: id(b"run"),
+                runs_on: RunsOn::Here,
+                base,
+                recipe: "a".repeat(64),
+                workload: Some(id(b"workload")),
+                probes: None,
+                writes: Vec::new(),
+                plan: Some(pinned()),
+                on_disk: None,
+            };
+            trails(&pin, &PinDispatchArgs { on_disk: Some(on_disk.clone()), ..pin.clone() });
+            if let Some(data) = on_disk.data {
+                let (manifest, bytes) = (Vec::new(), Vec::new());
+                let seen = InputsSeen { spec: id(b"spec"), manifest, bytes, data: None };
+                trails(&seen, &InputsSeen { data: Some(data), ..seen.clone() });
+            }
+        }
+
+        /// The spec of a plan that names nothing on the disk is the spec of the plan alone; any change of what it names
+        /// there is a change of the spec.
+        #[test]
+        fn the_spec_is_made_of_the_plan_and_of_what_it_names_on_the_disk(on_disk in on_disk_strategy(), at in any::<prop::sample::Index>()) {
+            let training = BlobHash::of(b"rows");
+            let plan = pinned();
+            let alone = pure::spec_of_plan(&training, &plan);
+            prop_assert_eq!(pure::spec_of_pinned(&training, &plan, None), alone);
+            let spec = pure::spec_of_pinned(&training, &plan, Some(&on_disk));
+            prop_assert_ne!(spec, alone);
+            let mut changed = on_disk.clone();
+            match changed.data.as_mut() {
+                Some(data) => {
+                    let file = at.index(data.files.len());
+                    data.files[file].hash.0[0] ^= 1;
+                }
+                None => {
+                    let name = at.index(changed.checkpoints.len());
+                    changed.checkpoints[name].push('x');
+                }
+            }
+            prop_assert_ne!(pure::spec_of_pinned(&training, &plan, Some(&changed)), spec);
+        }
+    }
+
+    /// What a start's bytes name on the disk, read back from its end.
+    fn on_disk_of(start: &[u8]) -> OnDisk {
+        let Ok(StartInput::<StartArgs>::OnDisk(disk)) = postcard::from_bytes(start) else {
+            panic!("a start that names the disk")
+        };
+        disk.on_disk
+    }
+}

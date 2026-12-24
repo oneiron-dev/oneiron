@@ -47,6 +47,34 @@ base's files, each by its name in the run's folder with its length and hash), an
 The unit then runs `argv` as it was pinned. It is shown these files alone, and starts only when each is still the one
 the run pinned.
 
+### Files on the machine's disk, and checkpoints
+
+A start by a skill may name, beside its `plan`, what it uses of the machine's own disk (`on_disk`):
+
+- `data`: the training part as files on the machine's disk: their `folder` by its absolute path, and each file by its
+  plain `name` there, its length and its hash. The start pins them: the run's spec is made of the plan and of them, and
+  the run keeps them in a row beside its own. `train.inputs` hands them out apart from the manifest (`data`): none of
+  them passes through the vault. `train-stage` links each, never copies it, into the run's folder under its name, once
+  its length and hash are the pinned ones; the folder must stand on the filesystem of the scope's mirror. The unit is
+  shown them read only as it is shown every pinned file, and no other file of their folder. A file with another length
+  or hash stops the start: `train-stage` stages nothing and its error names the file (`train.data_changed`), and the
+  scope launches nothing, so the order is given up with `gpu.invalid_binding` and nothing is spent.
+- `fetch`, in `data`: a public place the files are fetched from first. Such a run opens the network `train.fetch`, so it
+  runs `Here` alone, and its order is placed by `gpu.order.place_open`, which asks the Owner first: before his yes no
+  order stands, and nothing is fetched or run. The machine's own local scope runs no unit that opens a network.
+- `checkpoints`: the files the program writes that are checkpoints, by their names in the run's folder. A checkpoint is
+  whole when it stands under its name: the program writes it beside, under another name, and renames it onto its name
+  (a rename within one folder replaces the name in one step). While an attempt runs, the machine keeps each whole one by
+  its hash, linked when it can be; a file under any other name, a half-written one beside its name too, is never kept.
+  When the order starts the run again in a new attempt (an end its `retry_on` lists and `gpu.retry` gives tries for, or
+  a lost machine once `gpu.retry` gives `gpu.lost` tries), the new attempt is shown the last whole one kept, read only,
+  under its name, and goes on from it. A stop by a cancel is not such an end: it starts nothing again.
+
+`train.read` shows every attempt of the run's order: when it began (`started_at`) and how long its machine was taken
+(`occupied_ms`), why it ended (`cause`, `exit`), and in `checkpoint` the hash of the latest whole checkpoint it left,
+which is the one the next attempt is shown. A plan that names nothing on the disk is pinned, and its bytes are, as
+before: the plan itself never holds `on_disk`.
+
 A run that needs a card claims it in `resources`: one of `devices`, of the kind `gpu`. A claim that names one card has
 that card's id, in small letters, among its `features`. The unit gets that card and no other; the unit of a run that
 claims none sees none. After the take `train.read` shows in the receipt what the run ran on (`ran_on`): the card by its

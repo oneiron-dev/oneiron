@@ -50,6 +50,8 @@ pub mod kinds {
     pub const TEST: Name = Name::new("train.test");
     /// What a bind changed and how the seat goes back: the last bind of a run ([`crate::forms::Binding`]).
     pub const BINDING: Name = Name::new("train.binding");
+    /// What a run's start pinned on the machine's own disk beside its plan ([`crate::forms::OnDisk`]).
+    pub const ON_DISK: Name = Name::new("train.on_disk");
     /// What a version answered on one held-out case, and what the evaluator said of a test: records of Memory's.
     pub const TEST_OUTPUT: Name = Name::new("train.test.output");
     /// A kept base's manifest, and each of its files with its large bytes, in a table of their own.
@@ -152,6 +154,10 @@ pub mod gpu {
     /// The workload is ordered no more, by a ticket neither.
     pub const WORKLOAD_WITHDRAW: Name = Name::new("gpu.workload.withdraw");
     pub const ORDER_PLACE: Name = Name::new("gpu.order.place");
+    /// The place of an order whose workload opens a network: it asks the Owner first.
+    pub const ORDER_PLACE_OPEN: Name = Name::new("gpu.order.place_open");
+    /// A plain place refuses a workload that opens a network with this word.
+    pub const NEEDS_PLACE_OPEN: Name = Name::new("gpu.needs_place_open");
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
     pub const ORDER_READ: Name = Name::new("gpu.order.read");
     pub const ORDER_LIST: Name = Name::new("gpu.order.list");
@@ -247,6 +253,9 @@ pub mod words {
     pub const NOT_SERVED: Name = Name::new("train.not_served");
     /// The run's seat is not one a bind can change, or its entry in `model.roles` is not a list of offers.
     pub const SEAT_UNFIT: Name = Name::new("train.seat_unfit");
+    /// A file of the run's training part on the machine's disk has another length or hash than the plan pinned: the
+    /// machine starts nothing, and says which file (`oneiron train-stage`, the scope's refusal).
+    pub const DATA_CHANGED: Name = Name::new("train.data_changed");
 
     pub const ERROR_WORDS: &[Name] = &[
         CUSTODY_FAILED,

@@ -18,9 +18,9 @@ use crate::declaration::declaration;
 use crate::formats;
 use crate::forms::{
     Base, CheckpointPin, ComputeAsk, ComputeKey, ComputeState, Content, Destination, FileKind,
-    PartPin, PinDispatchArgs, PinnedPlan, PrepareArgs, PrepareChoices, PrepareChosen, Prepared,
-    RunDetails, RunOutcome, RunRef, RunRow, RunSeen, RunState, Runs, RunsOn, SET_BYTES,
-    SET_MEDIA_TYPE, SET_OCCURRENCES, Score, Selected, SetSide, StartArgs, StartInput,
+    OnDisk, PartPin, PinDispatchArgs, PinnedPlan, PrepareArgs, PrepareChoices, PrepareChosen,
+    Prepared, RunDetails, RunOutcome, RunRef, RunRow, RunSeen, RunState, Runs, RunsOn, SET_BYTES,
+    SET_MEDIA_TYPE, SET_OCCURRENCES, Score, Selected, SetSide, SkillStart, StartArgs, StartInput,
     StartOutsideArgs, TRAINER_SCOPE, TrainerSpec, gpu,
 };
 use crate::pure::{self, Side};
@@ -150,6 +150,15 @@ pub(crate) fn beside_run(run: Id, rest: &[u8]) -> RowKey {
     key.push(b'/');
     key.extend_from_slice(rest);
     RowKey::new(kinds::TABLE_RUN, key)
+}
+
+/// Where a run keeps what its start pinned on the machine's own disk, beside its own row.
+const ON_DISK: &[u8] = b"on_disk";
+
+/// What the run's start pinned on the machine's own disk; `None` when its plan names nothing there.
+pub(crate) fn on_disk_beside(view: &dyn View, run: Id) -> Option<OnDisk> {
+    let row = view.get(&beside_run(run, ON_DISK))?;
+    row.read_in_form().ok()
 }
 
 /// The score a test gave the run's result.
@@ -672,14 +681,28 @@ impl TrainBody {
             );
         }
         let run = args.run;
-        self.outcome(run, &row, Self::pinned(cx, body, args))
+        // What the plan names on the machine's disk stands beside the run, pinned with it in the same act.
+        let on_disk = args.on_disk.clone().filter(|_| args.plan.is_some());
+        let mut answer = self.outcome(run, &row, Self::pinned(cx, body, args))?;
+        if let Some(on_disk) = on_disk {
+            let beside = Draft::in_form(
+                beside_run(run, ON_DISK),
+                kinds::ON_DISK,
+                row.place,
+                &on_disk,
+            );
+            answer.batch = answer
+                .batch
+                .put(beside.expect("what a plan names on the disk encodes"));
+        }
+        Ok(answer)
     }
 
     /// The row as a pin leaves it: what the start chose, the spec made of it, and the state its dispatch is settled
     /// from.
     fn pinned(cx: &ActContext, body: RunRow, args: PinDispatchArgs) -> RunRow {
         let spec = match &args.plan {
-            Some(plan) => pure::spec_of_plan(&body.training.hash, plan),
+            Some(plan) => pure::spec_of_pinned(&body.training.hash, plan, args.on_disk.as_ref()),
             None => Self::spec_of(&body, &args.base, &args.recipe, args.probes.as_ref()),
         };
         let state = ticket::state_pinned(&args, body.started_by);
@@ -766,6 +789,7 @@ impl TrainBody {
             base: base.clone(),
             recipe: recipe.to_string(),
             plan: None,
+            on_disk: None,
         }
     }
 
@@ -919,24 +943,11 @@ impl TrainBody {
         let args = match args {
             StartInput::Named(args) => args,
             StartInput::Skill(start) => {
-                match start.plan.destination {
-                    Destination::Here => {}
-                    Destination::Ticket { .. } => Self::leads_tickets(cx)?,
-                    Destination::Outside { .. } => {
-                        return refuse(
-                            words::INPUT_UNREADABLE,
-                            "a run is sent to a service by train.start.outside",
-                        );
-                    }
-                }
-                let run = start.run;
-                let pinned = match self.plan_to_pin(view, core, body, *start)? {
-                    Ok(pinned) => pinned,
-                    Err(wait) => return Ok(Err(wait)),
-                };
-                let spec = pure::spec_of_plan(&body.training.hash, &pinned);
-                let workload = recipe::workload(body, spec, &pinned);
-                return Ok(Ok((recipe::pin(run, RunsOn::Here, pinned), workload)));
+                return self.start_by_skill(cx, view, core, body, *start, None);
+            }
+            StartInput::OnDisk(start) => {
+                let (start, on_disk) = start.split();
+                return self.start_by_skill(cx, view, core, body, start, Some(on_disk));
             }
         };
         self.startable(view, core, body, &args.base, &args.recipe)?;
@@ -960,8 +971,43 @@ impl TrainBody {
             probes: None,
             writes: args.writes,
             plan: None,
+            on_disk: None,
         };
         Ok(Ok((pin, workload)))
+    }
+
+    /// A start by a skill's version, here or at a ticket: its plan, with what it names on the machine's own disk,
+    /// checked and pinned, and the workload that runs it.
+    fn start_by_skill(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        body: &RunRow,
+        start: SkillStart,
+        on_disk: Option<OnDisk>,
+    ) -> Result<Result<(PinDispatchArgs, gpu::WorkloadPin), Answer>, Refusal> {
+        match start.plan.destination {
+            Destination::Here => {}
+            Destination::Ticket { .. } => Self::leads_tickets(cx)?,
+            Destination::Outside { .. } => {
+                return refuse(
+                    words::INPUT_UNREADABLE,
+                    "a run is sent to a service by train.start.outside",
+                );
+            }
+        }
+        let run = start.run;
+        let (pinned, on_disk) = match self.plan_to_pin(view, core, body, start, on_disk)? {
+            Ok(pinned) => pinned,
+            Err(wait) => return Ok(Err(wait)),
+        };
+        let spec = pure::spec_of_pinned(&body.training.hash, &pinned, on_disk.as_ref());
+        let workload = recipe::workload(body, spec, &pinned, on_disk.as_ref());
+        Ok(Ok((
+            recipe::pin(run, RunsOn::Here, pinned, on_disk),
+            workload,
+        )))
     }
 
     /// `train.start.outside`: the training part, the base pin and the recipe go to a service on the owner's key,
@@ -1102,6 +1148,12 @@ impl TrainBody {
     ) -> Result<Result<PinDispatchArgs, Answer>, Refusal> {
         let args = match args {
             StartInput::Named(args) => args,
+            StartInput::OnDisk(_) => {
+                return refuse(
+                    words::INPUT_UNREADABLE,
+                    "files on the machine's disk are shown by the machine's own scope: such a run is started by train.start",
+                );
+            }
             StartInput::Skill(start) => {
                 let run = start.run;
                 let Destination::Outside { filler } = start.plan.destination.clone() else {
@@ -1110,10 +1162,9 @@ impl TrainBody {
                         "a run on the owner's own machines is started by train.start",
                     );
                 };
-                let pinned = self.plan_to_pin(view, core, body, *start)?;
-                return Ok(
-                    pinned.map(|pinned| recipe::pin(run, RunsOn::Outside { filler }, pinned))
-                );
+                let pinned = self.plan_to_pin(view, core, body, *start, None)?;
+                let runs_on = RunsOn::Outside { filler };
+                return Ok(pinned.map(|(pinned, _)| recipe::pin(run, runs_on, pinned, None)));
             }
         };
         self.startable(view, core, body, &args.base, &args.recipe)?;
@@ -1130,6 +1181,7 @@ impl TrainBody {
             probes: Some(args.probes),
             writes: args.writes,
             plan: None,
+            on_disk: None,
         }))
     }
 

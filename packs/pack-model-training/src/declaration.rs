@@ -87,6 +87,8 @@ pub fn declaration() -> Declaration {
     // `gpu.order.by_key` (gpu-jobs' twelfth issue): a cancel's and a give-up's read of a run still dispatching, by
     // the run's key; it places nothing. `skills.get`: a start reads the versions it names. The two reads of a
     // ticket's order and the withdraw: a run whose order a ticket places is followed, and ended, by them.
+    // `gpu.order.place_open`: a run whose files must first be fetched opens a network, and its order is placed by the
+    // rule that asks the Owner first.
     d.grant_asked = GrantAsked {
         powers: [
             verbs::TAKE,
@@ -95,6 +97,7 @@ pub fn declaration() -> Declaration {
             verbs::PIN_DISPATCH,
             verbs::MARK_DISCARDING,
             gpu::ORDER_PLACE,
+            gpu::ORDER_PLACE_OPEN,
             gpu::ORDER_CANCEL,
             gpu::ORDER_READ,
             gpu::OUTPUT_READ,
@@ -141,8 +144,10 @@ pub const TEST_OUTPUT_STAYS: &str =
 /// of a person: they are rows beside the run in the pack's own table (`<run>/result/<file>`, `<run>/score`), and go
 /// with the run's row. Under the owner's ruling (TRAIN-Q1, 30 Nov) a model is not deleted for an erased row, so no
 /// erase of a source reaches them. A test's row (`<run>/test/<comparison>`) is such a row too, and so is the one that
-/// says how the seat goes back (`<run>/binding`). What a version answered in a test may say again what its case or its
-/// training said: it is a record made from them, and an erase takes it.
+/// says how the seat goes back (`<run>/binding`), and so is what a start pinned on the machine's own disk beside its plan
+/// (`<run>/on_disk`: folders, file names, lengths, hashes and a public place, each of the shape of a pin). What a
+/// version answered in a test may say again what its case or its training said: it is a record made from them, and an
+/// erase takes it.
 fn declared_kinds() -> Vec<KindDecl> {
     // A part holds people's words cut for one training: the brief (section 2) does not say that it travels, so it
     // stays on the machine that cut it, its large bytes with it.
@@ -157,7 +162,13 @@ fn declared_kinds() -> Vec<KindDecl> {
     }
     .stays_on_one_machine(TEST_OUTPUT_STAYS);
     let run = KindDecl {
-        erased_with: vec![kinds::RESULT, kinds::SCORE, kinds::TEST, kinds::BINDING],
+        erased_with: vec![
+            kinds::RESULT,
+            kinds::SCORE,
+            kinds::TEST,
+            kinds::BINDING,
+            kinds::ON_DISK,
+        ],
         ..KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table)
     };
     let base = |name: Name| KindDecl::new(name, kinds::TABLE_BASE, Shape::Table);
@@ -169,6 +180,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         KindDecl::new(kinds::SCORE, kinds::TABLE_RUN, Shape::Table),
         KindDecl::new(kinds::TEST, kinds::TABLE_RUN, Shape::Table),
         KindDecl::new(kinds::BINDING, kinds::TABLE_RUN, Shape::Table),
+        KindDecl::new(kinds::ON_DISK, kinds::TABLE_RUN, Shape::Table),
         base(kinds::BASE),
         base(kinds::BASE_FILE),
     ]

@@ -7,6 +7,10 @@
 //! that `run --local-scope <file>` serves: whole or not at all, and each file checked against its pin. The scope mounts
 //! those files into the fenced unit, and judges them again by the run's own pins
 //! ([`host_node::outside::local_scope::training`]). A run staged again is checked, and left as it stands.
+//!
+//! A run whose training part is files on this machine's disk has each of them linked into its folder, never copied,
+//! once its length and hash are the ones the plan pinned: a file with another one stages nothing, and the error names
+//! it.
 
 use core_pack_api::base::fingerprint::{FileHasher, Id};
 use core_pack_api::base::hex;
@@ -15,8 +19,10 @@ use core_pack_api::rows::store::{BlobHash, ByteRange};
 use host_node::door::{self, OwnKey};
 use host_node::hook::AS_VAR;
 use host_node::outside::local_scope::LocalScope;
-use host_node::outside::local_scope::training::{ENTRY, FOLDER, START, files_in, mountable, stage};
-use pack_model_training::forms::{FilePin, InputsAsk, InputsSeen};
+use host_node::outside::local_scope::training::{
+    ENTRY, FOLDER, START, files_in, lay_out_on_disk, mountable, on_disk_holds, stage,
+};
+use pack_model_training::forms::{DiskData, FilePin, InputsAsk, InputsSeen};
 use pack_model_training::verbs;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -72,21 +78,33 @@ fn staged(key: Option<PathBuf>, run: &str, scope: &Path) -> Result<PathBuf, Stri
         place: json!(scope.place),
         run,
     };
-    let InputsSeen { spec, manifest, .. } = inputs.read(None, ByteRange { from: 0, len: 0 })?;
-    if let Some(pin) = manifest.iter().find(|pin| !mountable(&pin.name)) {
+    let InputsSeen {
+        spec,
+        manifest,
+        data,
+        ..
+    } = inputs.read(None, ByteRange { from: 0, len: 0 })?;
+    let on_disk = data.iter().flat_map(|data| &data.files);
+    if let Some(pin) = manifest
+        .iter()
+        .chain(on_disk)
+        .find(|pin| !mountable(&pin.name))
+    {
         return Err(format!(
             "no unit can be shown {:?}: a file's path there is made of letters, digits and `/._-`",
             pin.name
         ));
     }
+    let data = data.as_ref();
     let to = scope.mirror.join(stage(spec));
     if to.exists() {
-        return holds(&to, &manifest).map(|()| to);
+        return holds(&to, &manifest, data).map(|()| to);
     }
     let making = to.with_file_name(format!(".{}", door::fresh_name()));
     let made = inputs
         .lay_out(&manifest, &scope.mirror, &making)
-        .and_then(|()| holds(&making, &manifest))
+        .and_then(|()| data.map_or(Ok(()), |data| lay_out_on_disk(data, &making.join(FOLDER))))
+        .and_then(|()| holds(&making, &manifest, data))
         .and_then(|()| fs::rename(&making, &to).map_err(|e| failed(&to, &e)));
     if made.is_err() {
         let _ = fs::remove_dir_all(&making);
@@ -206,17 +224,21 @@ fn mode(at: &Path, bits: u32) -> io::Result<()> {
     fs::set_permissions(at, Permissions::from_mode(bits))
 }
 
-/// The stage holds the unit's entry, and in the run's folder the files of the manifest as they were pinned, and no
-/// other.
-fn holds(stage: &Path, manifest: &[FilePin]) -> Result<(), String> {
+/// The stage holds the unit's entry, and in the run's folder the files of the manifest as they were pinned, those of
+/// the machine's disk linked as they were pinned, and no other.
+fn holds(stage: &Path, manifest: &[FilePin], data: Option<&DiskData>) -> Result<(), String> {
     let folder = stage.join(FOLDER);
+    if let Some(data) = data {
+        on_disk_holds(data, &folder)?;
+    }
+    let on_disk = data.map_or(0, |data| data.files.len());
     let as_pinned = |pin: &FilePin| {
         let mut hash = FileHasher::new();
         let read = File::open(folder.join(&pin.name)).and_then(|mut f| io::copy(&mut f, &mut hash));
         read.is_ok_and(|bytes| bytes == pin.bytes) && BlobHash(hash.finish()) == pin.hash
     };
     let whole = fs::read(stage.join(ENTRY)).is_ok_and(|entry| entry == START.as_bytes())
-        && files_in(&folder).is_some_and(|files| files.len() == manifest.len())
+        && files_in(&folder).is_some_and(|files| files.len() == manifest.len() + on_disk)
         && manifest.iter().all(as_pinned);
     if whole {
         return Ok(());

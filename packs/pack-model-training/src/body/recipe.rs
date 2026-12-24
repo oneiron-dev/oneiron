@@ -5,8 +5,8 @@
 
 use super::{TrainBody, decode, nested, refuse};
 use crate::forms::{
-    Base, Destination, FilePin, Layout, PinDispatchArgs, PinnedPlan, PinnedVersion, RunRow, RunsOn,
-    Selected, SkillStart, StartPlan, TrainerSpec, gpu, skills,
+    Base, Destination, FETCH_NETWORK, FilePin, Layout, OnDisk, PinDispatchArgs, PinnedPlan,
+    PinnedVersion, RunRow, RunsOn, Selected, SkillStart, StartPlan, TrainerSpec, gpu, skills,
 };
 use crate::{formats, pure, skills as skill_names, words};
 use core_pack_api::base::fingerprint::Id;
@@ -26,6 +26,11 @@ const SETTINGS_BYTES_MAX: usize = 64 << 10;
 const PLACES_MAX: usize = 64;
 /// The model's name in the arguments of a run from scratch.
 const SCRATCH: &str = "scratch";
+/// The most files of a training part on the machine's disk one plan names, the most checkpoints, and the longest
+/// public place: all of it is pinned beside the plan, in a row beside the run's and in its workload.
+const DISK_FILES_MAX: usize = 1_024;
+const CHECKPOINTS_MAX: usize = 16;
+const PLACE_BYTES_MAX: usize = 2_048;
 
 /// The plan a run pinned; `None` for a run started by a recipe's name.
 pub(super) fn plan_of(body: &RunRow) -> Option<&PinnedPlan> {
@@ -175,6 +180,65 @@ fn laid_out(plan: &StartPlan) -> Result<(), String> {
     Ok(())
 }
 
+/// The rules of what a plan names on the machine's disk: something, or the field is left out; a folder by its absolute
+/// path and each file by a plain name of its own in it, its length and its hash; checkpoints by plain names of their own;
+/// a public place by one word. Files on the disk are shown by the machine's own scope alone, and a run that fetches them
+/// opens a network, which no ticket's order does: it is placed here.
+fn on_disk_well_formed(plan: &StartPlan, on_disk: &OnDisk) -> Result<(), String> {
+    let plain = |name: &String| {
+        pure::file_name_plain(name) && pure::pin_shaped(name, pure::FILE_NAME_BYTES_MAX)
+    };
+    if on_disk.data.is_none() && on_disk.checkpoints.is_empty() {
+        return Err("a plan that names nothing on the machine's disk leaves `on_disk` out".into());
+    }
+    if matches!(plan.destination, Destination::Outside { .. }) {
+        return Err("files on the machine's disk are shown by its own scope: it runs here".into());
+    }
+    if let Some(data) = &on_disk.data {
+        let folder = data.folder.strip_prefix('/').unwrap_or_default();
+        let named = data.files.iter().map(|file| &file.name);
+        if !pure::file_name_plain(folder)
+            || !pure::pin_shaped(&data.folder, pure::FILE_NAME_BYTES_MAX)
+            || data.files.is_empty()
+            || data.files.len() > DISK_FILES_MAX
+            || !data.files.iter().all(|file| plain(&file.name))
+            || named.collect::<BTreeSet<_>>().len() != data.files.len()
+        {
+            return Err(format!(
+                "files on the machine's disk are 1 to {DISK_FILES_MAX}, each by a plain name of its own in a folder named by its absolute path"
+            ));
+        }
+        if let Some(place) = &data.fetch {
+            if !is_word(place) || place.len() > PLACE_BYTES_MAX {
+                return Err(format!(
+                    "a public place is one word of printable ASCII, at most {PLACE_BYTES_MAX} bytes"
+                ));
+            }
+            if plan.destination != Destination::Here {
+                return Err("a run that fetches its files opens a network: it runs here".into());
+            }
+        }
+    }
+    let kept = &on_disk.checkpoints;
+    if kept.len() > CHECKPOINTS_MAX || !kept.iter().all(plain) {
+        return Err(format!(
+            "a plan names at most {CHECKPOINTS_MAX} checkpoints, each by a plain name in the run's folder"
+        ));
+    }
+    Ok(())
+}
+
+/// The names a plan puts into the run's folder from the machine's disk, and those its program writes as checkpoints.
+fn on_disk_names(on_disk: Option<&OnDisk>) -> Vec<&String> {
+    let Some(on_disk) = on_disk else {
+        return Vec::new();
+    };
+    let data = on_disk.data.iter().flat_map(|data| &data.files);
+    data.map(|file| &file.name)
+        .chain(&on_disk.checkpoints)
+        .collect()
+}
+
 /// The names a run puts into its folder beside the program's files: its inputs and what it writes.
 fn in_the_folder(plan: &StartPlan) -> Vec<&String> {
     let Layout {
@@ -217,18 +281,36 @@ fn arguments(body: &RunRow, pinned: &PinnedPlan) -> Vec<String> {
 }
 
 /// The trainer's workload of a run that pinned a plan.
-pub(super) fn workload(body: &RunRow, spec: Id, pinned: &PinnedPlan) -> gpu::WorkloadPin {
+pub(super) fn workload(
+    body: &RunRow,
+    spec: Id,
+    pinned: &PinnedPlan,
+    on_disk: Option<&OnDisk>,
+) -> gpu::WorkloadPin {
     let plan = &pinned.plan;
     let named = TrainerSpec {
         plan: Some(pinned.clone()),
+        on_disk: on_disk.cloned(),
         ..TrainBody::trainer_spec(body, spec, &plan.base.pin(), &pinned.skill.hash)
     };
     let args = arguments(body, pinned);
-    TrainBody::trainer_workload(&named, args, plan.resources.clone(), &plan.writes)
+    let mut pin = TrainBody::trainer_workload(&named, args, plan.resources.clone(), &plan.writes);
+    // Checkpoints stay on the machine and are no output. The pin stays not `resumable`: a stop that asks the program for
+    // a checkpoint first is not what a run that keeps them asks for. A run whose files are fetched opens a network.
+    let data = on_disk.and_then(|on_disk| on_disk.data.as_ref());
+    if data.is_some_and(|data| data.fetch.is_some()) {
+        pin.network = FETCH_NETWORK;
+    }
+    pin
 }
 
 /// What the pin of a plan commits: the plan, and the fields that every started run's row has as the plan tells them.
-pub(super) fn pin(run: Id, runs_on: RunsOn, pinned: PinnedPlan) -> PinDispatchArgs {
+pub(super) fn pin(
+    run: Id,
+    runs_on: RunsOn,
+    pinned: PinnedPlan,
+    on_disk: Option<OnDisk>,
+) -> PinDispatchArgs {
     let plan = &pinned.plan;
     PinDispatchArgs {
         run,
@@ -239,6 +321,7 @@ pub(super) fn pin(run: Id, runs_on: RunsOn, pinned: PinnedPlan) -> PinDispatchAr
         probes: Some(plan.evaluation.clone()),
         writes: plan.writes.clone(),
         plan: Some(pinned),
+        on_disk,
     }
 }
 
@@ -279,7 +362,8 @@ impl TrainBody {
         core: &dyn CoreCalls,
         body: &RunRow,
         start: SkillStart,
-    ) -> Result<Result<PinnedPlan, Answer>, Refusal> {
+        on_disk: Option<OnDisk>,
+    ) -> Result<Result<(PinnedPlan, Option<OnDisk>), Answer>, Refusal> {
         if body.receipt.is_none() {
             return refuse(
                 words::WRONG_STATE,
@@ -289,6 +373,10 @@ impl TrainBody {
         self.parts_stand(view, core, body)?;
         let plan = start.plan;
         well_formed(&plan).or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
+        if let Some(on_disk) = &on_disk {
+            on_disk_well_formed(&plan, on_disk)
+                .or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
+        }
         if let Base::Content(base) = &plan.base {
             Self::base_kept(view, core, base)?;
         }
@@ -315,11 +403,25 @@ impl TrainBody {
                 "an input or an output of the run has the name of one of the program's files, and would take its place",
             );
         }
-        Ok(Ok(PinnedPlan {
+        let on_the_disk = on_disk_names(on_disk.as_ref());
+        let paths = program.files.iter().map(|file| &file.path);
+        let all: Vec<&String> = names.iter().copied().chain(on_the_disk).collect();
+        let mut seen = BTreeSet::new();
+        if !all.iter().all(|name| seen.insert(*name))
+            || all.iter().any(|name| *name == skills::SKILL_FILE)
+            || paths.into_iter().any(|path| seen.contains(path))
+        {
+            return refuse(
+                words::INPUT_UNREADABLE,
+                "a file on the machine's disk and a checkpoint each have a name of their own in the run's folder",
+            );
+        }
+        let pinned = PinnedPlan {
             skill: recipe,
             program: pinned(&program),
             entry,
             plan,
-        }))
+        };
+        Ok(Ok((pinned, on_disk)))
     }
 }

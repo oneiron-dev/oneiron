@@ -1000,6 +1000,9 @@ struct Units {
     /// Whether a launch runs its entry, and what each that ran has printed.
     runs: bool,
     ran: BTreeMap<Id, Output>,
+    /// Whether a launch runs its entry beside the test, and each that still runs so.
+    alongside: bool,
+    running: BTreeMap<Id, std::thread::JoinHandle<Output>>,
 }
 
 impl Unit {
@@ -1061,6 +1064,37 @@ impl Unit {
     pub fn ran(&self, attempt: Id) -> Option<Output> {
         self.units().ran.get(&attempt).cloned()
     }
+
+    /// From now on a launch starts the unit's entry and answers at once, as a machine does: the unit is live while the
+    /// entry runs beside the test, and once it ended, the unit ended as the entry did.
+    pub fn runs_entries_alongside(&self) {
+        self.units().alongside = true;
+    }
+
+    /// The entry of this attempt runs beside the test still.
+    pub fn is_running(&self, attempt: Id) -> bool {
+        self.units().running.contains_key(&attempt)
+    }
+
+    /// An entry that ran beside the test and ended: the unit ends as it did.
+    fn settle(&self, attempt: Id) {
+        let mut units = self.units();
+        let ended = units
+            .running
+            .get(&attempt)
+            .is_some_and(|run| run.is_finished());
+        if !ended {
+            return;
+        }
+        let Some(run) = units.running.remove(&attempt) else {
+            return;
+        };
+        let output = run.join().expect("the entry ran");
+        let exit = output.status.code();
+        units.ran.insert(attempt, output);
+        drop(units);
+        self.end(attempt, Cause::Exited, exit, 1);
+    }
 }
 
 /// Runs the entry of `plan` to its end: in the plan's working folder, with its words and a bare environment, and, as
@@ -1105,6 +1139,12 @@ impl Backend for Unit {
             return Err(Error::Unknown);
         }
         units.seen.entry(key).or_insert(Observation::Live);
+        if units.alongside {
+            let plan = plan.clone();
+            let run = std::thread::spawn(move || run_entry(&plan));
+            units.running.insert(key, run);
+            return Ok(());
+        }
         let runs = units.runs;
         drop(units);
         if runs {
@@ -1117,6 +1157,7 @@ impl Backend for Unit {
     }
 
     fn observe(&self, plan: &Plan) -> Result<Observation, Error> {
+        self.settle(plan.request.key);
         let seen = self.units().seen.get(&plan.request.key).cloned();
         Ok(seen.unwrap_or(Observation::Live))
     }

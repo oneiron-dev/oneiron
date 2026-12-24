@@ -240,6 +240,21 @@ pub fn spec_of_plan(training: &BlobHash, plan: &crate::forms::PinnedPlan) -> Id 
     Id::of(PURPOSE_SPEC, &[&training.0, &plan])
 }
 
+/// The spec of a run that pinned a plan and, beside it, what it names on the machine's own disk: the fingerprint of the
+/// training part, of the plan and of that, whole. A plan that names nothing there has the spec [`spec_of_plan`] gives.
+pub fn spec_of_pinned(
+    training: &BlobHash,
+    plan: &crate::forms::PinnedPlan,
+    on_disk: Option<&crate::forms::OnDisk>,
+) -> Id {
+    let Some(on_disk) = on_disk else {
+        return spec_of_plan(training, plan);
+    };
+    let plan = postcard::to_allocvec(plan).expect("a plan encodes");
+    let on_disk = postcard::to_allocvec(on_disk).expect("what a plan names on the disk encodes");
+    Id::of(PURPOSE_SPEC, &[&training.0, &plan, &on_disk])
+}
+
 /// One returned file checked against its pin (old `custody.rs` `read_pin`: "content hash or length mismatch").
 pub fn file_matches(pin: &FilePin, bytes: &[u8]) -> bool {
     bytes.len() as u64 == pin.bytes && BlobHash::of(bytes) == pin.hash

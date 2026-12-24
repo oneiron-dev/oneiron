@@ -20,8 +20,8 @@ mod start_plan;
 mod test_forms;
 pub use run_details::{Attempt, AttemptEnd, Controls, Evidence, RunDetails, RunReceipt};
 pub use start_plan::{
-    Base, Destination, Layout, PinnedPlan, PinnedVersion, Selected, SkillStart, StartInput,
-    StartPlan,
+    Base, Destination, DiskData, DiskStart, Layout, OnDisk, PinnedPlan, PinnedVersion, Selected,
+    SkillStart, StartInput, StartPlan,
 };
 pub use test_forms::{
     AnswerPin, AnswerText, Answers, CasePin, EvaluatorAsk, EvaluatorHeard, EvaluatorModel,
@@ -453,6 +453,14 @@ pub struct PinDispatchArgs {
         deserialize_with = "run_details::read_tail"
     )]
     pub plan: Option<PinnedPlan>,
+    /// What the plan names on the machine's own disk, pinned beside it and in the spec with it. Only after a plan; left
+    /// out when it names nothing there, and the pin's bytes are then as they were.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "run_details::read_tail"
+    )]
+    pub on_disk: Option<OnDisk>,
 }
 
 /// `train.bind`: bind THIS result (its checkpoint's hash) to the run's seat. `against_the_score`: the caller's
@@ -678,7 +686,18 @@ pub struct InputsSeen {
     /// The stretch asked for.
     #[serde(with = "core_pack_api::rows::form::bytes")]
     pub bytes: Vec<u8>,
+    /// The run's training part as files on the machine's own disk, which are not in the manifest: the machine shows
+    /// them to the unit from there. Left out when the plan names none.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "run_details::read_tail"
+    )]
+    pub data: Option<DiskData>,
 }
+
+/// The network a run opens when its files must first be fetched from a public place.
+pub const FETCH_NETWORK: Name = Name::new("train.fetch");
 
 /// The scope a trainer's workload runs in, whose spec is a [`TrainerSpec`].
 pub const TRAINER_SCOPE: Name = Name::new("train.scope.trainer");
@@ -701,6 +720,14 @@ pub struct TrainerSpec {
         deserialize_with = "run_details::read_tail"
     )]
     pub plan: Option<PinnedPlan>,
+    /// What the plan names on the machine's own disk, pinned beside it: the files the scope shows the unit from there,
+    /// and the checkpoints it keeps. Only after a plan; left out when it names nothing there.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "run_details::read_tail"
+    )]
+    pub on_disk: Option<OnDisk>,
 }
 
 /// One probe as the trainer read it on the checkpoint and on its export (old `connector.rs`, the output's probes).

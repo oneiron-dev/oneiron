@@ -4,7 +4,7 @@
 //! a time from where the vault keeps them. The held-out part is no input, and nothing here names it.
 
 use super::transfer::across;
-use super::{PART_BYTES, TrainBody, base, done, recipe, refuse};
+use super::{PART_BYTES, TrainBody, base, done, on_disk_beside, recipe, refuse};
 use crate::forms::skills::SKILL_FILE;
 use crate::forms::{Base, FilePin, InputsAsk, InputsSeen, PinnedPlan, RunRow, SET_BYTES};
 use crate::words;
@@ -159,10 +159,17 @@ impl TrainBody {
                 (vec![input.0], bytes)
             }
         };
+        // The files on the machine's disk are not in the manifest: the machine shows them from where they stand.
+        let on_disk = ask
+            .input
+            .is_none()
+            .then(|| on_disk_beside(view, ask.run))
+            .flatten();
         let seen = InputsSeen {
             spec,
             manifest,
             bytes,
+            data: on_disk.and_then(|on_disk| on_disk.data),
         };
         done(&seen, Batch::new())
     }

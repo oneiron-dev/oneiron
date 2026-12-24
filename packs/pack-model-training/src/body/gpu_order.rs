@@ -59,15 +59,22 @@ impl TrainBody {
         let key = run.to_stored().to_vec();
         // The place (with its money) is made from the run's row and may be held: it names that row, so a yes after
         // the run ended, or was discarded, asks again or ends and places nothing (Landing 70, BIND-CALLER-VIEW).
-        match nested_bound(
-            core,
-            &gpu_names::ORDER_PLACE,
-            vec![run_key(run)],
-            &(place, key),
-        ) {
+        let args = (place, key);
+        let (plain, open) = (gpu_names::ORDER_PLACE, gpu_names::ORDER_PLACE_OPEN);
+        let mut verb = &plain;
+        let mut placed = nested_bound(core, verb, vec![run_key(run)], &args);
+        // A run whose files must first be fetched from a public place opens a network, which a plain place refuses:
+        // its order is placed by the rule for that, which asks the Owner first. Nothing is placed, so nothing is
+        // fetched, before the yes.
+        let opens = |refusal: &Refusal| refusal.word == gpu_names::NEEDS_PLACE_OPEN;
+        if matches!(&placed, InnerCall::Refused(refusal) if opens(refusal)) {
+            verb = &open;
+            placed = nested_bound(core, verb, vec![run_key(run)], &args);
+        }
+        match placed {
             InnerCall::Done(bytes) => Ok(Ok(decode(&bytes, "gpu.order.place's answer")?)),
             InnerCall::Held(held) => Ok(Err(Answer::waiting_on(held))),
-            other => refuse(words::ORDER_REFUSED, format!("gpu.order.place: {other:?}")),
+            other => refuse(words::ORDER_REFUSED, format!("{verb}: {other:?}")),
         }
     }
 

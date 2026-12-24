@@ -361,6 +361,50 @@ erase with the body switched off is not tried yet).
   (`returned::FILE_BYTES_MAX`): its old reason is gone, and raising it is the owner's choice.
 - The money path is untouched: nothing in how a run is paid, placed or bound changed.
 
+## Data by pin and checkpoints (Objective 58, row 2, first half)
+- WHAT HOLDS. A start by a skill may name, beside its plan, files of the machine's own disk as the training part and
+  the names of the checkpoints its program writes (`forms::OnDisk`, the start's form `DiskStart`, read under the one
+  form of `train.start` by its trailing field). They are pinned beside the plan: the spec is made of the plan and of
+  them (`pure::spec_of_pinned`, which is `spec_of_plan` when there are none), the pin's act writes them in the row
+  `<run>/on_disk` (kind `train.on_disk`, erased and discarded with the run), and the trainer's workload carries them
+  (`TrainerSpec.on_disk`, a trailing field after the plan). `train.inputs` hands the files out apart from the manifest
+  (`InputsSeen.data`, trailing). Every one of these trailing fields is left out of the bytes when it is empty, so a
+  start that names nothing on the disk pins, sends and answers the bytes it did before; `PinnedPlan` itself is
+  unchanged, and `a_decision_runs_pinned_plan_keeps_its_bytes` compares a decision run's plan with bytes written down
+  from the head.
+- WHY BESIDE AND NOT IN THE PLAN. `PinnedPlan`, `Evidence`, `RunRow`, `RunSeen` and `StartPlan` are built field by
+  field in landed tests of this pack and of `skills` (`pack-skills/src/body/training/tests.rs`): a field added to one
+  of them would not build those tests. So what the disk adds lives in forms of its own and in trailing fields of forms
+  no landed test builds (`TrainerSpec`, `PinDispatchArgs`, `InputsSeen`).
+- THE FILES. The local scope's `training::lay_out_on_disk` links each file into the run's folder in the mirror, never
+  copies it, after it read its length and hash; `train-stage` calls it, and any unit's stage may: one place where "a
+  unit is shown these pinned files, read only" is decided. The link stands on the data's own filesystem, so the data
+  must stand on the mirror's. At each launch the scope reads every file again (`on_disk_holds`): one with another
+  length or hash refuses the launch with `gpu.invalid_binding`, and its text names the file with `train.data_changed`.
+  The unit is shown them as every pinned input is (read only, by the unit's own spec); nothing in `host-job-unit` and no
+  device line changed.
+- FETCH. A file list with a public place opens the network `train.fetch`: the workload names it, a plain
+  `gpu.order.place` refuses it (`gpu.needs_place_open`) and the pack places the same order by
+  `gpu.order.place_open`, which asks the Owner first. A ticket's order opens no network, so such a run is `Here` alone.
+  NOT DONE: no scope of this tree fetches or opens a network; such an order waits for a machine that does.
+- CHECKPOINTS. The scope keeps each whole checkpoint of an attempt by its hash in its state folder (`train-kept/`): at
+  each look-up of a running attempt, and at its end. Whole is what stands under the checkpoint's name: the program writes
+  beside and renames. A file under another name is never looked at, and one that changes while it is read is looked at
+  again at the next look. A new attempt of the same order is shown, read only in its own folder, the last whole one kept
+  of its order under each name. The keeping is the order's and the end's cause is not read: an end in `retry_on` with
+  tries in `gpu.retry` and a lost machine with `gpu.lost` tries both start a new attempt of the same order, which is all
+  gpu-jobs answers today; this machine's scope tells a lost unit as unconfirmed, which the Owner writes off, so on it
+  the second kind does not come. The cancel that goes on later is not built and nothing here blocks it: the workload
+  stays not `resumable`, so a stop asks no program for a checkpoint.
+- WHAT `train.read` SHOWS. Every attempt, as before: its start, the time its machine was taken, its end's cause and
+  exit, and `checkpoint`, which the scope now fills with the hash of the latest whole checkpoint the attempt left (or
+  was shown, when it left none). The checkpoint an attempt was shown is the one the attempt before it left. The list of
+  every checkpoint an attempt kept is the scope's (`train-kept/attempts/<key>`); no landed form has room for it.
+- THE COST. Keeping is a link and a read of the file in the scope's process, beside the program; the program waits for
+  nothing. `keeping_checkpoints_costs_the_timed_span_at_most_one_per_cent` measures the program's own span with and
+  without (two lines; the bar is asserted in a release build).
+- NOT DONE. Kept checkpoints stay in the scope's state folder after the run: nothing removes them yet.
+
 ## Names other packs lean on
 `NAMES.md` in the builder's folder: the verbs with their forms, the port `train.compute` with its three operations, the
 kinds, the keys, the words.
