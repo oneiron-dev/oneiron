@@ -391,8 +391,10 @@ mod tests {
     use super::*;
     use crate::Opening;
     use crate::door::{OwnKey, Side, ask, fresh_bytes, fresh_name, new_world_place, proofs_as};
+    use crate::outside::SharedPath;
     use crate::ws::{Frame, Limits};
     use core_base::hex;
+    use core_base::register::Refusal;
     use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom};
     use core_checkin::{classes, mode_row_id};
     use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
@@ -403,13 +405,16 @@ mod tests {
     use core_gate::core_body::part_b::people::{ACCEPT, ENROL_KEY, INVITE, InviteArgs};
     use core_gate::core_body::part_b::people::{READ_OWN, REMOVE_KEY, RemoveKeyArgs};
     use core_gate::tables::keys::RECOVERY_WAIT_MS;
+    use core_gate::tick::TickBudget;
     use core_gate::types::Receipt;
     use core_grant::fold::Give;
     use core_grant::{GrantKind, Reach};
+    use core_machine::MachineId;
     use core_pack_api::decls::grant::{Holder, powers};
     use core_pack_api::decls::setting::Value as SettingValue;
     use core_pack_api::rows::memory::Source;
     use core_people::{PersonId, PersonKind};
+    use core_replica::path::Port;
     use core_secret::{KeyHandle, Keystore};
     use core_setting::SettingPlace;
     use core_vault::ActBody;
@@ -1013,6 +1018,73 @@ mod tests {
             .expect("served")
             .expect("until she closed it");
         assert!(asked.try_recv().is_err(), "nothing was put into the queue");
+    }
+
+    /// A path that carries nothing. The loop looks at its path once a turn, first of all: that is said here, and the turn
+    /// goes on at the test's word.
+    struct EachTurn(mpsc::Sender<&'static str>, mpsc::Receiver<()>);
+
+    impl Port for EachTurn {
+        fn send(&mut self, _: MachineId, _: MachineId, _: Vec<Vec<u8>>) -> Result<(), Refusal> {
+            Ok(())
+        }
+        fn take(&mut self, _: MachineId) -> Vec<(MachineId, Vec<u8>)> {
+            let _ = self.0.send("a turn");
+            let _ = self.1.recv();
+            Vec::new()
+        }
+    }
+
+    /// What came while a turn ran is answered before the next one begins, also when that turn lasted so long that the
+    /// next one yields to no line: who asks waits for the host's own work once. A clock asks in this trust whether its
+    /// wake still stands, and the turn it runs lives by the answer.
+    #[test]
+    fn what_came_in_a_long_turn_is_answered_before_the_next_turn() {
+        let mut bench = Bench::open();
+        let mia = bench.let_in("Mia");
+        bench.give(&mia, &[powers::READ]);
+        let (_, (_, key)) = bench.admit(&mia);
+        while bench.host.turn(TickBudget::default()).tick.more || bench.host.gate.owes_work() {}
+        let ((says, said), (go, word)) = (mpsc::channel(), mpsc::channel());
+        bench.host.path = SharedPath::new(EachTurn(says.clone(), word));
+        let (door, forms) = (bench.dir.path().join("keys/door"), bench.host.forms.clone());
+        let (gives, given) = mpsc::channel::<Route>();
+
+        thread::scope(|scope| {
+            let stop = Stop(door.clone());
+            let test = scope.spawn(move || {
+                // However the test ends: first the turns run freely, and then the host is stopped.
+                let _stop = stop;
+                let go = go;
+                let route = given.recv().expect("the way into the queue");
+                let next = || said.recv_timeout(PATIENCE).expect("the loop goes on");
+                assert_eq!(next(), "a turn");
+                // Of two such turns in a row one yields to lines and one does not.
+                for turn in 0..3 {
+                    for call in 0..3 {
+                        let call = format!("{turn} {call}");
+                        let who = json!({"verb": READ_OWN.as_str(), "call": call}).to_string();
+                        let call = Call::read(&key, &forms, who.as_bytes()).expect("a call");
+                        let says = says.clone();
+                        let complete = Box::new(move |_| {
+                            let _ = says.send("an answer");
+                            Ok(())
+                        });
+                        route.submit(call, complete).expect("queued");
+                    }
+                    thread::sleep(crate::door::WHOLE_TICK_AT_LEAST);
+                    go.send(()).expect("the turn waits for this word");
+                    let told = [next(), next(), next(), next()];
+                    assert_eq!(told, ["an answer", "an answer", "an answer", "a turn"]);
+                }
+            });
+            let served = bench.host.serve_with_sockets(&door, None, |route| {
+                gives.send(route).map_err(|_| stopped())
+            });
+            let test = test.join();
+            served.expect("the door serves");
+            test.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        });
     }
 
     /// A program that could not take its sockets serves nothing, and leaves no door behind.

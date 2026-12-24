@@ -328,11 +328,19 @@ pub(crate) struct Flushed {
     pub merged: u64,
 }
 
-/// One erase, on a store whose newest changes are all in its files: every file that holds an
-/// older version of a slot changed after the commit `since`, or a mark "gone" made after it
-/// that hides nothing any more, is written again without them.
+/// What an erase looks for: a file that holds any of it is written again.
+pub(crate) enum Old<'a> {
+    /// An older version of a slot changed after this commit, or a mark "gone" made after it that
+    /// hides nothing any more.
+    Since(u64),
+    /// An older version of a row of one of these tables.
+    RowsOf(&'a [Name]),
+}
+
+/// One erase, on a store whose newest changes are all in its files: every file that holds what
+/// `old` names is written again without any older version.
 pub(crate) struct Erase<'a> {
-    pub since: u64,
+    pub old: Old<'a>,
     pub stand: &'a Arc<Stand>,
     pub facts: HeadFacts,
     pub first_record: u64,
@@ -876,6 +884,39 @@ impl JournalEngine {
         })
     }
 
+    /// True when the file at `at` of `listed` (newest first) holds a row of one of `tables` that
+    /// a newer file has again or marks as gone. Of the newer files it reads those tables alone,
+    /// so it costs what is written of them and not what the vault holds.
+    fn holds_old_rows_of(
+        &self,
+        listed: &[Arc<Open>],
+        at: usize,
+        tables: &[Name],
+    ) -> Result<bool, Unread> {
+        let files = self.files.as_ref();
+        let file = &listed[at].file;
+        let rows = listed[..at]
+            .iter()
+            .filter(|open| !open.lying.listed.made_from_rows);
+        for (newer, table) in rows.flat_map(|open| tables.iter().map(move |table| (open, table))) {
+            let first = Slot {
+                part: PART_ROWS,
+                table: table.clone(),
+                key: Vec::new(),
+            };
+            for next in newer.file.ahead(files, &self.key, Some(&first)) {
+                let (slot, _) = next?;
+                if (slot.part, &slot.table) != (PART_ROWS, table) {
+                    break;
+                }
+                if entry_at(files, &self.key, &self.cache, file, &slot)?.is_some() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// True when the file at `at` of `listed` (newest first) holds what an erase since the
     /// commit `since` takes out: an entry of a slot that a newer file changed after `since`, or
     /// a mark "gone" made after `since` that hides nothing in the files older than it.
@@ -974,7 +1015,11 @@ impl JournalEngine {
             while at > 0 {
                 at -= 1;
                 let listed = of(&stand);
-                if !self.holds_old(&listed, at, job.since).map_err(refused)? {
+                let holds = match job.old {
+                    Old::Since(since) => self.holds_old(&listed, at, since),
+                    Old::RowsOf(tables) => self.holds_old_rows_of(&listed, at, tables),
+                };
+                if !holds.map_err(refused)? {
                     continue;
                 }
                 let name = (job.names)()?;

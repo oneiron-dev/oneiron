@@ -707,3 +707,50 @@ fn an_erase_leaves_no_file_with_the_row_and_a_reader_of_before_lets_go() {
     holds_the_model(&open(dir.path(), &key).0, &model, "after an open");
     assert_eq!(holds(dir.path()), (false, true));
 }
+
+/// The sweep after what one table held: a file that holds an older row of it is written again
+/// without it. One that holds none stays as it is, though another row in it is old by then.
+#[test]
+fn a_sweep_of_one_table_writes_only_the_files_that_hold_an_older_row_of_it() {
+    const WENT: &[u8] = b"WORDS-OF-THE-TURN-THAT-WENT-9b10";
+    let key = Arc::new(FileKey::generate());
+    let dir = tempdir().unwrap();
+    let (store, mut w) = open(dir.path(), &key);
+    let (mut model, mut random) = (Model::new(), Random(8));
+    let rows_files = || {
+        let unpacked = unpack(&FolderFiles::new(dir.path()), &key).unwrap();
+        assert_eq!(unpacked.unopened, 0, "every piece opens under the key");
+        let holds = unpacked.holds(WENT);
+        let of_rows = unpacked.listed.into_iter().filter(|file| !file.of_words);
+        let names: Vec<String> = of_rows.map(|file| file.name).collect();
+        (names, holds)
+    };
+    commit_rows(&mut w, &mut model, &mut random, 0, 300);
+    w.compact().unwrap();
+    let (notes, _) = rows_files();
+    let turn = Row::new(TURN, Place::whole_world(id()), stamp(1), WENT.to_vec());
+    apply(&mut w, vec![put(&TURN, 5, turn)]);
+    w.compact().unwrap();
+    let (both, held) = rows_files();
+    assert_eq!((notes.len(), both.len(), held), (1, 2, true));
+
+    // The turn goes and a note changes: each of the two files holds a row that is old.
+    let again = row(&NOTE, &mut random, 120, 2);
+    model.insert(key_of(3), again.clone());
+    let gone = Op::Delete {
+        key: row_key(&TURN, 5),
+    };
+    apply(&mut w, vec![gone, put(&NOTE, 3, again)]);
+    w.compact_leaving_no_older_of(&[TURN])
+        .expect("the sweep is done");
+    let (left, held) = rows_files();
+    assert!(!held, "no page and no record holds a word of the turn");
+    assert!(left.contains(&notes[0]), "the notes' file as it was");
+    holds_the_model(&store, &model, "after the sweep");
+    // The sweep of everything takes the older note out of it.
+    w.compact_leaving_no_older().expect("the sweep is done");
+    assert!(!rows_files().0.contains(&notes[0]));
+    holds_the_model(&store, &model, "after the sweep of everything");
+    drop((store, w));
+    holds_the_model(&open(dir.path(), &key).0, &model, "after an open");
+}

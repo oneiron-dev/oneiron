@@ -1213,6 +1213,24 @@ pub(crate) fn compact_leaving_no_older(gate: &mut Gate) -> Result<Option<Compact
     gate.writer.handle.compact_leaving_no_older()
 }
 
+/// The tables in which the Gate keeps an act that is on its way: what it was asked, what it sends and what it is told.
+const OF_ACTS_ON_THEIR_WAY: [Name; 5] = [
+    crate::kinds::TABLE_CALL,
+    crate::kinds::TABLE_HELD,
+    crate::kinds::TABLE_INTENT,
+    crate::kinds::TABLE_PAID_READ,
+    crate::kinds::TABLE_WAITING,
+];
+
+/// The compaction after an answer that its verb keeps nowhere was handed over (`call::waiting::WaitingAct::handed`):
+/// when it is done no file of the Store holds an older version of a row of [`OF_ACTS_ON_THEIR_WAY`], so what carried
+/// the answer or its request is gone. It leaves a file with none of these as it is: a seat's turn hands over the answer
+/// of each step of its model, and nobody at the host's door is answered while files are written again.
+pub(crate) fn compact_after_hand_over(gate: &mut Gate) -> Result<Option<Compacted>, Refusal> {
+    let handle = &mut gate.writer.handle;
+    handle.compact_leaving_no_older_of(&OF_ACTS_ON_THEIR_WAY)
+}
+
 /// The tick's compaction: when the log holds more than the larger of `floor` (the Setting) and the last image's
 /// bytes, so a compaction's bytes for each act stay flat as the vault grows.
 /// The image is written beside the loop's thread (q178): a write that comes in meanwhile does not wait for it.

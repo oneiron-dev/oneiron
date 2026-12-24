@@ -116,13 +116,18 @@ pub(crate) fn counters() -> Option<(&'static str, std::ffi::OsString)> {
 }
 
 /// Waits until `there` gives a value, at most [`PATIENCE`].
-pub fn wait_for<T>(what: &str, mut there: impl FnMut() -> Option<T>) -> T {
+pub fn wait_for<T>(what: &str, there: impl FnMut() -> Option<T>) -> T {
+    wait_within(PATIENCE, what, there)
+}
+
+/// The same, at most `longest`: for work that the program itself ends by then.
+pub fn wait_within<T>(longest: Duration, what: &str, mut there: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
     loop {
         if let Some(value) = there() {
             return value;
         }
-        assert!(start.elapsed() < PATIENCE, "waited for {what}");
+        assert!(start.elapsed() < longest, "waited for {what}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }

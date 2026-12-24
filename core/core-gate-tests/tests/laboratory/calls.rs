@@ -6,6 +6,7 @@ use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_checkin::{ProofKind, Reply};
 use core_decls::grant::{GrantId, GrantKind, Holder, Reach};
+use core_decls::setting::Value;
 use core_gate::HeldId;
 use core_gate::call::invitee::accept_on_own_proof;
 use core_gate::call::read_held;
@@ -20,6 +21,8 @@ use core_gate::core_body::part_b::people::Invited;
 use core_gate::meter::{Admission, Mode, Quote};
 use core_gate::open::{plan_of, vault_place};
 use core_gate::receive::exchange_until_quiet;
+use core_gate::tables::COMPACTION_THRESHOLD_DEFAULT_BYTES;
+use core_gate::tables::keys::COMPACTION_THRESHOLD_BYTES;
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Origin, ReceiptEnd};
 use core_grant::fold::Give;
 use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, LineSpec, Unit, UnitClass};
@@ -260,6 +263,24 @@ impl Lab {
         let folder = self.store_folder();
         let (_, key) = self.gate.keystore.file_key_for_folder(&folder).unwrap();
         core_store::unpack(&core_store::FolderFiles::new(&folder), &key).unwrap()
+    }
+
+    /// The files of rows that the journal's head names, by name.
+    pub fn files_of_rows(&mut self) -> Vec<String> {
+        let listed = self.unpacked().listed.into_iter();
+        let of_rows = listed.filter(|file| !file.made_from_rows && !file.of_words);
+        of_rows.map(|file| file.name).collect()
+    }
+
+    /// A tick writes what was changed as a file of its own, as it does once the journal is long: the files of rows
+    /// after it.
+    pub fn writes_a_file(&mut self) -> Vec<String> {
+        self.set(COMPACTION_THRESHOLD_BYTES, Value::Int(1));
+        self.tick();
+        let files = self.files_of_rows();
+        let as_it_starts = Value::Int(COMPACTION_THRESHOLD_DEFAULT_BYTES);
+        self.set(COMPACTION_THRESHOLD_BYTES, as_it_starts);
+        files
     }
 
     /// This vault and a paired machine hold the same after it.

@@ -4,7 +4,7 @@
 use super::Team;
 #[cfg(target_os = "linux")]
 use super::{id, private};
-use crate::program::{Home, Seat, now_ms, text, wait_for};
+use crate::program::{Home, PATIENCE, Seat, now_ms, text, wait_within};
 #[cfg(target_os = "linux")]
 use crate::program::{program, read, script};
 #[cfg(target_os = "linux")]
@@ -24,6 +24,7 @@ use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "linux")]
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 impl Home {
     /// How often the clock may wake a lead of the home's world: the least gap in seconds, and the most in an hour.
@@ -217,9 +218,20 @@ impl Clock {
     }
 
     /// Waits until `there` gives a value, the clock alive all the while.
-    pub fn until<T>(&mut self, what: &str, mut there: impl FnMut() -> Option<T>) -> T {
+    pub fn until<T>(&mut self, what: &str, there: impl FnMut() -> Option<T>) -> T {
+        self.until_within(PATIENCE, what, there)
+    }
+
+    /// The same for what a turn of the clock's brings, `longest` the deadline that the clock itself holds the turn to: a
+    /// turn is as slow as the place it runs in, and one that hangs is ended by the clock.
+    pub fn until_within<T>(
+        &mut self,
+        longest: Duration,
+        what: &str,
+        mut there: impl FnMut() -> Option<T>,
+    ) -> T {
         let child = self.0.as_mut().expect("the clock runs");
-        wait_for(what, || {
+        wait_within(longest, what, || {
             if let Some(status) = child.try_wait().expect("the clock's state") {
                 panic!("the clock ended early: {status}");
             }

@@ -25,8 +25,8 @@ use proofs_host::program::{PATIENCE, wait_for};
 use proofs_host::{Machine, Vault, decode, done, open, owner_call};
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{scope, sleep};
 use std::time::{Duration, Instant};
 
@@ -128,12 +128,24 @@ fn an_unanswered_full_pass_waits_then_retries_in_one_turn() {
 /// So long the loop holds its background work and its bulk back after a line at the door (`DOOR_QUIET`).
 const QUIET: Duration = Duration::from_millis(50);
 
-/// The time of hosts that serve: it goes on from the test's own.
-struct Running(u64, Instant);
+/// The time of hosts that serve: it goes on from the test's own, and no two looks at it are of one moment. So the moments
+/// that a host's loop drew say in which order it did its work.
+struct Running(u64, Instant, AtomicU64);
+
+impl Running {
+    fn on_from(a: &Vault) -> Arc<Running> {
+        Arc::new(Running(a.now(), Instant::now(), AtomicU64::new(0)))
+    }
+}
 
 impl Clock for Running {
     fn now(&self) -> Times {
-        let now = Moment(self.0 + u64::try_from(self.1.elapsed().as_millis()).unwrap());
+        let now = self.0 + u64::try_from(self.1.elapsed().as_millis()).unwrap();
+        let after = |last: u64| now.max(last + 1);
+        let last = self
+            .2
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |last| Some(after(last)));
+        let now = Moment(after(last.unwrap()));
         Times {
             authority: now,
             recording: now,
@@ -151,6 +163,15 @@ impl Drop for Stop {
                 let _ = door.ask("stop", "{}");
             }
         }
+    }
+}
+
+/// Lets the threads that keep a door busy end, however the test ends.
+struct Over<'a>(&'a AtomicBool);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
     }
 }
 
@@ -172,19 +193,20 @@ fn connect(door: &Path) -> Connection {
     wait_for("a host at its door", || Connection::connect(door).ok())
 }
 
-/// The output of one call at a door, proved by the key its machine signs with.
-fn call(door: &Connection, verb: &str, args: &[u8], place: Place) -> Vec<u8> {
+/// One call at a door, proved by the key its machine signs with: its output, and the moment its host's loop took it up.
+fn call(door: &Connection, verb: &str, args: &[u8], place: Place) -> (Vec<u8>, u64) {
     let params = json!({
         "call": fresh_name(), "verb": verb, "args_raw": hex::encode(args), "place": place
     });
     let answer = door.ask("call", &params.to_string()).unwrap();
-    assert_eq!(answer["result"]["answer"], "done", "{verb}: {answer}");
-    let output = answer["result"]["output_raw"].as_str().unwrap();
-    hex::decode_vec_any_case(output).unwrap()
+    let done = &answer["result"];
+    assert_eq!(done["answer"], "done", "{verb}: {answer}");
+    let output = hex::decode_vec_any_case(done["output_raw"].as_str().unwrap());
+    (output.unwrap(), done["receipt"]["at"].as_u64().unwrap())
 }
 
-/// The Owner writes a record at a door: its row's key, in its bytes.
-fn post(door: &Connection, text: &str) -> Vec<u8> {
+/// The Owner writes a record at a door: its row's key, in its bytes, and when.
+fn post(door: &Connection, text: &str) -> (Vec<u8>, u64) {
     let record = PutRecordInput {
         kind: Name::new("memory.record"),
         text: text.into(),
@@ -199,21 +221,74 @@ fn post(door: &Connection, text: &str) -> Vec<u8> {
     call(door, "memory.put_record", &args, place())
 }
 
-/// Whether the host at a door has the row.
-fn has(door: &Connection, key: &[u8]) -> bool {
-    decode::<Option<SeenRow>>(&call(door, "memory.read_row", key, place())).is_some()
+/// Whether the host at a door has the row, and when it was asked.
+fn has(door: &Connection, key: &[u8]) -> (bool, u64) {
+    let (row, at) = call(door, "memory.read_row", key, place());
+    (decode::<Option<SeenRow>>(&row).is_some(), at)
+}
+
+/// One turn of a host that serves, as its path saw it.
+struct Turn {
+    /// When it looked at the path, which it does first of all.
+    at: u64,
+    began: Instant,
+    came: Vec<Vec<u8>>,
+    left: Vec<Vec<u8>>,
+    /// How long it had held the loop when its last hand-over was made: no less than the host counts for that one.
+    held: Duration,
+}
+
+/// The first turn whose messages, one `way`, hold the row with this key.
+fn carries(turns: &[Turn], way: fn(&Turn) -> &[Vec<u8>], key: &[u8]) -> Option<usize> {
+    let holds = |message: &Vec<u8>| message.windows(key.len()).any(|part| part == key);
+    turns.iter().position(|turn| way(turn).iter().any(holds))
+}
+
+/// What a host hands to another: who to whom, and the messages.
+type Handed = (MachineId, MachineId, Vec<Vec<u8>>);
+
+/// The path of a host that serves: it keeps what each turn of the loop did on it. What it is to hand over goes door to
+/// door beside the loop, so that a busy machine does not make it a slow path.
+struct Watched {
+    path: DoorPath,
+    beside: mpsc::Sender<Handed>,
+    clock: Arc<Running>,
+    turns: Arc<Mutex<Vec<Turn>>>,
+}
+
+impl Port for Watched {
+    fn send(&mut self, a: MachineId, b: MachineId, units: Vec<Vec<u8>>) -> Result<(), Refusal> {
+        let mut turns = self.turns.lock().unwrap();
+        let turn = turns.last_mut().unwrap();
+        turn.left.extend(units.iter().cloned());
+        turn.held = turn.began.elapsed();
+        let _ = self.beside.send((a, b, units));
+        Ok(())
+    }
+    fn take(&mut self, at: MachineId) -> Vec<(MachineId, Vec<u8>)> {
+        let (began, looked) = (Instant::now(), self.clock.now());
+        let came = self.path.take(at);
+        self.turns.lock().unwrap().push(Turn {
+            at: looked.recording.0,
+            began,
+            came: came.iter().map(|(_, message)| message.clone()).collect(),
+            left: Vec::new(),
+            held: Duration::ZERO,
+        });
+        came
+    }
 }
 
 /// Two hosts on one machine, each at its own door with the other's at the end of its path. While the 30 posts go,
 /// neither door is ever quiet: a host that holds a post back for the quiet window hands it over with the whole turn
-/// that comes twice a second, so its posts take anything from nothing to a second and few are near the fastest. Each
-/// arrival is held against the test's own fastest, not against a clock. A busy machine is slow in stretches: a post
-/// that took longer still came at once when both doors answered no more than one round of lines beyond those of the
-/// fastest, for then the two loops were at work all that time.
+/// that comes twice a second. A post comes at once when it leaves in the very turn after its line, and is there for
+/// every line that the second host answers after the turn that found it on the path. The order of the two loops' work
+/// says so, and no clock: that a busy machine takes longer for each turn is no wait. Where two hand-overs in a row may
+/// have held the first host's loop for longer than the quiet window, that host takes its path for slow and lets the next
+/// post wait for a whole turn, as it should: such a post says nothing here, and one more goes.
 #[test]
 fn post_reaches_other_host_without_quiet_wait() {
     const POSTS: usize = 30;
-    const EVERY: Duration = Duration::from_millis(100);
     let (mut a, mut b, peer) = pair();
     let me = MachineId(a.host().gate().machine());
     let reader = b.this_machine();
@@ -221,19 +296,37 @@ fn post_reaches_other_host_without_quiet_wait() {
     a.exchange_with(&mut b);
     a.close();
     b.close();
-    let clock = Arc::new(Running(a.now(), Instant::now()));
+    let clock = Running::on_from(&a);
     let (here, there) = (door(&a.machine), door(&b.machine));
+    let (left, came): (Arc<Mutex<Vec<Turn>>>, Arc<Mutex<Vec<Turn>>>) = Default::default();
+    let over = AtomicBool::new(false);
     let serve = |machine: &Machine, peer: MachineId, peers: &Path, meets: bool| {
-        let path = DoorPath::new();
+        let mut path = DoorPath::new();
         path.peer(peer, peers);
-        let mut host = opened(machine, &clock, SharedPath::new(path.clone()));
+        let (beside, handed) = mpsc::channel::<Handed>();
+        let watched = Watched {
+            path: path.clone(),
+            beside,
+            clock: clock.clone(),
+            turns: if meets { &left } else { &came }.clone(),
+        };
+        let mut host = opened(machine, &clock, SharedPath::new(watched));
         host.hear_at_door(path.given());
         if meets {
             host.meet(peer);
         }
-        host.serve(&door(machine)).unwrap();
+        scope(|threads| {
+            threads.spawn(move || {
+                for (a, b, units) in handed {
+                    // What is lost is handed again.
+                    let _ = path.send(a, b, units);
+                }
+            });
+            host.serve(&door(machine)).unwrap();
+            drop(host);
+        });
     };
-    let took = scope(|threads| {
+    let late = scope(|threads| {
         let _stop = Stop(vec![here.clone(), there.clone()]);
         // The second host meets the first as its units arrive: by then both doors answer.
         threads.spawn(|| serve(&b.machine, me, &here, false));
@@ -242,48 +335,51 @@ fn post_reaches_other_host_without_quiet_wait() {
         let first = connect(&here);
 
         // The first hand-over after an open is the whole vault, each way: it goes while the doors are quiet.
-        let before = post(&first, "before the posts");
+        let (before, _) = post(&first, "before the posts");
         wait_for("the vault at the second host", || {
             sleep(QUIET * 2);
-            has(&second, &before).then_some(())
+            has(&second, &before).0.then_some(())
         });
         sleep(QUIET * 10);
 
-        let (tell, told) = mpsc::channel();
-        threads.spawn(|| {
-            let (door, tell, began) = (connect(&here), tell, Instant::now());
-            for n in 0..POSTS {
-                sleep((EVERY * n as u32).saturating_sub(began.elapsed()));
-                let key = post(&door, &format!("post {n}"));
-                let _ = tell.send((key, Instant::now()));
-            }
-        });
-        let (mut on_the_way, mut took, began) = (Vec::new(), Vec::new(), Instant::now());
-        while took.len() < POSTS {
-            on_the_way.extend(told.try_iter().map(|(key, answered)| (key, answered, 0)));
-            first.ask("rows_read", "{}").unwrap();
-            second.ask("rows_read", "{}").unwrap();
-            on_the_way.retain_mut(|(key, answered, rounds)| {
-                *rounds += 1;
-                let there = has(&second, key);
-                if there {
-                    took.push((answered.elapsed(), *rounds));
+        let _over = Over(&over);
+        for door in [&here, &there] {
+            threads.spawn(|| {
+                let door = connect(door);
+                while !over.load(Ordering::SeqCst) {
+                    let _ = door.ask("rows_read", "{}");
+                    sleep(Duration::from_millis(5));
                 }
-                !there
             });
-            assert!(began.elapsed() < PATIENCE, "every post arrives: {took:?}");
-            sleep(Duration::from_millis(5));
         }
-        took
+        let mut late = Vec::new();
+        for n in 0.. {
+            if late.len() == POSTS {
+                break;
+            }
+            let (key, posted) = post(&first, &format!("post {n}"));
+            // When the second host last said that it had none.
+            let mut missed = 0;
+            wait_for("the post at the second host", || {
+                let (there, asked) = has(&second, &key);
+                missed = if there { missed } else { asked };
+                there.then_some(())
+            });
+            let (left, came) = (left.lock().unwrap(), came.lock().unwrap());
+            let next = left.iter().position(|turn| turn.at > posted).unwrap();
+            let handed = |turn: &&Turn| !turn.left.is_empty();
+            let mut before = left[..next].iter().rev().filter(handed).take(2);
+            if !before.all(|turn| turn.held > QUIET) {
+                let found = carries(&came, |turn| &turn.came, &key).unwrap();
+                let waited = carries(&left, |turn| &turn.left, &key) != Some(next);
+                late.push(waited || missed > came[found].at);
+            }
+        }
+        late
     });
-    // The middle of the ten fastest: one lucky arrival is no measure.
-    let mut fastest = took.clone();
-    fastest.sort();
-    let (time, rounds) = fastest[5];
-    let at_once = |post: &&(Duration, usize)| post.0 < time + QUIET || post.1 <= rounds + 1;
-    let count = took.iter().filter(at_once).count();
-    println!("{count} of {POSTS} posts came at once: {took:?}");
-    assert!(count >= 27);
+    let late = late.into_iter().filter(|late| *late).count();
+    println!("{late} of {POSTS} posts came late");
+    assert!(late <= 3);
 }
 
 /// One turn of a host: when it looked at its path, and the units it took in.
@@ -307,7 +403,7 @@ fn beside_a_served_host(
     let (mut a, mut b, peer) = pair();
     a.close();
     b.close();
-    let clock = Arc::new(Running(a.now(), Instant::now()));
+    let clock = Running::on_from(&a);
     let path = SharedPath::new(MemoryPort::new());
     let (at, way) = (door(&a.machine), way(path.clone()));
     scope(|threads| {

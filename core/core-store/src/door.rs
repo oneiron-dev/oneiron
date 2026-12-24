@@ -7,7 +7,7 @@ use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
 use crate::rows::{Made, Rows};
 use crate::shared::SharedMap;
-use crate::journal::paged::{Erase, Flush, HeadFacts, MoveLarge};
+use crate::journal::paged::{Erase, Flush, HeadFacts, MoveLarge, Old};
 use crate::pages::packing::{CopyPair, LargeKept, LargeListEntry, LargeMoved};
 use crate::pages::cache::{Counted as PagesHeld, Memory};
 use crate::pages::file::FileName;
@@ -1542,9 +1542,14 @@ impl WriteHandle {
     /// lets go: its next read ends [`words::MOMENT_GONE`], and the erase waits for none. An engine that keeps one
     /// image (in memory, LMDB) compacts as [`WriteHandle::compact`] does.
     pub fn compact_erasing(&mut self, since: u64) -> Result<Compacted, Refusal> {
-        if !self.inner.engine.keeps_pages() {
-            return self.compact();
+        match self.inner.engine.keeps_pages() {
+            true => self.compact_taking_out(Old::Since(since)),
+            false => self.compact(),
         }
+    }
+
+    /// The compaction of an erase on files of pages: a flush, then each file that holds what `old` names written again.
+    fn compact_taking_out(&mut self, old: Old<'_>) -> Result<Compacted, Refusal> {
         self.finish_beside()?;
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;
@@ -1565,7 +1570,7 @@ impl WriteHandle {
         };
         let mut names = || self.fresh_name();
         let job = Erase {
-            since,
+            old,
             stand: &stand,
             facts: HeadFacts::of(&current),
             first_record: tail.next_record,
@@ -1625,6 +1630,16 @@ impl WriteHandle {
     pub fn compact_leaving_no_older(&mut self) -> Result<Option<Compacted>, Refusal> {
         match self.inner.engine.keeps_pages() {
             true => self.compact_erasing(0).map(Some),
+            false => self.compact_when_larger(0),
+        }
+    }
+
+    /// [`WriteHandle::compact_leaving_no_older`] for the rows of `tables` alone: when it is done, no file of the
+    /// journal engine holds a version of a row of theirs that the moment no longer has. A file that holds none stays as
+    /// it is, with what else in it is old by now, so this costs what was written lately and not what the vault holds.
+    pub fn compact_leaving_no_older_of(&mut self, tables: &[Name]) -> Result<Option<Compacted>, Refusal> {
+        match self.inner.engine.keeps_pages() {
+            true => self.compact_taking_out(Old::RowsOf(tables)).map(Some),
             false => self.compact_when_larger(0),
         }
     }

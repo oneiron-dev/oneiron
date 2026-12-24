@@ -48,6 +48,7 @@ use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 /// The program under test, serving a vault with other units than this machine's: `serve_with_units` on its packs, its
 /// ports and its quote, told the vault's two folders and the flags of `run`.
@@ -612,7 +613,7 @@ fn said_last(turn: &Value) -> String {
 /// Waits until `there` gives a value, for as long as the clock is at the turn.
 fn until<T>(clock: &mut Clock, home: &Home, what: &str, mut there: impl FnMut() -> Option<T>) -> T {
     let log = home.file("clock.log");
-    clock.until(what, || {
+    clock.until_within(Duration::from_secs(LONGEST), what, || {
         let said = fs::read_to_string(&log).expect("what the clock says");
         assert!(!said.contains("did not end whole"), "the turn is over");
         there()

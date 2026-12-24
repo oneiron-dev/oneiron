@@ -71,7 +71,8 @@ by the Gate's `receive_asking`. The loop keeps carrier state only:
 - a turn that yields to the door (a line waits, or the last one was answered less than 50 ms ago, `DOOR_QUIET`) carries the
   words and the changes of a few commits alone, each way (`handover::Carry::Few`): a post leaves in the turn right after it,
   and reaches the Gate of a host whose own door is busy. Bulk waits for the next turn that yields to no line, at most 500 ms
-  later: a whole pass, more than 256 rows, the slices of a lot, the asks for large bytes and their pieces, and all that is
+  later, or once the lines that came while a longer turn ran are answered (no line waits for two turns of the loop): a whole
+  pass, more than 256 rows, the slices of a lot, the asks for large bytes and their pieces, and all that is
   owed to a machine whose path is slow or refused the last try. The commit of a plain read that waits for the disk makes no
   such turn hand over by itself: those go to the disk as one group.
 - TRIAL[cw-c-hostloop-1]: the Gate has no call that names the machines to exchange with (NEED-NOW `Gate::peers` to the

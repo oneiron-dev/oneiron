@@ -264,7 +264,8 @@ pub const STEP_PROFILE_VAR: &str = "ONEIRON_STEP_PROFILE";
 /// The longest the host sleeps between two looks at its door when no work is due.
 const LONGEST_SLEEP: Duration = Duration::from_millis(50);
 
-/// The longest the door's loop lets its ticks yield to lines that wait before one tick runs whole again.
+/// The longest the door's loop lets its ticks yield to lines that wait before one tick runs whole again. What came while
+/// a turn ran is answered before the next one all the same, however long that turn was: a line waits for one turn.
 const WHOLE_TICK_AT_LEAST: Duration = Duration::from_millis(500);
 
 /// How long the door must have been quiet before the loop goes on with its background work and its bulk: while lines
@@ -745,6 +746,7 @@ impl Host {
                 }
             }
             let wait = self.wait_after_turn(quiet_since, &turn);
+            let turned = Instant::now();
             waiting.store(false, Ordering::SeqCst);
             let mut next = match asked.recv_timeout(wait) {
                 Ok(one) => Some(one),
@@ -756,6 +758,7 @@ impl Host {
                     one.what,
                     What::WsAuth(_) | What::SubClose(_) | What::WsConnClosed(_)
                 );
+                let came_in_the_turn = one.came <= turned;
                 if let Some((one, stop)) = self.take_up(
                     one,
                     trace,
@@ -778,8 +781,9 @@ impl Host {
                 // Between two lines: the commits of the plain reads that wait are written once the oldest reached
                 // its bound (a write that fails stops the Store: every later commit is refused with its word).
                 let _ = self.gate.drain_waiting_if_due();
-                // Even a continuously nonempty queue must give peers their full turn.
-                next = (whole_at.elapsed() < WHOLE_TICK_AT_LEAST)
+                // What came while the turn ran waited for it, and waits for no second one. Beyond that, even a
+                // continuously nonempty queue must give peers their full turn.
+                next = (came_in_the_turn || whole_at.elapsed() < WHOLE_TICK_AT_LEAST)
                     .then(|| asked.try_recv().ok())
                     .flatten();
             }

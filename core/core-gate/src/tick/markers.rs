@@ -451,9 +451,10 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
         };
         let waiting = crate::call::read_waiting(&gate.store.snapshot(), &inner).map(|(row, _)| row);
         // An answer its verb keeps nowhere stood on the row for this one hand-over (`WaitingAct::handed`
-        // or the companion row for a `runs_armers_program` firing).
-        let handed_over = waiting.as_ref().is_some_and(|row| row.handed.is_some())
+        // or the companion row for a `runs_armers_program` firing). A row that is gone may have held one.
+        let handed_over = waiting.as_ref().is_none_or(|row| row.handed.is_some())
             || crate::call::waiting::read_waiting_program(&gate.store.snapshot(), &inner).is_some();
+        let next = waiting.as_ref().map(|row| crate::judge::held_of(row.call));
         let firing = waiting.and_then(|row| {
             row.origin
                 .job_work()
@@ -472,6 +473,9 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
                 Ok(done) => {
                     pass.landed(done);
                     pass.drained(1);
+                    if handed_over {
+                        sweep_after_hand_over(gate, pass);
+                    }
                     if word == core_run::words::GRANT_GONE {
                         super::waits::revoke_firing(gate, pass, work);
                     } else {
@@ -490,9 +494,15 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
             continue;
         }
         let (answer, told) = crate::call::run_again(gate, inner, vec![marker.clone()], pass.times);
-        // The row left with the commit that ended the wait: the log's old carrier of the handed answer leaves here.
-        if handed_over && let Err(r) = crate::commit::compact_leaving_no_older(gate) {
-            pass.refuse(r);
+        // The row left with the commit that ended the wait: what carried the handed answer leaves the files here. Where
+        // that commit handed an answer on to the act that waits for this one, the next tick hands it over there, and its
+        // sweep takes what carried both: the files are written once for an answer, however many acts it goes through.
+        let goes_on = next.is_some_and(|act| {
+            let waits = crate::call::read_waiting(&gate.store.snapshot(), &act);
+            waits.is_some_and(|(row, _)| row.handed.is_some())
+        });
+        if handed_over && !goes_on {
+            sweep_after_hand_over(gate, pass);
         }
         let how = match answer {
             CallAnswer::Done { receipt, .. } => {
@@ -531,6 +541,12 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
         if let (Some((work, held)), Some(how)) = (firing, how) {
             super::due::end_held_firing(gate, pass, work, held, how, &super::due::asked_of(told));
         }
+    }
+}
+
+fn sweep_after_hand_over(gate: &mut Gate, pass: &mut Pass<'_>) {
+    if let Err(r) = crate::commit::compact_after_hand_over(gate) {
+        pass.refuse(r);
     }
 }
 

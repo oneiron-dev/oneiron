@@ -22,6 +22,7 @@ use crate::Gate;
 use core_base::register::{Name, Refusal};
 use core_decls::schedule::{JobDecl, When};
 use core_pack_api::{AskedToRead, HeardChange, HeardChanges, HeardHow};
+use core_rows::scope::Moment;
 use core_rows::store::{Batch, Op, View};
 use core_run::WorkId;
 use core_schedule::{DueItem, DueKey, Trigger};
@@ -314,11 +315,22 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
     // A change waits. The job is armed once, due now; a row that is there (armed, running, or waiting out its
     // back-off after a refusal) is left as it is. Only the home in force arms and runs it.
     let view = gate.store.snapshot();
-    if !super::due::home_in_force(gate, &view) || view.get(&DueKey::new(job.name.clone(), None).row_key()).is_some() {
+    let key = DueKey::new(job.name.clone(), None);
+    if !super::due::home_in_force(gate, &view) || view.get(&key.row_key()).is_some() {
         return Ok(false);
     }
+    // Run keeps one piece of work for each moment the job was due at, and takes up none that is over. A clock that
+    // stands still or was set back gives such a moment again: armed there, the row would be refused at every tick and
+    // the pack would hear nothing any more. So the job is due at the first moment from now on that no hearing used.
+    let over = |at: &Moment| {
+        let work = core_run::work_of_occurrence(&key, *at);
+        core_run::read_work(&view, work).is_some_and(|work| work.outcome().is_some())
+    };
+    let now = pass.times.recording;
+    let due = (now.0..=u64::MAX).map(Moment).find(|at| !over(at)).unwrap_or(now);
     let arming = core_schedule::Arming { now: pass.times.recording, place: crate::open::vault_place(), this_copy: gate.copy.storage, armed_by: None };
-    let batch = core_schedule::arm(&view, job, None, Some(Trigger::At(pass.times.recording)), &core_schedule::InForce::new(), &arming)?;
+    let in_force = core_schedule::InForce::new();
+    let batch = core_schedule::arm(&view, job, None, Some(Trigger::At(due)), &in_force, &arming)?;
     drop(view);
     pass.landed(land(gate, CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), b" arm"].concat()).batch(batch), pass.times)?);
     Ok(false)

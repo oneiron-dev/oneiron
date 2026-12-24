@@ -271,3 +271,17 @@ fn a_row_the_pack_may_not_read_is_not_told() {
     quiet_tick(&mut gate, 2_200);
     assert!(log(&gate).is_empty(), "the change of desk's own row was not told: {:?}", log(&gate));
 }
+
+// Loss: a hearing armed at a moment that served one already is refused at every tick, and the pack hears nothing more.
+#[test]
+fn two_changes_heard_at_one_moment_are_both_told() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let mut gate = installed(&dir);
+    // The clock stands still between the two: the second hearing waits for the moment after the first one's.
+    for text in ["one", "two"] {
+        note(&mut gate, &WRITE, text, 2_000);
+        quiet_tick(&mut gate, 2_000);
+    }
+    quiet_tick(&mut gate, 2_001);
+    assert_eq!(log(&gate), ["one", "two"].map(|text| vec![told("Written", text, "readable")]));
+}

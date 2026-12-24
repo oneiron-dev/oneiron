@@ -47,8 +47,9 @@ pub struct WaitingAct {
     /// answered (the packs' needs SUM-HELD-UNKEPT and MR-6): the request left, perhaps paid, and no repeat finds
     /// its answer. Written ONCE, here, by the commit that ends the inner act; handed to this act's next run; gone
     /// with the commit that ends this wait (the row leaves, or is written again without it). The limits: kept for
-    /// one hand-over and no longer; never on the inner act's own row; never for a repeat of either call. The log's
-    /// carrier of the row leaves too, at the tick that runs this act again (a compaction after the hand-over). The
+    /// one hand-over and no longer; never on the inner act's own row; never for a repeat of either call. The files'
+    /// carriers of the row leave too, at the tick that runs this act again (a compaction after the hand-over), or, where
+    /// that run hands an answer on to the act that waits for this one, at the tick that hands it over there.
     /// Written whether or not there is one, so that the field after it is read in its place; a row written before
     /// it reads as before.
     #[serde(default, deserialize_with = "handed_if_written")]
