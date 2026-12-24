@@ -121,9 +121,10 @@ fn configure_scripted_chat_and_compaction(door: &DoorSession<'_>, place: Place) 
         Value::Null,
     );
     // Enrolled seat agents hold `roles::MEMBER`, placing them on Rung 0 (`Holders`) for
-    // pack-initiated `model.generate.unkept` calls. Everyone on that rung is an agent, and no wait
-    // runs out on an agent rung unless `checkin.agent_rung_wait_ms` is set (ARCH-0082 R2): set it
-    // short so simulated clock ticks climb cleanly to the Owner rung for approval.
+    // pack-initiated `model.generate.unkept` calls. Everyone on that rung is an agent, and an
+    // agent rung waits as a person rung does (`checkin.rung_wait_ms`, 24 hours by default)
+    // unless `checkin.agent_rung_wait_ms` is set: set it short so simulated clock ticks climb
+    // cleanly to the Owner rung for approval.
     door.owner_call_done(
         "setting.set",
         None,

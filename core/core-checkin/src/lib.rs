@@ -312,7 +312,9 @@ pub mod keys {
     /// The threshold of the model's calibrated chance of "go", in thousandths.
     pub const SURE_AT_PERMILLE: Name = Name::new("checkin.sure_at_permille");
     /// The wait of a rung on which everyone is an agent, in milliseconds. "No wait is ruled for an
-    /// agent rung" (ARCH-0082 R2): absent by default (no wait runs out on an agent rung).
+    /// agent rung" (ARCH-0082 R2): absent by default, and then such a rung waits as a person rung
+    /// does ([`RUNG_WAIT_MS`]; Design's ruling of 24 Dec, [`crate::RungWaits::in_force`]). An Owner
+    /// sets any length.
     pub const AGENT_RUNG_WAIT_MS: Name = Name::new("checkin.agent_rung_wait_ms");
     /// How many distinct live holders make a quorum (the act table's Q); 0 or 1: no quorum wanted.
     pub const QUORUM_HOLDERS: Name = Name::new("checkin.quorum_holders");
@@ -349,9 +351,9 @@ pub fn guards_off_in(
     guards_off(&|key| in_force.get(key).cloned())
 }
 
-/// The wait of an agent-only rung from `checkin.agent_rung_wait_ms`: `None` when absent (no wait
-/// runs out, so silence never skips the agent before it can answer), else the configured wait in
-/// milliseconds (an unreadable or negative value fails closed to `u64::MAX`, never climbing).
+/// The length `checkin.agent_rung_wait_ms` sets for an agent-only rung: `None` when the key is not
+/// set ([`RungWaits::in_force`] then gives the rung a person rung's wait), else the configured wait
+/// in milliseconds (an unreadable or negative value fails closed to `u64::MAX`, never climbing).
 pub fn agent_rung_wait_of(value: &Value) -> Option<u64> {
     match value {
         Value::Absent => None,

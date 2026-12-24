@@ -37,7 +37,7 @@ use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question
 use core_checkin::{
     Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder,
     LadderValues, Mode, ModeInForce, ModeRows, OwnerOwnAct, RoleDefaults, RungWaits, act_classes,
-    agent_rung_wait_of, guards_off_in, holders_of_power, ladder_with_waits, mode_in_force,
+    guards_off_in, holders_of_power, ladder_with_waits, mode_in_force,
     mode_in_force_by_row_or_role, mode_in_force_under_standing_grant, read_mode_rows,
     shipped_role_defaults, standing_row,
 };
@@ -3593,12 +3593,10 @@ fn ladder_for(
         row: None,
     };
     let agent_key = &core_checkin::keys::AGENT_RUNG_WAIT_MS;
+    // Not set, a rung of agents only waits as a person rung does (`RungWaits::in_force`).
     let agent_wait = match read.tables.keys.get(agent_key) {
-        Some(_) => {
-            let val = value_in_force(&read.snapshot, &read.tables.keys, agent_key, &at)?.value;
-            agent_rung_wait_of(&val)
-        }
-        None => None,
+        Some(_) => value_in_force(&read.snapshot, &read.tables.keys, agent_key, &at)?.value,
+        None => Value::Absent,
     };
     let spawn_parent = if facts.actor.kind == PersonKind::Agent {
         core_run::read_spawn_parent(&read.snapshot, facts.actor.person.0)
@@ -3718,10 +3716,7 @@ fn ladder_for(
         rows,
         defaults,
         &power.chain,
-        RungWaits {
-            person_ms: rung_wait,
-            agent_ms: agent_wait,
-        },
+        RungWaits::in_force(rung_wait, &agent_wait),
     ))
 }
 

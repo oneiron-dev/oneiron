@@ -188,6 +188,66 @@ impl Vault {
     }
 }
 
+/// The arm of agents only of a rung's wait (Design's ruling of 24 Dec, 2b): a project whose lead is
+/// an agent who may answer (a member who holds the power, whose own deletes go with no ask) and
+/// whose one Owner is a person. A delete held for an ask, on the ladder of the waits in force with
+/// `agent_rung_wait` as `checkin.agent_rung_wait_ms` beside a person rung's wait of 1,000: silence
+/// on the lead's rung climbs at `climbs_at` and not before, grants nothing, and the Owner then sees
+/// the ask in his open asks and may answer it.
+fn an_agents_rung_climbs_to_the_owner_at(agent_rung_wait: &Value, climbs_at: u64) {
+    let a = act(classes::DELETE_ITEMS, &[], Undo::OneWay);
+    let (lead, owner) = (person("lead1"), person("owner1"));
+    let lead_agent = actor("lead1", PersonKind::Agent, roles::MEMBER);
+    let owner_person = actor("owner1", PersonKind::Human, roles::OWNER);
+    let candidates: BTreeMap<PersonId, Candidate> = [
+        (lead, Candidate { actor: lead_agent, holds_power: true }),
+        (owner, Candidate { actor: owner_person, holds_power: true }),
+    ]
+    .into_iter()
+    .collect();
+    let seats = core_project::Seats { lead: Some(lead), ..Default::default() };
+    let values = LadderValues {
+        spawn_parent: None,
+        companion_of: None,
+        seats: Some(&seats),
+        pays: None,
+        holders: Vec::new(),
+        owners: vec![owner],
+        affected: Vec::new(),
+        candidates: &candidates,
+    };
+    let l = ladder_with_waits(
+        AskTo::Ladder,
+        &values,
+        &a,
+        &BTreeSet::new(),
+        &ModeRows::default(),
+        &shipped_role_defaults(),
+        &chain_of("p1", None),
+        RungWaits::in_force(1_000, agent_rung_wait),
+    );
+    let waited: Vec<_> = l.rungs.iter().map(|r| (r.kind, r.people.clone(), r.waits_ms)).collect();
+    let lead_then_owner = vec![
+        (RungKind::Lead, vec![lead], Some(climbs_at)),
+        (RungKind::Owners, vec![owner], Some(1_000)),
+    ];
+    assert_eq!(waited, lead_then_owner, "an agents' rung, then a person's");
+    let mut v = Vault::new();
+    let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), l, 0);
+    assert!(open_asks(&v.view(), owner).is_empty(), "the Owner's rung is not reached yet");
+    let early = on_due(&v.view(), ask, &here(climbs_at - 1)).unwrap();
+    assert!(early.is_empty(), "nothing before the wait ends");
+    v.apply(on_due(&v.view(), ask, &here(climbs_at)).unwrap()).unwrap();
+    let climbed = v.ask(ask);
+    let state = (climbed.state, climbed.rung, climbed.settlement.is_none());
+    assert_eq!(state, (AskState::Open, 1, true), "the wait ran out: a climb, and no yes");
+    assert_eq!(v.settled_markers(), 0, "a climb owes the Gate nothing to resume");
+    let seen: Vec<AskId> = open_asks(&v.view(), owner).iter().map(|o| o.id).collect();
+    assert_eq!(seen, vec![ask], "the Owner sees it in his open asks");
+    let yes = given(ask, "owner1", Reply::ApproveOnce);
+    assert!(answer(&v.view(), &yes, &live(), &here(climbs_at + 1)).is_ok(), "and may answer");
+}
+
 // ---------------------------------------------------------------------------------------------
 // The table and the declarations
 // ---------------------------------------------------------------------------------------------
@@ -579,6 +639,18 @@ fn a_rungs_wait_running_out_climbs_and_never_grants() {
     assert_eq!((held.state, held.settlement.is_none()), (AskState::Held, true), "the ladder used up holds");
     assert_eq!(v.settled_markers(), 0);
     assert_eq!(word(spend(&v.view(), ask, a.held_act, a.effect, &here(2_001))), words::NOT_A_GO);
+    // An arm of agents only (Design's ruling of 24 Dec, 2b): with nothing set, the lead's rung
+    // waits as a person rung does and the ask reaches the Owner, who sees it and may answer; set,
+    // its length holds.
+    an_agents_rung_climbs_to_the_owner_at(&Value::Absent, 1_000);
+    an_agents_rung_climbs_to_the_owner_at(&Value::Int(50), 50);
+}
+
+/// The arm of agents only on its own: no `checkin.agent_rung_wait_ms` is set, and the ask climbs
+/// from the lead's rung after the person rung's wait (Design's ruling of 24 Dec, 2b).
+#[test]
+fn a_rung_of_agents_only_with_no_setting_climbs_after_the_person_rungs_wait() {
+    an_agents_rung_climbs_to_the_owner_at(&Value::Absent, 1_000);
 }
 
 #[test]

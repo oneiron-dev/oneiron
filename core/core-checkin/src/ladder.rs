@@ -137,13 +137,28 @@ pub fn ladder(
     ladder_with_waits(to, values, act, never, rows, defaults, chain, RungWaits { person_ms: rung_wait_ms, agent_ms: Some(rung_wait_ms) })
 }
 
-/// The waits of the rungs, from the Settings in force: a person rung's (`checkin.rung_wait_ms`) and
-/// an agent rung's (`checkin.agent_rung_wait_ms`; `None` when absent: no wait runs out). A rung on
-/// which everyone is an agent is an agent rung; a rung with a human on it is a person rung.
+/// The waits of the rungs: a person rung's (`checkin.rung_wait_ms`) and an agent rung's
+/// (`checkin.agent_rung_wait_ms`). A rung on which everyone is an agent is an agent rung; a rung
+/// with a human on it is a person rung. `agent_ms: None` builds agent rungs on which no wait runs
+/// out; the waits in force are [`RungWaits::in_force`], which never leaves an agent rung without
+/// one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RungWaits {
     pub person_ms: u64,
     pub agent_ms: Option<u64>,
+}
+
+impl RungWaits {
+    /// The waits from the Settings in force: a person rung waits `person_ms`
+    /// (`checkin.rung_wait_ms`), and an agent rung the length `agent_rung_wait` sets
+    /// (`checkin.agent_rung_wait_ms`, [`crate::agent_rung_wait_of`]) or, where that key is not set,
+    /// as a person rung does. Design's ruling of 24 Dec (2b): ARCH-0082 R2's "No wait is ruled for
+    /// an agent rung" is a gap, not a "never": an ask among agents climbs to the Owners. Silence is
+    /// never a yes: a climb grants nothing.
+    pub fn in_force(person_ms: u64, agent_rung_wait: &Value) -> RungWaits {
+        let agent_ms = crate::agent_rung_wait_of(agent_rung_wait).unwrap_or(person_ms);
+        RungWaits { person_ms, agent_ms: Some(agent_ms) }
+    }
 }
 
 /// [`ladder`] with an agent rung's wait apart from a person rung's (checkin-17).
@@ -228,7 +243,9 @@ pub fn ladder_with_waits(
             continue;
         }
         seen.extend(people.iter().copied());
-        // ARCH-0082 R2: "No wait is ruled for an agent rung": `checkin.agent_rung_wait_ms` defaults to absent (`None`, no wait runs out).
+        // An agent rung waits `waits.agent_ms`: in force, the person rung's wait where
+        // `checkin.agent_rung_wait_ms` is not set (Design's ruling of 24 Dec, 2b;
+        // `RungWaits::in_force`).
         let agents_only = people.iter().all(|p| values.candidates.get(p).is_some_and(|c| c.actor.kind == PersonKind::Agent));
         let waits_ms = if agents_only { waits.agent_ms } else { Some(waits.person_ms) };
         out.rungs.push(Rung { kind, people, waits_ms });
