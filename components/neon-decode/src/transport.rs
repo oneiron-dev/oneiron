@@ -60,10 +60,23 @@ const HEADER_BYTES: usize = 8;
 /// times below Linux's `SCM_MAX_FD` (253) and Darwin's default soft
 /// `RLIMIT_NOFILE` (256). Every other operation carries at most one.
 pub const MAX_FDS_PER_FRAME: usize = 64;
-/// Room for descriptors in one ancillary buffer: one more than a frame may
-/// carry, so a frame carrying 65 is seen and refused whole, and one
-/// carrying more is seen as truncated (`MSG_CTRUNC`), never cut silently.
+/// Room for descriptors in one ancillary buffer.
+///
+/// On Linux, `scm_detach_fds` installs only what fits, rewrites `cmsg_len`,
+/// closes excess descriptors in the kernel and sets `MSG_CTRUNC`, so
+/// `MAX_FDS_PER_FRAME + 1` (65) suffices to read a 65-descriptor frame whole
+/// and observe any larger count as truncated.
+/// On non-Linux (Darwin/XNU), `soreceive` externalizes all queued
+/// `SCM_RIGHTS` descriptors into the receiver's file table before `recvit`
+/// checks `msg_controllen` and copies only a prefix (leaving `cmsg_len`
+/// unmodified past `msg_controllen`). Giving the buffer 256 slots (above
+/// XNU's `MCLBYTES` limit of ~254 descriptors per control message) lets
+/// every deliverable over-limit frame arrive whole so user space owns and
+/// closes every descriptor without kernel leakage.
+#[cfg(target_os = "linux")]
 const FD_ROOM: usize = MAX_FDS_PER_FRAME + 1;
+#[cfg(not(target_os = "linux"))]
+const FD_ROOM: usize = 256;
 /// How much of a frame one `recvmsg` asks for: a read size, never a cap.
 const RECV_CHUNK: usize = 1 << 16;
 
@@ -596,12 +609,13 @@ fn recv_once(
     }
     let flags = msg.msg_flags;
     let controllen = msg.msg_controllen as usize;
+    let ctrunc = flags & libc::MSG_CTRUNC != 0;
     // Parse (and so own) whatever descriptors arrived before anything is
     // judged: on an error path the caller drops `fds`, which closes them
     // instead of leaving raw descriptors behind. A truncation is the
     // caller's to judge once the frame is read whole.
-    parse_ancillary(&control, controllen, fds)?;
-    if flags & libc::MSG_CTRUNC != 0 {
+    parse_ancillary(&control, controllen, ctrunc, fds)?;
+    if ctrunc {
         *truncated = true;
     }
     usize::try_from(received)
@@ -624,6 +638,7 @@ fn recv_once(
 fn parse_ancillary(
     control: &[usize],
     controllen: usize,
+    ctrunc: bool,
     fds: &mut Vec<OwnedFd>,
 ) -> crate::Result<()> {
     if controllen == 0 {
@@ -637,9 +652,11 @@ fn parse_ancillary(
     let mut collected: Vec<OwnedFd> = Vec::new();
     let mut problem: Option<String> = None;
     if controllen < header_len {
-        problem = Some(format!(
-            "receiving frame: ancillary holds {controllen} bytes, under one header"
-        ));
+        if !ctrunc {
+            problem = Some(format!(
+                "receiving frame: ancillary holds {controllen} bytes, under one header"
+            ));
+        }
     } else {
         let base = control.as_ptr().cast::<u8>();
         let mut offset = 0_usize;
@@ -651,7 +668,8 @@ fn parse_ancillary(
             let cmsg_len = cmsg.cmsg_len as usize;
             let level = cmsg.cmsg_level;
             let kind = cmsg.cmsg_type;
-            if cmsg_len < header_len || offset + cmsg_len > controllen {
+            let truncated_tail = ctrunc && cmsg_len >= header_len && offset + cmsg_len > controllen;
+            if cmsg_len < header_len || (offset + cmsg_len > controllen && !truncated_tail) {
                 if problem.is_none() {
                     problem = Some(
                         "receiving frame: malformed ancillary data (bad control-message length)"
@@ -660,10 +678,11 @@ fn parse_ancillary(
                 }
                 break;
             }
+            let effective_len = if truncated_tail { controllen - offset } else { cmsg_len };
             if level == libc::SOL_SOCKET && kind == libc::SCM_RIGHTS {
-                let data_len = cmsg_len - header_len;
+                let data_len = effective_len - header_len;
                 let fd_size = std::mem::size_of::<libc::c_int>();
-                if data_len % fd_size != 0 && problem.is_none() {
+                if !truncated_tail && data_len % fd_size != 0 && problem.is_none() {
                     problem = Some(
                         "receiving frame: descriptor data is not a whole number of descriptors"
                             .to_string(),
@@ -701,9 +720,13 @@ fn parse_ancillary(
                     "receiving frame: unexpected ancillary data (level {level}, type {kind})"
                 ));
             }
+            if truncated_tail {
+                offset = controllen;
+                break;
+            }
             offset += align_up(cmsg_len, cmsg_alignment());
         }
-        if problem.is_none() && offset < controllen {
+        if problem.is_none() && !ctrunc && offset < controllen {
             // SAFETY: trailing bytes are inside `controllen` of a live
             // buffer.
             let trailing =
@@ -1261,22 +1284,17 @@ mod tests {
     }
 
     /// `count` sealed read-only regions, region `i` holding `"index-file-{i}"`.
-    #[cfg(target_os = "linux")]
     fn numbered_regions(dir: &Path, count: usize) -> Vec<File> {
         (0..count)
             .map(|index| readonly_region(dir, format!("index-file-{index}").as_bytes()).unwrap())
             .collect()
     }
 
-    #[cfg(target_os = "linux")]
     fn read_whole(file: &File) -> Vec<u8> {
         let len = file.metadata().unwrap().len() as usize;
-        let mut bytes = vec![0_u8; len];
-        file.read_exact_at(&mut bytes, 0).unwrap();
-        bytes
+        read_region(file.try_clone().unwrap(), len, len).unwrap()
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn sixty_four_descriptors_arrive_in_order_with_their_frame() {
         let dir = TestDir::new("sixty-four");
@@ -1299,7 +1317,6 @@ mod tests {
         assert_eq!((next.frame.request_id, next.files.len()), (6, 0));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn sixty_five_and_sixty_six_descriptors_are_seen_whole_and_the_stream_stays_usable() {
         let dir = TestDir::new("sixty-five");
@@ -1312,16 +1329,14 @@ mod tests {
             let received = recv_with_descriptors(&receiver).unwrap().unwrap();
             assert_eq!(received.frame.request_id, request_id);
             assert!(received.carries_more_than(MAX_FDS_PER_FRAME));
-            // The room holds 65: the 66th is cut by the kernel and said so.
-            assert_eq!(received.files.len(), MAX_FDS_PER_FRAME + 1);
-            assert_eq!(received.truncated, count > MAX_FDS_PER_FRAME + 1);
+            assert_eq!(received.files.len(), count.min(FD_ROOM));
+            assert_eq!(received.truncated, count > FD_ROOM);
             drop(received);
             let next = recv_with_descriptors(&receiver).unwrap().unwrap();
             assert_eq!((next.frame.request_id, next.files.len()), (request_id + 100, 0));
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn recv_keeps_the_one_descriptor_rule_after_reading_the_frame_whole() {
         let dir = TestDir::new("one-rule");
@@ -1333,6 +1348,41 @@ mod tests {
             let error = recv(&receiver).unwrap_err();
             assert!(error.contains("more than one descriptor"), "{count}: {error}");
         }
+    }
+
+    #[test]
+    fn parse_ancillary_owns_and_closes_fds_under_bsd_ctrunc_overlong_cmsg_len() {
+        let dir = TestDir::new("bsd-ctrunc");
+        let file = readonly_region(dir.path(), b"trunc").unwrap();
+        // SAFETY: duplicating a live descriptor owned by `file`.
+        let dup_raw = unsafe { libc::dup(file.as_raw_fd()) };
+        assert!(dup_raw >= 0);
+        let header_len = control_header_len();
+        let fd_size = std::mem::size_of::<libc::c_int>();
+        let delivered = header_len + fd_size;
+        let mut control = vec![0_usize; control_words(delivered)];
+        // Write a BSD/XNU-style truncated SCM_RIGHTS header whose cmsg_len names 2 fds
+        // while `controllen` only holds 1 fd.
+        unsafe {
+            let cmsg = control.as_mut_ptr().cast::<libc::cmsghdr>();
+            set_cmsg_len(cmsg, header_len + 2 * fd_size);
+            (*cmsg).cmsg_level = libc::SOL_SOCKET;
+            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+            let data = (control.as_mut_ptr().cast::<u8>()).add(header_len).cast::<libc::c_int>();
+            std::ptr::write_unaligned(data, dup_raw);
+        }
+        // Without MSG_CTRUNC, an overlong cmsg_len is still rejected as malformed.
+        let mut rejected = Vec::new();
+        assert!(parse_ancillary(&control, delivered, false, &mut rejected).is_err());
+        assert!(rejected.is_empty());
+        // With MSG_CTRUNC, the delivered descriptor is taken into `OwnedFd` and closed on drop.
+        let mut owned = Vec::new();
+        parse_ancillary(&control, delivered, true, &mut owned).unwrap();
+        assert_eq!(owned.len(), 1);
+        assert_eq!(owned[0].as_raw_fd(), dup_raw);
+        drop(owned);
+        // SAFETY: verifying `dup_raw` was closed when `owned` dropped.
+        assert_eq!(unsafe { libc::fcntl(dup_raw, libc::F_GETFD) }, -1);
     }
 
     #[cfg(target_os = "linux")]
