@@ -28,7 +28,7 @@ use core_pack_api::rows::scope::{Axis, Location, Place};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
-    InnerCall, MadeOn, Pin,
+    InnerCall, MadeOn, Pin, PowerRequirement, PowerSelect,
 };
 use host_node::forms::Forms;
 use pack_agent_definitions::definition_forms::{ResolveAnswer, ResolveInput, SaveInput};
@@ -191,6 +191,8 @@ struct Heard {
 type Hearing = Arc<Mutex<Vec<Heard>>>;
 
 /// A pack of the home, heard. A call that a run makes as its agent is answered to no seat, so its answer is read here.
+/// All else that the Gate asks of a body the pack answers itself, the power that an act needs too: where a body does
+/// not say, the Gate asks for the act's own power, which no agent here is given.
 struct Overheard<B>(B, Hearing);
 
 impl<B: CompiledBody> CompiledBody for Overheard<B> {
@@ -214,6 +216,17 @@ impl<B: CompiledBody> CompiledBody for Overheard<B> {
             answered: answered.map_err(Refusal::clone),
         });
         answer
+    }
+
+    fn select_power(
+        &self,
+        verb: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        pick: &dyn PowerSelect,
+    ) -> Result<PowerRequirement, Refusal> {
+        self.0.select_power(verb, cx, view, input, pick)
     }
 
     fn hook(
