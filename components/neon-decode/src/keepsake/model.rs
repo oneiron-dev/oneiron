@@ -439,6 +439,13 @@ impl Model {
     pub fn vocab_size(&self) -> usize {
         self.vocab_size
     }
+
+    /// The tokenizer's piece and GGUF token type of `id` (1 NORMAL to 6 BYTE), for the exact memory's table
+    /// of token bytes. `None` outside the vocabulary.
+    pub fn token_piece(&self, id: u32) -> Option<(&str, u8)> {
+        let i = usize::try_from(id).ok()?;
+        Some((self.tokenizer.pieces.get(i)?.as_str(), *self.tokenizer.types.get(i)?))
+    }
 }
 
 impl Tokenizer {

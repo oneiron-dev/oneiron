@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-use neon_decode::{backend::DecodeBackend, client::Client, identity, prompt::{Config, Prompt},
-                  reference::Reference, server::Server, Result};
+use neon_decode::{backend::DecodeBackend, client::Client, identity, exact_memory_wire, index_wire::{self, IndexSettings},
+                  prompt::{Config, Prompt}, reference::Reference, server::Server, Result};
 use std::{env, fs, path::Path, process::ExitCode};
 
 #[cfg(feature = "room-turn")]
@@ -26,6 +26,32 @@ fn observe_output(identity: serde_json::Value, execution: serde_json::Value, wit
     } else {
         identity
     }
+}
+
+/// `observe --execution` also gives `capabilities.index` and `capabilities.exact_memory`, the objects a
+/// device-mode `hello` carries: the index operations, the descriptors one frame carries, the packed text
+/// codecs this build reads (wire v3.4), and the exact memory's modes and the keys of their params.
+fn with_capabilities(mut output: serde_json::Value, with_execution: bool) -> serde_json::Value {
+    if with_execution {
+        output["capabilities"] = serde_json::json!({
+            "index": index_wire::capability(),
+            "exact_memory": exact_memory_wire::capability(),
+        });
+    }
+    output
+}
+
+/// The configuration file: the worker's `Config`, and the exact index's settings when the file has an
+/// `index` object. A file without one is read exactly as before.
+fn read_config(bytes: &[u8]) -> Result<(Config, Option<IndexSettings>)> {
+    if let Ok(serde_json::Value::Object(mut object)) = serde_json::from_slice::<serde_json::Value>(bytes) {
+        if let Some(index) = object.remove("index") {
+            let settings = IndexSettings::from_config(&index)?;
+            let config = serde_json::from_value(serde_json::Value::Object(object)).map_err(|e| e.to_string())?;
+            return Ok((config, Some(settings)));
+        }
+    }
+    Ok((serde_json::from_slice(bytes).map_err(|e| e.to_string())?, None))
 }
 
 fn parse_bytes(raw: &str) -> Result<usize> {
@@ -111,8 +137,7 @@ fn run() -> Result<()> {
         "self-check-metal" => return checks::metal(),
         _ => (),
     }
-    let mut config: Config = serde_json::from_slice(&fs::read(&cli.positional[0]).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    let (mut config, index_settings) = read_config(&fs::read(&cli.positional[0]).map_err(|e| e.to_string())?)?;
     if let Some(limit) = cli.packed_bytes_at_most {
         config.packed_bytes_at_most = Some(limit as u64);
     }
@@ -123,7 +148,11 @@ fn run() -> Result<()> {
         if op != "serve" {
             return Err("mode: device supports serve only (use model.load observe_only for pins)".into());
         }
-        return neon_decode::device::DeviceServer::new(&config)?.serve(Path::new(&cli.positional[1]));
+        return neon_decode::device::DeviceServer::with_index_settings(&config, index_settings.unwrap_or_default())?
+            .serve(Path::new(&cli.positional[1]));
+    }
+    if index_settings.is_some() {
+        return Err("the index settings belong to mode: device, which serves the exact index".into());
     }
     let encoding = config.encoding()?;
     if op == "qualify" {
@@ -142,7 +171,8 @@ fn run() -> Result<()> {
         let file = unsafe { fs::File::from_raw_fd(0) };
         let model = neon_decode::keepsake::Keepsake::load(file,(op == "serve").then_some(&config.pins))?;
         if op == "observe" {
-            println!("{}", observe_output(model.observed()?, model.execution(), cli.execution));
+            println!("{}", with_capabilities(observe_output(model.observed()?, model.execution(), cli.execution),
+                                                 cli.execution));
             return Ok(());
         }
         return Server::<Reference>::text(&config,model)?.serve(Path::new(&cli.positional[1]));
@@ -160,7 +190,9 @@ fn run() -> Result<()> {
             eprintln!("neon-decode: backend auto runs this model on the exact CPU path: {reason}");
         }
         if op == "observe" {
-            println!("{}", observe_output(identity::observed(&device, &prompt)?, device.execution(), cli.execution));
+            println!("{}", with_capabilities(
+                observe_output(identity::observed(&device, &prompt)?, device.execution(), cli.execution),
+                cli.execution));
             return Ok(());
         }
         return Server::with_prompt(&config, device, prompt)?.serve(Path::new(&cli.positional[1]));
@@ -168,7 +200,7 @@ fn run() -> Result<()> {
     let device = Reference { drafting:config.drafting };
     if op == "observe" {
         let pins = identity::observed(&device,&Prompt::load(&config)?)?;
-        println!("{}", observe_output(pins, device.execution(), cli.execution));
+        println!("{}", with_capabilities(observe_output(pins, device.execution(), cli.execution), cli.execution));
         Ok(())
     } else {
         Server::new(&config,device)?.serve(Path::new(&cli.positional[1]))
@@ -286,6 +318,33 @@ mod tests {
         assert!(only.contains("only valid for observe"), "{only}");
         let twice = parse_cli(&sv(&["observe", "--execution", "c.json", "--execution"])).unwrap_err();
         assert!(twice.contains("duplicate --execution"), "{twice}");
+    }
+
+    #[test]
+    fn observe_execution_carries_the_index_and_memory_capabilities_and_plain_observe_does_not() {
+        let pins = serde_json::json!({"runtime": "r"});
+        let execution = serde_json::json!({"backend": "cpu", "fallback_reason": null});
+        let plain = with_capabilities(observe_output(pins.clone(), execution.clone(), false), false);
+        assert_eq!(plain, pins);
+        let both = with_capabilities(observe_output(pins.clone(), execution.clone(), true), true);
+        assert_eq!(both.as_object().unwrap().keys().collect::<Vec<_>>(), ["identity", "execution", "capabilities"]);
+        assert_eq!(both["capabilities"]["index"], index_wire::capability());
+        assert_eq!(both["capabilities"]["index"]["max_fds_per_frame"], 64);
+        assert_eq!(both["capabilities"]["exact_memory"], exact_memory_wire::capability());
+        assert_eq!(both["capabilities"]["exact_memory"]["modes"], serde_json::json!(["csm8_cursor_mix_v2_text"]));
+    }
+
+    #[test]
+    fn a_configuration_with_an_index_object_gives_its_settings_and_one_without_reads_as_before() {
+        let (config, settings) = read_config(br#"{"mode": "device", "index": {"page_cache_pages": 1024}}"#).unwrap();
+        assert!(config.is_device_mode().unwrap());
+        assert_eq!(settings.unwrap().page_cache_pages, 1024);
+        let (config, settings) = read_config(br#"{"mode": "device"}"#).unwrap();
+        assert!(config.is_device_mode().unwrap() && settings.is_none());
+        assert!(read_config(br#"{"mode": "device", "index": {"pages": 1}}"#).is_err());
+        assert!(read_config(br#"{"mode": "device", "unknown": 1}"#).is_err());
+        assert!(read_config(br#"{"mode": "device", "index": {}, "unknown": 1}"#).is_err());
+        assert!(read_config(b"not json").is_err());
     }
 
     #[test]

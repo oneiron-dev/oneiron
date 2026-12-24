@@ -9,15 +9,20 @@
 //! check the frame body that describes it (which descriptor index, offset,
 //! length and encoding it names) before trusting the bytes.
 //!
-//! Descriptor rule: a frame carries at most one descriptor. On send it
-//! rides on the frame's first byte using `SCM_RIGHTS` (one `sendmsg` of a
-//! single byte, then the rest of the frame written normally). On receive,
-//! ancillary data is collected with raw `recvmsg` calls that never ask for
-//! more bytes than the current frame still holds, so a byte or descriptor
-//! of the next frame is never consumed early. A frame that carries a
-//! second descriptor, more descriptors than the ancillary buffer holds,
-//! or ancillary data that is not `SCM_RIGHTS` is an error, and every
-//! descriptor that arrived with it is closed.
+//! Descriptor rule: a frame's descriptors ride on its first byte using
+//! `SCM_RIGHTS` (one `sendmsg` of a single byte, then the rest of the frame
+//! written normally). On receive, ancillary data is collected with raw
+//! `recvmsg` calls that never ask for more bytes than the current frame
+//! still holds, so a byte or descriptor of the next frame is never consumed
+//! early. [`recv`] keeps the rule of every operation but two: a frame
+//! carries at most one descriptor, and a frame that carries a second one,
+//! more descriptors than the ancillary buffer holds, or ancillary data that
+//! is not `SCM_RIGHTS` is an error, with every descriptor that arrived with
+//! it closed. [`recv_with_descriptors`] reads a frame whole with up to
+//! [`MAX_FDS_PER_FRAME`] + 1 descriptors and says whether the sender passed
+//! more than that, so the caller can apply the rule of the frame's
+//! operation (wire v3.2: `index.stage` and `index.attach` carry up to 64)
+//! and refuse a frame that breaks it without losing the frame boundary.
 //!
 //! Regions: [`region`] makes a byte string available as a single
 //! descriptor other holders cannot change. On Linux it is a memfd sealed
@@ -50,10 +55,15 @@ use std::path::Path;
 
 /// Bytes in a frame's length prefix.
 const HEADER_BYTES: usize = 8;
-/// Room for descriptors in one ancillary buffer. A frame is allowed one;
-/// the room for more lets a frame carrying more be seen and refused
-/// instead of silently truncated.
-const FD_ROOM: usize = 8;
+/// The most descriptors one frame of `index.stage` or `index.attach` may
+/// carry (wire v3.2, `max_fds_per_frame`), on Linux and Darwin alike: four
+/// times below Linux's `SCM_MAX_FD` (253) and Darwin's default soft
+/// `RLIMIT_NOFILE` (256). Every other operation carries at most one.
+pub const MAX_FDS_PER_FRAME: usize = 64;
+/// Room for descriptors in one ancillary buffer: one more than a frame may
+/// carry, so a frame carrying 65 is seen and refused whole, and one
+/// carrying more is seen as truncated (`MSG_CTRUNC`), never cut silently.
+const FD_ROOM: usize = MAX_FDS_PER_FRAME + 1;
 /// How much of a frame one `recvmsg` asks for: a read size, never a cap.
 const RECV_CHUNK: usize = 1 << 16;
 
@@ -111,24 +121,35 @@ pub fn send(
     frame: &crate::frame::Frame,
     fd: Option<&File>,
 ) -> crate::Result<()> {
+    match fd {
+        None => send_with_descriptors(stream, frame, &[]),
+        Some(file) => send_with_descriptors(stream, frame, &[file]),
+    }
+}
+
+/// Sends `frame` whole on `stream` with every file of `files` riding on the
+/// frame's first byte, in order, in one `SCM_RIGHTS` message. No count is
+/// refused here: the receiver applies the rule of the frame's operation,
+/// and the kernel refuses a count over its own limit (`SCM_MAX_FD` on
+/// Linux). Otherwise as [`send`].
+pub fn send_with_descriptors(
+    stream: &UnixStream,
+    frame: &crate::frame::Frame,
+    files: &[&File],
+) -> crate::Result<()> {
     let bytes = crate::frame::encode(frame)?;
     validate_encoded_frame(&bytes)?;
-    match fd {
-        None => {
-            let mut writer = stream;
-            writer
-                .write_all(&bytes)
-                .map_err(|error| format!("sending frame: {error}"))
-        }
-        Some(file) => {
-            // `validate_encoded_frame` has shown at least a full prefix.
-            sendmsg_first_byte(stream, bytes[0], &[file])?;
-            let mut writer = stream;
-            writer
-                .write_all(&bytes[1..])
-                .map_err(|error| format!("sending frame: {error}"))
-        }
+    let mut writer = stream;
+    if files.is_empty() {
+        return writer
+            .write_all(&bytes)
+            .map_err(|error| format!("sending frame: {error}"));
     }
+    // `validate_encoded_frame` has shown at least a full prefix.
+    sendmsg_first_byte(stream, bytes[0], files)?;
+    writer
+        .write_all(&bytes[1..])
+        .map_err(|error| format!("sending frame: {error}"))
 }
 
 /// Receives one frame from `stream`, with the descriptor it carried when
@@ -153,16 +174,78 @@ pub fn recv(stream: &UnixStream) -> crate::Result<Option<(crate::frame::Frame, O
 pub fn recv_raw(
     stream: &UnixStream,
 ) -> crate::Result<Option<(Vec<u8>, crate::frame::Frame, Option<File>)>> {
+    let Some(mut arrival) = recv_frame(stream)? else {
+        return Ok(None);
+    };
+    if arrival.fds.len() > 1 {
+        return Err("receiving frame: a frame carried more than one descriptor".to_string());
+    }
+    if arrival.truncated {
+        return Err(
+            "receiving frame: a frame carried more descriptors than this side reads".to_string(),
+        );
+    }
+    Ok(Some((arrival.raw, arrival.frame, arrival.fds.pop().map(File::from))))
+}
+
+/// One frame read whole, with every descriptor that rode on its first byte.
+pub struct Received {
+    pub frame: crate::frame::Frame,
+    /// The descriptors in the order they were sent, at most
+    /// [`MAX_FDS_PER_FRAME`] + 1. Dropping them closes them.
+    pub files: Vec<File>,
+    /// The sender passed more descriptors than the ancillary room holds
+    /// (`MSG_CTRUNC`): the kernel closed those that did not fit, and
+    /// `files` holds the others.
+    pub truncated: bool,
+}
+
+impl Received {
+    /// Whether the frame carried more than `allowed` descriptors.
+    pub fn carries_more_than(&self, allowed: usize) -> bool {
+        self.truncated || self.files.len() > allowed
+    }
+}
+
+/// Receives one frame from `stream` with up to [`MAX_FDS_PER_FRAME`] + 1
+/// descriptors, read whole, so that a frame carrying more descriptors than
+/// its operation allows can be refused by the caller while the stream
+/// stays usable: the frame boundary is kept and every descriptor is closed
+/// when `files` drops.
+///
+/// Errors are those of [`recv`] other than the count of descriptors: an
+/// end inside a frame, an overlong prefix, a payload that is not a frame,
+/// ancillary data that is malformed or not `SCM_RIGHTS`, and a descriptor
+/// that rides on any byte but the first. After an error the stream is dead.
+pub fn recv_with_descriptors(stream: &UnixStream) -> crate::Result<Option<Received>> {
+    Ok(recv_frame(stream)?.map(|arrival| Received {
+        frame: arrival.frame,
+        files: arrival.fds.into_iter().map(File::from).collect(),
+        truncated: arrival.truncated,
+    }))
+}
+
+/// A frame as read: its wire bytes, the frame, its descriptors and whether
+/// the kernel truncated them.
+struct Arrival {
+    raw: Vec<u8>,
+    frame: crate::frame::Frame,
+    fds: Vec<OwnedFd>,
+    truncated: bool,
+}
+
+fn recv_frame(stream: &UnixStream) -> crate::Result<Option<Arrival>> {
     let mut fds: Vec<OwnedFd> = Vec::new();
+    let mut truncated = false;
     let mut header = [0_u8; HEADER_BYTES];
-    if recv_exact(stream, &mut header[..1], &mut fds, true)? {
-        if fds.is_empty() {
+    if recv_exact(stream, &mut header[..1], &mut fds, &mut truncated, true)? {
+        if fds.is_empty() && !truncated {
             return Ok(None);
         }
         return Err("receiving frame: descriptors arrived with no frame bytes".to_string());
     }
-    let initial = fds.len();
-    recv_exact(stream, &mut header[1..], &mut fds, false)?;
+    let (initial, initially_truncated) = (fds.len(), truncated);
+    recv_exact(stream, &mut header[1..], &mut fds, &mut truncated, false)?;
     let payload_len = u64::from_be_bytes(header);
     if payload_len > crate::frame::FRAME_PAYLOAD_AT_MOST as u64 {
         return Err(format!(
@@ -174,13 +257,49 @@ pub fn recv_raw(
         .map_err(|_| "receiving frame: payload length does not fit this target".to_string())?;
     let mut raw = vec![0_u8; HEADER_BYTES + payload_len];
     raw[..HEADER_BYTES].copy_from_slice(&header);
-    recv_exact(stream, &mut raw[HEADER_BYTES..], &mut fds, false)?;
-    if fds.len() != initial { return Err("descriptor after first byte".into()); }
-    // `parse_ancillary` has refused any second descriptor, so at most one
-    // can be here. Decode before handing it out: on a decode error the
-    // vector drops and closes it.
+    recv_exact(stream, &mut raw[HEADER_BYTES..], &mut fds, &mut truncated, false)?;
+    if fds.len() != initial || truncated != initially_truncated {
+        return Err("descriptor after first byte".into());
+    }
+    // Decode before handing the descriptors out: on a decode error the
+    // vector drops and closes them.
     let frame = crate::frame::decode_payload(&raw[HEADER_BYTES..])?;
-    Ok(Some((raw, frame, fds.pop().map(File::from))))
+    Ok(Some(Arrival { raw, frame, fds, truncated }))
+}
+
+/// Checks a received index file (wire v3.2, point 2) before it is mapped
+/// for exactly `bytes`. On Linux: a regular file opened read-only and
+/// sealed against write, grow and shrink (a sealed memfd), holding exactly
+/// `bytes`; the seals are required, as [`read_region`] requires them,
+/// because a mapped file that another holder could shrink would fault the
+/// worker. Elsewhere: the rule of a read-only POSIX shared-memory object
+/// (open read-only, not a directory, device, FIFO, socket or symlink,
+/// holding at least `bytes`), as for any received region there.
+pub fn check_index_fd(file: &File, bytes: u64) -> crate::Result<()> {
+    let metadata = file
+        .metadata()
+        .map_err(|error| format!("examining an index file: {error}"))?;
+    #[cfg(target_os = "linux")]
+    {
+        if !metadata.is_file() {
+            return Err("an index file is not a regular memory region".to_string());
+        }
+        require_read_only(file, "an index file")?;
+        require_seals(file, REQUIRED_SEALS, "an index file is not sealed read-only")?;
+        if metadata.len() != bytes {
+            return Err(format!(
+                "an index file holds {} bytes, not the {bytes} named",
+                metadata.len()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let len = usize::try_from(bytes)
+            .map_err(|_| format!("an index file of {bytes} bytes does not fit this target"))?;
+        check_received_region(file, &metadata, bytes, len)
+    }
 }
 
 /// Makes `data` one immutable region and returns its descriptor, at
@@ -403,18 +522,20 @@ fn sendmsg_first_byte(stream: &UnixStream, byte: u8, files: &[&File]) -> crate::
 }
 
 /// Fills `dst` exactly with `recvmsg` reads of at most [`RECV_CHUNK`]
-/// bytes, collecting descriptors into `fds`. Returns `true` only for a
-/// clean end of stream before the first byte, when `clean_eof_ok`.
+/// bytes, collecting descriptors into `fds` and setting `truncated` when
+/// the kernel cut a descriptor list. Returns `true` only for a clean end
+/// of stream before the first byte, when `clean_eof_ok`.
 fn recv_exact(
     stream: &UnixStream,
     dst: &mut [u8],
     fds: &mut Vec<OwnedFd>,
+    truncated: &mut bool,
     clean_eof_ok: bool,
 ) -> crate::Result<bool> {
     let mut filled = 0_usize;
     while filled < dst.len() {
         let want = (dst.len() - filled).min(RECV_CHUNK);
-        let read = recv_once(stream, &mut dst[filled..filled + want], fds)?;
+        let read = recv_once(stream, &mut dst[filled..filled + want], fds, truncated)?;
         if read == 0 {
             if clean_eof_ok && filled == 0 {
                 return Ok(true);
@@ -427,12 +548,22 @@ fn recv_exact(
 }
 
 /// One `recvmsg` into `buf` (never empty), keeping every descriptor that
-/// rides on its bytes. Returns the byte count, zero at end of stream.
-fn recv_once(stream: &UnixStream, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> crate::Result<usize> {
+/// rides on its bytes and setting `truncated` on `MSG_CTRUNC`. Returns the
+/// byte count, zero at end of stream.
+fn recv_once(
+    stream: &UnixStream,
+    buf: &mut [u8],
+    fds: &mut Vec<OwnedFd>,
+    truncated: &mut bool,
+) -> crate::Result<usize> {
     debug_assert!(!buf.is_empty());
-    let control_len = control_bytes_for(FD_ROOM);
-    let words = control_words(control_len);
+    let words = control_words(control_bytes_for(FD_ROOM));
     let mut control = vec![0_usize; words];
+    // The capacity handed to the kernel is `CMSG_LEN` of exactly FD_ROOM
+    // descriptors, not the aligned `CMSG_SPACE` the buffer has: Linux
+    // fits `(capacity - header) / 4` descriptors, so the aligned size
+    // would admit one more than the room.
+    let control_len = control_header_len() + FD_ROOM * std::mem::size_of::<libc::c_int>();
     let mut iov = libc::iovec {
         iov_base: buf.as_mut_ptr().cast::<libc::c_void>(),
         iov_len: buf.len(),
@@ -445,8 +576,8 @@ fn recv_once(stream: &UnixStream, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> cra
     msg.msg_control = control.as_mut_ptr().cast::<libc::c_void>();
     set_controllen(&mut msg, control_len);
     // SAFETY: `iov` describes the caller-provided `buf` for this call,
-    // and `control` is `control_len` bytes of aligned storage whose
-    // length was handed to the kernel as the control capacity. The
+    // and `control` is aligned storage of at least `control_len` bytes,
+    // the length handed to the kernel as the control capacity. The
     // message struct is fully initialized before the call.
     let received = unsafe {
         loop {
@@ -465,15 +596,13 @@ fn recv_once(stream: &UnixStream, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> cra
     }
     let flags = msg.msg_flags;
     let controllen = msg.msg_controllen as usize;
-    // Parse (and so own) whatever descriptors arrived before judging
-    // truncation: on the error paths below the caller drops `fds`,
-    // which closes them instead of leaving raw descriptors behind.
+    // Parse (and so own) whatever descriptors arrived before anything is
+    // judged: on an error path the caller drops `fds`, which closes them
+    // instead of leaving raw descriptors behind. A truncation is the
+    // caller's to judge once the frame is read whole.
     parse_ancillary(&control, controllen, fds)?;
     if flags & libc::MSG_CTRUNC != 0 {
-        return Err(
-            "receiving frame: a frame carried more descriptors than this side reads"
-                .to_string(),
-        );
+        *truncated = true;
     }
     usize::try_from(received)
         .map_err(|_| "receiving frame: recvmsg returned an impossible byte count".to_string())
@@ -490,8 +619,8 @@ fn recv_once(stream: &UnixStream, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> cra
 /// of them and none is left open in the raw buffer. Only then are
 /// structural problems reported: a malformed or non-descriptor control
 /// message, descriptor data that is not a whole number of descriptors,
-/// non-zero trailing bytes, or (after appending) anything over the
-/// one-descriptor-per-frame rule.
+/// or non-zero trailing bytes. The count of descriptors is the caller's
+/// rule, judged once the frame is whole.
 fn parse_ancillary(
     control: &[usize],
     controllen: usize,
@@ -590,9 +719,6 @@ fn parse_ancillary(
     if let Some(problem) = problem {
         return Err(problem);
     }
-    if fds.len() > 1 {
-        return Err("receiving frame: a frame carried more than one descriptor".to_string());
-    }
     Ok(())
 }
 
@@ -673,6 +799,23 @@ fn seals_of(file: &File) -> crate::Result<libc::c_int> {
         ));
     }
     Ok(seals)
+}
+
+#[cfg(target_os = "linux")]
+fn require_read_only(file: &File, what: &str) -> crate::Result<()> {
+    // SAFETY: `file` outlives the call and owns its descriptor; `F_GETFL`
+    // takes no extra arguments.
+    let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0 {
+        return Err(format!(
+            "reading {what}'s access mode: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    if flags & libc::O_ACCMODE != libc::O_RDONLY {
+        return Err(format!("{what} is not open read-only"));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -892,7 +1035,6 @@ mod tests {
     use std::fs;
     #[cfg(target_os = "linux")]
     use std::fs::File;
-    use std::io::Write as _;
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1116,6 +1258,102 @@ mod tests {
         sender.write_all(&bytes[1..]).unwrap();
         let error = recv(&receiver).unwrap_err();
         assert!(error.contains("descriptor"), "{error}");
+    }
+
+    /// `count` sealed read-only regions, region `i` holding `"index-file-{i}"`.
+    #[cfg(target_os = "linux")]
+    fn numbered_regions(dir: &Path, count: usize) -> Vec<File> {
+        (0..count)
+            .map(|index| readonly_region(dir, format!("index-file-{index}").as_bytes()).unwrap())
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn read_whole(file: &File) -> Vec<u8> {
+        let len = file.metadata().unwrap().len() as usize;
+        let mut bytes = vec![0_u8; len];
+        file.read_exact_at(&mut bytes, 0).unwrap();
+        bytes
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sixty_four_descriptors_arrive_in_order_with_their_frame() {
+        let dir = TestDir::new("sixty-four");
+        let regions = numbered_regions(dir.path(), MAX_FDS_PER_FRAME);
+        let files: Vec<&File> = regions.iter().collect();
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        send_with_descriptors(&sender, &frame("index.stage", 5, json!({"files": []})), &files).unwrap();
+        send(&sender, &frame("index.list", 6, json!({})), None).unwrap();
+        let received = recv_with_descriptors(&receiver).unwrap().unwrap();
+        assert_eq!((received.frame.op.as_str(), received.frame.request_id), ("index.stage", 5));
+        assert!(!received.truncated);
+        assert!(!received.carries_more_than(MAX_FDS_PER_FRAME));
+        assert!(received.carries_more_than(1));
+        assert_eq!(received.files.len(), MAX_FDS_PER_FRAME);
+        for (index, file) in received.files.iter().enumerate() {
+            assert_eq!(read_whole(file), format!("index-file-{index}").into_bytes());
+            check_index_fd(file, format!("index-file-{index}").len() as u64).unwrap();
+        }
+        let next = recv_with_descriptors(&receiver).unwrap().unwrap();
+        assert_eq!((next.frame.request_id, next.files.len()), (6, 0));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sixty_five_and_sixty_six_descriptors_are_seen_whole_and_the_stream_stays_usable() {
+        let dir = TestDir::new("sixty-five");
+        let regions = numbered_regions(dir.path(), MAX_FDS_PER_FRAME + 2);
+        let (sender, receiver) = UnixStream::pair().unwrap();
+        for (count, request_id) in [(MAX_FDS_PER_FRAME + 1, 7_u64), (MAX_FDS_PER_FRAME + 2, 8)] {
+            let files: Vec<&File> = regions[..count].iter().collect();
+            send_with_descriptors(&sender, &frame("index.attach", request_id, json!({})), &files).unwrap();
+            send(&sender, &frame("hello", request_id + 100, json!({})), None).unwrap();
+            let received = recv_with_descriptors(&receiver).unwrap().unwrap();
+            assert_eq!(received.frame.request_id, request_id);
+            assert!(received.carries_more_than(MAX_FDS_PER_FRAME));
+            // The room holds 65: the 66th is cut by the kernel and said so.
+            assert_eq!(received.files.len(), MAX_FDS_PER_FRAME + 1);
+            assert_eq!(received.truncated, count > MAX_FDS_PER_FRAME + 1);
+            drop(received);
+            let next = recv_with_descriptors(&receiver).unwrap().unwrap();
+            assert_eq!((next.frame.request_id, next.files.len()), (request_id + 100, 0));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recv_keeps_the_one_descriptor_rule_after_reading_the_frame_whole() {
+        let dir = TestDir::new("one-rule");
+        let regions = numbered_regions(dir.path(), MAX_FDS_PER_FRAME + 2);
+        for count in [2, MAX_FDS_PER_FRAME, MAX_FDS_PER_FRAME + 2] {
+            let files: Vec<&File> = regions[..count].iter().collect();
+            let (sender, receiver) = UnixStream::pair().unwrap();
+            send_with_descriptors(&sender, &frame("generate", 11, json!({})), &files).unwrap();
+            let error = recv(&receiver).unwrap_err();
+            assert!(error.contains("more than one descriptor"), "{count}: {error}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn index_descriptor_check_wants_a_sealed_read_only_file_of_the_named_length() {
+        let dir = TestDir::new("index-check");
+        let sealed = readonly_region(dir.path(), b"ONIXTAIL index bytes").unwrap();
+        check_index_fd(&sealed, 20).unwrap();
+        for wrong in [0_u64, 19, 21] {
+            let error = check_index_fd(&sealed, wrong).unwrap_err();
+            assert!(error.contains("bytes"), "{wrong}: {error}");
+        }
+        // `region` hands back the memfd's own read-write descriptor.
+        let writable = region(dir.path(), b"ONIXTAIL index bytes").unwrap();
+        let error = check_index_fd(&writable, 20).unwrap_err();
+        assert!(error.contains("read-only"), "{error}");
+        let plain = plain_file(dir.path(), "plain", b"ONIXTAIL index bytes");
+        let error = check_index_fd(&plain, 20).unwrap_err();
+        assert!(error.contains("seal"), "{error}");
+        let directory = fs::File::open(dir.path()).unwrap();
+        assert!(check_index_fd(&directory, 0).is_err());
     }
 
     #[test]

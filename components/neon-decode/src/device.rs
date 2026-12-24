@@ -11,9 +11,12 @@
 
 use crate::{
     backend::{self, Budget},
+    exact_memory_wire,
     execution::{refuse_before_load, BackendRefusal, RequestedBackend},
     frame::{self, Frame, CHAT_JSON, EVAL_JSON, TEXT_JSON},
-    identity, nonce,
+    identity,
+    index_wire::{self, IndexRegistry, IndexSettings},
+    nonce,
     prompt::Config,
     schedule::Scheduler,
     server::{private_dir, Peer},
@@ -42,9 +45,21 @@ use crate::{backend::PAGE, eval, frame::SNAPSHOT_V1, schedule::Work};
 #[cfg(any(feature = "keepsake", feature = "qwen35"))]
 use std::time::Instant;
 
+#[cfg(any(feature = "keepsake", feature = "qwen35"))]
+use crate::{
+    backend::TokenMix,
+    exact_memory::{ModeError, Vocab},
+    exact_memory_wire::{MemoryRound, BINDING},
+    index_wire::RoundCancel,
+};
+#[cfg(any(feature = "keepsake", feature = "qwen35"))]
+use std::sync::OnceLock;
+#[cfg(feature = "qwen35")]
+use crate::exact_memory_wire::SessionBinding;
+
 #[cfg(feature = "qwen35")]
 use crate::{
-    backend::{complete, DecodeBackend},
+    backend::{complete_mixed, DecodeBackend},
     ids_sha256,
     prompt::Prompt,
     qwen35::{Cache as QwenCache, LoadError, Qwen35},
@@ -198,9 +213,26 @@ pub struct ModelSlot {
     #[cfg(feature = "qwen35")]
     prefill: Mutex<()>,
     active: Arc<ActiveTracker>,
+    /// The exact memory's table of token bytes, built at the first request of the mode on this model and
+    /// shared by every round after it (rule page 4.4: once per model, never per round).
+    #[cfg(any(feature = "keepsake", feature = "qwen35"))]
+    memory_vocab: OnceLock<std::result::Result<Arc<Vocab>, ModeError>>,
 }
 
 impl ModelSlot {
+    /// The model's table of token bytes; `unsupported_mode`, naming why, for a tokenizer that cannot give a
+    /// token's bytes in mid-sequence context (answer 29, N3 a).
+    #[cfg(any(feature = "keepsake", feature = "qwen35"))]
+    fn memory_vocab(&self) -> std::result::Result<Arc<Vocab>, Refusal> {
+        let built = self.memory_vocab.get_or_init(|| match &self.engine {
+            #[cfg(feature = "keepsake")]
+            LoadedEngine::Keepsake(ks) => ks.exact_memory_vocab().map(Arc::new),
+            #[cfg(feature = "qwen35")]
+            LoadedEngine::Qwen35 { prompt, .. } => Vocab::from_prompt(prompt).map(Arc::new),
+        });
+        built.clone().map_err(|error| exact_memory_wire::mode_refusal(&error))
+    }
+
     fn session_count(&self) -> usize {
         match &self.engine {
             #[cfg(feature = "keepsake")]
@@ -283,6 +315,8 @@ pub struct DeviceServer {
     #[cfg(feature = "qwen35")]
     packed_bytes_at_most: usize,
     registry: Mutex<Registry>,
+    /// Every vault's staged index files and generations (wire v3.4).
+    index: Arc<IndexRegistry>,
     scheduler: Arc<Scheduler>,
     stop: AtomicBool,
 }
@@ -358,6 +392,11 @@ pub(crate) fn eval_capability() -> Value {
 
 impl DeviceServer {
     pub fn new(c: &Config) -> Result<Self> {
+        Self::with_index_settings(c, IndexSettings::default())
+    }
+
+    /// A device server whose exact index runs with `index` (the `index` object of its configuration).
+    pub fn with_index_settings(c: &Config, index: IndexSettings) -> Result<Self> {
         if !c.is_device_mode()? {
             return Err("expected mode: device".into());
         }
@@ -384,6 +423,7 @@ impl DeviceServer {
                 used_bytes: 0,
                 reserved_pages: 0,
             }),
+            index: IndexRegistry::new(index),
             scheduler: Arc::new(Scheduler::default()),
             stop: AtomicBool::new(false),
         })
@@ -457,8 +497,13 @@ impl DeviceServer {
                 "token_ids": true,
                 "drafting": {"kinds": []},
                 "scheduling": {"minor": 3, "policy": "fifo", "chunked_prefill": false, "update": false},
+                "index": index_wire::capability(),
             },
         });
+        #[cfg(any(feature = "keepsake", feature = "qwen35"))]
+        {
+            hello["capabilities"]["exact_memory"] = exact_memory_wire::capability();
+        }
         #[cfg(feature = "qwen35")]
         {
             hello["capabilities"]["sessions"] = json!({
@@ -514,7 +559,8 @@ impl DeviceServer {
             epoch: self.epoch.clone(),
             calls: Mutex::new(HashMap::new()),
         });
-        while let Ok(Some((mut f, fd))) = transport::recv(&stream) {
+        while let Ok(Some(received)) = transport::recv_with_descriptors(&stream) {
+            let transport::Received { frame: mut f, mut files, truncated } = received;
             if f.body.is_null() {
                 f.body = json!({});
             }
@@ -522,7 +568,40 @@ impl DeviceServer {
                 break;
             }
             let id = f.request_id;
-            if let Err(refusal) = self.dispatch(&peer, &path, f, fd) {
+            // `index.stage` and `index.attach` carry up to 64 descriptors (wire v3.2); every other operation
+            // keeps one, and a frame over that ends the connection as before.
+            let allowed = if index_wire::carries_index_files(&f.op) {
+                transport::MAX_FDS_PER_FRAME
+            } else {
+                1
+            };
+            if truncated || files.len() > allowed {
+                if allowed == 1 {
+                    break;
+                }
+                let carried = match truncated {
+                    true => format!("more than {}", files.len()),
+                    false => files.len().to_string(),
+                };
+                drop(files);
+                let refusal = Refusal::with_detail(
+                    "invalid_input",
+                    &format!(
+                        "the frame carried {carried} descriptors, over max_fds_per_frame {allowed}; \
+                         all are closed"
+                    ),
+                );
+                if peer.refuse(id, &refusal).is_err() {
+                    break;
+                }
+                continue;
+            }
+            let result = if index_wire::is_index_op(&f.op) {
+                self.dispatch_index(&peer, f, files)
+            } else {
+                self.dispatch(&peer, &path, f, files.pop())
+            };
+            if let Err(refusal) = result {
                 if peer.refuse(id, &refusal).is_err() {
                     break;
                 }
@@ -880,6 +959,8 @@ impl DeviceServer {
                 #[cfg(feature = "qwen35")]
                 prefill: Mutex::new(()),
                 active: Arc::new(ActiveTracker::default()),
+                #[cfg(any(feature = "keepsake", feature = "qwen35"))]
+                memory_vocab: OnceLock::new(),
             });
             reg.used_bytes = reg.used_bytes.saturating_add(resident_bytes);
             reg.reserved_pages = reg.reserved_pages.saturating_add(req_pages.unwrap_or(0));
@@ -970,6 +1051,44 @@ impl DeviceServer {
         Ok(reply)
     }
 
+    /// The four operations of the exact index (wire v3.4). A refused stage or attach has closed every
+    /// descriptor of its frame and mapped nothing; a detach that must wait for running rounds answers from
+    /// a thread of its own, so this connection keeps reading frames meanwhile.
+    fn dispatch_index(
+        self: &Arc<Self>,
+        peer: &Arc<Peer>,
+        f: Frame,
+        files: Vec<File>,
+    ) -> std::result::Result<(), Refusal> {
+        let op = f.op.as_str();
+        let id = f.request_id;
+        if f.epoch.as_ref() != Some(&self.epoch) {
+            return Err(Refusal::code("epoch_mismatch"));
+        }
+        if !files.is_empty() && !index_wire::carries_index_files(op) {
+            return Err(Refusal::code("invalid_input"));
+        }
+        let reply = match op {
+            "index.stage" => self.index.stage(&f.body, files)?,
+            "index.attach" => self.index.attach(&f.body, files)?,
+            "index.list" => self.index.list(&f.body)?,
+            "index.detach" => {
+                let drain = self.index.detach(&f.body)?;
+                if drain.must_wait() {
+                    let peer = Arc::clone(peer);
+                    thread::spawn(move || {
+                        let body = drain.finish();
+                        let _ = peer.reply("index.detach", id, body);
+                    });
+                    return Ok(());
+                }
+                drain.finish()
+            }
+            _ => return Err(Refusal::code("unknown_op")),
+        };
+        peer.reply(op, id, reply).map_err(Refusal::from)
+    }
+
     fn dispatch(
         self: &Arc<Self>,
         peer: &Arc<Peer>,
@@ -1025,6 +1144,10 @@ impl DeviceServer {
                 peer.reply(op, id, reply).map_err(Refusal::from)
             }
             "model.list" => peer.reply(op, id, self.model_list()).map_err(Refusal::from),
+            "eval.run" if exact_memory_wire::binding_in(&f.body).is_some() => Err(exact_memory_wire::not_served(
+                op,
+                "an evaluation reads no index in this cut; the mode runs in generate and session.generate",
+            )),
             "eval.run" => self.start_eval(peer, path, &f, fd),
             "generate" | "session.generate" => self.start_generate(peer, &f, fd),
             #[cfg(feature = "qwen35")]
@@ -1251,6 +1374,16 @@ impl DeviceServer {
         let request = ks
             .prepare_for(&bytes, f.body.get("params"), &slot.budget, Some(&slot.handle))
             .map_err(Refusal::from)?;
+        // The round's read starts before the call is accepted, so that a vault without an active generation
+        // is refused before any token (answer 20 F).
+        let mut memory = match exact_memory_wire::binding_in(&f.body) {
+            None => None,
+            Some(value) => {
+                let binding = exact_memory_wire::parse_binding(value)?;
+                let vocab = slot.memory_vocab()?;
+                Some(exact_memory_wire::begin_sessionless(&self.index, binding, vocab)?)
+            }
+        };
         let mut ticket = self.scheduler.accept(work).map_err(Refusal::from)?;
         peer.register_call(id).map_err(Refusal::from)?;
         let server = Arc::clone(self);
@@ -1264,7 +1397,13 @@ impl DeviceServer {
             let LoadedEngine::Keepsake(ks) = &slot.engine else {
                 unreachable!()
             };
-            let res = ks.complete(request, start, || peer.cancelled(id) || guard.cancelled());
+            let round_cancel = memory.as_ref().map(MemoryRound::cancel_signal);
+            let cancelled = || {
+                peer.cancelled(id) || guard.cancelled() || round_cancel.as_ref().is_some_and(RoundCancel::is_set)
+            };
+            let mut mixer = memory.as_mut().map(|round| round.mixer(ks.text_encoder()));
+            let res = ks.complete_with(request, start, cancelled, mixer.as_mut().map(|m| m as &mut dyn TokenMix));
+            drop(mixer);
             let worker_obj = slot.worker.clone();
             let handle = slot.handle.clone();
             let was_cancelled = peer.cancelled(id) || guard.cancelled();
@@ -1274,6 +1413,8 @@ impl DeviceServer {
                 peer.finish(id, Value::Null);
                 return;
             }
+            // The round's read ends after its reply, so that a detach that waits for it answers after it.
+            let memory = memory;
             match res {
                 Ok(run) => {
                     let publish = (|| -> Result<()> {
@@ -1333,6 +1474,9 @@ impl DeviceServer {
                             body["token_ids"] = json!(run.ids);
                             body["prompt_ids_sha256"] = json!(crate::ids_sha256(&run.prompt));
                         }
+                        if let Some(memory) = &memory {
+                            body[BINDING] = memory.turn_record();
+                        }
                         peer.finish(id, body);
                         Ok(())
                     })();
@@ -1340,10 +1484,12 @@ impl DeviceServer {
                         peer.finish(id, Value::Null);
                     }
                 }
-                Err(_) => {
-                    peer.refuse_or_cancel(id, "invalid_input");
-                }
+                Err(_) => match memory.as_ref().and_then(MemoryRound::stopped) {
+                    Some(refusal) => peer.refuse_call(id, &refusal),
+                    None => peer.refuse_or_cancel(id, "invalid_input"),
+                },
             }
+            drop(memory);
         });
         Ok(())
     }
@@ -1407,13 +1553,23 @@ impl DeviceServer {
             CHAT_JSON,
             slot.region_limit(per_token),
         )?)?;
+        let mut memory = self.qwen_memory_round(slot, sessions, f)?;
         let accepted = Instant::now();
         let mut ticket = self.scheduler.accept(work).map_err(Refusal::from)?;
         let branch = {
             peer.register_call(id).map_err(Refusal::from)?;
             if f.op == "session.generate" {
-                match sessions.lock().unwrap().claim(&f.body["session"]) {
-                    Ok(b) => Some(b),
+                let claimed = sessions.lock().unwrap().claim(&f.body["session"]);
+                match claimed {
+                    Ok(b) => {
+                        if let Some(memory) = &memory {
+                            sessions
+                                .lock()
+                                .unwrap()
+                                .set_binding_params(&f.body["session"], memory.params().clone());
+                        }
+                        Some(b)
+                    }
                     Err(e) => {
                         peer.remove_call(id);
                         return Err(Refusal::from(e));
@@ -1436,23 +1592,31 @@ impl DeviceServer {
         let peer = Arc::clone(peer);
         thread::spawn(move || {
             let guard = guard;
-            let mut body = server
-                .run_qwen_generate(
-                    &peer,
-                    &guard,
-                    &mut ticket,
-                    id,
-                    accepted,
-                    conversation,
-                    params,
-                    stream,
-                    exact,
-                    max,
-                    branch.as_ref(),
-                )
-                .unwrap_or_else(|e| {
-                    json!({"outcome":"error","error":{"type":"invalid_request_error","message":e}})
-                });
+            let result = server.run_qwen_generate(
+                &peer,
+                &guard,
+                &mut ticket,
+                id,
+                accepted,
+                conversation,
+                params,
+                stream,
+                exact,
+                max,
+                branch.as_ref(),
+                memory.as_mut(),
+            );
+            let mut body = match (result, &memory) {
+                (Ok(mut body), Some(memory)) => {
+                    body[BINDING] = memory.turn_record();
+                    body
+                }
+                (Ok(body), None) => body,
+                (Err(e), memory) => match memory.as_ref().and_then(|m| Some((m, m.stopped()?))) {
+                    Some((memory, refusal)) => memory.failed_body(&refusal),
+                    None => json!({"outcome":"error","error":{"type":"invalid_request_error","message":e}}),
+                },
+            };
             if branch.as_ref().is_some_and(Branch::cancelled) || guard.cancelled() {
                 peer.mark_cancelled(id);
             }
@@ -1461,8 +1625,46 @@ impl DeviceServer {
             body["stats"] = server.stats();
             body["scheduling"] = ticket.work.receipt();
             peer.finish(id, body);
+            // The round's read ends after its reply, so that a detach that waits for it answers after it.
+            drop(memory);
         });
         Ok(())
+    }
+
+    /// The exact memory's round of a Qwen3.5 request, started before the call is accepted (answer 20 F):
+    /// a sessionless `generate` carries its whole binding; a `session.generate` of a bound session reads its
+    /// session's binding with the update the request carries. A request without a binding, of a session
+    /// without one, runs as before. An error in the session's own fields is left to the claim, as before.
+    #[cfg(feature = "qwen35")]
+    fn qwen_memory_round(
+        &self,
+        slot: &ModelSlot,
+        sessions: &Mutex<Sessions<QwenCache>>,
+        f: &Frame,
+    ) -> std::result::Result<Option<MemoryRound>, Refusal> {
+        let update = exact_memory_wire::binding_in(&f.body);
+        if f.op != "session.generate" {
+            let Some(value) = update else { return Ok(None) };
+            let binding = exact_memory_wire::parse_binding(value)?;
+            let vocab = slot.memory_vocab()?;
+            return exact_memory_wire::begin_sessionless(&self.index, binding, vocab).map(Some);
+        }
+        let bound = match sessions.lock().unwrap().binding_of(&f.body["session"]) {
+            Ok(Some(_)) => true,
+            Ok(None) if update.is_some() => return Err(exact_memory_wire::unbound_session()),
+            _ => false,
+        };
+        if !bound {
+            return Ok(None);
+        }
+        let vocab = slot.memory_vocab()?;
+        let sessions = sessions.lock().unwrap();
+        let Ok(Some(binding)) = sessions.binding_of(&f.body["session"]) else { return Ok(None) };
+        let params = binding.round_params(update)?;
+        binding
+            .begin_round(&self.index, params, vocab)
+            .map(Some)
+            .map_err(|refusal| exact_memory_wire::for_session(refusal, &f.body["session"]["handle"]))
     }
 
     #[cfg(feature = "qwen35")]
@@ -1480,6 +1682,7 @@ impl DeviceServer {
         exact: bool,
         max: usize,
         branch: Option<&Branch<QwenCache>>,
+        mut memory: Option<&mut MemoryRound>,
     ) -> Result<Value> {
         let slot = guard.slot();
         #[allow(irrefutable_let_patterns)]
@@ -1515,6 +1718,13 @@ impl DeviceServer {
         let engine_wait = enqueued.elapsed();
         device.ingest(&mut cache, &prompt_ids[prefix..])?;
         drop(prefill);
+        // The cursor is built again at each round from the round's prompt ids (a table read per id; the
+        // text is never encoded again), then grows by one entry a pick.
+        let round_cancel = memory.as_deref().map(MemoryRound::cancel_signal);
+        let mut mixer = memory.as_deref_mut().map(|round| round.mixer(prompt));
+        if let Some(mixer) = mixer.as_mut() {
+            prompt_ids.iter().try_for_each(|&id| mixer.commit(id))?;
+        }
         let mut decoder = prompt.stream_decoder(true);
         let mut emit = |text: String| -> Result<()> {
             if text.is_empty() {
@@ -1525,8 +1735,13 @@ impl DeviceServer {
             }
             Ok(())
         };
-        let run = complete(device, cache, max, |token| {
-            if peer.cancelled(id) || guard.cancelled() || branch.is_some_and(Branch::cancelled) {
+        let mix = mixer.as_mut().map(|m| m as &mut dyn TokenMix);
+        let run = complete_mixed(device, cache, max, mix, |token| {
+            if peer.cancelled(id)
+                || guard.cancelled()
+                || branch.is_some_and(Branch::cancelled)
+                || round_cancel.as_ref().is_some_and(RoundCancel::is_set)
+            {
                 return Err("cancelled".into());
             }
             let text = decoder.push(token)?;
@@ -1610,6 +1825,47 @@ impl DeviceServer {
         if let Some(t) = ticket.as_mut() {
             t.admit();
         }
+        if op == "session.create" {
+            if let Some(value) = exact_memory_wire::binding_in(&f.body) {
+                // The binding is checked and opened before the session exists: the mode, its params, the
+                // model's table, the generation and N2 (answer 29).
+                let request = exact_memory_wire::parse_binding(value)?;
+                slot_ref.memory_vocab()?;
+                let binding = SessionBinding::open(&self.index, request)?;
+                let mut reply = sessions
+                    .lock()
+                    .unwrap()
+                    .create_bound(&f.body, binding)
+                    .map_err(Refusal::from)?;
+                drop(guard);
+                reply.body["stats"] = self.stats();
+                return peer.write(Frame::new(op, id, reply.body), None).map_err(Refusal::from);
+            }
+        }
+        // `session.import` takes the host's grant again (a snapshot carries no binding): checked and opened
+        // as at `session.create`, and against the binding the session already holds. A fork of a pinned
+        // session pins the same generation for its branch. Both before the op changes the session.
+        let imported = match (op, exact_memory_wire::binding_in(&f.body)) {
+            ("session.import", Some(value)) => {
+                let request = exact_memory_wire::parse_binding(value)?;
+                slot_ref.memory_vocab()?;
+                if let Ok(Some(held)) = sessions.lock().unwrap().binding_of(&f.body) {
+                    held.check_grant(&request)?;
+                }
+                Some(
+                    SessionBinding::open(&self.index, request)
+                        .map_err(|refusal| exact_memory_wire::for_session(refusal, &f.body["handle"]))?,
+                )
+            }
+            _ => None,
+        };
+        let fork_pin = match op {
+            "session.fork" => match sessions.lock().unwrap().binding_of(&f.body) {
+                Ok(Some(held)) => held.pin_for_fork(&self.index)?,
+                _ => None,
+            },
+            _ => None,
+        };
         let limit = slot_ref.region_limit(device.state_bytes_per_token().saturating_add(8));
         let mut conversation = Value::Null;
         let mut snapshot = Vec::new();
@@ -1625,6 +1881,21 @@ impl DeviceServer {
             .unwrap()
             .op(device, prompt, op, &f.body, &conversation, &snapshot)
             .map_err(Refusal::from)?;
+        if matches!(op, "session.fork" | "session.import") {
+            let mut sessions = sessions.lock().unwrap();
+            if let Some(binding) = imported {
+                match sessions.binding_mut(&f.body) {
+                    Some(held) => held.set_params(binding.params().clone()),
+                    None => sessions.bind(&f.body, binding),
+                }
+            }
+            if let Some(held) = sessions.binding_mut(&f.body) {
+                if op == "session.fork" {
+                    held.set_branch_pin(fork_pin);
+                }
+                reply.body[BINDING] = held.echo();
+            }
+        }
         reply.wait_for_release();
         let file = if let Some(bytes) = reply.bytes {
             reply.body["output"]["buffer_id"] = json!(id);

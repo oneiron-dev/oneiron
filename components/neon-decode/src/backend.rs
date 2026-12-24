@@ -88,19 +88,36 @@ impl Run {
 /// sampled token, before display, tool or thinking filters.
 pub fn decode<B: DecodeBackend>(device: &B, cache: &mut B::Cache, count: usize, width: usize,
                                emit: impl FnMut(u32) -> Result<()>) -> Result<Run> {
-    run_decode(device, cache, count, width, true, emit)
+    run_decode(device, cache, count, width, true, None, emit)
 }
 
 /// The chat branch is discarded, not committed. Never run a full model
 /// step for the logits *after* the last returned token.
-pub(crate) fn complete<B: DecodeBackend>(device: &B, mut cache: B::Cache, count: usize,
+pub(crate) fn complete<B: DecodeBackend>(device: &B, cache: B::Cache, count: usize,
                                          emit: impl FnMut(u32) -> Result<()>) -> Result<Run> {
+    complete_mixed(device, cache, count, None, emit)
+}
+
+/// A step between the target's logits and the pick: the exact memory (rule page 4.5, the
+/// mix after `logits()` and before `pick()`). `commit` takes every token of the sequence in order: the
+/// prompt's before the first step, then each pick right after it. An error of either ends the decode.
+pub trait TokenMix {
+    fn mix(&mut self, logits: &mut [f32]) -> Result<()>;
+    fn commit(&mut self, id: u32) -> Result<()>;
+}
+
+/// [`complete`] with `mix` on every position: the pick is the greedy pick of the mixed logits, and a draft
+/// is accepted only where it equals that pick. With `None` the pick is `device.pick`, as before.
+pub(crate) fn complete_mixed<B: DecodeBackend>(device: &B, mut cache: B::Cache, count: usize,
+                                               mix: Option<&mut dyn TokenMix>,
+                                               emit: impl FnMut(u32) -> Result<()>) -> Result<Run> {
     let width = if device.draft_identity().is_some() { 4 } else { 1 };
-    run_decode(device, &mut cache, count, width, false, emit)
+    run_decode(device, &mut cache, count, width, false, mix, emit)
 }
 
 fn run_decode<B: DecodeBackend>(device: &B, cache: &mut B::Cache, count: usize, width: usize,
-                                commit_last: bool, mut emit: impl FnMut(u32) -> Result<()>) -> Result<Run> {
+                                commit_last: bool, mut mix: Option<&mut dyn TokenMix>,
+                                mut emit: impl FnMut(u32) -> Result<()>) -> Result<Run> {
     if width == 0 { return Err("zero width".into()); }
     let mut run = Run { trace: Trace { width, picks: vec![] }, proposed: 0, accepted: 0 };
     while run.trace.picks.len() < count {
@@ -109,11 +126,19 @@ fn run_decode<B: DecodeBackend>(device: &B, cache: &mut B::Cache, count: usize, 
         if proposals.len() > left.min(width) { return Err("too many proposals".into()); }
         run.proposed += proposals.len();
         for i in 0..proposals.len().max(1) {
-            let pick = device.pick(cache, width)?;
+            let pick = match mix.as_deref_mut() {
+                None => device.pick(cache, width)?,
+                Some(mix) => {
+                    let mut logits = device.logits(cache, width)?;
+                    mix.mix(&mut logits)?;
+                    greedy(&logits)?
+                }
+            };
             run.trace.picks.push(pick);
             emit(pick.id)?;
             let last = run.trace.picks.len() == count || device.is_stop(pick.id);
             if commit_last || !last { device.ingest(cache, &[pick.id])?; }
+            if let Some(mix) = mix.as_deref_mut() { mix.commit(pick.id)?; }
             let accepted = proposals.get(i) == Some(&pick.id);
             if accepted { run.accepted += 1; }
             if last { return Ok(run); }
@@ -211,6 +236,53 @@ mod tests {
         assert_eq!(report.flips[1].candidate, None);
         println!("{}", serde_json::to_string(&report).unwrap());
     }
+    /// A mix that records what it is handed and, with `force`, makes that token win at every position.
+    #[derive(Default)]
+    struct Recording { force: Option<u32>, steps: usize, commits: Vec<u32>, fail_at: Option<usize> }
+    impl TokenMix for Recording {
+        fn mix(&mut self, logits: &mut [f32]) -> Result<()> {
+            if self.fail_at == Some(self.steps) { return Err("exact_memory: index: a read failed".into()); }
+            self.steps += 1;
+            if let Some(token) = self.force { logits[token as usize] = 10.; }
+            Ok(())
+        }
+        fn commit(&mut self, id: u32) -> Result<()> { self.commits.push(id); Ok(()) }
+    }
+
+    #[test]
+    fn a_mix_decides_the_pick_and_a_draft_is_checked_against_the_mixed_pick() {
+        let spec = Reference { drafting: true };
+        // A mix that leaves the logits as they are gives the old path's run bit for bit, drafts included.
+        let plain = complete(&spec, Default::default(), 64, |_| Ok(())).unwrap();
+        let mut untouched = Recording::default();
+        let same = complete_mixed(&spec, Default::default(), 64, Some(&mut untouched), |_| Ok(())).unwrap();
+        assert_eq!(plain.trace.picks, same.trace.picks);
+        assert_eq!((plain.proposed, plain.accepted), (same.proposed, same.accepted));
+        assert!(plain.accepted > 0);
+        assert_eq!(untouched.commits, same.ids());
+        assert_eq!(untouched.steps, 64);
+        // A mix that decides every pick: each pick is its token, each is committed after it, and a draft is
+        // accepted only where it equals the mixed pick.
+        let mut forcing = Recording { force: Some(3), ..Recording::default() };
+        let mut emitted = Vec::new();
+        let forced = complete_mixed(&spec, Default::default(), 32, Some(&mut forcing), |id| {
+            emitted.push(id);
+            Ok(())
+        }).unwrap();
+        assert_eq!(forced.ids(), vec![3; 32]);
+        assert_eq!(forcing.commits, emitted);
+        assert!(forced.accepted < plain.accepted);
+        // An error of the mix ends the decode at that step: no pick, no emit, no commit after it.
+        let mut failing = Recording { fail_at: Some(5), ..Recording::default() };
+        let mut count = 0;
+        let error = complete_mixed(&spec, Default::default(), 32, Some(&mut failing), |_| {
+            count += 1;
+            Ok(())
+        }).err().unwrap();
+        assert!(error.contains("a read failed"), "{error}");
+        assert_eq!((count, failing.commits.len()), (5, 5));
+    }
+
     #[test]
     fn lossless_drafts_and_accounting() {
         let plain = Reference { drafting: false };

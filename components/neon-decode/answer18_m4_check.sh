@@ -196,7 +196,8 @@ pins = json.loads(plain)
 assert "execution" not in pins and "identity" not in pins, "observe without --execution prints the pins alone"
 for label, path, limit in (("default", default_path, 67108864), ("raised", raised_path, 536870912)):
     with_execution = json.loads(open(path, "rb").read())
-    assert list(with_execution) == ["identity", "execution"], list(with_execution)
+    # Answer 28: `observe --execution` gains a third key, the index and exact-memory capabilities.
+    assert list(with_execution) == ["identity", "execution", "capabilities"], list(with_execution)
     assert with_execution["identity"] == pins, f"{label}: the identity must equal the pins of plain observe"
     e = with_execution["execution"]
     assert e["packed_bytes_limit"] == limit, e

@@ -1,4 +1,192 @@
-# neon-decode • Answer 18 (`execution` report, chips qualified by measurement, home-path guard, tuning variables off in release)
+# neon-decode • Answer 28 (the vault's exact index on the wire, the exact memory `csm8_cursor_mix_v2_text`, and its cost at 1,000,000 turns)
+
+Built on top of `code/neon-decode-answer18-fable/` with **0 new crates** (`Cargo.lock` byte-identical,
+external-stanza SHA-256 unchanged: `a12a1907662f5bee8ab643f8783991fedc993ead2d63657456dc4f5f9a7b679d`,
+Apache-2.0). Everything new is Rust on the crates already there, plus two calls into the system libzstd behind
+one optional feature. The Answer 18 text of this file follows below, unchanged, under "Answer 18".
+
+## What Answer 28 adds
+
+| Part | Where | Its page |
+|---|---|---|
+| A reader of the vault's exact index: ONIX0001 version 2 segments (v2.1; packed text of Section 9, or a dense text file), one ONIXTAIL per scope, an opened-page cache that is wiped, and the bounded newest-first lookup | `src/index/` | `INDEX-READER.md` |
+| A writer of the same files, for the tests and the benchmark (byte for byte the reference vectors) | `src/index/writer.rs`, `src/index/writer/`, `src/index/lz4_compress.rs` | `INDEX-READER.md`, section on tests |
+| Wire v3.4: `index.stage`, `index.attach`, `index.detach`, `index.list`, up to 64 descriptors in one frame for the first two, `capabilities.index` | `src/transport.rs`, `src/index_wire.rs`, `src/device.rs` | `WIRE-INDEX-V3.4.md` |
+| The exact memory `csm8_cursor_mix_v2_text`: 12 parameters, the token-bytes table with every added token emptied, the lookup, the FP64 mix; bound to a session or a call by `vault_index`; in the token step of both model paths | `src/exact_memory/`, `src/exact_memory_wire.rs`, `src/backend.rs`, `src/keepsake/mod.rs`, `src/session.rs` | `EXACT-MEMORY.md`, `WIRE-INDEX-V3.4.md` |
+| The measurement the Engine design seat asked for: one token's lookup, mapping and mix over a vault of 1,000,000 turns | `examples/bench_csm8_1m.rs`, `bench_csm8_1m.sh` | `BENCH-1M-SUMMARY.md`, `BENCH-1M-RESULT.json` |
+
+Nothing of Answer 18 is removed. A request without `vault_index` decodes exactly as before, and every test of
+Answer 18 passes unchanged, with two one-line exceptions that follow from one intended addition:
+`observe --execution` now prints a third key, `capabilities` (the index and exact-memory capabilities beside
+`identity` and `execution`), so `tests/device_eval.rs`, `tests/qwen35_wire.rs` and `answer18_m4_check.sh` name
+three keys where they named two.
+
+## The rule that was built
+
+The mode follows the Engine design seat's answer 29 (Thu 24 Dec 2026 02:03), which holds the Wonder company's
+rule page version 2 and is newer than answer 28. Where the two differ, answer 29 is built:
+
+- The bound comes first: the `max_hits_examined` occurrences learned last are taken, turn-ending ones included,
+  and only then are those with no byte after them dropped (N1).
+- `min_len_bytes` below the stride of any attached part of the granted scopes is refused at the open, at an
+  update and at every round; the refusal names the key and the stride (N2).
+- An entry of the token-bytes table is the bytes the model's own detokenizer gives in mid-sequence. Emptied:
+  every id of the tokenizer's added-token array, special or not, before the contents are deduplicated; every
+  GGUF token of type 3 or 4. The clause "every token the chat template uses as a marker" is withdrawn by
+  answer 29 and is not built (on the Qwen3.5 tokenizer it would add no id) (N3).
+- The rank counts only the hits that map to a token (M1).
+- The cost knobs have no top from the rule page: `max_hits_examined: 4096` is taken. A top exists only where the
+  runtime cannot hold more, and the refusal then names the largest value taken (M2).
+- A stop, a tool call and the end of thinking are told by token id. `neon-decode` parses none of them from
+  decoded text: a run ends on a stop id, `tool_calls` is advertised `false`, and a stored `<tool_call>` comes
+  out as the ordinary tokens `<t`, `ool`, `_call`, `>` (M3). Token ids reach a host only with
+  `return_token_ids`, in the final reply; streamed `token` events carry text only.
+
+## Features
+
+| Feature | Effect |
+|---|---|
+| none | The index and the exact memory are always compiled. Codecs 0 (plain) and 1 (LZ4, pure Rust, no `unsafe`) are read; `capabilities.index.packed_text_codecs` is `[0, 1]`; a packed part of codec 2 is refused `unsupported_codec`. |
+| `index-zstd` | On Linux: codec 2 through the system libzstd (`-lzstd`; `ZSTD_decompress`, `ZSTD_isError`, and `ZSTD_compressCCtx` in the writer); the list is `[0, 1, 2]`. On every other system the feature compiles and changes nothing, so that `--all-features` links on macOS, which has no libzstd to link. |
+| `keepsake`, `qwen35`, `lean`, `mini`, `hf`, `metal`, `room-turn`, `metal-tuning-env` | As in Answer 18. The exact memory runs on the keepsake path (sessionless `generate`) and on the Qwen3.5 path (`generate`, sessions). |
+
+The profile `release-index` (`inherits = "release"`, `opt-level = 3`) is for the benchmark. The shipping
+`release` profile keeps `opt-level = "z"` for this crate; the benchmark reports both.
+
+## Check
+
+```sh
+bash answer28_index_check.sh        # offline; no GPU, no model file; Linux or macOS
+```
+
+It verifies `PACKAGE.sha256` and the lock, runs every suite with the default features and with all features,
+the exact memory over the socket on each model path, on Linux the index suites with `index-zstd` alone, and the
+benchmark program on a vault of 2,000 turns. Records go to `target/evidence-a28`.
+
+Measured on Linux x86-64 (rustc 1.96.1), every suite offline:
+
+| Command | Passed | Failed | Ignored |
+|---|--:|--:|--:|
+| `cargo test --workspace` | 408 | 0 | 13 |
+| `cargo test --workspace --all-features` | 498 | 0 | 21 |
+| `cargo test -p neon-decode --features keepsake --test exact_memory_wire --test device_eval` | 11 | 0 | 0 |
+| `cargo test -p neon-decode --features qwen35 --test exact_memory_wire --test qwen35_wire --test exact_memory_gguf` | 14 | 0 | 0 |
+| `cargo test -p neon-decode --features lean --test exact_memory_tokenizer` | 5 | 0 | 2 |
+| `cargo test -p neon-decode --features index-zstd --lib --test index_layout_vectors --test index_lookup --test index_writer --test index_wire --test exact_memory_real_index --test exact_memory_index_differential` | 171 | 0 | 7 |
+| `cargo test -p neon-decode --features lean,hf --test exact_memory_tokenizer --test exact_memory_hf -- --include-ignored`, with the real Qwen3.5 tokenizer named in the environment | 9 | 0 | 0 |
+
+`bash answer28_index_check.sh` runs the first six and sums them: 1107 passed, 0 failed, 43 ignored. Answer 18's own
+counts on the same host were 261 / 0 / 4 and 323 / 0 / 8. The ignored tests are measurements and
+tests that need a file named in the environment. `cargo check --target aarch64-apple-darwin` of the library,
+the binary, the tests and the examples (features `keepsake,lean,mini,index-zstd`) passes; nothing was run on
+macOS.
+
+What the new suites hold, by file:
+
+| File | What it proves |
+|---|---|
+| `tests/index_layout_vectors.rs` | The 9 layout vectors: SHA-256, open, deep check, and the manifest's hits (`xylophone_key_42`, `日本語アンカー検証`, `RAW_ANCHOR_MARKER:`) in every form; vector B's interior hole, raw page and trailing hole; one refused mutation per validation rule. |
+| `tests/index_writer.rs` | The writer gives the derived dense pairs, the tail and both LZ4 parts of the vectors byte for byte (and, with the system libzstd 1.5.7 at level 1, both zstd parts). |
+| `tests/index_lookup.rs` | The lookup equals a plain scan on random corpora (three rules, strides 1, 3, 12, every form); 50,000 turns ending in one footer stop at the bound; a thinned stride raises the minimum cue; a turn ending on the last byte of the last stored page; a tail answers alike through its derived index and by the scan; the cache is bounded and wiped. |
+| `tests/index_wire.rs` | Over the socket: 64 descriptors in one frame, 65 refused with the worker still usable, stage then attach by digest, the empty attach and its digest, the pairing rule, generations, detach, and a refused request leaving nothing mapped. |
+| `tests/exact_memory.rs`, `tests/exact_memory_tokenizer.rs`, `tests/exact_memory_gguf.rs` | The rule point by point (B1, N1, N2, B3, N3, B4, B5, M1, M2) and the mix against hand-computed values. |
+| `tests/exact_memory_fixtures.rs`, `tests/exact_memory_real_index.rs` | The 4 rule fixtures, through an in-memory model and through the real index in five layouts. |
+| `tests/exact_memory_reference.rs` | The mix is bit-equal to the reference's own NumPy function on 8 vectors of up to 248,320 logits. |
+| `tests/exact_memory_index_differential.rs` | The engine over the real index equals the engine over a model of the same turns with the tail indexed and scanned (the ignored large run: 756,000 lookups, 318,384 steps, 0 differences). |
+| `tests/exact_memory_wire.rs` | Over the socket, on both model paths: the stored continuation comes out, a scope that is not granted is never read, the 12-key echo, updates, import and fork, a detach that waits for the running round and answers after the unmap, a page that does not open ending the round by name. |
+
+Tests that need a real tokenizer read its path from `NEON_QWEN35_TOKENIZER` (and `NEON_QWEN35_TEMPLATE`,
+`NEON_QWEN3_TOKENIZER`) and are ignored without it. The measurement tests of the index read
+`NEON_INDEX_VAULT_DIR`. No file of a model or a tokenizer is in the package.
+
+The reference vectors are in `tests/fixtures/onix/`: `layout_20261224/` (9 files and `manifest.json`: form A
+with LZ4 and with zstd-1, the derived dense pairs, a tail, with the hits to expect) and
+`rust-reference-fixtures/` (4 cases of the rule). Both sets are the Wonder company's, unchanged.
+
+## The cost at 1,000,000 turns
+
+One measured token is `Engine::commit` of the previous token plus `Engine::mix` on a logits vector of the real
+Qwen3.5-0.8B vocabulary (248,070 ids, real tokenizer). The vault: 1,000,000 turns, 2.29 GB of text, one scope,
+35 packed LZ4 parts (HYBRID K=3, D=32, B=64, FENCE | BLKMAX | TAG8 | PACKED_TEXT) and one tail of 4.19 MB, held
+in sealed memfds as a worker receives them. `max_hits_examined` 256, the other parameters at their defaults,
+the opened-page cache empty before every case (16 MiB), profile `release-index`. One thread of an AMD Ryzen 7
+255 that other jobs loaded to a load average of 11 to 23 during every run: read the times as upper bounds, about
+1.7 to 2 times a quiet core. Thread CPU time of one token, in milliseconds (29,400 tokens):
+
+| What the cursor ends in | Token | p50 | p95 | Lookup p50 | Mix p50 | With the tail scanned: p50 | p95 |
+|---|---|--:|--:|--:|--:|--:|--:|
+| a rare id stored once (`rare`) | first | 3.6 | 5.2 | 0.28 | 3.1 | 4.9 | 6.9 |
+| the same, following the stored continuation | 2 to 32 | 4.0 | 11.8 | 0.62 | 2.8 | 6.1 | 13.8 |
+| an overwritten fact (`overwrite`) | 2 to 32 | 3.0 | 13.4 | 0.43 | 2.3 | 4.7 | 16.3 |
+| a phrase of ordinary frequency (`normal`) | 2 to 32 | 3.2 | 12.3 | 0.59 | 2.3 | 4.6 | 13.7 |
+| a common cue: 16 spaces, 16 dashes, a footer (`common`) | 2 to 32 | 0.05 | 12.4 | 0.05 | no change | 2.1 | 13.8 |
+| text that is not in the vault (`miss`) | every token | 0.19 | 11.9 | 0.18 | no change | 2.1 | 13.7 |
+| new sentences from the vault's own words (`fresh`) | every token | 4.1 | 26.4 | 1.32 | 2.4 | 5.7 | 28.4 |
+| a bare ordinary phrase after other text (`normal_first`) | first | 7.5 | 31.7 | 4.94 | 2.3 | 8.9 | 33.9 |
+| a bare common cue after other text (`common_first`) | first | 0.64 | 17.5 | 0.43 | no change | 2.4 | 19.7 |
+
+("no change": at p50 the token's logits are left as they were, so no mix runs.)
+
+- The tail. A lookup that scans the 4.19 MB tail pays 1.5 to 2.2 ms for it, on nearly every token. The reader
+  therefore derives an index over the tail when it opens it (the sections a segment has, in memory only, wiped
+  on drop; 0.36 to 0.40 s and 8.0 MB for this tail, once per tail file; `ReaderTuning.tail_index`, default
+  `Attach`). The two right-hand columns are the same tokens with the tail scanned. All 29,400 tokens give the
+  same hits, the same results and the same followed token in both modes.
+- Where the time goes with the index: the lookup is 0.05 to 5.7 ms at p50; the mix is 2.3 to 3.1 ms whenever the
+  logits change (the exact FP64 softmax over 248,070 logits; libm `exp` alone is about 1.0 ms on a quiet core);
+  the mapping is under 0.2 ms. The p95 and p99 come from lookups that open hundreds to thousands of text pages.
+- Against a decode step: no per-token decode time of this package is recorded. Against the recorded 15 ms token
+  (Apple M4 Max, Metal, Qwen3.5-9B) the mode's p50 is 0.3 to 57 % of a token and its p95 25 to 211 %; against the
+  recorded 22.8 ms token (Linux CPU, a synthetic fixture) 0.2 to 38 % and 17 to 139 %.
+- The bound holds on hits, not on pages: one token never takes more than `max_hits_examined` occurrences, but
+  the text pages opened to find them are not bounded by it (2.8 % of the tokens hold 64 % of all page opens).
+- Correctness on planted facts: the newer value of an overwritten fact won in 100 of 100 cases. A followed
+  continuation leaves the stored text where the last 16 bytes of the cursor become common and the true
+  occurrence is no longer among the 256 newest (139 of 400 rare cases within 32 tokens).
+- zstd-1 parts (Linux) open the same pages at about twice the cost a page. Dense parts (form B) cut the lookup's
+  p95 2 to 9 times for 1.18 GB more mapped memory. The shipping `opt-level = "z"` makes p95 1.4 to 3.2 times
+  longer than `opt-level = 3` where a token opens pages. (These three arms were measured with the tail scanned.)
+- Once per attach: 6.5 to 8.3 s for the 36 files (5.46 GB) from memory, SHA-256 included. Peak resident memory of
+  the measuring process: 5.2 GiB with LZ4 parts, 5.0 GiB with zstd-1, 6.3 GiB dense.
+
+The whole table, the sweep of `max_hits_examined`, both codecs, the dense form, the conditions and what was
+not measured are in `BENCH-1M-SUMMARY.md`; every number is in `BENCH-1M-RESULT.json`. To measure again (Linux;
+the word `build` writes the vault into `VAULT_FOLDER` first, about 11 GB for both codecs; `TOKENIZER_JSON` is the
+Qwen3.5-0.8B `tokenizer.json`, which is not in the package; the runs are appended to `RESULT_JSON`, by default
+`BENCH-1M-RESULT.json` in the target folder, never the recorded file):
+
+```sh
+bash bench_csm8_1m.sh VAULT_FOLDER TOKENIZER_JSON RESULT_JSON build
+```
+
+`STEPS="primary tailindex"` runs the primary configuration and the tail comparison only; the script's head names
+every step and option. On macOS, which has no codec 2, build the vault with
+`bench_csm8_1m build --out VAULT_FOLDER --turns 1000000 --codec lz4` and leave the word `build` out.
+
+## Size
+
+Stripped `release` binary (`opt-level = "z"`, LTO), Linux x86-64, features `mini,lean,keepsake,room-turn,qwen35`:
+**2,479,856 bytes** (Answer 18: 2,125,472 bytes; the ceiling of `answer18_m4_check.sh` is 2,500,000). With
+`index-zstd` as well: 2,480,400 bytes. The index, the exact memory and their wire add 354,384 bytes. The macOS
+binary of Answer 18 was 1,971,104 bytes; this cut's macOS binary was not built.
+
+## Not built, not proven
+
+- Not built from the wire page: `ngram_copy`; `eval.run` with a binding; the folding of the binding into the
+  session's compatibility value and the recorded-wire identity. Each is refused by name or listed in
+  `WIRE-INDEX-V3.4.md`, never ignored.
+- macOS: every new code path was type-checked for `aarch64-apple-darwin`; none was run there. Owed on an Apple
+  machine: `answer28_index_check.sh`, 64 descriptors in one frame, the `shm_open` descriptor check, the wipe of
+  opened pages (a volatile loop there), and the benchmark.
+- The measurement ran on one shared x86-64 host under load. Its counts (pages opened, hits examined) are exact;
+  its wall times are that night's.
+- A Metaspace or byte-fallback tokenizer is proven on self-made tokenizer files only: no such model was at hand.
+
+---
+
+# Answer 18
+
+neon-decode • Answer 18 (`execution` report, chips qualified by measurement, home-path guard, tuning variables off in release)
 
 Built on top of `code/neon-decode-answer15-neon/` (`PACKAGE.sha256` `7c7be210...`) with **0 new
 crates** (`Cargo.lock` byte-identical, external-stanza SHA-256 unchanged:

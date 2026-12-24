@@ -1,0 +1,538 @@
+{
+  "vec_a_clean_no_interior_holes": {
+    "lz4": {
+      "packed_file": "vec_a_clean_lz4.packed.onx",
+      "packed_bytes": 79936,
+      "packed_sha256": "fa302fc4a1e35aa0c1ae326df4266e003502414f28121f5b07f61bc0aa501825",
+      "derived_seg_bytes": 63168,
+      "derived_seg_sha256": "9a837afaad07f9a15640f7541696eda6425b38eec1faa7ea333f2f821ab8b09a",
+      "derived_text_bytes": 32768,
+      "derived_text_sha256": "e028bc32c7fb0cbeadecd1f1edf91160e59abad21c0e4f9846f56274bc28ad1a",
+      "n_pages": 2,
+      "n_live_pages": 2,
+      "n_hole_pages": 0,
+      "n_raw_fallback_pages": 1,
+      "byte_exact_vs_native_v21_ps": true,
+      "byte_exact_vs_native_v21_dense_vfs": true,
+      "libonix_v2_deep_verify_ok": true,
+      "cues_verified": {
+        "xylophone_key_42": [
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3270,
+            "global_off": 9092
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3187,
+            "global_off": 9009
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3104,
+            "global_off": 8926
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3021,
+            "global_off": 8843
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2938,
+            "global_off": 8760
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2855,
+            "global_off": 8677
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2772,
+            "global_off": 8594
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2689,
+            "global_off": 8511
+          }
+        ],
+        "\u65e5\u672c\u8a9e\u30a2\u30f3\u30ab\u30fc\u691c\u8a3c": [
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5771,
+            "global_off": 5771
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5674,
+            "global_off": 5674
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5577,
+            "global_off": 5577
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5480,
+            "global_off": 5480
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5383,
+            "global_off": 5383
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5286,
+            "global_off": 5286
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5189,
+            "global_off": 5189
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5092,
+            "global_off": 5092
+          }
+        ],
+        "RAW_ANCHOR_MARKER:": [
+          {
+            "scope": 7,
+            "turn_id": 13,
+            "off": 0,
+            "global_off": 16384
+          }
+        ]
+      }
+    },
+    "zstd1": {
+      "packed_file": "vec_a_clean_zstd1.packed.onx",
+      "packed_bytes": 79872,
+      "packed_sha256": "240e2c84774cbaeb8610db07a88435cf8f5213582600fb85782e11020d32da37",
+      "derived_seg_bytes": 63168,
+      "derived_seg_sha256": "9a837afaad07f9a15640f7541696eda6425b38eec1faa7ea333f2f821ab8b09a",
+      "derived_text_bytes": 32768,
+      "derived_text_sha256": "e028bc32c7fb0cbeadecd1f1edf91160e59abad21c0e4f9846f56274bc28ad1a",
+      "n_pages": 2,
+      "n_live_pages": 2,
+      "n_hole_pages": 0,
+      "n_raw_fallback_pages": 1,
+      "byte_exact_vs_native_v21_ps": true,
+      "byte_exact_vs_native_v21_dense_vfs": true,
+      "libonix_v2_deep_verify_ok": true,
+      "cues_verified": {
+        "xylophone_key_42": [
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3270,
+            "global_off": 9092
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3187,
+            "global_off": 9009
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3104,
+            "global_off": 8926
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3021,
+            "global_off": 8843
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2938,
+            "global_off": 8760
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2855,
+            "global_off": 8677
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2772,
+            "global_off": 8594
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2689,
+            "global_off": 8511
+          }
+        ],
+        "\u65e5\u672c\u8a9e\u30a2\u30f3\u30ab\u30fc\u691c\u8a3c": [
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5771,
+            "global_off": 5771
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5674,
+            "global_off": 5674
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5577,
+            "global_off": 5577
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5480,
+            "global_off": 5480
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5383,
+            "global_off": 5383
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5286,
+            "global_off": 5286
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5189,
+            "global_off": 5189
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5092,
+            "global_off": 5092
+          }
+        ],
+        "RAW_ANCHOR_MARKER:": [
+          {
+            "scope": 7,
+            "turn_id": 13,
+            "off": 0,
+            "global_off": 16384
+          }
+        ]
+      }
+    }
+  },
+  "vec_b_interior_hole_canonical_k": {
+    "ps_write_page_page_ids": [
+      0,
+      "0xffffffffffffffff",
+      1
+    ],
+    "canonical_k_page_ids": [
+      0,
+      "0xffffffffffffffff",
+      2
+    ],
+    "diff_byte_offsets_ps_vs_canonical_k": [
+      112,
+      113,
+      114,
+      115,
+      116,
+      117,
+      118,
+      119,
+      160
+    ],
+    "compact_ps_ids_derived_dense_libonix_error": -3,
+    "lz4": {
+      "packed_file": "vec_b_hole_canonical_lz4.packed.onx",
+      "packed_bytes": 67328,
+      "packed_sha256": "899c0a5ad8e1e458e54bd592b6ff789843fd862c9f5af13b6962c4598bc3ba32",
+      "derived_seg_bytes": 50560,
+      "derived_seg_sha256": "9160700892228f9b0713ab4f871f924338a01ecb03201740af9d01b2a64d0206",
+      "derived_text_bytes": 49152,
+      "derived_text_sha256": "7785cdf1e7a9563a35439a8e12bb155cc18b49ed8bf82186965fe1ecd767eb1e",
+      "n_pages": 3,
+      "n_live_pages": 2,
+      "n_hole_pages": 1,
+      "n_raw_fallback_pages": 1,
+      "byte_exact_vs_native_v21_dense_vfs": true,
+      "libonix_v2_deep_verify_ok": true,
+      "cues_verified": {
+        "xylophone_key_42": [
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3270,
+            "global_off": 9092
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3187,
+            "global_off": 9009
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3104,
+            "global_off": 8926
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3021,
+            "global_off": 8843
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2938,
+            "global_off": 8760
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2855,
+            "global_off": 8677
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2772,
+            "global_off": 8594
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2689,
+            "global_off": 8511
+          }
+        ],
+        "\u65e5\u672c\u8a9e\u30a2\u30f3\u30ab\u30fc\u691c\u8a3c": [
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5771,
+            "global_off": 5771
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5674,
+            "global_off": 5674
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5577,
+            "global_off": 5577
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5480,
+            "global_off": 5480
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5383,
+            "global_off": 5383
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5286,
+            "global_off": 5286
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5189,
+            "global_off": 5189
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5092,
+            "global_off": 5092
+          }
+        ],
+        "RAW_ANCHOR_MARKER:": [
+          {
+            "scope": 7,
+            "turn_id": 13,
+            "off": 0,
+            "global_off": 32768
+          }
+        ]
+      }
+    },
+    "zstd1": {
+      "packed_file": "vec_b_hole_canonical_zstd1.packed.onx",
+      "packed_bytes": 67264,
+      "packed_sha256": "dfc04a89ba0cac84e110bed63540e2d26546e76fc75e7748b82b14ba2577dde1",
+      "derived_seg_bytes": 50560,
+      "derived_seg_sha256": "9160700892228f9b0713ab4f871f924338a01ecb03201740af9d01b2a64d0206",
+      "derived_text_bytes": 49152,
+      "derived_text_sha256": "7785cdf1e7a9563a35439a8e12bb155cc18b49ed8bf82186965fe1ecd767eb1e",
+      "n_pages": 3,
+      "n_live_pages": 2,
+      "n_hole_pages": 1,
+      "n_raw_fallback_pages": 1,
+      "byte_exact_vs_native_v21_dense_vfs": true,
+      "libonix_v2_deep_verify_ok": true,
+      "cues_verified": {
+        "xylophone_key_42": [
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3270,
+            "global_off": 9092
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3187,
+            "global_off": 9009
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3104,
+            "global_off": 8926
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 3021,
+            "global_off": 8843
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2938,
+            "global_off": 8760
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2855,
+            "global_off": 8677
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2772,
+            "global_off": 8594
+          },
+          {
+            "scope": 7,
+            "turn_id": 12,
+            "off": 2689,
+            "global_off": 8511
+          }
+        ],
+        "\u65e5\u672c\u8a9e\u30a2\u30f3\u30ab\u30fc\u691c\u8a3c": [
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5771,
+            "global_off": 5771
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5674,
+            "global_off": 5674
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5577,
+            "global_off": 5577
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5480,
+            "global_off": 5480
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5383,
+            "global_off": 5383
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5286,
+            "global_off": 5286
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5189,
+            "global_off": 5189
+          },
+          {
+            "scope": 7,
+            "turn_id": 10,
+            "off": 5092,
+            "global_off": 5092
+          }
+        ],
+        "RAW_ANCHOR_MARKER:": [
+          {
+            "scope": 7,
+            "turn_id": 13,
+            "off": 0,
+            "global_off": 32768
+          }
+        ]
+      }
+    }
+  },
+  "vec_c_onixtail": {
+    "tail_file": "vec_c_tail.onixtail",
+    "tail_bytes": 32831,
+    "tail_sha256": "468ff36ae4229bdcbeac36d2c688038e09cf05c0236b82858d45c4242aa4a622",
+    "n_turns": 4,
+    "stream_bytes": 32703,
+    "turn_tab_byte_exact_vs_sealed_part": true
+  }
+}

@@ -1,7 +1,8 @@
 //! Canonical checkpoints are not generated branches. A caller appends the
 //! canonical transcript, commits and publishes, then exports. Import stages
 //! a successor, never publishes bytes just because an FD arrived.
-use crate::{backend::{Budget, DecodeBackend, Reservation, PAGE}, frame, hex, nonce,
+use crate::{backend::{Budget, DecodeBackend, Reservation, PAGE}, exact_memory::Params,
+            exact_memory_wire::{SessionBinding, BINDING}, frame, hex, nonce,
             prompt::Prompt, sha256, snapshot::{self, Tensor}, Result};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::{Arc,Condvar,Mutex,OnceLock,atomic::{AtomicBool,Ordering}}};
@@ -124,6 +125,15 @@ struct Session<C> {
     successor: Option<Point<C>>,
     branch: Option<(String,usize)>,
     answers: HashMap<u64,(u64,String,Reply)>,
+    /// The vault binding of a session opened with `vault_index` (device mode only).
+    memory: Option<SessionBinding>,
+}
+impl<C> Session<C> {
+    fn opened(&self, key: &str) -> Value {
+        let mut reply = json!({"handle":key,"generation":self.generation});
+        if let Some(memory) = &self.memory { reply[BINDING] = memory.opened().clone(); }
+        reply
+    }
 }
 
 pub struct Sessions<C> {
@@ -160,6 +170,54 @@ impl<C: Clone + Default> Sessions<C> {
         }
         releases
     }
+    /// `session.create` with a vault binding the caller has opened. A retry of the same `binding` and
+    /// `op_id` answers the session it created, and `memory` is dropped.
+    pub fn create_bound(&mut self, body: &Value, memory: SessionBinding) -> Result<Reply> {
+        let binding = field(&body["binding"],64)?;
+        let id = number(&body["op_id"])?;
+        if let Some((key,s)) = self.open.iter().find(|(_,s)| s.binding == binding && s.creation == id) {
+            return Ok(Reply::plain(s.opened(key)));
+        }
+        let key = nonce()?;
+        let session = Session { binding:binding.into(), creation:id, generation:0, jobs:Arc::new(Jobs::default()),
+            published:None, successor:None, staged:None, branch:None, answers:HashMap::new(), memory:Some(memory) };
+        let reply = session.opened(&key);
+        self.open.insert(key, session);
+        Ok(Reply::plain(reply))
+    }
+
+    /// The vault binding of the session a `session.generate` names, checked as [`Sessions::claim`] checks
+    /// it, without claiming its branch; `None` for a session opened without one.
+    pub fn binding_of(&self, fieldset: &Value) -> Result<Option<&SessionBinding>> {
+        let handle = field(&fieldset["handle"],32)?;
+        let binding = field(&fieldset["binding"],64)?;
+        let s = self.open.get(handle).ok_or("unknown_session")?;
+        if s.binding != binding { return Err("binding_mismatch".into()); }
+        Ok(s.memory.as_ref())
+    }
+
+    /// The vault binding of the session `body` names (`handle`, `binding`), to change it.
+    pub fn binding_mut(&mut self, body: &Value) -> Option<&mut SessionBinding> {
+        let handle = body["handle"].as_str()?;
+        let s = self.open.get_mut(handle).filter(|s| s.binding == body["binding"])?;
+        s.memory.as_mut()
+    }
+
+    /// Binds a session opened without a binding (`session.import` with `vault_index`); a session that holds
+    /// one keeps it.
+    pub fn bind(&mut self, body: &Value, memory: SessionBinding) {
+        let s = body["handle"].as_str().and_then(|h| self.open.get_mut(h)).filter(|s| s.binding == body["binding"]);
+        if let Some(s) = s {
+            s.memory.get_or_insert(memory);
+        }
+    }
+
+    /// Keeps the params a round of the session ran with (a `session.generate`'s update).
+    pub fn set_binding_params(&mut self, fieldset: &Value, params: Params) {
+        let memory = fieldset["handle"].as_str().and_then(|h| self.open.get_mut(h)).and_then(|s| s.memory.as_mut());
+        if let Some(memory) = memory { memory.set_params(params); }
+    }
+
     /// A branch can attach only to the complete recurrent frontier and only
     /// after checking the *actual* generation prompt, not just the fork input.
     pub fn claim(&mut self, fieldset: &Value) -> Result<Branch<C>> {
@@ -173,6 +231,7 @@ impl<C: Clone + Default> Sessions<C> {
         if key != branch { return Err("unknown_session".into()); }
         let cap = *cap;
         s.branch = None;
+        if let Some(memory) = s.memory.as_mut() { memory.end_branch(); }
         let base = s.published.as_ref().filter(|p| p.ids.len()==cap).cloned();
         *s.jobs.active.lock().unwrap() += 1;
         Ok(Branch { jobs:s.jobs.clone(), base })
@@ -184,11 +243,12 @@ impl<C: Clone + Default> Sessions<C> {
         let id = number(&body["op_id"])?;
         if op == "session.create" {
             if let Some((key,s)) = self.open.iter().find(|(_,s)| s.binding == binding && s.creation == id) {
-                return Ok(Reply::plain(json!({"handle":key,"generation":s.generation})));
+                return Ok(Reply::plain(s.opened(key)));
             }
             let key = nonce()?;
             self.open.insert(key.clone(), Session { binding:binding.into(), creation:id, generation:0,
-                jobs:Arc::new(Jobs::default()), published:None, successor:None, staged:None, branch:None, answers:HashMap::new() });
+                jobs:Arc::new(Jobs::default()), published:None, successor:None, staged:None, branch:None, answers:HashMap::new(),
+                memory:None });
             return Ok(Reply::plain(json!({"handle":key,"generation":0})));
         }
         let handle = field(&body["handle"],32)?;
@@ -267,6 +327,7 @@ impl<C: Clone + Default> Sessions<C> {
                     s.published = s.successor.take().map(Arc::new);
                     s.generation += 1;
                     s.branch = None;
+                    if let Some(memory) = s.memory.as_mut() { memory.end_branch(); }
                     s.answers.retain(|_,(g,_,_)| *g >= generation);
                 } else if matched { s.successor = None; }
                 json!({"ready":matched && publish,"checkpoint":s.published.as_ref().map(|p| &p.checkpoint),

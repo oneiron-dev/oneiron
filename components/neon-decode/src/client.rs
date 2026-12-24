@@ -81,6 +81,16 @@ impl Client {
         if resp_fd.is_some() || f.op != "model.load" { return Err("wrong operation".into()); }
         Ok(f.body)
     }
+    /// One operation of the exact index (`index.stage`, `index.attach`, `index.detach`, `index.list`), with
+    /// `files` riding on its frame in order (up to 64 for a stage or an attach, wire v3.2). A refusal is an
+    /// error naming its code.
+    pub fn index_op(&self, op: &str, body: Value, files: &[&File]) -> Result<Value> {
+        let s = UnixStream::connect(&self.path).map_err(|e| e.to_string())?;
+        transport::send_with_descriptors(&s, &Frame::new(op, 2, body).at(&self.epoch), files)?;
+        let (f, fd) = receive(&s, 2, Some(&self.epoch))?;
+        if fd.is_some() || f.op != op { return Err("wrong operation".into()); }
+        Ok(f.body)
+    }
     pub fn model_unload(&self, handle: &str, force: bool) -> Result<Value> {
         let (body, _) = self.ask("model.unload", json!({"handle": handle, "force": force}), None)?;
         Ok(body)

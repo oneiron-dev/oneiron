@@ -5,7 +5,8 @@ pub mod blake3;
 pub mod model;
 mod sample;
 
-use crate::{backend::{Budget, Reservation}, identity, sha256, Result};
+use crate::{backend::{Budget, Reservation, TokenMix}, exact_memory::{EntryKind, ModeError, TextEncoder, Vocab},
+            identity, sha256, Result};
 use model::Model;
 use sample::{Mt, Params};
 use serde::Deserialize;
@@ -131,7 +132,18 @@ impl Keepsake {
     // Generate once into a bounded buffer, then publish only validated pieces.
     pub(crate) fn complete(&self, request: Request, start: Instant,
                            cancelled: impl Fn() -> bool) -> Result<Completion> {
+        self.complete_with(request, start, cancelled, None)
+    }
+
+    /// [`Keepsake::complete`] with `mix` between each step's logits and the sampler's pick: the prompt's ids
+    /// are committed before the first step, and each pick right after it. The sampler's top-k, top-p and
+    /// temperature act on the mixed logits; nothing masks the logits before the mix.
+    pub(crate) fn complete_with(&self, request: Request, start: Instant, cancelled: impl Fn() -> bool,
+                                mut mix: Option<&mut dyn TokenMix>) -> Result<Completion> {
         let Request { prompt, params, _pages } = request;
+        if let Some(mix) = mix.as_deref_mut() {
+            prompt.iter().try_for_each(|&id| mix.commit(id))?;
+        }
         let mut decoder = self.model.decoder();
         let mut rng = Mt::new(params.seed);
         let mut ids = Vec::new();
@@ -144,14 +156,99 @@ impl Keepsake {
             decoder.feed(block)?;
         }
 
+        let mut mixed = Vec::new();
         for _ in 0..params.max_tokens {
             if cancelled() { return Err("cancelled".into()); }
-            last = params.pick(decoder.step(last)?, &mut rng)?;
+            let logits = decoder.step(last)?;
+            last = match mix.as_deref_mut() {
+                None => params.pick(logits, &mut rng)?,
+                Some(mix) => {
+                    mixed.clear();
+                    mixed.extend_from_slice(logits);
+                    mix.mix(&mut mixed)?;
+                    params.pick(&mixed, &mut rng)?
+                }
+            };
+            if let Some(mix) = mix.as_deref_mut() { mix.commit(last)?; }
             if ids.is_empty() { first_us = start.elapsed().as_micros(); }
             ids.push(last);
             if last == self.model.eos { end = "stop"; break; }
         }
         let pieces = self.model.decode(&ids)?;
         Ok(Completion { prompt, ids, pieces, end, exact: params.return_token_ids, first_us })
+    }
+}
+
+/// GGUF token types (llama.cpp's `llama_token_type`) as the character table stores them.
+const TOKEN_NORMAL: u8 = 1;
+const TOKEN_UNKNOWN: u8 = 2;
+const TOKEN_CONTROL: u8 = 3;
+const TOKEN_USER_DEFINED: u8 = 4;
+const TOKEN_UNUSED: u8 = 5;
+const TOKEN_BYTE: u8 = 6;
+
+/// The byte of a BYTE piece `<0xXX>` (two uppercase hex digits, as the loader requires).
+fn byte_piece(piece: &str) -> Option<u8> {
+    let hex = piece.strip_prefix("<0x")?.strip_suffix('>')?;
+    (hex.len() == 2 && hex.bytes().all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b)))
+        .then(|| u8::from_str_radix(hex, 16).ok())?
+}
+
+impl Keepsake {
+    /// The exact memory's table of token bytes for this model (rule page 4.4 with N3 of answer 29): the bytes
+    /// the keepsake decoder gives for each token inside a run. A NORMAL piece is its one scalar (U+2581 is a
+    /// space); a BYTE piece `<0xXX>` is its byte; UNKNOWN and UNUSED tokens decode to nothing; every CONTROL
+    /// and USER_DEFINED token (BOS and EOS among them) is emptied (N3 b). The loader refuses every other piece,
+    /// so this table has no inexact entry and the mode is never refused for a loaded keepsake.
+    pub fn exact_memory_vocab(&self) -> std::result::Result<Vocab, ModeError> {
+        let n = self.model.vocab_size();
+        let ids = 0..u32::try_from(n).unwrap_or(u32::MAX);
+        let emptied: Vec<u32> = ids
+            .filter(|&id| matches!(self.model.token_piece(id), Some((_, TOKEN_CONTROL | TOKEN_USER_DEFINED))))
+            .collect();
+        Vocab::build(n, &emptied, "keepsake:characters", |id, out| match self.model.token_piece(id) {
+            None => EntryKind::Absent,
+            Some(("\u{2581}", TOKEN_NORMAL)) => {
+                out.push(b' ');
+                EntryKind::Exact
+            }
+            Some((piece, TOKEN_NORMAL)) => {
+                out.extend_from_slice(piece.as_bytes());
+                EntryKind::Exact
+            }
+            Some((_, TOKEN_UNKNOWN | TOKEN_UNUSED)) => EntryKind::Exact,
+            Some((piece, TOKEN_BYTE)) => match byte_piece(piece) {
+                Some(byte) => {
+                    out.push(byte);
+                    EntryKind::Exact
+                }
+                None => EntryKind::Inexact,
+            },
+            Some(_) => EntryKind::Inexact,
+        })
+    }
+}
+
+impl Keepsake {
+    /// Step A's encoder of the exact memory: the model's own character table.
+    pub fn text_encoder(&self) -> &dyn TextEncoder {
+        &self.model
+    }
+}
+
+/// Step A's encoder over the character table: the ids `encode` gives, without the BOS it puts first.
+impl TextEncoder for Model {
+    fn encode_text(&self, text: &str) -> Result<Vec<u32>> {
+        let mut ids = self.encode(text)?;
+        ids.remove(0);
+        Ok(ids)
+    }
+
+    /// The character table encodes one scalar at a time, so the first id is the first scalar's alone. A
+    /// scalar outside the table has no canonical id: `None`, and step B maps the tail by its bytes.
+    fn first_token(&self, text: &str) -> Result<Option<u32>> {
+        let Some(first) = text.chars().next() else { return Ok(None) };
+        let mut buf = [0u8; 4];
+        Ok(self.encode(first.encode_utf8(&mut buf)).ok().and_then(|ids| ids.get(1).copied()))
     }
 }

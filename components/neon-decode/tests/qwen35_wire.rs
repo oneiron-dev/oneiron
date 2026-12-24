@@ -204,7 +204,7 @@ fn observe_execution_option_keeps_the_pins_byte_for_byte() {
     assert!(pins.get("execution").is_none() && pins.get("identity").is_none());
     for args in [&["observe", "--execution"][..], &["--execution", "observe"][..]] {
         let with: Value = serde_json::from_slice(&run(args)).unwrap();
-        assert_eq!(with.as_object().unwrap().keys().collect::<Vec<_>>(), ["identity", "execution"]);
+        assert_eq!(with.as_object().unwrap().keys().collect::<Vec<_>>(), ["identity", "execution", "capabilities"]);
         assert_eq!(format!("{}\n", with["identity"]).as_bytes(), &plain[..], "{args:?}");
         let execution = &with["execution"];
         if execution["backend"] == "cpu" {

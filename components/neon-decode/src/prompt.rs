@@ -100,8 +100,9 @@ enum Codec {
     Bytes,
     #[cfg(feature = "lean")]
     Lean(Box<crate::lean::Tokenizer>),
+    /// The third field: every id of the file's added-token array, before any dedup (exact memory, B3).
     #[cfg(feature = "hf")]
-    Hf(Box<tokenizers::Tokenizer>, HfStream),
+    Hf(Box<tokenizers::Tokenizer>, HfStream, Vec<u32>),
 }
 
 #[cfg(feature = "hf")]
@@ -146,7 +147,7 @@ impl StreamDecoder<'_> {
             Self::Lean(stream) => stream.push(id),
             Self::Buffered { prompt, skip, ids } => {
                 #[cfg(feature = "hf")]
-                if let Codec::Hf(model, mode) = &prompt.codec {
+                if let Codec::Hf(model, mode, _) = &prompt.codec {
                     let token = model.id_to_token(id).ok_or_else(|| format!("unknown token ID {id}"))?;
                     match mode {
                         HfStream::Whole => { ids.push(id); return Ok(String::new()); }
@@ -186,6 +187,63 @@ impl StreamDecoder<'_> {
             }
         }
     }
+}
+
+/// The ids of a `tokenizer.json`'s added-token array, every entry, before any dedup of contents. An entry
+/// with no `id` takes the id the loaded model gives its content.
+#[cfg(feature = "hf")]
+fn hf_added_token_ids(bytes: &[u8], model: &tokenizers::Tokenizer) -> Result<Vec<u32>> {
+    let root: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let mut ids = Vec::new();
+    match &root["added_tokens"] {
+        Value::Array(entries) => for entry in entries {
+            let content = entry["content"].as_str().or_else(|| entry.as_str());
+            let id = match entry["id"].as_u64() {
+                Some(id) => u32::try_from(id).map_err(|_| "added token id")?,
+                None => content.and_then(|c| model.token_to_id(c)).ok_or("added token without an id")?,
+            };
+            ids.push(id);
+        },
+        Value::Object(map) => for id in map.values() {
+            ids.push(id.as_u64().and_then(|id| u32::try_from(id).ok()).ok_or("added token id")?);
+        },
+        _ => (),
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+#[cfg(feature = "hf")]
+fn hf_vocab(
+    model: &tokenizers::Tokenizer, mode: &HfStream, added: &[u32], source: &str,
+) -> std::result::Result<crate::exact_memory::Vocab, crate::exact_memory::ModeError> {
+    use crate::exact_memory::{EntryKind, Vocab};
+    let byte_level = match mode {
+        HfStream::ByteLevel => true,
+        HfStream::Fallback => false,
+        HfStream::Whole => return Err(crate::exact_memory::ModeError::unsupported(format!(
+            "{}: the hf decoder of this tokenizer cannot give a token's bytes in mid-sequence context",
+            crate::exact_memory::MODE))),
+    };
+    // HfStream::Fallback is either the Sequence [Replace U+2581 by a space, ByteFallback, Fuse] or ByteFallback
+    // alone; only the first replaces U+2581.
+    let replace = serde_json::to_value(model.get_decoder()).map(|d| d["type"] == "Sequence").unwrap_or(false);
+    let len = model.get_vocab_size(true);
+    Vocab::build(len, added, source, |id, out| {
+        let Some(piece) = model.id_to_token(id) else { return EntryKind::Absent };
+        if byte_level {
+            crate::exact_memory::byte_level_bytes(&piece, out);
+        } else if let Some(b) = piece.strip_prefix("<0x").and_then(|h| h.strip_suffix('>'))
+            .filter(|h| h.len() == 2).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            out.push(b);
+        } else if replace {
+            out.extend_from_slice(piece.replace('\u{2581}', " ").as_bytes());
+        } else {
+            out.extend_from_slice(piece.as_bytes());
+        }
+        EntryKind::Exact
+    })
 }
 
 fn fixture(_: &str, chat: &Value) -> Result<String> {
@@ -250,7 +308,8 @@ impl Prompt {
             "hf" => {
                 let model = tokenizers::Tokenizer::from_bytes(&bytes).map_err(|e| e.to_string())?;
                 let mode = HfStream::select(&model)?;
-                Codec::Hf(Box::new(model), mode)
+                let added = hf_added_token_ids(&bytes, &model)?;
+                Codec::Hf(Box::new(model), mode, added)
             }
             _ => return Err("tokenizer not compiled in".into()),
         };
@@ -260,6 +319,21 @@ impl Prompt {
     }
 
     pub(crate) fn fixture_bytes(&self) -> bool { matches!(&self.codec, Codec::Bytes) }
+
+    /// `vocab_token_bytes` of the exact-memory mode for this prompt's own codec (answer 29 N3). The byte
+    /// fixture: token id = byte. Lean: the decoder chain per token in mid-sequence context. The hf oracle: its
+    /// two stream kinds with a per-token decoder (ByteLevel; Replace of U+2581, ByteFallback, Fuse); any other
+    /// hf decoder refuses the mode.
+    pub(crate) fn exact_memory_vocab(&self) -> std::result::Result<crate::exact_memory::Vocab, crate::exact_memory::ModeError> {
+        use crate::exact_memory::Vocab;
+        match &self.codec {
+            Codec::Bytes => Ok(Vocab::bytes_codec()),
+            #[cfg(feature = "lean")]
+            Codec::Lean(model) => Vocab::from_lean(model, &self.tokenizer_id),
+            #[cfg(feature = "hf")]
+            Codec::Hf(model, mode, added) => hf_vocab(model, mode, added, &self.tokenizer_id),
+        }
+    }
 
     pub fn decode(&self, ids: &[u32], skip_special_tokens: bool) -> Result<String> {
         match &self.codec {
@@ -272,7 +346,7 @@ impl Prompt {
             #[cfg(feature = "lean")]
             Codec::Lean(model) => model.decode(ids, skip_special_tokens),
             #[cfg(feature = "hf")]
-            Codec::Hf(model, _) => {
+            Codec::Hf(model, _, _) => {
                 for &id in ids {
                     if model.id_to_token(id).is_none() { return Err(format!("unknown token ID {id}")); }
                 }
@@ -295,8 +369,20 @@ impl Prompt {
             #[cfg(feature = "lean")]
             Codec::Lean(model) => model.encode(text),
             #[cfg(feature = "hf")]
-            Codec::Hf(model, _) => Ok(model.encode(text, false)
+            Codec::Hf(model, _, _) => Ok(model.encode(text, false)
                 .map_err(|e| e.to_string())?.get_ids().to_vec()),
+        }
+    }
+
+    /// `encode_text(text)`'s first id (exact-memory step A uses only that one); the lean codec gives it
+    /// without encoding the rest of the text.
+    pub fn first_token(&self, text: &str) -> Result<Option<u32>> {
+        match &self.codec {
+            Codec::Bytes => Ok(text.bytes().next().map(u32::from)),
+            #[cfg(feature = "lean")]
+            Codec::Lean(model) => model.encode_first(text),
+            #[cfg(feature = "hf")]
+            Codec::Hf(..) => Ok(self.encode_text(text)?.first().copied()),
         }
     }
 

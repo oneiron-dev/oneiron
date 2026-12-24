@@ -217,7 +217,7 @@ fn bare_device_mode_boot_hello_list_and_single_eval() {
     let both: Value = serde_json::from_slice(&with.stdout).unwrap();
     assert_eq!(format!("{}\n", both["identity"]).as_bytes(), &obs.stdout[..]);
     assert_eq!(both["execution"].to_string(), r#"{"backend":"ref-stub","fallback_reason":null}"#);
-    assert_eq!(both.as_object().unwrap().keys().collect::<Vec<_>>(), ["identity", "execution"]);
+    assert_eq!(both.as_object().unwrap().keys().collect::<Vec<_>>(), ["identity", "execution", "capabilities"]);
     let scfg_path = sdir.write_config("single.json", &json!({"pins": pins}));
     let sw = Worker::start(&scfg_path, &sdir.socket());
     assert_eq!(sw.client.hello["capabilities"]["eval"]["op"], "eval.run");

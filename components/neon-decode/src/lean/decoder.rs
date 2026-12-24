@@ -8,6 +8,124 @@ use std::collections::HashMap;
 pub(super) struct Decoder {
     tokens: HashMap<u32, (String, bool)>,
     ops: Vec<Op>,
+    /// The chain as it acts on one token in mid-sequence context, or why it cannot (see `piece_plan`).
+    plan: std::result::Result<Vec<PieceOp>, String>,
+    vocab_len: usize,
+}
+
+/// One stage of the chain applied to a single token in mid-sequence context (the exact-memory mode's
+/// `vocab_token_bytes`, answer 29 N3 a: the bytes a token adds to the decoded text inside a run).
+#[derive(Debug)]
+enum PieceOp {
+    Space,
+    ByteLevel,
+    ByteFallback,
+    Replace(String, String),
+    Strip(char, usize, usize),
+    Metaspace(char),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Joined { No, Text, Bytes }
+
+/// The chain per token. A stage that runs after the tokens are joined into one text (after ByteLevel or Fuse)
+/// sees the whole text: a Strip there touches only the text's ends, so in mid-sequence it does nothing; a
+/// Replace or Metaspace there is per token only if its pattern is one character of whole strings (after Fuse,
+/// not after ByteLevel, whose bytes can form a character across tokens). Other orders are refused.
+fn piece_plan(ops: &[Op]) -> std::result::Result<Vec<PieceOp>, String> {
+    let mut plan = Vec::new();
+    let mut joined = Joined::No;
+    let mut fallback = false;
+    for op in ops {
+        match op {
+            Op::Spaces => {
+                if joined != Joined::No { return Err("space join after a join".into()); }
+                plan.push(PieceOp::Space);
+            }
+            Op::ByteLevel => {
+                if joined != Joined::No || fallback { return Err("ByteLevel after a join or ByteFallback".into()); }
+                plan.push(PieceOp::ByteLevel);
+                joined = Joined::Bytes;
+            }
+            Op::ByteFallback => {
+                if joined != Joined::No { return Err("ByteFallback after ByteLevel or Fuse".into()); }
+                plan.push(PieceOp::ByteFallback);
+                fallback = true;
+            }
+            Op::Fuse => if joined == Joined::No { joined = Joined::Text; },
+            Op::Replace(from, to) => {
+                if joined == Joined::Bytes { return Err(format!("Replace {from:?} after ByteLevel")); }
+                if joined == Joined::Text && from.chars().count() != 1 {
+                    return Err(format!("Replace {from:?} of more than one character after Fuse"));
+                }
+                plan.push(PieceOp::Replace(from.clone(), to.clone()));
+            }
+            Op::Strip(c, start, stop) => if joined == Joined::No { plan.push(PieceOp::Strip(*c, *start, *stop)); },
+            Op::Metaspace(c, _) => {
+                if joined == Joined::Bytes { return Err("Metaspace after ByteLevel".into()); }
+                plan.push(PieceOp::Metaspace(*c));
+            }
+        }
+    }
+    Ok(plan)
+}
+
+/// A token's value while the plan runs: text, or raw bytes (a byte-level piece or a byte-fallback token).
+enum Piece { Text(String), Raw(Vec<u8>) }
+
+impl Decoder {
+    pub(super) fn vocab_len(&self) -> usize { self.vocab_len }
+
+    pub(super) fn continuation_chain(&self) -> Result<()> { self.plan.as_ref().map(|_| ()).map_err(Clone::clone) }
+
+    pub(super) fn continuation_bytes(&self, id: u32, out: &mut Vec<u8>) -> crate::exact_memory::EntryKind {
+        use crate::exact_memory::EntryKind;
+        let Some((text, _)) = self.tokens.get(&id) else { return EntryKind::Absent };
+        let Ok(plan) = &self.plan else { return EntryKind::Inexact };
+        if let [PieceOp::ByteLevel] = plan.as_slice() {
+            byte_level(text, out);
+            return EntryKind::Exact;
+        }
+        let mut piece = Piece::Text(text.clone());
+        for op in plan {
+            piece = match (op, piece) {
+                (PieceOp::Space, Piece::Text(t)) => Piece::Text(format!(" {t}")),
+                (PieceOp::ByteLevel, Piece::Text(t)) => {
+                    let mut bytes = Vec::new();
+                    byte_level(&t, &mut bytes);
+                    Piece::Raw(bytes)
+                }
+                (PieceOp::ByteFallback, Piece::Text(t)) => match fallback_byte(&t) {
+                    Some(b) => Piece::Raw(vec![b]),
+                    None => Piece::Text(t),
+                },
+                (PieceOp::Replace(from, to), Piece::Text(t)) => Piece::Text(t.replace(from.as_str(), to)),
+                (PieceOp::Strip(c, start, stop), Piece::Text(t)) => {
+                    let left = t.chars().take(*start).take_while(|x| x == c).count() * c.len_utf8();
+                    let right = t[left..].chars().rev().take(*stop).take_while(|x| x == c).count() * c.len_utf8();
+                    Piece::Text(t[left..t.len() - right].to_owned())
+                }
+                (PieceOp::Metaspace(c), Piece::Text(t)) => Piece::Text(t.replace(*c, " ")),
+                // A raw byte joins its neighbours of the same run into one text before a text stage: it is
+                // exact only if it cannot be part of what the stage matches.
+                (PieceOp::Replace(from, _), Piece::Raw(b)) => {
+                    if b.iter().any(|x| from.as_bytes().contains(x)) { return EntryKind::Inexact; }
+                    Piece::Raw(b)
+                }
+                (PieceOp::Strip(c, ..) | PieceOp::Metaspace(c), Piece::Raw(b)) => {
+                    let mut buf = [0u8; 4];
+                    if b.iter().any(|x| c.encode_utf8(&mut buf).as_bytes().contains(x)) { return EntryKind::Inexact; }
+                    Piece::Raw(b)
+                }
+                (PieceOp::Space | PieceOp::ByteLevel | PieceOp::ByteFallback, Piece::Raw(_)) => return EntryKind::Inexact,
+            };
+        }
+        match piece {
+            Piece::Text(t) => out.extend_from_slice(t.as_bytes()),
+            Piece::Raw(b) => out.extend_from_slice(&b),
+        }
+        EntryKind::Exact
+    }
 }
 
 enum Op {
@@ -43,7 +161,9 @@ impl Decoder {
         }
         // An added token can already be present in the model (Gemma).
         for t in added { tokens.insert(t.id, (t.content.clone(), t.special)); }
-        Ok(Self { tokens, ops })
+        let plan = piece_plan(&ops);
+        let vocab_len = tokens.keys().max().map_or(0, |&id| id as usize + 1);
+        Ok(Self { tokens, ops, plan, vocab_len })
     }
 }
 
@@ -348,6 +468,58 @@ mod tests {
         assert!(s.push(0).is_err());
         assert!(t.decode(&[u32::MAX], false).is_err());
         assert_eq!(t.decode(&[12], false).unwrap(), "<s>");
+    }
+
+    #[test]
+    fn continuation_bytes_in_mid_sequence() {
+        use crate::exact_memory::EntryKind::{self, Absent, Exact, Inexact};
+        let entry = |t: &Tokenizer, id: u32| -> (EntryKind, Vec<u8>) {
+            let mut out = Vec::new();
+            let kind = t.continuation_bytes(id, &mut out);
+            (kind, out)
+        };
+        // ByteLevel: the raw bytes of the piece, half a character kept; an unmappable piece is its own UTF-8.
+        let t = load(json!({"type":"ByteLevel"})).unwrap();
+        assert_eq!(entry(&t, 8), (Exact, vec![0xC3]));
+        assert_eq!(entry(&t, 10), (Exact, b" ".to_vec()));
+        assert_eq!(entry(&t, 2), (Exact, "\u{2581}a\u{2581}".as_bytes().to_vec()));
+        assert_eq!(entry(&t, 99).0, Absent);
+        assert_eq!(t.vocab_len(), 14);
+        // Metaspace: the replacement is a space in mid-sequence, also at the token's start.
+        let t = load(json!({"type":"Metaspace","replacement":"\u{2581}","prepend_scheme":"first"})).unwrap();
+        assert_eq!(entry(&t, 3), (Exact, b" b".to_vec()));
+        assert_eq!(entry(&t, 2), (Exact, b" a ".to_vec()));
+        // Replace, ByteFallback, Fuse, Strip: the Strip after Fuse touches only the text's start.
+        let t = load(json!({"type":"Sequence","decoders":[
+            {"type":"Replace","pattern":{"String":"\u{2581}"},"content":" "},{"type":"ByteFallback"},
+            {"type":"Fuse"},{"type":"Strip","content":" ","start":1,"stop":0}]})).unwrap();
+        assert_eq!(entry(&t, 3), (Exact, b" b".to_vec()));
+        assert_eq!(entry(&t, 5), (Exact, vec![0xC3]));
+        assert_eq!(entry(&t, 7), (Exact, vec![0xFF]));
+        // No decoder: stock joins with spaces, so a token adds a space before itself in mid-sequence.
+        let t = load(Value::Null).unwrap();
+        assert_eq!(entry(&t, 0), (Exact, b" a".to_vec()));
+        // A Replace after ByteFallback: a fallback byte that can be part of the pattern is inexact.
+        let t = load(json!({"type":"Sequence","decoders":[{"type":"ByteFallback"},
+            {"type":"Replace","pattern":{"String":"\u{e9}"},"content":"e"}]})).unwrap();
+        assert!(t.continuation_chain().is_ok());
+        assert_eq!(entry(&t, 5).0, Inexact);
+        assert_eq!(entry(&t, 6).0, Inexact);
+        assert_eq!(entry(&t, 7), (Exact, vec![0xFF]));
+        assert_eq!(entry(&t, 4), (Exact, b"eexee".to_vec()));
+        // Chains that cannot be cut per token are refused as a whole.
+        for spec in [
+            json!({"type":"Sequence","decoders":[{"type":"ByteLevel"},
+                {"type":"Replace","pattern":{"String":"ab"},"content":"X"}]}),
+            json!({"type":"Sequence","decoders":[{"type":"Fuse"},
+                {"type":"Replace","pattern":{"String":"ab"},"content":"X"}]}),
+            json!({"type":"Sequence","decoders":[{"type":"ByteLevel"},
+                {"type":"Metaspace","replacement":"\u{2581}","prepend_scheme":"first"}]}),
+        ] {
+            let t = load(spec).unwrap();
+            assert!(t.continuation_chain().is_err());
+            assert_eq!(entry(&t, 0).0, Inexact);
+        }
     }
 
     #[test]

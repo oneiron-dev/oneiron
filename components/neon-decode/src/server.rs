@@ -2,6 +2,7 @@
 //! a cancel can be read on the same connection during decode. Only one
 //! writer at a time may touch a frame, including its ancillary byte.
 use crate::{backend::{complete, Budget, DecodeBackend, PAGE}, device::Refusal, eval,
+            exact_memory_wire,
             frame::{self, Frame, CHAT_JSON, EVAL_JSON, SNAPSHOT_V1},
             identity, ids_sha256, nonce, prompt::{Config, Prompt},
             schedule::{Scheduler, Ticket, Work}, session::{self, Sessions}, transport, Result};
@@ -87,6 +88,22 @@ impl Peer {
             } else { (Frame::new("final",id,body), file) };
             frame.seq = Some(state.seq);
             let _ = self.write_locked(&writer,frame,attach);
+        }
+    }
+    /// Ends a registered call with `refusal` and all its fields, or with `released` if it was cancelled.
+    #[cfg(feature = "keepsake")]
+    pub(crate) fn refuse_call(&self, id: u64, refusal: &Refusal) {
+        let writer = self.writer.lock().unwrap();
+        let state = self.calls.lock().unwrap().remove(&id);
+        if let Some(state) = state {
+            let frame = if state.cancelled {
+                let mut f = Frame::new("released", id, json!({"outcome":"cancelled"}));
+                f.seq = Some(state.seq);
+                f
+            } else {
+                Frame::new("refused", id, refusal.body.clone())
+            };
+            let _ = self.write_locked(&writer, frame, None);
         }
     }
     #[cfg(feature = "keepsake")]
@@ -313,6 +330,13 @@ impl<B: DecodeBackend> Server<B> {
                 // Wake only our private listener; no outside connections.
                 let _ = UnixStream::connect(path);
                 Ok(())
+            }
+            // This server holds no index: a request that asks for the exact memory is refused, never decoded
+            // without it.
+            "generate" | "session.generate" | "session.create" | "session.import" | "eval.run"
+                if exact_memory_wire::binding_in(&f.body).is_some() => {
+                peer.refuse(id, &exact_memory_wire::not_served(op, "the single-model worker holds no index; \
+                                                                     the exact memory runs in mode: device"))
             }
             "eval.run" => self.start_eval(peer,path,&f,fd),
             "generate" | "session.generate" => {

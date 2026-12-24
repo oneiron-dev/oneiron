@@ -6,9 +6,13 @@ pub mod backend;
 pub mod client;
 pub mod device;
 pub mod eval;
+pub mod exact_memory;
+pub mod exact_memory_wire;
 pub mod execution;
 pub mod frame;
 pub mod identity;
+pub mod index;
+pub mod index_wire;
 #[cfg(feature = "keepsake")]
 pub mod keepsake;
 pub mod prompt;

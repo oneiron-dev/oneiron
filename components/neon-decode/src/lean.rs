@@ -82,6 +82,10 @@ use unicode_normalization::UnicodeNormalization;
 /// input text (as added tokens).
 pub struct Tokenizer {
     added_tokens: Vec<AddedToken>,
+    /// Every id of the added-token array, special or not, taken before the dedup of contents below (B3 of the
+    /// exact-memory mode as answer 29 N3 restates it); for a GGUF, every token of type CONTROL or USER_DEFINED.
+    /// Ascending, each once.
+    added_token_ids: Vec<u32>,
     normalizer: Normalizer,
     pre_tokenizer: Option<PreTokenizer>,
     model: Model,
@@ -98,7 +102,7 @@ impl Tokenizer {
             return Err("qwen35 vocabulary length".into());
         }
         let mut vocab = HashMap::with_capacity(count);
-        let mut added_tokens = Vec::new();
+        let mut added_tokens: Vec<AddedToken> = Vec::new();
         for (i, text) in gguf.tokens.iter().enumerate() {
             let id = u32::try_from(i).map_err(|_| "vocabulary overflow")?;
             if text.is_empty() || vocab.insert(text.clone(), id).is_some() {
@@ -129,7 +133,8 @@ impl Tokenizer {
             behavior: SplitBehavior::Isolated, invert: false,
         };
         let bytes = PreTokenizer::ByteLevel { add_prefix_space: false, use_regex: false };
-        Ok(Self { decoder, added_tokens, normalizer: Normalizer::Identity,
+        let added_token_ids = added_tokens.iter().map(|t| t.id).collect();
+        Ok(Self { decoder, added_tokens, added_token_ids, normalizer: Normalizer::Identity,
             pre_tokenizer: Some(PreTokenizer::Sequence(vec![split, bytes])), model })
     }
 
@@ -158,16 +163,42 @@ impl Tokenizer {
             Some(v) => Some(parse_pre_tokenizer(v)?),
         };
         let mut added_tokens = parse_added_tokens(obj.get("added_tokens"), &model)?;
+        let mut added_token_ids: Vec<u32> = added_tokens.iter().map(|t| t.id).collect();
+        added_token_ids.sort_unstable();
+        added_token_ids.dedup();
         let mut seen = std::collections::HashSet::new();
         added_tokens.retain(|t| seen.insert(t.content.clone()));
         let decoder = decoder::Decoder::load(obj.get("decoder"), &model, &added_tokens)?;
         Ok(Self {
             decoder,
             added_tokens,
+            added_token_ids,
             normalizer,
             pre_tokenizer,
             model,
         })
+    }
+
+    /// Every id of the added-token array before the dedup of contents (GGUF: every CONTROL or USER_DEFINED
+    /// token), ascending.
+    pub fn added_token_ids(&self) -> &[u32] { &self.added_token_ids }
+
+    /// One more than the largest id the decoder or the added-token array knows (an added token dropped by the
+    /// dedup of contents keeps its id in the table).
+    pub fn vocab_len(&self) -> usize {
+        self.decoder.vocab_len().max(self.added_token_ids.last().map_or(0, |&id| id as usize + 1))
+    }
+
+    /// Whether the decoder chain gives every token's bytes in mid-sequence context on its own; the reason if
+    /// it does not (see [`Tokenizer::continuation_bytes`]).
+    pub fn continuation_chain(&self) -> crate::Result<()> { self.decoder.continuation_chain() }
+
+    /// Append to `out` the exact bytes token `id` adds to the decoded text in mid-sequence context: inside a
+    /// run, never as the first token of a sequence (a Metaspace replacement is a space there), raw bytes for a
+    /// byte-level piece or a byte-fallback token (no U+FFFD for half a character). `Inexact` (nothing appended)
+    /// when the chain cannot give them for this token alone; `Absent` for an id no token has.
+    pub fn continuation_bytes(&self, id: u32, out: &mut Vec<u8>) -> crate::exact_memory::EntryKind {
+        self.decoder.continuation_bytes(id, out)
     }
 
     /// Encode text to token ids. No BOS/EOS is added (see the module
@@ -184,6 +215,46 @@ impl Tokenizer {
             }
         }
         Ok(out)
+    }
+
+    /// The first id [`Tokenizer::encode`] gives for `text`, without running the model on the pieces after the
+    /// first one that yields an id (exact-memory step A uses only `ids[0]`). The steps up to that piece are those
+    /// of `encode`; an error `encode` would meet only in a later piece is not met.
+    pub fn encode_first(&self, text: &str) -> crate::Result<Option<u32>> {
+        if text.is_empty() {
+            return Ok(None);
+        }
+        for segment in split_added_tokens(text, &self.added_tokens, false) {
+            let text = match segment {
+                AddedSegment::Token(id) => return Ok(Some(id)),
+                AddedSegment::Text(s) => s,
+            };
+            let normalized = self.normalizer.apply(&text);
+            let parts = if self.added_tokens.iter().any(|t| t.normalized) {
+                split_added_tokens(&normalized, &self.added_tokens, true)
+            } else {
+                vec![AddedSegment::Text(normalized)]
+            };
+            for part in parts {
+                let plain = match part {
+                    AddedSegment::Token(id) => return Ok(Some(id)),
+                    AddedSegment::Text(s) => s,
+                };
+                if plain.is_empty() {
+                    continue;
+                }
+                let pieces: Vec<String> = match &self.pre_tokenizer {
+                    None => vec![plain],
+                    Some(pt) => pt.apply(&plain, true),
+                };
+                for piece in pieces.iter().filter(|p| !p.is_empty()) {
+                    if let Some(&id) = self.model.encode(piece)?.first() {
+                        return Ok(Some(id));
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Normalize one non-added-token segment, extract any
@@ -967,6 +1038,9 @@ impl Normalizer {
             Normalizer::Lowercase => text.to_lowercase(),
             Normalizer::Uppercase => text.to_uppercase(),
             Normalizer::Unicode { form } => match form {
+                // A text the quick check proves normalized is its own NFC (most text is): no recomposition.
+                UnicodeForm::Nfc if unicode_normalization::is_nfc_quick(text.chars())
+                    == unicode_normalization::IsNormalized::Yes => text.to_string(),
                 UnicodeForm::Nfc => text.chars().nfc().collect(),
                 UnicodeForm::Nfd => text.chars().nfd().collect(),
                 UnicodeForm::Nfkc => text.chars().nfkc().collect(),
@@ -1298,6 +1372,11 @@ fn split_added_tokens(
         return vec![AddedSegment::Text(text.to_string())];
     }
 
+    // A position can start a match only with the first byte of some token's content.
+    let mut first_bytes = [false; 256];
+    for tok in &toks {
+        first_bytes[tok.content.as_bytes()[0] as usize] = true;
+    }
     let mut segments: Vec<AddedSegment> = Vec::new();
     let mut text_start: usize = 0;
     let mut scan_pos: usize = 0;
@@ -1305,6 +1384,9 @@ fn split_added_tokens(
         let mut found: Option<(usize, &AddedToken)> = None;
         for (rel, _) in text[scan_pos..].char_indices() {
             let pos = scan_pos + rel;
+            if !first_bytes[text.as_bytes()[pos] as usize] {
+                continue;
+            }
             let mut best_at_pos: Option<&AddedToken> = None;
             for tok in &toks {
                 if !text[pos..].starts_with(tok.content.as_str()) {
@@ -2119,6 +2201,18 @@ mod tests {
                 ]
             }
         }))
+    }
+
+    #[test]
+    fn encode_first_is_the_first_id_of_encode() {
+        let tok = qwen_fixture();
+        for text in ["hello world", "hello<|im_end|>world", "<tool_call>hello", "don't", "12345", "hello  world",
+                     "hello\nworld", "", "  hello", "\n\nhello", "'t hello"] {
+            assert_eq!(tok.encode_first(text).unwrap(), tok.encode(text).unwrap().first().copied(), "{text:?}");
+        }
+        // Only the first piece goes through the model: a later piece outside the vocabulary is not met.
+        assert!(tok.encode("hello Hello").is_err());
+        assert_eq!(tok.encode_first("hello Hello").unwrap(), Some(7));
     }
 
     #[test]

@@ -41,6 +41,10 @@ metal = ["dep:neon-metal-3abc", "room-turn"]
 # Development only: the Qwen3.5 Metal bridge reads its tuning environment
 # variables. Named in `features`, so such a build never carries release pins.
 metal-tuning-env = ["qwen35", "neon-decode-qwen35-gguf/metal-tuning-env"]
+# Exact index, wire v3.4: ONIX_CODEC_ZSTD (2) through the system libzstd (`-lzstd`), on Linux. No crate is added.
+# Without it, and on every other system, the worker reads codecs 0 (plain) and 1 (LZ4, pure Rust) and refuses
+# codec 2 by name (`unsupported_codec`).
+index-zstd = []
 
 [[example]]
 name = "s7_g"
@@ -65,6 +69,11 @@ required-features = ["keepsake", "qwen35"]
 [[example]]
 name = "make_qwen35_above_pack"
 required-features = ["qwen35"]
+
+# The 1,000,000-turn benchmark of the exact index: corpus, vault builder and the measurement.
+[[example]]
+name = "bench_csm8_1m"
+path = "examples/bench_csm8_1m.rs"
 
 # Keep the component suite at the same optimization level as its own workspace.
 [profile.test.package.neon-decode-qwen35-gguf]
@@ -100,6 +109,12 @@ opt-level = 3
 
 [profile.release-hot]
 inherits = "release"
+
+# The index's hot loops (anchor sort, LZ4, page scans) at opt-level 3; the shipping release stays at "z".
+# For the benchmark: `--profile release-index --example bench_csm8_1m`.
+[profile.release-index]
+inherits = "release"
+opt-level = 3
 
 [profile.release-hot.package.neon-decode-keepsake-math]
 opt-level = 3
