@@ -1,7 +1,7 @@
 //! Resumed-session opening binding, interrupted-opening reconciliation, and whole-ask end matching
 //! (row m3-resume-keeps-the-right-opening).
 
-use super::closing::{self, Broken, Closing, CutMoment, Stretch, Transcript};
+use super::closing::{self, Broken, Closing, CutMoment, CutStretch, Stretch, Transcript};
 use super::live_import::SessionLog;
 use super::{
     DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, HARNESS, HOOK_SESSION, Handed, Hook,
@@ -981,9 +981,49 @@ fn now_millis() -> u64 {
         .unwrap_or(0)
 }
 
+/// Where an unmatched end stands relative to the open turn's opening, as the transcript shows:
+/// transcript order decides before `sessions-cut` is consulted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranscriptOrder {
+    /// A non-own user ask row stands after the open turn's opening in the transcript: this end
+    /// is a new ask cutting the open turn, never a cut turn's late end.
+    AfterOpening(u64),
+    /// No cutting ask row stands after the open turn's opening (the ask stood before it, or no
+    /// transcript is available): a digest match in `sessions-cut` is judged the late end.
+    NotAfterOpening,
+}
+
+impl TranscriptOrder {
+    fn of(cut_stretch: Option<&CutStretch>) -> Self {
+        match cut_stretch.map(|c| c.cut_at) {
+            Some(CutMoment::At(ms)) => Self::AfterOpening(ms),
+            _ => Self::NotAfterOpening,
+        }
+    }
+}
+
+fn record_cut_lines(
+    folder: &Path,
+    session: &str,
+    at: u64,
+    cut_by: &AskDigest,
+    cut_stretch: Option<&CutStretch>,
+) {
+    mark_line(
+        folder,
+        session,
+        &format!("{CUT_LINE}{at} {}", cut_by.as_str()),
+    );
+    if let Some(said) = cut_stretch.map(|c| &c.stretch) {
+        mark_line(folder, session, &format!("{CUT_LOG_LINE}{}", said.line()));
+    }
+}
+
 /// Records the cut on `session`'s standing open mark when an end of another ask of the same
 /// session arrives while the mark stands (for example after a dropped start), unless the end is
-/// the late end of a turn of this session that was already cut. Stores only the cutting ask's
+/// judged the late end of a turn of this session that was already cut. When a transcript is
+/// available, its order decides first: an ask row standing after the open turn's opening is
+/// always a new ask and never consults or consumes `sessions-cut`. Stores only the cutting ask's
 /// digest, the cut moment, the bounded transcript stretch up to that ask, and any note IDs already
 /// booked by the differing end.
 fn record_cut_on_mark(
@@ -1008,45 +1048,47 @@ fn record_cut_on_mark(
         return;
     }
     let effective_room = room.or_else(|| mark_in_room.and_then(|m| m.room.as_deref()));
-    let late_end_of_cut = asked
-        .as_deref()
-        .zip(effective_room)
-        .is_some_and(|(asked, room)| consume_cut_ask(folder, session, room, &AskDigest::of(asked)));
     let Some(mark) = mark_in_room else {
+        if let Some((asked, room)) = asked.as_deref().zip(effective_room) {
+            consume_cut_ask(folder, session, room, &AskDigest::of(asked));
+        }
         return;
     };
-    if !late_end_of_cut {
-        if mark.cut.is_none() && asked.is_none() && !handed.asked_image {
-            return;
-        }
+    if mark.cut.is_none() && asked.is_none() && !handed.asked_image {
+        return;
+    }
+    if mark.cut.is_none() || asked.is_some() {
         let cut_by = AskDigest::of(asked.as_deref().unwrap_or_default());
-        if mark.cut.is_none() {
-            let fallback_log = handed
-                .transcript
-                .is_none()
-                .then(|| {
-                    mark.log
-                        .as_ref()
-                        .and_then(|was| Transcript::now(was.path()))
-                })
-                .flatten();
-            let log = handed.transcript.as_ref().or(fallback_log.as_ref());
-            let cut_stretch = log.and_then(|log| log.stretch_and_cut_at(mark, Some(&cut_by)));
+        let fallback_log = handed
+            .transcript
+            .is_none()
+            .then(|| {
+                mark.log
+                    .as_ref()
+                    .and_then(|was| Transcript::now(was.path()))
+            })
+            .flatten();
+        let log = handed.transcript.as_ref().or(fallback_log.as_ref());
+        let cut_stretch = log.and_then(|log| log.stretch_and_cut_at(mark, Some(&cut_by)));
+        match TranscriptOrder::of(cut_stretch.as_ref()) {
             // The cut of the open turn is where this later ask BEGAN (from its transcript row's
             // timestamp, or the last timestamped row of the open turn before it), never where this
-            // ask ended. Without a timestamp telling when it began, record 0 (fail-closed) so no
-            // note written after it can ever be booked onto the cut turn.
-            let at = match cut_stretch.as_ref().map(|c| c.cut_at) {
-                Some(CutMoment::At(ms)) => ms,
-                _ => 0,
-            };
-            mark_line(
-                folder,
-                session,
-                &format!("{CUT_LINE}{at} {}", cut_by.as_str()),
-            );
-            if let Some(said) = cut_stretch.as_ref().map(|c| &c.stretch) {
-                mark_line(folder, session, &format!("{CUT_LOG_LINE}{}", said.line()));
+            // ask ended.
+            TranscriptOrder::AfterOpening(at) => {
+                if mark.cut.is_none() {
+                    record_cut_lines(folder, session, at, &cut_by, cut_stretch.as_ref());
+                }
+            }
+            TranscriptOrder::NotAfterOpening => {
+                let late_end = asked
+                    .as_deref()
+                    .zip(effective_room)
+                    .is_some_and(|(_, room)| consume_cut_ask(folder, session, room, &cut_by));
+                // Without a timestamp telling when it began, record 0 (fail-closed) so no note
+                // written after it can ever be booked onto the cut turn.
+                if !late_end && mark.cut.is_none() {
+                    record_cut_lines(folder, session, 0, &cut_by, cut_stretch.as_ref());
+                }
             }
         }
     }
