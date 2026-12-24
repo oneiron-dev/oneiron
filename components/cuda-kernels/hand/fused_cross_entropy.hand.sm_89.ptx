@@ -1,0 +1,395 @@
+//
+// The plain fused cross-entropy FORWARD, written by hand in PTX for sm_89 (RTX 4090).
+//
+// The same kernel as src/main.rs (the Rust form), with the same name and the same parameters, so that one host
+// (leaves/leaf-cuda) launches either: one block is one warp (32 threads) and takes 16 rows; grid = ceil(rows / 16).
+//
+//   loss[r] = ln(sum over v of exp(h_r . e_v)) - h_r . e_target[r]
+//
+// A block takes its 16 rows of the hidden states against 8 vocabulary entries at a time, 16 values of the width at a
+// step: one mma.sync m16n8k16 (bf16 inputs, fp32 accumulator) a step. Lane group * 4 + quad holds, of A, the rows
+// group and group + 8 in the columns quad * 2, quad * 2 + 1, quad * 2 + 8, quad * 2 + 9; of B, the same four
+// columns of vocabulary entry first + group; of the accumulator, the rows group and group + 8 against the entries
+// first + quad * 2 and first + quad * 2 + 1. No logit is kept beyond its tile: each lane keeps, for its two rows,
+// the top logit so far, the sum of exp(logit - top) and the target's logit; at the end the four lanes of a group
+// fold what they kept (two butterfly shuffles) and the lane with quad 0 writes the two losses.
+//
+// Rows, width and vocabulary need not be multiples of 16, 16 and 8. What lies beyond an edge is read as zero (the
+// loads are predicated, so every lane reaches every mma.sync and every shuffle) and its logits are left out. A row
+// that does not lie whole inside its buffer's length is read as zero as well.
+//
+// exp(x) is ex2.approx(x * log2(e)); ln(x) is lg2.approx(x) * ln(2); as in the Rust form.
+//   0f3FB8AA3B = log2(e)    0f3F317218 = ln(2)    0fFF7FFFFF = the lowest fp32: the top of a row nothing was taken into
+//
+
+.version 7.8
+.target sm_89
+.address_size 64
+
+.visible .entry fused_cross_entropy(
+	.param .u64 hidden,
+	.param .u64 hidden_len,
+	.param .u64 embedding,
+	.param .u64 embedding_len,
+	.param .u64 targets,
+	.param .u64 targets_len,
+	.param .u64 loss,
+	.param .u64 loss_len,
+	.param .u32 width,
+	.param .u32 vocab
+)
+{
+	.reg .u64 %hidden, %hidden_len, %embedding, %embedding_len, %targets, %targets_len, %loss, %rows;
+	.reg .u64 %width, %vocab, %group, %quad2, %upper_row, %lower_row, %upper_base, %lower_base;
+	.reg .u64 %first, %entry, %entry_base, %step, %column, %offset, %ha, %hb, %ea, %held, %t, %u;
+	.reg .u32 %r32, %lane, %quad, %upper_target, %lower_target, %lo, %hi, %word32;
+	.reg .b32 %a0, %a1, %a2, %a3, %b0, %b1;
+	.reg .f32 %d0, %d1, %d2, %d3;
+	.reg .f32 %upper_top, %upper_sum, %upper_aim, %lower_top, %lower_sum, %lower_aim;
+	.reg .f32 %top, %x, %y, %other_top, %other_sum, %other_aim;
+	.reg .pred %p, %q, %upper_in, %lower_in, %upper_read, %lower_read, %entry_read;
+	.reg .pred %c0, %c1, %c8, %c9, %in_vocab, %is_target, %writer;
+
+	ld.param.u64 %hidden, [hidden];
+	ld.param.u64 %hidden_len, [hidden_len];
+	ld.param.u64 %embedding, [embedding];
+	ld.param.u64 %embedding_len, [embedding_len];
+	ld.param.u64 %targets, [targets];
+	ld.param.u64 %targets_len, [targets_len];
+	ld.param.u64 %loss, [loss];
+	ld.param.u64 %rows, [loss_len];
+	ld.param.u32 %r32, [width];
+	cvt.u64.u32 %width, %r32;
+	ld.param.u32 %r32, [vocab];
+	cvt.u64.u32 %vocab, %r32;
+
+	// This lane's place in the warp's tile, and its two rows.
+	mov.u32 %lane, %laneid;
+	and.b32 %quad, %lane, 3;
+	shr.u32 %r32, %lane, 2;
+	cvt.u64.u32 %group, %r32;
+	shl.b32 %r32, %quad, 1;
+	cvt.u64.u32 %quad2, %r32;
+	mov.u32 %r32, %ctaid.x;
+	cvt.u64.u32 %upper_row, %r32;
+	shl.b64 %upper_row, %upper_row, 4;
+	add.u64 %upper_row, %upper_row, %group;
+	add.u64 %lower_row, %upper_row, 8;
+
+	// The upper row: is it a row (%upper_in), does it lie whole in the hidden states (%upper_read), where it starts,
+	// and its target (an entry no vocabulary has when the row is beyond the targets).
+	setp.lt.u64 %upper_in, %upper_row, %rows;
+	mul.lo.u64 %t, %upper_row, %width;
+	add.u64 %u, %t, %width;
+	setp.le.u64 %p, %u, %hidden_len;
+	and.pred %upper_read, %upper_in, %p;
+	shl.b64 %t, %t, 1;
+	add.u64 %upper_base, %hidden, %t;
+	mov.u32 %upper_target, 0xffffffff;
+	setp.lt.u64 %p, %upper_row, %targets_len;
+	shl.b64 %t, %upper_row, 2;
+	add.u64 %t, %targets, %t;
+	@%p ld.global.u32 %upper_target, [%t];
+	mov.f32 %upper_top, 0fFF7FFFFF;
+	mov.f32 %upper_sum, 0f00000000;
+	mov.f32 %upper_aim, 0f00000000;
+
+	// The lower row: is it a row (%lower_in), does it lie whole in the hidden states (%lower_read), where it starts,
+	// and its target (an entry no vocabulary has when the row is beyond the targets).
+	setp.lt.u64 %lower_in, %lower_row, %rows;
+	mul.lo.u64 %t, %lower_row, %width;
+	add.u64 %u, %t, %width;
+	setp.le.u64 %p, %u, %hidden_len;
+	and.pred %lower_read, %lower_in, %p;
+	shl.b64 %t, %t, 1;
+	add.u64 %lower_base, %hidden, %t;
+	mov.u32 %lower_target, 0xffffffff;
+	setp.lt.u64 %p, %lower_row, %targets_len;
+	shl.b64 %t, %lower_row, 2;
+	add.u64 %t, %targets, %t;
+	@%p ld.global.u32 %lower_target, [%t];
+	mov.f32 %lower_top, 0fFF7FFFFF;
+	mov.f32 %lower_sum, 0f00000000;
+	mov.f32 %lower_aim, 0f00000000;
+
+	// Every tile of 8 vocabulary entries, from entry %first.
+	mov.u64 %first, 0;
+L_tile:
+	setp.ge.u64 %p, %first, %vocab;
+	@%p bra L_fold;
+	// This lane's entry of B: is it an entry that lies whole in the embedding (%entry_read), and where it starts.
+	add.u64 %entry, %first, %group;
+	setp.lt.u64 %q, %entry, %vocab;
+	mul.lo.u64 %t, %entry, %width;
+	add.u64 %u, %t, %width;
+	setp.le.u64 %p, %u, %embedding_len;
+	and.pred %entry_read, %q, %p;
+	shl.b64 %t, %t, 1;
+	add.u64 %entry_base, %embedding, %t;
+	mov.f32 %d0, 0f00000000;
+	mov.f32 %d1, 0f00000000;
+	mov.f32 %d2, 0f00000000;
+	mov.f32 %d3, 0f00000000;
+
+	// Every step of 16 values of the width, from value %step.
+	mov.u64 %step, 0;
+L_step:
+	setp.ge.u64 %p, %step, %width;
+	@%p bra L_take;
+	// This lane's four columns: %column, + 1, + 8, + 9; which of them are inside the width.
+	add.u64 %column, %step, %quad2;
+	setp.lt.u64 %c0, %column, %width;
+	add.u64 %t, %column, 1;
+	setp.lt.u64 %c1, %t, %width;
+	add.u64 %t, %column, 8;
+	setp.lt.u64 %c8, %t, %width;
+	add.u64 %t, %column, 9;
+	setp.lt.u64 %c9, %t, %width;
+	shl.b64 %offset, %column, 1;
+	add.u64 %ha, %upper_base, %offset;
+	add.u64 %hb, %lower_base, %offset;
+	add.u64 %ea, %entry_base, %offset;
+
+	// %a0: the upper row, columns + 0 and + 1
+	mov.u32 %lo, 0;
+	mov.u32 %hi, 0;
+	and.pred %p, %upper_read, %c0;
+	@%p ld.global.u16 %lo, [%ha];
+	and.pred %p, %upper_read, %c1;
+	@%p ld.global.u16 %hi, [%ha+2];
+	shl.b32 %hi, %hi, 16;
+	or.b32 %a0, %lo, %hi;
+
+	// %a1: the lower row, columns + 0 and + 1
+	mov.u32 %lo, 0;
+	mov.u32 %hi, 0;
+	and.pred %p, %lower_read, %c0;
+	@%p ld.global.u16 %lo, [%hb];
+	and.pred %p, %lower_read, %c1;
+	@%p ld.global.u16 %hi, [%hb+2];
+	shl.b32 %hi, %hi, 16;
+	or.b32 %a1, %lo, %hi;
+
+	// %a2: the upper row, columns + 8 and + 9
+	mov.u32 %lo, 0;
+	mov.u32 %hi, 0;
+	and.pred %p, %upper_read, %c8;
+	@%p ld.global.u16 %lo, [%ha+16];
+	and.pred %p, %upper_read, %c9;
+	@%p ld.global.u16 %hi, [%ha+18];
+	shl.b32 %hi, %hi, 16;
+	or.b32 %a2, %lo, %hi;
+
+	// %a3: the lower row, columns + 8 and + 9
+	mov.u32 %lo, 0;
+	mov.u32 %hi, 0;
+	and.pred %p, %lower_read, %c8;
+	@%p ld.global.u16 %lo, [%hb+16];
+	and.pred %p, %lower_read, %c9;
+	@%p ld.global.u16 %hi, [%hb+18];
+	shl.b32 %hi, %hi, 16;
+	or.b32 %a3, %lo, %hi;
+
+	// %b0: the lane's entry, columns + 0 and + 1
+	mov.u32 %lo, 0;
+	mov.u32 %hi, 0;
+	and.pred %p, %entry_read, %c0;
+	@%p ld.global.u16 %lo, [%ea];
+	and.pred %p, %entry_read, %c1;
+	@%p ld.global.u16 %hi, [%ea+2];
+	shl.b32 %hi, %hi, 16;
+	or.b32 %b0, %lo, %hi;
+
+	// %b1: the lane's entry, columns + 8 and + 9
+	mov.u32 %lo, 0;
+	mov.u32 %hi, 0;
+	and.pred %p, %entry_read, %c8;
+	@%p ld.global.u16 %lo, [%ea+16];
+	and.pred %p, %entry_read, %c9;
+	@%p ld.global.u16 %hi, [%ea+18];
+	shl.b32 %hi, %hi, 16;
+	or.b32 %b1, %lo, %hi;
+
+	// tile = A x B + tile: A[m][k] = hidden[row m][%step + k], B[k][n] = embedding[%first + n][%step + k].
+	mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 {%d0, %d1, %d2, %d3}, {%a0, %a1, %a2, %a3}, {%b0, %b1}, {%d0, %d1, %d2, %d3};
+	add.u64 %step, %step, 16;
+	bra L_step;
+
+	// The tile is made: take this lane's four logits into what it keeps of its two rows. %held is the entry of the
+	// accumulator's column quad * 2.
+L_take:
+	add.u64 %held, %first, %quad2;
+
+	// %d0: the upper row against entry %held. Left out when the entry is beyond the vocabulary.
+	setp.lt.u64 %in_vocab, %held, %vocab;
+	cvt.u32.u64 %word32, %held;
+	setp.eq.u32 %is_target, %word32, %upper_target;
+	and.pred %is_target, %is_target, %in_vocab;
+	selp.f32 %upper_aim, %d0, %upper_aim, %is_target;
+	max.f32 %top, %upper_top, %d0;
+	sub.f32 %x, %upper_top, %top;
+	mul.f32 %x, %x, 0f3FB8AA3B;
+	ex2.approx.f32 %x, %x;
+	mul.f32 %x, %upper_sum, %x;
+	sub.f32 %y, %d0, %top;
+	mul.f32 %y, %y, 0f3FB8AA3B;
+	ex2.approx.f32 %y, %y;
+	add.f32 %x, %x, %y;
+	selp.f32 %upper_top, %top, %upper_top, %in_vocab;
+	selp.f32 %upper_sum, %x, %upper_sum, %in_vocab;
+
+	// %d1: the upper row against entry %held + 1. Left out when the entry is beyond the vocabulary.
+	add.u64 %t, %held, 1;
+	setp.lt.u64 %in_vocab, %t, %vocab;
+	cvt.u32.u64 %word32, %t;
+	setp.eq.u32 %is_target, %word32, %upper_target;
+	and.pred %is_target, %is_target, %in_vocab;
+	selp.f32 %upper_aim, %d1, %upper_aim, %is_target;
+	max.f32 %top, %upper_top, %d1;
+	sub.f32 %x, %upper_top, %top;
+	mul.f32 %x, %x, 0f3FB8AA3B;
+	ex2.approx.f32 %x, %x;
+	mul.f32 %x, %upper_sum, %x;
+	sub.f32 %y, %d1, %top;
+	mul.f32 %y, %y, 0f3FB8AA3B;
+	ex2.approx.f32 %y, %y;
+	add.f32 %x, %x, %y;
+	selp.f32 %upper_top, %top, %upper_top, %in_vocab;
+	selp.f32 %upper_sum, %x, %upper_sum, %in_vocab;
+
+	// %d2: the lower row against entry %held. Left out when the entry is beyond the vocabulary.
+	setp.lt.u64 %in_vocab, %held, %vocab;
+	cvt.u32.u64 %word32, %held;
+	setp.eq.u32 %is_target, %word32, %lower_target;
+	and.pred %is_target, %is_target, %in_vocab;
+	selp.f32 %lower_aim, %d2, %lower_aim, %is_target;
+	max.f32 %top, %lower_top, %d2;
+	sub.f32 %x, %lower_top, %top;
+	mul.f32 %x, %x, 0f3FB8AA3B;
+	ex2.approx.f32 %x, %x;
+	mul.f32 %x, %lower_sum, %x;
+	sub.f32 %y, %d2, %top;
+	mul.f32 %y, %y, 0f3FB8AA3B;
+	ex2.approx.f32 %y, %y;
+	add.f32 %x, %x, %y;
+	selp.f32 %lower_top, %top, %lower_top, %in_vocab;
+	selp.f32 %lower_sum, %x, %lower_sum, %in_vocab;
+
+	// %d3: the lower row against entry %held + 1. Left out when the entry is beyond the vocabulary.
+	add.u64 %t, %held, 1;
+	setp.lt.u64 %in_vocab, %t, %vocab;
+	cvt.u32.u64 %word32, %t;
+	setp.eq.u32 %is_target, %word32, %lower_target;
+	and.pred %is_target, %is_target, %in_vocab;
+	selp.f32 %lower_aim, %d3, %lower_aim, %is_target;
+	max.f32 %top, %lower_top, %d3;
+	sub.f32 %x, %lower_top, %top;
+	mul.f32 %x, %x, 0f3FB8AA3B;
+	ex2.approx.f32 %x, %x;
+	mul.f32 %x, %lower_sum, %x;
+	sub.f32 %y, %d3, %top;
+	mul.f32 %y, %y, 0f3FB8AA3B;
+	ex2.approx.f32 %y, %y;
+	add.f32 %x, %x, %y;
+	selp.f32 %lower_top, %top, %lower_top, %in_vocab;
+	selp.f32 %lower_sum, %x, %lower_sum, %in_vocab;
+
+	add.u64 %first, %first, 8;
+	bra L_tile;
+
+	// Every tile is taken. The four lanes of a group hold a row's logits between them: fold what they kept, with
+	// the lane 1 away and then with the lane 2 away. Every lane does it; after it each holds the whole row.
+L_fold:
+
+	// The upper row with the lane 1 away.
+	shfl.sync.bfly.b32 %other_top, %upper_top, 1, 0x1f, 0xffffffff;
+	shfl.sync.bfly.b32 %other_sum, %upper_sum, 1, 0x1f, 0xffffffff;
+	shfl.sync.bfly.b32 %other_aim, %upper_aim, 1, 0x1f, 0xffffffff;
+	max.f32 %top, %upper_top, %other_top;
+	sub.f32 %x, %upper_top, %top;
+	mul.f32 %x, %x, 0f3FB8AA3B;
+	ex2.approx.f32 %x, %x;
+	mul.f32 %x, %upper_sum, %x;
+	sub.f32 %y, %other_top, %top;
+	mul.f32 %y, %y, 0f3FB8AA3B;
+	ex2.approx.f32 %y, %y;
+	mul.f32 %y, %other_sum, %y;
+	add.f32 %upper_sum, %x, %y;
+	mov.f32 %upper_top, %top;
+	add.f32 %upper_aim, %upper_aim, %other_aim;
+
+	// The upper row with the lane 2 away.
+	shfl.sync.bfly.b32 %other_top, %upper_top, 2, 0x1f, 0xffffffff;
+	shfl.sync.bfly.b32 %other_sum, %upper_sum, 2, 0x1f, 0xffffffff;
+	shfl.sync.bfly.b32 %other_aim, %upper_aim, 2, 0x1f, 0xffffffff;
+	max.f32 %top, %upper_top, %other_top;
+	sub.f32 %x, %upper_top, %top;
+	mul.f32 %x, %x, 0f3FB8AA3B;
+	ex2.approx.f32 %x, %x;
+	mul.f32 %x, %upper_sum, %x;
+	sub.f32 %y, %other_top, %top;
+	mul.f32 %y, %y, 0f3FB8AA3B;
+	ex2.approx.f32 %y, %y;
+	mul.f32 %y, %other_sum, %y;
+	add.f32 %upper_sum, %x, %y;
+	mov.f32 %upper_top, %top;
+	add.f32 %upper_aim, %upper_aim, %other_aim;
+
+	// The lower row with the lane 1 away.
+	shfl.sync.bfly.b32 %other_top, %lower_top, 1, 0x1f, 0xffffffff;
+	shfl.sync.bfly.b32 %other_sum, %lower_sum, 1, 0x1f, 0xffffffff;
+	shfl.sync.bfly.b32 %other_aim, %lower_aim, 1, 0x1f, 0xffffffff;
+	max.f32 %top, %lower_top, %other_top;
+	sub.f32 %x, %lower_top, %top;
+	mul.f32 %x, %x, 0f3FB8AA3B;
+	ex2.approx.f32 %x, %x;
+	mul.f32 %x, %lower_sum, %x;
+	sub.f32 %y, %other_top, %top;
+	mul.f32 %y, %y, 0f3FB8AA3B;
+	ex2.approx.f32 %y, %y;
+	mul.f32 %y, %other_sum, %y;
+	add.f32 %lower_sum, %x, %y;
+	mov.f32 %lower_top, %top;
+	add.f32 %lower_aim, %lower_aim, %other_aim;
+
+	// The lower row with the lane 2 away.
+	shfl.sync.bfly.b32 %other_top, %lower_top, 2, 0x1f, 0xffffffff;
+	shfl.sync.bfly.b32 %other_sum, %lower_sum, 2, 0x1f, 0xffffffff;
+	shfl.sync.bfly.b32 %other_aim, %lower_aim, 2, 0x1f, 0xffffffff;
+	max.f32 %top, %lower_top, %other_top;
+	sub.f32 %x, %lower_top, %top;
+	mul.f32 %x, %x, 0f3FB8AA3B;
+	ex2.approx.f32 %x, %x;
+	mul.f32 %x, %lower_sum, %x;
+	sub.f32 %y, %other_top, %top;
+	mul.f32 %y, %y, 0f3FB8AA3B;
+	ex2.approx.f32 %y, %y;
+	mul.f32 %y, %other_sum, %y;
+	add.f32 %lower_sum, %x, %y;
+	mov.f32 %lower_top, %top;
+	add.f32 %lower_aim, %lower_aim, %other_aim;
+
+	// The lane with quad 0 writes its group's two rows.
+	setp.eq.u32 %writer, %quad, 0;
+
+	// loss[upper row] = top + ln(sum) - the target's logit, when the row is a row.
+	and.pred %p, %writer, %upper_in;
+	lg2.approx.f32 %x, %upper_sum;
+	mul.f32 %x, %x, 0f3F317218;
+	add.f32 %x, %upper_top, %x;
+	sub.f32 %x, %x, %upper_aim;
+	shl.b64 %t, %upper_row, 2;
+	add.u64 %t, %loss, %t;
+	@%p st.global.f32 [%t], %x;
+
+	// loss[lower row] = top + ln(sum) - the target's logit, when the row is a row.
+	and.pred %p, %writer, %lower_in;
+	lg2.approx.f32 %x, %lower_sum;
+	mul.f32 %x, %x, 0f3F317218;
+	add.f32 %x, %lower_top, %x;
+	sub.f32 %x, %x, %lower_aim;
+	shl.b64 %t, %lower_row, 2;
+	add.u64 %t, %loss, %t;
+	@%p st.global.f32 [%t], %x;
+	ret;
+}

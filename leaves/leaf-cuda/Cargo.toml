@@ -1,0 +1,16 @@
+[package]
+name = "leaf-cuda"
+description = "The one place for CUDA in the tree. Loads the driver library (libcuda.so.1) at run time and speaks the driver API itself: context, stream, device buffers, the load of a built module handed in as bytes with its arch (PTX text or a cubin), a function by name, launch, wait. No CUDA at link time, no build script, no crate of a CUDA toolkit: on a machine with no driver library, opening is a plain refusal. Also holds the plain fp32 reference of the fused cross-entropy. New, not copied from the old engine. Names no crate of the workspace."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "leaf"
+
+[lib]
+doctest = false
+
+# The one outside crate: the loader of a shared library at run time (already in the workspace's Cargo.lock).
+[dependencies]
+libloading = "0.8"

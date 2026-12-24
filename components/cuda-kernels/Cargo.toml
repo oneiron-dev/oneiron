@@ -1,0 +1,20 @@
+# The kernel crate: device code in Rust, built ONLY by the house's fork of NVIDIA's CUDA Rust
+# (the toolchain at /opt/cuda-rust-42786cc8aaf8):
+#     cargo-oxide-boxed build --arch sm_89
+# It stands OUTSIDE the root workspace, with a [workspace] and a Cargo.lock of its own: the tree's normal build never
+# builds it and no manifest of the tree names it. What it builds is kept as text in built/ and is what the tree
+# reads: leaves/leaf-cuda loads the kept PTX at run time and knows nothing of this crate.
+# Started from /opt/cuda-rust-42786cc8aaf8/templates/oxide-kernel-crate (its toolchain pin, its path dependencies,
+# its lock file with the package renamed).
+[package]
+name = "cuda-kernels"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+cuda-core = { path = "/opt/cuda-rust-42786cc8aaf8/repo/cuda-core" }
+cuda-device = { path = "/opt/cuda-rust-42786cc8aaf8/repo/cuda-oxide/crates/cuda-device" }
+cuda-host = { path = "/opt/cuda-rust-42786cc8aaf8/repo/cuda-oxide/crates/cuda-host" }

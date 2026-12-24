@@ -3506,6 +3506,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "leaf-cuda"
+version = "0.0.1"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
 name = "leaf-fixed-shape-runtime"
 version = "0.0.1"
 dependencies = [

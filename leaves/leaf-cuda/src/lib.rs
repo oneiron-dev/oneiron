@@ -1,0 +1,30 @@
+//! The one place for CUDA in the tree.
+//!
+//! The crate loads the driver library ([`DRIVER_LIBRARY`]) at RUN time and speaks the driver API itself: a card
+//! ([`Card`], its context), a [`Stream`], device buffers ([`Buffer`]), the load of a built [`Module`], a
+//! [`Function`] by name, launch and wait. Nothing of CUDA is linked and nothing is looked for at build time, so the
+//! crate builds and its CPU-side tests pass on a machine without a card or a driver; there, [`Card::open`] answers
+//! [`Refusal::NoDriver`] and nothing panics.
+//!
+//! A module is handed in as BYTES with the arch it was built for ([`Module::new`]): PTX text or a cubin. The crate
+//! does not know who compiled it. A module for another arch than the card's is refused before the driver is asked.
+//!
+//! Every `unsafe` of the crate is in `driver.rs`, in one `impl`. What the crate gives out is safe to call: no raw
+//! pointer, handle or device address of the driver is public, a device buffer holds plain numbers only
+//! ([`Plain`]), and a launch whose arguments do not have the count and sizes the driver reports for the function is
+//! refused before the driver is asked. A kernel that writes where it should not can spoil the numbers in device
+//! buffers or make the driver refuse what follows; it cannot reach the host's memory.
+//!
+//! One thread owns a card and all that came from it (none of the types is `Send`).
+//!
+//! [`reference`] is the plain fp32 reference of the fused cross-entropy forward, the oracle of the kernels kept in
+//! `components/`.
+
+mod driver;
+mod module;
+pub mod reference;
+mod refusal;
+
+pub use driver::{Arg, Buffer, Card, DRIVER_LIBRARY, Function, Loaded, Plain, Shape, Stream};
+pub use module::{Arch, Entry, Module};
+pub use refusal::Refusal;
