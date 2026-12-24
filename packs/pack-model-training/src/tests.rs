@@ -588,3 +588,287 @@ mod on_disk_forms {
         disk.on_disk
     }
 }
+
+/// What a start by a skill adds when it names build steps (`BuildStep`, the build cache's `Step` as it stands): a start
+/// of its own form after the bytes of a start that names the disk, and, once each step is keyed and looked up, the
+/// pinned steps before the fields of the pin and of the trainer's spec. A start with none has the bytes, the pin, the
+/// trainer's spec and the run's spec of before; one with some is read whole or not at all.
+mod build_forms {
+    use crate::forms::buildcache::{InputValue, NamedInput, ReapiDigest, Step};
+    use crate::forms::{
+        Base, BuildStart, BuildStep, BuiltSpec, CheckpointPin, Destination, DiskStart, FileKind,
+        FilePin, Layout, OnDisk, PinDispatchArgs, PinnedPlan, PinnedStep, PinnedVersion, Pinning,
+        ProbePlan, RunsOn, SkillStart, StartArgs, StartInput, StartPlan, StepMade, TOOL,
+        TrainerSpec, gpu, request_of,
+    };
+    use crate::pure;
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::rows::store::BlobHash;
+    use proptest::prelude::*;
+    use serde::Serialize;
+
+    fn id(of: &[u8]) -> Id {
+        Id::of(pure::PURPOSE_RUN, &[of])
+    }
+
+    fn plan() -> StartPlan {
+        StartPlan {
+            argv: ["python3", "run.py", "settings.json"].map(String::from).to_vec(),
+            settings: b"{\"to\":3}".to_vec(),
+            base: Base::Scratch,
+            layout: Layout {
+                nodes: 1,
+                processes: 1,
+                rows: "rows.jsonl".into(),
+                settings: "settings.json".into(),
+                base: None,
+            },
+            resources: gpu::Request {
+                threads: 1,
+                memory_mib: 64,
+                disk_mib: 64,
+                devices: Vec::new(),
+                tools: vec![gpu::Tool {
+                    name: "python3".into(),
+                    version: "3".into(),
+                }],
+                whole_machine: false,
+            },
+            placement: Vec::new(),
+            destination: Destination::Here,
+            evaluation: ProbePlan {
+                harness: "run/exact@1".into(),
+                settings: Vec::new(),
+                cases: Vec::new(),
+            },
+            writes: vec![(FileKind::Weights, "result.safetensors".into())],
+        }
+    }
+
+    fn pinned_plan() -> PinnedPlan {
+        let version = |of: &[u8], hash: &str| PinnedVersion {
+            version: id(of),
+            hash: hash.repeat(64),
+        };
+        let entry = FilePin {
+            name: "run.py".into(),
+            bytes: 4,
+            hash: BlobHash::of(b"pass"),
+        };
+        PinnedPlan {
+            skill: version(b"skill", "a"),
+            program: version(b"program", "b"),
+            entry,
+            plan: plan(),
+        }
+    }
+
+    /// Steps of a command over files of the program, each with its platform, its outputs and its inputs by digest.
+    fn steps_strategy() -> impl Strategy<Value = Vec<BuildStep>> {
+        let argv = prop::collection::vec("[a-z0-9./_-]{1,12}", 1..5);
+        let env = prop::collection::vec(("[A-Z_]{1,8}", "[a-z0-9/:]{0,8}"), 0..3);
+        let platform = prop::collection::vec(("(tool\\.)?[a-z]{1,8}", "[a-z0-9._-]{1,8}"), 0..4);
+        let outputs = prop::collection::vec("out/[a-z]{1,8}\\.bin", 1..3);
+        let input = ("src/[a-z]{1,8}\\.txt", any::<[u8; 32]>(), any::<u64>());
+        let inputs = prop::collection::vec(input, 0..3);
+        let step = (argv, env, platform, outputs, inputs, any::<bool>()).prop_map(
+            |(argv, env, platform, declared_outputs, inputs, build_again)| {
+                let inputs = inputs.into_iter().map(|(name, hash, size_bytes)| NamedInput {
+                    name,
+                    value: InputValue::Digest(ReapiDigest { hash, size_bytes }),
+                });
+                let inputs = inputs.collect();
+                let step = Step {
+                    argv,
+                    env,
+                    platform,
+                    declared_outputs,
+                    inputs,
+                };
+                BuildStep { step, build_again }
+            },
+        );
+        prop::collection::vec(step, 1..4)
+    }
+
+    /// Each step keyed, and served by a result of its declared outputs or built, as `served` says.
+    fn pinned_steps(steps: &[BuildStep], served: &[bool]) -> Vec<PinnedStep> {
+        let pin = |step: &BuildStep, at: usize, served: bool| {
+            let key = ReapiDigest {
+                hash: [at as u8; 32],
+                size_bytes: 140 + at as u64,
+            };
+            let outputs = step.step.declared_outputs.iter().map(|name| FilePin {
+                name: name.clone(),
+                bytes: name.len() as u64,
+                hash: BlobHash::of(name.as_bytes()),
+            });
+            let made = match served {
+                true => StepMade::Served {
+                    result: id(&[at as u8]),
+                    outputs: outputs.collect(),
+                },
+                false => StepMade::Built,
+            };
+            let step = step.step.clone();
+            PinnedStep { step, key, made }
+        };
+        let at = steps.iter().enumerate();
+        let served = |at: usize| served.get(at).copied().unwrap_or(false);
+        at.map(|(at, step)| pin(step, at, served(at))).collect()
+    }
+
+    fn bytes(value: &impl Serialize) -> Vec<u8> {
+        postcard::to_allocvec(value).expect("plain data")
+    }
+
+    fn pin() -> PinDispatchArgs {
+        PinDispatchArgs {
+            run: id(b"run"),
+            runs_on: RunsOn::Here,
+            base: CheckpointPin {
+                model: String::new(),
+                files: Vec::new(),
+            },
+            recipe: "a".repeat(64),
+            workload: Some(id(b"workload")),
+            probes: Some(plan().evaluation),
+            writes: plan().writes,
+            plan: Some(pinned_plan()),
+            on_disk: None,
+        }
+    }
+
+    fn trainer_spec() -> TrainerSpec {
+        TrainerSpec {
+            spec: id(b"spec"),
+            training: (BlobHash::of(b"rows"), id(b"record")),
+            base: CheckpointPin {
+                model: String::new(),
+                files: Vec::new(),
+            },
+            recipe: "a".repeat(64),
+            plan: Some(pinned_plan()),
+            on_disk: None,
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// A start with build steps is a start that names the disk (what names nothing there names none), then the
+        /// steps: it reads back as its own form from its bytes and from its words, with or without `on_disk`, and
+        /// splits into the start by a skill, what it names on the disk, and its steps.
+        #[test]
+        fn a_start_with_build_steps_trails_a_start_that_names_the_disk(steps in steps_strategy(), names in any::<bool>()) {
+            let (run, skill) = (id(b"run"), id(b"skill"));
+            let on_disk = match names {
+                true => OnDisk { data: None, checkpoints: vec!["state.ckpt".into()] },
+                false => OnDisk::default(),
+            };
+            let by_skill = SkillStart { run, skill, program: None, plan: plan() };
+            let disk = DiskStart {
+                run, skill, program: None, plan: plan(), on_disk: on_disk.clone(),
+            };
+            let build = BuildStart {
+                run, skill, program: None, plan: plan(), on_disk, build_steps: steps.clone(),
+            };
+            prop_assert!(bytes(&build).starts_with(&bytes(&disk)));
+            type Start = StartInput<StartArgs>;
+            let read = |of: &[u8]| postcard::from_bytes::<Start>(of).expect("a start");
+            prop_assert_eq!(read(&bytes(&build)), StartInput::Build(Box::new(build.clone())));
+            prop_assert_eq!(read(&bytes(&disk)), StartInput::OnDisk(Box::new(disk.clone())));
+            let said = |of| serde_json::from_value::<Start>(of).expect("a start");
+            let whole = StartInput::Build(Box::new(build.clone()));
+            prop_assert_eq!(said(serde_json::json!(build)), whole);
+            if !names {
+                let mut words = serde_json::json!(build);
+                words.as_object_mut().expect("fields").remove("on_disk");
+                prop_assert_eq!(said(words), StartInput::Build(Box::new(build.clone())));
+            }
+            let told = names.then(|| disk.on_disk.clone());
+            prop_assert_eq!(build.split(), (by_skill, told, steps));
+        }
+
+        /// The pin and the trainer's spec of a start with no steps are the bytes of before; with steps, each is the
+        /// steps, then its fields, read back whole, and no cut of it reads back at all.
+        #[test]
+        fn the_pin_and_the_trainers_spec_keep_their_bytes_with_no_step_and_read_whole_with_some(steps in steps_strategy(), served in prop::collection::vec(any::<bool>(), 0..4)) {
+            let build = pinned_steps(&steps, &served);
+            let alone = Pinning::from(pin());
+            prop_assert_eq!(alone.bytes(), bytes(&pin()));
+            prop_assert_eq!(Pinning::read(&bytes(&pin())), Some(alone));
+            let pinning = Pinning { pin: pin(), build: build.clone() };
+            let with = pinning.bytes();
+            prop_assert_eq!(Pinning::read(&with), Some(pinning.clone()));
+            prop_assert_eq!(postcard::from_bytes::<Pinning>(&with).ok(), Some(pinning.clone()));
+            let said = serde_json::to_value(&pinning).expect("words");
+            prop_assert_eq!(serde_json::from_value::<Pinning>(said).ok(), Some(pinning));
+            for end in 0..with.len() {
+                prop_assert_eq!(Pinning::read(&with[..end]), None);
+            }
+            let spec = BuiltSpec { spec: trainer_spec(), build: Vec::new() };
+            prop_assert_eq!(spec.bytes(), bytes(&trainer_spec()));
+            prop_assert_eq!(BuiltSpec::read(&spec.bytes()), Some(spec));
+            let spec = BuiltSpec { spec: trainer_spec(), build };
+            let with = spec.bytes();
+            prop_assert_eq!(BuiltSpec::read(&with), Some(spec));
+            for end in 0..with.len() {
+                prop_assert_eq!(BuiltSpec::read(&with[..end]), None);
+            }
+        }
+
+        /// The spec of a plan with no build step is the spec of before; each step's key and how the cache made it are
+        /// part of it.
+        #[test]
+        fn the_spec_is_made_of_the_plan_and_of_its_build_steps(steps in steps_strategy(), at in any::<prop::sample::Index>()) {
+            let training = BlobHash::of(b"rows");
+            let plan = pinned_plan();
+            let alone = pure::spec_of_pinned(&training, &plan, None);
+            prop_assert_eq!(pure::spec_of_built(&training, &plan, None, &[]), alone);
+            let build = pinned_steps(&steps, &[]);
+            let spec = pure::spec_of_built(&training, &plan, None, &build);
+            prop_assert_ne!(spec, alone);
+            let step = at.index(build.len());
+            let mut keyed = build.clone();
+            keyed[step].key.hash[0] ^= 1;
+            prop_assert_ne!(pure::spec_of_built(&training, &plan, None, &keyed), spec);
+            let served = pinned_steps(&steps, &vec![true; steps.len()]);
+            prop_assert_ne!(pure::spec_of_built(&training, &plan, None, &served), spec);
+        }
+    }
+
+    /// The request of the run's one order is the plan's, with each tool the platform of a step that runs in the unit
+    /// names, once; a step the cache serves asks for nothing.
+    #[test]
+    fn the_request_names_the_tools_of_the_steps_that_run_in_the_unit() {
+        let step = |tool: &str, version: &str| BuildStep {
+            step: Step {
+                argv: vec!["cc".into()],
+                platform: vec![
+                    (format!("{TOOL}{tool}"), version.into()),
+                    ("device".into(), "class-a".into()),
+                ],
+                declared_outputs: vec!["out/a.bin".into()],
+                ..Step::default()
+            },
+            build_again: false,
+        };
+        let steps = [step("cc", "14"), step("ld", "2"), step("cc", "14"), step("python3", "3")];
+        let build = pinned_steps(&steps, &[false, true, false, false]);
+        let resources = plan().resources;
+        let asked = request_of(&resources, &build);
+        let named = |name: &str, version: &str| gpu::Tool {
+            name: name.into(),
+            version: version.into(),
+        };
+        assert_eq!(asked.tools, [named("python3", "3"), named("cc", "14")]);
+        let rest = gpu::Request {
+            tools: resources.tools.clone(),
+            ..asked
+        };
+        assert_eq!(rest, resources, "the plan's request is otherwise as it was");
+        let served = pinned_steps(&steps, &[true; 4]);
+        assert_eq!(request_of(&resources, &served), resources);
+    }
+}

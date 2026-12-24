@@ -1,7 +1,9 @@
 //! The declaration of the train pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{PACK, assessment, effects, gpu, keys, kinds, models, ports, skills, verbs, words};
+use crate::{
+    PACK, assessment, buildcache, effects, gpu, keys, kinds, models, ports, skills, verbs, words,
+};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::schedule::JobDecl;
@@ -88,7 +90,9 @@ pub fn declaration() -> Declaration {
     // the run's key; it places nothing. `skills.get`: a start reads the versions it names. The two reads of a
     // ticket's order and the withdraw: a run whose order a ticket places is followed, and ended, by them.
     // `gpu.order.place_open`: a run whose files must first be fetched opens a network, and its order is placed by the
-    // rule that asks the Owner first.
+    // rule that asks the Owner first. The three verbs of the build cache: a start keys and looks up its build steps,
+    // `train.inputs` reads a served step's outputs, and a take stores what a step that succeeded made. Each is a verb a
+    // program may call itself; `gpu.order.authorize`, a person's own act, is not here.
     d.grant_asked = GrantAsked {
         powers: [
             verbs::TAKE,
@@ -110,6 +114,9 @@ pub fn declaration() -> Declaration {
             gpu::ORDER_BOUND,
             gpu::WORKLOAD_WITHDRAW,
             skills::GET,
+            buildcache::KEY,
+            buildcache::LOOKUP,
+            buildcache::STORE,
             verbs::HEARD,
             models::MODEL_PUT,
             models::OFFER_PUT,
@@ -145,7 +152,8 @@ pub const TEST_OUTPUT_STAYS: &str =
 /// with the run's row. Under the owner's ruling (TRAIN-Q1, 30 Nov) a model is not deleted for an erased row, so no
 /// erase of a source reaches them. A test's row (`<run>/test/<comparison>`) is such a row too, and so is the one that
 /// says how the seat goes back (`<run>/binding`), and so is what a start pinned on the machine's own disk beside its plan
-/// (`<run>/on_disk`: folders, file names, lengths, hashes and a public place, each of the shape of a pin). What a
+/// (`<run>/on_disk`: folders, file names, lengths, hashes and a public place, each of the shape of a pin), and so are the
+/// build steps it pinned and what became of them (`<run>/build`: commands, names, keys, ids and exits, each a word). What a
 /// version answered in a test may say again what its case or its training said: it is a record made from them, and an
 /// erase takes it.
 fn declared_kinds() -> Vec<KindDecl> {
@@ -168,6 +176,7 @@ fn declared_kinds() -> Vec<KindDecl> {
             kinds::TEST,
             kinds::BINDING,
             kinds::ON_DISK,
+            kinds::BUILD,
         ],
         ..KindDecl::new(kinds::RUN, kinds::TABLE_RUN, Shape::Table)
     };
@@ -181,6 +190,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         KindDecl::new(kinds::TEST, kinds::TABLE_RUN, Shape::Table),
         KindDecl::new(kinds::BINDING, kinds::TABLE_RUN, Shape::Table),
         KindDecl::new(kinds::ON_DISK, kinds::TABLE_RUN, Shape::Table),
+        KindDecl::new(kinds::BUILD, kinds::TABLE_RUN, Shape::Table),
         base(kinds::BASE),
         base(kinds::BASE_FILE),
     ]

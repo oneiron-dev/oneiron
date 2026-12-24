@@ -5,7 +5,8 @@
 //! is handed it: what was sent and what the run says of itself cannot differ.
 
 use super::{
-    CheckpointPin, FileKind, FilePin, ProbePlan, StartArgs, StartOutsideArgs, gpu, skills,
+    BuildStart, BuildStep, CheckpointPin, FileKind, FilePin, ProbePlan, StartArgs,
+    StartOutsideArgs, gpu, skills,
 };
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -193,7 +194,8 @@ pub struct Selected {
 
 /// The input of a start, in either of its two forms: by a skill's version, or (`N`) by a recipe's name, as before a
 /// run pinned a skill. Each has its own bytes, and none is both: after the run's id, the one has a version's id, whose
-/// first byte is no character of a model's name, and the other has that name.
+/// first byte is no character of a model's name, and the other has that name. A start by a skill's version that names
+/// files on the disk, or build steps, is the bytes of the one before it with more after them, and is read whole.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 pub enum StartInput<N> {
@@ -202,6 +204,9 @@ pub enum StartInput<N> {
     /// By a skill's version, with files on the machine's own disk: the bytes of a start by a skill's version, then
     /// what it names there.
     OnDisk(Box<DiskStart>),
+    /// By a skill's version, with build steps: the bytes of a start with files on the machine's disk (what names nothing
+    /// there names none), then the steps.
+    Build(Box<BuildStart>),
 }
 
 impl<N: ByName> StartInput<N> {
@@ -210,6 +215,7 @@ impl<N: ByName> StartInput<N> {
             StartInput::Skill(start) => start.run,
             StartInput::Named(start) => start.run(),
             StartInput::OnDisk(start) => start.run,
+            StartInput::Build(start) => start.run,
         }
     }
 }
@@ -255,7 +261,8 @@ impl ByName for StartOutsideArgs {
 }
 
 /// The fields of both forms, as JSON names them: one type, so that a door describes each field. `skill` and `plan` make
-/// a start by a skill's version; without them it is a start by a recipe's name.
+/// a start by a skill's version; without them it is a start by a recipe's name. `on_disk` and `build_steps` are each
+/// left out by a start that names none.
 #[derive(Deserialize)]
 pub struct StartFields {
     run: Id,
@@ -271,6 +278,9 @@ pub struct StartFields {
     /// What a start by a skill's version names on the machine's own disk.
     #[serde(default)]
     on_disk: Option<OnDisk>,
+    /// The build steps of a start by a skill's version, in the order they run before its program.
+    #[serde(default)]
+    build_steps: Option<Vec<BuildStep>>,
 }
 
 impl StartFields {
@@ -281,10 +291,22 @@ impl StartFields {
             program,
             ..
         } = self;
-        if skill.is_none() && program.is_none() && self.plan.is_none() && self.on_disk.is_none() {
+        let by_name = skill.is_none() && program.is_none() && self.plan.is_none();
+        if by_name && self.on_disk.is_none() && self.build_steps.is_none() {
             return N::of(self).map(StartInput::Named);
         }
         let (skill, plan) = (skill?, self.plan?);
+        if let Some(build_steps) = self.build_steps {
+            let on_disk = self.on_disk.unwrap_or_default();
+            return Some(StartInput::Build(Box::new(BuildStart {
+                run,
+                skill,
+                program,
+                plan,
+                on_disk,
+                build_steps,
+            })));
+        }
         if let Some(on_disk) = self.on_disk {
             return Some(StartInput::OnDisk(Box::new(DiskStart {
                 run,
@@ -335,6 +357,9 @@ impl<'de, N: ByName> Visitor<'de> for Frame<N> {
         }
         if let Ok((start, [])) = postcard::take_from_bytes::<DiskStart>(&bytes) {
             return Ok(StartInput::OnDisk(Box::new(start)));
+        }
+        if let Ok((start, [])) = postcard::take_from_bytes::<BuildStart>(&bytes) {
+            return Ok(StartInput::Build(Box::new(start)));
         }
         let named = postcard::from_bytes(&bytes);
         named.map(StartInput::Named).map_err(A::Error::custom)

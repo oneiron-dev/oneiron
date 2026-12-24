@@ -13,10 +13,15 @@ core-pack-api = { workspace = true }
 forms-gpu = { path = "../forms-gpu" }
 forms-skills = { path = "../forms-skills" }
 forms-model-call = { path = "../forms-model-call" }
+# The fence a build step's result names when the build cache stores it, written once in this crate.
+forms-code-verification = { path = "../forms-code-verification" }
 serde = { workspace = true }
 postcard = { workspace = true }
 # The rows and the evaluator's frames of a test, each number read from its own text (`raw_value`).
 serde_json = { workspace = true }
+# A file of the program is a build step's input by its REAPI digest, the SHA-256 of its bytes that the build cache keys
+# with (an outside format, not a fingerprint of the core); the cache hashes with this crate at this version.
+sha2 = "=0.10.9"
 
 # The tests: the pure parts with properties (`src/tests.rs`), and the pack in a rooted vault through the Gate
 # (`tests/model_training/`), with the notes pack as the source of the rows a set is cut from.

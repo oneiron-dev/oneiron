@@ -1,17 +1,25 @@
 //! `train.inputs`: what a run is trained from, handed out file by file. The manifest names every file of the run's
 //! folder with its length and its hash, as the start pinned it: the program's own files (`SKILL.md` among them), the
-//! training part, the settings, and the base's files under the base's folder. The bytes of one are read a stretch at
-//! a time from where the vault keeps them. The held-out part is no input, and nothing here names it.
+//! training part, the settings, the base's files under the base's folder, and the outputs of each build step the build
+//! cache served the start, under their declared paths. The bytes of one are read a stretch at a time from where the
+//! vault keeps them, a served output's with the cache's own lookup. The held-out part is no input, and nothing here
+//! names it.
 
 use super::transfer::across;
-use super::{PART_BYTES, TrainBody, base, done, on_disk_beside, recipe, refuse};
+use super::{
+    PART_BYTES, TrainBody, base, build, decode, done, nested_at, on_disk_beside, recipe, refuse,
+};
+use crate::buildcache as cache;
+use crate::forms::buildcache::{LookupArgs, LookupOutput, OutputRead, ReapiDigest};
 use crate::forms::skills::SKILL_FILE;
-use crate::forms::{Base, FilePin, InputsAsk, InputsSeen, PinnedPlan, RunRow, SET_BYTES};
+use crate::forms::{Base, FilePin, InputsAsk, InputsSeen, PinnedPlan, RunRow, SET_BYTES, StepMade};
 use crate::words;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, RowKey, View};
-use core_pack_api::{ActContext, Answer, CoreCalls};
+use core_pack_api::{ActContext, Answer, CoreCalls, InnerCall};
 
 /// Where the bytes of an input are.
 enum Kept {
@@ -19,6 +27,8 @@ enum Kept {
     Here(Vec<u8>),
     /// Large bytes this row uses, in parts of [`PART_BYTES`], the last one shorter.
     Under(RowKey, Vec<BlobHash>),
+    /// An output of the result the build cache served for a step, at the run's place: the step's key and the result.
+    Served(Place, ReapiDigest, Id),
 }
 
 type Input = (FilePin, Kept);
@@ -89,6 +99,65 @@ fn beside_the_program(
     Ok(inputs)
 }
 
+/// The outputs of each build step the cache served the run's start, under their declared paths in the run's folder.
+fn served(view: &dyn View, place: Place, run: Id) -> Vec<Input> {
+    let steps = build::beside(view, run).map(|build| build.steps);
+    let served = steps
+        .into_iter()
+        .flatten()
+        .filter_map(|step| match step.made {
+            StepMade::Served { result, outputs } => Some((step.key, result, outputs)),
+            StepMade::Built => None,
+        });
+    let files = served.flat_map(|(key, result, outputs)| {
+        let kept = move |pin: FilePin| (pin, Kept::Served(place, key, result));
+        outputs.into_iter().map(kept)
+    });
+    files.collect()
+}
+
+/// A stretch of a served output, read with `buildcache.lookup` as the run's starter reads it. The result has to be the
+/// one the start pinned: one the cache no longer serves hands out nothing.
+fn served_stretch(
+    core: &dyn CoreCalls,
+    (place, key, result): (Place, ReapiDigest, Id),
+    path: &str,
+    ByteRange { from, len }: ByteRange,
+) -> Result<Vec<u8>, Refusal> {
+    if len == 0 {
+        return Ok(Vec::new());
+    }
+    let read = Some(OutputRead {
+        path: path.to_string(),
+        from,
+        len,
+    });
+    let ask = LookupArgs {
+        key,
+        run_tree: None,
+        read,
+        log: None,
+    };
+    let not_served = || {
+        refuse(
+            words::BUILD_NOT_SERVED,
+            "the build cache no longer serves the result the run's start pinned for a step: start the run again",
+        )
+    };
+    let found = match nested_at(core, &cache::LOOKUP, Some(place), &ask) {
+        InnerCall::Done(bytes) => decode::<LookupOutput>(&bytes, "buildcache.lookup's answer")?,
+        InnerCall::Refused(refusal) => return Err(refusal),
+        _ => return not_served(),
+    };
+    match found {
+        LookupOutput::Hit(seen) if seen.result == result => match seen.bytes {
+            Some(bytes) if bytes.len() as u64 == len => Ok(bytes),
+            _ => not_served(),
+        },
+        _ => not_served(),
+    }
+}
+
 /// One stretch of an input. As for a row's large bytes, one that ends past the end is refused.
 fn stretch(
     view: &dyn View,
@@ -105,6 +174,10 @@ fn stretch(
         Kept::Under(key, parts) => {
             let read = |part: &BlobHash, range| core.read_blob(view, key, part, range);
             across(parts, PART_BYTES as u64, from, len, read)
+        }
+        Kept::Served(place, key, result) => {
+            let range = ByteRange { from, len };
+            served_stretch(core, (*place, *key, *result), &pin.name, range)
         }
     }
 }
@@ -130,6 +203,7 @@ impl TrainBody {
             );
         };
         let mut inputs = beside_the_program(view, core, &body, pinned)?;
+        inputs.extend(served(view, row.place, ask.run));
         let is_asked = |(pin, _): &Input| ask.input.as_ref() == Some(&pin.name);
         // The program is read with its whole version, so it is read only when no other input is the one asked for.
         if !inputs.iter().any(is_asked) {

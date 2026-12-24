@@ -405,6 +405,47 @@ erase with the body switched off is not tried yet).
   without (two lines; the bar is asserted in a release build).
 - NOT DONE. Kept checkpoints stay in the scope's state folder after the run: nothing removes them yet.
 
+## Build steps (Objective 58, row 7)
+- WHAT HOLDS. A start by a skill may name build steps beside its plan (`forms::BuildStep`: the build cache's `Step` as
+  it stands, and `build_again`; the start's form `BuildStart`, read under the one form of `train.start` by its trailing
+  field `build_steps`). Before anything is pinned or placed, `body/build.rs` keys each step and looks it up at the run's
+  place: a result that ended with 0 and made exactly the declared outputs is SERVED, and anything else is BUILT
+  (`forms::PinnedStep`, `StepMade`). The run's spec is made of the plan and of the pinned steps (`pure::spec_of_built`,
+  which is `spec_of_pinned` when there are none). The pin's act writes them in the row `<run>/build` (kind
+  `train.build`, erased and discarded with the run); the take writes it again with what became of each step that ran
+  (`StepRan`). `train.read` answers it after the run (`RunRead`, the trailing `build` of its tails).
+- WHY BESIDE. `RunReceipt` and `RunDetails` are built field by field in landed tests (`pack-skills`
+  `src/body/training/tests.rs:318`, this pack's `tests/train_receipt_tails.rs:357`), and so are the forms the row of
+  the disk names: a field added to one would not build them. So the steps stand in forms of their own. A start with
+  steps is the start before it with the steps after it. The pin (`Pinning`, the form of `train.pin_dispatch`) and the
+  trainer's spec (`BuiltSpec`, the workload's `spec`) of a start with steps are the steps FIRST, then each field of the
+  form before them, read whole: a form of before begins with an id, whose first byte no list of 1 to 16 steps has, so no
+  cut of one is read as a form of before. A start with none pins, sends and answers the bytes it did before.
+- THE CACHE'S FORMS. No crate of published forms holds them, and this row changes none of them: `src/buildcache_forms.rs`
+  copies them field for field (`packs/GUIDE.md`, item 15), and the fence a result names is `forms-code-verification`'s
+  own. A file of the program is an input by its path and its REAPI digest (SHA-256 and length, `sha2` at the cache's
+  version), checked against the version's bytes at the start; the platform's pairs are free, so the class of device and
+  the toolchain's version go there as they are, and the key holds them. A pair `tool.<name>` names a tool, which the
+  request of the one order names as well when the step is built there (`forms::request_of`, followed by the ticket).
+- THE UNIT. The local scope reads the steps from the trainer's spec. A served step's outputs are pinned files of the run
+  (`train.inputs` lists them; their bytes come from `buildcache.lookup`, which must still serve the pinned result, else
+  `train.build_not_served`). A built one runs in the unit before the program: `training::unit_command` puts the
+  program's command behind the build phase (`local_scope/build_phase.sh`, run by `/bin/sh -c`), which runs each step
+  with `env -i` and its own pairs, its log and its exit as outputs of the order, and ends the unit with the exit of the
+  first step that fails. The phase prints its own time on a line before the program's.
+- THE STORE. The take reads each built step's exit and log from the attempt the run's files are of (the last one when
+  the order was given up), and stores each step that ended with 0 and left every declared output whole, also when the
+  program failed: as the lead's own call, with the attempt as the run and the run as the run tree. A step that failed is
+  never stored, so `differs` cannot come from this pack. A store the cache refuses is told in `StepRan.refused` and the
+  run is taken all the same; a held one makes the take wait.
+- POWERS. `buildcache.key` and `buildcache.lookup` are in the cache's MEMBER preset; `buildcache.store` is given by name.
+  The pack asks all three (`grant_asked`), which an install gives only when the Owner holds them: the cache is installed
+  first. `gpu.order.authorize` is closed to a program (`pack-gpu-jobs/src/body/orders.rs:797`): it is not asked and not
+  opened, and a missed step runs in the ticket's one order instead of an order of its own.
+- NOT DONE. The machine's local scope launches no unit whose request names a tool (`local_scope.rs:2174`): a built step
+  with a `tool.` pair waits for a machine whose scope offers that tool. What a unit compiles at its first use is not
+  kept.
+
 ## Names other packs lean on
 `NAMES.md` in the builder's folder: the verbs with their forms, the port `train.compute` with its three operations, the
 kinds, the keys, the words.

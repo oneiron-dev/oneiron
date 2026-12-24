@@ -43,7 +43,8 @@ pub(super) fn train<W: FormWalker>(w: &mut W) {
     w.form::<()>(names::NOTHING);
     w.form::<RunRef>(names::RUN_REF);
     w.form::<RunOutcome>(names::RUN_OUTCOME);
-    w.form::<RunSeen>(names::RUN_SEEN);
+    // `train.read` answers the run, then the build steps its start pinned when it pinned some.
+    w.form::<RunRead>(names::RUN_SEEN);
     w.form::<Runs>(names::RUNS);
     w.form::<InputsAsk>(names::INPUTS_ASK);
     w.form::<InputsSeen>(names::INPUTS_SEEN);
@@ -60,7 +61,7 @@ pub(super) fn train<W: FormWalker>(w: &mut W) {
     w.form::<HeardChanges>(names::HEARD);
     w.form::<TestArgs>(names::TEST_ARGS);
     w.form::<PinTestArgs>(names::PIN_TEST_ARGS);
-    w.form::<PinDispatchArgs>(names::PIN_DISPATCH_ARGS);
+    w.form::<Pinning>(names::PIN_DISPATCH_ARGS);
     w.form::<BaseFileIn>(names::BASE_FILE_IN);
     w.form::<FilePin>(names::FILE_PIN);
     w.form::<BaseManifest>(names::BASE_MANIFEST);

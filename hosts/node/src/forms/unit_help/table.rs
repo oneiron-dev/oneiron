@@ -2489,11 +2489,19 @@ pub static UNITS: &[FormUnits] = &[
         "train.form.inputs_ask",
         &[("range.from", BYTES), ("range.len", BYTES)],
     ),
-    ("train.form.inputs_seen", &[("manifest.bytes", BYTES)]),
+    (
+        "train.form.inputs_seen",
+        &[("data.files.bytes", BYTES), ("manifest.bytes", BYTES)],
+    ),
     (
         "train.form.pin_dispatch_args",
         &[
             ("base.files.bytes", BYTES),
+            ("build.key.size_bytes", BYTES),
+            ("build.made.Served.outputs.bytes", BYTES),
+            ("build.step.inputs.value.Digest.size_bytes", BYTES),
+            ("build.step.inputs.value.Root.size_bytes", BYTES),
+            ("on_disk.data.files.bytes", BYTES),
             ("plan.entry.bytes", BYTES),
             ("plan.plan.base.Content.files.bytes", BYTES),
             ("plan.plan.resources.devices.memory_mib", MIB),
@@ -2525,6 +2533,13 @@ pub static UNITS: &[FormUnits] = &[
         &[
             ("row.base.files.bytes", BYTES),
             ("row.made_at", UNIX_MS),
+            ("tails.build.steps.key.size_bytes", BYTES),
+            ("tails.build.steps.made.Served.outputs.bytes", BYTES),
+            (
+                "tails.build.steps.step.inputs.value.Digest.size_bytes",
+                BYTES,
+            ),
+            ("tails.build.steps.step.inputs.value.Root.size_bytes", BYTES),
             ("tails.evidence.attempts.end.occupied_ms", MILLISECONDS),
             ("tails.evidence.attempts.started_at", UNIX_MS),
             ("tails.evidence.controls.cutoff_ms", MILLISECONDS),
@@ -2586,6 +2601,9 @@ pub static UNITS: &[FormUnits] = &[
         "train.form.start_args",
         &[
             ("base.files.bytes", BYTES),
+            ("build_steps.step.inputs.value.Digest.size_bytes", BYTES),
+            ("build_steps.step.inputs.value.Root.size_bytes", BYTES),
+            ("on_disk.data.files.bytes", BYTES),
             ("plan.base.Content.files.bytes", BYTES),
             ("plan.resources.devices.memory_mib", MIB),
             ("plan.resources.disk_mib", MIB),
@@ -2599,6 +2617,9 @@ pub static UNITS: &[FormUnits] = &[
         "train.form.start_outside_args",
         &[
             ("base.files.bytes", BYTES),
+            ("build_steps.step.inputs.value.Digest.size_bytes", BYTES),
+            ("build_steps.step.inputs.value.Root.size_bytes", BYTES),
+            ("on_disk.data.files.bytes", BYTES),
             ("plan.base.Content.files.bytes", BYTES),
             ("plan.resources.devices.memory_mib", MIB),
             ("plan.resources.disk_mib", MIB),

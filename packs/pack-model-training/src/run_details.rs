@@ -4,8 +4,8 @@
 //! answer is read by position, so what it gained since its first form stands at its end ([`Tails`]).
 
 use super::{
-    Binding, CheckpointPin, FileKind, FilePin, Measure, PartPin, PinnedPlan, ProbeOutcome,
-    ProbePlan, RunRow, RunSeen, RunState, RunsOn, Score, Seat, TestSeen, gpu,
+    Binding, BuildSeen, CheckpointPin, FileKind, FilePin, Measure, PartPin, PinnedPlan,
+    ProbeOutcome, ProbePlan, RunRead, RunRow, RunSeen, RunState, RunsOn, Score, Seat, TestSeen, gpu,
 };
 use crate::timeline::DataTimeline;
 use core_pack_api::SettingsInForce;
@@ -193,6 +193,14 @@ struct Tails {
     binding: Option<Binding>,
     /// What its take heard the run ran on.
     ran_on: Option<gpu::RanOn>,
+    /// The build steps the run's start pinned, and what became of each that ran. Left out of the answer of a run that
+    /// pinned none, which has the bytes of before.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_tail"
+    )]
+    build: Option<BuildSeen>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -291,8 +299,25 @@ impl From<RunSeen> for Answered {
                 tests,
                 binding,
                 ran_on,
+                build: None,
             },
         }
+    }
+}
+
+impl From<RunRead> for Answered {
+    fn from(read: RunRead) -> Answered {
+        let mut sent = Answered::from(read.seen);
+        sent.tails.build = read.build;
+        sent
+    }
+}
+
+impl From<Answered> for RunRead {
+    fn from(mut sent: Answered) -> RunRead {
+        let build = sent.tails.build.take();
+        let seen = RunSeen::from(sent);
+        RunRead { seen, build }
     }
 }
 
@@ -306,6 +331,7 @@ impl From<Answered> for RunSeen {
             tests,
             binding,
             ran_on,
+            build: _,
         } = sent.tails;
         let receipt = receipt.map(|ReceiptSent(mut receipt)| {
             receipt.launch.plan = plan;

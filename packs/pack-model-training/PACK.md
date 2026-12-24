@@ -81,6 +81,40 @@ claims none sees none. After the take `train.read` shows in the receipt what the
 id and its name, and the versions of the card's driver, of the kernel and of each tool asked for. What the machine
 could not read is told as `NotRead`.
 
+### Build steps
+
+A start by a skill may name, beside its `plan` and what it uses of the disk, `build_steps`: none by default. Each is the
+build cache's `Step` as it stands (`argv`, `env`, `platform`, `declared_outputs`, `inputs`), with `build_again`. A
+step's command runs over files of the program: each input is a file of the program by its path, with the digest of its
+bytes as the cache keys bytes (`Digest`: their SHA-256 and their length). Its `platform` names what the built thing
+fits, the toolchain by version and the class of device it targets; a pair `tool.<name>` names a tool the step needs,
+with its version as the value. All of it is in the step's key, so a thing built for one class is never handed to a run
+on another, and a change to one source changes the key of the steps that name it and of no other. Each output has a
+plain name of its own in the run's folder; the folder `build-steps` is the steps' own.
+
+Before anything is pinned or placed, each step is keyed (`buildcache.key`) and looked up (`buildcache.lookup`) at the
+run's place. A result that ended with 0 and made exactly the declared outputs SERVES the step: its outputs are pinned
+with the run, `train.inputs` lists them in the manifest under their declared paths (their bytes read from the cache),
+they lie in the run's folder as every pinned file does, and the unit does not run the step. Any other step is BUILT, and
+so is one the plan says to `build_again`: it runs inside the unit of the run's one order, before the program, in the
+plan's order, with its own environment alone and nothing on its input. What it prints goes to the order's output
+`build-steps/<n>.log` and how it ended to `build-steps/<n>.exit` (`n`, its place in the list from 1); its declared
+outputs land under their declared paths. The unit prints the time of the build phase on a line of its own (`build phase
+<ms> ms`) before the program starts. A step that ends with another exit than 0 ends the unit there with that exit, so
+its machine is free at once: the program does not start, the run is given up with `train.build_failed`, and
+`train.read` names the step and the output its log is read from (`gpu.output.read`). Once the order's outputs can be
+read, `train.take` stores each step that ended with 0 (`buildcache.store`), also when the program failed after it; a
+step that failed is never stored, so no failed result stands under a key. There is one order and one ticket: the
+request of the order names the tools of the steps it builds as well. The Setting `buildcache.reuse` holds as it stands.
+
+`train.read` answers, after the run, each step with its key and whether it was SERVED (the result and the pins of its
+outputs) or BUILT, and what became of each that ran: its exit, its log, and whether it is stored. The steps are part of
+the run's spec. A start with no step pins, sends and answers the bytes it did before, and its spec is made as before.
+The start and the take call the cache's verbs as the lead's own calls: the lead needs `buildcache.key`,
+`buildcache.lookup` and `buildcache.store` beside its powers to train, as a program that called them itself would, and
+the cache is installed before this pack, which is given at its install what it asks of them. No verb closed to a program
+is opened: a ticket is still authorized by the lead's own `gpu.order.authorize`.
+
 ## Test a result
 
 `train.test` scores a taken result on the run's held-out part, in pairs with the version it would replace: the

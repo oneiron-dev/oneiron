@@ -255,6 +255,25 @@ pub fn spec_of_pinned(
     Id::of(PURPOSE_SPEC, &[&training.0, &plan, &on_disk])
 }
 
+/// The spec of a run that pinned a plan, what it names on the machine's own disk, and its build steps: the fingerprint
+/// of the training part, of the plan, of what it names there (or that it names nothing) and of every step as it was
+/// pinned, its key and whether it was served (with the result and the pins of its outputs) or is built. A run with no
+/// build step has the spec [`spec_of_pinned`] gives.
+pub fn spec_of_built(
+    training: &BlobHash,
+    plan: &crate::forms::PinnedPlan,
+    on_disk: Option<&crate::forms::OnDisk>,
+    build: &[crate::forms::PinnedStep],
+) -> Id {
+    if build.is_empty() {
+        return spec_of_pinned(training, plan, on_disk);
+    }
+    let plan = postcard::to_allocvec(plan).expect("a plan encodes");
+    let on_disk = postcard::to_allocvec(&on_disk).expect("what a plan names on the disk encodes");
+    let build = postcard::to_allocvec(build).expect("a run's build steps encode");
+    Id::of(PURPOSE_SPEC, &[&training.0, &plan, &on_disk, &build])
+}
+
 /// One returned file checked against its pin (old `custody.rs` `read_pin`: "content hash or length mismatch").
 pub fn file_matches(pin: &FilePin, bytes: &[u8]) -> bool {
     bytes.len() as u64 == pin.bytes && BlobHash::of(bytes) == pin.hash

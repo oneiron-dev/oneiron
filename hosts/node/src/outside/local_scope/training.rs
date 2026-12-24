@@ -19,6 +19,13 @@
 //! again at each launch). It may name the files its program writes that are checkpoints: while an attempt runs the
 //! scope keeps each whole one by its hash ([`keep`]), a new attempt of the same order is shown the last one kept under
 //! its name ([`before_launch`]), and the attempt's end names the latest whole one ([`at_end`]).
+//!
+//! A start may pin build steps beside its plan, each with its key at the build cache. The outputs of one the cache
+//! served lie in the run's folder under their declared paths, pinned as every file there is. The others run in the
+//! unit before the program, in the plan's order ([`BUILD_PHASE`]): each with its own environment alone, what it prints
+//! going to its log, and how it ended to a file of its own, both outputs of the order. One that ends with another exit
+//! than 0 ends the unit there with that exit, and the program does not start. The phase prints its time on a line of
+//! its own before the program starts.
 
 use super::{UNIT, UnitSpec, decode_exact, encode, read_regular_bytes};
 use core_base::fingerprint::{FileHasher, Id};
@@ -29,9 +36,10 @@ use pack_gpu_jobs::forms::ScopeLaunch;
 use pack_gpu_jobs::words::INVALID_BINDING;
 use pack_model_training::forms::skills::SKILL_FILE;
 use pack_model_training::forms::{
-    Base, DiskData, FilePin, OnDisk, PinnedPlan, TRAINER_SCOPE, TrainerSpec,
+    Base, BuiltSpec, DiskData, FilePin, OnDisk, PinnedPlan, PinnedStep, TRAINER_SCOPE, step_exit,
+    step_log,
 };
-use pack_model_training::pure::spec_of_pinned;
+use pack_model_training::pure::spec_of_built;
 use pack_model_training::words::DATA_CHANGED;
 use pack_skills::content_hash;
 use pack_skills::forms::FilePart;
@@ -57,6 +65,49 @@ const TASKS: u32 = 1 << 22;
 /// What a command that is still running at its cutoff has left to end by itself.
 const GRACE_MS: u64 = 1_000;
 
+/// The build phase of a unit whose start pinned build steps that the cache did not serve, run by `/bin/sh -c` before
+/// the program (its `$0` is `train-build`, its words [`unit_command`]'s). Each step makes the folders of its outputs and
+/// runs with its environment alone (`env -i`), reading nothing on its input, in the folder the program runs in: what it
+/// prints goes to its log, and how it ended to a file of its own. Its outputs are left read only once it ended with 0;
+/// one that ends with another exit ends the unit there with that exit, and the program does not start.
+pub const BUILD_PHASE: &str = include_str!("build_phase.sh");
+
+/// The unit's command: the plan's, behind the build phase when a step the cache did not serve runs before it. The
+/// phase's words: the number of such steps; for each, its place in the plan's list (from 1), its log, the file of how it
+/// ended, the number of its outputs and each, the number of its environment's pairs and each as `NAME=VALUE`, the number
+/// of its command's words and each; then the plan's command.
+pub fn unit_command(build: &[PinnedStep], argv: Vec<String>) -> Vec<String> {
+    let built: Vec<(usize, &PinnedStep)> = build
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| step.built())
+        .map(|(at, step)| (at + 1, step))
+        .collect();
+    if built.is_empty() {
+        return argv;
+    }
+    let mut words = ["/bin/sh", "-c", BUILD_PHASE, "train-build"]
+        .map(String::from)
+        .to_vec();
+    words.push(built.len().to_string());
+    for (n, pinned) in built {
+        let step = &pinned.step;
+        let outputs = step.declared_outputs.len().to_string();
+        words.extend([n.to_string(), step_log(n), step_exit(n), outputs]);
+        words.extend(step.declared_outputs.iter().cloned());
+        words.push(step.env.len().to_string());
+        words.extend(
+            step.env
+                .iter()
+                .map(|(name, value)| format!("{name}={value}")),
+        );
+        words.push(step.argv.len().to_string());
+        words.extend(step.argv.iter().cloned());
+    }
+    words.extend(argv);
+    words
+}
+
 /// Where a run is laid out in the mirror, by its spec.
 pub fn stage(spec: Id) -> PathBuf {
     Path::new("train").join(spec.to_hex())
@@ -76,7 +127,7 @@ pub(super) fn unit(mirror: &Path, ask: &ScopeLaunch) -> Result<ScopeLaunch, Refu
         return Ok(ask);
     }
     let invalid = |why: &str| Refusal::new(INVALID_BINDING, why);
-    let named: TrainerSpec = decode_exact(&ask.spec)
+    let BuiltSpec { spec: named, build } = BuiltSpec::read(&ask.spec)
         .ok_or_else(|| invalid("WorkloadPin.spec is not a canonical TrainerSpec"))?;
     let Some(pinned) = named.plan else {
         return Err(invalid(
@@ -84,7 +135,7 @@ pub(super) fn unit(mirror: &Path, ask: &ScopeLaunch) -> Result<ScopeLaunch, Refu
         ));
     };
     let rows = named.training.0;
-    if spec_of_pinned(&rows, &pinned, named.on_disk.as_ref()) != named.spec {
+    if spec_of_built(&rows, &pinned, named.on_disk.as_ref(), &build) != named.spec {
         return Err(invalid("TrainerSpec.spec is not made from its own plan"));
     }
     let stage = stage(named.spec);
@@ -96,8 +147,15 @@ pub(super) fn unit(mirror: &Path, ask: &ScopeLaunch) -> Result<ScopeLaunch, Refu
         on_disk_holds(data, &mirror.join(&stage).join(FOLDER))
             .map_err(|why| Refusal::new(INVALID_BINDING, why))?;
     }
-    let inputs = staged(mirror, &stage.join(FOLDER), rows, &pinned, data)
-        .ok_or_else(|| invalid("the mirror does not hold the files this run pinned"))?;
+    let served: Vec<&FilePin> = build.iter().flat_map(PinnedStep::served).collect();
+    let inputs = staged(
+        mirror,
+        &stage.join(FOLDER),
+        rows,
+        &pinned,
+        (data, served.as_slice()),
+    )
+    .ok_or_else(|| invalid("the mirror does not hold the files this run pinned"))?;
     let unit = UnitSpec {
         entry: in_words(&stage.join(ENTRY)),
         pin: ContentHash::of(START.as_bytes()),
@@ -107,19 +165,19 @@ pub(super) fn unit(mirror: &Path, ask: &ScopeLaunch) -> Result<ScopeLaunch, Refu
     };
     ask.scope_form = UNIT;
     ask.spec = encode(&unit);
-    ask.args = pinned.plan.argv;
+    ask.args = unit_command(&build, pinned.plan.argv);
     Ok(ask)
 }
 
-/// Every file of the run's `folder` by its path in the mirror, with the hash the run pinned it by; `None` when the
-/// folder's other files are not, all together, the program the run pinned. The launch's own check reads each file
-/// against its hash.
+/// Every file of the run's `folder` by its path in the mirror, with the hash the run pinned it by (the outputs of each
+/// build step the cache served among them); `None` when the folder's other files are not, all together, the program
+/// the run pinned. The launch's own check reads each file against its hash.
 fn staged(
     mirror: &Path,
     folder: &Path,
     rows: BlobHash,
     pinned: &PinnedPlan,
-    data: Option<&DiskData>,
+    (data, served): (Option<&DiskData>, &[&FilePin]),
 ) -> Option<Vec<(String, ContentHash)>> {
     let plan = &pinned.plan;
     let mut pins = BTreeMap::from([
@@ -132,6 +190,7 @@ fn staged(
     }
     let on_disk = data.iter().flat_map(|data| &data.files);
     pins.extend(on_disk.map(|file| (file.name.clone(), file.hash)));
+    pins.extend(served.iter().map(|file| (file.name.clone(), file.hash)));
     let (mut text, mut files) = (None, Vec::new());
     for path in files_in(&mirror.join(folder))? {
         if pins.contains_key(&path) {
@@ -348,7 +407,7 @@ fn checkpoints_of(ask: &ScopeLaunch) -> Option<Vec<String>> {
     if ask.scope_form != TRAINER_SCOPE {
         return None;
     }
-    let named: TrainerSpec = decode_exact(&ask.spec)?;
+    let named = BuiltSpec::read(&ask.spec)?.spec;
     let OnDisk { checkpoints, .. } = named.on_disk?;
     (!checkpoints.is_empty()).then_some(checkpoints)
 }

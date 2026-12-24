@@ -3,10 +3,11 @@
 //! the caller chose is checked and pinned as one plan ([`PinnedPlan`]) before anything is dispatched. Every later act
 //! goes by the plan in the run's receipt and never by the version of the moment.
 
-use super::{TrainBody, decode, nested, refuse};
+use super::{TrainBody, build, decode, nested, refuse};
 use crate::forms::{
-    Base, Destination, FETCH_NETWORK, FilePin, Layout, OnDisk, PinDispatchArgs, PinnedPlan,
-    PinnedVersion, RunRow, RunsOn, Selected, SkillStart, StartPlan, TrainerSpec, gpu, skills,
+    Base, BuildStep, BuiltSpec, Destination, FETCH_NETWORK, FilePin, Layout, OnDisk,
+    PinDispatchArgs, PinnedPlan, PinnedStep, PinnedVersion, RunRow, RunsOn, Selected, SkillStart,
+    StartPlan, TrainerSpec, gpu, request_of, skills,
 };
 use crate::{formats, pure, skills as skill_names, words};
 use core_pack_api::base::fingerprint::Id;
@@ -280,12 +281,15 @@ fn arguments(body: &RunRow, pinned: &PinnedPlan) -> Vec<String> {
     command.chain(named.into_iter().flatten()).collect()
 }
 
-/// The trainer's workload of a run that pinned a plan.
+/// The trainer's workload of a run that pinned a plan. With build steps beside it, its spec holds them after the
+/// trainer's spec ([`BuiltSpec`]), its request the tools of those that run in its unit, and its outputs what each of
+/// those leaves there.
 pub(super) fn workload(
     body: &RunRow,
     spec: Id,
     pinned: &PinnedPlan,
     on_disk: Option<&OnDisk>,
+    build: &[PinnedStep],
 ) -> gpu::WorkloadPin {
     let plan = &pinned.plan;
     let named = TrainerSpec {
@@ -294,7 +298,13 @@ pub(super) fn workload(
         ..TrainBody::trainer_spec(body, spec, &plan.base.pin(), &pinned.skill.hash)
     };
     let args = arguments(body, pinned);
-    let mut pin = TrainBody::trainer_workload(&named, args, plan.resources.clone(), &plan.writes);
+    let request = request_of(&plan.resources, build);
+    let mut pin = TrainBody::trainer_workload(&named, args, request, &plan.writes);
+    if !build.is_empty() {
+        pin.outputs.extend(build::outputs(build));
+        let build = build.to_vec();
+        pin.spec = BuiltSpec { spec: named, build }.bytes();
+    }
     // Checkpoints stay on the machine and are no output. The pin stays not `resumable`: a stop that asks the program for
     // a checkpoint first is not what a run that keeps them asks for. A run whose files are fetched opens a network.
     let data = on_disk.and_then(|on_disk| on_disk.data.as_ref());
@@ -354,8 +364,9 @@ pub(super) fn selected(
 }
 
 impl TrainBody {
-    /// The plan a first start pins: both parts of the set stand, what the caller chose is well formed, the base is a
-    /// kept one or none, and the versions are read and in use. `Ok(Err(answer))`: a read waits on a held act.
+    /// The plan a first start pins: both parts of the set stand, what the caller chose is well formed (its build steps
+    /// among it), the base is a kept one or none, and the versions are read and in use. `Ok(Err(answer))`: a read waits
+    /// on a held act.
     pub(super) fn plan_to_pin(
         &self,
         view: &dyn View,
@@ -363,6 +374,7 @@ impl TrainBody {
         body: &RunRow,
         start: SkillStart,
         on_disk: Option<OnDisk>,
+        steps: &[BuildStep],
     ) -> Result<Result<(PinnedPlan, Option<OnDisk>), Answer>, Refusal> {
         if body.receipt.is_none() {
             return refuse(
@@ -416,6 +428,8 @@ impl TrainBody {
                 "a file on the machine's disk and a checkpoint each have a name of their own in the run's folder",
             );
         }
+        build::well_formed(steps, &program.files, &all)
+            .or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         let pinned = PinnedPlan {
             skill: recipe,
             program: pinned(&program),

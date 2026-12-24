@@ -10,6 +10,10 @@ use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+#[path = "build_forms.rs"]
+mod build_forms;
+#[path = "buildcache_forms.rs"]
+pub mod buildcache;
 #[path = "run_details.rs"]
 mod run_details;
 #[path = "skill_forms.rs"]
@@ -18,6 +22,10 @@ pub mod skills;
 mod start_plan;
 #[path = "test_forms.rs"]
 mod test_forms;
+pub use build_forms::{
+    BuildSeen, BuildStart, BuildStep, BuiltSpec, PinnedStep, Pinning, STEPS_FOLDER, StepMade,
+    StepRan, TOOL, request_of, step_exit, step_log,
+};
 pub use run_details::{Attempt, AttemptEnd, Controls, Evidence, RunDetails, RunReceipt};
 pub use start_plan::{
     Base, Destination, DiskData, DiskStart, Layout, OnDisk, PinnedPlan, PinnedVersion, Selected,
@@ -564,6 +572,16 @@ pub struct RunSeen {
     pub tests: Vec<TestSeen>,
     /// The last bind of the result, and whether it was undone.
     pub binding: Option<Binding>,
+}
+
+/// `train.read`'s answer, whole: [`RunSeen`], then the build steps the run's start pinned, each with its key and whether
+/// the cache SERVED it or the unit BUILT it, and what became of each that ran. A run whose start named none has none,
+/// and its answer has the bytes of before: a reader of [`RunSeen`] reads every answer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "run_details::Answered", into = "run_details::Answered")]
+pub struct RunRead {
+    pub seen: RunSeen,
+    pub build: Option<BuildSeen>,
 }
 
 /// `train.list`'s answer: the runs the caller is shown at the call's place.

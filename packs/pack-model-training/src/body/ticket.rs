@@ -4,12 +4,16 @@
 //! `gpu.order.for_ticket` tells its lead which order it became, and `gpu.order.bound` shows it.
 
 use super::gpu_order::Behind;
-use super::{TrainBody, decode, done, nested, nested_bound, receipt, recipe, refuse, run_key};
-use crate::forms::{Destination, PinDispatchArgs, RunDetails, RunOutcome, RunRow, RunState, gpu};
+use super::{
+    TrainBody, build, decode, done, nested, nested_bound, receipt, recipe, refuse, run_key,
+};
+use crate::forms::{
+    Destination, PinDispatchArgs, RunDetails, RunOutcome, RunRow, RunState, gpu, request_of,
+};
 use crate::{gpu as gpu_names, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{Batch, Row};
+use core_pack_api::rows::store::{Batch, Row, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, InnerCall};
 
 /// The ticket and the request a run's plan names, when a ticket places its order.
@@ -66,12 +70,13 @@ impl TrainBody {
     pub(super) fn start_ticketed(
         &self,
         cx: &ActContext,
+        view: &dyn View,
         core: &dyn CoreCalls,
         run: Id,
         row: &Row,
         mut body: RunRow,
     ) -> Result<Answer, Refusal> {
-        if let Some(wait) = Self::follow_ticket(cx, core, run, row, &mut body)? {
+        if let Some(wait) = Self::follow_ticket(cx, view, core, run, row, &mut body)? {
             return Ok(wait);
         }
         if let state @ RunState::Ticketed { .. } = body.state {
@@ -125,10 +130,11 @@ impl TrainBody {
     }
 
     /// Follows the ticket of a run that waits for it: the run is ordered once the ticket's order stands, and stays as
-    /// it is until then. The order has to be the one the run pinned: its workload, its resources and its placement.
-    /// `Some`: the answer of an act that waits.
+    /// it is until then. The order has to be the one the run pinned: its workload, its resources (with the tools of the
+    /// build steps that run in its unit) and its placement. `Some`: the answer of an act that waits.
     pub(super) fn follow_ticket(
         cx: &ActContext,
+        view: &dyn View,
         core: &dyn CoreCalls,
         run: Id,
         row: &Row,
@@ -140,10 +146,13 @@ impl TrainBody {
             Ok(None) => return Ok(None),
             Err(wait) => return Ok(Some(wait)),
         };
-        let resources = recipe::plan_of(body).map(|pinned| &pinned.plan.resources);
+        let steps = build::beside(view, run).map(|build| build.steps);
+        let steps = steps.unwrap_or_default();
+        let resources =
+            recipe::plan_of(body).map(|pinned| request_of(&pinned.plan.resources, &steps));
         let as_pinned = matches!(body.state, RunState::Ticketed { workload, request, .. }
             if seen.row.workload == workload && seen.row.output_to == Some(request))
-            && resources == Some(&seen.row.request)
+            && resources.as_ref() == Some(&seen.row.request)
             && seen.row.limits.machines == recipe::limits_of(body).machines;
         if !as_pinned {
             return refuse(

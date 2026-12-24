@@ -52,6 +52,9 @@ pub mod kinds {
     pub const BINDING: Name = Name::new("train.binding");
     /// What a run's start pinned on the machine's own disk beside its plan ([`crate::forms::OnDisk`]).
     pub const ON_DISK: Name = Name::new("train.on_disk");
+    /// The build steps a run's start pinned beside its plan, and what became of each that ran
+    /// ([`crate::forms::BuildSeen`]).
+    pub const BUILD: Name = Name::new("train.build");
     /// What a version answered on one held-out case, and what the evaluator said of a test: records of Memory's.
     pub const TEST_OUTPUT: Name = Name::new("train.test.output");
     /// A kept base's manifest, and each of its files with its large bytes, in a table of their own.
@@ -180,6 +183,17 @@ pub mod gpu {
     pub const EXITED: Name = Name::new("gpu.exited");
 }
 
+/// The names of the build cache (`buildcache`) a start with build steps calls, byte for byte from its published names.
+pub mod buildcache {
+    use core_pack_api::base::register::Name;
+    /// The key of a step.
+    pub const KEY: Name = Name::new("buildcache.key");
+    /// The result a key holds for the caller: a hit, a miss, or results that differ.
+    pub const LOOKUP: Name = Name::new("buildcache.lookup");
+    /// Keeps what a step that succeeded made, under its key.
+    pub const STORE: Name = Name::new("buildcache.store");
+}
+
 /// The name of `skills` this pack calls, byte for byte from its published names.
 pub mod skills {
     use core_pack_api::base::register::Name;
@@ -256,6 +270,12 @@ pub mod words {
     /// A file of the run's training part on the machine's disk has another length or hash than the plan pinned: the
     /// machine starts nothing, and says which file (`oneiron train-stage`, the scope's refusal).
     pub const DATA_CHANGED: Name = Name::new("train.data_changed");
+    /// Why a run is given up whose build step ended with an exit other than 0: the unit ended there, before the
+    /// program, and `train.read` names the step and the output its log is read from.
+    pub const BUILD_FAILED: Name = Name::new("train.build_failed");
+    /// The build cache did not answer for a step of a run's start, or no longer serves the result the start pinned
+    /// for it: nothing of that result is handed out, and the run is started again.
+    pub const BUILD_NOT_SERVED: Name = Name::new("train.build_not_served");
 
     pub const ERROR_WORDS: &[Name] = &[
         CUSTODY_FAILED,
@@ -280,8 +300,10 @@ pub mod words {
         NOT_EVALUATED,
         NOT_SERVED,
         SEAT_UNFIT,
+        BUILD_NOT_SERVED,
     ];
-    pub const RECEIPT_WORDS: &[Name] = &[RETURNED, GIVEN_UP, GIVEN_UP_ORDER_MAY_STAND];
+    pub const RECEIPT_WORDS: &[Name] =
+        &[RETURNED, GIVEN_UP, GIVEN_UP_ORDER_MAY_STAND, BUILD_FAILED];
 }
 
 /// The compiled body a host adds beside [`declaration`].
