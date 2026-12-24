@@ -3,7 +3,7 @@
 use super::closing::{Broken, NO_WORDS, Transcript};
 use super::live_import::SessionLog;
 use super::resumed::OpenMark;
-use super::turn_walk::{self, TranscriptInput, TranscriptScan};
+use super::turn_walk::{self, InputRow, TranscriptInput, TranscriptScan};
 use super::{ASKED, Handed, Hook, completion_text, flat, one_line, session_of};
 use pack_source_import::history::claude_code;
 use serde_json::{Map, Value};
@@ -68,7 +68,7 @@ pub(super) struct Work {
     calls: BTreeSet<String>,
     restricted_input: bool,
     /// Where the row of its input begins in the transcript; none before the first.
-    row: Option<u64>,
+    row: Option<InputRow>,
 }
 
 // Scan each original field before JSON quoting or Talk splitting can separate a
@@ -481,25 +481,39 @@ impl Handed {
                     && open.matches_end(self, hook.room.as_deref())
             });
         let Some(open) = open else { return };
-        let first = self
+        let Some((first_row, first_image_only)) = self
             .transcript
             .as_ref()
             .zip(self.transcript_scan.as_ref())
             .and_then(|(log, scan)| {
                 turn_walk::walk_turn_inputs(&open, log, scan, None, self.asked.as_deref())
-                    .first_input_index()
-            });
-        let mut inputs = std::mem::take(&mut self.before);
-        inputs.push((self.asked.take(), std::mem::take(&mut self.work)));
-        let last = inputs.len() - 1;
-        let mut turn = inputs.drain(first.unwrap_or(last)..);
-        if let Some(input) = turn.next() {
-            (self.asked, self.work) = input;
-            if self.asked.is_some() {
-                self.asked_image = false;
+                    .first_input_row(scan)
+            })
+        else {
+            return;
+        };
+        // Map the log's `InputRow` against the exchanges parsed from the transcript (`before` +
+        // `work`, each tagged with `Work::row`), never indexing `before` with a `scan.inputs`
+        // offset. Failure events scan `transcript_path` without populating `before`/`work`, so
+        // their own `asked` and `work` stay untouched.
+        let Some(pos) = self
+            .before
+            .iter()
+            .position(|(_, work)| work.row == Some(first_row))
+        else {
+            return;
+        };
+        let mut earlier = std::mem::take(&mut self.before);
+        let mut turn = earlier.drain(pos..);
+        if let Some((asked, work)) = turn.next() {
+            let last_work = std::mem::replace(&mut self.work, work);
+            self.asked = asked;
+            self.asked_image = first_image_only;
+            for (_, later) in turn {
+                self.work.goes_on(later);
             }
+            self.work.goes_on(last_work);
         }
-        turn.for_each(|(_, later)| self.work.goes_on(later));
     }
 
     pub(super) fn event(o: Map<String, Value>) -> Self {
@@ -696,7 +710,7 @@ impl Handed {
         });
         let work = Work {
             images: parsed.images,
-            row: Some(row),
+            row: Some(InputRow(row)),
             ..Work::default()
         };
         let work = std::mem::replace(&mut self.work, work);

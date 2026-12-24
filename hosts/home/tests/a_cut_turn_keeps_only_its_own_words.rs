@@ -3233,3 +3233,555 @@ fn host_injected_user_rows_do_not_cut_a_turn_or_drop_its_words() {
         );
     }
 }
+
+/// Finding 1 (`said_since_its_first_ask`): a failure event (`StopFailure`) carrying `transcript_path`
+/// for a turn that went on (`!open.went_on.is_empty()`) never indexes `Handed::before` with a
+/// `scan.inputs` offset — with 0, 1, and 2+ earlier user asks (both placed opening and no opening
+/// place), it neither panics nor drops `self.asked`, and closes the open turn cleanly as UNREAD.
+#[test]
+fn a_failure_end_with_a_log_for_a_turn_that_went_on_neither_panics_nor_drops_its_ask() {
+    let desk = Desk::new();
+
+    for (placed_opening, mode) in [(true, "placed"), (false, "unplaced")] {
+        for earlier_asks in [0usize, 1, 2, 3] {
+            let session = format!("s-f1-{mode}-{earlier_asks}");
+            let log = desk.log(&format!("f1-{mode}-{earlier_asks}"));
+            for k in 0..earlier_asks {
+                log.asks(&format!("earlier ask {k}"));
+                log.says(&format!("earlier answer {k}"));
+            }
+
+            let open_event = if placed_opening {
+                log.named(json!({"prompt": "mend the gate"}))
+            } else {
+                json!({"prompt": "mend the gate"})
+            };
+            let (_, turn_a) = desk.start(&session, open_event);
+            log.asks("mend the gate");
+            log.says("gate opening work");
+
+            let (_, wrong) = desk.hook(
+                "start",
+                &session,
+                log.named(json!({"prompt": "go on", "goes_on": true})),
+            );
+            assert_eq!(wrong, "", "{mode} {earlier_asks}");
+            log.asks("go on");
+
+            let (out, err) = desk.hook(
+                "end",
+                &session,
+                log.named(json!({
+                    "hook_event_name": "StopFailure",
+                    "error": "rate_limit",
+                    "asked": "go on",
+                })),
+            );
+            assert!(
+                out.is_empty() && err.contains(TRANSCRIPT_UNREAD),
+                "{mode} {earlier_asks}: {out} {err}"
+            );
+            assert_eq!(turn_id_from(&err), turn_a, "{mode} {earlier_asks}: {err}");
+            assert!(
+                !desk.mark_path(&session).exists(),
+                "{mode} {earlier_asks}: open mark must be closed"
+            );
+            let closed = desk.turn(&turn_a);
+            assert_eq!(
+                closed.end, "Incomplete",
+                "{mode} {earlier_asks}: {}",
+                closed.words
+            );
+            assert!(
+                closed.words.contains(UNREAD) && closed.words.contains("StopFailure"),
+                "{mode} {earlier_asks}: {}",
+                closed.words
+            );
+            assert!(
+                closed.words.contains("asked: go on"),
+                "{mode} {earlier_asks}: failure end must keep its ask, got:\n{}",
+                closed.words
+            );
+        }
+    }
+
+    // Also without an explicit `asked` field on the failure event (0, 1, 2 earlier asks): no panic.
+    for earlier_asks in [0usize, 1, 2] {
+        let session = format!("s-f1-noask-{earlier_asks}");
+        let log = desk.log(&format!("f1-noask-{earlier_asks}"));
+        for k in 0..earlier_asks {
+            log.asks(&format!("prior {k}"));
+            log.says(&format!("prior reply {k}"));
+        }
+        let (_, turn_a) = desk.start(&session, log.named(json!({"prompt": "mend the gate"})));
+        log.asks("mend the gate");
+        log.says("part one");
+        let (_, wrong) = desk.hook(
+            "start",
+            &session,
+            log.named(json!({"hook_event_name": "SessionStart", "source": "resume"})),
+        );
+        assert_eq!(wrong, "", "noask {earlier_asks}");
+        log.asks("go on");
+
+        let (out, err) = desk.hook(
+            "end",
+            &session,
+            log.named(json!({"hook_event_name": "StopFailure", "error": "overloaded"})),
+        );
+        assert!(
+            out.is_empty() && err.contains(TRANSCRIPT_UNREAD),
+            "noask {earlier_asks}: {out} {err}"
+        );
+        assert_eq!(turn_id_from(&err), turn_a, "noask {earlier_asks}");
+        assert!(!desk.mark_path(&session).exists(), "noask {earlier_asks}");
+    }
+}
+
+/// Finding 2 (case 1): an unplaced goes-on before a placed named goes-on does NOT shadow the
+/// placed goes-on — a contradicting ask at the placed goes-on's offset refuses under Rule B and
+/// leaves the open turn and its mark untouched.
+#[test]
+fn an_unplaced_goes_on_before_a_placed_one_does_not_let_a_contradicting_ask_complete_the_turn() {
+    let desk = Desk::new();
+    let session = "s-f2-unplaced-before-placed-contra";
+    let log = desk.log("f2-unplaced-before-placed-contra");
+
+    let (_, turn_a) = desk.start(session, log.named(json!({"prompt": "mend the gate"})));
+    log.asks("mend the gate");
+    log.says("gate started");
+
+    // First goes-on: unplaced promptless (door shape: `log: None`).
+    let (_, wrong) = desk.hook("start", session, json!({"goes_on": true}));
+    assert_eq!(wrong, "");
+    // Second goes-on: placed named (`log: Some(offset)`, `ask: Named("go on")`).
+    let (_, wrong) = desk.hook(
+        "start",
+        session,
+        log.named(json!({"prompt": "go on", "goes_on": true})),
+    );
+    assert_eq!(wrong, "");
+
+    // Input at the placed goes-on's offset contradicts `Named("go on")`.
+    log.asks("paint the fence");
+    log.says("unrelated fence answer");
+
+    let mark_before = fs::read_to_string(desk.mark_path(session)).unwrap();
+    let (kept, _) = desk.hook("end", session, log.named(json!({})));
+    let own_turn = turn_id_from(&kept);
+    assert_ne!(
+        own_turn, turn_a,
+        "contradicting ask at placed goes-on must not complete open turn"
+    );
+    assert_eq!(
+        fs::read_to_string(desk.mark_path(session)).unwrap(),
+        mark_before,
+        "Rule B refusal must leave open mark untouched"
+    );
+    let still_a = desk.turn(&turn_a);
+    assert_eq!(still_a.end, "Incomplete", "{}", still_a.words);
+    assert!(
+        !still_a.words.contains("unrelated fence answer"),
+        "{}",
+        still_a.words
+    );
+    let done_own = desk.turn(&own_turn);
+    assert_eq!(done_own.end, "Complete", "{}", done_own.words);
+    assert!(
+        done_own.words.contains("unrelated fence answer"),
+        "{}",
+        done_own.words
+    );
+}
+
+/// Finding 2 (case 2): placed goes-ons after an earlier unplaced goes-on are each judged by their
+/// own place — completing the turn cleanly with all resumed work and cutting nothing — while a
+/// later unclaimed dropped-start ask still cuts after the placed goes-ons.
+#[test]
+fn placed_goes_ons_after_an_unplaced_one_complete_the_turn_and_cut_nothing() {
+    let desk = Desk::new();
+
+    // Arm 1: unplaced promptless + placed #1 + placed #2 -> completes turn A, cuts nothing.
+    let session1 = "s-f2-placed-after-unplaced";
+    let log1 = desk.log("f2-placed-after-unplaced");
+    let (_, turn_a1) = desk.start(session1, log1.named(json!({"prompt": "mend the gate"})));
+    log1.asks("mend the gate");
+    log1.says("opening words");
+
+    let (_, wrong) = desk.hook("start", session1, json!({"goes_on": true}));
+    assert_eq!(wrong, "");
+    let (_, wrong) = desk.hook(
+        "start",
+        session1,
+        log1.named(json!({"hook_event_name": "SessionStart", "source": "resume"})),
+    );
+    assert_eq!(wrong, "");
+    log1.asks("first resume");
+    log1.says("resumed words 1");
+
+    let (_, wrong) = desk.hook(
+        "start",
+        session1,
+        log1.named(json!({"hook_event_name": "SessionStart", "source": "resume"})),
+    );
+    assert_eq!(wrong, "");
+    log1.asks("second resume");
+    log1.says("resumed words 2");
+
+    let (kept1, wrong1) = desk.hook("end", session1, log1.named(json!({})));
+    assert_eq!(wrong1, "", "{kept1}");
+    assert_eq!(
+        turn_id_from(&kept1),
+        turn_a1,
+        "placed goes-ons after an unplaced one must complete turn A, not cut it"
+    );
+    assert!(!desk.mark_path(session1).exists());
+    let done1 = desk.turn(&turn_a1);
+    assert_eq!(done1.end, "Complete", "{}", done1.words);
+    assert!(
+        done1.words.contains("opening words")
+            && done1.words.contains("resumed words 1")
+            && done1.words.contains("resumed words 2"),
+        "{}",
+        done1.words
+    );
+
+    // Arm 2: a dropped-start ask AFTER the placed goes-ons must still cut (the earlier unplaced
+    // goes-on must not linger past later placed goes-ons to swallow a dropped-start ask).
+    let session2 = "s-f2-placed-after-unplaced-drop";
+    let log2 = desk.log("f2-placed-after-unplaced-drop");
+    let (_, turn_a2) = desk.start(session2, log2.named(json!({"prompt": "mend the gate"})));
+    log2.asks("mend the gate");
+    log2.says("opening words 2");
+
+    let (_, wrong) = desk.hook("start", session2, json!({"goes_on": true}));
+    assert_eq!(wrong, "");
+    let (_, wrong) = desk.hook(
+        "start",
+        session2,
+        log2.named(json!({"hook_event_name": "SessionStart", "source": "resume"})),
+    );
+    assert_eq!(wrong, "");
+    log2.asks("first resume 2");
+    log2.says("resumed words 2a");
+    let (_, wrong) = desk.hook(
+        "start",
+        session2,
+        log2.named(json!({"hook_event_name": "SessionStart", "source": "resume"})),
+    );
+    assert_eq!(wrong, "");
+    log2.asks("second resume 2");
+    log2.says("resumed words 2b");
+
+    log2.asks("paint the fence");
+    log2.says("dropped start answer");
+
+    let (kept_drop, _) = desk.hook("end", session2, log2.named(json!({})));
+    assert_ne!(turn_id_from(&kept_drop), turn_a2);
+    let (shown_c, _) = desk.start(session2, log2.named(json!({"prompt": "finish"})));
+    assert!(told(&shown_c, &turn_a2).is_some(), "{shown_c}");
+    let closed_a2 = desk.turn(&turn_a2);
+    assert_eq!(closed_a2.end, "Incomplete", "{}", closed_a2.words);
+    assert!(closed_a2.says(CUT), "{}", closed_a2.words);
+    assert!(
+        closed_a2.words.contains("opening words 2")
+            && closed_a2.words.contains("resumed words 2a")
+            && closed_a2.words.contains("resumed words 2b")
+            && !closed_a2.words.contains("dropped start answer"),
+        "{}",
+        closed_a2.words
+    );
+}
+
+/// Finding 2 (case 3): in a turn whose opening had no place (`open.log = None`), a placed goes-on
+/// whose target is at or before the turn's first input (`placed_target <= first`) is skipped just
+/// as in `walk_placed`, so later placed goes-on work is never cut off or lost on reconciliation.
+#[test]
+fn a_goes_on_placed_before_the_first_input_of_a_turn_with_no_opening_place_loses_no_word() {
+    let desk = Desk::new();
+
+    // Arm 1: `went_on[0]` placed at byte 0 (`placed_target == Some(0) == first`), `went_on[1]`
+    // placed at `inputs[1]`.
+    let session1 = "s-f2-no-open-at-first";
+    let log1 = desk.log("f2-no-open-at-first");
+    let (_, turn_a1) = desk.start(session1, json!({"prompt": "mend the gate"}));
+    let (_, wrong) = desk.hook(
+        "start",
+        session1,
+        log1.named(json!({"hook_event_name": "SessionStart", "source": "resume"})),
+    );
+    assert_eq!(wrong, "");
+    log1.asks("mend the gate");
+    log1.says("opening part words");
+
+    let (_, wrong) = desk.hook(
+        "start",
+        session1,
+        log1.named(json!({"hook_event_name": "SessionStart", "source": "resume"})),
+    );
+    assert_eq!(wrong, "");
+    log1.asks("go on");
+    log1.says("resumed part words");
+
+    let (shown_b1, turn_b1) =
+        desk.start(session1, log1.named(json!({"prompt": "paint the fence"})));
+    assert_ne!(turn_b1, turn_a1);
+    assert!(told(&shown_b1, &turn_a1).is_some(), "{shown_b1}");
+    let closed_a1 = desk.turn(&turn_a1);
+    assert_eq!(closed_a1.end, "Incomplete", "{}", closed_a1.words);
+    assert!(closed_a1.says(CUT), "{}", closed_a1.words);
+    assert!(
+        closed_a1.words.contains("opening part words")
+            && closed_a1.words.contains("resumed part words"),
+        "resumed words must not be dropped when went_on[0] targets <= first:\n{}",
+        closed_a1.words
+    );
+
+    // Arm 2: `went_on[0]` placed strictly before `first` (`placed_target == Some(0) < first == 1`).
+    let session2 = "s-f2-no-open-before-first";
+    let log2 = desk.log("f2-no-open-before-first");
+    let (_, turn_a2) = desk.start(session2, json!({"prompt": "mend the gate"}));
+    let (_, wrong) = desk.hook(
+        "start",
+        session2,
+        log2.named(json!({"hook_event_name": "SessionStart", "source": "resume"})),
+    );
+    assert_eq!(wrong, "");
+    log2.asks("older ask");
+    log2.says("older reply");
+    log2.asks("mend the gate");
+    log2.says("opening after older");
+
+    let (_, wrong) = desk.hook(
+        "start",
+        session2,
+        log2.named(json!({"hook_event_name": "SessionStart", "source": "resume"})),
+    );
+    assert_eq!(wrong, "");
+    log2.asks("go on");
+    log2.says("resumed after older");
+
+    let (shown_b2, turn_b2) =
+        desk.start(session2, log2.named(json!({"prompt": "paint the fence"})));
+    assert_ne!(turn_b2, turn_a2);
+    assert!(told(&shown_b2, &turn_a2).is_some(), "{shown_b2}");
+    let closed_a2 = desk.turn(&turn_a2);
+    assert_eq!(closed_a2.end, "Incomplete", "{}", closed_a2.words);
+    assert!(closed_a2.says(CUT), "{}", closed_a2.words);
+    assert!(
+        closed_a2.words.contains("opening after older")
+            && closed_a2.words.contains("resumed after older")
+            && !closed_a2.words.contains("older reply"),
+        "{}",
+        closed_a2.words
+    );
+}
+
+/// Finding 3 (`event_asked_contradicts`): an end's own asked words are compared strictly against
+/// the turn's own inputs found in the log (as typed), never against `open.asks` / `open.went_on`;
+/// a promptless opening or promptless goes-on is never a wildcard, and an unreadable own input
+/// (such as image-only) leaves the end as its own turn.
+#[test]
+fn a_late_end_whose_ask_is_not_among_the_turns_own_inputs_completes_and_closes_nothing() {
+    let desk = Desk::new();
+
+    // Cases 1-4: B is promptless (`SessionStart`) or named (`"paint the fence"`) with a promptless
+    // goes-on (unreached resume, unreached door-shape, or reached resume). In every case, A's late
+    // `died` and `StopFailure` ends carrying `"asked": "mend the gate"` complete and close nothing.
+    for (label, b_promptless, goes_on_mode) in [
+        ("promptless-opening", true, None),
+        (
+            "named-with-unreached-placed-resume",
+            false,
+            Some(("placed", false)),
+        ),
+        (
+            "named-with-unreached-door-goes-on",
+            false,
+            Some(("door", false)),
+        ),
+        (
+            "named-with-reached-placed-resume",
+            false,
+            Some(("placed", true)),
+        ),
+    ] {
+        let session = format!("s-f3-{label}");
+        let log = desk.log(&format!("f3-{label}"));
+
+        let (_, turn_a) = desk.start(&session, log.named(json!({"prompt": "mend the gate"})));
+        log.asks("mend the gate");
+        log.says("gate half mended");
+
+        let b_open = if b_promptless {
+            json!({"hook_event_name": "SessionStart", "source": "startup"})
+        } else {
+            json!({"prompt": "paint the fence"})
+        };
+        let (shown_b, turn_b) = desk.start(&session, log.named(b_open));
+        assert!(told(&shown_b, &turn_a).is_some(), "{label}: {shown_b}");
+        log.asks("paint the fence");
+        log.says("fence work part 1");
+
+        if let Some((kind, write_resume_input)) = goes_on_mode {
+            let ev = if kind == "placed" {
+                log.named(json!({"hook_event_name": "SessionStart", "source": "resume"}))
+            } else {
+                json!({"goes_on": true})
+            };
+            let (_, wrong) = desk.hook("start", &session, ev);
+            assert_eq!(wrong, "", "{label}");
+            if write_resume_input {
+                log.asks("go on");
+                log.says("fence work part 2");
+            }
+        }
+        let note_b = desk.note(&session, &format!("Fence note {label}"));
+        let mark_b_before = fs::read_to_string(desk.mark_path(&session)).unwrap();
+
+        for (end_kind, late_event, expected_marker) in [
+            (
+                "died",
+                json!({"asked": "mend the gate", "died": "interrupted"}),
+                HARNESS_DIED,
+            ),
+            (
+                "stop-failure",
+                json!({"hook_event_name": "StopFailure", "error": "rate_limit", "asked": "mend the gate"}),
+                TRANSCRIPT_UNREAD,
+            ),
+        ] {
+            let (out_late, err_late) = desk.hook("end", &session, log.named(late_event));
+            assert!(
+                out_late.is_empty() && err_late.contains(expected_marker),
+                "{label}/{end_kind}: {out_late} {err_late}"
+            );
+            let late_turn = turn_id_from(&err_late);
+            assert_ne!(late_turn, turn_a, "{label}/{end_kind}");
+            assert_ne!(
+                late_turn, turn_b,
+                "{label}/{end_kind}: A's late end must not close B"
+            );
+            let late_kept = desk.turn(&late_turn);
+            assert!(
+                late_kept.wrote().is_empty(),
+                "{label}/{end_kind}: A's late end must steal no note: {}",
+                late_kept.words
+            );
+            assert!(
+                !late_kept.words.contains("fence work part 1"),
+                "{label}/{end_kind}: A's late end must not copy B's words: {}",
+                late_kept.words
+            );
+            assert_eq!(
+                fs::read_to_string(desk.mark_path(&session)).unwrap(),
+                mark_b_before,
+                "{label}/{end_kind}: B's open mark must stay untouched"
+            );
+            let still_b = desk.turn(&turn_b);
+            assert_eq!(
+                still_b.end, "Incomplete",
+                "{label}/{end_kind}: {}",
+                still_b.words
+            );
+            assert!(
+                !still_b.words.contains(DIED) && !still_b.words.contains(UNREAD),
+                "{label}/{end_kind}: B must not be closed: {}",
+                still_b.words
+            );
+        }
+
+        // B's own end still completes B cleanly with all its work and its note.
+        let (kept_b, wrong_b) = desk.hook("end", &session, log.named(json!({})));
+        assert_eq!(wrong_b, "", "{label}: {kept_b}");
+        assert_eq!(turn_id_from(&kept_b), turn_b, "{label}");
+        assert!(!desk.mark_path(&session).exists(), "{label}");
+        let done_b = desk.turn(&turn_b);
+        assert_eq!(done_b.end, "Complete", "{label}: {}", done_b.words);
+        assert!(
+            done_b.words.contains("fence work part 1"),
+            "{label}: {}",
+            done_b.words
+        );
+        assert_eq!(done_b.wrote(), BTreeSet::from([note_b]), "{label}");
+    }
+
+    // Case 5: B's own input in the log is image-only (words cannot be read) -> A's late end with
+    // explicit `"asked": "mend the gate"` becomes a turn of its own and closes nothing on B.
+    let session_img = "s-f3-image-only";
+    let log_img = desk.log("f3-image-only");
+    let (_, turn_a_img) = desk.start(
+        session_img,
+        log_img.named(json!({"prompt": "mend the gate"})),
+    );
+    log_img.asks("mend the gate");
+    log_img.says("gate half mended");
+    let (shown_b_img, turn_b_img) = desk.start(
+        session_img,
+        log_img.named(json!({"hook_event_name": "SessionStart", "source": "startup"})),
+    );
+    assert!(told(&shown_b_img, &turn_a_img).is_some(), "{shown_b_img}");
+    log_img.row(
+        "user",
+        json!([{"type": "image", "source": {"type": "url", "url": "https://example.invalid/b.png"}}]),
+    );
+    log_img.says("described the photo");
+    let mark_img_before = fs::read_to_string(desk.mark_path(session_img)).unwrap();
+
+    let (_, err_img) = desk.hook(
+        "end",
+        session_img,
+        log_img.named(json!({"asked": "mend the gate", "died": "interrupted"})),
+    );
+    assert!(err_img.contains(HARNESS_DIED), "{err_img}");
+    assert_ne!(turn_id_from(&err_img), turn_b_img);
+    assert_eq!(
+        fs::read_to_string(desk.mark_path(session_img)).unwrap(),
+        mark_img_before
+    );
+    assert_eq!(desk.turn(&turn_b_img).end, "Incomplete");
+
+    // Case 6: B's own input in the log is a Claude Code wrapped command (`<command-name>/paint</command-name>`):
+    // compared as typed (`"/paint"`), so `"/mend"` refuses while `"/paint"` (typed or wrapped) matches.
+    let session_wrap = "s-f3-wrapped";
+    let log_wrap = desk.log("f3-wrapped");
+    let (_, turn_a_wrap) = desk.start(session_wrap, log_wrap.named(json!({"prompt": "/mend"})));
+    log_wrap.asks("<command-name>/mend</command-name>");
+    log_wrap.says("mend started");
+    let (shown_b_wrap, turn_b_wrap) = desk.start(
+        session_wrap,
+        log_wrap.named(json!({"hook_event_name": "SessionStart", "source": "startup"})),
+    );
+    assert!(
+        told(&shown_b_wrap, &turn_a_wrap).is_some(),
+        "{shown_b_wrap}"
+    );
+    log_wrap.asks("<command-name>/paint</command-name>");
+    log_wrap.says("paint started");
+    let mark_wrap_before = fs::read_to_string(desk.mark_path(session_wrap)).unwrap();
+
+    for late_ask in ["/mend", "<command-name>/mend</command-name>"] {
+        let (_, err_late) = desk.hook(
+            "end",
+            session_wrap,
+            log_wrap.named(json!({"asked": late_ask, "died": "interrupted"})),
+        );
+        assert_ne!(turn_id_from(&err_late), turn_b_wrap, "{late_ask}");
+        assert_eq!(
+            fs::read_to_string(desk.mark_path(session_wrap)).unwrap(),
+            mark_wrap_before,
+            "{late_ask}"
+        );
+    }
+    let (_, err_own) = desk.hook(
+        "end",
+        session_wrap,
+        log_wrap.named(json!({
+            "hook_event_name": "StopFailure",
+            "error": "rate_limit",
+            "asked": "<command-name>/paint</command-name>",
+        })),
+    );
+    assert_eq!(turn_id_from(&err_own), turn_b_wrap, "{err_own}");
+    assert!(!desk.mark_path(session_wrap).exists());
+}
