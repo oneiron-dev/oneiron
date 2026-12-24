@@ -1,7 +1,9 @@
 //! Design 10:41 Row 2 proof:
 //! - (a) At 10,000 long (~2,100-char) `memory.put_record` turns in `--release`, `memory.search`
 //!   (limit 10, one table) and `recall.ask` (effort `call`) each answer at p95 under 100 ms and
-//!   never marked `Partial`.
+//!   never marked `Partial`. Only a release build judges these times: a debug build runs the same
+//!   fill, searches and asks and checks every answer, but judges neither p95 nor recall's deadline,
+//!   and reports a `Partial` from that deadline instead of failing on it.
 //! - (c) No shared count row is written (`TABLE_COUNT` stays empty, gate-j7c-1).
 //! - End-to-end Fault A (`prefers.tea` found by `"tea"`) and Fault B (a note created via
 //!   `notes.create` is served with its body text, not its title alone, with passage + expand for
@@ -346,6 +348,13 @@ fn ten_thousand_long_turns_search_and_recall_answer_under_100_ms_with_no_shared_
     }
 
     let questions = build_questions();
+    // The 100 ms bars and recall's deadline are release bars (head comment): a debug build runs
+    // every search and ask and checks every answer, but its times say nothing of them.
+    let build = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
 
     // Bar (a), part 1: memory.search (limit 10, one table) p95 < 100 ms.
     let mut search_ms = Vec::with_capacity(questions.len());
@@ -367,16 +376,17 @@ fn ten_thousand_long_turns_search_and_recall_answer_under_100_ms_with_no_shared_
     }
     let (s50, s95, smax) = p50_p95_max(&search_ms);
     println!(
-        "memory.search (10k turns, limit 10, one table): p50={s50:.2} ms, p95={s95:.2} ms, max={smax:.2} ms over {} queries",
+        "memory.search (10k turns, limit 10, one table, {build}): p50={s50:.2} ms, p95={s95:.2} ms, max={smax:.2} ms over {} queries",
         search_ms.len()
     );
     assert!(
-        s95 < 100.0,
+        cfg!(debug_assertions) || s95 < 100.0,
         "memory.search p95 {s95:.2} ms missed 100 ms bar"
     );
 
     // Bar (a), part 2: recall.ask (effort `call`) p95 < 100 ms, none marked Partial.
     let mut recall_ms = Vec::with_capacity(questions.len());
+    let mut marks = Vec::with_capacity(questions.len());
     for q in &questions {
         let ask = AskArgs {
             question: q.clone(),
@@ -386,9 +396,9 @@ fn ten_thousand_long_turns_search_and_recall_answer_under_100_ms_with_no_shared_
         let t = Instant::now();
         let reply: Reply = owner_call(&mut vault, recall_verbs::ASK, &ask, home);
         recall_ms.push(t.elapsed().as_secs_f64() * 1_000.0);
-        assert_ne!(
-            reply.mark,
-            Mark::Partial,
+        marks.push(reply.mark);
+        assert!(
+            cfg!(debug_assertions) || reply.mark != Mark::Partial,
             "recall.ask (effort call) must not be marked Partial for `{q}`: {:?}",
             reply.why
         );
@@ -399,11 +409,22 @@ fn ten_thousand_long_turns_search_and_recall_answer_under_100_ms_with_no_shared_
     }
     let (r50, r95, rmax) = p50_p95_max(&recall_ms);
     println!(
-        "recall.ask (10k turns, effort call): p50={r50:.2} ms, p95={r95:.2} ms, max={rmax:.2} ms over {} queries",
+        "recall.ask (10k turns, effort call, {build}): p50={r50:.2} ms, p95={r95:.2} ms, max={rmax:.2} ms over {} queries",
         recall_ms.len()
     );
+    let (first_ms, first_mark) = (recall_ms[0], marks[0]);
+    println!(
+        "recall.ask (effort call, {build}): the first ask of this test took {first_ms:.2} ms, marked {first_mark:?}"
+    );
+    if cfg!(debug_assertions) {
+        let partial = marks.iter().filter(|m| **m == Mark::Partial).count();
+        println!(
+            "recall.ask (effort call, debug): {partial} of {} asks marked Partial, reported, not asserted: only a release build judges recall's deadline",
+            marks.len()
+        );
+    }
     assert!(
-        r95 < 100.0,
+        cfg!(debug_assertions) || r95 < 100.0,
         "recall.ask (effort call) p95 {r95:.2} ms missed 100 ms bar"
     );
 }
