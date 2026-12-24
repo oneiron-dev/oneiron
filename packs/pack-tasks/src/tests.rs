@@ -553,7 +553,7 @@ fn a_revise_that_wires_with_no_expected_reads_back_as_it_was_written() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.12.0 3a2fdc057c35a358f3e8a8d5e5497fb7f8a82994d98f3d9ad8d9f7b98e24c08a",
+        "0.13.0 bef1e18f8773103c60a078876e654ef99bf0bcb214c877dd0ae57aad5fd4926c",
     );
 }
 
