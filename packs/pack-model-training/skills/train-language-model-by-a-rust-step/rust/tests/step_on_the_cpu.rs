@@ -12,7 +12,7 @@ use rust_step::plan::{Layout, Moments, Plan, Sizes};
 use rust_step::planted::{self, Stream};
 use rust_step::reference::{self, Taken};
 use rust_step::settings::Settings;
-use rust_step::{data, result, run};
+use rust_step::{data, profile, result, run};
 
 /// The recipe's folder, and the tree's root.
 fn recipe() -> PathBuf {
@@ -862,6 +862,55 @@ fn the_step_is_a_list_of_small_kernels_none_a_whole_layer_and_its_launches_are_c
             );
         }
     }
+}
+
+#[test]
+fn the_profile_gives_each_kernel_its_launches_a_step_and_its_share_of_the_steps_time() {
+    // The step of the larger file (proof/larger-settings.json): the tiny settings with width 80 and 3 layers. With
+    // its dropout it is 132 launches of 23 kernels; with none, as its oracle pair runs, 112 of 21.
+    let mut sizes = tiny().sizes(256);
+    (sizes.width, sizes.layers) = (80, 3);
+    let plan = Plan::of(&sizes, MOMENTS, 10_000, 16);
+    assert_eq!((plan.launches.len(), plan.kernels().len()), (132, 23));
+
+    // Planted times, summed over four steps: 4 ms for every launch but the last, the optimizer's, which takes as
+    // long as the 131 others together.
+    let mut taken = vec![4.0; plan.launches.len()];
+    taken[131] = 4.0 * 131.0;
+    let lines = profile::lines(&plan, &taken, 4);
+
+    // One line for each kernel the step launches; their launches are the step's and their shares the whole step.
+    let mut kernels: Vec<Kernel> = lines.iter().map(|line| line.kernel).collect();
+    kernels.sort();
+    assert_eq!(kernels, Kernel::ALL);
+    assert_eq!(lines.iter().map(|line| line.launches).sum::<usize>(), 132);
+    assert!((lines.iter().map(|line| line.share).sum::<f64>() - 1.0).abs() < 1e-12);
+    // The largest share first: the optimizer's one launch is half the step. Then the kernels of 13 launches (a
+    // product with a weight is four a layer and the scores), in the order of their first launch.
+    let of = |line: &profile::Line| (line.kernel, line.launches, line.milliseconds, line.share);
+    assert_eq!(of(&lines[0]), (Kernel::AdamwStep, 1, 131.0, 0.5));
+    assert_eq!(
+        of(&lines[1]),
+        (Kernel::LinearForward, 13, 13.0, 13.0 / 262.0)
+    );
+    assert_eq!(
+        lines[1].said(),
+        "profile linear_forward launches a step 13 share of the step's time 4.96 % (13.0000 ms a step, 1000.00 us \
+         a launch)"
+    );
+    assert!(lines.windows(2).all(|pair| pair[0].share >= pair[1].share));
+
+    // Where the model drops nothing, the two kernels of the dropout have no line.
+    sizes.dropout = 0.0;
+    let dry = Plan::of(&sizes, MOMENTS, 10_000, 16);
+    let lines = profile::lines(&dry, &vec![1.0; dry.launches.len()], 1);
+    assert_eq!(
+        (
+            lines.len(),
+            lines.iter().map(|line| line.launches).sum::<usize>()
+        ),
+        (21, 112)
+    );
 }
 
 #[test]

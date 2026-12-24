@@ -2,7 +2,8 @@
 # on_a_card.sh: the proof, on a card, of the recipe train-language-model-by-a-rust-step (Objective 58 row 6, the
 # training step on the card).
 #
-# THE BOOKING. What this script wants of the card, by its parts (name the parts as arguments; none means all five):
+# THE BOOKING. What this script wants of the card, by its parts (name the parts as arguments; none means the first
+# five):
 #   parity oracle evaluation   About 0.5 GiB of card memory while this recipe's own program runs: its buffers are
 #                              under 64 MiB (the tiny model, one batch, every value of one step kept), the rest is
 #                              the driver's context (the 6a proof held 392 MiB, mostly that). Row 3's programs (the
@@ -18,7 +19,10 @@
 #                              note reckons, likely one to three minutes: book an hour. This recipe's buffers there
 #                              are under 128 MiB (1.25 times the width, 1.5 times the layers of the tiny model).
 #                              `fence` is six runs more when a way into the fence is given, and nothing when not.
-#   No argument runs all five in that order: book the card alone, with 2.5 GiB of its memory.
+#   profile                    The card HELD ALONE: it measures times. One run of this recipe's program and none of
+#                              row 3's: three spans of 200 steps of proof/larger-settings.json, seconds in all, in
+#                              the 0.5 GiB of the first line. It runs ONLY WHEN IT IS NAMED.
+#   No argument runs the first five in that order: book the card alone, with 2.5 GiB of its memory.
 #
 # Run from the worktree root, on a machine with a card (sm_89: the house's RTX 4090), its driver, and row 3's
 # library (python3 with PyTorch). It needs NO kernel toolchain and no network: the kernels are the kept built forms
@@ -44,11 +48,15 @@
 #       largest noise <n> %: gap: ...` or `...: no gap shown`. Then `hand form: not measured: <why>`.
 #       NO BAR ON THE GAP: what is judged is the measurement, as stated below.
 #   (f) fence: ... or `fence: not measured: <why>`.
+#   (g) profile <kernel> launches a step <n> share of the step's time <p> % (<ms> ms a step, <us> us a launch)
+#       One line for each kernel the step launches on proof/larger-settings.json, the largest share first, by the
+#       card's own clock; then `profile step: ...` and `profile step with no mark: ...`, the step's time by that
+#       clock and by the host's. NOTHING OF IT IS JUDGED: it says where a step's time goes.
 #   The program itself prints `launches a step <n>` and, for each kept module, `load <kernel> ptx <ms> ms`: every
 #   module is loaded before the timed span.
 #
 # Exit 0: every part asked for ran and everything judged held. 1: something judged FAILED. 2: a part could not run
-# to its end (no card, no driver, no build, no PyTorch; of `time`, a card that was not held alone).
+# to its end (no card, no driver, no build, no PyTorch; of `time` and `profile`, a card that was not held alone).
 set -uo pipefail
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -238,6 +246,36 @@ larger_oracle_tolerance=5e-3
 # Without it nothing is measured and nothing is claimed.
 fence_bar=1
 
+# (g) THE PROFILE: where a step's time goes, kernel by kernel (Design's sheet of 25 Dec 00:58, point 3a). It is
+# measured before a kernel is remade, it judges nothing, and it runs only when it is named.
+#
+#   THE FILE: proof/larger-settings.json as part (d) hands it to both programs: its note dropped, its dropout kept.
+#   That is the step whose time part (d) names. With its dropout it is 132 launches of 23 kernels; the 112 launches
+#   of 21 kernels that the program prints at these sizes in part (d) are of the oracle pair, whose dropout is 0.
+#   THE CLOCK is the card's own: CUDA events (the driver's cuEventCreate, cuEventRecord and cuEventElapsedTime),
+#   taken through leaf-cuda, the tree's one place for CUDA. The kernel toolchain's own timer (cuda-core's Event,
+#   its `elapsed_ms`) is the same three calls of the driver, and this recipe takes no crate of the toolchain. The
+#   program records one event on the step's one stream before the step's first launch and one after every launch.
+#   The card stamps an event when it has done all that the stream was asked before it, so the time from one event
+#   to the next is the card's time for the launch between them, and the times of a step's launches add up to the
+#   step's time with nothing left out. The driver states a resolution of about half a microsecond.
+#   HOW A LINE IS READ. A launch's time holds its kernel's work and, where the host asked for the launch later than
+#   the card was free, the card's wait for the host. So every marked step is taken ALONE (the stream done before
+#   it), and `profile step:` prints beside the card's time when the host had asked the step's last launch: asked
+#   well before the card was done, the host was ahead, the card waited for nothing and the shares are the kernels'
+#   own; asked about when the card was done, the shares hold the host's time too. The events have a cost of their
+#   own: `profile step with no mark:` is the same number of steps with no event, back to back as a run takes them,
+#   by the host's clock, to hold beside the marked step's time. The driver's own note on its elapsed time holds as
+#   well: whatever else is at work on the card lies in it, hence the card held alone.
+#   THE STEPS: 200 a span, and three spans one after the other, each on batches of its own, from the weights and on
+#   the batches a run of the file starts with: warm (not timed), with no event, marked. A line is then a mean over
+#   200 steps, 200 launches of its kernel or more; at the 3 ms a step that part (d) measured a span is under a
+#   second.
+#   THE DRIVER: leaf-cuda takes cuEventElapsedTime under the name the CUDA 13.4 header gives it,
+#   cuEventElapsedTime_v2 (the toolchain's cuda-bindings dates that name to CUDA 12.8). A driver library without
+#   it is refused when the card is opened, in words that name the call.
+profile_steps=200
+
 # ---------------------------------------------------------------------------------------------------------------
 recipe=packs/pack-model-training/skills/train-language-model-by-a-rust-step
 row3=packs/pack-model-training/skills/train-language-model
@@ -250,8 +288,8 @@ parts=("$@")
 [ ${#parts[@]} -gt 0 ] || parts=(parity oracle evaluation time fence)
 for part in "${parts[@]}"; do
   case $part in
-    parity | oracle | evaluation | time | fence) ;;
-    *) cannot "usage: $recipe/proof/on_a_card.sh [parity] [oracle] [evaluation] [time] [fence]" ;;
+    parity | oracle | evaluation | time | fence | profile) ;;
+    *) cannot "usage: $recipe/proof/on_a_card.sh [parity] [oracle] [evaluation] [time] [fence] [profile]" ;;
   esac
 done
 asked() { local part; for part in "${parts[@]}"; do [ "$part" = "$1" ] && return 0; done; return 1; }
@@ -506,6 +544,25 @@ if asked fence; then
       }' || { echo "on_a_card: the fence's cost is FAILED" >&2; failed=1; }
     fi
   fi
+fi
+
+if asked profile; then
+  echo "on_a_card: (g) the profile: proof/larger-settings.json as part (d) times it, three spans of $profile_steps" \
+    "steps with the card held alone; each kernel's launches a step and its share of the step's time by the card's" \
+    "own clock (CUDA events); nothing of it is judged"
+  [ -f "$recipe/proof/larger-settings.json" ] \
+    || cannot "$recipe/proof/larger-settings.json is not here (run from the worktree root)"
+  command -v nvidia-smi > /dev/null \
+    || cannot "part profile asks nvidia-smi whether the card is held alone: it is not here"
+  settings_copy "$recipe/proof/larger-settings.json" "$work/profile.json" \
+    || cannot "$recipe/proof/larger-settings.json is no settings file with its note"
+  before=$(others_on_card)
+  "$program" profile "$pins" "$data" "$work/profile.json" "$kept" "$profile_steps" \
+    || cannot "the profile could not run to its end"
+  after=$(others_on_card)
+  [ "$before" = 0 ] && [ "$after" = 0 ] \
+    || cannot "the card was not held alone for the profile, so its lines above are no measure: the card's tool" \
+      "listed $before compute processes before it and $after after it, and none is the script's own"
 fi
 
 [ "$failed" = 0 ] || { echo "on_a_card: FAILED" >&2; exit 1; }

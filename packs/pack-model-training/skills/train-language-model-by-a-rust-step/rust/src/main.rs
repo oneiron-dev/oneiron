@@ -14,10 +14,11 @@
 //!     --batches FILE   the window starts of every step's batch (u32, low byte first), instead of this recipe's order
 //!     --loss-after     after the last step, the loss of the next batch with nothing updated
 //!
-//! Two more forms, both on a card, for the card proof:
+//! Three more forms, all on a card, for the card proof:
 //!
 //!     rust-step parity DIR <kernel>:<forward|backward>=<tolerance>...   each kept kernel against its CPU reference
 //!     rust-step refused-load                                           a planted broken module, and the driver's log
+//!     rust-step profile PINS DATA SETTINGS DIR STEPS                    each kernel's share of the step's time
 //!
 //! Exit 0: done (parity: every parity held). 1: a fault, in one line (parity: a parity failed). 2: a card proof
 //! could not run to its end.
@@ -33,7 +34,7 @@ use rust_step::on_cpu::Memory;
 use rust_step::plan::{Moments, Plan, Sizes};
 use rust_step::run::{self, Fault, Stepper};
 use rust_step::settings::Settings;
-use rust_step::{data, planted, reference, result};
+use rust_step::{data, planted, profile, reference, result};
 use serde_json::{Value, json};
 
 fn main() -> ExitCode {
@@ -41,6 +42,7 @@ fn main() -> ExitCode {
     let (outcome, cannot) = match args.first().map(String::as_str) {
         Some("parity") => (parity(&args[1..]), 2),
         Some("refused-load") => (refused_load(), 2),
+        Some("profile") => (profiled(&args[1..]), 2),
         _ => (train(&args).map(|()| true), 1),
     };
     match outcome {
@@ -457,4 +459,43 @@ fn refused_load() -> Result<bool, Fault> {
             Ok(false)
         }
     }
+}
+
+/// The profile of the step on a card, for the settings and the kept kernels (DIR) it is handed: three spans of
+/// STEPS steps (`profile::measure`) from the weights and on the batches a run of the settings starts with. It
+/// prints one line for each kernel the step launches, the largest share first, then the two lines of the step, and
+/// writes nothing. It judges nothing: it holds when it ran to its end.
+fn profiled(args: &[String]) -> Result<bool, Fault> {
+    let usage = "usage: rust-step profile PINS DATA SETTINGS DIR STEPS";
+    let [pins, folder, settings, kernels, steps] = args else {
+        return Err(usage.into());
+    };
+    let steps = steps.parse().ok().filter(|steps: &usize| *steps > 0);
+    let steps = steps.ok_or(usage)?;
+    let settings = Settings::read(&String::from_utf8_lossy(&read(Path::new(settings))?))
+        .map_err(|why| format!("{settings}: {why}"))?;
+    let files = data::read_files(Path::new(pins), Path::new(folder))?;
+    let (parts, vocabulary) = data::tokens_of(settings.tokenizer, &files)?;
+    let (tokens, starts) = data::windows(&parts, settings.context);
+    let batches = profile::SPANS * steps;
+    let chosen = data::batches(&starts, settings.batch, settings.seed, 0, batches)?;
+    let sizes = settings.sizes(vocabulary);
+    let plan = Plan::of(&sizes, settings.moments(), tokens.len(), chosen.len());
+
+    let card = Card::open(0)?;
+    let modules = Modules::load(&card, Path::new(kernels))?;
+    let mut on = OnCard::new(&card, &modules, &plan)?;
+    on.write_floats(plan.parameters, &plan.layout.starting(settings.seed))?;
+    on.write_words(plan.tokens, &tokens)?;
+    on.write_words(plan.starts, &chosen)?;
+    let moment =
+        |step: usize| plan.moment(step, settings.seed, step as u64, settings.numbers(step));
+    let measured = profile::measure(&mut on, &plan, moment, steps)?;
+    for line in profile::lines(&plan, &measured.launches, measured.steps) {
+        println!("{}", line.said());
+    }
+    for line in measured.said(&plan) {
+        println!("{line}");
+    }
+    Ok(true)
 }

@@ -11,6 +11,7 @@
 //! - [`reference`] and [`on_cpu`]: the plain CPU reference of every kernel, and the same list run on it. For
 //!   proofs only, never timed.
 //! - [`planted`]: planted inputs for the proofs.
+//! - [`profile`]: where a step's time goes on a card, kernel by kernel, by the card's own clock.
 //! - [`settings`], [`data`], [`result`]: row 3's settings, row 3's data by its pins, and the result in row 3's
 //!   form, which row 3's `evaluate.py` reads unchanged.
 
@@ -20,6 +21,7 @@ pub mod on_card;
 pub mod on_cpu;
 pub mod plan;
 pub mod planted;
+pub mod profile;
 pub mod reference;
 pub mod result;
 pub mod run;

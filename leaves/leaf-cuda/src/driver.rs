@@ -1,11 +1,11 @@
 //! The driver library, loaded at run time, and what the crate hands out of it: a card, streams, device buffers,
-//! loaded modules, functions and launches.
+//! loaded modules, functions and launches, and the card's own time between marks of a stream.
 //!
 //! Every `unsafe` of the crate is in `impl Library` below. Its functions are private to this file and are called
 //! only with handles and addresses that the owning values of this file hold (a `Stream`'s stream, a `Buffer`'s
 //! memory with its length, a `Loaded` module, a `Function` with the parameter sizes the driver reported, the image a
-//! `Module` holds for the driver), so the public functions are safe to call. No handle and no device address is
-//! public.
+//! `Module` holds for the driver, the events of a `Marks`), so the public functions are safe to call. No handle and
+//! no device address is public.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::marker::PhantomData;
@@ -19,7 +19,7 @@ pub const DRIVER_LIBRARY: &str = "libcuda.so.1";
 
 /// `CUresult`: 0 is success.
 type Status = c_int;
-/// `CUcontext`, `CUstream`, `CUmodule`, `CUfunction`: pointers the driver alone reads.
+/// `CUcontext`, `CUstream`, `CUevent`, `CUmodule`, `CUfunction`: pointers the driver alone reads.
 type Handle = *mut c_void;
 /// `CUdeviceptr`: an address in the card's memory.
 type Address = u64;
@@ -40,6 +40,10 @@ const NOT_FOUND: Status = 500;
 /// the place of its pointer).
 const ERROR_LOG_BUFFER: c_int = 5;
 const ERROR_LOG_BUFFER_SIZE_BYTES: c_int = 6;
+
+/// `CU_EVENT_DEFAULT` of `CUevent_flags`: an event that keeps the card's time (one made with
+/// `CU_EVENT_DISABLE_TIMING` keeps none).
+const EVENT_DEFAULT: c_uint = 0;
 
 /// The calls taken from the driver: ONE table. A line is one call: the name the crate calls it by, the symbol the
 /// driver library exports, and the arguments `cuda.h` (CUDA 13.4) declares for that symbol (every call answers a
@@ -80,6 +84,10 @@ driver_calls! {
     stream_create = "cuStreamCreate": fn(*mut Handle, c_uint);
     stream_synchronize = "cuStreamSynchronize": fn(Handle);
     stream_destroy = "cuStreamDestroy_v2": fn(Handle);
+    event_create = "cuEventCreate": fn(*mut Handle, c_uint);
+    event_record = "cuEventRecord": fn(Handle, Handle);
+    event_elapsed = "cuEventElapsedTime_v2": fn(*mut f32, Handle, Handle);
+    event_destroy = "cuEventDestroy_v2": fn(Handle);
     mem_alloc = "cuMemAlloc_v2": fn(*mut Address, usize);
     mem_free = "cuMemFree_v2": fn(Address);
     to_device = "cuMemcpyHtoD_v2": fn(Address, *const c_void, usize);
@@ -213,6 +221,41 @@ impl Library {
     fn stream_end(&self, stream: Handle) {
         // SAFETY: as `stream_wait`; called once, by the drop of the `Stream` that holds it.
         let _ = unsafe { (self.calls.stream_destroy)(stream) };
+    }
+
+    /// An event that keeps the card's time, in no stream yet.
+    fn event(&self) -> Result<Handle, Refusal> {
+        let mut event: Handle = std::ptr::null_mut();
+        // SAFETY: the out pointer is a live local; the flags are the default kind of event.
+        self.told("cuEventCreate", unsafe {
+            (self.calls.event_create)(&mut event, EVENT_DEFAULT)
+        })?;
+        Ok(event)
+    }
+
+    /// Puts `event` after everything `stream` was asked so far.
+    fn event_record(&self, event: Handle, stream: Handle) -> Result<(), Refusal> {
+        // SAFETY: `event` was made by `event` above and `stream` by `stream`, both in the context of the `Stream`
+        // whose `Marks` holds the event; each is destroyed only when its holder drops.
+        self.told("cuEventRecord", unsafe {
+            (self.calls.event_record)(event, stream)
+        })
+    }
+
+    /// The card's own time from `earlier` to `later`, in milliseconds.
+    fn event_apart(&self, earlier: Handle, later: Handle) -> Result<f32, Refusal> {
+        let mut milliseconds = 0.0f32;
+        // SAFETY: both events are held by the `Marks` calling this, which recorded both and waited for their
+        // stream; the out pointer is a live local.
+        self.told("cuEventElapsedTime", unsafe {
+            (self.calls.event_elapsed)(&mut milliseconds, earlier, later)
+        })?;
+        Ok(milliseconds)
+    }
+
+    fn event_end(&self, event: Handle) {
+        // SAFETY: as `event_record`; called once, by the drop of the `Marks` that holds it.
+        let _ = unsafe { (self.calls.event_destroy)(event) };
     }
 
     fn allocate(&self, bytes: usize) -> Result<Address, Refusal> {
@@ -471,6 +514,20 @@ impl Stream {
     pub fn wait(&self) -> Result<(), Refusal> {
         self.opened.here()?.stream_wait(self.stream)
     }
+
+    /// Room for `count` marks in what this stream is asked ([`Marks`]), none of them set yet.
+    pub fn marks(&self, count: usize) -> Result<Marks<'_>, Refusal> {
+        let library = self.opened.here()?;
+        let mut marks = Marks {
+            stream: self,
+            events: Vec::with_capacity(count),
+            set: 0,
+        };
+        for _ in 0..count {
+            marks.events.push(library.event()?);
+        }
+        Ok(marks)
+    }
 }
 
 impl Drop for Stream {
@@ -478,6 +535,57 @@ impl Drop for Stream {
         if let Ok(library) = self.opened.here() {
             let _ = library.stream_wait(self.stream);
             library.stream_end(self.stream);
+        }
+    }
+}
+
+/// Marks in the order of what ONE stream is asked, each an event of the card (`CUevent`): the card stamps a mark
+/// with its own clock when it has done everything the stream was asked before the mark. So from one mark to the
+/// next lies the card's time for what the stream was asked between the two. Whatever else is at work on the card
+/// meanwhile is in that time too: the driver gives no time of one launch, only the time between two events.
+///
+/// A mark is asked for its time only when it was set, and only after its stream is done: the driver's two errors
+/// of an event's time (never recorded, not ready) are not reached.
+pub struct Marks<'s> {
+    stream: &'s Stream,
+    events: Vec<Handle>,
+    /// How many marks are set: the first `set` of the events, in the stream's order.
+    set: usize,
+}
+
+impl Marks<'_> {
+    /// Sets the next mark, after everything its stream was asked so far. As a launch, it returns when the mark is
+    /// asked, not when the card comes to it. Refused when every mark is set.
+    pub fn set(&mut self) -> Result<(), Refusal> {
+        let Some(event) = self.events.get(self.set) else {
+            return Err(Refusal::Size {
+                why: "more marks than their stream was given room for",
+            });
+        };
+        let library = self.stream.opened.here()?;
+        library.event_record(*event, self.stream.stream)?;
+        self.set += 1;
+        Ok(())
+    }
+
+    /// Waits until the stream is done, then says the card's own time from each mark set to the next, in
+    /// milliseconds: one number fewer than marks set. The driver states a resolution of about half a microsecond.
+    pub fn apart(&self) -> Result<Vec<f32>, Refusal> {
+        self.stream.wait()?;
+        let library = self.stream.opened.here()?;
+        self.events[..self.set]
+            .windows(2)
+            .map(|pair| library.event_apart(pair[0], pair[1]))
+            .collect()
+    }
+}
+
+impl Drop for Marks<'_> {
+    fn drop(&mut self) {
+        if let Ok(library) = self.stream.opened.here() {
+            for event in &self.events {
+                library.event_end(*event);
+            }
         }
     }
 }

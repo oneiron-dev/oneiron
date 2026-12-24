@@ -40,6 +40,7 @@ on a card as known.
   - `src/plan.rs`: the step as a list of launches, and the model's tensors in one flat buffer.
   - `src/on_card.rs`: the list on a card. `src/on_cpu.rs` and `src/reference.rs`: the same list on the plain CPU
     reference of every kernel, for proofs.
+  - `src/profile.rs`: where a step's time goes on a card, kernel by kernel.
   - `src/settings.rs`, `src/data.rs`, `src/result.rs`: row 3's settings, data and result.
   - `src/main.rs`: the command. `tests/step_on_the_cpu.rs`: the proofs that need no card.
 - `settings/tiny.json` and `settings/tiny-ids.json`: row 3's two settings files of those names, byte for byte.
@@ -66,8 +67,9 @@ on a card as known.
   recipe's own order.
 - `--loss-after`: after the last step, the loss of one batch more with nothing updated.
 
-`rust-step parity DIR <kernel>:<forward|backward>=<tolerance>...` and `rust-step refused-load` are the card proof's.
-A fault ends the program with exit 1 and one line.
+`rust-step parity DIR <kernel>:<forward|backward>=<tolerance>...`, `rust-step refused-load` and
+`rust-step profile PINS DATA SETTINGS DIR STEPS` are the card proof's. A fault ends the program with exit 1 and one
+line.
 
 ## The step
 
@@ -141,6 +143,12 @@ folder that already holds checkpoints is refused, so give each run a folder of i
   recipes reach, for three seeds, beside row 3's; the fence's cost when a way into the fence is given. Its first
   lines say what to book. Every tolerance, the number of steps and the goal's loss stand in it with their reasons
   before any run. It judges nothing of the times.
+- `proof/on_a_card.sh profile` (on a card held alone; it runs only when it is named): where a step's time goes on
+  `proof/larger-settings.json`. One line for each kernel the step launches, the largest share first,
+  `profile <kernel> launches a step <n> share of the step's time <p> % (<ms> ms a step, <us> us a launch)`, by the
+  card's own clock: a CUDA event before the step and one after every launch, through `leaf-cuda`. Then the step's
+  time by that clock and by the host's, with the events and without. The script says how the lines are read. It
+  judges nothing. THE PROFILE HAS NOT RUN ON A CARD YET.
 - The references are for proofs. They are plain loops on one CPU thread and are never timed.
 
 ## Compute cost

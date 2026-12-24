@@ -89,6 +89,20 @@ impl Modules {
     }
 }
 
+/// What one marked step took ([`OnCard::marked`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Marked {
+    /// The card's own time of each launch of the list, in milliseconds: from the mark before the launch to the
+    /// mark after it. The card stamps a mark when it has done all the stream was asked before it, so the times of
+    /// a step's launches add up to the card's time for the step, and a launch's time holds the kernel's work and,
+    /// when the host asked for the launch later than the card was free, the card's wait for it.
+    pub launches: Vec<f32>,
+    /// The host's clock from before the step's first mark, in seconds: when the step's last launch and mark were
+    /// asked, and when the card was done.
+    pub asked: f64,
+    pub done: f64,
+}
+
 /// The list's buffers on a card, and the stream its launches are asked on.
 pub struct OnCard<'m> {
     functions: Vec<Function<'m>>,
@@ -113,10 +127,30 @@ impl<'m> OnCard<'m> {
         }
         Ok(on)
     }
-}
 
-impl Stepper for OnCard<'_> {
-    fn launch(&mut self, launch: &Launch, moment: &Moment) -> Result<(), Fault> {
+    /// One step ALONE, for the profile: the stream done before it, a mark of the card's own clock (a CUDA event,
+    /// `leaf_cuda::Marks`) before its first launch and one after every launch, all on the list's one stream.
+    pub fn marked(&self, plan: &Plan, moment: &Moment) -> Result<Marked, Fault> {
+        self.stream.wait()?;
+        let mut marks = self.stream.marks(plan.launches.len() + 1)?;
+        let started = Instant::now();
+        marks.set()?;
+        for launch in &plan.launches {
+            self.ask(launch, moment)?;
+            marks.set()?;
+        }
+        let asked = started.elapsed().as_secs_f64();
+        self.stream.wait()?;
+        let done = started.elapsed().as_secs_f64();
+        Ok(Marked {
+            launches: marks.apart()?,
+            asked,
+            done,
+        })
+    }
+
+    /// Asks for one launch of the list on the stream.
+    fn ask(&self, launch: &Launch, moment: &Moment) -> Result<(), Fault> {
         let mut arguments: Vec<Arg<'_>> = Vec::with_capacity(2 * launch.arguments.len());
         for argument in &launch.arguments {
             match argument.at(moment) {
@@ -135,6 +169,12 @@ impl Stepper for OnCard<'_> {
         let function = &self.functions[launch.kernel as usize];
         function.launch(&self.stream, shape_of(launch.threads), &arguments)?;
         Ok(())
+    }
+}
+
+impl Stepper for OnCard<'_> {
+    fn launch(&mut self, launch: &Launch, moment: &Moment) -> Result<(), Fault> {
+        self.ask(launch, moment)
     }
 
     fn write_floats(&mut self, buffer: usize, values: &[f32]) -> Result<(), Fault> {

@@ -2,9 +2,10 @@
 //!
 //! The crate loads the driver library ([`DRIVER_LIBRARY`]) at RUN time and speaks the driver API itself: a card
 //! ([`Card`], its context), a [`Stream`], device buffers ([`Buffer`]), the load of a built [`Module`], a
-//! [`Function`] by name, launch and wait. Nothing of CUDA is linked and nothing is looked for at build time, so the
-//! crate builds and its CPU-side tests pass on a machine without a card or a driver; there, [`Card::open`] answers
-//! [`Refusal::NoDriver`] and nothing panics.
+//! [`Function`] by name, launch and wait, and the card's own time between [`Marks`] of a stream (CUDA events).
+//! Nothing of CUDA is linked and nothing is looked for at build time, so the crate builds and its CPU-side tests
+//! pass on a machine without a card or a driver; there, [`Card::open`] answers [`Refusal::NoDriver`] and nothing
+//! panics.
 //!
 //! A module is handed in as BYTES with the arch it was built for ([`Module::new`]): PTX text or a cubin. The crate
 //! does not know who compiled it. A module for another arch than the card's is refused before the driver is asked.
@@ -33,7 +34,7 @@ pub mod reference;
 mod refusal;
 
 pub use driver::{
-    Arg, Buffer, Card, DRIVER_CALLS, DRIVER_LIBRARY, Function, Loaded, Plain, Shape, Stream,
+    Arg, Buffer, Card, DRIVER_CALLS, DRIVER_LIBRARY, Function, Loaded, Marks, Plain, Shape, Stream,
 };
 pub use module::{Arch, Entry, Module};
 pub use refusal::Refusal;
