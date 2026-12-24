@@ -49,6 +49,14 @@ type Binding = (
     Vec<Id>,
     [Option<Vec<Id>>; 2],
 );
+/// What the take heard the run ran on, as its machine read it: the card it was given (its id on the machine, its name
+/// and the version of its driver; `None`: none), the kernel's version, and each tool asked for with its version. A
+/// text is `None` where the machine could not read it.
+type RanOn = (
+    Option<(String, Option<String>, Option<String>)>,
+    Option<String>,
+    Vec<(String, Option<String>)>,
+);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Runs {
@@ -107,6 +115,7 @@ pub struct RunSeen {
     pub evidence: Option<Evidence>,
     pub tests: Vec<Test>,
     binding: Option<Binding>,
+    ran_on: Option<RanOn>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

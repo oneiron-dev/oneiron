@@ -324,6 +324,7 @@ fn followed(recipe: &str, tests: Vec<train::TestSeen>) -> train::RunSeen {
         result: Some(id("result")),
         plan,
         evidence,
+        ran_on: None,
     };
     let pinned = train::PinnedPlan {
         skill: version("a skill"),
@@ -525,6 +526,33 @@ fn a_run_and_its_tests_are_spelt_as_the_training_pack_publishes_them() {
     let (source, version) = (row("a case"), id("a version"));
     let theirs = assessment::occurrence(&source, version);
     assert_eq!(occurrence(&source, version), theirs);
+}
+
+/// What a run's take heard it ran on stands after the binding, as the training pack writes it: on a card with every
+/// text read, and on no card with nothing read.
+#[test]
+fn what_a_run_ran_on_is_spelt_after_its_binding_as_the_training_pack_publishes_it() {
+    let told = |text: &str| gpu::MachineText::Read(text.into());
+    let on_a_card = gpu::RanOn {
+        card: Some(gpu::GivenCard {
+            id: "gpu0".into(),
+            name: told("a card"),
+            driver: told("580.95"),
+        }),
+        kernel: told("6.8.0"),
+        tools: vec![("python3".into(), told("3.13.1"))],
+    };
+    let not_read = gpu::RanOn {
+        card: None,
+        kernel: gpu::MachineText::NotRead,
+        tools: vec![("python3".into(), gpu::MachineText::NotRead)],
+    };
+    for ran_on in [on_a_card, not_read] {
+        let mut run = followed("a recipe", Vec::new());
+        let receipt = run.row.receipt.as_mut().expect("a receipt");
+        receipt.take.ran_on = Some(ran_on);
+        let _: RunSeen = same_bytes(&run);
+    }
 }
 
 /// The record a campaign's tests hold for a version and a case, by the name [`tested`] gave it, with what it cost.
