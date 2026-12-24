@@ -74,9 +74,19 @@ fn s8_a_captured_clip_is_removed_only_by_its_subject_or_an_owner_a_member_shown_
     // The reader is shown the person and the pack: the voice is handed to them, so a refusal below is not the read rule.
     let given: VoiceGiven = vault.done_by(Some(reader.key), verbs::VOICE_FOR, &voice_for("guide", true), home());
     assert!(matches!(given, VoiceGiven::Clips { .. }), "{given:?}");
-    let refusal = refused(vault.call_as(&reader.key, verbs::REF_REMOVE, &RefRemove { voice: "guide".into(), register: "calm".into() }, home()));
-    assert_eq!(refusal.word, words::NOT_SUBJECT, "the member preset holds the verb, the body refuses: {refusal}");
-    assert_eq!(vault.tables_holding(marker).len(), 1, "the refused removal removed nothing");
+    // The member preset holds the verb and not its act power, which no role ships: the call is held
+    // for the Owner's yes to that power, whatever the mode of the class. On his no it never runs.
+    let remove = RefRemove {
+        voice: "guide".into(),
+        register: "calm".into(),
+    };
+    let held = vault.call_as(&reader.key, verbs::REF_REMOVE, &remove, home());
+    vault.deny_held_power(held, &verbs::REF_REMOVE);
+    assert_eq!(
+        vault.tables_holding(marker).len(),
+        1,
+        "the removal the Owner said no to removed nothing"
+    );
     vault.reopen();
     // The Owner's removal goes through. The subject's own removal is pinned by the test of need G95 above: today the
     // subject is not shown a row whose source is their own, so it ends in `agentvoice.no_such_ref` before this check.

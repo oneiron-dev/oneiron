@@ -29,6 +29,10 @@ use std::time::{Duration, Instant};
 
 const QUIET_WAIT: Duration = Duration::from_millis(250);
 
+/// The longest a write's `gate.tick` may take to be pushed: the door's quiet time, then a commit
+/// that waits for the disk. Only a run that fails waits this long.
+const TICK_DEADLINE: Duration = Duration::from_secs(10);
+
 fn room_read_req(room: &Value, place: &Value) -> Value {
     json!({
         "verb": "talk.read.room",
@@ -526,33 +530,39 @@ fn subscription_writes_zero_receipts_and_vault_receipts_does_not_self_loop() {
         !verbs.contains(&"vault.receipts"),
         "re-evaluating vault.receipts must write zero receipts: {verbs:?}"
     );
-    // A single background `gate.tick` may commit once ~50 ms after `memory.put_record` to sweep
-    // its upkeep marker; assert it is only `gate.tick` (never `vault.receipts`) and then silent.
-    let mut last_commit = after.commit;
-    if let Some(Event::Sub(tick_push)) = wire
-        .next_timeout(Duration::from_millis(150))
+    // The first whole tick after the write passes the Gate's own feed reader over the record in one
+    // commit, `gate.tick`. How soon it lands hangs on the disk, so its push is waited for; assert
+    // it is only `gate.tick` (never `vault.receipts`) and then silent.
+    let tick_push = match wire
+        .next_timeout(TICK_DEADLINE)
         .expect("post-write tick check")
     {
-        let tick_json = tick_push.json().expect("tick json");
-        let tick_verbs: Vec<&str> = tick_json["result"]["output"]["receipts"]
-            .as_array()
-            .expect("receipts list")
-            .iter()
-            .filter_map(|r| r["verb"].as_str())
-            .collect();
-        assert_eq!(
-            tick_verbs.first().copied(),
-            Some("gate.tick"),
-            "unexpected post-write receipt: {tick_verbs:?}"
-        );
-        assert!(
-            !tick_verbs.contains(&"vault.receipts"),
-            "no vault.receipts receipt may ever be written: {tick_verbs:?}"
-        );
-        last_commit = tick_push.commit;
-    }
+        Some(Event::Sub(push)) => push,
+        other => panic!(
+            "no `gate.tick` push within {TICK_DEADLINE:?} of the write, got {other:?}: \
+             the last push, of commit {}, held {verbs:?}, and the host is at commit {}",
+            after.commit,
+            host_commit(&home)
+        ),
+    };
+    let tick_json = tick_push.json().expect("tick json");
+    let tick_verbs: Vec<&str> = tick_json["result"]["output"]["receipts"]
+        .as_array()
+        .expect("receipts list")
+        .iter()
+        .filter_map(|r| r["verb"].as_str())
+        .collect();
+    assert_eq!(
+        tick_verbs.first().copied(),
+        Some("gate.tick"),
+        "unexpected post-write receipt: {tick_verbs:?}"
+    );
+    assert!(
+        !tick_verbs.contains(&"vault.receipts"),
+        "no vault.receipts receipt may ever be written: {tick_verbs:?}"
+    );
     assert_quiet(&mut wire, QUIET_WAIT, "vault.receipts quiet after push");
-    assert_eq!(host_commit(&home), last_commit);
+    assert_eq!(host_commit(&home), tick_push.commit);
     wire.close().expect("close owner wire");
 }
 
