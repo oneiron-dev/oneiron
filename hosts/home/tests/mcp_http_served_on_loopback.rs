@@ -11,21 +11,23 @@
 //! - An outside resident signed in through a stand-in front reads its task given by name with its
 //!   brief, writes its result, and wakes the giver once.
 
-use host_mcp::http::books::BearerDigest;
+use host_mcp::http::books::{BearerDigest, Books};
+use host_mcp::http::{DEFAULT_HTTP_IO_TIMEOUT, Limits};
 use host_node::door;
 use proofs_host::mcp::page;
 use proofs_host::program::{Home, Seat, note, program, task, text, with, word, world};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Barrier, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const REVISION: &str = "2026-07-28";
 const SCOPE_MCP: &str = "mcp";
@@ -367,13 +369,21 @@ fn call_tool_msg(id: i64, tool: &str, args: Value) -> String {
     )
 }
 
-fn mcp_books_run(home: &Home, args: &[&str], stdin_bytes: Option<&[u8]>) -> Output {
+fn mcp_books_run_in(
+    home: &Home,
+    cwd: Option<&Path>,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+) -> Output {
     let mut cmd = Command::new(program());
     cmd.arg("mcp-books")
         .args(args)
         .env(door::DOOR_VAR, &home.door)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
     if stdin_bytes.is_some() {
         cmd.stdin(Stdio::piped());
     } else {
@@ -391,8 +401,17 @@ fn mcp_books_run(home: &Home, args: &[&str], stdin_bytes: Option<&[u8]>) -> Outp
     child.wait_with_output().expect("wait oneiron mcp-books")
 }
 
-fn mcp_books_ok(home: &Home, args: &[&str], stdin_bytes: Option<&[u8]>) -> Value {
-    let out = mcp_books_run(home, args, stdin_bytes);
+fn mcp_books_run(home: &Home, args: &[&str], stdin_bytes: Option<&[u8]>) -> Output {
+    mcp_books_run_in(home, None, args, stdin_bytes)
+}
+
+fn mcp_books_ok_in(
+    home: &Home,
+    cwd: Option<&Path>,
+    args: &[&str],
+    stdin_bytes: Option<&[u8]>,
+) -> Value {
+    let out = mcp_books_run_in(home, cwd, args, stdin_bytes);
     assert!(
         out.status.success(),
         "oneiron mcp-books {args:?} failed: stdout={} stderr={}",
@@ -405,6 +424,123 @@ fn mcp_books_ok(home: &Home, args: &[&str], stdin_bytes: Option<&[u8]>) -> Value
             String::from_utf8_lossy(&out.stdout)
         )
     })
+}
+
+fn mcp_books_ok(home: &Home, args: &[&str], stdin_bytes: Option<&[u8]>) -> Value {
+    mcp_books_ok_in(home, None, args, stdin_bytes)
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn read_http_reply_and_eof(stream: TcpStream) -> io::Result<(HttpReply, bool)> {
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line)?;
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("bad status: {status_line:?}"),
+            )
+        })?;
+    let mut headers = Vec::new();
+    let mut content_length: Option<usize> = None;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        if line == "\r\n" || line == "\n" || line.is_empty() {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let name = k.trim().to_string();
+            let val = v.trim().to_string();
+            if name.eq_ignore_ascii_case("content-length") {
+                content_length = val.parse::<usize>().ok();
+            }
+            headers.push((name, val));
+        }
+    }
+    let body = match content_length {
+        Some(len) => {
+            let mut buf = vec![0u8; len];
+            reader.read_exact(&mut buf)?;
+            String::from_utf8(buf)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
+        }
+        None => {
+            let mut buf = String::new();
+            reader.read_to_string(&mut buf)?;
+            buf
+        }
+    };
+    let mut probe = [0u8; 1];
+    let eof = matches!(reader.read(&mut probe), Ok(0));
+    Ok((
+        HttpReply {
+            status,
+            headers,
+            body,
+        },
+        eof,
+    ))
+}
+
+fn open_partial_post(addr: SocketAddr) -> TcpStream {
+    let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT).expect("connect door");
+    stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+    stream.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
+    stream.write_all(b"POST /mcp HTTP/1.1\r\n").unwrap();
+    stream.flush().unwrap();
+    // Give the accept loop (>5ms poll) time to accept and enter read_http_request.
+    thread::sleep(Duration::from_millis(80));
+    stream
+}
+
+fn finish_post(
+    mut stream: TcpStream,
+    addr: SocketAddr,
+    extra_headers: &[(&str, &str)],
+    body: &str,
+) -> io::Result<HttpReply> {
+    let mut wire =
+        format!("Host: {addr}\r\nContent-Type: application/json\r\nAccept: application/json\r\n");
+    for (k, v) in extra_headers {
+        wire.push_str(&format!("{k}: {v}\r\n"));
+    }
+    wire.push_str(&format!(
+        "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    stream.write_all(wire.as_bytes())?;
+    stream.flush()?;
+    read_http_reply(stream)
+}
+
+fn post_direct(
+    addr: SocketAddr,
+    bearer: &str,
+    extra_headers: &[(&str, &str)],
+    body: &str,
+) -> io::Result<HttpReply> {
+    let host = addr.to_string();
+    let auth = format!("Bearer {bearer}");
+    let mut headers = vec![
+        ("Host", host.as_str()),
+        ("Content-Type", "application/json"),
+        ("Accept", "application/json"),
+        ("Authorization", auth.as_str()),
+    ];
+    headers.extend_from_slice(extra_headers);
+    raw_http(addr, "POST", "/mcp", &headers, body)
 }
 
 fn configure_issuer(home: &Home, issuer: &str, scope: &str) {
@@ -1193,4 +1329,620 @@ fn an_outside_resident_reads_its_task_by_name_writes_its_result_and_the_giver_is
     let second_take = home.by(&giver, "talk.wake.take", wake_args);
     assert_eq!(second_take["taken"], json!(false), "{second_take}");
     assert_eq!(second_take["takes"], json!(1), "{second_take}");
+}
+
+#[test]
+fn a_key_folder_given_by_a_relative_path_serves_from_any_working_directory() {
+    let home = Home::with(&["notes"]);
+    home.never_ask();
+    let front = StandInFront::start();
+
+    let intended = home.seat("intended");
+    home.give(
+        intended.holder(),
+        &["memory.read", "notes.list", "notes.create"],
+    );
+
+    configure_issuer(&home, front.issuer(), SCOPE_MCP);
+    let door_addr = bind_loopback_door(&home);
+    front.set_door(door_addr);
+
+    let seat_parent = intended.folder.parent().expect("seat parent dir");
+    let seat_name = intended
+        .folder
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("seat folder name");
+    let cli_cwd = seat_parent.join("cli-relative-cwd");
+    fs::create_dir_all(&cli_cwd).expect("create CLI cwd");
+    let rel_arg = format!("../{seat_name}");
+
+    let bearer = front.issue("intended", "front-bearer-relative-path-101");
+    let place_json = home.place.to_string();
+    let added = mcp_books_ok_in(
+        &home,
+        Some(&cli_cwd),
+        &[
+            "add",
+            "--issuer",
+            front.issuer(),
+            "--subject",
+            "intended",
+            "--scope",
+            SCOPE_MCP,
+            "--as",
+            &rel_arg,
+            "--place",
+            &place_json,
+            "--bearer-stdin",
+        ],
+        Some(bearer.as_bytes()),
+    );
+
+    let canonical = fs::canonicalize(&intended.folder).expect("canonical seat folder");
+    assert_eq!(added["key_folder"], json!(canonical.to_str().unwrap()));
+
+    let books_path = door::mcp_books_in(&home.machine.keys());
+    let loaded = Books::load(&books_path).expect("books load");
+    assert_eq!(loaded.entries.len(), 1);
+    assert_eq!(loaded.entries[0].key_folder, canonical);
+    assert!(loaded.entries[0].key_folder.is_absolute());
+
+    // The serving process runs in a different working directory than `cli_cwd` and must still
+    // open `intended`'s canonical key folder (never 403, never a different seat).
+    let create_args = with(
+        &note(
+            "observation",
+            "RelativePath",
+            "Served from canonical path",
+            &[],
+        ),
+        json!({"source": "Observed"}),
+    );
+    let created = front.post_as("intended", &call_tool_msg(1, "notes_create", create_args));
+    assert_eq!(created.status, 200, "{}", created.body);
+    assert_eq!(created.json()["result"]["isError"], json!(false));
+
+    let listed = front.post_as("intended", &call_tool_msg(2, "notes_list", json!({})));
+    assert_eq!(listed.status, 200, "{}", listed.body);
+    let notes = listed.json()["result"]["structuredContent"]["output"].take();
+    let notes = notes.as_array().expect("notes array");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0]["writer"], intended.id);
+    assert_eq!(notes[0]["title"], json!("RelativePath"));
+
+    // A relative path written into the books file before this row must be refused by name at load
+    // and never resolved against the serving process's working directory.
+    let mut tampered: Value =
+        serde_json::from_str(&fs::read_to_string(&books_path).unwrap()).unwrap();
+    tampered["entries"][0]["key_folder"] = json!("legacy-relative/seat");
+    fs::write(&books_path, serde_json::to_vec_pretty(&tampered).unwrap()).unwrap();
+
+    let load_err = Books::load(&books_path).expect_err("relative key_folder must be refused");
+    assert!(
+        load_err.to_string().contains("legacy-relative/seat"),
+        "load error must name the refused relative path: {load_err}"
+    );
+    let list_out = mcp_books_run(&home, &["list"], None);
+    assert!(!list_out.status.success());
+    assert!(
+        String::from_utf8_lossy(&list_out.stderr).contains("legacy-relative/seat"),
+        "CLI stderr must name the refused relative path: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let refused = front.post_as("intended", &call_tool_msg(3, "notes_list", json!({})));
+    assert_eq!(refused.status, 500, "{}", refused.body);
+}
+
+#[test]
+fn two_spellings_of_one_key_folder_are_one_seat() {
+    let home = Home::with(&["notes"]);
+    home.never_ask();
+    let front = StandInFront::start();
+
+    let alice = home.seat("alice");
+    let other = home.seat("other");
+    home.give(alice.holder(), &["memory.read", "notes.list"]);
+    home.give(other.holder(), &["memory.read", "notes.list"]);
+
+    configure_issuer(&home, front.issuer(), SCOPE_MCP);
+    let door_addr = bind_loopback_door(&home);
+    front.set_door(door_addr);
+
+    let seat_parent = alice.folder.parent().expect("alice parent dir");
+    let seat_name = alice
+        .folder
+        .file_name()
+        .and_then(|n| n.to_str())
+        .expect("alice folder name");
+    let rel_spelling = format!("./{seat_name}");
+    let link_spelling = home.machine.folder().join("alice-key-symlink");
+    symlink(&alice.folder, &link_spelling).expect("create symlink to alice key folder");
+    let detour = seat_parent.join("detour");
+    fs::create_dir_all(&detour).expect("create detour dir");
+    let dotdot_spelling = detour.join("..").join(seat_name);
+
+    let b1 = front.issue("alice-1", "front-bearer-alice-spelling-1");
+    let b2 = front.issue("alice-2", "front-bearer-alice-spelling-2");
+    let b3 = front.issue("alice-3", "front-bearer-alice-spelling-3");
+    let place_json = home.place.to_string();
+
+    let e1 = mcp_books_ok_in(
+        &home,
+        Some(seat_parent),
+        &[
+            "add",
+            "--issuer",
+            front.issuer(),
+            "--subject",
+            "alice",
+            "--scope",
+            SCOPE_MCP,
+            "--as",
+            &rel_spelling,
+            "--place",
+            &place_json,
+            "--bearer-stdin",
+        ],
+        Some(b1.as_bytes()),
+    );
+    let e2 = mcp_books_ok(
+        &home,
+        &[
+            "add",
+            "--issuer",
+            front.issuer(),
+            "--subject",
+            "alice",
+            "--scope",
+            SCOPE_MCP,
+            "--as",
+            link_spelling.to_str().unwrap(),
+            "--place",
+            &place_json,
+            "--bearer-stdin",
+        ],
+        Some(b2.as_bytes()),
+    );
+    let e3 = mcp_books_ok(
+        &home,
+        &[
+            "add",
+            "--issuer",
+            front.issuer(),
+            "--subject",
+            "alice",
+            "--scope",
+            SCOPE_MCP,
+            "--as",
+            dotdot_spelling.to_str().unwrap(),
+            "--place",
+            &place_json,
+            "--bearer-stdin",
+        ],
+        Some(b3.as_bytes()),
+    );
+
+    let canonical = fs::canonicalize(&alice.folder).expect("canonical alice folder");
+    let canonical_str = canonical.to_str().unwrap();
+    assert_eq!(e1["key_folder"], json!(canonical_str));
+    assert_eq!(e2["key_folder"], json!(canonical_str));
+    assert_eq!(e3["key_folder"], json!(canonical_str));
+
+    for who in ["alice-1", "alice-2", "alice-3"] {
+        let reply = front.post_as(who, &call_tool_msg(1, "notes_list", json!({})));
+        assert_eq!(reply.status, 200, "{who}: {}", reply.body);
+        assert_eq!(reply.json()["result"]["isError"], json!(false), "{who}");
+    }
+
+    // A genuinely different key folder for the same (issuer, subject, scope) is still refused.
+    let conflict = mcp_books_run(
+        &home,
+        &[
+            "add",
+            "--issuer",
+            front.issuer(),
+            "--subject",
+            "alice",
+            "--scope",
+            SCOPE_MCP,
+            "--as",
+            other.folder.to_str().unwrap(),
+            "--place",
+            &place_json,
+            "--bearer-stdin",
+        ],
+        Some(b"front-bearer-alice-conflict-4"),
+    );
+    assert!(
+        !conflict.status.success(),
+        "different seat folder for same (issuer, subject, scope) must be refused"
+    );
+
+    // Even when two distinct absolute spellings already sit in the books file on disk, Books::load
+    // and the live door treat them as one seat.
+    let books_path = door::mcp_books_in(&home.machine.keys());
+    let mut on_disk: Value =
+        serde_json::from_str(&fs::read_to_string(&books_path).unwrap()).unwrap();
+    on_disk["entries"][1]["key_folder"] = json!(link_spelling.to_str().unwrap());
+    fs::write(&books_path, serde_json::to_vec_pretty(&on_disk).unwrap()).unwrap();
+    Books::load(&books_path).expect("two absolute spellings of one folder must validate");
+    for who in ["alice-1", "alice-2"] {
+        let reply = front.post_as(who, &call_tool_msg(2, "notes_list", json!({})));
+        assert_eq!(reply.status, 200, "{who}: {}", reply.body);
+        assert_eq!(reply.json()["result"]["isError"], json!(false), "{who}");
+    }
+}
+
+#[test]
+fn a_bearer_that_expires_while_its_request_is_unread_is_refused() {
+    let home = Home::with(&["notes"]);
+    home.never_ask();
+
+    let alice = home.seat("alice");
+    home.give(alice.holder(), &["memory.read", "notes.list"]);
+
+    let issuer = "https://issuer.example.test";
+    configure_issuer(&home, issuer, SCOPE_MCP);
+    let door_addr = bind_loopback_door(&home);
+
+    let bearer = "bearer-expires-while-unread-303";
+    let place_json = home.place.to_string();
+    let folder = alice.folder.to_str().expect("alice folder utf8");
+    let expires_at = now_unix_secs() + 2;
+    let exp_str = expires_at.to_string();
+    mcp_books_ok(
+        &home,
+        &[
+            "add",
+            "--issuer",
+            issuer,
+            "--subject",
+            "alice",
+            "--scope",
+            SCOPE_MCP,
+            "--as",
+            folder,
+            "--place",
+            &place_json,
+            "--expires-at",
+            &exp_str,
+            "--bearer-stdin",
+        ],
+        Some(bearer.as_bytes()),
+    );
+
+    // Connect while the bearer is still live and hold the request unread until expiry.
+    let stream = open_partial_post(door_addr);
+    assert!(
+        now_unix_secs() < expires_at,
+        "bearer must still be unexpired when the TCP connection was accepted"
+    );
+    while now_unix_secs() < expires_at {
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let auth = format!("Bearer {bearer}");
+    let reply = finish_post(
+        stream,
+        door_addr,
+        &[("Authorization", &auth)],
+        &call_tool_msg(1, "notes_list", json!({})),
+    )
+    .expect("door replied after expiry");
+    assert_eq!(reply.status, 401, "{}", reply.body);
+    let www = reply
+        .header("www-authenticate")
+        .expect("WWW-Authenticate on 401");
+    assert!(www.contains("error=\"invalid_token\""), "{www}");
+}
+
+#[test]
+fn a_scope_narrowed_while_a_request_is_unread_is_judged_by_the_narrower_scope() {
+    let home = Home::with(&["notes"]);
+    home.never_ask();
+
+    let alice = home.seat("alice");
+    home.give(alice.holder(), &["memory.read", "notes.list"]);
+
+    let issuer = "https://issuer.example.test";
+    configure_issuer(&home, issuer, SCOPE_MCP);
+    let door_addr = bind_loopback_door(&home);
+
+    let bearer = "bearer-scope-narrowed-404";
+    add_bearer(
+        &home,
+        issuer,
+        "alice",
+        SCOPE_MCP,
+        &alice,
+        &home.place,
+        bearer,
+    );
+
+    // Works before narrowing.
+    let before = post_direct(
+        door_addr,
+        bearer,
+        &[],
+        &call_tool_msg(1, "notes_list", json!({})),
+    )
+    .expect("before narrow");
+    assert_eq!(before.status, 200, "{}", before.body);
+
+    // Connect and hold the request unread while narrowing the required scope in books.
+    let stream = open_partial_post(door_addr);
+    configure_issuer(&home, issuer, "mcp:strict");
+
+    let auth = format!("Bearer {bearer}");
+    let after = finish_post(
+        stream,
+        door_addr,
+        &[("Authorization", &auth)],
+        &call_tool_msg(2, "notes_list", json!({})),
+    )
+    .expect("door replied after narrowing");
+    assert_eq!(after.status, 403, "{}", after.body);
+    let www = after
+        .header("www-authenticate")
+        .expect("WWW-Authenticate on 403");
+    assert!(www.contains("error=\"insufficient_scope\""), "{www}");
+    assert!(www.contains("scope=\"mcp:strict\""), "{www}");
+
+    let books = Books::load(&door::mcp_books_in(&home.machine.keys())).expect("books reload");
+    assert!(
+        books
+            .resolve_seat_entry(issuer, "alice", SCOPE_MCP)
+            .is_none(),
+        "resolve_seat_entry must reject a seat whose scope no longer matches books.scope"
+    );
+}
+
+#[test]
+fn an_origin_cleared_while_a_request_is_unread_is_refused() {
+    let home = Home::with(&["notes"]);
+    home.never_ask();
+
+    let alice = home.seat("alice");
+    home.give(alice.holder(), &["memory.read", "notes.list"]);
+
+    let issuer = "https://issuer.example.test";
+    let origin = "https://browser.example.test";
+    mcp_books_ok(
+        &home,
+        &["issuer", issuer, "--scope", SCOPE_MCP, "--origin", origin],
+        None,
+    );
+    let door_addr = bind_loopback_door(&home);
+
+    let bearer = "bearer-origin-cleared-505";
+    add_bearer(
+        &home,
+        issuer,
+        "alice",
+        SCOPE_MCP,
+        &alice,
+        &home.place,
+        bearer,
+    );
+
+    // Allowed before clearing origins.
+    let before = post_direct(
+        door_addr,
+        bearer,
+        &[("Origin", origin)],
+        &call_tool_msg(1, "notes_list", json!({})),
+    )
+    .expect("before clear origins");
+    assert_eq!(before.status, 200, "{}", before.body);
+
+    // Connect and hold the request unread while clearing origins in books.
+    let stream = open_partial_post(door_addr);
+    mcp_books_ok(&home, &["issuer", issuer, "--clear-origins"], None);
+
+    let auth = format!("Bearer {bearer}");
+    let after = finish_post(
+        stream,
+        door_addr,
+        &[("Origin", origin), ("Authorization", &auth)],
+        &call_tool_msg(2, "notes_list", json!({})),
+    )
+    .expect("door replied after clearing origins");
+    assert_eq!(after.status, 403, "{}", after.body);
+    assert_eq!(after.json()["error"], json!("forbidden_origin"));
+}
+
+#[test]
+fn a_request_not_read_within_its_bound_is_dropped() {
+    let home = Home::with(&["notes", "talk"]);
+    home.never_ask();
+
+    let issuer = "https://issuer.example.test";
+    configure_issuer(&home, issuer, SCOPE_MCP);
+    let door_addr = bind_loopback_door(&home);
+
+    let orig_snapshot = home.owner("setting.read", json!("talk.lead.defaults"));
+    assert_eq!(
+        Limits::from_lead_defaults(&orig_snapshot).unwrap().io_ms(),
+        None,
+        "mcp.http_io_ms starts unset"
+    );
+
+    // 1. With mcp.http_io_ms unset, both an idle connection and a partial-header connection are
+    //    dropped within DEFAULT_HTTP_IO_TIMEOUT.
+    let idle = thread::spawn(move || {
+        let started = Instant::now();
+        let stream = TcpStream::connect_timeout(&door_addr, IO_TIMEOUT).expect("connect idle");
+        stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        let (reply, eof) = read_http_reply_and_eof(stream).expect("idle timeout reply");
+        (reply, eof, started.elapsed())
+    });
+    let partial = thread::spawn(move || {
+        let started = Instant::now();
+        let mut stream =
+            TcpStream::connect_timeout(&door_addr, IO_TIMEOUT).expect("connect partial");
+        stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        stream.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
+        stream
+            .write_all(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1")
+            .unwrap();
+        stream.flush().unwrap();
+        let (reply, eof) = read_http_reply_and_eof(stream).expect("partial timeout reply");
+        (reply, eof, started.elapsed())
+    });
+
+    for (label, handle) in [("idle", idle), ("partial", partial)] {
+        let (reply, eof, elapsed) = handle.join().expect("timeout thread");
+        assert_eq!(reply.status, 408, "{label}: {}", reply.body);
+        assert_eq!(reply.json()["error"], json!("request_timeout"), "{label}");
+        assert!(eof, "{label}: connection must close after timeout");
+        assert!(
+            elapsed >= DEFAULT_HTTP_IO_TIMEOUT.saturating_sub(Duration::from_millis(500)),
+            "{label}: dropped too early ({elapsed:?})"
+        );
+        assert!(
+            elapsed < DEFAULT_HTTP_IO_TIMEOUT + Duration::from_secs(5),
+            "{label}: default bound did not drop promptly ({elapsed:?})"
+        );
+    }
+
+    // 2. When the Owner sets a tighter mcp.http_io_ms, that bound governs immediately.
+    let mut overridden = orig_snapshot["value"].clone();
+    overridden["Map"]["mcp"]["Map"]["http_io_ms"] = json!({"Int": 200});
+    home.set("talk.lead.defaults", overridden);
+
+    let started = Instant::now();
+    let mut stream = TcpStream::connect_timeout(&door_addr, IO_TIMEOUT).expect("connect tight");
+    stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+    stream.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
+    stream.write_all(b"POST /mcp HTTP/1.1\r\n").unwrap();
+    stream.flush().unwrap();
+    let (tight_reply, tight_eof) = read_http_reply_and_eof(stream).expect("tight timeout reply");
+    let tight_elapsed = started.elapsed();
+    assert_eq!(tight_reply.status, 408, "{}", tight_reply.body);
+    assert!(tight_eof);
+    assert!(
+        tight_elapsed < Duration::from_secs(2),
+        "owner override http_io_ms=200 must apply, took {tight_elapsed:?}"
+    );
+}
+
+#[test]
+fn two_requests_of_one_seat_at_once_keep_both_cursors() {
+    let home = Home::with(&["notes"]);
+    home.never_ask();
+
+    let alice = home.seat("alice");
+    home.give(alice.holder(), &["memory.read", "notes.brief.view"]);
+
+    let issuer = "https://issuer.example.test";
+    configure_issuer(&home, issuer, SCOPE_MCP);
+    let door_addr = bind_loopback_door(&home);
+
+    let bearer = "bearer-concurrent-paging-707";
+    add_bearer(
+        &home,
+        issuer,
+        "alice",
+        SCOPE_MCP,
+        &alice,
+        &home.place,
+        bearer,
+    );
+
+    // Create 4 distinct large notes (> DEFAULT_BUDGET = 8_000 bytes, <= HELD_REPLIES = 8) so
+    // each `notes_brief_view` call paginates and places its tail marker past page 1.
+    const COUNT: usize = 4;
+    let mut note_ids = Vec::with_capacity(COUNT);
+    for i in 0..COUNT {
+        let body = format!("HEAD-{i}-{}-TAIL-{i}", "p".repeat(11_500));
+        let created = home.note("observation", &format!("Paged-{i}"), &body, &[]);
+        note_ids.push(created["note"].clone());
+    }
+
+    // Open all connections first and release all requests simultaneously so they overlap on the
+    // server's per-connection threads for the same seat.
+    let streams: Vec<TcpStream> = (0..COUNT)
+        .map(|_| {
+            let s = TcpStream::connect_timeout(&door_addr, IO_TIMEOUT).expect("connect");
+            s.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+            s.set_write_timeout(Some(IO_TIMEOUT)).unwrap();
+            s
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(30));
+
+    let barrier = Arc::new(Barrier::new(COUNT));
+    let mut handles = Vec::with_capacity(COUNT);
+    for (i, mut stream) in streams.into_iter().enumerate() {
+        let barrier = Arc::clone(&barrier);
+        let note_id = note_ids[i].clone();
+        handles.push(thread::spawn(move || {
+            let body = call_tool_msg(i as i64 + 1, "notes_brief_view", json!({"note": note_id}));
+            let wire = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {door_addr}\r\nContent-Type: application/json\r\nAccept: application/json\r\nAuthorization: Bearer {bearer}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            barrier.wait();
+            stream.write_all(wire.as_bytes()).expect("write request");
+            stream.flush().expect("flush request");
+            let reply = read_http_reply(stream).expect("read page 1 reply");
+            assert_eq!(reply.status, 200, "req {i}: {}", reply.body);
+            let json_body = reply.json();
+            assert_eq!(
+                json_body["result"]["isError"],
+                json!(false),
+                "req {i}: {json_body}"
+            );
+            let (cursor, first_part) = page(&json_body["result"]);
+            let cursor = cursor.unwrap_or_else(|| panic!("req {i} must paginate: {json_body}"));
+            (i, cursor, first_part)
+        }));
+    }
+
+    let first_pages: Vec<(usize, String, String)> = handles
+        .into_iter()
+        .map(|h| h.join().expect("concurrent worker"))
+        .collect();
+    let unique_cursors: BTreeSet<&str> = first_pages.iter().map(|(_, c, _)| c.as_str()).collect();
+    assert_eq!(
+        unique_cursors.len(),
+        COUNT,
+        "every overlapping request must get its own distinct cursor: {first_pages:?}"
+    );
+
+    // Every cursor saved by the overlapping requests must remain readable via `reply_more` after
+    // all initial requests have finished.
+    let mut next_id = 100i64;
+    for (i, first_cursor, mut joined) in first_pages {
+        let mut cursor = Some(first_cursor);
+        while let Some(handle) = cursor {
+            let req = current_msg(
+                next_id,
+                "tools/call",
+                json!({"name": "reply_more", "arguments": {"cursor": handle}}),
+            );
+            next_id += 1;
+            let more_reply = post_direct(door_addr, bearer, &[], &req).expect("reply_more");
+            assert_eq!(more_reply.status, 200, "req {i}: {}", more_reply.body);
+            let more_json = more_reply.json();
+            assert_eq!(
+                more_json["result"]["isError"],
+                json!(false),
+                "req {i} cursor must not be lost: {more_json}"
+            );
+            let (next, part) = page(&more_json["result"]);
+            joined.push_str(&part);
+            cursor = next;
+        }
+        let decoded: Value = serde_json::from_str(&joined)
+            .unwrap_or_else(|e| panic!("req {i}: joined reply not JSON ({e}): {joined}"));
+        assert_eq!(
+            decoded["output"]["note"]["title"],
+            json!(format!("Paged-{i}"))
+        );
+        let note_text = text(&decoded["output"]["text"]);
+        assert!(note_text.contains(&format!("HEAD-{i}-")));
+        assert!(note_text.contains(&format!("-TAIL-{i}")));
+    }
 }

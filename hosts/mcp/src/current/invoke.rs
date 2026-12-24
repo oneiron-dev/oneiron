@@ -158,7 +158,7 @@ fn delivered(
         }
         return pages.budgeted(server, asked, result, None, false, origin);
     }
-    let mut board = pages.replies.board.borrow_mut();
+    let mut board = pages.replies.lock_board();
     let mut update = match result["isError"] {
         Value::Bool(false) => board.build(server),
         _ => None,
@@ -205,7 +205,7 @@ fn next_page(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Res
         ));
     }
     let (board_val, release, reply_text) = {
-        let held = pages.replies.pages.borrow();
+        let held = pages.replies.lock_pages();
         let Some(reply) = held.1.iter().find(|held| held.id == id) else {
             return Err(format!(
                 "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
@@ -240,7 +240,7 @@ fn next_page(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Res
     let text = part(id, &reply_text, at, pages.room(asked, &json!(false)));
     let page = json!({"content": [{"type": "text", "text": text}], "isError": false});
     if !crate::in_http_dispatch() {
-        pages.replies.board.borrow_mut().page(cursor, &page);
+        pages.replies.lock_board().page(cursor, &page);
     }
     Ok(page)
 }
@@ -327,7 +327,7 @@ impl Pages<'_> {
         let release = crate::in_http_dispatch().then(|| build_page_release(server, origin, &text));
         let failed = result.get("isError").cloned().unwrap_or(json!(false));
         let stamp = format!("{}-{}", self.replies.stamp, self.scope);
-        let mut held = self.replies.pages.borrow_mut();
+        let mut held = self.replies.lock_pages();
         held.0 += 1;
         let id = format!("r{}-{stamp}", held.0);
         let room = self.room(asked, &failed);

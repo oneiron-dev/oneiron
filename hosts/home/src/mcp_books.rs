@@ -10,8 +10,8 @@
 //! and never written to the books file, standard output, or standard error.
 
 use host_mcp::http::books::{
-    BOOKS_VERSION, BearerDigest, Books, DEFAULT_SCOPE, SeatEntry, canonical_place_json,
-    valid_bearer,
+    BOOKS_VERSION, BearerDigest, Books, DEFAULT_SCOPE, SeatEntry, canonical_key_folder,
+    canonical_place_json, valid_bearer,
 };
 use host_node::door::{self, OwnKey, mcp_books_in};
 use serde_json::{Value, json};
@@ -277,13 +277,17 @@ fn add_command(mut rest: &[&str]) -> Result<Value, CommandError> {
     let subject =
         subject.ok_or_else(|| CommandError::usage("mcp-books add: --subject is required"))?;
     let scope = scope.ok_or_else(|| CommandError::usage("mcp-books add: --scope is required"))?;
-    let key_folder =
+    let raw_key_folder =
         key_folder.ok_or_else(|| CommandError::usage("mcp-books add: --as is required"))?;
     let raw_place =
         place.ok_or_else(|| CommandError::usage("mcp-books add: --place is required"))?;
     let canonical_place = canonical_place_json(&raw_place)
         .map_err(|e| CommandError::usage(format!("mcp-books add: {e}")))?;
-    // Verify the seat's key folder actually holds an openable seat key before recording it.
+    // Canonicalize the key folder as opened in the CLI's working directory and verify it holds an
+    // openable seat key before recording the canonical absolute path in the books.
+    let key_folder = canonical_key_folder(&raw_key_folder).map_err(|e| {
+        CommandError::failed(format!("mcp-books add: invalid seat key folder: {e}"))
+    })?;
     OwnKey::open(&key_folder).map_err(|e| {
         CommandError::failed(format!("mcp-books add: invalid seat key folder: {e}"))
     })?;

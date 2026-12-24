@@ -236,7 +236,7 @@ impl Books {
             );
             let target = (entry.key_folder.as_path(), entry.place.as_str());
             if let Some(&existing) = seat_bindings.get(&key) {
-                if existing != target {
+                if existing.1 != target.1 || !same_folder(existing.0, target.0) {
                     return Err(invalid_data(
                         "books file binds one (issuer, subject, scope) to conflicting seats",
                     ));
@@ -327,10 +327,18 @@ impl Books {
         Ok(())
     }
 
-    /// Add one validated seat entry. Refuses duplicate digests, conflicting seat bindings, or a
-    /// key folder pointing at the vault's Owner keys directory.
-    pub fn add_entry(&mut self, entry: SeatEntry, owner_keys_dir: Option<&Path>) -> io::Result<()> {
+    /// Add one validated seat entry. Refuses relative key folders, duplicate digests, conflicting
+    /// seat bindings, or a key folder pointing at the vault's Owner keys directory. Canonicalizes
+    /// existing absolute key folders so two spellings of one folder store the same path.
+    pub fn add_entry(
+        &mut self,
+        mut entry: SeatEntry,
+        owner_keys_dir: Option<&Path>,
+    ) -> io::Result<()> {
         validate_entry(&entry)?;
+        if let Ok(canonical) = fs::canonicalize(&entry.key_folder) {
+            entry.key_folder = canonical;
+        }
         if let Some(owner_keys) = owner_keys_dir
             && same_folder(&entry.key_folder, owner_keys)
         {
@@ -423,7 +431,7 @@ impl Books {
         subject: &str,
         scope: &str,
     ) -> Option<&SeatEntry> {
-        if self.issuer != issuer {
+        if self.issuer != issuer || self.scope != scope {
             return None;
         }
         let mut found: Option<&SeatEntry> = None;
@@ -434,7 +442,9 @@ impl Books {
                 && entry.scope == scope
             {
                 if let Some(prev) = found {
-                    if prev.key_folder != entry.key_folder || prev.place != entry.place {
+                    if !same_folder(&prev.key_folder, &entry.key_folder)
+                        || prev.place != entry.place
+                    {
                         return None;
                     }
                 } else {
@@ -462,6 +472,12 @@ pub fn validate_entry(entry: &SeatEntry) -> io::Result<()> {
     if entry.key_folder.as_os_str().is_empty() {
         return Err(invalid_data("seat entry key_folder must not be empty"));
     }
+    if !entry.key_folder.is_absolute() {
+        return Err(invalid_data(format!(
+            "seat entry key_folder must be an absolute path (refused relative path {:?})",
+            entry.key_folder
+        )));
+    }
     let parsed_place = parse_json_unique(&entry.place)
         .map_err(|_| invalid_data("seat entry place must be valid JSON without duplicate keys"))?;
     if !parsed_place
@@ -473,6 +489,25 @@ pub fn validate_entry(entry: &SeatEntry) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Resolve and canonicalize a seat key folder path as opened by the caller, returning its
+/// canonical absolute directory path.
+pub fn canonical_key_folder(raw: &Path) -> io::Result<PathBuf> {
+    if raw.as_os_str().is_empty() {
+        return Err(invalid_input("seat key folder must not be empty"));
+    }
+    let canonical = fs::canonicalize(raw)?;
+    if !canonical.is_absolute() {
+        return Err(invalid_data("canonical seat key folder must be absolute"));
+    }
+    if !fs::metadata(&canonical)?.is_dir() {
+        return Err(invalid_input(format!(
+            "seat key folder is not a directory: {}",
+            canonical.display()
+        )));
+    }
+    Ok(canonical)
 }
 
 /// Canonicalize a place JSON string (verifying it is a non-empty JSON object without duplicate
@@ -529,22 +564,7 @@ impl BooksAccess {
     }
 
     fn release_active(&mut self) {
-        if let Some(seat) = self.active.take() {
-            let key = (seat.issuer, seat.subject, seat.scope);
-            let mut pool = self
-                .replies_pool
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if pool.contains_key(&key) || pool.len() < MAX_REPLY_BUFFERS {
-                pool.insert(key, seat.replies);
-            }
-        }
-    }
-}
-
-impl Drop for BooksAccess {
-    fn drop(&mut self) {
-        self.release_active();
+        self.active = None;
     }
 }
 
@@ -575,7 +595,7 @@ impl Access for BooksAccess {
         self.release_active();
         let books = Books::load(&self.books_path).ok()?;
         let entry = books.resolve_seat_entry(issuer, subject, scope)?;
-        if same_folder(&entry.key_folder, &self.owner_keys_dir) {
+        if !entry.key_folder.is_absolute() || same_folder(&entry.key_folder, &self.owner_keys_dir) {
             return None;
         }
         let key = OwnKey::open(&entry.key_folder).ok()?;
@@ -584,12 +604,21 @@ impl Access for BooksAccess {
             entry.subject.clone(),
             entry.scope.clone(),
         );
-        let replies = self
-            .replies_pool
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&seat_key)
-            .unwrap_or_else(|| Replies::new(DEFAULT_BUDGET));
+        let replies = {
+            let mut pool = self
+                .replies_pool
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(existing) = pool.get(&seat_key) {
+                existing.shared()
+            } else {
+                let fresh = Replies::new(DEFAULT_BUDGET);
+                if pool.len() < MAX_REPLY_BUFFERS {
+                    pool.insert(seat_key, fresh.shared());
+                }
+                fresh
+            }
+        };
         let server = Server {
             door: self.seat_door.clone(),
             key: Some(key),
@@ -786,6 +815,161 @@ mod tests {
         )
         .unwrap();
         assert!(Books::load(&unknown_field).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn books_load_refuses_relative_key_folder_by_name() {
+        let dir = temp_dir("rel-refused");
+        let books_path = dir.join("mcp-books.json");
+        let digest = BearerDigest::for_bearer("https://front.example.test", "tok-rel").to_hex();
+        let payload = serde_json::json!({
+            "version": 1,
+            "issuer": "https://front.example.test",
+            "scope": "mcp",
+            "origins": [],
+            "entries": [{
+                "digest": digest,
+                "issuer": "https://front.example.test",
+                "subject": "alice",
+                "scope": "mcp",
+                "key_folder": "relative/seat-alice",
+                "place": r#"{"world":"w1"}"#,
+                "revoked": false,
+            }],
+        });
+        fs::write(&books_path, serde_json::to_vec(&payload).unwrap()).unwrap();
+        let err = Books::load(&books_path).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("relative/seat-alice"),
+            "error must name the refused relative path: {msg}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_seat_entry_requires_matching_books_scope() {
+        let dir = temp_dir("scope-check");
+        let seat_dir = dir.join("seat-alice");
+        fs::create_dir_all(&seat_dir).unwrap();
+        let issuer = "https://front.example.test";
+        let mut books = Books::new(issuer.into(), DEFAULT_SCOPE.into(), vec![]).unwrap();
+        books
+            .add_entry(
+                sample_entry(issuer, "tok-mcp", "alice", DEFAULT_SCOPE, seat_dir.clone()),
+                None,
+            )
+            .unwrap();
+        books
+            .add_entry(
+                sample_entry(issuer, "tok-other", "alice", "other-scope", seat_dir),
+                None,
+            )
+            .unwrap();
+
+        assert!(
+            books
+                .resolve_seat_entry(issuer, "alice", DEFAULT_SCOPE)
+                .is_some()
+        );
+        assert!(
+            books
+                .resolve_seat_entry(issuer, "alice", "other-scope")
+                .is_none()
+        );
+
+        books
+            .set_issuer(issuer.into(), Some("mcp:narrow".into()), None)
+            .unwrap();
+        assert!(
+            books
+                .resolve_seat_entry(issuer, "alice", DEFAULT_SCOPE)
+                .is_none()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overlapping_books_access_handles_share_one_locked_replies() {
+        let dir = temp_dir("shared-replies");
+        let keys_dir = dir.join("keys");
+        let seat_dir = dir.join("seat-alice");
+        fs::create_dir_all(&keys_dir).unwrap();
+        fs::create_dir_all(&seat_dir).unwrap();
+        let _ = OwnKey::make(&seat_dir).unwrap();
+        let books_path = keys_dir.join("mcp-books.json");
+
+        let issuer = "https://front.example.test";
+        let mut books = Books::new(issuer.into(), DEFAULT_SCOPE.into(), vec![]).unwrap();
+        books
+            .add_entry(
+                sample_entry(issuer, "tok-1", "alice", DEFAULT_SCOPE, seat_dir),
+                Some(&keys_dir),
+            )
+            .unwrap();
+        books.save_atomic(&books_path).unwrap();
+
+        let pool = Arc::new(Mutex::new(BTreeMap::new()));
+        let make_access = || {
+            BooksAccess::new(
+                books_path.clone(),
+                keys_dir.clone(),
+                dir.join("seats"),
+                Forms::walked(&[]),
+                "http://127.0.0.1:41234/mcp".into(),
+                Arc::clone(&pool),
+            )
+        };
+
+        let mut a1 = make_access();
+        let mut a2 = make_access();
+        let long_one = serde_json::json!({
+            "content": [{"type": "text", "text": format!("ONE-{}", "x".repeat(10_000))}],
+            "isError": false
+        });
+        let long_two = serde_json::json!({
+            "content": [{"type": "text", "text": format!("TWO-{}", "y".repeat(10_000))}],
+            "isError": false
+        });
+
+        let cursor_of = |res: &serde_json::Value| -> String {
+            let line = res["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap();
+            line.split_whitespace()
+                .find(|w| w.contains('@'))
+                .unwrap()
+                .trim_end_matches(|c: char| {
+                    !c.is_ascii_alphanumeric() && c != '-' && c != '@' && c != '_'
+                })
+                .to_string()
+        };
+
+        let (c1, c2) = {
+            let s1 = a1.seat(issuer, "alice", DEFAULT_SCOPE).expect("seat 1");
+            let s2 = a2.seat(issuer, "alice", DEFAULT_SCOPE).expect("seat 2");
+            let r1 = s1.replies.budgeted(&serde_json::json!(1), long_one);
+            let r2 = s2.replies.budgeted(&serde_json::json!(2), long_two);
+            (cursor_of(&r1), cursor_of(&r2))
+        };
+        assert_ne!(c1, c2, "overlapping requests must receive distinct cursors");
+        drop(a1);
+        drop(a2);
+
+        let mut a3 = make_access();
+        let s3 = a3.seat(issuer, "alice", DEFAULT_SCOPE).expect("seat 3");
+        let m1 = s3.replies.more(&serde_json::json!(3), &c1);
+        let m2 = s3.replies.more(&serde_json::json!(4), &c2);
+        assert_eq!(m1["isError"], serde_json::json!(false), "{m1}");
+        assert_eq!(m2["isError"], serde_json::json!(false), "{m2}");
+        assert!(m1["content"][0]["text"].as_str().unwrap().contains('x'));
+        assert!(m2["content"][0]["text"].as_str().unwrap().contains('y'));
 
         let _ = fs::remove_dir_all(&dir);
     }

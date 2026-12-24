@@ -101,6 +101,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The MCP revisions this server speaks, newest first; `initialize` answers the one the client asks for when it is
 /// here, else the newest. Every one is served alike: tools alone, no batch, no stream.
@@ -377,17 +378,21 @@ impl KeyedServer<'_> {
     }
 }
 
+struct RepliesState {
+    held: Mutex<(u64, VecDeque<Held>)>,
+    /// The long replies of revision 2026-07-28 (row mcp-version-on-each-request), held apart from the legacy ones:
+    /// each handle names the reader it was cut for ([`current`]).
+    pages: Mutex<(u64, VecDeque<Held>)>,
+    board: Mutex<board::Stream>,
+    start: Mutex<DoorStart>,
+}
+
 /// The reply budget in bytes (0: none) and the newest long replies, each by its id, for `reply_more`; and the start at
 /// the door, which this session gives once.
 pub struct Replies {
     pub budget: usize,
     stamp: String,
-    held: RefCell<(u64, VecDeque<Held>)>,
-    /// The long replies of revision 2026-07-28 (row mcp-version-on-each-request), held apart from the legacy ones:
-    /// each handle names the reader it was cut for ([`current`]).
-    pages: RefCell<(u64, VecDeque<Held>)>,
-    board: RefCell<board::Stream>,
-    start: RefCell<DoorStart>,
+    state: Arc<RepliesState>,
     at_initialize: bool,
     full: bool,
     /// The view of a reply whose call names none.
@@ -477,21 +482,64 @@ impl Replies {
         Replies {
             budget,
             stamp,
-            held: RefCell::new((0, VecDeque::new())),
-            pages: RefCell::new((0, VecDeque::new())),
-            board: RefCell::new(board::Stream::new()),
-            start: RefCell::new(DoorStart::Off),
+            state: Arc::new(RepliesState {
+                held: Mutex::new((0, VecDeque::new())),
+                pages: Mutex::new((0, VecDeque::new())),
+                board: Mutex::new(board::Stream::new()),
+                start: Mutex::new(DoorStart::Off),
+            }),
             at_initialize: false,
             full: false,
             view: View::default(),
         }
     }
 
+    /// Another handle sharing the same locked paging and session state across concurrent requests
+    /// of one seat.
+    pub fn shared(&self) -> Replies {
+        Replies {
+            budget: self.budget,
+            stamp: self.stamp.clone(),
+            state: Arc::clone(&self.state),
+            at_initialize: self.at_initialize,
+            full: self.full,
+            view: self.view,
+        }
+    }
+
+    pub(crate) fn lock_held(&self) -> MutexGuard<'_, (u64, VecDeque<Held>)> {
+        self.state
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn lock_pages(&self) -> MutexGuard<'_, (u64, VecDeque<Held>)> {
+        self.state
+            .pages
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn lock_board(&self) -> MutexGuard<'_, board::Stream> {
+        self.state
+            .board
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn lock_start(&self) -> MutexGuard<'_, DoorStart> {
+        self.state
+            .start
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The same session, giving the start at the door once (the server of the command line): in the first tool reply
     /// when no hook gave it, and in `initialize`'s instructions too when `at_initialize` (the kit's entry says
     /// [`START_WORD`]).
     pub fn giving_start(mut self, at_initialize: bool) -> Replies {
-        *self.start.borrow_mut() = DoorStart::Unasked;
+        *self.lock_start() = DoorStart::Unasked;
         self.at_initialize = at_initialize;
         self
     }
@@ -509,7 +557,7 @@ impl Replies {
 
     /// Where the start at the door stands in this session.
     pub fn door_start(&self) -> DoorStart {
-        self.start.borrow().clone()
+        self.lock_start().clone()
     }
 
     /// A tool's result as the harness gets it in the answer to the request `asked`: unchanged when its whole line is
@@ -635,7 +683,7 @@ impl Replies {
             None
         };
         let failed = result.get("isError").cloned().unwrap_or(json!(false));
-        let mut held = self.held.borrow_mut();
+        let mut held = self.lock_held();
         held.0 += 1;
         let id = match http_scope.as_deref() {
             Some(scope) => format!("r{}-{}-{scope}", held.0, self.stamp),
@@ -704,7 +752,7 @@ impl Replies {
                 self.stamp
             ));
         };
-        let held = self.held.borrow();
+        let held = self.lock_held();
         match held.1.iter().find(|h| h.id == id).map(|h| (&h.id, &h.text)) {
             None => refused(format!(
                 "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
@@ -992,11 +1040,11 @@ impl Server {
             }
             // answer_within hands its caller a whole line. On stdio the handoff can still fail,
             // including on the last page. Keep the prior base and cursor for a retry.
-            let before = replies.board.borrow().clone();
+            let before = replies.lock_board().clone();
             if let Some(answer) = self.answer_within(replies, &line)
                 && let Err(e) = writeln!(output, "{answer}").and_then(|()| output.flush())
             {
-                replies.board.replace(before);
+                *replies.lock_board() = before;
                 return Err(e);
             }
         }
@@ -1097,7 +1145,7 @@ impl Server {
                 if in_http_dispatch() {
                     board::Stream::new().setup(self, &mut result);
                 } else {
-                    replies.board.borrow_mut().setup(self, &mut result);
+                    replies.lock_board().setup(self, &mut result);
                 }
                 Ok(result)
             }
@@ -1162,7 +1210,7 @@ impl Server {
                 ));
             }
             let found = {
-                let held = replies.held.borrow();
+                let held = replies.lock_held();
                 held.1
                     .iter()
                     .find(|h| h.id == name)
@@ -1192,17 +1240,21 @@ impl Server {
             }
             return replies.more(id, cursor);
         }
-        let held = replies.held.borrow();
-        if let Some((name, _)) = cursor.rsplit_once('@')
-            && let Some(reply) = held.1.iter().find(|h| h.id == name)
-            && let Some(board) = &reply.board
+        let board_val = {
+            let held = replies.lock_held();
+            cursor
+                .rsplit_once('@')
+                .and_then(|(name, _)| held.1.iter().find(|h| h.id == name))
+                .and_then(|reply| reply.board.clone())
+        };
+        if let Some(board) = &board_val
             && !board::readable(self, board)
         {
             let why = "reply_more.refused: board no longer readable; call the tool again";
             return refused_result(why, json!({"word": "reply_more.refused", "message": why}));
         }
         let reply = replies.more(id, cursor);
-        replies.board.borrow_mut().page(cursor, &reply);
+        replies.lock_board().page(cursor, &reply);
         reply
     }
 
@@ -1225,7 +1277,7 @@ impl Server {
             }
             return replies.budgeted_with_origin(self, id, result, origin);
         }
-        let mut board = replies.board.borrow_mut();
+        let mut board = replies.lock_board();
         let mut update = match result["isError"] {
             Value::Bool(false) => board.build(self),
             _ => None,
@@ -1260,11 +1312,11 @@ impl Server {
             return None;
         }
         if self.hook_gave_start() {
-            *replies.start.borrow_mut() = DoorStart::Done;
+            *replies.lock_start() = DoorStart::Done;
             return None;
         }
         let shown = self.start_shown(replies, true);
-        *replies.start.borrow_mut() = DoorStart::Owed(shown.clone());
+        *replies.lock_start() = DoorStart::Owed(shown.clone());
         Some(shown)
     }
 
@@ -1283,7 +1335,7 @@ impl Server {
     /// first call, when the wrapped session's live server holds the mark, and then gives the door's own start.
     fn take_hook_start(&self, replies: &Replies) {
         if effective_door_start(replies) == DoorStart::Unasked && self.hook_gave_start_by(false) {
-            *replies.start.borrow_mut() = DoorStart::Done;
+            *replies.lock_start() = DoorStart::Done;
         }
     }
 
@@ -1298,7 +1350,7 @@ impl Server {
             }
             DoorStart::Owed(shown) => (!self.hook_gave_start()).then_some((shown, true)),
         };
-        *replies.start.borrow_mut() = DoorStart::Done;
+        *replies.lock_start() = DoorStart::Done;
         owed
     }
 

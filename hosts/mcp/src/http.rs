@@ -12,7 +12,7 @@ mod post;
 mod routes;
 
 pub use access::{Access, Resource, Seat, Token};
-pub use post::{Limits, LoopbackServer, serve_verified_stream};
+pub use post::{DEFAULT_HTTP_IO_TIMEOUT, Limits, LoopbackServer, serve_verified_stream};
 
 use access::Configured;
 use routes::{Mode, denied_response, handle_configured};

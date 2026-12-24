@@ -287,10 +287,8 @@ fn accept_loop(
                 let conn_stop = Arc::clone(&conn_stop);
                 let handle = thread::spawn(move || {
                     let limits = read_live_limits(&owner_door);
-                    let resource =
-                        Books::load(&books_path).and_then(|books| books.resource_for(actual));
                     let mut access = BooksAccess::new(
-                        books_path,
+                        books_path.clone(),
                         keys_dir,
                         seat_door,
                         forms,
@@ -299,10 +297,10 @@ fn accept_loop(
                     );
                     serve_verified_stream(
                         actual,
-                        resource,
+                        || Books::load(&books_path).and_then(|books| books.resource_for(actual)),
                         stream,
                         limits,
-                        now_unix_secs(),
+                        now_unix_secs,
                         &mut access,
                         Some(&conn_stop),
                     );
