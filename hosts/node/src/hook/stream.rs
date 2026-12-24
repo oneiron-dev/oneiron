@@ -90,7 +90,7 @@ pub(super) fn deadline_ms(setting: Option<&Value>) -> u64 {
         .unwrap_or(DEFAULT_MS)
 }
 
-pub(super) fn calls() -> impl Iterator<Item = (&'static str, &'static str, String)> {
+pub(super) fn calls<'a>() -> impl Iterator<Item = (&'a str, &'a str, String)> {
     std::iter::once(("pack.list_catalogue", "pack.list_catalogue", "null".into())).chain(
         BOARD
             .into_iter()

@@ -79,6 +79,12 @@
 //!   own; a turn the person posts in the room, an ask, ends none); an answer to another seat is never in it; a room with
 //!   none shows what it showed before, byte for byte. The headers' page reads on toward older turns only when it does
 //!   not hold the person's newest Complete turn.
+//!   THE TURN ANOTHER SESSION HOLDS OPEN (row a-resident-answers-in-its-room-while-its-fork-works-a-task): one person
+//!   may be at work in two rooms at once, its main thread in one and a fork of it in the other, each under a session of
+//!   its own. A start shows ONE line for each turn that another session of the key holds open in another room than the
+//!   start's, by its mark in the key folder ([`OPEN_TURNS`]): its room, since when, and what it was asked, read in the
+//!   recall's own request. The start's own turn is never among them, nor one that has ended; a key folder with no such
+//!   mark shows what it showed before, byte for byte.
 //!   THE MARKS ON A TURN (row talk-reactions-put-take-back-and-read-with-each-message): a line that shows a turn of the
 //!   room says, after the turn's moment, which marks stand on it or on a message of it and who put each, as the room's
 //!   read gives them ([`marks`]); the line of a turn with none is what it was before, byte for byte.
@@ -4774,6 +4780,12 @@ impl Hook {
                 json!(kind)
             )
         };
+        // THE TURN ANOTHER SESSION HOLDS OPEN: read with the recall, and only where the key folder marks one.
+        let elsewhere = self
+            .folder
+            .as_deref()
+            .map(|folder| resumed::open_elsewhere(folder, session, read_room))
+            .unwrap_or_default();
         let mut calls: Vec<(&str, &str, String)> = Vec::new();
         let find_args = stream::find_args(&words.join(" "), count);
         // A named start can isolate optional reads after learning the rank budget.
@@ -4796,6 +4808,8 @@ impl Hook {
             };
             calls.push(("talk.read.room", "talk.read.room", args));
         }
+        let open_turns = elsewhere.iter();
+        calls.extend(open_turns.map(|open| (&*open.label, READ_TURN, open.args())));
         // The questions of the start's blocks, each where the start always put it.
         calls.extend(start_blocks::question("asks"));
         // THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): with a table, its direction note, the newest note there
@@ -4883,16 +4897,14 @@ impl Hook {
             .iter()
             .zip(&told)
             .map(|((label, verb, args), told)| {
-                self.params_at(
-                    if *label == DIRECTION_TAG {
-                        self.table.as_deref()
-                    } else {
-                        self.place.as_deref()
-                    },
-                    verb,
-                    args,
-                    Some(told),
-                )
+                let open = elsewhere.iter().find(|open| open.label == *label);
+                let at = if *label == DIRECTION_TAG {
+                    self.table.as_deref()
+                } else {
+                    open.and_then(|open| open.place.as_deref())
+                        .or(self.place.as_deref())
+                };
+                self.params_at(at, verb, args, Some(told))
             })
             .chain(self.name_params(&names_told))
             .collect();
@@ -5038,6 +5050,34 @@ impl Hook {
             .iter()
             .map(|id| format!("note {}", text_of(id)))
             .collect();
+        // THE TURN ANOTHER SESSION HOLDS OPEN: its one line, before the projects.
+        for open in &elsewhere {
+            let line = match answered.remove(&*open.label) {
+                Some(Ok(read)) => open.line(&read),
+                Some(Err(e)) => {
+                    if !resumed::is_already_settled_read_error(&e) {
+                        unread.push(Unread::of("a turn another session of yours has open", &e));
+                    }
+                    None
+                }
+                None => None,
+            };
+            let Some(line) = line else { continue };
+            let turn = format!("turn {}", open.turn);
+            let what = view::line(format!(
+                "your open turn in room {}",
+                view::room(&*open.room)
+            ));
+            let (args, at) = (open.args(), open.place.as_deref());
+            parts.push(Part::of(&line, 1, what, READ_TURN, &args, at));
+            if let Some(b) = &mut board {
+                let read = format!("{READ_TURN} {args}");
+                let unit = Unit::new("notice", &open.turn, std::slice::from_ref(&line), read);
+                b.add(unit.with_refs(vec![turn.clone()]));
+            }
+            recalled.push(turn);
+            lines.push(line);
+        }
         // THE PROJECTS (row m3-move-in-takes-every-folder-shape): a company moved in with nested project folders has each
         // project's handover or plan as its own note of kind plan, tagged `project` and the project's name. Whatever the
         // words, a line a project names its newest such note, after the person's newest plan.

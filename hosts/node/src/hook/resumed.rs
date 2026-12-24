@@ -9,8 +9,8 @@ use super::{
     exchange, flat, harness_of, kept_by_live, lineage, mark_closed, mark_open, mark_opened,
     newest_room_args, one_line, open_file, open_in_room, opened_of, over_ssh, own_turn,
     owner_words, pause_before, post_args, refusal_code, same_harness, server_gone, session_of,
-    sessionless_mark, standing, text_of, this_machine, turn_args, unkept, view, whole_text,
-    words_of,
+    sessionless_mark, standing, text_of, this_machine, turn_args, unkept, utc_text, view,
+    whole_text, words_of,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -557,6 +557,80 @@ pub(super) fn finish_opening(
     }
 }
 
+/// THE TURN ANOTHER SESSION HOLDS OPEN (row a-resident-answers-in-its-room-while-its-fork-works-a-task): a turn that
+/// another session of this key opened in another room and has not ended, as its mark names it.
+pub(super) struct OpenElsewhere {
+    /// The start's own name for the read of it.
+    pub(super) label: String,
+    pub(super) place: Option<String>,
+    pub(super) room: String,
+    pub(super) turn: String,
+}
+
+/// The turns that other sessions of the key of `folder` hold open in other rooms than `room`, that of the start of
+/// `session`, the oldest first. The turn that its own mark names is its own, though a door's start opened it
+/// ([`adopt_door_mark`]). The mark of a start that named no session says of nobody that it is another's, so it is
+/// passed over.
+pub(super) fn open_elsewhere(
+    folder: &Path,
+    session: Option<&str>,
+    room: Option<&str>,
+) -> Vec<OpenElsewhere> {
+    let own = session.and_then(|session| OpenMark::read(folder, session)?.turn);
+    let files = std::fs::read_dir(folder.join(OPEN_TURNS));
+    let mut marks: Vec<(u128, OpenMark)> = files
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|file| file.path().extension().is_none())
+        .filter_map(|file| {
+            let text = std::fs::read_to_string(file.path()).ok()?;
+            if room.is_some_and(|room| open_in_room(&text, room)) {
+                return None;
+            }
+            let at = text.lines().nth(1)?.trim().parse().ok()?;
+            Some((at, OpenMark::parse(&text)?))
+        })
+        .filter(|(_, mark)| mark.turn != own && !mark.session.starts_with(HOOK_SESSION))
+        .collect();
+    marks.sort_by_key(|(at, _)| *at);
+    let open = marks.into_iter().filter_map(|(_, mark)| {
+        let turn = mark.turn?;
+        Some(OpenElsewhere {
+            label: format!("{READ_TURN} {turn}"),
+            place: mark.place,
+            room: mark.room?,
+            turn,
+        })
+    });
+    open.collect()
+}
+
+impl OpenElsewhere {
+    pub(super) fn args(&self) -> String {
+        turn_args(&self.room, &json!(self.turn))
+    }
+
+    /// Its ONE line, of the turn as the vault gives it now (`read`): its room, since when and what it was asked. None
+    /// for a turn that has ended, one whose end was not kept (it has a line of its own) and one of another person.
+    pub(super) fn line(&self, read: &Value) -> Option<String> {
+        let turn = &read["output"]["turn"];
+        let open = turn["end"] == "Incomplete" && unkept(turn).is_none();
+        let own = turn["row"]["author"] == read["receipt"]["actor"]["id"];
+        let at = turn["row"]["at"].as_u64().filter(|_| open && own)?;
+        let (_, asked) = opened_of(&whole_text(turn));
+        let asked = match asked.filter(|asked| !asked.is_empty()) {
+            Some(asked) => format!("asked: {}", one_line(&asked, 400)),
+            None => "nothing asked yet".to_string(),
+        };
+        Some(view::line(format!(
+            "- another session of yours has its turn open in room {} since {}, {asked}",
+            view::room(&*self.room),
+            utc_text(at / 1_000)
+        )))
+    }
+}
+
 /// Ensures notices for turns reconciled during this start appear once in `unkept_lines` even when
 /// a newer Complete turn exists in the room or the current start targets another room.
 pub(super) fn merge_reconciled(
@@ -1010,7 +1084,7 @@ fn opened_by_record(turn: &Value, record: &InterruptedRecord) -> bool {
     false
 }
 
-fn is_already_settled_read_error(error: &str) -> bool {
+pub(super) fn is_already_settled_read_error(error: &str) -> bool {
     refusal_code(error).is_some_and(|c| c == "talk.not_in_room" || c == "talk.turn_not_found")
 }
 
@@ -1307,6 +1381,62 @@ mod tests {
                     .interrupted_by(&ask)
                     .is_none()
             );
+        }
+    }
+
+    /// A start is told, the oldest first, of the turns that other named sessions of its key hold open in other rooms, and
+    /// of no other: one in its own room, its own, one whose start named no session or opened no turn, and one that has
+    /// ended since, was not kept or is another person's.
+    #[test]
+    fn a_start_is_told_of_the_turns_other_sessions_hold_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let nameless = sessionless_mark("an ask");
+        for (mark, room, turn) in [
+            ("main", "r1", "t1"),
+            ("fork", "r2", "t2"),
+            (&nameless, "r2", "t3"),
+            ("later", "r3", "t4"),
+            ("beside", "r1", "t5"),
+        ] {
+            bind_open_mark(folder, mark, Some(r#"{"world": 1}"#), room, turn, "an ask");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        mark_open(folder, "no turn");
+        let told = |session, room| {
+            let open = open_elsewhere(folder, session, room).into_iter();
+            open.map(|open| open.turn).collect::<Vec<_>>()
+        };
+        assert_eq!(told(Some("main"), Some("r1")), ["t2", "t4"]);
+        assert_eq!(told(None, None), ["t1", "t2", "t4", "t5"]);
+        let door = format!("{DOOR_SESSION}1-1");
+        bind_open_mark(folder, &door, None, "r1", "t1", "");
+        assert_eq!(told(Some("main"), None), ["t2", "t4", "t5"]);
+
+        let open = open_elsewhere(folder, Some("main"), Some("r1")).remove(0);
+        assert_eq!(open.place.as_deref(), Some(r#"{"world":1}"#));
+        let read = |end: &str, by: &str, asked: &str, more: &str| {
+            let opening = format!("{OPENED}: 0 lines\nsession: fork\n{ASKED}{asked}");
+            let turn = json!({"end": end, "row": {"author": by, "at": 1_766_556_000_000_u64},
+                "messages": [{"text": opening}, {"text": more}]});
+            json!({"output": {"turn": turn}, "receipt": {"actor": {"id": "p1"}}})
+        };
+        let begun =
+            "- another session of yours has its turn open in room r2 since 2025-12-24T06:00:00Z";
+        for (asked, said) in [
+            ("mend\nthe  lock", "asked: mend the lock"),
+            ("", "nothing asked yet"),
+        ] {
+            let line = open.line(&read("Incomplete", "p1", asked, ""));
+            assert_eq!(line, Some(format!("{begun}, {said}")));
+        }
+        let lost = format!("{UNREAD}cut");
+        for (end, by, more) in [
+            ("Complete", "p1", ""),
+            ("Incomplete", "p2", ""),
+            ("Incomplete", "p1", &lost),
+        ] {
+            assert_eq!(open.line(&read(end, by, "an ask", more)), None);
         }
     }
 
