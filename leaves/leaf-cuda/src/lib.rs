@@ -18,10 +18,12 @@
 //! One thread owns a card and all that came from it (none of the types is `Send`).
 //!
 //! [`reference`] is the plain fp32 reference of the fused cross-entropy forward, the oracle of the kernels kept in
-//! `components/`.
+//! `components/`. [`parity`] judges a form of those kernels against it on the rows the form stored itself: the loss
+//! buffer is filled with NaN before each launch, so a row the launch leaves alone fails.
 
 mod driver;
 mod module;
+pub mod parity;
 pub mod reference;
 mod refusal;
 

@@ -3,10 +3,12 @@
 
 use std::path::Path;
 
-use leaf_cuda::{Arch, Card, Module, Refusal, reference};
+use leaf_cuda::{Arch, Card, Module, Refusal, parity, reference};
 
 /// The vocabulary entries the kept kernels take at one step: their block.
 const KERNEL_BLOCK: usize = 8;
+/// The tolerance `on_a_card.sh` states for a form's parity.
+const TOLERANCE: f32 = 3e-3;
 
 #[test]
 fn opening_the_driver_where_there_is_none_is_a_plain_refusal() {
@@ -123,4 +125,51 @@ fn the_two_kept_forms_name_sm_89_and_the_same_entry() {
         rust, hand,
         "the two forms declare the same entry with the same parameters"
     );
+}
+
+#[test]
+fn each_form_is_launched_on_a_loss_buffer_poisoned_with_nan() {
+    let reference = [2.25f32, 0.5, 3.75];
+    // One loss buffer for every form, as in the proof. Before the first launch it holds numbers, as a form before
+    // could have left them.
+    let mut loss = reference.to_vec();
+    let mut handed = Vec::new();
+    // A stand-in form that stores nothing, then one that stores the reference, then the first again: what each is
+    // handed is kept.
+    for stores in [false, true, false] {
+        parity::launch_on_nan(&mut loss[..], &reference, TOLERANCE, |rows| {
+            handed.push(rows.to_vec());
+            if stores {
+                rows.copy_from_slice(&reference);
+            }
+            Ok(())
+        })
+        .expect("rows on the host take a launch");
+    }
+
+    assert_eq!(handed.len(), 3, "each form was launched once");
+    for (form, rows) in handed.iter().enumerate() {
+        assert!(
+            rows.iter().all(|row| row.is_nan()),
+            "form {form} was handed {rows:?} before its launch, not NaN"
+        );
+    }
+}
+
+#[test]
+fn a_form_that_stores_no_loss_reads_failed() {
+    let reference = [2.25f32, 0.5, 3.75];
+    // The buffer holds the reference already, as the form before left it on the card.
+    let mut loss = reference.to_vec();
+
+    let stored_nothing = parity::launch_on_nan(&mut loss[..], &reference, TOLERANCE, |_| Ok(()))
+        .expect("rows on the host take a launch");
+    assert_eq!(stored_nothing.verdict(), "FAILED", "{stored_nothing:?}");
+
+    let stored = parity::launch_on_nan(&mut loss[..], &reference, TOLERANCE, |rows| {
+        rows.copy_from_slice(&reference);
+        Ok(())
+    })
+    .expect("rows on the host take a launch");
+    assert_eq!(stored.verdict(), "ok", "{stored:?}");
 }

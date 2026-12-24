@@ -1,5 +1,7 @@
 //! The program of `components/cuda-kernels/proof/on_a_card.sh`: on a machine with a card, loads each kept form of
 //! the fused cross-entropy kernel, launches it on three shapes, compares each with the CPU reference and times it.
+//! Before each form's launch on each shape the loss buffer is filled with NaN (`leaf_cuda::parity`): a row the form
+//! leaves alone reads NaN and its parity fails, whatever the form before it stored there.
 //!
 //! Arguments: the tolerance (the script states it, with its reason, before any run), then one `<form>=<path of a
 //! PTX file>` for each form. It prints, for each form and shape, one line
@@ -11,7 +13,9 @@ use std::error::Error;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use leaf_cuda::{Arch, Arg, Buffer, Card, Function, Module, Refusal, Shape, Stream, reference};
+use leaf_cuda::{
+    Arch, Arg, Buffer, Card, Function, Module, Refusal, Shape, Stream, parity, reference,
+};
 
 /// The kernel's name in both forms.
 const ENTRY: &str = "fused_cross_entropy";
@@ -30,14 +34,19 @@ const TIMED_LAUNCHES: usize = 200;
 /// One shape on the card, with what the CPU reference says of it.
 struct Case {
     label: String,
+    inputs: Inputs,
+    loss: Buffer<f32>,
+    expected: Vec<f32>,
+}
+
+/// What a launch reads of one shape: its sizes and its planted inputs on the card.
+struct Inputs {
     width: u32,
     vocab: u32,
     blocks: u32,
     hidden: Buffer<u16>,
     embedding: Buffer<u16>,
     targets: Buffer<u32>,
-    loss: Buffer<f32>,
-    expected: Vec<f32>,
 }
 
 fn main() -> ExitCode {
@@ -84,27 +93,19 @@ fn run() -> Result<bool, Box<dyn Error>> {
     let mut all_held = true;
     for (form, module) in &loaded {
         let function = module.function(ENTRY)?;
-        for case in &cases {
-            launch(&function, &stream, case)?;
-            let got = case.loss.read()?;
-            let worst = got
-                .iter()
-                .zip(&case.expected)
-                .map(|(got, expected)| (got - expected).abs())
-                .fold(0.0f32, |worst, diff| {
-                    if diff > worst || diff.is_nan() {
-                        diff
-                    } else {
-                        worst
-                    }
-                });
-            // A difference that is no number stays the worst and is a failure: it is not below the tolerance.
-            let held = worst <= tolerance;
-            all_held &= held;
-            let verdict = if held { "ok" } else { "FAILED" };
+        for case in &mut cases {
+            // The loss buffer is filled with NaN before this form's launch: a row the form does not store reads NaN
+            // and fails, not the loss the form before it stored.
+            let judged =
+                parity::launch_on_nan(&mut case.loss, &case.expected, tolerance, |loss| {
+                    launch(&function, &stream, &case.inputs, loss)
+                })?;
+            all_held &= judged.held();
             println!(
-                "parity {form} {} max_abs_diff {worst:.3e} tolerance {tolerance_text} {verdict}",
-                case.label
+                "parity {form} {} max_abs_diff {:.3e} tolerance {tolerance_text} {}",
+                case.label,
+                judged.worst(),
+                judged.verdict()
             );
         }
     }
@@ -113,12 +114,12 @@ fn run() -> Result<bool, Box<dyn Error>> {
         let function = module.function(ENTRY)?;
         for case in &cases {
             for _ in 0..WARM_LAUNCHES {
-                launch(&function, &stream, case)?;
+                launch(&function, &stream, &case.inputs, &case.loss)?;
             }
             let mut micros = Vec::with_capacity(TIMED_LAUNCHES);
             for _ in 0..TIMED_LAUNCHES {
                 let start = Instant::now();
-                launch(&function, &stream, case)?;
+                launch(&function, &stream, &case.inputs, &case.loss)?;
                 micros.push(start.elapsed().as_secs_f64() * 1e6);
             }
             micros.sort_by(f64::total_cmp);
@@ -156,12 +157,14 @@ fn case(card: &Card, rows: usize, width: usize, vocab: usize) -> Result<Case, Re
     )?;
     Ok(Case {
         label: format!("rows{rows}_width{width}_vocab{vocab}"),
-        width: width as u32,
-        vocab: vocab as u32,
-        blocks: rows.div_ceil(ROWS_A_BLOCK) as u32,
-        hidden: card.buffer_of(&hidden)?,
-        embedding: card.buffer_of(&embedding)?,
-        targets: card.buffer_of(&targets)?,
+        inputs: Inputs {
+            width: width as u32,
+            vocab: vocab as u32,
+            blocks: rows.div_ceil(ROWS_A_BLOCK) as u32,
+            hidden: card.buffer_of(&hidden)?,
+            embedding: card.buffer_of(&embedding)?,
+            targets: card.buffer_of(&targets)?,
+        },
         loss: card.buffer(rows)?,
         expected,
     })
@@ -180,12 +183,17 @@ fn planted(count: usize, seed: u64) -> Vec<u16> {
     (0..count).map(|_| next()).collect()
 }
 
-/// One launch of the kernel on one shape, waited for.
-fn launch(function: &Function<'_>, stream: &Stream, case: &Case) -> Result<(), Refusal> {
-    let [hidden, hidden_len] = case.hidden.slice();
-    let [embedding, embedding_len] = case.embedding.slice();
-    let [targets, targets_len] = case.targets.slice();
-    let [loss, loss_len] = case.loss.slice();
+/// One launch of the kernel on one shape, storing its losses in `loss`, waited for.
+fn launch(
+    function: &Function<'_>,
+    stream: &Stream,
+    inputs: &Inputs,
+    loss: &Buffer<f32>,
+) -> Result<(), Refusal> {
+    let [hidden, hidden_len] = inputs.hidden.slice();
+    let [embedding, embedding_len] = inputs.embedding.slice();
+    let [targets, targets_len] = inputs.targets.slice();
+    let [loss, loss_len] = loss.slice();
     let args = [
         hidden,
         hidden_len,
@@ -195,11 +203,11 @@ fn launch(function: &Function<'_>, stream: &Stream, case: &Case) -> Result<(), R
         targets_len,
         loss,
         loss_len,
-        Arg::u32(case.width),
-        Arg::u32(case.vocab),
+        Arg::u32(inputs.width),
+        Arg::u32(inputs.vocab),
     ];
     let shape = Shape {
-        grid: [case.blocks, 1, 1],
+        grid: [inputs.blocks, 1, 1],
         block: [THREADS, 1, 1],
         shared_bytes: 0,
     };
