@@ -182,6 +182,11 @@ pub fn linked() -> Linked {
             pack_release::declaration(),
             pack_release::body(),
             pack_release::forms,
+        )
+        .pack(
+            pack_timers::declaration(),
+            pack_timers::body(),
+            pack_timers::forms,
         );
 
     // Keep the signed limits forms. At the door the input of the work entry is the core's

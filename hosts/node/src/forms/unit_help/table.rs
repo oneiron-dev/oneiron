@@ -2292,6 +2292,53 @@ pub static UNITS: &[FormUnits] = &[
         ],
     ),
     (
+        "timers.form.arm_args",
+        &[
+            ("when.At", UNIX_MS),
+            ("when.Civil.hour", HOUR),
+            ("when.Civil.minute", MINUTE),
+            ("when.Every.first", UNIX_MS),
+            ("when.Every.period_ms", MILLISECONDS),
+        ],
+    ),
+    (
+        "timers.form.change_args",
+        &[
+            ("when.At", UNIX_MS),
+            ("when.Civil.hour", HOUR),
+            ("when.Civil.minute", MINUTE),
+            ("when.Every.first", UNIX_MS),
+            ("when.Every.period_ms", MILLISECONDS),
+        ],
+    ),
+    (
+        "timers.form.timer_list",
+        &[
+            ("timers.last.at", UNIX_MS),
+            ("timers.last.due", UNIX_MS),
+            ("timers.next_due", UNIX_MS),
+            ("timers.when.At", UNIX_MS),
+            ("timers.when.Civil.hour", HOUR),
+            ("timers.when.Civil.minute", MINUTE),
+            ("timers.when.Every.first", UNIX_MS),
+            ("timers.when.Every.period_ms", MILLISECONDS),
+        ],
+    ),
+    (
+        "timers.form.timer_seen",
+        &[
+            ("last.at", UNIX_MS),
+            ("last.due", UNIX_MS),
+            ("next_due", UNIX_MS),
+            ("when.At", UNIX_MS),
+            ("when.Civil.hour", HOUR),
+            ("when.Civil.minute", MINUTE),
+            ("when.Every.first", UNIX_MS),
+            ("when.Every.period_ms", MILLISECONDS),
+        ],
+    ),
+    ("timers.form.timer_set", &[("next_due", UNIX_MS)]),
+    (
         "tools.form.catalog",
         &[("tools.price_micros", A_CALL_IN_LINES_MILLIONTHS)],
     ),

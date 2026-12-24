@@ -123,6 +123,7 @@ pack-standing-questions = { path = "../../packs/pack-standing-questions" }
 pack-talk = { path = "../../packs/pack-talk" }
 pack-task-types = { path = "../../packs/pack-task-types" }
 pack-tasks = { path = "../../packs/pack-tasks" }
+pack-timers = { path = "../../packs/pack-timers" }
 pack-tool-connectors = { path = "../../packs/pack-tool-connectors" }
 pack-training-share = { path = "../../packs/pack-training-share" }
 pack-trusted-contact = { path = "../../packs/pack-trusted-contact" }

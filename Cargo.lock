@@ -2829,6 +2829,7 @@ dependencies = [
  "pack-talk",
  "pack-task-types",
  "pack-tasks",
+ "pack-timers",
  "pack-tool-connectors",
  "pack-training-share",
  "pack-trusted-contact",
@@ -6329,6 +6330,23 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+]
+
+[[package]]
+name = "pack-timers"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack-api",
+ "core-schedule",
+ "forms-dispatch",
+ "jiff-tzdb",
+ "pack-agent-dispatch",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "tz-rs",
 ]
 
 [[package]]

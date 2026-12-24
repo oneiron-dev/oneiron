@@ -1,0 +1,28 @@
+[package]
+name = "pack-timers"
+description = "Timers: a resident's own alarm, once, every period or at a wall time, which wakes the one who armed it."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+forms-dispatch = { path = "../forms-dispatch" }
+serde = { workspace = true }
+postcard = { workspace = true }
+# The zones and their arithmetic, at the versions the calendar pack brings. Neither reads a clock, opens a socket or
+# starts a thread.
+jiff-tzdb = "=0.1.8"
+tz-rs = "0.7.3"
+
+[dev-dependencies]
+# The core's own rule of when a trigger is due, which this pack's is held to; the pack that keeps a wake; and the
+# Gate's verb that sets a bound at a project.
+core-gate = { workspace = true }
+core-schedule = { workspace = true }
+pack-agent-dispatch = { path = "../pack-agent-dispatch" }
+proofs-host = { workspace = true }
+proptest = { workspace = true }
