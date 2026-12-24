@@ -51,7 +51,10 @@ HEX_ID_RE = re.compile(r"^[0-9a-f]{66}$")
 # Record keys whose first whitespace-separated token is a vault note or turn id.
 ID_LIST_KEYS = ("carried", "handover", "nohandover", "held", "went_back")
 
-# Exact Antigravity hook adapter matching tools/m2/attach.sh (no single quotes).
+# The Antigravity hook adapter of a kit rendered here (no single quotes in it): a shorter one of its own, and NOT the text
+# of M2_ANTIGRAVITY_HOOK that tools/m2/attach.sh prints. Its end hands `hook end` what was asked and said and nothing more:
+# no `exchange_parts` (a turn's calls and what came back) and no word of where the conversation's log lies (the far hook
+# line below takes no log along). Its start answers `systemMessage`, where that one answers `injectSteps`.
 ANTIGRAVITY_HOOK_ADAPTER = (
     "import json, subprocess, sys\n"
     'event, run = sys.argv[1], sys.argv[2:] + ["hook", sys.argv[1]]\n'

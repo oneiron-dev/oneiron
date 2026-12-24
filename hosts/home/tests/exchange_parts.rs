@@ -1,6 +1,7 @@
 //! What a turn exchanged is kept in its parts, whoever's kit handed it in: the next seat reads the words,
 //! the tool's call and its result from the vault once both transcripts are gone, and nothing else of them.
-use proofs_host::kit::Kit;
+use pack_source_import::history::HistoryFile;
+use proofs_host::kit::{Kit, list};
 use proofs_host::program::{Seat, fed, program, text, with};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -104,6 +105,8 @@ fn an_agy_transcript_of_planner_tool_calls_and_generic_results_gives_its_calls_a
     let turn = kit.said_in(&room)[0]["turn"].take();
     let seen = kit.by(&next, "talk.read.turn", json!({"room":room, "turn":turn}));
     assert!(!seen.to_string().contains("discarded"));
+    // The system's message stands between the two returns, so they are no complete run: which call
+    // each answers is not known, and the hook keeps no result that is linked to no call.
     assert_eq!(
         seen["exchange"],
         json!([
@@ -111,8 +114,6 @@ fn an_agy_transcript_of_planner_tool_calls_and_generic_results_gives_its_calls_a
             {"role":"lead", "parts":[{"kind":"text", "payload":"first"},
                 {"kind":"tool_call", "call_id":"5/0", "name":"read_file", "payload":r#"{"path":"pears.md"}"#},
                 {"kind":"tool_call", "call_id":"5/1", "name":"call_mcp_tool", "payload":r#"{"tool":"notes_list"}"#},
-                {"kind":"tool_result", "call_id":"5/0", "payload":RESULT},
-                {"kind":"tool_result", "call_id":"5/1", "payload":"[]"},
                 {"kind":"text", "payload":ANSWER}]}])
     );
 }
@@ -148,23 +149,25 @@ fn an_agy_result_that_ran_then_ended_is_one_result_and_an_error_result_is_kept()
     let (started, built) = (("run_command", "started"), ("run_command", "built"));
     let error = ("read_file", "no such file");
     for (rows, expected) in [
-        // The step is stated again when it ends, before the other call's result or after it.
+        // The step is stated again when it ends, before the other call's result or after it: it
+        // keeps the place it took first.
         (
             vec![asked(0), both(1), ran(2), ended(2), failed(3)],
             vec![built, error],
         ),
         (
             vec![asked(0), both(1), ran(2), failed(3), ended(2)],
-            vec![error, built],
+            vec![built, error],
         ),
-        // Its end is a step of its own, at once or when the planner has gone on.
+        // Its end is a step of its own, at once or when the planner has gone on: the two steps
+        // after the calls are their run, and one past it answers no call that is known.
         (
             vec![asked(0), both(1), ran(2), ended(3), failed(4)],
-            vec![built, error],
+            vec![started, ("read_file", "built"), ("", "no such file")],
         ),
         (
             vec![asked(0), both(1), ran(2), failed(3), said(4), ended(5)],
-            vec![error, built],
+            vec![started, error, ("", "built")],
         ),
         // It still runs at the Stop, and ends in the next turn, where it answers no call.
         (
@@ -196,10 +199,160 @@ fn an_agy_result_that_ran_then_ended_is_one_result_and_an_error_result_is_kept()
             .map(|call| (text(&call["id"]), text(&call["name"])))
             .collect();
         let results: Vec<_> = of("tool_result")
-            .map(|part| (names[text(&part["tool_call_id"])], text(&part["content"])))
+            .map(|part| {
+                let call = part["tool_call_id"].as_str();
+                (call.map_or("", |id| names[id]), text(&part["content"]))
+            })
             .collect();
         assert_eq!(results, expected, "{rows:?}");
     }
+}
+
+#[test]
+fn one_agy_transcript_gives_the_same_calls_order_and_links_in_the_adapter_and_the_import_reader() {
+    let kit = Kit::new("exchange", &["notes", "talk"]);
+    let handed = handed(
+        &kit,
+        json!([
+            row(0, "USER_INPUT", json!({"content":PROMPT})),
+            // Two calls that overlap. The second's end states its step again; the first's is a step
+            // of its own, past the run.
+            row(
+                1,
+                "PLANNER_RESPONSE",
+                json!({"content":"first", "tool_calls":[
+                {"name":"run_command", "args":{"command":"make"}},
+                {"name":"read_file", "args":{"path":"pears.md"}}]})
+            ),
+            row(
+                2,
+                "GENERIC",
+                json!({"status":"RUNNING", "content":"started"})
+            ),
+            row(
+                3,
+                "GENERIC",
+                json!({"status":"RUNNING", "content":"opened"})
+            ),
+            row(4, "GENERIC", json!({"content":"built"})),
+            row(3, "GENERIC", json!({"content":RESULT})),
+            // Calls that state an id, and their returns in another order.
+            row(
+                5,
+                "PLANNER_RESPONSE",
+                json!({"tool_calls":[
+                {"id":"c:1", "name":"inspect", "args":{"page":4}},
+                {"id":"c:2", "name":"inspect", "input":{"page":5}}]})
+            ),
+            row(
+                6,
+                "GENERIC",
+                json!({"tool_call_id":"c:2", "content":"five"})
+            ),
+            row(
+                7,
+                "GENERIC",
+                json!({"tool_call_id":"c:1", "content":"four"})
+            ),
+            // The other types, with no id, and one that neither reader knows.
+            row(
+                8,
+                "TOOL_CALL",
+                json!({"name":"look", "args":{"at":"pears"}})
+            ),
+            row(9, "TOOL_RESULT", json!({"content":"ripe"})),
+            row(10, "CHECKPOINT", json!({"content":"kept"})),
+            row(11, "PLANNER_RESPONSE", json!({"content":ANSWER})),
+        ]),
+    );
+    let adapter: Vec<_> = list(&handed["exchange_parts"])
+        .iter()
+        .filter_map(|part| match text(&part["type"]) {
+            "tool_call" => Some(json!([part["id"], part["name"], part["input"]])),
+            "tool_result" => Some(json!([part["tool_call_id"], part["content"]])),
+            _ => None,
+        })
+        .collect();
+    // The import's reader is given the same file. It names a call by its conversation too.
+    let log = std::fs::read_to_string(kit.file("transcript.jsonl")).unwrap();
+    let file = HistoryFile {
+        stem: "agy".into(),
+        parent: None,
+    };
+    let own = |id: &Value| {
+        let id = id.as_str()?;
+        Some(id.strip_prefix("agy:").unwrap_or(id).to_owned())
+    };
+    let messages = file.antigravity_messages(&log, 0).unwrap();
+    let reader: Vec<_> = messages
+        .iter()
+        .flat_map(|message| list(&message["parts"]))
+        .filter_map(|part| match text(&part["kind"]) {
+            "tool_call" => Some(json!([own(&part["id"]), part["name"], part["input"]])),
+            "tool_result" => Some(json!([own(&part["id"]), part["output"]])),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        json!(["1/0", "run_command", {"command":"make"}]),
+        json!(["1/1", "read_file", {"path":"pears.md"}]),
+        json!(["1/0", "started"]),
+        json!(["1/1", RESULT]),
+        json!([null, "built"]),
+        json!(["c:1", "inspect", {"page":4}]),
+        json!(["c:2", "inspect", {"page":5}]),
+        json!(["c:2", "five"]),
+        json!(["c:1", "four"]),
+        json!(["8/0", "look", {"at":"pears"}]),
+        json!([null, "ripe"]),
+        json!([null, "kept"]),
+    ];
+    assert_eq!(reader, expected);
+    assert_eq!(adapter, expected);
+}
+
+#[test]
+fn an_agy_return_outside_a_complete_run_with_no_stated_id_is_linked_to_no_call_by_the_adapter() {
+    let kit = Kit::new("exchange", &["notes", "talk"]);
+    let call = |name| json!({"name":name, "args":{}});
+    let two = json!({"tool_calls":[call("run_command"), call("read_file")]});
+    let handed = handed(
+        &kit,
+        json!([
+            row(0, "USER_INPUT", json!({"content":PROMPT})),
+            // A message of the system stands in the run.
+            row(1, "PLANNER_RESPONSE", two.clone()),
+            row(2, "GENERIC", json!({"content":"pears"})),
+            row(3, "SYSTEM_MESSAGE", json!({"content":"a word between"})),
+            row(4, "GENERIC", json!({"content":"built"})),
+            // A complete run, and a return past it.
+            row(
+                5,
+                "PLANNER_RESPONSE",
+                json!({"tool_calls":[call("list_dir")]})
+            ),
+            row(6, "GENERIC", json!({"content":"listed"})),
+            row(7, "GENERIC", json!({"content":"late"})),
+            // One return for two calls.
+            row(8, "PLANNER_RESPONSE", two),
+            row(9, "GENERIC", json!({"content":"alone"})),
+        ]),
+    );
+    let results: Vec<_> = list(&handed["exchange_parts"])
+        .iter()
+        .filter(|part| part["type"] == "tool_result")
+        .map(|part| (part["tool_call_id"].as_str(), text(&part["content"])))
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (None, "pears"),
+            (None, "built"),
+            (Some("5/0"), "listed"),
+            (None, "late"),
+            (None, "alone"),
+        ]
+    );
 }
 
 #[test]

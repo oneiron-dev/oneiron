@@ -89,14 +89,15 @@ M2_ANSWER='{"placing":{"room":"@ROOM@","thread":"TURN","head":"TURN","answers":"
 # hook what names the conversation and its log (transcriptPath, conversationId, rootConversationId): the whole log goes
 # into the vault by it, whatever this reads of the last exchange. No single quote in it: it is quoted whole.
 # A turn that called tools hands its parts too (`exchange_parts`), in the transcript's order: the text of each
-# PLANNER_RESPONSE, the calls in its tool_calls ({name, args}) and the GENERIC rows that are their results. A
-# SYSTEM_MESSAGE gives none, and neither does thinking. HOW A RESULT FINDS ITS CALL (row
-# the-agy-adapter-sends-the-exchange-parts-of-agys-rows): agy writes no call id, so a call is named by its step and its
-# place there, <step_index>/<place>, and the GENERIC rows after a step are the results of its calls, in order. Each call
-# has one result, the last: a row that states a step_index again (RUNNING, then DONE) counts in place of the one before;
-# and where the rows are more than the calls, a RUNNING one had its end in a row of its own and is left out (once the
-# planner went on, the further row is that end). An ERROR row is a result too, its error the content where it has none.
-# A row that finds no call open is no result, nor is one whose step is before the call's: an earlier turn's, ended late.
+# PLANNER_RESPONSE, the calls, what came back and the images. A SYSTEM_MESSAGE gives none, and neither does thinking.
+# HOW A RETURN FINDS ITS CALL (row the-agy-adapter-links-calls-as-the-import-reader-does): as in the import's reader of the
+# same log, packs/pack-source-import/src/normalized/antigravity.rs, so that a turn's calls are told one way in the vault;
+# the two change together. A step stated again (RUNNING, then DONE) stands as it was stated last, in the place it took
+# first. A call that states no id (agy writes none) is named by its step and its place there, <step_index>/<place>. A
+# return is a GENERIC or a TOOL_RESULT row, or a row of a type not known here. It answers the call whose id it states.
+# Where none is stated, the GENERIC rows of a complete run, one for each call right after the planner's row, answer those
+# calls by position. Any other return has `tool_call_id` null: what it answers is not known, and nothing here guesses it.
+# An ERROR row with no content gives its error as the content.
 M2_ANTIGRAVITY_HOOK='import json, subprocess, sys
 event, run = sys.argv[1], sys.argv[2:] + ["hook", sys.argv[1]]
 hook = json.load(sys.stdin)
@@ -111,8 +112,12 @@ if event == "start":
     recall = subprocess.run(run, input=json.dumps(dict(whose, prompt=asked, session_id=session)), stdout=subprocess.PIPE, text=True).stdout
     print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": recall}}]} if recall.strip() else {}))
 else:
-    exchange, steps = {}, []
+    steps, exchange, links = {}, [], {}
     path, unread = hook.get("transcriptPath") or "", None
+    def stated(held, name, other=None):
+        return other if held.get(name) in (None, "") else held[name]
+    def called(call, place):
+        return {"type": "tool_call", "id": stated(call, "id", place), "name": call.get("name"), "input": call["args"] if "args" in call else call.get("input")}
     try:
         for n, line in enumerate(open(path, encoding="utf-8"), 1):
             if not line.strip():
@@ -120,49 +125,38 @@ else:
             row = json.loads(line)
             if not isinstance(row, dict):
                 raise ValueError("line %d is no JSON object" % n)
-            step = "L%d" % n if row.get("step_index") is None else row["step_index"]
-            if row.get("type") == "USER_INPUT":
-                said = []
-                exchange, steps = {}, []
-            elif row.get("type") == "PLANNER_RESPONSE":
-                if row.get("content"):
-                    said.append(row["content"])
-                    exchange[n] = {"type": "text", "text": row["content"]}
-                steps.append({"step": step, "calls": [], "rows": {}})
-                for place, call in enumerate(c for c in row.get("tool_calls") or [] if isinstance(c, dict)):
-                    call_id = "%s/%d" % (step, place)
-                    steps[-1]["calls"].append(call_id)
-                    exchange[call_id] = {"type": "tool_call", "id": call_id, "name": call.get("name"), "input": call.get("args")}
-            elif row.get("type") == "GENERIC":
-                known = [s for s in steps if step in s["rows"]]
-                opens = [s for s in steps if len(s["rows"]) < len(s["calls"]) or "RUNNING" in s["rows"].values()]
-                if not known and not opens:
-                    continue
-                own = (known or opens)[-1]
-                calls, rows = own["calls"], own["rows"]
-                if type(step) is type(own["step"]) is int and step < own["step"]:
-                    continue
-                if step not in rows and len(rows) == len(calls):
-                    ran = next(s for s in rows if rows[s] == "RUNNING")
-                    if own is steps[-1]:
-                        del rows[ran], exchange["result", ran]
-                    else:
-                        step = ran
-                rows[step] = row.get("status")
-                text = row.get("content") or (row.get("status") == "ERROR" and row.get("error")) or ""
-                exchange.pop(("result", step), None)
-                exchange["result", step] = {"type": "tool_result", "content": text if isinstance(text, str) else json.dumps(text)}
-                for call_id, s in zip(calls, rows):
-                    exchange["result", s]["tool_call_id"] = call_id
-            elif row.get("type") in ("TOOL_CALL", "TOOL_RESULT", "IMAGE_REF"):
-                part = {k: row[k] for k in ("id", "tool_call_id", "name", "input", "content", "ref") if k in row}
-                exchange[n] = dict(part, type=row["type"].lower())
+            index = row.get("step_index")
+            steps[index if type(index) is int and index >= 0 else "L%d" % n] = row
     except (OSError, ValueError) as e:
         unread = "the transcript %s could not be read: %s" % (path or "(the Stop event names none)", e)
         print("oneiron hook: hook.transcript_unread: " + unread + "; the turn is not marked Complete", file=sys.stderr)
+    rows = list(steps.items())
+    for at, (step, row) in enumerate(rows):
+        kind, content = row.get("type"), row.get("content")
+        if kind == "USER_INPUT":
+            said, exchange = [], []
+        elif kind == "PLANNER_RESPONSE":
+            if content:
+                said.append(content)
+                exchange.append({"type": "text", "text": content})
+            calls = [c for c in row.get("tool_calls") or [] if isinstance(c, dict)]
+            calls = [called(c, "%s/%d" % (step, place)) for place, c in enumerate(calls)]
+            exchange += calls
+            after = rows[at + 1:at + 1 + len(calls)]
+            if len(after) == len(calls) and all(r.get("type") == "GENERIC" and stated(r, "tool_call_id") is None for _, r in after):
+                links.update((s, call["id"]) for (s, _), call in zip(after, calls))
+        elif kind == "TOOL_CALL":
+            exchange.append(called(row, "%s/0" % step))
+        elif kind == "IMAGE_REF":
+            exchange.append({"type": "image_ref", "ref": row.get("ref")})
+        elif kind != "SYSTEM_MESSAGE":
+            if kind != "TOOL_RESULT":
+                content = content or (row.get("status") == "ERROR" and row.get("error")) or ""
+                content = content if isinstance(content, str) else json.dumps(content)
+            exchange.append({"type": "tool_result", "tool_call_id": stated(row, "tool_call_id", links.get(step)), "content": content})
     end = {"asked": asked, "unread": unread} if unread else {"asked": asked, "said": "\n".join(said)}
-    if not unread and any(p["type"] != "text" for p in exchange.values()):
-        end["exchange_parts"] = list(exchange.values())
+    if not unread and any(p["type"] != "text" for p in exchange):
+        end["exchange_parts"] = exchange
     subprocess.run(run, input=json.dumps(dict(whose, **end, session_id=session)), stdout=sys.stderr, text=True)
     print(json.dumps({"decision": "stop"}))'
 # what `hook start` and `hook end` write (hosts/node/src/hook.rs, OPENED and WROTE)
