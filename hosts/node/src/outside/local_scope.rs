@@ -710,6 +710,7 @@ impl LocalScopePort {
         // Line, room, K1 and policy authority are checked live at booking/launch time so
         // `Host::open` succeeds cleanly across fresh vaults, setup sequences, and restarts.
         self.hear_wait(read);
+        self.hear_owner_readable(read);
 
         let journal_dir = self.scope.state.join("journal");
         let units_dir = self.scope.state.join("units");
@@ -761,8 +762,20 @@ impl LocalScopePort {
         }
     }
 
+    /// Extra host paths this machine's Owner named for every job unit's read-only view, as the
+    /// Setting reads now (empty when unset or unreadable). Read by the unit's view and nothing else.
+    fn hear_owner_readable(&self, read: &ReadState) {
+        let paths = core_machine::unit_readable_paths_in_force(
+            &read.snapshot,
+            &read.tables.keys,
+            &MachineId(read.machine),
+        );
+        self.backend.set_owner_readable(paths);
+    }
+
     fn refresh_from_read(&self, read: &ReadState) {
         self.hear_wait(read);
+        self.hear_owner_readable(read);
         let facts = collect_vault_facts(read, &self.scope, read.machine);
         if let Some(rt) = self.lock_runtime().as_mut() {
             rt.facts = facts;
@@ -800,6 +813,7 @@ impl LocalScopePort {
     /// backend refused, a stronger one, and one whose grace passed with the unit still there are
     /// requested again.
     fn run_on_tick(&self, read: &ReadState) {
+        self.hear_owner_readable(read);
         let facts = collect_vault_facts(read, &self.scope, read.machine);
         let mut guard = self.lock_runtime();
         let Some(rt) = guard.as_mut() else {

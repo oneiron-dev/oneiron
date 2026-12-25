@@ -646,7 +646,7 @@ impl Program {
             let port = pack_gpu_jobs::ports::APPROVED;
             opening.ports.local.insert(port, approved);
             let units = self.units.as_ref().map_or_else(
-                || Arc::new(host_job_unit::Linux) as _,
+                || Arc::new(host_job_unit::Linux::new()) as _,
                 |units| units.backend.clone(),
             );
             if let Err(e) = crate::outside::local_scope::install_measured(

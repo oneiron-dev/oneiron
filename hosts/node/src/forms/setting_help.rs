@@ -73,7 +73,10 @@ const IN_FORCE: &str = "Naming a key here does not mean that it is in force, or 
 /// came.
 pub(super) fn annotated(form: &Name, mut schema: Value) -> Value {
     let says = match form.as_str() {
-        SLOT_VALUE => format!("{SET_SAYS} {FLOOR_SAYS} {DISCLAIM_SAYS} {STORE_SAYS}"),
+        SLOT_VALUE => format!(
+            "{SET_SAYS} {FLOOR_SAYS} {DISCLAIM_SAYS} {STORE_SAYS} {}",
+            core_machine::UNIT_READABLE_PATHS_TEXT
+        ),
         ROW_SLOT_VALUE => {
             schema["examples"] = json!([one_tool_trusted()]);
             SET_AT_ROW_SAYS.into()

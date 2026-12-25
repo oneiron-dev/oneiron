@@ -1036,6 +1036,8 @@ fn on_the_card(card: &Mutex<Card>) -> MutexGuard<'_, Card> {
 #[derive(Default)]
 struct Units {
     plans: Vec<Plan>,
+    owner_readable: Vec<PathBuf>,
+    launch_owner_readable: Vec<Vec<PathBuf>>,
     stops: Vec<Id>,
     seen: BTreeMap<Id, Observation>,
     /// The answer of the next launch is lost.
@@ -1056,6 +1058,16 @@ impl Unit {
     /// Every launch, in order.
     pub fn launches(&self) -> Vec<Plan> {
         self.units().plans.clone()
+    }
+
+    /// The Owner-named extra readable paths currently handed to this unit backend.
+    pub fn owner_readable(&self) -> Vec<PathBuf> {
+        self.units().owner_readable.clone()
+    }
+
+    /// The Owner-named extra readable paths in force at each launch, in order.
+    pub fn launch_owner_readable(&self) -> Vec<Vec<PathBuf>> {
+        self.units().launch_owner_readable.clone()
     }
 
     /// How often this attempt was asked to stop.
@@ -1220,6 +1232,8 @@ impl Backend for Unit {
         let key = plan.request.key;
         let mut units = self.units();
         units.plans.push(plan.clone());
+        let readable = units.owner_readable.clone();
+        units.launch_owner_readable.push(readable);
         if std::mem::take(&mut units.lost) {
             units.seen.insert(key, Observation::Unknown);
             return Err(Error::Unknown);
@@ -1251,5 +1265,9 @@ impl Backend for Unit {
     fn stop(&self, plan: &Plan) -> Result<(), Error> {
         self.units().stops.push(plan.request.key);
         Ok(())
+    }
+
+    fn set_owner_readable(&self, paths: Vec<PathBuf>) {
+        self.units().owner_readable = paths;
     }
 }

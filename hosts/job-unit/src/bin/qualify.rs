@@ -97,7 +97,7 @@ fn qualify(args: &[String]) -> Result<String, Failure> {
         .plan(&request, now()?)
         .map_err(|e| setup("plan", e))?;
     let mut engines = [engine(&request)?, engine(&request)?];
-    let launched = control.launch(&request, now()?, &Linux);
+    let launched = control.launch(&request, now()?, &Linux::new());
     let engines_gone = stop(&mut engines);
     let plan = launched.map_err(|e| setup("launch", e))?;
     drop(control);
@@ -252,7 +252,7 @@ fn wait_end(journal: &Path, plan: &Plan) -> Result<End, Failure> {
     let control = JobControl::open(journal).map_err(|e| setup("reopen", e))?;
     let give_up = plan.deadline.0.saturating_add(SETTLE_MS);
     loop {
-        match control.collect(plan.request.key, &Linux) {
+        match control.collect(plan.request.key, &Linux::new()) {
             Ok(Some(end)) => return Ok(end),
             Err(Error::Late) => {
                 return Err(Failure::Mismatch(

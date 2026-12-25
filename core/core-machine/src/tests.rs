@@ -945,3 +945,95 @@ fn mldsa87_provider_is_a_risky_machine_setting_defaulting_to_fastpq() {
         .is_err()
     );
 }
+
+#[test]
+fn unit_readable_paths_is_a_risky_machine_setting_empty_by_default() {
+    use core_decls::setting::{CompareRule, PlaceKind, SetBy, Sync};
+    use core_rows::store::Draft;
+    use std::path::PathBuf;
+
+    let decl = setting_keys()
+        .into_iter()
+        .find(|k| k.name == KEY_UNIT_READABLE_PATHS)
+        .expect("machine.unit_readable_paths is declared");
+    assert_eq!(decl.places, vec![PlaceKind::Machine]);
+    assert_eq!(decl.sync, Sync::Install);
+    assert_eq!(decl.set_by, SetBy::Risky);
+    assert_eq!(decl.rule, CompareRule::NotComparable);
+    assert_eq!(decl.default, Value::List(Vec::new()));
+    assert_eq!(decl.strictest, Value::List(Vec::new()));
+
+    // Non-list or mixed-type values cannot be read and collapse to empty (nothing more).
+    assert!(unit_readable_paths_of_value(&Value::Int(1)).is_empty());
+    assert!(unit_readable_paths_of_value(&Value::Text("/data".into())).is_empty());
+    assert!(
+        unit_readable_paths_of_value(&Value::List(vec![
+            Value::Text("/data".into()),
+            Value::Int(2),
+        ]))
+        .is_empty()
+    );
+    assert_eq!(
+        unit_readable_paths_of_value(&Value::List(vec![
+            Value::Text("/data/a".into()),
+            Value::Text("/data/b".into()),
+            Value::Text("/data/a".into()),
+        ])),
+        vec![PathBuf::from("/data/a"), PathBuf::from("/data/b")]
+    );
+
+    let mut w = World::start_a();
+    let keys =
+        KeyTable::build(setting_keys().into_iter().map(|k| (Name::new("machine"), k))).unwrap();
+    apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
+
+    // Unset: empty (nothing more).
+    assert!(unit_readable_paths_in_force(&w.store.snapshot(), &keys, &w.home).is_empty());
+
+    // Missing key in table: cannot be read -> empty.
+    let empty_keys = KeyTable::build([]).unwrap();
+    assert!(unit_readable_paths_in_force(&w.store.snapshot(), &empty_keys, &w.home).is_empty());
+
+    // Set at this machine: readable for this machine alone.
+    let set = core_setting::set(
+        &w.store.snapshot(),
+        &keys,
+        &KEY_UNIT_READABLE_PATHS,
+        SettingPlace::Machine(w.home.0),
+        Value::List(vec![Value::Text("/srv/shared".into())]),
+    )
+    .unwrap();
+    apply(&mut w.wh, set).unwrap();
+    assert_eq!(
+        unit_readable_paths_in_force(&w.store.snapshot(), &keys, &w.home),
+        vec![PathBuf::from("/srv/shared")]
+    );
+    let other_machine = MachineId(Id::of(
+        core_base::fingerprint::Purpose::new("test.machine"),
+        &[b"other"],
+    ));
+    assert!(unit_readable_paths_in_force(&w.store.snapshot(), &keys, &other_machine).is_empty());
+
+    // Place Vault is refused.
+    assert!(
+        core_setting::set(
+            &w.store.snapshot(),
+            &keys,
+            &KEY_UNIT_READABLE_PATHS,
+            SettingPlace::Vault,
+            Value::List(vec![Value::Text("/srv/shared".into())]),
+        )
+        .is_err()
+    );
+
+    // Corrupted/unreadable row in Store: collapses to empty (row 1's view).
+    let slot_place = SettingPlace::Machine(w.home.0);
+    let corrupt = Batch::new().put(Draft::new(
+        core_setting::value_row_key(&KEY_UNIT_READABLE_PATHS, &slot_place),
+        core_setting::KIND_VALUE,
+        core_setting::store_place(&slot_place),
+        vec![0xff, 0xff],
+    ));
+    apply(&mut w.wh, corrupt).unwrap();
+    assert!(unit_readable_paths_in_force(&w.store.snapshot(), &keys, &w.home).is_empty());
+}

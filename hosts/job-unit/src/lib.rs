@@ -27,6 +27,7 @@ use core_pack_api::base::{Id, Purpose};
 use core_pack_api::{ContentHash, rows::scope::Moment};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
 mod check;
 mod journal;
@@ -215,10 +216,41 @@ pub trait Backend {
     fn disarm(&self, plan: &Plan) -> Result<(), Error> {
         self.stop(plan)
     }
+    /// Updates the extra host paths the machine's Owner named to stand read-only in every unit's
+    /// view on this machine (`machine.unit_readable_paths`). An order's [`Request`] never carries
+    /// host paths; a backend that runs no Linux unit ignores this.
+    fn set_owner_readable(&self, _paths: Vec<PathBuf>) {}
 }
 
 /// The production backend: the host's own service manager (systemd) holds the unit.
-pub struct Linux;
+/// Holds the machine Owner's extra read-only paths (`machine.unit_readable_paths`), defaulting to
+/// empty (nothing more than row 1's view); an order's [`Request`] never names host paths.
+#[derive(Clone, Debug, Default)]
+pub struct Linux {
+    owner_readable: Arc<RwLock<Vec<PathBuf>>>,
+}
+
+impl Linux {
+    /// A Linux backend with no extra Owner-named readable paths (row 1's view).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A Linux backend initialized with the machine Owner's extra read-only paths.
+    pub fn with_owner_readable(paths: Vec<PathBuf>) -> Self {
+        Self {
+            owner_readable: Arc::new(RwLock::new(paths)),
+        }
+    }
+
+    /// Current snapshot of the Owner's extra read-only paths; empty if unreadable (poisoned).
+    pub fn owner_readable(&self) -> Vec<PathBuf> {
+        self.owner_readable
+            .read()
+            .map(|paths| paths.clone())
+            .unwrap_or_default()
+    }
+}
 
 /// The job control of one journal directory: construct by [`JobControl::open`], drop to close.
 #[derive(Debug)]

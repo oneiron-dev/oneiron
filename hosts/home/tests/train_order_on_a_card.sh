@@ -637,15 +637,49 @@ def order_named_entries(stage, scratch):
     return sorted(set(entries))
 
 
-def build_named_list(stage, scratch, machine_base):
-    """Build the printed named list for one unit from order, device/kernel views, and machine base."""
+def owner_readable_paths():
+    """Extra host paths the machine's Owner named (`machine.unit_readable_paths`), or [] if unset
+    or unreadable."""
+    try:
+        reading = call("setting.read", "machine.unit_readable_paths")["output"]
+    except SystemExit:
+        return []
+    if not isinstance(reading, dict) or reading.get("standing") != "Settled":
+        return []
+    value = reading.get("value")
+    if not isinstance(value, dict) or not isinstance(value.get("List"), list):
+        return []
+    paths = []
+    seen = set()
+    for item in value["List"]:
+        if not isinstance(item, dict) or not isinstance(item.get("Text"), str):
+            return []
+        text = item["Text"]
+        if text not in seen:
+            seen.add(text)
+            paths.append(text)
+    return paths
+
+
+def build_named_list(stage, scratch, machine_base, owner_readable=()):
+    """Build the printed named list for one unit from order, device/kernel views, machine base,
+    and any extra paths the machine's Owner named (`machine.unit_readable_paths`)."""
     by_source = {
         "order": order_named_entries(stage, scratch),
         "device": ["/dev", "/run", "/var/run", "/dev/shm"],
         "kernel": ["/proc", "/sys"],
         "base": [normalize_path(entry["path"]) for entry in machine_base],
+        "owner": [normalize_path(path) for path in owner_readable],
     }
-    flat = sorted(set(by_source["order"] + by_source["device"] + by_source["kernel"] + by_source["base"]))
+    flat = sorted(
+        set(
+            by_source["order"]
+            + by_source["device"]
+            + by_source["kernel"]
+            + by_source["base"]
+            + by_source["owner"]
+        )
+    )
     return by_source, flat
 
 
@@ -994,8 +1028,10 @@ def orders(command):
         isinstance(e, dict) and e.get("path") and e.get("needed_by") for e in machine_base
     ):
         cannot(f"oneiron unit-base returned an invalid machine base: {machine_base!r}")
+    owner_paths = owner_readable_paths()
     walk_stop = sorted(
         {normalize_path(e["path"]) for e in machine_base if os.path.isdir(e["path"])}
+        | {normalize_path(p) for p in owner_paths if os.path.isdir(p)}
         | {"/proc", "/sys", "/dev"}
     )
     claim = {"kind": "gpu", "count": 1, "memory_mib": 0, "features": [card["id"].lower()], "sharing": "Exclusive"}
@@ -1024,7 +1060,7 @@ def orders(command):
     def judge_unit_view(unit_out, stage, host_scratch, whose):
         view = unit_out.get("view")
         unit_planted = unit_out.get("planted")
-        by_source, flat_named = build_named_list(stage, host_scratch, machine_base)
+        by_source, flat_named = build_named_list(stage, host_scratch, machine_base, owner_paths)
         if not isinstance(view, dict) or not view.get("seen"):
             failed.append(f"{whose} did not walk its view from /")
             return {"named": by_source, "outside": [], "outside_count": None, "planted": unit_planted}

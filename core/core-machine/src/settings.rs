@@ -132,6 +132,60 @@ pub fn mldsa87_provider_of_value(value: &Value) -> core_secret::signing::MlDsa87
         .unwrap_or(core_secret::signing::MlDsa87ProviderId::RustCrypto)
 }
 
+/// Extra host paths this machine's Owner lets every job unit on this machine read, read-only
+/// (`Value::List` of `Value::Text` absolute paths). Default: empty (nothing more than row 1's
+/// view). Install-local and risky: only the Owner (or a Grant of the Owner's naming this key)
+/// may change it; an unreadable or conflicted row reads as empty (nothing more).
+pub const KEY_UNIT_READABLE_PATHS: Name = Name::new("machine.unit_readable_paths");
+
+/// Plain-words description shown where Settings are described (`setting.set` schema): warns that
+/// every unit of every orderer on this machine reads the named host paths read-only.
+pub const UNIT_READABLE_PATHS_TEXT: &str = "`machine.unit_readable_paths` (a List of Text \
+    absolute host paths, at Machine, risky, empty by default) names extra host paths that stand \
+    read-only in every job unit's view on this machine: every unit of every orderer on this \
+    machine reads these. Leave it empty for nothing more; a named path that cannot be bound \
+    refuses the unit's start.";
+
+/// Decodes [`KEY_UNIT_READABLE_PATHS`] from a Setting [`Value`]: a list of text host paths,
+/// deduplicated in order. Any other value kind, or a list holding a non-text entry, cannot be
+/// read and yields empty (nothing more than row 1's view).
+pub fn unit_readable_paths_of_value(value: &Value) -> Vec<std::path::PathBuf> {
+    let Some(items) = value.as_list() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(items.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for item in items {
+        let Some(text) = item.as_text() else {
+            return Vec::new();
+        };
+        if seen.insert(text) {
+            out.push(std::path::PathBuf::from(text));
+        }
+    }
+    out
+}
+
+/// The extra host paths named by [`KEY_UNIT_READABLE_PATHS`] in force on `machine`. Where the
+/// Setting is unset, missing from `keys`, unreadable, or conflicted, returns empty (nothing more
+/// than row 1's view).
+pub fn unit_readable_paths_in_force(
+    view: &dyn core_rows::store::View,
+    keys: &KeyTable,
+    machine: &MachineId,
+) -> Vec<std::path::PathBuf> {
+    let at = core_setting::ReadAt {
+        machine: Some(machine.0),
+        ..core_setting::ReadAt::vault()
+    };
+    match core_setting::value_in_force(view, keys, &KEY_UNIT_READABLE_PATHS, &at) {
+        Ok(in_force) if in_force.standing == core_setting::SlotStanding::Settled => {
+            unit_readable_paths_of_value(&in_force.value)
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// What [`KEY_STEP_PROFILE`] asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StepProfile {
@@ -373,6 +427,20 @@ pub fn setting_keys() -> Vec<KeyDecl> {
             KEY_MLDSA87_PROVIDER,
             Value::Text(MLDSA87_PROVIDER_FASTPQ.into()),
             Value::Text(MLDSA87_PROVIDER_ML_DSA.into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Machine])
+        .sync(Sync::Install)
+        .risky(),
+        // Risky: naming a host path widens what every job unit of every orderer on this machine
+        // may read (read-only), so only the Owner (or a Grant of the Owner's that names the key)
+        // may change it. Install-local: host paths belong to this machine alone. Unordered
+        // (`NotComparable`) because a risky ordered key at Machine alone would meet against the
+        // empty default and always read empty; default and strictest are both empty (nothing more).
+        KeyDecl::new(
+            KEY_UNIT_READABLE_PATHS,
+            Value::List(Vec::new()),
+            Value::List(Vec::new()),
             CompareRule::NotComparable,
         )
         .at(&[PlaceKind::Machine])

@@ -192,10 +192,13 @@ impl Backend for Linux {
         if !owned_by_caller {
             let _ = KernelCache::prepare(request, uid, false);
         }
+        let owner_paths =
+            check_owner_readable_paths(&self.owner_readable()).map_err(Error::Failed)?;
         check_bindable(
             base_paths()
                 .chain(readable(request))
-                .chain([request.scratch.clone()]),
+                .chain([request.scratch.clone()])
+                .chain(owner_paths),
         )
         .map_err(Error::Failed)?;
         slice(plan)
@@ -203,7 +206,7 @@ impl Backend for Linux {
 
     /// Every step that fails says why. What the steps before it made is taken back first.
     fn arm(&self, plan: &Plan, recorder: &Path) -> Result<(), Error> {
-        let armed = arming(plan, recorder);
+        let armed = arming(plan, recorder, &self.owner_readable());
         if armed.is_err() {
             // Asked again, `JobControl` takes it back all the same; a caller that does not is
             // left nothing that could start without its cutoff.
@@ -225,7 +228,8 @@ impl Backend for Linux {
             let failed = match check_bindable(
                 base_paths()
                     .chain(readable(&plan.request))
-                    .chain([plan.request.scratch.clone()]),
+                    .chain([plan.request.scratch.clone()])
+                    .chain(self.owner_readable()),
             ) {
                 Err(bind_err) if !failed.stderr.contains(&bind_err.stderr) => {
                     let detail = if failed.stderr.is_empty() {
@@ -311,6 +315,13 @@ impl Backend for Linux {
         }
         Ok(())
     }
+
+    fn set_owner_readable(&self, paths: Vec<PathBuf>) {
+        match self.owner_readable.write() {
+            Ok(mut guard) => *guard = paths,
+            Err(poisoned) => *poisoned.into_inner() = paths,
+        }
+    }
 }
 
 /// Every unit `isolate` and `arm` made, what could start the service before the service itself.
@@ -326,11 +337,19 @@ fn slice(plan: &Plan) -> Result<(), Error> {
 }
 
 /// The steps of `arm`, in their order; the first that fails says why.
-fn arming(plan: &Plan, recorder: &Path) -> Result<(), Failed> {
+fn arming(plan: &Plan, recorder: &Path, owner_readable: &[PathBuf]) -> Result<(), Failed> {
     if !safe(recorder) {
         let why = "the manager's property syntax does not take this path as written";
         return Err(step(&format!("arm in {}", recorder.display()), why));
     }
+    let owner_paths = check_owner_readable_bindable(owner_readable, recorder)?;
+    let service_args = held_service_with_owner_readable(
+        plan,
+        recorder,
+        SocketWall::for_bounds(&plan.request.bounds),
+        &KernelCache::for_plan(plan),
+        &owner_paths,
+    );
     for (name, script) in [("record", RECORDER), ("cutoff", CUTOFF)] {
         let path = recorder.join(format!("{}.{name}.sh", plan.unit));
         let failed =
@@ -338,7 +357,7 @@ fn arming(plan: &Plan, recorder: &Path) -> Result<(), Failed> {
         let mut file = File::create_new(&path).map_err(failed)?;
         file.write_all(script.as_bytes()).map_err(failed)?;
     }
-    run("systemd-run", &held_service(plan, recorder))?;
+    run("systemd-run", &service_args)?;
     let at = plan.term.0.saturating_sub(margin(plan));
     let now = now_ms().ok_or_else(|| step("arm", "the clock reads before 1970"))?;
     let Some(after) = at.checked_sub(now).filter(|ms| *ms > 0) else {
@@ -416,6 +435,78 @@ fn check_bindable(paths: impl IntoIterator<Item = PathBuf>) -> Result<(), Failed
         }
     }
     Ok(())
+}
+
+/// Normalizes an Owner-named host path and verifies it is a safe absolute plain path (never `/`,
+/// never relative or `..`, never holding systemd syntax metacharacters). Refuses the start and
+/// names the path if it cannot be bound.
+fn check_owner_readable_path(path: &Path) -> Result<PathBuf, Failed> {
+    if !crate::check::is_absolute_plain(path) || !safe(path) {
+        return Err(step(
+            &format!("bind {}", path.display()),
+            &format!(
+                "named path {} cannot be bound: owner-named path must be a safe absolute path",
+                path.display()
+            ),
+        ));
+    }
+    Ok(path.components().collect())
+}
+
+/// Validates, normalizes, and deduplicates every Owner-named host path in order.
+fn check_owner_readable_paths(owner_readable: &[PathBuf]) -> Result<Vec<PathBuf>, Failed> {
+    let mut checked = Vec::with_capacity(owner_readable.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for path in owner_readable {
+        let normalized = check_owner_readable_path(path)?;
+        if seen.insert(normalized.clone()) {
+            checked.push(normalized);
+        }
+    }
+    Ok(checked)
+}
+
+/// Verifies every Owner-named host path can be bound on this host right now: valid syntax, exists
+/// on the host filesystem (`check_bindable`), and does not overlap the private recorder directory.
+/// Refuses the start naming the offending path on any violation.
+fn check_owner_readable_bindable(
+    owner_readable: &[PathBuf],
+    recorder: &Path,
+) -> Result<Vec<PathBuf>, Failed> {
+    let checked = check_owner_readable_paths(owner_readable)?;
+    check_bindable(checked.iter().cloned())?;
+    let canonical_recorder = recorder
+        .canonicalize()
+        .unwrap_or_else(|_| recorder.to_path_buf());
+    for normalized in &checked {
+        let canonical = normalized
+            .canonicalize()
+            .unwrap_or_else(|_| normalized.clone());
+        if recorder.starts_with(normalized)
+            || normalized.starts_with(recorder)
+            || canonical_recorder.starts_with(&canonical)
+            || canonical.starts_with(&canonical_recorder)
+        {
+            return Err(step(
+                &format!("bind {}", normalized.display()),
+                &format!(
+                    "named path {} cannot be bound: overlaps the unit's private recorder directory",
+                    normalized.display()
+                ),
+            ));
+        }
+    }
+    Ok(checked)
+}
+
+/// Read-only bind properties for the extra host paths named by the machine's Owner
+/// (`machine.unit_readable_paths`). Called by [`unit_view_with_owner_readable`] and nothing else.
+/// Emits no `-` ignore-missing prefix so any path the manager refuses fails the start and names
+/// the path; emits nothing when `owner_readable` is empty (row 1's view).
+fn owner_readable_binds(owner_readable: &[PathBuf]) -> impl Iterator<Item = String> + '_ {
+    owner_readable
+        .iter()
+        .map(|path| format!("BindReadOnlyPaths={}", path.display()))
 }
 
 /// The mirror's files the job may read: the entry and the inputs, nothing else.
@@ -522,6 +613,16 @@ fn held_service_with(
     sockets: SocketWall,
     cache: &KernelCache,
 ) -> Vec<String> {
+    held_service_with_owner_readable(plan, recorder, sockets, cache, &[])
+}
+
+fn held_service_with_owner_readable(
+    plan: &Plan,
+    recorder: &Path,
+    sockets: SocketWall,
+    cache: &KernelCache,
+    owner_readable: &[PathBuf],
+) -> Vec<String> {
     let request = &plan.request;
     let (dir, unit) = (recorder.display(), &plan.unit);
     let mut args = vec![
@@ -535,7 +636,7 @@ fn held_service_with(
     ];
     let properties = walls_with_sockets(plan, recorder, sockets)
         .into_iter()
-        .chain(unit_view(plan, sockets))
+        .chain(unit_view_with_owner_readable(plan, sockets, owner_readable))
         .chain(cache.property());
     args.extend(properties.map(|property| format!("--property={property}")));
     args.push("--".to_string());
@@ -824,6 +925,14 @@ fn inaccessible_paths(paths: &[&str]) -> String {
 /// With `TemporaryFileSystem=/:ro`, `/` is remounted read-only non-recursively while every base
 /// and order read-only entry uses `BindReadOnlyPaths=`.
 fn unit_view(plan: &Plan, sockets: SocketWall) -> Vec<String> {
+    unit_view_with_owner_readable(plan, sockets, &[])
+}
+
+fn unit_view_with_owner_readable(
+    plan: &Plan,
+    sockets: SocketWall,
+    owner_readable: &[PathBuf],
+) -> Vec<String> {
     let request = &plan.request;
     let mut view = vec![format!("TemporaryFileSystem={EMPTY_ROOT}")];
     view.extend(words([
@@ -857,6 +966,7 @@ fn unit_view(plan: &Plan, sockets: SocketWall) -> Vec<String> {
             .iter()
             .map(|entry| format!("BindReadOnlyPaths={}", entry.path)),
     );
+    view.extend(owner_readable_binds(owner_readable));
     view.push(format!("BindPaths={}", request.scratch.display()));
     view.extend(readable(request).map(|path| format!("BindReadOnlyPaths={}", path.display())));
     view
@@ -1317,7 +1427,7 @@ esac"#;
         let _programs = programs(&said);
         let journal = tempfile::tempdir().unwrap();
         let plan = plan(2_000);
-        let failed = match Linux.arm(&plan, journal.path()) {
+        let failed = match Linux::new().arm(&plan, journal.path()) {
             Err(Error::Failed(failed)) => failed,
             other => panic!("{other:?}"),
         };
@@ -1465,19 +1575,19 @@ esac"#;
             slice(plan)
         }
         fn arm(&self, plan: &Plan, recorder: &Path) -> Result<(), Error> {
-            Linux.arm(plan, recorder)
+            Linux::new().arm(plan, recorder)
         }
         fn exec(&self, plan: &Plan) -> Result<(), Error> {
-            Linux.exec(plan)
+            Linux::new().exec(plan)
         }
         fn observe(&self, plan: &Plan) -> Result<Observation, Error> {
-            Linux.observe(plan)
+            Linux::new().observe(plan)
         }
         fn stop(&self, plan: &Plan) -> Result<(), Error> {
-            Linux.stop(plan)
+            Linux::new().stop(plan)
         }
         fn disarm(&self, plan: &Plan) -> Result<(), Error> {
-            Linux.disarm(plan)
+            Linux::new().disarm(plan)
         }
     }
 
@@ -2479,7 +2589,7 @@ print("ok")
         req.scratch = arm_scratch;
         let live_card = crate::bind(req, now).unwrap();
 
-        Linux
+        Linux::new()
             .arm(&live_card, journal.path())
             .expect("missing/foreign kernel cache must not block card unit start");
         let log = fs::read_to_string(stand_ins.path().join("log")).unwrap();
@@ -3173,5 +3283,493 @@ print("ok")
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// Like [`Sliced`], but backed by a [`Linux`] instance configured with Owner-named readable paths.
+    struct SlicedWith(Linux);
+
+    impl Backend for SlicedWith {
+        fn isolate(&self, plan: &Plan) -> Result<(), Error> {
+            slice(plan)
+        }
+        fn arm(&self, plan: &Plan, recorder: &Path) -> Result<(), Error> {
+            self.0.arm(plan, recorder)
+        }
+        fn exec(&self, plan: &Plan) -> Result<(), Error> {
+            self.0.exec(plan)
+        }
+        fn observe(&self, plan: &Plan) -> Result<Observation, Error> {
+            self.0.observe(plan)
+        }
+        fn stop(&self, plan: &Plan) -> Result<(), Error> {
+            self.0.stop(plan)
+        }
+        fn disarm(&self, plan: &Plan) -> Result<(), Error> {
+            self.0.disarm(plan)
+        }
+        fn set_owner_readable(&self, paths: Vec<PathBuf>) {
+            self.0.set_owner_readable(paths);
+        }
+    }
+
+    /// Stand-ins where `systemd-run` succeeds (exit 0) and logs every call.
+    fn succeeding_programs() -> tempfile::TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        for (name, script) in [
+            ("busctl", ""),
+            ("systemd-run", ""),
+            ("systemctl", SYSTEMCTL),
+        ] {
+            let path = folder.path().join(name);
+            fs::write(&path, format!("#!/bin/sh\n{LOGGED}\n{script}\n")).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        STAND_INS.set(Some(folder.path().to_path_buf()));
+        folder
+    }
+
+    #[test]
+    fn a_path_the_machines_owner_names_stands_in_every_units_view_read_only() {
+        let place = tempfile::tempdir().unwrap();
+        let owner_dir = place.path().join("owner-shared");
+        fs::create_dir(&owner_dir).unwrap();
+        let journal = place.path().join("journal");
+        fs::create_dir(&journal).unwrap();
+
+        let plain = plan(2_000);
+        let mut card = plan(2_000);
+        card.request.bounds.device = Some("nvidia1".into());
+
+        let expected_ro = format!("--property=BindReadOnlyPaths={}", owner_dir.display());
+        let forbidden_rw = format!("--property=BindPaths={}", owner_dir.display());
+        let forbidden_opt = format!("--property=BindReadOnlyPaths=-{}", owner_dir.display());
+
+        // 1. Both a plain unit and a card unit receive the Owner-named path strictly read-only
+        //    from the one view function (`unit_view_with_owner_readable`), with no `-` prefix,
+        //    while every unnamed host path stays hidden and only scratch stays writable.
+        for (label, unit) in [("plain", &plain), ("card", &card)] {
+            let sockets = SocketWall::for_bounds(&unit.request.bounds);
+            let args = held_service_with_owner_readable(
+                unit,
+                &journal,
+                sockets,
+                &KernelCache::None,
+                std::slice::from_ref(&owner_dir),
+            );
+            let sep = args.iter().position(|a| a == "--").unwrap();
+            assert!(
+                args[..sep].contains(&expected_ro),
+                "{label}: unit view must bind Owner-named path read-only: {args:?}"
+            );
+            assert!(
+                !args[..sep].contains(&forbidden_rw),
+                "{label}: Owner-named path must never be bound writable: {args:?}"
+            );
+            assert!(
+                !args[..sep].contains(&forbidden_opt),
+                "{label}: Owner-named path bind must not be optional (`-`): {args:?}"
+            );
+
+            let view = UnitMountView::parse(&args);
+            assert!(
+                view.ro_binds.contains(&owner_dir),
+                "{label}: Owner-named path must stand in ro_binds"
+            );
+            assert_eq!(
+                view.rw_binds,
+                vec![PathBuf::from("/scratch")],
+                "{label}: only scratch is writable"
+            );
+            assert!(
+                view.exposes_host_path(&owner_dir),
+                "{label}: Owner-named folder must be visible"
+            );
+            assert!(
+                view.exposes_host_path(&owner_dir.join("weights.bin")),
+                "{label}: files inside Owner-named folder must be visible"
+            );
+            assert!(
+                !view.exposes_host_path(&place.path().join("unnamed-sibling")),
+                "{label}: unnamed sibling must stay hidden"
+            );
+            assert!(
+                !view.exposes_host_path(Path::new("/etc/shadow")),
+                "{label}: unnamed host files must stay hidden"
+            );
+        }
+
+        // 2. End-to-end through `Linux::arm` after `Backend::set_owner_readable` on both unit kinds.
+        let programs = succeeding_programs();
+        let linux = Linux::new();
+        linux.set_owner_readable(vec![owner_dir.clone()]);
+        let now = Moment(now_ms().unwrap());
+        for (idx, device) in [None, Some("nvidia1".to_string())].into_iter().enumerate() {
+            let mut req = plan(2_000).request;
+            req.key = Id::of(Purpose::new("test.owner.readable.view"), &[&[idx as u8]]);
+            req.bounds.device = device;
+            req.bounds.maximum_ms = 60_000;
+            let live = crate::bind(req, now).unwrap();
+            let unit_journal = place.path().join(format!("j-{idx}"));
+            fs::create_dir(&unit_journal).unwrap();
+            linux
+                .arm(&live, &unit_journal)
+                .expect("arming with existing Owner-named path succeeds");
+            let log = fs::read_to_string(programs.path().join("log")).unwrap();
+            let line = log
+                .lines()
+                .find(|l| l.starts_with(&format!("systemd-run --unit={} ", live.unit)))
+                .expect("systemd-run armed the service");
+            assert!(
+                line.contains(&expected_ro),
+                "systemd-run must pass read-only bind for Owner-named path: {line}"
+            );
+            assert!(
+                !line.contains(&forbidden_rw),
+                "systemd-run must never pass writable bind for Owner-named path: {line}"
+            );
+        }
+
+        // 3. The walk (`train_order_on_a_card.sh`) counts an Owner-named path as named while still
+        //    flagging unnamed siblings outside.
+        let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../hosts/home/tests/train_order_on_a_card.sh");
+        let script = fs::read_to_string(&script_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", script_path.display()));
+        let extract = |marker: &str| -> String {
+            let start = script
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing {marker}"));
+            let body = &script[start + marker.len()..];
+            let end = body.find("\nPY\n").expect("missing closing PY heredoc");
+            body[..end].to_string()
+        };
+        let prove_py = extract("cat > \"$T/prove.py\" <<'PY'\n");
+        let talk_py = extract("cat > \"$T/talk.py\" <<'PY'\n");
+        assert!(
+            talk_py.contains("machine.unit_readable_paths")
+                && talk_py.contains("owner_readable_paths"),
+            "talk.py must read machine.unit_readable_paths for the printed named list"
+        );
+
+        let walk_tmp = tempfile::tempdir().unwrap();
+        let prove_file = walk_tmp.path().join("prove.py");
+        let talk_file = walk_tmp.path().join("talk.py");
+        fs::write(&prove_file, &prove_py).unwrap();
+        fs::write(&talk_file, &talk_py).unwrap();
+
+        let base_json = format!(
+            "[{}]",
+            MACHINE_BASE
+                .iter()
+                .map(|e| format!("{{\"path\":{:?},\"needed_by\":{:?}}}", e.path, e.needed_by))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+
+        let py_check = r#"
+import importlib.util, json, os, sys
+
+prove_file, talk_file, work, base_json = sys.argv[1:]
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+prove = load("prove", prove_file)
+talk = load("talk", talk_file)
+machine_base = json.loads(base_json)
+
+root = os.path.join(work, "unit-root")
+stage_rel = "srv/unit-run/mirror/train/spec1"
+scratch_rel = "srv/unit-run/disk/scratch/attempt1"
+owner_rel = "opt/owner-shared"
+for rel_dir in [
+    "usr/bin", "bin", "sbin", "lib", "lib64", "etc", "proc", "sys", "dev/shm",
+    "run", "var/run", f"{stage_rel}/run/scripts", f"{scratch_rel}/cuda-cache", owner_rel,
+]:
+    os.makedirs(os.path.join(root, rel_dir), exist_ok=True)
+for rel_file in [
+    "etc/ld.so.cache", "etc/localtime", "etc/nsswitch.conf",
+    f"{stage_rel}/start", f"{stage_rel}/run/rows.jsonl",
+    f"{stage_rel}/run/settings.json", f"{stage_rel}/run/scripts/prove.py",
+    f"{scratch_rel}/told.safetensors",
+    f"{owner_rel}/weights.bin",
+]:
+    with open(os.path.join(root, rel_file), "w") as f:
+        f.write("ok\n")
+
+host_stage = os.path.join(root, stage_rel)
+host_scratch = os.path.join(root, scratch_rel)
+owner_named = ["/opt/owner-shared"]
+
+by_source, flat_host = talk.build_named_list(host_stage, host_scratch, machine_base, owner_named)
+assert by_source["owner"] == owner_named, by_source
+assert "/opt/owner-shared" in flat_host, flat_host
+
+logical_named = sorted(set(
+    ["/" + os.path.relpath(p, root) for p in by_source["order"]]
+    + by_source["device"]
+    + by_source["kernel"]
+    + by_source["base"]
+    + by_source["owner"]
+))
+stop_dirs = sorted({
+    e["path"] for e in machine_base if os.path.isdir(os.path.join(root, e["path"].lstrip("/")))
+} | {"/opt/owner-shared", "/proc", "/sys", "/dev"})
+
+# With Owner-named path included: outside is 0 (the walk counts it as named).
+walked = prove.walk_view(root, stop_dirs=stop_dirs, mountinfo=None)
+outside = talk.judge_view(walked["seen"], logical_named)
+assert outside == [], f"Owner-named path must count as named, got outside={outside}"
+
+# Without Owner-named path (row 1's list): the path is reported outside.
+_, row1_flat = talk.build_named_list(host_stage, host_scratch, machine_base)
+logical_row1 = sorted(set(
+    ["/" + os.path.relpath(p, root) for p in by_source["order"]]
+    + by_source["device"]
+    + by_source["kernel"]
+    + by_source["base"]
+))
+assert "/opt/owner-shared" not in row1_flat
+outside_row1 = talk.judge_view(walked["seen"], logical_row1)
+assert "/opt/owner-shared" in outside_row1, f"expected /opt/owner-shared outside without owner list: {outside_row1}"
+
+# An unnamed sibling next to the Owner-named path is still reported outside.
+with open(os.path.join(root, "opt", "unnamed-secret"), "w") as f:
+    f.write("leak\n")
+walked_leak = prove.walk_view(root, stop_dirs=stop_dirs, mountinfo=None)
+outside_leak = talk.judge_view(walked_leak["seen"], logical_named)
+assert outside_leak == ["/opt/unnamed-secret"], f"expected unnamed sibling outside, got {outside_leak}"
+
+print("ok")
+"#;
+
+        let out = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                py_check,
+                prove_file.to_str().unwrap(),
+                talk_file.to_str().unwrap(),
+                walk_tmp.path().to_str().unwrap(),
+                &base_json,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "python owner-readable walk check failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn with_the_setting_unset_a_units_view_is_row_ones() {
+        let plain = plan(2_000);
+        let mut card = plan(2_000);
+        card.request.bounds.device = Some("nvidia1".into());
+        let journal = Path::new("/journal");
+
+        // Fresh `Linux::new()` starts with no Owner-named paths (default: nothing more).
+        let linux = Linux::new();
+        assert!(linux.owner_readable().is_empty());
+
+        for unit in [&plain, &card] {
+            let sockets = SocketWall::for_bounds(&unit.request.bounds);
+            assert_eq!(
+                unit_view_with_owner_readable(unit, sockets, &linux.owner_readable()),
+                unit_view(unit, sockets),
+                "with the Setting unset, unit_view must match row 1's byte-for-byte"
+            );
+            assert_eq!(
+                held_service_with_owner_readable(
+                    unit,
+                    journal,
+                    sockets,
+                    &KernelCache::for_plan(unit),
+                    &linux.owner_readable(),
+                ),
+                held_service(unit, journal),
+                "with the Setting unset, held_service must match row 1's byte-for-byte"
+            );
+        }
+
+        // Clearing back to empty after setting paths restores row 1's view identically.
+        linux.set_owner_readable(vec![PathBuf::from("/opt/shared")]);
+        linux.set_owner_readable(Vec::new());
+        assert!(linux.owner_readable().is_empty());
+        let card_sockets = SocketWall::for_bounds(&card.request.bounds);
+        assert_eq!(
+            unit_view_with_owner_readable(&card, card_sockets, &linux.owner_readable()),
+            unit_view(&card, card_sockets)
+        );
+        assert_eq!(
+            held_service_with_owner_readable(
+                &card,
+                journal,
+                card_sockets,
+                &KernelCache::for_plan(&card),
+                &linux.owner_readable(),
+            ),
+            held_service(&card, journal)
+        );
+    }
+
+    #[test]
+    fn a_path_the_owner_names_that_cannot_be_bound_refuses_the_start_and_says_the_path() {
+        let make_request = |place: &Path, tag: u8, device: Option<&str>| -> Request {
+            let mut req = plan(2_000).request;
+            req.key = Id::of(Purpose::new("test.owner.readable.refuse"), &[&[tag]]);
+            req.bounds.device = device.map(String::from);
+            req.mirror = place.join("mirror");
+            req.scratch = place.join(format!("scratch-{tag}"));
+            fs::create_dir_all(req.mirror.join("bin")).unwrap();
+            fs::write(req.mirror.join("bin/job"), b"job").unwrap();
+            fs::write(req.mirror.join("input"), b"input").unwrap();
+            fs::create_dir(&req.scratch).unwrap();
+            req
+        };
+
+        // 1. Missing host path: refuses start before `systemd-run`/`systemctl start`, disarms
+        //    the slice, records `Cause::Failed`, and names the path (both plain and card units).
+        for (idx, device) in [None, Some("nvidia1")].into_iter().enumerate() {
+            let programs = succeeding_programs();
+            let place = tempfile::tempdir().unwrap();
+            let missing = place.path().join("owner-missing-folder");
+            let req = make_request(place.path(), idx as u8, device);
+            let control = JobControl::open(&place.path().join("journal")).unwrap();
+            let backend = SlicedWith(Linux::with_owner_readable(vec![missing.clone()]));
+            let failed = match control.launch(&req, Moment(1_000), &backend) {
+                Err(Error::Failed(failed)) => failed,
+                other => panic!("expected Failed for missing path, got {other:?}"),
+            };
+            let missing_str = missing.display().to_string();
+            assert!(
+                failed.to_string().contains(&missing_str),
+                "failure must name the missing path {missing_str}: {failed}"
+            );
+            let log = fs::read_to_string(programs.path().join("log")).unwrap();
+            assert!(
+                !log.lines().any(|l| l.starts_with("systemctl start ")),
+                "refused unit must never start: {log}"
+            );
+            let slice = format!("oneiron-job-{}.slice", req.key.to_hex());
+            assert!(
+                log.contains(&format!("\nstopped {slice}\n")),
+                "disarm must stop the slice: {log}"
+            );
+            assert_eq!(control.end(req.key).unwrap().unwrap().cause, Cause::Failed);
+            assert!(
+                control
+                    .failed(req.key)
+                    .unwrap()
+                    .unwrap()
+                    .contains(&missing_str),
+                "kept failure must name {missing_str}"
+            );
+        }
+
+        // 2. Existing path whose bind the service manager refuses: refuses start, never retries
+        //    without the bind, disarms the slice, and says the path.
+        {
+            let place = tempfile::tempdir().unwrap();
+            let existing = place.path().join("owner-refused-by-manager");
+            fs::create_dir(&existing).unwrap();
+            let refused_msg = format!(
+                "Failed to bind {}: Operation not permitted",
+                existing.display()
+            );
+            let programs = programs(&refused_msg);
+            let req = make_request(place.path(), 10, Some("nvidia1"));
+            let control = JobControl::open(&place.path().join("journal")).unwrap();
+            let backend = SlicedWith(Linux::with_owner_readable(vec![existing.clone()]));
+            let failed = match control.launch(&req, Moment(1_000), &backend) {
+                Err(Error::Failed(failed)) => failed,
+                other => panic!("expected Failed when manager refuses bind, got {other:?}"),
+            };
+            let existing_str = existing.display().to_string();
+            assert!(
+                failed.stderr.contains(&existing_str),
+                "stderr must name the path: {}",
+                failed.stderr
+            );
+            assert!(
+                failed.to_string().contains(&existing_str),
+                "failure display must name the path: {failed}"
+            );
+            let log = fs::read_to_string(programs.path().join("log")).unwrap();
+            let systemd_run_lines: Vec<_> = log
+                .lines()
+                .filter(|l| l.starts_with("systemd-run "))
+                .collect();
+            assert_eq!(
+                systemd_run_lines.len(),
+                1,
+                "must never retry without the bind: {log}"
+            );
+            assert!(
+                systemd_run_lines[0]
+                    .contains(&format!("--property=BindReadOnlyPaths={existing_str}")),
+                "systemd-run call must pass mandatory read-only bind for {existing_str}: {}",
+                systemd_run_lines[0]
+            );
+            assert!(
+                !log.lines().any(|l| l.starts_with("systemctl start ")),
+                "refused unit must never start: {log}"
+            );
+            assert_eq!(control.end(req.key).unwrap().unwrap().cause, Cause::Failed);
+        }
+
+        // 3. Unsafe / non-absolute path: refused naming the path.
+        for (idx, bad) in [
+            PathBuf::from("relative/folder"),
+            PathBuf::from("/"),
+            PathBuf::from("/opt/../etc"),
+            PathBuf::from("/bad:colon"),
+            PathBuf::from("/path with space"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let _programs = succeeding_programs();
+            let place = tempfile::tempdir().unwrap();
+            let req = make_request(place.path(), 20 + idx as u8, None);
+            let control = JobControl::open(&place.path().join("journal")).unwrap();
+            let backend = SlicedWith(Linux::with_owner_readable(vec![bad.clone()]));
+            let failed = match control.launch(&req, Moment(1_000), &backend) {
+                Err(Error::Failed(failed)) => failed,
+                other => panic!("expected Failed for bad path {bad:?}, got {other:?}"),
+            };
+            let bad_str = bad.display().to_string();
+            assert!(
+                failed.to_string().contains(&bad_str),
+                "failure must name bad path {bad_str}: {failed}"
+            );
+            assert_eq!(control.end(req.key).unwrap().unwrap().cause, Cause::Failed);
+        }
+
+        // 4. Path overlapping the private recorder directory: refused naming the path.
+        {
+            let _programs = succeeding_programs();
+            let place = tempfile::tempdir().unwrap();
+            let req = make_request(place.path(), 30, None);
+            let journal_dir = place.path().join("journal");
+            let control = JobControl::open(&journal_dir).unwrap();
+            let backend = SlicedWith(Linux::with_owner_readable(vec![journal_dir.clone()]));
+            let failed = match control.launch(&req, Moment(1_000), &backend) {
+                Err(Error::Failed(failed)) => failed,
+                other => panic!("expected Failed for recorder overlap, got {other:?}"),
+            };
+            let journal_str = journal_dir.display().to_string();
+            assert!(
+                failed.to_string().contains(&journal_str),
+                "failure must name overlapping path {journal_str}: {failed}"
+            );
+            assert_eq!(control.end(req.key).unwrap().unwrap().cause, Cause::Failed);
+        }
     }
 }

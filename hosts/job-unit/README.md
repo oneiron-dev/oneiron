@@ -145,6 +145,10 @@ mount, or socket enters the unit's view:
   saying what needs it) is bound read-only by `BindReadOnlyPaths=`: the system software trees
   needed by the tools this host offers (`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`) and the specific
   `/etc` files they need by name (`/etc/ld.so.cache`, `/etc/localtime`, `/etc/nsswitch.conf`).
+- Extra host paths named by the machine's Owner (`machine.unit_readable_paths`, empty by default,
+  risky, install-local) are bound read-only by `BindReadOnlyPaths=` (no `-` ignore-missing prefix)
+  inside the same view function for every unit on this machine; an order's `Request` never names
+  host paths.
 - The order's pinned entry and inputs are bound read-only (`BindReadOnlyPaths=`), and its scratch
   is the one writable order bind (`BindPaths=`).
 - Deny-list walls (`ProtectHome=tmpfs`, `PrivateTmp=yes`, the six customary `InaccessiblePaths`,
