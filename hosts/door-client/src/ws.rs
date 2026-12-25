@@ -11,6 +11,9 @@ pub mod sub;
 
 use crate::OwnKey;
 use crate::answers::RawAnswer;
+use crate::invite::{
+    INVITE_PROOF_HEADER, INVITE_WRONG_DOOR, InviteError, InviteLine, InviteeProof, REFUSAL_HEADER,
+};
 use core_secret::PublicKey;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -141,6 +144,89 @@ fn upgrade<S: Read + Write>(
     Ok(socket)
 }
 
+fn upgrade_invitee<S: Read + Write>(
+    mut stream: S,
+    uri: &str,
+    key: &OwnKey,
+    line: &InviteLine,
+    limit: Option<usize>,
+) -> Result<WebSocket<S>, InviteError> {
+    let mut challenge_line = Vec::new();
+    BufReader::new(&mut stream)
+        .take(4096)
+        .read_until(b'\n', &mut challenge_line)
+        .map_err(|e| InviteError::transport(format!("failed to read door challenge: {e}")))?;
+    if !challenge_line.ends_with(b"\n") {
+        return Err(InviteError::transport("incomplete door challenge"));
+    }
+    let challenge: core_people::Challenge = serde_json::from_slice(&challenge_line)
+        .map_err(|_| InviteError::transport("invalid door challenge"))?;
+    if challenge.vault != line.vault() || challenge.machine != line.machine() {
+        return Err(InviteError::refused(
+            INVITE_WRONG_DOOR,
+            "the outside door answered for another vault or machine",
+        ));
+    }
+    let signature = key
+        .prove_invitee(&challenge, &line.invitation())
+        .map_err(InviteError::key)?;
+    let proof = InviteeProof {
+        invitation: line.invitation(),
+        secret: *line.secret(),
+        key: key.public(),
+        signature,
+    };
+    let proof_json = zeroize::Zeroizing::new(
+        serde_json::to_vec(&proof)
+            .map_err(|e| InviteError::transport(format!("failed to encode invitee proof: {e}")))?,
+    );
+    let proof_hex = zeroize::Zeroizing::new(core_base::hex::encode(&proof_json));
+    let mut request = uri
+        .into_client_request()
+        .map_err(|e| InviteError::transport(format!("invalid outside door URI: {e}")))?;
+    request.headers_mut().insert(
+        INVITE_PROOF_HEADER,
+        proof_hex
+            .parse()
+            .map_err(|_| InviteError::transport("invalid invitee proof header"))?,
+    );
+    let config = WebSocketConfig::default()
+        .max_frame_size(limit)
+        .max_message_size(limit);
+    let (socket, response) = match client_with_config(request, stream, Some(config)) {
+        Ok(pair) => pair,
+        Err(tungstenite::HandshakeError::Failure(Error::Http(resp)))
+            if resp.status() == tungstenite::http::StatusCode::UNAUTHORIZED =>
+        {
+            if let Some(word) = resp
+                .headers()
+                .get(REFUSAL_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|w| !w.is_empty())
+            {
+                return Err(InviteError::refused(
+                    word,
+                    "the outside door refused the invitation",
+                ));
+            }
+            return Err(InviteError::refused(
+                "people.bad_proof",
+                "the outside door refused the invitee upgrade",
+            ));
+        }
+        Err(err) => {
+            return Err(InviteError::transport(format!(
+                "outside door upgrade failed: {err}"
+            )));
+        }
+    };
+    if response.headers().contains_key("Sec-WebSocket-Extensions") {
+        return Err(InviteError::transport("unrequested WebSocket extension"));
+    }
+    Ok(socket)
+}
+
 struct BeatState {
     config: sub::Beat,
     last_heard: Instant,
@@ -240,6 +326,36 @@ impl<S: Read + Write> Wire<S> {
         Ok(wire)
     }
 
+    /// Opens an invitee-scoped WebSocket wire to the outside door for the one invitation carried by
+    /// `line`, proved by `key` (which speaks for nobody yet). Refuses before sending the secret if
+    /// the door's challenge names another vault or machine.
+    pub fn open_as_invitee(
+        stream: S,
+        uri: &str,
+        key: &OwnKey,
+        line: &InviteLine,
+        decoded_limit: Option<usize>,
+    ) -> Result<Self, InviteError> {
+        let socket = upgrade_invitee(stream, uri, key, line, decoded_limit)?;
+        let mut wire = Self {
+            socket: Some(socket),
+            actor: key.public(),
+            decoded_limit,
+            peer_decoders: Vec::new(),
+            inbox: rpc::Inbox::with_limit(decoded_limit),
+            subs: sub::Inbox::with_limit(decoded_limit),
+            queued: VecDeque::new(),
+            beat: None,
+        };
+        wire.send(codec::hello().map_err(|e| InviteError::transport(e.to_string()))?)
+            .map_err(|e| InviteError::transport(e.to_string()))?;
+        wire.peer_decoders = wire.receive().and_then(codec::peer_hello).map_err(|e| {
+            let err = wire.fail(e);
+            InviteError::transport(err.to_string())
+        })?;
+        Ok(wire)
+    }
+
     pub fn peer_decoders(&self) -> &[String] {
         &self.peer_decoders
     }
@@ -304,6 +420,12 @@ impl<S: Read + Write> Wire<S> {
     /// Return the whole response payload. A door refusal is an error, not a disconnect.
     pub fn call(&mut self, key: &OwnKey, id: u64, bytes: &[u8]) -> io::Result<Vec<u8>> {
         rpc::answer(self.request(key, id, bytes)?)
+    }
+
+    /// Sends one `rpc.request` and returns the raw JSON-RPC reply bytes intact, including any
+    /// structured refusal `error.data.word`.
+    pub fn call_reply(&mut self, key: &OwnKey, id: u64, bytes: &[u8]) -> io::Result<Vec<u8>> {
+        self.request(key, id, bytes)
     }
 
     fn request(&mut self, key: &OwnKey, id: u64, bytes: &[u8]) -> io::Result<Vec<u8>> {

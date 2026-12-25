@@ -114,6 +114,7 @@ mod company_frame;
 pub mod inherited;
 mod vault_ids;
 mod whole_count;
+mod ws_invitee;
 mod ws_listener;
 pub mod ws_rpc;
 mod ws_sub;
@@ -145,12 +146,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use host_door_client::answers::RawAnswer;
 pub use host_door_client::ws as ws_client;
-pub use core_machine::{KEY_MCP_HTTP_LISTEN, LoopbackListen};
+pub use core_machine::{KEY_MCP_HTTP_LISTEN, KEY_WS_ADDRESS, LoopbackListen};
+pub use host_door_client::invite;
 pub use host_door_client::{
-    DOOR_VAR, OWN_KEY_FILE, OwnKey, PATH_SILENT, SIGN_THIS_FIRST, SILENT_AFTER, arrived, ask,
-    ask_calls, ask_calls_with, ask_raw, ask_waiting, call_as, calls_with_arrivals, door_in,
-    found_door, fresh_name, fresh_proofs_as, mcp_books_in, mcp_http_door_in, plain_bytes,
-    proofs_as, read_mcp_http_door, read_ws_door, ws_door_in,
+    DOOR_VAR, INVITE_ADDRESS_MISSING, INVITE_LINE_PREFIX, INVITE_LINE_UNREADABLE,
+    INVITE_PROOF_HEADER, INVITE_TLS_UNSUPPORTED, INVITE_WRONG_DOOR, InviteError, InviteLine,
+    JoinedByLine, OWN_KEY_FILE, OwnKey, PATH_SILENT, REFUSAL_HEADER, SIGN_THIS_FIRST, SILENT_AFTER,
+    arrived, ask, ask_calls, ask_calls_with, ask_raw, ask_waiting, call_as, calls_with_arrivals,
+    door_in, found_door, fresh_name, fresh_proofs_as, join_by_invite_line, mcp_books_in,
+    mcp_http_door_in, plain_bytes, proofs_as, read_mcp_http_door, read_ws_door, ws_door_in,
 };
 
 /// Host-supplied manager for the loopback HTTP MCP door, installed by the home program (`oneiron`).
@@ -364,6 +368,10 @@ enum What {
     Line { line: String, side: Side },
     /// One typed call of an admitted WebSocket, whose caller is the key its connection proved.
     Rpc(Box<ws_rpc::Call>),
+    /// Prepare step of an invitee-scoped WebSocket connection (`people.accept_invite` only).
+    InviteePrepare(Box<ws_invitee::InviteePrepare>),
+    /// Land step of an invitee-scoped WebSocket connection (`people.accept_invite` only).
+    InviteeLand(Box<ws_invitee::InviteeLand>),
     /// A live WebSocket read subscription opened on an admitted connection.
     SubOpen(Box<ws_sub::SubOpen>),
     /// A live WebSocket subscription closed by its connection.
@@ -388,6 +396,14 @@ impl What {
         match self {
             What::Line { line, .. } => method_and_verb(line),
             What::Rpc(call) => (ws_rpc::METHOD.into(), call.verb().to_string()),
+            What::InviteePrepare(_) => (
+                ws_invitee::METHOD_PREPARE.into(),
+                core_gate::core_body::part_b::people::ACCEPT_INVITE.to_string(),
+            ),
+            What::InviteeLand(_) => (
+                ws_invitee::METHOD_LAND.into(),
+                core_gate::core_body::part_b::people::ACCEPT_INVITE.to_string(),
+            ),
             What::SubOpen(open) => (ws_sub::METHOD_OPEN.into(), open.verb().to_string()),
             What::SubClose(_) => (ws_sub::METHOD_CLOSE.into(), "-".into()),
             What::WsConnClosed(_) => ("ws.close".into(), "-".into()),
@@ -881,6 +897,15 @@ impl Host {
             .unwrap_or_else(|| core_machine::DEFAULT_WS_LISTEN.to_owned())
     }
 
+    fn ws_address_setting(&self) -> Option<String> {
+        self.gate
+            .machine_setting_in_force(&core_machine::KEY_WS_ADDRESS)
+            .and_then(|value| value.as_text().map(str::trim).map(str::to_owned))
+            .filter(|text| {
+                !text.is_empty() && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+            })
+    }
+
     fn sync_ws_listener(&mut self, ws: &mut ws_listener::Manager, ws_seq: &mut u64) {
         let seq = self.gate.seq();
         if seq == *ws_seq && ws.initialized() {
@@ -928,6 +953,9 @@ impl Host {
                 reply,
             } => {
                 let _ = reply.send(ws::upgrade::bind_connection_key(self, call, &presented));
+            }
+            ws_listener::WsAuth::BindInvitee { call, proof, reply } => {
+                let _ = reply.send(ws_invitee::bind_invitee_connection(self, call, proof));
             }
             ws_listener::WsAuth::DropChallenge { call } => {
                 self.asked.remove(&call);
@@ -990,6 +1018,14 @@ impl Host {
             }
             What::Rpc(call) => {
                 let (answer, ends) = self.answer_rpc(call);
+                (answer, ends, None)
+            }
+            What::InviteePrepare(prep) => {
+                let (answer, ends) = self.answer_invitee_prepare(prep);
+                (answer, ends, None)
+            }
+            What::InviteeLand(land) => {
+                let (answer, ends) = self.answer_invitee_land(land);
                 (answer, ends, None)
             }
             What::WsAuth(_)
@@ -2394,11 +2430,38 @@ impl Host {
                 let partial = receipt.partial;
                 let mut map = serde_json::Map::new();
                 map.insert("answer".into(), "done".into());
-                map.insert(
-                    "output".into(),
-                    output_of(&self.forms, &called, &output).unwrap_or(Value::Null),
-                );
-                map.insert("output_raw".into(), core_base::hex::encode(&output).into());
+                if called == core_gate::core_body::part_b::people::INVITE
+                    && let Some((invited_bytes, invited, secret)) =
+                        decode_invite_link_output(&output)
+                {
+                    map.insert(
+                        "output".into(),
+                        output_of(&self.forms, &called, &invited_bytes).unwrap_or(Value::Null),
+                    );
+                    map.insert("output_raw".into(), core_base::hex::encode(&output).into());
+                    let address = self.ws_address_setting();
+                    let line = InviteLine::new(
+                        address.clone(),
+                        self.gate.standing().vault,
+                        self.gate.machine(),
+                        invited.invitation,
+                        *secret,
+                    )
+                    .encode();
+                    map.insert("invite_line".into(), Value::String(line));
+                    if address.is_none() {
+                        map.insert(
+                            "invite_address_missing".into(),
+                            Value::String(INVITE_ADDRESS_MISSING.into()),
+                        );
+                    }
+                } else {
+                    map.insert(
+                        "output".into(),
+                        output_of(&self.forms, &called, &output).unwrap_or(Value::Null),
+                    );
+                    map.insert("output_raw".into(), core_base::hex::encode(&output).into());
+                }
                 if partial {
                     map.insert("partial".into(), Value::Bool(true));
                 }
@@ -2437,6 +2500,36 @@ impl Host {
         }
         true
     }
+}
+
+/// Unwraps the Gate's one-time [`core_gate::call::HandedValue`] returned beside `people.invite`
+/// by a link (`by_link: true`). Returns `None` for plain invites and for repeated kept answers
+/// (which carry only `Invited`, never the secret).
+pub(super) fn decode_invite_link_output(
+    bytes: &[u8],
+) -> Option<(
+    Vec<u8>,
+    core_gate::core_body::part_b::people::Invited,
+    zeroize::Zeroizing<[u8; 32]>,
+)> {
+    let (mut handed, rest) =
+        postcard::take_from_bytes::<core_gate::call::HandedValue>(bytes).ok()?;
+    if !rest.is_empty() || handed.value.len() != 32 {
+        zeroize::Zeroize::zeroize(&mut handed.value);
+        return None;
+    }
+    let (invited, inv_rest) = postcard::take_from_bytes::<
+        core_gate::core_body::part_b::people::Invited,
+    >(&handed.answer)
+    .ok()?;
+    if !inv_rest.is_empty() {
+        zeroize::Zeroize::zeroize(&mut handed.value);
+        return None;
+    }
+    let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+    secret.copy_from_slice(&handed.value);
+    zeroize::Zeroize::zeroize(&mut handed.value);
+    Some((handed.answer, invited, secret))
 }
 
 /// One request at the door.
@@ -2779,6 +2872,8 @@ fn may_change_ws_setting(what: &What) -> bool {
                 || line.contains("checkin.answer")
         }
         What::WsAuth(_)
+        | What::InviteePrepare(_)
+        | What::InviteeLand(_)
         | What::SubOpen(_)
         | What::SubClose(_)
         | What::WsConnClosed(_)

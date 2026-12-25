@@ -7,6 +7,7 @@
 pub mod answers;
 pub mod arrivals;
 pub mod connection;
+pub mod invite;
 pub mod keys;
 pub mod ws;
 
@@ -16,5 +17,10 @@ pub use connection::{
     AnswerWait, BEAT, DOOR_VAR, Deadline, PATH_SILENT, SIGN_THIS_FIRST, SILENT_AFTER, ask,
     ask_calls, ask_calls_with, ask_raw, ask_waiting, door_in, found_door, fresh_bytes, fresh_name,
     mcp_books_in, mcp_http_door_in, plain_bytes, read_mcp_http_door, read_ws_door, ws_door_in,
+};
+pub use invite::{
+    INVITE_ADDRESS_MISSING, INVITE_LINE_PREFIX, INVITE_LINE_UNREADABLE, INVITE_PROOF_HEADER,
+    INVITE_TLS_UNSUPPORTED, INVITE_WRONG_DOOR, InviteError, InviteLine, InviteeProof, JoinedByLine,
+    REFUSAL_HEADER, join_by_invite_line,
 };
 pub use keys::{Caller, OWN_KEY_FILE, OwnKey, RECOVERY_KIT_HEAD};

@@ -17,7 +17,13 @@ impl Host {
     ) -> Result<Value, (i64, String, Option<Value>)> {
         let projected = match &answer {
             CallAnswer::Done { output, .. } if model => {
-                self.forms.typed_model_output(&verb, output)
+                let raw = if verb == core_gate::core_body::part_b::people::INVITE {
+                    super::decode_invite_link_output(output).map(|(bytes, _, _)| bytes)
+                } else {
+                    None
+                };
+                self.forms
+                    .typed_model_output(&verb, raw.as_deref().unwrap_or(output))
             }
             _ => None,
         };

@@ -8,6 +8,7 @@
 //! (`Gate::bind_key`), with no Origin allowlist and no loopback-only rule, then exchanges `hello`
 //! and serves typed RPC concurrently through [`ws_rpc::Route::serve`].
 
+use super::ws_invitee::AdmittedInvitee;
 use super::{Asked, Reply, What, bind, ws_rpc};
 use crate::ws::upgrade::{AuthDenied, UpgradeRequest};
 use crate::ws::{self, Limits, Socket};
@@ -15,7 +16,7 @@ use core_base::register::Refusal;
 use core_gate::call::BoundKey;
 use core_gate::types::CallId;
 use core_people::{Challenge, Presented};
-use host_door_client::{Caller, fresh_bytes, ws_door_in};
+use host_door_client::{Caller, INVITE_PROOF_HEADER, InviteeProof, fresh_bytes, ws_door_in};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -51,6 +52,11 @@ pub(super) enum WsAuth {
         call: CallId,
         presented: Presented,
         reply: mpsc::Sender<Result<BoundKey, Refusal>>,
+    },
+    BindInvitee {
+        call: CallId,
+        proof: InviteeProof,
+        reply: mpsc::Sender<Result<AdmittedInvitee, Refusal>>,
     },
     DropChallenge {
         call: CallId,
@@ -98,6 +104,21 @@ impl WsAuthClient {
         match rx.recv() {
             Ok(Ok(bound)) => Ok(bound),
             Ok(Err(refusal)) => Err(AuthDenied::from(refusal)),
+            Err(_) => Err(AuthDenied::new("the door has stopped")),
+        }
+    }
+
+    fn bind_invitee(
+        &self,
+        call: CallId,
+        proof: InviteeProof,
+    ) -> Result<AdmittedInvitee, AuthDenied> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(WsAuth::BindInvitee { call, proof, reply })
+            .map_err(|_| AuthDenied::new("the door has stopped"))?;
+        match rx.recv() {
+            Ok(Ok(admitted)) => Ok(admitted),
+            Ok(Err(refusal)) => Err(AuthDenied::with_refusal_word(refusal)),
             Err(_) => Err(AuthDenied::new("the door has stopped")),
         }
     }
@@ -563,21 +584,72 @@ fn handle_connection<S: WsStream>(
     }
 
     let admitted = ws::upgrade::accept(stream, peer, Limits::default(), |req| {
-        let presented = decode_proof_header(req)?;
-        challenge_guard.disarm();
-        auth.bind(call, presented)
+        verify_upgrade_request(req, call, &mut challenge_guard, &auth)
     });
     let Ok(admitted) = admitted else {
         return;
     };
-    let (mut wire, bound_key) = admitted.into_parts();
+    let (mut wire, actor) = admitted.into_parts();
     if wire.handshake_hello().is_err() {
         return;
     }
     if wire.stream().set_timeouts(None).is_err() {
         return;
     }
-    let _ = route.serve(wire, bound_key);
+    match actor {
+        DoorActor::Bound(bound_key) => {
+            let _ = route.serve(wire, bound_key);
+        }
+        DoorActor::Invitee(admitted_invitee) => {
+            let _ = route.serve_invitee(wire, admitted_invitee);
+        }
+    }
+}
+
+enum DoorActor {
+    Bound(BoundKey),
+    Invitee(AdmittedInvitee),
+}
+
+fn verify_upgrade_request(
+    req: UpgradeRequest<'_>,
+    call: CallId,
+    challenge_guard: &mut ChallengeGuard<'_>,
+    auth: &WsAuthClient,
+) -> Result<DoorActor, AuthDenied> {
+    let has_standing = req.request().headers().contains_key(PROOF_HEADER);
+    let has_invitee = req.request().headers().contains_key(INVITE_PROOF_HEADER);
+    if has_standing && has_invitee {
+        return Err(AuthDenied::new("conflicting proof headers"));
+    }
+    if has_invitee {
+        let proof = decode_invite_proof_header(req)?;
+        challenge_guard.disarm();
+        auth.bind_invitee(call, proof).map(DoorActor::Invitee)
+    } else {
+        let presented = decode_proof_header(req)?;
+        challenge_guard.disarm();
+        auth.bind(call, presented).map(DoorActor::Bound)
+    }
+}
+
+fn decode_invite_proof_header(req: UpgradeRequest<'_>) -> Result<InviteeProof, AuthDenied> {
+    let mut headers = req.request().headers().get_all(INVITE_PROOF_HEADER).iter();
+    let Some(first) = headers.next() else {
+        return Err(AuthDenied::new("missing X-Oneiron-Invite-Proof header"));
+    };
+    if headers.next().is_some() {
+        return Err(AuthDenied::new("duplicate X-Oneiron-Invite-Proof header"));
+    }
+    let raw = first
+        .to_str()
+        .map_err(|_| AuthDenied::new("non-ascii X-Oneiron-Invite-Proof header"))?;
+    let bytes = zeroize::Zeroizing::new(
+        core_base::hex::decode_vec(raw)
+            .ok_or_else(|| AuthDenied::new("invalid hex in X-Oneiron-Invite-Proof"))?,
+    );
+    serde_json::from_slice::<InviteeProof>(&bytes)
+        .map_err(|_| AuthDenied::new("malformed invitee proof"))
 }
 
 fn decode_proof_header(req: UpgradeRequest<'_>) -> Result<Presented, AuthDenied> {

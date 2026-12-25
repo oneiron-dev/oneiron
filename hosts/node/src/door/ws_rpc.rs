@@ -119,7 +119,7 @@ fn not_projected(verb: &Name) -> NotDone {
 }
 
 /// The answer's payload: the line the door gives a request of one call.
-fn line(answered: Result<Value, NotDone>) -> String {
+pub(super) fn line(answered: Result<Value, NotDone>) -> String {
     let id = Value::from(1);
     let mut line = match answered {
         Ok(value) => result(id, value),
@@ -171,11 +171,11 @@ fn read_sub_open(
 /// The way of admitted WebSockets into the queue of the door that gave it ([`Host::serve_with_sockets`]).
 #[derive(Clone)]
 pub struct Route {
-    queue: mpsc::Sender<Asked>,
+    pub(super) queue: mpsc::Sender<Asked>,
     /// Raised with each call, as with each line: a tick of the loop yields to it.
-    waiting: Arc<AtomicBool>,
+    pub(super) waiting: Arc<AtomicBool>,
     forms: Arc<Forms>,
-    commit: Arc<AtomicU64>,
+    pub(super) commit: Arc<AtomicU64>,
     next_conn: Arc<AtomicU64>,
 }
 
@@ -334,7 +334,7 @@ impl DoorHandler for ConnHandler<'_> {
     }
 }
 
-fn stopped() -> io::Error {
+pub(super) fn stopped() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "the door has stopped")
 }
 

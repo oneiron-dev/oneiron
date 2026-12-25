@@ -288,6 +288,7 @@ pub fn main_on(
         ["run", "--unit", rest @ ..] => unit::serve(&program, rest),
         ["run", data, keys, rest @ ..] => program.run(data, keys, rest, OpenMode::MakeOnEmpty),
         ["pair", "answer"] => pair_answer(),
+        ["join", folder, rest @ ..] => join(folder, rest),
         ["call", verb, rest @ ..] => call(None, verb, rest),
         ["--as", folder, "call", verb, rest @ ..] => call(Some(folder), verb, rest),
         ["import", harness, dir] => import_folder::main(None, harness, dir),
@@ -433,6 +434,9 @@ impl Program {
         eprintln!("usage: {p} host update --mode automatic|on-press | --pin | --unpin");
         eprintln!("usage: {p} host update --status [--json] | --now");
         eprintln!("usage: {p} host update --offer <program file> --record <release record>");
+        eprintln!(
+            "usage: {p} join <keys> [<line> | --line <line> | --line-stdin] [--address <addr>]"
+        );
         eprintln!("usage: {p} project-frame <json>");
         ExitCode::from(2)
     }
@@ -1026,6 +1030,76 @@ fn key_new(folder: &str, person: Option<&str>) -> ExitCode {
     }
     println!("{made}");
     ExitCode::SUCCESS
+}
+
+fn join(folder: &str, rest: &[&str]) -> ExitCode {
+    let mut line: Option<zeroize::Zeroizing<String>> = None;
+    let mut line_stdin = false;
+    let mut address: Option<&str> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        match (rest[i], rest.get(i + 1)) {
+            ("--line-stdin", _) if !line_stdin => {
+                line_stdin = true;
+                i += 1;
+                continue;
+            }
+            ("--line", Some(value)) if line.is_none() => {
+                line = Some(zeroize::Zeroizing::new((*value).to_owned()));
+                i += 2;
+                continue;
+            }
+            ("--address", Some(addr)) if address.is_none() => {
+                address = Some(*addr);
+                i += 2;
+                continue;
+            }
+            (text, _) if line.is_none() && !text.starts_with("--") => {
+                line = Some(zeroize::Zeroizing::new((*text).to_owned()));
+                i += 1;
+                continue;
+            }
+            _ => {
+                return bad(
+                    "join takes <keys> [<line> | --line <line> | --line-stdin] [--address <addr>]",
+                );
+            }
+        }
+    }
+    if line_stdin && line.is_some() {
+        return bad("--line-stdin cannot be combined with a line argument");
+    }
+    let line = match line {
+        Some(text) => text,
+        None => {
+            let mut text = zeroize::Zeroizing::new(String::new());
+            if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+                return bad(&format!("the standard input does not read: {e}"));
+            }
+            text
+        }
+    };
+    match door::join_by_invite_line(&line, std::path::Path::new(folder), address) {
+        Ok(joined) => {
+            println!(
+                "{}",
+                json!({
+                    "person": joined.person,
+                    "key": joined.key,
+                    "invitation": joined.invitation,
+                    "vault": joined.vault,
+                    "machine": joined.machine,
+                    "folder": folder,
+                    "created_key": joined.created_key,
+                })
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 fn pair_answer() -> ExitCode {

@@ -809,6 +809,57 @@ fn ws_listen_is_a_risky_machine_setting_with_loopback_ephemeral_default() {
 }
 
 #[test]
+fn ws_address_is_a_risky_machine_setting_empty_by_default() {
+    use core_decls::setting::{CompareRule, PlaceKind, SetBy, Sync};
+
+    let decl = setting_keys()
+        .into_iter()
+        .find(|k| k.name == KEY_WS_ADDRESS)
+        .expect("machine.ws_address is declared");
+    assert_eq!(decl.places, vec![PlaceKind::Machine]);
+    assert_eq!(decl.sync, Sync::Install);
+    assert_eq!(decl.set_by, SetBy::Risky);
+    assert_eq!(decl.rule, CompareRule::NotComparable);
+    assert_eq!(decl.default, Value::Text(String::new()));
+    assert_eq!(decl.strictest, Value::Text(String::new()));
+
+    let mut w = World::start_a();
+    let keys = KeyTable::build(
+        setting_keys()
+            .into_iter()
+            .map(|k| (Name::new("machine"), k)),
+    )
+    .unwrap();
+    apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
+    let at = ReadAt { machine: Some(w.home.0), ..ReadAt::vault() };
+    assert_eq!(
+        value_in_force(&w.store.snapshot(), &keys, &KEY_WS_ADDRESS, &at).unwrap().value,
+        Value::Text(String::new())
+    );
+    let set = core_setting::set(
+        &w.store.snapshot(),
+        &keys,
+        &KEY_WS_ADDRESS,
+        SettingPlace::Machine(w.home.0),
+        Value::Text("127.0.0.1:9000".into()),
+    )
+    .unwrap();
+    apply(&mut w.wh, set).unwrap();
+    assert_eq!(
+        value_in_force(&w.store.snapshot(), &keys, &KEY_WS_ADDRESS, &at).unwrap().value,
+        Value::Text("127.0.0.1:9000".into())
+    );
+    assert!(core_setting::set(
+        &w.store.snapshot(),
+        &keys,
+        &KEY_WS_ADDRESS,
+        SettingPlace::Vault,
+        Value::Text("127.0.0.1:9000".into()),
+    )
+    .is_err());
+}
+
+#[test]
 fn mcp_http_listen_is_a_risky_machine_setting_unset_by_default_and_loopback_only() {
     use core_decls::setting::{CompareRule, PlaceKind, SetBy, Sync};
 

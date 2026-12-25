@@ -12,7 +12,7 @@
 use super::write::socket_error;
 use super::{Frame, Limits, Wire};
 use crate::Host;
-use core_base::register::Refusal;
+use core_base::register::{Name, Refusal};
 use core_gate::call::BoundKey;
 use core_gate::types::CallId;
 use core_people::Presented;
@@ -97,17 +97,33 @@ impl<'a> UpgradeRequest<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthDenied {
     reason: String,
+    refusal_word: Option<Name>,
 }
 
 impl AuthDenied {
     pub fn new(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
+            refusal_word: None,
+        }
+    }
+
+    /// Constructs a refusal carrying a canonical registered refusal word (`Name`) to surface on
+    /// `X-Oneiron-Refusal` (used only for invitee upgrade attempts; never reflects free-form text
+    /// or secrets).
+    pub fn with_refusal_word(refusal: Refusal) -> Self {
+        Self {
+            reason: refusal.to_string(),
+            refusal_word: Some(refusal.word),
         }
     }
 
     pub fn reason(&self) -> &str {
         &self.reason
+    }
+
+    pub fn refusal_word(&self) -> Option<&Name> {
+        self.refusal_word.as_ref()
     }
 }
 
@@ -220,7 +236,7 @@ where
         Ok(actor) => actor,
         Err(denied) => {
             let mut output = Vec::new();
-            if write_response(&mut output, &unauthorized_response()).is_ok() {
+            if write_response(&mut output, &unauthorized_response(&denied)).is_ok() {
                 let _ = write_handshake_response(stream, &output);
             }
             return Err(UpgradeError::Unauthorized(denied));
@@ -289,12 +305,16 @@ pub fn bind_connection_key(
     host.gate.bind_key(call, presented, asked)
 }
 
-fn unauthorized_response() -> ErrorResponse {
-    HttpResponse::builder()
+fn unauthorized_response(denied: &AuthDenied) -> ErrorResponse {
+    let mut builder = HttpResponse::builder()
         .status(StatusCode::UNAUTHORIZED)
         .header("Connection", "close")
         .header("Content-Length", "0")
-        .header("Cache-Control", "no-store")
+        .header("Cache-Control", "no-store");
+    if let Some(word) = denied.refusal_word() {
+        builder = builder.header(host_door_client::REFUSAL_HEADER, word.as_str());
+    }
+    builder
         .body(None)
         .expect("static HTTP rejection response is valid")
 }

@@ -64,6 +64,19 @@ impl OwnKey {
         OwnKey::open(folder)
     }
 
+    /// Opens the key already standing in `folder`, or makes a fresh one if none stands there yet.
+    /// Returns `(key, true)` when a new key was created and `(key, false)` when an existing key was
+    /// opened. A folder whose `key.public` exists (or whose standing cannot be read) fails closed
+    /// and is never overwritten.
+    pub fn open_or_make(folder: &Path) -> Result<(OwnKey, bool), String> {
+        let key_path = folder.join(OWN_KEY_FILE);
+        match key_path.try_exists() {
+            Ok(true) => OwnKey::open(folder).map(|k| (k, false)),
+            Ok(false) => OwnKey::make(folder).map(|k| (k, true)),
+            Err(e) => Err(format!("host.key_folder: {}: {e}", folder.display())),
+        }
+    }
+
     /// Opens the key `make` made in `folder`, to sign with it. The folder is read and nothing of
     /// it is held (`Keystore::read`): the hooks, the MCP server and every call of one seat sign
     /// with its key at the same time.
@@ -196,6 +209,66 @@ impl OwnKey {
             second,
         })
         .map_err(|e| e.to_string())
+    }
+
+    /// This key's invitee proof over `challenge` and `invitation` under People's invitee-proof
+    /// purpose (`core_people::invitee::PURPOSE_INVITEE_PROOF`).
+    pub fn prove_invitee(
+        &self,
+        challenge: &core_people::Challenge,
+        invitation: &core_people::InvitationId,
+    ) -> Result<Signature, String> {
+        if self.second.is_some() {
+            return Err("host.no_key: a recovery kit cannot accept an invitation".into());
+        }
+        let message = core_people::invitee::invitee_message(challenge, invitation);
+        self.keystore
+            .sign(
+                &self.handle,
+                core_people::invitee::PURPOSE_INVITEE_PROOF,
+                &message,
+            )
+            .ok_or_else(|| "host.no_key: the keystore does not sign with the key".into())
+    }
+
+    /// Verifies that `body` is this key's first act accepting the exact invitation carried by
+    /// `line`, then signs it. Refuses any other kind, sequence number, vault, machine, invitation,
+    /// secret, or key.
+    pub fn sign_invitee_act(
+        &self,
+        body: ActBody,
+        line: &crate::invite::InviteLine,
+    ) -> Result<SignedAct, String> {
+        if self.second.is_some() {
+            return Err("a recovery kit cannot sign an invitee accept".into());
+        }
+        if body.signer != self.public {
+            return Err("the accept body names another signing key".into());
+        }
+        if body.seq != 1 {
+            return Err("the invitee accept must be this key's first act (seq 1)".into());
+        }
+        if body.actor.is_some() {
+            return Err("the invitee accept must be signed as this key's own act".into());
+        }
+        if body.kind != core_people::acts::KIND_INVITEE_ACCEPTED {
+            return Err("the prepared act is not people.invitee_accepted".into());
+        }
+        if body.vault != line.vault() {
+            return Err("the prepared act names another vault".into());
+        }
+        let payload: core_people::invitee::InviteeAccepted = postcard::from_bytes(&body.payload)
+            .map_err(|_| "the prepared accept payload does not decode".to_owned())?;
+        if payload.key != self.public
+            || payload.secret != *line.secret()
+            || payload.admission.terms.invitation != line.invitation()
+            || payload.admission.terms.machine != line.machine()
+            || payload.admission.terms.vault != line.vault()
+        {
+            return Err("the prepared accept does not match this invitation line".into());
+        }
+        SignedAct::sign(body, &self.keystore, &self.handle)
+            .ok_or_else(|| "the keystore does not sign with the key".into())
     }
 
     /// Another key's act is not ours to sign: the Gate's answer stands as it came.

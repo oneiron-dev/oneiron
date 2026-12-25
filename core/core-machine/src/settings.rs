@@ -50,6 +50,10 @@ pub const KEY_WS_LISTEN: Name = Name::new("machine.ws_listen");
 /// Default listen address of a machine's WebSocket door when [`KEY_WS_LISTEN`] is unset or
 /// unreadable.
 pub const DEFAULT_WS_LISTEN: &str = "127.0.0.1:0";
+/// Reachable outside-door address carried in invitation lines made on this machine: empty (`""`,
+/// default) means none is known (invites still succeed and say so, and join takes an address beside
+/// the line).
+pub const KEY_WS_ADDRESS: Name = Name::new("machine.ws_address");
 /// Where this machine's HTTP MCP door listens on loopback: empty (`""`, default) means not served;
 /// otherwise a loopback socket address (`127.0.0.1:<port>` or `[::1]:<port>`). Non-loopback
 /// addresses are refused before commit and before bind.
@@ -395,6 +399,19 @@ pub fn setting_keys() -> Vec<KeyDecl> {
             KEY_WS_LISTEN,
             Value::Text(DEFAULT_WS_LISTEN.into()),
             Value::Text(DEFAULT_WS_LISTEN.into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Machine])
+        .sync(Sync::Install)
+        .risky(),
+        // Risky: naming the reachable outside-door address carried in invitation lines directs
+        // invitees where to send their invitation secret, so only the Owner (or a Grant of the
+        // Owner's that names the key) may change it. Install-local: a machine's reachable address
+        // belongs to this machine alone. Empty (`""`) by default (none known).
+        KeyDecl::new(
+            KEY_WS_ADDRESS,
+            Value::Text(String::new()),
+            Value::Text(String::new()),
             CompareRule::NotComparable,
         )
         .at(&[PlaceKind::Machine])
