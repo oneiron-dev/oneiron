@@ -2845,6 +2845,7 @@ dependencies = [
  "pack-talk",
  "pack-task-types",
  "pack-tasks",
+ "pack-themes",
  "pack-timers",
  "pack-tool-connectors",
  "pack-training-share",
@@ -6373,6 +6374,17 @@ dependencies = [
  "forms-tasks",
  "pack-agent-dispatch",
  "pack-context-board",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+]
+
+[[package]]
+name = "pack-themes"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
  "postcard",
  "proofs-host",
  "proptest",

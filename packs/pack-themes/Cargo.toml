@@ -1,0 +1,18 @@
+[package]
+name = "pack-themes"
+description = "Themes: what a vault looks like. A place wears an ordered list of themes for everybody, a person one of their own over it, and one read folds them."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "pack"
+
+[dependencies]
+core-pack-api = { workspace = true }
+serde = { workspace = true }
+postcard = { workspace = true }
+
+[dev-dependencies]
+proofs-host = { workspace = true }
+proptest = { workspace = true }

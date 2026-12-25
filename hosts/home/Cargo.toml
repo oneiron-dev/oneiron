@@ -129,6 +129,7 @@ pack-storage-tiers = { path = "../../packs/pack-storage-tiers" }
 pack-talk = { path = "../../packs/pack-talk" }
 pack-task-types = { path = "../../packs/pack-task-types" }
 pack-tasks = { path = "../../packs/pack-tasks" }
+pack-themes = { path = "../../packs/pack-themes" }
 pack-timers = { path = "../../packs/pack-timers" }
 pack-tool-connectors = { path = "../../packs/pack-tool-connectors" }
 pack-training-share = { path = "../../packs/pack-training-share" }

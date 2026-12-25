@@ -1,0 +1,113 @@
+//! The forms the verbs name. Inside they are postcard, fields in the order written here; at the door they are JSON by
+//! name, and an input that holds a field its form does not have is refused.
+
+use core_pack_api::FormWalker;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Place;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The names of the forms, as the declaration gives them.
+pub mod names {
+    use core_pack_api::base::register::Name;
+
+    pub const REGISTER_ARGS: Name = Name::new("themes.form.register_args");
+    pub const REVISE_ARGS: Name = Name::new("themes.form.revise_args");
+    pub const THEME_REF: Name = Name::new("themes.form.theme_ref");
+    pub const NOTHING: Name = Name::new("themes.form.nothing");
+    pub const THEME_SEEN: Name = Name::new("themes.form.theme_seen");
+    pub const THEME_LIST: Name = Name::new("themes.form.theme_list");
+    pub const WORN: Name = Name::new("themes.form.worn");
+}
+
+/// How a theme looks: text keys to text values. The Engine reads no key of it.
+pub type Look = BTreeMap<String, String>;
+
+/// The input of `themes.register`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterArgs {
+    pub name: String,
+    pub look: Look,
+    /// The words a picture of this theme is painted in.
+    pub style: String,
+}
+
+/// The input of `themes.revise`. What is left out stays as it is; a `look` takes the place of the whole look.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviseArgs {
+    pub theme: Id,
+    pub name: Option<String>,
+    pub look: Option<Look>,
+    pub style: Option<String>,
+}
+
+/// One theme: the input of every verb about one but `themes.revise`, and what every write answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeRef {
+    pub theme: Id,
+}
+
+/// The input of `themes.list` and `themes.worn`: the place of the call is all they are asked about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nothing {}
+
+/// One theme, whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeSeen {
+    pub theme: Id,
+    pub name: String,
+    pub look: Look,
+    pub style: String,
+    /// Who registered it; `None`: the pack ships it.
+    pub maker: Option<Id>,
+    /// The place it stands at; `None`: the pack ships it, and it is found at every place.
+    pub place: Option<Place>,
+    /// The pack ships it.
+    pub stock: bool,
+    /// No list shows it until it is restored.
+    pub withdrawn: bool,
+}
+
+/// The output of `themes.list`: the themes of the asked place and of the places that contain it, those of the widest
+/// place first.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeList {
+    /// The stock ones, then the registered ones.
+    pub themes: Vec<ThemeSeen>,
+    /// Those that `themes.restore` brings back.
+    pub withdrawn: Vec<ThemeSeen>,
+}
+
+/// One layer of what the caller sees: a theme, and the list it is in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layer {
+    pub theme: ThemeSeen,
+    /// The place whose list it is in; `None`: the stock theme that lies under every list.
+    pub place: Option<Place>,
+    /// Whose own list it is; `None`: nobody's, it is worn for everybody.
+    pub person: Option<Id>,
+}
+
+/// The output of `themes.worn`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Worn {
+    /// The lowest first.
+    pub layers: Vec<Layer>,
+    /// Their looks as one: each key has the value of the top-most layer that names it.
+    pub look: Look,
+}
+
+/// Walks every form the declaration names, once each.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<RegisterArgs>(names::REGISTER_ARGS);
+    w.form::<ReviseArgs>(names::REVISE_ARGS);
+    w.form::<ThemeRef>(names::THEME_REF);
+    w.form::<Nothing>(names::NOTHING);
+    w.form::<ThemeSeen>(names::THEME_SEEN);
+    w.form::<ThemeList>(names::THEME_LIST);
+    w.form::<Worn>(names::WORN);
+}

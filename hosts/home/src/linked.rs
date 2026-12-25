@@ -195,6 +195,11 @@ pub fn linked() -> Linked {
             pack_room_participation::body(),
             room::forms,
         )
+        .pack(
+            pack_themes::declaration(),
+            pack_themes::body(),
+            pack_themes::forms,
+        )
         // Objective 52: last, after release (whose test names every pack linked before it), timers and room.
         .pack(
             pack_storage_tiers::declaration(),
