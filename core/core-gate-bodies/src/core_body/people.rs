@@ -18,6 +18,7 @@ use core_pack_api::{ActContext, Undo};
 use core_people::acts::{KeyClass, PutOutHow};
 use core_people::invitation::{InvitationId, InviteDraft};
 use core_people::{PersonId, PersonKind};
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
 use core_secret::{PublicKey, Signature};
@@ -46,6 +47,8 @@ pub const CANCEL_WAY_BACK: Name = Name::new("people.cancel_way_back");
 pub const READ: Name = Name::new("people.read");
 /// The caller's own person, as the Gate proved it for this call (`read_own_person`).
 pub const READ_OWN: Name = Name::new("people.read_own");
+/// The invitations that wait now, with their public facts alone and never any proof.
+pub const READ_INVITATIONS: Name = Name::new("people.read_invitations");
 pub use core_people::person::{
     EDIT_ALIASES, EditAliasesArgs, RENAME, RenameArgs, SET_OWN_FACE,
 };
@@ -196,6 +199,52 @@ impl WhoIsIn {
     }
 }
 
+/// One waiting invitation, as `people.read_invitations` hands it: its public facts alone,
+/// never the commitment to the link's secret, the admission, the inviter's co-signed terms,
+/// or the invitee's key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingInvitation {
+    pub id: InvitationId,
+    pub label: String,
+    pub kind: PersonKind,
+    pub ends_at: Moment,
+    pub inviter: PersonId,
+    pub machine: Id,
+    pub by_link: bool,
+}
+
+impl From<core_people::Invitation> for WaitingInvitation {
+    fn from(inv: core_people::Invitation) -> Self {
+        let core_people::Invitation {
+            id,
+            person: _,
+            kind,
+            label,
+            inviter,
+            machine,
+            ends_at,
+            state: _,
+            admission: _,
+            proof,
+        } = inv;
+        Self {
+            id,
+            label,
+            kind,
+            ends_at,
+            inviter,
+            machine,
+            by_link: proof.is_some(),
+        }
+    }
+}
+
+/// `people.read_invitations`: the invitations that wait now, in id order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitingInvitations {
+    pub invitations: Vec<WaitingInvitation>,
+}
+
 // --- Declarations -----------------------------------------------------------------------------
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
@@ -254,6 +303,15 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb {
             decl: read(READ_OWN, "people.nothing", "people.person", powers::READ),
             run: read_own_person,
+        },
+        CoreVerb {
+            decl: read(
+                READ_INVITATIONS,
+                "people.nothing",
+                "people.waiting_invitations",
+                powers::READ,
+            ),
+            run: read_invitations,
         },
         CoreVerb {
             decl: write(SET_OWN_FACE, "people.set_own_face_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET_OWN_FACE }, &roster, &[], SET_OWN_FACE),
@@ -842,6 +900,28 @@ fn read_own_person(
     })
 }
 
+/// `people.read_invitations`: the invitations that wait now, by
+/// `core_people::invitation::waiting`'s one rule. Reads the invitation table alone, writes
+/// nothing, and runs nothing out.
+fn read_invitations(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    _facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let (): () = args(&READ_INVITATIONS, input)?;
+    let invitations = core_people::invitation::waiting(view, cx.at)
+        .into_iter()
+        .map(WaitingInvitation::from)
+        .collect();
+    let answer = WaitingInvitations { invitations };
+    Ok(CoreAnswer {
+        output: output(&answer),
+        batch: Batch::new(),
+        acts: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
@@ -945,6 +1025,46 @@ mod tests {
         bed.apply(out.batch);
         assert_eq!(state(&bed), Some(core_grant::GrantState::Ended), "the put-out ended the yes he held");
     }
+
+    #[test]
+    fn an_unreadable_invitation_row_is_not_handed() {
+        let mut bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        let a = bed
+            .run(
+                &verb("people.invite"),
+                ann,
+                "inv",
+                &InviteArgs {
+                    kind: PersonKind::Human,
+                    label: "bob".into(),
+                    lasts: 1_000,
+                    by_link: false,
+                    asks_account: false,
+                },
+            )
+            .unwrap();
+        let invited: Invited = decode(&a.output);
+        bed.apply(a.batch);
+        let corrupt = core_rows::store::Draft::new(
+            core_rows::store::RowKey::by_id(
+                core_people::invitation::TABLE_INVITATION,
+                id("corrupt invitation"),
+            ),
+            core_people::invitation::KIND_INVITATION,
+            place(),
+            b"not a postcard invitation".to_vec(),
+        );
+        bed.apply(Batch::new().put(corrupt));
+        let listed = bed
+            .run(&verb("people.read_invitations"), ann, "read", &())
+            .unwrap();
+        assert!(listed.batch.is_empty() && listed.acts.is_empty());
+        let seen: WaitingInvitations = decode(&listed.output);
+        assert_eq!(seen.invitations.len(), 1);
+        assert_eq!(seen.invitations[0].id, invited.invitation);
+        assert_eq!(seen.invitations[0].label, "bob");
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
@@ -968,6 +1088,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<WayBackStarted>(Name::new("people.way_back_started"));
     w.form::<HoldArgs>(Name::new("people.hold_args"));
     w.form::<WhoIsIn>(Name::new("people.who_is_in"));
+    w.form::<WaitingInvitations>(Name::new("people.waiting_invitations"));
     w.form::<SetOwnFaceArgs>(Name::new("people.set_own_face_args"));
     w.form::<RenameArgs>(Name::new("people.rename_args"));
     w.form::<EditAliasesArgs>(Name::new("people.edit_aliases_args"));

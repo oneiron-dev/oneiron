@@ -1813,6 +1813,10 @@ pub static UNITS: &[FormUnits] = &[
         &[("with.Key.signed.body.at", UNIX_MS)],
     ),
     ("people.invite_args", &[("lasts", MILLISECONDS)]),
+    (
+        "people.waiting_invitations",
+        &[("invitations.ends_at", UNIX_MS)],
+    ),
     ("people.way_back_started", &[("due", UNIX_MS)]),
     ("plan.form.cut_args", &[("budget_ask", IN_LINES_UNIT)]),
     (
