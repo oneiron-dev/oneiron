@@ -65,7 +65,7 @@ laboratory (`proofs/proofs-host/src/copies.rs`) and the Store's pilot; this pack
 | a tier of TWO pairs, both on this disk, light and heavy, keeps two good copies | a large file had one file of pieces for each pair already (A1); a file of bodies now has one file for each pair too, the one entry of the list naming every copy (`Listed::of_copies`, format 11) | `a_tier_of_two_pairs_keeps_two_good_copies_of_each_thing` (each copy alone answers when the other is set aside) |
 | a move into two copies, stopped at any step | `move_large` as it was; `WriteHandle::move_texts_to`: every copy written and read back before the one switch | `a_move_into_two_copies_stopped_at_any_step_still_has_all_it_had_before_the_switch` |
 | one byte changed in the first copy | `read_large`, `Stand::body`, `Open::of_copies`: the copy counts as missing, the next good one answers | `one_byte_changed_in_the_first_copy_opens_the_thing_from_the_second` |
-| a copy that does not open is missing, the mover writes it again, nothing is removed | the mover does not tell the port a missing copy's pair as one the thing is kept at, so the thing is told its pairs and moved by the one way to move; the old files go only after the switch | `a_copy_that_does_not_open_counts_as_missing_and_the_mover_writes_it_again_and_removes_nothing` |
+| a copy that does not open is missing, the mover writes it again, nothing is removed | the port is told the pairs the list names, and the mover writes a thing that lacks a copy (one missing, one good to write it from) again by the one way to move, at the pairs it is told or, told no others, at those the list names (the fix-hold below); the old files go only after the switch | `a_copy_that_does_not_open_counts_as_missing_and_the_mover_writes_it_again_and_removes_nothing` |
 | FOR EACH COPY when it was last read good, in batches with the marks of last use; a check is no use | the Gate tells the Store the moment of each act and tick (`Store::reads_at`); a read that hashed a copy marks it in memory; the marks ride with every head the Store writes and are written with the batch of last uses (`WriteHandle::keep_good_reads`, from `tier_of::write_due` and `write_waiting`) | `each_copy_keeps_when_it_was_last_read_good_and_a_check_of_a_copy_is_no_use` |
 | an erase takes every copy | `write_bodies_without` writes every copy of a file of bodies again; the large file's entry goes with all its copies (A1) | `an_erase_takes_every_copy` |
 | an Owner's change of a tier is carried out in the background | the Setting moves nothing; the mover's rounds do | `an_owners_change_of_a_tier_is_carried_out_in_the_background_and_no_answer_changes_meanwhile` |
@@ -101,6 +101,25 @@ Choices of this piece, each said once:
   declared.
 - FORMAT 11 of the Store's folder: a build of before this piece (format 10) refuses a folder this build opened
   (`store.format_mismatch`), because it would remove a second copy of a file of bodies as a file no head names.
+
+Fix-hold `copies-and-the-cold-unit-fix-hold` (the hand check held A3 at d131fc93b7), the pack unchanged: A MISSING COPY
+IS A REASON TO MOVE A THING, whichever of a row's files it is in and however the thing came to its tier. A3 told the
+port only the good pairs, and one list for a row: that of its last file. So a copy missing in an earlier file was never
+seen (the last file's pairs were the tier's, and `naming::moves` answers only for a thing to be kept otherwise), and a
+thing the policy had cooled stood at no tier on its one good pair and went back to warm, because the act that found
+the copy missing is itself a use. Now, in `core_gate::tick::tiers` and `tiers::texts`:
+- THE PORT IS TOLD THE PAIRS THE LIST NAMES, of a large file and of a body, whether a copy counts as missing or not: a
+  thing stands at its tier by its list (`Tiers::at` as it was), under a pin and under the policy alike.
+- THE MOVER WRITES A THING THAT LACKS A COPY AGAIN (a copy missing and a good one to write it from): every file of a
+  row's that does, and every body; at the pairs the thing is told where the port told it others, and else at the pairs
+  the list names. A body of a unit that lacks a copy takes its whole unit into one new file. A page the port refused
+  moves nothing, as before, and with no good copy nothing is written from.
+- A row's file that lacks a copy is taken as its least moved before the last (a file as it was staged still first).
+Tests: `a_missing_copy_of_the_first_of_two_files_of_a_row_is_written_again`,
+`a_thing_the_policy_cooled_with_no_pin_gets_its_missing_copy_back`,
+`a_missing_body_copy_is_written_again_as_a_large_files_is`. The helper `things` of A3's tests pins every thing cool, so
+`a_copy_that_does_not_open_counts_as_missing_and_the_mover_writes_it_again_and_removes_nothing` runs the pinned case
+only; the policy's case is the second and third of these.
 
 The word index is made again when an ask needs it (row `the-word-index-is-made-again-when-an-ask-needs-it`), the pack
 unchanged. `store.word_index_being_made` is a promise, and the ask that is told it makes the making due: with the word

@@ -2140,3 +2140,168 @@ fn a_thing_erased_while_cool_or_cold_is_in_no_file_of_the_folder_and_a_sleeping_
     assert!(left[0].pair.packing.one_unit && !left[0].missing);
     assert_eq!(opened_in(&mut v, &stays_key, place), stays_body);
 }
+
+// The fix-hold of piece A3: A MISSING COPY IS A REASON TO MOVE A THING, whichever of a row's files it is in and
+// however the thing came to its tier, by a pin or by the policy. The port is told the pairs the list names, and the
+// mover writes a thing that lacks a copy again at those pairs unless it is told others.
+
+#[test]
+fn a_missing_copy_of_the_first_of_two_files_of_a_row_is_written_again() {
+    let mut v = vault();
+    // One row with two large files, pinned cool, cool in two pairs. The mover takes a row's files in the Store's
+    // order, that of their hashes: `first` is the first of them there. It is filed last, so the row names it and
+    // the Owner's opening of the row reads it.
+    let (mut first, mut second) = (film(61), film(62));
+    if BlobHash::of(&second) < BlobHash::of(&first) {
+        std::mem::swap(&mut first, &mut second);
+    }
+    let (_, second_hash) = v.file("album", &second, log_place());
+    let (album, first_hash) = v.file("album", &first, log_place());
+    pin(&mut v, PinOn::Thing(album), Rule::At(COOL.into()));
+    cool_in_two_pairs(&mut v);
+    round(&mut v);
+    assert_eq!(v.tiers_last_refused(), None);
+    assert_eq!(kept(&mut v, &first_hash).0, two_pairs());
+    assert_eq!(kept(&mut v, &second_hash).0, two_pairs());
+    let first_files = files_of(&v.file_copies(&first_hash));
+    let second_files = files_of(&v.file_copies(&second_hash));
+
+    // The disk went bad under the first copy of the FIRST file, and the Owner opens it: the second copy answers,
+    // and the first counts as missing. The row's last file has both its copies good.
+    v.close();
+    v.machine.change_one_byte_of(&first_files[0]);
+    v.reopen();
+    assert!(v.open_file("album", log_place()) == first);
+    let missing = |v: &mut Vault, hash: &BlobHash| -> Vec<bool> {
+        let copies = v.file_copies(hash);
+        copies.iter().map(|copy| copy.missing).collect()
+    };
+    assert_eq!(missing(&mut v, &first_hash), [true, false]);
+    assert_eq!(missing(&mut v, &second_hash), [false, false]);
+
+    // A round: the first file is written again, both copies of it; the last, kept as the row is told, lies in
+    // the files it had.
+    round(&mut v);
+    assert_eq!(v.tiers_last_refused(), None);
+    for hash in [first_hash, second_hash] {
+        assert_eq!(kept(&mut v, &hash).0, two_pairs());
+        assert_eq!(missing(&mut v, &hash), [false, false]);
+    }
+    let first_again = files_of(&v.file_copies(&first_hash));
+    assert!(!first_again.contains(&first_files[0]), "{first_again:?}");
+    assert_eq!(files_of(&v.file_copies(&second_hash)), second_files);
+    // Nothing was removed: both files of the row are there and open the same bytes, and every piece of the four
+    // files of pieces in the folder opens.
+    assert!(v.open_file("album", log_place()) == first);
+    assert!(v.file_bytes(&second_hash).as_deref() == Some(&second[..]));
+    let seen = v.folder_seen();
+    assert_eq!(seen.unpacked.unopened, 0);
+    assert_eq!(seen.files_of_pieces().len(), 4);
+    assert!(seen.nothing_left_over());
+    // The copy written again is good alone.
+    v.close();
+    v.machine.set_aside(&first_again[1]);
+    v.reopen();
+    assert!(v.open_file("album", log_place()) == first);
+}
+
+#[test]
+fn a_thing_the_policy_cooled_with_no_pin_gets_its_missing_copy_back() {
+    let mut v = vault();
+    let bytes = film(63);
+    let (_, hash) = v.file("film", &bytes, log_place());
+    cool_in_two_pairs(&mut v);
+    // No pin is on it. Unused past the 90 days of `storage.cool_after_days`, the shipped policy names it cool: a
+    // copy for each of the two pairs.
+    v.machine.later(91 * DAY);
+    round(&mut v);
+    assert_eq!(v.tiers_last_refused(), None);
+    assert_eq!(kept(&mut v, &hash).0, two_pairs());
+    let files = files_of(&v.file_copies(&hash));
+
+    // The first copy goes bad and the Owner opens the file: the second copy answers. That opening is a use of the
+    // thing, so the policy names it nothing in the round that follows.
+    v.close();
+    v.machine.change_one_byte_of(&files[0]);
+    v.reopen();
+    assert!(v.open_file("film", log_place()) == bytes);
+    let copies = v.file_copies(&hash);
+    assert!(copies[0].missing && !copies[1].missing, "{copies:?}");
+
+    // The round, tick by tick: after each the thing is kept at cool's two pairs, never at warm's one.
+    for ms in [HOUR, HOUR, 1000] {
+        v.tick_after(ms);
+        assert_eq!(kept(&mut v, &hash).0, two_pairs());
+    }
+    assert_eq!(v.tiers_last_refused(), None);
+    // The missing copy was written again: two good copies, the first in a file of its own name.
+    let copies = v.file_copies(&hash);
+    assert!(copies.iter().all(|copy| !copy.missing), "{copies:?}");
+    let again = files_of(&copies);
+    assert!(!again.contains(&files[0]), "{again:?}");
+    assert!(v.open_file("film", log_place()) == bytes);
+    let seen = v.folder_seen();
+    assert_eq!(seen.unpacked.unopened, 0);
+    assert_eq!(seen.files_of_pieces().len(), 2);
+    assert!(seen.nothing_left_over());
+    // The copy written again is good alone.
+    v.close();
+    v.machine.set_aside(&again[1]);
+    v.reopen();
+    assert!(v.open_file("film", log_place()) == bytes);
+}
+
+#[test]
+fn a_missing_body_copy_is_written_again_as_a_large_files_is() {
+    let mut v = vault();
+    let keys: Vec<RowKey> = (0..4)
+        .map(|n| v.keep_record(&long_text(n, 6 * KIB as usize), log_place()))
+        .collect();
+    let bodies: Vec<Vec<u8>> = keys.iter().map(|key| opened(&mut v, key)).collect();
+    cool_in_two_pairs(&mut v);
+    // No pin is on them. Unused past the age, the shipped policy names each cool: each body lies in two files of
+    // bodies, a copy for each pair.
+    v.machine.later(91 * DAY);
+    v.round_of_texts();
+    assert_eq!(v.tiers_last_refused(), None);
+    let pairs_of = |v: &mut Vault, key: &RowKey| -> Vec<Pair> {
+        let copies = v.text_copies(key);
+        copies.iter().map(|copy| copy.pair).collect()
+    };
+    for key in &keys {
+        assert_eq!(pairs_of(&mut v, key), two_pairs());
+    }
+    let files = files_of(&v.text_copies(&keys[0]));
+
+    // The first copy is not there any more, and the Owner opens each text: the second copy answers, and that
+    // opening is a use, so the policy names the texts nothing in the round that follows.
+    v.close();
+    v.machine.take_away(&files[0]);
+    v.reopen();
+    for (key, body) in keys.iter().zip(&bodies) {
+        assert_eq!(&opened(&mut v, key), body);
+        let copies = v.text_copies(key);
+        assert!(copies[0].missing && !copies[1].missing, "{copies:?}");
+    }
+
+    // A round: each body is cool as it was, in two good copies, the missing one written again from the other.
+    v.round_of_texts();
+    assert_eq!(v.tiers_last_refused(), None);
+    for key in &keys {
+        assert_eq!(pairs_of(&mut v, key), two_pairs());
+        let copies = v.text_copies(key);
+        assert!(copies.iter().all(|copy| !copy.missing), "{copies:?}");
+    }
+    let again = files_of(&v.text_copies(&keys[0]));
+    assert!(!again.contains(&files[0]), "{again:?}");
+    let seen = v.folder_seen();
+    assert_eq!(seen.unpacked.unopened, 0);
+    assert!(seen.nothing_left_over());
+    // Nothing was removed, and the copy written again is good alone: every text opens the same bytes from it.
+    v.close();
+    v.machine.set_aside(&again[1]);
+    v.reopen();
+    for (key, body) in keys.iter().zip(&bodies) {
+        assert_eq!(&opened(&mut v, key), body);
+    }
+}

@@ -8,7 +8,8 @@
 //! A row may use more large files than one, and it is kept at a tier only when EVERY file of it that may move is
 //! there. The port is told one list of pairs for the row: those of its LEAST MOVED file ([`thing_of`]). A row told
 //! other pairs has every file moved that is not at them, and a pass cut short (the budget, a line at the door) asks
-//! the page again: the files it left are then the least moved.
+//! the page again: the files it left are then the least moved. A file with a copy missing and a good one to write
+//! it from is taken as the least moved before the last.
 //!
 //! Nobody fills the port: nothing is walked and nothing moves (the word index an ask was told is being made is made
 //! all the same, [`texts::make_by_need`]). The ask refused (a policy that fails or never ends,
@@ -17,12 +18,16 @@
 //! use holds stay as they are kept: two things could name them two tiers.
 //!
 //! Piece A3, copies and the cold unit. A tier of several pairs keeps one copy for each pair, each a file of its
-//! own. A COPY THAT COUNTS AS MISSING (it did not open at a read, or a piece of it did not) is not told to the port
-//! as a pair the thing is kept at, so the thing is told its pairs again and moved by the one way to move like any
-//! other: every copy is written from the good one, read back and hashed, and only after the switch the old files
-//! go. A missing copy is never a reason to remove or drop anything. A large file told a pair of ONE UNIT is a unit
-//! of its own, packed as the pair says; the bodies of the rows of a project are gathered into one
-//! ([`texts`]). A unit of which a thing was opened wakes whole at the next tick (`Store::wake_units`).
+//! own. THE PORT IS TOLD THE PAIRS THE LIST NAMES, whether each copy opened at its last read or not: a thing stands
+//! at its tier by its list, however it came there (a pin or the policy), and a copy that went bad takes it to no
+//! other. A COPY THAT COUNTS AS MISSING (it did not open at a read, or a piece of it did not), beside a good one to
+//! write it from, MAKES THE MOVER WRITE THE THING AGAIN, in whichever of a row's files it is ([`lacks_a_copy`]): at
+//! the pairs the row is told, and at those the list names where the port told it no others. It is moved by the one
+//! way to move like any other: every copy is written from the good one, read back and hashed, and only after the
+//! switch the old files go. A missing copy is never a reason to remove or drop anything, and a round whose ask was
+//! refused writes none again. A large file told a pair of ONE UNIT is a unit of its own, packed as the pair says;
+//! the bodies of the rows of a project are gathered into one ([`texts`]). A unit of which a thing was opened wakes
+//! whole at the next tick (`Store::wake_units`).
 //!
 //! The mover's own reads are no use of a thing: it reads through the Store's door for large bytes, which marks
 //! no use, and it is handed no row's body. What it tells the port of a thing's time since its last use is the
@@ -37,7 +42,7 @@ use core_base::register::Refusal;
 use core_pack_api::tier_of::{Asked, Pair, Space, Spot, Thing};
 use core_rows::scope::Moment;
 use core_rows::store::{BlobHash, RowKey, View};
-use core_store::{LargeKept, Snapshot};
+use core_store::{CopyKept, CopyPair, LargeKept, Snapshot};
 use std::collections::BTreeMap;
 
 /// How many things one page of the walk asks the port of.
@@ -90,25 +95,26 @@ impl Gate {
     }
 }
 
-/// The pairs a large file is kept at: of its copies that do not count as missing, where one is good. A copy that
-/// counts as missing is so written again by the mover; with no good copy there is nothing to write it from, and
-/// the file is told as the list names it.
+/// The pairs a large file is kept at, as the list names them: one for each copy, also for one that counts as
+/// missing. The file stands at its tier by its list; the mover writes a missing copy again ([`lacks_a_copy`]).
 fn pairs_of(kept: &LargeKept) -> Vec<Pair> {
-    let good = kept.copies.iter().filter(|copy| !copy.missing);
-    let good: Vec<Pair> = good.map(|copy| pair_kept(&copy.pair)).collect();
-    if !good.is_empty() {
-        return good;
-    }
     let copies = kept.copies.iter();
     copies.map(|copy| pair_kept(&copy.pair)).collect()
+}
+
+/// True when one of `copies` counts as missing and another is good to write it from: the mover writes the thing
+/// again, every copy. With no good copy there is nothing to write from, and the thing stays as the list names it.
+fn lacks_a_copy(copies: &[CopyKept]) -> bool {
+    let missing = copies.iter().filter(|copy| copy.missing).count();
+    0 < missing && missing < copies.len()
 }
 
 /// The thing the row at `key` is for the port, with the files of it that may move: its kind, its bytes not
 /// packed, its age, the time since its last use, its World and project and the pairs it is kept at, which are
 /// those of its LEAST MOVED file (of every file, where all are at one tier): one that lies as it was staged,
-/// else the last. The mover takes a row's files in their order, so a pass cut short left the last where they
-/// were, and a file added to the row lies as it was staged. `None` for a row that is gone, or none of whose files
-/// may move.
+/// else the first that lacks a copy ([`lacks_a_copy`]), else the last. The mover takes a row's files in their
+/// order, so a pass cut short left the last where they were, and a file added to the row lies as it was staged;
+/// a copy may go missing in any of them. `None` for a row that is gone, or none of whose files may move.
 fn thing_of(
     gate: &Gate,
     view: &Snapshot,
@@ -117,7 +123,7 @@ fn thing_of(
     now: Moment,
 ) -> Option<(Thing, Files)> {
     let row = view.get(key)?;
-    let (mut bytes, mut staged, mut files) = (0, None, Files::new());
+    let (mut bytes, mut staged, mut lacking, mut files) = (0, None, None, Files::new());
     for hash in hashes {
         if gate.store.blob_uses(hash) != 1 {
             continue;
@@ -129,9 +135,12 @@ fn thing_of(
         if !large.listed {
             staged.get_or_insert(files.len());
         }
+        if lacks_a_copy(&large.copies) {
+            lacking.get_or_insert(files.len());
+        }
         files.push((*hash, pairs_of(&large)));
     }
-    let least_moved = staged.or(files.len().checked_sub(1))?;
+    let least_moved = staged.or(lacking).or(files.len().checked_sub(1))?;
     let kept = files[least_moved].1.clone();
     let age_ms = now.0.saturating_sub(row.stamp.when.0);
     let thing = Thing {
@@ -237,21 +246,33 @@ fn move_files(gate: &mut Gate, pass: &mut Pass<'_>) {
         files: &files,
         things: Vec::new(),
     };
-    match crate::tier_of::ask(gate, &asked, &mut told, pass.times) {
-        Ok(_) => gate.tier_walk.refused = None,
-        // Nothing moves and nothing is lost: the walk goes on, and the next round asks again.
-        Err(refusal) => gate.tier_walk.refused = Some(refusal),
+    gate.tier_walk.refused = crate::tier_of::ask(gate, &asked, &mut told, pass.times).err();
+    if gate.tier_walk.refused.is_some() {
+        // Nothing moves and nothing is lost, and no copy is written again on an answer that does not read: the
+        // walk goes on, and the next round asks again.
+        return walked_on(gate, pass);
     }
-    for (key, pairs) in told.things {
-        let Some(copies) = copies_for(&pairs) else {
-            continue;
-        };
-        // Every file of the row that is not at the pairs the row is told, as the Store keeps it now.
-        for (hash, _) in files.get(&key).into_iter().flatten() {
-            let kept = gate.store.large_kept(hash);
-            if kept.is_none_or(|kept| same_pairs(&pairs_of(&kept), &pairs)) {
+    // The copies each row is told. A row told a pair the Store keeps no copy as stays as it is kept, like one the
+    // port told nothing of.
+    let told = told.things.into_iter();
+    let told: BTreeMap<RowKey, (Vec<Pair>, Vec<CopyPair>)> = told
+        .filter_map(|(key, pairs)| copies_for(&pairs).map(|copies| (key, (pairs, copies))))
+        .collect();
+    for (key, moving) in &files {
+        let told = told.get(key);
+        for (hash, _) in moving {
+            // The file as the Store keeps it now. Not at the pairs its row is told: it moves there. At them, or
+            // its row told none: where it lacks a copy it is written again at the pairs the list names.
+            let Some(kept) = gate.store.large_kept(hash) else {
                 continue;
-            }
+            };
+            let copies = match told {
+                Some((pairs, copies)) if !same_pairs(&pairs_of(&kept), pairs) => copies.clone(),
+                _ if lacks_a_copy(&kept.copies) => {
+                    kept.copies.iter().map(|copy| copy.pair).collect()
+                }
+                _ => continue,
+            };
             if !pass.take() {
                 // The budget ran out, or a line waits at the door: this page is asked again at the next tick, and
                 // the files of this row that did not move are told then as its least moved.
