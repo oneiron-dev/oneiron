@@ -2464,10 +2464,13 @@ fn body_would_answer(
             judged.pack_view(read, Name::new("artifacts")),
             active_cut.as_ref(),
         );
+        let may_read = |place| may_read_artifact_for(read, judged, f, active_cut.as_ref(), place);
         return crate::core_body::part_b::people::set_own_face_with_artifacts(
             &judged.context(),
             &view,
+            &read.snapshot,
             Some(&artifacts_view),
+            &may_read,
             &f.input,
             &core,
         )
@@ -4160,7 +4163,8 @@ fn run_body_with_input(
                     judged.pack_view(&read, Name::new("artifacts")),
                     active_cut.as_ref(),
                 );
-                let may_read = |place| may_read_artifact_for(&read, judged, place);
+                let may_read =
+                    |place| may_read_artifact_for(&read, judged, f, active_cut.as_ref(), place);
                 crate::core_body::part_b::people::read_who_is_in_with_artifacts(
                     &cx,
                     &view,
@@ -4175,10 +4179,14 @@ fn run_body_with_input(
                     judged.pack_view(&read, Name::new("artifacts")),
                     active_cut.as_ref(),
                 );
+                let may_read =
+                    |place| may_read_artifact_for(&read, judged, f, active_cut.as_ref(), place);
                 crate::core_body::part_b::people::set_own_face_with_artifacts(
                     &cx,
                     &view,
+                    &read.snapshot,
                     Some(&artifacts_view),
+                    &may_read,
                     &f.input,
                     &facts,
                 )?
@@ -4642,9 +4650,14 @@ fn waiting_outer_view(
     Some(run_cut::apply_sight(view, active_cut))
 }
 
+/// One rule for `artifacts.read` on every picture-face read and write: the judge's own
+/// `judge::judge_power` at the file's place (enforcing verb in force, standing machines, role
+/// table, Card T13 `packs_grants_count`, and S19 pause), plus any active run cut.
 fn may_read_artifact_for(
     read: &ReadState,
     judged: &Judged,
+    f: &Flight,
+    active_cut: Option<&run_cut::ActiveCut>,
     place: core_rows::scope::Place,
 ) -> bool {
     let Some(row) = read
@@ -4653,25 +4666,17 @@ fn may_read_artifact_for(
     else {
         return false;
     };
-    let Ok(chain) = judge::parent_chain_of(read, &place) else {
-        return false;
-    };
-    let Ok(role_table) = judge::role_table_in_force(read, &chain) else {
-        return false;
-    };
-    let core_grant::Verdict::Yes(allowed) = core_grant::judge_all(
-        &judged.power.holders,
-        &row.entry.decl.power,
-        &core_grant::Reach::At(place),
-        &read.folded.grant,
-        &role_table,
-        &read.folded.people,
-        &chain,
-        read.times.authority,
+    let Ok(power) = judge::judge_power(
+        read,
+        &row.entry.decl,
+        &judged.actor,
+        Some(judged.for_whom),
+        &place,
     ) else {
         return false;
     };
-    judge::not_paused(read, &allowed, &chain).is_ok()
+    active_cut
+        .is_none_or(|active| run_cut::allows_power_at(read, active, f, judged, row, &power, place))
 }
 
 /// The read state a body runs on, and the step profile's handle of the host's call when this act is that call (never an

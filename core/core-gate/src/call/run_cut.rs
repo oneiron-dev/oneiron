@@ -1015,6 +1015,45 @@ pub(crate) fn admit_cut_after_power(
     Ok(())
 }
 
+/// Checks whether an active run cut also admits an auxiliary verb power check (such as
+/// `artifacts.read` for picture faces) at `place`: explicit verb/power/place cut and every frozen
+/// launch ceiling layer.
+pub(crate) fn allows_power_at(
+    read: &ReadState,
+    active: &ActiveCut,
+    f: &Flight,
+    judged: &Judged,
+    row: &VerbRow,
+    power: &judge::Power,
+    place: Place,
+) -> bool {
+    if active.is_carrier_work_try(f) || active.is_dispatch_seat_fill(f) {
+        return true;
+    }
+    if !active.record.cut.allows_verb(&row.entry.decl.name) {
+        return false;
+    }
+    if let Some(allowed_powers) = &active.record.powers
+        && !allowed_powers.contains(&row.entry.decl.power)
+    {
+        return false;
+    }
+    if admit_cut_reach(&active.record.cut, &Reach::At(place)).is_err() {
+        return false;
+    }
+    let mut check = judged.clone();
+    check.verb = row.entry.decl.clone();
+    check.owner = row.owner.clone();
+    check.input.place = place;
+    check.power = power.clone();
+    check.money = judge::Money::None;
+    active
+        .record
+        .ceilings
+        .iter()
+        .all(|c| admit_ceiling_layer(read, c, f, &check, &power.allowed).is_ok())
+}
+
 /// Step 3 of meeting the cut (`judge_flight`, AFTER live Check-in wait decision): rejects writes
 /// that went without asking solely because of post-launch wider mode/guard settings.
 pub(crate) fn admit_cut_wait(

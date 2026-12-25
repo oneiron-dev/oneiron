@@ -1096,13 +1096,32 @@ fn default_holders(cx: &ActContext) -> Vec<Holder> {
     }
 }
 
-/// `people.set_own_face` run with the Gate's narrowed `artifacts` view (`artifacts_view`) so a
-/// picture face is accepted only when its `artifacts.file` and standing non-archived version row
-/// with bound bytes are shown to the caller.
+fn readable_face_file(
+    artifacts_view: Option<&dyn View>,
+    probe_view: &dyn View,
+    may_read_artifact: &dyn Fn(Place) -> bool,
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+    file: Id,
+    version: u64,
+) -> Option<(Row, Row)> {
+    let (file_row, version_row) =
+        face_file_rows(artifacts_view, probe_view, cx, facts, file, version)?;
+    may_read_artifact(file_row.place).then_some((file_row, version_row))
+}
+
+/// `people.set_own_face` run with the Gate's narrowed `artifacts` view (`artifacts_view`) and the
+/// Gate's `artifacts.read` power predicate (`may_read_artifact`), so a picture face is accepted
+/// only when its `artifacts.file` and standing non-archived version row with bound bytes are shown
+/// to the caller AND the caller holds live `artifacts.read` at the file's place. The version pins
+/// come from `artifacts_view`/`probe_view` without serving the artifact rows into the act's core
+/// `view`, so a held file never taints the `people.person` row's served floor.
 pub fn set_own_face_with_artifacts(
     cx: &ActContext,
     view: &dyn View,
+    probe_view: &dyn View,
     artifacts_view: Option<&dyn View>,
+    may_read_artifact: &dyn Fn(Place) -> bool,
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
@@ -1112,9 +1131,15 @@ pub fn set_own_face_with_artifacts(
     check_rename_caller(cx, facts, target, &SET_OWN_FACE)?;
     let mut pins = Batch::new();
     if let Some(Face::File { file, version }) = a.face {
-        let Some((file_row, version_row)) =
-            face_file_rows(artifacts_view, view, cx, facts, file, version)
-        else {
+        let Some((file_row, version_row)) = readable_face_file(
+            artifacts_view,
+            probe_view,
+            may_read_artifact,
+            cx,
+            facts,
+            file,
+            version,
+        ) else {
             return Err(Refusal::new(
                 core_memory::words::NO_SUCH_ROW,
                 "no such readable file version is shown to this caller",
@@ -1122,8 +1147,6 @@ pub fn set_own_face_with_artifacts(
         };
         let file_key = artifact_file_key(file);
         let version_key = artifact_version_key(file, version);
-        let _ = view.get(&file_key);
-        let _ = view.get(&version_key);
         pins = pins
             .expect(file_key, Expected::Version(file_row.version()))
             .expect(version_key, Expected::Version(version_row.version()));
@@ -1144,7 +1167,9 @@ fn set_own_face(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    set_own_face_with_artifacts(cx, view, None, input, facts)
+    let holders = default_holders(cx);
+    let may_read = |place| may_read_artifact_at(view, facts, &holders, place);
+    set_own_face_with_artifacts(cx, view, view, None, &may_read, input, facts)
 }
 
 fn check_rename_caller(
@@ -1283,11 +1308,15 @@ fn face_seen(
     match face {
         Face::Number(n) => Some(FaceSeen::Number(n)),
         Face::File { file, version } => {
-            let (file_row, _) =
-                face_file_rows(artifacts_view, probe_view, cx, facts, file, version)?;
-            if !may_read_artifact(file_row.place) {
-                return None;
-            }
+            let (file_row, _) = readable_face_file(
+                artifacts_view,
+                probe_view,
+                may_read_artifact,
+                cx,
+                facts,
+                file,
+                version,
+            )?;
             let _ = view.get(&artifact_file_key(file));
             let _ = view.get(&artifact_version_key(file, version));
             Some(FaceSeen::File {
@@ -1714,7 +1743,7 @@ mod tests {
             };
             facts.large_bytes_of = &blobs;
             let bytes = frame(&args);
-            set_own_face_with_artifacts(&cx, &snap, None, &bytes, &facts)
+            set_own_face(&cx, &snap, &bytes, &facts)
         };
 
         // Unreadable / missing file is refused with memory.no_such_row (no probing oracle).
