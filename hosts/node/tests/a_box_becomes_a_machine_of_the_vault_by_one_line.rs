@@ -471,8 +471,12 @@ fn a_fresh_folder_becomes_a_machine_of_the_vault_by_the_line_and_one_command() {
     );
     let dir_names: Vec<String> = std::fs::read_dir(&keys_b)
         .expect("read keys_b")
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .map(|e| {
+            e.expect("read keys_b entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     assert!(
         dir_names.iter().any(|n| n == OWN_KEY_FILE),
@@ -963,6 +967,27 @@ fn a_temporary_link_with_no_job_ends_the_machines_grant_and_it_is_sent_nothing_a
         .then_some(())
     });
 
+    // Confirm B holds a Standing grant on A and stands in B's machine list before the cutoff.
+    let grants_before = owner_call(&door_a, Value::Null, "grant.show", Value::Null);
+    let b_grants_before: Vec<&Value> = grants_before["output"]["grants"]
+        .as_array()
+        .expect("grants array before cutoff")
+        .iter()
+        .filter(|g| g[0]["holder"]["id"] == machine_b_val)
+        .collect();
+    assert_eq!(
+        b_grants_before.len(),
+        1,
+        "B must hold one Standing grant before cutoff: {b_grants_before:?}"
+    );
+    assert_eq!(b_grants_before[0][1], json!("Standing"));
+    assert!(
+        machines_seen_at_door(&door_b, &owner_key_a)
+            .iter()
+            .any(|m| m["machine"] == machine_b_val),
+        "B must stand in its own machine list before cutoff"
+    );
+
     // Advance clock past the temporary cutoff (20_000 -> 20_001).
     clock.set(20_001);
 
@@ -972,11 +997,12 @@ fn a_temporary_link_with_no_job_ends_the_machines_grant_and_it_is_sent_nothing_a
         let _ = door::ask(&door_a, "status", &json!({}));
         let _ = door::ask(&door_b, "status", &json!({}));
         let grants = owner_call(&door_a, Value::Null, "grant.show", Value::Null);
-        let b_live_grant = grants["output"]["grants"]
+        let b_grants: Vec<&Value> = grants["output"]["grants"]
             .as_array()?
             .iter()
-            .any(|g| g[0]["holder"]["id"] == machine_b_val && g[1] == json!("Standing"));
-        (!b_live_grant).then_some(())
+            .filter(|g| g[0]["holder"]["id"] == machine_b_val)
+            .collect();
+        (!b_grants.is_empty() && b_grants.iter().all(|g| g[1] == json!("Ended"))).then_some(())
     });
 
     // Wait for B itself to give up its own standing at the cutoff.
@@ -1042,13 +1068,11 @@ fn a_temporary_link_with_no_job_ends_the_machines_grant_and_it_is_sent_nothing_a
         offered.is_empty(),
         "A must offer NOTHING to B after its temporary cutoff: {offered:?}"
     );
-    assert!(
-        !host_b
-            .gate()
-            .machine_join_record(&machine_b)
-            .is_some_and(|(_, _, is_in, _)| is_in),
-        "B gave itself up at cutoff"
-    );
+    let (_, _, is_in, _) = host_b
+        .gate()
+        .machine_join_record(&machine_b)
+        .expect("B holds its own machine record");
+    assert!(!is_in, "B gave itself up at cutoff");
 
     let _ = host_b.turn(TickBudget::default());
     // Scan B's store directly to assert Turn 2's bytes NEVER arrived anywhere in B's store!

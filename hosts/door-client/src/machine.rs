@@ -700,8 +700,11 @@ mod tests {
         flipped[last] = if flipped[last] == b'0' { b'1' } else { b'0' };
         let flipped = String::from_utf8(flipped).unwrap();
 
-        let bad_cases = [
-            "".to_owned(),
+        let empty_err = MachineLine::parse("").expect_err("must refuse empty machine line");
+        assert_eq!(empty_err.word(), MACHINE_LINE_UNREADABLE);
+        assert!(!empty_err.is_transport());
+
+        let non_empty_bad_cases = [
             "not-a-machine-line".to_owned(),
             MACHINE_LINE_PREFIX.to_owned(),
             format!("{MACHINE_LINE_PREFIX}zzzz"),
@@ -711,13 +714,11 @@ mod tests {
             format!("{} {}", &valid[..24], &valid[24..]),
             valid.to_ascii_uppercase(),
         ];
-        for bad in bad_cases {
+        for bad in non_empty_bad_cases {
             let err = MachineLine::parse(&bad).expect_err("must refuse unreadable line");
             assert_eq!(err.word(), MACHINE_LINE_UNREADABLE);
             assert!(!err.is_transport());
-            if bad.len() > 8 {
-                assert!(!err.to_string().contains(&bad));
-            }
+            assert!(!err.to_string().contains(&bad));
         }
     }
 
