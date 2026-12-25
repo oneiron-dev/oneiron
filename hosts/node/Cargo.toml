@@ -80,6 +80,7 @@ pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
 pack-room-participation = { path = "../../packs/pack-room-participation" }
 pack-talk = { path = "../../packs/pack-talk" }
 pack-tasks = { path = "../../packs/pack-tasks" }
+pack-timers = { path = "../../packs/pack-timers" }
 proofs-harness = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

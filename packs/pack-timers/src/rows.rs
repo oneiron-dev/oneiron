@@ -28,6 +28,10 @@ pub(crate) struct Plan {
     /// Watch configuration pinned at arming time; `None` for a plain timer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub watch: Option<WatchSpec>,
+    /// The moment of the act that brought it into `state`; a new `when` leaves it. `None`: the timer entered its state
+    /// before this was kept, and its row stands as it was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Moment>,
 }
 
 /// Watch configuration kept on [`Plan`]: the armer's program, language and declared imports.

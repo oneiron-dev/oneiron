@@ -158,6 +158,7 @@ impl Act<'_> {
             state: State::Armed,
             act: origin,
             watch: None,
+            since: Some(self.cx.at),
         };
         Ok(self.set(timer, plan, batch))
     }
@@ -198,6 +199,7 @@ impl Act<'_> {
                 language: args.language,
                 imports: args.imports,
             }),
+            since: Some(self.cx.at),
         };
         Ok(self.set(timer, plan, batch))
     }
@@ -279,10 +281,17 @@ impl Act<'_> {
         if timer.plan.state == State::Disarmed && state != State::Disarmed {
             self.one_more()?;
         }
+        // One that is in this state already entered it with an earlier act.
+        let since = if timer.plan.state == state {
+            timer.plan.since
+        } else {
+            Some(self.cx.at)
+        };
         Ok(self.set(
             timer.id,
             Plan {
                 state,
+                since,
                 ..timer.plan
             },
             Batch::new(),
@@ -641,6 +650,7 @@ impl Act<'_> {
             when: timer.plan.when,
             state: timer.plan.state,
             watch,
+            since: timer.plan.since,
         }
     }
 

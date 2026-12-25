@@ -181,6 +181,10 @@ pub struct TimerSeen {
     /// Watch state (program, carried value, last answer); `None` for a plain timer.
     #[serde(default)]
     pub watch: Option<WatchSeen>,
+    /// When it entered its `state`: the moment of the act that armed, paused, resumed or disarmed it. `None`: it did so
+    /// before timers kept that moment.
+    #[serde(default)]
+    pub since: Option<Moment>,
 }
 
 /// The output of `timers.list`: the timers of a place, the next due first and those with nothing due last. A form of

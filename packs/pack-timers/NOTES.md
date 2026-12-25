@@ -26,6 +26,11 @@ first of the trigger's own times after now, as in the core's rule for a repeatin
 - **How a timer is set and what became of an occurrence are two tables**, because people write the one and the pack the
   other: a firing on one machine never writes over a pause made on another. Each occurrence names the act that set the
   timer so; one left armed by an earlier setting wakes nobody.
+- **Since when a timer is in its state is kept on its plan** (`since`, shown by `timers.read` and `timers.list`), and
+  an act that leaves the state as it is leaves the moment too: a new `when`, a pause of a paused timer. The plan's own
+  stamp would not do: a new `when` writes that row as well. A plan from before the field reads as it was written, and
+  shows no moment until its timer next enters another state. `PACK.md` does not name the field: its bytes are part of
+  the pack's pin.
 - **Not `schedule.arm`.** That verb of the core has a floor of one second built in and takes no wall time from a caller,
   and what it hands a firing names no armer. **Not a job that calls `dispatch.wake` by its declaration** either: no
   argument it can name is the armer or the occurrence.

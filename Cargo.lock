@@ -2952,6 +2952,7 @@ dependencies = [
  "pack-source-import",
  "pack-talk",
  "pack-tasks",
+ "pack-timers",
  "postcard",
  "proofs-harness",
  "proofs-host",
