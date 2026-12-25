@@ -860,6 +860,76 @@ fn ws_address_is_a_risky_machine_setting_empty_by_default() {
 }
 
 #[test]
+fn ws_plain_beyond_loopback_is_a_risky_machine_setting_false_by_default() {
+    use core_decls::setting::{CompareRule, PlaceKind, SetBy, Sync};
+
+    let decl = setting_keys()
+        .into_iter()
+        .find(|k| k.name == KEY_WS_PLAIN_BEYOND_LOOPBACK)
+        .expect("machine.ws_plain_beyond_loopback is declared");
+    assert_eq!(decl.places, vec![PlaceKind::Machine]);
+    assert_eq!(decl.sync, Sync::Install);
+    assert_eq!(decl.set_by, SetBy::Risky);
+    assert_eq!(decl.rule, CompareRule::NotComparable);
+    assert_eq!(decl.default, Value::Bool(false));
+    assert_eq!(decl.strictest, Value::Bool(false));
+
+    let mut w = World::start_a();
+    let keys = KeyTable::build(
+        setting_keys()
+            .into_iter()
+            .map(|k| (Name::new("machine"), k)),
+    )
+    .unwrap();
+    apply(&mut w.wh, core_setting::first_commit(&keys)).unwrap();
+    let at = ReadAt {
+        machine: Some(w.home.0),
+        ..ReadAt::vault()
+    };
+    assert_eq!(
+        value_in_force(
+            &w.store.snapshot(),
+            &keys,
+            &KEY_WS_PLAIN_BEYOND_LOOPBACK,
+            &at
+        )
+        .unwrap()
+        .value,
+        Value::Bool(false)
+    );
+    let set = core_setting::set(
+        &w.store.snapshot(),
+        &keys,
+        &KEY_WS_PLAIN_BEYOND_LOOPBACK,
+        SettingPlace::Machine(w.home.0),
+        Value::Bool(true),
+    )
+    .unwrap();
+    apply(&mut w.wh, set).unwrap();
+    assert_eq!(
+        value_in_force(
+            &w.store.snapshot(),
+            &keys,
+            &KEY_WS_PLAIN_BEYOND_LOOPBACK,
+            &at
+        )
+        .unwrap()
+        .value,
+        Value::Bool(true)
+    );
+    assert!(
+        core_setting::set(
+            &w.store.snapshot(),
+            &keys,
+            &KEY_WS_PLAIN_BEYOND_LOOPBACK,
+            SettingPlace::Vault,
+            Value::Bool(true),
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn mcp_http_listen_is_a_risky_machine_setting_unset_by_default_and_loopback_only() {
     use core_decls::setting::{CompareRule, PlaceKind, SetBy, Sync};
 

@@ -147,15 +147,18 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use host_door_client::answers::RawAnswer;
 pub use host_door_client::ws as ws_client;
-pub use core_machine::{KEY_MCP_HTTP_LISTEN, KEY_WS_ADDRESS, LoopbackListen};
+pub use core_machine::{
+    KEY_MCP_HTTP_LISTEN, KEY_WS_ADDRESS, KEY_WS_PLAIN_BEYOND_LOOPBACK, LoopbackListen,
+};
 pub use host_door_client::invite;
 pub use host_door_client::{
     DOOR_VAR, INVITE_ADDRESS_MISSING, INVITE_LINE_PREFIX, INVITE_LINE_UNREADABLE,
     INVITE_PROOF_HEADER, INVITE_TLS_UNSUPPORTED, INVITE_WRONG_DOOR, InviteError, InviteLine,
     JoinedByLine, OWN_KEY_FILE, OwnKey, PATH_SILENT, REFUSAL_HEADER, SIGN_THIS_FIRST, SILENT_AFTER,
-    arrived, ask, ask_calls, ask_calls_with, ask_raw, ask_waiting, call_as, calls_with_arrivals,
-    door_in, found_door, fresh_name, fresh_proofs_as, join_by_invite_line, mcp_books_in,
-    mcp_http_door_in, plain_bytes, proofs_as, read_mcp_http_door, read_ws_door, ws_door_in,
+    WS_DOOR_MACHINE_MISMATCH, WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WsRefusal, arrived, ask, ask_calls,
+    ask_calls_with, ask_raw, ask_waiting, call_as, calls_with_arrivals, door_in, found_door,
+    fresh_name, fresh_proofs_as, join_by_invite_line, mcp_books_in, mcp_http_door_in, plain_bytes,
+    proofs_as, read_mcp_http_door, read_ws_door, refusal_word, ws_door_in,
 };
 
 /// Host-supplied manager for the loopback HTTP MCP door, installed by the home program (`oneiron`).
@@ -650,13 +653,14 @@ impl Host {
             self.forms.clone(),
             Arc::clone(&commit_seq),
         );
-        let listeners = listening(route.clone())?;
-        // Bind the WebSocket door immediately from `machine.ws_listen` (defaulting to `127.0.0.1:0`)
-        // before Unix acceptors start, so the first `status` and `<keys>/ws-door` see it ready.
+        // Bind the WebSocket door and publish `<keys>/ws-door` BEFORE binding the Unix door
+        // sockets, so any client observing `<keys>/door` / `<keys>/seats` already sees
+        // `<keys>/ws-door` and `status["ws_door"]` ready (order owned by construction).
         let mut ws_manager =
-            ws_listener::Manager::new(owner_door, route, send.clone(), waiting.clone());
+            ws_listener::Manager::new(owner_door, route.clone(), send.clone(), waiting.clone())?;
         let mut ws_seq = self.gate.seq();
         self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
+        let listeners = listening(route)?;
         let mut mcp_http =
             mcp_http_factory().map(|f| f(owner_door, seats_door, self.forms.clone()));
         let mut mcp_http_seq = self.gate.seq();
@@ -914,6 +918,13 @@ impl Host {
             })
     }
 
+    fn ws_plain_beyond_loopback_setting(&self) -> bool {
+        self.gate
+            .machine_setting_in_force(&core_machine::KEY_WS_PLAIN_BEYOND_LOOPBACK)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+    }
+
     fn sync_ws_listener(&mut self, ws: &mut ws_listener::Manager, ws_seq: &mut u64) {
         let seq = self.gate.seq();
         if seq == *ws_seq && ws.initialized() {
@@ -921,7 +932,9 @@ impl Host {
         }
         *ws_seq = seq;
         let configured = self.ws_listen_setting();
-        ws.reconcile(&configured);
+        let allow_plain = self.ws_plain_beyond_loopback_setting();
+        let door_signer = self.gate.ws_door_signer();
+        ws.reconcile(&configured, allow_plain, door_signer);
         self.ws_bound = ws.bound().map(str::to_owned);
     }
 

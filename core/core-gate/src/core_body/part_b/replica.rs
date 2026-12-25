@@ -70,6 +70,30 @@ impl Gate {
             .and_then(|k| self.keystore.signer_for(&k, core_replica::path::PURPOSE_PEER_PROOF))
     }
 
+    /// This machine's own key, lent to the host to prove its outside WebSocket door over a
+    /// sealed TLS 1.3 channel binding under [`core_machine::PURPOSE_WS_DOOR_PROOF`] alone.
+    /// `None` when the keystore here keeps no key whose [`MachineId::of_key`] is this machine.
+    pub fn ws_door_signer(&self) -> Option<core_secret::PurposeSigner> {
+        let me = MachineId(self.machine);
+        let named = self
+            .folded
+            .machine
+            .record(&me)
+            .map(|r| KeyHandle(r.key.id()));
+        named
+            .into_iter()
+            .chain(self.signing_key)
+            .find(|k| {
+                self.keystore
+                    .public(k)
+                    .is_some_and(|public| MachineId::of_key(&public) == me)
+            })
+            .and_then(|k| {
+                self.keystore
+                    .signer_for(&k, core_machine::PURPOSE_WS_DOOR_PROOF)
+            })
+    }
+
     /// This machine's signed mark of what its copy holds (Replica's `mark_full_copy`, signed with
     /// this machine's own key, the one Machine's fold names for it): the value the owner hands the
     /// home machine in [`HandOverArgs`] when he picks this machine as the new home. It reads every

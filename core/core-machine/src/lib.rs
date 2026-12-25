@@ -243,8 +243,8 @@ pub use settings::{
     CARD_TOOL_WAIT_DEFAULT_MS, CODE_GUEST_BUDGET_DEFAULT, DEFAULT_WS_LISTEN, HomeCandidate,
     KEY_CARD_TOOL_WAIT_MS, KEY_CODE_GUEST_BUDGET, KEY_DOOR_STOP_WAIT_MS, KEY_HOME_PICK,
     KEY_MCP_HTTP_LISTEN, KEY_MLDSA87_PROVIDER, KEY_REMOVE_LAST_FULL_COPY, KEY_RESIDENCE,
-    KEY_START_SHOWN_CHARS, KEY_STEP_PROFILE, KEY_UNIT_READABLE_PATHS, KEY_WS_ADDRESS,
-    KEY_WS_LISTEN,
+    KEY_START_SHOWN_CHARS, KEY_STEP_PROFILE, KEY_UNIT_READABLE_PATHS, KEY_WS_ADDRESS, KEY_WS_LISTEN,
+    KEY_WS_PLAIN_BEYOND_LOOPBACK,
     LoopbackListen, MLDSA87_PROVIDER_FASTPQ, MLDSA87_PROVIDER_ML_DSA, RESIDENCE_LEVELS,
     ResidenceLevel, ResidenceLevelRow, START_SHOWN_DEFAULT_CHARS, STEP_PROFILE_ALL,
     STEP_PROFILE_OFF, StepProfile, UNIT_READABLE_PATHS_TEXT, home_candidate, home_keeps_everything,
@@ -258,6 +258,10 @@ use core_people::PersonId;
 use core_base::register::{Invariant, Life, Name, Refusal, Row};
 use core_rows::scope::Moment;
 use core_secret::{PublicKey, ReceivingKey};
+
+/// The purpose under which a machine's signing key proves its outside WebSocket door over a
+/// sealed TLS 1.3 channel binding.
+pub const PURPOSE_WS_DOOR_PROOF: Purpose = Purpose::new("host.ws_door.proof");
 use core_decls::setting::Value;
 use core_setting::SettingPart;
 use core_rows::store::KindDecl;

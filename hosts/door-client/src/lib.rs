@@ -24,3 +24,4 @@ pub use invite::{
     REFUSAL_HEADER, join_by_invite_line,
 };
 pub use keys::{Caller, OWN_KEY_FILE, OwnKey, RECOVERY_KIT_HEAD};
+pub use ws::{WS_DOOR_MACHINE_MISMATCH, WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WsRefusal, refusal_word};

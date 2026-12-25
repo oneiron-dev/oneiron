@@ -12,7 +12,7 @@
 //! output or error strings.
 
 use crate::OwnKey;
-use crate::ws::Wire;
+use crate::ws::{SealedStream, Wire};
 use core_base::fingerprint::{Id, Purpose};
 use core_people::{InvitationId, PersonId};
 use core_secret::{PublicKey, Signature};
@@ -291,8 +291,15 @@ pub struct JoinedByLine {
 
 #[derive(Debug, PartialEq, Eq)]
 enum DoorTarget {
-    Tcp { connect: String, uri: String },
-    Unix { path: PathBuf, uri: String },
+    Tcp {
+        connect: String,
+        uri: String,
+        sealed: bool,
+    },
+    Unix {
+        path: PathBuf,
+        uri: String,
+    },
 }
 
 fn parse_door_address(raw: &str) -> Result<DoorTarget, InviteError> {
@@ -309,11 +316,27 @@ fn parse_door_address(raw: &str) -> Result<DoorTarget, InviteError> {
             "the outside door address contains whitespace or control characters",
         ));
     }
-    if trimmed.starts_with("wss://") {
-        return Err(InviteError::refused(
-            INVITE_TLS_UNSUPPORTED,
-            "the outside door does not serve wss:// yet",
-        ));
+    if let Some(rest) = trimmed.strip_prefix("wss://") {
+        let (authority, path) = match rest.find('/') {
+            Some(pos) => (&rest[..pos], &rest[pos..]),
+            None => (rest, ""),
+        };
+        if authority.is_empty() {
+            return Err(InviteError::refused(
+                INVITE_LINE_UNREADABLE,
+                "the outside door address names no host",
+            ));
+        }
+        let uri = if path.is_empty() {
+            format!("wss://{authority}/door")
+        } else {
+            trimmed.to_owned()
+        };
+        return Ok(DoorTarget::Tcp {
+            connect: authority.to_owned(),
+            uri,
+            sealed: true,
+        });
     }
     if let Some(rest) = trimmed.strip_prefix("ws://") {
         let (authority, path) = match rest.find('/') {
@@ -334,6 +357,7 @@ fn parse_door_address(raw: &str) -> Result<DoorTarget, InviteError> {
         return Ok(DoorTarget::Tcp {
             connect: authority.to_owned(),
             uri,
+            sealed: false,
         });
     }
     if let Some(path) = trimmed.strip_prefix("unix:") {
@@ -356,7 +380,8 @@ fn parse_door_address(raw: &str) -> Result<DoorTarget, InviteError> {
     }
     Ok(DoorTarget::Tcp {
         connect: trimmed.to_owned(),
-        uri: format!("ws://{trimmed}/door"),
+        uri: format!("wss://{trimmed}/door"),
+        sealed: true,
     })
 }
 
@@ -386,10 +411,28 @@ pub fn join_by_invite_line(
     let (key, created_key) = OwnKey::open_or_make(keys_folder).map_err(InviteError::key)?;
 
     match target {
-        DoorTarget::Tcp { connect, uri } => {
+        DoorTarget::Tcp {
+            connect,
+            uri,
+            sealed: true,
+        } => {
+            let (tls, binding) = SealedStream::connect_tcp(&connect, Some(JOIN_IO_TIMEOUT))
+                .map_err(|e| {
+                    InviteError::transport(format!("could not connect to outside door: {e}"))
+                })?;
+            let wire =
+                Wire::open_as_invitee_sealed_stream(tls, binding, &uri, &key, &parsed, None)?;
+            finish_join(wire, &key, &parsed, created_key)
+        }
+        DoorTarget::Tcp {
+            connect,
+            uri,
+            sealed: false,
+        } => {
             let stream = TcpStream::connect(&connect).map_err(|e| {
                 InviteError::transport(format!("could not connect to outside door: {e}"))
             })?;
+            let _ = stream.set_nodelay(true);
             let _ = stream.set_read_timeout(Some(JOIN_IO_TIMEOUT));
             let _ = stream.set_write_timeout(Some(JOIN_IO_TIMEOUT));
             let wire = Wire::open_as_invitee(stream, &uri, &key, &parsed, None)?;
@@ -577,12 +620,21 @@ mod tests {
     }
 
     #[test]
-    fn door_address_parser_handles_plain_ws_unix_and_refuses_wss_or_empty() {
+    fn door_address_parser_handles_sealed_plain_unix_and_refuses_unknown_or_empty() {
         assert_eq!(
             parse_door_address("127.0.0.1:9000").unwrap(),
             DoorTarget::Tcp {
                 connect: "127.0.0.1:9000".into(),
-                uri: "ws://127.0.0.1:9000/door".into(),
+                uri: "wss://127.0.0.1:9000/door".into(),
+                sealed: true,
+            }
+        );
+        assert_eq!(
+            parse_door_address("wss://example.com:443/door").unwrap(),
+            DoorTarget::Tcp {
+                connect: "example.com:443".into(),
+                uri: "wss://example.com:443/door".into(),
+                sealed: true,
             }
         );
         assert_eq!(
@@ -590,13 +642,14 @@ mod tests {
             DoorTarget::Tcp {
                 connect: "127.0.0.1:9000".into(),
                 uri: "ws://127.0.0.1:9000/custom".into(),
+                sealed: false,
             }
         );
         assert_eq!(
-            parse_door_address("wss://example.com:443/door")
+            parse_door_address("https://example.com:443/door")
                 .unwrap_err()
                 .word(),
-            INVITE_TLS_UNSUPPORTED
+            INVITE_LINE_UNREADABLE
         );
         assert_eq!(
             parse_door_address("   ").unwrap_err().word(),

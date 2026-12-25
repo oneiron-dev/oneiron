@@ -54,6 +54,10 @@ pub const DEFAULT_WS_LISTEN: &str = "127.0.0.1:0";
 /// default) means none is known (invites still succeed and say so, and join takes an address beside
 /// the line).
 pub const KEY_WS_ADDRESS: Name = Name::new("machine.ws_address");
+/// Whether this machine's outside WebSocket door accepts plain (unsealed) TCP connections on a
+/// place that is not loopback (for a route that seals by itself). Default: `false` (sealed TLS 1.3
+/// only beyond loopback; plain stays served on loopback and Unix sockets).
+pub const KEY_WS_PLAIN_BEYOND_LOOPBACK: Name = Name::new("machine.ws_plain_beyond_loopback");
 /// Where this machine's HTTP MCP door listens on loopback: empty (`""`, default) means not served;
 /// otherwise a loopback socket address (`127.0.0.1:<port>` or `[::1]:<port>`). Non-loopback
 /// addresses are refused before commit and before bind.
@@ -412,6 +416,19 @@ pub fn setting_keys() -> Vec<KeyDecl> {
             KEY_WS_ADDRESS,
             Value::Text(String::new()),
             Value::Text(String::new()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Machine])
+        .sync(Sync::Install)
+        .risky(),
+        // Risky: allowing plain (unsealed) TCP connections beyond loopback exposes calls and
+        // invitation secrets on that route, so only the Owner (or a Grant of the Owner's that
+        // names the key) may enable it (for a route that seals by itself). Install-local: belongs
+        // to this machine alone. False by default (sealed only beyond loopback).
+        KeyDecl::new(
+            KEY_WS_PLAIN_BEYOND_LOOPBACK,
+            Value::Bool(false),
+            Value::Bool(false),
             CompareRule::NotComparable,
         )
         .at(&[PlaceKind::Machine])

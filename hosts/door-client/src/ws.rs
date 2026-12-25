@@ -7,13 +7,22 @@
 
 pub mod codec;
 pub mod rpc;
+pub mod sealed;
 pub mod sub;
+
+pub use sealed::{
+    ChannelBinding, MAX_GREETING_BYTES, ProvedDoor, SEALED_GREETING_VERSION, SealedGreeting,
+    SealedStream, TLS_EXPORTER_LABEL, TLS_RECORD_HANDSHAKE, WS_DOOR_MACHINE_MISMATCH,
+    WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WireRefusalBody, WireRefusalLine, WsRefusal,
+    client_tls_config, door_proof_message, refusal_word, tls13_ring_provider,
+};
 
 use crate::OwnKey;
 use crate::answers::RawAnswer;
 use crate::invite::{
     INVITE_PROOF_HEADER, INVITE_WRONG_DOOR, InviteError, InviteLine, InviteeProof, REFUSAL_HEADER,
 };
+use core_base::fingerprint::Id;
 use core_secret::PublicKey;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -99,25 +108,14 @@ fn is_timeout_error(err: &io::Error) -> bool {
     )
 }
 
-fn upgrade<S: Read + Write>(
-    mut stream: S,
+fn finish_standing_upgrade<S: Read + Write>(
+    stream: S,
     uri: &str,
     origin: Option<&str>,
     key: &OwnKey,
+    challenge: &core_people::Challenge,
     limit: Option<usize>,
 ) -> io::Result<WebSocket<S>> {
-    // The fixed-size challenge precedes HTTP. No upgrade response can follow
-    // this line until we have sent the GET.
-    let mut line = Vec::new();
-    BufReader::new(&mut stream)
-        .take(4096)
-        .read_until(b'\n', &mut line)?;
-    if !line.ends_with(b"\n") {
-        return Err(invalid("incomplete challenge"));
-    }
-    // Decode into the struct first so duplicate challenge fields cannot be hidden by a Value.
-    let challenge: core_people::Challenge =
-        serde_json::from_slice(&line).map_err(|_| invalid("invalid challenge"))?;
     let caller = key
         .prove(&serde_json::to_value(challenge)?)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
@@ -144,31 +142,73 @@ fn upgrade<S: Read + Write>(
     Ok(socket)
 }
 
-fn upgrade_invitee<S: Read + Write>(
+fn upgrade<S: Read + Write>(
     mut stream: S,
+    uri: &str,
+    origin: Option<&str>,
+    key: &OwnKey,
+    limit: Option<usize>,
+) -> io::Result<WebSocket<S>> {
+    // The fixed-size challenge precedes HTTP. No upgrade response can follow
+    // this line until we have sent the GET.
+    let mut line = Vec::new();
+    BufReader::new(&mut stream)
+        .take(4096)
+        .read_until(b'\n', &mut line)?;
+    if !line.ends_with(b"\n") {
+        return Err(invalid("incomplete challenge"));
+    }
+    if let Some(refusal) = WireRefusalLine::try_parse(&line) {
+        return Err(refusal.into_io_error());
+    }
+    // Decode into the struct first so duplicate challenge fields cannot be hidden by a Value.
+    let challenge: core_people::Challenge =
+        serde_json::from_slice(&line).map_err(|_| invalid("invalid challenge"))?;
+    finish_standing_upgrade(stream, uri, origin, key, &challenge, limit)
+}
+
+fn upgrade_sealed_stream<S: Read + Write>(
+    mut tls: SealedStream<S>,
+    binding: ChannelBinding,
+    uri: &str,
+    origin: Option<&str>,
+    expected_machine: Id,
+    key: &OwnKey,
+    limit: Option<usize>,
+) -> io::Result<WebSocket<SealedStream<S>>> {
+    let mut line = Vec::new();
+    (&mut tls)
+        .take(MAX_GREETING_BYTES as u64)
+        .read_until(b'\n', &mut line)?;
+    if !line.ends_with(b"\n") {
+        return Err(invalid("incomplete sealed door greeting"));
+    }
+    if let Some(refusal) = WireRefusalLine::try_parse(&line) {
+        return Err(refusal.into_io_error());
+    }
+    let greeting: SealedGreeting = serde_json::from_slice(&line).map_err(|_| {
+        WsRefusal::new(
+            WS_DOOR_MACHINE_MISMATCH,
+            "the outside door sent no valid machine proof",
+        )
+        .into_io_error()
+    })?;
+    let proved = greeting
+        .verify(expected_machine, &binding)
+        .map_err(WsRefusal::into_io_error)?;
+    finish_standing_upgrade(tls, uri, origin, key, proved.challenge(), limit)
+}
+
+fn finish_invitee_upgrade<S: Read + Write>(
+    stream: S,
     uri: &str,
     key: &OwnKey,
     line: &InviteLine,
+    challenge: &core_people::Challenge,
     limit: Option<usize>,
 ) -> Result<WebSocket<S>, InviteError> {
-    let mut challenge_line = Vec::new();
-    BufReader::new(&mut stream)
-        .take(4096)
-        .read_until(b'\n', &mut challenge_line)
-        .map_err(|e| InviteError::transport(format!("failed to read door challenge: {e}")))?;
-    if !challenge_line.ends_with(b"\n") {
-        return Err(InviteError::transport("incomplete door challenge"));
-    }
-    let challenge: core_people::Challenge = serde_json::from_slice(&challenge_line)
-        .map_err(|_| InviteError::transport("invalid door challenge"))?;
-    if challenge.vault != line.vault() || challenge.machine != line.machine() {
-        return Err(InviteError::refused(
-            INVITE_WRONG_DOOR,
-            "the outside door answered for another vault or machine",
-        ));
-    }
     let signature = key
-        .prove_invitee(&challenge, &line.invitation())
+        .prove_invitee(challenge, &line.invitation())
         .map_err(InviteError::key)?;
     let proof = InviteeProof {
         invitation: line.invitation(),
@@ -225,6 +265,72 @@ fn upgrade_invitee<S: Read + Write>(
         return Err(InviteError::transport("unrequested WebSocket extension"));
     }
     Ok(socket)
+}
+
+fn upgrade_invitee<S: Read + Write>(
+    mut stream: S,
+    uri: &str,
+    key: &OwnKey,
+    line: &InviteLine,
+    limit: Option<usize>,
+) -> Result<WebSocket<S>, InviteError> {
+    let mut challenge_line = Vec::new();
+    BufReader::new(&mut stream)
+        .take(4096)
+        .read_until(b'\n', &mut challenge_line)
+        .map_err(|e| InviteError::transport(format!("failed to read door challenge: {e}")))?;
+    if !challenge_line.ends_with(b"\n") {
+        return Err(InviteError::transport("incomplete door challenge"));
+    }
+    if let Some(refusal) = WireRefusalLine::try_parse(&challenge_line) {
+        return Err(InviteError::refused(refusal.word(), refusal.why()));
+    }
+    let challenge: core_people::Challenge = serde_json::from_slice(&challenge_line)
+        .map_err(|_| InviteError::transport("invalid door challenge"))?;
+    if challenge.vault != line.vault() || challenge.machine != line.machine() {
+        return Err(InviteError::refused(
+            INVITE_WRONG_DOOR,
+            "the outside door answered for another vault or machine",
+        ));
+    }
+    finish_invitee_upgrade(stream, uri, key, line, &challenge, limit)
+}
+
+fn upgrade_invitee_sealed_stream<S: Read + Write>(
+    mut tls: SealedStream<S>,
+    binding: ChannelBinding,
+    uri: &str,
+    key: &OwnKey,
+    line: &InviteLine,
+    limit: Option<usize>,
+) -> Result<WebSocket<SealedStream<S>>, InviteError> {
+    let mut greeting_line = Vec::new();
+    (&mut tls)
+        .take(MAX_GREETING_BYTES as u64)
+        .read_until(b'\n', &mut greeting_line)
+        .map_err(|e| InviteError::transport(format!("failed to read sealed door greeting: {e}")))?;
+    if !greeting_line.ends_with(b"\n") {
+        return Err(InviteError::transport("incomplete sealed door greeting"));
+    }
+    if let Some(refusal) = WireRefusalLine::try_parse(&greeting_line) {
+        return Err(InviteError::refused(refusal.word(), refusal.why()));
+    }
+    let greeting: SealedGreeting = serde_json::from_slice(&greeting_line).map_err(|_| {
+        InviteError::refused(
+            WS_DOOR_MACHINE_MISMATCH,
+            "the outside door sent no valid machine proof",
+        )
+    })?;
+    let proved = greeting
+        .verify(line.machine(), &binding)
+        .map_err(|r| InviteError::refused(r.word(), r.why()))?;
+    if proved.challenge().vault != line.vault() {
+        return Err(InviteError::refused(
+            INVITE_WRONG_DOOR,
+            "the outside door answered for another vault",
+        ));
+    }
+    finish_invitee_upgrade(tls, uri, key, line, proved.challenge(), limit)
 }
 
 struct BeatState {
@@ -307,6 +413,18 @@ impl<S: Read + Write> Wire<S> {
         beat: Option<sub::Beat>,
     ) -> io::Result<Self> {
         let socket = upgrade(stream, uri, origin, key, decoded_limit)?;
+        Self::finish_open(socket, key, decoded_limit, beat)
+    }
+
+    /// Opens an invitee-scoped WebSocket wire to the outside door for the one invitation carried by
+    /// `line`, proved by `key` (which speaks for nobody yet). Refuses before sending the secret if
+    /// the door's challenge names another vault or machine.
+    fn finish_open(
+        socket: WebSocket<S>,
+        key: &OwnKey,
+        decoded_limit: Option<usize>,
+        beat: Option<sub::Beat>,
+    ) -> io::Result<Self> {
         let mut wire = Self {
             socket: Some(socket),
             actor: key.public(),
@@ -326,17 +444,11 @@ impl<S: Read + Write> Wire<S> {
         Ok(wire)
     }
 
-    /// Opens an invitee-scoped WebSocket wire to the outside door for the one invitation carried by
-    /// `line`, proved by `key` (which speaks for nobody yet). Refuses before sending the secret if
-    /// the door's challenge names another vault or machine.
-    pub fn open_as_invitee(
-        stream: S,
-        uri: &str,
+    fn finish_open_invitee(
+        socket: WebSocket<S>,
         key: &OwnKey,
-        line: &InviteLine,
         decoded_limit: Option<usize>,
     ) -> Result<Self, InviteError> {
-        let socket = upgrade_invitee(stream, uri, key, line, decoded_limit)?;
         let mut wire = Self {
             socket: Some(socket),
             actor: key.public(),
@@ -354,6 +466,17 @@ impl<S: Read + Write> Wire<S> {
             InviteError::transport(err.to_string())
         })?;
         Ok(wire)
+    }
+
+    pub fn open_as_invitee(
+        stream: S,
+        uri: &str,
+        key: &OwnKey,
+        line: &InviteLine,
+        decoded_limit: Option<usize>,
+    ) -> Result<Self, InviteError> {
+        let socket = upgrade_invitee(stream, uri, key, line, decoded_limit)?;
+        Self::finish_open_invitee(socket, key, decoded_limit)
     }
 
     pub fn peer_decoders(&self) -> &[String] {
@@ -560,6 +683,133 @@ impl<S: Read + Write> Wire<S> {
         self.subs.closed();
         self.queued.clear();
         self.finish(CloseCode::Normal)
+    }
+}
+
+impl<S: Read + Write> Wire<SealedStream<S>> {
+    /// Opens a sealed TLS 1.3 WebSocket wire over `stream`, proving the door's signing key against
+    /// `expected_machine` over this channel's RFC 9266 binding before sending any caller proof.
+    pub fn open_sealed(
+        stream: S,
+        uri: &str,
+        expected_machine: Id,
+        key: &OwnKey,
+        decoded_limit: Option<usize>,
+    ) -> io::Result<Self> {
+        Self::open_sealed_with_beat(
+            stream,
+            uri,
+            None,
+            expected_machine,
+            key,
+            decoded_limit,
+            None,
+        )
+    }
+
+    /// Like [`Wire::open_sealed`], with optional `Origin` header and holder-configured silence
+    /// detection (`beat`).
+    pub fn open_sealed_with_beat(
+        stream: S,
+        uri: &str,
+        origin: Option<&str>,
+        expected_machine: Id,
+        key: &OwnKey,
+        decoded_limit: Option<usize>,
+        beat: Option<sub::Beat>,
+    ) -> io::Result<Self> {
+        let (tls, binding) = SealedStream::connect(stream)?;
+        Self::open_sealed_stream(
+            tls,
+            binding,
+            uri,
+            origin,
+            expected_machine,
+            key,
+            decoded_limit,
+            beat,
+        )
+    }
+
+    /// Completes a sealed standing-caller upgrade over an already-handshaked [`SealedStream`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_sealed_stream(
+        tls: SealedStream<S>,
+        binding: ChannelBinding,
+        uri: &str,
+        origin: Option<&str>,
+        expected_machine: Id,
+        key: &OwnKey,
+        decoded_limit: Option<usize>,
+        beat: Option<sub::Beat>,
+    ) -> io::Result<Self> {
+        let socket = upgrade_sealed_stream(
+            tls,
+            binding,
+            uri,
+            origin,
+            expected_machine,
+            key,
+            decoded_limit,
+        )?;
+        Self::finish_open(socket, key, decoded_limit, beat)
+    }
+
+    /// Opens a sealed TLS 1.3 invitee-scoped WebSocket wire over `stream`, verifying the door's
+    /// machine signing key against `line.machine()` over this channel's binding BEFORE sending the
+    /// invitation secret or invitee proof.
+    pub fn open_as_invitee_sealed(
+        stream: S,
+        uri: &str,
+        key: &OwnKey,
+        line: &InviteLine,
+        decoded_limit: Option<usize>,
+    ) -> Result<Self, InviteError> {
+        let (tls, binding) = SealedStream::connect(stream).map_err(|e| {
+            InviteError::transport(format!("outside door TLS handshake failed: {e}"))
+        })?;
+        Self::open_as_invitee_sealed_stream(tls, binding, uri, key, line, decoded_limit)
+    }
+
+    /// Completes a sealed invitee upgrade over an already-handshaked [`SealedStream`].
+    pub fn open_as_invitee_sealed_stream(
+        tls: SealedStream<S>,
+        binding: ChannelBinding,
+        uri: &str,
+        key: &OwnKey,
+        line: &InviteLine,
+        decoded_limit: Option<usize>,
+    ) -> Result<Self, InviteError> {
+        let socket = upgrade_invitee_sealed_stream(tls, binding, uri, key, line, decoded_limit)?;
+        Self::finish_open_invitee(socket, key, decoded_limit)
+    }
+}
+
+impl Wire<SealedStream<TcpStream>> {
+    /// Connects TCP to `addr` with TLS 1.3 (`ClientHello` prepared before TCP connect), verifies
+    /// the door's machine signing key against `expected_machine`, and opens an authenticated wire.
+    #[allow(clippy::too_many_arguments)]
+    pub fn connect_sealed_with_beat(
+        addr: &str,
+        timeout: Option<Duration>,
+        uri: &str,
+        origin: Option<&str>,
+        expected_machine: Id,
+        key: &OwnKey,
+        decoded_limit: Option<usize>,
+        beat: Option<sub::Beat>,
+    ) -> io::Result<Self> {
+        let (tls, binding) = SealedStream::connect_tcp(addr, timeout)?;
+        Self::open_sealed_stream(
+            tls,
+            binding,
+            uri,
+            origin,
+            expected_machine,
+            key,
+            decoded_limit,
+            beat,
+        )
     }
 }
 

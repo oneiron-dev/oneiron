@@ -996,6 +996,11 @@ impl Home {
         door::read_ws_door(&self.machine.keys()).expect("the host publishes ws-door")
     }
 
+    /// This serving machine's id, as published in `status["machine"]`.
+    pub fn machine_id(&self) -> core_pack_api::base::fingerprint::Id {
+        read(&self.status["machine"])
+    }
+
     /// Enrols a device signing key of the Owner's own in `folder`, returning a [`Seat`] for
     /// authenticating as the Owner over the WebSocket or seats door.
     pub fn owner_key(&self, folder: &str) -> Seat {
@@ -1040,6 +1045,39 @@ impl Home {
         let uri = format!("ws://{addr}/door");
         door::ws_client::Wire::open_with_beat(stream, &uri, origin, &seat.key(), None, beat)
             .expect("authenticated WebSocket handshake")
+    }
+
+    /// Connects `seat` to the host's TCP WebSocket door at `addr` over TLS 1.3, checking this
+    /// machine's signing key against [`Home::machine_id`] before sending the caller's proof.
+    pub fn connect_ws_sealed(
+        &self,
+        seat: &Seat,
+        addr: &str,
+        origin: Option<&str>,
+    ) -> door::ws_client::Wire<door::ws_client::SealedStream<std::net::TcpStream>> {
+        self.connect_ws_sealed_with_beat(seat, addr, origin, None)
+    }
+
+    /// Like [`Home::connect_ws_sealed`], with optional holder-configured silence detection (`beat`).
+    pub fn connect_ws_sealed_with_beat(
+        &self,
+        seat: &Seat,
+        addr: &str,
+        origin: Option<&str>,
+        beat: Option<door::ws_client::sub::Beat>,
+    ) -> door::ws_client::Wire<door::ws_client::SealedStream<std::net::TcpStream>> {
+        let uri = format!("wss://{addr}/door");
+        door::ws_client::Wire::connect_sealed_with_beat(
+            addr,
+            Some(PATIENCE),
+            &uri,
+            origin,
+            self.machine_id(),
+            &seat.key(),
+            None,
+            beat,
+        )
+        .expect("sealed authenticated WebSocket handshake")
     }
 
     /// One call under a seat's own key at the seats' door, its answer as it is.

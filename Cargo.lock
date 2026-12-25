@@ -2718,12 +2718,16 @@ name = "host-door-client"
 version = "0.0.1"
 dependencies = [
  "core-base",
+ "core-machine",
  "core-people",
+ "core-rows",
  "core-secret",
  "core-vault",
  "getrandom 0.2.17",
  "postcard",
+ "proptest",
  "rmpv",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",

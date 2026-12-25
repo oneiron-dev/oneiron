@@ -15,8 +15,20 @@ use crate::ws::{self, Limits, Socket};
 use core_base::register::Refusal;
 use core_gate::call::BoundKey;
 use core_gate::types::CallId;
+use core_machine::MachineId;
 use core_people::{Challenge, Presented};
-use host_door_client::{Caller, INVITE_PROOF_HEADER, InviteeProof, fresh_bytes, ws_door_in};
+use core_secret::PurposeSigner;
+use host_door_client::ws::{
+    ChannelBinding, SEALED_GREETING_VERSION, SealedGreeting, TLS_RECORD_HANDSHAKE,
+    WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WireRefusalLine, door_proof_message, tls13_ring_provider,
+};
+use host_door_client::{
+    Caller, INVITE_PROOF_HEADER, InviteeProof, REFUSAL_HEADER, fresh_bytes, ws_door_in,
+};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::server::{AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage};
+use rustls::sign::CertifiedKey;
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -35,9 +47,17 @@ const PROOF_HEADER: &str = "X-Oneiron-Proof";
 /// Bound for completing challenge + HTTP upgrade + `hello` on one incoming connection.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Brief initial peek before writing the pre-HTTP challenge line: a raw HTTP/WebSocket client that
-/// speaks immediately without waiting for a challenge receives a clean HTTP 401 with no prefix.
+/// Brief initial peek before writing the pre-HTTP challenge line on plain-allowed listeners: a
+/// TLS 1.3 client (`0x16`) or raw HTTP client speaking immediately wakes `poll_readable` at once.
 const CLIENT_FIRST_WAIT: Duration = Duration::from_millis(50);
+
+/// Initial wait for TLS `ClientHello` on a non-loopback listener while
+/// `machine.ws_plain_beyond_loopback` is false. TLS clients wake immediately on the first `0x16`
+/// byte with zero added wait; silent plain clients are refused cleanly after this window.
+const SEALED_ONLY_CLIENT_FIRST_WAIT: Duration = Duration::from_millis(200);
+
+const PLAIN_BEYOND_LOOPBACK_WHY: &str = "plain outside-door connections beyond loopback are \
+    refused by default: connect over TLS 1.3 or enable machine.ws_plain_beyond_loopback";
 
 /// Counter for unique temporary file names when atomically publishing `<keys>/ws-door`.
 static ADDR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -178,7 +198,10 @@ fn parse_target(raw: &str) -> WsTarget {
 }
 
 enum RawListener {
-    Tcp(TcpListener),
+    Tcp {
+        listener: TcpListener,
+        local_addr: SocketAddr,
+    },
     Unix {
         listener: UnixListener,
         path: PathBuf,
@@ -190,9 +213,16 @@ impl RawListener {
         match target {
             WsTarget::Tcp(addr) => {
                 let listener = TcpListener::bind(&addr)?;
-                let bound = listener.local_addr()?.to_string();
+                let local_addr = listener.local_addr()?;
+                let bound = local_addr.to_string();
                 listener.set_nonblocking(true)?;
-                Ok((Self::Tcp(listener), bound))
+                Ok((
+                    Self::Tcp {
+                        listener,
+                        local_addr,
+                    },
+                    bound,
+                ))
             }
             WsTarget::Unix(path) => {
                 if path.as_os_str().is_empty() {
@@ -211,10 +241,47 @@ impl RawListener {
 
     fn fd(&self) -> RawFd {
         match self {
-            Self::Tcp(listener) => listener.as_raw_fd(),
+            Self::Tcp { listener, .. } => listener.as_raw_fd(),
             Self::Unix { listener, .. } => listener.as_raw_fd(),
         }
     }
+}
+
+/// Builds an ephemeral in-memory TLS 1.3 RFC 7250 Raw Public Key server config (X25519 key
+/// agreement, TLS 1.3 AEAD suites, resumption and session tickets disabled).
+fn build_tls_server_config() -> io::Result<Arc<ServerConfig>> {
+    let rng = ring::rand::SystemRandom::new();
+    let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng)
+        .map_err(|_| io::Error::other("failed to generate ephemeral outside-door TLS key"))?;
+    let provider = tls13_ring_provider();
+    let signing_key = provider
+        .key_provider
+        .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            pkcs8.as_ref().to_vec(),
+        )))
+        .map_err(|e| {
+            io::Error::other(format!(
+                "failed to load ephemeral outside-door TLS key: {e}"
+            ))
+        })?;
+    let spki = signing_key
+        .public_key()
+        .ok_or_else(|| io::Error::other("ephemeral Ed25519 TLS key returned no SPKI"))?;
+    let certified = CertifiedKey::new(
+        vec![CertificateDer::from(spki.as_ref().to_vec())],
+        signing_key,
+    );
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| io::Error::other(format!("TLS 1.3 server config failed: {e}")))?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(Arc::new(
+            certified,
+        ))));
+    config.session_storage = Arc::new(NoServerSessionStorage {});
+    config.max_early_data_size = 0;
+    config.send_tls13_tickets = 0;
+    Ok(Arc::new(config))
 }
 
 enum ShutdownHandle {
@@ -299,6 +366,9 @@ pub(super) struct Manager {
     addr_file: Option<PathBuf>,
     route: ws_rpc::Route,
     auth: WsAuthClient,
+    tls_config: Arc<ServerConfig>,
+    door_signer: Arc<Mutex<Option<Arc<PurposeSigner>>>>,
+    plain_beyond_loopback: Arc<AtomicBool>,
     configured: Option<String>,
     bound: Option<String>,
     acceptor: Option<RunningAcceptor>,
@@ -311,16 +381,20 @@ impl Manager {
         route: ws_rpc::Route,
         send: mpsc::Sender<Asked>,
         waiting: Arc<AtomicBool>,
-    ) -> Self {
-        Self {
+    ) -> io::Result<Self> {
+        let tls_config = build_tls_server_config()?;
+        Ok(Self {
             addr_file: owner_door.parent().map(ws_door_in),
             route,
             auth: WsAuthClient { send, waiting },
+            tls_config,
+            door_signer: Arc::new(Mutex::new(None)),
+            plain_beyond_loopback: Arc::new(AtomicBool::new(false)),
             configured: None,
             bound: None,
             acceptor: None,
             active: Arc::new(ActiveConns::default()),
-        }
+        })
     }
 
     pub(super) fn initialized(&self) -> bool {
@@ -331,9 +405,22 @@ impl Manager {
         self.bound.as_deref()
     }
 
-    /// Reconciles the live listener against `configured` (the current `machine.ws_listen` value).
-    /// A failed bind is logged to stderr and leaves the host and its other doors serving.
-    pub(super) fn reconcile(&mut self, configured: &str) {
+    /// Reconciles the live listener against `configured` (`machine.ws_listen`),
+    /// `plain_beyond_loopback` (`machine.ws_plain_beyond_loopback`), and this machine's door
+    /// signing key. Policy and signer changes take effect immediately with no rebind.
+    pub(super) fn reconcile(
+        &mut self,
+        configured: &str,
+        plain_beyond_loopback: bool,
+        door_signer: Option<PurposeSigner>,
+    ) {
+        self.plain_beyond_loopback
+            .store(plain_beyond_loopback, Ordering::SeqCst);
+        *self
+            .door_signer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = door_signer.map(Arc::new);
+
         let trimmed = configured.trim();
         let desired = if trimmed.is_empty() {
             core_machine::DEFAULT_WS_LISTEN
@@ -396,8 +483,21 @@ impl Manager {
         let auth = self.auth.clone();
         let route = self.route.clone();
         let active = Arc::clone(&self.active);
+        let tls_config = Arc::clone(&self.tls_config);
+        let door_signer = Arc::clone(&self.door_signer);
+        let plain_beyond_loopback = Arc::clone(&self.plain_beyond_loopback);
         let thread = thread::spawn(move || {
-            accept_loop(listener, wake, stop_thread, auth, route, active);
+            accept_loop(
+                listener,
+                wake,
+                stop_thread,
+                auth,
+                route,
+                active,
+                tls_config,
+                door_signer,
+                plain_beyond_loopback,
+            );
         });
         Ok(RunningAcceptor {
             stop,
@@ -447,6 +547,7 @@ impl Drop for Manager {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn accept_loop(
     listener: RawListener,
     mut wake: UnixStream,
@@ -454,6 +555,9 @@ fn accept_loop(
     auth: WsAuthClient,
     route: ws_rpc::Route,
     active: Arc<ActiveConns>,
+    tls_config: Arc<ServerConfig>,
+    door_signer: Arc<Mutex<Option<Arc<PurposeSigner>>>>,
+    plain_beyond_loopback: Arc<AtomicBool>,
 ) {
     while !stop.load(Ordering::SeqCst) {
         if poll_accept_or_wake(listener.fd(), wake.as_raw_fd()).is_err() {
@@ -465,23 +569,44 @@ fn accept_loop(
         // Drain any wakeup bytes without blocking.
         let _ = wake.read(&mut [0u8; 64]);
         match &listener {
-            RawListener::Tcp(tcp) => loop {
-                match tcp.accept() {
-                    Ok((stream, peer)) => {
-                        if stream.set_nonblocking(false).is_err() {
-                            continue;
+            RawListener::Tcp {
+                listener: tcp,
+                local_addr,
+            } => {
+                let local_addr = *local_addr;
+                loop {
+                    match tcp.accept() {
+                        Ok((stream, peer)) => {
+                            if stream.set_nonblocking(false).is_err() {
+                                continue;
+                            }
+                            let (auth, route, active) =
+                                (auth.clone(), route.clone(), Arc::clone(&active));
+                            let (tls_config, door_signer, plain_beyond_loopback) = (
+                                Arc::clone(&tls_config),
+                                Arc::clone(&door_signer),
+                                Arc::clone(&plain_beyond_loopback),
+                            );
+                            thread::spawn(move || {
+                                handle_tcp_connection(
+                                    stream,
+                                    local_addr,
+                                    peer,
+                                    tls_config,
+                                    door_signer,
+                                    plain_beyond_loopback,
+                                    auth,
+                                    route,
+                                    active,
+                                );
+                            });
                         }
-                        let (auth, route, active) =
-                            (auth.clone(), route.clone(), Arc::clone(&active));
-                        thread::spawn(move || {
-                            handle_connection(stream, peer, auth, route, active);
-                        });
+                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
                     }
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
                 }
-            },
+            }
             RawListener::Unix { listener: unix, .. } => loop {
                 match unix.accept() {
                     Ok((stream, _)) => {
@@ -492,7 +617,7 @@ fn accept_loop(
                         let (auth, route, active) =
                             (auth.clone(), route.clone(), Arc::clone(&active));
                         thread::spawn(move || {
-                            handle_connection(stream, peer, auth, route, active);
+                            handle_unix_connection(stream, peer, auth, route, active);
                         });
                     }
                     Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
@@ -514,6 +639,36 @@ fn accept_loop(
     }
 }
 
+struct ServerTlsStream(StreamOwned<ServerConnection, TcpStream>);
+
+impl Read for ServerTlsStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for ServerTlsStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl AsRawFd for ServerTlsStream {
+    fn as_raw_fd(&self) -> RawFd {
+        self.0.get_ref().as_raw_fd()
+    }
+}
+
+impl Socket for ServerTlsStream {
+    fn nonblocking(&self, on: bool) -> io::Result<()> {
+        self.0.get_ref().set_nonblocking(on)
+    }
+}
+
 trait WsStream: Socket + Send + 'static {
     fn set_timeouts(&self, timeout: Option<Duration>) -> io::Result<()>;
     fn shutdown_handle(&self) -> io::Result<ShutdownHandle>;
@@ -530,6 +685,17 @@ impl WsStream for TcpStream {
     }
 }
 
+impl WsStream for ServerTlsStream {
+    fn set_timeouts(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.0.get_ref().set_read_timeout(timeout)?;
+        self.0.get_ref().set_write_timeout(timeout)
+    }
+
+    fn shutdown_handle(&self) -> io::Result<ShutdownHandle> {
+        self.0.get_ref().try_clone().map(ShutdownHandle::Tcp)
+    }
+}
+
 impl WsStream for UnixStream {
     fn set_timeouts(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.set_read_timeout(timeout)?;
@@ -541,8 +707,72 @@ impl WsStream for UnixStream {
     }
 }
 
-fn handle_connection<S: WsStream>(
-    mut stream: S,
+#[allow(clippy::too_many_arguments)]
+fn handle_tcp_connection(
+    mut stream: TcpStream,
+    local_addr: SocketAddr,
+    peer: SocketAddr,
+    tls_config: Arc<ServerConfig>,
+    door_signer: Arc<Mutex<Option<Arc<PurposeSigner>>>>,
+    plain_beyond_loopback: Arc<AtomicBool>,
+    auth: WsAuthClient,
+    route: ws_rpc::Route,
+    active: Arc<ActiveConns>,
+) {
+    let Ok(handle) = stream.shutdown_handle() else {
+        return;
+    };
+    let _conn_guard = active.register(handle);
+    let _ = stream.set_nodelay(true);
+    if stream.set_timeouts(Some(HANDSHAKE_TIMEOUT)).is_err() {
+        return;
+    }
+
+    let on_loopback = local_addr.ip().is_loopback() && peer.ip().is_loopback();
+    let allow_plain = on_loopback || plain_beyond_loopback.load(Ordering::SeqCst);
+    let wait = if allow_plain {
+        CLIENT_FIRST_WAIT
+    } else {
+        SEALED_ONLY_CLIENT_FIRST_WAIT
+    };
+
+    match poll_readable(stream.as_raw_fd(), wait) {
+        Ok(true) => {
+            let mut first = [0u8; 1];
+            match stream.peek(&mut first) {
+                Ok(1) if first[0] == TLS_RECORD_HANDSHAKE => {
+                    handle_sealed_connection(stream, peer, tls_config, door_signer, auth, route);
+                    return;
+                }
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    if !allow_plain {
+                        write_http_plain_refused(&mut stream);
+                        return;
+                    }
+                    let _ = ws::upgrade::accept(stream, peer, Limits::default(), |_req| {
+                        Err::<BoundKey, _>(AuthDenied::new(
+                            "unverified upgrade: missing challenge proof",
+                        ))
+                    });
+                    return;
+                }
+            }
+        }
+        Err(_) => return,
+        Ok(false) => {
+            if !allow_plain {
+                write_line_plain_refused(&mut stream);
+                return;
+            }
+        }
+    }
+
+    serve_plain_challenge_and_upgrade(stream, peer, auth, route);
+}
+
+fn handle_unix_connection(
+    stream: UnixStream,
     peer: SocketAddr,
     auth: WsAuthClient,
     route: ws_rpc::Route,
@@ -571,6 +801,106 @@ fn handle_connection<S: WsStream>(
         Ok(false) => {}
     }
 
+    serve_plain_challenge_and_upgrade(stream, peer, auth, route);
+}
+
+fn write_line_plain_refused(stream: &mut TcpStream) {
+    let refusal = WireRefusalLine::new(WS_PLAIN_BEYOND_LOOPBACK_REFUSED, PLAIN_BEYOND_LOOPBACK_WHY);
+    if let Ok(line) = serde_json::to_string(&refusal) {
+        let _ = writeln!(stream, "{line}");
+        let _ = stream.flush();
+    }
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
+fn write_http_plain_refused(stream: &mut TcpStream) {
+    let body = format!(
+        "{WS_PLAIN_BEYOND_LOOPBACK_REFUSED}: {PLAIN_BEYOND_LOOPBACK_WHY}
+"
+    );
+    let response = format!(
+        "HTTP/1.1 403 Forbidden\r\n         Connection: close\r\n         Cache-Control: no-store\r\n         Content-Type: text/plain; charset=utf-8\r\n         {REFUSAL_HEADER}: {WS_PLAIN_BEYOND_LOOPBACK_REFUSED}\r\n         Content-Length: {}\r\n         \r\n         {body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
+fn handle_sealed_connection(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    tls_config: Arc<ServerConfig>,
+    door_signer: Arc<Mutex<Option<Arc<PurposeSigner>>>>,
+    auth: WsAuthClient,
+    route: ws_rpc::Route,
+) {
+    let signer = door_signer
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let Some(signer) = signer else {
+        return;
+    };
+    let Ok(mut conn) = ServerConnection::new(tls_config) else {
+        return;
+    };
+    while conn.is_handshaking() {
+        match conn.complete_io(&mut stream) {
+            Ok(_) => {}
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        }
+    }
+    let Ok(binding) = ChannelBinding::from_server(&conn) else {
+        return;
+    };
+    let mut tls = ServerTlsStream(StreamOwned::new(conn, stream));
+
+    let salt = fresh_bytes();
+    let call = CallId(binding.upgrade_call_id(&salt));
+    let Ok(challenge) = auth.challenge(call) else {
+        return;
+    };
+    let mut challenge_guard = ChallengeGuard::new(&auth, call);
+    let door_key = signer.public();
+    if MachineId::of_key(&door_key).0 != challenge.machine {
+        return;
+    }
+    let proof_msg = door_proof_message(
+        SEALED_GREETING_VERSION,
+        &binding,
+        &salt,
+        challenge.vault,
+        challenge.machine,
+        challenge.at,
+    );
+    let door_signature = signer.sign(&proof_msg);
+    let greeting = SealedGreeting {
+        version: SEALED_GREETING_VERSION,
+        vault: challenge.vault,
+        machine: challenge.machine,
+        at: challenge.at,
+        salt,
+        door_key,
+        door_signature,
+    };
+    let Ok(greeting_line) = serde_json::to_string(&greeting) else {
+        return;
+    };
+    if writeln!(tls, "{greeting_line}").is_err() || tls.flush().is_err() {
+        return;
+    }
+
+    finish_upgrade_and_serve(tls, peer, call, &mut challenge_guard, &auth, &route);
+}
+
+fn serve_plain_challenge_and_upgrade<S: WsStream>(
+    mut stream: S,
+    peer: SocketAddr,
+    auth: WsAuthClient,
+    route: ws_rpc::Route,
+) {
     let call = CallId::of(&[b"ws.upgrade", &fresh_bytes()]);
     let Ok(challenge) = auth.challenge(call) else {
         return;
@@ -583,8 +913,19 @@ fn handle_connection<S: WsStream>(
         return;
     }
 
+    finish_upgrade_and_serve(stream, peer, call, &mut challenge_guard, &auth, &route);
+}
+
+fn finish_upgrade_and_serve<S: WsStream>(
+    stream: S,
+    peer: SocketAddr,
+    call: CallId,
+    challenge_guard: &mut ChallengeGuard<'_>,
+    auth: &WsAuthClient,
+    route: &ws_rpc::Route,
+) {
     let admitted = ws::upgrade::accept(stream, peer, Limits::default(), |req| {
-        verify_upgrade_request(req, call, &mut challenge_guard, &auth)
+        verify_upgrade_request(req, call, challenge_guard, auth)
     });
     let Ok(admitted) = admitted else {
         return;
@@ -905,5 +1246,29 @@ mod tests {
 
         assert!(!ws_door_in(&keys).exists(), "ws-door removed on stop");
         assert!(!unix_ws.exists(), "unix ws socket removed on stop");
+    }
+
+    #[test]
+    fn sealed_upgrade_call_id_matches_gate_call_id() {
+        let server_cfg = build_tls_server_config().expect("server tls config");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().expect("accept");
+            let mut conn = ServerConnection::new(server_cfg).expect("server conn");
+            while conn.is_handshaking() {
+                conn.complete_io(&mut sock).expect("server hs");
+            }
+            ChannelBinding::from_server(&conn).expect("server binding")
+        });
+        let (_client_tls, client_binding) =
+            host_door_client::ws::SealedStream::connect_tcp(&addr.to_string(), Some(WAIT))
+                .expect("client hs");
+        let server_binding = server.join().expect("server join");
+        assert_eq!(client_binding, server_binding);
+        let salt = [0x42u8; 32];
+        let from_binding = server_binding.upgrade_call_id(&salt);
+        let from_call_id = CallId::of(&[b"ws.upgrade.tls", &salt, server_binding.as_bytes()]).0;
+        assert_eq!(from_binding, from_call_id);
     }
 }
