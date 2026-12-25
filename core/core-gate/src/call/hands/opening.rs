@@ -385,6 +385,10 @@ fn store_only_core_write_countable(
         return decode_exact_args::<part_b::people::RenameArgs>(args)
             .is_some_and(|a| a.person == requester);
     }
+    if *verb == part_b::people::EDIT_ALIASES {
+        return decode_exact_args::<part_b::people::EditAliasesArgs>(args)
+            .is_some_and(|a| a.person == requester);
+    }
     if *verb == part_a::setting::SET_AT_ROW {
         return decode_exact_args::<part_a::setting::RowSlotValue>(args).is_some_and(|a| {
             crate::judge::mark_of_key(read, &a.at.key).ok() == Some(SetBy::Normal)

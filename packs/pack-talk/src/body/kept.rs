@@ -356,7 +356,9 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
         });
     }
     if roster != Roster::Unread {
-        standing.roster = roster_now(call, room, roster == Roster::WithHandles)?;
+        let (members, aliases) = roster_now(call, room, roster == Roster::WithHandles)?;
+        standing.roster = members;
+        standing.roster_aliases = aliases;
     }
     standing.unseen = unseen;
     Ok(Read {
@@ -534,7 +536,9 @@ fn read_private_thread(
         });
     }
     if roster != Roster::Unread {
-        standing.roster = roster_now(call, room, roster == Roster::WithHandles)?;
+        let (members, aliases) = roster_now(call, room, roster == Roster::WithHandles)?;
+        standing.roster = members;
+        standing.roster_aliases = aliases;
     }
     standing.unseen = unseen;
     Ok(Read {
@@ -592,8 +596,12 @@ pub(super) fn roster_out_of_sight(call: &Call<'_>, room: Id) -> bool {
 
 /// The people in the room now, through the core's scoped roster read at the act's place. A roster out of sight
 /// reads as an empty one: nobody addressed by id stands on it, and a stream's writer is not of the room. A member's
-/// handle is the name People shows for them (the roster's `label`): a typed handle names the member who carries it.
-fn roster_now(call: &Call<'_>, room: Id, labels: bool) -> Result<Vec<RosterMember>, Refusal> {
+/// shown handle is `label`, and their aliases come from `roster.aliases` for current members only when `labels` is true.
+fn roster_now(
+    call: &Call<'_>,
+    room: Id,
+    labels: bool,
+) -> Result<(Vec<RosterMember>, Vec<(Id, String)>), Refusal> {
     let args = postcard::to_allocvec(&ScopeRosterQuery {
         of: room,
         within: Window::ALWAYS,
@@ -622,7 +630,7 @@ fn roster_now(call: &Call<'_>, room: Id, labels: bool) -> Result<Vec<RosterMembe
     };
     Ok(seen
         .map(|roster| {
-            roster
+            let members: Vec<RosterMember> = roster
                 .members
                 .into_iter()
                 .filter(|m| m.in_now)
@@ -630,7 +638,13 @@ fn roster_now(call: &Call<'_>, room: Id, labels: bool) -> Result<Vec<RosterMembe
                     person: m.who,
                     handles: m.label.into_iter().collect(),
                 })
-                .collect()
+                .collect();
+            let aliases: Vec<(Id, String)> = roster
+                .aliases
+                .into_iter()
+                .filter(|(who, _)| members.iter().any(|m| m.person == *who))
+                .collect();
+            (members, aliases)
         })
         .unwrap_or_default())
 }
@@ -688,8 +702,10 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             let read = match room_index::read_for_post(call, &ask).filter(|_| stream.is_none()) {
                 Some(mut read) => {
                     if roster != Roster::Unread {
-                        read.standing.roster =
+                        let (members, aliases) =
                             roster_now(call, ask.placing.room, roster == Roster::WithHandles)?;
+                        read.standing.roster = members;
+                        read.standing.roster_aliases = aliases;
                     }
                     read
                 }
@@ -795,7 +811,9 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                     });
             let read = match indexed {
                 Some(mut read) => {
-                    read.standing.roster = roster_now(call, args.room, false)?;
+                    let (members, aliases) = roster_now(call, args.room, false)?;
+                    read.standing.roster = members;
+                    read.standing.roster_aliases = aliases;
                     read
                 }
                 None => read_room(call, args.room, Roster::People)?,

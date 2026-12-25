@@ -17,7 +17,8 @@ use core_rows::store::{Batch, Expected, KindDecl, OverLive, RowKey, Shape, View}
 
 pub mod names;
 pub use names::{
-    NameMatch, RENAME, RenameArgs, aliases_of, find_in_pairs, find_in_view, read_aliases, rename,
+    EDIT_ALIASES, EditAliasesArgs, NameMatch, RENAME, RenameArgs, aliases_of, edit_aliases,
+    find_in_pairs, find_in_view, read_aliases, rename,
 };
 
 /// The declared kind of a person's entity row.

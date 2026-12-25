@@ -57,7 +57,7 @@ use core_pack_api::{
     VerbDecl,
 };
 use core_people::acts::{BIND_COMPANION, BindCompanionArgs, UNBIND_COMPANION, UnbindCompanionArgs};
-use core_people::person::{RENAME, SET_OWN_FACE};
+use core_people::person::SET_OWN_FACE;
 use core_people::{Challenge, InvitationId, PersonId, PersonKind, Presented, Proved, Rooting};
 use core_project::ProjectId;
 use core_rows::scope::level;
@@ -892,7 +892,7 @@ pub fn judge_power_of_call(
         })?;
         return own_grant_given_up(read, verb, holder, &input.place);
     }
-    if verb.name == RENAME {
+    if rename::is_rename_or_aliases_verb(&verb.name) {
         return rename::judge_call(read, verb, actor, for_whom, input);
     }
     if verb.name == settle_versions::SETTLE_VERSIONS {
@@ -4444,7 +4444,7 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         }
     }
     // A face or rename write can never fall back to Grants, even if the power is inconsistent.
-    let allowed = if judged.verb.name == RENAME {
+    let allowed = if rename::is_rename_or_aliases_verb(&judged.verb.name) {
         rename::recheck_at_write(read, judged, &role_table, &chain, &ended)?
     } else if judged.verb.name == SET_OWN_FACE || stands_on_its_holder(&judged.power) {
         recheck_holder_itself(read, judged, &ended)?

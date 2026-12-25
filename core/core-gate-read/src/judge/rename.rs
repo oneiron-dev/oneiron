@@ -1,35 +1,45 @@
-//! Direct-self and proved-Owner standing and write-time GA-2 recheck for core `people.rename`.
+//! Direct-self and proved-Owner standing and write-time GA-2 recheck for core `people.rename`
+//! and `people.edit_aliases`.
 //!
-//! Only the exact core `people.rename` entry with its own power and a canonically encoded
-//! [`RenameArgs`] is admitted:
-//! - Renaming oneself (`args.person == proved.person`) stands on `Basis::Itself` for any live
+//! Only the exact core `people.rename` / `people.edit_aliases` entries with their own powers and
+//! canonically encoded [`RenameArgs`] / [`EditAliasesArgs`] are admitted:
+//! - Acting on oneself (`args.person == proved.person`) stands on `Basis::Itself` for any live
 //!   direct [`ProvedActor::Person`] (human or agent) acting directly for themself, matching
 //!   `people.set_own_face`.
-//! - Renaming an agent bound as somebody's companion (People's `companion_of`) stands on
+//! - Acting on an agent bound as somebody's companion (People's `companion_of`) stands on
 //!   `Basis::Itself` in the same way for the person behind it.
-//! - Renaming anybody else requires the real Owner path:
+//! - Acting on anybody else requires the real Owner path:
 //!   a live direct [`ProvedActor::Person`] proved at owner grade ([`super::proved_owner`])
 //!   holding a standing Owner Grant (`Basis::Owner`).
 //!
-//! Neither arbitrary `people.rename` Grants, carried actors, machines, packs, invitees,
-//! mismatched `for_whom`, nor names/aliases can confer rename authority, at call or at write.
+//! Neither arbitrary `people.rename`/`people.edit_aliases` Grants, carried actors, machines,
+//! packs, invitees, mismatched `for_whom`, nor names/aliases can confer this authority, at call
+//! or at write.
 
 use super::{Judged, Power, ProvedActor, proposal};
 use crate::types::ReadState;
-use core_base::register::Refusal;
+use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
 use core_decls::setting::Value;
 use core_grant::{Allowed, Basis, HolderPerson, Reach, Under, Verdict, judge_all};
 use core_pack::CORE;
 use core_pack_api::{InputRead, VerbDecl};
-use core_people::person::{RENAME, RenameArgs};
+use core_people::PersonId;
+use core_people::person::{EDIT_ALIASES, EditAliasesArgs, RENAME, RenameArgs};
 use core_scope::ParentChain;
+use serde::{Serialize, de::DeserializeOwned};
 
-/// Validated witness that one `people.rename` call satisfies either direct-self or direct
-/// proved-Owner standing. Constructible only through [`RenameStanding::check`].
+/// True for the core person-naming verbs governed by the rename authority rule.
+pub(super) fn is_rename_or_aliases_verb(verb: &Name) -> bool {
+    *verb == RENAME || *verb == EDIT_ALIASES
+}
+
+/// Validated witness that one `people.rename` or `people.edit_aliases` call satisfies either
+/// direct-self or direct proved-Owner standing. Constructible only through
+/// [`RenameStanding::check`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RenameStanding {
-    /// The caller renames themself, or the agent they are the person behind.
+    /// The caller changes themself, or the agent they are the person behind.
     DirectSelf(Holder),
     ProvedOwner(Holder),
 }
@@ -42,29 +52,34 @@ impl RenameStanding {
         for_whom: Option<Holder>,
         args: &[u8],
     ) -> Result<Self, Refusal> {
-        if !proposal::is_core_verb(read, verb, RENAME) {
+        if !is_rename_or_aliases_verb(&verb.name)
+            || !proposal::is_core_verb(read, verb, verb.name.clone())
+        {
             return Err(Refusal::new(
                 core_grant::words::MISSING_POWER,
-                "people.rename is only the core rename verb",
+                format!("{} is only the core verb", verb.name),
             ));
         }
         let Some(holder) = proposal::direct_self_person(read, actor, for_whom) else {
             return Err(Refusal::new(
                 core_grant::words::MISSING_POWER,
-                "people.rename is only for an in-vault person acting directly",
+                format!(
+                    "{} is only for an in-vault person acting directly",
+                    verb.name
+                ),
             ));
         };
-        let Some(decoded) = decode_rename_args(args) else {
+        let Some(target) = decode_target_person(&verb.name, args) else {
             return Err(Refusal::new(
                 super::words::INPUT_UNREADABLE,
-                "people.rename input must decode canonically as RenameArgs",
+                format!("{} input must decode canonically", verb.name),
             ));
         };
         let caller = holder
             .as_person()
             .expect("direct_self_person yields a person holder");
-        let behind = read.folded.people.companion_of(&decoded.person);
-        if decoded.person == caller || behind == Some(caller) {
+        let behind = read.folded.people.companion_of(&target);
+        if target == caller || behind == Some(caller) {
             return Ok(Self::DirectSelf(holder));
         }
         if super::proved_owner(read, actor) {
@@ -77,7 +92,7 @@ impl RenameStanding {
     }
 }
 
-/// Judges power for one `people.rename` call.
+/// Judges power for one `people.rename` or `people.edit_aliases` call.
 pub(super) fn judge_call(
     read: &ReadState,
     verb: &VerbDecl,
@@ -91,10 +106,10 @@ pub(super) fn judge_call(
         }
         RenameStanding::ProvedOwner(holder) => {
             let power = super::judge_power(read, verb, actor, for_whom, &input.place)?;
-            if !is_direct_owner_power(&power, holder) {
+            if !is_direct_owner_power(&power, holder, &verb.name) {
                 return Err(Refusal::new(
                     core_grant::words::MISSING_POWER,
-                    "renaming another person requires the Owner's own standing Grant",
+                    "changing another person's names requires the Owner's own standing Grant",
                 ));
             }
             Ok(power)
@@ -102,7 +117,8 @@ pub(super) fn judge_call(
     }
 }
 
-/// Write-time GA-2 recheck for `people.rename`: never falls back to arbitrary Grants.
+/// Write-time GA-2 recheck for `people.rename` and `people.edit_aliases`: never falls back to
+/// arbitrary Grants.
 pub(super) fn recheck_at_write(
     read: &ReadState,
     judged: &Judged,
@@ -119,25 +135,26 @@ pub(super) fn recheck_at_write(
     )
     .map_err(|r| {
         ended(format!(
-            "people.rename standing no longer holds at the write ({}): {}",
-            r.word, r.why
+            "{} standing no longer holds at the write ({}): {}",
+            judged.verb.name, r.word, r.why
         ))
     })?;
     match (standing, super::stands_on_its_holder(&judged.power)) {
         (RenameStanding::DirectSelf(holder), true) => super::recheck_direct_power(judged, holder)
             .ok_or_else(|| {
-                ended(
-                    "the caller no longer stands directly for their own rename at the write".into(),
-                )
+                ended(format!(
+                    "the caller no longer stands directly for their own {} at the write",
+                    judged.verb.name
+                ))
             }),
         (RenameStanding::ProvedOwner(holder), false) => {
             if judged.owner != CORE
                 || judged.power.place != judged.input.place
                 || judged.power.reach != Reach::At(judged.power.place)
-                || !is_direct_owner_power(&judged.power, holder)
+                || !is_direct_owner_power(&judged.power, holder, &judged.verb.name)
             {
                 return Err(ended(
-                    "the recorded Owner rename power does not match the call at the write".into(),
+                    "the recorded Owner power does not match the call at the write".into(),
                 ));
             }
             let verdict = judge_all(
@@ -166,16 +183,19 @@ pub(super) fn recheck_at_write(
                 ))
             })?;
             if !is_direct_owner_allowed(&allowed, holder) {
-                return Err(ended(
-                    "the Owner standing Grant no longer stands for people.rename at the write"
-                        .into(),
-                ));
+                return Err(ended(format!(
+                    "the Owner standing Grant no longer stands for {} at the write",
+                    judged.verb.name
+                )));
             }
             Ok(allowed)
         }
-        (RenameStanding::DirectSelf(_), false) | (RenameStanding::ProvedOwner(_), true) => Err(
-            ended("people.rename standing basis does not match the call at the write".into()),
-        ),
+        (RenameStanding::DirectSelf(_), false) | (RenameStanding::ProvedOwner(_), true) => {
+            Err(ended(format!(
+                "{} standing basis does not match the call at the write",
+                judged.verb.name
+            )))
+        }
     }
 }
 
@@ -189,17 +209,27 @@ fn is_direct_owner_allowed(allowed: &Allowed, holder: Holder) -> bool {
     )
 }
 
-fn is_direct_owner_power(power: &Power, holder: Holder) -> bool {
+fn is_direct_owner_power(power: &Power, holder: Holder, expected_power: &Name) -> bool {
     power.on_the_way.is_none()
         && !power.is_proposal_grant()
-        && power.power == RENAME
+        && power.power == *expected_power
         && power.holders == [holder]
         && power.asked == [holder]
         && is_direct_owner_allowed(&power.allowed, holder)
 }
 
-fn decode_rename_args(args: &[u8]) -> Option<RenameArgs> {
-    let (decoded, rest) = postcard::take_from_bytes::<RenameArgs>(args).ok()?;
+fn decode_target_person(verb: &Name, args: &[u8]) -> Option<PersonId> {
+    if *verb == RENAME {
+        decode_canonical::<RenameArgs>(args).map(|a| a.person)
+    } else if *verb == EDIT_ALIASES {
+        decode_canonical::<EditAliasesArgs>(args).map(|a| a.person)
+    } else {
+        None
+    }
+}
+
+fn decode_canonical<T: Serialize + DeserializeOwned>(args: &[u8]) -> Option<T> {
+    let (decoded, rest) = postcard::take_from_bytes::<T>(args).ok()?;
     if !rest.is_empty() {
         return None;
     }

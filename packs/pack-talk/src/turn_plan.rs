@@ -125,6 +125,8 @@ pub struct Standing {
     /// The version of this machine's head row (`talk.head`) at this reading; `None`: no head row stands.
     pub head_version: Option<Id>,
     pub roster: Vec<RosterMember>,
+    /// Aliases of current members on `roster`, matched only when no member shows a typed handle.
+    pub roster_aliases: Vec<(Id, String)>,
     /// Sessions ended by `talk.session.close`.
     pub closed_sessions: BTreeSet<Id>,
     pub quotable: BTreeMap<Id, Quotable>,
@@ -425,22 +427,64 @@ pub fn check_ask(placing: &TurnPlacing, parts: &[PartArgs], may_be_empty: bool, 
     Ok(())
 }
 
-/// The people a turn addresses, resolved under the roster: a person named by id is on it or the post is refused;
-/// a typed handle names the one member who carries it (a leading `@` is not part of it), or the post is refused by
-/// name: a handle nobody carries, or one more than one member carries, addresses nobody silently.
-/// Each person once, in the order first named.
-pub fn resolve_addressed(roster: &[RosterMember], addressed: &[Addressed]) -> Result<Vec<Id>, PlanRefused> {
+/// The people a turn addresses, resolved under the roster (shown names alone; see
+/// [`resolve_addressed_with_aliases`] for two-step matching with aliases).
+pub fn resolve_addressed(
+    roster: &[RosterMember],
+    addressed: &[Addressed],
+) -> Result<Vec<Id>, PlanRefused> {
+    resolve_addressed_with_aliases(roster, &[], addressed)
+}
+
+/// The people a turn addresses, resolved in two steps over `roster` and `aliases`:
+/// a person named by id must be on `roster`; a typed handle (exact, with one leading `@` dropped)
+/// matches shown names (`member.handles`) first, and only if no member shows it matches `aliases`
+/// of members on `roster`. One member at the step that matched resolves to that member; more than
+/// one is refused by name; none at both is refused by name. Each person once, in first-named order.
+pub fn resolve_addressed_with_aliases(
+    roster: &[RosterMember],
+    aliases: &[(Id, String)],
+    addressed: &[Addressed],
+) -> Result<Vec<Id>, PlanRefused> {
     let mut people = Vec::new();
     for one in addressed {
         let person = match one {
-            Addressed::Person(person) => roster.iter().find(|member| member.person == *person).map(|member| member.person).ok_or(PlanRefused::NotInRoom(*person))?,
+            Addressed::Person(person) => roster
+                .iter()
+                .find(|member| member.person == *person)
+                .map(|member| member.person)
+                .ok_or(PlanRefused::NotInRoom(*person))?,
             Addressed::Handle(typed) => {
                 let handle = typed.strip_prefix('@').unwrap_or(typed);
-                let mut carriers = roster.iter().filter(|member| !handle.is_empty() && member.handles.iter().any(|held| held == handle)).map(|member| member.person);
-                match (carriers.next(), carriers.next()) {
+                if handle.is_empty() {
+                    return Err(PlanRefused::HandleNamesNobody(String::new()));
+                }
+                let mut shown = roster
+                    .iter()
+                    .filter(|member| member.handles.iter().any(|held| held == handle))
+                    .map(|member| member.person);
+                match (shown.next(), shown.next()) {
                     (Some(person), None) => person,
-                    (None, _) => return Err(PlanRefused::HandleNamesNobody(handle.to_string())),
-                    (Some(_), Some(_)) => return Err(PlanRefused::HandleNamesMany(handle.to_string())),
+                    (Some(_), Some(_)) => {
+                        return Err(PlanRefused::HandleNamesMany(handle.to_string()));
+                    }
+                    (None, _) => {
+                        let mut by_alias: Vec<Id> = aliases
+                            .iter()
+                            .filter(|(who, alias)| {
+                                alias == handle
+                                    && roster.iter().any(|member| member.person == *who)
+                            })
+                            .map(|(who, _)| *who)
+                            .collect();
+                        by_alias.sort();
+                        by_alias.dedup();
+                        match by_alias.as_slice() {
+                            [person] => *person,
+                            [] => return Err(PlanRefused::HandleNamesNobody(handle.to_string())),
+                            _ => return Err(PlanRefused::HandleNamesMany(handle.to_string())),
+                        }
+                    }
                 }
             }
         };
@@ -607,7 +651,11 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
         return Err(PlanRefused::Link("answers names no message this act is shown in this room"));
     }
     let mut expects_rows: Vec<ExpectedRow> = ask.from_stream.map(ExpectedRow::Stream).into_iter().collect();
-    let addressed_to = resolve_addressed(&standing.roster, &placing.addressed)?;
+    let addressed_to = resolve_addressed_with_aliases(
+        &standing.roster,
+        &standing.roster_aliases,
+        &placing.addressed,
+    )?;
     let shape = shape_of(standing)?;
     check_quotes(ask, placing, standing, &shape)?;
 

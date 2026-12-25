@@ -1,9 +1,9 @@
-//! Person display names, former-name aliases, and name lookup by distinct id.
+//! Person display names, aliases (including former spellings), and name lookup by distinct id.
 //!
 //! A person has one identity (`PersonId`) and one current shown name (`EntityBody::label`).
-//! Distinct former spellings live directly on that same `people.person` entity as string
-//! fields `alias.0`, `alias.1`, ... with no copies outside the entity's lifetime and no
-//! duplication of the current spelling.
+//! Distinct aliases — both former spellings kept by `people.rename` and aliases added by hand —
+//! live directly on that same `people.person` entity as string fields `alias.0`, `alias.1`, ...
+//! with no copies outside the entity's lifetime and no duplication of the current spelling.
 
 use crate::{PeoplePart, PersonId, words};
 use core_base::register::{Name, Refusal};
@@ -13,8 +13,11 @@ use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-/// Change a person's shown name while keeping their former spellings on the same entity.
+/// Change a person's shown name while keeping their aliases and former spellings on the same entity.
 pub const RENAME: Name = Name::new("people.rename");
+
+/// Add and/or remove aliases of a person without changing their shown name.
+pub const EDIT_ALIASES: Name = Name::new("people.edit_aliases");
 
 const ALIAS_PREFIX: &str = "alias.";
 
@@ -23,6 +26,18 @@ const ALIAS_PREFIX: &str = "alias.";
 pub struct RenameArgs {
     pub person: PersonId,
     pub label: String,
+}
+
+/// Input of `people.edit_aliases`: postcard order `PersonId`, `Vec<String>` (`add`),
+/// `Vec<String>` (`remove`); JSON `{"person": "<PersonId>", "add": [...], "remove": [...]}`
+/// (`add` and `remove` default to `[]` when omitted in JSON).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditAliasesArgs {
+    pub person: PersonId,
+    #[serde(default)]
+    pub add: Vec<String>,
+    #[serde(default)]
+    pub remove: Vec<String>,
 }
 
 /// Outcome of finding a name across current labels and former aliases by distinct `PersonId`.
@@ -154,6 +169,66 @@ pub fn rename(
         ));
     }
     super::update_person_body(view, person, |body| apply_rename(body, label))
+}
+
+/// Mutates a `people.person` entity body in place to add and/or remove aliases in the dense
+/// `alias.0`, `alias.1`, ... list without changing `body.label` or disturbing unrelated fields.
+pub fn apply_edit_aliases(
+    body: &mut EntityBody,
+    add: &[String],
+    remove: &[String],
+) -> Result<(), Refusal> {
+    if add.iter().any(|alias| alias.trim().is_empty()) {
+        return Err(Refusal::new(
+            words::BAD_PAYLOAD,
+            "a person's alias cannot be blank",
+        ));
+    }
+    if add.iter().any(|alias| remove.iter().any(|r| r == alias)) {
+        return Err(Refusal::new(
+            words::BAD_PAYLOAD,
+            "an alias cannot be both added and removed in one call",
+        ));
+    }
+    let mut aliases = ordered_aliases_of(body);
+    let alias_keys: Vec<String> = body
+        .fields
+        .keys()
+        .filter(|k| parse_alias_index(k).is_some())
+        .cloned()
+        .collect();
+    for key in alias_keys {
+        body.fields.remove(&key);
+    }
+    aliases.retain(|existing| !remove.iter().any(|r| r == existing));
+    for alias in add {
+        if alias != &body.label && !aliases.iter().any(|existing| existing == alias) {
+            aliases.push(alias.clone());
+        }
+    }
+    for (idx, alias) in aliases.into_iter().enumerate() {
+        body.fields.insert(format!("{ALIAS_PREFIX}{idx}"), alias);
+    }
+    Ok(())
+}
+
+/// Adds and/or removes aliases on a person's stored entity row in place over its read revision
+/// and stored place without changing their shown name, unrelated fields, or unrooted bindings.
+pub fn edit_aliases(
+    view: &dyn View,
+    part: &PeoplePart,
+    person: PersonId,
+    add: &[String],
+    remove: &[String],
+    _place: Place,
+) -> Result<Batch, Refusal> {
+    if !part.is_in(&person) {
+        return Err(Refusal::new(
+            words::PERSON_NOT_IN,
+            "only a person who is in may change aliases",
+        ));
+    }
+    super::update_person_body(view, person, |body| apply_edit_aliases(body, add, remove))
 }
 
 fn match_from_ids(ids: BTreeSet<PersonId>) -> NameMatch {
@@ -435,5 +510,132 @@ mod tests {
             body.fields.get("alias.0").map(String::as_str),
             Some("name-0")
         );
+    }
+
+    #[test]
+    fn edit_aliases_adds_removes_keeps_shown_name_and_joins_rename_list() {
+        let (store, mut handle) = Store::open_in_memory();
+        let p = person_id("ariadne");
+        let mut ks = Keystore::in_memory();
+        let kh = ks.generate();
+        let pk = ks.public(&kh).unwrap();
+        let row = PersonRow {
+            person: p,
+            kind: PersonKind::Human,
+            standing: Standing::In,
+            label: "Ariadne".into(),
+            first: false,
+            face: Some(7),
+        };
+        let bound = crate::invitee::RowBinding::Key(pk);
+        apply(
+            &mut handle,
+            Batch::new().put(person_draft_bound(&row, &bound, place())),
+            1,
+        );
+        let part = part_from_rows(&store.snapshot());
+
+        // Add aliases without changing shown name, face, or unrooted key binding.
+        apply(
+            &mut handle,
+            edit_aliases(
+                &store.snapshot(),
+                &part,
+                p,
+                &["Ari".into(), "Ariadne".into(), "Ari".into()],
+                &[],
+                place(),
+            )
+            .unwrap(),
+            2,
+        );
+        let snap = store.snapshot();
+        let after_add = read_person(&snap, &p).unwrap();
+        assert_eq!(after_add.label, "Ariadne");
+        assert_eq!(after_add.face, Some(7));
+        assert_eq!(part_from_rows(&snap).person_of_key(&pk), Some(p));
+        assert_eq!(read_aliases(&snap, &p), vec!["Ari".to_string()]);
+
+        // Rename moves old shown name into the same list while keeping hand-set aliases.
+        apply(
+            &mut handle,
+            rename(&snap, &part, p, "Ariadne II", place()).unwrap(),
+            3,
+        );
+        let snap = store.snapshot();
+        assert_eq!(read_person(&snap, &p).unwrap().label, "Ariadne II");
+        assert_eq!(
+            read_aliases(&snap, &p),
+            vec!["Ari".to_string(), "Ariadne".to_string()]
+        );
+
+        // Remove both a former spelling and a hand-set alias; removing absent alias keeps others.
+        apply(
+            &mut handle,
+            edit_aliases(
+                &snap,
+                &part,
+                p,
+                &["Naxos".into()],
+                &["Ariadne".into(), "Absent".into()],
+                place(),
+            )
+            .unwrap(),
+            4,
+        );
+        let snap = store.snapshot();
+        assert_eq!(read_person(&snap, &p).unwrap().label, "Ariadne II");
+        assert_eq!(
+            read_aliases(&snap, &p),
+            vec!["Ari".to_string(), "Naxos".to_string()]
+        );
+
+        // No ceiling past ten aliases; dense numeric slots kept.
+        let many: Vec<String> = (0..12).map(|i| format!("nick-{i}")).collect();
+        apply(
+            &mut handle,
+            edit_aliases(&snap, &part, p, &many, &[], place()).unwrap(),
+            5,
+        );
+        let snap = store.snapshot();
+        let (_, stored) = read_entity(&snap, &super::super::entity_of(&p)).unwrap();
+        assert_eq!(
+            stored.fields.get("alias.10").map(String::as_str),
+            Some("nick-8")
+        );
+        assert_eq!(read_aliases(&snap, &p).len(), 14);
+
+        // Blank alias and contradictory add+remove are refused; put-out person is refused.
+        assert_eq!(
+            edit_aliases(&snap, &part, p, &["   ".into()], &[], place())
+                .unwrap_err()
+                .word,
+            words::BAD_PAYLOAD
+        );
+        assert_eq!(
+            edit_aliases(&snap, &part, p, &["Ari".into()], &["Ari".into()], place())
+                .unwrap_err()
+                .word,
+            words::BAD_PAYLOAD
+        );
+        let empty_part = PeoplePart::default();
+        assert_eq!(
+            edit_aliases(&snap, &empty_part, p, &["Other".into()], &[], place())
+                .unwrap_err()
+                .word,
+            words::PERSON_NOT_IN
+        );
+
+        // An unreadable entity row yields no aliases.
+        let corrupt = person_id("corrupt");
+        let bad = core_rows::store::Draft {
+            key: super::super::row_key(&corrupt),
+            kind: KIND_PERSON,
+            place: place(),
+            body: b"not-an-entity".to_vec(),
+            readers: None,
+        };
+        apply(&mut handle, Batch::new().put(bad), 6);
+        assert!(read_aliases(&store.snapshot(), &corrupt).is_empty());
     }
 }

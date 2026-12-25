@@ -46,7 +46,9 @@ pub const CANCEL_WAY_BACK: Name = Name::new("people.cancel_way_back");
 pub const READ: Name = Name::new("people.read");
 /// The caller's own person, as the Gate proved it for this call (`read_own_person`).
 pub const READ_OWN: Name = Name::new("people.read_own");
-pub use core_people::person::{RENAME, RenameArgs, SET_OWN_FACE};
+pub use core_people::person::{
+    EDIT_ALIASES, EditAliasesArgs, RENAME, RenameArgs, SET_OWN_FACE,
+};
 /// An agent bound as the companion of one person, and unbound. People holds the names and the forms, which its fold and
 /// the judgement below the bodies read too.
 pub use core_people::acts::{
@@ -269,6 +271,19 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
                 RENAME,
             ),
             run: rename,
+        },
+        CoreVerb {
+            decl: write(
+                EDIT_ALIASES,
+                "people.edit_aliases_args",
+                "people.nothing",
+                classes::REVERSIBLE_WORK,
+                Undo::ByVerb { verb: EDIT_ALIASES },
+                &roster,
+                &[],
+                EDIT_ALIASES,
+            ),
+            run: edit_aliases,
         },
         CoreVerb {
             decl: write(
@@ -635,22 +650,21 @@ fn set_own_face(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
 
-fn rename(
+fn check_rename_caller(
     cx: &ActContext,
-    view: &dyn View,
-    input: &[u8],
     facts: &CoreFacts<'_>,
-) -> Result<CoreAnswer, Refusal> {
-    let a: RenameArgs = args(&RENAME, input)?;
+    target: PersonId,
+    verb: &Name,
+) -> Result<(), Refusal> {
     let me = person_of(cx)?;
     if cx.actor != cx.for_whom || facts.called_by.is_some() {
         return Err(Refusal::new(
             words::ACTOR_NOT_A_PERSON,
-            "people.rename is only for a person acting directly",
+            format!("{verb} is only for a person acting directly"),
         ));
     }
-    if a.person != me
-        && facts.folded.people.companion_of(&a.person) != Some(me)
+    if target != me
+        && facts.folded.people.companion_of(&target) != Some(me)
         && (!facts.grant_basis().is_direct_owner()
             || !core_grant::is_owner(me, &facts.folded.grant, &facts.folded.people))
     {
@@ -659,8 +673,42 @@ fn rename(
             "another person is renamed by an Owner alone, an agent also by the person behind it",
         ));
     }
+    Ok(())
+}
+
+fn rename(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: RenameArgs = args(&RENAME, input)?;
+    check_rename_caller(cx, facts, a.person, &RENAME)?;
     let batch =
         core_people::person::rename(view, &facts.folded.people, a.person, &a.label, cx.place)?;
+    Ok(CoreAnswer {
+        output: Vec::new(),
+        batch,
+        acts: Vec::new(),
+    })
+}
+
+fn edit_aliases(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: EditAliasesArgs = args(&EDIT_ALIASES, input)?;
+    check_rename_caller(cx, facts, a.person, &EDIT_ALIASES)?;
+    let batch = core_people::person::edit_aliases(
+        view,
+        &facts.folded.people,
+        a.person,
+        &a.add,
+        &a.remove,
+        cx.place,
+    )?;
     Ok(CoreAnswer {
         output: Vec::new(),
         batch,
@@ -922,6 +970,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<WhoIsIn>(Name::new("people.who_is_in"));
     w.form::<SetOwnFaceArgs>(Name::new("people.set_own_face_args"));
     w.form::<RenameArgs>(Name::new("people.rename_args"));
+    w.form::<EditAliasesArgs>(Name::new("people.edit_aliases_args"));
     w.form::<BindCompanionArgs>(Name::new("people.bind_companion_args"));
     w.form::<UnbindCompanionArgs>(Name::new("people.unbind_companion_args"));
 }

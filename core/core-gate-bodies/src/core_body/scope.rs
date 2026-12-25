@@ -1473,31 +1473,44 @@ fn build_scope_roster(
     seen: Vec<core_scope::roster_read::SeenMember>,
 ) -> ScopeRoster {
     let people = &facts.folded.people;
+    let mut aliases = Vec::new();
     let members = seen
         .into_iter()
         .map(|m| {
             // A person People put out of the vault is in no room now, whatever the roster's own log still says.
             let person = core_people::PersonId(m.who);
             let in_vault = people.is_in(&person);
+            let label = if query.labels {
+                if let Some((row, member_aliases)) =
+                    core_people::person::read_person_with_aliases(view, &person)
+                {
+                    for alias in member_aliases {
+                        aliases.push((m.who, alias));
+                    }
+                    (!row.label.is_empty()).then_some(row.label)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             ScopeRosterMember {
                 who: m.who,
                 agent: people.kind(&person) == Some(core_people::PersonKind::Agent),
-                label: query
-                    .labels
-                    .then(|| core_people::person::read_person(view, &person))
-                    .flatten()
-                    .map(|row| row.label)
-                    .filter(|label| !label.is_empty()),
+                label,
                 in_now: m.in_now && in_vault,
                 role: m.role.filter(|_| in_vault),
                 stretches: m.stretches,
             }
         })
         .collect();
+    aliases.sort();
+    aliases.dedup();
     ScopeRoster {
         of: query.of,
         private_thread,
         members,
+        aliases,
     }
 }
 
@@ -1611,6 +1624,7 @@ fn heard_roster_seen(
             of: query.of,
             private_thread,
             members,
+            aliases: Vec::new(),
         }
     };
 
@@ -2576,6 +2590,165 @@ mod tests {
             roster.member(&bob.id).is_some(),
             "the same move at the room's place lands"
         );
+    }
+
+    #[test]
+    fn roster_read_hands_aliases_only_with_labels_and_skips_unreadable_rows() {
+        use core_pack_api::ActInput;
+        use core_rows::memory::TABLE_ENTITY;
+        use std::cell::RefCell;
+
+        struct RecordingView<V> {
+            inner: V,
+            entity_reads: RefCell<Vec<RowKey>>,
+        }
+        impl<V: View> View for RecordingView<V> {
+            fn get(&self, key: &RowKey) -> Option<Row> {
+                if key.table == TABLE_ENTITY {
+                    self.entity_reads.borrow_mut().push(key.clone());
+                }
+                self.inner.get(key)
+            }
+            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+                if *table == TABLE_ENTITY {
+                    self.entity_reads
+                        .borrow_mut()
+                        .push(RowKey::new(table.clone(), prefix.to_vec()));
+                }
+                self.inner.scan(table, prefix)
+            }
+            fn scan_range(
+                &self,
+                table: &Name,
+                from: &[u8],
+                to: Option<&[u8]>,
+                limit: usize,
+            ) -> Vec<(Vec<u8>, Row)> {
+                if *table == TABLE_ENTITY {
+                    self.entity_reads
+                        .borrow_mut()
+                        .push(RowKey::new(table.clone(), from.to_vec()));
+                }
+                self.inner.scan_range(table, from, to, limit)
+            }
+            fn seq(&self) -> u64 {
+                self.inner.seq()
+            }
+        }
+
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let ana = b.person("ana", PersonKind::Human);
+        let corrupt = b.person("corrupt", PersonKind::Human);
+
+        let ana_row = core_people::person::PersonRow {
+            person: ana.as_person().unwrap(),
+            kind: PersonKind::Human,
+            standing: core_people::Standing::In,
+            label: "Ariadne".into(),
+            first: false,
+            face: None,
+        };
+        b.apply(
+            owner.id,
+            Batch::new().put(core_people::person::person_draft(&ana_row, world())),
+        )
+        .unwrap();
+        let add_alias = core_people::person::edit_aliases(
+            &b.view(),
+            &b.facts().folded.people,
+            ana.as_person().unwrap(),
+            &["Ari".into()],
+            &[],
+            world(),
+        )
+        .unwrap();
+        b.apply(owner.id, add_alias).unwrap();
+
+        // Corrupt People row for `corrupt`: must yield neither label nor alias.
+        let bad_draft = core_rows::store::Draft {
+            key: RowKey::by_id(TABLE_ENTITY, corrupt.id),
+            kind: core_people::person::KIND_PERSON,
+            place: world(),
+            body: b"corrupt-person-body".to_vec(),
+            readers: None,
+        };
+        b.apply(owner.id, Batch::new().put(bad_draft)).unwrap();
+
+        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        b.call(
+            &ADD_TO_ROOM,
+            ana,
+            room_place(),
+            &RoomAdd {
+                room,
+                who: corrupt.id,
+                history: History::Full,
+                role: None,
+            },
+        )
+        .unwrap();
+
+        let cx = ActContext {
+            actor: ana,
+            for_whom: ana,
+            place: room_place(),
+            settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())]
+                .into_iter()
+                .collect(),
+            at: b.now(),
+            act: id("roster probe"),
+            scope: core_rows::scope::ScopeValue::nothing(ana.id, b.now()),
+        };
+
+        // labels: false must read zero People rows and hand back empty aliases.
+        let rec_no_labels = RecordingView {
+            inner: b.view(),
+            entity_reads: RefCell::new(Vec::new()),
+        };
+        let q_no_labels = ActInput {
+            args: postcard::to_allocvec(&ScopeRosterQuery {
+                of: room,
+                within: Window::ALWAYS,
+                labels: false,
+            })
+            .unwrap(),
+            ..ActInput::default()
+        }
+        .encode();
+        let ans_no_labels: Option<ScopeRoster> =
+            output(&read_roster(&cx, &rec_no_labels, &q_no_labels, &b.facts()).unwrap());
+        let roster_no_labels = ans_no_labels.expect("roster seen");
+        assert!(rec_no_labels.entity_reads.borrow().is_empty());
+        assert!(roster_no_labels.aliases.is_empty());
+        assert!(roster_no_labels.members.iter().all(|m| m.label.is_none()));
+
+        // labels: true hands back Ariadne's label and alias, and nothing for the corrupt row.
+        let rec_labels = RecordingView {
+            inner: b.view(),
+            entity_reads: RefCell::new(Vec::new()),
+        };
+        let q_labels = ActInput {
+            args: postcard::to_allocvec(&ScopeRosterQuery {
+                of: room,
+                within: Window::ALWAYS,
+                labels: true,
+            })
+            .unwrap(),
+            ..ActInput::default()
+        }
+        .encode();
+        let ans_labels: Option<ScopeRoster> =
+            output(&read_roster(&cx, &rec_labels, &q_labels, &b.facts()).unwrap());
+        let roster_labels = ans_labels.expect("roster with labels");
+        assert_eq!(
+            roster_labels.member(&ana.id).unwrap().label.as_deref(),
+            Some("Ariadne")
+        );
+        assert_eq!(roster_labels.aliases, vec![(ana.id, "Ari".to_string())]);
+        assert_eq!(roster_labels.member(&corrupt.id).unwrap().label, None);
+        assert_eq!(roster_labels.aliases_of(&corrupt.id).count(), 0);
     }
 }
 

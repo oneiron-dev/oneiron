@@ -728,5 +728,67 @@ fn declaration_pin_one_kind_more() {
     assert!(why.contains("changed under version") && why.contains("Raise VERSION"), "{why}");
 }
 
+proptest! {
+    #[test]
+    fn two_step_handle_resolution_always_prefers_shown_names_and_never_picks_ties(
+        shown in prop::collection::vec(prop::option::of("[A-Za-z]{1,4}"), 1..=5),
+        alias_sets in prop::collection::vec(prop::collection::vec("[A-Za-z]{1,4}", 0..=3), 1..=5),
+        query in "[A-Za-z]{1,4}",
+        at_prefix in any::<bool>(),
+    ) {
+        use crate::turn_plan::resolve_addressed_with_aliases;
+        let count = shown.len().min(alias_sets.len());
+        let roster: Vec<RosterMember> = (0..count)
+            .map(|i| RosterMember {
+                person: id((i + 1) as u64),
+                handles: shown[i].clone().into_iter().collect(),
+            })
+            .collect();
+        let mut aliases: Vec<(Id, String)> = Vec::new();
+        for (i, list) in alias_sets.iter().take(count).enumerate() {
+            for a in list {
+                aliases.push((id((i + 1) as u64), a.clone()));
+            }
+        }
+        aliases.push((id(99), query.clone()));
+
+        let typed = if at_prefix {
+            format!("@{query}")
+        } else {
+            query.clone()
+        };
+        let got = resolve_addressed_with_aliases(
+            &roster,
+            &aliases,
+            &[Addressed::Handle(typed), Addressed::Handle(query.clone())],
+        );
+
+        let shown_hits: Vec<Id> = roster
+            .iter()
+            .filter(|m| m.handles.iter().any(|h| h == &query))
+            .map(|m| m.person)
+            .collect();
+        if !shown_hits.is_empty() {
+            match shown_hits.as_slice() {
+                [only] => prop_assert_eq!(got, Ok(vec![*only])),
+                _ => prop_assert_eq!(got, Err(PlanRefused::HandleNamesMany(query))),
+            }
+        } else {
+            let mut alias_hits: Vec<Id> = aliases
+                .iter()
+                .filter(|(who, a)| a == &query && roster.iter().any(|m| m.person == *who))
+                .map(|(who, _)| *who)
+                .collect();
+            alias_hits.sort();
+            alias_hits.dedup();
+            match alias_hits.as_slice() {
+                [] => prop_assert_eq!(got, Err(PlanRefused::HandleNamesNobody(query))),
+                [only] => prop_assert_eq!(got, Ok(vec![*only])),
+                _ => prop_assert_eq!(got, Err(PlanRefused::HandleNamesMany(query))),
+            }
+        }
+    }
+}
+
 #[path = "../../declaration_pin.rs"]
 mod declaration_pin;
