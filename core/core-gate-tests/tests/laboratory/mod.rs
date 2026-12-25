@@ -425,12 +425,15 @@ impl Lab {
         self.gate.tick(t, TickBudget::default())
     }
 
-    /// Ticks until one writes nothing and leaves nothing to do.
+    /// Ticks until one writes nothing and leaves nothing to do, and waits for any compaction
+    /// running beside the writer to finish and publish its files.
     #[track_caller]
     pub fn rest(&mut self) {
         for _ in 0..100 {
             let seq = self.gate.seq();
-            if !self.tick().more && self.gate.seq() == seq {
+            let more = self.tick().more;
+            self.gate.finish_compaction().unwrap();
+            if !more && self.gate.seq() == seq {
                 return;
             }
         }

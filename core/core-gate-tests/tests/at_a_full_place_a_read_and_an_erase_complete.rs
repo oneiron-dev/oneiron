@@ -288,10 +288,29 @@ fn at_a_full_place_a_read_and_an_erase_both_run_and_the_erase_completes() {
         let turn = lab.keep(OWNER, KIND_RECORD, &WORDS.join(" "), home);
         lab.rest();
 
+        // Own the order: confirm the set-up compaction (`store-image`) has finished, published its
+        // page files, and drained the journal before measuring disk, capping room, or filling, so
+        // no background compaction can end between the fill and the `store.no_room` asserts below.
+        let before_fill = lab.unpacked();
+        assert_eq!(
+            (before_fill.unopened, &before_fill.unlisted),
+            (0, &Vec::new())
+        );
+        assert!(
+            before_fill.generation > 0
+                && !before_fill.listed.is_empty()
+                && before_fill.records == 0,
+            "set-up compaction finished before filling (gen={}, listed={}, records={})",
+            before_fill.generation,
+            before_fill.listed.len(),
+            before_fill.records,
+        );
+
         // Read the turn once so the Gate records read/measurement state that the sweep cleans up before compaction.
         done(lab.call_at(OWNER, READ_ROW, &turn, home));
 
         // Cap `store.room_bytes` above current size + reserve so ordinary writes land until full.
+        // Direct `call` (not `settled`) ensures no tick runs here to start a new compaction.
         let current = on_disk(&lab.store_folder());
         let gate_room = current * 2 + 400 * 1024;
         let slot = SlotValue {
@@ -299,7 +318,7 @@ fn at_a_full_place_a_read_and_an_erase_both_run_and_the_erase_completes() {
             place: SettingPlace::Machine(lab.machine().0),
             value: Value::Text(gate_room.to_string()),
         };
-        lab.owner(Name::new("setting.set"), &slot);
+        done(lab.call(OWNER, Name::new("setting.set"), &slot));
 
         // Fill ordinary writes with large then tiny records until even a tiny record gets `store.no_room`.
         let mut n = 1u64;
