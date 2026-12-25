@@ -29,6 +29,7 @@ use pack_notes::note_kinds::Level as NoteLevel;
 use pack_talk::kept_forms::conversation_prefix;
 use pack_tasks::forms::{Brief, CreateArgs as TaskCreateArgs};
 use pack_tasks::tree::Role as TaskRole;
+use proofs_host::program::program;
 use proofs_host::{Machine, output_of};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -37,12 +38,6 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-
-fn program() -> PathBuf {
-    std::env::var("M1_PROGRAM")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_BIN_EXE_oneiron")))
-}
 
 struct Node {
     m: Machine,

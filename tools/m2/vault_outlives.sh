@@ -43,12 +43,11 @@ trap m1_cleanup EXIT
 OLD_COMMIT=""; HEAD_PROGRAM=""; OLD_HOW=""
 
 # ---- the two programs
-# program_of <cargo toml>: "<package> <bin>" of the program of hosts/home
-program_of() { python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$1" 2>/dev/null; }
 # build_old: M2_OLD_PROGRAM and OLD_COMMIT (the full commit), from the cache or built there from a clone's archive of M2_OLD_REV
 build_old() {
   if [ -n "$M2_OLD_PROGRAM" ]; then
     [ -x "$M2_OLD_PROGRAM" ] || { WHY="M2_OLD_PROGRAM names no program that runs: $M2_OLD_PROGRAM"; return 1; }
+    trees_program M2_OLD_PROGRAM oneiron
     OLD_COMMIT=$M2_OLD_REV; OLD_HOW="the program given as M2_OLD_PROGRAM"; return 0
   fi
   local clone="" c
@@ -70,25 +69,14 @@ build_old() {
   fi
   mkdir -p "$dir" && rm -rf "$dir/src" && mkdir "$dir/src" || { WHY="no folder $dir for the old program"; return 1; }
   git -C "$clone" archive "$OLD_COMMIT" | tar -x -C "$dir/src" || { WHY="\`git archive $OLD_COMMIT\` of the clone did not unpack into $dir/src"; return 1; }
-  local pkg="" bin=""
-  read -r pkg bin < <(program_of "$dir/src/hosts/home/Cargo.toml")
-  [ -n "$pkg" ] || { WHY="commit $OLD_COMMIT has no program of hosts/home to build"; return 1; }
-  ( cd "$dir/src" && PATH=$HOME/.cargo/bin:$PATH && CARGO_TARGET_DIR=$dir/target cargo build -q -p "$pkg" --bin "$bin" ) > "$dir/build.log" 2>&1 \
-    || { WHY="the program of commit $OLD_COMMIT does not build: $(grep -m1 -E '^error' "$dir/build.log" | cut -c1-200)"; return 1; }
-  cp "$dir/target/debug/$bin" "$dir/oneiron" && echo "$OLD_COMMIT" > "$dir/STAMP" || { WHY="the build of commit $OLD_COMMIT left no program"; return 1; }
+  CARGO_TARGET_DIR=$dir/target trees_program M2_OLD_PROGRAM oneiron debug "$dir/src" || return 1
+  cp "$M2_OLD_PROGRAM" "$dir/oneiron" && echo "$OLD_COMMIT" > "$dir/STAMP" || { WHY="the program of commit $OLD_COMMIT was not kept in $dir"; return 1; }
   M2_OLD_PROGRAM=$dir/oneiron; OLD_HOW="built by this check from the archive of that commit"
 }
 # build_head: the program of this tree, as tools/m2/note_pin.sh builds it, when M1_PROGRAM names none
 build_head() {
-  if [ -z "$M1_PROGRAM" ]; then
-    local pkg="" bin=""
-    read -r pkg bin < <(program_of "$ROOT/hosts/home/Cargo.toml")
-    [ -n "$pkg" ] || { WHY="no M1_PROGRAM, and this tree has no program of hosts/home to build"; return 1; }
-    ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$T/build.log" 2>&1 \
-      || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-    M1_PROGRAM=$ROOT/target/debug/$bin
-  fi
-  [ -x "$M1_PROGRAM" ] || { WHY="the build left no program $M1_PROGRAM"; return 1; }
+  trees_program M1_PROGRAM oneiron || return 1
+  [ -x "$M1_PROGRAM" ] || { WHY="M1_PROGRAM names no program that runs: $M1_PROGRAM"; return 1; }
   HEAD_PROGRAM=$M1_PROGRAM
 }
 

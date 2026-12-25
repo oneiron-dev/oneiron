@@ -28,6 +28,8 @@ M1_CONFIRM='{"ask":"@ASK@","reply":"ApproveOnce","proof":"ConfirmByHand","effect
 
 M1_SSH=(ssh -o BatchMode=yes -o ConnectTimeout=10)
 WHY=""
+# shellcheck source=trees_program.sh
+. "$(dirname "${BASH_SOURCE[0]}")/trees_program.sh"
 
 # ---- configuration: the environment, then the file $M1_CONFIG (default ~/.config/oneiron/m1.env) for what is still empty.
 # Its names: M1_HOST_B, M1_MODEL_SERVER (host:port of a chat-completions server of our own), M1_MODEL_ID, M1_DAY_DIR.
@@ -184,6 +186,7 @@ need_a() {
   [ "$A_UP" = yes ] && return 0
   [ "$A_UP" = no ] || { WHY=$A_UP; return 1; }
   if [ -z "${M1_PROGRAM:-}" ] || [ ! -x "$M1_PROGRAM" ]; then A_UP="no program: M1_PROGRAM names none that runs (${M1_PROGRAM:-unset})"; WHY=$A_UP; return 1; fi
+  trees_program M1_PROGRAM oneiron   # it names one by now: said in one line, unless this run built it or has said it
   if ! ask "\`$(basename "$M1_PROGRAM") make <data> <keys> --first-person Ann\` on A" "$T/a.make" oa make "$T/a.data" "$T/a.keys" --first-person Ann \
      || ! grep -q '^made vault' "$T/a.make"; then
     [ -n "$WHY" ] || WHY="make on A printed no 'made vault <id> on machine <id>': $(first "$T/a.make")"

@@ -299,14 +299,9 @@ N=$(cat "$W/count"); SKIPPED=$(cat "$W/skipped" 2> /dev/null || echo 0)
 [ "$N" -gt 0 ] || red "no company to rehearse in the folder given"
 
 # the program, built once from this tree when not given (as the rehearsal would build it)
-if [ -z "${M1_PROGRAM:-}" ]; then
-  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2> /dev/null)
-  [ -n "${pkg:-}" ] || red "no M1_PROGRAM, and this tree has no program of hosts/home to build"
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$S/build.log" 2>&1 \
-    || red "the program of this tree does not build: $(grep -m1 -E '^error' "$S/build.log" | cut -c1-200)"
-  M1_PROGRAM=$ROOT/target/debug/$bin
-fi
-case "$M1_PROGRAM" in /*) ;; *) M1_PROGRAM=$PWD/$M1_PROGRAM ;; esac
+# shellcheck source=../m1/trees_program.sh
+. "$here/../m1/trees_program.sh"
+trees_program M1_PROGRAM oneiron || red "$WHY"
 [ -x "$M1_PROGRAM" ] || red "no program at M1_PROGRAM"
 export M1_PROGRAM
 

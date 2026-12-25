@@ -16,6 +16,8 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
+# shellcheck source=../m1/trees_program.sh
+. "$HERE/../m1/trees_program.sh"
 [ $# = 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 M1_PROGRAM=${M1_PROGRAM:-}
@@ -25,26 +27,18 @@ trap 'rm -rf "$T"' EXIT
 WHY=""
 
 build() {
-  [ -z "$M1_PROGRAM" ] || return 0
-  local pkg="" bin="" target=${CARGO_TARGET_DIR:-$ROOT/target}
-  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
-  [ -n "$pkg" ] || { WHY="no M1_PROGRAM, and this tree has no program of hosts/home to build"; return 1; }
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" --bin "$bin" ) > "$T/build.log" 2>&1 \
-    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  M1_PROGRAM=$target/debug/$bin
-  [ -x "$M1_PROGRAM" ] || { WHY="the build left no program $M1_PROGRAM"; return 1; }
+  trees_program M1_PROGRAM oneiron
 }
 
-# run <name> <python file> <test>: one unittest against the program, read at $CARGO_TARGET_DIR/debug/oneiron
+# run <name> <python file> <test>: one unittest against the program
 run() {
-  ( cd "$ROOT" && CARGO_TARGET_DIR=$T/program timeout 300 python3 -IB "$2" "$3" ) > "$T/$1.log" 2>&1 \
+  ( cd "$ROOT" && M1_PROGRAM=$M1_PROGRAM timeout 300 python3 -IB "$2" "$3" ) > "$T/$1.log" 2>&1 \
     || { WHY="$3 ($2): $(grep -m1 -E 'AssertionError|Error|FAIL' "$T/$1.log" | cut -c1-300)"; return 1; }
   echo "passed: $3 ($2): $(tail -1 "$T/$1.log")"
 }
 
 check() {
   build || return 1
-  mkdir -p "$T/program/debug" && ln -sf "$M1_PROGRAM" "$T/program/debug/oneiron"
   run booked tools/review/test_team_kit_day.py Team.test_a_session_start_without_prompt_opens_a_turn || return 1
   run session tools/m2/start_opens_turn_client.py StartOpensTurn.test_the_end_of_the_session_completes_the_turn_its_start_opened || return 1
   WHY="the booked check of TEAM-07 passes as written: a SessionStart with a session and no prompt opens one Incomplete turn in the room, nothing on the standard error; that turn names its session, and the Stop of the same session completes that same turn with what was said"

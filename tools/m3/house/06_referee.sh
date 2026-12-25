@@ -18,6 +18,9 @@ program=${M1_PROGRAM-}
 [[ -f $file ]] || lacks missing "$probe"
 [[ -r $file ]] || lacks unrun "$probe"
 [[ -f tools/m1/lib.sh && -r tools/m1/lib.sh ]] || lacks unrun "$row"
+# The program is told here, once for the run: the probe's own standard error must stay empty.
+. tools/m1/trees_program.sh
+trees_program M1_PROGRAM oneiron
 
 work=$(mktemp -d /tmp/referee.XXXXXXXX) || lacks unrun "$row"
 trap 'rm -rf -- "$work"' EXIT
@@ -29,7 +32,8 @@ err=$work/err
 # Bound the probe and its hosts, leaving time for cleanup within the minute.
 status=0
 env -i PATH="$PATH" LANG="$LANG" LC_ALL="$LC_ALL" HOME="$home" TMPDIR="$home" \
-    M1_PROGRAM="$program" M1_CONFIG=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file \
+    M1_PROGRAM="$program" TREES_PROGRAM_KNOWN="$TREES_PROGRAM_KNOWN" M1_CONFIG=/dev/null \
+    GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file \
     timeout -k 3s 55s /bin/bash "$file" </dev/null >"$out" 2>"$err" || status=$?
 case $status in
     0) ;;

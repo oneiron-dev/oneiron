@@ -1,10 +1,12 @@
 """start_recall_current's own case (row hole-start-recall-current; ja-ocr's line of 11:04: the 10:54 start, its words the
 order's file name, left out the two result notes its newest turn wrote). Public CLI, its own scratch vault, as the
 booked check of M2-15 makes it (tools/review/test_m2_builder.py). Never prints key material."""
-import json, os, subprocess, tempfile, time, unittest
+import json, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
-BIN = Path(os.environ['CARGO_TARGET_DIR']) / 'debug' / 'oneiron'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'm1'))
+from trees_program import trees_program
+
 QUERY = 'ORDER-BATCH-RUN'
 
 class StartRecallCurrent(unittest.TestCase):
@@ -13,7 +15,7 @@ class StartRecallCurrent(unittest.TestCase):
         self.d = Path(tmp.name)
         self.env = dict(PATH='/usr/bin:/bin', HOME=str(self.d), ONEIRON_DOOR=str(self.d/'keys/door'))
         self.cli('make', 'data', 'keys', '--first-person', 'Alice', '--recovery-kit', 'fixture.recovery')
-        host = subprocess.Popen([BIN, 'run', 'data', 'keys'], cwd=self.d, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        host = subprocess.Popen([trees_program(), 'run', 'data', 'keys'], cwd=self.d, env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         def close():
             host.terminate(); host.wait(timeout=10)
         self.addCleanup(close)
@@ -23,7 +25,7 @@ class StartRecallCurrent(unittest.TestCase):
         self.place = self.cli('id').stdout.strip()
 
     def cli(self, *args, input=None):
-        p = subprocess.run([BIN, *args], cwd=self.d, env=self.env, input=input, capture_output=True, text=True, timeout=60)
+        p = subprocess.run([trees_program(), *args], cwd=self.d, env=self.env, input=input, capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, '%s: %s' % (args[0], p.stderr[:300]))
         return p
 

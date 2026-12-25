@@ -10,7 +10,7 @@ class Retry(m.Landing):
         tools=self.d/'test-transport';tools.mkdir();g=tools/'git';acks=self.d/'ack-count'
         g.write_text('#!/bin/sh\ncase "$1" in push) echo ack >> "$TEST_ACKS"; exit 0;; esac\nexec /usr/bin/git "$@"\n');g.chmod(0o700)
         service_env=dict(self.env,PATH=str(tools)+':/usr/bin:/bin',TEST_ACKS=str(acks),GIT_CONFIG_NOSYSTEM='1')
-        self.host=subprocess.Popen([str(m.BIN),'run','data','keys'],cwd=self.d,env=service_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        self.host=subprocess.Popen([m.trees_program(),'run','data','keys'],cwd=self.d,env=service_env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         for _ in range(200):
             if self.cli('status',check=False).returncode==0:break
             time.sleep(.05)

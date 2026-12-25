@@ -47,11 +47,7 @@ M2_TO_HANDLE='{"placing":{"room":"@ROOM@","thread":null,"head":@HEAD@,"answers":
 SEAT=""; KA=""; ROOM=""; HEAD=null
 
 build() {
-  [ -z "$M1_PROGRAM" ] || return 0
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p host-home ) > "$T/build.log" 2>&1 \
-    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  M1_PROGRAM=$ROOT/target/debug/oneiron
-  [ -x "$M1_PROGRAM" ] || { WHY="the build left no program target/debug/oneiron"; return 1; }
+  trees_program M1_PROGRAM oneiron
 }
 
 as_a() { ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$T/a.seat" timeout "${M1_CALL_SECS:-60}" "$M1_PROGRAM" --as "$KA" "$@" ); }

@@ -37,15 +37,12 @@ red() { echo "resident note transfer red: $1"; exit 1; }
 unset ONEIRON_DOOR ONEIRON_AS ONEIRON_PLACE ONEIRON_ROOM ONEIRON_SESSION ONEIRON_TABLE ONEIRON_MODEL ONEIRON_HARNESS
 M1_CONFIG=/dev/null M1_KEEP=0 M1_HOST_B='' M1_MODEL_SERVER='' M1_MODEL_ID=''
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd) && cd "$ROOT" || exit 1
-if [ -z "${M1_PROGRAM:-}" ]; then
-  cargo build --offline --locked -q -p host-node -p host-home >&2 || red "could not build oneiron"
-  M1_PROGRAM=${CARGO_TARGET_DIR:-$ROOT/target}/debug/oneiron
-fi
 # shellcheck source=../m1/lib.sh
 . "$ROOT/tools/m1/lib.sh"
 # shellcheck source=../m2/seat.sh
 . "$ROOT/tools/m2/seat.sh"
 exec < /dev/null
+CARGO_NET_OFFLINE=true trees_program M1_PROGRAM oneiron || red "$WHY"
 T=$(mktemp -d /tmp/resident-notes.XXXXXX) || red "no scratch folder"
 trap m1_cleanup EXIT
 need_a && need_pack notes || red "$WHY"

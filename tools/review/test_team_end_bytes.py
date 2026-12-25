@@ -21,7 +21,7 @@ class End(unittest.TestCase):
         with socketserver.ThreadingUnixStreamServer(str(self.d/'meter'),Meter) as srv:
             th=threading.Thread(target=srv.serve_forever,daemon=True);th.start()
             try:
-                done=subprocess.run([m.BIN,'hook','end',*args],cwd=self.d,env=dict(self.env,ONEIRON_DOOR=str(self.d/'meter')),input='asked: new task\ndone and said: read only',text=True,capture_output=True,timeout=60);self.assertEqual(done.returncode,0);self.assertFalse(done.stderr);self.assertIn('kept turn',done.stdout)
+                done=subprocess.run([m.trees_program(),'hook','end',*args],cwd=self.d,env=dict(self.env,ONEIRON_DOOR=str(self.d/'meter')),input='asked: new task\ndone and said: read only',text=True,capture_output=True,timeout=60);self.assertEqual(done.returncode,0);self.assertFalse(done.stderr);self.assertIn('kept turn',done.stdout)
             finally:srv.shutdown();th.join()
         t,=self.call('talk.read.room',dict(room=room,after=None,rows=2))['turns'];self.assertEqual(t['end'],'Complete');self.assertNotIn('wrote: ',t['messages'][-1]['text']);print('old notes returned to end, response bytes:',stats,'; no note written this turn')
         self.assertFalse(any(n for n,size in stats),'a no-write turn end retrieved preexisting notes to report no writes')

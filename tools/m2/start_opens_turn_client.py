@@ -1,6 +1,6 @@
 """A SessionStart without prompt text opens its turn, and the end of the same session completes that turn (row
 t07-start-opens-turn). Public CLI, a scratch host of its own (tools/review/test_m2_builder.py's harness): no trial vault,
-no standing vault. The program is $CARGO_TARGET_DIR/debug/oneiron."""
+no standing vault. The program is tools/m1/trees_program.py's: M1_PROGRAM, else this tree's."""
 import importlib.util, json, subprocess, sys, unittest
 from pathlib import Path
 
@@ -15,7 +15,7 @@ class StartOpensTurn(unittest.TestCase):
     setUp = m.Builder.setUp; cli = m.Builder.cli; call = m.Builder.call
 
     def hook(self, event, room, payload):
-        r = subprocess.run([m.BIN, 'hook', event, '--place', self.place, '--room', room], cwd=self.d, env=self.env,
+        r = subprocess.run([m.trees_program(), 'hook', event, '--place', self.place, '--room', room], cwd=self.d, env=self.env,
                            input=json.dumps(payload), capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, 'hook %s exited %d' % (event, r.returncode))
         self.assertFalse(r.stderr, 'hook %s said: %s' % (event, r.stderr[:240]))

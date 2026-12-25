@@ -4,8 +4,8 @@
 # declaration than the program linked, every talk_ verb vanished from the lead's MCP tool list without a word, so the lead
 # could not tell a waiting pack from a missing one). Host A is the machine it runs on; it needs no second host.
 #   [M1_PROGRAM=<oneiron>] [M2_RAISED_PROGRAM=<oneiron with talk raised>] bash tools/m2/hole_verbs_listed_when_passed_on.sh [--keep]
-# With neither named, this tree's programs are built: cargo build -p host-home --bin oneiron --example oneiron_talk_raised
-# (the example: this tree's program with talk's declaration changed and its version one patch up, as in
+# Each that names none is built of this tree (tools/m1/trees_program.sh): the program, and the example oneiron_talk_raised
+# (this tree's program with talk's declaration changed and its version one patch up, as in
 # tools/m2/hole_upgrade_whole_or_not.sh). Its OWN vault on A by tools/m1/lib.sh:
 #   1. this tree's program makes the vault, installs notes and talk, makes a room and posts one turn in it;
 #   2. the program with talk raised opens the vault: status names talk as changed, its act pack.accept_upgrade;
@@ -19,7 +19,6 @@
 # not expected>)"; lines "passed: ..." come before it. --keep leaves the host's folder. Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$HERE/../m1/lib.sh"
 while [ $# -gt 0 ]; do
@@ -39,17 +38,11 @@ T=$(mktemp -d /tmp/m2-verbs-passed-on.XXXXXX)
 trap m1_cleanup EXIT
 
 build() {
-  [ -z "$M1_PROGRAM" ] || [ -z "$RAISED" ] || return 0
-  local target=${CARGO_TARGET_DIR:-target}
-  case "$target" in /*) ;; *) target=$ROOT/$target ;; esac
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-home --bin oneiron --example oneiron_talk_raised ) > "$T/build.log" 2>&1 \
-    || { WHY="the programs of this tree do not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  [ -n "$M1_PROGRAM" ] || M1_PROGRAM=$target/debug/oneiron
-  [ -n "$RAISED" ] || RAISED=$target/debug/examples/oneiron_talk_raised
-  [ -x "$M1_PROGRAM" ] && [ -x "$RAISED" ] || { WHY="the build left no program $M1_PROGRAM or $RAISED"; return 1; }
+  trees_program M1_PROGRAM oneiron && trees_program RAISED oneiron_talk_raised || return 1
   # each program copied once into this run's folder: a later build in the same target folder changes nothing here
   cp "$M1_PROGRAM" "$T/base" && cp "$RAISED" "$T/raised" || { WHY="the programs were not copied for this run"; return 1; }
   M1_PROGRAM=$T/base; RAISED=$T/raised
+  TREES_PROGRAM_KNOWN+="|$M1_PROGRAM|"   # said already of the program it is a copy of
 }
 # changed_names <status file>: the packs status names as changed, by name
 changed_names() { python3 -I -c 'import json, sys; print(" ".join(c["pack"] for c in json.load(open(sys.argv[1])).get("packs_changed") or []))' "$1" 2>/dev/null; }

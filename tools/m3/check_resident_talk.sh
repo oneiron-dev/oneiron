@@ -21,16 +21,12 @@ M1_CONFIG=/dev/null M1_KEEP=0 M1_MODEL_SERVER='' M1_MODEL_ID=''
 red() { echo "resident room transfer red: $*"; exit 1; }
 ROOT=$(cd "$(dirname "$0")/../.." && pwd) || exit 1
 cd "$ROOT" || exit 1
-if [[ -z ${M1_PROGRAM:-} ]]; then
-  cargo build --offline --locked -q -p host-node -p host-home || red "could not build oneiron"
-  M1_PROGRAM=${CARGO_TARGET_DIR:-target}/debug/oneiron
-fi
-[[ $M1_PROGRAM = /* ]] || M1_PROGRAM=$PWD/$M1_PROGRAM
 # shellcheck source=../m2/attach.sh
 . "$ROOT/tools/m2/attach.sh"
 # shellcheck source=../m2/seat.sh
 . "$ROOT/tools/m2/seat.sh"
 exec < /dev/null
+CARGO_NET_OFFLINE=true trees_program M1_PROGRAM oneiron || red "$WHY"
 m1_config
 M1_HOST_B=''
 T=$(mktemp -d /tmp/m3-resident-talk.XXXXXX) || exit 1

@@ -4,7 +4,7 @@
 # replace: re-hand in under the same work id while the first transport is in flight.
 # build: two original trees build; test the independent build of the published tree.
 # after: check what the landed record tells the Owner about the after command and grade.
-# A disposable vault and local Git transport; CARGO_TARGET_DIR names the target with the staged oneiron binary.
+# A disposable vault and local Git transport; M1_PROGRAM names the staged oneiron, else this tree's is built (tools/m1/trees_program.py).
 set -uo pipefail
 usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 [ $# -eq 1 ] || usage

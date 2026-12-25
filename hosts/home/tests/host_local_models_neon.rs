@@ -28,6 +28,7 @@ use pack_model_routing::forms::{
     Part, PassedOver, Prices, Provider, Role, RowsChanged, Season, SlotAnswer, Unable,
 };
 use proofs_host::kit::sha256;
+use proofs_host::program::program;
 use proofs_host::{Machine, output_of};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -42,13 +43,6 @@ use std::time::{Duration, Instant};
 
 const HOST_WAIT: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(20);
-
-fn program() -> PathBuf {
-    std::env::var_os("M1_PROGRAM")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_oneiron")))
-}
 
 fn neon_fixtures() -> Option<(PathBuf, PathBuf, PathBuf)> {
     match (

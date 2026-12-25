@@ -7,15 +7,10 @@ umask 077
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 export CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=never
-TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-if [[ $TARGET_DIR != /* ]]; then TARGET_DIR="$ROOT/$TARGET_DIR"; fi
-export CARGO_TARGET_DIR="$TARGET_DIR"
-
-BIN="${M1_PROGRAM:-$CARGO_TARGET_DIR/debug/oneiron}"
-if [[ ! -x "$BIN" ]]; then
-  ( cd "$ROOT" && PATH="$HOME/.cargo/bin:$PATH" cargo build --offline --locked -q -j 2 -p host-home --bin oneiron )
-  BIN="$CARGO_TARGET_DIR/debug/oneiron"
-fi
+# shellcheck source=../m1/trees_program.sh
+. "$HERE/../m1/trees_program.sh"
+CARGO_BUILD_JOBS=2 trees_program M1_PROGRAM oneiron || { echo "$WHY" >&2; exit 1; }
+BIN=$M1_PROGRAM
 [[ -x "$BIN" ]] || { echo "missing oneiron binary at $BIN" >&2; exit 1; }
 
 T=$(mktemp -d /tmp/m3-resident-grants.XXXXXX)

@@ -88,14 +88,9 @@ SH
   # 4. an upgrade deploys the artefact cargo names for this tree and records this tree's commit
   bash "$HERE/trial.sh" upgrade > "$T/up.out" 2>&1
   grep -q '^trial vault green' "$T/up.out" || { WHY="the upgrade did not go green: $(grep -m1 '^trial vault' "$T/up.out" | cut -c1-300)"; return 1; }
-  local exe art side r
-  exe=$( (cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH cargo build -q -p host-home --bin oneiron --message-format=json 2>/dev/null) \
-    | python3 -I -c '
-import json, sys
-for line in sys.stdin:
-    m = json.loads(line)
-    if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"] == "oneiron": print(m["executable"])' | tail -1)
-  [ -n "$exe" ] && art=$(sha256sum "$exe" | cut -c1-64) || { WHY="cargo names no program oneiron for this tree"; return 1; }
+  local EXE="" art side r
+  trees_program EXE oneiron || return 1
+  art=$(sha256sum "$EXE" | cut -c1-64)
   for side in a b; do
     r=$(runs "$side" | xargs echo)
     [ "$r" = "$art $art $M1_COMMIT $art upgrade" ] \

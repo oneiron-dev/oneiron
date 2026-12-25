@@ -78,6 +78,24 @@ fn a_named_program_runs_and_its_line_is_told() {
     assert!(told.len() == 1 && told[0].contains(&other), "{log}");
 }
 
+/// As a runner leaves it that hands `M1_PROGRAM` on and was given none.
+#[test]
+fn an_empty_m1_program_names_none() {
+    const EMPTY: &str = "AN_EMPTY_M1_PROGRAM";
+    if std::env::var_os(EMPTY).is_some() {
+        assert!(program().is_file());
+        return;
+    }
+    let mut proof = Command::new(std::env::current_exe().unwrap());
+    let this = "an_empty_m1_program_names_none";
+    proof
+        .args(["--exact", this])
+        .env(EMPTY, this)
+        .env("M1_PROGRAM", "");
+    let said = String::from_utf8(output_of(&mut proof).stdout).unwrap();
+    assert!(said.contains("1 passed"), "{said}");
+}
+
 /// A program that cargo built by its name has cargo's record beside it: each file cargo read for it, and among them
 /// those the program's build script told cargo of, which are the stamp's. One of the tree that cargo alone knows of
 /// would let a program of other sources pass for the tree's.

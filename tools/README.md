@@ -25,6 +25,10 @@ with the name check on it, which then judges every baseline test.
 `M1_HOST_B`, the program `M1_PROGRAM`): one line per step, `step N green: ...` or `step N red: <the first answer that was not
 the expected one>`; `tools/m1/day.sh` is step 8's 24-hour loop, whose record step 8 reads. Their headers give the configuration.
 
+A script that starts this tree's program takes it from `trees_program` of `tools/m1/trees_program.sh`, a Python tool from
+`tools/m1/trees_program.py`: a program that is named is taken and told in one line, else cargo builds it and says where it lies.
+No tool puts a path of the target folder together by hand. `bash tools/m1/trees_program_test.sh` proves the function.
+
 `python3 -I tools/list_marks.py` lists every `TRIAL[...]`, `CHOICE[...]` and `OPEN[...]` mark; `tools/rust_workspace.py` is the
 module the Python tools share (members, sources, which lines are test code).
 

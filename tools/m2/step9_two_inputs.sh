@@ -33,19 +33,12 @@ trap m1_cleanup EXIT
 WHY=""; SAID=""
 
 build() {
-  [ -z "$M1_PROGRAM" ] || return 0
-  local pkg="" bin=""
-  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
-  [ -n "$pkg" ] || { WHY="no M1_PROGRAM, and this tree has no program of hosts/home to build"; return 1; }
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$T/build.log" 2>&1 \
-    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  M1_PROGRAM=$ROOT/target/debug/$bin
-  [ -x "$M1_PROGRAM" ] || { WHY="the build left no program target/debug/$bin"; return 1; }
+  trees_program M1_PROGRAM oneiron
 }
 
-# the booked check of TEAM-14, as written (it reads CARGO_TARGET_DIR when it is loaded; AfterLanding runs no program)
+# the booked check of TEAM-14, as written (AfterLanding runs no program)
 booked() {
-  ( cd "$ROOT" && CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target} python3 -IB tools/review/test_team_landing.py \
+  ( cd "$ROOT" && python3 -IB tools/review/test_team_landing.py \
       AfterLanding.test_the_landing_wrapper_runs_from_the_owners_side_not_the_builders_two_inputs ) > "$T/booked" 2>&1 \
     || { WHY="the booked check of TEAM-14 fails: $(grep -m1 -E '^(AssertionError|[A-Za-z]*Error)' "$T/booked" | cut -c1-300)"; return 1; }
 }

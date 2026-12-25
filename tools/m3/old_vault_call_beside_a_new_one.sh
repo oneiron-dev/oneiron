@@ -37,13 +37,10 @@ red() { echo "old vault beside a new one: red, $1"; exit 1; }
 T=$(mktemp -d /tmp/m3-old-beside-new.XXXXXX) || red "no scratch folder"
 done_with() { if [ "$KEEP" = 1 ]; then echo "kept: $T" >&2; else rm -rf "$T"; fi; }
 trap done_with EXIT
-PA=${M1_PROGRAM:-}
-case "$PA" in ""|/*) ;; *) PA=$PWD/$PA ;; esac
-if [ -z "$PA" ]; then
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p host-home ) > "$T/build.log" 2>&1 \
-    || red "the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"
-  PA=$ROOT/target/debug/oneiron
-fi
+# shellcheck source=../m1/trees_program.sh
+. "$here/../m1/trees_program.sh"
+trees_program M1_PROGRAM oneiron || red "$WHY"
+PA=$M1_PROGRAM
 [ -x "$PA" ] || red "no program that runs: $PA"
 M3_T=$T M3_PA=$PA M3_HERE=$here python3 -I - <<'PY'
 import json, os, socket, subprocess, sys, time

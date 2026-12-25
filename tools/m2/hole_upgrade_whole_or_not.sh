@@ -23,8 +23,8 @@
 #      patch up) ends green and names talk accepted; both units run it, no pack is named changed at either door, and
 #      talk.read.room and `hook start` answer on A and on B under the new declaration, every turn of before still read;
 #   6. its own units are stopped and its folders removed (unless M1_KEEP=1) at the end, green or red.
-# With no M1_PROGRAM, M2_UNRAISED_PROGRAM and M2_RAISED_PROGRAM the three programs of this tree are built:
-#   cargo build -p host-node && cargo build -p host-home --bin oneiron --example oneiron_talk_unraised --example oneiron_talk_raised
+# Of M1_PROGRAM, M2_UNRAISED_PROGRAM and M2_RAISED_PROGRAM, each that names none is built of this tree
+# (tools/m1/trees_program.sh).
 # One line: "hole_upgrade_whole_or_not: green (...)" or "hole_upgrade_whole_or_not: red (<the first answer not expected>)".
 # Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
@@ -64,16 +64,7 @@ units_gone() {
 trap 'units_gone; rm -rf "$T"' EXIT
 
 build() {
-  [ -z "$BASE" ] || [ -z "$UNRAISED" ] || [ -z "$RAISED" ] || return 0
-  local target=${CARGO_TARGET_DIR:-target}
-  case "$target" in /*) ;; *) target=$ROOT/$target ;; esac
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node \
-      && cargo build -q -p host-home --bin oneiron --example oneiron_talk_unraised --example oneiron_talk_raised ) > "$T/build.log" 2>&1 \
-    || { WHY="the programs of this tree do not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  [ -n "$BASE" ] || BASE=$target/debug/oneiron
-  [ -n "$UNRAISED" ] || UNRAISED=$target/debug/examples/oneiron_talk_unraised
-  [ -n "$RAISED" ] || RAISED=$target/debug/examples/oneiron_talk_raised
-  [ -x "$BASE" ] && [ -x "$UNRAISED" ] && [ -x "$RAISED" ] || { WHY="the build left no program $BASE, $UNRAISED or $RAISED"; return 1; }
+  trees_program BASE oneiron && trees_program UNRAISED oneiron_talk_unraised && trees_program RAISED oneiron_talk_raised || return 1
   # each program is copied once into this run's folder: a later build in the same target folder changes nothing here
   cp "$BASE" "$T/base" && cp "$UNRAISED" "$T/unraised" && cp "$RAISED" "$T/raised" || { WHY="the programs were not copied for this run"; return 1; }
   BASE=$T/base; UNRAISED=$T/unraised; RAISED=$T/raised

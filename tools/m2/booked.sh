@@ -14,8 +14,8 @@
 # THE READS' ENVIRONMENT, as their Replay's booked() gives it, without the paths of their own staging: M1_CONFIG=/dev/null,
 # M1_HOST_B, M1_MODEL_SERVER and M1_MODEL_ID empty (a check's own vault is on this machine and reads no m1.env; a command
 # that names M1_HOST_B itself keeps it), GIT_ALLOW_PROTOCOL=file, PYTHONDONTWRITEBYTECODE=1, CARGO_TARGET_DIR: the one given,
-# else cargo's own for this tree, and M1_PROGRAM: the one given, else the Replay's first booked line is built once first
-# (cargo build --locked -p host-home --bin oneiron --example oneiron_before_pages) and M1_PROGRAM is its oneiron.
+# else cargo's own for this tree, and M1_PROGRAM: the one given, else this tree's oneiron, built once first
+# (tools/m1/trees_program.sh).
 # "fixture X.sh" is bash tools/m2/X.sh in that environment.
 # A LINE THAT ASKS: the CALLER names the second machine and the model server in its own environment (M1_HOST_B, M1_MODEL_SERVER,
 # M1_MODEL_ID; M2_KITS, else ~/.config/oneiron/recovery-kits); a line whose command names one of them gets the caller's value of
@@ -41,6 +41,8 @@ case "$READ" in ""|m2|team|team-2) ;; *) usage ;; esac
 case "$LIST" in /*) ;; *) LIST=$PWD/$LIST ;; esac
 [ -f "$LIST" ] || { echo "booked: no list $LIST" >&2; exit 2; }
 exec < /dev/null
+# shellcheck source=../m1/trees_program.sh
+. "$HERE/../m1/trees_program.sh"
 
 read_of() {  # the read an id belongs to
   case "$1" in M2-*) echo m2 ;; TEAM2-*) echo team-2 ;; TEAM-*) echo team ;; *) echo other ;; esac
@@ -125,12 +127,7 @@ if [ -z "${CARGO_TARGET_DIR:-}" ] && [ "$NEED_PROGRAM" = 1 ]; then
 fi
 case "${CARGO_TARGET_DIR:-}" in ""|/*) ;; *) CARGO_TARGET_DIR=$PWD/$CARGO_TARGET_DIR ;; esac
 [ -z "${CARGO_TARGET_DIR:-}" ] || export CARGO_TARGET_DIR
-if [ -z "${M1_PROGRAM:-}" ] && [ "$NEED_PROGRAM" = 1 ]; then
-  ( cd "$ROOT" && cargo build --locked -p host-home --bin oneiron --example oneiron_before_pages ) > "$LOGS/build.log" 2>&1
-  rc=$?
-  M1_PROGRAM=$CARGO_TARGET_DIR/debug/oneiron
-  [ "$rc" = 0 ] || echo "booked: the build of the program exited $rc (its output: $LOGS/build.log)" >&2
-fi
+[ "$NEED_PROGRAM" = 0 ] || trees_program M1_PROGRAM oneiron || echo "booked: $WHY" >&2
 case "${M1_PROGRAM:-}" in ""|/*) ;; *) M1_PROGRAM=$PWD/$M1_PROGRAM ;; esac
 export M1_PROGRAM
 

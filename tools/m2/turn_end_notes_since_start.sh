@@ -15,6 +15,8 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
+# shellcheck source=../m1/trees_program.sh
+. "$HERE/../m1/trees_program.sh"
 [ $# = 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 M1_PROGRAM=${M1_PROGRAM:-}
@@ -24,20 +26,12 @@ trap 'rm -rf "$T"' EXIT
 WHY=""
 
 build() {
-  [ -z "$M1_PROGRAM" ] || return 0
-  local pkg="" bin="" target=${CARGO_TARGET_DIR:-$ROOT/target}
-  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
-  [ -n "$pkg" ] || { WHY="no M1_PROGRAM, and this tree has no program of hosts/home to build"; return 1; }
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" --bin "$bin" ) > "$T/build.log" 2>&1 \
-    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  M1_PROGRAM=$target/debug/$bin
-  [ -x "$M1_PROGRAM" ] || { WHY="the build left no program $M1_PROGRAM"; return 1; }
+  trees_program M1_PROGRAM oneiron
 }
 
 check() {
   build || return 1
-  mkdir -p "$T/program/debug" && ln -sf "$M1_PROGRAM" "$T/program/debug/oneiron"
-  ( cd "$ROOT" && CARGO_TARGET_DIR=$T/program timeout 300 python3 -IB tools/review/test_team_end_bytes.py ) > "$T/booked.log" 2>&1 \
+  ( cd "$ROOT" && M1_PROGRAM=$M1_PROGRAM timeout 300 python3 -IB tools/review/test_team_end_bytes.py ) > "$T/booked.log" 2>&1 \
     || { WHY="the booked check of TEAM-29 (tools/review/test_team_end_bytes.py): $(grep -m1 -E 'AssertionError|Error|FAIL' "$T/booked.log" | cut -c1-300)"; return 1; }
   local measured
   measured=$(grep -m1 'old notes returned to end' "$T/booked.log" | cut -c1-200)

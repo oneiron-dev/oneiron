@@ -15,7 +15,6 @@
 # leaves A's folders. Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../m1/lib.sh
 . "$HERE/../m1/lib.sh"
 # shellcheck source=seat.sh
@@ -44,14 +43,7 @@ SEAT=""; KA=""; ROOM=""
 
 # build: M1_PROGRAM, the program of this tree, when none is named
 build() {
-  [ -z "$M1_PROGRAM" ] || return 0
-  local pkg="" bin=""
-  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
-  [ -n "$pkg" ] || { WHY="no M1_PROGRAM, and this tree has no program of hosts/home to build"; return 1; }
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$T/build.log" 2>&1 \
-    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  M1_PROGRAM=$ROOT/target/debug/$bin
-  [ -x "$M1_PROGRAM" ] || { WHY="the build left no program target/debug/$bin"; return 1; }
+  trees_program M1_PROGRAM oneiron
 }
 
 # make_seat: the Owner's acts at A's door: the agent invited and let in, its role member, its machine named, its key

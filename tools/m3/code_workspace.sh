@@ -2,7 +2,7 @@
 # code_workspace.sh: A FOLDER IS A ROW THAT CODE-WORKSPACE FILLS AND SAVES (row m3-code-workspace-fill-and-save; M3 piece 1).
 # M3 piece: 1
 #   [M1_PROGRAM=<oneiron of this tree>] bash tools/m3/code_workspace.sh [--keep]
-# With no M1_PROGRAM, the program of this tree is built (host-node, then hosts/home). Its OWN vault and host on this
+# With no M1_PROGRAM, the program of this tree is built (tools/m1/trees_program.sh). Its OWN vault and host on this
 # machine (tools/m1/lib.sh; the seats' side of the door, tools/m2/seat.sh); no trial vault, no standing vault, no model,
 # no B. The Owner installs `code` and `workspace`; three seats get keys of their own: A and B the role member (whose preset holds the
 # folder's verbs), C none. The script makes a small folder of three files. In order, one line a case:
@@ -42,14 +42,7 @@ M3_NAME_AGENT='{"agent":"@PERSON@","machine":"@MACHINE@","moved_from":null}'
 CHANGED_TEXT='pub fn answer() -> u32 { 42 } // changed by seat A'
 
 build() {
-  [ -z "$M1_PROGRAM" ] || return 0
-  local pkg="" bin=""
-  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
-  [ -n "$pkg" ] || { WHY="no M1_PROGRAM, and this tree has no program of hosts/home to build"; return 1; }
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$T/build.log" 2>&1 \
-    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  M1_PROGRAM=${CARGO_TARGET_DIR:-$ROOT/target}/debug/$bin
-  [ -x "$M1_PROGRAM" ] || { WHY="the build left no program $M1_PROGRAM"; return 1; }
+  trees_program M1_PROGRAM oneiron
 }
 
 # as_seat <key folder> <args...>: the program as that seat, holding only its key folder and the seats' path

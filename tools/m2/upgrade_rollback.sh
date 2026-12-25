@@ -11,14 +11,12 @@
 #
 #   [M1_PROGRAM=<oneiron of this tree>] [M2_OLD_PROGRAM=<oneiron of the build before>] bash tools/m2/upgrade_rollback.sh [--keep]
 #
-# With neither named, they are taken from ${CARGO_TARGET_DIR:-<tree>/target}/debug (: oneiron and
-# examples/oneiron_before_pages), as tools/m2/pack_upgrade.sh builds them:
-#   cargo build -p host-node && cargo build -p host-home --bin oneiron --example oneiron_before_pages
+# One that is not named is built from this tree (tools/m1/trees_program.sh): the program oneiron, the example
+# oneiron_before_pages.
 # Prints "passed: ..." lines and then "upgrade rollback: green (...)" or "upgrade rollback: red (<the first answer that
 # was not the expected one>)". It starts no unit and touches no trial vault. Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(cd "$HERE/../.." && pwd)
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) M1_KEEP=1; shift ;;
@@ -26,9 +24,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 exec < /dev/null
-TARGET=${CARGO_TARGET_DIR:-$ROOT/target}
-PROG=${M1_PROGRAM:-$TARGET/debug/oneiron}
-OLD=${M2_OLD_PROGRAM:-$TARGET/debug/examples/oneiron_before_pages}
+# shellcheck source=../m1/trees_program.sh
+. "$HERE/../m1/trees_program.sh"
 T=$(mktemp -d /tmp/m2-rollback.XXXXXX)
 PID=""; RUN=""
 WHY=""
@@ -68,8 +65,10 @@ print(d.get("answer", "refused" if "error" in d else "no answer"))' "$1" 2>/dev/
 say() { echo "passed: $1"; }
 
 rollback() {
-  [ -x "$PROG" ] || { WHY="no program of this tree at $PROG (name M1_PROGRAM, or build host-home's oneiron)"; return 1; }
-  [ -x "$OLD" ] || { WHY="no program of the build before at $OLD (name M2_OLD_PROGRAM, or build host-home's example oneiron_before_pages)"; return 1; }
+  trees_program M1_PROGRAM oneiron && trees_program M2_OLD_PROGRAM oneiron_before_pages || return 1
+  local PROG=$M1_PROGRAM OLD=$M2_OLD_PROGRAM
+  [ -x "$PROG" ] || { WHY="M1_PROGRAM names no program that runs: $PROG"; return 1; }
+  [ -x "$OLD" ] || { WHY="M2_OLD_PROGRAM names no program that runs: $OLD"; return 1; }
   # ---- the old program makes the vault and puts the two packs in force under ITS declarations
   ask "make under the old program" "$T/make" "$OLD" make "$T/v" "$T/k" --first-person Ann || return 1
   grep -q '^made vault' "$T/make" || { WHY="make under the old program printed no 'made vault <id> on machine <id>': $(first "$T/make")"; return 1; }

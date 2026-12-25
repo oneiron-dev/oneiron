@@ -29,11 +29,7 @@ m1_config
 M1_PROGRAM=${M1_PROGRAM:-}
 case "$M1_PROGRAM" in ""|/*) ;; *) M1_PROGRAM=$PWD/$M1_PROGRAM ;; esac
 # No program named: the tree's own oneiron (hosts/home, which serves `mcp`), built here.
-if [ -z "$M1_PROGRAM" ]; then
-  ROOT=$(cd "$HERE/../.." && pwd)
-  ( cd "$ROOT" && cargo build -q -p host-home ) >&2 || { echo "form_refusal: red (the tree's oneiron does not build)"; exit 1; }
-  M1_PROGRAM=$ROOT/target/debug/oneiron
-fi
+trees_program M1_PROGRAM oneiron || { echo "form_refusal: red ($WHY)"; exit 1; }
 T=$(mktemp -d /tmp/m2-form-refusal.XXXXXX)
 trap m1_cleanup EXIT
 

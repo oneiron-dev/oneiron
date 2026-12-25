@@ -9,12 +9,9 @@ unset ONEIRON_DOOR ONEIRON_AS ONEIRON_PLACE ONEIRON_ROOM ONEIRON_SESSION ONEIRON
 M1_CONFIG=/dev/null M1_KEEP=0 M1_MODEL_SERVER='' M1_MODEL_ID=''
 HERE=$(cd "$(dirname "$0")/../../tools/m2" && pwd) || exit 1
 m3=$(cd "$HERE/../m3" && pwd) || exit 1
-if [[ -z ${M1_PROGRAM:-} ]]; then
-  cd "$HERE/../.." && cargo build --offline --locked -q -p host-node -p host-home || red "could not build oneiron"
-  M1_PROGRAM=${CARGO_TARGET_DIR:-target}/debug/oneiron
-fi
 # Use the same setup and EXIT cleanup as carrier_seat.sh, not the team table test.
 . <(sed '/^HERE=/d; /^build() {/,$d' "$HERE/team_claim_dep.sh") || red "scratch setup failed"
+CARGO_NET_OFFLINE=true trees_program M1_PROGRAM oneiron || red "could not build oneiron: $WHY"
 . "$m3/move_resident_in.sh" || red "could not load move_resident_in"
 . "$m3/carrier.sh" || red "could not load carrier_make"
 need_a && need_pack notes && need_pack talk && need_b || red "$WHY"

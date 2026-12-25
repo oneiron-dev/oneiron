@@ -58,7 +58,7 @@ class HandInInFlight(m.Landing):
         run2 = self.run_under('w-replace', wt2, 'true', '')
         self.assertTrue(run2['passed'], 'the replacement run did not pass: %r' % run2)
         args = dict(work='w-replace', target='main', remote=str(self.remote), private='')
-        first = subprocess.run([str(m.BIN), 'call', 'program.land', '--place', self.place, json.dumps(args)],
+        first = subprocess.run([m.trees_program(), 'call', 'program.land', '--place', self.place, json.dumps(args)],
                                cwd=self.d, env=self.env, capture_output=True, text=True, timeout=120)
         self.assertEqual(first.returncode, 0, 'the first landing was refused: %s' % (first.stderr[:300] + first.stdout[:300]))
         for _ in range(300):

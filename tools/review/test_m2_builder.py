@@ -1,8 +1,9 @@
 """Public CLI, scratch host only. Never print the output of make or inspect key material."""
-import json, os, subprocess, tempfile, time, unittest
+import json, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
-BIN = Path(os.environ['CARGO_TARGET_DIR']) / 'debug' / 'oneiron'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'm1'))
+from trees_program import trees_program
 
 class Builder(unittest.TestCase):
     def setUp(self):
@@ -10,7 +11,7 @@ class Builder(unittest.TestCase):
         self.d = Path(tmp.name)
         self.env = dict(PATH='/usr/bin:/bin', HOME=str(self.d), ONEIRON_DOOR=str(self.d/'keys/door'))
         self.cli('make', 'data', 'keys', '--first-person', 'Alice', '--recovery-kit', 'fixture.recovery')
-        host = subprocess.Popen([BIN, 'run', 'data', 'keys'], cwd=self.d, env=self.env,
+        host = subprocess.Popen([trees_program(), 'run', 'data', 'keys'], cwd=self.d, env=self.env,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         def close():
             host.terminate(); host.wait(timeout=10)
@@ -21,7 +22,7 @@ class Builder(unittest.TestCase):
         self.place = self.cli('id').stdout.strip()
 
     def cli(self, *args, check=True):
-        p = subprocess.run([BIN, *args], cwd=self.d, env=self.env, capture_output=True, text=True, timeout=60)
+        p = subprocess.run([trees_program(), *args], cwd=self.d, env=self.env, capture_output=True, text=True, timeout=60)
         if check: self.assertEqual(p.returncode, 0, '%s: %s' % (args[0], p.stderr[:300]))
         return p
 
@@ -36,7 +37,7 @@ class Builder(unittest.TestCase):
 
     def mcp(self, name, arguments, request_id):
         request=dict(jsonrpc='2.0',id=request_id,method='tools/call',params=dict(name=name,arguments=arguments))
-        p=subprocess.run([BIN,'mcp','--place',self.place],cwd=self.d,env=self.env,input=json.dumps(request)+'\n',capture_output=True,text=True,timeout=60)
+        p=subprocess.run([trees_program(),'mcp','--place',self.place],cwd=self.d,env=self.env,input=json.dumps(request)+'\n',capture_output=True,text=True,timeout=60)
         self.assertEqual(p.returncode,0,p.stderr[:160]);reply=json.loads(p.stdout)
         self.assertEqual(reply['id'],request_id);self.assertFalse(reply['result'].get('isError',False),'fixture tool call refused')
         return reply['result']
@@ -95,7 +96,7 @@ class Builder(unittest.TestCase):
         asked='guide '*375+'final requirement: preserve all page numbers'; said='kept 19 pages'
         h=self.cli('hook','start','--query',asked,'--place',self.place,'--room',room)
         self.assertFalse(h.stderr, h.stderr[:180]); self.assertGreater(len(asked),2000)
-        end=subprocess.run([BIN,'hook','end','--place',self.place,'--room',room],input=json.dumps(dict(asked=asked,said=said)),cwd=self.d,env=self.env,capture_output=True,text=True,timeout=60)
+        end=subprocess.run([trees_program(),'hook','end','--place',self.place,'--room',room],input=json.dumps(dict(asked=asked,said=said)),cwd=self.d,env=self.env,capture_output=True,text=True,timeout=60)
         self.assertIn('kept turn',end.stdout); self.assertEqual(end.returncode,0)
         page=self.call('talk.read.room',dict(room=room,after=None,rows=8))
         self.assertEqual(len(page['turns']),1); t=page['turns'][0];self.assertEqual(t['end'],'Complete')
@@ -110,7 +111,7 @@ class Builder(unittest.TestCase):
         start=self.cli('hook','start','--query','revise the sample','--room',room,'--place',self.place); self.assertFalse(start.stderr)
         changed=self.call('memory.edit_document',dict(entity=note,offset=0,remove=4,insert='rescan',source='Observed',written_from=[]))
         self.assertNotEqual(changed['pin'],made['pin']); self.assertEqual(self.call('memory.read_document_at',dict(document=dict(entity=note,fork=None),at=changed['pin']))['text'],'rescan the first ten pages')
-        end=subprocess.run([BIN,'hook','end','--room',room,'--place',self.place],input='asked: revise the sample\ndone and said: revised',cwd=self.d,env=self.env,capture_output=True,text=True,timeout=60);self.assertIn('kept turn',end.stdout)
+        end=subprocess.run([trees_program(),'hook','end','--room',room,'--place',self.place],input='asked: revise the sample\ndone and said: revised',cwd=self.d,env=self.env,capture_output=True,text=True,timeout=60);self.assertIn('kept turn',end.stdout)
         t,=self.call('talk.read.room',dict(room=room,after=None,rows=2))['turns'];self.assertEqual(t['end'],'Complete')
         self.assertIn('wrote: plan '+note,t['messages'][-1]['text'],'the turn does not name the plan it revised')
 
@@ -123,7 +124,7 @@ class Builder(unittest.TestCase):
         # Retrieve the exact adapter printed by the kit, without executing its attach operation.
         adapter=subprocess.run(['bash','-c','. "$1"; printf %s "$M2_ANTIGRAVITY_HOOK"','fixture',str(src)],env=env,capture_output=True,text=True,check=True).stdout
         payload=dict(lastUserInput=ask,transcriptPath=str(self.d/'unavailable.jsonl'))
-        end=subprocess.run(['python3','-I','-c',adapter,'end',str(BIN)],input=json.dumps(payload),cwd=self.d,env=env,capture_output=True,text=True,timeout=30)
+        end=subprocess.run(['python3','-I','-c',adapter,'end',trees_program()],input=json.dumps(payload),cwd=self.d,env=env,capture_output=True,text=True,timeout=30)
         self.assertEqual(end.returncode,0,'a hook must not stop the harness')
         page=self.call('talk.read.room',dict(room=room,rows=2,after=None));t,=page['turns'];
         self.assertFalse(t['end']=='Complete' and 'transcript' not in end.stderr.lower(),'unavailable transcript: adapter marked the turn Complete with no read-error diagnostic')

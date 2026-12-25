@@ -4,6 +4,7 @@
 
 use core_pack_api::base::hex;
 use pack_talk::forms::{RelayTurnRead, RoomPage, RoomPageWithSources};
+use proofs_host::program::program;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::fs::{self, File};
@@ -69,9 +70,7 @@ impl Vault {
         let root = self.root.path();
         let home = root.join(format!("home-{who}"));
         fs::create_dir_all(&home).unwrap();
-        let program =
-            std::env::var_os("M1_PROGRAM").unwrap_or_else(|| env!("CARGO_BIN_EXE_oneiron").into());
-        let mut cmd = Command::new(program);
+        let mut cmd = Command::new(program());
         cmd.current_dir(root)
             .env_clear()
             .env("HOME", home)

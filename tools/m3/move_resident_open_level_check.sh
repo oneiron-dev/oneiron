@@ -38,11 +38,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../m2" && pwd) || exit 1
 # shellcheck source=move_resident_in.sh
 . "$ROOT/tools/m3/move_resident_in.sh" || red "the move did not load"
 export CLAUDE_CONFIG_DIR=$T/config   # the move looks for a memory folder to propose: in here, not in this machine's own
-if [ -z "$M1_PROGRAM" ]; then
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build --offline --locked -q -p host-node -p host-home ) > "$T/build.log" 2>&1 \
-    || red "the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"
-  M1_PROGRAM=${CARGO_TARGET_DIR:-$ROOT/target}/debug/oneiron
-fi
+CARGO_NET_OFFLINE=true trees_program M1_PROGRAM oneiron || red "$WHY"
 need_a && need_pack notes && need_pack talk && need_b || red "$WHY"
 PA=$M1_PROGRAM; DOOR_A=$T/a.keys/door; PB=$TB/o; DOOR_B=$TB/b.keys/door; FA=$T; SEAT_A=$T/a.seat; SEAT_B=$TB/b.seat
 rec() { sed -n "s/^$2=//p" "$FA/lead-$1.made" | head -1; }

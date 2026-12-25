@@ -23,7 +23,7 @@
 #      and on B gives both turns;
 #   5. its own units are stopped and its folders removed (unless M1_KEEP=1) at the end, green or red.
 # THE OLD PROGRAM: M2_OLD_PROGRAM (a build of M2_OLD_COMMIT, default c8b55750dc), else it is built from that commit of the
-# git repository of this tree (or M2_REPO) in target/upgrade-old/<commit> (`git archive`, then the same two cargo builds).
+# git repository of this tree (or M2_REPO) in target/upgrade-old/<commit> (`git archive`, then tools/m1/trees_program.sh).
 # One line: "upgrade_old_vault_taken: green (...)" or "upgrade_old_vault_taken: red (<the first answer not expected>)";
 # lines "passed: ..." may come before it. Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
@@ -68,18 +68,16 @@ trap 'units_gone; rm -rf "$T"' EXIT
 
 # old_program: OLD, the program of OLD_COMMIT, copied into this run's folder (built from git when not named)
 old_program() {
+  local repo=${M2_REPO:-$ROOT} dir=$ROOT/target/upgrade-old/$OLD_COMMIT
   if [ -z "$OLD" ]; then
-    local repo=${M2_REPO:-$ROOT} dir=$ROOT/target/upgrade-old/$OLD_COMMIT
     git -C "$repo" cat-file -e "$OLD_COMMIT^{commit}" 2> /dev/null \
       || { WHY="no program of $OLD_COMMIT: name it in M2_OLD_PROGRAM, or run from a git repository that holds that commit (M2_REPO)"; return 1; }
     if [ ! -f "$dir/.unpacked" ]; then
       rm -rf "$dir/src" && mkdir -p "$dir/src" && git -C "$repo" archive "$OLD_COMMIT" | tar -x -C "$dir/src" && touch "$dir/.unpacked" \
         || { WHY="the tree of $OLD_COMMIT was not unpacked into $dir"; return 1; }
     fi
-    ( cd "$dir/src" && PATH=$HOME/.cargo/bin:$PATH && export CARGO_TARGET_DIR=$dir/target && cargo build -q -p host-node && cargo build -q -p host-home --bin oneiron ) > "$T/old.build" 2>&1 \
-      || { WHY="the program of $OLD_COMMIT does not build: $(grep -m1 -E '^error' "$T/old.build" | cut -c1-200)"; return 1; }
-    OLD=$dir/target/debug/oneiron
   fi
+  CARGO_TARGET_DIR=$dir/target trees_program OLD oneiron debug "$dir/src" || return 1
   [ -x "$OLD" ] || { WHY="no old program $OLD"; return 1; }
   cp "$OLD" "$T/old" || { WHY="the old program was not copied for this run"; return 1; }
   OLD=$T/old
@@ -211,7 +209,7 @@ check() {
   passed "before the upgrade: hook line 1 recalled, the lead's MCP session listed $(wc -l < "$T/talk.before") talk tools and read the room, wrote the result ${RESULT_NOTE:0:12}, hook line 2 kept the turn ${before:0:12}; step 7's read found it on A and read it on B"
   # ---- 3. the upgrade as the landing runs it
   sleep 1
-  if [ -n "$NEW" ]; then trial "$T/up" upgrade M2_PROGRAM="$NEW" M1_COMMIT="$newc"; else trial "$T/up" upgrade M1_COMMIT="$newc"; fi
+  if [ -n "$NEW" ]; then trees_program NEW oneiron; trial "$T/up" upgrade M2_PROGRAM="$NEW" M1_COMMIT="$newc"; else trial "$T/up" upgrade M1_COMMIT="$newc"; fi
   [ "$RC" = 0 ] && grep -q '^trial vault green' "$T/up" || { WHY="trial.sh upgrade to this tree (commit $newc) did not end green (exit $RC): $(last_of "$T/up") $(first "$T/up.err")"; return 1; }
   local acc n linked newsha; acc=$(grep '^trial vault accepted: ' "$T/up"); n=$(grep -c '^trial vault accepted: ' "$T/up")
   [ "$n" = 1 ] && [[ "$acc" == "trial vault accepted: talk 0.3.0 -> "* ]] \

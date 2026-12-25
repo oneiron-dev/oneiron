@@ -12,13 +12,10 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 export CARGO_NET_OFFLINE=true CARGO_TERM_COLOR=never
 
-PA=${M1_PROGRAM:-}
-if [[ -z "$PA" ]]; then
-  ( cd "$ROOT" && cargo build --offline --locked -q -j 2 -p host-home ) || red "could not build oneiron"
-  PA="${CARGO_TARGET_DIR:-$ROOT/target}/debug/oneiron"
-elif [[ "$PA" != /* ]]; then
-  PA="$PWD/$PA"
-fi
+# shellcheck source=../m1/trees_program.sh
+. "$HERE/../m1/trees_program.sh"
+CARGO_BUILD_JOBS=2 trees_program M1_PROGRAM oneiron || red "$WHY"
+PA=$M1_PROGRAM
 [[ -x "$PA" ]] || red "program is not executable: $PA"
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/m3-house-room.XXXXXX") || red "could not create scratch dir"

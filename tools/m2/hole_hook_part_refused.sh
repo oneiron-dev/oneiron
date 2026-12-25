@@ -13,8 +13,7 @@
 #      nothing on its standard error (a loop that reads a line there as a failed hook keeps the recall);
 #   3. THE REFUSAL GONE: A runs this tree's program again; the same `hook start` prints the room's turn and no such line,
 #      and the same `hook end` keeps the turn and prints no such line.
-# With no M1_PROGRAM and M2_UNRAISED_PROGRAM the two programs of this tree are built:
-#   cargo build -p host-node && cargo build -p host-home --bin oneiron --example oneiron_talk_unraised
+# Of M1_PROGRAM and M2_UNRAISED_PROGRAM, each that names none is built of this tree (tools/m1/trees_program.sh).
 # One line: "hole_hook_part_refused: green (...)" or "hole_hook_part_refused: red (<the first answer not expected>)";
 # lines "passed: ..." come before it. --keep leaves the host's folder. Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
@@ -42,12 +41,7 @@ WHY=""; SAID=""
 CODE=gate.not_available_here
 
 build() {
-  [ -n "$M1_PROGRAM" ] && [ -n "$UNRAISED" ] && return 0
-  local target=${CARGO_TARGET_DIR:-$ROOT/target}
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p host-home --bin oneiron --example oneiron_talk_unraised ) > "$T/build.log" 2>&1 \
-    || { WHY="the programs of this tree do not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  M1_PROGRAM=${M1_PROGRAM:-$target/debug/oneiron}; UNRAISED=${UNRAISED:-$target/debug/examples/oneiron_talk_unraised}
-  [ -x "$M1_PROGRAM" ] && [ -x "$UNRAISED" ] || { WHY="the build left no program $M1_PROGRAM or $UNRAISED"; return 1; }
+  trees_program M1_PROGRAM oneiron && trees_program UNRAISED oneiron_talk_unraised
 }
 
 # ---- the seat and its one key, made by the Owner (as tools/m2/hook_start_race.sh makes them)

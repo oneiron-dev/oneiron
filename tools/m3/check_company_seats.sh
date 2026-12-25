@@ -8,29 +8,16 @@ set -euo pipefail
 umask 077
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(cd "$HERE/../.." && pwd)
 [ $# -eq 0 ] || { sed -n "2,/^[^#]/p" "$0" >&2; exit 2; }
 exec < /dev/null
 
 export CARGO_NET_OFFLINE=true
 export CARGO_TERM_COLOR=never
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-if [[ $CARGO_TARGET_DIR != /* ]]; then
-  export CARGO_TARGET_DIR="$ROOT/$CARGO_TARGET_DIR"
-fi
 
-if [ -n "${M1_PROGRAM:-}" ] && [ -x "$M1_PROGRAM" ]; then
-  ONEIRON="$M1_PROGRAM"
-else
-  BUILD_LOG=$(mktemp "${TMPDIR:-/tmp}/company-seats-build.XXXXXX")
-  if ! ( cd "$ROOT" && cargo build --offline --locked -q -p host-home --bin oneiron ) >"$BUILD_LOG" 2>&1; then
-    cat "$BUILD_LOG" >&2
-    rm -f "$BUILD_LOG"
-    exit 1
-  fi
-  rm -f "$BUILD_LOG" 
-  ONEIRON="$CARGO_TARGET_DIR/debug/oneiron"
-fi
+# shellcheck source=../m1/trees_program.sh
+. "$HERE/../m1/trees_program.sh"
+trees_program M1_PROGRAM oneiron || { echo "company seats red: $WHY" >&2; exit 1; }
+ONEIRON=$M1_PROGRAM
 [ -x "$ONEIRON" ] || { echo "company seats red: missing oneiron binary at $ONEIRON" >&2; exit 1; }
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/company-seats.XXXXXX")

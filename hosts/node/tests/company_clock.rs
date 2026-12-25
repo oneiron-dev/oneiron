@@ -3,6 +3,7 @@
 //! stands in for the boxed print, and the observer through which every host-side call of a turn passes.
 use host_node::door::{self, OwnKey};
 use host_node::hook;
+use proofs_host::program::program;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
@@ -70,6 +71,9 @@ fi
 printf '%s\n' "$A_VAULT"
 read -r line
 "#;
+
+/// The link to the program in the lab's folder: `OBSERVE` passes every call on to it.
+const LINK: &str = "oneiron";
 
 /// Every host-side call of a turn, kept as it was made and passed on. While `hold` stands, a start that has opened its
 /// turn does not return, so its harness is still to come.
@@ -220,11 +224,8 @@ impl Lab {
             fs::create_dir(dir.join(folder)).unwrap();
             fs::set_permissions(dir.join(folder), fs::Permissions::from_mode(0o700)).unwrap();
         }
-        let program = std::env::var_os("M1_PROGRAM").map_or_else(
-            || Path::new(env!("CARGO_BIN_EXE_host-node")).with_file_name("oneiron"),
-            PathBuf::from,
-        );
-        std::os::unix::fs::symlink(&program, dir.join("oneiron")).unwrap();
+        let program = program();
+        std::os::unix::fs::symlink(&program, dir.join(LINK)).unwrap();
         write(&dir.join("observe"), OBSERVE, 0o700);
         write(&dir.join("print"), PRINT, 0o700);
         let mut pair = Command::new("/bin/bash")
@@ -375,7 +376,7 @@ fn said(name: &str) -> String {
 /// What can be seen from outside the clock.
 impl Lab {
     fn command(&self) -> Command {
-        let mut clock = Command::new(self.path("oneiron"));
+        let mut clock = Command::new(self.path(LINK));
         clock
             .env_clear()
             .env("HOME", self.path("home"))

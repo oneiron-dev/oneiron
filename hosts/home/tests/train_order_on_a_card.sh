@@ -44,13 +44,13 @@
 # five runs took over 1 per cent longer than by hand.
 # Exit 2: this did not run to its end; why stands on the standard error, and there is no object.
 #
-# It needs root; systemd, as hosts/job-unit/README.md says; python3, 3.9 or newer; nvidia-smi; a folder /home on a disk
-# of this machine; and the program:
-#   cargo build --release --locked -p host-home --bin oneiron
+# It needs root; systemd, as hosts/job-unit/README.md says; python3, 3.9 or newer; nvidia-smi; and a folder /home on a
+# disk of this machine. The program is this tree's `oneiron`, a release build (tools/m1/trees_program.sh): the account
+# that called sudo builds it, offline, for the toolchain and the folder that cargo builds in are its own.
 # A unit starts from an empty read-only root and sees only its order, its device/kernel views, and the machine's base
 # (`oneiron unit-base`). So the command and all it uses must stand in the machine base or the order; `base`, `command`
 # and the reports say what that was. These variables change the rest:
-#   ONEIRON_PROGRAM  the program, when it is not target/release/oneiron of this tree
+#   ONEIRON_PROGRAM  the program, when it is not this tree's; the run says which it is
 #   JOB_ACCOUNT      the account the units run under (nobody); it must be let open the card
 #   JOB_MEMORY_MIB   the memory of a unit (half of this machine's)
 #   JOB_SECONDS      the longest that five runs may take (600)
@@ -67,11 +67,10 @@ export CARD=$1
 shift
 [ $# -ge 1 ] || set -- python3 -I -B scripts/copy_on_the_card.py
 TREE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd) || cannot "it runs from its place in the tree"
-PROGRAM=${ONEIRON_PROGRAM:-$TREE/target/release/oneiron}
 JOB_ACCOUNT=${JOB_ACCOUNT:-nobody}
 JOB_MEMORY_MIB=${JOB_MEMORY_MIB:-$(awk '/^MemTotal:/ { print int($2 / 2048) }' /proc/meminfo)}
 JOB_SECONDS=${JOB_SECONDS:-600}
-export TREE PROGRAM JOB_ACCOUNT JOB_MEMORY_MIB JOB_SECONDS
+export TREE JOB_ACCOUNT JOB_MEMORY_MIB JOB_SECONDS
 
 [ "$(id -u)" = 0 ] || cannot "only root may make a unit that runs under another account"
 [ -d /run/systemd/system ] || cannot "systemd does not run this machine"
@@ -79,7 +78,13 @@ for tool in nvidia-smi python3 systemctl systemd-run busctl getent mount; do
   command -v "$tool" > /dev/null || cannot "this machine has no $tool"
 done
 getent passwd "$JOB_ACCOUNT" > /dev/null || cannot "this machine has no account $JOB_ACCOUNT: name one in JOB_ACCOUNT"
+builder=()
+[ -n "${ONEIRON_PROGRAM:-}" ] || [ -z "${SUDO_USER:-}" ] || builder=(sudo -u "$SUDO_USER" -H)
+PROGRAM=$("${builder[@]}" bash -c '. "$0" && if CARGO_NET_OFFLINE=true trees_program ONEIRON_PROGRAM oneiron release
+  then echo "$ONEIRON_PROGRAM"; else echo "$WHY" >&2; exit 1; fi' "$TREE/tools/m1/trees_program.sh") \
+  || cannot "no program: build it, or name one in ONEIRON_PROGRAM"
 [ -x "$PROGRAM" ] || cannot "no program at $PROGRAM: build it, or name one in ONEIRON_PROGRAM"
+export PROGRAM
 
 # Everything lies in one folder of /home, of which a unit is shown its own files and nothing else.
 T=$(mktemp -d -p /home oneiron-card.XXXXXXXX) || cannot "it makes a folder in /home"

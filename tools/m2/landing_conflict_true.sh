@@ -21,23 +21,17 @@ trap 'rm -rf "$T"' EXIT
 red() { echo "landing_conflict_true: red: $*"; exit 1; }
 M1_PROGRAM=${M1_PROGRAM:-}
 case "$M1_PROGRAM" in ""|/*) ;; *) M1_PROGRAM=$PWD/$M1_PROGRAM ;; esac
-if [ -z "$M1_PROGRAM" ]; then
-  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
-  [ -n "${pkg:-}" ] || red "no M1_PROGRAM, and this tree has no program of hosts/home to build"
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$T/build.log" 2>&1 \
-    || red "the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"
-  M1_PROGRAM=${CARGO_TARGET_DIR:-$ROOT/target}/debug/$bin
-fi
+# shellcheck source=../m1/trees_program.sh
+. "$HERE/../m1/trees_program.sh"
+trees_program M1_PROGRAM oneiron || red "$WHY"
 [ -x "$M1_PROGRAM" ] || red "no program at $M1_PROGRAM"
-# the booked file runs CARGO_TARGET_DIR/debug/oneiron: a folder of the check's own holds that name for the program
-mkdir -p "$T/target/debug" && ln -sf "$M1_PROGRAM" "$T/target/debug/oneiron"
 n=0
 for t in Landing.test_a_conflict_file_name_with_a_space_is_kept_whole \
          Landing.test_a_nonconflicting_diverged_target_is_not_a_false_conflict_without_a_repo_identity \
          Landing.test_a_nonconflicting_diverged_target_is_decided_by_the_push_not_a_conflict \
          Landing.test_a_passed_run_is_bound_to_the_handed_in_head_through_a_conflict_and_no_push \
          Landing.test_a_conflict_hand_back_can_be_mended_and_handed_in_again; do
-  ( cd "$ROOT" && CARGO_TARGET_DIR=$T/target timeout 300 python3 -IB tools/review/test_team_landing.py "$t" ) > "$T/test.log" 2>&1 \
+  ( cd "$ROOT" && M1_PROGRAM=$M1_PROGRAM timeout 300 python3 -IB tools/review/test_team_landing.py "$t" ) > "$T/test.log" 2>&1 \
     || red "$t: $(grep -m1 -E '^(AssertionError|[A-Za-z]*Error)' "$T/test.log" | cut -c1-300)"
   echo "passed: $t"; n=$((n + 1))
 done

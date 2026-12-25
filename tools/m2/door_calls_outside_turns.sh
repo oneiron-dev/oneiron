@@ -34,7 +34,6 @@
 # One line last: "door_calls_outside_turns: green (...)" or "... red (<what failed>)". Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROOT=$(cd "$HERE/../.." && pwd)
 if [ "${1:-}" != "--self-test" ]; then
   [ $# -ge 6 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
   exec python3 -I "$HERE/door_calls_outside_turns.py" "$@"
@@ -57,11 +56,7 @@ T=$(mktemp -d /tmp/m2-door-calls.XXXXXX)
 trap m1_cleanup EXIT
 
 build() {
-  [ -z "$M1_PROGRAM" ] || return 0
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-home ) > "$T/build.log" 2>&1 \
-    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  M1_PROGRAM=$ROOT/target/debug/oneiron
-  [ -x "$M1_PROGRAM" ] || { WHY="the build left no program target/debug/oneiron"; return 1; }
+  trees_program M1_PROGRAM oneiron
 }
 
 records() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import door_calls_outside_turns as d; print(d.journal_records(sys.argv[2])[0])' "$HERE" "$T/a.data"; }

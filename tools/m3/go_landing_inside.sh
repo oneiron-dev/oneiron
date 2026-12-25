@@ -42,13 +42,9 @@ first() { cat "$@" 2>/dev/null | head -c 300 | tr '\n\t' '  '; }
 GIVEN=${M1_PROGRAM:-}
 M1_PROGRAM=${M1_PROGRAM:-}
 case "$M1_PROGRAM" in ""|/*) ;; *) M1_PROGRAM=$PWD/$M1_PROGRAM ;; esac
-if [ -z "$M1_PROGRAM" ]; then
-  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
-  [ -n "${pkg:-}" ] || red "no M1_PROGRAM, and this tree has no program of hosts/home to build"
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$W/build.log" 2>&1 \
-    || red "the program of this tree does not build: $(grep -m1 -E '^error' "$W/build.log" | cut -c1-200)"
-  M1_PROGRAM=$ROOT/target/debug/$bin
-fi
+# shellcheck source=../m1/trees_program.sh
+. "$here/../m1/trees_program.sh"
+trees_program M1_PROGRAM oneiron || red "$WHY"
 [ -x "$M1_PROGRAM" ] || red "no program at $M1_PROGRAM"
 export M1_PROGRAM GIT_ALLOW_PROTOCOL=file
 

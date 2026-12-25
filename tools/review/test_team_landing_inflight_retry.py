@@ -35,7 +35,7 @@ class Inflight(m.Landing):
         self.handed_in('w-inflight', 'row/inflight', head)
         args = dict(work='w-inflight', target='main', remote=str(self.remote), private='')
         # the first landing: its call returns at once, its program waits at the push
-        first = subprocess.run([str(m.BIN), 'call', 'program.land', '--place', self.place, json.dumps(args)],
+        first = subprocess.run([m.trees_program(), 'call', 'program.land', '--place', self.place, json.dumps(args)],
                                cwd=self.d, env=self.env, capture_output=True, text=True, timeout=120)
         self.assertEqual(first.returncode, 0, 'the first landing was refused: %s' % (first.stderr[:300] + first.stdout[:300]))
         for _ in range(300):

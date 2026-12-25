@@ -22,7 +22,7 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 TRIAL=${1:-$ROOT/tools/m2/trial.sh}
-TREE_ROOT=${M2_TREE:-$ROOT}   # where tools/m1/lib.sh and hosts/home/Cargo.toml are read (the tree the test sits in)
+TREE_ROOT=${M2_TREE:-$ROOT}   # where tools/m1/lib.sh and trees_program.sh are read (the tree the test sits in)
 [ -f "$TRIAL" ] || { echo "upgrade stub: red (no trial.sh at $TRIAL)"; exit 1; }
 W=$(mktemp -d /tmp/m2-stub.XXXXXX)
 trap 'rm -rf "$W"' EXIT
@@ -150,12 +150,13 @@ cat > "$BIN/cargo" <<'SH'
 #!/bin/sh
 pkg=""; ex=""
 while [ $# -gt 0 ]; do case "$1" in -p) pkg=$2; shift 2 ;; --bin) shift 2 ;; --example) ex=$2; shift 2 ;; *) shift ;; esac; done
-target=${CARGO_TARGET_DIR:-target}/debug
+target=${CARGO_TARGET_DIR:-$PWD/target}/debug
 mkdir -p "$target/examples"
 case "$pkg" in
   host-node) printf '#!/bin/sh\nexit 0\n' > "$target/host-node" ;;
   host-home)
     "$STUB_PROGRAM" "$target/oneiron" "$STUB_LINKED"
+    printf '{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"oneiron"},"executable":"%s"}\n' "$target/oneiron"
     [ -n "$ex" ] && "$STUB_PROGRAM" "$target/examples/$ex" "$STUB_LINKED_OLD" ;;
 esac
 chmod +x "$target"/* "$target"/examples/* 2>/dev/null
@@ -173,10 +174,9 @@ export PATH=$BIN:$PATH STUB_PROGRAM=$BIN/program STUB_LINKED=$NEW_DREAMER STUB_L
 world() {  # world <name> <A linked> <B linked> <pins>
   local name=$1 al=$2 bl=$3 pins=$4
   WA=$W/$name/a; WB=$W/$name/b; TREE=$W/$name/tree
-  rm -rf "$W/$name"; mkdir -p "$WA/.local/share/oneiron" "$WB/.local/share/oneiron" "$TREE/tools/m1" "$TREE/tools/m2" "$TREE/hosts/home"
+  rm -rf "$W/$name"; mkdir -p "$WA/.local/share/oneiron" "$WB/.local/share/oneiron" "$TREE/tools/m1" "$TREE/tools/m2"
   cp "$TRIAL" "$TREE/tools/m2/trial.sh"
-  cp "$TREE_ROOT/tools/m1/lib.sh" "$TREE/tools/m1/lib.sh"
-  cp "$TREE_ROOT/hosts/home/Cargo.toml" "$TREE/hosts/home/Cargo.toml"
+  cp "$TREE_ROOT/tools/m1/lib.sh" "$TREE_ROOT/tools/m1/trees_program.sh" "$TREE/tools/m1/"
   VA=$WA/$REL; VB=$WB/$REL
   mkdir -p "$VA/data" "$VA/keys" "$VA/bin" "$VB/data" "$VB/keys" "$VB/bin"
   printf 'vault=%s\nmachine_a=%s\nmachine_b=%s\nowner=%s\nhost_b=stub-b\nmade_at=2026-12-07 05:00:00\n' "$A_VAULT" "$A_MACHINE" "$B_MACHINE" "$OWNER" > "$VA/made"
@@ -207,15 +207,16 @@ case_build() {
   world build "$OLD" "$OLD" 'notes=2
 talk=3
 dreamer=4'
-  mkdir -p "$TREE/target/debug"
+  local left=$TREE/target/debug
+  mkdir -p "$left"
   # a program left there by an earlier build: it runs, it just is not this tree's
-  program "$TREE/target/debug/oneiron" "$OLD"
-  printf '# STALE PROGRAM LEFT BY AN EARLIER BUILD\n' >> "$TREE/target/debug/oneiron"
+  program "$left/oneiron" "$OLD"
+  printf '# STALE PROGRAM LEFT BY AN EARLIER BUILD\n' >> "$left/oneiron"
   export CARGO_TARGET_DIR=$W/elsewhere STUB_LINKED=$NEW_DREAMER
   run_upgrade "$WA" "$WB"
   unset CARGO_TARGET_DIR
   if grep -q 'STALE PROGRAM' "$VA/bin/oneiron" 2>/dev/null && grep -q '^trial vault green' "$W/out"; then
-    WHY="build: the build wrote this tree's program under CARGO_TARGET_DIR=$W/elsewhere (it links dreamer 0.5.0), and trial.sh put the STALE program left in <tree>/target/debug/oneiron (it links 0.4.0) on both machines and printed '$(head -1 "$W/out" | cut -c1-200)'"
+    WHY="build: the build wrote this tree's program under CARGO_TARGET_DIR=$W/elsewhere (it links dreamer 0.5.0), and trial.sh put the STALE program left in <tree>/target (it links 0.4.0) on both machines and printed '$(head -1 "$W/out" | cut -c1-200)'"
     return 1
   fi
   say "build: a build under CARGO_TARGET_DIR is not silently replaced by <tree>/target (line: $(head -1 "$W/out" | cut -c1-140))"

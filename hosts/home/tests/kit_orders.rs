@@ -19,6 +19,7 @@ use host_node::{Host, Opening};
 use pack_budget_presets::policy;
 use pack_model_wire::Wire;
 use pack_tasks::forms::CreateArgs;
+use proofs_host::program::program;
 use proofs_host::{Machine, output_of};
 use proofs_outside_service::{Answer, Route, Service};
 use serde_json::{Value, json};
@@ -45,12 +46,6 @@ const CASH: &str = "review-cash";
 const PLAN: &str = "worker-plan";
 const PACK: &str = "What the pool does when a credit runs out.\nOne page, no links, no commands.\n";
 const FOUND: &str = "What the job found.\n";
-
-fn program() -> PathBuf {
-    std::env::var_os("M1_PROGRAM")
-        .unwrap_or_else(|| env!("CARGO_BIN_EXE_oneiron").into())
-        .into()
-}
 
 fn kit(name: &str) -> PathBuf {
     let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/house/kit");

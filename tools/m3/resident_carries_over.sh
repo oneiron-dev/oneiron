@@ -33,9 +33,10 @@ red() { echo "resident carries over: red, $1"; exit 1; }
 build || red "$WHY"
 # the standing vault's program is a file of its own, bin/oneiron, which the upgrade replaces
 NEW=${M3_NEW_PROGRAM:-$M1_PROGRAM}
-case "$NEW" in /*) ;; *) NEW=$PWD/$NEW ;; esac
+trees_program NEW oneiron
 mkdir -p "$T/bin" && cp "$M1_PROGRAM" "$T/bin/oneiron" || red "the program was not put in the vault's place bin/oneiron"
 M1_PROGRAM=$T/bin/oneiron
+TREES_PROGRAM_KNOWN+="|$M1_PROGRAM|"   # said already of the program it is a copy of
 need_a && need_pack notes && need_pack talk && need_b || red "$WHY"
 PA=$M1_PROGRAM; DOOR_A=$T/a.keys/door; PB=$TB/o; DOOR_B=$TB/b.keys/door; FA=$T; SEAT_A=$T/a.seat; SEAT_B=$TB/b.seat
 rec() { sed -n "s/^$2=//p" "$FA/lead-$1.made" | head -1; }

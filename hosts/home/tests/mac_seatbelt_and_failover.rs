@@ -27,6 +27,7 @@ use host_home as _;
 use host_node::child::seatbelt::{
     FENCE_UNPROVEN_BADGE, FenceRecord, SEATBELT_RUN_FENCE, SeatbeltPolicy, render_profile,
 };
+use proofs_host::program::program;
 use proofs_host::{Build, Vault, done, output_of};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -239,12 +240,6 @@ fn wake_place() -> Place {
         Purpose::new("test.mac_seatbelt_and_failover"),
         &[b"resident-world"],
     ))
-}
-
-fn oneiron_bin() -> PathBuf {
-    std::env::var_os("M1_PROGRAM")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_oneiron")))
 }
 
 fn resident_child_probe_script(ws: &Path, canary_file: &Path, canary_write: &Path) -> String {
@@ -634,7 +629,7 @@ fn seatbelt_profiles_unproven_badge_and_oneiron_sandbox_run_enforce_canary_bound
     let canon_canary_dir = std::fs::canonicalize(&canary_dir).expect("canon canary dir");
     let canon_canary_file = std::fs::canonicalize(&canary_file).expect("canon canary file");
     let canon_canary_write = canon_canary_dir.join("forbidden.txt");
-    let oneiron = std::fs::canonicalize(oneiron_bin()).expect("canon oneiron");
+    let oneiron = std::fs::canonicalize(program()).expect("canon oneiron");
 
     // 1. Verify Seatbelt profile rules for both ordinary child and Neon worker.
     let child_policy = SeatbeltPolicy::for_child(
@@ -1138,7 +1133,7 @@ fn macos_seatbelt_confines_resident_child_neon_worker_records_unproven_badge_and
     // --- Part D: Complete a resident wake on macOS with a Seatbelt-fenced step ---
     let trace = Arc::new(Mutex::new(Vec::<StepTrace>::new()));
     let decl = wake_pack_decl();
-    let oneiron = std::fs::canonicalize(oneiron_bin()).expect("canon oneiron");
+    let oneiron = std::fs::canonicalize(program()).expect("canon oneiron");
     let ws_for_wake = canon_ws.clone();
     let mut wake_body = ResidentWakeBody::new(trace.clone());
     wake_body.step_action = Some(Arc::new(move |wake_id, _| {
@@ -1211,7 +1206,7 @@ fn macos_sandbox_run_admit_read_root_proves_seatbelt_and_enforces_write_fence() 
     let canon_canary_dir = std::fs::canonicalize(&canary_dir).expect("canon canary dir");
     let canon_canary_file = std::fs::canonicalize(&canary_file).expect("canon canary file");
     let canon_canary_write = canon_canary_dir.join("forbidden.txt");
-    let oneiron = std::fs::canonicalize(oneiron_bin()).expect("canon oneiron");
+    let oneiron = std::fs::canonicalize(program()).expect("canon oneiron");
 
     let script = [
         "echo ok > inside.txt && cat inside.txt".to_string(),

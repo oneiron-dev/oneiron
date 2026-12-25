@@ -13,6 +13,8 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
+# shellcheck source=../m1/trees_program.sh
+. "$HERE/../m1/trees_program.sh"
 [ $# -eq 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 M1_PROGRAM=${M1_PROGRAM:-}
@@ -22,21 +24,12 @@ trap 'rm -rf "$T"' EXIT
 WHY=""; SAID=""
 
 build() {
-  [ -z "$M1_PROGRAM" ] || return 0
-  local pkg="" bin=""
-  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
-  [ -n "$pkg" ] || { WHY="no M1_PROGRAM, and this tree has no program of hosts/home to build"; return 1; }
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$T/build.log" 2>&1 \
-    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  M1_PROGRAM=$ROOT/target/debug/$bin
-  [ -x "$M1_PROGRAM" ] || { WHY="the build left no program target/debug/$bin"; return 1; }
+  trees_program M1_PROGRAM oneiron
 }
 
 check() {
   build || return 1
-  # the booked check runs $CARGO_TARGET_DIR/debug/oneiron: a folder of its own whose debug/oneiron is the program
-  mkdir -p "$T/target/debug" && ln -s "$M1_PROGRAM" "$T/target/debug/oneiron" || { WHY="no folder for the program"; return 1; }
-  ( cd "$ROOT" && CARGO_TARGET_DIR=$T/target python3 -IB tools/review/test_team_landing_retry.py \
+  ( cd "$ROOT" && M1_PROGRAM=$M1_PROGRAM python3 -IB tools/review/test_team_landing_retry.py \
       Retry.test_repeat_command_preserves_the_first_landed_commit ) > "$T/booked" 2>&1 \
     || { WHY="the booked check of TEAM-18 fails: $(grep -m1 -E '^(AssertionError|[A-Za-z]*Error)|^local target' "$T/booked" | cut -c1-300)"; return 1; }
   local line; line=$(grep -m1 '^local target still at first commit=' "$T/booked")

@@ -65,7 +65,7 @@ pub fn program_is(path: &str) {
 /// The word of a proof that starts no program: the one beside it is not built from the tree under test.
 pub const PROGRAM_OF_ANOTHER_TREE: Name = Name::new("proofs.program_of_another_tree");
 
-/// The program under test. One that is named ([`program_is`]'s, or `M1_PROGRAM` when it is set) is its caller's choice:
+/// The program under test. One that is named ([`program_is`]'s, or a nonempty `M1_PROGRAM`) is its caller's choice:
 /// the run says once, on its standard error, which it is and the stamp it tells. Else it is the one cargo built beside
 /// this test, and only while it tells the stamp of the tree under test: a program that tells another, or none, is
 /// refused ([`PROGRAM_OF_ANOTHER_TREE`]) and never started.
@@ -73,7 +73,10 @@ pub fn program() -> PathBuf {
     static TOLD: Mutex<Option<PathBuf>> = Mutex::new(None);
     static BESIDE: OnceLock<Result<PathBuf, Refusal>> = OnceLock::new();
     let named = PROGRAM.get().map(|path| ("program_is", path.clone()));
-    let named = named.or_else(|| Some(("M1_PROGRAM", std::env::var_os("M1_PROGRAM")?.into())));
+    let named = named.or_else(|| {
+        let path = std::env::var_os("M1_PROGRAM").filter(|path| !path.is_empty());
+        Some(("M1_PROGRAM", path?.into()))
+    });
     if let Some((by, path)) = named {
         let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
         if told.as_ref() != Some(&path) {

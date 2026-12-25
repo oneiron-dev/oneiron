@@ -18,7 +18,7 @@ class Plan(unittest.TestCase):
             try:
                 for n in (2048,48*1024):
                     txt=('mile '*(n//5+1))[:n]+marker.decode();a=self.note_args(txt);a.update(kind='plan',title='Today');self.call('notes.create',a)
-                    counts.clear();res=subprocess.run([m.BIN,'hook','start','--query','next test','--place',self.place],cwd=self.d,env=dict(self.env,ONEIRON_DOOR=str(self.d/'meter')),capture_output=True,timeout=60)
+                    counts.clear();res=subprocess.run([m.trees_program(),'hook','start','--query','next test','--place',self.place],cwd=self.d,env=dict(self.env,ONEIRON_DOOR=str(self.d/'meter')),capture_output=True,timeout=60)
                     self.assertEqual(res.returncode,0);self.assertFalse(res.stderr,res.stderr[:180]);self.assertIn(b'mile '*230,res.stdout);self.assertNotIn(marker,res.stdout)
                     totals.append(sum(size for size,_ in counts));reply_has_tail.append(any(yes for _,yes in counts));visible.append(len(res.stdout))
             finally:srv.shutdown();th.join()

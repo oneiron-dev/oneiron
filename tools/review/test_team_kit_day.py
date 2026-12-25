@@ -11,7 +11,7 @@ class Team(unittest.TestCase):
     def test_a_session_start_without_prompt_opens_a_turn(self):
         for pack in ('notes','talk'):self.cli('install',pack)
         room=self.call('scope.make_room',None)
-        r=subprocess.run([m.BIN,'hook','start','--place',self.place,'--room',room],cwd=self.d,env=self.env,input=json.dumps({'hook_event_name':'SessionStart','session_id':'new-run'}),capture_output=True,text=True,timeout=60)
+        r=subprocess.run([m.trees_program(),'hook','start','--place',self.place,'--room',room],cwd=self.d,env=self.env,input=json.dumps({'hook_event_name':'SessionStart','session_id':'new-run'}),capture_output=True,text=True,timeout=60)
         self.assertEqual(r.returncode,0);self.assertFalse(r.stderr,r.stderr[:180]);page=self.call('talk.read.room',dict(room=room,after=None,rows=8));self.assertEqual(len(page['turns']),1,'start returned 0 with no diagnostic; room has no open turn for new-run')
         self.assertEqual(page['turns'][0]['end'],'Incomplete')
 

@@ -27,8 +27,8 @@ T=$(mktemp -d /tmp/m2-land-closed.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 red() { echo "landing_green_closed: red: $*"; exit 1; }
 
-# the booked check reads CARGO_TARGET_DIR when it is loaded (its Landing class runs the program); AfterLanding does not
-( cd "$ROOT" && CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target} python3 -IB tools/review/test_team_landing.py \
+# the booked check, in the class AfterLanding, which runs no program
+( cd "$ROOT" && python3 -IB tools/review/test_team_landing.py \
     AfterLanding.test_a_landing_whose_task_was_not_taken_does_not_read_green \
     AfterLanding.test_the_table_is_exported_after_a_landing_even_when_the_finish_is_refused ) > "$T/booked" 2>&1 \
   || red "the booked check of TEAM-16 (or TEAM-15's beside it) fails: $(grep -m1 -E '^(AssertionError|[A-Za-z]*Error)' "$T/booked" | cut -c1-300)"

@@ -201,40 +201,25 @@ commit_of_tree() {
   fi
   [ -n "$COMMIT" ] || { WHY="no commit is named for this tree: it has no history here, and M1_COMMIT is not set"; return 1; }
 }
-# build: NEW, ONE artefact (row upgrade-one-binary; M2-10): the program of this tree built as M1's grader builds it (host-node,
-# then the program of hosts/home), taken from the path cargo itself names for it (a CARGO_TARGET_DIR or a configured target
-# folder is cargo's to read: never a guess of <tree>/target, where an older program may lie) and copied at once into this
-# run's own folder, so a later build in the same target folder cannot change what is deployed. NEW_SHA is its sha256. COMMIT
-# is the commit of the tree it was built from, read before the build and again after it: a tree that moved meanwhile is no
-# one commit, and nothing is deployed. M2_PROGRAM names a program built already (a check's own vault: tools/m2/upgrade_resume.sh
-# starts its vault on an older program); then nothing is built and it is that artefact.
+# build: NEW, ONE artefact (row upgrade-one-binary; M2-10): the program of this tree, built and taken by trees_program of
+# tools/m1/trees_program.sh (from the path cargo itself names for it, never a guess of <tree>/target, where an older program
+# may lie) and copied at once into this run's own folder, so a later build in the same target folder cannot change what is
+# deployed. NEW_SHA is its sha256. COMMIT is the commit of the tree it was built from, read before the build and again after
+# it: a tree that moved meanwhile is no one commit, and nothing is deployed. M2_PROGRAM names a program built already (a
+# check's own vault: tools/m2/upgrade_resume.sh starts its vault on an older program); then nothing is built and it is that
+# artefact, said in one line.
 build() {
-  local pkg="" bin="" exe="" td was=$COMMIT
+  local EXE="" was=$COMMIT
   if [ -n "${M2_PROGRAM:-}" ]; then
+    trees_program M2_PROGRAM oneiron
     NEW=$M2_PROGRAM
     [ -x "$NEW" ] || { WHY="M2_PROGRAM names no program: $NEW"; return 1; }
     NEW_SHA=$(sha256sum "$NEW" | cut -c1-64); return 0
   fi
-  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
-  [ -n "$pkg" ] || { WHY="this tree has no program of hosts/home to build"; return 1; }
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" --bin "$bin" --message-format=json-render-diagnostics ) > "$T/build.json" 2> "$T/build.log" \
-    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  exe=$(python3 -I -c '
-import json, sys
-for line in sys.stdin:
-    try: m = json.loads(line)
-    except ValueError: continue
-    t = m.get("target") or {}
-    if m.get("reason") == "compiler-artifact" and t.get("name") == sys.argv[1] and "bin" in (t.get("kind") or []) and m.get("executable"):
-        print(m["executable"])' "$bin" < "$T/build.json" 2>/dev/null | tail -1)
-  if [ -z "$exe" ]; then   # a cargo that names no artefact: its target folder as the environment sets it
-    td=${CARGO_TARGET_DIR:-${CARGO_BUILD_TARGET_DIR:-target}}; case "$td" in /*) ;; *) td=$ROOT/$td ;; esac
-    exe=$td/debug/$bin
-  fi
-  [ -x "$exe" ] || { WHY="the build left no program at $exe, where cargo puts it"; return 1; }
-  NEW=$T/$bin.built
-  cp "$exe" "$NEW" 2> "$T/built.err" && NEW_SHA=$(sha256sum "$NEW" | cut -c1-64) && [ ${#NEW_SHA} = 64 ] \
-    || { WHY="the program built at $exe was not copied for this run: $(first "$T/built.err")"; return 1; }
+  trees_program EXE oneiron || return 1
+  NEW=$T/oneiron.built
+  cp "$EXE" "$NEW" 2> "$T/built.err" && NEW_SHA=$(sha256sum "$NEW" | cut -c1-64) && [ ${#NEW_SHA} = 64 ] \
+    || { WHY="the program built at $EXE was not copied for this run: $(first "$T/built.err")"; return 1; }
   commit_of_tree || return 1
   [ -z "$was" ] || [ "$COMMIT" = "$was" ] \
     || { WHY="the tree moved during the build: it was commit $was when the build began and is $COMMIT after it, so the program is of no one commit; nothing was deployed"; return 1; }

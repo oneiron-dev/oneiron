@@ -4,8 +4,8 @@
 # Host A is the machine it runs on; host B is reached by ssh at M1_HOST_B (the environment, else m1.env, as tools/m1 reads
 # it; unset: a second host on this machine, and the check stays red).
 #   [M1_PROGRAM=<oneiron>] [M1_HOST_B=<ssh name>] [M2_IDLE_SECS=60] bash tools/m2/idle.sh [--keep]
-# With no M1_PROGRAM, the program of this tree is built as M1's grader builds it (host-node, then the program of
-# hosts/home). Its own vault on A and on B (tools/m1/lib.sh): made on A, B joined; a note written on A is read on B; the
+# With no M1_PROGRAM, the program of this tree is built (tools/m1/trees_program.sh).
+# Its own vault on A and on B (tools/m1/lib.sh): made on A, B joined; a note written on A is read on B; the
 # pair is let come to rest (in step: both commit numbers unchanged over 5 s, at most 60 s); then 60 s with no writer, the
 # commit number (`status`) and the bytes of the journal (data/oneiron.journal) of each machine read at the start and at
 # the end; then a note written on B is read on A (the pair still carries). One line, "idle pair green: ..." or
@@ -33,14 +33,7 @@ trap m1_cleanup EXIT
 
 # build: M1_PROGRAM, the program of this tree (as tools/m2/trial.sh builds it), when none is named
 build() {
-  [ -z "$M1_PROGRAM" ] || return 0
-  local pkg="" bin=""
-  read -r pkg bin < <(python3 -I -c 'import sys, tomllib; t = tomllib.load(open(sys.argv[1], "rb")); p = t["package"]["name"]; b = [x.get("name", p) for x in t.get("bin", [])]; print(p, b[0] if b else p)' "$ROOT/hosts/home/Cargo.toml" 2>/dev/null)
-  [ -n "$pkg" ] || { WHY="no M1_PROGRAM, and this tree has no program of hosts/home to build"; return 1; }
-  ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo build -q -p host-node && cargo build -q -p "$pkg" ) > "$T/build.log" 2>&1 \
-    || { WHY="the program of this tree does not build: $(grep -m1 -E '^error' "$T/build.log" | cut -c1-200)"; return 1; }
-  M1_PROGRAM=$ROOT/target/debug/$bin
-  [ -x "$M1_PROGRAM" ] || { WHY="the build left no program target/debug/$bin"; return 1; }
+  trees_program M1_PROGRAM oneiron
 }
 # reading <a|b>: "<commit> <journal bytes>" of that machine now
 reading() {

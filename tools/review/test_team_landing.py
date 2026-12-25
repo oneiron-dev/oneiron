@@ -3,11 +3,12 @@
 # starts; a conflict ends in land.sh before the push. A git shim on the host's PATH refuses every
 # push without invoking the real git, so no remote is reached in any case; the bare remote stays
 # empty.
-import json, os, subprocess, tempfile, time, unittest
+import json, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
-BIN = Path(os.environ['CARGO_TARGET_DIR']) / 'debug' / 'oneiron'
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools' / 'm1'))
+from trees_program import trees_program
 GIT = '/usr/bin/git'
 
 
@@ -43,7 +44,7 @@ class Landing(unittest.TestCase):
         self.env['PATH'] = str(bindir) + ':/usr/bin:/bin'
         self.env['TEAM_SHIM_DIR'] = str(self.d)
         self.cli('make', 'data', 'keys', '--first-person', 'Alice', '--recovery-kit', 'fixture.recovery')
-        self.host = subprocess.Popen([str(BIN), 'run', 'data', 'keys'], cwd=self.d, env=self.env,
+        self.host = subprocess.Popen([trees_program(), 'run', 'data', 'keys'], cwd=self.d, env=self.env,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         def close():
             if self.host.poll() is None:
@@ -68,7 +69,7 @@ class Landing(unittest.TestCase):
 
     # -- the CLI and the repository ------------------------------------------------
     def cli(self, *args, check=True):
-        p = subprocess.run([str(BIN), *args], cwd=self.d, env=self.env, capture_output=True, text=True, timeout=120)
+        p = subprocess.run([trees_program(), *args], cwd=self.d, env=self.env, capture_output=True, text=True, timeout=120)
         if check: self.assertEqual(p.returncode, 0, '%s: %s' % (args[0], p.stderr[:400]))
         return p
 
