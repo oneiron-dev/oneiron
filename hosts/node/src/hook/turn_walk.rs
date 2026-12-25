@@ -16,7 +16,7 @@
 //! while the turn's own words are found backward by its typed opening ask as one branch of this
 //! same function (Design 02:51 2b-2c, 05:10 d1-d4).
 
-use super::closing::{CutMoment, CutStretch, Stretch, Transcript};
+use super::closing::{CutMoment, LogRange, Transcript};
 use super::resumed::{AskDigest, BoundAsk, EndTie, OpenMark};
 use super::{Handed, flat};
 use pack_source_import::history::claude_code;
@@ -70,10 +70,10 @@ pub(super) struct CutPoint {
 pub(super) enum PlacedWalk {
     /// The log holds zero user ask rows so far: `tie` falls back to Rule C; a closing stretch keeps
     /// any work at or after `begins`.
-    NoInputs { stretch: Stretch },
+    NoInputs { range: LogRange },
     /// Every user ask row in the log stands strictly before `begins` (late end of an earlier turn):
     /// `tie` is `OwnTurnOnly`; a closing stretch keeps any work at or after `begins`.
-    BeforePlace { stretch: Stretch },
+    BeforePlace { range: LogRange },
     /// At least one user ask row stands at or after `begins`.
     AtPlace {
         /// Indices in `scan.inputs` of all inputs belonging to this turn (non-empty: index 0 is
@@ -85,9 +85,9 @@ pub(super) enum PlacedWalk {
         contradicted_at: Option<CutMoment>,
         /// First later user ask row not taken in by this turn (cuts the turn there).
         cut: Option<CutPoint>,
-        /// Bounded transcript stretch of this turn's own work (stops before `cut` and before any
-        /// `contradicted` input).
-        stretch: Stretch,
+        /// Bounded transcript byte range of this turn's own work (stops before `cut` and before
+        /// any `contradicted` input).
+        range: LogRange,
     },
 }
 
@@ -98,7 +98,7 @@ pub(super) struct FoundTurn {
     pub(super) own_inputs: Vec<usize>,
     pub(super) event_contradicted: bool,
     pub(super) cut: Option<CutPoint>,
-    pub(super) stretch: Stretch,
+    pub(super) range: LogRange,
 }
 
 /// Result of [`walk_turn_inputs`]: the single decision type every hook site reads.
@@ -197,7 +197,7 @@ fn next_placed_byte(went_on: &[super::resumed::WentOn], log: &Transcript) -> Opt
         later
             .log
             .as_ref()
-            .filter(|l| l.path() == log.path())
+            .filter(|l| l.same_log(log))
             .map(Transcript::bytes)
     })
 }
@@ -246,7 +246,7 @@ fn walk_continuations(
             }
             continue;
         };
-        if w_log.path() != log.path() {
+        if !w_log.same_log(log) {
             blocked_by_other_log = true;
             continue;
         }
@@ -308,12 +308,12 @@ fn walk_placed(
     let inputs = &scan.inputs;
     if inputs.is_empty() {
         return PlacedWalk::NoInputs {
-            stretch: Stretch::new(log.path(), begins, scan.bytes),
+            range: LogRange::new(begins, scan.bytes),
         };
     }
     let Some(first) = inputs.iter().position(|inp| inp.row >= begins) else {
         return PlacedWalk::BeforePlace {
-            stretch: Stretch::new(log.path(), begins, scan.bytes),
+            range: LogRange::new(begins, scan.bytes),
         };
     };
 
@@ -355,7 +355,7 @@ fn walk_placed(
         contradicted,
         contradicted_at,
         cut,
-        stretch: Stretch::new(log.path(), from, until),
+        range: LogRange::new(from, until),
     }
 }
 
@@ -408,7 +408,7 @@ fn walk_without_place(
         own_inputs,
         event_contradicted,
         cut,
-        stretch: Stretch::new(log.path(), from, until),
+        range: LogRange::new(from, until),
     })
 }
 
@@ -553,30 +553,28 @@ impl TurnWalk {
         }
     }
 
-    /// Converts this walk into the bounded [`CutStretch`] used by cut reconciliation and `died`
-    /// transcript recovery.
-    pub(super) fn into_cut_stretch(self) -> Option<CutStretch> {
+    /// Converts this walk into the bounded [`LogRange`] and [`CutMoment`] used by cut
+    /// reconciliation and `died` transcript recovery.
+    pub(super) fn into_cut_range(self) -> Option<(LogRange, CutMoment)> {
         match self {
-            Self::ByPlace(PlacedWalk::NoInputs { stretch })
-            | Self::ByPlace(PlacedWalk::BeforePlace { stretch }) => Some(CutStretch {
-                stretch,
-                cut_at: CutMoment::NotInLog,
-            }),
+            Self::ByPlace(PlacedWalk::NoInputs { range })
+            | Self::ByPlace(PlacedWalk::BeforePlace { range }) => {
+                Some((range, CutMoment::NotInLog))
+            }
             Self::ByPlace(PlacedWalk::AtPlace {
-                stretch,
+                range,
                 cut,
                 contradicted_at,
                 ..
-            }) => Some(CutStretch {
-                stretch,
-                cut_at: contradicted_at
+            }) => Some((
+                range,
+                contradicted_at
                     .or_else(|| cut.map(|c| c.at))
                     .unwrap_or(CutMoment::NotInLog),
-            }),
-            Self::FoundWithoutPlace(found) => Some(CutStretch {
-                stretch: found.stretch,
-                cut_at: found.cut.map_or(CutMoment::NotInLog, |c| c.at),
-            }),
+            )),
+            Self::FoundWithoutPlace(found) => {
+                Some((found.range, found.cut.map_or(CutMoment::NotInLog, |c| c.at)))
+            }
             Self::NoPlace => None,
         }
     }
@@ -1435,6 +1433,7 @@ mod tests {
             unread_set in proptest::bool::ANY,
         ) {
             let path = "/tmp/walk-law.jsonl";
+            let far_name = "walk-law.jsonl";
             let open_ask = "mend the gate";
             let wrong_ask = "paint the fence";
             let word_for = |kind: u8| match kind {
@@ -1498,10 +1497,12 @@ mod tests {
                 work_rows,
             };
             let log = Transcript::marked(&format!("{} {path}", scan.bytes)).unwrap();
+            let far_log =
+                Transcript::marked(&Transcript::far(far_name, scan.bytes).unwrap().line()).unwrap();
 
             // Assign monotonic places to placed goes-on marks (including before `first`, at
             // `first`, at or between later inputs, shared places, and unreached places after the
-            // last input).
+            // last input), mirrored identically for local and far transcripts.
             let max_slot = before_count + 1 + mid_asks.len();
             let mut placed_slots: Vec<usize> = goes_on_specs
                 .iter()
@@ -1512,6 +1513,7 @@ mod tests {
             let mut slot_iter = placed_slots.into_iter();
             let mut prev_assigned_place = 0u64;
             let mut went_on = Vec::with_capacity(goes_on_specs.len());
+            let mut went_on_far = Vec::with_capacity(goes_on_specs.len());
             for &(is_placed, ask_kind, _, before_row) in &goes_on_specs {
                 let ask = match ask_kind {
                     0 => BoundAsk::Promptless,
@@ -1519,7 +1521,7 @@ mod tests {
                     2 => BoundAsk::of("next"),
                     _ => BoundAsk::of("wrong"),
                 };
-                let w_log = if is_placed {
+                let (w_log, w_far) = if is_placed {
                     let slot = slot_iter.next().unwrap();
                     let raw_place = if slot < scan.inputs.len() {
                         let row = scan.inputs[slot].row;
@@ -1533,11 +1535,21 @@ mod tests {
                     };
                     let place = raw_place.max(prev_assigned_place);
                     prev_assigned_place = place;
-                    Some(Transcript::marked(&format!("{place} {path}")).unwrap())
+                    (
+                        Some(Transcript::marked(&format!("{place} {path}")).unwrap()),
+                        Some(
+                            Transcript::marked(&Transcript::far(far_name, place).unwrap().line())
+                                .unwrap(),
+                        ),
+                    )
                 } else {
-                    None
+                    (None, None)
                 };
-                went_on.push(WentOn { ask, log: w_log });
+                went_on.push(WentOn {
+                    ask: ask.clone(),
+                    log: w_log,
+                });
+                went_on_far.push(WentOn { ask, log: w_far });
             }
 
             // Independent copy of Design 05:10 d1-d3 written in plain lines here (calling none of
@@ -1614,6 +1626,13 @@ mod tests {
                 booked: BTreeSet::new(),
                 went_on,
             };
+            let mark_far = OpenMark {
+                log: has_opening_place.then(|| {
+                    Transcript::marked(&Transcript::far(far_name, begins).unwrap().line()).unwrap()
+                }),
+                went_on: went_on_far,
+                ..mark.clone()
+            };
             let last_asked = scan.inputs.last().and_then(|inp| inp.asked.clone());
             let handed_clean = Handed {
                 asked: last_asked.clone(),
@@ -1623,19 +1642,46 @@ mod tests {
                 ..Handed::default()
             };
             let handed_unread = Handed {
-                asked: last_asked,
+                asked: last_asked.clone(),
                 session: Some("s".into()),
                 unread: unread_set.then(|| "SessionEnd: interrupted".into()),
                 transcript: Some(log.clone()),
                 transcript_scan: Some(scan.clone()),
                 ..Handed::default()
             };
+            let handed_far_clean = Handed {
+                asked: last_asked.clone(),
+                session: Some("s".into()),
+                transcript: Some(far_log.clone()),
+                transcript_scan: Some(scan.clone()),
+                ..Handed::default()
+            };
+            let handed_far_unread = Handed {
+                asked: last_asked,
+                session: Some("s".into()),
+                unread: unread_set.then(|| "SessionEnd: interrupted".into()),
+                transcript: Some(far_log.clone()),
+                transcript_scan: Some(scan.clone()),
+                ..Handed::default()
+            };
 
             let walk = walk_turn_inputs(&mark, &log, &scan, None, None);
+            let walk_far = walk_turn_inputs(&mark_far, &far_log, &scan, None, None);
             let tie_clean = mark.tie(&handed_clean, Some("r1"));
             let tie_unread = mark.tie(&handed_unread, Some("r1"));
+            let tie_far_clean = mark_far.tie(&handed_far_clean, Some("r1"));
+            let tie_far_unread = mark_far.tie(&handed_far_unread, Some("r1"));
+            // Row 4 law (d): far equals local across every placed, unplaced, and unread shape,
+            // never cross-matches local, and never builds a local disk Stretch.
+            proptest::prop_assert_eq!(&walk_far, &walk);
+            proptest::prop_assert_eq!(tie_far_clean, tie_clean);
+            proptest::prop_assert_eq!(tie_far_unread, tie_unread);
+            proptest::prop_assert!(far_log.local_stretch(LogRange::new(0, scan.bytes)).is_none());
+            proptest::prop_assert!(mark_far.begins_in(&log).is_none());
+            proptest::prop_assert!(mark.begins_in(&far_log).is_none());
             // Finding 1 law: unread NEVER changes tie when the log was read.
             proptest::prop_assert_eq!(tie_clean, tie_unread);
+            proptest::prop_assert_eq!(tie_far_clean, tie_far_unread);
 
             if !has_opening_place {
                 // Design 02:51 2b: without an opening place, tie NEVER returns CutsOpen.
@@ -1663,13 +1709,13 @@ mod tests {
                             CutMoment::At(scan.inputs[ci].timestamp_ms.unwrap() - 1)
                         );
                         proptest::prop_assert_eq!(
-                            found.stretch,
-                            Stretch::new(path, scan.inputs[first].end, scan.inputs[ci].row)
+                            found.range,
+                            LogRange::new(scan.inputs[first].end, scan.inputs[ci].row)
                         );
                     } else {
                         proptest::prop_assert_eq!(
-                            found.stretch,
-                            Stretch::new(path, scan.inputs[first].end, scan.bytes)
+                            found.range,
+                            LogRange::new(scan.inputs[first].end, scan.bytes)
                         );
                     }
                 }
@@ -1680,7 +1726,7 @@ mod tests {
                 own_inputs,
                 contradicted,
                 cut,
-                stretch,
+                range,
                 ..
             }) = walk
             else {
@@ -1701,14 +1747,14 @@ mod tests {
                     CutMoment::At(scan.inputs[ci].timestamp_ms.unwrap() - 1)
                 );
             }
-            let expected_stretch = if expected_first_refused {
-                Stretch::new(path, begins, scan.inputs[first].row)
+            let expected_range = if expected_first_refused {
+                LogRange::new(begins, scan.inputs[first].row)
             } else if let Some(ci) = expected_cut {
-                Stretch::new(path, scan.inputs[first].end, scan.inputs[ci].row)
+                LogRange::new(scan.inputs[first].end, scan.inputs[ci].row)
             } else {
-                Stretch::new(path, scan.inputs[first].end, scan.bytes)
+                LogRange::new(scan.inputs[first].end, scan.bytes)
             };
-            proptest::prop_assert_eq!(stretch, expected_stretch);
+            proptest::prop_assert_eq!(range, expected_range);
 
             if expected_cut.is_some() {
                 proptest::prop_assert_eq!(tie_clean, EndTie::CutsOpen);
@@ -1724,10 +1770,19 @@ mod tests {
                 asked: Some("unrelated ask".into()),
                 session: Some("s".into()),
                 transcript: Some(log),
+                transcript_scan: Some(scan.clone()),
+                ..Handed::default()
+            };
+            let handed_far_unrelated = Handed {
+                asked: Some("unrelated ask".into()),
+                session: Some("s".into()),
+                transcript: Some(far_log),
                 transcript_scan: Some(scan),
                 ..Handed::default()
             };
             let tie_unrelated = mark.tie(&handed_unrelated, Some("r1"));
+            let tie_far_unrelated = mark_far.tie(&handed_far_unrelated, Some("r1"));
+            proptest::prop_assert_eq!(tie_far_unrelated, tie_unrelated);
             proptest::prop_assert_ne!(tie_unrelated, EndTie::CompletesOpen);
             if expected_cut.is_none() {
                 proptest::prop_assert_eq!(tie_unrelated, EndTie::OwnTurnOnly);

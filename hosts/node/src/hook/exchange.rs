@@ -555,6 +555,18 @@ impl Handed {
         // The adapter's word that the turn ended and said nothing: no answer is missing then.
         let silent = o.get("no_words") == Some(&Value::Bool(true));
         let died = end.broken.is_some();
+        let far_own = field("transcript_path")
+            .is_none()
+            .then(|| {
+                (!end.log.alone()
+                    && !end.log.is_other_harness()
+                    && o.get("exchange_parts").is_none()
+                    && session_exchange.is_none())
+                .then(|| end.log.carried_own())
+                .flatten()
+                .map(|(name, bytes)| (name.to_owned(), bytes.to_vec()))
+            })
+            .flatten();
         // What its log holds last may be an earlier turn's, or the end of a longer one: the open turn's mark tells which
         // part is its own, and a differing end uses it to record the cut.
         end.transcript = field("transcript_path").and_then(Transcript::now);
@@ -563,6 +575,9 @@ impl Handed {
             if let (Some(t), Some(scan)) = (end.transcript.as_mut(), end.transcript_scan.as_ref()) {
                 t.set_bytes(scan.bytes);
             }
+        } else if died && let Some((name, bytes)) = &far_own {
+            end.transcript = Transcript::far(name, bytes.len() as u64);
+            end.transcript_scan = scan_transcript_bytes(bytes);
         }
         if let Some(path) = field("transcript_path").filter(|_| !died) {
             end.transcript(path, said.is_some() || silent);
@@ -574,18 +589,11 @@ impl Handed {
             for part in parts {
                 end.work.block(part);
             }
-        } else if said.is_none() && !died && !end.log.alone() {
-            match session_exchange.map(String::from_utf8) {
-                Some(Ok(exchange)) => end.lines(&exchange),
-                // It came whole: the log itself is no text there, as `transcript` says of one that lies here.
-                Some(Err(_)) => {
-                    end.unread = Some("the transcript could not be read: it is not UTF-8".into());
-                }
-                None => {
-                    if let Some(log) = end.log.carried() {
-                        end.lines(&log);
-                    }
-                }
+        } else if !died && !end.log.alone() {
+            if let Some((name, bytes)) = far_own {
+                end.carried_whole(&name, &bytes, said.is_some());
+            } else if said.is_none() {
+                end.carried_exchange(session_exchange);
             }
         }
         // The adapter also supplies a joined summary, empty for tool-only work.
@@ -599,6 +607,32 @@ impl Handed {
         let answered = said.is_some_and(|said| !said.trim().is_empty());
         end.no_words = silent && !answered && end.unread.is_none();
         end
+    }
+
+    fn carried_whole(&mut self, name: &str, bytes: &[u8], fallback: bool) {
+        match std::str::from_utf8(bytes) {
+            Ok(log) => {
+                self.transcript = Transcript::far(name, bytes.len() as u64);
+                self.lines(log);
+            }
+            Err(_) if !fallback => self.lines(&String::from_utf8_lossy(bytes)),
+            Err(_) => {}
+        }
+    }
+
+    fn carried_exchange(&mut self, session_exchange: Option<Vec<u8>>) {
+        match session_exchange.map(String::from_utf8) {
+            Some(Ok(exchange)) => self.lines(&exchange),
+            // It came whole: the log itself is no text there, as `transcript` says of one that lies here.
+            Some(Err(_)) => {
+                self.unread = Some("the transcript could not be read: it is not UTF-8".into());
+            }
+            None => {
+                if let Some(log) = self.log.carried() {
+                    self.lines(&log);
+                }
+            }
+        }
     }
 
     fn transcript(&mut self, path: &str, fallback: bool) {

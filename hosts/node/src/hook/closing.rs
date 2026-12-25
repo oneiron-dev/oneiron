@@ -99,10 +99,42 @@ impl Broken {
     }
 }
 
+/// The JSON keys a far kit's start uses beside `session_log: []` to say where its session's own
+/// log stood before this ask (name under which its end carries the file, and byte length then).
+/// Older programs never read these keys and ignore them cleanly.
+pub(super) const FAR_LOG_NAME: &str = "session_log_name";
+pub(super) const FAR_LOG_BYTES: &str = "session_log_bytes";
+
+/// Byte range `[from, until)` inside a transcript, independent of whether the log lives on this
+/// machine or on a far seat's machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LogRange {
+    pub(super) from: u64,
+    pub(super) until: u64,
+}
+
+impl LogRange {
+    pub(super) fn new(from: u64, until: u64) -> Self {
+        Self {
+            from,
+            until: until.max(from),
+        }
+    }
+}
+
+/// Where a transcript lives: a local path on this machine, or the carried name on a far seat's
+/// machine. Making local vs far a distinct type guarantees a far log's name can never be passed
+/// to `File::open` or `fs::metadata` on this machine, and can never match a local path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LogWhere {
+    Local(String),
+    Far(String),
+}
+
 /// The transcript an event names, and how long it was when the event came: no bytes, before its session wrote any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Transcript {
-    path: String,
+    where_: LogWhere,
     bytes: u64,
 }
 
@@ -112,23 +144,62 @@ impl Transcript {
         let bytes = fs::metadata(&path).map_or(0, |file| file.len());
         let path = path.into_os_string().into_string().ok()?;
         // It stands in one line of an open mark.
-        (!path.contains(char::is_control)).then_some(Self { path, bytes })
+        (!path.contains(char::is_control)).then_some(Self {
+            where_: LogWhere::Local(path),
+            bytes,
+        })
     }
 
-    /// The one a start's event names, when the start was given an event.
+    /// A far transcript named only as its kit carries it, with its byte length. Never touches this
+    /// machine's filesystem.
+    pub(super) fn far(name: &str, bytes: u64) -> Option<Self> {
+        (!name.trim().is_empty() && name.trim() == name && !name.contains(char::is_control)).then(
+            || Self {
+                where_: LogWhere::Far(name.to_owned()),
+                bytes,
+            },
+        )
+    }
+
+    /// The one a start's event names, when the start was given an event: a local `transcript_path`,
+    /// or a far start's `session_log_name` + `session_log_bytes`.
     pub(super) fn of(input: &str) -> Option<Self> {
         let event: Value = serde_json::from_str(input.trim()).ok()?;
-        Self::now(event["transcript_path"].as_str()?)
+        if let Some(path) = event["transcript_path"].as_str() {
+            return Self::now(path);
+        }
+        let name = event.get(FAR_LOG_NAME)?.as_str()?;
+        let bytes = event.get(FAR_LOG_BYTES)?.as_u64()?;
+        Self::far(name, bytes)
     }
 
-    /// What an open mark's line says of it.
+    /// What an open mark's line says of it. Far lines carry `far ` before the byte length so an
+    /// older program's `Transcript::marked` rejects them rather than reading the name as a local path.
     pub(super) fn line(&self) -> String {
-        format!("{} {}", self.bytes, self.path)
+        match &self.where_ {
+            LogWhere::Local(path) => format!("{} {path}", self.bytes),
+            LogWhere::Far(name) => format!("far {} {name}", self.bytes),
+        }
     }
 
-    /// The path of this transcript.
-    pub(super) fn path(&self) -> &str {
-        &self.path
+    /// Whether `self` and `other` name the same transcript (both local with equal paths, or both
+    /// far with equal carried names).
+    pub(super) fn same_log(&self, other: &Self) -> bool {
+        self.where_ == other.where_
+    }
+
+    /// The filesystem path on this machine, or `None` for a far transcript.
+    fn local_path(&self) -> Option<&str> {
+        match &self.where_ {
+            LogWhere::Local(path) => Some(path),
+            LogWhere::Far(_) => None,
+        }
+    }
+
+    /// Re-stats a local transcript on this machine; returns `None` for a far transcript without
+    /// touching the filesystem.
+    pub(super) fn refresh_local(&self) -> Option<Self> {
+        Self::now(self.local_path()?)
     }
 
     /// The byte length of this transcript when recorded.
@@ -141,31 +212,48 @@ impl Transcript {
         self.bytes = bytes;
     }
 
-    /// Scans the transcript bytes up to `self.bytes` into a [`TranscriptScan`].
+    /// Builds a readable on-disk [`Stretch`] ONLY when this transcript lives on this machine.
+    pub(super) fn local_stretch(&self, range: LogRange) -> Option<Stretch> {
+        Some(Stretch::new(self.local_path()?, range.from, range.until))
+    }
+
+    /// Scans the transcript bytes up to `self.bytes` into a [`TranscriptScan`]. Returns `None` for
+    /// a far transcript without touching the filesystem.
     pub(super) fn scan(&self) -> Option<TranscriptScan> {
-        let whole = Stretch::new(&self.path, 0, self.bytes).read()?;
+        let path = self.local_path()?;
+        let whole = Stretch::new(path, 0, self.bytes).read()?;
         exchange::scan_transcript_bytes(&whole)
     }
 
     /// The one such a line is of.
     pub(super) fn marked(line: &str) -> Option<Self> {
+        if let Some(rest) = line.strip_prefix("far ") {
+            let (bytes, name) = rest.split_once(' ')?;
+            let bytes = bytes.parse().ok()?;
+            return Self::far(name, bytes);
+        }
         let (bytes, path) = line.split_once(' ')?;
         let bytes = bytes.parse().ok()?;
-        Some(Self {
-            path: path.to_owned(),
+        (!path.is_empty() && !path.contains(char::is_control)).then(|| Self {
+            where_: LogWhere::Local(path.to_owned()),
             bytes,
         })
     }
 
     /// Like [`Self::stretch`], also yielding [`CutMoment`]: delegates directly to the one walker
-    /// (`turn_walk::walk_turn_inputs`).
+    /// (`turn_walk::walk_turn_inputs`). Returns `None` for a far transcript without touching disk.
     pub(super) fn stretch_and_cut_at(
         &self,
         open: &OpenMark,
         next: Option<&AskDigest>,
     ) -> Option<CutStretch> {
         let scan = self.scan()?;
-        turn_walk::walk_turn_inputs(open, self, &scan, next, None).into_cut_stretch()
+        let (range, cut_at) =
+            turn_walk::walk_turn_inputs(open, self, &scan, next, None).into_cut_range()?;
+        Some(CutStretch {
+            stretch: self.local_stretch(range)?,
+            cut_at,
+        })
     }
 }
 
@@ -195,7 +283,7 @@ pub(super) struct Stretch {
 }
 
 impl Stretch {
-    pub(super) fn new(path: &str, from: u64, until: u64) -> Self {
+    fn new(path: &str, from: u64, until: u64) -> Self {
         Self {
             path: path.to_owned(),
             from,
@@ -263,12 +351,17 @@ impl Handed {
             .zip(open.as_ref())
             .and_then(|(log, open)| {
                 let scan = self.transcript_scan.as_ref()?;
-                turn_walk::walk_turn_inputs(open, log, scan, None, self.asked.as_deref())
-                    .into_cut_stretch()
-                    .map(|c| c.stretch)
+                let (range, _) =
+                    turn_walk::walk_turn_inputs(open, log, scan, None, self.asked.as_deref())
+                        .into_cut_range()?;
+                Some((log.local_stretch(range), range))
             });
-        if let Some(said) = said {
-            self.takes(&said);
+        if let Some((local, range)) = said {
+            if let Some(stretch) = local {
+                self.takes(&stretch);
+            } else if let Some(bytes) = self.log.carried_slice(range.from, range.until) {
+                self.lines_of_stretch(&String::from_utf8_lossy(&bytes));
+            }
         }
     }
 
@@ -386,5 +479,97 @@ impl Closing {
             line.push_str(&format!("; read it whole: {}", view::call(read)));
         }
         view::line(line)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hook::live_import::SessionLog;
+    use crate::hook::resumed::{BoundAsk, OpenMark, is_mark_meta};
+    use crate::hook::{session_of_input, standing, words_of_input};
+
+    #[test]
+    fn far_transcript_keys_and_mark_format_never_open_disk_and_older_programs_ignore_them() {
+        let start = json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": "s-far",
+            "prompt": "check the gauge",
+            "session_log": [],
+            FAR_LOG_NAME: "s-far.jsonl",
+            FAR_LOG_BYTES: 128u64,
+        });
+        let raw = start.to_string();
+        let parsed = Transcript::of(&raw).expect("far start keys parse");
+        assert_eq!(parsed, Transcript::far("s-far.jsonl", 128).unwrap());
+        assert_eq!(parsed.line(), "far 128 s-far.jsonl");
+        assert_eq!(Transcript::marked(&parsed.line()), Some(parsed.clone()));
+
+        // An older program reads `session_log`, `prompt`, `session_id`, `compact`/`goes_on` cleanly
+        // and ignores the new keys; its `Transcript::marked` rejects `far ...` while `is_mark_meta`
+        // still treats both `log far ...` and `went on log far ...` as metadata.
+        let obj = start.as_object().unwrap();
+        let sl = SessionLog::of(obj);
+        assert!(!sl.invalid());
+        assert_eq!(words_of_input(&raw), "check the gauge");
+        assert_eq!(session_of_input(&raw).as_deref(), Some("s-far"));
+        assert!(!standing::compact_event(&raw));
+        assert!(!standing::goes_on_event(&raw));
+        assert!(is_mark_meta(&format!("log {}", parsed.line())));
+        assert!(is_mark_meta(&format!("went on log {}", parsed.line())));
+        let line = parsed.line();
+        let (first_word, _) = line.split_once(' ').unwrap();
+        assert!(first_word.parse::<u64>().is_err());
+
+        // Missing or malformed far keys yield None (unknown changes nothing).
+        for bad in [
+            json!({"session_id": "s", "session_log": []}),
+            json!({"session_id": "s", "session_log": [], FAR_LOG_NAME: "s.jsonl"}),
+            json!({"session_id": "s", "session_log": [], FAR_LOG_BYTES: 0}),
+            json!({"session_id": "s", "session_log": [], FAR_LOG_NAME: "s.jsonl", FAR_LOG_BYTES: -1}),
+            json!({"session_id": "s", "session_log": [], FAR_LOG_NAME: "s.jsonl", FAR_LOG_BYTES: "0"}),
+            json!({"session_id": "s", "session_log": [], FAR_LOG_NAME: "", FAR_LOG_BYTES: 0}),
+            json!({"session_id": "s", "session_log": [], FAR_LOG_NAME: "a\nb", FAR_LOG_BYTES: 0}),
+        ] {
+            assert!(Transcript::of(&bad.to_string()).is_none(), "{bad}");
+        }
+
+        // Even when a real file exists at the exact string held by a Far transcript, no disk I/O
+        // helper ever opens or stats it.
+        let dir = tempfile::tempdir().unwrap();
+        let planted = dir.path().join("planted.jsonl");
+        fs::write(
+            &planted,
+            json!({"type": "user", "message": {"content": "check the gauge"}}).to_string() + "\n",
+        )
+        .unwrap();
+        let planted_str = planted.to_str().unwrap();
+        let far_pointing_at_real_file = Transcript::far(planted_str, 1024).unwrap();
+        let local_same_string = Transcript::now(planted_str).unwrap();
+        assert!(!far_pointing_at_real_file.same_log(&local_same_string));
+        assert!(far_pointing_at_real_file.refresh_local().is_none());
+        assert!(far_pointing_at_real_file.scan().is_none());
+        assert!(
+            far_pointing_at_real_file
+                .local_stretch(LogRange::new(0, 1024))
+                .is_none()
+        );
+        let mark = OpenMark {
+            session: "s-far".into(),
+            place: None,
+            room: Some("r1".into()),
+            turn: Some("t1".into()),
+            asks: Some(BoundAsk::of("check the gauge")),
+            took: Vec::new(),
+            log: Some(Transcript::far(planted_str, 0).unwrap()),
+            cut: None,
+            booked: std::collections::BTreeSet::new(),
+            went_on: Vec::new(),
+        };
+        assert!(
+            far_pointing_at_real_file
+                .stretch_and_cut_at(&mark, None)
+                .is_none()
+        );
     }
 }

@@ -96,6 +96,7 @@ sys.exit(subprocess.run(sys.argv[1:], input=json.dumps(end).encode()).returncode
 OLD_EVENTS = (
     "e191bbe5a148eaebbe0143e3224adaaf9a828fa26f866fabda08d2a1386c5a33",
     "39bc8a9c339ad6dde7e2bbc198a3be30c2ad79e2370d7002e33518209bcd8215",
+    "f2814c28b6090448c581dd97adac819590fc7ab4d3de3fe2880db7509c0f8d83",
 )
 # The adapters that stand before a hook's own words.
 BEFORE = (EVENT, FAILURE, OLD_FAILURE)

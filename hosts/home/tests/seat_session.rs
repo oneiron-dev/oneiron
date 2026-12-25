@@ -2006,3 +2006,754 @@ fn a_long_far_claude_log_with_non_utf8_posts_incomplete_turn_and_settles() {
         far.is_settled(A);
     }]);
 }
+
+fn open_mark_path(seat: &Seat<'_>, session: &str) -> PathBuf {
+    seat.folder
+        .as_ref()
+        .unwrap()
+        .join(OPEN_TURNS)
+        .join(hex::encode(session.as_bytes()))
+}
+
+fn open_mark_turn(mark_text: &str) -> String {
+    mark_text
+        .lines()
+        .find_map(|line| line.strip_prefix("turn "))
+        .unwrap_or_else(|| panic!("no turn line in open mark:\n{mark_text}"))
+        .to_owned()
+}
+
+fn turn_by_id(seat: &Seat<'_>, id: &str) -> (String, String) {
+    let turns = seat.turns();
+    let turn = turns
+        .iter()
+        .find(|t| t["turn"].as_str() == Some(id))
+        .unwrap_or_else(|| panic!("turn {id} not in {turns:#?}"));
+    let end = turn["end"].as_str().unwrap().to_owned();
+    let whole: String = turn["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["text"].as_str())
+        .collect();
+    (end, whole)
+}
+
+fn frame_carried(body: &Value) -> String {
+    let out = Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            r#"import hashlib, sys
+body = sys.argv[1].encode()
+sha = hashlib.sha256(body).hexdigest()
+sys.stdout.write(f"[oneiron.carried/1 {len(body)} {sha}]\n{sys.argv[1]}\n[/oneiron.carried/1]\n")"#,
+            &body.to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Row 4 (a): a far start hands the log's name and byte length, for both an opening and a goes-on;
+/// a whole carried log with an older row of equal words before the place ties by place and leaves
+/// the older row behind.
+#[test]
+fn a_far_end_with_the_whole_log_ties_by_place_and_leaves_an_older_row_of_equal_words() {
+    at_one_vault(&[|vault, key| {
+        let seat = vault.seat("far-place", Some(key));
+        let far = seat.far("claude-code");
+        let log = seat.log(A);
+        let older = exchange(A, "check the gauge", "older gauge reading");
+        fs::write(&log, &older).unwrap();
+
+        let ran = far.start(A, "check the gauge");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let mark_text = fs::read_to_string(open_mark_path(&seat, A)).unwrap();
+        assert!(
+            mark_text
+                .lines()
+                .any(|l| l == format!("log far {} {A}.jsonl", older.len())),
+            "open mark should record far start place:\n{mark_text}"
+        );
+        let turn_id = open_mark_turn(&mark_text);
+
+        // Late Stop carrying the whole log holding only the older row of equal words before the
+        // place: ties by place (BeforePlace -> OwnTurnOnly) and leaves the open turn untouched.
+        let ran = far.stop(A, ALL);
+        assert!(ran.err.contains("has no open turn of its own"), "{ran:?}");
+        let (end_after_late, text_after_late) = turn_by_id(&seat, &turn_id);
+        assert_eq!(end_after_late, "Incomplete", "{text_after_late}");
+        assert!(
+            !text_after_late.contains("older gauge reading"),
+            "{text_after_late}"
+        );
+        assert!(
+            open_mark_path(&seat, A).exists(),
+            "open mark must stand after late end before place"
+        );
+        assert!(
+            seat.turns().iter().any(|t| {
+                t["turn"].as_str() != Some(turn_id.as_str())
+                    && t["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(|m| m["text"].as_str())
+                        .collect::<String>()
+                        .contains("older gauge reading")
+            }),
+            "late end should stand as its own turn: {:#?}",
+            seat.turns()
+        );
+
+        // New exchange after the start place, plus a far goes-on recorded at the new byte offset,
+        // then a whole-log Stop: completes `turn_id` with both new parts and leaves the older row.
+        let first_fresh = exchange(A, "check the gauge", "first fresh reading");
+        let mid = older.clone() + &first_fresh;
+        fs::write(&log, &mid).unwrap();
+        let goes_on = json!({
+            "hook_event_name": "SessionStart",
+            "source": "resume",
+            "session_id": A,
+            "transcript_path": log,
+        });
+        let ran = far.hook("start", &goes_on, ALL);
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let mark_after_resume = fs::read_to_string(open_mark_path(&seat, A)).unwrap();
+        assert!(
+            mark_after_resume
+                .lines()
+                .any(|l| l == format!("went on log far {} {A}.jsonl", mid.len())),
+            "open mark should record far goes-on place:\n{mark_after_resume}"
+        );
+
+        let second_fresh = exchange(A, "go on", "second fresh reading");
+        let whole = mid + &second_fresh;
+        fs::write(&log, &whole).unwrap();
+        let ran = far.stop(A, ALL);
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let (end_final, text_final) = turn_by_id(&seat, &turn_id);
+        assert_eq!(end_final, "Complete", "{text_final}");
+        assert!(
+            text_final.contains("first fresh reading")
+                && text_final.contains("second fresh reading"),
+            "{text_final}"
+        );
+        assert!(
+            !text_final.contains("older gauge reading"),
+            "older row of equal words must not enter the turn:\n{text_final}"
+        );
+        assert!(!open_mark_path(&seat, A).exists());
+        let kept = seat.door.kept("claude-code", A);
+        assert!(kept.bytes == whole.as_bytes());
+        assert!(kept.links.contains(&(seat.room.clone(), turn_id)));
+        far.is_settled(A);
+    }]);
+}
+
+/// Row 4 (b): a far start with no number (both as the script at c0e55f3648 sends it and when the
+/// log is there but not measurable) writes no `log ` line and ends as today.
+#[test]
+fn a_far_start_with_no_number_ends_as_today() {
+    at_one_vault(&[|vault, key| {
+        let seat = vault.seat("far-no-num", Some(key));
+        let far = seat.far("claude-code");
+
+        // 1. Framed start exactly as session_event.py at c0e55f3648 sends it (no place keys).
+        let older = exchange(A, "check the gauge", "older gauge reading");
+        fs::write(seat.log(A), &older).unwrap();
+        let old_start = frame_carried(&json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": A,
+            "prompt": "check the gauge",
+            "session_log": [],
+        }));
+        let ran = seat.run(
+            &seat.words("start"),
+            &old_start,
+            &[("SSH_CONNECTION", "10.0.0.7 5 10.0.0.1 22")],
+        );
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let mark_a = fs::read_to_string(open_mark_path(&seat, A)).unwrap();
+        assert!(
+            !mark_a.lines().any(|l| l.starts_with("log ")),
+            "start without number must write no log line:\n{mark_a}"
+        );
+        let turn_a = open_mark_turn(&mark_a);
+        let ran = far.stop(A, ALL);
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let (end_a, text_a) = turn_by_id(&seat, &turn_a);
+        assert_eq!(end_a, "Complete", "{text_a}");
+        assert!(text_a.contains("older gauge reading"), "{text_a}");
+        assert!(!open_mark_path(&seat, A).exists());
+
+        // 2. Differing ask after an old-style no-number start: Rule C leaves open mark untouched.
+        let old_start_b = frame_carried(&json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": B,
+            "prompt": "first ask",
+            "session_log": [],
+        }));
+        let ran = seat.run(
+            &seat.words("start"),
+            &old_start_b,
+            &[("SSH_CONNECTION", "10.0.0.7 5 10.0.0.1 22")],
+        );
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let mark_b_before = fs::read_to_string(open_mark_path(&seat, B)).unwrap();
+        let turn_b = open_mark_turn(&mark_b_before);
+        fs::write(
+            seat.log(B),
+            exchange(B, "first ask", "half") + &exchange(B, "other ask", "other reply"),
+        )
+        .unwrap();
+        let ran = far.stop(B, ALL);
+        assert!(ran.err.contains("has no open turn of its own"), "{ran:?}");
+        assert_eq!(turn_by_id(&seat, &turn_b).0, "Incomplete");
+        assert_eq!(
+            fs::read_to_string(open_mark_path(&seat, B)).unwrap(),
+            mark_b_before,
+            "no-number start must leave open mark untouched (never cut)"
+        );
+        assert!(seat.turn("other reply").2.contains("other ask"));
+
+        // 3. Log exists at transcript_path as a directory (there, not measurable): real script
+        // sends no number, open mark has no `log ` line, and end completes as today.
+        let unmeasurable = seat.log(C);
+        fs::create_dir(&unmeasurable).unwrap();
+        let ran = far.start(C, "measure the cask");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let crossed = far.crossed();
+        assert_eq!(crossed.len(), 1, "{crossed:?}");
+        assert_eq!(crossed[0]["session_log"], json!([]));
+        assert!(
+            crossed[0].get("session_log_bytes").is_none(),
+            "unmeasurable log must hand no number: {}",
+            crossed[0]
+        );
+        let mark_c = fs::read_to_string(open_mark_path(&seat, C)).unwrap();
+        assert!(
+            !mark_c.lines().any(|l| l.starts_with("log ")),
+            "unmeasurable start must write no log line:\n{mark_c}"
+        );
+        let turn_c = open_mark_turn(&mark_c);
+        fs::remove_dir(&unmeasurable).unwrap();
+        fs::write(
+            &unmeasurable,
+            exchange(C, "measure the cask", "sixteen liters"),
+        )
+        .unwrap();
+        let ran = far.stop(C, ALL);
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let (end_c, text_c) = turn_by_id(&seat, &turn_c);
+        assert_eq!(end_c, "Complete", "{text_c}");
+        assert!(text_c.contains("sixteen liters"), "{text_c}");
+    }]);
+}
+
+/// Row 4 (c): when the end carries the log under another name than the start named (for example
+/// `transcript_full.jsonl` appearing beside `transcript.jsonl`), the unknown changes nothing and
+/// tie/words behave as today.
+#[test]
+fn a_far_start_with_another_name_ends_as_today() {
+    at_one_vault(&[|vault, key| {
+        let seat = vault.seat("far-other-name", Some(key));
+        let far = seat.far("claude-code");
+
+        // 1. Plain match: start records `transcript.jsonl` at length N; before end,
+        // `transcript_full.jsonl` appears holding only the row before N. Different name -> Rule C
+        // completes the open turn as today.
+        let dir_a = seat.home.join("brain/conv-4/.system_generated/logs");
+        fs::create_dir_all(&dir_a).unwrap();
+        let cut_a = dir_a.join("transcript.jsonl");
+        let full_a = dir_a.join("transcript_full.jsonl");
+        let older = exchange(A, "check the gauge", "older gauge reading");
+        fs::write(&cut_a, &older).unwrap();
+
+        let ran = far.hook(
+            "start",
+            &json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": A,
+                "prompt": "check the gauge",
+                "transcript_path": cut_a,
+            }),
+            ALL,
+        );
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let crossed = far.crossed();
+        assert_eq!(
+            crossed[0]["session_log_name"],
+            json!("conv-4/.system_generated/logs/transcript.jsonl")
+        );
+        assert_eq!(crossed[0]["session_log_bytes"], json!(older.len()));
+        let mark_a = fs::read_to_string(open_mark_path(&seat, A)).unwrap();
+        assert!(
+            mark_a.lines().any(|l| {
+                l == format!(
+                    "log far {} conv-4/.system_generated/logs/transcript.jsonl",
+                    older.len()
+                )
+            }),
+            "{mark_a}"
+        );
+        let turn_a = open_mark_turn(&mark_a);
+
+        fs::write(&full_a, &older).unwrap();
+        let ran = far.hook(
+            "end",
+            &json!({
+                "hook_event_name": "Stop",
+                "session_id": A,
+                "transcript_path": cut_a,
+            }),
+            ALL,
+        );
+        assert!(ran.err.is_empty(), "{ran:?}");
+        assert_eq!(
+            far.crossed()[0]["session_log"][0]["name"],
+            json!("conv-4/.system_generated/logs/transcript_full.jsonl")
+        );
+        let (end_a, text_a) = turn_by_id(&seat, &turn_a);
+        assert_eq!(end_a, "Complete", "{text_a}");
+        assert!(text_a.contains("older gauge reading"), "{text_a}");
+        assert!(!open_mark_path(&seat, A).exists());
+
+        // 2. Differing ask under another name: Rule C leaves the open mark untouched (never cuts).
+        let dir_b = seat.home.join("brain/conv-5/.system_generated/logs");
+        fs::create_dir_all(&dir_b).unwrap();
+        let cut_b = dir_b.join("transcript.jsonl");
+        let full_b = dir_b.join("transcript_full.jsonl");
+        fs::write(&cut_b, exchange(B, "first ask", "half")).unwrap();
+        let ran = far.hook(
+            "start",
+            &json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": B,
+                "prompt": "first ask",
+                "transcript_path": cut_b,
+            }),
+            ALL,
+        );
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let mark_b_before = fs::read_to_string(open_mark_path(&seat, B)).unwrap();
+        let turn_b = open_mark_turn(&mark_b_before);
+        fs::write(
+            &full_b,
+            exchange(B, "first ask", "half") + &exchange(B, "other ask", "other reply"),
+        )
+        .unwrap();
+        let ran = far.hook(
+            "end",
+            &json!({
+                "hook_event_name": "Stop",
+                "session_id": B,
+                "transcript_path": cut_b,
+            }),
+            ALL,
+        );
+        assert!(ran.err.contains("has no open turn of its own"), "{ran:?}");
+        assert_eq!(turn_by_id(&seat, &turn_b).0, "Incomplete");
+        assert_eq!(
+            fs::read_to_string(open_mark_path(&seat, B)).unwrap(),
+            mark_b_before,
+            "different log name must leave open mark untouched"
+        );
+        assert!(seat.turn("other reply").2.contains("other ask"));
+    }]);
+}
+
+/// Row 4 (c): when the start's recorded byte length is beyond the carried log's length, the
+/// unknown changes nothing and tie/words behave as today.
+#[test]
+fn a_far_start_with_a_number_beyond_the_log_ends_as_today() {
+    at_one_vault(&[|vault, key| {
+        let seat = vault.seat("far-beyond", Some(key));
+        let far = seat.far("claude-code");
+
+        // 1. Plain match: log shrinks after start so recorded byte length > carried log length.
+        let big =
+            exchange(A, "earlier", &"padding ".repeat(80)) + &exchange(A, "check the gauge", "old");
+        fs::write(seat.log(A), &big).unwrap();
+        let ran = far.start(A, "check the gauge");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let mark_a = fs::read_to_string(open_mark_path(&seat, A)).unwrap();
+        assert!(
+            mark_a
+                .lines()
+                .any(|l| l == format!("log far {} {A}.jsonl", big.len())),
+            "{mark_a}"
+        );
+        let turn_a = open_mark_turn(&mark_a);
+
+        let small = exchange(A, "check the gauge", "shorter log reply");
+        assert!(small.len() < big.len());
+        fs::write(seat.log(A), &small).unwrap();
+        let ran = far.stop(A, ALL);
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let (end_a, text_a) = turn_by_id(&seat, &turn_a);
+        assert_eq!(end_a, "Complete", "{text_a}");
+        assert!(text_a.contains("shorter log reply"), "{text_a}");
+        assert!(!open_mark_path(&seat, A).exists());
+
+        // 2. Differing ask with start length beyond carried log length: Rule C leaves mark untouched.
+        let big_b = exchange(B, "earlier", &"padding ".repeat(120));
+        fs::write(seat.log(B), &big_b).unwrap();
+        let ran = far.start(B, "first ask");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let mark_b_before = fs::read_to_string(open_mark_path(&seat, B)).unwrap();
+        let turn_b = open_mark_turn(&mark_b_before);
+
+        let small_b = exchange(B, "first ask", "half") + &exchange(B, "other ask", "other reply");
+        assert!(small_b.len() < big_b.len());
+        fs::write(seat.log(B), &small_b).unwrap();
+        let ran = far.stop(B, ALL);
+        assert!(ran.err.contains("has no open turn of its own"), "{ran:?}");
+        assert_eq!(turn_by_id(&seat, &turn_b).0, "Incomplete");
+        assert_eq!(
+            fs::read_to_string(open_mark_path(&seat, B)).unwrap(),
+            mark_b_before,
+            "number beyond log length must leave open mark untouched"
+        );
+        assert!(seat.turn("other reply").2.contains("other ask"));
+    }]);
+}
+
+/// Row 4 (c) & F4: a file of the far log's name planted in the hook's working folder and key
+/// folder on the vault's machine is NEVER opened or read on start, cut reconciliation, fallback
+/// reconciliation, dropped-start cut recording, or end.
+#[test]
+fn a_file_of_the_far_logs_name_in_the_hooks_folder_is_not_read() {
+    at_one_vault(&[|vault, key| {
+        let seat = vault.seat("far-planted", Some(key));
+        let far = seat.far("claude-code");
+        let vault_cwd = seat.home.join("vault-cwd");
+        fs::create_dir_all(&vault_cwd).unwrap();
+
+        // Run the vault-side hook process with `vault_cwd` as its working directory.
+        let stand_in = format!(
+            r#"#!/usr/bin/python3 -I
+import os, subprocess, sys
+event = sys.stdin.read()
+with open(os.environ["HOME"] + "/crossed", "a+") as crossed:
+    crossed.write(event.split("\n")[1] + "\n")
+    crossed.seek(0)
+    cut = len(crossed.readlines()) > int(os.environ["CALLS"])
+line = ["sh", "-c", " ".join(sys.argv[sys.argv.index("vault-host") + 1:])]
+far = {{"HOME": "/", "PATH": "/usr/bin:/bin", "SSH_CONNECTION": "10.0.0.7 5 10.0.0.1 22"}}
+ran = subprocess.run(line, input=event[:len(event) // 2] if cut else event, env=far, cwd={:?}, text=True)
+sys.exit(255 if cut else ran.returncode)
+"#,
+            vault_cwd.to_str().unwrap()
+        );
+        let ssh = seat.home.join("ssh");
+        fs::write(&ssh, stand_in).unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Plant `{A}.jsonl` in BOTH the vault hook's working folder and its key folder.
+        let planted = exchange(A, "first ask", "PLANTED_VAULT_CANARY_ONE")
+            + &exchange(A, "second ask", "PLANTED_VAULT_CANARY_TWO")
+            + &exchange(A, "third ask", "PLANTED_VAULT_CANARY_THREE")
+            + &exchange(A, "fourth ask", "PLANTED_VAULT_CANARY_FOUR");
+        let far_name = format!("{A}.jsonl");
+        fs::write(vault_cwd.join(&far_name), &planted).unwrap();
+        fs::write(seat.folder.as_ref().unwrap().join(&far_name), &planted).unwrap();
+
+        // 1. Far start with real far log absent: records 0 bytes (never stats planted file).
+        let ran = far.start(A, "first ask");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let mark_1 = fs::read_to_string(open_mark_path(&seat, A)).unwrap();
+        assert!(
+            mark_1.lines().any(|l| l == format!("log far 0 {far_name}")),
+            "{mark_1}"
+        );
+        let turn_1 = open_mark_turn(&mark_1);
+
+        // 2. Cutting far start: `reconcile_prior_opening` with far transcript must not read planted file.
+        let ran = far.start(A, "second ask");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let (_, text_1) = turn_by_id(&seat, &turn_1);
+        assert!(
+            !text_1.contains("PLANTED_VAULT_CANARY"),
+            "cut turn 1 read planted file:\n{text_1}"
+        );
+        let turn_2 = open_mark_turn(&fs::read_to_string(open_mark_path(&seat, A)).unwrap());
+
+        // 3. Unplaced start (no transcript) cutting turn 2 from `vault_cwd`: triggers fallback_log
+        // path in `reconcile_prior_opening` on `old_mark.log = Some(Far)` -> must not read planted file.
+        let no_place = frame_carried(&json!({
+            "hook_event_name": "UserPromptSubmit",
+            "session_id": A,
+            "prompt": "third ask",
+            "session_log": [],
+        }));
+        let words = seat.words("start");
+        let mut cmd = Command::new(&words[0]);
+        cmd.args(&words[1..])
+            .current_dir(&vault_cwd)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", "/")
+            .env("ONEIRON_DOOR", &seat.door.at)
+            .env("SSH_CONNECTION", "10.0.0.7 5 10.0.0.1 22")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(no_place.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let (_, text_2) = turn_by_id(&seat, &turn_2);
+        assert!(
+            !text_2.contains("PLANTED_VAULT_CANARY"),
+            "fallback reconcile read planted file:\n{text_2}"
+        );
+
+        // 4. Dropped-start far end (Rule A cut): records `cut ` WITHOUT `cut-log `, and reconciling
+        // that cut on the next start never opens the planted file.
+        let ran = far.start(A, "fourth ask");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let turn_4 = open_mark_turn(&fs::read_to_string(open_mark_path(&seat, A)).unwrap());
+        let real_log = exchange(A, "fourth ask", "real fourth partial")
+            + &exchange(A, "fifth ask", "real fifth reply");
+        fs::write(seat.log(A), &real_log).unwrap();
+        let ran = far.stop(A, ALL);
+        assert!(ran.err.contains("has no open turn of its own"), "{ran:?}");
+        let mark_cut = fs::read_to_string(open_mark_path(&seat, A)).unwrap();
+        assert!(
+            mark_cut.lines().any(|l| l.starts_with("cut ")),
+            "dropped-start far end should record cut:\n{mark_cut}"
+        );
+        assert!(
+            !mark_cut.lines().any(|l| l.starts_with("cut-log ")),
+            "far cut must never write a cut-log disk path:\n{mark_cut}"
+        );
+        assert!(seat.turn("real fifth reply").2.contains("fifth ask"));
+
+        let ran = far.start(A, "sixth ask");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let (_, text_4) = turn_by_id(&seat, &turn_4);
+        assert!(
+            !text_4.contains("PLANTED_VAULT_CANARY"),
+            "cut reconcile read planted file:\n{text_4}"
+        );
+        let turn_6 = open_mark_turn(&fs::read_to_string(open_mark_path(&seat, A)).unwrap());
+        let final_log = real_log + &exchange(A, "sixth ask", "real sixth reply");
+        fs::write(seat.log(A), &final_log).unwrap();
+        let ran = far.stop(A, ALL);
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let (end_6, text_6) = turn_by_id(&seat, &turn_6);
+        assert_eq!(end_6, "Complete", "{text_6}");
+        assert!(text_6.contains("real sixth reply"), "{text_6}");
+
+        for turn in seat.turns() {
+            let whole: String = turn["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|m| m["text"].as_str())
+                .collect();
+            assert!(
+                !whole.contains("PLANTED_VAULT_CANARY"),
+                "planted vault file leaked into room:\n{whole}"
+            );
+        }
+    }]);
+}
+
+/// Row 4 (e) & F1: the framed start of a session with nothing open holds the log's byte length and
+/// carried name beside the event's own fields, with `session_log: []`, no byte of the log, and no
+/// folder of the far machine.
+#[test]
+fn a_framed_far_start_holds_the_logs_length_and_name_and_no_byte_of_it() {
+    at_one_vault(&[|vault, key| {
+        let install_raw_ssh = |seat: &Seat<'_>| {
+            let stand_in = r#"#!/usr/bin/python3 -I
+import json, os, subprocess, sys
+event = sys.stdin.read()
+with open(os.environ["HOME"] + "/crossed_raw", "a") as raw:
+    raw.write(json.dumps([sys.argv, event]) + "\n")
+with open(os.environ["HOME"] + "/crossed", "a+") as crossed:
+    crossed.write(event.split("\n")[1] + "\n")
+    crossed.seek(0)
+    cut = len(crossed.readlines()) > int(os.environ["CALLS"])
+line = ["sh", "-c", " ".join(sys.argv[sys.argv.index("vault-host") + 1:])]
+far = {"HOME": "/", "PATH": "/usr/bin:/bin", "SSH_CONNECTION": "10.0.0.7 5 10.0.0.1 22"}
+ran = subprocess.run(line, input=event[:len(event) // 2] if cut else event, env=far, text=True)
+sys.exit(255 if cut else ran.returncode)
+"#;
+            let ssh = seat.home.join("ssh");
+            fs::write(&ssh, stand_in).unwrap();
+            fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+        };
+
+        let verify_frame = |raw: &str| -> Value {
+            let mut child = Command::new("python3")
+                .args([
+                    "-I",
+                    "-c",
+                    r#"import hashlib, json, sys
+frame = sys.stdin.read()
+assert frame.startswith("[oneiron.carried/1 "), frame[:80]
+assert frame.endswith("\n[/oneiron.carried/1]\n"), frame[-80:]
+head, rest = frame[len("[oneiron.carried/1 "):].split("\n", 1)
+assert head.endswith("]")
+length_s, sha = head[:-1].split(" ")
+body = rest[:-len("\n[/oneiron.carried/1]\n")]
+assert len(body.encode()) == int(length_s), (len(body.encode()), length_s)
+assert hashlib.sha256(body.encode()).hexdigest() == sha
+print(body)"#,
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(raw.as_bytes())
+                .unwrap();
+            let done = child.wait_with_output().unwrap();
+            assert!(done.status.success(), "{}", text(&done.stderr));
+            serde_json::from_slice(&done.stdout).unwrap()
+        };
+
+        // 1. Unwritten log with nothing open: length 0, filename only, no folder.
+        let seat1 = vault.seat("far-start-new", Some(key));
+        let far1 = seat1.far("claude-code");
+        install_raw_ssh(&seat1);
+        assert!(seat1.turns().is_empty());
+        let ran = far1.start(A, "weigh the flour");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let lines: Vec<String> = fs::read_to_string(seat1.home.join("crossed_raw"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let (argv, framed): (Vec<String>, String) = serde_json::from_str(&lines[0]).unwrap();
+        let body = verify_frame(&framed);
+        assert_eq!(
+            body,
+            json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": A,
+                "prompt": "weigh the flour",
+                "session_log": [],
+                "session_log_name": format!("{A}.jsonl"),
+                "session_log_bytes": 0,
+            })
+        );
+        let home1 = seat1.home.display().to_string();
+        assert!(!framed.contains(&home1), "far folder crossed: {framed}");
+        assert!(!framed.contains("logs/"), "far folder crossed: {framed}");
+        assert!(
+            !argv.concat().contains("logs/") && !argv.concat().contains(A),
+            "{argv:?}"
+        );
+
+        // 2. Existing log of a fresh session with nothing open: exact byte length and name,
+        // zero bytes of the log, zero folders of the far machine.
+        let seat2 = vault.seat("far-start-sized", Some(key));
+        let far2 = seat2.far("claude-code");
+        install_raw_ssh(&seat2);
+        let secret = "SECRET_LOG_WORDS_NEVER_SENT_ON_START";
+        let existing = exchange(B, "earlier secret ask", secret);
+        fs::write(seat2.log(B), &existing).unwrap();
+        let ran = far2.start(B, "sift the flour");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let lines: Vec<String> = fs::read_to_string(seat2.home.join("crossed_raw"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let (argv, framed): (Vec<String>, String) = serde_json::from_str(&lines[0]).unwrap();
+        let body = verify_frame(&framed);
+        assert_eq!(
+            body,
+            json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": B,
+                "prompt": "sift the flour",
+                "session_log": [],
+                "session_log_name": format!("{B}.jsonl"),
+                "session_log_bytes": existing.len(),
+            })
+        );
+        let home2 = seat2.home.display().to_string();
+        assert!(
+            !framed.contains(secret),
+            "log bytes crossed on start: {framed}"
+        );
+        assert!(
+            !framed.contains("earlier secret ask"),
+            "log bytes crossed on start: {framed}"
+        );
+        assert!(!framed.contains(&home2), "far folder crossed: {framed}");
+        assert!(!framed.contains("logs/"), "far folder crossed: {framed}");
+        assert!(
+            !argv.concat().contains("logs/") && !argv.concat().contains(secret),
+            "{argv:?}"
+        );
+
+        // 3. Antigravity-layout log with nothing open: name matches `logs(mark)` (4 trailing parts),
+        // exact byte length, no parent folder and no byte of the log.
+        let seat3 = vault.seat("far-start-agy", Some(key));
+        let far3 = seat3.far("claude-code");
+        install_raw_ssh(&seat3);
+        let agy_dir = seat3.home.join("brain/conv-9/.system_generated/logs");
+        fs::create_dir_all(&agy_dir).unwrap();
+        let agy_log = agy_dir.join("transcript.jsonl");
+        let agy_secret = "AGY_SECRET_NEVER_ON_START";
+        let agy_body = json!({"type": "USER_INPUT", "content": agy_secret}).to_string() + "\n";
+        fs::write(&agy_log, &agy_body).unwrap();
+        let ran = far3.hook(
+            "start",
+            &json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": C,
+                "prompt": "fold the dough",
+                "transcript_path": agy_log,
+            }),
+            ALL,
+        );
+        assert!(ran.err.is_empty(), "{ran:?}");
+        let lines: Vec<String> = fs::read_to_string(seat3.home.join("crossed_raw"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let (argv, framed): (Vec<String>, String) = serde_json::from_str(&lines[0]).unwrap();
+        let body = verify_frame(&framed);
+        assert_eq!(
+            body,
+            json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": C,
+                "prompt": "fold the dough",
+                "session_log": [],
+                "session_log_name": "conv-9/.system_generated/logs/transcript.jsonl",
+                "session_log_bytes": agy_body.len(),
+            })
+        );
+        let home3 = seat3.home.display().to_string();
+        assert!(!framed.contains(agy_secret), "{framed}");
+        assert!(!framed.contains(&home3), "{framed}");
+        assert!(!framed.contains("brain/"), "{framed}");
+        assert!(
+            !argv.concat().contains("brain/") && !argv.concat().contains(agy_secret),
+            "{argv:?}"
+        );
+    }]);
+}

@@ -275,7 +275,7 @@ impl OpenMark {
     /// not shorter than it was then.
     pub(super) fn begins_in(&self, log: &Transcript) -> Option<u64> {
         let was = self.log.as_ref()?;
-        (was.path() == log.path() && was.bytes() <= log.bytes()).then_some(was.bytes())
+        (was.same_log(log) && was.bytes() <= log.bytes()).then_some(was.bytes())
     }
 
     /// Decides how `handed` in `room` ties to this open mark (Design's A, B, C):
@@ -951,7 +951,7 @@ fn record_cut_before_end(
     let TurnWalk::ByPlace(PlacedWalk::AtPlace {
         contradicted_at,
         cut: Some(cut),
-        stretch,
+        range,
         ..
     }) = turn_walk::walk_turn_inputs(&mark, log, scan, None, handed.asked.as_deref())
     else {
@@ -965,7 +965,8 @@ fn record_cut_before_end(
         CutMoment::At(ms) => ms,
         CutMoment::NotInLog => 0,
     };
-    record_cut_lines(folder, session, at, &cut.by, Some(&stretch));
+    let said = log.local_stretch(range);
+    record_cut_lines(folder, session, at, &cut.by, said.as_ref());
     true
 }
 
@@ -1249,8 +1250,17 @@ pub(super) fn handed_from_event(event: serde_json::Map<String, Value>) -> Handed
             .filter(|s| !s.trim().is_empty())
             .map(str::to_owned);
         let transcript_path = event.get("transcript_path").and_then(Value::as_str);
-        let mut transcript = transcript_path.and_then(Transcript::now);
-        let transcript_scan = transcript_path.and_then(exchange::scan_transcript_file);
+        let (mut transcript, transcript_scan) = match transcript_path {
+            Some(path) => (Transcript::now(path), exchange::scan_transcript_file(path)),
+            None if !log.is_other_harness() => match log.carried_own() {
+                Some((name, bytes)) => (
+                    Transcript::far(name, bytes.len() as u64),
+                    exchange::scan_transcript_bytes(bytes),
+                ),
+                None => (None, None),
+            },
+            None => (None, None),
+        };
         if let (Some(t), Some(scan)) = (transcript.as_mut(), transcript_scan.as_ref()) {
             t.set_bytes(scan.bytes);
         }
@@ -1811,12 +1821,7 @@ fn reconcile_prior_opening(
     };
     let fallback_log = transcript
         .is_none()
-        .then(|| {
-            old_mark
-                .log
-                .as_ref()
-                .and_then(|was| Transcript::now(was.path()))
-        })
+        .then(|| old_mark.log.as_ref().and_then(Transcript::refresh_local))
         .flatten();
     let log = transcript.or(fallback_log.as_ref());
     let need_log = recorded_said.is_none() || recorded_at == Some(0);

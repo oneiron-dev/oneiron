@@ -14,7 +14,7 @@ a turn for this one, until the vault says that it keeps them (`session log kept:
 A mark says where a log lies, which hooks it is for and how many bytes of a version the vault has taken, and holds no
 word of the log. An event that names no log goes on as it came.
 """
-import base64, hashlib, json, os, shlex, subprocess, sys, time
+import base64, hashlib, json, os, shlex, stat, subprocess, sys, time
 from pathlib import Path
 
 KEPT = b"session log kept: "
@@ -25,6 +25,7 @@ PIECE = 512 * 1024  # bytes per carried piece: bounded per ssh call, resumable a
 HEAD_LIMIT = 64 * 1024  # first-line cap carried with offset > 0 so identity matches piece 0
 IDS = ("session_id", "conversationId", "session", "rootConversationId")
 PATHS = ("session_log", "transcript_path", "transcriptPath")
+PLACE = ("session_log_name", "session_log_bytes")
 SAID = ("said", "response", "last_assistant_message", "exchange_parts", "unread")
 SEAT = ("ONEIRON_AS", "ONEIRON_DOOR", "ONEIRON_PLACE", "ONEIRON_ROOM")
 RECOVERY = 10  # the seconds a start spends on the logs of other sessions
@@ -133,18 +134,51 @@ def keep_if_same(mark):
         keep(mark)
 
 
-def logs(mark):
-    """The log of the session where it lies now, then those of its helpers: each with the end of its path, which says
-    whose it is."""
+def own_log(mark):
+    """The session's own log where it lies now, with the end of its path."""
     log = Path(mark["log"])
     if log.parent.match(".system_generated/logs"):
         whole = log.with_name("transcript_full.jsonl")
         log = whole if whole.is_file() else log
-        return [(log, "/".join(log.parts[-4:]))]
+        return log, "/".join(log.parts[-4:])
     if not log.is_file() and log.parent.parent.name == "projects":
         log = next(log.parent.parent.glob("*/" + log.name), log)
-    helpers = sorted(log.with_suffix("").glob("subagents/**/agent-*.jsonl"))
-    return [(log, log.name)] + [(path, str(path.relative_to(log.parent))) for path in helpers]
+    return log, log.name
+
+
+def logs(mark):
+    """The log of the session where it lies now, then those of its helpers: each with the end of its path, which says
+    whose it is."""
+    own_path, own_name = own_log(mark)
+    if own_path.parent.match(".system_generated/logs"):
+        return [(own_path, own_name)]
+    helpers = sorted(own_path.with_suffix("").glob("subagents/**/agent-*.jsonl"))
+    return [(own_path, own_name)] + [(path, str(path.relative_to(own_path.parent))) for path in helpers]
+
+
+def start_place(mark):
+    """Where the session's own log stands at a start: (name, byte length), or None when not measurable."""
+    try:
+        own_path, own_name = own_log(mark)
+    except OSError:
+        return None
+    if not own_name or own_name.strip() != own_name or any(ord(c) < 32 or ord(c) == 127 for c in own_name):
+        return None
+    try:
+        facts = own_path.stat()
+    except FileNotFoundError:
+        try:
+            own_path.lstat()
+        except FileNotFoundError:
+            return own_name, 0
+        except OSError:
+            return None
+        return None
+    except OSError:
+        return None
+    if not stat.S_ISREG(facts.st_mode):
+        return None
+    return own_name, facts.st_size
 
 
 def stamp(path):
@@ -464,9 +498,13 @@ def main():
         key=lambda m: m["at"],
     )
     keep(mark)
-    event = {k: v for k, v in event.items() if k not in PATHS}
+    event = {k: v for k, v in event.items() if k not in PATHS and k not in PLACE}
     if verb == "start":
-        code = subprocess.run(run, input=frame(dict(event, session_log=[]))).returncode
+        start = dict(event, session_log=[])
+        place = start_place(mark)
+        if place is not None:
+            start["session_log_name"], start["session_log_bytes"] = place
+        code = subprocess.run(run, input=frame(start)).returncode
         recover([mark if m["session"] == session else m for m in due], session)
         return code
     try:

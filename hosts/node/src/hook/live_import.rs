@@ -191,13 +191,44 @@ impl SessionLog {
         self.invalid
     }
 
-    /// The text of the session's own whole log, when a kit carried it here.
-    pub(super) fn carried(&self) -> Option<String> {
+    /// The session's own whole log (carried name and raw bytes), when a far kit carried it whole.
+    pub(super) fn carried_own(&self) -> Option<(&str, &[u8])> {
         let Lies::WithTheSeat(Carried::Files(files)) = &self.lies else {
             return None;
         };
         let file = files.first().filter(|f| f.piece.is_none() && !f.helper)?;
-        Some(String::from_utf8_lossy(&file.bytes).into_owned())
+        Some((file.name.to_str()?, &file.bytes))
+    }
+
+    /// Copies `[from, until)` from the carried own whole log (before or after `begin`), so a far
+    /// `died` end reads its bounded stretch from memory without touching disk.
+    pub(super) fn carried_slice(&self, from: u64, until: u64) -> Option<Vec<u8>> {
+        let slice = |files: &[CarriedFile]| -> Option<Vec<u8>> {
+            let file = files.first().filter(|f| f.piece.is_none() && !f.helper)?;
+            let from = usize::try_from(from).ok()?.min(file.bytes.len());
+            let until = usize::try_from(until).ok()?.min(file.bytes.len()).max(from);
+            Some(file.bytes[from..until].to_vec())
+        };
+        if let Lies::WithTheSeat(Carried::Files(files)) = &self.lies {
+            return slice(files);
+        }
+        let work = self.work.borrow();
+        if let Some(Carried::Files(files)) = work.as_ref().and_then(|w| w.carried.as_ref()) {
+            return slice(files);
+        }
+        None
+    }
+
+    /// Whether the event is known to be for a non-Claude harness (Codex or Antigravity) whose own
+    /// log is not Claude JSONL.
+    pub(super) fn is_other_harness(&self) -> bool {
+        self.harness.is_some()
+    }
+
+    /// The text of the session's own whole log, when a kit carried it here.
+    pub(super) fn carried(&self) -> Option<String> {
+        let (_, bytes) = self.carried_own()?;
+        Some(String::from_utf8_lossy(bytes).into_owned())
     }
 
     /// Whether the event is a kit's hand-over of a log, by which no turn ends.
