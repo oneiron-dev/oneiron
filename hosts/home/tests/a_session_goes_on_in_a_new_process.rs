@@ -6,8 +6,8 @@
 //! hook and its server, or its server alone, and is gone.
 use host_mcp::START_FIELD;
 use host_node::hook::{
-    CUT, DIED, ENDED_WITHOUT_END_MARK, HARNESS_DIED, OPEN_TURNS, REPLY_VIEW_VAR, ROOM_VAR, WROTE,
-    utc_text,
+    CUT, DIED, ENDED_WITHOUT_END_MARK, HARNESS_DIED, NOT_KEPT_WHOLE, OPEN_TURNS, REPLY_VIEW_VAR,
+    ROOM_VAR, WROTE, utc_text,
 };
 use proofs_host::program::{Home, Seat, fed, note, said, script, text, with, world};
 use serde_json::{Value, json};
@@ -498,6 +498,53 @@ fn an_end_after_a_start_that_went_on_keeps_what_was_said_from_the_turns_first_as
             ])
         );
     }
+}
+
+/// As the test of this name in `a_cut_turn_keeps_only_its_own_words.rs`, but the refused ask is answered, and leaves a note,
+/// before the end of another ask comes. The start that went on named no ask, so the end of any would be the turn's: the
+/// cut alone keeps that end out, and with it the refused ask's answer and note.
+#[test]
+fn after_the_word_a_refused_start_then_other_words_do_not_complete_the_turn() {
+    let desk = Desk::new();
+    let log = Log(desk.home.file("s.jsonl"));
+    let named = |event: Value| with(&event, json!({"transcript_path": log.0}));
+    let asks = |asked: &str| named(json!({"prompt": asked}));
+    desk.start(&desk.main, "s", &[], &asks("mend the gate"));
+    let turn = desk.open("s");
+    log.row("user", "mend the gate");
+    let resumes = json!({"hook_event_name": "SessionStart", "source": "resume"});
+    desk.start(&desk.main, "s", &[], &named(resumes));
+    assert_eq!(desk.open("s"), turn);
+    log.row("assistant", "a new hinge is in");
+
+    let private = format!("rotate the warehouse key sk-{}", "Jk83".repeat(12));
+    let (_, wrong) = desk.hook(&desk.main, &["start", "--session", "s"], &asks(&private));
+    assert!(wrong.contains(NOT_KEPT_WHOLE), "{wrong}");
+    let cut = desk.turn(&desk.main, &turn).words;
+    assert!(
+        cut.contains(CUT) && cut.contains("a new hinge is in"),
+        "{cut}"
+    );
+    assert!(!cut.contains("warehouse"), "{cut}");
+    let stands = |after: &str| {
+        let kept = desk.turn(&desk.main, &turn);
+        assert_eq!((&*kept.end, &kept.words), ("Incomplete", &cut), "{after}");
+    };
+
+    log.row("user", &private);
+    log.row("assistant", "the warehouse key is rotated");
+    desk.home.note_by(
+        &desk.seat,
+        "observation",
+        "The key is rotated",
+        "It is so",
+        &[],
+    );
+    desk.end("s", "and paint it", "the gate is painted");
+    stands("the end of another ask");
+    // It names the log, which holds the refused ask and its answer by now.
+    desk.start(&desk.main, "s", &[], &asks("oil the lock"));
+    stands("the next start");
 }
 
 #[test]
