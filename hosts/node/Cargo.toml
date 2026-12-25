@@ -74,6 +74,7 @@ wasmtime = { version = "=48.0.11", default-features = false, features = ["compon
 
 [dev-dependencies]
 core-checkin = { workspace = true }
+pack-lens = { path = "../../packs/pack-lens" }
 pack-linux-scope = { path = "../../packs/pack-linux-scope" }
 pack-program = { path = "../../packs/pack-program" }
 pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }

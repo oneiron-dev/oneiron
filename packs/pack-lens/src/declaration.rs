@@ -77,6 +77,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::REF_RESOLVE, form::REF, form::REF_RESOLVED),
         VerbDecl::read(verbs::CHECK, form::FILE, form::CHECKED),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::LISTED),
+        VerbDecl {
+            power: verbs::LIST,
+            ..VerbDecl::read(verbs::SLOTS, form::SLOTS_ARGS, form::SLOTS)
+        },
         VerbDecl::read(verbs::EXPORT, form::EXPORT_ARGS, form::EXPORTED),
         at_input(may_leak(write(verbs::PROPOSE, form::FILE, form::PROPOSED, Undo::ByVerb { verb: verbs::WITHDRAW }))),
         // Memory's restore brings an archived version back, and no verb of this pack calls it: the way back is not stated.
@@ -109,6 +113,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         not_set(keys::TOKEN_MAX),
         not_set(keys::PROP_EXPRESSION_DEPTH),
         cap(keys::LIST_PAGE_MAX, 200),
+        cap(keys::SLOTS_PAGE_MAX, 200),
         not_set(keys::REF_SNIPPET_CHARS),
         cap(keys::DEFAULT_DOSSIER_LINES, 32),
         cap(keys::DEFAULT_DOSSIER_LINE_BYTES, 512),
@@ -121,9 +126,18 @@ fn declared_keys() -> Vec<KeyDecl> {
 }
 
 fn role_presets() -> Vec<RolePreset> {
-    let all: Vec<Name> = declared_verbs().into_iter().map(|v| v.name).collect();
+    let mut all = Vec::new();
+    for verb in declared_verbs() {
+        if !all.contains(&verb.power) {
+            all.push(verb.power);
+        }
+    }
     // A Member and a Delegate read, propose and send cards. A withdrawal has no way back by a verb of this pack, so
     // it is the Admin's (and the Owner's): with no filler set no version is live, and any version could be withdrawn.
-    let without_withdraw: Vec<Name> = all.iter().filter(|verb| **verb != verbs::WITHDRAW).cloned().collect();
+    let without_withdraw: Vec<Name> = all
+        .iter()
+        .filter(|power| **power != verbs::WITHDRAW)
+        .cloned()
+        .collect();
     vec![RolePreset { role: roles::ADMIN, powers: all }, RolePreset { role: roles::MEMBER, powers: without_withdraw.clone() }, RolePreset { role: roles::DELEGATE, powers: without_withdraw }]
 }

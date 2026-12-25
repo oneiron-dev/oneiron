@@ -99,3 +99,29 @@ fn with_select_own_proposal_off_the_proposer_is_refused_and_another_holder_of_th
         "someone else selects it"
     );
 }
+
+#[test]
+fn a_cleared_slot_whose_version_stands_is_still_listed_by_lens_slots() {
+    use pack_lens::forms::{ListedSlot, ListedSlots, SlotsArgs};
+    use pack_lens_adoption::forms::ClearArgs;
+
+    let mut vault = vault();
+    let own = proposed(&mut vault, "ledger_row");
+    let _: SlotWritten = owner_at(&mut vault, verbs::SELECT, &select_args(&own, None));
+    assert_eq!(live(&mut vault).version, Some(own.version));
+
+    let clear = ClearArgs { slot: slot(), replaces: Some(own.version) };
+    let _: SlotWritten = owner_at(&mut vault, verbs::CLEAR, &clear);
+    assert_eq!(live(&mut vault).version, None, "the slot is cleared");
+
+    let seq_before = vault.host().gate().seq();
+    let listed: ListedSlots = vault.owner(pack_lens::verbs::SLOTS, &SlotsArgs::default(), home());
+    assert_eq!(
+        listed.slots,
+        [ListedSlot { pack: slot().pack, view: slot().view, version: own.version }],
+        "a cleared slot whose version still stands is listed"
+    );
+    assert!(!listed.more);
+    assert_eq!(vault.host().gate().seq(), seq_before, "lens.slots writes nothing");
+    assert_eq!(live(&mut vault).version, None, "lens.slots selects nothing");
+}

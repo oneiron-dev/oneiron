@@ -18,7 +18,9 @@ A lens file has five parts:
 - `intent`: the prompt the tree was written from. It travels beside the tree and is never run.
 
 A file is checked with `lens.check`, frozen as a version with `lens.propose` (the caller names the place where the
-lens is read), drawn with `lens.render`, and taken back with `lens.withdraw`.
+lens is read), drawn with `lens.render`, and taken back with `lens.withdraw`. Standing versions of a slot are listed
+with `lens.list`, and the slots with at least one standing version at a place with `lens.slots` (newest standing
+version first, paged by `lens.slots.page_max` under the same power `lens.list`).
 
 A Member and a Delegate hold `lens.propose` by the pack's preset and do not hold `lens.withdraw`. The receipt of
 their proposal still names `lens.withdraw` as its undo: that undo is not theirs to call. The Owner takes such a

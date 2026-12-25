@@ -46,6 +46,36 @@ fn the_pack_goes_into_a_build_beside_the_core_with_no_change_to_it() {
     assert!(!holds(&verbs::PROPOSE), "a proposal is undone by a withdrawal");
 }
 
+#[test]
+fn lens_slots_shares_lens_lists_power_and_declares_its_page_setting() {
+    use core_pack_api::decls::grant::roles;
+    use core_pack_api::decls::setting::{CompareRule, Value};
+    use core_pack_api::{Access, Callers, PlaceFrom};
+
+    let decl = declaration();
+    let list = decl.verbs.iter().find(|v| v.name == verbs::LIST).expect("lens.list");
+    let slots = decl.verbs.iter().find(|v| v.name == verbs::SLOTS).expect("lens.slots");
+    assert_eq!(slots.power, verbs::LIST);
+    assert_eq!(slots.power, list.power);
+    assert_eq!(slots.access, Access::Read);
+    assert_eq!(slots.place, PlaceFrom::Call);
+    assert_eq!(slots.callers, Callers::HoldersOfPower);
+    assert!(slots.effects.is_empty());
+    for role in [roles::ADMIN, roles::MEMBER, roles::DELEGATE] {
+        let preset = decl.words.role_presets.iter().find(|p| p.role == role).expect("preset");
+        assert!(preset.powers.contains(&verbs::LIST), "{role} holds lens.list");
+        assert!(!preset.powers.contains(&verbs::SLOTS), "lens.slots introduces no new power");
+    }
+    let key = decl
+        .keys
+        .iter()
+        .find(|k| k.name == keys::SLOTS_PAGE_MAX)
+        .expect("lens.slots.page_max");
+    assert_eq!(key.default, Value::Int(200));
+    assert_eq!(key.strictest, Value::Int(0));
+    assert_eq!(key.rule, CompareRule::SmallerIsStricter);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The bounds of the wire: one check, which finds a bounded part by its newtype name.
 
@@ -267,6 +297,100 @@ mod file {
             prop_assert_eq!(one.fingerprint, many.fingerprint);
             let more = check(&file(bound(leaves), &["notes", "other"]), &WireBounds::TODAY, true).map_err(|refusal| TestCaseError::fail(refusal.why))?;
             prop_assert_ne!(one.fingerprint, more.fingerprint);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The law of `lens.slots`: newest standing version per slot, newest first, paged by cursor.
+
+mod slots_law {
+    use crate::body::page_slots;
+    use crate::forms::{ListedSlot, Slot};
+    use crate::PURPOSE_FINGERPRINT;
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::Name;
+    use proptest::prelude::*;
+    use std::collections::BTreeMap;
+
+    proptest! {
+        /// Walking pages of `lens.slots` via `after` partitions the standing slots with no
+        /// duplicates and no gaps; each slot carries its newest standing version (highest `when`,
+        /// tie-broken by smallest stored id, matching `lens.list`), ordered newest first.
+        #[test]
+        fn pages_partition_standing_slots_newest_first_with_each_slots_newest_version(
+            entries in prop::collection::vec((0usize..8, 0u64..16, any::<u32>()), 0..40),
+            page_size in 1usize..6,
+        ) {
+            let slot_of = |idx: usize| Slot {
+                pack: Name::new(if idx % 2 == 0 { "notes" } else { "tasks" }),
+                view: format!("view_{idx}"),
+            };
+            let standing: Vec<(Slot, u64, Id)> = entries
+                .iter()
+                .enumerate()
+                .map(|(i, &(idx, when, seed))| {
+                    let version = Id::of(
+                        PURPOSE_FINGERPRINT,
+                        &[&(i as u64).to_le_bytes(), &seed.to_le_bytes()],
+                    );
+                    (slot_of(idx), when, version)
+                })
+                .collect();
+
+            // Independent reference: per slot, pick the newest (matching `lens.list` tie-break).
+            let mut expected_map: BTreeMap<Slot, (u64, Id)> = BTreeMap::new();
+            for (slot, when, version) in &standing {
+                expected_map
+                    .entry(slot.clone())
+                    .and_modify(|cur| {
+                        let newer = *when > cur.0
+                            || (*when == cur.0 && version.to_stored() < cur.1.to_stored());
+                        if newer {
+                            *cur = (*when, *version);
+                        }
+                    })
+                    .or_insert((*when, *version));
+            }
+            let mut expected: Vec<(u64, ListedSlot)> = expected_map
+                .into_iter()
+                .map(|(slot, (when, version))| {
+                    (when, ListedSlot { pack: slot.pack, view: slot.view, version })
+                })
+                .collect();
+            expected.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then(a.1.version.to_stored().cmp(&b.1.version.to_stored()))
+            });
+            let expected_slots: Vec<ListedSlot> = expected.into_iter().map(|(_, s)| s).collect();
+
+            // Walk all pages using `after`.
+            let mut walked = Vec::new();
+            let mut after = None;
+            loop {
+                let page = page_slots(standing.clone(), after, page_size);
+                prop_assert!(page.slots.len() <= page_size);
+                let seen = walked.len() + page.slots.len();
+                let remaining_after = expected_slots.len().saturating_sub(seen);
+                prop_assert_eq!(page.more, remaining_after > 0);
+                walked.extend(page.slots.iter().cloned());
+                if !page.more {
+                    break;
+                }
+                after = page.slots.last().map(|s| s.version);
+                prop_assert!(after.is_some());
+            }
+            prop_assert_eq!(walked, expected_slots.clone());
+
+            // Unknown cursor returns empty and `more == false`.
+            let unknown = Id::of(PURPOSE_FINGERPRINT, &[b"never-standing"]);
+            let past = page_slots(standing.clone(), Some(unknown), page_size);
+            prop_assert!(past.slots.is_empty() && !past.more);
+
+            // Count 0 returns empty and `more` iff at least one slot stands.
+            let zero = page_slots(standing, None, 0);
+            prop_assert!(zero.slots.is_empty());
+            prop_assert_eq!(zero.more, !expected_slots.is_empty());
         }
     }
 }

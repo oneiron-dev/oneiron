@@ -29,6 +29,8 @@ pub mod names {
     pub const CHECKED: Name = Name::new("lens.form.checked");
     pub const LIST_ARGS: Name = Name::new("lens.form.list_args");
     pub const LISTED: Name = Name::new("lens.form.listed");
+    pub const SLOTS_ARGS: Name = Name::new("lens.form.slots_args");
+    pub const SLOTS: Name = Name::new("lens.form.slots");
     pub const VERSION_ARGS: Name = Name::new("lens.form.version_args");
     pub const EXPORT_ARGS: Name = Name::new("lens.form.export_args");
     pub const EXPORTED: Name = Name::new("lens.form.exported");
@@ -78,6 +80,31 @@ pub struct Listed {
 pub struct ListedVersion {
     pub version: Id,
     pub fingerprint: Id,
+}
+
+/// `lens.slots`: the slots that have at least one version standing at the call's place (a withdrawn one is archived
+/// and not listed), newest standing version first, from `after` on.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotsArgs {
+    /// The last slot's version of the page before; none: from the newest.
+    pub after: Option<Id>,
+    /// How many; none or more than `lens.slots.page_max`: that key's value.
+    pub count: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedSlots {
+    pub slots: Vec<ListedSlot>,
+    /// True when more slots follow the last one given.
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedSlot {
+    pub pack: Name,
+    pub view: String,
+    /// The id of the slot's newest standing version at the call's place.
+    pub version: Id,
 }
 
 /// Which lens to draw.
@@ -307,6 +334,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Checked>(names::CHECKED);
     w.form::<ListArgs>(names::LIST_ARGS);
     w.form::<Listed>(names::LISTED);
+    w.form::<SlotsArgs>(names::SLOTS_ARGS);
+    w.form::<ListedSlots>(names::SLOTS);
     w.form::<VersionArgs>(names::VERSION_ARGS);
     w.form::<ExportArgs>(names::EXPORT_ARGS);
     w.form::<Exported>(names::EXPORTED);

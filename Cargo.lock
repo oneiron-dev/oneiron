@@ -2937,6 +2937,7 @@ dependencies = [
  "pack-budget-presets",
  "pack-context-board",
  "pack-gpu-jobs",
+ "pack-lens",
  "pack-linux-scope",
  "pack-local-inference",
  "pack-model-library",

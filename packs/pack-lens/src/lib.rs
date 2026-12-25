@@ -38,7 +38,7 @@ pub const PACK: Name = Name::new("lens");
 /// Its kinds of row.
 pub use forms_lens::kinds;
 
-/// Its verbs. Each is also the power a caller's Grant must name.
+/// Its verbs. Each is also the power a caller's Grant must name, except [`SLOTS`], which shares [`LIST`].
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const RENDER: Name = Name::new("lens.render");
@@ -47,6 +47,7 @@ pub mod verbs {
     pub const REF_RESOLVE: Name = Name::new("lens.ref.resolve");
     pub const CHECK: Name = Name::new("lens.check");
     pub const LIST: Name = Name::new("lens.list");
+    pub const SLOTS: Name = Name::new("lens.slots");
     pub const EXPORT: Name = Name::new("lens.export");
     pub const PROPOSE: Name = Name::new("lens.propose");
     pub const WITHDRAW: Name = Name::new("lens.withdraw");
@@ -74,6 +75,7 @@ pub mod keys {
     pub const TOKEN_MAX: Name = Name::new("lens.token_max");
     pub const PROP_EXPRESSION_DEPTH: Name = Name::new("lens.prop_expression_depth");
     pub const LIST_PAGE_MAX: Name = Name::new("lens.list.page_max");
+    pub const SLOTS_PAGE_MAX: Name = Name::new("lens.slots.page_max");
     pub const REF_SNIPPET_CHARS: Name = Name::new("lens.ref.snippet_chars");
     pub const DEFAULT_DOSSIER_LINES: Name = Name::new("lens.default.dossier_lines");
     pub const DEFAULT_DOSSIER_LINE_BYTES: Name = Name::new("lens.default.dossier_line_bytes");

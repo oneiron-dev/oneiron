@@ -1,9 +1,12 @@
-//! A version as a frozen tree: `lens.check`, `lens.propose`, `lens.withdraw`, `lens.list`, `lens.export`.
+//! A version as a frozen tree: `lens.check`, `lens.propose`, `lens.withdraw`, `lens.list`, `lens.slots`, `lens.export`.
 //! A version is an entity of Memory's whose document is the JSON text of its [`LensFile`]; it is never changed.
 
 use super::{LensBody, done, no_such, source, writer};
 use crate::file::{self, CheckedFile};
-use crate::forms::{ExportArgs, Exported, LensFile, ListArgs, Listed, ListedVersion, Proposed, Slot, VersionArgs, Withdrawn};
+use crate::forms::{
+    ExportArgs, Exported, LensFile, ListArgs, Listed, ListedSlot, ListedSlots, ListedVersion,
+    Proposed, Slot, SlotsArgs, VersionArgs, Withdrawn,
+};
 use crate::wire::generated_ui::{LensLoadAction, LensVersionStamp, lens_load_action};
 use crate::{PURPOSE_FINGERPRINT, keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
@@ -12,6 +15,7 @@ use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, TABLE
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
+use std::collections::BTreeMap;
 
 /// The named facts of a version's entity: its slot and its fingerprint, so that a list reads no document.
 const FIELD_PACK: &str = "slot.pack";
@@ -24,6 +28,57 @@ pub(super) fn version_key(version: Id) -> RowKey {
 
 fn of_slot(entity: &EntityBody, slot: &Slot) -> bool {
     entity.fields.get(FIELD_PACK).map(String::as_str) == Some(slot.pack.as_str()) && entity.fields.get(FIELD_VIEW) == Some(&slot.view)
+}
+
+fn slot_of(entity: &EntityBody) -> Option<Slot> {
+    Some(Slot {
+        pack: Name::parse(entity.fields.get(FIELD_PACK)?).ok()?,
+        view: entity.fields.get(FIELD_VIEW)?.clone(),
+    })
+}
+
+/// Groups standing `(slot, when, version)` rows by slot keeping each slot's newest standing
+/// version (newest `when`, tie-broken by smallest stored id, matching `lens.list`), orders the
+/// slots newest first by the same rule, and returns the page of at most `count` slots after `after`.
+pub(crate) fn page_slots(
+    standing: impl IntoIterator<Item = (Slot, u64, Id)>,
+    after: Option<Id>,
+    count: usize,
+) -> ListedSlots {
+    let mut by_slot: BTreeMap<Slot, (u64, Id)> = BTreeMap::new();
+    for (slot, when, version) in standing {
+        by_slot
+            .entry(slot)
+            .and_modify(|cur| {
+                let newer = when > cur.0
+                    || (when == cur.0 && version.to_stored() < cur.1.to_stored());
+                if newer {
+                    *cur = (when, version);
+                }
+            })
+            .or_insert((when, version));
+    }
+    let mut slots: Vec<(u64, ListedSlot)> = by_slot
+        .into_iter()
+        .map(|(slot, (when, version))| {
+            (when, ListedSlot { pack: slot.pack, view: slot.view, version })
+        })
+        .collect();
+    // Newest standing version first; two of one moment by their version id.
+    slots.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then(a.1.version.to_stored().cmp(&b.1.version.to_stored()))
+    });
+    let from = match after {
+        Some(after) => slots
+            .iter()
+            .position(|(_, slot)| slot.version == after)
+            .map_or(slots.len(), |at| at + 1),
+        None => 0,
+    };
+    let more = slots.len() > from.saturating_add(count);
+    let page = slots.into_iter().skip(from).take(count).map(|(_, slot)| slot).collect();
+    ListedSlots { slots: page, more }
 }
 
 /// The fingerprint a version's entity names, read back from the core's own hex text of an id (`Id::to_hex`).
@@ -83,7 +138,7 @@ impl LensBody {
         // A version that is live for its slot is not withdrawn: the slot is moved first, by the pack that fills
         // `lens.live`. The slot is read from the ROW's own fields: a caller shown the row and not its document
         // is held to the same guard.
-        let slot = row.read::<EntityBody>().and_then(|entity| Some(Slot { pack: Name::parse(entity.fields.get(FIELD_PACK)?).ok()?, view: entity.fields.get(FIELD_VIEW)?.clone() }));
+        let slot = row.read::<EntityBody>().as_ref().and_then(slot_of);
         if let Some(slot) = slot {
             match self.live_version(cx, core, &slot) {
                 Ok(Some(live)) if live == args.version => return Err(Refusal::new(words::VERSION_LIVE, "the version is live for its slot: move the slot to another version first")),
@@ -116,6 +171,29 @@ impl LensBody {
         };
         let more = versions.len() > from.saturating_add(count);
         done(&Listed { versions: versions.into_iter().skip(from).take(count).map(|(_, version)| version).collect(), more }, Batch::new())
+    }
+
+    pub(super) fn slots(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: SlotsArgs,
+    ) -> Result<Answer, Refusal> {
+        let page = self.number(cx, &keys::SLOTS_PAGE_MAX);
+        let count = args.count.map_or(page, |asked| (asked as usize).min(page));
+        // What Memory shows of the kind at this place: a withdrawn version is archived.
+        let filter = Filter {
+            kinds: vec![kinds::LENS],
+            inside: Some(cx.place),
+            ..Filter::default()
+        };
+        let rows = core.memory().read_rows(view, &TABLE_ENTITY, &filter, 0);
+        let standing = rows.into_iter().filter_map(|seen| {
+            let entity = seen.row.read::<EntityBody>()?;
+            Some((slot_of(&entity)?, seen.row.stamp.when.0, Id::from_stored(&seen.key.key)?))
+        });
+        done(&page_slots(standing, args.after, count), Batch::new())
     }
 
     pub(super) fn export(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ExportArgs) -> Result<Answer, Refusal> {

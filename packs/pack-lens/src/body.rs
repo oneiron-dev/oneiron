@@ -8,6 +8,8 @@ mod render;
 #[cfg(test)]
 mod stand_in_tests;
 mod versions;
+#[cfg(test)]
+pub(crate) use versions::page_slots;
 
 use crate::declaration::declaration;
 use crate::wire::bounds::WireBounds;
@@ -139,6 +141,8 @@ impl CompiledBody for LensBody {
             self.check(cx, self.args(name, cx, input)?)
         } else if name == &verbs::LIST {
             self.list(cx, view, core, self.args(name, cx, input)?)
+        } else if name == &verbs::SLOTS {
+            self.slots(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::EXPORT {
             self.export(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::PROPOSE {

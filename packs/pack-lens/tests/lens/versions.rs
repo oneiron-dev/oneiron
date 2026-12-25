@@ -2,10 +2,15 @@
 //! every pack owes: a close and a reopen with the same result once, and an erase that reaches everything.
 
 use crate::set_up::{bound, file, home, notes_read, propose, propose_answer, section, tree, vault, words};
+use core_grant::Reach;
+use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use pack_lens::forms::{Checked, ExportArgs, Exported, LensFile, ListArgs, Listed, VersionArgs, Withdrawn};
+use pack_lens::forms::{
+    Checked, ExportArgs, Exported, LensFile, ListArgs, Listed, ListedSlot, ListedSlots, SlotsArgs,
+    VersionArgs, Withdrawn,
+};
 use pack_lens::{keys, verbs, words as lens_words};
-use proofs_host::{refused};
+use proofs_host::{decode, done, refused};
 
 #[test]
 fn a_checked_file_of_an_older_kit_answers_its_own_pair_beside_the_pair_of_the_installed_pack() {
@@ -89,4 +94,70 @@ fn after_a_close_a_reopen_and_a_tick_a_version_is_there_once_with_the_same_finge
     assert_eq!(listed.versions.iter().map(|v| (v.version, v.fingerprint)).collect::<Vec<_>>(), [(proposed.version, proposed.fingerprint)]);
     let exported: Exported = vault.owner(verbs::EXPORT, &ExportArgs { version: proposed.version, with_intent: true }, home());
     assert_eq!(exported.file, Some(lens));
+}
+
+#[test]
+fn lens_slots_honors_its_page_setting_and_explicit_lens_list_grant() {
+    let mut vault = vault();
+    let first_tree = tree(section("root", "Alpha", vec![words("a", "first")]));
+    let first_file = file("alpha", first_tree, Vec::new(), Vec::new());
+    let first = propose(&mut vault, home(), &first_file);
+    vault.machine.later(1_000);
+    let second_tree = tree(section("root", "Beta", vec![words("b", "second")]));
+    let second_file = file("beta", second_tree, Vec::new(), Vec::new());
+    let second = propose(&mut vault, home(), &second_file);
+
+    let first_entry = ListedSlot {
+        pack: first_file.slot.pack.clone(),
+        view: first_file.slot.view.clone(),
+        version: first.version,
+    };
+    let second_entry = ListedSlot {
+        pack: second_file.slot.pack.clone(),
+        view: second_file.slot.view.clone(),
+        version: second.version,
+    };
+
+    let read_power = core_pack_api::decls::grant::powers::READ;
+
+    // A caller with `lens.list` but no `memory.read` has no Scope at `home`: `lens.slots` gives
+    // no Scope (L1) and returns nothing, matching `lens.list`.
+    let no_scope = vault.let_in("NoScope", None);
+    vault.give(Holder::person(no_scope.person), None, &[verbs::LIST], Reach::At(home()));
+    let ans = vault.call_as(&no_scope.key, verbs::SLOTS, &SlotsArgs::default(), home());
+    let blind: ListedSlots = decode(&done(ans, &verbs::SLOTS).0);
+    assert!(blind.slots.is_empty() && !blind.more);
+
+    // An explicit Grant holding `lens.list` and `memory.read` (no role preset) sees the slots.
+    let lister = vault.let_in("Lister", None);
+    let powers = [verbs::LIST, read_power.clone()];
+    vault.give(Holder::person(lister.person), None, &powers, Reach::At(home()));
+    let ans = vault.call_as(&lister.key, verbs::SLOTS, &SlotsArgs::default(), home());
+    let listed: ListedSlots = decode(&done(ans, &verbs::SLOTS).0);
+    assert_eq!(listed.slots, [second_entry.clone(), first_entry.clone()]);
+    assert!(!listed.more);
+
+    // A caller with `lens.render` and `memory.read` (not `lens.list`) is refused with `lens.list`'s word.
+    let renderer = vault.let_in("Renderer", None);
+    let powers = [verbs::RENDER, read_power];
+    vault.give(Holder::person(renderer.person), None, &powers, Reach::At(home()));
+    let list_args = ListArgs { slot: first_file.slot.clone(), after: None, count: None };
+    let list_word = refused(vault.call_as(&renderer.key, verbs::LIST, &list_args, home())).word;
+    let slots_ans = vault.call_as(&renderer.key, verbs::SLOTS, &SlotsArgs::default(), home());
+    let slots_word = refused(slots_ans).word;
+    assert_eq!(list_word, core_grant::words::MISSING_POWER);
+    assert_eq!(slots_word, list_word);
+
+    // Lowering `lens.slots.page_max` caps both an omitted count and a larger requested count.
+    vault.put_setting(keys::SLOTS_PAGE_MAX, Value::Int(1));
+    for count in [None, Some(10)] {
+        let args1 = SlotsArgs { after: None, count };
+        let page1: ListedSlots = vault.owner(verbs::SLOTS, &args1, home());
+        assert_eq!(page1.slots, [second_entry.clone()]);
+        assert!(page1.more);
+        let args2 = SlotsArgs { after: Some(second.version), count };
+        let page2: ListedSlots = vault.owner(verbs::SLOTS, &args2, home());
+        assert_eq!(page2.slots, [first_entry.clone()]);
+        assert!(!page2.more);
+    }
 }
