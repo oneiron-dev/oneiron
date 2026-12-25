@@ -95,6 +95,24 @@ impl Gate {
     pub fn text_rounds(&self) -> u64 {
         self.tier_walk.texts.rounds
     }
+
+    /// Lets the word index go as the mover does when the port tells it no pair in memory, with `one_by_one_most`
+    /// the most documents an ask reads one by one while it is away (the mover's own is [`ONE_BY_ONE_MOST`]): the
+    /// laboratory's way to the answer above that limit in a vault of a few hundred documents (objective 52, piece
+    /// A2, its fix-hold). An index the mover let go already only takes the new limit; one let go here is told to
+    /// the port at the next round as kept where it was last told. Gives the bytes let go. Nothing is written.
+    #[doc(hidden)]
+    pub fn let_go_of_word_index(
+        &mut self,
+        one_by_one_most: u64,
+    ) -> Result<u64, core_base::register::Refusal> {
+        let bytes = self.writer.handle.let_go_of_word_index(one_by_one_most)?;
+        let texts = &mut self.tier_walk.texts;
+        if texts.words_away.is_none() {
+            texts.words_away = Some((vec![IN_MEMORY], bytes));
+        }
+        Ok(bytes)
+    }
 }
 
 /// The key of the one thing the word index is for the port.

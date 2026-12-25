@@ -271,17 +271,40 @@ pub(super) fn score(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet
 /// is not of them, not admitted, or not above zero. The one cosine of the workspace
 /// (`leaf_analyzer::distance`): a vector of another length is as far as can be.
 fn similarity(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, entry: &VectorEntry) -> Option<f64> {
-    if entry.space != space || !(tables.is_empty() || tables.contains(&entry.of.row.table)) || !super::admitted_now(view, narrowing, &entry.of) {
+    if !asked_of(tables, space, entry) || !super::admitted_now(view, narrowing, &entry.of) {
         return None;
     }
+    cosine(wanted, entry)
+}
+
+/// Whether `entry` is of `space` and of one of `tables` (empty: of any).
+fn asked_of(tables: &BTreeSet<Name>, space: Id, entry: &VectorEntry) -> bool {
+    entry.space == space && (tables.is_empty() || tables.contains(&entry.of.row.table))
+}
+
+/// The cosine of `entry`'s vector and `wanted` (`leaf_analyzer::distance`); `None` where it is not above zero.
+fn cosine(wanted: &[f32], entry: &VectorEntry) -> Option<f64> {
     Some(f64::from(leaf_analyzer::distance::cosine_similarity(wanted, &entry.vector))).filter(|s| *s > 0.0)
 }
 
-/// The exact path: every vector of the queried tables.
+impl super::JudgedEntry for VectorEntry {
+    fn of(&self) -> &IndexedRow {
+        &self.of
+    }
+}
+
+/// The exact path: every vector of the queried tables. Each of `space` is judged as it is read, the rows they are of
+/// asked for ahead turn by turn where the judgement reads them (`super::judge_entries`).
 pub(super) fn score_by_scan(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, scores: &mut BTreeMap<RowKey, f64>) {
-    scan_by_table(view, &TABLE_VECTOR, &[], tables, &mut |row| {
-        let Some(entry) = row.body::<VectorEntry>() else { return };
-        if let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry) {
+    let entries = |take: &mut dyn FnMut(VectorEntry) -> bool| {
+        scan_by_table(view, &TABLE_VECTOR, &[], tables, &mut |row| {
+            if let Some(entry) = row.body::<VectorEntry>().filter(|entry| asked_of(tables, space, entry)) {
+                take(entry);
+            }
+        });
+    };
+    super::judge_entries(view, narrowing, entries, |entry: VectorEntry, admitted| {
+        if let Some(similarity) = cosine(wanted, &entry).filter(|_| admitted) {
             *scores.entry(entry.of.row).or_default() += similarity;
         }
     });

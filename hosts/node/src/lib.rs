@@ -895,6 +895,14 @@ impl Host {
         self.gate.ask_tier_of(asked, mover, times)
     }
 
+    /// Objective 52: the vault's word index is let go with `one_by_one_most` the most documents an ask reads one by
+    /// one while it is away (`Gate::let_go_of_word_index`, the laboratory's way to the answer above that limit): the
+    /// bytes let go.
+    #[doc(hidden)]
+    pub fn let_go_of_word_index(&mut self, one_by_one_most: u64) -> Result<u64, Refusal> {
+        self.gate.let_go_of_word_index(one_by_one_most)
+    }
+
     /// Submit a quote-bound metered effect at the Gate check-in boundary.
     pub fn call_quoted(
         &mut self,

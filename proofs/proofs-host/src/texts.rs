@@ -1,16 +1,26 @@
 //! Long texts in a test's vault (objective 52, piece A2: a long text moves, and the word index is made again): how
 //! the open vault's Store keeps the body of a row ([`Vault::text_kept`]), a round of the mover's walk over the rows
 //! ([`Vault::round_of_texts`]), the packed pieces of bodies the Store asked the disk for
-//! ([`Vault::body_pieces_asked`]), whether its word index is here ([`Vault::word_index_here`]), the one number of
-//! memory of this machine ([`Vault::memory_of`]), and the bytes the files of rows and of bodies take in the closed
-//! folder ([`FolderSeen::rows_bytes`]).
+//! ([`Vault::body_pieces_asked`]), whether its word index is here ([`Vault::word_index_here`]), the word index let
+//! go with a limit of the test's own ([`Vault::let_go_of_word_index`]), the one number of memory of this machine
+//! ([`Vault::memory_of`]), and the bytes the files of rows and of bodies take in the closed folder
+//! ([`FolderSeen::rows_bytes`]). And a small pack whose one verb asks Memory one question through each door a
+//! pack's body has ([`seeking`]), so that every reader of a question's bodies is reached from a test.
 
 use crate::large_files::FolderSeen;
 use crate::{SettingPlace, Vault};
 use core_gate::tier_of::pair_kept;
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::memory::Query;
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::tier_of::Pair;
+use core_pack_api::{
+    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, GrantAsked,
+    HookOutcome, HookPoint, Pin, VerbDecl, Version,
+};
+use serde::{Deserialize, Serialize};
 
 const HOUR: u64 = 60 * 60 * 1000;
 /// The most ticks one round of the walk over the rows is given: a page of the walk a tick.
@@ -67,6 +77,14 @@ impl Vault {
         self.host().gate().store.word_index_kept().here
     }
 
+    /// The open vault's word index is let go as the mover lets it go, with `one_by_one_most` the most documents an
+    /// ask reads one by one while it is away (the mover's own limit is far above the documents of a test's vault):
+    /// an index the mover let go already only takes the new limit. The bytes let go.
+    pub fn let_go_of_word_index(&mut self, one_by_one_most: u64) -> u64 {
+        let let_go = self.host().let_go_of_word_index(one_by_one_most);
+        let_go.expect("the word index is let go")
+    }
+
     /// The Owner sets the one number of memory of this machine (the Setting `store.memory_bytes`): `bytes`, or
     /// "free" with `None`.
     pub fn memory_of(&mut self, bytes: Option<u64>) {
@@ -77,5 +95,95 @@ impl Vault {
             SettingPlace::Machine(machine),
             Value::Text(text),
         );
+    }
+}
+
+/// The pack of [`seeking`].
+pub const SEEKING: Name = Name::new("seeking");
+/// Its one verb, a read: the keys of the hits of one [`Seek`], best first.
+pub const SEEK: Name = Name::new("seeking.seek");
+
+/// One question of [`SEEK`]: its words, the tables it asks of (empty: every one) and its limit (0: none), with a
+/// vector beside the words or not, handed to the body whole (`MemoryCalls::plain_search`) or hit by hit
+/// (`MemoryCalls::search_each`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seek {
+    pub words: String,
+    pub tables: Vec<Name>,
+    pub limit: u32,
+    /// A vector beside the words: no count kept beside the rows answers such a question, and the body's door
+    /// reads the index rows its view gives (`core_memory::narrowed`). Without one the counts answer it.
+    pub by_vector: bool,
+    pub hit_by_hit: bool,
+}
+
+/// The body of [`seeking`].
+pub struct SeekingPack(Declaration);
+
+/// The declaration and the body of a pack whose one verb [`SEEK`] asks Memory one question through the act's own
+/// view, and answers the keys of its hits: hand both to `Build::with_pack`, and the declaration to
+/// `Vault::install`. It asks for the power of its verb and the core's read power.
+pub fn seeking() -> (Declaration, SeekingPack) {
+    let mut d = Declaration::new(SEEKING, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.verbs = vec![VerbDecl::read(
+        SEEK,
+        Name::new("seeking.seek_args"),
+        Name::new("seeking.found"),
+    )];
+    d.grant_asked = GrantAsked {
+        powers: [SEEK, powers::READ].into_iter().collect(),
+    };
+    (d.clone(), SeekingPack(d))
+}
+
+impl CompiledBody for SeekingPack {
+    fn pin(&self) -> Pin {
+        self.0.pin()
+    }
+
+    fn call(
+        &self,
+        _name: &Name,
+        _cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let frame = postcard::from_bytes::<ActInput>(input).expect("the frame of a call");
+        let seek: Seek = postcard::from_bytes(&frame.args).expect("the arguments of a Seek");
+        let query = Query {
+            words: Some(seek.words),
+            vector: seek.by_vector.then(|| vec![1.0]),
+            tables: seek.tables,
+            limit: seek.limit as usize,
+            ..Query::default()
+        };
+        let found: Vec<RowKey> = if seek.hit_by_hit {
+            let mut found = Vec::new();
+            core.memory().search_each(view, &query, &mut |one| {
+                found.push(one.hit.row);
+                true
+            });
+            found
+        } else {
+            let hits = core.memory().plain_search(view, &query);
+            hits.into_iter().map(|one| one.hit.row).collect()
+        };
+        let output = postcard::to_allocvec(&found).expect("plain data");
+        Ok(Answer {
+            output,
+            ..Answer::default()
+        })
+    }
+
+    fn hook(
+        &self,
+        _hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
     }
 }

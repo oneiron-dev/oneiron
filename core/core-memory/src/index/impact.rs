@@ -5,13 +5,16 @@
 //! It narrows before any count. A facet (every document of one table, place, level, sources, kind and holder) that its
 //! reader sees whole is counted by its sums; of any other, each document is asked of the view by a row that stands for
 //! it, once, before it is counted, and one the view does not give adds nothing to any number. A hit of a facet seen
-//! whole is asked of the view as it is served.
+//! whole is asked of the view as it is served. The view reads the row a document stands for whole to say: the rows of
+//! the documents asked next are asked for ahead together, turn by turn, as every reader of a question's bodies asks for
+//! them ([`crate::read::read_back`]).
 //!
 //! Between the documents it counts and the parts of a term's postings it asks the view for the time
 //! ([`View::past_deadline`]). Past the act's deadline it adds up no more, and gives the best of what it scored by then.
 
 use super::words::{add_document, channel_terms, contribution, idf, means, term_id};
 use super::{Hit, Narrowing, Query, admitted_now, entry_of};
+use crate::read::{HitRead, in_order, read_back};
 use core_base::fingerprint::Id;
 use core_rows::scope::{Moment, Place, ScopeValue, Window};
 use core_rows::store::{ReaderRule, RowKey, View};
@@ -86,8 +89,6 @@ enum Count {
 /// How many postings are counted or scored between two looks at the clock: a few microseconds of work, or some two
 /// hundred where the view is asked for the row of each.
 const POSTINGS_A_LOOK: usize = 128;
-/// The most hits of one walk whose rows are asked for ahead of their reads ([`View::ahead`]).
-const AHEAD_MOST: usize = 64;
 
 const UNASKED: u8 = 0;
 const GIVEN: u8 = 1;
@@ -127,6 +128,35 @@ impl Search<'_> {
         *said == GIVEN
     }
 
+    /// Whether the view was asked of `document` already ([`Self::gives`]).
+    fn asked(&self, document: u32) -> bool {
+        self.judged.borrow().get(document as usize).is_some_and(|said| *said != UNASKED)
+    }
+
+    /// The row `document` stands for: the row the view reads whole to say whether it gives the document.
+    fn row_of(&self, document: u32) -> Option<RowKey> {
+        let (row, _) = self.index.named(document)?;
+        Some(row.clone())
+    }
+
+    /// The page of `document` and its place in the page.
+    fn at(&self, document: u32) -> (&Page, usize) {
+        (self.pages[document as usize / PAGE], document as usize % PAGE)
+    }
+
+    /// Asks the view of each of `documents` it was not asked of yet ([`Self::gives`]): the rows they stand for, which it
+    /// reads whole to say, are asked for ahead together, turn by turn ([`read_back`]).
+    fn judge(&self, documents: impl Iterator<Item = u32>) {
+        let unasked: Vec<u32> = documents.filter(|document| !self.asked(*document)).collect();
+        if unasked.is_empty() {
+            return;
+        }
+        read_back(self.view, 0, in_order(unasked), |document: &u32| self.row_of(*document), |document: u32| {
+            self.gives(document);
+            HitRead::Kept
+        });
+    }
+
     /// How each facet is counted, by its number, and the corpus the reader sees.
     fn plan(&self, query: &Query, possible: &dyn Fn(&Place) -> bool, whole: &dyn Fn(&Facet) -> bool) -> (Vec<Count>, Corpus) {
         let mut counts = Vec::new();
@@ -152,17 +182,23 @@ impl Search<'_> {
             }
         }
         if counts.contains(&Count::Each) {
-            for (p, page) in self.pages.iter().enumerate() {
-                for at in (0..PAGE).filter(|at| counted(&counts, page.facet[*at]) == Count::Each) {
-                    if self.view.past_deadline() {
-                        return (counts, corpus);
-                    }
-                    let document = (p * PAGE + at) as u32;
-                    if self.index.witness(document).is_some_and(|(_, counts)| counts) && self.gives(document) {
-                        add_document(&mut corpus, page.length[at]);
-                    }
+            // Each document of them is asked of the view, the rows they stand for asked for ahead turn by turn.
+            let counts_one_by_one = |document: &u32| {
+                let (page, at) = self.at(*document);
+                counted(&counts, page.facet[at]) == Count::Each && self.index.witness(*document).is_some_and(|(_, counts)| counts)
+            };
+            let documents = (0..self.pages.len() * PAGE).map(|document| document as u32);
+            let one_by_one: Vec<u32> = documents.filter(counts_one_by_one).collect();
+            read_back(self.view, 0, in_order(one_by_one), |document: &u32| self.row_of(*document), |document: u32| {
+                if self.view.past_deadline() {
+                    return HitRead::Enough;
                 }
-            }
+                if self.gives(document) {
+                    let (page, at) = self.at(document);
+                    add_document(&mut corpus, page.length[at]);
+                }
+                HitRead::Kept
+            });
         }
         (counts, corpus)
     }
@@ -174,8 +210,14 @@ impl Search<'_> {
             .take_while(move |_| !self.view.past_deadline())
     }
 
-    /// The postings of a part that count.
+    /// The postings of a part that count. Those of facets counted one by one are asked of the view first, together
+    /// ([`Self::judge`]).
     fn kept<'b>(&self, (documents, frequency): (&'b [u32], &'b [u32]), counts: &'b [Count]) -> impl Iterator<Item = (u32, u32, &Page, usize)> {
+        let one_by_one = documents.iter().copied().filter(|document| {
+            let (page, at) = self.at(*document);
+            counted(counts, page.facet[at]) == Count::Each
+        });
+        self.judge(one_by_one);
         documents.iter().zip(frequency).filter_map(move |(document, frequency)| {
             let (page, at) = (self.pages[*document as usize / PAGE], *document as usize % PAGE);
             let counts = match counted(counts, page.facet[at]) {
@@ -217,29 +259,34 @@ impl Search<'_> {
                 }
             }
         }
-        let ahead = if query.limit == 0 { AHEAD_MOST } else { query.limit.min(AHEAD_MOST) };
-        self.give(&scores, found, ahead, each);
+        self.give(&scores, found, query.limit, each);
     }
 
-    /// The hits best first: by the score at the answer's precision, then the newest, then the smallest key. Past the
-    /// act's deadline the first of them alone ([`View::has_time_for`]).
-    fn give(&self, scores: &[f64], found: Vec<u32>, top: usize, each: &mut dyn FnMut(Hit) -> bool) {
+    /// The hits best first ([`Self::rank`]), each asked of the view before it is handed: the rows of the next hits, which
+    /// the view reads whole to say, are asked for ahead together, turn by turn, as many as `limit` expects (0: every
+    /// one; [`read_back`]). Past the act's deadline the first of them alone ([`View::has_time_for`]).
+    fn give(&self, scores: &[f64], found: Vec<u32>, limit: usize, each: &mut dyn FnMut(Hit) -> bool) {
         // Positive finite scores have the same order as their bits.
         let ranked = found.into_iter().map(|document| ((scores[document as usize] as f32).to_bits(), document));
-        let mut ranked: BinaryHeap<(u32, u32)> = ranked.collect();
-        // The rows of the first hits are read next, each whole, to judge and to hand them: a view over files is
-        // asked for the best `top` of them together ([`View::ahead`]).
-        let mut first: Vec<(u32, u32)> = ranked.iter().copied().collect();
-        let most = top.min(first.len());
-        if 0 < most && most < first.len() {
-            first.select_nth_unstable_by(most - 1, |a, b| b.cmp(a));
-        }
-        first.truncate(most);
-        let named = first.iter().filter_map(|(_, document)| self.index.named(*document));
-        let rows: Vec<RowKey> = named.map(|(row, _)| row.clone()).collect();
-        self.view.ahead(&rows);
-        let mut tied: Vec<(Moment, Reverse<&RowKey>, u32)> = Vec::new();
+        let ranked: BinaryHeap<(u32, u32)> = ranked.collect();
         let mut looked = 0;
+        let row_of = |(hit, _): &(Hit, u32)| Some(hit.row.clone());
+        read_back(self.view, limit, |take| self.rank(ranked, take), row_of, |(hit, document): (Hit, u32)| {
+            if !self.view.has_time_for(looked) {
+                return HitRead::Enough;
+            }
+            looked += 1;
+            if !self.gives(document) {
+                return HitRead::Dropped;
+            }
+            if each(hit) { HitRead::Kept } else { HitRead::Enough }
+        });
+    }
+
+    /// The hits of `ranked`, each with its document, handed to `take` until it says false: by the score at the answer's
+    /// precision, then the newest, then the smallest key.
+    fn rank(&self, mut ranked: BinaryHeap<(u32, u32)>, take: &mut dyn FnMut((Hit, u32)) -> bool) {
+        let mut tied: Vec<(Moment, Reverse<&RowKey>, u32)> = Vec::new();
         while let Some((bits, document)) = ranked.pop() {
             tied.clear();
             let mut next = Some(document);
@@ -251,11 +298,7 @@ impl Search<'_> {
             }
             tied.sort_unstable_by(|a, b| b.cmp(a));
             for (_, Reverse(row), document) in &tied {
-                if !self.view.has_time_for(looked) {
-                    return;
-                }
-                looked += 1;
-                if self.gives(*document) && !each(Hit { row: (*row).clone(), score: f32::from_bits(bits) }) {
+                if !take((Hit { row: (*row).clone(), score: f32::from_bits(bits) }, *document)) {
                     return;
                 }
             }

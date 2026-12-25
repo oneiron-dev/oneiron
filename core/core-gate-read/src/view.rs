@@ -29,6 +29,7 @@ use crate::types::{ReadState, ServedRow};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_memory::index::{INDEX_PREFIX, INDEX_TABLES};
+use core_memory::read::{HitRead, in_order, read_back};
 use core_memory::{ClaimBody, EdgeBody, SourceMark};
 use core_pack::Tables;
 use core_rows::memory::{EntityBody, EntityId, RecordBody};
@@ -1795,19 +1796,42 @@ impl NarrowedView {
     /// The rows of `table` read from the base that this view gives, each recorded and handed as a get's is: a scan's
     /// rows and an index's (row m3-go-open-asks-read-by-person) are narrowed alike.
     fn narrowed(&self, table: &Name, rows: Vec<(Vec<u8>, Row)>) -> Vec<(Vec<u8>, Row)> {
-        let out: Vec<(Vec<u8>, Row)> = rows
-            .into_iter()
-            .filter(|(k, row)| {
-                self.in_kept_bound(table, row)
-                    && self.gives(&RowKey::new(table.clone(), k.clone()), row)
-            })
-            .collect();
+        let out = self.given(table, rows);
         for (k, row) in &out {
             self.record(&RowKey::new(table.clone(), k.clone()), row);
         }
         out.into_iter()
             .map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row)))
             .collect()
+    }
+
+    /// The rows of `rows`, read from the base, that this view gives. A pack's body is given an index row by the row it
+    /// is an entry of, which the judgement reads whole ([`Self::index_row_now`]): those rows are asked for ahead
+    /// together, turn by turn, as every reader of a question's bodies asks for them (`core_memory::read::read_back`).
+    fn given(&self, table: &Name, rows: Vec<(Vec<u8>, Row)>) -> Vec<(Vec<u8>, Row)> {
+        let mut out = Vec::new();
+        let read_by = |(k, row): &(Vec<u8>, Row)| self.judged_by(table, k, row);
+        read_back(self, 0, in_order(rows), read_by, |(k, row): (Vec<u8>, Row)| {
+            let key = RowKey::new(table.clone(), k.clone());
+            if !self.in_kept_bound(table, &row) || !self.gives(&key, &row) {
+                return HitRead::Dropped;
+            }
+            out.push((k, row));
+            HitRead::Kept
+        });
+        out
+    }
+
+    /// The row the index row of `table` at `k` is an entry of, where judging it for a pack's body reads that row whole
+    /// and this act has not read it so yet ([`Self::index_row_now`]).
+    fn judged_by(&self, table: &Name, k: &[u8], row: &Row) -> Option<RowKey> {
+        let index = table.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(table);
+        if !index || !matches!(self.body, BodyOf::Pack(_)) {
+            return None;
+        }
+        let of = core_memory::index::entry_of(&RowKey::new(table.clone(), k.to_vec()), row)?;
+        let judged = self.index_rows_now.borrow().contains_key(&of.row);
+        (!judged).then_some(of.row)
     }
 
     /// Gives up any sum being computed for [`View::kept`], so later reads are recorded as rows and
@@ -2025,10 +2049,7 @@ impl View for NarrowedView {
             if let Some((last, _)) = rows.last() {
                 cursor = [last.as_slice(), &[0]].concat();
             }
-            out.extend(rows.into_iter().filter(|(k, row)| {
-                self.in_kept_bound(table, row)
-                    && self.gives(&RowKey::new(table.clone(), k.clone()), row)
-            }));
+            out.extend(self.given(table, rows));
             if ended {
                 break;
             }

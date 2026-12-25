@@ -12,7 +12,7 @@ use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::Source;
+use core_pack_api::rows::memory::{Source, TABLE_RECORD};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{BlobHash, Change, Op, RowKey, View};
 use core_pack_api::tier_of::{Pair, Spot};
@@ -20,8 +20,9 @@ use pack_storage_tiers::forms::{Pin, PinDropped, PinOn, PinPut, Rule};
 use pack_storage_tiers::tiers::{COOL, Tier, Tiers, WARM, zstd};
 use pack_storage_tiers::{keys, verbs, words};
 use proofs_host::large_files::{StopAfter, copies, filing};
+use proofs_host::texts::{SEEK, Seek, seeking};
 use proofs_host::{Build, Vault, decode, done, log_place};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The fuel of one step of a guest: a policy over a page of these tests ends in a few million units, and a program
 /// that never ends is stopped here.
@@ -33,12 +34,18 @@ const DAY: u64 = 24 * HOUR;
 /// A vault with Code Mode and its JavaScript, the pack, and the laboratory's pack of large files, installed;
 /// reversible work asks nobody.
 fn vault() -> Vault {
+    vault_with(Build::default())
+}
+
+/// The vault of [`vault()`], built from `build` with those packs: a pack `build` holds already is the caller's to
+/// install.
+fn vault_with(build: Build) -> Vault {
     let (code_mode, storage) = (
         pack_code_mode::declaration(),
         pack_storage_tiers::declaration(),
     );
     let (files, files_body) = filing();
-    let build = Build::default()
+    let build = build
         .with_pack(code_mode.clone(), pack_code_mode::body())
         .with_pack(storage.clone(), pack_storage_tiers::body())
         .with_pack(files.clone(), files_body)
@@ -790,8 +797,10 @@ const LETS_GO_OF_THE_WORDS: &str = "const asked = JSON.parse(input); \
     const words = asked.things.filter((thing) => thing.kind.startsWith('memory.index.words')); \
     finish(JSON.stringify(words.map((thing) => [thing.n, full ? 'warm' : 'hot'])));";
 
-/// A vault with more documents than the word index reads one by one, each holding the word `marshwren`; the
-/// Owner's policy in force, the shipped pin of the word index dropped, and every thing large enough for a policy.
+/// A vault of some three hundred documents, each holding the word `marshwren`: fewer than the mover lets an ask read
+/// one by one while the word index is away (65,536), so a test that needs more lets the index go with a limit of its
+/// own (`Vault::let_go_of_word_index`). The Owner's policy in force, the shipped pin of the word index dropped, and
+/// every thing large enough for a policy.
 fn vault_of_words() -> Vault {
     let mut v = vault();
     for n in 0..300 {
@@ -885,4 +894,209 @@ fn an_ask_that_needs_the_word_index_while_it_is_made_again_answers_from_the_rows
         again.iter().any(|(k, _, b)| (k, b) == (key, body))
     };
     assert!(asked.iter().all(found_again));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The fix-hold of piece A2: the answer of an ask over more documents than are read one by one while the word index
+// is away, reached in a test's vault; and the hits of a question past the first 64 asked for ahead too, eight pieces
+// together, by every reader of a question's bodies.
+
+#[test]
+fn an_ask_over_more_documents_than_the_limit_while_the_word_index_is_away_says_it_is_being_made() {
+    let mut v = vault_of_words();
+    // With the index: every row the words stand for, one row, and none for a word no row holds.
+    let asked = found(&mut v, "marshwren", 400);
+    let one = found(&mut v, "tale123", 400);
+    assert_eq!((asked.len(), one.len()), (300, 1));
+    assert!(found(&mut v, "nightjar", 400).is_empty());
+
+    // The place is full: the mover lets the index go, and an ask reads the documents one by one.
+    v.memory_of(Some(256 * KIB));
+    v.round_of_texts();
+    assert_eq!(v.tiers_last_refused(), None);
+    assert!(!v.word_index_here());
+
+    // Some three hundred documents, and an ask may read a hundred of them one by one (let go already, the index only
+    // takes the new limit: no bytes are let go). Every ask that needs the index ends with the word, whether its words
+    // stand for every row, for one or for none: no answer at all, not an empty one, and not a part of the rows with
+    // no mark that it is a part.
+    assert_eq!(v.let_go_of_word_index(100), 0);
+    let query = |words: &str| SearchQuery {
+        words: Some(words.to_owned()),
+        vector: None,
+        tables: Vec::new(),
+        limit: 400,
+        inside: Vec::new(),
+    };
+    for words in ["marshwren", "tale123", "nightjar"] {
+        match v.owner_answer(SEARCH, &query(words), log_place()) {
+            CallAnswer::Refused { refusal, .. } => {
+                let being_made = core_pack_api::rows::store::words::WORD_INDEX_BEING_MADE;
+                assert_eq!(refusal.word, being_made, "{words}: {refusal:?}");
+            }
+            answer => panic!("{words}: answered while the index is being made: {answer:?}"),
+        }
+    }
+    assert!(!v.word_index_here());
+
+    // The same asks with the limit above the documents: the rows answer them as the index did.
+    v.let_go_of_word_index(1000);
+    assert_eq!(found(&mut v, "marshwren", 400), asked);
+    assert_eq!(found(&mut v, "tale123", 400), one);
+    assert!(found(&mut v, "nightjar", 400).is_empty());
+
+    // With room again the mover makes it again: the same answers.
+    v.memory_of(None);
+    v.round_of_texts();
+    assert_eq!(v.tiers_last_refused(), None);
+    assert!(v.word_index_here());
+    assert_eq!(found(&mut v, "marshwren", 400), asked);
+    assert_eq!(found(&mut v, "tale123", 400), one);
+}
+
+/// The Owner's cool tier packs in pieces of four kibibytes, and `n` long texts of six are kept and pinned cool by
+/// their kind: each body leaves its page and lies alone in a piece of its own. Their keys.
+fn texts_each_in_a_piece_of_its_own(v: &mut Vault, n: u64) -> Vec<RowKey> {
+    let mut tiers = Tiers::shipped();
+    for tier in tiers.list.iter_mut().filter(|tier| tier.name == COOL) {
+        tier.pairs = vec![Pair {
+            packing: zstd(9, 4 * KIB, false),
+            spot: Spot::Folder,
+        }];
+    }
+    v.put_setting(keys::TIERS, tiers.to_value());
+    let keys: Vec<RowKey> = (0..n)
+        .map(|n| v.keep_record(&long_text(n, 6 * KIB as usize), log_place()))
+        .collect();
+    let seen: Option<SeenRow> = v.owner(READ_ROW, &keys[0], log_place());
+    let kind = seen.expect("the row is there").row.kind;
+    pin(v, PinOn::Kind(kind), Rule::At(COOL.into()));
+    v.round_of_texts();
+    assert_eq!(v.tiers_last_refused(), None);
+    for key in &keys {
+        let pair = v.text_kept(key).and_then(|kept| kept.1);
+        assert_eq!(pair.map(|pair| pair.packing), Some(zstd(9, 4 * KIB, false)));
+    }
+    keys
+}
+
+#[test]
+fn the_bodies_of_a_questions_hits_past_sixty_four_are_opened_eight_at_a_time() {
+    let mut v = vault();
+    let keys = texts_each_in_a_piece_of_its_own(&mut v, 160);
+    let asked = found(&mut v, COMMON, 80);
+    let all = found(&mut v, COMMON, 400);
+    assert_eq!((asked.len(), all.len()), (80, keys.len()));
+
+    // No page and no piece is at hand (the one number of memory was a byte for a moment). One question of 80 hits:
+    // the rows of the first 64 are asked for together and read, then those of the 16 after them, eight pieces an
+    // ask: 10 asks, where the 16 read alone made 24.
+    v.reopen();
+    v.memory_of(Some(1));
+    v.memory_of(None);
+    let (pieces, asks) = v.body_pieces_asked();
+    let time = std::time::Instant::now();
+    assert_eq!(found(&mut v, COMMON, 80), asked);
+    let time = time.elapsed();
+    let (pieces_after, asks_after) = v.body_pieces_asked();
+    assert_eq!(
+        (pieces_after - pieces, asks_after - asks),
+        (80, 10),
+        "after the open {pieces} pieces in {asks} asks"
+    );
+
+    // A question of a larger limit: its 160 hits in turns of 64, 64 and 32, each ask eight pieces together, and no
+    // hit read alone.
+    v.memory_of(Some(1));
+    v.memory_of(None);
+    let (pieces, asks) = v.body_pieces_asked();
+    assert_eq!(found(&mut v, COMMON, 400), all);
+    let (pieces_after, asks_after) = v.body_pieces_asked();
+    assert_eq!((pieces_after - pieces, asks_after - asks), (160, 20));
+    // The measure of the hand-in, for whoever runs this test with its output shown.
+    println!(
+        "one question's 80 hits, each body in a piece of its own, read back from the disk: 10 asks, {time:?}"
+    );
+}
+
+/// [`vault()`] with the laboratory's pack that asks Memory one question through each door a pack's body has
+/// (`proofs_host::texts::seeking`), installed.
+fn vault_that_seeks() -> Vault {
+    let (seeking, seeking_body) = seeking();
+    let mut v = vault_with(Build::default().with_pack(seeking.clone(), seeking_body));
+    v.install(&seeking);
+    v
+}
+
+#[test]
+fn every_reader_of_a_questions_bodies_asks_ahead_by_one_function() {
+    let mut v = vault_that_seeks();
+    let keys = texts_each_in_a_piece_of_its_own(&mut v, 80);
+    let keys: BTreeSet<RowKey> = keys.into_iter().collect();
+    v.reopen();
+    // Every reader of a question's bodies reads them by `core_memory::read::read_back`, which asks for the rows of
+    // each turn together, and so does every judgement of an entry that reads the row it is of whole. Each door below
+    // reaches some of them: the core's search by words (the walk over the counts kept beside the rows,
+    // `index::impact`, then `read::narrow_hits`) and by words and a vector (`index::words`, judged by the caller's
+    // scope, then `read::narrow_hits`); a pack's search by words over its act's own view, whole or hit by hit
+    // (`index::impact`, then `ActMemory::find_each`); and a pack's search by words and a vector, which no count kept
+    // beside the rows answers (the view's judgement of the index rows, `NarrowedView::given`, then
+    // `narrowed::plain_search` or `narrowed::search_each`). Each asks of the texts' table alone.
+    enum Question {
+        Core(SearchQuery),
+        Pack(Seek),
+    }
+    let core = |vector: Option<Vec<f32>>| {
+        let (words, tables) = (Some(COMMON.to_owned()), vec![TABLE_RECORD]);
+        Question::Core(SearchQuery {
+            words,
+            vector,
+            tables,
+            limit: 80,
+            inside: Vec::new(),
+        })
+    };
+    let pack = |by_vector: bool, hit_by_hit: bool| {
+        let (words, tables) = (COMMON.to_owned(), vec![TABLE_RECORD]);
+        Question::Pack(Seek {
+            words,
+            tables,
+            limit: 80,
+            by_vector,
+            hit_by_hit,
+        })
+    };
+    let readers = [
+        ("core: words", core(None)),
+        ("core: words and a vector", core(Some(vec![1.0]))),
+        ("pack: words, whole", pack(false, false)),
+        ("pack: words, hit by hit", pack(false, true)),
+        ("pack: words and a vector, whole", pack(true, false)),
+        ("pack: words and a vector, hit by hit", pack(true, true)),
+    ];
+    for (reader, question) in readers {
+        // No page and no piece is at hand. The 80 hits, each body in a piece of its own, are opened in turns of 64
+        // rows and 16, eight pieces an ask: 10 asks, or 11 where the first turn held rows of the table's other
+        // documents too, whose bodies lie in their pages (a question that no count kept beside the rows answers
+        // judges every document of its table). Read alone they took 80 asks, and with only the first 64 asked for
+        // ahead 24.
+        v.memory_of(Some(1));
+        v.memory_of(None);
+        let (pieces, asks) = v.body_pieces_asked();
+        let rows: BTreeSet<RowKey> = match question {
+            Question::Core(query) => {
+                let hits: Vec<SearchHit> = v.owner(SEARCH, &query, log_place());
+                hits.into_iter().map(|hit| hit.key).collect()
+            }
+            Question::Pack(seek) => {
+                let rows: Vec<RowKey> = v.owner(SEEK, &seek, log_place());
+                rows.into_iter().collect()
+            }
+        };
+        let (pieces_after, asks_after) = v.body_pieces_asked();
+        let (pieces, asks) = (pieces_after - pieces, asks_after - asks);
+        assert_eq!(rows, keys, "{reader}");
+        assert_eq!(pieces, 80, "{reader}");
+        assert!(asks <= 11, "{reader}: 80 pieces in {asks} asks");
+    }
 }

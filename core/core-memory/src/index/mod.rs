@@ -372,6 +372,38 @@ impl<'a> Narrowing<'a> {
             Narrowing::Inside(places, self)
         }
     }
+
+    /// Whether [`admitted_now`] reads the row `of` stands for whole to judge an entry of it: by a scope value, where the
+    /// marks of the entry admit its reader; behind a view the Gate narrowed, never.
+    fn reads(&self, of: &IndexedRow) -> bool {
+        match self {
+            Narrowing::Scope(scope) => of.admitted(scope),
+            Narrowing::View => false,
+            Narrowing::Inside(places, reader) => of.place.is_inside_one_of(places) && reader.reads(of),
+        }
+    }
+}
+
+/// An entry of one indexed row, as a search judges it ([`judge_entries`]).
+trait JudgedEntry {
+    fn of(&self) -> &IndexedRow;
+}
+
+/// Each entry `entries` hands, given to `judged` with whether `narrowing` admits it now ([`admitted_now`]). Where the
+/// judgement reads the row of an entry whole ([`Narrowing::reads`]), the rows of the entries are asked for ahead
+/// together, turn by turn, as every reader of a question's bodies asks for them ([`crate::read::read_back`]).
+fn judge_entries<T: JudgedEntry>(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    entries: impl FnOnce(&mut dyn FnMut(T) -> bool),
+    mut judged: impl FnMut(T, bool),
+) {
+    let row_of = |entry: &T| narrowing.reads(entry.of()).then(|| entry.of().row.clone());
+    crate::read::read_back(view, 0, entries, row_of, |entry: T| {
+        let admitted = admitted_now(view, narrowing, entry.of());
+        judged(entry, admitted);
+        crate::read::HitRead::Kept
+    });
 }
 
 /// The judgement on values: an entry of the indexed row `of` may be scored, counted, walked or given

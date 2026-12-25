@@ -509,25 +509,134 @@ pub fn plain_search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<F
     found
 }
 
-/// The most hits of one question whose rows are asked for ahead of their reads ([`View::ahead`]).
+/// The most rows asked for together ahead of their reads ([`View::ahead`]): one turn of [`read_back`].
 const AHEAD_MOST: usize = 64;
+/// The rows of a turn once a reader has kept as many items as it was expected to and reads on (a reader it hands
+/// them to passed some over): as many as a view over files asks the disk for together.
+const AHEAD_PAST_EXPECTED: usize = 8;
 
-/// The rows of the first hits of one question, which are read back next: a view over files asks for their pages
-/// and the packed pieces of their bodies together, eight at a time, where it does not hold them.
-pub(crate) fn read_ahead(hits: &[Hit], limit: usize) -> Vec<core_rows::store::RowKey> {
-    let first = if limit == 0 { hits.len() } else { limit.min(hits.len()) };
-    hits[..first.min(AHEAD_MOST)].iter().map(|hit| hit.row.clone()).collect()
+/// What the reader of one item made of it ([`read_back`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HitRead {
+    /// Read and kept, or handed on: one item fewer is expected.
+    Kept,
+    /// Read and passed over: the reader is not given its row, or the row lies outside the places asked for.
+    Dropped,
+    /// No more are read: the reader has enough, or the act has spent its time.
+    Enough,
 }
 
-/// Reads hits back through the reader's scope, then cuts at `limit` (0: no cut). Past the act's deadline the best of
-/// them alone ([`View::has_time_for`]).
+/// The one way the rows a question reads whole are read, by every reader of a question's bodies (objective 52, piece
+/// A2 and its fix-hold): the hits it reads back, and the entries it judges by the rows they stand for. `items` hands
+/// them in their order to the sink it is given until the sink says false; `row_of` names the row each is read by
+/// (`None`: it reads none whole); `read` reads them in turns. Before each turn the rows of all its items are asked for
+/// together ([`View::ahead`]), so that a view over files opens the packed pieces of their bodies eight at a time.
+///
+/// `limit` is how many items the reader is expected to keep (0: every one). A turn holds the next of them still
+/// expected, at most 64 (`AHEAD_MOST`), and the turns go on until the reader has enough (it says so,
+/// [`HitRead::Enough`]) or no item is left; a reader that reads on past `limit` (a reader it hands them to passed some
+/// over) reads the rest eight at a time. So a turn holds fewer than eight items only where fewer are expected or left.
+pub fn read_back<T>(
+    view: &dyn View,
+    limit: usize,
+    items: impl FnOnce(&mut dyn FnMut(T) -> bool),
+    row_of: impl Fn(&T) -> Option<RowKey>,
+    read: impl FnMut(T) -> HitRead,
+) {
+    let expected = if limit == 0 { usize::MAX } else { limit };
+    let turn = Vec::new();
+    let mut turns = Turns { view, row_of, reader: read, expected, kept: 0, enough: false, turn };
+    items(&mut |item: T| turns.take(item));
+    if !turns.enough {
+        turns.read_turn();
+    }
+}
+
+/// The row a hit is read by in [`read_back`]: the row it is a hit of.
+pub fn row_of_hit(hit: &Hit) -> Option<RowKey> {
+    Some(hit.row.clone())
+}
+
+/// The items of a list handed in their order to [`read_back`]'s sink, until it wants no more.
+pub fn in_order<T>(items: Vec<T>) -> impl FnOnce(&mut dyn FnMut(T) -> bool) {
+    move |take: &mut dyn FnMut(T) -> bool| {
+        for item in items {
+            if !take(item) {
+                return;
+            }
+        }
+    }
+}
+
+/// The items of one question taken in turns ([`read_back`]).
+struct Turns<'v, T, R, F> {
+    view: &'v dyn View,
+    row_of: R,
+    reader: F,
+    /// How many items the reader is expected to keep.
+    expected: usize,
+    kept: usize,
+    /// The reader said it has enough: no item is taken or read any more.
+    enough: bool,
+    /// The items taken since the last turn was read.
+    turn: Vec<T>,
+}
+
+impl<T, R: Fn(&T) -> Option<RowKey>, F: FnMut(T) -> HitRead> Turns<'_, T, R, F> {
+    /// Takes the next item into the turn, and reads the turn once it holds as many items as are still expected, at
+    /// most [`AHEAD_MOST`] ([`AHEAD_PAST_EXPECTED`] once as many were kept as were expected). False: the reader has
+    /// enough.
+    fn take(&mut self, item: T) -> bool {
+        if self.enough {
+            return false;
+        }
+        self.turn.push(item);
+        let left = self.expected.saturating_sub(self.kept);
+        let most = if left == 0 { AHEAD_PAST_EXPECTED } else { left.min(AHEAD_MOST) };
+        if self.turn.len() >= most {
+            self.read_turn();
+        }
+        !self.enough
+    }
+
+    /// Asks for the rows of the turn's items together, then reads the items in their order until the reader has
+    /// enough.
+    fn read_turn(&mut self) {
+        let turn = std::mem::take(&mut self.turn);
+        let rows: Vec<RowKey> = turn.iter().filter_map(&self.row_of).collect();
+        if !rows.is_empty() {
+            self.view.ahead(&rows);
+        }
+        for item in turn {
+            match (self.reader)(item) {
+                HitRead::Kept => self.kept += 1,
+                HitRead::Dropped => {}
+                HitRead::Enough => {
+                    self.enough = true;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Reads hits back through the reader's scope ([`read_back`]), then cuts at `limit` (0: no cut). Past the act's
+/// deadline the best of them alone ([`View::has_time_for`]).
 pub fn narrow_hits(view: &dyn View, scope: &ScopeValue, hits: Vec<Hit>, limit: usize) -> Vec<Found> {
     let rosters = Rosters::of(view, scope.reader);
-    view.ahead(&read_ahead(&hits, limit));
-    let hits = hits.into_iter().enumerate().take_while(|(looked, _)| view.has_time_for(*looked));
-    let found = hits.filter_map(|(_, hit)| {
-        let row = view.get(&hit.row).filter(|row| shows(view, &rosters, scope, &hit.row, row))?;
-        Some(Found { hit, row })
+    let mut found = Vec::new();
+    let mut looked = 0;
+    read_back(view, limit, in_order(hits), row_of_hit, |hit: Hit| {
+        if !view.has_time_for(looked) {
+            return HitRead::Enough;
+        }
+        looked += 1;
+        let row = view.get(&hit.row).filter(|row| shows(view, &rosters, scope, &hit.row, row));
+        let Some(row) = row else {
+            return HitRead::Dropped;
+        };
+        found.push(Found { hit, row });
+        if found.len() == limit { HitRead::Enough } else { HitRead::Kept }
     });
-    if limit == 0 { found.collect() } else { found.take(limit).collect() }
+    found
 }

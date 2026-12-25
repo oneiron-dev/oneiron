@@ -77,6 +77,18 @@ pub struct WordDocument {
     pub length: ByChannel,
 }
 
+impl super::JudgedEntry for Posting {
+    fn of(&self) -> &IndexedRow {
+        &self.of
+    }
+}
+
+impl super::JudgedEntry for WordDocument {
+    fn of(&self) -> &IndexedRow {
+        &self.of
+    }
+}
+
 impl WordDocument {
     /// The length over all channels.
     pub fn total(&self) -> u64 {
@@ -252,9 +264,17 @@ fn corpus(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>) ->
         return kept;
     }
     let mut corpus = Corpus::default();
-    let whole = scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables, &mut |row| {
-        let Some(doc) = row.body::<WordDocument>() else { return };
-        if super::admitted_now(view, narrowing, &doc.of) {
+    let mut whole = true;
+    let documents = |take: &mut dyn FnMut(WordDocument) -> bool| {
+        whole = scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables, &mut |row| {
+            if let Some(doc) = row.body::<WordDocument>() {
+                take(doc);
+            }
+        });
+    };
+    // Each is judged as it is read, the rows they are of asked for ahead turn by turn where the judgement reads them.
+    super::judge_entries(view, narrowing, documents, |doc: WordDocument, admitted| {
+        if admitted {
             add_document(&mut corpus, doc.length);
         }
     });
@@ -314,9 +334,16 @@ pub(super) fn score(
     let mean = means(&corpus);
     for term in terms.keys() {
         let mut postings: Vec<Posting> = Vec::new();
-        scan_by_table(view, &TABLE_POSTING, &term_id(term).to_stored(), tables, &mut |row| {
-            let Some(posting) = row.body::<Posting>() else { return };
-            if super::admitted_now(view, narrowing, &posting.of) {
+        let term = term_id(term).to_stored();
+        let scanned = |take: &mut dyn FnMut(Posting) -> bool| {
+            scan_by_table(view, &TABLE_POSTING, &term, tables, &mut |row| {
+                if let Some(posting) = row.body::<Posting>() {
+                    take(posting);
+                }
+            });
+        };
+        super::judge_entries(view, narrowing, scanned, |posting: Posting, admitted| {
+            if admitted {
                 postings.push(posting);
             }
         });

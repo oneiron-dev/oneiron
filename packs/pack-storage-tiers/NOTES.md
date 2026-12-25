@@ -32,6 +32,26 @@ the walk is told to move wait until the round's last page (or 8 MiB, or 4096 of 
 file of bodies holds those of one packing; files of bodies are not merged with each other. Tests: the eight named in
 `tests/a_program_names_the_tier.rs` after the line "Piece A2".
 
+Its fix-hold (row `a-long-text-leaves-its-page-fix-hold`), the pack unchanged. (1) An ask that needs the word index
+while it is away, over more documents than an ask reads one by one, ends `store.word_index_being_made`: the mover's
+limit is 65,536 documents and a test's vault holds some three hundred, so a test lets the index go with a limit of its
+own (`Vault::let_go_of_word_index`, through `Host::let_go_of_word_index` and `Gate::let_go_of_word_index` to the
+Store's `WriteHandle::let_go_of_word_index`; no Setting, no feature). (2) Every row a question reads whole is read by
+ONE function, `core_memory::read::read_back`: in turns of the items still expected, at most 64, the rows of each turn
+asked for ahead together, so the hits past the first 64 are opened eight pieces an ask too; a turn holds fewer than
+eight only where fewer are expected or left, and a reader that reads on past what it expected (one it hands its hits
+to passed some over) reads the rest eight at a time. A question reads a row whole where it reads a hit back, and where
+it judges an entry by the row it is of (`core_memory::is_held` reads that row to learn its kind). The readers: the
+walk over the counts (`index::impact`: the documents of facets counted one by one, the postings counted one by one,
+and each hit before it is handed); the scans judged by a scope value (`index::words`, the word documents and the
+postings; `index::vector`, the exact path); `read::narrow_hits` (the core's search); `narrowed::plain_search` and
+`narrowed::search_each` (a pack's search through the index rows its view gives); `ActMemory::find_each` (a pack's
+search by words over its act's own view, whole or hit by hit); and the Gate's view itself (`NarrowedView::given`),
+which judges each index row it gives a pack's body by the row it is of, in a scan, an index read or a range. One
+judgement is not asked ahead: the beam over the graph of vectors (`index::vector::score_by_graph`) judges each node as
+it reaches it, and whether it judges the next depends on what it judged before. Tests: the three after the line "The
+fix-hold of piece A2".
+
 ## Choices, each said once
 - CHOICE[STORAGE-1] `storage.early_share` defaults to 80 (percent): a place is near its end once its fill reaches
   four fifths of its size; the policy then lets go until the fill is under the share again.

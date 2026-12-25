@@ -28,13 +28,13 @@
 
 use crate::stored::Body;
 use crate::body_moves::SideRows;
-use crate::index::{self, Query};
+use crate::index::{self, Hit, Query};
 use crate::life::PresenceState;
 use crate::marks::presence_of_given;
 use crate::moves::claim_row;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits};
-use crate::read::{Filter, Found, Seen};
+use crate::read::{Filter, Found, HitRead, Seen, in_order, read_back, row_of_hit};
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
@@ -287,15 +287,20 @@ pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
     let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
     view.weighs(true);
     let hits = index::search_narrowed(view, &cut);
-    view.ahead(&crate::read::read_ahead(&hits, query.limit));
-    let hits = hits.into_iter().enumerate();
-    let hits = hits.take_while(|(looked, _)| view.has_time_for(*looked));
-    let found = hits.filter_map(|(_, hit)| {
-        let row = read_row(view, &hit.row)?;
-        row.place.is_inside_one_of(&query.inside).then_some(Found { hit, row })
+    let mut found = Vec::new();
+    let mut looked = 0;
+    read_back(view, query.limit, in_order(hits), row_of_hit, |hit: Hit| {
+        if !view.has_time_for(looked) {
+            return HitRead::Enough;
+        }
+        looked += 1;
+        let row = read_row(view, &hit.row).filter(|row| row.place.is_inside_one_of(&query.inside));
+        let Some(row) = row else {
+            return HitRead::Dropped;
+        };
+        found.push(Found { hit, row });
+        if found.len() == query.limit { HitRead::Enough } else { HitRead::Kept }
     });
-    let found: Vec<Found> =
-        if query.limit == 0 { found.collect() } else { found.take(query.limit).collect() };
     view.weighs(false);
     for one in &found {
         view.returns(&one.hit.row);
@@ -304,29 +309,31 @@ pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
 }
 
 /// [`plain_search`] handed to `each` hit by hit, each row read back only when it is its turn, until `each` answers
-/// false (row hole-list-index: a find cut at a count reads the rows that decide it, not every hit's). A hit handed to
-/// `each` is returned whole (`View::returns`), and what `each` reads is its own read, not weighed.
+/// false (row hole-list-index: a find cut at a count reads the rows that decide it, not every hit's); the rows of each
+/// turn are asked for ahead together ([`read_back`]). A hit handed to `each` is returned whole (`View::returns`), and
+/// what `each` reads is its own read, not weighed.
 pub fn search_each(view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
     let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
     let mut given = 0usize;
+    let mut looked = 0;
     view.weighs(true);
-    for (looked, hit) in index::search_narrowed(view, &cut).into_iter().enumerate() {
-        if given == cut.limit || !view.has_time_for(looked) {
-            break;
+    let hits = index::search_narrowed(view, &cut);
+    read_back(view, query.limit, in_order(hits), row_of_hit, |hit: Hit| {
+        if !view.has_time_for(looked) {
+            return HitRead::Enough;
         }
-        let Some(row) = read_row(view, &hit.row) else { continue };
+        looked += 1;
+        let Some(row) = read_row(view, &hit.row) else { return HitRead::Dropped };
         if !row.place.is_inside_one_of(&query.inside) {
-            continue;
+            return HitRead::Dropped;
         }
         given += 1;
         view.returns(&hit.row);
         view.weighs(false);
         let more = each(Found { hit, row });
         view.weighs(true);
-        if !more {
-            break;
-        }
-    }
+        if more && given < cut.limit { HitRead::Kept } else { HitRead::Enough }
+    });
     view.weighs(false);
 }
 

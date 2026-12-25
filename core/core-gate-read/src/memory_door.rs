@@ -18,14 +18,14 @@ mod shipped;
 use crate::view::{BodyOf, NarrowedView};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_memory::read::{Filter, Found, Seen};
+use core_memory::read::{Filter, Found, HitRead, Seen, read_back, row_of_hit};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits};
 use core_rows::memory::{
-    ByClocks, ClaimId, EntityId, LayoutOn, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord,
-    Query, RecordId, Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass,
+    ByClocks, ClaimId, EntityId, Hit, LayoutOn, MemoryCalls, NewClaim, NewEdge, NewEntity,
+    NewRecord, Query, RecordId, Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass,
 };
 use core_rows::scope::Place;
 use core_rows::shipped::{ShippedBranch, ShippedRef, ShippedText};
@@ -1501,29 +1501,36 @@ impl MemoryCalls for ActMemory<'_> {
 
 impl ActMemory<'_> {
     /// The hits of a search by words over the counts kept beside the rows, each with its row, as the view gives both,
-    /// until `each` has enough or the query's limit (0: none) is reached. `None`: this view answers it otherwise.
+    /// until `each` has enough or the query's limit (0: none) is reached. `None`: this view answers it otherwise. The
+    /// hits are read back in turns, the rows of each asked for ahead together ([`read_back`]).
     fn find_each(&self, query: &Query, each: &mut dyn FnMut(Found) -> bool) -> Option<()> {
         let mut remaining = if query.limit == 0 {
             usize::MAX
         } else {
             query.limit
         };
+        let mut found = None;
         // Objective 52: a hit read back and dropped was weighed, no use; one handed to `each` is returned whole, and
         // what `each` reads is its own read.
         self.0.weighs(true);
-        let found = self.0.find_words(query, None, &mut |hit| {
+        let hits = |take: &mut dyn FnMut(Hit) -> bool| found = self.0.find_words(query, None, take);
+        read_back(self.0, query.limit, hits, row_of_hit, |hit: Hit| {
             let Some(row) = narrowed::read_row(self.0, &hit.row) else {
-                return true;
+                return HitRead::Dropped;
             };
             if !row.place.is_inside_one_of(&query.inside) {
-                return true;
+                return HitRead::Dropped;
             }
             remaining -= 1;
             self.0.returns(&hit.row);
             self.0.weighs(false);
             let more = each(Found { hit, row });
             self.0.weighs(true);
-            more && remaining > 0
+            if more && remaining > 0 {
+                HitRead::Kept
+            } else {
+                HitRead::Enough
+            }
         });
         self.0.weighs(false);
         found
