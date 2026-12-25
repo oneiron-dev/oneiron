@@ -6,10 +6,15 @@
 //! `sub.close`), with optional holder-configured silence detection ([`sub::Beat`]).
 
 pub mod codec;
+pub mod peer;
 pub mod rpc;
 pub mod sealed;
 pub mod sub;
 
+pub use peer::{
+    PEER_PROOF_HEADER, PEER_PROOF_VERSION, PeerLinkProof, ProvedPeer, WS_PEER_SEAL_REQUIRED,
+    connect_peer_stream, peer_dialer_proof_message, read_and_verify_peer_greeting,
+};
 pub use sealed::{
     ChannelBinding, MAX_GREETING_BYTES, ProvedDoor, SEALED_GREETING_VERSION, SealedGreeting,
     SealedStream, TLS_EXPORTER_LABEL, TLS_RECORD_HANDSHAKE, WS_DOOR_CANNOT_PROVE,

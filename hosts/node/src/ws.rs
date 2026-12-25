@@ -117,6 +117,17 @@ impl<S: Read + Write> Wire<S> {
         self.tx.socket.get_ref()
     }
 
+    /// Converts a freshly upgraded server wire into a raw [`WebSocket`] preserving any pipelined
+    /// post-upgrade bytes (used for mutually authenticated peer-machine links).
+    pub(crate) fn into_peer_websocket(self) -> WebSocket<S> {
+        let config = WebSocketConfig::default()
+            .max_frame_size(self.limits.decoded)
+            .max_message_size(self.limits.decoded);
+        let buffered = self.rx.into_buffered();
+        let stream = self.tx.socket.into_inner();
+        WebSocket::from_partially_read(stream, buffered, Role::Server, Some(config))
+    }
+
     /// Exchanges the initial `hello` envelopes on an upgraded socket: receives the peer's
     /// advertised decoder list, records it on this wire, and replies with [`decoders`].
     pub fn handshake_hello(&mut self) -> io::Result<()> {

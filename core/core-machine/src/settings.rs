@@ -58,6 +58,12 @@ pub const KEY_WS_ADDRESS: Name = Name::new("machine.ws_address");
 /// place that is not loopback (for a route that seals by itself). Default: `false` (sealed TLS 1.3
 /// only beyond loopback; plain stays served on loopback and Unix sockets).
 pub const KEY_WS_PLAIN_BEYOND_LOOPBACK: Name = Name::new("machine.ws_plain_beyond_loopback");
+/// Pace between automatic redial attempts after a network peer link drops or is refused, in
+/// milliseconds. Install-local knob with no fixed retry cap and no upper cap; non-positive values
+/// fall back to [`PEER_REDIAL_DEFAULT_MS`].
+pub const KEY_PEER_REDIAL_MS: Name = Name::new("machine.peer_redial_ms");
+/// Default redial pace for [`KEY_PEER_REDIAL_MS`]: 500 milliseconds.
+pub const PEER_REDIAL_DEFAULT_MS: i64 = 500;
 /// Where this machine's HTTP MCP door listens on loopback: empty (`""`, default) means not served;
 /// otherwise a loopback socket address (`127.0.0.1:<port>` or `[::1]:<port>`). Non-loopback
 /// addresses are refused before commit and before bind.
@@ -434,6 +440,16 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         .at(&[PlaceKind::Machine])
         .sync(Sync::Install)
         .risky(),
+        // Install-local redial pace for network peer links: unordered so the machine row may raise
+        // or lower it freely with no fixed cap; defaults to 500 ms.
+        KeyDecl::new(
+            KEY_PEER_REDIAL_MS,
+            Value::Int(PEER_REDIAL_DEFAULT_MS),
+            Value::Int(PEER_REDIAL_DEFAULT_MS),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Machine])
+        .sync(Sync::Install),
         // Risky: naming a loopback address starts this machine's HTTP MCP door. Unset (`""`) by
         // default (not served). Non-loopback addresses are refused before commit and before bind.
         KeyDecl::new(

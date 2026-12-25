@@ -794,6 +794,13 @@ impl Home {
         self.restart();
     }
 
+    /// The host is started again with `--peer <machine>=<door>` added to its flags.
+    pub fn with_peer(&mut self, machine: &str, door: &str) {
+        self.flags
+            .extend(["--peer".to_string(), format!("{machine}={door}")]);
+        self.restart();
+    }
+
     /// The calls answered with a receipt since the program started, oldest first. They are read from the door's own
     /// log (`host_node::door`): a plain read leaves nothing in the vault, so nothing else says that it was made.
     pub fn calls(&self) -> Vec<Called> {

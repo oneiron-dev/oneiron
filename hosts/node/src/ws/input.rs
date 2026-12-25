@@ -112,6 +112,10 @@ impl Rx {
         }
     }
 
+    pub(super) fn into_buffered(self) -> Vec<u8> {
+        self.buf[self.pos..self.filled].to_vec()
+    }
+
     fn reset_buf(&mut self) {
         self.pos = 0;
         self.filled = 0;

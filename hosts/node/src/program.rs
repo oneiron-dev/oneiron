@@ -627,7 +627,9 @@ impl Program {
                     let Some(machine) = machine_of(machine) else {
                         return bad(&format!("--peer names no machine id: {machine}"));
                     };
-                    path.peer(machine, at);
+                    if let Err(why) = path.peer_addr(machine, at) {
+                        return bad(&format!("--peer has invalid door address ({why}): {peer}"));
+                    }
                     peers.push(machine);
                 }
                 (flag, val) => {

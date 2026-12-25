@@ -122,6 +122,84 @@ impl Gate {
             .and_then(|k| self.keystore.signer_for(&k, core_machine::PURPOSE_WS_DOOR_PROOF))
     }
 
+    /// Checks whether `peer` presenting `key` is admitted to link with this machine over the
+    /// outside door:
+    /// - this vault must still be serving (VA-4);
+    /// - `key` must derive `peer`, and `peer` must not be this machine itself;
+    /// - on a joined, rooted copy, `peer` must hold a standing (`In`) machine record in the vault
+    ///   with that exact `key`;
+    /// - on a joining copy before the log arrives, only the exact machine whose pairing link this
+    ///   copy answered (`LocalRow::pairing.shown_on`) is admitted (and no vault rows exist here to
+    ///   hand out while unjoined).
+    pub fn verify_peer_membership(
+        &self,
+        peer: MachineId,
+        key: &core_secret::PublicKey,
+    ) -> Result<(), Refusal> {
+        self.serves()?;
+        if MachineId::of_key(key) != peer {
+            return Err(Refusal::new(
+                core_people::words::BAD_PROOF,
+                "the peer's signing key does not match its machine id",
+            ));
+        }
+        if peer == MachineId(self.machine) {
+            return Err(Refusal::new(
+                core_people::words::BAD_PROOF,
+                "a machine cannot open a peer link to itself",
+            ));
+        }
+        if !self.copy.joined || !self.folded.rooted {
+            let expected = crate::open::read_local(&self.store.snapshot())
+                .and_then(|local| local.pairing)
+                .map(|offer| offer.shown_on);
+            if expected == Some(peer) {
+                return Ok(());
+            }
+            return Err(Refusal::new(
+                core_machine::words::UNKNOWN_MACHINE,
+                "the dialling machine is not in the vault",
+            ));
+        }
+        if let Some(record) = self.folded.machine.record(&peer) {
+            if record.standing != core_machine::MachineStanding::In {
+                return Err(Refusal::new(
+                    crate::judge::words::MACHINE_NOT_STANDING,
+                    "the dialling machine is not standing in the vault",
+                ));
+            }
+            if &record.key != key {
+                return Err(Refusal::new(
+                    core_people::words::BAD_PROOF,
+                    "the dialling machine's key does not match its record in the vault",
+                ));
+            }
+            return Ok(());
+        }
+        Err(Refusal::new(
+            core_machine::words::UNKNOWN_MACHINE,
+            "the dialling machine is not in the vault",
+        ))
+    }
+
+    /// True while `peer` remains permitted to keep an open peer link with this machine (either
+    /// standing in the vault once joined and rooted, or the answered pairing link's issuer before
+    /// the log arrives).
+    pub fn is_peer_machine_standing(&self, peer: MachineId) -> bool {
+        if self.serves().is_err() || peer == MachineId(self.machine) {
+            return false;
+        }
+        if !self.copy.joined || !self.folded.rooted {
+            return crate::open::read_local(&self.store.snapshot())
+                .and_then(|local| local.pairing)
+                .is_some_and(|offer| offer.shown_on == peer);
+        }
+        self.folded
+            .machine
+            .record(&peer)
+            .is_some_and(|record| record.standing == core_machine::MachineStanding::In)
+    }
+
     /// This machine's signed mark of what its copy holds (Replica's `mark_full_copy`, signed with
     /// this machine's own key, the one Machine's fold names for it): the value the owner hands the
     /// home machine in [`HandOverArgs`] when he picks this machine as the new home. It reads every

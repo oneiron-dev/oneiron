@@ -21,7 +21,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+pub(crate) mod link;
 mod units;
+
+pub use link::{NetworkPeer, PeerTarget};
 
 /// The longest a hand-over waits for the other door's answer.
 const GIVE_WAIT: Duration = Duration::from_secs(10);
@@ -32,6 +35,7 @@ const GIVE_WAIT: Duration = Duration::from_secs(10);
 pub struct Given {
     held: Arc<Mutex<Vec<(MachineId, Vec<u8>)>>>,
     signer: Arc<Mutex<Option<PurposeSigner>>>,
+    pub(crate) links: Arc<link::PeerLinks>,
 }
 
 impl Given {
@@ -49,6 +53,35 @@ impl Given {
     /// The machine the door proves, when it is lent a key.
     pub fn proves(&self) -> Option<MachineId> {
         self.signer().as_ref().map(|signer| MachineId::of_key(&signer.public()))
+    }
+    /// Lends this machine's outside-door signing key (`core_machine::PURPOSE_WS_DOOR_PROOF`) used
+    /// by outbound network peer links to prove this machine over a sealed TLS 1.3 channel binding.
+    pub(crate) fn lend_ws_door(&self, signer: Option<PurposeSigner>) {
+        self.links.set_ws_door_signer(signer);
+    }
+    /// The public key of the signer proved on outbound network peer links, when lent one.
+    pub(crate) fn proves_ws_door_key(&self) -> Option<PublicKey> {
+        self.links.ws_door_key()
+    }
+    /// Updates the live redial pace (`machine.peer_redial_ms`) for outbound network peer links.
+    pub(crate) fn set_peer_redial_ms(&self, ms: u64) {
+        self.links.set_redial_ms(ms);
+    }
+    /// Starts background network peer dialers and connects peer links to the door loop's hook.
+    pub(crate) fn start_peer_links(&self, hook: link::PeerDoorHook) {
+        self.links.start(self.clone(), hook);
+    }
+    /// Stops all network peer dialers and closes active peer links cleanly.
+    pub(crate) fn stop_peer_links(&self) {
+        self.links.stop();
+    }
+    /// Serves one mutually authenticated inbound peer link accepted on the outside WebSocket door.
+    pub(crate) fn serve_accepted_peer<S: link::LinkStream>(
+        &self,
+        peer: MachineId,
+        ws: tungstenite::WebSocket<S>,
+    ) {
+        link::run_peer_link(ws, peer, link::LinkDir::Inbound, self);
     }
     /// The public key of the signer this door proves with, when it is lent one.
     pub fn proves_key(&self) -> Option<PublicKey> {
@@ -167,9 +200,46 @@ impl DoorPath {
     pub fn new() -> DoorPath {
         DoorPath::default()
     }
-    /// The door `machine` is reached at, from now on.
+    /// The door `machine` is reached at, from now on: either a Unix socket path or a network
+    /// outside-door address (`host:port`, `ws://...`, `wss://...`).
     pub fn peer(&self, machine: MachineId, door: impl Into<PathBuf>) {
-        self.doors.lock().unwrap_or_else(PoisonError::into_inner).insert(machine, door.into());
+        let path = door.into();
+        if let Some(raw) = path.to_str()
+            && let Ok(PeerTarget::Network(net)) = PeerTarget::parse(raw)
+        {
+            self.doors
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&machine);
+            self.given.links.set_target(machine, net);
+            return;
+        }
+        self.given.links.remove_target(machine);
+        self.doors
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(machine, path);
+    }
+    /// Parses `raw` as either a Unix socket path or a network outside-door address and records it
+    /// for `machine`, refusing malformed network URLs or unsupported schemes.
+    pub fn peer_addr(&self, machine: MachineId, raw: &str) -> Result<(), String> {
+        match PeerTarget::parse(raw)? {
+            PeerTarget::Unix(path) => {
+                self.given.links.remove_target(machine);
+                self.doors
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(machine, path);
+            }
+            PeerTarget::Network(net) => {
+                self.doors
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&machine);
+                self.given.links.set_target(machine, net);
+            }
+        }
+        Ok(())
     }
     /// What other machines hand to this machine's door: the host's door keeps it here ([`crate::Host::hear_at_door`]).
     pub fn given(&self) -> Given {
@@ -228,6 +298,13 @@ fn answer(answers: &mut BufReader<UnixStream>) -> Result<Value, String> {
 
 impl Port for DoorPath {
     fn send(&mut self, from: MachineId, to: MachineId, units: Vec<Vec<u8>>) -> Result<(), Refusal> {
+        let units = match self.given.links.try_send_units(to, units) {
+            Ok(sent) => return sent.map_err(|why| unreachable(to, why)),
+            Err(units) => units,
+        };
+        if self.given.links.has_target(to) {
+            return Err(unreachable(to, "the network peer link is not connected now"));
+        }
         let Some(door) = self.door_of(to) else {
             return Err(unreachable(to, "no door is known for it (run --peer <machine>=<door>)"));
         };
@@ -329,6 +406,12 @@ impl core_gate::host::PeerFetchPort for DoorPath {
         to: MachineId,
         request: &core_gate::host::PeerReadRequest,
     ) -> Result<core_gate::host::PeerReadResponse, Refusal> {
+        if let Some(resp) = self.given.links.try_fetch_read(to, request, GIVE_WAIT) {
+            return resp.map_err(|why| unreachable(to, why));
+        }
+        if self.given.links.has_target(to) {
+            return Err(unreachable(to, "the network peer link is not connected now"));
+        }
         let Some(door) = self.door_of(to) else {
             return Err(unreachable(to, "no door is known for it (run --peer <machine>=<door>)"));
         };

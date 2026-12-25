@@ -406,6 +406,17 @@ enum What {
         from: core_machine::MachineId,
         req_bytes: Vec<u8>,
     },
+    /// A mutually authenticated network peer link connected (or reconnected): meet the peer and
+    /// clear its transport backoff so unacknowledged rows leave on the next turn.
+    PeerLinked(core_machine::MachineId),
+    /// Coalesced wakeup from a network peer link after units arrived in `Given`.
+    PeerWake,
+    /// On-demand shallow/thin `peer_read` carried over an authenticated network peer link.
+    PeerFetch {
+        from: core_machine::MachineId,
+        req_bytes: Vec<u8>,
+        reply: crate::outside::door_path::link::PeerFetchReply,
+    },
     /// The store's moment now, for a walk on the thread of a connection ([`whole_count`]).
     Moment(mpsc::Sender<Result<core_store::Snapshot, core_base::register::Refusal>>),
 }
@@ -433,6 +444,9 @@ impl What {
             What::WsConnClosed(_) => ("ws.close".into(), "-".into()),
             What::WsAuth(_) => ("ws.auth".into(), "-".into()),
             What::PeerRead { .. } => ("peer_read".into(), String::new()),
+            What::PeerLinked(_) => ("peer.linked".into(), "-".into()),
+            What::PeerWake => ("peer.wake".into(), "-".into()),
+            What::PeerFetch { .. } => ("peer.fetch".into(), "-".into()),
             What::Moment(_) => (whole_count::METHOD.into(), "-".into()),
         }
     }
@@ -469,10 +483,14 @@ impl Host {
     /// The door proves this machine with the key its id is made from (`Gate::peer_signer`), lent
     /// again whenever the machine or signer key it proves differs from the Gate's own.
     pub(crate) fn lend_peer_proof(&mut self) {
-        if let Some(given) = &self.given
-            && given.proves_key() != self.gate.machine_signer_key()
-        {
-            given.lend(self.gate.peer_signer());
+        let want_key = self.gate.machine_signer_key();
+        if let Some(given) = &self.given {
+            if given.proves_key() != want_key {
+                given.lend(self.gate.peer_signer());
+            }
+            if given.proves_ws_door_key() != want_key {
+                given.lend_ws_door(self.gate.ws_door_signer());
+            }
         }
     }
 }
@@ -688,10 +706,25 @@ impl Host {
         // Bind the WebSocket door and publish `<keys>/ws-door` BEFORE binding the Unix door
         // sockets, so any client observing `<keys>/door` / `<keys>/seats` already sees
         // `<keys>/ws-door` and `status["ws_door"]` ready (order owned by construction).
-        let mut ws_manager =
-            ws_listener::Manager::new(owner_door, route.clone(), send.clone(), waiting.clone())?;
+        let mut ws_manager = ws_listener::Manager::new(
+            owner_door,
+            route.clone(),
+            send.clone(),
+            waiting.clone(),
+            self.given.clone(),
+        )?;
         let mut ws_sync: Option<WsListenerSync> = None;
+        self.lend_peer_proof();
         self.sync_ws_listener(&mut ws_manager, &mut ws_sync);
+        let peer_wake_pending = Arc::new(AtomicBool::new(false));
+        if let Some(given) = self.given.clone() {
+            let hook = make_peer_door_hook(
+                send.clone(),
+                waiting.clone(),
+                Arc::clone(&peer_wake_pending),
+            );
+            given.start_peer_links(hook);
+        }
         let listeners = listening(route)?;
         let abs_owner_door = std::fs::canonicalize(owner_door).unwrap_or_else(|_| {
             if owner_door.is_absolute() {
@@ -828,9 +861,17 @@ impl Host {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             while let Some(one) = next {
+                if matches!(one.what, What::PeerWake) {
+                    peer_wake_pending.store(false, Ordering::SeqCst);
+                }
                 let is_ws_internal = matches!(
                     one.what,
-                    What::WsAuth(_) | What::SubClose(_) | What::WsConnClosed(_)
+                    What::WsAuth(_)
+                        | What::SubClose(_)
+                        | What::WsConnClosed(_)
+                        | What::PeerLinked(_)
+                        | What::PeerWake
+                        | What::PeerFetch { .. }
                 );
                 let came_in_the_turn = one.came <= turned;
                 if let Some((one, stop)) = self.take_up(
@@ -895,6 +936,12 @@ impl Host {
         talks.stopped.store(true, Ordering::SeqCst);
         for (at, thread) in accepting {
             end_accepting(at.as_deref(), thread);
+        }
+        // Drop `asked` before shutting down WebSocket/peer threads so any in-flight `WsAuth` or
+        // `CheckPeer` reply receiver wakes immediately rather than waiting on a dead door loop.
+        drop(asked);
+        if let Some(given) = &self.given {
+            given.stop_peer_links();
         }
         self.owner_door_path = None;
         ws_manager.shutdown();
@@ -969,6 +1016,15 @@ impl Host {
             .unwrap_or(false)
     }
 
+    fn peer_redial_ms_setting(&self) -> u64 {
+        self.gate
+            .machine_setting_in_force(&core_machine::KEY_PEER_REDIAL_MS)
+            .and_then(|value| value.as_int())
+            .and_then(|ms| u64::try_from(ms).ok())
+            .filter(|&ms| ms > 0)
+            .unwrap_or(core_machine::PEER_REDIAL_DEFAULT_MS as u64)
+    }
+
     fn sync_ws_listener(
         &mut self,
         ws: &mut ws_listener::Manager,
@@ -988,6 +1044,14 @@ impl Host {
         let door_signer = self.gate.ws_door_signer();
         ws.reconcile(&configured, allow_plain, door_signer);
         self.ws_bound = ws.bound().map(str::to_owned);
+        if let Some(given) = self.given.clone() {
+            given.set_peer_redial_ms(self.peer_redial_ms_setting());
+            for peer in given.links.connected_peers() {
+                if !self.gate.is_peer_machine_standing(peer) {
+                    given.links.disconnect(peer);
+                }
+            }
+        }
     }
 
     /// Renews the outside door listener before replying whenever the Gate's machine id or door
@@ -1058,6 +1122,24 @@ impl Host {
                     channel_binding,
                 ));
             }
+            ws_listener::WsAuth::BindPeer {
+                call,
+                binding,
+                salt,
+                proof,
+                reply,
+            } => {
+                let _ = reply.send(ws_listener::bind_peer_connection(
+                    self, call, &binding, &salt, &proof,
+                ));
+            }
+            ws_listener::WsAuth::CheckPeer { peer, key, reply } => {
+                let res = self
+                    .gate
+                    .verify_peer_membership(peer, &key)
+                    .map_err(|r| r.to_string());
+                let _ = reply.send(res);
+            }
             ws_listener::WsAuth::BindMachineJoin {
                 call,
                 proof,
@@ -1111,6 +1193,31 @@ impl Host {
                 }
                 return None;
             }
+            What::PeerLinked(peer) => {
+                self.meet(peer);
+                self.handed.entry(peer).or_default().reset_for_relink();
+                return None;
+            }
+            What::PeerWake => {
+                return None;
+            }
+            What::PeerFetch {
+                from,
+                req_bytes,
+                reply,
+            } => {
+                let res = match postcard::from_bytes::<core_gate::host::PeerReadRequest>(&req_bytes)
+                {
+                    Ok(req) => self
+                        .gate
+                        .serve_peer_read(from, req, self.clock.now())
+                        .map(|resp| postcard::to_allocvec(&resp).expect("PeerReadResponse encodes"))
+                        .map_err(|r| r.to_string()),
+                    Err(e) => Err(format!("peer_read request does not decode: {e}")),
+                };
+                reply(res);
+                return None;
+            }
             What::Moment(reply) => {
                 // The commit a count names is kept outside the Store, to compare it by: the commits of the plain
                 // reads that wait are written first.
@@ -1150,6 +1257,9 @@ impl Host {
             | What::SubOpen(_)
             | What::SubClose(_)
             | What::WsConnClosed(_)
+            | What::PeerLinked(_)
+            | What::PeerWake
+            | What::PeerFetch { .. }
             | What::Moment(_) => unreachable!(),
             What::PeerRead {
                 id,
@@ -3017,6 +3127,69 @@ fn unix_ms() -> u128 {
         .map_or(0, |since| since.as_millis())
 }
 
+fn make_peer_door_hook(
+    send: mpsc::Sender<Asked>,
+    waiting: Arc<AtomicBool>,
+    wake_pending: Arc<AtomicBool>,
+) -> crate::outside::door_path::link::PeerDoorHook {
+    let send_linked = send.clone();
+    let send_wake = send.clone();
+    let send_fetch = send.clone();
+    crate::outside::door_path::link::PeerDoorHook {
+        notify_linked: Arc::new(move |peer| {
+            let _ = send_linked.send(Asked {
+                what: What::PeerLinked(peer),
+                reply: Reply::None,
+                came: Instant::now(),
+                steps: None,
+                items: Vec::new(),
+            });
+        }),
+        wake_loop: Arc::new(move || {
+            if !wake_pending.swap(true, Ordering::SeqCst) {
+                let _ = send_wake.send(Asked {
+                    what: What::PeerWake,
+                    reply: Reply::None,
+                    came: Instant::now(),
+                    steps: None,
+                    items: Vec::new(),
+                });
+            }
+        }),
+        serve_fetch: Arc::new(move |from, req_bytes, reply| {
+            let _ = send_fetch.send(Asked {
+                what: What::PeerFetch {
+                    from,
+                    req_bytes,
+                    reply,
+                },
+                reply: Reply::None,
+                came: Instant::now(),
+                steps: None,
+                items: Vec::new(),
+            });
+        }),
+        verify_peer: Arc::new(move |peer, key| {
+            let (tx, rx) = mpsc::channel();
+            send.send(Asked {
+                what: What::WsAuth(ws_listener::WsAuth::CheckPeer {
+                    peer,
+                    key,
+                    reply: tx,
+                }),
+                reply: Reply::None,
+                came: Instant::now(),
+                steps: None,
+                items: Vec::new(),
+            })
+            .map_err(|_| "the door has stopped".to_string())?;
+            waiting.store(true, Ordering::SeqCst);
+            rx.recv()
+                .unwrap_or_else(|_| Err("the door has stopped".to_string()))
+        }),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct WsListenerSync {
     seq: u64,
@@ -3031,20 +3204,23 @@ struct McpHttpSync {
 }
 
 /// Fast check for requests that may update outside-door settings (`machine.ws_listen`,
-/// `machine.ws_plain_beyond_loopback`, `machine.mcp_http_listen`) or this machine's identity and
-/// door signer (`answer_pairing`), so the live listener renews before the reply goes out without
+/// `machine.ws_plain_beyond_loopback`, `machine.mcp_http_listen`, `machine.peer_redial_ms`),
+/// machine membership (`machine.remove`, `machine.redeem`), or this machine's identity and door
+/// signer (`answer_pairing`), so the live listener renews before the reply goes out without
 /// reading Settings on unrelated verbs.
 fn may_change_ws_setting(what: &What) -> bool {
     match what {
         What::Rpc(call) => matches!(
             call.verb().as_str(),
-            "setting.set" | "setting.clear" | "checkin.answer"
+            "setting.set" | "setting.clear" | "checkin.answer" | "machine.remove" | "machine.redeem"
         ),
         What::Line { line, .. } => {
             line.contains("setting.set")
                 || line.contains("setting.clear")
                 || line.contains("checkin.answer")
                 || line.contains("answer_pairing")
+                || line.contains("machine.remove")
+                || line.contains("machine.redeem")
         }
         What::WsAuth(_)
         | What::InviteePrepare(_)
@@ -3054,6 +3230,9 @@ fn may_change_ws_setting(what: &What) -> bool {
         | What::SubClose(_)
         | What::WsConnClosed(_)
         | What::PeerRead { .. }
+        | What::PeerLinked(_)
+        | What::PeerWake
+        | What::PeerFetch { .. }
         | What::Moment(_) => false,
     }
 }

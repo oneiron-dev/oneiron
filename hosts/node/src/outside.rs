@@ -6,7 +6,7 @@
 mod beside;
 pub mod cache;
 pub mod confine;
-mod door_path;
+pub(crate) mod door_path;
 pub mod home_embedder;
 mod http;
 pub mod job_journal;
@@ -26,7 +26,7 @@ pub mod weights;
 
 pub use beside::Beside;
 pub use confine::Confine;
-pub use door_path::{DoorPath, Given, give};
+pub use door_path::{DoorPath, Given, NetworkPeer, PeerTarget, give};
 pub use http::{ACT_HEADER, Address, CERTIFICATE_REFUSED, HttpPort, NAME_NOT_RESOLVED, NO_TLS_SESSION, Network, Reached, Resolver};
 pub use process::{ProcessPort, Speakers};
 

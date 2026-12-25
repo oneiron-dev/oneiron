@@ -113,6 +113,17 @@ impl Handed {
         self.retry_at = now.authority.0.saturating_add(pause_ms);
     }
 
+    /// Clears transport backoff and any unfinished send cursor after a network peer link
+    /// (re)connects, keeping `applied` intact so every unacknowledged row leaves on the next turn.
+    pub(super) fn reset_for_relink(&mut self) {
+        self.sending = None;
+        self.sent = None;
+        self.again_at = 0;
+        self.pause_ms = 0;
+        self.retry_at = 0;
+        self.slow = 0;
+    }
+
     pub(super) fn reconnect(
         &mut self,
         path: &mut impl core_replica::path::Port,
