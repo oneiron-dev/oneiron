@@ -133,7 +133,11 @@ pub(crate) fn rebuild_tables_for_batch(
     over: &dyn View,
 ) -> Result<core_pack::Tables, Refusal> {
     let core = crate::tables::core_decl()?;
-    let opened = crate::tables::open_tables_from(&core, &gate.compiled, over)?;
+    // Judge held-row liveness over the whole snapshot before narrowing (PK-1) so rebuilding
+    // tables over an act's overlay reads catalogue rows without serving held rows into the act.
+    let opened = crate::tables::open_tables_from_judged(&core, &gate.compiled, over, |row| {
+        core_pack::catalogue::live_held(&read.snapshot, row)
+    })?;
     if !opened.left_out.is_empty() {
         let baseline_left_out: std::collections::BTreeSet<Name> =
             crate::tables::open_tables_from(&core, &gate.compiled, &read.snapshot)

@@ -11,13 +11,13 @@ use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY, claim_of_key};
 use core_pack_api::rows::store::RowKey;
-use pack_lens::forms::CardEmitArgs;
+use pack_lens::forms::{CardEmitArgs, CardPhase, CardState};
 use pack_lens::wire::atom::{
     LensAtom, LensNode, LensText, LensTextSpan, SectionAtom, TextBlockAtom,
 };
 use pack_lens::wire::generated_ui::GeneratedUiCard;
 use pack_lens::wire::wire_ids::{LensAtomId, LensRenderId};
-use pack_lens_adoption::forms::{IntentArgs, Slot};
+use pack_lens_adoption::forms::{IntentArgs, IntentSaved, Slot};
 use pack_saved_query::forms::{EvaluateAnswer, EvaluateArgs, Matcher, PutAnswer, PutArgs};
 use proofs_host::program::{Home, note, read, wait_for, with, word};
 use serde::de::DeserializeOwned;
@@ -63,8 +63,9 @@ fn emit_held_card(home: &Home, turn: &RowKey, card_id: &str, secret_text: &str) 
     let card = GeneratedUiCard::card(LensRenderId::new(card_id).expect("card id"), root)
         .expect("card of closed set");
     let lines = card.json_lines().expect("card segments");
+    let mut last_state = None;
     for (idx, segment) in lines.iter().enumerate() {
-        home.owner_raw(
+        let emitted = home.owner_raw(
             &home.place,
             "lens.card.emit",
             &CardEmitArgs {
@@ -73,11 +74,23 @@ fn emit_held_card(home: &Home, turn: &RowKey, card_id: &str, secret_text: &str) 
                 last: idx + 1 == lines.len(),
             },
         );
+        let state: CardState = decode_raw(&emitted);
+        assert_eq!(
+            state.rows,
+            (idx + 1) as u32,
+            "emitted card segment {idx} row count: {state:?}"
+        );
+        last_state = Some(state);
     }
+    assert_eq!(
+        last_state.expect("card emits at least one segment").phase,
+        CardPhase::Active,
+        "emitted held card reaches Active phase"
+    );
 }
 
 fn save_lensadopt_intent(home: &Home, text: &str) {
-    home.owner_raw(
+    let saved_res = home.owner_raw(
         &home.place,
         "lensadopt.intent.save",
         &IntentArgs {
@@ -87,6 +100,11 @@ fn save_lensadopt_intent(home: &Home, text: &str) {
             },
             text: text.into(),
         },
+    );
+    let saved: IntentSaved = decode_raw(&saved_res);
+    assert!(
+        saved.intent.as_bytes().iter().any(|&b| b != 0),
+        "lensadopt intent id must be non-zero: {saved:?}"
     );
 }
 
@@ -216,7 +234,27 @@ fn a_removal_hands_nothing_of_a_held_row_it_drops() {
     put_and_evaluate_savedquery(&home, held_id);
 
     let lens_removed = remove_pack(&home, "lens");
+    let lens_answer: core_gate::core_body::part_a::pack::CatalogueAnswer =
+        decode_raw(&lens_removed);
+    assert_eq!(
+        lens_answer
+            .row
+            .as_ref()
+            .expect("removed lens catalogue row")
+            .state,
+        core_pack::PackState::Removed
+    );
     let query_removed = remove_pack(&home, "savedquery");
+    let query_answer: core_gate::core_body::part_a::pack::CatalogueAnswer =
+        decode_raw(&query_removed);
+    assert_eq!(
+        query_answer
+            .row
+            .as_ref()
+            .expect("removed savedquery catalogue row")
+            .state,
+        core_pack::PackState::Removed
+    );
     let receipts = home.owner_act(
         &Value::Null,
         "vault.receipts",
@@ -249,13 +287,15 @@ fn a_removal_hands_nothing_of_a_held_row_it_drops() {
     let bea = home.seat("bea");
     home.member(&bea);
     let bea_catalogue = home.by(&bea, "pack.list_catalogue", Value::Null);
-    let bea_lens = bea_catalogue["packs"]
-        .as_array()
-        .expect("bea sees catalogue packs")
-        .iter()
-        .find(|entry| entry["name"] == "lens")
-        .expect("bea sees removed lens entry");
-    assert_eq!(bea_lens["state"], "Removed");
+    for pack in ["lens", "savedquery"] {
+        let bea_entry = bea_catalogue["packs"]
+            .as_array()
+            .expect("bea sees catalogue packs")
+            .iter()
+            .find(|entry| entry["name"] == pack)
+            .unwrap_or_else(|| panic!("bea sees removed {pack} entry: {bea_catalogue}"));
+        assert_eq!(bea_entry["state"], "Removed", "bea sees {pack} removed");
+    }
     let bea_found = home.by(
         &bea,
         "notes.find",

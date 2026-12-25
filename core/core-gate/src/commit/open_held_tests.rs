@@ -2186,6 +2186,7 @@ fn pack_catalogue_moves_with_held_rows_keep_catalogue_shared_and_pk1() {
         "held companion carries a readers field"
     );
 
+    let v1_0 = test_pack_decl();
     let decl_ver = |minor: u32| {
         let mut d = test_pack_decl();
         d.version = Version::new(1, minor, 0);
@@ -2205,89 +2206,144 @@ fn pack_catalogue_moves_with_held_rows_keep_catalogue_shared_and_pk1() {
         let parsed: core_pack::CatalogueRow =
             postcard::from_bytes(&row.body).expect("catalogue row decodes");
         assert_eq!(parsed.state, expected_state);
+        parsed
+    };
+    let decode_catalogue_row = |ans: CallAnswer, expected_state: core_pack::PackState| {
+        let (out, _): (crate::core_body::part_a::pack::CatalogueAnswer, _) = Bench::done_as(ans);
+        let row = out.row.expect("catalogue answer carries row");
+        assert_eq!(row.state, expected_state);
+        row
     };
 
     // 1. `pack.upgrade` staging v1.1.0 then superseding with v1.2.0 (`upgrade_judged` -> `live_held_of`).
     let v1_1 = decl_ver(1);
-    let ans = b.call_raw(
-        owner,
-        core_pack::verbs::UPGRADE,
-        v1_1.encode(),
-        vault_place(),
+    let row = decode_catalogue_row(
+        b.call_raw(
+            owner,
+            core_pack::verbs::UPGRADE,
+            v1_1.encode(),
+            vault_place(),
+        ),
+        core_pack::PackState::Active,
     );
-    assert!(
-        matches!(ans, CallAnswer::Done { .. }),
-        "stage v1.1: {ans:?}"
-    );
+    assert_eq!(row.choice.pin, v1_0.pin());
+    assert_eq!(row.upgrade.as_ref().map(|u| &u.pin), Some(&v1_1.pin()));
+    let stored = assert_shared_catalogue(&b.gate, core_pack::PackState::Active);
+    assert_eq!(stored.choice.pin, v1_0.pin());
+    assert_eq!(stored.upgrade.as_ref().map(|u| &u.pin), Some(&v1_1.pin()));
+
     let v1_2 = decl_ver(2);
-    let ans = b.call_raw(
-        owner,
-        core_pack::verbs::UPGRADE,
-        v1_2.encode(),
-        vault_place(),
+    let row = decode_catalogue_row(
+        b.call_raw(
+            owner,
+            core_pack::verbs::UPGRADE,
+            v1_2.encode(),
+            vault_place(),
+        ),
+        core_pack::PackState::Active,
     );
-    assert!(
-        matches!(ans, CallAnswer::Done { .. }),
-        "supersede staged upgrade with held rows present: {ans:?}"
-    );
-    assert_shared_catalogue(&b.gate, core_pack::PackState::Active);
+    assert_eq!(row.choice.pin, v1_0.pin());
+    assert_eq!(row.upgrade.as_ref().map(|u| &u.pin), Some(&v1_2.pin()));
+    let stored = assert_shared_catalogue(&b.gate, core_pack::PackState::Active);
+    assert_eq!(stored.choice.pin, v1_0.pin());
+    assert_eq!(stored.upgrade.as_ref().map(|u| &u.pin), Some(&v1_2.pin()));
 
     // 2. `pack.accept_upgrade` dropping staged v1.2.0 while taking v1.3.0 (`accept_declared_judged` -> `live_held_of`).
     let v1_3 = decl_ver(3);
-    let ans = b.call_raw(
-        owner,
-        core_pack::verbs::ACCEPT_UPGRADE,
-        v1_3.encode(),
-        vault_place(),
+    let row = decode_catalogue_row(
+        b.call_raw(
+            owner,
+            core_pack::verbs::ACCEPT_UPGRADE,
+            v1_3.encode(),
+            vault_place(),
+        ),
+        core_pack::PackState::Active,
     );
+    assert_eq!(row.choice.pin, v1_3.pin());
     assert!(
-        matches!(ans, CallAnswer::Done { .. }),
-        "accept_upgrade dropping staged upgrade with held rows present: {ans:?}"
+        row.upgrade.is_none(),
+        "staged v1.2 dropped: {:?}",
+        row.upgrade
     );
-    assert_shared_catalogue(&b.gate, core_pack::PackState::Active);
+    let stored = assert_shared_catalogue(&b.gate, core_pack::PackState::Active);
+    assert_eq!(stored.choice.pin, v1_3.pin());
+    assert!(stored.upgrade.is_none());
 
     // 3. `pack.accept_non_widening_upgrades` dropping staged v1.4.0 while landing compiled v1.5.0
     //    (`accept_non_widening_judged` -> `live_held_of`).
     let v1_4 = decl_ver(4);
-    let ans = b.call_raw(
-        owner,
-        core_pack::verbs::UPGRADE,
-        v1_4.encode(),
-        vault_place(),
+    let row = decode_catalogue_row(
+        b.call_raw(
+            owner,
+            core_pack::verbs::UPGRADE,
+            v1_4.encode(),
+            vault_place(),
+        ),
+        core_pack::PackState::Active,
     );
-    assert!(
-        matches!(ans, CallAnswer::Done { .. }),
-        "stage v1.4: {ans:?}"
-    );
+    assert_eq!(row.choice.pin, v1_3.pin());
+    assert_eq!(row.upgrade.as_ref().map(|u| &u.pin), Some(&v1_4.pin()));
+    let stored = assert_shared_catalogue(&b.gate, core_pack::PackState::Active);
+    assert_eq!(stored.choice.pin, v1_3.pin());
+    assert_eq!(stored.upgrade.as_ref().map(|u| &u.pin), Some(&v1_4.pin()));
+
     let v1_5 = decl_ver(5);
-    b.gate.compiled.push(v1_5.clone());
-    b.gate
+    *b.gate
+        .compiled
+        .iter_mut()
+        .find(|d| d.name == PACK)
+        .expect("bench holds PACK compiled declaration") = v1_5.clone();
+    *b.gate
         .bodies
-        .push(Arc::new(TestPackBody { pin: v1_5.pin() }));
-    let ans = b.call(
+        .iter_mut()
+        .find(|body| body.pin().name == PACK)
+        .expect("bench holds PACK compiled body") = Arc::new(TestPackBody { pin: v1_5.pin() });
+    let (batch_ans, _): (
+        crate::core_body::part_a::pack::AcceptNonWideningUpgradesAnswer,
+        _,
+    ) = Bench::done_as(b.call(
         owner,
         core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES,
         &crate::core_body::part_a::pack::AcceptNonWideningUpgradesArgs {
             upgrades: vec![v1_5.pin()],
         },
         vault_place(),
-    );
+    ));
     assert!(
-        matches!(ans, CallAnswer::Done { .. }),
-        "accept_non_widening_upgrades dropping staged upgrade with held rows present: {ans:?}"
+        batch_ans.skipped.is_empty(),
+        "accept_non_widening_upgrades skipped upgrades unexpectedly: {:?}",
+        batch_ans.skipped
     );
-    assert_shared_catalogue(&b.gate, core_pack::PackState::Active);
+    assert_eq!(
+        batch_ans.landed,
+        vec![crate::core_body::part_a::pack::LandedUpgrade {
+            pack: PACK,
+            from: v1_3.version.clone(),
+            to: v1_5.version.clone(),
+            pin: v1_5.pin(),
+        }]
+    );
+    let stored = assert_shared_catalogue(&b.gate, core_pack::PackState::Active);
+    assert_eq!(stored.choice.pin, v1_5.pin());
+    assert!(
+        stored.upgrade.is_none(),
+        "staged v1.4 dropped on non-widening upgrade: {:?}",
+        stored.upgrade
+    );
 
-    // 4. `pack.remove` of Active pack with held rows present.
-    let ans = b.call(owner, core_pack::verbs::REMOVE, &PACK, vault_place());
-    assert!(
-        matches!(ans, CallAnswer::Done { .. }),
-        "remove active pack with held rows present: {ans:?}"
+    // 4. `pack.remove` of Active pack with held rows present and no staged upgrade attached.
+    let row = decode_catalogue_row(
+        b.call(owner, core_pack::verbs::REMOVE, &PACK, vault_place()),
+        core_pack::PackState::Removed,
     );
-    assert_shared_catalogue(&b.gate, core_pack::PackState::Removed);
+    assert_eq!(row.choice.pin, v1_5.pin());
+    assert!(row.upgrade.is_none());
+    let stored = assert_shared_catalogue(&b.gate, core_pack::PackState::Removed);
+    assert_eq!(stored.choice.pin, v1_5.pin());
+    assert!(stored.upgrade.is_none());
 
     // 5. Turn `hold_code` on, reinstall as Candidate (no tick) -> `pack.replace` (`replace_judged` -> `live_held_of`).
-    let hold_on = b.call(
+    let (hold_on, _): (crate::core_body::part_a::setting::Change, _) = Bench::done_as(b.call(
         owner,
         crate::core_body::part_a::setting::SET,
         &core_decls::setting::SlotValue {
@@ -2296,50 +2352,213 @@ fn pack_catalogue_moves_with_held_rows_keep_catalogue_shared_and_pk1() {
             value: core_setting::Value::Bool(true),
         },
         vault_place(),
-    );
-    assert!(
-        matches!(hold_on, CallAnswer::Done { .. }),
-        "turn hold_code on: {hold_on:?}"
-    );
+    ));
+    assert_eq!(hold_on.direction, core_setting::Direction::Tightens);
+    assert!(hold_on.signed);
     let v2_0 = {
         let mut d = test_pack_decl();
         d.version = Version::new(2, 0, 0);
         d
     };
-    let ans = b.call_raw(
-        owner,
-        core_pack::verbs::INSTALL,
-        v2_0.encode(),
-        vault_place(),
+    let row = decode_catalogue_row(
+        b.call_raw(
+            owner,
+            core_pack::verbs::INSTALL,
+            v2_0.encode(),
+            vault_place(),
+        ),
+        core_pack::PackState::Candidate,
     );
-    assert!(
-        matches!(ans, CallAnswer::Done { .. }),
-        "install candidate v2.0: {ans:?}"
-    );
-    assert_shared_catalogue(&b.gate, core_pack::PackState::Candidate);
+    assert_eq!(row.choice.pin, v2_0.pin());
+    assert!(row.upgrade.is_none());
+    let stored = assert_shared_catalogue(&b.gate, core_pack::PackState::Candidate);
+    assert_eq!(stored.choice.pin, v2_0.pin());
+    assert!(stored.upgrade.is_none());
 
     let v2_1 = {
         let mut d = test_pack_decl();
         d.version = Version::new(2, 1, 0);
         d
     };
-    let ans = b.call_raw(
-        owner,
-        core_pack::verbs::REPLACE,
-        v2_1.encode(),
-        vault_place(),
+    let row = decode_catalogue_row(
+        b.call_raw(
+            owner,
+            core_pack::verbs::REPLACE,
+            v2_1.encode(),
+            vault_place(),
+        ),
+        core_pack::PackState::Candidate,
     );
-    assert!(
-        matches!(ans, CallAnswer::Done { .. }),
-        "replace candidate with held rows present: {ans:?}"
-    );
-    assert_shared_catalogue(&b.gate, core_pack::PackState::Candidate);
+    assert_eq!(row.choice.pin, v2_1.pin());
+    assert!(row.upgrade.is_none());
+    let stored = assert_shared_catalogue(&b.gate, core_pack::PackState::Candidate);
+    assert_eq!(stored.choice.pin, v2_1.pin());
+    assert!(stored.upgrade.is_none());
 
     // 6. `pack.remove` of Candidate while held rows remain: PK1 keeps `Removed` row and `readers: None`.
-    let ans = b.call(owner, core_pack::verbs::REMOVE, &PACK, vault_place());
-    assert!(
-        matches!(ans, CallAnswer::Done { .. }),
-        "remove candidate holding held rows: {ans:?}"
+    let row = decode_catalogue_row(
+        b.call(owner, core_pack::verbs::REMOVE, &PACK, vault_place()),
+        core_pack::PackState::Removed,
     );
-    assert_shared_catalogue(&b.gate, core_pack::PackState::Removed);
+    assert_eq!(row.choice.pin, v2_1.pin());
+    assert!(row.upgrade.is_none());
+    let stored = assert_shared_catalogue(&b.gate, core_pack::PackState::Removed);
+    assert_eq!(stored.choice.pin, v2_1.pin());
+    assert!(stored.upgrade.is_none());
+}
+
+#[test]
+fn accept_non_widening_upgrades_keeps_catalogue_shared_with_removed_pack_holding_held_rows() {
+    let mut b = Bench::open();
+    let owner = b.owner;
+
+    // Write held rows owned by `vaultnotes`, then install a second pack and remove `vaultnotes`
+    // so `open_tables_from_judged` hits the `PackState::Removed` (`kinds_a_removed_pack_leaves`)
+    // branch while rebuilding tables for the peer pack's batch upgrade.
+    let (held_entity, _): (RowKey, _) = Bench::done_as(b.call(
+        owner,
+        VERB_WRITE,
+        &WriteArgs {
+            origin: "held-removed-peer".into(),
+            title: "Owner held note for removed pack".into(),
+            text: "secret held body kept after removal".into(),
+            held: true,
+            source: Source::Observed,
+            fields: BTreeMap::new(),
+            written_from: Vec::new(),
+        },
+        home(),
+    ));
+    let (held_comp, _): (RowKey, _) = Bench::done_as(b.call(
+        owner,
+        VERB_PUT_COMP,
+        &PutCompArgs {
+            key: RowKey::new(TABLE_COMP, b"comp-held-removed".to_vec()),
+            text: "secret companion kept after removal".into(),
+            written_from: vec![held_entity.clone()],
+        },
+        home(),
+    ));
+    let snap = b.gate.store.snapshot();
+    assert!(
+        snap.get(&held_entity)
+            .expect("held entity stands")
+            .readers
+            .is_some()
+    );
+    assert!(
+        snap.get(&held_comp)
+            .expect("held companion stands")
+            .readers
+            .is_some()
+    );
+
+    let peer = Name::new("peerpack");
+    let peer_decl = |minor: u32| {
+        let mut d = Declaration::new(peer.clone(), Version::new(1, minor, 0));
+        d.body = BodyForm::Compiled;
+        d
+    };
+    let peer_v1_0 = peer_decl(0);
+    b.gate.compiled.push(peer_v1_0.clone());
+    b.gate.bodies.push(Arc::new(TestPackBody {
+        pin: peer_v1_0.pin(),
+    }));
+    let (installed, _): (crate::core_body::part_a::pack::CatalogueAnswer, _) =
+        Bench::done_as(b.call_raw(
+            owner,
+            core_pack::verbs::INSTALL,
+            peer_v1_0.encode(),
+            vault_place(),
+        ));
+    let installed_row = installed.row.expect("installed peer catalogue row");
+    assert_eq!(installed_row.state, core_pack::PackState::Active);
+    assert_eq!(installed_row.choice.pin, peer_v1_0.pin());
+    let tick = b.next_ms();
+    let _ = b.gate.tick(at(tick), TickBudget::default());
+
+    let (removed, _): (crate::core_body::part_a::pack::CatalogueAnswer, _) =
+        Bench::done_as(b.call(owner, core_pack::verbs::REMOVE, &PACK, vault_place()));
+    let removed_row = removed.row.expect("removed vaultnotes catalogue row");
+    assert_eq!(removed_row.state, core_pack::PackState::Removed);
+    let tick = b.next_ms();
+    let _ = b.gate.tick(at(tick), TickBudget::default());
+
+    let peer_v1_1 = peer_decl(1);
+    *b.gate
+        .compiled
+        .iter_mut()
+        .find(|d| d.name == peer)
+        .expect("bench holds peer compiled declaration") = peer_v1_1.clone();
+    *b.gate
+        .bodies
+        .iter_mut()
+        .find(|body| body.pin().name == peer)
+        .expect("bench holds peer compiled body") = Arc::new(TestPackBody {
+        pin: peer_v1_1.pin(),
+    });
+
+    let (batch_ans, _): (
+        crate::core_body::part_a::pack::AcceptNonWideningUpgradesAnswer,
+        _,
+    ) = Bench::done_as(b.call(
+        owner,
+        core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES,
+        &crate::core_body::part_a::pack::AcceptNonWideningUpgradesArgs {
+            upgrades: vec![peer_v1_1.pin()],
+        },
+        vault_place(),
+    ));
+    assert!(
+        batch_ans.skipped.is_empty(),
+        "accept_non_widening_upgrades skipped upgrades unexpectedly: {:?}",
+        batch_ans.skipped
+    );
+    assert_eq!(
+        batch_ans.landed,
+        vec![crate::core_body::part_a::pack::LandedUpgrade {
+            pack: peer.clone(),
+            from: peer_v1_0.version.clone(),
+            to: peer_v1_1.version.clone(),
+            pin: peer_v1_1.pin(),
+        }]
+    );
+
+    let snap = b.gate.store.snapshot();
+    let peer_stored = snap
+        .get(&core_pack::row_key(&peer))
+        .expect("peer catalogue row stands");
+    assert!(
+        peer_stored.readers.is_none(),
+        "peer pack.catalogue row must stay shared, got {:?}",
+        peer_stored.readers
+    );
+    let peer_parsed: core_pack::CatalogueRow =
+        postcard::from_bytes(&peer_stored.body).expect("peer catalogue row decodes");
+    assert_eq!(peer_parsed.state, core_pack::PackState::Active);
+    assert_eq!(peer_parsed.choice.pin, peer_v1_1.pin());
+    assert!(peer_parsed.upgrade.is_none());
+
+    let pack_stored = snap
+        .get(&core_pack::row_key(&PACK))
+        .expect("removed pack catalogue row stands");
+    assert!(
+        pack_stored.readers.is_none(),
+        "removed pack.catalogue row must stay shared, got {:?}",
+        pack_stored.readers
+    );
+    let pack_parsed: core_pack::CatalogueRow =
+        postcard::from_bytes(&pack_stored.body).expect("removed pack catalogue row decodes");
+    assert_eq!(pack_parsed.state, core_pack::PackState::Removed);
+
+    let tick = b.next_ms();
+    let _ = b.gate.tick(at(tick), TickBudget::default());
+    assert!(
+        b.gate.tables.kinds.get(&KIND_HELD).is_some(),
+        "PK-1 keeps removed pack held entity kind in rebuilt tables"
+    );
+    assert!(
+        b.gate.tables.kinds.get(&KIND_COMP).is_some(),
+        "PK-1 keeps removed pack held companion kind in rebuilt tables"
+    );
 }

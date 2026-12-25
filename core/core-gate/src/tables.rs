@@ -882,9 +882,11 @@ pub fn core_decl() -> Result<Declaration, Refusal> {
 /// the row still holds rows of (`core_pack::catalogue::live_held`), then those of the row's pin; each is cited as the
 /// newest of those declarations says that says anything of it. A removed row may be a removed candidate's: its pin
 /// was never in force, and the rows it is kept for are read by the older declarations it holds.
-fn kinds_a_removed_pack_leaves(catalogue: &dyn View, row: &core_pack::catalogue::CatalogueRow) -> Result<Option<Declaration>, Refusal> {
+fn kinds_a_removed_pack_leaves(
+    row: &core_pack::catalogue::CatalogueRow,
+    live: &BTreeSet<core_pack::ContentHash>,
+) -> Result<Option<Declaration>, Refusal> {
     let pin = &row.choice.pin;
-    let live = core_pack::catalogue::live_held(catalogue, row)?;
     let mut kept = Declaration::new(pin.name.clone(), pin.version.clone());
     let mut said = Vec::new();
     for hash in live.iter().chain(row.pin_in_force().as_ref().map(|p| &p.hash)) {
@@ -1127,7 +1129,28 @@ pub fn build_tables(core: &Declaration, compiled: &[Declaration], catalogue: &dy
 ///    (how a kind is cited is the build's word at once: `model_subjects::cited`);
 /// 3. each of them that fits is taken, in name order, until no more fits; one that clashes or
 ///    names what nobody declares is left out with its refusal and the vault still opens (PK-5).
-pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue: &dyn View) -> Result<OpenedTables, Refusal> {
+pub fn open_tables_from(
+    core: &Declaration,
+    compiled: &[Declaration],
+    catalogue: &dyn View,
+) -> Result<OpenedTables, Refusal> {
+    open_tables_from_judged(core, compiled, catalogue, |row| {
+        core_pack::catalogue::live_held(catalogue, row)
+    })
+}
+
+/// [`open_tables_from`], with each catalogue row's live held declarations judged by `live_held_of`
+/// (e.g. `core_pack::catalogue::live_held(&read.snapshot, row)` on the whole snapshot before
+/// narrowing, PK-1) so rebuilding tables over an act's overlay reads catalogue rows from
+/// `catalogue` without scanning held rows through a narrowed view.
+pub fn open_tables_from_judged(
+    core: &Declaration,
+    compiled: &[Declaration],
+    catalogue: &dyn View,
+    mut live_held_of: impl FnMut(
+        &core_pack::catalogue::CatalogueRow,
+    ) -> Result<BTreeSet<core_pack::ContentHash>, Refusal>,
+) -> Result<OpenedTables, Refusal> {
     let of_the_build = put_together(core, compiled)?;
     check_core_purposes()?;
 
@@ -1155,7 +1178,7 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
         }
         // CHOICE[C61]: a pack switched off or removed keeps its declaration in the tables while its rows may remain.
         if row.state == PackState::Removed {
-            match kinds_a_removed_pack_leaves(catalogue, &row) {
+            match live_held_of(&row).and_then(|live| kinds_a_removed_pack_leaves(&row, &live)) {
                 Ok(kept) => pending.extend(kept),
                 Err(refusal) => left_out.push((row.choice.pin.clone(), refusal)),
             }
@@ -1164,7 +1187,11 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
         // PK-1 for every other state: the kinds of each declaration the row still holds rows of are fed to the
         // Store, apart from the declaration used for dispatch (a candidate that holds an older live declaration,
         // an active row that holds one). A row whose held declarations do not read feeds none and is told.
-        match core_pack::catalogue::live_held(catalogue, &row).and_then(|live| live.iter().map(|hash| row.declaration(hash)).collect::<Result<Vec<_>, _>>()) {
+        match live_held_of(&row).and_then(|live| {
+            live.iter()
+                .map(|hash| row.declaration(hash))
+                .collect::<Result<Vec<_>, _>>()
+        }) {
             Ok(held) => {
                 for decl in held {
                     cited_by_held.push((name.clone(), decl.version, decl.cited));
