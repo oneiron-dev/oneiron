@@ -500,3 +500,283 @@ fn the_three_landed_frame_forms_answer_as_before() {
         root_lead.id
     );
 }
+
+#[test]
+fn a_put_out_seated_member_is_unseated_by_a_frame_and_revise_seats_the_rest() {
+    let home = Home::with(&[]);
+    let owner: PersonId = read(home.first_person());
+    let root = frame_result(&home, json!({}));
+    let root_id: ProjectId = read(&root["project"]);
+    let alice = home.seat("alice");
+    let departed = home.seat("departed");
+    let bob = home.seat("bob");
+    let alice_id: PersonId = read(&alice.id);
+    let departed_id: PersonId = read(&departed.id);
+
+    let child_place = home.start_project("orchard");
+    let child_id_val = child_place["project"]["One"].clone();
+    let child_id: ProjectId = read(&child_id_val);
+    let expected_place: Place = read(&child_place);
+
+    // Seat Alice and Departed on the standing project, then put Departed out of the vault.
+    let seed = frame_result(
+        &home,
+        json!({"project": child_id_val, "add_members": [alice.id, departed.id]}),
+    );
+    output(revise_with_frame(&home, &seed));
+    let before = read_seats(&home, &child_place, &child_id_val);
+    assert_eq!(before.members, sorted_people(&[alice_id, departed_id]));
+
+    home.owner(
+        "people.put_out",
+        json!({"person": departed.id, "how": "Remove"}),
+    );
+
+    // The after-change check still refuses a frame that leaves the put-out member seated.
+    let still_seated = home.ask(
+        "project_frame",
+        json!({"project": child_id_val, "add_members": [bob.id]}),
+    );
+    assert!(still_seated.get("result").is_none(), "{still_seated}");
+    assert_eq!(word(&still_seated), "project.not_in_vault");
+
+    // Framing the removal of the put-out seated member succeeds without writing, and signs only
+    // the requested removal.
+    let unseat = frame_result(
+        &home,
+        json!({"project": child_id_val, "remove_members": [departed.id]}),
+    );
+    assert_eq!(
+        result_keys(&unseat),
+        keys(&["project", "place", "args_raw"])
+    );
+    assert_eq!(unseat["project"], child_id_val);
+    assert_eq!(unseat["place"], child_place);
+    let signed = decode_revised(&unseat);
+    assert_eq!(signed.signer, owner);
+    assert_eq!(signed.body.project, child_id);
+    assert_eq!(signed.body.place, expected_place);
+    assert_eq!(signed.body.seats.members, vec![alice_id]);
+    assert_eq!(signed.body.seats.board, vec![owner]);
+    assert_eq!(signed.body.seats.lead, None);
+    assert_eq!(signed.body.seats.parents, vec![root_id]);
+    assert_eq!(
+        read_seats(&home, &child_place, &child_id_val),
+        before,
+        "project_frame must write nothing"
+    );
+
+    // `project.revise` accepts the signed unseating and leaves only the remaining seats.
+    output(revise_with_frame(&home, &unseat));
+    let after = read_seats(&home, &child_place, &child_id_val);
+    assert_eq!(after.members, vec![alice_id]);
+    assert_eq!(after.board, vec![owner]);
+    assert_eq!(after.lead, None);
+    assert_eq!(after.parents, vec![root_id]);
+
+    // Once unseated, naming the put-out person in `remove_members` again is refused (F2).
+    let repeat_remove = home.ask(
+        "project_frame",
+        json!({"project": child_id_val, "remove_members": [departed.id]}),
+    );
+    assert!(repeat_remove.get("result").is_none(), "{repeat_remove}");
+    assert_eq!(word(&repeat_remove), "project.not_in_vault");
+}
+
+#[test]
+fn after_a_put_out_member_is_unseated_the_project_changes_again() {
+    let home = Home::with(&[]);
+    let owner: PersonId = read(home.first_person());
+    let alice = home.seat("alice");
+    let bob = home.seat("bob");
+    let carol = home.seat("carol");
+    let departed = home.seat("departed");
+    let alice_id: PersonId = read(&alice.id);
+    let bob_id: PersonId = read(&bob.id);
+    let carol_id: PersonId = read(&carol.id);
+
+    let child_place = home.start_project("orchard");
+    let child_id = child_place["project"]["One"].clone();
+
+    let seed = frame_result(
+        &home,
+        json!({"project": child_id, "add_members": [alice.id, departed.id]}),
+    );
+    output(revise_with_frame(&home, &seed));
+    home.owner(
+        "people.put_out",
+        json!({"person": departed.id, "how": "Remove"}),
+    );
+
+    // Unseat the put-out member.
+    let unseat = frame_result(
+        &home,
+        json!({"project": child_id, "remove_members": [departed.id]}),
+    );
+    output(revise_with_frame(&home, &unseat));
+    assert_eq!(
+        read_seats(&home, &child_place, &child_id).members,
+        vec![alice_id]
+    );
+
+    // Add a new member on the unwedged project.
+    let add_bob = frame_result(&home, json!({"project": child_id, "add_members": [bob.id]}));
+    output(revise_with_frame(&home, &add_bob));
+    let after_add = read_seats(&home, &child_place, &child_id);
+    assert_eq!(after_add.members, sorted_people(&[alice_id, bob_id]));
+    assert_eq!(after_add.lead, None);
+
+    // Name the project's lead on the unwedged project.
+    let set_lead = frame_result(&home, json!({"project": child_id, "lead": carol.id}));
+    output(revise_with_frame(&home, &set_lead));
+    let after_lead = read_seats(&home, &child_place, &child_id);
+    assert_eq!(after_lead.members, sorted_people(&[alice_id, bob_id]));
+    assert_eq!(after_lead.lead, Some(carol_id));
+    assert_eq!(after_lead.board, vec![owner]);
+}
+
+#[test]
+fn a_put_out_person_never_seated_is_still_refused_in_remove() {
+    let home = Home::with(&[]);
+    let alice = home.seat("alice");
+    let seated_departed = home.seat("seated-departed");
+    let never_seated = home.seat("never-seated");
+
+    let child_place = home.start_project("orchard");
+    let child_id = child_place["project"]["One"].clone();
+
+    let seed = frame_result(
+        &home,
+        json!({"project": child_id, "add_members": [alice.id, seated_departed.id]}),
+    );
+    output(revise_with_frame(&home, &seed));
+    let before = read_seats(&home, &child_place, &child_id);
+
+    home.owner(
+        "people.put_out",
+        json!({"person": seated_departed.id, "how": "Remove"}),
+    );
+    home.owner(
+        "people.put_out",
+        json!({"person": never_seated.id, "how": "Remove"}),
+    );
+
+    let stranger = PersonId::of(&[b"never-admitted-stranger"]);
+    for req in [
+        json!({"project": child_id, "remove_members": [never_seated.id]}),
+        json!({"project": child_id, "remove_members": [stranger]}),
+        json!({"project": child_id, "remove_members": [seated_departed.id, never_seated.id]}),
+        json!({"project": child_id, "remove_members": [seated_departed.id, stranger]}),
+        json!({"project": child_id, "remove_members": [seated_departed.id], "add_members": [never_seated.id]}),
+        json!({"project": child_id, "remove_members": [seated_departed.id], "lead": never_seated.id}),
+    ] {
+        let reply = home.ask("project_frame", req.clone());
+        assert!(reply.get("result").is_none(), "{req}: {reply}");
+        assert_eq!(word(&reply), "project.not_in_vault", "{req}: {reply}");
+    }
+
+    assert_eq!(read_seats(&home, &child_place, &child_id), before);
+}
+
+#[test]
+fn a_put_out_lead_leaves_when_replaced_in_the_same_frame() {
+    let home = Home::with(&[]);
+    let owner: PersonId = read(home.first_person());
+    let alice = home.seat("alice");
+    let bob = home.seat("bob");
+    let lead_and_member = home.seat("lead-and-member");
+    let lead_only = home.seat("lead-only");
+    let root_departed = home.seat("root-departed");
+    let alice_id: PersonId = read(&alice.id);
+    let bob_id: PersonId = read(&bob.id);
+
+    // Case 1: a put-out person seated as both `lead` and a member on a child project.
+    let orchard_place = home.start_project("orchard");
+    let orchard_id = orchard_place["project"]["One"].clone();
+    let seed_orchard = frame_result(
+        &home,
+        json!({
+            "project": orchard_id,
+            "add_members": [alice.id, lead_and_member.id],
+            "lead": lead_and_member.id,
+        }),
+    );
+    output(revise_with_frame(&home, &seed_orchard));
+    home.owner(
+        "people.put_out",
+        json!({"person": lead_and_member.id, "how": "Remove"}),
+    );
+
+    // Removing only from `members` or replacing only `lead` still leaves them seated and is
+    // refused by the after-change check.
+    for incomplete in [
+        json!({"project": orchard_id, "remove_members": [lead_and_member.id]}),
+        json!({"project": orchard_id, "lead": bob.id}),
+    ] {
+        let reply = home.ask("project_frame", incomplete.clone());
+        assert!(reply.get("result").is_none(), "{incomplete}: {reply}");
+        assert_eq!(
+            word(&reply),
+            "project.not_in_vault",
+            "{incomplete}: {reply}"
+        );
+    }
+
+    // Removing from `members` and naming a new in-vault `lead` in the same frame unseats them
+    // completely, and `project.revise` applies it.
+    let replace_both = frame_result(
+        &home,
+        json!({
+            "project": orchard_id,
+            "remove_members": [lead_and_member.id],
+            "lead": bob.id,
+        }),
+    );
+    output(revise_with_frame(&home, &replace_both));
+    let orchard_after = read_seats(&home, &orchard_place, &orchard_id);
+    assert_eq!(orchard_after.members, vec![alice_id]);
+    assert_eq!(orchard_after.lead, Some(bob_id));
+    assert_eq!(orchard_after.board, vec![owner]);
+
+    // Case 2: a put-out person seated as `lead` alone (not in `members`) leaves when a new `lead`
+    // is named; naming them in `remove_members` is refused because they are not in `members`.
+    let meadow_place = home.start_project("meadow");
+    let meadow_id = meadow_place["project"]["One"].clone();
+    let seed_meadow = frame_result(
+        &home,
+        json!({
+            "project": meadow_id,
+            "add_members": [alice.id],
+            "lead": lead_only.id,
+        }),
+    );
+    output(revise_with_frame(&home, &seed_meadow));
+    home.owner(
+        "people.put_out",
+        json!({"person": lead_only.id, "how": "Remove"}),
+    );
+
+    let bad_remove = home.ask(
+        "project_frame",
+        json!({"project": meadow_id, "remove_members": [lead_only.id], "lead": bob.id}),
+    );
+    assert!(bad_remove.get("result").is_none(), "{bad_remove}");
+    assert_eq!(word(&bad_remove), "project.not_in_vault");
+
+    let replace_lead = frame_result(&home, json!({"project": meadow_id, "lead": bob.id}));
+    output(revise_with_frame(&home, &replace_lead));
+    let meadow_after = read_seats(&home, &meadow_place, &meadow_id);
+    assert_eq!(meadow_after.members, vec![alice_id]);
+    assert_eq!(meadow_after.lead, Some(bob_id));
+
+    // Case 3: the root `{"lead": PERSON}` form replaces a put-out root lead with no wedge.
+    let seed_root_lead = frame_result(&home, json!({"lead": root_departed.id}));
+    output(revise_with_frame(&home, &seed_root_lead));
+    home.owner(
+        "people.put_out",
+        json!({"person": root_departed.id, "how": "Remove"}),
+    );
+    let replace_root_lead = frame_result(&home, json!({"lead": bob.id}));
+    output(revise_with_frame(&home, &replace_root_lead));
+    assert_eq!(home.owner("project.read_root_lead", Value::Null), bob.id);
+}

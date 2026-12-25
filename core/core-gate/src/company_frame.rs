@@ -16,7 +16,7 @@ use core_project::moves::{
 use core_project::read::{history, read_in_force, root_project};
 use core_project::revision::place_of;
 pub use core_project::{CardId, ProjectId};
-use core_project::{RevisionKind, SignedRevision, normalized, words};
+use core_project::{RevisionKind, Seats, SignedRevision, normalized, words};
 use core_rows::scope::{Axis, Moment, Place};
 use core_rows::store::View;
 use core_secret::KeyHandle;
@@ -80,12 +80,19 @@ impl SeatChange {
         self.lead
     }
 
-    fn named_people(&self) -> impl Iterator<Item = PersonId> + '_ {
-        self.add_members
+    /// People the change places into a seat (`add_members` and `lead`), who must be in the vault.
+    fn incoming_people(&self) -> impl Iterator<Item = PersonId> + '_ {
+        self.add_members.iter().copied().chain(self.lead)
+    }
+
+    /// People named in `remove_members` who are not currently in `before.members`. A put-out
+    /// member seated now may be removed; anyone else named in `remove_members` must be in the
+    /// vault.
+    fn unseated_removals<'a>(&'a self, before: &'a Seats) -> impl Iterator<Item = PersonId> + 'a {
+        self.remove_members
             .iter()
             .copied()
-            .chain(self.remove_members.iter().copied())
-            .chain(self.lead)
+            .filter(|person| !before.members.contains(person))
     }
 }
 
@@ -263,9 +270,16 @@ impl Gate {
         at: Moment,
     ) -> Result<CompanyFrame, Refusal> {
         let (key, signer) = self.local_owner_signer()?;
-        self.require_all_in_vault(change.named_people(), "a named person is not in the vault")?;
+        self.require_all_in_vault(
+            change.incoming_people(),
+            "a named person is not in the vault",
+        )?;
         let mut body = draft_change(view, change.project(), at)?;
         let before_seats = normalized(&body.seats);
+        self.require_all_in_vault(
+            change.unseated_removals(&before_seats),
+            "a named person is not in the vault",
+        )?;
         body.seats
             .members
             .retain(|member| !change.remove_members().contains(member));
@@ -379,8 +393,8 @@ mod tests {
     use core_base::register::Name;
     use core_pack_api::{ActInput, PlaceFrom};
     use core_people::Presented;
+    use core_project::Slice;
     use core_project::moves::NewCard;
-    use core_project::{Seats, Slice};
     use core_scope::room::RoomRoster;
     use core_secret::Keystore;
     use serde::Serialize;
