@@ -155,6 +155,10 @@ the server outside the sandbox. (`<workspace>/.agents/mcp_config.json` takes the
     its `wrote:` line, what was said in it (`said`, or its part of the transcript that `transcript_path` names) and the
     line `the harness of this turn ended without an answer: <reason>`. The next start shows it.
   - `"unread": <reason>`: the transcript could not be read, so nobody knows how the turn ended (below).
+- An end whose words are the host's own, and not the person's, says so by `--host-ended`: the MCP server's end of the turn
+  its own start opened, and a start's closing of a turn whose session ended without an end. Every read that gives a
+  turn's mark then gives `HostEnded` on its row; the words stay as they are. The fixed lines of an end with no answer and
+  of a turn the next ask cuts are the host's too and read the same. The mark says who wrote the end's words, nothing else.
 - A turn the next ask cuts: a start that finds its own session's turn still open closes it before it opens its own. The
   turn is kept NOT Complete, with its `wrote:` line and the line `this turn was cut by the next ask of its session`; when
   the start's JSON names a transcript (`transcript_path`) the hook can read, with what was said until the cut too. The

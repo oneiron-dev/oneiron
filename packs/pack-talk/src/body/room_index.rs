@@ -15,10 +15,12 @@
 //! before it (its marker absent) is read by the room's one family as before, and completed in the same way at its
 //! next post ([`complete_by_place`]).
 
-use super::{Read, ReadAsk, Sight, StandingTurn, page_refused, seen_by};
+use super::{Held, Read, ReadAsk, Sight, StandingTurn, page_refused, seen_by};
 use crate::body::{Call, done};
 use crate::forms::{End, Message, RoomAfter, RoomFrom, RoomOrder, Turn, TurnMark};
-use crate::kept_forms::{conversation_row_key, message_of, message_row_key, turn_of, turn_row_key};
+use crate::kept_forms::{
+    conversation_row_key, message_ended_of, message_of, message_row_key, turn_of, turn_row_key,
+};
 use crate::kinds;
 use crate::turn_plan::WrittenOn;
 use core_pack_api::Answer;
@@ -580,7 +582,7 @@ pub(super) fn complete(
             batch = add(batch, draft);
         }
     }
-    for (id, (message, _)) in &read.messages {
+    for (id, (message, ..)) in &read.messages {
         let Some(row) = call.view.get(&message_row_key(room, message.turn, *id)) else {
             continue;
         };
@@ -913,17 +915,12 @@ impl Points<'_, '_> {
     }
 
     /// A turn as the whole room's read holds it: its messages in order and its newest end.
-    fn standing(
-        &self,
-        id: Id,
-        turn: Turn,
-        texts: &mut BTreeMap<Id, (Message, String)>,
-    ) -> StandingTurn {
+    fn standing(&self, id: Id, turn: Turn, texts: &mut BTreeMap<Id, Held>) -> StandingTurn {
         let prefix = turn_row_key(self.room, id).key;
         let mut held: Vec<(u32, Id, End)> = Vec::new();
         for (key, row) in self.call.view.scan(&TABLE_MESSAGE, &prefix) {
-            let (Some(message), Some((body, text, _))) =
-                (crate::kept_forms::own_id(&key), message_of(&row))
+            let (Some(message), Some((body, text, host_ended, _))) =
+                (crate::kept_forms::own_id(&key), message_ended_of(&row))
             else {
                 continue;
             };
@@ -932,7 +929,7 @@ impl Points<'_, '_> {
             }
             held.push((body.order, message, body.end.unwrap_or(End::Incomplete)));
             self.messages.borrow_mut().insert(message, Some(id));
-            texts.insert(message, (body, text));
+            texts.insert(message, (body, text, host_ended));
         }
         held.sort_by_key(|(order, id, _)| (*order, *id));
         let end = held.last().map_or(turn.end, |(_, _, end)| *end);
@@ -1200,7 +1197,7 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
                 .filter_map(|message| {
                     texts
                         .get(&message.message)
-                        .and_then(|(row, _)| row.quote)
+                        .and_then(|(row, ..)| row.quote)
                         .map(|quote| points.strip(message.message, quote))
                 })
                 .collect();
@@ -1551,7 +1548,7 @@ pub(super) fn read_named(
         for message in &standing_turn.messages {
             let scalars = texts
                 .get(message)
-                .map_or(0, |(_, text): &(Message, String)| text.chars().count());
+                .map_or(0, |(_, text, _): &Held| text.chars().count());
             standing.quotable.insert(
                 *message,
                 crate::turn_plan::Quotable {
@@ -1714,7 +1711,7 @@ pub(super) fn complete_asks(
             batch = add(batch, draft);
         }
     }
-    for (id, (message, _)) in &read.messages {
+    for (id, (message, ..)) in &read.messages {
         let Some(row) = call.view.get(&message_row_key(room, message.turn, *id)) else {
             continue;
         };

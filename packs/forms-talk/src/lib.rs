@@ -9,7 +9,7 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::reaction_chain::Reactor;
 use core_pack_api::rows::scope::{Moment, Place};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Reverse;
 
 /// How a turn ends: on its last message. `Incomplete` is an interrupted reply that holds only what arrived.
@@ -28,6 +28,11 @@ pub enum TurnMark {
     /// written and signed by the carrier's own key as carrier, never by the Owner's. Every read shows it as carried,
     /// not signed by the Owner; it confers no standing.
     Carried,
+    /// The words this turn ENDS with are the host's own, not its author's: the server the turn stood at ended, or its
+    /// session did with no end of its own. It says who wrote the end's words and nothing else: it gives no standing,
+    /// no sight and no power, and what the author had said before stays the author's. A read says it from the end it
+    /// serves ([`MessageKept::host_ended`]); no turn's own row is ever written with it.
+    HostEnded,
 }
 
 /// The scope of `once_for`: one answer of this author, or one answer in all.
@@ -155,7 +160,8 @@ pub struct Turn {
     /// The end it was first written with. A later post that `continues` it writes messages; the newest end is on
     /// the turn's last message.
     pub end: End,
-    /// Its named mark: `JobEnd` on a turn of `talk.turn.job_end`; `None` on every other turn.
+    /// Its named mark: `JobEnd` on a turn of `talk.turn.job_end`, `Carried` on a carried answer; on a turn a read
+    /// serves, `HostEnded` where the host wrote the words of its newest end; `None` on every other turn.
     pub mark: Option<TurnMark>,
 }
 
@@ -574,4 +580,23 @@ pub struct MessageKept {
     pub quote: Option<QuoteArgs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<End>,
+    /// The words of that `end` were written by the host ([`TurnMark::HostEnded`]). A message kept before there was
+    /// such a mark, and every other one, holds no field at all.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "tail"
+    )]
+    pub host_ended: bool,
+}
+
+/// Reads a field added at the END of a kept form. Bytes from before it end where the field would begin, and postcard
+/// gives no default for a missing last field: here it reads as the field's default. A self-describing reader stays
+/// strict.
+fn tail<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
+    if d.is_human_readable() {
+        T::deserialize(d)
+    } else {
+        Ok(T::deserialize(d).unwrap_or_default())
+    }
 }

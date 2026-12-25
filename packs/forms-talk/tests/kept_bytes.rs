@@ -26,6 +26,9 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::Message, pack_talk::forms::Message>("Message");
     kept.holds::<forms::MessageHeader, pack_talk::forms::MessageHeader>("MessageHeader");
     kept.holds::<forms::MessageKept, pack_talk::kept_forms::MessageKept>("MessageKept");
+    kept.holds::<forms::MessageKept, pack_talk::kept_forms::MessageKept>(
+        "MessageKept, with `host_ended`",
+    );
     kept.holds::<forms::MessageSeen, pack_talk::forms::MessageSeen>("MessageSeen");
     kept.holds::<forms::OnceFor, pack_talk::forms::OnceFor>("OnceFor");
     kept.holds::<Vec<forms::OnceScope>, Vec<pack_talk::forms::OnceScope>>("OnceScope, every case");
@@ -86,6 +89,9 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::TurnHeader, pack_talk::forms::TurnHeader>("TurnHeader");
     kept.holds::<forms::TurnKept, pack_talk::kept_forms::TurnKept>("TurnKept");
     kept.holds::<Vec<forms::TurnMark>, Vec<pack_talk::forms::TurnMark>>("TurnMark, every case");
+    kept.holds::<Vec<forms::TurnMark>, Vec<pack_talk::forms::TurnMark>>(
+        "TurnMark, with `HostEnded`",
+    );
     kept.holds::<forms::TurnPlacing, pack_talk::forms::TurnPlacing>("TurnPlacing");
     kept.holds::<forms::TurnRead, pack_talk::forms::TurnRead>("TurnRead");
     kept.holds::<forms::TurnSeen, pack_talk::forms::TurnSeen>("TurnSeen");

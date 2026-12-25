@@ -76,7 +76,8 @@
 //! gives none ([`host_node::hook::GIVEN_AT_DOOR`]). In the SSH form the seat's own start mark in its key folder on the
 //! vault's host tells it, where no `ONEIRON_SESSION` is handed on. When the server ends (its input closes, or SIGTERM,
 //! SIGINT or SIGHUP) it ends the turn its own start opened in the seat's room by `hook end`, as a harness's hook end
-//! does; a server killed without an end leaves that turn open.
+//! does, and says that the words of that end are the host's own ([`HOST_ENDED`]); a server killed without an end leaves
+//! that turn open.
 //!
 //! A SESSION THAT GOES ON (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn): a harness that resumes a
 //! session in a new process may fire no start hook (Antigravity's CLI fires none), and the door's own start would close
@@ -95,7 +96,8 @@ pub use host_node::code_mode_help::takes_nothing;
 use host_node::code_mode_help::{fields_named, input_schema, kind_of, not_here_says};
 use host_node::forms::{Forms, WalkForms};
 use host_node::hook::{
-    AS_VAR, DOOR_SESSION, MAP_TOOL, MCP_FULL_VAR, PLACE_VAR, REPLY_VIEW_VAR, SESSION_VAR, START_MAP,
+    AS_VAR, DOOR_SESSION, HOST_ENDED, MAP_TOOL, MCP_FULL_VAR, PLACE_VAR, REPLY_VIEW_VAR,
+    SESSION_VAR, START_MAP,
 };
 use model_reply::{VIEW_FIELD, View};
 use serde::Deserialize;
@@ -1925,7 +1927,8 @@ struct DoorEnd {
 static DOOR_OPEN: std::sync::Mutex<Option<DoorEnd>> = std::sync::Mutex::new(None);
 
 /// THE SERVER'S END (row m3-hooked-seat-gets-one-start): the turn its own start opened is ended by `hook end` of its
-/// session, as a hook end does, saying the server ended; once (the input's end and a signal may both come).
+/// session, as a hook end does, saying the server ended, in words that are the host's own ([`HOST_ENDED`]); once (the
+/// input's end and a signal may both come).
 pub fn end_door_start() {
     let mut open = DOOR_OPEN.lock().unwrap_or_else(|e| e.into_inner());
     let Some(DoorEnd {
@@ -1947,7 +1950,7 @@ pub fn end_door_start() {
         return;
     }
     let mut end = Command::new(program);
-    end.args(["hook", "end", "--session", &session]);
+    end.args(["hook", "end", "--session", &session, HOST_ENDED]);
     for (k, v) in envs {
         match v {
             Some(v) => end.env(k, v),

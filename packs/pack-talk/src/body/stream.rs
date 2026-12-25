@@ -199,7 +199,16 @@ fn flush(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, (posting, ke
         writer_left: None,
         flushed,
     };
-    kept::keep(call, Ask::Post { ask: Box::new(ask), stream: Some(stream), stated: None, files: Vec::new() })
+    kept::keep(
+        call,
+        Ask::Post {
+            ask: Box::new(ask),
+            stream: Some(stream),
+            stated: None,
+            files: Vec::new(),
+            host_ended: false,
+        },
+    )
 }
 
 /// The saved parts of a stream, in order, as one text, and the keys of their rows.
@@ -263,7 +272,16 @@ fn end_stream(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, by: Han
     dropping.push(key.clone());
     let ask = row.hand_over(version, call.cx.at, call.cx.act, text, by);
     let stream = kept::StreamRows { place: stored.place, dropping, putting: Vec::new(), disarming: Some(key), arming: None, writer_left, flushed: None };
-    kept::keep(call, Ask::Post { ask: Box::new(ask), stream: Some(stream), stated: None, files: Vec::new() })
+    kept::keep(
+        call,
+        Ask::Post {
+            ask: Box::new(ask),
+            stream: Some(stream),
+            stated: None,
+            files: Vec::new(),
+            host_ended: false,
+        },
+    )
 }
 
 /// A stream ended with no turn: every row of it is deleted in a batch that expects the stream's row as this act

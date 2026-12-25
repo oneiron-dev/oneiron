@@ -129,8 +129,8 @@ pub mod kinds {
 /// Its verbs.
 pub mod verbs {
     use core_pack_api::base::register::Name;
-    /// Write: a turn, whole. `forms::PostArgs` to `forms::Posted`; with files between its texts,
-    /// `turn_files::PostInput`.
+    /// Write: a turn, whole. `forms::PostArgs` to `forms::Posted`; with files between its texts, or ended in the
+    /// host's own words (`forms::TurnMark::HostEnded`), `turn_files::PostInput`.
     pub const TURN_POST: Name = Name::new("talk.turn.post");
     /// Write: a turn no longer shows one of its file parts, by its author or an Owner; the file stays where it is kept.
     /// `turn_files::FileNamed` to the same.

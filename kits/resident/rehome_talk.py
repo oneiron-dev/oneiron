@@ -7,8 +7,9 @@ It gives which new turn stands for which old one. That map is the caller's alone
 The old room is only read. Before telling any turn, every visible turn is checked and both rooms' rosters are compared so
 nobody in the new room can read carried history they could not read in the old room. Every turn is told by its own author,
 under that author's own Grants, with the verb that writes its mark: a job's end with talk.turn.job_end, a carried answer
-with talk.turn.carry_answer. So neither comes to read as a fresh word of its author's. What an author may not do at the
-new place ends the run with the door's answer: nobody tells a turn for another, and nobody is added to a room.
+with talk.turn.carry_answer. So neither comes to read as a fresh word of its author's; and an end the host wrote in its
+own words is posted as that again (`host_ended`). What an author may not do at the new place ends the run with the
+door's answer: nobody tells a turn for another, and nobody is added to a room.
 
 A run that was cut is run again with the same arguments. Every write is submitted under its stable call name (`once`), so
 the door gives its first answer for what it has already done, no turn is told twice, and unrelated local posts in the new
@@ -112,7 +113,7 @@ def check_tellable(seen, source):
         answer = carried(seen)
         if answer is None or answer["what"] == "ask" and answer["id"] not in source:
             why = "talk.turn.carry_answer cannot tell this carried answer again"
-    elif mark not in (None, "JobEnd"):
+    elif mark not in (None, "JobEnd", "HostEnded"):
         why = f"no verb is known here that writes the mark {mark}"
     if why is not None:
         raise ValueError(f"turn {seen['turn']} cannot be carried: {why}")
@@ -255,6 +256,8 @@ class Copies:
             verb = {"JobEnd": "talk.turn.job_end", "Carried": "talk.turn.carry_answer"}.get(row["mark"], verb)
         args = {"placing": placing, "end": said[-1]["end"] or "Incomplete",
                 "parts": [{"text": message["text"], "quote": message["quote"]} for message in said]}
+        if row["mark"] == "HostEnded" and write == self.writes[seen["turn"]][-1]:
+            args["host_ended"] = True  # the mark is of the turn's newest end, which its last write holds
         if verb == "talk.turn.carry_answer":
             answer = carried(seen)
             args = {"room": self.room, "ask": self.turns.get(answer["id"], answer["id"]), "text": answer["words"]}

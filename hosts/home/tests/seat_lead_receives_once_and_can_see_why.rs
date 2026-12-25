@@ -211,6 +211,24 @@ fn keyed_ack_clears_unread_to_zero() {
     refuses!(c.owner_refused("gpu.report.handover", hand) => "gpu.report_conflict");
 }
 
+/// Who wrote the words an opening ends with says nothing of whether it is complete: one that the host ended for a session
+/// that was gone takes the report in too.
+#[test]
+fn an_opening_the_host_ended_takes_the_report_in_as_any_other() {
+    let c = Company::open(linked);
+    let (lead, room) = (&c.team.lead, &c.team.room);
+    let (order, record) = called_off(&c, "its session is gone");
+    let briefing = c.briefing(lead, room, "gone", "review");
+    assert!(briefing.contains(&owed(&order, &record)), "{briefing}");
+    let end = ["end", "--session", "gone", "--host-ended"];
+    let said = json!({"asked": "review", "said": "its server ended"});
+    c.hooked(lead, room, &end, said);
+    let taken = json!({"Received": record["report"]});
+    c.until("the report taken in", || {
+        (status(&c, &order)["report"] == taken).then_some(())
+    });
+}
+
 /// Reports are paged newest first, ids breaking a tie; an acknowledged one stays in the pages, not in the count and
 /// not in an opening.
 #[test]

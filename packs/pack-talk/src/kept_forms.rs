@@ -50,7 +50,25 @@ pub fn turn_body(turn: &Turn, text: String, level: u8) -> Result<TurnBody, Strin
 
 /// The core's message row of a planned message, at `level`.
 pub fn message_body(room: Id, message: &Message, text: String, level: u8) -> Result<MessageBody, String> {
-    let kept = MessageKept { parent: message.parent, answers: message.answers, quote: message.quote, end: message.end };
+    message_body_ended(room, message, text, level, false)
+}
+
+/// [`message_body`] of a message whose `end` is told in the host's own words, when `host_ended`
+/// ([`MessageKept::host_ended`]).
+pub fn message_body_ended(
+    room: Id,
+    message: &Message,
+    text: String,
+    level: u8,
+    host_ended: bool,
+) -> Result<MessageBody, String> {
+    let kept = MessageKept {
+        parent: message.parent,
+        answers: message.answers,
+        quote: message.quote,
+        end: message.end,
+        host_ended,
+    };
     Ok(MessageBody { conversation: conversation_of(room), turn: TurnId(message.turn), order: message.order, text, level, kept: encode(&kept).map_err(|e| e.to_string())? })
 }
 
@@ -95,9 +113,23 @@ pub fn turn_of(row: &Row) -> Option<(Turn, String, u8)> {
 
 /// A stored message read back as the pack's `Message`, with its text and band.
 pub fn message_of(row: &Row) -> Option<(Message, String, u8)> {
+    let (message, text, _, level) = message_ended_of(row)?;
+    Some((message, text, level))
+}
+
+/// [`message_of`], and before the band whether the words of the message's `end` are the host's own.
+pub fn message_ended_of(row: &Row) -> Option<(Message, String, bool, u8)> {
     let body: MessageBody = row.read_in_form().ok()?;
     let kept: MessageKept = decode(&body.kept).ok()?;
-    Some((Message { turn: body.turn.0, order: body.order, parent: kept.parent, answers: kept.answers, quote: kept.quote, end: kept.end }, body.text, body.level))
+    let message = Message {
+        turn: body.turn.0,
+        order: body.order,
+        parent: kept.parent,
+        answers: kept.answers,
+        quote: kept.quote,
+        end: kept.end,
+    };
+    Some((message, body.text, kept.host_ended, body.level))
 }
 
 #[cfg(test)]

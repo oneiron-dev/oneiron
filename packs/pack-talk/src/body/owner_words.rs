@@ -3,7 +3,7 @@
 
 use super::Call;
 use crate::body::relay::{BindingRow, RelayBinding, binding_key};
-use crate::forms::{End, RelayEvidence, RelayKind, TurnSeen, WordSource, opens_carried};
+use crate::forms::{End, RelayEvidence, RelayKind, TurnMark, TurnSeen, WordSource, opens_carried};
 use crate::kept_forms::turn_row_key;
 use crate::kinds;
 use core_pack_api::base::fingerprint::Id;
@@ -21,7 +21,9 @@ pub(crate) fn sources(call: &Call<'_>, lead: Id, turns: &[TurnSeen]) -> Vec<Word
         .iter()
         .filter(|t| t.row.author != lead)
         .filter(|t| t.row.addressed_to.is_empty() || t.row.addressed_to.contains(&lead))
-        .filter(|t| t.end == End::Complete && t.row.mark.is_none() && t.row.asks_again.is_none())
+        // Who wrote its end's words says nothing of whose turn it is.
+        .filter(|t| matches!(t.row.mark, None | Some(TurnMark::HostEnded)))
+        .filter(|t| t.end == End::Complete && t.row.asks_again.is_none())
         .filter_map(|t| {
             let relayed = through_a_relay(call, t, &owners)?;
             let words = if relayed {

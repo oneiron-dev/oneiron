@@ -106,11 +106,12 @@ impl Hook {
         } else {
             "Complete"
         };
+        let host_ended = handed.host_ended();
         let seat = current_seat();
         let mut wrote = wrote;
         if let Some(open) = open {
             let closing = handed.recording(Some(&whole_text(open)), wrote, &seat);
-            match self.post(room, head, &open["turn"], &closing, end) {
+            match self.post(room, head, &open["turn"], &closing, end, host_ended) {
                 // Only losing the open turn is a reason to post separately. A refusal
                 // of the work itself must not be retried as a smaller recording.
                 EndPost::Refused(word) if lost_the_open_turn(word) => {
@@ -126,9 +127,9 @@ impl Hook {
         let digest = live_import::turn_digest(&parts);
         let posted = if read == RoomRead::Refused {
             // No head to follow, and a refused read is never told again.
-            self.post(room, head, &Value::Null, &parts, end)
+            self.post(room, head, &Value::Null, &parts, end, host_ended)
         } else {
-            let args = |head: &Value| parts_args(room, head, &Value::Null, &parts, end);
+            let args = |head: &Value| parts_args(room, head, &Value::Null, &parts, end, host_ended);
             let first = self.call_raw(POST, &args(head));
             let (answer, _) = self.post_after_head_raw(room, first, args);
             EndPost::from_raw(answer)
@@ -160,7 +161,7 @@ impl Hook {
         };
         // 58 characters: a start that reads only a header's first 60 of a message names it whole.
         let notice = [format!("{UNREAD}{NOT_KEPT_WHOLE}")];
-        let posted = self.post(room, head, &open["turn"], &notice, "Incomplete");
+        let posted = self.post(room, head, &open["turn"], &notice, "Incomplete", true);
         let marked = match &posted {
             EndPost::Kept(_) => "its end is marked not kept for the next start",
             EndPost::Refused(_) => "the line that marks its end not kept is refused too",

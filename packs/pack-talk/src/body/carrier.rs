@@ -822,7 +822,7 @@ fn person_request_closed_bound(
             && ans.effective_end == End::Complete
             && ans.addressed_to == [note.writer]
             && match ans.mark {
-                None => {
+                None | Some(TurnMark::HostEnded) => {
                     ans.author == receiver
                         && is_bound_request_answer(&ans.first_line, note.id, kind)
                 }

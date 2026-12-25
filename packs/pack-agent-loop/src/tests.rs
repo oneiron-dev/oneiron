@@ -496,6 +496,7 @@ mod talk_cause_and_branch_rules {
                 answers: None,
                 quote: None,
                 end: m_end,
+                host_ended: false,
             };
             let m_body = MessageBody {
                 conversation: conv,

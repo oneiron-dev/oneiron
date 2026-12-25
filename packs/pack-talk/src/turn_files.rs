@@ -73,6 +73,10 @@ pub struct PlacedFile {
 pub struct PostInput {
     pub post: PostArgs,
     pub files: Vec<PlacedFile>,
+    /// The words this post ends its turn with are the host's own, not the author's: the turn then reads
+    /// `forms::TurnMark::HostEnded`, the one mark a post can give. In the bytes it follows the files, and there and in
+    /// JSON it is written only when it is true.
+    pub host_ended: bool,
 }
 
 /// One part of a post's JSON as it is written.
@@ -89,11 +93,18 @@ enum PartOut<'a> {
 
 impl Serialize for PostInput {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        let PostInput { post, files } = self;
-        if files.is_empty() {
+        let PostInput {
+            post,
+            files,
+            host_ended,
+        } = self;
+        if files.is_empty() && !host_ended {
             return post.serialize(to);
         }
         if !to.is_human_readable() {
+            if *host_ended {
+                return (post, files, host_ended).serialize(to);
+            }
             return (post, files).serialize(to);
         }
         let mut parts = Vec::with_capacity(post.parts.len() + files.len());
@@ -107,11 +118,14 @@ impl Serialize for PostInput {
             }
             parts.extend(post.parts.get(before).map(PartOut::Words));
         }
-        let mut input = to.serialize_struct("PostInput", 4)?;
+        let mut input = to.serialize_struct("PostInput", 4 + usize::from(*host_ended))?;
         input.serialize_field("placing", &post.placing)?;
         input.serialize_field("parts", &parts)?;
         input.serialize_field("end", &post.end)?;
         input.serialize_field("level", &post.level)?;
+        if *host_ended {
+            input.serialize_field("host_ended", host_ended)?;
+        }
         input.end()
     }
 }
@@ -124,6 +138,8 @@ struct PostText {
     end: End,
     #[serde(default)]
     level: Option<u8>,
+    #[serde(default)]
+    host_ended: Option<bool>,
 }
 
 /// One part of that JSON: a text, with what it quotes, or a file.
@@ -179,7 +195,11 @@ impl PostText {
             end: self.end,
             level: self.level,
         };
-        Ok(PostInput { post, files })
+        Ok(PostInput {
+            post,
+            files,
+            host_ended: self.host_ended.unwrap_or_default(),
+        })
     }
 }
 
@@ -193,8 +213,14 @@ impl<'de> Deserialize<'de> for PostInput {
             post: PostArgs,
             #[serde(deserialize_with = "read_tail")]
             files: Vec<PlacedFile>,
+            #[serde(deserialize_with = "read_tail")]
+            host_ended: bool,
         }
-        let Wire { post, files } = Wire::deserialize(from)?;
+        let Wire {
+            post,
+            files,
+            host_ended,
+        } = Wire::deserialize(from)?;
         let texts = post.parts.len();
         let in_order = files.is_sorted_by_key(|placed| placed.after);
         if !in_order || files.last().is_some_and(|last| last.after as usize > texts) {
@@ -202,7 +228,11 @@ impl<'de> Deserialize<'de> for PostInput {
                 "expected files in the order of the texts they stand between",
             ));
         }
-        Ok(PostInput { post, files })
+        Ok(PostInput {
+            post,
+            files,
+            host_ended,
+        })
     }
 }
 

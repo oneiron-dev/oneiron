@@ -10,11 +10,12 @@ use crate::forms::{
     QuoteStrip, ReactionArgs, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs, ReadThreadArgs,
     ReadTurnArgs, ReadTurnModelsArgs, RepliesPage, RoomAfter, RoomFrom, RoomOrder, RoomPage,
     SessionCloseArgs, SessionClosed, SpanRead, StreamEnded, StripState, ThreadPage, Turn,
-    TurnHeader, TurnModel, TurnModels, TurnSeen,
+    TurnHeader, TurnMark, TurnModel, TurnModels, TurnSeen,
 };
 use crate::kept_forms::{
-    conversation_of, conversation_prefix, conversation_row_key, message_body, message_of,
-    message_row_key, own_id, stamped_level, turn_body, turn_of, turn_row_key,
+    conversation_of, conversation_prefix, conversation_row_key, message_body_ended,
+    message_ended_of, message_of, message_row_key, own_id, stamped_level, turn_body, turn_of,
+    turn_row_key,
 };
 use crate::turn_files::{FileNamed, PlacedFile};
 use crate::turn_plan::{
@@ -56,12 +57,13 @@ pub(super) mod room_threads;
 /// What a verb asks of the kept rows.
 pub(crate) enum Ask {
     /// A turn to write, or further messages of one. `stream`: the post hands over a stream's saved text. `files`: what
-    /// it puts between its texts.
+    /// it puts between its texts. `host_ended`: the words it ends the turn with are the host's own.
     Post {
         ask: Box<PostAsk>,
         stream: Option<StreamRows>,
         stated: Option<u8>,
         files: Vec<PlacedFile>,
+        host_ended: bool,
     },
     /// A carried answer (`talk.turn.carry_answer`, q84): a post addressed to `asker` alone, the author of the ask the
     /// act's view showed in this room. The room's roster is NOT read by the core's `scope.read_roster`: that read is
@@ -146,16 +148,18 @@ impl Ask {
         ceilings: turn_plan::Ceilings,
         mark: Option<crate::forms::TurnMark>,
     ) -> Result<Ask, Refusal> {
-        Ask::post_with_files(cx, args, ceilings, mark, Vec::new())
+        Ask::post_with_files(cx, args, ceilings, mark, Vec::new(), false)
     }
 
-    /// The same ask of a post that puts `files` between its texts: with a file it needs no text.
+    /// The same ask of a post that puts `files` between its texts: with a file it needs no text. `host_ended`: as
+    /// [`Ask::Post`] has it.
     pub(crate) fn post_with_files(
         cx: &ActContext,
         args: &crate::forms::PostArgs,
         ceilings: turn_plan::Ceilings,
         mark: Option<crate::forms::TurnMark>,
         files: Vec<PlacedFile>,
+        host_ended: bool,
     ) -> Result<Ask, Refusal> {
         let may_be_empty = !files.is_empty();
         turn_plan::check_ask(&args.placing, &args.parts, may_be_empty, ceilings)
@@ -180,6 +184,7 @@ impl Ask {
             stream: None,
             stated: args.level,
             files,
+            host_ended,
         })
     }
 }
@@ -200,6 +205,9 @@ fn form_refused(what: &str, e: impl std::fmt::Display) -> Refusal {
 const PURPOSE_UNSEEN: core_pack_api::base::fingerprint::Purpose =
     core_pack_api::base::fingerprint::Purpose::new("talk.unseen");
 
+/// A message the view gave, with its text, and whether the words of the end it holds are the host's own.
+type Held = (Message, String, bool);
+
 /// What one act read of a room's conversation: what stands for a plan (with `Standing::unseen`: the turns a shown
 /// turn or the head names that this act is not shown, ids alone that no read gives and no input may name) and the
 /// texts its view gave.
@@ -207,8 +215,7 @@ struct Read {
     standing: Standing,
     /// Positions of visible turns only, never the unseen placeholders used for planning.
     shown: BTreeMap<Id, usize>,
-    /// Each message the view gave, with its text.
-    messages: BTreeMap<Id, (Message, String)>,
+    messages: BTreeMap<Id, Held>,
 }
 
 /// Reads the room's conversation through the act's view: the view gives only the turns this reader is shown (the
@@ -220,7 +227,9 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
     let mut by_turn: BTreeMap<Id, Vec<(u32, Id, End)>> = BTreeMap::new();
     let mut messages = BTreeMap::new();
     for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
-        let (Some(id), Some((message, text, _))) = (own_id(&key), message_of(&row)) else {
+        let (Some(id), Some((message, text, host_ended, _))) =
+            (own_id(&key), message_ended_of(&row))
+        else {
             continue;
         };
         by_turn.entry(message.turn).or_default().push((
@@ -228,7 +237,7 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
             id,
             message.end.unwrap_or(End::Incomplete),
         ));
-        messages.insert(id, (message, text));
+        messages.insert(id, (message, text, host_ended));
     }
     let mut standing = Standing::default();
     let mut shown = BTreeMap::new();
@@ -253,7 +262,7 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
         for (_, message, _) in &held {
             let scalars = messages
                 .get(message)
-                .map_or(0, |(_, text): &(Message, String)| text.chars().count());
+                .map_or(0, |(_, text, _): &Held| text.chars().count());
             standing.quotable.insert(
                 *message,
                 Quotable {
@@ -418,7 +427,9 @@ fn read_private_thread(
     let mut by_turn: BTreeMap<Id, Vec<(u32, Id, End)>> = BTreeMap::new();
     let mut messages = BTreeMap::new();
     for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
-        let (Some(id), Some((message, text, _))) = (own_id(&key), message_of(&row)) else {
+        let (Some(id), Some((message, text, host_ended, _))) =
+            (own_id(&key), message_ended_of(&row))
+        else {
             continue;
         };
         by_turn.entry(message.turn).or_default().push((
@@ -426,7 +437,7 @@ fn read_private_thread(
             id,
             message.end.unwrap_or(End::Incomplete),
         ));
-        messages.insert(id, (message, text));
+        messages.insert(id, (message, text, host_ended));
     }
     let mut standing = Standing::default();
     let mut shown = BTreeMap::new();
@@ -442,7 +453,7 @@ fn read_private_thread(
         for (_, message, _) in &held {
             let scalars = messages
                 .get(message)
-                .map_or(0, |(_, text): &(Message, String)| text.chars().count());
+                .map_or(0, |(_, text, _): &Held| text.chars().count());
             standing.quotable.insert(
                 *message,
                 Quotable {
@@ -678,6 +689,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             stream,
             stated,
             files,
+            host_ended,
         } => {
             let files = super::turn_files::looked_for(call, files)?;
             let handles = ask
@@ -700,7 +712,9 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
             };
             if let Some(read) = try_read_private_thread_post(call, &ask, stream.is_some(), roster)?
             {
-                return write_post(call, &read, &ask, None, stated, origin, true, &files);
+                return write_post(
+                    call, &read, &ask, None, stated, origin, true, &files, host_ended,
+                );
             }
             // A plain post in an indexed room reads what it names, not the room (row m3-talk-turn-plan-flat-in-old-vault).
             let read = match room_index::read_for_post(call, &ask).filter(|_| stream.is_none()) {
@@ -715,7 +729,9 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 }
                 None => read_room(call, ask.placing.room, roster)?,
             };
-            write_post(call, &read, &ask, stream, stated, origin, false, &files)
+            write_post(
+                call, &read, &ask, stream, stated, origin, false, &files, host_ended,
+            )
         }
         Ask::Carry { ask, asker } => {
             // In an indexed room a carried answer reads what it names, as a plain post does (row
@@ -737,6 +753,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 ChoiceOrigin::Forbidden,
                 false,
                 &[],
+                false,
             )
         }
         Ask::Bound { ask, lead } => {
@@ -757,6 +774,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 ChoiceOrigin::Forbidden,
                 false,
                 &[],
+                false,
             )
         }
         Ask::Press {
@@ -781,6 +799,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 ChoiceOrigin::Press(choice_turn),
                 false,
                 &[],
+                false,
             )
         }
         Ask::AskAgain(args) => {
@@ -841,6 +860,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
                 ChoiceOrigin::Forbidden,
                 false,
                 &[],
+                false,
             )
         }
         Ask::React { args, put } => super::reactions::react(call, args, put),
@@ -1096,7 +1116,7 @@ fn guard_choice(
 
 /// The write of one planned post: the conversation's, the session's, the turn's and each message's rows, each born
 /// once (expected absent), stamped at the band `stamped_level` gives; this pack's head, line and tail rows; and a row
-/// for each of `files`.
+/// for each of `files`. `host_ended` is kept beside the end, on the message that holds it.
 #[allow(clippy::too_many_arguments)]
 fn write_post(
     call: &Call<'_>,
@@ -1107,6 +1127,7 @@ fn write_post(
     origin: ChoiceOrigin,
     private_thread: bool,
     files: &[super::turn_files::Looked],
+    host_ended: bool,
 ) -> Result<Answer, Refusal> {
     let cx = call.cx;
     let room = ask.placing.room;
@@ -1242,7 +1263,8 @@ fn write_post(
         }
     }
     for message in &plan.messages {
-        let body = message_body(room, &message.row, message.text.clone(), band)
+        let host_ended = host_ended && message.row.end.is_some();
+        let body = message_body_ended(room, &message.row, message.text.clone(), band, host_ended)
             .map_err(|e| form_refused("a message", e))?;
         batch = born(
             batch,
@@ -1439,8 +1461,8 @@ fn pack_rows(
 /// A turn as a read serves it: its row and its messages in order, each with its text as the view gave it. ONE rule
 /// for every link field: an id of a turn or a message this act is not shown (it stands unseen, was erased, or never
 /// was) is cleared before the row is served, so no served row names it. ONE end for a turn: the row is served with the
-/// turn's newest end (on its last message), so a turn a later post completed reads Complete on its row too; the
-/// stored row is not rewritten.
+/// turn's newest end (on its last message), so a turn a later post completed reads Complete on its row too, and with
+/// the mark `HostEnded` when that end's words are the host's own; the stored row is not rewritten.
 fn seen(read: &Read, turn: &StandingTurn) -> TurnSeen {
     seen_by(read, &read.messages, turn)
 }
@@ -1492,11 +1514,7 @@ impl Sight for Read {
 }
 
 /// [`seen`], with the links judged by `sight` and the texts of the turn's messages from `messages`.
-fn seen_by(
-    sight: &dyn Sight,
-    messages: &BTreeMap<Id, (Message, String)>,
-    turn: &StandingTurn,
-) -> TurnSeen {
+fn seen_by(sight: &dyn Sight, messages: &BTreeMap<Id, Held>, turn: &StandingTurn) -> TurnSeen {
     let turn_shown = |id: &Id| sight.turn_shown(id);
     let message_shown = |id: &Id| sight.message_turn(id).is_some();
     let session_shown = |id: &Id| sight.session_shown(id);
@@ -1509,7 +1527,11 @@ fn seen_by(
     row.answers = row.answers.filter(message_shown);
     row.started_session = row.started_session.filter(session_shown);
     row.end = turn.end;
-    let message = |id: &Id, (row, text): &(Message, String)| {
+    let last = turn.messages.last().and_then(|id| messages.get(id));
+    if last.is_some_and(|(_, _, host_ended)| *host_ended) {
+        row.mark = row.mark.or(Some(TurnMark::HostEnded));
+    }
+    let message = |id: &Id, (row, text, _): &Held| {
         let mut row = row.clone();
         row.parent = row.parent.filter(message_shown);
         row.answers = row.answers.filter(message_shown);
@@ -1541,7 +1563,7 @@ fn seen_by(
 /// alike, so the strip tells its reader nothing of which, and names no id of it.
 fn strip(read: &Read, by_message: Id, quote: crate::forms::QuoteArgs) -> QuoteStrip {
     match read.messages.get(&quote.message) {
-        Some((_, text)) => {
+        Some((_, text, _)) => {
             let words = text
                 .chars()
                 .skip(quote.start as usize)
@@ -1731,7 +1753,7 @@ fn answer_read(
                 .filter_map(|message| {
                     read.messages
                         .get(&message.message)
-                        .and_then(|(row, _)| row.quote)
+                        .and_then(|(row, ..)| row.quote)
                         .map(|quote| strip(read, message.message, quote))
                 })
                 .collect();

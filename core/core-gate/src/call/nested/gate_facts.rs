@@ -398,6 +398,8 @@ struct WireMessageKept {
     quote: Option<WireQuoteArgs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     end: Option<WireTalkEnd>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    host_ended: bool,
 }
 
 fn opening_intake(

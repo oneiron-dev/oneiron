@@ -28,11 +28,15 @@ pub(crate) type Looked = (PlacedFile, bool);
 /// The ask of `talk.turn.post`. What needs no stored row is judged here: the texts and the files together are the
 /// parts `talk.turn.parts_max` counts, and each file's stated length is held against `talk.turn.file_bytes_max`.
 pub(super) fn post(call: &Call<'_>, input: PostInput) -> Result<Ask, Refusal> {
-    let PostInput { post, files } = input;
+    let PostInput {
+        post,
+        files,
+        host_ended,
+    } = input;
     let ceilings = call.body.ceilings(call.cx)?;
     let parts = post.parts.len().saturating_add(files.len());
     let largest = files.iter().map(|placed| placed.part.bytes).max();
-    let ask = Ask::post_with_files(call.cx, &post, ceilings, None, files)?;
+    let ask = Ask::post_with_files(call.cx, &post, ceilings, None, files, host_ended)?;
     let too_many = |key, most, what| {
         Err(super::kept::refused(PlanRefused::TooMany {
             key,

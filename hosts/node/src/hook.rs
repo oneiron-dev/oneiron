@@ -151,7 +151,7 @@
 //!   and their reads whole; a turn it cannot show is never read past its header. Unless full ids are asked for
 //!   ([`FULL_VIEWS`]), the names of the people and the rooms are read too: with the recall, in its request, by a start
 //!   that names no session; in two requests more by one that names its session, when its lines show anybody unnamed.
-//! - `[--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>]`: the turn from the standard input (plain text, or
+//! - `[--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] [--host-ended]`: the turn from the standard input (plain text, or
 //!   Claude Code's `Stop` JSON, whose `transcript_path` gives what was asked and what was said) is kept as a turn of
 //!   the person in the room (`talk.turn.post`): it goes on with the open turn its OWN session's last start opened
 //!   and completes it, with one line `wrote: <kind> <note>, ...` for each note the person wrote, or revised in place,
@@ -181,6 +181,11 @@
 //!   `wrote:` line. `"died": <reason>` (an exit code, a provider's refusal): its harness ended without an answer. The
 //!   turn is kept as one that was cut: NOT Complete, with what it wrote and said until then and its reason ([`DIED`]);
 //!   the end says so on the standard error ([`HARNESS_DIED`]), and the person's next start shows it.
+//!   WORDS THE HOST WROTE (row a-turn-the-host-ended-in-its-own-words-carries-a-mark). An end whose words are the
+//!   host's own and not the person's is posted as that (`host_ended`), and every read that gives a turn's mark then
+//!   gives `HostEnded`. `--host-ended` says it of the words handed in: the door's server says so of the turn its own
+//!   start opened, and a start of a turn it closes for a session that ended without an end. The fixed lines this hook
+//!   writes where a turn has no answer are the host's too: [`NO_WORDS`], [`CUT`], [`DIED`], [`UNREAD`].
 //!
 //! A REFUSED REPLY (row m3-end-reports-a-refused-reply): only a continuation that lost its open
 //! turn (refused as raced, or `talk.link_refused`) is told once more as a turn of its own; a
@@ -1212,13 +1217,18 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         None::<usize>,
     );
     let mut session = None;
-    let (mut compact, mut goes_on) = (false, false);
+    let (mut compact, mut goes_on, mut host_ended) = (false, false, false);
     let mut table = std::env::var(TABLE_VAR).ok();
     let mut flags = rest;
     while let Some(flag) = flags.first() {
-        // The one flag that takes no value.
+        // The two flags that take no value.
         if *flag == "--goes-on" && event == "start" {
             goes_on = true;
+            flags = &flags[1..];
+            continue;
+        }
+        if *flag == HOST_ENDED && event == "end" {
+            host_ended = true;
             flags = &flags[1..];
             continue;
         }
@@ -1345,6 +1355,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             if let Some(why) = handed.rejected {
                 return said(&format!("{why}: nothing kept"));
             }
+            handed.by_host = host_ended;
             let id = session
                 .or_else(|| handed.session.clone())
                 .or_else(env_session);
@@ -1367,7 +1378,8 @@ fn usage() -> ExitCode {
         "usage: [--as <folder>] hook start [--query <words>] [--cause compact] [--place <json>] \
          [--room <id>] [--count <n>] [--session <id>] [--goes-on] [--table <json>] | \
          [--as <folder>] hook compact [--session <id>] | \
-         [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn"
+         [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] \
+         [--host-ended] < turn"
     );
     ExitCode::from(1)
 }
@@ -2668,7 +2680,8 @@ fn end_quietly(
     hook.call(NOTE_WRITE, &args.to_string()).map(|_| ())
 }
 
-/// `hook end` of `session` as this program, the seat's key folder `folder`, handed `said`: the turn kept, as it says.
+/// `hook end` of `session` as this program, the seat's key folder `folder`, handed `said`, the host's own words: the
+/// turn kept, as it says.
 fn end_session(
     folder: &std::path::Path,
     session: &str,
@@ -2682,7 +2695,7 @@ fn end_session(
     let mut end = Command::new(program);
     end.arg("--as")
         .arg(folder)
-        .args(["hook", "end", "--session", session])
+        .args(["hook", "end", "--session", session, HOST_ENDED])
         .env_remove(SESSION_VAR);
     if let Some(place) = place {
         end.args(["--place", place]);
@@ -3591,29 +3604,34 @@ const READ_TURN: &str = "talk.read.turn";
 
 /// The arguments of `talk.turn.post`: a turn after `head`, or further messages of the person's own open turn.
 fn post_args(room: &str, head: &Value, continues: &Value, text: &str, end: &str) -> String {
-    parts_args(room, head, continues, &[text], end)
+    parts_args(room, head, continues, &[text], end, false)
 }
 
+/// The same of a post in several texts; `host_ended`: the words it ends its turn with are the host's own.
 fn parts_args(
     room: &str,
     head: &Value,
     continues: &Value,
     texts: &[impl AsRef<str>],
     end: &str,
+    host_ended: bool,
 ) -> String {
     let parts: Vec<_> = texts
         .iter()
         .map(|s| json!({"text": s.as_ref(), "quote": null}))
         .collect();
-    json!({
+    let mut post = json!({
         "placing": {
             "room": room, "thread": null, "head": head, "answers": null, "addressed": [],
             "once_for": null, "continues": continues, "regenerates": null, "started_session": null
         },
         "parts": parts,
         "end": end
-    })
-    .to_string()
+    });
+    if host_ended {
+        post["host_ended"] = json!(true);
+    }
+    post.to_string()
 }
 
 const POST: &str = "talk.turn.post";
@@ -4823,11 +4841,13 @@ impl Hook {
         continues: &Value,
         texts: &[String],
         end: &str,
+        host_ended: bool,
     ) -> EndPost {
-        let args = parts_args(room, head, continues, texts, end);
+        let args = parts_args(room, head, continues, texts, end, host_ended);
         EndPost::from_raw(self.call_raw(POST, &args))
     }
 
+    /// The post that closes a turn its session's next ask cut: whatever it says is the host's own.
     fn post_at(
         &self,
         place: Option<&str>,
@@ -4837,7 +4857,7 @@ impl Hook {
         texts: &[String],
         end: &str,
     ) -> Result<Value, String> {
-        let args = parts_args(room, head, continues, texts, end);
+        let args = parts_args(room, head, continues, texts, end, true);
         posted_done(self.call_at(place, POST, &args))
     }
 
@@ -6983,6 +7003,10 @@ impl Hook {
 /// The word an end says when the turn it was handed is not kept whole: then it marks no turn Complete.
 pub const NOT_KEPT_WHOLE: &str = "hook.turn_not_kept_whole";
 
+/// The flag of an end that says the words it is handed are the host's own and not the person's: the turn is kept with
+/// them as they are, and with the mark that says so.
+pub const HOST_ENDED: &str = "--host-ended";
+
 /// The first words of what an end keeps of what was asked, and of what was done and said.
 const ASKED: &str = "asked: ";
 const DONE: &str = "done and said: ";
@@ -7035,6 +7059,8 @@ struct Handed {
     no_words: bool,
     /// How the turn was broken off, when it has no answer for that: it is kept with what it did, not Complete.
     broken: Option<Broken>,
+    /// Whoever ended the turn says that the words handed in are the host's own ([`HOST_ENDED`]).
+    by_host: bool,
     /// The transcript the end names, until it is known which part of it is the open turn's.
     transcript: Option<Transcript>,
     /// Single-pass scan of `transcript` (user ask rows with byte offsets/timestamps and work
@@ -7090,6 +7116,12 @@ impl Handed {
                 end
             }
         }
+    }
+
+    /// Whether the words that end the turn are the host's own: whoever ended it says so, or it has no answer and a fixed
+    /// line of this hook stands in the answer's place.
+    fn host_ended(&self) -> bool {
+        self.by_host || self.no_words || self.broken.is_some() || self.unread.is_some()
     }
 
     /// The readable fallback for a plain turn, a turn that was broken off or an unread transcript. How it ended comes

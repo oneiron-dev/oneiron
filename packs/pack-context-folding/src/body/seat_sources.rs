@@ -930,6 +930,7 @@ mod tests {
                 answers: None,
                 quote: None,
                 end,
+                host_ended: false,
             })
             .unwrap()
         };
