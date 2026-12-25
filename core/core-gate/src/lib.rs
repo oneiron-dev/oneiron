@@ -498,59 +498,88 @@ impl Gate {
     /// declaration asks beyond the one in force. The Gate takes none of them by itself: a Grant is the Owner's act, and
     /// his `pack.accept_upgrade` of the linked declaration takes one.
     pub fn changed_packs(&self) -> Vec<ChangedPack> {
+        self.pack_status(&[]).0
+    }
+
+    /// [`Gate::changed_packs`] together with the names in `stock` that are not currently active in
+    /// the vault's catalogue, read from one snapshot and one catalogue scan.
+    pub fn pack_status<'a>(&self, stock: &[&'a str]) -> (Vec<ChangedPack>, Vec<&'a str>) {
         let snap = self.store.snapshot();
         let (rows, _) = core_pack::read_catalogue(&snap);
-        let changed = rows.into_iter().filter_map(|row| {
-            let pin = row.pin_in_force().filter(|_| {
-                matches!(
-                    row.state,
-                    core_pack::PackState::Active | core_pack::PackState::Off
-                )
-            })?;
-            let linked = self
-                .compiled
+        let missing = if stock.is_empty() {
+            Vec::new()
+        } else {
+            stock
                 .iter()
-                .find(|d| &d.name == row.name())
-                .filter(|d| d.pin() != pin)?;
-            let old = row.declaration(&pin.hash).ok()?;
-            let mut asks = core_pack::widening(&old, linked);
-            let mut can_auto_land = row.state == core_pack::PackState::Active
-                && row.apart.is_none()
-                && !core_pack::is_reserved(row.name())
-                && old.pin() == pin
-                && (!linked.body.carries_code()
-                    || self.bodies.iter().any(|b| b.pin() == linked.pin()))
-                && core_pack::can_auto_land(&old, linked);
-            match crate::core_body::part_a::pack::resolve_proved_base(
-                &snap,
-                &self.folded,
-                row.name(),
-                &|pack| crate::open::read_proved_catalogue_record(&snap, pack),
-            ) {
-                crate::core_body::part_a::pack::ProvedBase::None => {}
-                crate::core_body::part_a::pack::ProvedBase::Unreadable => {
+                .copied()
+                .filter(|name| {
+                    !rows.iter().any(|row| {
+                        row.name().as_str() == *name
+                            && row.state == core_pack::PackState::Active
+                            && row.pin_in_force().is_some()
+                    })
+                })
+                .collect()
+        };
+        let changed = rows
+            .into_iter()
+            .filter_map(|row| self.changed_pack_for(&snap, row))
+            .collect();
+        (changed, missing)
+    }
+
+    fn changed_pack_for(
+        &self,
+        snap: &core_store::Snapshot,
+        row: core_pack::CatalogueRow,
+    ) -> Option<ChangedPack> {
+        let pin = row.pin_in_force().filter(|_| {
+            matches!(
+                row.state,
+                core_pack::PackState::Active | core_pack::PackState::Off
+            )
+        })?;
+        let linked = self
+            .compiled
+            .iter()
+            .find(|d| &d.name == row.name())
+            .filter(|d| d.pin() != pin)?;
+        let old = row.declaration(&pin.hash).ok()?;
+        let mut asks = core_pack::widening(&old, linked);
+        let mut can_auto_land = row.state == core_pack::PackState::Active
+            && row.apart.is_none()
+            && !core_pack::is_reserved(row.name())
+            && old.pin() == pin
+            && (!linked.body.carries_code() || self.bodies.iter().any(|b| b.pin() == linked.pin()))
+            && core_pack::can_auto_land(&old, linked);
+        match crate::core_body::part_a::pack::resolve_proved_base(
+            snap,
+            &self.folded,
+            row.name(),
+            &|pack| crate::open::read_proved_catalogue_record(snap, pack),
+        ) {
+            crate::core_body::part_a::pack::ProvedBase::None => {}
+            crate::core_body::part_a::pack::ProvedBase::Unreadable => {
+                can_auto_land = false;
+            }
+            crate::core_body::part_a::pack::ProvedBase::Decl(base_decl) => {
+                if !core_pack::can_auto_land(&base_decl, linked) {
                     can_auto_land = false;
                 }
-                crate::core_body::part_a::pack::ProvedBase::Decl(base_decl) => {
-                    if !core_pack::can_auto_land(&base_decl, linked) {
-                        can_auto_land = false;
-                    }
-                    asks = crate::core_body::part_a::pack::merge_widening(
-                        asks,
-                        core_pack::widening(&base_decl, linked),
-                    );
-                }
+                asks = crate::core_body::part_a::pack::merge_widening(
+                    asks,
+                    core_pack::widening(&base_decl, linked),
+                );
             }
-            Some(ChangedPack {
-                pack: linked.name.clone(),
-                in_force: pin.version,
-                linked: linked.version,
-                linked_pin: linked.pin(),
-                can_auto_land,
-                asks,
-            })
-        });
-        changed.collect()
+        }
+        Some(ChangedPack {
+            pack: linked.name.clone(),
+            in_force: pin.version,
+            linked: linked.version,
+            linked_pin: linked.pin(),
+            can_auto_land,
+            asks,
+        })
     }
 
     /// The store's commit number now.

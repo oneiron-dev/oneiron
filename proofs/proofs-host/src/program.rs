@@ -583,16 +583,52 @@ impl Home {
         (home.serve(), said)
     }
 
+    /// Like [`Home::of_a_making`], passing `flags` to `oneiron run` from the vault's very first open.
+    pub fn of_a_making_with_flags(more: &[&str], flags: &[&str]) -> (Home, String) {
+        let mut home = Home::unmade(&[]);
+        home.flags = flags.iter().map(|flag| (*flag).to_string()).collect();
+        let said = home.make(more);
+        (home.serve(), said)
+    }
+
     /// A joining copy made with `make --joining` and served, holding no vault log yet.
     pub fn joining() -> Home {
+        Self::joining_with_output().0
+    }
+
+    /// Like [`Home::joining`], also returning what `make --joining` printed.
+    pub fn joining_with_output() -> (Home, String) {
         let home = Home::unmade(&[]);
-        said(output_of(
+        let made = said(output_of(
             home.program()
                 .arg("make")
                 .arg(home.machine.data())
                 .arg(home.machine.keys())
                 .arg("--joining"),
         ));
+        (home.serve(), made)
+    }
+
+    /// A vault made by `oneiron host init --no-shell-changes --path <vault>` in a private HOME,
+    /// then served at both doors. On macOS `host init` calls `launchctl`, so this is not for macOS.
+    #[cfg(not(target_os = "macos"))]
+    pub fn of_host_init(more: &[&str]) -> Home {
+        let home = Home::unmade(&[]);
+        let vault = home.file("home/vault");
+        let out = output_of(
+            home.program()
+                .args(["host", "init", "--no-shell-changes", "--path"])
+                .arg(&vault)
+                .args(more),
+        );
+        assert!(
+            out.status.success(),
+            "host init failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::rename(vault.join("data"), home.machine.data()).expect("move data");
+        std::fs::rename(vault.join("keys"), home.machine.keys()).expect("move keys");
         home.serve()
     }
 

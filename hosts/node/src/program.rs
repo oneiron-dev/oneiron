@@ -1,7 +1,7 @@
 //! The command line of a host program: the base host's (`host-node`, which links no pack) and that of a host crate
 //! that links packs (`hosts/home`, the program `oneiron`). Its commands:
 //!
-//! - `<program> make <data> <keys> [--first-person <name>] [--recovery-kit <file>]...`: makes the vault in the empty
+//! - `<program> make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--stock]`: makes the vault in the empty
 //!   data folder (its Owner holds the key on this machine) and prints `made vault <id> on machine <id>, commit N`.
 //!   The vault's recovery kit (the seed of the two keys of its first recovery root) is kept in no folder of the
 //!   vault: each `--recovery-kit` names a new file the Owner wants it in (another disk, a stick), and with none named
@@ -79,6 +79,9 @@
 //!   the vault behind the door (`args_raw`, for `call people.enrol_key --args-raw`).
 //! - `<program> install <pack>`: the Owner's `pack.install` at the door, with the declaration of the linked pack of
 //!   that name (the door's `linked`); the install comes into force at the host's next turn.
+//! - `<program> [--as <folder>] install --stock`: the Owner's `pack.install` of every stock pack not in force, in
+//!   order; a pack in force in another version is left and named with its `accept-upgrade` line, and a pack the Gate
+//!   refuses is named with the Gate's word while the others go on.
 //! - `<program> [--as <folder>] accept-upgrade <pack>`: the Owner's `pack.accept_upgrade` at the door, with the
 //!   declaration of the linked pack of that name: his ONE act that takes a linked pack's changed declaration (`status`
 //!   lists such packs as `packs_changed`, each with what the linked declaration asks beyond the one in force).
@@ -329,6 +332,8 @@ pub fn main_on(
         ["host", "update", rest @ ..] => crate::update::main(rest),
         ["key", "new", folder] => key_new(folder, None),
         ["key", "new", folder, "--person", person] => key_new(folder, Some(person)),
+        ["install", "--stock"] => program.install_stock(None),
+        ["--as", folder, "install", "--stock"] => program.install_stock(Some(folder)),
         ["install", pack] => program.install(pack),
         ["accept-upgrade", pack] => program.accept_upgrade(None, pack),
         ["--as", folder, "accept-upgrade", pack] => program.accept_upgrade(Some(folder), pack),
@@ -425,7 +430,7 @@ impl Program {
         let p = self.name;
         eprintln!("usage: {p} host clock PROFILE");
         eprintln!(
-            "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--embedder <provider>=<program as json>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | form-schema <form name> | stop | id | <data folder> <keys folder> <turns>"
+            "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--stock | --joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--embedder <provider>=<program as json>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] install --stock | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | form-schema <form name> | stop | id | <data folder> <keys folder> <turns>"
         );
         eprintln!("usage: {p} run --unit <data> <keys> [--seats <path>]");
         eprintln!(
@@ -487,7 +492,8 @@ impl Program {
     }
 
     fn make(&self, data: &str, keys: &str, rest: &[&str]) -> ExitCode {
-        let (mut first_person, mut start, mut kits) = (String::new(), Start::OwnersKey, Vec::new());
+        let (mut first_person, mut start, mut kits, mut stock) =
+            (String::new(), Start::OwnersKey, Vec::new(), false);
         let mut words = rest.iter();
         while let Some(word) = words.next() {
             match (*word, words.clone().next()) {
@@ -500,10 +506,14 @@ impl Program {
                     words.next();
                 }
                 ("--joining", _) => start = Start::Joining,
+                ("--stock", _) => stock = true,
                 _ => return self.usage(),
             }
         }
         let joining = matches!(start, Start::Joining);
+        if joining && stock {
+            return self.usage();
+        }
         let full = std::fs::read_dir(data)
             .map(|mut entries| entries.next().is_some())
             .unwrap_or(false);
@@ -514,12 +524,21 @@ impl Program {
             );
             return ExitCode::from(1);
         }
-        let mut host = match open(Opening {
+        let opening = Opening {
             first_person,
             start,
             recovery_kit: kits.iter().map(PathBuf::from).collect(),
             ..self.opening(data, keys)
-        }) {
+        };
+        let stock_decls = if stock {
+            match stock_declarations(&opening.compiled) {
+                Ok(decls) => decls,
+                Err(code) => return code,
+            }
+        } else {
+            Vec::new()
+        };
+        let mut host = match open(opening) {
             Ok(host) => host,
             Err(code) => return code,
         };
@@ -532,6 +551,13 @@ impl Program {
             host.close();
             return ExitCode::SUCCESS;
         }
+        if !stock_decls.is_empty()
+            && let Err(code) = install_stock_on_made(&mut host, &stock_decls)
+        {
+            hand_kit(&mut host, &kits);
+            host.close();
+            return code;
+        }
         println!("{}", made_line(&host));
         hand_kit(&mut host, &kits);
         if let Some(step) = AFTER_MAKING.get() {
@@ -541,10 +567,20 @@ impl Program {
         ExitCode::SUCCESS
     }
 
-    /// `make` for `host init`, which has seen that both folders are empty: the kit goes to the standard error, and
-    /// the answer is what `make` prints.
+    /// `make` for `host init`, which has seen that both folders are empty: installs the program's
+    /// stock packs by the first Owner's own signed `pack.install`, hands the kit to the standard
+    /// error, runs any step after the making, and answers what `make` prints.
     fn make_new(&self, data: &str, keys: &str) -> Result<String, ExitCode> {
-        let mut host = open(self.opening(data, keys))?;
+        let opening = self.opening(data, keys);
+        let stock_decls = stock_declarations(&opening.compiled)?;
+        let mut host = open(opening)?;
+        if !stock_decls.is_empty()
+            && let Err(code) = install_stock_on_made(&mut host, &stock_decls)
+        {
+            hand_kit(&mut host, &[]);
+            host.close();
+            return Err(code);
+        }
         let mut made = made_line(&host);
         hand_kit(&mut host, &[]);
         if let Some(step) = AFTER_MAKING.get() {
@@ -835,6 +871,57 @@ impl Program {
         through_door("call", params)
     }
 
+    /// The Owner's `pack.install` of every stock pack not in force, through the door, in stock
+    /// order. A pack in force in another version is left and named with its `accept-upgrade` line;
+    /// a pack the Gate refuses is named with the Gate's word and the others go on. One line a
+    /// pack; the same word again installs nothing.
+    fn install_stock(&self, as_folder: Option<&str>) -> ExitCode {
+        let key = match open_caller_key(as_folder) {
+            Ok(key) => key,
+            Err(code) => return code,
+        };
+        let Some(at) = door::found_door() else {
+            return no_door();
+        };
+        let status = match ask_door_ok(&at, "status") {
+            Ok(status) => status,
+            Err(code) => return code,
+        };
+        let Some(stock_list) = stock_list_from(&status) else {
+            eprintln!("host.no_stock: this host has no stock pack list");
+            return ExitCode::from(1);
+        };
+        let linked = match ask_door_ok(&at, "linked") {
+            Ok(linked) => linked,
+            Err(code) => return code,
+        };
+        let declared = linked_declarations(&linked);
+        let changed = changed_versions(&status);
+        let not_in_force = missing_stock_set(&status);
+        let mut refused_any = false;
+        for pack in &stock_list {
+            let pack = pack.as_str();
+            if let Some((in_force, linked_ver)) = changed.get(pack) {
+                println!(
+                    "{pack}: in force in another version ({in_force}); `accept-upgrade {pack}` takes the one this host links ({linked_ver})"
+                );
+                continue;
+            }
+            if not_in_force
+                .as_ref()
+                .is_some_and(|missing| !missing.contains(pack))
+            {
+                continue;
+            }
+            match install_one_stock_pack(&at, key.as_ref(), pack, declared.get(pack).copied()) {
+                Ok(true) => {}
+                Ok(false) => refused_any = true,
+                Err(code) => return code,
+            }
+        }
+        ExitCode::from(u8::from(refused_any))
+    }
+
     /// `pack.accept_upgrade` of the linked pack `pack`, through the door: the Owner's ONE act that takes the declaration
     /// this program links in place of the one in force in the vault. Its arguments are the linked declaration's
     /// canonical bytes, as the door's `linked` gives them. With `--as`, the call is proved by the key in that folder.
@@ -886,6 +973,200 @@ impl Program {
         host.close();
         ExitCode::SUCCESS
     }
+}
+
+fn open_caller_key(as_folder: Option<&str>) -> Result<Option<OwnKey>, ExitCode> {
+    let folder = as_folder.map(str::to_string).or_else(|| {
+        std::env::var(crate::hook::AS_VAR)
+            .ok()
+            .filter(|f| !f.trim().is_empty())
+    });
+    folder
+        .map(|f| OwnKey::open(Path::new(&f)))
+        .transpose()
+        .map_err(|e| {
+            eprintln!("{e}");
+            ExitCode::from(1)
+        })
+}
+
+fn ask_door_ok(at: &Path, method: &str) -> Result<Value, ExitCode> {
+    let answer = door::ask(at, method, &json!({})).map_err(|e| {
+        eprintln!("host.door: {e}");
+        ExitCode::from(1)
+    })?;
+    if let Some(err) = answer.get("error") {
+        let message = err["message"].as_str().unwrap_or(method);
+        eprintln!("host.door: {message}");
+        return Err(ExitCode::from(1));
+    }
+    Ok(answer)
+}
+
+fn stock_list_from(status: &Value) -> Option<Vec<String>> {
+    if !door::stock_packs().is_empty() {
+        return Some(
+            door::stock_packs()
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        );
+    }
+    status
+        .pointer("/result/stock_packs_not_in_force")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+}
+
+fn linked_declarations(linked: &Value) -> std::collections::BTreeMap<&str, &str> {
+    linked
+        .pointer("/result/packs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["name"].as_str()?, p["declaration_raw"].as_str()?)))
+        .collect()
+}
+
+fn changed_versions(status: &Value) -> std::collections::BTreeMap<&str, (&str, &str)> {
+    status
+        .pointer("/result/packs_changed")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            Some((
+                entry["pack"].as_str()?,
+                (
+                    entry["in_force"].as_str().unwrap_or("?"),
+                    entry["linked"].as_str().unwrap_or("?"),
+                ),
+            ))
+        })
+        .collect()
+}
+
+fn missing_stock_set(status: &Value) -> Option<std::collections::BTreeSet<&str>> {
+    status
+        .pointer("/result/stock_packs_not_in_force")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+}
+
+/// Sends `pack.install` for one stock pack through the door and prints its one-line outcome.
+/// Returns `Ok(true)` when installed or left in another version, `Ok(false)` when refused or held,
+/// and `Err` when the door connection failed.
+fn install_one_stock_pack(
+    at: &Path,
+    key: Option<&OwnKey>,
+    pack: &str,
+    declaration: Option<&str>,
+) -> Result<bool, ExitCode> {
+    let Some(declaration) = declaration else {
+        println!("{pack}: refused (host.not_linked)");
+        return Ok(false);
+    };
+    let params = json!({
+        "verb": core_pack::verbs::INSTALL.as_str(),
+        "args_raw": declaration,
+    })
+    .to_string();
+    let answer = match key {
+        Some(key) => door::call_as(at, key, &params).map(|(answer, _)| answer),
+        None => door::ask_raw(at, "call", &params),
+    }
+    .map_err(|e| {
+        eprintln!("host.door: {e}");
+        ExitCode::from(1)
+    })?;
+    match answer.pointer("/result/answer").and_then(Value::as_str) {
+        Some("done") => {
+            println!("{pack}: installed");
+            Ok(true)
+        }
+        Some("held") => {
+            println!("{pack}: held");
+            Ok(false)
+        }
+        _ => {
+            let word = answer
+                .pointer("/error/data/word")
+                .and_then(Value::as_str)
+                .or_else(|| answer.pointer("/error/message").and_then(Value::as_str))
+                .unwrap_or("unknown");
+            if word == core_pack::words::ALREADY_INSTALLED.as_str() {
+                println!(
+                    "{pack}: in force in another version; `accept-upgrade {pack}` takes the one this host links"
+                );
+                Ok(true)
+            } else {
+                println!("{pack}: refused ({word})");
+                Ok(false)
+            }
+        }
+    }
+}
+
+/// Resolves the program's ordered stock pack declarations from the linked set.
+fn stock_declarations(compiled: &[Declaration]) -> Result<Vec<Declaration>, ExitCode> {
+    let mut decls = Vec::with_capacity(door::stock_packs().len());
+    for &pack in door::stock_packs() {
+        let Some(decl) = compiled.iter().find(|d| d.name.as_str() == pack) else {
+            eprintln!("host.not_linked: this host links no stock pack {pack}");
+            return Err(ExitCode::from(1));
+        };
+        decls.push(decl.clone());
+    }
+    Ok(decls)
+}
+
+/// Installs each declaration in `decls` into a freshly made, rooted vault by the first Owner's own
+/// signed `pack.install` (the same act `install <pack>` makes at the door).
+fn install_stock_on_made(host: &mut Host, decls: &[Declaration]) -> Result<(), ExitCode> {
+    if !host.gate().standing().rooted {
+        eprintln!("host.stock: a vault that is not rooted installs no stock pack");
+        return Err(ExitCode::from(1));
+    }
+    let place = core_vault::log::log_place();
+    for decl in decls {
+        let call =
+            core_gate::types::CallId::of(&[b"host.stock.install/", decl.name.as_str().as_bytes()]);
+        let input = core_pack_api::ActInput {
+            args: decl.encode(),
+            ..core_pack_api::ActInput::default()
+        }
+        .encode();
+        match host.call_with_this_machines_key(call, core_pack::verbs::INSTALL, input, place) {
+            Some(core_gate::types::CallAnswer::Done { .. }) => {}
+            Some(core_gate::types::CallAnswer::Held { .. }) => {
+                eprintln!(
+                    "host.stock: installing {} was held for an approval",
+                    decl.name
+                );
+                return Err(ExitCode::from(1));
+            }
+            Some(core_gate::types::CallAnswer::Refused { refusal, .. }) => {
+                eprintln!(
+                    "host.stock: installing {} was refused: {refusal}",
+                    decl.name
+                );
+                return Err(ExitCode::from(1));
+            }
+            None => {
+                eprintln!(
+                    "host.stock: this machine keeps no Owner key to install {}",
+                    decl.name
+                );
+                return Err(ExitCode::from(1));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The line of the vault that this open of `host` made.

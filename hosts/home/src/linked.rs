@@ -11,6 +11,45 @@ use core_pack_api::{FormWalker, WorkTry};
 use host_node::program::Linked;
 use pack_model_wire::Wire;
 
+/// The stock packs in force in a fresh vault (`host init`, `make --stock`) and brought in by
+/// `install --stock`: every pack [`linked`] names before `rest_of_the_tree`, plus `lensadopt` and
+/// `savedquery` (the app's view and saved-query screens call them), in an order
+/// `core_pack::check_install` accepts (`talk` and `notes` before `loop`, `code` before `workspace`,
+/// `lens` before `lensadopt`).
+pub const STOCK_PACKS: &[&str] = &[
+    "talk",
+    "notes",
+    "recall",
+    "consolidate",
+    "dreamer",
+    "model",
+    "wire_chat",
+    "extract",
+    "agentdef",
+    "loop",
+    "tasks",
+    "program",
+    "git",
+    "codemode",
+    "code",
+    "workspace",
+    "board",
+    "lens",
+    "views",
+    "artifacts",
+    "plan",
+    "wire_responses",
+    "wire_messages",
+    "library",
+    "budget",
+    "gpu",
+    "linux-scope",
+    "dispatch",
+    "fold",
+    "lensadopt",
+    "savedquery",
+];
+
 /// The packs of M1: talk, notes, recall, consolidation, the Dreamer, model routing, the Chat wire,
 /// and claim extraction. Home also links the Responses and Messages wires.
 /// Of M2 (the builders move in): agent definitions, the saved recipe an agent is made from, and the

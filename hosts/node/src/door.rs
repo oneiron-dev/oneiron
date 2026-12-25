@@ -205,6 +205,20 @@ pub fn install_built_from(stamp: &'static str) {
     BUILT_FROM.set(stamp).expect("one stamp per host");
 }
 
+static STOCK_PACKS: std::sync::OnceLock<&'static [&'static str]> = std::sync::OnceLock::new();
+
+/// Installs the home program's ordered list of stock packs, which `status` checks against the
+/// vault's catalogue (`stock_packs_not_in_force`) and which `make --stock`, `host init` and
+/// `install --stock` install.
+pub fn install_stock_packs(packs: &'static [&'static str]) {
+    STOCK_PACKS.set(packs).expect("one stock list per host");
+}
+
+/// The stock packs installed for this program, if any (`&[]` for the base host).
+pub(crate) fn stock_packs() -> &'static [&'static str] {
+    STOCK_PACKS.get().copied().unwrap_or(&[])
+}
+
 /// What the home program has made once its door serves, on a thread of its own: work that the first call needing it
 /// would otherwise do inside its act (row the-first-recall-ask-after-a-start-answers-under-its-deadline: Recall's
 /// table of tokens). The open does not wait for it and the door answers while it runs; a call that needs what it makes
@@ -1525,6 +1539,8 @@ impl Host {
     fn door_status(&self) -> Value {
         let standing = self.gate.standing();
         let (heap_live, heap_peak) = crate::heap::live_and_peak();
+        let stock = STOCK_PACKS.get().copied();
+        let (packs_changed, stock_missing) = self.gate.pack_status(stock.unwrap_or(&[]));
         let mut status = json!({
             "vault": standing.vault.map(|v| v.0.to_hex()),
             "machine": self.gate.machine().to_hex(),
@@ -1540,7 +1556,7 @@ impl Host {
             "rooted": standing.rooted,
             "ws_door": self.ws_bound,
             "mcp_http_door": self.mcp_http_bound,
-            "packs_changed": self.gate.changed_packs().iter().map(|c| json!({
+            "packs_changed": packs_changed.iter().map(|c| json!({
                 "pack": c.pack.as_str(),
                 "in_force": c.in_force.to_string(),
                 "linked": c.linked.to_string(),
@@ -1550,6 +1566,9 @@ impl Host {
         });
         if let Some(stamp) = BUILT_FROM.get() {
             status["built_from"] = json!(stamp);
+        }
+        if stock.is_some() {
+            status["stock_packs_not_in_force"] = json!(stock_missing);
         }
         status
     }
