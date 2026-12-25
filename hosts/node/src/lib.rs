@@ -505,6 +505,14 @@ pub struct Host {
     ws_bound: Option<String>,
     /// Bound loopback address of the live HTTP MCP door while serving, if bound.
     mcp_http_bound: Option<String>,
+    /// Keys directory of this host (holds `waiting_pairings.json` when pairing answers wait for
+    /// an Owner press).
+    keys_dir: PathBuf,
+    /// Dynamic door-to-door peer path when the opener gave a `DoorPath` (`Host::use_door_path`).
+    door_path: Option<outside::DoorPath>,
+    /// Absolute path of this host's own Owner Unix door while serving, returned to newly joined
+    /// machines over the outside door so the two link over their doors without a restart.
+    owner_door_path: Option<PathBuf>,
     /// What serves the vault's embedder here, when the opener gave programs for it: it follows the role before each
     /// tick, so that the tick fills through what the role names now.
     home_embedder: Option<Arc<outside::home_embedder::HomeEmbedder>>,
@@ -781,6 +789,9 @@ impl Host {
             outside_ports,
             ws_bound: None,
             mcp_http_bound: None,
+            keys_dir: keys,
+            door_path: None,
+            owner_door_path: None,
             home_embedder,
         };
         host.gate.wait_reads_for(read_wait);
@@ -1032,7 +1043,47 @@ impl Host {
         self.vault_ids.refresh(&self.gate);
         self.lend_peer_proof();
         self.met.insert(offer.shown_on);
+        self.lend_peer_proof();
         Ok(answer)
+    }
+
+    /// The joining machine's side of a pairing using an existing key handle already stored in
+    /// this host's keystore (e.g. the key proved on the outside door before opening the store).
+    pub fn answer_pairing_with_key(
+        &mut self,
+        offer: &ChallengeBoundPin,
+        key: core_secret::KeyHandle,
+        device: core_machine::DeviceClass,
+    ) -> Result<PairingAnswer, Refusal> {
+        let answer = self
+            .gate
+            .answer_pairing_with_key(offer, key, device, self.clock.now())?;
+        self.vault_ids.refresh(&self.gate);
+        self.met.insert(offer.shown_on);
+        self.lend_peer_proof();
+        Ok(answer)
+    }
+
+    /// Registers the live door-to-door path so machines paired at the outside door can be reached
+    /// immediately without restarting this host.
+    pub fn use_door_path(&mut self, path: outside::DoorPath) {
+        self.door_path = Some(path);
+    }
+
+    /// Registers (or updates) a peer machine's Unix door path, clears any stale unreachable
+    /// backoff for it, and meets it so the next turn hands over immediately.
+    pub fn register_peer_door(&mut self, machine: MachineId, door: PathBuf) {
+        if let Some(path) = &self.door_path {
+            path.peer(machine, door);
+        }
+        self.handed.remove(&machine);
+        self.meet(machine);
+    }
+
+    /// True when this host's keystore holds a signing key that speaks for an Owner of the vault
+    /// and can therefore sign `machine.redeem` directly without waiting for an Owner press.
+    pub fn can_sign_redeem_here(&self) -> bool {
+        self.gate.can_sign_owner_acts_here()
     }
 
     /// One tick at the time the host reads.
@@ -1557,6 +1608,11 @@ impl Host {
             && let Ok(machine) = postcard::from_bytes::<MachineId>(output)
         {
             self.met.insert(machine);
+            if let Some(peer_door) =
+                door::ws_machine::take_waiting_for_machine(&self.keys_dir, machine)
+            {
+                self.register_peer_door(machine, peer_door);
+            }
         }
     }
 

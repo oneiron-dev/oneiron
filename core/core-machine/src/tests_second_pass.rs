@@ -50,7 +50,7 @@ fn set_draft(machine: MachineId, value: &Value, seen: Vec<Id>) -> ActDraft {
 }
 
 fn job() -> TemporaryUse {
-    TemporaryUse { job: Id::of(Purpose::new("test.machine"), &[b"job"]), cutoff: Moment(1_000) }
+    TemporaryUse { job: Some(Id::of(Purpose::new("test.machine"), &[b"job"])), cutoff: Moment(1_000) }
 }
 
 fn closed_try() -> Id {
@@ -145,9 +145,24 @@ fn a_temporary_machine_ends_with_its_job_as_a_fact_of_the_log() {
     let other_job = Id::of(Purpose::new("test.machine"), &[b"another job"]);
     let r = job_end_drafts(&w.part, &w.grants, rented, other_job, closed_try(), RemovalReason::GaveUp);
     assert_eq!(word(r), words::NOT_ITS_JOB);
-    let r = job_end_drafts(&w.part, &w.grants, laptop, job().job, closed_try(), RemovalReason::GaveUp);
+    let r = job_end_drafts(
+        &w.part,
+        &w.grants,
+        laptop,
+        job().job.unwrap(),
+        closed_try(),
+        RemovalReason::GaveUp,
+    );
     assert_eq!(word(r), words::NOT_TEMPORARY);
-    let drafts = job_end_drafts(&w.part, &w.grants, rented, job().job, closed_try(), RemovalReason::GaveUp).unwrap();
+    let drafts = job_end_drafts(
+        &w.part,
+        &w.grants,
+        rented,
+        job().job.unwrap(),
+        closed_try(),
+        RemovalReason::GaveUp,
+    )
+    .unwrap();
     assert_eq!(drafts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), vec![KIND_JOB_ENDED]);
     // A member cannot end it; a forged act for another job counts for nothing.
     let (_, member_key) = w.member(b"member", PersonKind::Human);
@@ -171,7 +186,14 @@ fn a_temporary_machine_ends_with_its_job_as_a_fact_of_the_log() {
     fold_act(&mut two, &end, &h).unwrap();
     for p in [&one, &two] {
         assert_eq!(p.state(&rented), MachineState::Removed);
-        assert_eq!(p.job_ended(&rented), Some(&JobEnded { machine: rented, job: job().job, closed_try: closed_try() }));
+        assert_eq!(
+            p.job_ended(&rented),
+            Some(&JobEnded {
+                machine: rented,
+                job: job().job.unwrap(),
+                closed_try: closed_try(),
+            }),
+        );
         assert_eq!(p.standing_acts(&rented).1, Some(end.id()));
     }
     // Before its cutoff, the job's end has ended the Grant: the end is in the log, not a date.
@@ -182,7 +204,7 @@ fn a_temporary_machine_ends_with_its_job_as_a_fact_of_the_log() {
     // Signed by an Owner, the take-backs ride the same commit.
     let mut w = World::start_a();
     let (rented, _, _) = w.pair(1, Reach::Vault, None, Some(job()));
-    for d in job_end_drafts(&w.part, &w.grants, rented, job().job, closed_try(), RemovalReason::ByOwner).unwrap() {
+    for d in job_end_drafts(&w.part, &w.grants, rented, job().job.unwrap(), closed_try(), RemovalReason::ByOwner).unwrap() {
         let kind = d.kind.clone();
         let a = w.sign_next(&w.owner_key.clone(), d);
         if kind == grant_kinds::TAKE_BACK { w.fold_grant(&a).unwrap() } else { w.fold(&a, PLAIN).unwrap() }

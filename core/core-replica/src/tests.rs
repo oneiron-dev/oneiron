@@ -777,6 +777,52 @@ fn rp_6_a_machine_whose_grant_was_taken_back_is_sent_nothing_new() {
 }
 
 #[test]
+fn carriage_of_at_drops_an_expired_compute_permit_and_blocks_send_and_receive() {
+    use core_decls::grant::Holder;
+    use core_grant::rows::{GrantRow, KIND_GRANT, TABLE_GRANT, part_from_rows};
+    use core_grant::{Giver, Grant, GrantId, GrantKind, GrantState, Reach};
+
+    let mut gstore = Copy::new("a", true, true);
+    let grant_id = GrantId(id("temp-b-grant"));
+    let grant = Grant::new(
+        grant_id,
+        Holder::machine(mid("b").0),
+        None,
+        [core_machine::powers::HOLD].into_iter().collect(),
+        Reach::Vault,
+        Giver::Root,
+        None,
+        GrantKind::ComputePermit { ends: Moment(500) },
+    );
+    let row = GrantRow::vault(grant, GrantState::Standing);
+    let draft = Draft::in_form(
+        RowKey::by_id(TABLE_GRANT, grant_id.0),
+        KIND_GRANT,
+        core_vault::log::log_place(),
+        &row,
+    )
+    .expect("grant draft");
+    gstore.write(10, Batch::new().put(draft));
+    let (grants, _) = part_from_rows(&gstore.view());
+
+    assert!(Carriage::of_at(&grants, mid("b"), Moment(499)).is_whole_vault());
+    assert!(Carriage::of_at(&grants, mid("b"), Moment(500)).is_nothing());
+
+    let mut v = Vault::of(&["a", "b"]);
+    let mut a = Copy::new("a", true, true);
+    a.write(10, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"x".to_string())));
+    let mut wants = v.full(mid("b"));
+    wants.carriage = Carriage::of_at(&grants, mid("b"), Moment(500));
+    assert!(units_for_peer(&a.view(), &v.machines, &wants, None).is_empty());
+
+    v.carries.insert(mid("b"), Carriage::of_at(&grants, mid("b"), Moment(500)));
+    assert_eq!(
+        a.take(&v, mid("b"), &note_unit("b", 501, "n2", "y")).unwrap_err().word,
+        words::SENDER_MAY_NOT_CARRY
+    );
+}
+
+#[test]
 fn rp_7_dropping_a_local_copy_is_never_a_delete() {
     let v = Vault::of(&["a", "b"]);
     let mut a = Copy::new("a", true, true);

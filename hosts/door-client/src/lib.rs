@@ -9,6 +9,7 @@ pub mod arrivals;
 pub mod connection;
 pub mod invite;
 pub mod keys;
+pub mod machine;
 pub mod ws;
 
 pub use answers::{ROUNDS, call_as, fresh_proofs_as, proofs_as, sign_asked};
@@ -24,4 +25,11 @@ pub use invite::{
     REFUSAL_HEADER, join_by_invite_line,
 };
 pub use keys::{Caller, OWN_KEY_FILE, OwnKey, RECOVERY_KIT_HEAD};
+pub use machine::{
+    MACHINE_ADDRESS_MISSING, MACHINE_JOIN_PROOF_HEADER, MACHINE_JOIN_WAITING, MACHINE_LINE_PREFIX,
+    MACHINE_LINE_UNREADABLE, MACHINE_TLS_UNSUPPORTED, MACHINE_WRONG_DOOR, MachineDoorTarget,
+    MachineJoinError, MachineJoinProof, MachineJoinRedeemResult, MachineLine, MachineStream,
+    PURPOSE_MACHINE_JOIN_PROOF, connect_machine_join, machine_join_challenge_message,
+    parse_machine_door_address, resolve_machine_door_target, submit_machine_redeem,
+};
 pub use ws::{WS_DOOR_MACHINE_MISMATCH, WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WsRefusal, refusal_word};

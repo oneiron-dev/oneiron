@@ -140,6 +140,45 @@ pub struct Paired {
     pub device: DeviceClass,
 }
 
+#[derive(Deserialize)]
+struct LegacyTemporaryUse {
+    job: core_base::fingerprint::Id,
+    cutoff: Moment,
+}
+
+#[derive(Deserialize)]
+struct LegacyPaired {
+    key: PublicKey,
+    link: PairingLinkId,
+    challenge: [u8; 32],
+    pin_print: core_base::fingerprint::Id,
+    possession: Signature,
+    admitted_on: MachineId,
+    temporary: Option<LegacyTemporaryUse>,
+    device: DeviceClass,
+}
+
+impl Paired {
+    /// Decodes a `machine.paired` act payload, also reading legacy payloads written before
+    /// `TemporaryUse::job` became optional.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Paired> {
+        if let Ok(p) = postcard::from_bytes::<Paired>(bytes) {
+            return Some(p);
+        }
+        let legacy: LegacyPaired = postcard::from_bytes(bytes).ok()?;
+        Some(Paired {
+            key: legacy.key,
+            link: legacy.link,
+            challenge: legacy.challenge,
+            pin_print: legacy.pin_print,
+            possession: legacy.possession,
+            admitted_on: legacy.admitted_on,
+            temporary: legacy.temporary.map(|t| TemporaryUse { job: Some(t.job), cutoff: t.cutoff }),
+            device: legacy.device,
+        })
+    }
+}
+
 /// `machine.profile`: "the machine, its owner, its keys, its role" (table 1.9). The machine's key
 /// is the one it paired with and stays (a profile carries none).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -420,7 +459,13 @@ fn fold_into(p: &mut MachinePart, act: &Seen<'_>, h: &Handed<'_>) -> Result<(), 
     if *k == KIND_FIRST_MACHINE {
         first_machine(p, act, read(act)?, h, one)
     } else if *k == KIND_PAIRED {
-        paired(p, act, read(act)?, h)
+        let payload = Paired::from_bytes(act.payload).ok_or_else(|| {
+            Refusal::new(
+                words::PAYLOAD_UNREADABLE,
+                format!("the payload of {} does not read", act.kind),
+            )
+        })?;
+        paired(p, act, payload, h)
     } else if *k == KIND_PROFILE {
         profile(p, act, read(act)?, h)
     } else if *k == KIND_ANSWER_CONFIRMED {
@@ -752,10 +797,10 @@ fn job_ended(p: &mut MachinePart, act: &Seen<'_>, x: JobEnded, h: &Handed<'_>) -
     let Some(record) = p.record(&x.machine) else {
         return refuse(words::UNKNOWN_MACHINE, "no such machine in the vault");
     };
-    let Some(temporary) = p.temporary_use(&x.machine) else {
+    let Some(temp_job) = p.temporary_use(&x.machine).and_then(|t| t.job) else {
         return refuse(words::NOT_TEMPORARY, "the machine was not paired for one job");
     };
-    if temporary.job != x.job {
+    if temp_job != x.job {
         return refuse(words::NOT_ITS_JOB, "the job named is not the job the machine was paired for");
     }
     let first = record.standing != MachineStanding::Removed;

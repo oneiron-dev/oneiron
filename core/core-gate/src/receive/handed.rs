@@ -34,14 +34,14 @@ pub(crate) struct HandedValues {
 }
 
 impl HandedValues {
-    pub(crate) fn of(gate: &Gate, view: &dyn View, from: MachineId, at: Moment) -> HandedValues {
+    pub(crate) fn of(gate: &Gate, view: &dyn View, from: MachineId, times: Times) -> HandedValues {
         let this = MachineId(gate.machine);
         HandedValues {
             this,
             from,
             machines: core_machine::MachinePart::clone(&gate.folded.machine),
-            this_carries: carriage_of(&gate.folded.grant, this),
-            sender_carries: carriage_of(&gate.folded.grant, from),
+            this_carries: carriage_of(&gate.folded.grant, this, times.authority),
+            sender_carries: carriage_of(&gate.folded.grant, from, times.authority),
             tables: gate.tables.clone(),
             // F10 (gate-g7r-6 mended): the engine's own holds travel with every receive, read from the same view: each
             // row a held act is bound to. A replayed purge of one, or of a row its reach meets here, waits for release.
@@ -52,7 +52,7 @@ impl HandedValues {
             // A catalogue row of such a pack is proved by them (Pack's rule); one of a pack no act names yet (installed
             // before its act was drafted, or in a vault with no root) is proved by its own digest, as before.
             pins: install_pins(&gate.folded.pins),
-            at,
+            at: times.recording,
         }
     }
 
@@ -83,8 +83,8 @@ fn install_pins(pins: &BTreeMap<Name, BTreeSet<[u8; 32]>>) -> BTreeMap<RowKey, B
 /// What a machine may carry by its standing Grants: Replica's own reading (`Carriage::of`, of the
 /// ONE power for holding, Machine's `machine.hold`, which pairing gives; gate-j3-1 closed). A
 /// narrowing that takes the power away stays an exception of the carriage.
-pub(crate) fn carriage_of(grants: &GrantPart, machine: MachineId) -> Carriage {
-    Carriage::of(grants, machine)
+pub(crate) fn carriage_of(grants: &GrantPart, machine: MachineId, now: Moment) -> Carriage {
+    Carriage::of_at(grants, machine, now)
 }
 
 /// Tables of rows the engine protects beside the authority log (RP-3): Replica's list, each with
@@ -118,7 +118,7 @@ pub(crate) fn peer_wants(gate: &Gate, view: &dyn View, peer: MachineId, times: T
     PeerWants {
         machine: peer,
         level: residence_level(gate, view, peer, times),
-        carriage: carriage_of(&gate.folded.grant, peer),
+        carriage: carriage_of(&gate.folded.grant, peer, times.authority),
         // TRIAL[gate-g7r-11]: no notion keeps which worlds a machine follows, the start of its window, or what is predicted for it (replica-6, machine-9); the strictest stand-ins are handed: no world, no window, nothing predicted.
         follows: BTreeSet::new(),
         since: None,

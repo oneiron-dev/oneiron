@@ -295,6 +295,9 @@ pub fn main_on(
         ["run", data, keys, rest @ ..] => program.run(data, keys, rest, OpenMode::MakeOnEmpty),
         ["pair", "answer"] => pair_answer(),
         ["join", folder, rest @ ..] => join(folder, rest),
+        ["machine", "join", data, keys, rest @ ..] => program.machine_join(data, keys, rest),
+        ["machine", "approve", rest @ ..] => machine_approve(None, rest),
+        ["--as", folder, "machine", "approve", rest @ ..] => machine_approve(Some(folder), rest),
         ["call", verb, rest @ ..] => call(None, verb, rest),
         ["--as", folder, "call", verb, rest @ ..] => call(Some(folder), verb, rest),
         ["subscribe", rest @ ..] => subscribe::main(None, rest),
@@ -445,6 +448,10 @@ impl Program {
         eprintln!(
             "usage: {p} join <keys> [<line> | --line <line> | --line-stdin] [--address <addr>]"
         );
+        eprintln!(
+            "usage: {p} machine join <data> <keys> [<line> | --line <line> | --line-stdin] [--address <addr>] [--seats <path>] [--code-fence none]"
+        );
+        eprintln!("usage: {p} [--as <folder>] machine approve [<link>]");
         eprintln!("usage: {p} project-frame <json>");
         eprintln!("usage: {p} [--as <folder>] subscribe [--pace-secs <n>] < frames");
         ExitCode::from(2)
@@ -748,6 +755,7 @@ impl Program {
             hand_kit(&mut host, &[]);
         }
         host.hear_at_door(path.given());
+        host.use_door_path(path.clone());
         for machine in peers {
             host.meet(machine);
         }
@@ -1109,6 +1117,518 @@ fn join(folder: &str, rest: &[&str]) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// Summary of a machine that joined a vault through the outside door.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JoinedMachine {
+    pub machine: MachineId,
+    pub vault: core_vault::VaultId,
+    pub admitted_on: MachineId,
+    pub peer_door: Option<String>,
+    pub already_paired: bool,
+}
+
+/// Outcome of [`join_machine_with_opening`].
+pub enum MachineJoinOutcome {
+    /// The joining box was admitted (or confirmed already paired on this link) and holds its
+    /// opened [`Host`] and pre-bound Owner Unix door listener, ready for
+    /// [`Host::serve_with_prebound_door`].
+    Joined {
+        host: Box<Host>,
+        owner_door: PathBuf,
+        listener: std::os::unix::net::UnixListener,
+        joined: JoinedMachine,
+    },
+    /// The showing machine keeps no Owner key in its keystore and recorded the pairing answer to
+    /// wait for one press of the Owner (`oneiron [--as <keys>] machine approve`). The box's
+    /// `<data>` and `<keys>` are kept on disk so running the same command again after approval
+    /// lands as this same machine.
+    Waiting {
+        word: String,
+        why: String,
+        link: core_machine::pairing::PairingLinkId,
+        machine: MachineId,
+        vault: core_vault::VaultId,
+        admitted_on: MachineId,
+    },
+}
+
+fn inspect_join_dir(path: &Path) -> Result<(bool, bool), door::MachineJoinError> {
+    match path.try_exists() {
+        Ok(false) => Ok((false, false)),
+        Ok(true) => {
+            if !path.is_dir() {
+                return Err(door::MachineJoinError::refused(
+                    "host.folder",
+                    format!("{} is not a directory", path.display()),
+                ));
+            }
+            let mut entries = std::fs::read_dir(path).map_err(|e| {
+                door::MachineJoinError::refused(
+                    "host.folder",
+                    format!("cannot read {}: {e}", path.display()),
+                )
+            })?;
+            Ok((true, entries.next().is_some()))
+        }
+        Err(e) => Err(door::MachineJoinError::refused(
+            "host.folder",
+            format!("cannot inspect {}: {e}", path.display()),
+        )),
+    }
+}
+
+fn cleanup_fresh_dir(path: &Path, existed_before: bool) {
+    if !existed_before {
+        let _ = std::fs::remove_dir_all(path);
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(p);
+            } else {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+}
+
+/// Core one-line machine-join workflow shared by `oneiron machine join` and in-process tests:
+///
+/// 1. Parses `line_text` and resolves the outside door target without touching disk.
+/// 2. Inspects `data` and `keys` without creating or modifying files; generates an in-memory key
+///    for fresh folders or opens the existing `OwnKey` on retries/resumes (never overwrites).
+/// 3. Connects and upgrades on the showing machine's outside WebSocket door BEFORE persisting
+///    anything on fresh folders (so refused links write zero files).
+/// 4. Persists the key (if fresh), opens `Host` with `open_host` (`Start::Joining`), answers the
+///    pairing link with that exact key if not already answered, pre-binds `<keys>/door`, and
+///    submits `machine.redeem`.
+/// 5. On explicit refusal on a fresh folder, removes what was created; on transport error (lost
+///    answer) or `Waiting`, keeps `data` and `keys` intact so the next attempt uses the same key.
+pub fn join_machine_with_opening(
+    data: &Path,
+    keys: &Path,
+    line_text: &str,
+    address_override: Option<&str>,
+    device: core_machine::DeviceClass,
+    open_host: impl FnOnce(PathBuf, PathBuf, DoorPath) -> Result<Host, core_base::register::Refusal>,
+) -> Result<MachineJoinOutcome, door::MachineJoinError> {
+    let parsed = door::MachineLine::parse(line_text)?;
+    let target = door::resolve_machine_door_target(&parsed, address_override)?;
+
+    let (data_existed, data_nonempty) = inspect_join_dir(data)?;
+    let (keys_existed, keys_nonempty) = inspect_join_dir(keys)?;
+    let has_own_key = keys.join(door::OWN_KEY_FILE).try_exists().unwrap_or(false);
+
+    let (mut own_key, fresh_join) = if !keys_nonempty && !data_nonempty {
+        (OwnKey::in_memory(), true)
+    } else if has_own_key {
+        (
+            OwnKey::open(keys).map_err(door::MachineJoinError::key)?,
+            false,
+        )
+    } else if keys_nonempty {
+        return Err(door::MachineJoinError::refused(
+            "host.key_folder",
+            format!(
+                "{} is not empty and holds no machine join key; refusing to overwrite",
+                keys.display()
+            ),
+        ));
+    } else {
+        return Err(door::MachineJoinError::refused(
+            "host.data_folder",
+            format!(
+                "{} is not empty while {} is empty; refusing to overwrite",
+                data.display(),
+                keys.display()
+            ),
+        ));
+    };
+
+    // Upgrade against the outside door BEFORE touching disk on fresh folders.
+    let (wire, answer) = door::connect_machine_join(&target, &own_key, &parsed, device)?;
+
+    let rollback = || {
+        if fresh_join {
+            cleanup_fresh_dir(data, data_existed);
+            cleanup_fresh_dir(keys, keys_existed);
+        }
+    };
+
+    if fresh_join && let Err(e) = own_key.persist_to_fresh(keys) {
+        rollback();
+        return Err(door::MachineJoinError::key(e));
+    }
+
+    let path = DoorPath::new();
+    let mut host = match open_host(data.to_path_buf(), keys.to_path_buf(), path) {
+        Ok(host) => host,
+        Err(refusal) => {
+            rollback();
+            return Err(door::MachineJoinError::refused(
+                refusal.word.as_str(),
+                refusal.why,
+            ));
+        }
+    };
+
+    if let Some(existing_vault) = host.gate().standing().vault
+        && existing_vault != parsed.vault()
+    {
+        drop(host);
+        rollback();
+        return Err(door::MachineJoinError::refused(
+            door::MACHINE_WRONG_DOOR,
+            "this folder already belongs to another vault",
+        ));
+    }
+
+    if !host.gate().standing().joined {
+        match host.gate().answered_pairing_link() {
+            None => {
+                if let Err(refusal) =
+                    host.answer_pairing_with_key(parsed.offer(), own_key.handle(), device)
+                {
+                    drop(host);
+                    rollback();
+                    return Err(door::MachineJoinError::refused(
+                        refusal.word.as_str(),
+                        refusal.why,
+                    ));
+                }
+            }
+            Some(prev) if prev == parsed.link() => {
+                host.meet(parsed.shown_on());
+            }
+            Some(_) => {
+                drop(host);
+                return Err(door::MachineJoinError::refused(
+                    core_machine::words::LINK_USED.as_str(),
+                    "this folder already answered a different pairing link",
+                ));
+            }
+        }
+    } else {
+        if MachineId(host.gate().machine()) != MachineId::of_key(&own_key.public()) {
+            drop(host);
+            return Err(door::MachineJoinError::refused(
+                core_machine::words::KNOWN_KEY.as_str(),
+                "this folder holds a different machine",
+            ));
+        }
+        host.meet(parsed.shown_on());
+    }
+
+    let abs_keys = std::fs::canonicalize(keys).unwrap_or_else(|_| {
+        if keys.is_absolute() {
+            keys.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(keys))
+                .unwrap_or_else(|_| keys.to_path_buf())
+        }
+    });
+    let owner_door = door::door_in(&abs_keys);
+    let listener = match door::bind_door(&owner_door) {
+        Ok(l) => l,
+        Err(e) => {
+            drop(host);
+            rollback();
+            return Err(door::MachineJoinError::transport(format!(
+                "failed to bind local door {}: {e}",
+                owner_door.display()
+            )));
+        }
+    };
+    let peer_door_str = owner_door.to_str().map(str::to_owned);
+
+    match door::submit_machine_redeem(wire, &own_key, &answer, peer_door_str.as_deref()) {
+        Ok(door::MachineJoinRedeemResult::Done {
+            machine,
+            vault,
+            admitted_on,
+            peer_door,
+            already_paired,
+        }) => {
+            if let Some(a_door) = &peer_door {
+                host.register_peer_door(admitted_on, PathBuf::from(a_door));
+            } else {
+                host.meet(admitted_on);
+            }
+            Ok(MachineJoinOutcome::Joined {
+                host: Box::new(host),
+                owner_door,
+                listener,
+                joined: JoinedMachine {
+                    machine,
+                    vault,
+                    admitted_on,
+                    peer_door,
+                    already_paired,
+                },
+            })
+        }
+        Ok(door::MachineJoinRedeemResult::Waiting {
+            word,
+            why,
+            link,
+            machine,
+            vault,
+            admitted_on,
+        }) => {
+            drop(listener);
+            let _ = std::fs::remove_file(&owner_door);
+            drop(host);
+            Ok(MachineJoinOutcome::Waiting {
+                word,
+                why,
+                link,
+                machine,
+                vault,
+                admitted_on,
+            })
+        }
+        Err(err) => {
+            drop(listener);
+            let _ = std::fs::remove_file(&owner_door);
+            drop(host);
+            // Keep <data> and <keys> on transport errors (lost answer) so repeating the same
+            // folder uses the same key and hits A's AlreadyPaired mapping.
+            if !err.is_transport() {
+                rollback();
+            }
+            Err(err)
+        }
+    }
+}
+
+impl Program {
+    fn machine_join(&self, data: &str, keys: &str, rest: &[&str]) -> ExitCode {
+        let mut line: Option<String> = None;
+        let mut line_stdin = false;
+        let mut address: Option<&str> = None;
+        let mut seats: Option<&str> = None;
+        let mut code_fence = true;
+        let mut i = 0;
+        while i < rest.len() {
+            match (rest[i], rest.get(i + 1)) {
+                ("--line-stdin", _) if !line_stdin => {
+                    line_stdin = true;
+                    i += 1;
+                    continue;
+                }
+                ("--line", Some(value)) if line.is_none() => {
+                    line = Some((*value).to_owned());
+                    i += 2;
+                    continue;
+                }
+                ("--address", Some(addr)) if address.is_none() => {
+                    address = Some(*addr);
+                    i += 2;
+                    continue;
+                }
+                ("--seats", Some(at)) if seats.is_none() => {
+                    seats = Some(*at);
+                    i += 2;
+                    continue;
+                }
+                ("--code-fence", Some(&"none")) => {
+                    code_fence = false;
+                    i += 2;
+                    continue;
+                }
+                (text, _) if line.is_none() && !text.starts_with("--") => {
+                    line = Some((*text).to_owned());
+                    i += 1;
+                    continue;
+                }
+                _ => {
+                    return bad(
+                        "machine join takes <data> <keys> [<line> | --line <line> | --line-stdin] [--address <addr>] [--seats <path>] [--code-fence none]",
+                    );
+                }
+            }
+        }
+        if line_stdin && line.is_some() {
+            return bad("--line-stdin cannot be combined with a line argument");
+        }
+        let line = match line {
+            Some(text) => text,
+            None => {
+                let mut text = String::new();
+                if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+                    return bad(&format!("the standard input does not read: {e}"));
+                }
+                text
+            }
+        };
+        let embedders = match home_embedder::programs_from_env() {
+            Ok(programs) => programs,
+            Err(why) => return bad(&why),
+        };
+        let local_models = crate::local_models::config_from_env();
+        let outcome = join_machine_with_opening(
+            Path::new(data),
+            Path::new(keys),
+            &line,
+            address,
+            core_machine::DeviceClass::Computer,
+            |data_dir, keys_dir, path| {
+                let mut opening =
+                    self.opening(&data_dir.to_string_lossy(), &keys_dir.to_string_lossy());
+                opening.start = Start::Joining;
+                opening.embedders = embedders;
+                opening.ports.peer_fetch = Some(Arc::new(path.clone()));
+                opening.path = SharedPath::new(path.clone());
+                let _local_models_ready =
+                    crate::local_models::install_on_opening(&mut opening, &local_models);
+                let code_speakers = opening.speakers.clone();
+                let configure = move |ports: &mut core_gate::Ports, forms| {
+                    if code_fence {
+                        (ports.runner, _) = fenced_runner_admitting(forms, code_speakers.clone());
+                        ports.local.insert(
+                            Name::new("codemode.checker"),
+                            Arc::new(
+                                crate::typecheck::CodeModeChecker::native()
+                                    .with_speakers(code_speakers.clone()),
+                            ),
+                        );
+                    }
+                };
+                let mut host = Host::open_with_forms(opening, OpenMode::MakeOnEmpty, configure)?;
+                host.hear_at_door(path.given());
+                host.use_door_path(path);
+                Ok(host)
+            },
+        );
+        match outcome {
+            Ok(MachineJoinOutcome::Joined {
+                mut host,
+                owner_door,
+                listener,
+                joined,
+            }) => {
+                println!(
+                    "{}",
+                    json!({
+                        "answer": "done",
+                        "machine": joined.machine,
+                        "vault": joined.vault,
+                        "admitted_on": joined.admitted_on,
+                        "peer_door": joined.peer_door,
+                        "already_paired": joined.already_paired,
+                        "door": owner_door,
+                    })
+                );
+                println!(
+                    "serving at {} (export {DOOR_VAR}={})",
+                    owner_door.display(),
+                    owner_door.display()
+                );
+                if let Some(seats) = seats {
+                    println!("the seats' side at {seats}");
+                }
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+                if let Err(e) =
+                    host.serve_with_prebound_door(&owner_door, listener, seats.map(Path::new))
+                {
+                    eprintln!("host.door: {e}");
+                    return ExitCode::from(1);
+                }
+                ExitCode::SUCCESS
+            }
+            Ok(MachineJoinOutcome::Waiting {
+                word,
+                why,
+                link,
+                machine,
+                vault,
+                admitted_on,
+            }) => {
+                println!(
+                    "{}",
+                    json!({
+                        "answer": "waiting",
+                        "word": word,
+                        "why": why,
+                        "link": link,
+                        "machine": machine,
+                        "vault": vault,
+                        "admitted_on": admitted_on,
+                    })
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                ExitCode::from(1)
+            }
+        }
+    }
+}
+
+fn machine_approve(as_folder: Option<&str>, rest: &[&str]) -> ExitCode {
+    let target_link = match rest {
+        [] => None,
+        [link] if !link.starts_with("--") => Some(*link),
+        _ => return bad("usage: [--as <folder>] machine approve [<link>]"),
+    };
+    let Some(at) = door::found_door() else {
+        eprintln!("host.no_door: set {DOOR_VAR} to the door of the showing machine");
+        return ExitCode::from(2);
+    };
+    let answer = match door::ask(&at, "waiting_pairings", &json!({})) {
+        Ok(ans) => ans,
+        Err(e) => {
+            eprintln!("host.door: {e}");
+            return ExitCode::from(4);
+        }
+    };
+    if let Some(err) = answer.get("error") {
+        eprintln!("{err}");
+        return ExitCode::from(1);
+    }
+    let waiting: Vec<door::ws_machine::WaitingPairing> = match answer
+        .pointer("/result/waiting")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+    {
+        Ok(Some(list)) => list,
+        Ok(None) => Vec::new(),
+        Err(e) => return bad(&format!("waiting_pairings answer does not read: {e}")),
+    };
+    let chosen = match target_link {
+        Some(link_str) => match waiting.iter().find(|entry| {
+            serde_json::to_value(entry.link)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .as_deref()
+                == Some(link_str)
+        }) {
+            Some(entry) => entry,
+            None => return bad(&format!("no waiting machine pairing for link {link_str}")),
+        },
+        None => match waiting.as_slice() {
+            [] => return bad("no waiting machine pairing on this machine"),
+            [only] => only,
+            many => {
+                return bad(&format!(
+                    "{} waiting machine pairings on this machine; name the link id to approve",
+                    many.len()
+                ));
+            }
+        },
+    };
+    call(
+        as_folder,
+        "machine.redeem",
+        &["--args-raw", &chosen.answer_raw],
+    )
 }
 
 fn pair_answer() -> ExitCode {

@@ -79,10 +79,11 @@ pub fn job_end_drafts(
     reason: RemovalReason,
 ) -> Result<Vec<ActDraft>, Refusal> {
     may_be_removed(part, machine)?;
-    let temporary = part
+    let temp_job = part
         .temporary_use(&machine)
+        .and_then(|t| t.job)
         .ok_or_else(|| Refusal::new(words::NOT_TEMPORARY, "the machine was not paired for one job"))?;
-    if temporary.job != job {
+    if temp_job != job {
         return Err(Refusal::new(words::NOT_ITS_JOB, "the job named is not the job the machine was paired for"));
     }
     let mut out = vec![ActDraft::of(KIND_JOB_ENDED, &JobEnded { machine, job, closed_try })];

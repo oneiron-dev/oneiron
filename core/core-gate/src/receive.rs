@@ -162,6 +162,29 @@ impl Gate {
             report.refused.push(refusal);
             return report;
         }
+        // A temporary machine past its end has no standing Grant: nothing of it is taken (acts,
+        // catalogue or rows), whether or not it gave itself up.
+        if self.folded.rooted
+            && from != MachineId(self.machine)
+            && self.folded.machine.temporary_use(&from).is_some()
+            && handed::carriage_of(&self.folded.grant, from, times.authority).is_nothing()
+        {
+            if !units.is_empty() {
+                let refusal = if !self.folded.machine.is_in(&from) {
+                    Refusal::new(
+                        core_replica::words::SENDER_REMOVED,
+                        format!("the temporary machine {from} is no longer in the vault"),
+                    )
+                } else {
+                    Refusal::new(
+                        core_replica::words::SENDER_MAY_NOT_CARRY,
+                        format!("the temporary machine {from}'s Grant has ended; nothing of it is taken"),
+                    )
+                };
+                report.refused.resize(units.len(), refusal);
+            }
+            return report;
+        }
         let cx = Receiving { from, call: receive_call(from, times), times };
         let home_before = self.folded.machine.effective_home();
         let mut decoded = Vec::with_capacity(units.len());
@@ -349,7 +372,7 @@ impl Gate {
         self.serves()?;
         let view = self.store.snapshot();
         let this = MachineId(self.machine);
-        let carries = core_replica::Carriage::of(&self.folded.grant, this);
+        let carries = core_replica::Carriage::of_at(&self.folded.grant, this, times.authority);
         let follows = core_replica::Follows { machine: this, worlds: args.worlds, since: args.since, opened: args.opened, at: times.recording };
         let batch = core_replica::say_follows(&view, this, &carries, &follows)?;
         let call = CallId(Id::of(PURPOSE_RECEIVE, &[b"say_follows", &self.machine.to_stored(), &self.seq().to_le_bytes()]));
@@ -374,7 +397,7 @@ impl Gate {
         if new_keys.is_empty() {
             return Ok(false);
         }
-        let carries = core_replica::Carriage::of(&self.folded.grant, this);
+        let carries = core_replica::Carriage::of_at(&self.folded.grant, this, times.authority);
         let batch = core_replica::say_opened(&view, this, &carries, &new_keys, times.recording)?;
         let call = CallId(Id::of(
             PURPOSE_RECEIVE,
@@ -538,7 +561,7 @@ impl JoiningChecks {
             return core_vault::checkpoint::check_first_act(act, &offer.pin);
         }
         if act.body.kind == core_machine::acts::KIND_PAIRED
-            && let (Some(key), Some(paired)) = (&self.key, act.read::<core_machine::acts::Paired>())
+            && let (Some(key), Some(paired)) = (&self.key, core_machine::acts::Paired::from_bytes(&act.body.payload))
             && paired.key == *key
         {
             return core_machine::pairing::check_own_pairing(offer, key, act);
@@ -553,7 +576,7 @@ impl JoiningChecks {
 /// the fold step's step a, and joining both would write it twice).
 fn take_acts(gate: &mut Gate, cx: &Receiving, acts: &[SignedAct], report: &mut ReceiveReport) {
     let snapshot = gate.store.snapshot();
-    let values = HandedValues::of(gate, &snapshot, cx.from, cx.times.recording);
+    let values = HandedValues::of(gate, &snapshot, cx.from, cx.times);
     let joining = JoiningChecks::of(gate, &snapshot);
     let mut to_fold: Vec<SignedAct> = Vec::new();
     let mut seen: BTreeSet<core_vault::ActId> = BTreeSet::new();

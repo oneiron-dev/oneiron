@@ -64,6 +64,53 @@ impl OwnKey {
         OwnKey::open(folder)
     }
 
+    /// Generates a fresh signing key in memory without touching disk. Persisted to a fresh folder
+    /// only via [`OwnKey::persist_to_fresh`] after the outside door admits a joining box.
+    pub fn in_memory() -> OwnKey {
+        let mut keystore = Keystore::in_memory();
+        let handle = keystore.generate();
+        let public = keystore
+            .public(&handle)
+            .expect("in-memory keystore holds generated key");
+        OwnKey {
+            keystore,
+            handle,
+            public,
+            second: None,
+        }
+    }
+
+    /// Persists an in-memory key made by [`OwnKey::in_memory`] into a fresh `folder` on disk,
+    /// writing `key.public` beside the sealed keystore. Refuses if `folder` already holds a key
+    /// or keystore (never overwrites an existing key).
+    pub fn persist_to_fresh(&mut self, folder: &Path) -> Result<(), String> {
+        if self.second.is_some() {
+            return Err("host.key_folder: a recovery kit is never persisted to disk".into());
+        }
+        if folder.join(OWN_KEY_FILE).exists() {
+            return Err(format!(
+                "host.key_here: {} holds a key already",
+                folder.display()
+            ));
+        }
+        self.keystore
+            .bind_fresh_folder(folder)
+            .map_err(|r| format!("host.key_folder: {r}"))?;
+        let named = serde_json::to_string(&self.public).map_err(|e| e.to_string())?;
+        std::fs::write(folder.join(OWN_KEY_FILE), named + "\n")
+            .map_err(|e| format!("host.key_folder: {}: {e}", folder.display()))?;
+        // Release the folder lock so the host opened on the same folder can take it,
+        // keeping a read-only handle here as `OwnKey::make` does.
+        self.keystore = Keystore::in_memory();
+        self.keystore = Keystore::read(folder).map_err(|r| format!("host.key_folder: {r}"))?;
+        Ok(())
+    }
+
+    /// The keystore handle of this signing key.
+    pub fn handle(&self) -> KeyHandle {
+        self.handle
+    }
+
     /// Opens the key already standing in `folder`, or makes a fresh one if none stands there yet.
     /// Returns `(key, true)` when a new key was created and `(key, false)` when an existing key was
     /// opened. A folder whose `key.public` exists (or whose standing cannot be read) fails closed
@@ -319,6 +366,72 @@ impl OwnKey {
         }
         SignedAct::sign(body, &self.keystore, &self.handle)
             .ok_or_else(|| "the keystore does not sign with the key".into())
+    }
+
+    /// Proves this box's key over the outside door's upgrade `challenge` and signs the pairing
+    /// answer over `offer` (`core_machine::pairing::answer_pin_as`) for a joining-machine upgrade.
+    pub fn prove_machine_join(
+        &self,
+        challenge: &core_people::Challenge,
+        offer: &core_machine::pairing::ChallengeBoundPin,
+        device: core_machine::DeviceClass,
+    ) -> Result<
+        (
+            crate::machine::MachineJoinProof,
+            core_machine::pairing::PairingAnswer,
+        ),
+        String,
+    > {
+        self.prove_machine_join_channel(challenge, offer, device, None)
+    }
+
+    /// Like [`OwnKey::prove_machine_join`], binding the upgrade proof to `channel_binding` under
+    /// [`crate::machine::PURPOSE_SEALED_MACHINE_JOIN_PROOF`] when upgrading over sealed TLS 1.3.
+    pub fn prove_machine_join_channel(
+        &self,
+        challenge: &core_people::Challenge,
+        offer: &core_machine::pairing::ChallengeBoundPin,
+        device: core_machine::DeviceClass,
+        channel_binding: Option<&[u8; 32]>,
+    ) -> Result<
+        (
+            crate::machine::MachineJoinProof,
+            core_machine::pairing::PairingAnswer,
+        ),
+        String,
+    > {
+        if self.second.is_some() {
+            return Err("a recovery kit cannot join as a machine".into());
+        }
+        let (purpose, msg) = match channel_binding {
+            Some(binding) => (
+                crate::machine::PURPOSE_SEALED_MACHINE_JOIN_PROOF,
+                crate::machine::sealed_machine_join_challenge_message(
+                    challenge,
+                    &offer.link,
+                    binding,
+                ),
+            ),
+            None => (
+                crate::machine::PURPOSE_MACHINE_JOIN_PROOF,
+                crate::machine::machine_join_challenge_message(challenge, &offer.link),
+            ),
+        };
+        let challenge_signature = self
+            .keystore
+            .sign(&self.handle, purpose, &msg)
+            .ok_or("the keystore does not sign with the key")?;
+        let answer =
+            core_machine::pairing::answer_pin_as(&self.keystore, &self.handle, offer, device)
+                .ok_or("the keystore did not sign the pairing answer")?;
+        let proof = crate::machine::MachineJoinProof {
+            link: offer.link,
+            key: self.public,
+            challenge_signature,
+            device,
+            possession: answer.possession.clone(),
+        };
+        Ok((proof, answer))
     }
 
     /// Another key's act is not ours to sign: the Gate's answer stands as it came.

@@ -212,10 +212,10 @@ fn show_link(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 /// The redeem's commit: the link's row removed (MA-5), and the drafts `machine.paired`, Grant's
 /// give to the machine, and the owner's answer when the link carried one, in that order.
 // TRIAL[verbs-b-13]: the drafts depend on each other (the give names the machine `machine.paired` admits); the Gate must sign them in order with the acting Owner's key, chain each to the one before, and fold each before the next in one commit, else the give is folded for a holder the fold has not seen.
-fn redeem(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn redeem(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     needs_root(&REDEEM, facts)?;
     let a: PairingAnswer = args(&REDEEM, input)?;
-    let r = core_machine::pairing::redeem(view, this_machine(facts), &a)?;
+    let r = core_machine::pairing::redeem_at(view, this_machine(facts), &a, cx.at)?;
     Ok(CoreAnswer { output: output(&r.machine), batch: r.batch, acts: r.acts.into_iter().map(act).collect() })
 }
 

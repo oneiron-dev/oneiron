@@ -78,14 +78,18 @@ pub const PAIRING_DOES_NOT_GIVE: &[NotGivenByPairing] = &[
     NotGivenByPairing::OtherPowers,
 ];
 
-/// A machine that joins for one job (DESIGN.md 3.4 "A temporary machine"): its Grant ends with the
-/// job. The provider that makes the box is a pack.
+/// A machine that joins temporarily (DESIGN.md 3.4 "A temporary machine"): either for one job (its
+/// Grant ends with the job or at `cutoff`, whichever comes first) or for a bounded time with no job
+/// (`job: None`: its Grant ends at `cutoff` as `ComputePermit` ends). The provider that makes the
+/// box is a pack.
 // CHOICE[C41]: a sandbox or rented container that joins for one job is a Machine; its Grant ends with the job; providers are packs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemporaryUse {
-    /// The job it joins for (Run's or the compute pack's id).
-    pub job: Id,
-    /// The job's cutoff: the moment by which the job ends on the machine that runs it.
+    /// The job it joins for (Run's or the compute pack's id), or `None` for a temporary link with
+    /// no job whose Grant ends at `cutoff`.
+    #[serde(default)]
+    pub job: Option<Id>,
+    /// The cutoff: the moment by which the machine's Grant ends.
     pub cutoff: Moment,
 }
 
@@ -217,6 +221,14 @@ pub fn show_link(
     if !part.is_in(&this_machine) {
         return Err(Refusal::new(words::THIS_MACHINE_NOT_IN, "only a machine that is in shows a pairing link"));
     }
+    if let Some(t) = temporary
+        && t.cutoff <= at
+    {
+        return Err(Refusal::new(
+            core_grant::words::END_NOT_ALLOWED,
+            "a temporary pairing link's end is already past",
+        ));
+    }
     let id = PairingLinkId::of(&[&challenge, &this_machine.0.to_stored()]);
     let link = PairingLink { id, shown_on: this_machine, challenge, pin, reach, answer, temporary, shown_at: at };
     let key = RowKey::by_id(TABLE_LINK, id.0);
@@ -247,11 +259,25 @@ pub fn answer_pin_as(keystore: &Keystore, key: &KeyHandle, offer: &ChallengeBoun
 /// is stale at the Store, and one from a later view finds no row.
 // TRIAL[machine-20]: the pairing is three signed acts at least, one per notion whose part it changes (Machine's identity, Grant's give, Setting's level, `settings::residence_draft`), because the frame holds one kind and one payload per act and each notion folds only its own kinds (step 2, seam 3); the owner's answer on the link is a fourth.
 pub fn redeem(view: &dyn View, this_machine: MachineId, answer: &PairingAnswer) -> Result<Redeemed, Refusal> {
+    redeem_at(view, this_machine, answer, Moment(0))
+}
+
+/// [`redeem`] checked at moment `at`: refuses a temporary link whose cutoff is already past
+/// (`grant.end_not_allowed`) without consuming the link or writing anything.
+pub fn redeem_at(view: &dyn View, this_machine: MachineId, answer: &PairingAnswer, at: Moment) -> Result<Redeemed, Refusal> {
     let key = RowKey::by_id(TABLE_LINK, answer.link.0);
     let row = view.get(&key).ok_or_else(|| Refusal::new(words::LINK_USED, "no such waiting link here: it was used, or shown elsewhere"))?;
     let link = PairingLink::from_row(&row).map_err(|_| Refusal::new(words::PAYLOAD_UNREADABLE, "the link's row does not read"))?;
     if link.shown_on != this_machine {
         return Err(Refusal::new(words::LINK_NOT_HERE, "a pairing link is admitted only by the machine that showed it"));
+    }
+    if let Some(t) = link.temporary
+        && t.cutoff <= at
+    {
+        return Err(Refusal::new(
+            core_grant::words::END_NOT_ALLOWED,
+            "the temporary pairing link's end is already past",
+        ));
     }
     let offer = link.offer();
     let message = pairing_message(&link.id, &link.challenge, &offer.print(), &answer.key, answer.device);
@@ -320,7 +346,9 @@ pub fn check_own_pairing(offer: &ChallengeBoundPin, my_key: &PublicKey, act: &Si
     if act.body.kind != KIND_PAIRED || act.body.vault != Some(offer.pin.vault) {
         return Err(mismatch());
     }
-    let x: Paired = act.read().ok_or_else(|| Refusal::new(words::PAYLOAD_UNREADABLE, "the pairing act does not read"))?;
+    let x: Paired = Paired::from_bytes(&act.body.payload).ok_or_else(|| {
+        Refusal::new(words::PAYLOAD_UNREADABLE, "the pairing act does not read")
+    })?;
     if x.key != *my_key || x.link != offer.link || x.challenge != offer.challenge || x.pin_print != offer.print() || x.admitted_on != offer.shown_on {
         return Err(mismatch());
     }

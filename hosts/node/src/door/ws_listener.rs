@@ -9,6 +9,7 @@
 //! and serves typed RPC concurrently through [`ws_rpc::Route::serve`].
 
 use super::ws_invitee::AdmittedInvitee;
+use super::ws_machine::AdmittedMachineJoin;
 use super::{Asked, Reply, What, bind, ws_rpc};
 use crate::ws::upgrade::{AuthDenied, UpgradeRequest};
 use crate::ws::{self, Limits, Socket};
@@ -22,7 +23,10 @@ use host_door_client::ws::{
     ChannelBinding, SEALED_GREETING_VERSION, SealedGreeting, TLS_RECORD_HANDSHAKE,
     WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WireRefusalLine, door_proof_message, tls13_ring_provider,
 };
-use host_door_client::{Caller, INVITE_PROOF_HEADER, InviteeProof, fresh_bytes, ws_door_in};
+use host_door_client::{
+    Caller, INVITE_PROOF_HEADER, InviteeProof, MACHINE_JOIN_PROOF_HEADER, MachineJoinProof,
+    fresh_bytes, ws_door_in,
+};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage};
 use rustls::sign::CertifiedKey;
@@ -77,6 +81,12 @@ pub(super) enum WsAuth {
         proof: InviteeProof,
         channel_binding: Option<[u8; 32]>,
         reply: mpsc::Sender<Result<AdmittedInvitee, Refusal>>,
+    },
+    BindMachineJoin {
+        call: CallId,
+        proof: MachineJoinProof,
+        channel_binding: Option<[u8; 32]>,
+        reply: mpsc::Sender<Result<AdmittedMachineJoin, Refusal>>,
     },
     DropChallenge {
         call: CallId,
@@ -136,6 +146,27 @@ impl WsAuthClient {
     ) -> Result<AdmittedInvitee, AuthDenied> {
         let (reply, rx) = mpsc::channel();
         self.submit(WsAuth::BindInvitee {
+            call,
+            proof,
+            channel_binding,
+            reply,
+        })
+        .map_err(|_| AuthDenied::new("the door has stopped"))?;
+        match rx.recv() {
+            Ok(Ok(admitted)) => Ok(admitted),
+            Ok(Err(refusal)) => Err(AuthDenied::with_refusal_word(refusal)),
+            Err(_) => Err(AuthDenied::new("the door has stopped")),
+        }
+    }
+
+    fn bind_machine_join(
+        &self,
+        call: CallId,
+        proof: MachineJoinProof,
+        channel_binding: Option<[u8; 32]>,
+    ) -> Result<AdmittedMachineJoin, AuthDenied> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(WsAuth::BindMachineJoin {
             call,
             proof,
             channel_binding,
@@ -986,12 +1017,16 @@ fn finish_upgrade_and_serve<S: WsStream>(
         DoorActor::Invitee(admitted_invitee) => {
             let _ = route.serve_invitee(wire, admitted_invitee);
         }
+        DoorActor::MachineJoin(admitted_machine) => {
+            let _ = route.serve_machine_join(wire, admitted_machine);
+        }
     }
 }
 
 enum DoorActor {
     Bound(BoundKey),
     Invitee(AdmittedInvitee),
+    MachineJoin(AdmittedMachineJoin),
 }
 
 fn verify_upgrade_request(
@@ -1003,10 +1038,23 @@ fn verify_upgrade_request(
 ) -> Result<DoorActor, AuthDenied> {
     let has_standing = req.request().headers().contains_key(PROOF_HEADER);
     let has_invitee = req.request().headers().contains_key(INVITE_PROOF_HEADER);
-    if has_standing && has_invitee {
+    let has_machine_join = req
+        .request()
+        .headers()
+        .contains_key(MACHINE_JOIN_PROOF_HEADER);
+    if usize::from(has_standing) + usize::from(has_invitee) + usize::from(has_machine_join) > 1 {
         return Err(AuthDenied::new("conflicting proof headers"));
     }
-    if has_invitee {
+    if has_machine_join {
+        let proof = decode_machine_join_proof_header(req)?;
+        let channel_binding = match channel {
+            ChannelProofKind::Plain => None,
+            ChannelProofKind::Sealed(binding) => Some(*binding.as_bytes()),
+        };
+        challenge_guard.disarm();
+        auth.bind_machine_join(call, proof, channel_binding)
+            .map(DoorActor::MachineJoin)
+    } else if has_invitee {
         let proof = decode_invite_proof_header(req)?;
         let channel_binding = match channel {
             ChannelProofKind::Plain => None,
@@ -1020,6 +1068,33 @@ fn verify_upgrade_request(
         challenge_guard.disarm();
         auth.bind(call, presented).map(DoorActor::Bound)
     }
+}
+
+fn decode_machine_join_proof_header(
+    req: UpgradeRequest<'_>,
+) -> Result<MachineJoinProof, AuthDenied> {
+    let mut headers = req
+        .request()
+        .headers()
+        .get_all(MACHINE_JOIN_PROOF_HEADER)
+        .iter();
+    let Some(first) = headers.next() else {
+        return Err(AuthDenied::new(
+            "missing X-Oneiron-Machine-Join-Proof header",
+        ));
+    };
+    if headers.next().is_some() {
+        return Err(AuthDenied::new(
+            "duplicate X-Oneiron-Machine-Join-Proof header",
+        ));
+    }
+    let raw = first
+        .to_str()
+        .map_err(|_| AuthDenied::new("non-ascii X-Oneiron-Machine-Join-Proof header"))?;
+    let bytes = core_base::hex::decode_vec(raw)
+        .ok_or_else(|| AuthDenied::new("invalid hex in X-Oneiron-Machine-Join-Proof"))?;
+    serde_json::from_slice::<MachineJoinProof>(&bytes)
+        .map_err(|_| AuthDenied::new("malformed machine join proof"))
 }
 
 fn decode_invite_proof_header(req: UpgradeRequest<'_>) -> Result<InviteeProof, AuthDenied> {

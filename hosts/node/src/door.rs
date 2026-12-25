@@ -117,6 +117,7 @@ mod vault_ids;
 mod whole_count;
 mod ws_invitee;
 mod ws_listener;
+pub(crate) mod ws_machine;
 pub mod ws_rpc;
 mod ws_sub;
 
@@ -151,14 +152,20 @@ pub use core_machine::{
     KEY_MCP_HTTP_LISTEN, KEY_WS_ADDRESS, KEY_WS_PLAIN_BEYOND_LOOPBACK, LoopbackListen,
 };
 pub use host_door_client::invite;
+pub use host_door_client::machine;
 pub use host_door_client::{
     DOOR_VAR, INVITE_ADDRESS_MISSING, INVITE_LINE_PREFIX, INVITE_LINE_UNREADABLE,
     INVITE_PROOF_HEADER, INVITE_TLS_UNSUPPORTED, INVITE_WRONG_DOOR, InviteError, InviteLine,
-    JoinedByLine, OWN_KEY_FILE, OwnKey, PATH_SILENT, REFUSAL_HEADER, SIGN_THIS_FIRST, SILENT_AFTER,
-    WS_DOOR_MACHINE_MISMATCH, WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WsRefusal, arrived, ask, ask_calls,
-    ask_calls_with, ask_raw, ask_waiting, call_as, calls_with_arrivals, door_in, found_door,
-    fresh_name, fresh_proofs_as, join_by_invite_line, mcp_books_in, mcp_http_door_in, plain_bytes,
-    proofs_as, read_mcp_http_door, read_ws_door, refusal_word, ws_door_in,
+    JoinedByLine, MACHINE_ADDRESS_MISSING, MACHINE_JOIN_PROOF_HEADER, MACHINE_JOIN_WAITING,
+    MACHINE_LINE_PREFIX, MACHINE_LINE_UNREADABLE, MACHINE_TLS_UNSUPPORTED, MACHINE_WRONG_DOOR,
+    MachineDoorTarget, MachineJoinError, MachineJoinProof, MachineJoinRedeemResult, MachineLine,
+    MachineStream, OWN_KEY_FILE, OwnKey, PATH_SILENT, PURPOSE_MACHINE_JOIN_PROOF, REFUSAL_HEADER,
+    SIGN_THIS_FIRST, SILENT_AFTER, WS_DOOR_MACHINE_MISMATCH, WS_PLAIN_BEYOND_LOOPBACK_REFUSED,
+    WsRefusal, arrived, ask, ask_calls, ask_calls_with, ask_raw, ask_waiting, call_as,
+    calls_with_arrivals, connect_machine_join, door_in, found_door, fresh_name, fresh_proofs_as,
+    join_by_invite_line, machine_join_challenge_message, mcp_books_in, mcp_http_door_in,
+    parse_machine_door_address, plain_bytes, proofs_as, read_mcp_http_door, read_ws_door,
+    refusal_word, resolve_machine_door_target, submit_machine_redeem, ws_door_in,
 };
 
 /// Host-supplied manager for the loopback HTTP MCP door, installed by the home program (`oneiron`).
@@ -383,6 +390,8 @@ enum What {
     InviteePrepare(Box<ws_invitee::InviteePrepare>),
     /// Land step of an invitee-scoped WebSocket connection (`people.accept_invite` only).
     InviteeLand(Box<ws_invitee::InviteeLand>),
+    /// Single redeem step of a joining-machine WebSocket connection (`machine.redeem` only).
+    MachineJoinRedeem(Box<ws_machine::MachineJoinRedeem>),
     /// A live WebSocket read subscription opened on an admitted connection.
     SubOpen(Box<ws_sub::SubOpen>),
     /// A live WebSocket subscription closed by its connection.
@@ -414,6 +423,10 @@ impl What {
             What::InviteeLand(_) => (
                 ws_invitee::METHOD_LAND.into(),
                 core_gate::core_body::part_b::people::ACCEPT_INVITE.to_string(),
+            ),
+            What::MachineJoinRedeem(_) => (
+                ws_machine::METHOD_REDEEM.into(),
+                core_gate::core_body::part_b::machine::REDEEM.to_string(),
             ),
             What::SubOpen(open) => (ws_sub::METHOD_OPEN.into(), open.verb().to_string()),
             What::SubClose(_) => (ws_sub::METHOD_CLOSE.into(), "-".into()),
@@ -613,6 +626,25 @@ impl Host {
     /// with no caller refused: this host answers all it took ([`Host::drain`]), a connection it did
     /// not take waits in the queue for the next, and so do the challenges whose calls did not come
     /// ([`crate::challenges`]).
+    /// [`Host::serve_with_seats`] with the Owner's door listener already bound before serving
+    /// (used by `machine join` so the newly joined machine's peer door is listening before the
+    /// redeem RPC reaches the showing machine). The host takes ownership of the path and removes
+    /// it when serving stops.
+    pub fn serve_with_prebound_door(
+        &mut self,
+        owner: &Path,
+        listener: UnixListener,
+        seats: Option<&Path>,
+    ) -> io::Result<()> {
+        self.serve_on(owner, seats, |_| {
+            let mut listeners = vec![(Some(owner.to_path_buf()), listener, Side::Owners)];
+            if let Some(seats) = seats {
+                listeners.push((Some(seats.to_path_buf()), bind(seats)?, Side::Seats));
+            }
+            Ok(listeners)
+        })
+    }
+
     pub fn serve_listeners(
         &mut self,
         owner: &Path,
@@ -661,6 +693,16 @@ impl Host {
         let mut ws_sync: Option<WsListenerSync> = None;
         self.sync_ws_listener(&mut ws_manager, &mut ws_sync);
         let listeners = listening(route)?;
+        let abs_owner_door = std::fs::canonicalize(owner_door).unwrap_or_else(|_| {
+            if owner_door.is_absolute() {
+                owner_door.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(owner_door))
+                    .unwrap_or_else(|_| owner_door.to_path_buf())
+            }
+        });
+        self.owner_door_path = Some(abs_owner_door);
         let mut mcp_http =
             mcp_http_factory().map(|f| f(owner_door, seats_door, self.forms.clone()));
         let mut mcp_http_sync: Option<McpHttpSync> = None;
@@ -854,6 +896,7 @@ impl Host {
         for (at, thread) in accepting {
             end_accepting(at.as_deref(), thread);
         }
+        self.owner_door_path = None;
         ws_manager.shutdown();
         if let Some(controller) = mcp_http.as_mut() {
             controller.shutdown();
@@ -1015,6 +1058,19 @@ impl Host {
                     channel_binding,
                 ));
             }
+            ws_listener::WsAuth::BindMachineJoin {
+                call,
+                proof,
+                channel_binding,
+                reply,
+            } => {
+                let _ = reply.send(ws_machine::bind_machine_join_connection(
+                    self,
+                    call,
+                    proof,
+                    channel_binding,
+                ));
+            }
             ws_listener::WsAuth::DropChallenge { call } => {
                 self.asked.remove(&call);
             }
@@ -1084,6 +1140,10 @@ impl Host {
             }
             What::InviteeLand(land) => {
                 let (answer, ends) = self.answer_invitee_land(land);
+                (answer, ends, None)
+            }
+            What::MachineJoinRedeem(req) => {
+                let (answer, ends) = self.answer_machine_redeem(req);
                 (answer, ends, None)
             }
             What::WsAuth(_)
@@ -1290,6 +1350,10 @@ impl Host {
             "acts_to_sign" => self.door_acts_to_sign(&params),
             "hand_signed_acts" => self.door_hand_signed_acts(params),
             "answer_pairing" if side == Side::Owners => self.door_answer_pairing(&params),
+            "waiting_pairings" if side == Side::Owners => Ok(self.door_waiting_pairings()),
+            "waiting_pairings" => Err(not_the_owners_side(
+                "waiting_pairings is taken on the Owner's side of the door alone",
+            )),
             "seal_row" if side == Side::Owners => self.door_seal_row(&params),
             "open_sealed_row" if side == Side::Owners => self.door_open_sealed_row(&params),
             "seal_row" | "open_sealed_row" => Err(not_the_owners_side("seal_row and open_sealed_row are taken on the Owner's side of the door alone")),
@@ -2482,6 +2546,13 @@ impl Host {
         self.call_answer_with(called, answer, Forms::output)
     }
 
+    /// Lists live pairing answers waiting on this machine for one press of the Owner.
+    fn door_waiting_pairings(&self) -> Value {
+        let snap = self.gate.store_snapshot();
+        let waiting = ws_machine::list_live_waiting(&self.keys_dir, &snap);
+        json!({ "waiting": waiting })
+    }
+
     /// The one construction of a call's answer, on a line and on a WebSocket. `output_of` reads a done call's bytes as
     /// the JSON of the verb's output form; the bytes themselves go beside it in either case.
     fn call_answer_with(
@@ -2518,6 +2589,24 @@ impl Host {
                         map.insert(
                             "invite_address_missing".into(),
                             Value::String(INVITE_ADDRESS_MISSING.into()),
+                        );
+                    }
+                } else if called == core_gate::core_body::part_b::machine::SHOW_LINK
+                    && let Ok(offer) =
+                        postcard::from_bytes::<core_machine::pairing::ChallengeBoundPin>(&output)
+                {
+                    map.insert(
+                        "output".into(),
+                        output_of(&self.forms, &called, &output).unwrap_or(Value::Null),
+                    );
+                    map.insert("output_raw".into(), core_base::hex::encode(&output).into());
+                    let address = self.ws_address_setting();
+                    let line = MachineLine::new(address.clone(), offer).encode();
+                    map.insert("machine_line".into(), Value::String(line));
+                    if address.is_none() {
+                        map.insert(
+                            "machine_address_missing".into(),
+                            Value::String(MACHINE_ADDRESS_MISSING.into()),
                         );
                     }
                 } else {
@@ -2779,6 +2868,11 @@ fn not_the_form(not: &crate::forms::NotTheForm) -> (i64, String, Option<Value>) 
     (-32602, not.to_string(), Some(data))
 }
 
+/// Binds a Unix door socket at `at` (mode 0600, clearing any stale socket of a dead host).
+pub fn bind_door(at: &Path) -> io::Result<UnixListener> {
+    bind(at)
+}
+
 /// Binds the socket at `at`. Only a socket that no host answers is a stale door, and it is taken over; a socket a
 /// living host answers is refused. Anything else at the path (a file, a folder, a link) stays as it is, and the
 /// error says what is in the way.
@@ -2955,6 +3049,7 @@ fn may_change_ws_setting(what: &What) -> bool {
         What::WsAuth(_)
         | What::InviteePrepare(_)
         | What::InviteeLand(_)
+        | What::MachineJoinRedeem(_)
         | What::SubOpen(_)
         | What::SubClose(_)
         | What::WsConnClosed(_)

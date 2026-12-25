@@ -44,7 +44,7 @@ impl RowRun {
     /// state as it is now (an act run before it may have changed who is in and who carries what).
     pub(crate) fn start(gate: &Gate, cx: &Receiving) -> RowRun {
         let base = gate.store.snapshot();
-        let handed = HandedValues::of(gate, &base, cx.from, cx.times.recording);
+        let handed = HandedValues::of(gate, &base, cx.from, cx.times);
         RowRun {
             base,
             laid: BTreeMap::new(),

@@ -129,7 +129,7 @@ impl Gate {
 pub(crate) fn fullness_here(read: &ReadState) -> Fullness {
     let me = MachineId(read.machine);
     let level = crate::receive::handed::level_in_force(&read.snapshot, &read.tables, &read.folded.grant, me, read.times.authority);
-    let carries = core_replica::Carriage::of(&read.folded.grant, me);
+    let carries = core_replica::Carriage::of_at(&read.folded.grant, me, read.times.authority);
     core_replica::copies::export_fullness(&read.snapshot, &read.folded.machine, me, level, &carries)
 }
 
@@ -146,7 +146,7 @@ pub(crate) fn hand_over_on_compare_step(gate: &Gate, read: &ReadState, cx: &ActC
     let key = machine_key_here(&gate.keystore, &read.folded.machine, me)?;
     let facts = core_replica::copies::HandOverOnCompare { kinds: &kinds, local: LOCAL_TO_ONE_MACHINE, machines: &read.folded.machine, me, to: a.to, compare: &a.compare };
     let level = crate::receive::handed::level_in_force(&read.snapshot, &read.tables, &read.folded.grant, a.to, read.times.authority);
-    let carries = core_replica::Carriage::of(&read.folded.grant, a.to);
+    let carries = core_replica::Carriage::of_at(&read.folded.grant, a.to, read.times.authority);
     hand_over_on_compare_outside_body(&read.snapshot, &facts, (level, &carries), &read.crypto_policy(), &gate.keystore, &key, cx)
 }
 

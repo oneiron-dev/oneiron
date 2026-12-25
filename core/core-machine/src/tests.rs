@@ -490,7 +490,10 @@ fn a_removed_machines_grants_are_taken_back_in_the_same_commit() {
 #[test]
 fn a_temporary_machines_grant_ends_at_its_jobs_cutoff() {
     let mut w = World::start_a();
-    let job = TemporaryUse { job: Id::of(core_base::fingerprint::Purpose::new("test.machine"), &[b"job"]), cutoff: Moment(1_000) };
+    let job = TemporaryUse {
+        job: Some(Id::of(core_base::fingerprint::Purpose::new("test.machine"), &[b"job"])),
+        cutoff: Moment(1_000),
+    };
     let (rented, _, _) = w.pair(1, Reach::Vault, Some(LinkAnswer { owner: w.owner, class: MachineClass::Rented }), Some(job));
     assert_eq!(w.part.temporary_use(&rented), Some(job));
     let me = Holder::machine(rented.0);
@@ -504,6 +507,117 @@ fn a_temporary_machines_grant_ends_at_its_jobs_cutoff() {
     assert!(!lapse_due(&w.grants, &grant.id, Moment(999)));
     assert!(lapse_due(&w.grants, &grant.id, Moment(1_000)));
     assert_eq!(residence_ceiling(&w.grants, &rented, Moment(1_000)), None);
+}
+
+#[test]
+fn a_temporary_link_with_no_job_ends_at_its_cutoff_and_refuses_past_end_and_job_end() {
+    let mut w = World::start_a();
+    // Showing a link whose cutoff is already past (at <= Moment(100)) is refused and writes nothing.
+    let past = TemporaryUse { job: None, cutoff: Moment(100) };
+    let err = show_link(
+        &w.store.snapshot(),
+        &w.part,
+        w.home,
+        [99u8; 32],
+        w.pin(),
+        Reach::Vault,
+        None,
+        Some(past),
+        Moment(100),
+        place(),
+    )
+    .unwrap_err();
+    assert_eq!(err.word, core_grant::words::END_NOT_ALLOWED);
+
+    // Showing a link with no job and a future cutoff succeeds; redeeming after the cutoff refuses without deleting the link.
+    let temp = TemporaryUse { job: None, cutoff: Moment(1_000) };
+    let link = w.show(
+        1,
+        Reach::Vault,
+        Some(LinkAnswer { owner: w.owner, class: MachineClass::Rented }),
+        Some(temp),
+    );
+    let key = w.ks.generate();
+    let ans = answer_pin(&w.ks, &key, &link.offer()).unwrap();
+    let late = crate::pairing::redeem_at(&w.store.snapshot(), w.home, &ans, Moment(1_000))
+        .unwrap_err();
+    assert_eq!(late.word, core_grant::words::END_NOT_ALLOWED);
+
+    // Redeeming before the cutoff succeeds and grants a ComputePermit ending at cutoff.
+    let redeemed =
+        crate::pairing::redeem_at(&w.store.snapshot(), w.home, &ans, Moment(200)).unwrap();
+    let (rented, _, _) = w.pair(
+        2,
+        Reach::Vault,
+        Some(LinkAnswer { owner: w.owner, class: MachineClass::Rented }),
+        Some(temp),
+    );
+    assert_eq!(w.part.temporary_use(&rented), Some(temp));
+    let me = Holder::machine(rented.0);
+    let grant = w.grants.standing_of(&me)[0].clone();
+    assert_eq!(grant.kind, core_grant::GrantKind::ComputePermit { ends: Moment(1_000) });
+    assert!(judge(
+        &me,
+        &powers::HOLD,
+        &Reach::Vault,
+        &w.grants,
+        &default_role_table(),
+        &w.people,
+        &ParentChain::default(),
+        Moment(999),
+    ).is_yes());
+    assert!(!judge(
+        &me,
+        &powers::HOLD,
+        &Reach::Vault,
+        &w.grants,
+        &default_role_table(),
+        &w.people,
+        &ParentChain::default(),
+        Moment(1_000),
+    ).is_yes());
+    assert!(lapse_due(&w.grants, &grant.id, Moment(1_000)));
+    // A no-job temporary machine refuses machine.job_ended / job_end_drafts.
+    let fake_job = Id::of(core_base::fingerprint::Purpose::new("test.machine"), &[b"fake"]);
+    let fake_try = Id::of(core_base::fingerprint::Purpose::new("test.machine"), &[b"try"]);
+    assert_eq!(
+        word(crate::job_end_drafts(&w.part, &w.grants, rented, fake_job, fake_try, RemovalReason::GaveUp)),
+        words::NOT_TEMPORARY
+    );
+    // And Paired::from_bytes still decodes a legacy payload whose TemporaryUse carried a non-optional job Id.
+    #[derive(serde::Serialize)]
+    struct LegacyTemp {
+        job: Id,
+        cutoff: Moment,
+    }
+    #[derive(serde::Serialize)]
+    struct LegacyPairedBytes {
+        key: core_secret::PublicKey,
+        link: PairingLinkId,
+        challenge: [u8; 32],
+        pin_print: Id,
+        possession: core_secret::Signature,
+        admitted_on: MachineId,
+        temporary: Option<LegacyTemp>,
+        device: DeviceClass,
+    }
+    let legacy = LegacyPairedBytes {
+        key: ans.key,
+        link: link.id,
+        challenge: link.challenge,
+        pin_print: link.offer().print(),
+        possession: ans.possession.clone(),
+        admitted_on: w.home,
+        temporary: Some(LegacyTemp { job: fake_job, cutoff: Moment(1_000) }),
+        device: DeviceClass::Computer,
+    };
+    let encoded = postcard::to_allocvec(&legacy).unwrap();
+    let decoded = Paired::from_bytes(&encoded).expect("legacy Paired decodes");
+    assert_eq!(
+        decoded.temporary,
+        Some(TemporaryUse { job: Some(fake_job), cutoff: Moment(1_000) }),
+    );
+    assert_eq!(redeemed.machine, MachineId::of_key(&ans.key));
 }
 
 #[test]

@@ -181,5 +181,10 @@ pub(super) fn next_wake(gate: &mut Gate, pass: &mut Pass<'_>) {
             .filter(|(_, s)| *s == core_grant::GrantState::Standing)
             .filter_map(|(g, _)| g.kind.ends()),
     );
+    if gate.folded.machine.is_in(&me)
+        && let Some(temp) = gate.folded.machine.temporary_use(&me)
+    {
+        later.push(temp.cutoff);
+    }
     pass.report.next_wake = later.into_iter().filter(|at| *at > now).min();
 }

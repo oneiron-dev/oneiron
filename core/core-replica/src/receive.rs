@@ -273,6 +273,18 @@ fn may_carry(place: &Place, stamp: &Stamp, h: &Handed<'_>, cuts: Cuts<'_>, mark:
     if !cuts.believes(stamp) {
         return Err((words::WRITTEN_AFTER_REMOVAL, "the row was written by a removed machine after the point its remover saw".into()));
     }
+    if h.sender_carries.is_nothing() {
+        return Err((
+            words::SENDER_MAY_NOT_CARRY,
+            "the sending machine holds no standing Grant to carry rows".into(),
+        ));
+    }
+    if h.this_carries.is_nothing() {
+        return Err((
+            words::NOT_CARRIED_HERE,
+            "this machine holds no standing Grant to carry rows now".into(),
+        ));
+    }
     if vault_wide(place) {
         return Ok(());
     }
@@ -1368,6 +1380,12 @@ fn take_catalogue(view: &dyn View, c: &CatalogueUnit, h: &Handed<'_>) -> Result<
     }
     if !h.machines.is_in(&h.from) {
         return refuse(words::SENDER_REMOVED, "the sending machine is not in the vault");
+    }
+    if h.sender_carries.is_nothing() {
+        return refuse(
+            words::SENDER_MAY_NOT_CARRY,
+            "the sending machine holds no standing Grant to carry rows",
+        );
     }
     if let Err(r) = may_land(view, &c.key, Some(&c.row), h) {
         return refuse(r.word, r.why);

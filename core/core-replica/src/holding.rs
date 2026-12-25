@@ -49,10 +49,26 @@ impl Carriage {
     pub fn at(places: &[Place]) -> Carriage {
         Carriage { reaches: places.iter().map(|p| Reach::At(*p)).collect(), except: Vec::new() }
     }
-    /// Read from Grant's part of the folded state, as the Gate hands it down.
+    /// Read from Grant's part of the folded state, as the Gate hands it down, without a clock.
     pub fn of(part: &GrantPart, machine: MachineId) -> Carriage {
+        Self::of_filtered(part, machine, None)
+    }
+
+    /// Read from Grant's part of the folded state at authority moment `now`: any timed Grant
+    /// (such as `GrantKind::ComputePermit { ends }`) whose end has arrived (`now >= ends`) carries
+    /// nothing, whether or not its lapse act or machine removal has landed yet.
+    pub fn of_at(part: &GrantPart, machine: MachineId, now: Moment) -> Carriage {
+        Self::of_filtered(part, machine, Some(now))
+    }
+
+    fn of_filtered(part: &GrantPart, machine: MachineId, now: Option<Moment>) -> Carriage {
         let mut out = Carriage::nothing();
         for g in part.standing_of(&Holder::machine(machine.0)) {
+            if let Some(at) = now
+                && g.kind.ends().is_some_and(|ends| at >= ends)
+            {
+                continue;
+            }
             if g.powers.contains(&POWER_HOLD) {
                 out.reaches.push(g.reach);
                 out.except.extend(g.narrowings.iter().filter(|n| n.removes.contains(&POWER_HOLD)).map(|n| n.at));

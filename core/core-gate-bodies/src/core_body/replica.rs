@@ -294,7 +294,7 @@ fn say_follows(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
     if cx.actor != core_decls::grant::Holder::machine(this.0) {
         return Err(Refusal::new(core_replica::words::NOT_OWN_FOLLOWS, "a machine says only what it follows itself, on itself"));
     }
-    let carries = core_replica::Carriage::of(&facts.folded.grant, this);
+    let carries = core_replica::Carriage::of_at(&facts.folded.grant, this, cx.at);
     let follows = core_replica::Follows { machine: this, worlds: a.worlds, since: a.since, opened: a.opened, at: cx.at };
     let batch = core_replica::say_follows(view, this, &carries, &follows)?;
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })

@@ -388,7 +388,7 @@ pub fn replica_is_complete(read: &ReadState) -> bool {
         .map_or(Level::Thin, |l| Level::of(l.residence())),
         Err(_) => Level::Thin,
     };
-    let carries = Carriage::of(&read.folded.grant, me);
+    let carries = Carriage::of_at(&read.folded.grant, me, read.times.authority);
     !matches!(
         export_fullness(&read.snapshot, &read.folded.machine, me, level, &carries),
         Fullness::NotProved(_)

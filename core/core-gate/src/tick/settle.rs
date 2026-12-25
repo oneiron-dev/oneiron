@@ -95,6 +95,7 @@ pub(super) fn lapse_grants(gate: &mut Gate, pass: &mut Pass<'_>) {
         .map(|(g, _)| g.id)
         .collect();
     if due.is_empty() {
+        give_up_temporary_at_cutoff(gate, pass);
         return;
     }
     if gate.signing_key.is_none() {
@@ -123,6 +124,68 @@ pub(super) fn lapse_grants(gate: &mut Gate, pass: &mut Pass<'_>) {
             Ok(done) => pass.landed(done),
             Err(r) => pass.refuse(r),
         }
+    }
+    give_up_temporary_at_cutoff(gate, pass);
+}
+
+/// A temporary machine still running when its cutoff arrives gives itself up (`machine.removed`,
+/// `RemovalReason::GaveUp`), signed by its own key.
+fn give_up_temporary_at_cutoff(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let now = pass.now();
+    if !gate.folded.rooted {
+        return;
+    }
+    let me = MachineId(gate.machine);
+    if !gate.folded.machine.is_in(&me) {
+        return;
+    }
+    let Some(temp) = gate.folded.machine.temporary_use(&me) else {
+        return;
+    };
+    if now < temp.cutoff {
+        return;
+    }
+    if !pass.take() {
+        return;
+    }
+    let heads = core_vault::log::heads(&gate.store.snapshot());
+    let allowed = core_machine::settings::allows_removing_last_full_copy(&gate.folded.setting);
+    if let Err(r) = core_machine::removal_leaves_a_full_copy(
+        &gate.folded.machine,
+        &core_machine::ProvedFullCopies::default(),
+        &heads,
+        allowed,
+        &me,
+    ) {
+        pass.refuse(r);
+        return;
+    }
+    let drafts = match core_machine::removal_plan(
+        &gate.folded.machine,
+        &gate.folded.grant,
+        me,
+        core_machine::acts::RemovalReason::GaveUp,
+    ) {
+        Ok(drafts) => drafts,
+        Err(r) => {
+            pass.refuse(r);
+            return;
+        }
+    };
+    let pairs: Vec<(core_base::register::Name, Vec<u8>)> =
+        drafts.into_iter().map(|d| (d.kind, d.payload)).collect();
+    let acts = match machine_acts(gate, pairs, now) {
+        Ok(acts) => acts,
+        Err(r) => {
+            pass.refuse(r);
+            return;
+        }
+    };
+    let mut c = CoreCommit::new(gate, core_machine::acts::KIND_REMOVED, &me.0.to_stored());
+    c.acts.extend(acts);
+    match land(gate, c, pass.times) {
+        Ok(done) => pass.landed(done),
+        Err(r) => pass.refuse(r),
     }
 }
 

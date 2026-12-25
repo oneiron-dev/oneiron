@@ -708,3 +708,107 @@ fn settle_catalogue_cleans_stale_proved_catalogue_on_delete_and_fresh_install() 
         "stale proved_catalogue/<pack> must be removed on fresh Unit::Catalogue arrival"
     );
 }
+
+
+#[test]
+fn temporary_machine_with_no_job_sends_and_receives_nothing_after_cutoff_and_gives_itself_up() {
+    let (o, mut a) = open_a(true);
+    let mut b = open_joining(true, 10);
+    let cutoff = core_rows::scope::Moment(1_000);
+    let temp = TemporaryUse { job: None, cutoff };
+    let (out, _) = call_as_owner(
+        &mut a,
+        &o,
+        "show temp link",
+        SHOW_LINK,
+        &ShowLinkArgs {
+            reach: Reach::Vault,
+            answer: Some(LinkAnswer {
+                owner: o.first,
+                class: core_machine::MachineClass::Rented,
+            }),
+            temporary: Some(temp),
+        },
+        20,
+    );
+    let offer: ChallengeBoundPin = postcard::from_bytes(&out).expect("offer");
+    let answer = b.answer_pairing(&offer, t(21)).expect("answer");
+    let (out, _) = call_as_owner(&mut a, &o, "redeem temp link", REDEEM, &answer, 22);
+    let b_id: MachineId = postcard::from_bytes(&out).expect("machine id");
+    let full_copy = residence(&a, b_id, ResidenceLevel::FullCopy);
+    acts(&mut a, &o, vec![full_copy], Batch::new(), 23);
+    sync(&mut a, &mut b, 25);
+    assert!(b.copy.joined);
+    assert!(a.folded.machine.is_in(&b_id));
+    assert!(b.folded.machine.is_in(&b_id));
+
+    // Before cutoff: A sends a note to B and B receives it.
+    write(
+        &mut a,
+        &o,
+        "before-cutoff",
+        Batch::new().put(Draft::of(note("before"), NOTE, world("w1"), &"hello".to_string())),
+        500,
+    );
+    sync(&mut a, &mut b, 501);
+    assert!(raw(&b, &note("before")).is_some());
+
+    // At/after cutoff, EVEN BEFORE B gives itself up or lapse_grants runs:
+    // A sends nothing to B, and A takes nothing from B (neither rows nor acts).
+    write(
+        &mut a,
+        &o,
+        "after-cutoff-on-a",
+        Batch::new().put(Draft::of(note("after-a"), NOTE, world("w1"), &"secret".to_string())),
+        1_000,
+    );
+    assert!(
+        a.units_for(b_id, t(1_000)).is_empty(),
+        "A must send nothing to B at/after cutoff even before B gives itself up"
+    );
+    assert!(
+        a.units_since(b_id, t(1_000), None).units.is_empty(),
+        "units_since must send nothing to B at/after cutoff"
+    );
+
+    // B writes a note at t=1_001 (without having ticked/given itself up) and tries to send it to A.
+    write(
+        &mut b,
+        &o,
+        "after-cutoff-on-b",
+        Batch::new().put(Draft::of(note("after-b"), NOTE, world("w1"), &"late".to_string())),
+        1_001,
+    );
+    let b_row = raw(&b, &note("after-b")).expect("B holds its own row");
+    let forged_unit = core_replica::encode(&Unit::Row(CarriedRow::new(
+        note("after-b"),
+        b_row,
+        MergeRule::LaterStamp,
+        Vec::new(),
+    )));
+    let rep = a.receive(b_id, vec![forged_unit], t(1_002));
+    assert_eq!(rep.taken, 0, "A must take nothing from B after cutoff");
+    assert_eq!(rep.refused.len(), 1);
+    assert_eq!(rep.refused[0].word, core_replica::words::SENDER_MAY_NOT_CARRY);
+    assert!(raw(&a, &note("after-b")).is_none());
+
+    // When B ticks at/after cutoff while still running, B lapses its grant and gives itself up.
+    let b_tick = b.tick(t(1_005), crate::tick::TickBudget::default());
+    assert!(b_tick.refused.is_empty(), "B tick refused: {:?}", b_tick.refused);
+    assert!(!b.folded.machine.is_in(&b_id), "running B must give itself up at cutoff");
+    assert_eq!(
+        b.folded.machine.record(&b_id).map(|r| r.standing),
+        Some(core_machine::MachineStanding::Removed)
+    );
+
+    // When A ticks at/after cutoff, A lapses B's ComputePermit grant.
+    let a_tick = a.tick(t(1_005), crate::tick::TickBudget::default());
+    assert!(a_tick.refused.is_empty(), "A tick refused: {:?}", a_tick.refused);
+    assert!(
+        a.folded
+            .grant
+            .standing_of(&core_decls::grant::Holder::machine(b_id.0))
+            .is_empty(),
+        "B's ComputePermit grant must be ended on A"
+    );
+}

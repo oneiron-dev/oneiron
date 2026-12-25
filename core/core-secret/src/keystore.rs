@@ -393,6 +393,63 @@ impl Keystore {
         Ok(ks)
     }
 
+    /// Saves an in-memory keystore into a fresh `folder` on disk (refusing if already bound to
+    /// disk or if a keystore already stands in `folder`). Used so a joining box can prove a fresh
+    /// key over the wire before writing anything to disk and persist that exact key only once the
+    /// door admits it.
+    pub fn bind_fresh_folder(&mut self, folder: &Path) -> Result<(), Refusal> {
+        if self.disk.is_some() {
+            return Err(Refusal::new(
+                words::KEYSTORE_IO,
+                "this keystore is already bound to a folder on disk",
+            ));
+        }
+        fs::create_dir_all(folder).map_err(|e| io_refusal("make its folder", e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
+                .map_err(|e| io_refusal("make its folder private to its holder", e))?;
+            let mode = fs::metadata(folder)
+                .map_err(|e| io_refusal("read its folder's permissions", e))?
+                .permissions()
+                .mode();
+            if mode & 0o077 != 0 {
+                return Err(Refusal::new(
+                    words::KEYSTORE_IO,
+                    format!(
+                        "the keystore's folder is still open to others after it was made private (mode {:o}); the keys are not saved",
+                        mode & 0o777
+                    ),
+                ));
+            }
+        }
+        let lock = KeystoreLock::take(folder)?;
+        let sealed_exists = folder
+            .join(SEALED_FILE)
+            .try_exists()
+            .map_err(|e| io_refusal("look for its file", e))?;
+        let machine_key_exists = folder
+            .join(MACHINE_KEY_FILE)
+            .try_exists()
+            .map_err(|e| io_refusal("look for the machine key file", e))?;
+        if sealed_exists || machine_key_exists {
+            return Err(Refusal::new(
+                words::KEYSTORE_IO,
+                "the folder already holds a keystore; refusing to overwrite it",
+            ));
+        }
+        let machine_key = make_machine_key(folder)?;
+        self.disk = Some(Disk {
+            folder: folder.to_path_buf(),
+            machine_key,
+            _lock: lock,
+        });
+        self.unsaved = true;
+        self.save()?;
+        Ok(())
+    }
+
     /// Reads the keystore in `folder` as it stands, to sign and open with its keys, and holds nothing of the
     /// folder: no lock is taken, so any number of processes read one folder at the same time, beside each other
     /// and beside the writer that holds it open (the sealed file is replaced whole by a rename: a read sees it
@@ -1782,5 +1839,28 @@ mod tests {
         );
         drop(ks);
         drop(copy);
+    }
+
+    #[test]
+    fn bind_fresh_folder_persists_in_memory_key_and_refuses_occupied_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ks = Keystore::in_memory();
+        let handle = ks.generate();
+        let public = ks.public(&handle).unwrap();
+        ks.bind_fresh_folder(dir.path())
+            .expect("binds fresh folder");
+        drop(ks);
+
+        let reopened = Keystore::read(dir.path()).expect("reads saved keystore");
+        assert_eq!(reopened.public(&handle), Some(public));
+
+        let mut second = Keystore::in_memory();
+        let _ = second.generate();
+        let err = second
+            .bind_fresh_folder(dir.path())
+            .expect_err("must refuse overwriting an existing keystore");
+        assert_eq!(err.word, words::KEYSTORE_IO);
+        let still = Keystore::read(dir.path()).expect("original keystore untouched");
+        assert_eq!(still.public(&handle), Some(public));
     }
 }

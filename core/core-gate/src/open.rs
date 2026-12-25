@@ -533,7 +533,7 @@ pub(crate) fn copy_state_here(view: &dyn View) -> core_rows::replica::CopyState 
     let copy = core_replica::copies::copy_state(view);
     let joining = read_local(view).is_none_or(|l| l.made_with == MadeWith::Joining);
     let no_row = core_replica::copies::copy_state_row(view).is_none();
-    if no_row && joining && core_vault::log::identity(view).is_none() {
+    if no_row && joining && core_vault::log::identity(view).is_none_or(|i| i.first.is_none()) {
         core_rows::replica::CopyState {
             joined: false,
             ..copy
@@ -810,17 +810,69 @@ impl Gate {
                 "only a copy that joins later, before it holds a vault, answers a pairing",
             ));
         }
-        // A second answer (a link lost, shown again) keeps the key, so the machine keeps its id.
+        // A second answer (a link lost, shown again, or after a restart before the log arrives)
+        // keeps the key, so the machine keeps its id.
+        let kept_from_row = read_machine_key(&view)
+            .filter(|k| local.as_ref().and_then(|l| l.machine) == Some(MachineId::of_key(k).0))
+            .map(|k| KeyHandle(k.id()))
+            .filter(|k| self.keystore.holds(k));
         let kept = local
             .as_ref()
             .and_then(|l| l.machine)
             .and(self.signing_key)
-            .filter(|k| self.keystore.holds(k));
+            .filter(|k| self.keystore.holds(k))
+            .or(kept_from_row);
         let key = kept.unwrap_or_else(|| self.keystore.generate());
         // TRIAL[secret-3]: a key from `generate` is on disk before a row names it.
         if !self.keystore.is_saved() {
             self.keystore.save()?;
         }
+        self.finish_answer_pairing(&view, offer, key, device, times)
+    }
+
+    /// [`Gate::answer_pairing_as`] using a specific signing key already kept in this machine's
+    /// keystore (never generating a second key). Used by one-line machine join so the key proved
+    /// during the outside-door handshake is the exact key recorded on the joining copy.
+    pub fn answer_pairing_with_key(
+        &mut self,
+        offer: &ChallengeBoundPin,
+        key: KeyHandle,
+        device: core_machine::DeviceClass,
+        times: Times,
+    ) -> Result<PairingAnswer, Refusal> {
+        let view = self.store.snapshot();
+        let local = read_local(&view);
+        let joining = local
+            .as_ref()
+            .is_none_or(|l| l.made_with == MadeWith::Joining);
+        if !joining
+            || self.folded.rooted
+            || core_people::person::part_from_rows(&view)
+                .first_person()
+                .is_some()
+        {
+            return Err(Refusal::new(
+                words::NOT_A_JOINING_COPY,
+                "only a copy that joins later, before it holds a vault, answers a pairing",
+            ));
+        }
+        if !self.keystore.holds(&key) {
+            return Err(Refusal::new(
+                crate::words::NO_KEY_HERE,
+                "the named signing key is not kept in this keystore",
+            ));
+        }
+        self.finish_answer_pairing(&view, offer, key, device, times)
+    }
+
+    fn finish_answer_pairing(
+        &mut self,
+        view: &dyn View,
+        offer: &ChallengeBoundPin,
+        key: KeyHandle,
+        device: core_machine::DeviceClass,
+        times: Times,
+    ) -> Result<PairingAnswer, Refusal> {
         let public = self.keystore.public(&key).ok_or_else(|| {
             Refusal::new(crate::words::NO_KEY_HERE, "the key just made is not kept")
         })?;
@@ -840,7 +892,9 @@ impl Gate {
             machine: Some(machine.0),
             pairing: Some(offer.clone()),
         };
-        let batch = core_vault::log::pin(&view, offer.pin.vault)?.and(local_batch(&view, &row));
+        let batch = core_vault::log::pin(view, offer.pin.vault)?
+            .and(local_batch(view, &row))
+            .and(machine_key_batch(view, &public));
         let call = CallId::of(&[b"pairing answered", &offer.link.0.to_stored()]);
         let plan = plan_of(
             call,
@@ -1468,5 +1522,80 @@ impl Gate {
             no_pin_in_force: opened.no_pin_in_force,
             verbs: self.verbs.len(),
         })
+    }
+
+    /// The pairing link this joining copy has already answered, if any.
+    pub fn answered_pairing_link(&self) -> Option<core_machine::pairing::PairingLinkId> {
+        read_local(&self.store.snapshot())
+            .and_then(|l| l.pairing)
+            .map(|p| p.link)
+    }
+
+    /// Facts from Machine's fold about `machine` for joining-link verification: how it was
+    /// admitted, the act id that started its standing, whether it is currently in, and any
+    /// temporary use it was paired for.
+    pub fn machine_join_record(
+        &self,
+        machine: &core_machine::MachineId,
+    ) -> Option<(
+        core_machine::Admission,
+        Option<core_vault::ActId>,
+        bool,
+        Option<core_machine::TemporaryUse>,
+    )> {
+        let admission = self.folded.machine.admission(machine)?.clone();
+        let (started, _) = self.folded.machine.standing_acts(machine);
+        let is_in = self.folded.machine.is_in(machine);
+        let temporary = self.folded.machine.temporary_use(machine);
+        Some((admission, started, is_in, temporary))
+    }
+
+    /// Checks whether `key` is free to become a newly paired machine's key in this vault,
+    /// returning Machine's canonical refusal word (`machine.removed` or `machine.known_key`) if
+    /// it already belongs to a machine or person.
+    pub fn check_new_machine_key(&self, key: &core_secret::PublicKey) -> Result<(), Refusal> {
+        let id = core_machine::MachineId::of_key(key);
+        if let Some(record) = self.folded.machine.record(&id) {
+            return if record.standing == core_machine::MachineStanding::Removed {
+                Err(Refusal::new(
+                    core_machine::words::REMOVED,
+                    "this machine was removed, for good",
+                ))
+            } else {
+                Err(Refusal::new(
+                    core_machine::words::KNOWN_KEY,
+                    "a machine joins once: this key is already a machine of the vault",
+                ))
+            };
+        }
+        if self.folded.people.person_of_key(key).is_some()
+            || self.folded.people.key_record(key).is_some()
+        {
+            return Err(Refusal::new(
+                core_machine::words::KNOWN_KEY,
+                "this key is a person's key, not a machine's",
+            ));
+        }
+        Ok(())
+    }
+
+    /// True when this machine's keystore keeps a signing key that speaks for a standing Owner of
+    /// the vault (so this machine can sign `machine.redeem` acts directly without waiting on a
+    /// press of an Owner on another device).
+    pub fn can_sign_owner_acts_here(&self) -> bool {
+        let Some(key) = self.signing_key else {
+            return false;
+        };
+        let Some(public) = self.keystore.public(&key) else {
+            return false;
+        };
+        core_grant::person_signing(
+            &self.folded.grant,
+            &self.folded.people,
+            &self.folded.rooting(),
+            &public,
+        )
+        .ok()
+        .is_some_and(|person| core_grant::is_owner(person, &self.folded.grant, &self.folded.people))
     }
 }

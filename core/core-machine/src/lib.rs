@@ -863,6 +863,11 @@ impl MachinePart {
         self.home.map(|h| (h, self.home_picked_by))
     }
 
+    /// How a machine was admitted to the vault, if known.
+    pub fn admission(&self, machine: &MachineId) -> Option<&Admission> {
+        self.facts.get(machine).map(|f| &f.admission)
+    }
+
     /// The temporary use a machine was paired for, if any.
     pub fn temporary_use(&self, machine: &MachineId) -> Option<TemporaryUse> {
         self.facts.get(machine).and_then(|f| f.temporary)

@@ -584,7 +584,7 @@ impl Gate {
                 "the peer read request names another vault",
             ));
         }
-        let peer_carriage = carriage_of(&self.folded.grant, from_peer);
+        let peer_carriage = carriage_of(&self.folded.grant, from_peer, times.authority);
         if !self.folded.machine.is_in(&from_peer) || !peer_carriage.admits(&req.place) {
             return Err(Refusal::new(
                 core_replica::words::NOT_CARRIED_HERE,
