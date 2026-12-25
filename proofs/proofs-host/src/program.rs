@@ -23,11 +23,12 @@ use host_node::door::{self, OwnKey};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -241,6 +242,94 @@ pub fn fed(command: &mut Command, input: &[u8]) -> Output {
         .write_all(input)
         .expect("it reads its input");
     child.wait_with_output().expect("the program ends")
+}
+
+/// A command of the program that stays and speaks JSON lines: it is told a line at a time and heard as it speaks,
+/// until its standard input ends or it ends by itself.
+pub struct Staying {
+    child: Child,
+    to: Option<ChildStdin>,
+    from: mpsc::Receiver<String>,
+    said: String,
+}
+
+impl Drop for Staying {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Staying {
+    pub fn started(command: &mut Command) -> Staying {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the program starts");
+        let mut lines = BufReader::new(child.stdout.take().expect("its output"));
+        let (says, from) = mpsc::channel();
+        std::thread::spawn(move || {
+            loop {
+                let mut line = String::new();
+                let read = lines.read_line(&mut line);
+                if !matches!(read, Ok(1..)) || says.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Staying {
+            to: child.stdin.take(),
+            child,
+            from,
+            said: String::new(),
+        }
+    }
+
+    /// One line to its standard input.
+    pub fn tell(&mut self, line: &str) {
+        let to = self.to.as_mut().expect("its input is open");
+        to.write_all(format!("{line}\n").as_bytes())
+            .expect("the program takes the line");
+    }
+
+    /// The next line it says, whole: one JSON value.
+    #[track_caller]
+    pub fn hear(&mut self) -> Value {
+        let line = self.from.recv_timeout(PATIENCE);
+        let line = line.expect("the program says a line");
+        self.said += &line;
+        assert!(line.ends_with('\n'), "a whole line: {line}");
+        serde_json::from_str(&line).unwrap_or_else(|why| panic!("{why}: {line}"))
+    }
+
+    /// Its standard input ends.
+    pub fn let_go(&mut self) {
+        self.to = None;
+    }
+
+    /// Its end, to which it comes by itself, and all it said since its start.
+    #[track_caller]
+    pub fn ended(mut self) -> Output {
+        loop {
+            match self.from.recv_timeout(PATIENCE) {
+                Ok(line) => self.said += &line,
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("waited for the program's end"),
+            }
+        }
+        let mut stderr = Vec::new();
+        let mut errors = self.child.stderr.take().expect("its standard error");
+        errors
+            .read_to_end(&mut stderr)
+            .expect("its standard error is read");
+        Output {
+            status: self.child.wait().expect("the program ends"),
+            stdout: std::mem::take(&mut self.said).into_bytes(),
+            stderr,
+        }
+    }
 }
 
 /// The standard output of a command that must succeed.

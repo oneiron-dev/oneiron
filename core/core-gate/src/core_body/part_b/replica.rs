@@ -80,9 +80,14 @@ impl Gate {
             .machine
             .record(&me)
             .map(|r| KeyHandle(r.key.id()));
+        // A vault with no root yet has no profile of its machine: its store names the key.
+        let stored = std::iter::once_with(|| crate::open::read_machine_key(&self.store.snapshot()))
+            .flatten()
+            .map(|key| KeyHandle(key.id()));
         named
             .into_iter()
             .chain(self.signing_key)
+            .chain(stored)
             .find(|k| {
                 self.keystore
                     .public(k)

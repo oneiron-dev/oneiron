@@ -219,6 +219,14 @@ fn va_12_start_c_opens_with_exactly_the_rows_of_the_first_commit_and_no_root() {
     assert_eq!(read_local(&view).map(|l| l.made_with), Some(MadeWith::NoRootYet));
 }
 
+/// An invited person comes in at the outside door before the vault has a root, and the door proves its machine first.
+#[test]
+fn a_machine_with_no_profile_proves_its_outside_door_with_the_key_that_names_it() {
+    let gate = open(Start::NoRootYet);
+    let signer = gate.ws_door_signer().expect("a signer for the outside door");
+    assert_eq!(MachineId::of_key(&signer.public()).0, gate.machine);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Start A and start B
 // ---------------------------------------------------------------------------------------------

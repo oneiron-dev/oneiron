@@ -37,6 +37,11 @@
 //!   folder: it signs the Gate's challenge, and each act the Gate asks it to sign first, and the call is told again.
 //!   With `--kit <file>` in its place, the call is proved by the vault's recovery kit that `make --recovery-kit` wrote
 //!   there (its two keys, made from the seed in memory): the way back in, e.g. `people.enrol_key` of a fresh key.
+//! - `<program> [--as <folder>] subscribe [--pace-secs <n>]`: holds one connection to the WebSocket door as the caller
+//!   whose key is in that folder, until the standard input ends or the door is gone. Each line of the standard input
+//!   opens or closes a live read there (`sub.open`, `sub.close`), and each answer is a JSON line on the standard output
+//!   ([`subscribe`]). While nothing changes a line comes every `--pace-secs`, 10 when none is named. When the door is
+//!   gone or silent, a last line says which and the exit code is 3.
 //! - `<program> --as <folder> prove <call>...`: for each call name, the key in that folder's proof over the challenge
 //!   the door gives for that call now, as `call` and `acts_to_sign` take it in `as`; one JSON line each, in their
 //!   order. A harness that speaks the door's lines itself (a readout of the frames waiting for a call) proves with it.
@@ -93,6 +98,7 @@
 
 mod import_folder;
 pub mod statement;
+pub mod subscribe;
 pub(crate) mod unit;
 
 use crate::door::{self, DOOR_VAR, OwnKey};
@@ -291,6 +297,8 @@ pub fn main_on(
         ["join", folder, rest @ ..] => join(folder, rest),
         ["call", verb, rest @ ..] => call(None, verb, rest),
         ["--as", folder, "call", verb, rest @ ..] => call(Some(folder), verb, rest),
+        ["subscribe", rest @ ..] => subscribe::main(None, rest),
+        ["--as", folder, "subscribe", rest @ ..] => subscribe::main(Some(folder), rest),
         ["import", harness, dir] => import_folder::main(None, harness, dir),
         ["--as", folder, "import", harness, dir] => import_folder::main(Some(folder), harness, dir),
         ["--as", folder, "job", "authorize", rest @ ..] => job_authorize(Some(folder), rest),
@@ -438,6 +446,7 @@ impl Program {
             "usage: {p} join <keys> [<line> | --line <line> | --line-stdin] [--address <addr>]"
         );
         eprintln!("usage: {p} project-frame <json>");
+        eprintln!("usage: {p} [--as <folder>] subscribe [--pace-secs <n>] < frames");
         ExitCode::from(2)
     }
 

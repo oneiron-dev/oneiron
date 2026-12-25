@@ -1,12 +1,15 @@
 //! A stand-in between a program and the door it asks: [`Between`] hands each request on to the real door, unless a
 //! test answers a call itself (after a wait of its own, when it likes), and keeps what was asked. Or the call lands and
 //! the program hears nothing of it ([`Between::losing`]), or it never comes to the door ([`Between::stopping`]).
+//! [`WsBetween`] stands before the WebSocket door.
 
+use host_node::door::{door_in, ws_door_in};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
@@ -160,4 +163,72 @@ fn handed_on(
     // Nothing heard: the program's path closes with no answer on it.
     let answer = heard(&request, answer)?;
     writeln!(program, "{answer}").ok()
+}
+
+/// A stand-in between a program and the WebSocket door: every byte is handed on as it came, those the program sends
+/// once they are counted, until it is told to stand still. The program finds it by itself, as it finds the host's own
+/// listener: its address stands beside [`WsBetween::door`].
+pub struct WsBetween {
+    /// What the program is told as its door.
+    pub door: PathBuf,
+    came: Arc<AtomicUsize>,
+    sent: Arc<AtomicUsize>,
+    still: Arc<AtomicBool>,
+}
+
+impl WsBetween {
+    /// Before the WebSocket door at the address `real`, named in the new folder `beside`.
+    pub fn new(real: &str, beside: &Path) -> WsBetween {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port of its own");
+        let address = listener.local_addr().expect("its address").to_string();
+        std::fs::create_dir(beside).expect("a folder of its own");
+        std::fs::write(ws_door_in(beside), address).expect("its address is written");
+        let (came, sent, still) = (Arc::default(), Arc::default(), Arc::default());
+        let between = WsBetween {
+            door: door_in(beside),
+            came: Arc::clone(&came),
+            sent: Arc::clone(&sent),
+            still: Arc::clone(&still),
+        };
+        let real = real.to_string();
+        thread::spawn(move || {
+            for program in listener.incoming().flatten() {
+                came.fetch_add(1, Ordering::SeqCst);
+                let door = TcpStream::connect(&real).expect("the WebSocket door");
+                let back = [&door, &program].map(|end| end.try_clone().expect("the end once more"));
+                let (sent, stands) = (sent.clone(), still.clone());
+                thread::spawn(move || handed_over(program, door, &sent, &stands));
+                let ([door, program], stands) = (back, still.clone());
+                thread::spawn(move || handed_over(door, program, &AtomicUsize::new(0), &stands));
+            }
+        });
+        between
+    }
+
+    /// How many connections the program has opened.
+    pub fn came(&self) -> usize {
+        self.came.load(Ordering::SeqCst)
+    }
+
+    /// How many bytes the program has sent.
+    pub fn sent(&self) -> usize {
+        self.sent.load(Ordering::SeqCst)
+    }
+
+    /// From now on nothing comes through either way, and both ends stay open.
+    pub fn stand_still(&self) {
+        self.still.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Hands over what comes from one end, once it is counted, until an end is gone.
+fn handed_over(mut from: TcpStream, mut to: TcpStream, counted: &AtomicUsize, still: &AtomicBool) {
+    let mut bytes = [0; 4096];
+    while let Ok(n @ 1..) = from.read(&mut bytes) {
+        counted.fetch_add(n, Ordering::SeqCst);
+        if !still.load(Ordering::SeqCst) && to.write_all(&bytes[..n]).is_err() {
+            break;
+        }
+    }
+    let _ = to.shutdown(Shutdown::Write);
 }
