@@ -154,11 +154,46 @@ struct Deposited {
     known: Option<Id>,
 }
 
+/// The OS lock on `keystore.lock`, held for as long as the keystore is open.
+///
+/// Unlocked on drop before the file closes, so a duplicate of its handle held by
+/// a started process holds nothing after the keystore closes.
+struct KeystoreLock {
+    file: File,
+}
+
+impl KeystoreLock {
+    fn take(folder: &Path) -> Result<KeystoreLock, Refusal> {
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(folder.join(LOCK_FILE))
+            .map_err(|e| io_refusal("open its lock file", e))?;
+        match file.try_lock() {
+            Ok(()) => Ok(KeystoreLock { file }),
+            Err(fs::TryLockError::WouldBlock) => Err(Refusal::new(
+                words::KEYSTORE_LOCKED,
+                "another process holds this keystore",
+            )),
+            Err(fs::TryLockError::Error(e)) => Err(io_refusal("lock its folder", e)),
+        }
+    }
+}
+
+impl Drop for KeystoreLock {
+    fn drop(&mut self) {
+        // Unlock before the file closes so a copy of the handle in a started process holds nothing.
+        let _ = self.file.unlock();
+    }
+}
+
 struct Disk {
     folder: PathBuf,
     machine_key: Secret32,
-    /// Held for as long as the keystore is open; dropping it lets the next opener in.
-    _lock: File,
+    /// Held for as long as the keystore is open and dropped last: every write finishes before it
+    /// unlocks and closes.
+    _lock: KeystoreLock,
 }
 
 /// One signing key of a keystore that signs under one purpose and no other: what a thread beside the one that holds
@@ -219,8 +254,9 @@ pub struct Keystore {
     /// Per-keystore ML-DSA-87 provider selection (process-local; never serialized to disk).
     /// When `Some(p)`, ML-DSA-87 keygen and signing use `p` directly without reading global state.
     mldsa87_provider: Option<crate::signing::MlDsa87ProviderId>,
-    disk: Option<Disk>,
     unsaved: bool,
+    /// Dropped last so every other field is gone before `Disk._lock` unlocks and closes.
+    disk: Option<Disk>,
 }
 
 impl fmt::Debug for Keystore {
@@ -268,8 +304,8 @@ impl Keystore {
             witness: None,
             presence: Arc::new(PresenceGate::platform()),
             mldsa87_provider: None,
-            disk: None,
             unsaved: false,
+            disk: None,
         }
     }
 
@@ -321,22 +357,7 @@ impl Keystore {
                 ));
             }
         }
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(folder.join(LOCK_FILE))
-            .map_err(|e| io_refusal("open its lock file", e))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(fs::TryLockError::WouldBlock) => {
-                return Err(Refusal::new(
-                    words::KEYSTORE_LOCKED,
-                    "another process holds this keystore",
-                ));
-            }
-            Err(fs::TryLockError::Error(e)) => return Err(io_refusal("lock its folder", e)),
-        }
+        let lock = KeystoreLock::take(folder)?;
         // A look that fails says nothing about the file: only "no such file" makes a new keystore, which is written over the name.
         let sealed_exists = folder
             .join(SEALED_FILE)
@@ -1715,5 +1736,41 @@ impl FileKey {
     /// another key, or are of an unknown format.
     pub fn open(&self, piece: u64, sealed: &[u8]) -> Option<Vec<u8>> {
         open_with(&self.key, PURPOSE_FILE_PIECE, &piece.to_le_bytes(), sealed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_keystore_opens_again_while_a_copy_of_its_lock_handle_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ks = Keystore::open(dir.path()).unwrap();
+        let key = ks.generate();
+        let copy = ks.disk.as_ref().unwrap()._lock.file.try_clone().unwrap();
+        drop(ks);
+        let again = Keystore::open(dir.path())
+            .expect("a closed keystore opens again while a copy of its lock handle is held");
+        assert!(again.holds(&key));
+        drop(copy);
+        assert_eq!(
+            Keystore::open(dir.path()).unwrap_err().word,
+            words::KEYSTORE_LOCKED
+        );
+        drop(again);
+    }
+
+    #[test]
+    fn an_open_keystore_refuses_a_second_opener_while_a_copy_of_its_lock_handle_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let ks = Keystore::open(dir.path()).unwrap();
+        let copy = ks.disk.as_ref().unwrap()._lock.file.try_clone().unwrap();
+        assert_eq!(
+            Keystore::open(dir.path()).unwrap_err().word,
+            words::KEYSTORE_LOCKED
+        );
+        drop(ks);
+        drop(copy);
     }
 }
