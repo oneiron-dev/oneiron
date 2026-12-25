@@ -297,3 +297,67 @@ fn turn_digest_matches_concatenated_parts() {
     assert_eq!(turn_digest(&parts), turn_digest_str(&joined));
     assert_ne!(turn_digest(&parts), turn_digest_str(&format!("{joined}!")));
 }
+
+#[test]
+fn parse_ask_answer_treats_only_kept_zero_added_as_kept_and_unknown_as_not_kept() {
+    assert_eq!(
+        parse_ask_answer(
+            Ok(json!({
+                "output": {"session": "sess-1", "added": 0},
+                "receipt": {"actor": {"id": "actor-1"}}
+            })),
+            10_000,
+        ),
+        AskOutcome::Kept {
+            session: "sess-1".into(),
+            actor: Some("actor-1".into()),
+        }
+    );
+    assert_eq!(
+        parse_ask_answer(Ok(json!({"output": {"next": 0}})), 10_000),
+        AskOutcome::Next(0)
+    );
+    assert_eq!(
+        parse_ask_answer(Ok(json!({"output": {"next": 4096}})), 10_000),
+        AskOutcome::Next(4096)
+    );
+    assert_eq!(
+        parse_ask_answer(Ok(json!({"output": {"next": 10_000}})), 10_000),
+        AskOutcome::Unknown
+    );
+    assert_eq!(
+        parse_ask_answer(
+            Err(Miss::This(
+                "import.session is refused (import.input_unreadable)".into()
+            )),
+            10_000,
+        ),
+        AskOutcome::Unknown
+    );
+    assert_eq!(
+        parse_ask_answer(Err(Miss::NoAnswer("deadline exceeded".into())), 10_000),
+        AskOutcome::Unknown
+    );
+    assert_eq!(
+        parse_ask_answer(Ok(json!({"output": {"status": "maybe"}})), 10_000),
+        AskOutcome::Unknown
+    );
+    assert_eq!(
+        parse_ask_answer(
+            Ok(json!({"output": {"session": "sess-1", "added": 1}})),
+            10_000
+        ),
+        AskOutcome::Unknown
+    );
+    assert_eq!(
+        parse_ask_answer(Ok(json!({"output": {"session": "", "added": 0}})), 10_000),
+        AskOutcome::Unknown
+    );
+    assert_eq!(
+        parse_ask_answer(
+            Ok(json!({"output": {"session": "sess-1", "added": 0, "next": 0}})),
+            10_000,
+        ),
+        AskOutcome::Unknown
+    );
+}

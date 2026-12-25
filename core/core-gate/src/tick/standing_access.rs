@@ -92,6 +92,7 @@ pub(super) fn is_own(change: &FeedEntry) -> bool {
         || of_the_numbers
         || is_receipt_kind(&change.kind)
         || crate::kinds::is_run_measure_kind(&change.kind)
+        || crate::kinds::is_session_private_kind(&change.kind)
 }
 
 /// The moves of the cursors to where their readers looked, for a commit that lands now.

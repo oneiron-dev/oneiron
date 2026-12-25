@@ -1187,9 +1187,14 @@ fn erase_purges(gate: &mut Gate, pass: &mut Pass<'_>) {
         };
         // Need G2: the told marks of the rows that go, which no stretch will take away, go in this same commit.
         let marks =
-            crate::call::heard::marks_going_with(&gate.store.snapshot(), &gate.tables, &batch).and(
-                super::hear::untold_marks_of_an_erase(gate, &batch, pass.times),
-            );
+            crate::call::heard::marks_going_with(&gate.store.snapshot(), &gate.tables, &batch)
+                .and(super::hear::untold_marks_of_an_erase(
+                    gate, &batch, pass.times,
+                ))
+                .and(crate::call::session_evidence::erased_bindings(
+                    &gate.store.snapshot(),
+                    &batch,
+                ));
         let c = CoreCommit::new(gate, marker.work.clone(), &marker.key)
             .batch(batch.and(marks))
             .clear(marker.clone());

@@ -1333,7 +1333,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             let log = transcript.as_ref();
             let goes_on = goes_on || standing::goes_on_event(&input);
             let started = resumed::run_start(&hook, &words, count, session, epoch, log, goes_on);
-            live_import::recover(&hook, logged.as_deref());
+            live_import::recover(&hook, logged.as_deref(), live_import::from_kit(&input));
             started
         }
         "end" => {

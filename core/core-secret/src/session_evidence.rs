@@ -24,6 +24,10 @@ pub const PURPOSE_SESSION_SPAN_ID: Purpose = Purpose::new("secret.session_span_i
 pub const PURPOSE_SESSION_SPAN_SEAL: Purpose = Purpose::new("secret.session_span_seal");
 /// AEAD seal purpose for an in-flight chunk of a piecewise session upload.
 pub const PURPOSE_SESSION_UPLOAD_SEAL: Purpose = Purpose::new("secret.session_upload_seal");
+/// Keyed prefix identifier for in-flight piecewise session uploads (L4: never unkeyed over `snapshot`).
+pub const PURPOSE_SESSION_UPLOAD_PREFIX: Purpose = Purpose::new("secret.session_upload_prefix");
+/// Keyed tag for the newest landed piecewise version of a carried session log (L4).
+pub const PURPOSE_SESSION_KEPT_SNAPSHOT: Purpose = Purpose::new("secret.session_kept_snapshot");
 
 /// Maximum recursion depth for scanning nested JSON string literals (e.g. tool arguments).
 const MAX_JSON_NESTING: usize = 4;
@@ -296,6 +300,163 @@ pub fn open_upload_piece(
                 "the staged upload piece cannot be opened on this machine",
             )
         })
+}
+
+fn keyed_version_id(
+    keystore: &mut Keystore,
+    purpose: Purpose,
+    place: Place,
+    ingester: Id,
+    harness: &str,
+    native: &str,
+    snapshot: &str,
+    total: u64,
+) -> Result<Id, Refusal> {
+    let place_bytes = postcard::to_allocvec(&place).expect("place encodes");
+    let ingester_bytes = ingester.to_stored();
+    let harness_len = (harness.len() as u64).to_be_bytes();
+    let native_len = (native.len() as u64).to_be_bytes();
+    let snapshot_len = (snapshot.len() as u64).to_be_bytes();
+    let total_bytes = total.to_be_bytes();
+    let id = keystore
+        .keyed_id_from(
+            purpose,
+            &[
+                &place_bytes,
+                &ingester_bytes,
+                &harness_len,
+                harness.as_bytes(),
+                &native_len,
+                native.as_bytes(),
+                &snapshot_len,
+                snapshot.as_bytes(),
+                &total_bytes,
+            ],
+            &mut crate::envelope::hedge::os_source(),
+        )
+        .ok_or_else(no_random_bytes)?;
+    keystore.save_changes()?;
+    Ok(id)
+}
+
+fn try_keyed_version_id(
+    keystore: &Keystore,
+    purpose: Purpose,
+    place: Place,
+    ingester: Id,
+    harness: &str,
+    native: &str,
+    snapshot: &str,
+    total: u64,
+) -> Option<Id> {
+    let place_bytes = postcard::to_allocvec(&place).expect("place encodes");
+    let ingester_bytes = ingester.to_stored();
+    let harness_len = (harness.len() as u64).to_be_bytes();
+    let native_len = (native.len() as u64).to_be_bytes();
+    let snapshot_len = (snapshot.len() as u64).to_be_bytes();
+    let total_bytes = total.to_be_bytes();
+    keystore.try_keyed_id(
+        purpose,
+        &[
+            &place_bytes,
+            &ingester_bytes,
+            &harness_len,
+            harness.as_bytes(),
+            &native_len,
+            native.as_bytes(),
+            &snapshot_len,
+            snapshot.as_bytes(),
+            &total_bytes,
+        ],
+    )
+}
+
+/// Computes the keystore-keyed prefix id for an in-flight piecewise upload.
+pub fn upload_prefix_id(
+    keystore: &mut Keystore,
+    place: Place,
+    ingester: Id,
+    harness: &str,
+    native: &str,
+    snapshot: &str,
+    total: u64,
+) -> Result<Id, Refusal> {
+    keyed_version_id(
+        keystore,
+        PURPOSE_SESSION_UPLOAD_PREFIX,
+        place,
+        ingester,
+        harness,
+        native,
+        snapshot,
+        total,
+    )
+}
+
+/// Read-only lookup variant of [`upload_prefix_id`]; returns `None` when no index key exists yet.
+pub fn try_upload_prefix_id(
+    keystore: &Keystore,
+    place: Place,
+    ingester: Id,
+    harness: &str,
+    native: &str,
+    snapshot: &str,
+    total: u64,
+) -> Option<Id> {
+    try_keyed_version_id(
+        keystore,
+        PURPOSE_SESSION_UPLOAD_PREFIX,
+        place,
+        ingester,
+        harness,
+        native,
+        snapshot,
+        total,
+    )
+}
+
+/// Computes the keystore-keyed version tag stored in the Gate's landed-version record.
+pub fn kept_snapshot_tag(
+    keystore: &mut Keystore,
+    place: Place,
+    ingester: Id,
+    harness: &str,
+    native: &str,
+    snapshot: &str,
+    total: u64,
+) -> Result<Id, Refusal> {
+    keyed_version_id(
+        keystore,
+        PURPOSE_SESSION_KEPT_SNAPSHOT,
+        place,
+        ingester,
+        harness,
+        native,
+        snapshot,
+        total,
+    )
+}
+
+/// Read-only lookup variant of [`kept_snapshot_tag`]; returns `None` when no index key exists yet.
+pub fn try_kept_snapshot_tag(
+    keystore: &Keystore,
+    place: Place,
+    ingester: Id,
+    harness: &str,
+    native: &str,
+    snapshot: &str,
+    total: u64,
+) -> Option<Id> {
+    try_keyed_version_id(
+        keystore,
+        PURPOSE_SESSION_KEPT_SNAPSHOT,
+        place,
+        ingester,
+        harness,
+        native,
+        snapshot,
+        total,
+    )
 }
 
 /// Retires wrapping keys for completed upload chunks or rolled-back span seals.

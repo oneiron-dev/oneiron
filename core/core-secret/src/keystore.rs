@@ -899,6 +899,12 @@ impl Keystore {
             self.index_key = Some(Secret32::fresh_from(rng)?);
             self.unsaved = true;
         }
+        self.try_keyed_id(purpose, parts)
+    }
+
+    /// Computes a secret-keyed identifier under this keystore's index key without creating or
+    /// mutating the key: returns `None` when no index key has been minted yet.
+    pub(crate) fn try_keyed_id(&self, purpose: Purpose, parts: &[&[u8]]) -> Option<Id> {
         let key = self.index_key.as_ref()?;
         let mut all = Vec::with_capacity(parts.len() + 1);
         all.push(key.0.as_slice());
@@ -1696,7 +1702,12 @@ impl FileKey {
     /// The plain bytes of one piece sealed in the next `len` bytes of `from`, opened a part at a time as they are read:
     /// what [`FileKey::open`] gives, never held whole. A read that fails where `open` gives `None` says
     /// [`std::io::ErrorKind::InvalidData`]. Keep nothing made from the bytes until the last of them is read.
-    pub fn open_stream<R: std::io::Read>(&self, piece: u64, len: usize, from: R) -> impl std::io::Read + use<R> {
+    pub fn open_stream<R: std::io::Read>(
+        &self,
+        piece: u64,
+        len: usize,
+        from: R,
+    ) -> impl std::io::Read + use<R> {
         crate::envelope::stream::open(&self.key, piece, len, from)
     }
 

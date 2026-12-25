@@ -569,11 +569,19 @@ pub(super) fn killed(hook: &Hook, folder: &Path, open: &str) {
     }
 }
 
+/// Whether `input` of a `hook start` came from a far kit (`session_log: []`).
+pub(super) fn from_kit(input: &str) -> bool {
+    matches!(
+        serde_json::from_str::<Value>(input.trim()),
+        Ok(Value::Object(event)) if matches!(SessionLog::of(&event).lies, Lies::WithTheSeat(_))
+    )
+}
+
 /// A start whose recall is given takes up what the seat's sessions owe, the longest waiting first: `session`'s own
 /// openings that had no end, the logs of killed sessions and of those its harness left, the ends the vault did not
 /// acknowledge, and lines written after a last end. Any other session inside a turn is not touched. Each is told until
 /// it is acknowledged: to import what stands already adds nothing.
-pub(super) fn recover(hook: &Hook, session: Option<&str>) {
+pub(super) fn recover(hook: &Hook, session: Option<&str>, from_kit: bool) {
     let Some(folder) = hook.folder.as_deref() else {
         return;
     };
@@ -596,7 +604,15 @@ pub(super) fn recover(hook: &Hook, session: Option<&str>) {
     let _held = Deadline::enter(Instant::now() + share(limit));
     let _start = Deadline::enter(hook.started + limit);
     for mark in due {
+        let carried_unsure = mark.path().is_none() && mark.unsure_version.is_some();
         let mut work = Work::of(mark).in_folder(folder);
+        if carried_unsure {
+            work.recover_unsure_carried(hook, from_kit);
+            if !from_kit && !work.mark.owes() && Some(work.mark.session.as_str()) != session {
+                work.over(folder);
+            }
+            continue;
+        }
         match work.finish(hook) {
             Ok(()) if Some(work.mark.session.as_str()) != session => work.over(folder),
             Ok(()) | Err(Miss::NoLog(_)) => {}
@@ -679,6 +695,46 @@ struct UnsureTurn {
     digest: Option<String>,
 }
 
+/// A carried version whose last piece was told to the door with no answer yet: asked before
+/// handing bytes again (A1) or at the seat's next start (A3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct UnsureVersion {
+    harness: Harness,
+    native: String,
+    snapshot: String,
+    total: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<Link>,
+}
+
+impl UnsureVersion {
+    fn matches(&self, harness: Harness, native: &str, snapshot: &str, total: usize) -> bool {
+        self.harness == harness
+            && self.native == native
+            && self.snapshot == snapshot
+            && self.total == total
+    }
+}
+
+/// A version confirmed kept by A3 during a kit's `hook start`, so its immediate follow-up
+/// `hook end` piece asks and receives `session log kept:` without passing log bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct KeptVersionMark {
+    harness: Harness,
+    native: String,
+    snapshot: String,
+    total: usize,
+}
+
+impl KeptVersionMark {
+    fn matches(&self, harness: Harness, native: &str, snapshot: &str, total: usize) -> bool {
+        self.harness == harness
+            && self.native == native
+            && self.snapshot == snapshot
+            && self.total == total
+    }
+}
+
 /// A file as it stood when it was read: a line written since changes one or the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Stamp {
@@ -743,6 +799,12 @@ struct Mark {
     tried: u64,
     /// Why the vault did not take what is owed when it was last told.
     missed: Option<String>,
+    /// Carried version whose last piece was told with no answer (never printed; cleared once kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unsure_version: Option<UnsureVersion>,
+    /// Carried version confirmed kept during a kit start; cleared on the kit's follow-up piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    a3_kept: Option<KeptVersionMark>,
 }
 
 impl Mark {
@@ -924,6 +986,10 @@ impl Mark {
     /// to do, or it is not this start's to do.
     fn due(mut self, folder: &Path, session: Option<&str>, runs: Option<&str>) -> Option<Self> {
         let own = session == Some(self.session.as_str());
+        // A3: a carried mark whose last piece had no answer is asked at the seat's next start.
+        if self.path().is_none() && self.unsure_version.is_some() && !self.waits() {
+            return Some(self);
+        }
         if !own && let Some((open, gone)) = standing(folder, &self.name()) {
             self.link(&open);
             // Inside a turn, its own end hands it over. Gone, its turn could not be closed; its log goes all the same.
@@ -1211,6 +1277,147 @@ impl Work {
         }
     }
 
+    /// A3: at the seat's next start, asks whether a carried version whose last piece went
+    /// unanswered already landed in the vault. Only `AskOutcome::Kept` clears the mark.
+    fn recover_unsure_carried(&mut self, hook: &Hook, from_kit: bool) {
+        let Some(unsure) = self.mark.unsure_version.clone() else {
+            return;
+        };
+        let place = self.mark.place.clone().or_else(|| hook.place.clone());
+        let ask_link = unsure
+            .link
+            .clone()
+            .filter(|l| self.mark.links.contains(l))
+            .or_else(|| self.mark.links.first().cloned());
+        match ask_session(
+            hook,
+            place.as_deref(),
+            unsure.harness,
+            &unsure.native,
+            &unsure.snapshot,
+            unsure.total,
+            ask_link.as_ref(),
+        ) {
+            AskOutcome::Kept { session, actor } => {
+                self.mark.unsure_version = None;
+                if from_kit {
+                    self.mark.a3_kept = Some(KeptVersionMark {
+                        harness: unsure.harness,
+                        native: unsure.native.clone(),
+                        snapshot: unsure.snapshot.clone(),
+                        total: unsure.total,
+                    });
+                }
+                let mut next = self
+                    .finish_carried_piece(
+                        hook,
+                        unsure.harness,
+                        &unsure.native,
+                        (session, actor),
+                        ask_link,
+                    )
+                    .ok()
+                    .flatten();
+                while let Some(more) = next {
+                    match ask_session(
+                        hook,
+                        place.as_deref(),
+                        unsure.harness,
+                        &unsure.native,
+                        &unsure.snapshot,
+                        unsure.total,
+                        Some(&more),
+                    ) {
+                        AskOutcome::Kept { session, actor } => {
+                            next = self
+                                .finish_carried_piece(
+                                    hook,
+                                    unsure.harness,
+                                    &unsure.native,
+                                    (session, actor),
+                                    Some(more),
+                                )
+                                .ok()
+                                .flatten();
+                        }
+                        AskOutcome::Next(_) | AskOutcome::Unknown => break,
+                    }
+                }
+            }
+            AskOutcome::Next(_) | AskOutcome::Unknown => {}
+        }
+    }
+
+    /// Asks the door whether `(harness, native, piece.snapshot, piece.total)` already landed with
+    /// `*link` bound. Returns `Ok(Some(settled))` when the ask resolves this crossing (KEPT, or a
+    /// NEXT offset outside this piece), or `Ok(None)` to proceed passing bytes from `*sub`.
+    #[allow(clippy::too_many_arguments)]
+    fn ask_before_piece(
+        &mut self,
+        hook: &Hook,
+        place: Option<&str>,
+        harness: Harness,
+        native: &str,
+        piece: &CarriedPiece,
+        piece_len: usize,
+        link: &mut Option<Link>,
+        sub: &mut usize,
+        helper: bool,
+    ) -> Result<Option<Settled>, Miss> {
+        loop {
+            match ask_session(
+                hook,
+                place,
+                harness,
+                native,
+                &piece.snapshot,
+                piece.total,
+                link.as_ref(),
+            ) {
+                AskOutcome::Kept { session, actor } => {
+                    if helper {
+                        return Ok(Some(Settled::Kept));
+                    }
+                    self.mark.unsure_version = None;
+                    self.mark.a3_kept = None;
+                    let next_link = self.finish_carried_piece(
+                        hook,
+                        harness,
+                        native,
+                        (session, actor),
+                        link.take(),
+                    )?;
+                    if next_link.is_none() {
+                        return Ok(Some(Settled::Kept));
+                    }
+                    *link = next_link;
+                }
+                AskOutcome::Next(next) => {
+                    if !helper {
+                        self.mark.unsure_version = None;
+                        self.mark.a3_kept = None;
+                        self.keep();
+                    }
+                    if next < piece.offset || next >= piece.offset + piece_len {
+                        return Ok(Some(Settled::Next {
+                            offset: next,
+                            snapshot: piece.snapshot.clone(),
+                        }));
+                    }
+                    *sub = next - piece.offset;
+                    return Ok(None);
+                }
+                AskOutcome::Unknown => {
+                    if !helper && self.mark.a3_kept.is_some() {
+                        self.mark.a3_kept = None;
+                        self.keep();
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+    }
+
     /// Hands one carried resumable piece over to `import.session`: `Settled::Next` until the door has the whole
     /// version. A call names one turn, so the piece that landed it is told again for each other turn that is owed.
     fn land_carried_piece(&mut self, hook: &Hook, file: CarriedFile) -> Result<Settled, Miss> {
@@ -1231,9 +1438,50 @@ impl Work {
         let place = self.mark.place.clone().or_else(|| hook.place.clone());
         let project = project_of(place.as_deref());
         let mut sub = 0_usize;
+
+        // A1: before passing on a piece of a version whose last piece was told with no answer
+        // (or confirmed kept at this kit's start), ask the door first.
+        let should_ask =
+            !file.helper
+                && (self
+                    .mark
+                    .unsure_version
+                    .as_ref()
+                    .is_some_and(|u| u.matches(harness, &native, &piece.snapshot, piece.total))
+                    || self.mark.a3_kept.as_ref().is_some_and(|k| {
+                        k.matches(harness, &native, &piece.snapshot, piece.total)
+                    }));
+        if should_ask
+            && let Some(settled) = self.ask_before_piece(
+                hook,
+                place.as_deref(),
+                harness,
+                &native,
+                &piece,
+                file.bytes.len(),
+                &mut link,
+                &mut sub,
+                false,
+            )?
+        {
+            return Ok(settled);
+        }
+
         while sub < file.bytes.len() {
             let end = file.bytes.len().min(sub + PIECE);
             let sub_offset = piece.offset + sub;
+            let sub_is_final = sub_offset + (end - sub) >= piece.total;
+            if !file.helper && sub_is_final {
+                self.mark.unsure_version = Some(UnsureVersion {
+                    harness,
+                    native: native.clone(),
+                    snapshot: piece.snapshot.clone(),
+                    total: piece.total,
+                    link: link.clone(),
+                });
+                self.mark.a3_kept = None;
+                self.keep();
+            }
             let args = Args {
                 harness,
                 native: &native,
@@ -1252,6 +1500,25 @@ impl Work {
             let done = match tell(hook, place.as_deref(), SESSION_IMPORT, &args) {
                 Ok(done) => done,
                 Err(Miss::This(ref why)) if sub_offset > 0 && why.contains("input_unreadable") => {
+                    // A2: before telling a kit to rewind to byte 0, ask whether this version stands.
+                    if !file.helper {
+                        self.mark.unsure_version = None;
+                        self.keep();
+                    }
+                    let mut rewind_sub = sub;
+                    if let Some(settled) = self.ask_before_piece(
+                        hook,
+                        place.as_deref(),
+                        harness,
+                        &native,
+                        &piece,
+                        file.bytes.len(),
+                        &mut link,
+                        &mut rewind_sub,
+                        file.helper,
+                    )? {
+                        return Ok(settled);
+                    }
                     // Staged chunks on the door are behind this offset, as when it let them go once they landed for
                     // the turn before: rewind the kit to byte 0.
                     return Ok(Settled::Next {
@@ -1259,13 +1526,23 @@ impl Work {
                         snapshot: piece.snapshot,
                     });
                 }
-                Err(miss) => return Err(miss),
+                Err(miss) => {
+                    if !file.helper && !matches!(miss, Miss::NoAnswer(_)) {
+                        self.mark.unsure_version = None;
+                        self.keep();
+                    }
+                    return Err(miss);
+                }
             };
             if let Some(next) = done["output"]["next"]
                 .as_u64()
                 .and_then(|n| usize::try_from(n).ok())
                 && next < piece.total
             {
+                if !file.helper && self.mark.unsure_version.is_some() {
+                    self.mark.unsure_version = None;
+                    self.keep();
+                }
                 if next >= piece.offset + file.bytes.len() || next < sub_offset {
                     if !file.helper {
                         self.mark.misses = 0;
@@ -1290,6 +1567,7 @@ impl Work {
             if file.helper {
                 return Ok(Settled::Kept);
             }
+            self.mark.unsure_version = None;
             link = self.finish_carried_piece(hook, harness, &native, landed, link)?;
             if link.is_none() {
                 return Ok(Settled::Kept);
@@ -1668,6 +1946,89 @@ struct Piece<'a> {
     snapshot: &'a str,
     offset: usize,
     total: usize,
+}
+
+/// The arguments of a carried-log ask on [`SESSION_IMPORT`]: the version's name and optional turn,
+/// NO bytes (`bytes: []`) and NO `offset`.
+#[derive(Serialize)]
+struct AskArgs<'a> {
+    harness: Harness,
+    native: &'a str,
+    bytes: &'a [u8],
+    snapshot: &'a str,
+    total: usize,
+    #[serde(flatten)]
+    link: Option<&'a Link>,
+}
+
+/// What the door answered to a carried-log ask: only `Kept` clears a mark or skips sending bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AskOutcome {
+    Kept {
+        session: String,
+        actor: Option<String>,
+    },
+    Next(usize),
+    Unknown,
+}
+
+fn parse_ask_answer(answer: Result<Value, Miss>, total: usize) -> AskOutcome {
+    let Ok(done) = answer else {
+        return AskOutcome::Unknown;
+    };
+    let Some(obj) = done["output"].as_object() else {
+        return AskOutcome::Unknown;
+    };
+    let has_session = obj.get("session").is_some_and(|v| !v.is_null());
+    let has_added = obj.get("added").is_some_and(|v| !v.is_null());
+    let has_next = obj.get("next").is_some_and(|v| !v.is_null());
+    if has_next {
+        if has_session || has_added {
+            return AskOutcome::Unknown;
+        }
+        return obj
+            .get("next")
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n < total)
+            .map_or(AskOutcome::Unknown, AskOutcome::Next);
+    }
+    if has_session && has_added {
+        let session = obj
+            .get("session")
+            .and_then(Value::as_str)
+            .map(|id| one_line(id, 400))
+            .filter(|id| !id.is_empty());
+        let added = obj.get("added").and_then(Value::as_u64);
+        if let (Some(session), Some(0)) = (session, added) {
+            return AskOutcome::Kept {
+                session,
+                actor: text(&done, "/receipt/actor/id"),
+            };
+        }
+    }
+    AskOutcome::Unknown
+}
+
+fn ask_session(
+    hook: &Hook,
+    place: Option<&str>,
+    harness: Harness,
+    native: &str,
+    snapshot: &str,
+    total: usize,
+    link: Option<&Link>,
+) -> AskOutcome {
+    let args = AskArgs {
+        harness,
+        native,
+        bytes: &[],
+        snapshot,
+        total,
+        link,
+    };
+    let args = serde_json::to_string(&args).expect("plain data");
+    parse_ask_answer(tell(hook, place, SESSION_IMPORT, &args), total)
 }
 
 /// Sends `bytes`, in one call when they are no more than `whole`, else in pieces of at most `most` from where each

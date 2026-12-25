@@ -16,8 +16,8 @@
 use super::{BodyOut, Flight, Judged, Ran, ReadState, hands, run_body_with_input, shallow_read};
 use crate::Gate;
 use crate::kinds::{
-    KIND_SESSION_BINDING, KIND_SESSION_SPAN, KIND_SESSION_UPLOAD, TABLE_SESSION_BINDING,
-    TABLE_SESSION_SPAN, TABLE_SESSION_UPLOAD,
+    KIND_SESSION_BINDING, KIND_SESSION_KEPT, KIND_SESSION_SPAN, KIND_SESSION_UPLOAD,
+    TABLE_SESSION_BINDING, TABLE_SESSION_KEPT, TABLE_SESSION_SPAN, TABLE_SESSION_UPLOAD,
 };
 use crate::types::{CallId, Origin, Times};
 use core_base::fingerprint::{Id, Purpose};
@@ -33,8 +33,9 @@ use core_rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, RowKey, View
 use core_secret::WrapKeyHandle;
 use core_secret::envelope::Envelope;
 use core_secret::session_evidence::{
-    SealedSessionSpan, build_parse_stream, locate_spans, mask_raw, open_span, open_upload_piece,
-    retire_keys, seal_span, seal_upload_piece, span_id, splice_range,
+    SealedSessionSpan, build_parse_stream, kept_snapshot_tag, locate_spans, mask_raw, open_span,
+    open_upload_piece, retire_keys, seal_span, seal_upload_piece, span_id, splice_range,
+    try_kept_snapshot_tag, try_upload_prefix_id, upload_prefix_id,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,7 +49,7 @@ const VERB_TALK_READ_SESSION: &str = "talk.read.session";
 /// Magic prefix for the Gate-delivered `import.session` envelope handed to `pack-source-import`.
 const ENVELOPE_MAGIC: &[u8; 8] = b"ONEIRON\x01";
 
-const PURPOSE_UPLOAD_PREFIX: Purpose = Purpose::new("gate.session_upload");
+const PURPOSE_SESSION_KEPT: Purpose = Purpose::new("gate.session_kept");
 const PURPOSE_TALK_IMPORT: Purpose = Purpose::new("talk.import");
 
 /// Wrapping keys minted or consumed by an in-flight session evidence act, retired cleanly on
@@ -78,6 +79,7 @@ pub(crate) struct PendingSessionSpans {
     spans_meta: BTreeMap<Id, SpanLengths>,
     newly_sealed_wraps: Vec<WrapKeyHandle>,
     committed_by_ingest: bool,
+    ingested_session: Option<(Id, Id)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -282,6 +284,66 @@ struct FieldBindingRow {
     fields: Vec<FieldSpan>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct KeptTurn {
+    room: Id,
+    turn: Id,
+}
+
+/// One small record per carried log `(place, ingester, harness, native)` holding the newest
+/// piecewise version that landed, its session, and the turns bound by its landing calls.
+/// Holds only a keystore-keyed `snapshot_tag`, never the raw snapshot or an unkeyed digest (L4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct KeptVersionRow {
+    snapshot_tag: Id,
+    total: u64,
+    session: Id,
+    conversation: Id,
+    #[serde(default)]
+    turns: Vec<KeptTurn>,
+}
+
+impl KeptVersionRow {
+    fn covers(&self, snapshot_tag: Id, total: u64, turn: Option<KeptTurn>) -> bool {
+        self.snapshot_tag == snapshot_tag
+            && self.total == total
+            && turn.is_none_or(|t| self.turns.contains(&t))
+    }
+
+    fn record_landing(
+        prev: Option<Self>,
+        snapshot_tag: Id,
+        total: u64,
+        session: Id,
+        conversation: Id,
+        turn: Option<KeptTurn>,
+    ) -> Self {
+        let mut turns = match prev {
+            Some(old)
+                if old.snapshot_tag == snapshot_tag
+                    && old.total == total
+                    && old.session == session
+                    && old.conversation == conversation =>
+            {
+                old.turns
+            }
+            _ => Vec::new(),
+        };
+        if let Some(t) = turn
+            && !turns.contains(&t)
+        {
+            turns.push(t);
+        }
+        Self {
+            snapshot_tag,
+            total,
+            session,
+            conversation,
+            turns,
+        }
+    }
+}
+
 // ---- Key construction -------------------------------------------------------------------------
 
 fn span_key(place: Place, span_id: Id) -> RowKey {
@@ -304,30 +366,44 @@ fn session_binding_prefix(session: Id) -> Vec<u8> {
     session.to_stored().to_vec()
 }
 
-fn upload_prefix(
-    place: Place,
-    actor: Id,
-    harness: &str,
-    native: &str,
-    snapshot: &str,
-    total: u64,
-) -> Vec<u8> {
+fn kept_log_key(place: Place, ingester: Id, harness: &str, native: &str) -> RowKey {
     let place_bytes = postcard::to_allocvec(&place).expect("place encodes");
-    let total_bytes = total.to_be_bytes();
+    let harness_len = (harness.len() as u64).to_be_bytes();
+    let native_len = (native.len() as u64).to_be_bytes();
     let id = Id::of(
-        PURPOSE_UPLOAD_PREFIX,
+        PURPOSE_SESSION_KEPT,
         &[
             &place_bytes,
-            &actor.to_stored(),
+            &ingester.to_stored(),
+            &harness_len,
             harness.as_bytes(),
-            b"\0",
+            &native_len,
             native.as_bytes(),
-            b"\0",
-            snapshot.as_bytes(),
-            &total_bytes,
         ],
     );
-    id.to_stored().to_vec()
+    RowKey::new(TABLE_SESSION_KEPT, id.to_stored().to_vec())
+}
+
+fn parse_hex_id(text: &str) -> Result<Id, Refusal> {
+    hex::decode::<33>(text)
+        .and_then(|bytes| Id::from_stored(&bytes))
+        .ok_or_else(|| invalid_input("the supplied link id is not a valid 66-hex id"))
+}
+
+fn parse_optional_turn(
+    room: Option<&str>,
+    turn: Option<&str>,
+) -> Result<Option<KeptTurn>, Refusal> {
+    match (room, turn) {
+        (Some(r), Some(t)) => Ok(Some(KeptTurn {
+            room: parse_hex_id(r)?,
+            turn: parse_hex_id(t)?,
+        })),
+        (None, None) => Ok(None),
+        _ => Err(invalid_input(
+            "link target ids must be supplied together or both omitted",
+        )),
+    }
 }
 
 fn upload_chunk_key(prefix: &[u8], index: u64) -> RowKey {
@@ -408,9 +484,11 @@ pub(super) fn retire_after_cleanup(gate: &mut Gate, wraps: &[WrapKeyHandle]) {
     let _ = retire_keys(&mut gate.keystore, wraps);
 }
 
-/// Cleans up `gate.session_binding` rows whenever `memory.erase` deletes a `memory.session` row.
-pub(super) fn erased_bindings(view: &dyn View, batch: &Batch) -> Batch {
+/// Cleans up `gate.session_binding` and `gate.session_kept` rows whenever `memory.erase` deletes
+/// a `memory.session` row.
+pub(crate) fn erased_bindings(view: &dyn View, batch: &Batch) -> Batch {
     let mut out = Batch::new();
+    let mut erased_sessions = BTreeSet::new();
     for want in &batch.wants {
         let Want::Delete(key) = want else {
             continue;
@@ -421,9 +499,19 @@ pub(super) fn erased_bindings(view: &dyn View, batch: &Batch) -> Batch {
         let Some(session_id) = Id::from_stored(&key.key[key.key.len() - 33..]) else {
             continue;
         };
+        erased_sessions.insert(session_id);
         let prefix = session_binding_prefix(session_id);
         for (raw_key, _) in view.scan(&TABLE_SESSION_BINDING, &prefix) {
             out = out.delete(RowKey::new(TABLE_SESSION_BINDING, raw_key));
+        }
+    }
+    if !erased_sessions.is_empty() {
+        for (raw_key, row) in view.scan(&TABLE_SESSION_KEPT, b"") {
+            if let Ok(kept) = row.read_in_form::<KeptVersionRow>()
+                && erased_sessions.contains(&kept.session)
+            {
+                out = out.delete(RowKey::new(TABLE_SESSION_KEPT, raw_key));
+            }
         }
     }
     out
@@ -901,17 +989,23 @@ fn run_import_session(
 
     let place = judged.input.place;
     let ingester = judged.actor.holder().id;
+    let orig_harness = args.harness.clone();
+    let orig_native = args.native.clone();
+    let orig_room = args.room.clone();
+    let orig_turn = args.turn.clone();
+    let piece_version: Option<(String, u64)> = args.snapshot.clone().zip(args.total);
     let was_piecewise = args.snapshot.is_some();
     let mut upload_cleanup = Batch::new();
     let mut retire_on_commit = Vec::new();
 
-    // 1. Reassemble piecewise uploads under keystore AEAD custody before scanning.
+    // 1. Answer a carried-log ask before running the body, or reassemble piecewise uploads under
+    //    keystore AEAD custody before scanning.
     let full_raw: Wiped = if let Some(snapshot) = args.snapshot.clone() {
-        let Some(offset) = args.offset else {
-            return Err(invalid_input("piecewise import.session requires offset"));
-        };
         let Some(total) = args.total else {
             return Err(invalid_input("piecewise import.session requires total"));
+        };
+        let Some(offset) = args.offset else {
+            return answer_session_ask(gate, read, place, ingester, &args, &snapshot, total);
         };
         let piece_len = args.bytes.len() as u64;
         let Some(piece_end) = offset.checked_add(piece_len) else {
@@ -920,14 +1014,17 @@ fn run_import_session(
         if piece_end > total {
             return Err(invalid_input("piece exceeds declared total byte count"));
         }
-        let prefix = upload_prefix(
+        let prefix = upload_prefix_id(
+            &mut gate.keystore,
             place,
             ingester,
             &args.harness,
             &args.native,
             &snapshot,
             total,
-        );
+        )?
+        .to_stored()
+        .to_vec();
         let existing: Vec<(RowKey, UploadChunkRow)> = read
             .snapshot
             .scan(&TABLE_SESSION_UPLOAD, &prefix)
@@ -1091,6 +1188,7 @@ fn run_import_session(
             spans_meta,
             newly_sealed_wraps,
             committed_by_ingest: false,
+            ingested_session: None,
         });
     }
 
@@ -1121,10 +1219,51 @@ fn run_import_session(
                 cleanup_on_refusal: Batch::new(),
                 retire_after_refusal_cleanup: Vec::new(),
             };
+            let ingested_session = finished_pending.as_ref().and_then(|p| p.ingested_session);
             if let Some(pending) = finished_pending
                 && !pending.committed_by_ingest
             {
                 let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
+            }
+            if let Some((snapshot, total)) = piece_version
+                && let Ok(imported) = postcard::from_bytes::<SessionImportedWire>(&out.output)
+                && let Some(session_id) = imported.session
+            {
+                let post_snap = gate.store.snapshot();
+                let kkey = kept_log_key(place, ingester, &orig_harness, &orig_native);
+                let prev_kept: Option<KeptVersionRow> =
+                    post_snap.get(&kkey).and_then(|r| r.read_in_form().ok());
+                if let Some(conversation) = resolve_live_session_conversation(
+                    &post_snap,
+                    session_id,
+                    ingested_session,
+                    prev_kept.as_ref(),
+                ) {
+                    let requested_turn =
+                        parse_optional_turn(orig_room.as_deref(), orig_turn.as_deref())
+                            .ok()
+                            .flatten();
+                    let tag = kept_snapshot_tag(
+                        &mut gate.keystore,
+                        place,
+                        ingester,
+                        &orig_harness,
+                        &orig_native,
+                        &snapshot,
+                        total,
+                    )?;
+                    let updated = KeptVersionRow::record_landing(
+                        prev_kept,
+                        tag,
+                        total,
+                        session_id,
+                        conversation,
+                        requested_turn,
+                    );
+                    let draft = Draft::in_form(kkey, KIND_SESSION_KEPT, place, &updated)
+                        .map_err(|_| invalid_input("failed to encode kept session record"))?;
+                    out.bound = out.bound.put(draft);
+                }
             }
             out.bound = out.bound.and(upload_cleanup);
             if !wraps.is_empty() {
@@ -1158,6 +1297,116 @@ fn run_import_session(
             }
             Err(err)
         }
+    }
+}
+
+fn answer_session_ask(
+    gate: &Gate,
+    read: &ReadState,
+    place: Place,
+    ingester: Id,
+    args: &SessionAsked,
+    snapshot: &str,
+    total: u64,
+) -> Result<Ran, Refusal> {
+    if !args.bytes.is_empty() {
+        return Err(invalid_input("piecewise import.session requires offset"));
+    }
+    if snapshot.is_empty() || total == 0 || args.harness.is_empty() || args.native.is_empty() {
+        return Err(invalid_input(
+            "import.session ask requires non-empty harness, native, snapshot, and total",
+        ));
+    }
+    let requested_turn = parse_optional_turn(args.room.as_deref(), args.turn.as_deref())?;
+
+    if let Some(tag) = try_kept_snapshot_tag(
+        &gate.keystore,
+        place,
+        ingester,
+        &args.harness,
+        &args.native,
+        snapshot,
+        total,
+    ) {
+        let kkey = kept_log_key(place, ingester, &args.harness, &args.native);
+        if let Some(row) = read.snapshot.get(&kkey)
+            && let Ok(kept) = row.read_in_form::<KeptVersionRow>()
+            && kept.covers(tag, total, requested_turn)
+        {
+            let sk = session_key(ConversationId(kept.conversation), SessionId(kept.session));
+            if read.snapshot.get(&sk).is_some() {
+                return Ok(Ran::Answered(kept_ack_out(kept.session)));
+            }
+        }
+    }
+
+    let received: u64 = try_upload_prefix_id(
+        &gate.keystore,
+        place,
+        ingester,
+        &args.harness,
+        &args.native,
+        snapshot,
+        total,
+    )
+    .map(|prefix_id| {
+        let prefix = prefix_id.to_stored();
+        read.snapshot
+            .scan(&TABLE_SESSION_UPLOAD, &prefix)
+            .into_iter()
+            .filter_map(|(_, r)| r.read_in_form::<UploadChunkRow>().ok())
+            .map(|c| c.len)
+            .sum()
+    })
+    .unwrap_or(0);
+    Ok(Ran::Answered(piece_ack_out(received, Batch::new())))
+}
+
+fn resolve_live_session_conversation(
+    snap: &dyn View,
+    session_id: Id,
+    ingested_session: Option<(Id, Id)>,
+    prev_kept: Option<&KeptVersionRow>,
+) -> Option<Id> {
+    if let Some((conv, sess)) = ingested_session
+        && sess == session_id
+        && snap
+            .get(&session_key(ConversationId(conv), SessionId(session_id)))
+            .is_some()
+    {
+        return Some(conv);
+    }
+    if let Some(prev) = prev_kept
+        && prev.session == session_id
+        && snap
+            .get(&session_key(
+                ConversationId(prev.conversation),
+                SessionId(session_id),
+            ))
+            .is_some()
+    {
+        return Some(prev.conversation);
+    }
+    let stored = session_id.to_stored();
+    snap.scan(&TABLE_SESSION, b"")
+        .into_iter()
+        .find_map(|(k, _)| {
+            (k.len() == 66 && k[33..66] == stored)
+                .then(|| Id::from_stored(&k[..33]))
+                .flatten()
+        })
+}
+
+fn kept_ack_out(session: Id) -> BodyOut {
+    let output = postcard::to_allocvec(&SessionImportedWire {
+        session: Some(session),
+        added: Some(0),
+        next: None,
+    })
+    .expect("kept ack encodes");
+    BodyOut {
+        output,
+        ..piece_ack_out(0, Batch::new())
     }
 }
 
@@ -1219,12 +1468,13 @@ fn run_talk_session_ingest(
     let Ok(ingest) = postcard::from_bytes::<TalkIngestSession>(&judged.input.args) else {
         return Ok(Ran::Answered(out));
     };
-    if ingest.spans.is_empty() {
-        return Ok(Ran::Answered(out));
-    }
     let Ok(ingested) = postcard::from_bytes::<TalkIngested>(&out.output) else {
         return Ok(Ran::Answered(out));
     };
+    pending.ingested_session = Some((ingested.conversation, ingested.session));
+    if ingest.spans.is_empty() {
+        return Ok(Ran::Answered(out));
+    }
 
     let snap = gate.store.snapshot();
     let place = pending.place;
@@ -2003,5 +2253,58 @@ mod tests {
         let wrapped = format!("\"{}\"", std::str::from_utf8(&escaped).unwrap());
         let parsed = Json::parse(wrapped.as_bytes()).unwrap();
         assert_eq!(parsed, Json::Str(secret.to_owned()));
+    }
+
+    #[test]
+    fn kept_version_row_merges_turns_for_same_version_and_replaces_on_newer_version() {
+        let p = Purpose::new("test.session_kept");
+        let v1 = Id::of(p, &[b"v1"]);
+        let v2 = Id::of(p, &[b"v2"]);
+        let sess = Id::of(p, &[b"s1"]);
+        let conv = Id::of(p, &[b"c1"]);
+        let room = Id::of(p, &[b"r1"]);
+        let t1 = KeptTurn {
+            room,
+            turn: Id::of(p, &[b"t1"]),
+        };
+        let t2 = KeptTurn {
+            room,
+            turn: Id::of(p, &[b"t2"]),
+        };
+        let t3 = KeptTurn {
+            room,
+            turn: Id::of(p, &[b"t3"]),
+        };
+
+        let r1 = KeptVersionRow::record_landing(None, v1, 100, sess, conv, Some(t1));
+        assert!(r1.covers(v1, 100, None));
+        assert!(r1.covers(v1, 100, Some(t1)));
+        assert!(!r1.covers(v1, 100, Some(t2)));
+        assert!(!r1.covers(v1, 101, Some(t1)));
+
+        let r1_more = KeptVersionRow::record_landing(Some(r1), v1, 100, sess, conv, Some(t2));
+        assert!(r1_more.covers(v1, 100, Some(t1)));
+        assert!(r1_more.covers(v1, 100, Some(t2)));
+        assert_eq!(r1_more.turns.len(), 2);
+
+        let r2 = KeptVersionRow::record_landing(Some(r1_more), v2, 200, sess, conv, Some(t3));
+        assert!(!r2.covers(v1, 100, Some(t1)));
+        assert!(r2.covers(v2, 200, Some(t3)));
+        assert!(!r2.covers(v2, 200, Some(t1)));
+    }
+
+    #[test]
+    fn kept_log_key_isolates_place_and_ingester() {
+        let p = Purpose::new("test.session_kept_key");
+        let p1 = Place::whole_world(Id::of(p, &[b"w1"]));
+        let p2 = Place::whole_world(Id::of(p, &[b"w2"]));
+        let a = Id::of(p, &[b"alice"]);
+        let b = Id::of(p, &[b"bob"]);
+        let k_a1 = kept_log_key(p1, a, "claude-code", "s1");
+        let k_b1 = kept_log_key(p1, b, "claude-code", "s1");
+        let k_a2 = kept_log_key(p2, a, "claude-code", "s1");
+        assert_ne!(k_a1, k_b1);
+        assert_ne!(k_a1, k_a2);
+        assert_ne!(k_b1, k_a2);
     }
 }

@@ -123,6 +123,15 @@ pub const KIND_SESSION_BINDING: Name = Name::new("gate.session_binding");
 /// Sealed in-flight pieces of piecewise `import.session` uploads. Stays on one machine.
 pub const TABLE_SESSION_UPLOAD: Name = Name::new("gate.session_upload");
 pub const KIND_SESSION_UPLOAD: Name = Name::new("gate.session_upload");
+/// Newest landed piecewise `import.session` version per `(place, ingester, harness, native)`.
+/// Stays on one machine; keyed by this machine's keystore; never named on a receipt line.
+pub const TABLE_SESSION_KEPT: Name = Name::new("gate.session_kept");
+pub const KIND_SESSION_KEPT: Name = Name::new("gate.session_kept");
+
+/// True for Gate-local session custody kinds kept off receipt lines and feed wakeups (L4).
+pub fn is_session_private_kind(kind: &Name) -> bool {
+    [KIND_SESSION_UPLOAD, KIND_SESSION_KEPT].contains(kind)
+}
 
 /// The marker a settlement leaves so that `tick` resumes or drops the held act is Check-in's
 /// (`checkin.settled`). The Gate's own markers:
@@ -227,6 +236,8 @@ pub fn kinds() -> Vec<KindDecl> {
             .stays_on_one_machine("session span bindings point to this machine's sealed session spans"),
         KindDecl::new(KIND_SESSION_UPLOAD, TABLE_SESSION_UPLOAD, Shape::Table)
             .stays_on_one_machine("in-flight piecewise session uploads are sealed to this machine's keystore"),
+        KindDecl::new(KIND_SESSION_KEPT, TABLE_SESSION_KEPT, Shape::Table)
+            .stays_on_one_machine("newest landed carried session version is keyed to this machine's keystore"),
         model_numbers::declaration(model_numbers::NUMBER),
         model_numbers::declaration(model_numbers::LONG),
         model_numbers::declaration(model_numbers::SHORT),

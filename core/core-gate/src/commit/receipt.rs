@@ -704,6 +704,8 @@ pub(super) fn changed(before: &dyn View, ops: &[Op]) -> Vec<Changed> {
             || is_receipt_kind(&row.kind)
             || crate::kinds::is_run_measure_kind(&key.table)
             || crate::kinds::is_run_measure_kind(&row.kind)
+            || crate::kinds::is_session_private_kind(&key.table)
+            || crate::kinds::is_session_private_kind(&row.kind)
     };
     let mut staged: BTreeMap<RowKey, Option<Row>> = BTreeMap::new();
     let mut changed = BTreeMap::new();
