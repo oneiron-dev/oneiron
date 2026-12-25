@@ -12,9 +12,9 @@ pub mod sub;
 
 pub use sealed::{
     ChannelBinding, MAX_GREETING_BYTES, ProvedDoor, SEALED_GREETING_VERSION, SealedGreeting,
-    SealedStream, TLS_EXPORTER_LABEL, TLS_RECORD_HANDSHAKE, WS_DOOR_MACHINE_MISMATCH,
-    WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WireRefusalBody, WireRefusalLine, WsRefusal,
-    client_tls_config, door_proof_message, refusal_word, tls13_ring_provider,
+    SealedStream, TLS_EXPORTER_LABEL, TLS_RECORD_HANDSHAKE, WS_DOOR_CANNOT_PROVE,
+    WS_DOOR_MACHINE_MISMATCH, WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WireRefusalBody, WireRefusalLine,
+    WsRefusal, client_tls_config, door_proof_message, refusal_word, tls13_ring_provider,
 };
 
 use crate::OwnKey;

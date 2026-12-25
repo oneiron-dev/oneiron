@@ -32,4 +32,7 @@ pub use machine::{
     PURPOSE_MACHINE_JOIN_PROOF, connect_machine_join, machine_join_challenge_message,
     parse_machine_door_address, resolve_machine_door_target, submit_machine_redeem,
 };
-pub use ws::{WS_DOOR_MACHINE_MISMATCH, WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WsRefusal, refusal_word};
+pub use ws::{
+    WS_DOOR_CANNOT_PROVE, WS_DOOR_MACHINE_MISMATCH, WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WsRefusal,
+    refusal_word,
+};

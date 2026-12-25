@@ -859,6 +859,179 @@ fn a_vault_that_holds_the_receiving_key_without_the_pin_is_given_the_pin() {
 }
 
 #[test]
+fn own_machine_key_and_ws_door_signer_across_gate_states() {
+    let assert_same_machine_key = |gate: &Gate, label: &str| {
+        let seq_before = gate.seq();
+        let handle = gate
+            .own_machine_key()
+            .unwrap_or_else(|| panic!("{label}: own_machine_key must be Some"));
+        let ws = gate
+            .ws_door_signer()
+            .unwrap_or_else(|| panic!("{label}: ws_door_signer must be Some"));
+        let peer = gate
+            .peer_signer()
+            .unwrap_or_else(|| panic!("{label}: peer_signer must be Some"));
+        let presented = gate
+            .present_machine_key(
+                CallId::of(&[b"own-machine-key-check", label.as_bytes()]),
+                at(2_000),
+            )
+            .unwrap_or_else(|| panic!("{label}: present_machine_key must be Some"));
+        let core_people::Presented::Key {
+            key: presented_key, ..
+        } = presented
+        else {
+            panic!("{label}: expected key proof");
+        };
+        let pub_key = gate.keystore.public(&handle).expect("handle held in keystore");
+        assert_eq!(ws.public(), pub_key, "{label}: ws_door_signer uses own_machine_key");
+        assert_eq!(peer.public(), pub_key, "{label}: peer_signer uses own_machine_key");
+        assert_eq!(
+            presented_key, pub_key,
+            "{label}: present_machine_key uses own_machine_key"
+        );
+        assert_eq!(
+            MachineId::of_key(&pub_key).0,
+            gate.machine,
+            "{label}: door key must hash to this machine's own id"
+        );
+        assert_eq!(
+            gate.seq(),
+            seq_before,
+            "{label}: reading the door signer writes nothing to the store"
+        );
+        pub_key
+    };
+
+    // 1. Start A (OwnersKey): machine's own key, never the owner's root signing key.
+    let mut owners = open(Start::OwnersKey);
+    let owners_machine_key = assert_same_machine_key(&owners, "Start::OwnersKey");
+    assert_ne!(
+        Some(owners_machine_key),
+        signer_public(&owners),
+        "Start::OwnersKey: door must not prove with the Owner's key"
+    );
+
+    // 2. Start B (HostedFor): machine's own key, never the host's root key.
+    let account = Id::of(PURPOSE_FRESH, &[b"hosted-door-signer-account"]);
+    let hosted = open(Start::HostedFor { account });
+    let hosted_machine_key = assert_same_machine_key(&hosted, "Start::HostedFor");
+    assert_ne!(
+        Some(hosted_machine_key),
+        signer_public(&hosted),
+        "Start::HostedFor: door must not prove with the host's key"
+    );
+
+    // 3. Start C (NoRootYet): fresh open, reopen on disk, and after rooting keep one key.
+    let data = tempfile::tempdir().expect("data folder");
+    let keys = tempfile::tempdir().expect("keys folder");
+    let ks = Keystore::open(keys.path()).expect("keystore");
+    let unrooted = opened(Gate::open(args(
+        StoreAt::Folder(data.path().to_path_buf()),
+        ks,
+        Start::NoRootYet,
+    )));
+    assert!(!unrooted.folded.rooted);
+    let unrooted_key = assert_same_machine_key(&unrooted, "Start::NoRootYet fresh");
+    assert_eq!(
+        Some(unrooted_key),
+        super::read_machine_key(&unrooted.store.snapshot()),
+        "Start::NoRootYet: key comes from the card-T26 machine_key row"
+    );
+    drop(unrooted);
+
+    let ks_reopen = Keystore::open(keys.path()).expect("keystore reopen");
+    let mut reopened = opened(Gate::open(args(
+        StoreAt::Folder(data.path().to_path_buf()),
+        ks_reopen,
+        Start::NoRootYet,
+    )));
+    assert!(!reopened.folded.rooted);
+    assert_eq!(
+        assert_same_machine_key(&reopened, "Start::NoRootYet reopened"),
+        unrooted_key,
+        "reopen keeps the same machine key"
+    );
+    reopened
+        .root(Start::OwnersKey, at(2_500))
+        .expect("rooting unrooted vault");
+    assert!(reopened.folded.rooted);
+    assert_eq!(
+        assert_same_machine_key(&reopened, "Start::NoRootYet after root"),
+        unrooted_key,
+        "rooting keeps the exact same machine key"
+    );
+    drop(reopened);
+
+    // 4. Start::Joining before pairing: no machine key yet -> None, nothing written.
+    let mut joining = open(Start::Joining);
+    let joining_seq = joining.seq();
+    assert!(joining.own_machine_key().is_none());
+    assert!(joining.ws_door_signer().is_none());
+    assert!(joining.peer_signer().is_none());
+    assert_eq!(joining.seq(), joining_seq);
+
+    // 5. Start::Joining after answer_pairing (before log arrives): proves with pairing key.
+    let show_call = CallId::of(&[b"door-signer-show-link"]);
+    let show_input = core_pack_api::ActInput {
+        args: postcard::to_allocvec(&crate::core_body::part_b::machine::ShowLinkArgs {
+            reach: core_grant::Reach::Vault,
+            answer: None,
+            temporary: None,
+        })
+        .expect("show link args"),
+        ..Default::default()
+    }
+    .encode();
+    let show_presented = owners
+        .present_signing_key(show_call, at(3_000))
+        .expect("owner key");
+    let crate::types::CallAnswer::Done { output, .. } = owners.call(
+        crate::types::CallReq {
+            call: show_call,
+            verb: crate::core_body::part_b::machine::SHOW_LINK,
+            input: show_input,
+            presented: show_presented,
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        },
+        at(3_000),
+    ) else {
+        panic!("show_link must succeed");
+    };
+    let offer: core_machine::pairing::ChallengeBoundPin =
+        postcard::from_bytes(&output).expect("ChallengeBoundPin decodes");
+    joining
+        .answer_pairing(&offer, at(3_001))
+        .expect("joining answers pairing");
+    let _ = assert_same_machine_key(&joining, "Start::Joining after answer_pairing");
+
+    // 6. Missing key in keystore (even if another unrelated key is present): returns None in
+    //    both unrooted and rooted vaults, never inventing a key or returning an unrelated key.
+    let mut no_key_unrooted = open(Start::NoRootYet);
+    let mut stranger_ks = Keystore::in_memory();
+    let stranger_key = stranger_ks.generate();
+    no_key_unrooted.keystore = stranger_ks;
+    no_key_unrooted.signing_key = Some(stranger_key);
+    assert!(
+        no_key_unrooted.own_machine_key().is_none(),
+        "missing machine key in unrooted keystore must return None, never an unrelated key"
+    );
+    assert!(no_key_unrooted.ws_door_signer().is_none());
+
+    let mut no_key_rooted = open(Start::OwnersKey);
+    let mut stranger_ks2 = Keystore::in_memory();
+    let stranger_key2 = stranger_ks2.generate();
+    no_key_rooted.keystore = stranger_ks2;
+    no_key_rooted.signing_key = Some(stranger_key2);
+    assert!(
+        no_key_rooted.own_machine_key().is_none(),
+        "missing machine key in rooted keystore must return None, never an unrelated key"
+    );
+    assert!(no_key_rooted.ws_door_signer().is_none());
+}
+
+#[test]
 fn joining_copy_recovers_door_and_peer_signer_after_restart_before_log() {
     use crate::types::CallAnswer;
     let mut home = open(Start::OwnersKey);

@@ -47,6 +47,11 @@ pub const WS_DOOR_MACHINE_MISMATCH: &str = "host.ws_door_machine_mismatch";
 /// is not loopback while `machine.ws_plain_beyond_loopback` is false (the default).
 pub const WS_PLAIN_BEYOND_LOOPBACK_REFUSED: &str = "host.ws_plain_beyond_loopback_disabled";
 
+/// Closed refusal word when the outside door has no signing key for this machine and therefore
+/// cannot prove its machine identity on a sealed connection (for example, a joining copy before
+/// pairing, or a store whose keystore does not hold this machine's key).
+pub const WS_DOOR_CANNOT_PROVE: &str = "host.ws_door_cannot_prove";
+
 /// RFC 9266 `tls-exporter` label used to bind both the door proof and caller challenge to one
 /// TLS 1.3 session.
 pub const TLS_EXPORTER_LABEL: &[u8] = b"EXPORTER-Channel-Binding";

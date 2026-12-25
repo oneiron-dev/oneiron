@@ -1,19 +1,26 @@
 //! End-to-end proofs of row `the-outside-door-proves-its-machine-and-seals-what-is-said` over the
 //! live outside WebSocket door on a TCP place.
 
-use core_base::fingerprint::Id;
+use core_base::fingerprint::{Id, Purpose};
+use core_gate::call::HandedValue;
+use core_gate::core_body::part_b::people;
+use core_gate::open::Start;
+use core_gate::types::{CallAnswer, CallId, CallReq};
 use core_machine::{KEY_WS_PLAIN_BEYOND_LOOPBACK, MachineId, PURPOSE_WS_DOOR_PROOF};
-use core_people::{Challenge, InvitationId};
+use core_pack_api::ActInput;
+use core_people::{Challenge, InvitationId, PersonKind, Presented};
 use core_secret::Keystore;
 use host_node::door::ws_client::{
     ChannelBinding, MAX_GREETING_BYTES, SEALED_GREETING_VERSION, SealedGreeting, SealedStream,
-    TLS_RECORD_HANDSHAKE, WS_DOOR_MACHINE_MISMATCH, WS_PLAIN_BEYOND_LOOPBACK_REFUSED, Wire,
-    door_proof_message, refusal_word, sub, tls13_ring_provider,
+    TLS_RECORD_HANDSHAKE, WS_DOOR_CANNOT_PROVE, WS_DOOR_MACHINE_MISMATCH,
+    WS_PLAIN_BEYOND_LOOPBACK_REFUSED, Wire, WireRefusalLine, door_proof_message, refusal_word, sub,
+    tls13_ring_provider,
 };
 use host_node::door::{
     INVITE_PROOF_HEADER, InviteLine, OwnKey, REFUSAL_HEADER, join_by_invite_line,
 };
 use proofs_host::program::{Home, PATIENCE, Seat, program_is};
+use proofs_host::seats::Served;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage};
 use rustls::sign::CertifiedKey;
@@ -21,6 +28,7 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -1100,6 +1108,337 @@ fn a_sealed_bound_caller_calls_and_is_pushed_and_check_bound_still_closes_it() {
     assert!(
         reconnect.is_err(),
         "revoked key must not open a new sealed connection"
+    );
+}
+
+/// Wraps a TCP stream so a test can arm a byte counter immediately after the TLS 1.3 handshake
+/// finishes, proving zero application bytes (no caller proof, secret, or HTTP upgrade) leave the
+/// client when the door's greeting fails Check 2 or refuses with a closed word.
+struct CountAfterHandshake {
+    inner: TcpStream,
+    counting: Arc<AtomicBool>,
+    bytes_written: Arc<AtomicUsize>,
+}
+
+impl Read for CountAfterHandshake {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Write for CountAfterHandshake {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.counting.load(Ordering::SeqCst) {
+            self.bytes_written.fetch_add(buf.len(), Ordering::SeqCst);
+        }
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn connect_counting_tls(
+    addr: &str,
+) -> (
+    SealedStream<CountAfterHandshake>,
+    ChannelBinding,
+    Arc<AtomicBool>,
+    Arc<AtomicUsize>,
+) {
+    let tcp = TcpStream::connect(addr).expect("connect outside door");
+    let _ = tcp.set_nodelay(true);
+    tcp.set_read_timeout(Some(IO_TIMEOUT))
+        .expect("read timeout");
+    tcp.set_write_timeout(Some(IO_TIMEOUT))
+        .expect("write timeout");
+    let counting = Arc::new(AtomicBool::new(false));
+    let bytes_written = Arc::new(AtomicUsize::new(0));
+    let wrapped = CountAfterHandshake {
+        inner: tcp,
+        counting: Arc::clone(&counting),
+        bytes_written: Arc::clone(&bytes_written),
+    };
+    let (tls, binding) = SealedStream::connect(wrapped).expect("TLS 1.3 handshake");
+    counting.store(true, Ordering::SeqCst);
+    (tls, binding, counting, bytes_written)
+}
+
+#[test]
+fn a_vault_with_no_root_yet_proves_its_own_machine_at_the_sealed_door() {
+    let mut unrooted = Served::opening_bare(|o| o.start = Start::NoRootYet);
+    assert_eq!(unrooted.status["rooted"], json!(false));
+    assert!(unrooted.status["vault"].is_null());
+    let machine_id = unrooted.machine_id();
+    let commit_before = unrooted.status["commit"]
+        .as_u64()
+        .expect("unrooted commit seq");
+    let ws_addr = unrooted.ws_door();
+
+    // 1. Direct Check 2 against the live unrooted door: passes for this machine's id, writes
+    //    nothing to the store, and refuses another machine id.
+    let (mut tls, binding) =
+        SealedStream::connect_tcp(&ws_addr, Some(IO_TIMEOUT)).expect("sealed connect unrooted");
+    let greeting_line = read_greeting_line(&mut tls);
+    let greeting: SealedGreeting =
+        serde_json::from_slice(&greeting_line).expect("unrooted door sends SealedGreeting");
+    let proved = greeting
+        .verify(machine_id, &binding)
+        .expect("unrooted door passes Check 2 for its own machine id");
+    assert_eq!(proved.challenge().machine, machine_id);
+    assert!(proved.challenge().vault.is_none());
+    assert_eq!(MachineId::of_key(&proved.door_key()).0, machine_id);
+    drop(tls);
+    assert_eq!(
+        unrooted.ask("status", json!({}))["result"]["commit"].as_u64(),
+        Some(commit_before),
+        "proving the outside door writes nothing to the store"
+    );
+
+    let mut ks = Keystore::in_memory();
+    let other_handle = ks.generate();
+    let other_machine = MachineId::of_key(&ks.public(&other_handle).expect("other pub")).0;
+    assert_ne!(other_machine, machine_id);
+    let mismatch = greeting
+        .verify(other_machine, &binding)
+        .err()
+        .expect("Check 2 refuses another machine id");
+    assert_eq!(mismatch.word(), WS_DOOR_MACHINE_MISMATCH);
+
+    // 2. A sealed caller pinning another machine id refuses before sending a single byte after the
+    //    TLS 1.3 handshake (both standing caller and invitee caller).
+    let caller_key = OwnKey::make(&unrooted.file("caller-keys")).expect("caller key");
+    let uri = format!("wss://{ws_addr}/door");
+    let (tls, binding, _counting, written) = connect_counting_tls(&ws_addr);
+    let err = match Wire::open_sealed_stream(
+        tls,
+        binding,
+        &uri,
+        None,
+        other_machine,
+        &caller_key,
+        None,
+        None,
+    ) {
+        Ok(_) => panic!("standing caller pinning another machine id must be refused"),
+        Err(err) => err,
+    };
+    assert_eq!(refusal_word(&err), Some(WS_DOOR_MACHINE_MISMATCH), "{err}");
+    assert_eq!(
+        written.load(Ordering::SeqCst),
+        0,
+        "standing caller must send zero bytes after TLS handshake when pinning another machine"
+    );
+
+    let wrong_invite = InviteLine::new(
+        None,
+        None,
+        other_machine,
+        InvitationId(Id::of(Purpose::new("test.unrooted"), &[b"wrong-machine"])),
+        [0x55u8; 32],
+    );
+    let (tls, binding, _counting, written_inv) = connect_counting_tls(&ws_addr);
+    let inv_err = match Wire::open_as_invitee_sealed_stream(
+        tls,
+        binding,
+        &uri,
+        &caller_key,
+        &wrong_invite,
+        None,
+    ) {
+        Ok(_) => panic!("invitee pinning another machine id must be refused"),
+        Err(err) => err,
+    };
+    assert_eq!(inv_err.word(), WS_DOOR_MACHINE_MISMATCH, "{inv_err}");
+    assert_eq!(
+        written_inv.load(Ordering::SeqCst),
+        0,
+        "invitee must send zero bytes after TLS handshake when pinning another machine"
+    );
+
+    // 3. Invite a person in the unrooted vault and complete both the sealed invitee join and a
+    //    sealed standing call pinning this machine's id.
+    let (invited_person, line) = {
+        let host = unrooted.stop();
+        let args = people::InviteArgs {
+            kind: PersonKind::Human,
+            label: "Nora".to_owned(),
+            lasts: 86_400_000,
+            by_link: true,
+            asks_account: false,
+        };
+        let input = ActInput {
+            args: postcard::to_allocvec(&args).expect("invite args encode"),
+            ..ActInput::default()
+        }
+        .encode();
+        let CallAnswer::Done { output, .. } = host.call(CallReq {
+            call: CallId::of(&[b"unrooted-sealed-door-invite"]),
+            verb: people::INVITE,
+            input,
+            presented: Presented::OneMachine,
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        }) else {
+            panic!("unrooted people.invite must succeed");
+        };
+        let handed: HandedValue = postcard::from_bytes(&output).expect("HandedValue");
+        let invited: people::Invited = postcard::from_bytes(&handed.answer).expect("Invited");
+        let secret: [u8; 32] = handed.value.try_into().expect("32-byte secret");
+        let line = InviteLine::new(None, None, machine_id, invited.invitation, secret).encode();
+        (invited.person, line)
+    };
+    unrooted.serve();
+    let ws_addr = unrooted.ws_door();
+
+    let nora_keys = unrooted.file("nora-keys");
+    let joined = join_by_invite_line(&line, &nora_keys, Some(&ws_addr))
+        .expect("invitee joins unrooted vault over sealed outside door");
+    assert_eq!(joined.person, invited_person);
+    assert_eq!(joined.machine, machine_id);
+    assert!(joined.vault.is_none());
+
+    let nora_key = OwnKey::open(&nora_keys).expect("open nora key");
+    let mut standing = Wire::connect_sealed_with_beat(
+        &ws_addr,
+        Some(IO_TIMEOUT),
+        &format!("wss://{ws_addr}/door"),
+        None,
+        machine_id,
+        &nora_key,
+        None,
+        None,
+    )
+    .expect("bound caller opens sealed standing wire to unrooted vault");
+    let reply = ws_call(
+        &mut standing,
+        &nora_key,
+        1,
+        &json!({"verb": "people.set_own_face", "args": {"face": 4}, "call": "unrooted-sealed-face"}),
+    );
+    assert_eq!(reply["result"]["answer"], "done", "{reply}");
+    let _ = standing.close();
+}
+
+#[test]
+fn a_sealed_caller_the_door_cannot_prove_to_is_told_by_a_word() {
+    // A joining copy before pairing has no machine signing key to prove with (`ws_door_signer` is
+    // `None`) while its outside door is listening.
+    let joining = Served::opening_bare(|o| o.start = Start::Joining);
+    assert_eq!(joining.status["rooted"], json!(false));
+    assert_eq!(joining.status["joined"], json!(false));
+    assert!(joining.status["vault"].is_null());
+    let machine_id = joining.machine_id();
+    let ws_addr = joining.ws_door();
+    let uri = format!("wss://{ws_addr}/door");
+
+    // 1. Raw sealed connection reads a structured WireRefusalLine naming WS_DOOR_CANNOT_PROVE.
+    let (mut tls, _binding) =
+        SealedStream::connect_tcp(&ws_addr, Some(IO_TIMEOUT)).expect("TLS handshake completes");
+    let raw_line = read_greeting_line(&mut tls);
+    let parsed_refusal = WireRefusalLine::try_parse(&raw_line).unwrap_or_else(|| {
+        panic!(
+            "expected WireRefusalLine when door cannot prove, got {:?}",
+            String::from_utf8_lossy(&raw_line)
+        )
+    });
+    assert_eq!(parsed_refusal.word(), WS_DOOR_CANNOT_PROVE);
+    drop(tls);
+
+    // 2. Standing sealed client returns a PermissionDenied WsRefusal naming the word (not a reset)
+    //    and sends zero bytes after the TLS handshake.
+    let caller_key = OwnKey::make(&joining.file("caller-keys")).expect("caller key");
+    let err = match Wire::connect_sealed_with_beat(
+        &ws_addr,
+        Some(IO_TIMEOUT),
+        &uri,
+        None,
+        machine_id,
+        &caller_key,
+        None,
+        None,
+    ) {
+        Ok(_) => panic!("standing sealed caller must be refused when door has no key"),
+        Err(err) => err,
+    };
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+    assert_eq!(refusal_word(&err), Some(WS_DOOR_CANNOT_PROVE), "{err}");
+    assert!(
+        err.to_string().contains(WS_DOOR_CANNOT_PROVE),
+        "client error text must name the word: {err}"
+    );
+
+    let (tls, binding, _counting, written) = connect_counting_tls(&ws_addr);
+    let err_counted = match Wire::open_sealed_stream(
+        tls,
+        binding,
+        &uri,
+        None,
+        machine_id,
+        &caller_key,
+        None,
+        None,
+    ) {
+        Ok(_) => panic!("standing sealed stream must be refused when door has no key"),
+        Err(err) => err,
+    };
+    assert_eq!(
+        refusal_word(&err_counted),
+        Some(WS_DOOR_CANNOT_PROVE),
+        "{err_counted}"
+    );
+    assert_eq!(
+        written.load(Ordering::SeqCst),
+        0,
+        "client must send zero bytes after TLS handshake when door refuses with cannot-prove"
+    );
+
+    // 3. Invitee sealed client (`join_by_invite_line` and `Wire::open_as_invitee_sealed_stream`)
+    //    names the word in its InviteError (never a transport reset) and sends zero bytes after
+    //    the TLS handshake.
+    let parsed_invite = InviteLine::new(
+        None,
+        None,
+        machine_id,
+        InvitationId(Id::of(Purpose::new("test.cannot_prove"), &[b"invite"])),
+        [0x77u8; 32],
+    );
+    let line = parsed_invite.encode();
+    let invitee_keys = joining.file("invitee-keys");
+    let inv_err = join_by_invite_line(&line, &invitee_keys, Some(&ws_addr))
+        .expect_err("invitee must be refused when door has no key");
+    assert_eq!(
+        inv_err.word(),
+        WS_DOOR_CANNOT_PROVE,
+        "invitee error must name the closed word, not a reset: {inv_err}"
+    );
+    assert!(
+        inv_err.to_string().contains(WS_DOOR_CANNOT_PROVE),
+        "invitee error text must name the word: {inv_err}"
+    );
+
+    let (tls, binding, _counting, written_inv) = connect_counting_tls(&ws_addr);
+    let inv_stream_err = match Wire::open_as_invitee_sealed_stream(
+        tls,
+        binding,
+        &uri,
+        &caller_key,
+        &parsed_invite,
+        None,
+    ) {
+        Ok(_) => panic!("invitee sealed stream must be refused when door has no key"),
+        Err(err) => err,
+    };
+    assert_eq!(
+        inv_stream_err.word(),
+        WS_DOOR_CANNOT_PROVE,
+        "{inv_stream_err}"
+    );
+    assert_eq!(
+        written_inv.load(Ordering::SeqCst),
+        0,
+        "invitee must send zero bytes after TLS handshake when door refuses with cannot-prove"
     );
 }
 

@@ -21,7 +21,8 @@ use core_people::{Challenge, Presented};
 use core_secret::PurposeSigner;
 use host_door_client::ws::{
     ChannelBinding, SEALED_GREETING_VERSION, SealedGreeting, TLS_RECORD_HANDSHAKE,
-    WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WireRefusalLine, door_proof_message, tls13_ring_provider,
+    WS_DOOR_CANNOT_PROVE, WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WireRefusalLine, door_proof_message,
+    tls13_ring_provider,
 };
 use host_door_client::{
     Caller, INVITE_PROOF_HEADER, InviteeProof, MACHINE_JOIN_PROOF_HEADER, MachineJoinProof,
@@ -61,6 +62,9 @@ const SEALED_ONLY_CLIENT_FIRST_WAIT: Duration = Duration::from_millis(200);
 
 const PLAIN_BEYOND_LOOPBACK_WHY: &str = "plain outside-door connections beyond loopback are \
     refused by default: connect over TLS 1.3 or enable machine.ws_plain_beyond_loopback";
+
+const CANNOT_PROVE_WHY: &str =
+    "the outside door holds no signing key for this machine and cannot prove its identity";
 
 /// Counter for unique temporary file names when atomically publishing `<keys>/ws-door`.
 static ADDR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -877,6 +881,17 @@ fn write_http_plain_refused(stream: &mut TcpStream) {
     let _ = stream.shutdown(Shutdown::Write);
 }
 
+fn write_sealed_cannot_prove(tls: &mut ServerTlsStream) {
+    let refusal = WireRefusalLine::new(WS_DOOR_CANNOT_PROVE, CANNOT_PROVE_WHY);
+    if let Ok(line) = serde_json::to_string(&refusal) {
+        let _ = writeln!(tls, "{line}");
+        let _ = tls.flush();
+    }
+    tls.0.conn.send_close_notify();
+    let _ = tls.flush();
+    let _ = tls.0.get_mut().shutdown(Shutdown::Write);
+}
+
 fn handle_sealed_connection(
     mut stream: TcpStream,
     peer: SocketAddr,
@@ -885,13 +900,6 @@ fn handle_sealed_connection(
     auth: WsAuthClient,
     route: ws_rpc::Route,
 ) {
-    let signer = door_signer
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let Some(signer) = signer else {
-        return;
-    };
     let Ok(mut conn) = ServerConnection::new(tls_config) else {
         return;
     };
@@ -907,6 +915,15 @@ fn handle_sealed_connection(
     };
     let mut tls = ServerTlsStream(StreamOwned::new(conn, stream));
 
+    let signer = door_signer
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let Some(signer) = signer else {
+        write_sealed_cannot_prove(&mut tls);
+        return;
+    };
+
     let salt = fresh_bytes();
     let call = CallId(binding.upgrade_call_id(&salt));
     let Ok(challenge) = auth.challenge(call) else {
@@ -915,6 +932,7 @@ fn handle_sealed_connection(
     let mut challenge_guard = ChallengeGuard::new(&auth, call);
     let door_key = signer.public();
     if MachineId::of_key(&door_key).0 != challenge.machine {
+        write_sealed_cannot_prove(&mut tls);
         return;
     }
     let proof_msg = door_proof_message(

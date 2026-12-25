@@ -206,6 +206,16 @@ impl Served {
         Served::on(Home::copied(&packs, &[]), linked, Box::new(change))
     }
 
+    /// A new bare vault (no packs linked) opened with `change` applied to its [`Opening`]
+    /// (such as `Start::NoRootYet` or `Start::Joining`) and served in this process.
+    pub fn opening_bare(change: impl Fn(&mut Opening) + Send + 'static) -> Served {
+        let served = Served::on(Home::unmade(&[]), Linked::default, Box::new(change));
+        // Advance the frozen test clock past the open moment so `Gate::bind_key` accepts fresh
+        // WebSocket handshakes (`ReadsAnswered::since(opened)` refuses `asked <= opened`).
+        served.machine.later(1);
+        served
+    }
+
     /// A home whose vault is made, served.
     fn on(home: Home, linked: Linking, change: Change) -> Served {
         home.machine.at(now_ms());

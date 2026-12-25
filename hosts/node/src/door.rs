@@ -160,12 +160,12 @@ pub use host_door_client::{
     MACHINE_LINE_PREFIX, MACHINE_LINE_UNREADABLE, MACHINE_TLS_UNSUPPORTED, MACHINE_WRONG_DOOR,
     MachineDoorTarget, MachineJoinError, MachineJoinProof, MachineJoinRedeemResult, MachineLine,
     MachineStream, OWN_KEY_FILE, OwnKey, PATH_SILENT, PURPOSE_MACHINE_JOIN_PROOF, REFUSAL_HEADER,
-    SIGN_THIS_FIRST, SILENT_AFTER, WS_DOOR_MACHINE_MISMATCH, WS_PLAIN_BEYOND_LOOPBACK_REFUSED,
-    WsRefusal, arrived, ask, ask_calls, ask_calls_with, ask_raw, ask_waiting, call_as,
-    calls_with_arrivals, connect_machine_join, door_in, found_door, fresh_name, fresh_proofs_as,
-    join_by_invite_line, machine_join_challenge_message, mcp_books_in, mcp_http_door_in,
-    parse_machine_door_address, plain_bytes, proofs_as, read_mcp_http_door, read_ws_door,
-    refusal_word, resolve_machine_door_target, submit_machine_redeem, ws_door_in,
+    SIGN_THIS_FIRST, SILENT_AFTER, WS_DOOR_CANNOT_PROVE, WS_DOOR_MACHINE_MISMATCH,
+    WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WsRefusal, arrived, ask, ask_calls, ask_calls_with, ask_raw,
+    ask_waiting, call_as, calls_with_arrivals, connect_machine_join, door_in, found_door,
+    fresh_name, fresh_proofs_as, join_by_invite_line, machine_join_challenge_message, mcp_books_in,
+    mcp_http_door_in, parse_machine_door_address, plain_bytes, proofs_as, read_mcp_http_door,
+    read_ws_door, refusal_word, resolve_machine_door_target, submit_machine_redeem, ws_door_in,
 };
 
 /// Host-supplied manager for the loopback HTTP MCP door, installed by the home program (`oneiron`).

@@ -436,23 +436,7 @@ impl Gate {
         call: CallId,
         times: Times,
     ) -> Option<core_people::Presented> {
-        let me = core_machine::MachineId(self.machine);
-        let named = self
-            .folded
-            .machine
-            .record(&me)
-            .map(|r| core_secret::KeyHandle(r.key.id()));
-        let stored = crate::open::read_machine_key(&self.store.snapshot())
-            .map(|p| core_secret::KeyHandle(p.id()));
-        let key = named
-            .into_iter()
-            .chain(stored)
-            .chain(self.signing_key)
-            .find(|k| {
-                self.keystore
-                    .public(k)
-                    .is_some_and(|public| core_machine::MachineId::of_key(&public) == me)
-            })?;
+        let key = self.own_machine_key()?;
         let public = self.keystore.public(&key)?;
         let message = self.challenge_for(call, times).message();
         let signature =
