@@ -602,6 +602,15 @@ fn heavy_multi_piece_log(session: &str, prompt: &str, exchanges: usize) -> Strin
     out
 }
 
+/// Everything in `whole` before the final user+assistant exchange, so earlier turns already stand
+/// in the log before the current ask's `far.start` (matching row 5 `open_from` semantics).
+fn prior_exchanges(whole: &str) -> &str {
+    let trimmed = whole.strip_suffix('\n').unwrap_or(whole);
+    let before_assistant = trimmed.rfind('\n').expect("assistant line");
+    let before_user = trimmed[..before_assistant].rfind('\n').expect("user line");
+    &whole[..=before_user]
+}
+
 fn find_turn_by_text(home: &Home, room: &Value, needle: &str) -> (String, Option<String>) {
     let page = home.turns(room, 200);
     let turns = page["turns"].as_array().expect("turns array");
@@ -644,6 +653,7 @@ fn run_timed_out_last_piece(
     prompt: &str,
     whole: &str,
 ) -> (String, String) {
+    fs::write(far.log(session), prior_exchanges(whole)).unwrap();
     far.start(session, prompt);
     fs::write(far.log(session), whole).unwrap();
     far.door.arm_low_deadline_before_last(LOW_MS, KIT_PIECE);
@@ -857,6 +867,7 @@ fn a_host_stopped_inside_the_last_call_goes_on_from_next_and_keeps_one_session()
     let last_offset = ((whole.len() - 1) / KIT_PIECE) * KIT_PIECE;
     assert!(last_offset >= 2 * KIT_PIECE);
 
+    fs::write(far.log(session), prior_exchanges(&whole)).unwrap();
     far.start(session, "haul the oak beams");
     let (turn_id, _) = find_turn_by_text(&home, &far.room, "haul the oak beams");
     fs::write(far.log(session), &whole).unwrap();
@@ -954,6 +965,10 @@ fn a_second_owed_turn_crosses_again_and_the_next_ask_finds_it_kept() {
     // pass 1 lands the version with turn 1; pass 2 crosses again from byte 0 for turn 2,
     // and its last call outlives the low wait while committing turn 2 in the vault.
     far.start(session, "first owed turn of log");
+    // Drop the kit mark before writing prior exchanges so the second start opens cleanly at
+    // `prior_exchanges(&whole).len()` without prematurely handing over the log before `far.stop`.
+    remove_kit_mark(&far, session);
+    fs::write(far.log(session), prior_exchanges(&whole)).unwrap();
     far.start(session, "second owed turn of log");
     fs::write(far.log(session), &whole).unwrap();
     let (turn1, _) = find_turn_by_text(&home, &far.room, "first owed turn of log");
@@ -1594,6 +1609,1223 @@ fn the_snapshot_stands_only_in_the_gates_custody_and_the_seats_mark() {
         assert!(
             !mark.to_string().contains(&far_secret),
             "clear secret must never stand in vault mark"
+        );
+    }
+}
+
+use host_node::hook::OPEN_TURNS;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const WAITED_DAYS_SECS: u64 = 7 * 86_400;
+
+fn now_nanos() -> u64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+}
+
+fn edit_vault_mark(far: &FarSeat, session: &str, f: impl FnOnce(&mut Value)) {
+    let path = far.vault_mark_path(session);
+    let mut mark: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    f(&mut mark);
+    fs::write(&path, mark.to_string()).unwrap();
+}
+
+fn write_vault_mark(far: &FarSeat, session: &str, mark: &Value) {
+    let path = far.vault_mark_path(session);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, mark.to_string()).unwrap();
+}
+
+fn remove_kit_mark(far: &FarSeat, session: &str) {
+    let root = far
+        .home_dir
+        .path()
+        .join(".local/state/oneiron")
+        .join(SESSION_LOGS);
+    let Ok(dirs) = fs::read_dir(root) else {
+        return;
+    };
+    for dir in dirs.flatten() {
+        let Ok(entries) = fs::read_dir(dir.path()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(bytes) = fs::read(entry.path()) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            if val["session"] == session {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+fn erase_session(home: &mut Home, sid_str: &str) {
+    let sid: Id = read(&json!(sid_str));
+    let sid_stored = sid.to_stored();
+    home.stop();
+    let session_key: RowKey = home
+        .machine
+        .stored_rows()
+        .into_iter()
+        .find_map(|(k, _)| {
+            (k.table == TABLE_SESSION
+                && k.key.len() >= 33
+                && k.key[k.key.len() - 33..] == sid_stored)
+                .then_some(k)
+        })
+        .expect("memory.session row");
+    home.open();
+    home.owner("memory.erase", json!(session_key));
+}
+
+#[test]
+fn an_unkept_carried_marks_ask_backs_off_as_a_missed_hand_over_does() {
+    let mut home = home_with_import();
+    let far_next = FarSeat::new(&home, "seat-bo-next", KIT_PIECE);
+    let room = far_next.room.clone();
+
+    // 1. Real NEXT answer (after memory.erase): counts each try up to TRIED_AT_ONCE (3), then backs off
+    //    for 60 s (`60 << 0`) and 120 s (`60 << 1`) just like a missed local hand-over.
+    {
+        let far = far_next;
+        let session = "sess-bo-next";
+        let whole = heavy_multi_piece_log(session, "backoff on next", 140);
+        let snapshot = sha256(whole.as_bytes());
+        let (_, sid) = run_timed_out_last_piece(&home, &far, session, "backoff on next", &whole);
+        erase_session(&mut home, &sid);
+
+        for attempt in 1_u64..=3 {
+            far.door.clear_records();
+            let _ = far.start_without_kit(&format!("bo-next-{attempt}"), "probe next");
+            let asks = far.door.take_asks();
+            assert_eq!(asks.len(), 1, "attempt {attempt} must ask: {asks:?}");
+            let mark = far.vault_mark(session).expect("mark must survive");
+            assert_eq!(
+                mark["misses"],
+                json!(attempt),
+                "attempt {attempt} must increment misses: {mark}"
+            );
+            assert!(
+                mark["tried"].as_u64().unwrap_or(0) > 0,
+                "attempt {attempt} must record tried timestamp: {mark}"
+            );
+            assert!(
+                mark["unsure_version"].is_object(),
+                "unsure_version stays set while unkept: {mark}"
+            );
+            assert!(
+                !mark["missed"].to_string().contains(&snapshot),
+                "L4: missed line must never hold the snapshot: {mark}"
+            );
+        }
+
+        // 4th start immediately: backed off (0 asks).
+        far.door.clear_records();
+        let _ = far.start_without_kit("bo-next-4", "backed off 60s");
+        assert!(
+            far.door.take_asks().is_empty(),
+            "4th start within 60 s must back off and not ask"
+        );
+        assert_eq!(far.vault_mark(session).unwrap()["misses"], json!(3));
+
+        // Past the 60 s window (`60 << 0`): asks again and increments misses to 4.
+        let past_60 = now_nanos().saturating_sub(90 * 1_000_000_000);
+        edit_vault_mark(&far, session, |m| m["tried"] = json!(past_60));
+        far.door.clear_records();
+        let _ = far.start_without_kit("bo-next-5", "past 60s");
+        assert_eq!(far.door.take_asks().len(), 1, "must ask once 60 s elapsed");
+        assert_eq!(far.vault_mark(session).unwrap()["misses"], json!(4));
+
+        // At 90 s with misses=4, still inside the 120 s window (`60 << 1`): must back off.
+        let inside_120 = now_nanos().saturating_sub(90 * 1_000_000_000);
+        edit_vault_mark(&far, session, |m| m["tried"] = json!(inside_120));
+        far.door.clear_records();
+        let _ = far.start_without_kit("bo-next-6", "inside 120s");
+        assert!(
+            far.door.take_asks().is_empty(),
+            "at misses=4, 90 s < 120 s must still back off"
+        );
+    }
+
+    // 2. Unknown answer (older refusal and unknown JSON shape): counts tries and backs off.
+    {
+        let far = FarSeat::in_room(&home, room.clone(), "seat-bo-unk", KIT_PIECE);
+        let session = "sess-bo-unk";
+        let whole = heavy_multi_piece_log(session, "backoff on unknown", 120);
+        let _ = run_timed_out_last_piece(&home, &far, session, "backoff on unknown", &whole);
+
+        let modes = [
+            AskOverride::OlderRefusal,
+            AskOverride::UnknownJson(json!({"status": "maybe"})),
+            AskOverride::UnknownJson(json!({"session": "s", "added": 1})),
+        ];
+        for (i, mode) in modes.into_iter().enumerate() {
+            far.door.set_ask_override(Some(mode));
+            far.door.clear_records();
+            let _ = far.start_without_kit(&format!("bo-unk-{}", i + 1), "probe unknown");
+            assert_eq!(far.door.take_asks().len(), 1);
+            assert_eq!(
+                far.vault_mark(session).unwrap()["misses"],
+                json!((i + 1) as u64)
+            );
+        }
+        far.door.clear_records();
+        let _ = far.start_without_kit("bo-unk-4", "backed off unknown");
+        assert!(
+            far.door.take_asks().is_empty(),
+            "4th start on Unknown must back off"
+        );
+        far.door.set_ask_override(None);
+    }
+
+    // 3. No answer (connection dropped): counts tries and backs off.
+    {
+        let far = FarSeat::in_room(&home, room.clone(), "seat-bo-none", KIT_PIECE);
+        let session = "sess-bo-none";
+        let whole = heavy_multi_piece_log(session, "backoff on no answer", 120);
+        let _ = run_timed_out_last_piece(&home, &far, session, "backoff on no answer", &whole);
+
+        far.door.set_ask_override(Some(AskOverride::DropConnection));
+        for attempt in 1_u64..=3 {
+            far.door.clear_records();
+            let _ = far.start_without_kit(&format!("bo-none-{attempt}"), "probe drop");
+            assert_eq!(far.door.take_asks().len(), 1);
+            assert_eq!(far.vault_mark(session).unwrap()["misses"], json!(attempt));
+        }
+        far.door.clear_records();
+        let _ = far.start_without_kit("bo-none-4", "backed off drop");
+        assert!(
+            far.door.take_asks().is_empty(),
+            "4th start on NoAnswer must back off"
+        );
+        far.door.set_ask_override(None);
+    }
+}
+
+#[test]
+fn an_unkept_carried_mark_is_let_go_after_the_waited_days() {
+    let mut home = home_with_import();
+    let far_exp1 = FarSeat::new(&home, "seat-exp-1", KIT_PIECE);
+    let room = far_exp1.room.clone();
+
+    // Case 1: unkept carried mark (real SSH `harness far ...`), not waiting (`misses < 3`), aged past 7 days:
+    // `let_go` removes it BEFORE A3 asks, and prints the 7-day let-go line.
+    {
+        let far = far_exp1;
+        let session = "sess-exp-1";
+        let whole = heavy_multi_piece_log(session, "expire unkept mark", 140);
+        let (_, sid) = run_timed_out_last_piece(&home, &far, session, "expire unkept mark", &whole);
+        erase_session(&mut home, &sid);
+
+        // Fresh: still asks and stays.
+        far.door.clear_records();
+        let _ = far.start_without_kit("exp-fresh", "still fresh");
+        assert_eq!(far.door.take_asks().len(), 1, "fresh mark must still ask");
+        assert!(far.vault_mark(session).is_some());
+
+        // Aged past WAITED_DAYS (7 days + 60 s): must be let go with 0 asks.
+        let aged = now_nanos().saturating_sub((WAITED_DAYS_SECS + 60) * 1_000_000_000);
+        edit_vault_mark(&far, session, |m| m["at"] = json!(aged));
+
+        far.door.clear_records();
+        let ran = far.start_without_kit("exp-old", "past seven days");
+        assert!(
+            far.door.take_asks().is_empty(),
+            "expired mark must not be asked: {ran:?}"
+        );
+        assert!(
+            far.vault_mark(session).is_none(),
+            "expired carried mark must be removed from session-logs"
+        );
+        assert!(
+            ran.err
+                .contains("did not come in 7 days: its mark is let go"),
+            "expected 7-day let-go message on stderr: {ran:?}"
+        );
+    }
+
+    // Case 2: unkept carried mark that is ALSO backed off (`waits() == true`), on a kit start (`from_kit == true`):
+    // still expires after WAITED_DAYS even while backed off and even when a far kit starts another session.
+    {
+        let far = FarSeat::in_room(&home, room.clone(), "seat-exp-2", KIT_PIECE);
+        let session = "sess-exp-2";
+        let whole = heavy_multi_piece_log(session, "expire backed off mark", 120);
+        let _ = run_timed_out_last_piece(&home, &far, session, "expire backed off mark", &whole);
+        // Simulate far machine lost (no kit mark to retry).
+        remove_kit_mark(&far, session);
+
+        let now = now_nanos();
+        let aged = now.saturating_sub((WAITED_DAYS_SECS + 60) * 1_000_000_000);
+        edit_vault_mark(&far, session, |m| {
+            m["at"] = json!(aged);
+            m["misses"] = json!(5);
+            m["tried"] = json!(now);
+        });
+
+        far.door.clear_records();
+        let ran = far.start("exp-kit-next", "kit start cleans expired");
+        assert!(
+            far.door.take_asks().is_empty(),
+            "expired mark must not be asked on kit start: {ran:?}"
+        );
+        assert!(
+            far.vault_mark(session).is_none(),
+            "expired backed-off carried mark must be removed"
+        );
+        assert!(
+            ran.err
+                .contains("did not come in 7 days: its mark is let go"),
+            "expected 7-day let-go message on stderr: {ran:?}"
+        );
+    }
+}
+
+#[test]
+fn a_recovery_ask_that_meets_no_door_or_no_import_stops_the_round_as_a_hand_over_does() {
+    // Part 1: Miss::NoAnswer stops the round immediately; Miss::This continues to the next mark.
+    {
+        let home = home_with_import();
+        let far = FarSeat::new(&home, "seat-stop-a", KIT_PIECE);
+        let s1 = "sess-stop-1";
+        let s2 = "sess-stop-2";
+        let w1 = heavy_multi_piece_log(s1, "stop round first", 120);
+        let w2 = heavy_multi_piece_log(s2, "stop round second", 120);
+        let _ = run_timed_out_last_piece(&home, &far, s1, "stop round first", &w1);
+        remove_kit_mark(&far, s1);
+        let _ = run_timed_out_last_piece(&home, &far, s2, "stop round second", &w2);
+        remove_kit_mark(&far, s2);
+        assert!(far.vault_mark(s1).unwrap()["unsure_version"].is_object());
+        assert!(far.vault_mark(s2).unwrap()["unsure_version"].is_object());
+
+        // Add a local owed mark newer than both carried marks: a stopped round must not reach it either.
+        let s3 = "sess-stop-local";
+        let local_log = far.home_dir.path().join("logs/sess-stop-local.jsonl");
+        fs::write(
+            &local_log,
+            claude_exchange(s3, 0, "local ask", "local said"),
+        )
+        .unwrap();
+        let base_at = now_nanos().saturating_sub(120 * 1_000_000_000);
+        edit_vault_mark(&far, s1, |m| {
+            m["at"] = json!(base_at);
+            m["misses"] = json!(0);
+            m["missed"] = Value::Null;
+        });
+        edit_vault_mark(&far, s2, |m| {
+            m["at"] = json!(base_at + 10_000_000_000);
+            m["misses"] = json!(0);
+            m["missed"] = Value::Null;
+        });
+        write_vault_mark(
+            &far,
+            s3,
+            &json!({
+                "session": s3,
+                "at": base_at + 20_000_000_000_u64,
+                "log": local_log,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": "machine local\nharness 999999999/1",
+                "owed": true,
+            }),
+        );
+
+        // NoAnswer on ask: asks ONLY s1, stops before s2 and before local mark s3.
+        far.door.set_ask_override(Some(AskOverride::DropConnection));
+        far.door.clear_records();
+        let _ = far.start_without_kit("probe-no-answer", "door unreachable");
+        let asks = far.door.take_asks();
+        let sent = far.door.take_sent();
+        assert_eq!(
+            asks.iter().map(|a| a.native.as_str()).collect::<Vec<_>>(),
+            vec![s1],
+            "NoAnswer must stop the recovery round after the first mark: asks={asks:?}"
+        );
+        assert!(
+            sent.is_empty(),
+            "NoAnswer must stop before any local mark behind it: sent={sent:?}"
+        );
+        let m1 = far.vault_mark(s1).unwrap();
+        let m2 = far.vault_mark(s2).unwrap();
+        assert_eq!(m1["misses"], json!(1), "first mark counts the miss: {m1}");
+        assert!(m1["missed"].is_string(), "first mark records missed: {m1}");
+        assert_eq!(
+            m2["misses"],
+            json!(0),
+            "second mark must remain untouched: {m2}"
+        );
+        assert!(m2["missed"].is_null(), "second mark untouched: {m2}");
+
+        // Contrast: Miss::This (older program refusal) does NOT stop the round; both s1 and s2 are asked.
+        edit_vault_mark(&far, s1, |m| {
+            m["misses"] = json!(0);
+            m["missed"] = Value::Null;
+        });
+        far.door.set_ask_override(Some(AskOverride::OlderRefusal));
+        far.door.clear_records();
+        let _ = far.start_without_kit("probe-this", "per-item refusal continues");
+        let asks = far.door.take_asks();
+        assert_eq!(
+            asks.iter().map(|a| a.native.as_str()).collect::<Vec<_>>(),
+            vec![s1, s2],
+            "Miss::This must continue to the next mark: asks={asks:?}"
+        );
+        assert_eq!(far.vault_mark(s1).unwrap()["misses"], json!(1));
+        assert_eq!(far.vault_mark(s2).unwrap()["misses"], json!(1));
+        far.door.set_ask_override(None);
+    }
+
+    // Part 2: Miss::NotInForce on a REAL vault without `import` installed stops the round,
+    // stays silent on stderr, and does not increment `misses`.
+    {
+        program_is(ONEIRON);
+        let home_no_import = Home::with(&["notes", "talk"]);
+        home_no_import.set("board.start.deadline_ms", json!({"Int": LONG_MS}));
+        let far = FarSeat::new(&home_no_import, "seat-stop-ni", KIT_PIECE);
+
+        let base_at = now_nanos().saturating_sub(120 * 1_000_000_000);
+        for (i, sess) in ["sess-ni-1", "sess-ni-2"].into_iter().enumerate() {
+            write_vault_mark(
+                &far,
+                sess,
+                &json!({
+                    "session": sess,
+                    "at": base_at + (i as u64) * 10_000_000_000,
+                    "harness": "claude-code",
+                    "log": null,
+                    "named": true,
+                    "place": far.place.to_string(),
+                    "runs": "machine far-host\nharness far 10.0.0.7 5",
+                    "owed": true,
+                    "unsure_version": {
+                        "harness": "claude-code",
+                        "native": sess,
+                        "snapshot": "a".repeat(64),
+                        "total": 4096
+                    }
+                }),
+            );
+        }
+
+        far.door.clear_records();
+        let ran = far.start_without_kit("probe-no-import", "import not installed");
+        let asks = far.door.take_asks();
+        assert_eq!(
+            asks.iter().map(|a| a.native.as_str()).collect::<Vec<_>>(),
+            vec!["sess-ni-1"],
+            "NotInForce must stop the round after the first ask: asks={asks:?}"
+        );
+        assert!(
+            ran.err.is_empty(),
+            "NotInForce must stay silent on stderr as a hand-over does: {ran:?}"
+        );
+        let m1 = far.vault_mark("sess-ni-1").unwrap();
+        let m2 = far.vault_mark("sess-ni-2").unwrap();
+        assert_eq!(
+            m1["misses"],
+            json!(0),
+            "NotInForce must not back off the mark: {m1}"
+        );
+        assert!(
+            m1["missed"].as_str().is_some_and(
+                |s| s.contains("gate.no_such_verb") || s.contains("pack.not_installed")
+            ),
+            "first mark records NotInForce reason: {m1}"
+        );
+        assert!(
+            m2["missed"].is_null(),
+            "second mark must remain untouched after NotInForce stop: {m2}"
+        );
+    }
+}
+
+#[test]
+fn an_unkept_carried_mark_is_handed_over_again_as_today() {
+    let mut home = home_with_import();
+    let far_next = FarSeat::new(&home, "seat-rehand-next", KIT_PIECE);
+    let room = far_next.room.clone();
+
+    // Part 1a: NEXT (door holds staged chunks 0..last_offset after crash), EVEN AFTER A3 backed off:
+    // the kit's next hand-over asks, receives NEXT last_offset, sends ONLY from last_offset (not byte 0),
+    // clears both marks, resets misses, and links the turn on one session.
+    {
+        let far = far_next;
+        let session = "sess-rehand-next";
+        let whole = heavy_multi_piece_log(session, "resume from door offset", 200);
+        let last_offset = ((whole.len() - 1) / KIT_PIECE) * KIT_PIECE;
+        assert!(last_offset >= 2 * KIT_PIECE);
+
+        fs::write(far.log(session), prior_exchanges(&whole)).unwrap();
+        far.start(session, "resume from door offset");
+        let (turn_id, _) = find_turn_by_text(&home, &far.room, "resume from door offset");
+        fs::write(far.log(session), &whole).unwrap();
+
+        let kill_rx = far.door.arm_kill_on_last();
+        thread::scope(|s| {
+            let stop_handle = s.spawn(|| far.stop(session));
+            kill_rx
+                .recv_timeout(Duration::from_secs(60))
+                .expect("last piece reached vault before kill");
+            home.lose();
+            let _ = stop_handle.join().unwrap();
+        });
+        home.open();
+
+        // Exhaust A3 tries until backed off (`misses == 3`, 4th start does not ask).
+        for i in 1..=3 {
+            far.door.clear_records();
+            let _ = far.start_without_kit(&format!("rehand-bo-{i}"), "ask while unkept");
+            assert_eq!(far.door.take_asks().len(), 1);
+        }
+        far.door.clear_records();
+        let _ = far.start_without_kit("rehand-bo-4", "backed off");
+        assert!(far.door.take_asks().is_empty());
+
+        // Now the far kit hands over again: resumes from NEXT last_offset, NOT byte 0.
+        far.door.clear_records();
+        let ran = far.start("rehand-kit-next", "kit resumes from next");
+        assert!(ran.err.is_empty(), "kit resume failed: {ran:?}");
+        let asks = far.door.take_asks();
+        let sent = far.door.take_sent();
+        assert!(!asks.is_empty(), "A1 must ask before resuming");
+        assert_eq!(
+            sent.iter().map(|s| s.offset).collect::<Vec<_>>(),
+            vec![Some(last_offset)],
+            "must resume from door's NEXT offset {last_offset}, not byte 0: sent={sent:?}"
+        );
+        assert!(far.kit_mark(session).is_none());
+        let mark = far.vault_mark(session);
+        assert!(
+            mark.as_ref().is_none_or(|m| m["owed"] == json!(false)
+                && m["links"] == json!([])
+                && m["unsure_version"].is_null()
+                && m["misses"] == json!(0)),
+            "vault mark must be cleared and misses reset: {mark:?}"
+        );
+        let (_, sid) = find_turn_by_text(&home, &far.room, "resume from door offset");
+        let sess = read_session(&home, &sid.expect("turn linked"));
+        assert!(
+            sess["links"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"room": far.room, "turn": turn_id}))
+        );
+    }
+
+    // Part 1b: NEXT with door offset BEHIND the kit's saved offset (door holds 0..KIT_PIECE, kit at 2*KIT_PIECE):
+    // goes on from the door's exact offset (KIT_PIECE), not byte 0.
+    {
+        let far = FarSeat::in_room(&home, room.clone(), "seat-rehand-mid", KIT_PIECE);
+        let session = "sess-rehand-mid";
+        let whole = heavy_multi_piece_log(session, "resume from mid offset", 140);
+        assert!(whole.len() > 3 * KIT_PIECE);
+        let snapshot = sha256(whole.as_bytes());
+        fs::write(far.log(session), prior_exchanges(&whole)).unwrap();
+        far.start(session, "resume from mid offset");
+        let (turn_id, _) = find_turn_by_text(&home, &far.room, "resume from mid offset");
+        fs::write(far.log(session), &whole).unwrap();
+
+        // Stage ONLY piece 0 (0..KIT_PIECE) on the vault directly.
+        let ack = home.by(
+            &far.seat,
+            "import.session",
+            json!({
+                "harness": "claude-code",
+                "native": session,
+                "bytes": whole.as_bytes()[..KIT_PIECE].to_vec(),
+                "snapshot": snapshot,
+                "offset": 0,
+                "total": whole.len(),
+                "room": far.room,
+                "turn": turn_id,
+            }),
+        );
+        assert_eq!(ack["next"].as_u64(), Some(KIT_PIECE as u64));
+
+        // Put kit mark ahead at 2 * KIT_PIECE and vault mark with unsure_version + owed link.
+        let kit_root = far
+            .home_dir
+            .path()
+            .join(".local/state/oneiron")
+            .join(SESSION_LOGS);
+        let kit_dir = fs::read_dir(&kit_root)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        for entry in fs::read_dir(kit_dir).unwrap().flatten() {
+            let mut val: Value = serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap();
+            if val["session"] == session {
+                let name = format!("{session}.jsonl");
+                val["progress"] = json!({
+                    name: {"snapshot": snapshot, "total": whole.len(), "offset": 2 * KIT_PIECE}
+                });
+                val["owed"] = json!(true);
+                val["open"] = json!(true);
+                fs::write(entry.path(), val.to_string()).unwrap();
+            }
+        }
+        edit_vault_mark(&far, session, |m| {
+            m["owed"] = json!(true);
+            m["links"] = json!([{"room": far.room, "turn": turn_id}]);
+            m["unsure_version"] = json!({
+                "harness": "claude-code",
+                "native": session,
+                "snapshot": snapshot,
+                "total": whole.len(),
+                "link": {"room": far.room, "turn": turn_id}
+            });
+        });
+
+        far.door.clear_records();
+        let ran = far.start("rehand-mid-next", "resume from mid");
+        assert!(ran.err.is_empty(), "mid resume failed: {ran:?}");
+        let sent = far.door.take_sent();
+        assert!(
+            !sent.iter().any(|s| s.offset == Some(0)),
+            "must resume from door's NEXT {KIT_PIECE}, never byte 0: sent={sent:?}"
+        );
+        assert_eq!(
+            sent.first().and_then(|s| s.offset),
+            Some(KIT_PIECE),
+            "first byte piece sent must start at door's NEXT {KIT_PIECE}: sent={sent:?}"
+        );
+        assert!(far.kit_mark(session).is_none());
+        let (_, sid) = find_turn_by_text(&home, &far.room, "resume from mid offset");
+        assert!(sid.is_some(), "turn must be linked after mid resume");
+    }
+
+    // Part 2: none (ask gets NoAnswer) and door holds nothing (never landed): falls back as today,
+    // rewinds to byte 0 on `input_unreadable`, hands all pieces again, and settles cleanly.
+    {
+        let far = FarSeat::in_room(&home, room.clone(), "seat-rehand-none", KIT_PIECE);
+        let session = "sess-rehand-none";
+        let whole = heavy_multi_piece_log(session, "fallback on no ask answer", 140);
+        let snapshot = sha256(whole.as_bytes());
+        let last_offset = ((whole.len() - 1) / KIT_PIECE) * KIT_PIECE;
+        assert!(last_offset >= 2 * KIT_PIECE);
+
+        fs::write(far.log(session), prior_exchanges(&whole)).unwrap();
+        far.start(session, "fallback on no ask answer");
+        let (turn_id, _) = find_turn_by_text(&home, &far.room, "fallback on no ask answer");
+        fs::write(far.log(session), &whole).unwrap();
+
+        let kit_root = far
+            .home_dir
+            .path()
+            .join(".local/state/oneiron")
+            .join(SESSION_LOGS);
+        let kit_dir = fs::read_dir(&kit_root)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        for entry in fs::read_dir(kit_dir).unwrap().flatten() {
+            let mut val: Value = serde_json::from_slice(&fs::read(entry.path()).unwrap()).unwrap();
+            if val["session"] == session {
+                let name = format!("{session}.jsonl");
+                val["progress"] = json!({
+                    name: {"snapshot": snapshot, "total": whole.len(), "offset": last_offset}
+                });
+                val["owed"] = json!(true);
+                val["open"] = json!(true);
+                fs::write(entry.path(), val.to_string()).unwrap();
+            }
+        }
+        edit_vault_mark(&far, session, |m| {
+            m["owed"] = json!(true);
+            m["links"] = json!([{"room": far.room, "turn": turn_id}]);
+            m["unsure_version"] = json!({
+                "harness": "claude-code",
+                "native": session,
+                "snapshot": snapshot,
+                "total": whole.len(),
+                "link": {"room": far.room, "turn": turn_id}
+            });
+        });
+
+        far.door.set_ask_override(Some(AskOverride::DropConnection));
+        // A3 gets NoAnswer and counts a try, leaving the mark owed.
+        let _ = far.start_without_kit("rehand-none-a3", "a3 drops");
+        assert_eq!(far.vault_mark(session).unwrap()["misses"], json!(1));
+
+        // Next far hand-over gets NoAnswer on A1 and A2 -> falls back as today (rewinds to byte 0) -> KEPT.
+        far.door.clear_records();
+        let ran = far.start("rehand-none-kit", "kit falls back as today");
+        assert!(ran.err.is_empty(), "fallback hand-over failed: {ran:?}");
+        let sent = far.door.take_sent();
+        assert!(
+            sent.iter().any(|s| s.offset == Some(0)),
+            "unkept mark with no ask answer must rewind to byte 0 as today: sent={sent:?}"
+        );
+        far.door.set_ask_override(None);
+
+        assert!(far.kit_mark(session).is_none());
+        let (_, new_sid) = find_turn_by_text(&home, &far.room, "fallback on no ask answer");
+        let sess = read_session(&home, &new_sid.expect("turn re-linked after re-hand"));
+        assert!(
+            sess["links"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"room": far.room, "turn": turn_id}))
+        );
+    }
+}
+
+#[test]
+fn every_kind_of_mark_has_a_way_out() {
+    let mut home = home_with_import();
+    let far = FarSeat::new(&home, "seat-sweep", KIT_PIECE);
+    let now = now_nanos();
+    let aged = now.saturating_sub((WAITED_DAYS_SECS + 60) * 1_000_000_000);
+    let fresh = now.saturating_sub(60 * 1_000_000_000);
+    // Seed one local start to capture this host's exact `machine <id> <boot>` line for Gone tests.
+    let _ = far.start_without_kit("sweep-seed-machine", "seed machine line");
+    let live_runs = far
+        .vault_mark("sweep-seed-machine")
+        .expect("seed mark written")["runs"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let machine_line = live_runs.lines().next().unwrap().to_owned();
+    let _ = fs::remove_file(far.vault_mark_path("sweep-seed-machine"));
+    let _ = fs::remove_file(
+        far.seat
+            .folder
+            .join(OPEN_TURNS)
+            .join(hex::encode(b"sweep-seed-machine")),
+    );
+    let dead_runs = format!("{machine_line}\nharness 999999999/1");
+    let far_runs = format!("{machine_line}\nharness far 10.0.0.7 5");
+
+    // State 1: Carried + unsure_version + KEPT (A3, !from_kit) -> cleared and removed.
+    {
+        let s = "sweep-1-carried-kept";
+        let whole = heavy_multi_piece_log(s, "sweep kept", 120);
+        let _ = run_timed_out_last_piece(&home, &far, s, "sweep kept", &whole);
+        remove_kit_mark(&far, s);
+        let ran = far.start_without_kit("sweep-probe-1", "clear kept");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        assert!(
+            far.vault_mark(s).is_none(),
+            "state 1: A3 KEPT on carried mark must clear and remove mark"
+        );
+    }
+
+    // State 2 & 3: Carried + unsure_version + unkept -> back-off (waits) -> expiry (let_go even while waits).
+    {
+        let s = "sweep-2-carried-bo-exp";
+        let whole = heavy_multi_piece_log(s, "sweep backoff expire", 120);
+        let (_, sid) = run_timed_out_last_piece(&home, &far, s, "sweep backoff expire", &whole);
+        erase_session(&mut home, &sid);
+        remove_kit_mark(&far, s);
+
+        for i in 1..=3 {
+            let _ = far.start_without_kit(&format!("sweep-2-try-{i}"), "try");
+        }
+        far.door.clear_records();
+        let _ = far.start_without_kit("sweep-2-waits", "waits");
+        assert!(far.door.take_asks().is_empty(), "state 2: must back off");
+
+        edit_vault_mark(&far, s, |m| m["at"] = json!(aged));
+        let _ = far.start_without_kit("sweep-3-exp", "expire while waiting");
+        assert!(
+            far.vault_mark(s).is_none(),
+            "state 3: expired backed-off carried mark must be let go"
+        );
+    }
+
+    // State 4: Carried + unsure_version + from_kit -> skipped on kit start, settled by kit's A1 end.
+    {
+        let s = "sweep-4-from-kit";
+        let whole = heavy_multi_piece_log(s, "sweep from kit", 120);
+        let _ = run_timed_out_last_piece(&home, &far, s, "sweep from kit", &whole);
+        far.door.clear_records();
+        let ran = far.start("sweep-4-next", "kit settles via A1");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        assert!(far.door.take_sent().is_empty(), "state 4: 0 bytes sent");
+        assert!(far.kit_mark(s).is_none());
+        // State 6: Settled carried mark (`!owes`, no open turn, far SSH `Unknown` harness) -> removed on next non-own start.
+        let _ = far.start_without_kit("sweep-6-cleanup", "clean settled carried");
+        assert!(
+            far.vault_mark(s).is_none(),
+            "state 6: settled carried mark must be removed on next non-own start"
+        );
+    }
+
+    // State 5: Carried + owed (no unsure_version) -> expires after WAITED_DAYS when kit does not return.
+    {
+        let s = "sweep-5-carried-owed";
+        write_vault_mark(
+            &far,
+            s,
+            &json!({
+                "session": s,
+                "at": aged,
+                "log": null,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": far_runs,
+                "owed": true,
+            }),
+        );
+        let ran = far.start_without_kit("sweep-5-probe", "expire carried owed");
+        assert!(far.vault_mark(s).is_none(), "state 5: must be let go");
+        assert!(ran.err.contains("did not come in 7 days"), "{ran:?}");
+    }
+
+    // State 7: Carried + open turn standing (far unkept) -> untouched while fresh; session-log mark let go
+    // after WAITED_DAYS while open-turn mark in OPEN_TURNS stays untouched.
+    {
+        let s = "sweep-7-carried-open";
+        let open_path = far
+            .seat
+            .folder
+            .join(OPEN_TURNS)
+            .join(hex::encode(s.as_bytes()));
+        fs::create_dir_all(open_path.parent().unwrap()).unwrap();
+        fs::write(
+            &open_path,
+            format!(
+                "{s}\n{fresh}\n1/1\n{far_runs}\nroom {}\nturn t-open-7\n",
+                text(&far.room)
+            ),
+        )
+        .unwrap();
+        write_vault_mark(
+            &far,
+            s,
+            &json!({
+                "session": s,
+                "at": fresh,
+                "log": null,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": far_runs,
+                "owed": false,
+            }),
+        );
+        far.door.clear_records();
+        let _ = far.start_without_kit("sweep-7-fresh", "fresh open turn untouched");
+        assert!(
+            far.door.take_asks().is_empty() && far.vault_mark(s).is_some(),
+            "state 7 (fresh): active open turn must stay untouched"
+        );
+        edit_vault_mark(&far, s, |m| m["at"] = json!(aged));
+        let _ = far.start_without_kit("sweep-7-aged", "aged open turn log mark let go");
+        assert!(
+            far.vault_mark(s).is_none(),
+            "state 7 (aged): session-log mark must be let go after 7 days"
+        );
+        assert!(
+            open_path.exists(),
+            "state 7: open-turn mark must stay untouched (no clock closes a turn)"
+        );
+        let _ = fs::remove_file(&open_path);
+    }
+
+    // State 8: Local absent + !named + Gone -> removed silently by let_go.
+    {
+        let s = "sweep-8-local-unnamed";
+        let missing = far.home_dir.path().join("logs/never-written-8.jsonl");
+        write_vault_mark(
+            &far,
+            s,
+            &json!({
+                "session": s,
+                "at": fresh,
+                "log": missing,
+                "named": false,
+                "place": far.place.to_string(),
+                "runs": dead_runs,
+                "owed": false,
+            }),
+        );
+        let ran = far.start_without_kit("sweep-8-probe", "remove unnamed absent");
+        assert!(far.vault_mark(s).is_none(), "state 8: must be removed");
+        assert!(
+            !ran.err.contains(s),
+            "state 8: unnamed absent mark is removed silently: {ran:?}"
+        );
+    }
+
+    // State 9 & 10: Local absent + named + Gone -> waits while fresh, let go after WAITED_DAYS.
+    {
+        let s = "sweep-9-local-named-absent";
+        let missing = far.home_dir.path().join("logs/never-written-9.jsonl");
+        write_vault_mark(
+            &far,
+            s,
+            &json!({
+                "session": s,
+                "at": fresh,
+                "log": missing,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": dead_runs,
+                "owed": true,
+            }),
+        );
+        let _ = far.start_without_kit("sweep-9-fresh", "keep while fresh");
+        assert!(far.vault_mark(s).is_some(), "state 9: kept while fresh");
+        edit_vault_mark(&far, s, |m| m["at"] = json!(aged));
+        let ran = far.start_without_kit("sweep-10-aged", "expire absent local");
+        assert!(far.vault_mark(s).is_none(), "state 10: let go after 7 days");
+        assert!(ran.err.contains("did not come in 7 days"), "{ran:?}");
+    }
+
+    // State 10b: Local absent + Unknown + aged -> let go after WAITED_DAYS;
+    // Local absent + Lives (even aged) -> stays while live, let go once harness is Gone.
+    {
+        let s_unk = "sweep-10b-local-absent-unk";
+        let missing = far.home_dir.path().join("logs/never-written-10b.jsonl");
+        write_vault_mark(
+            &far,
+            s_unk,
+            &json!({
+                "session": s_unk,
+                "at": aged,
+                "log": missing,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": far_runs,
+                "owed": true,
+            }),
+        );
+        let ran = far.start_without_kit("sweep-10b-unk-probe", "expire unknown absent");
+        assert!(
+            far.vault_mark(s_unk).is_none(),
+            "state 10b: unknown absent let go after 7 days"
+        );
+        assert!(ran.err.contains("did not come in 7 days"), "{ran:?}");
+
+        let s_live = "sweep-10c-local-absent-live";
+        write_vault_mark(
+            &far,
+            s_live,
+            &json!({
+                "session": s_live,
+                "at": aged,
+                "log": missing,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": live_runs,
+                "owed": true,
+            }),
+        );
+        let _ = far.start_without_kit("sweep-10c-live-probe", "live absent stays");
+        assert!(
+            far.vault_mark(s_live).is_some(),
+            "state 10c: live absent stays while harness lives"
+        );
+        edit_vault_mark(&far, s_live, |m| m["runs"] = json!(dead_runs));
+        let _ = far.start_without_kit("sweep-10c-gone-probe", "gone absent let go");
+        assert!(
+            far.vault_mark(s_live).is_none(),
+            "state 10c: absent let go once harness exits"
+        );
+    }
+
+    // State 11, 12, 13: Local present + owed (backed off -> recovered -> removed);
+    // plus hybrid local present + stale unsure_version -> cleared and removed.
+    {
+        let s = "sweep-11-local-present";
+        let log_path = far
+            .home_dir
+            .path()
+            .join("logs/sweep-11-local-present.jsonl");
+        fs::write(&log_path, claude_exchange(s, 0, "local q", "local a")).unwrap();
+        write_vault_mark(
+            &far,
+            s,
+            &json!({
+                "session": s,
+                "at": fresh,
+                "log": log_path,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": dead_runs,
+                "owed": true,
+                "misses": 3,
+                "tried": now,
+                "unsure_version": {
+                    "harness": "claude-code",
+                    "native": s,
+                    "snapshot": "c".repeat(64),
+                    "total": 128
+                }
+            }),
+        );
+        far.door.clear_records();
+        let _ = far.start_without_kit("sweep-11-waits", "local backed off");
+        assert!(
+            far.door.take_sent().is_empty() && far.vault_mark(s).is_some(),
+            "state 13: backed-off local mark waits"
+        );
+        // Back-off elapses: hands over locally, clears stale unsure_version, removes mark.
+        let old_tried = now.saturating_sub(200 * 1_000_000_000);
+        edit_vault_mark(&far, s, |m| m["tried"] = json!(old_tried));
+        far.door.clear_records();
+        let ran = far.start_without_kit("sweep-12-land", "local lands");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        assert!(
+            !far.door.take_sent().is_empty(),
+            "state 12: local mark must be handed over"
+        );
+        assert!(
+            far.vault_mark(s).is_none(),
+            "state 12/15: settled dead local mark must be removed"
+        );
+
+        // Hybrid: local present + owed=false + unsure_version + unsent file -> lands file, clears unsure_version, removes mark.
+        let s_hyb = "sweep-11b-local-hybrid";
+        let hyb_log = far
+            .home_dir
+            .path()
+            .join("logs/sweep-11b-local-hybrid.jsonl");
+        fs::write(&hyb_log, claude_exchange(s_hyb, 0, "hybrid q", "hybrid a")).unwrap();
+        write_vault_mark(
+            &far,
+            s_hyb,
+            &json!({
+                "session": s_hyb,
+                "at": fresh,
+                "log": hyb_log,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": dead_runs,
+                "owed": false,
+                "unsure_version": {
+                    "harness": "claude-code",
+                    "native": s_hyb,
+                    "snapshot": "d".repeat(64),
+                    "total": 128
+                }
+            }),
+        );
+        far.door.clear_records();
+        let ran = far.start_without_kit("sweep-11b-land", "hybrid local lands");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        assert!(
+            !far.door.take_sent().is_empty(),
+            "state 11b: unsent hybrid local log must be handed over before removal"
+        );
+        assert!(
+            far.vault_mark(s_hyb).is_none(),
+            "state 11b: settled hybrid local mark must be removed"
+        );
+    }
+
+    // State 14 & 15: Local present + settled + Unknown harness -> kept while fresh, removed after WAITED_DAYS.
+    {
+        let s = "sweep-14-local-unknown";
+        let log_path = far
+            .home_dir
+            .path()
+            .join("logs/sweep-14-local-unknown.jsonl");
+        fs::write(&log_path, claude_exchange(s, 0, "u q", "u a")).unwrap();
+        // First let the vault record the exact Stamp by handing it over with a live/unknown harness.
+        write_vault_mark(
+            &far,
+            s,
+            &json!({
+                "session": s,
+                "at": fresh,
+                "log": log_path,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": far_runs,
+                "owed": true,
+            }),
+        );
+        let ran = far.start_without_kit("sweep-14-seed", "seed stamp");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        // Because `runs` is Unknown (`far_runs`) and fresh, settled local mark stays.
+        let m = far
+            .vault_mark(s)
+            .expect("state 14: fresh settled Unknown local mark stays");
+        assert_eq!(m["owed"], json!(false));
+        // Once aged past WAITED_DAYS and unchanged, next non-own start removes it.
+        edit_vault_mark(&far, s, |m| m["at"] = json!(aged));
+        let ran = far.start_without_kit("sweep-15-expire", "remove aged settled local");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        assert!(
+            far.vault_mark(s).is_none(),
+            "state 15: aged settled Unknown local mark must be removed"
+        );
+    }
+
+    // State 15b: Local present + settled + Lives -> stays while live (even aged), removed once Gone;
+    // Local present + open turn (Live -> untouched; Gone -> recovered).
+    {
+        let s_live = "sweep-15b-local-live";
+        let live_log = far.home_dir.path().join("logs/sweep-15b-local-live.jsonl");
+        fs::write(&live_log, claude_exchange(s_live, 0, "live q", "live a")).unwrap();
+        write_vault_mark(
+            &far,
+            s_live,
+            &json!({
+                "session": s_live,
+                "at": aged,
+                "log": live_log,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": live_runs,
+                "owed": true,
+            }),
+        );
+        let ran = far.start_without_kit("sweep-15b-seed", "land live local");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        assert!(
+            far.vault_mark(s_live).is_some(),
+            "state 15b: settled local mark with live harness stays"
+        );
+        edit_vault_mark(&far, s_live, |m| m["runs"] = json!(dead_runs));
+        let _ = far.start_without_kit("sweep-15b-gone", "clean dead local");
+        assert!(
+            far.vault_mark(s_live).is_none(),
+            "state 15b: settled local mark removed once harness exits"
+        );
+
+        let s_open = "sweep-15c-local-open";
+        let open_log = far.home_dir.path().join("logs/sweep-15c-local-open.jsonl");
+        fs::write(
+            &open_log,
+            claude_exchange(s_open, 0, "open turn 15c", "open reply 15c"),
+        )
+        .unwrap();
+        // Open a real turn in the room so closing/binding succeeds against the real vault.
+        let _ = far.start_without_kit(s_open, "open turn 15c");
+        let open_path = far
+            .seat
+            .folder
+            .join(OPEN_TURNS)
+            .join(hex::encode(s_open.as_bytes()));
+        let open_text = fs::read_to_string(&open_path).expect("real open turn mark");
+        assert!(open_text.contains(&live_runs), "{open_text}");
+        // Mark the open turn as Unknown (`far_runs`, neither gone nor left): untouched while open.
+        fs::write(&open_path, open_text.replace(&live_runs, &far_runs)).unwrap();
+        write_vault_mark(
+            &far,
+            s_open,
+            &json!({
+                "session": s_open,
+                "at": fresh,
+                "log": open_log,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": far_runs,
+                "owed": true,
+            }),
+        );
+        far.door.clear_records();
+        let _ = far.start_without_kit("sweep-15c-open", "open untouched");
+        assert!(
+            far.door.take_sent().is_empty() && far.vault_mark(s_open).is_some(),
+            "state 15c: local mark inside non-gone open turn is untouched"
+        );
+        // Once the open turn's harness is dead (`dead_runs`), the next start recovers and clears it.
+        fs::write(&open_path, open_text.replace(&live_runs, &dead_runs)).unwrap();
+        edit_vault_mark(&far, s_open, |m| m["runs"] = json!(dead_runs));
+        far.door.clear_records();
+        let _ = far.start_without_kit("sweep-15c-dead", "open dead local recovered");
+        assert!(
+            !far.door.take_sent().is_empty(),
+            "state 15c: local mark whose open turn harness died is recovered"
+        );
+        assert!(!open_path.exists(), "state 15c: dead open turn closed");
+        assert!(
+            far.vault_mark(s_open).is_none(),
+            "state 15c: recovered dead local mark removed"
+        );
+    }
+
+    // State 16: Own session mark (`own == true`) is NOT removed during its own start (even when A3 clears it);
+    // removed once another session starts.
+    {
+        let s_own_a3 = "sweep-16a-own-a3";
+        let whole_own = heavy_multi_piece_log(s_own_a3, "own a3 kept", 120);
+        let _ = run_timed_out_last_piece(&home, &far, s_own_a3, "own a3 kept", &whole_own);
+        remove_kit_mark(&far, s_own_a3);
+        far.door.clear_records();
+        let ran = far.start_without_kit(s_own_a3, "own start runs a3");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        assert!(
+            !far.door.take_asks().is_empty(),
+            "state 16a: own non-kit start asks A3"
+        );
+        let own_mark = far
+            .vault_mark(s_own_a3)
+            .expect("state 16a: own mark is kept during its own start");
+        assert!(
+            own_mark["unsure_version"].is_null(),
+            "state 16a: unsure_version cleared: {own_mark}"
+        );
+        let open_path = far
+            .seat
+            .folder
+            .join(OPEN_TURNS)
+            .join(hex::encode(s_own_a3.as_bytes()));
+        let _ = fs::remove_file(&open_path);
+        edit_vault_mark(&far, s_own_a3, |m| {
+            m["log"] = Value::Null;
+            m["runs"] = json!(far_runs);
+            m["owed"] = json!(false);
+            m["links"] = json!([]);
+        });
+        let _ = far.start_without_kit("sweep-16a-other", "other removes cleared own mark");
+        assert!(
+            far.vault_mark(s_own_a3).is_none(),
+            "state 16a: removed on next non-own start"
+        );
+    }
+
+    // State 16b: Own settled mark (`own == true`) is NOT removed during its own start; removed once another session starts.
+    {
+        let s = "sweep-16-own";
+        write_vault_mark(
+            &far,
+            s,
+            &json!({
+                "session": s,
+                "at": fresh,
+                "log": null,
+                "named": true,
+                "place": far.place.to_string(),
+                "runs": far_runs,
+                "owed": false,
+            }),
+        );
+        let _ = far.start_without_kit(s, "own start keeps mark");
+        assert!(
+            far.vault_mark(s).is_some(),
+            "state 16: own mark must not be removed during its own start"
+        );
+        // Clean up the open mark created by `start_without_kit(s, ...)` and mark its runs as Unknown so another session removes it.
+        let open_path = far
+            .seat
+            .folder
+            .join(OPEN_TURNS)
+            .join(hex::encode(s.as_bytes()));
+        let _ = fs::remove_file(&open_path);
+        edit_vault_mark(&far, s, |m| {
+            m["log"] = Value::Null;
+            m["runs"] = json!(far_runs);
+            m["owed"] = json!(false);
+            m["links"] = json!([]);
+        });
+        let _ = far.start_without_kit("sweep-16-other", "other start removes settled mark");
+        assert!(
+            far.vault_mark(s).is_none(),
+            "state 16: settled mark removed once another session starts"
         );
     }
 }

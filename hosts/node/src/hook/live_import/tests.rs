@@ -308,22 +308,22 @@ fn parse_ask_answer_treats_only_kept_zero_added_as_kept_and_unknown_as_not_kept(
             })),
             10_000,
         ),
-        AskOutcome::Kept {
+        Ok(AskOutcome::Kept {
             session: "sess-1".into(),
             actor: Some("actor-1".into()),
-        }
+        })
     );
     assert_eq!(
         parse_ask_answer(Ok(json!({"output": {"next": 0}})), 10_000),
-        AskOutcome::Next(0)
+        Ok(AskOutcome::Next(0))
     );
     assert_eq!(
         parse_ask_answer(Ok(json!({"output": {"next": 4096}})), 10_000),
-        AskOutcome::Next(4096)
+        Ok(AskOutcome::Next(4096))
     );
     assert_eq!(
         parse_ask_answer(Ok(json!({"output": {"next": 10_000}})), 10_000),
-        AskOutcome::Unknown
+        Ok(AskOutcome::Unknown)
     );
     assert_eq!(
         parse_ask_answer(
@@ -332,32 +332,210 @@ fn parse_ask_answer_treats_only_kept_zero_added_as_kept_and_unknown_as_not_kept(
             )),
             10_000,
         ),
-        AskOutcome::Unknown
+        Err(Miss::This(
+            "import.session is refused (import.input_unreadable)".into()
+        ))
     );
     assert_eq!(
         parse_ask_answer(Err(Miss::NoAnswer("deadline exceeded".into())), 10_000),
-        AskOutcome::Unknown
+        Err(Miss::NoAnswer("deadline exceeded".into()))
+    );
+    assert_eq!(
+        parse_ask_answer(
+            Err(Miss::NotInForce(
+                "import.session is refused (gate.no_such_verb)".into()
+            )),
+            10_000,
+        ),
+        Err(Miss::NotInForce(
+            "import.session is refused (gate.no_such_verb)".into()
+        ))
     );
     assert_eq!(
         parse_ask_answer(Ok(json!({"output": {"status": "maybe"}})), 10_000),
-        AskOutcome::Unknown
+        Ok(AskOutcome::Unknown)
     );
     assert_eq!(
         parse_ask_answer(
             Ok(json!({"output": {"session": "sess-1", "added": 1}})),
             10_000
         ),
-        AskOutcome::Unknown
+        Ok(AskOutcome::Unknown)
     );
     assert_eq!(
         parse_ask_answer(Ok(json!({"output": {"session": "", "added": 0}})), 10_000),
-        AskOutcome::Unknown
+        Ok(AskOutcome::Unknown)
     );
     assert_eq!(
         parse_ask_answer(
             Ok(json!({"output": {"session": "sess-1", "added": 0, "next": 0}})),
             10_000,
         ),
-        AskOutcome::Unknown
+        Ok(AskOutcome::Unknown)
     );
+}
+
+proptest! {
+    /// Every mark state obeys back-off, 7-day expiry, settled cleanup, and A3 gating: no carried
+    /// or absent mark lives past WAITED_DAYS, no backed-off mark is due, and no open-turn mark is
+    /// removed by session-log expiry.
+    #[test]
+    fn every_mark_state_obeys_expiry_backoff_and_exit_rules(
+        location in 0_u8..3,        // 0 = carried, 1 = local absent, 2 = local present
+        own in any::<bool>(),
+        named in any::<bool>(),
+        owed in any::<bool>(),
+        has_link in any::<bool>(),
+        has_unsure_turn in any::<bool>(),
+        has_unsure_version in any::<bool>(),
+        harness_kind in 0_u8..3,    // 0 = live local, 1 = gone local, 2 = far unknown
+        has_open_turn in any::<bool>(),
+        open_gone in any::<bool>(),
+        misses in 0_u32..=5,
+        tried_recent in any::<bool>(),
+        expired in any::<bool>(),
+        sent_matches in any::<bool>(),
+        from_kit in any::<bool>(),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let session = "prop-sess";
+        let now = nanos(SystemTime::now());
+        let age_secs = if expired { WAITED_DAYS * 86_400 + 60 } else { 10 };
+        let at = now.saturating_sub(age_secs * 1_000_000_000);
+        let tried = if tried_recent {
+            now.saturating_sub(10 * 1_000_000_000)
+        } else {
+            now.saturating_sub(20_000 * 1_000_000_000)
+        };
+        let here = this_machine();
+        let live_proc = lineage().remove(0);
+        let dead_proc = "999999999/1";
+        let runs = match harness_kind {
+            0 => format!("{MACHINE}{here}\n{HARNESS}{live_proc}"),
+            1 => format!("{MACHINE}{here}\n{HARNESS}{dead_proc}"),
+            _ => format!("{MACHINE}{here}\n{HARNESS}far 10.0.0.7 5"),
+        };
+        let log_path = folder.join("log.jsonl");
+        let mut sent = BTreeMap::new();
+        let log = match location {
+            0 => None,
+            1 => Some(log_path.to_string_lossy().into_owned()),
+            _ => {
+                fs::write(&log_path, "{}\n").unwrap();
+                if sent_matches {
+                    sent.insert(
+                        log_path.to_string_lossy().into_owned(),
+                        Stamp::of(&log_path).unwrap(),
+                    );
+                }
+                Some(log_path.to_string_lossy().into_owned())
+            }
+        };
+        let mut mark = Mark {
+            session: session.into(),
+            at,
+            log,
+            named,
+            runs,
+            owed,
+            links: if has_link {
+                vec![Link { room: "r1".into(), turn: "t1".into() }]
+            } else {
+                Vec::new()
+            },
+            unsure_turns: if has_unsure_turn {
+                vec![UnsureTurn { room: "r1".into(), digest: None }]
+            } else {
+                Vec::new()
+            },
+            sent,
+            misses,
+            tried,
+            unsure_version: has_unsure_version.then(|| UnsureVersion {
+                harness: Harness::ClaudeCode,
+                native: session.into(),
+                snapshot: "a".repeat(64),
+                total: 1024,
+                link: None,
+            }),
+            ..Mark::default()
+        };
+        if has_open_turn {
+            let open_path = open_file(folder, &mark.name());
+            fs::create_dir_all(open_path.parent().unwrap()).unwrap();
+            let open_harness = if open_gone { dead_proc } else { &live_proc };
+            fs::write(
+                &open_path,
+                format!(
+                    "{}\n{at}\n1/1\n{MACHINE}{here}\n{HARNESS}{open_harness}\nroom r1\nturn t-open\n",
+                    mark.name()
+                ),
+            )
+            .unwrap();
+        }
+        mark.write(folder);
+        let mark_file = Mark::file(folder, session);
+        let waits = mark.waits();
+        let owes = mark.owes();
+        let caller = if own { Some(session) } else { Some("other-sess") };
+
+        let result = mark.due(folder, caller, None, from_kit);
+
+        // 1. Back-off law: a waiting mark is never due.
+        if waits {
+            prop_assert!(result.is_none());
+        }
+        // 2. Kit-start law: A3 never fires for carried/absent marks when from_kit is true.
+        if location != 2 && from_kit {
+            prop_assert!(result.is_none());
+        }
+        // 3. Own-mark preservation: own mark is never removed by due.
+        if own {
+            prop_assert!(mark_file.exists());
+        }
+        // 4. 7-day expiry law: non-own carried or unlive absent marks older than WAITED_DAYS are always let go.
+        if !own && location != 2 && expired && (location == 0 || harness_kind != 0) {
+            prop_assert!(result.is_none());
+            prop_assert!(!mark_file.exists());
+            if has_open_turn {
+                prop_assert!(open_file(folder, session).exists());
+            }
+        }
+        // 5. Carried settled cleanup: non-own settled carried mark with no open turn and unlive harness is removed.
+        if !own && location == 0 && !owes && harness_kind != 0 && !has_open_turn {
+            prop_assert!(result.is_none());
+            prop_assert!(!mark_file.exists());
+        }
+        // 6. Carried A3 activation: non-expired, non-waiting, non-kit unsure carried mark is due (even if an open turn stands).
+        if location == 0
+            && has_unsure_version
+            && !from_kit
+            && !waits
+            && (own || (!expired && (named || harness_kind != 1)))
+        {
+            prop_assert!(result.is_some());
+        }
+        // 7. Local settled cleanup: non-own local mark with nothing owed, not waiting, unchanged file, no open turn, gone or unknown+expired is removed.
+        if !own
+            && location == 2
+            && !owes
+            && !waits
+            && sent_matches
+            && !has_open_turn
+            && (harness_kind == 1 || (harness_kind == 2 && expired))
+        {
+            prop_assert!(result.is_none());
+            prop_assert!(!mark_file.exists());
+        }
+        // 8. Hybrid local present + unsure_version: never silently dropped; due whenever not waiting
+        //    and either own, closed, or open turn is gone.
+        if location == 2
+            && has_unsure_version
+            && !waits
+            && (own || !has_open_turn || open_gone)
+        {
+            prop_assert!(result.is_some());
+        }
+    }
 }

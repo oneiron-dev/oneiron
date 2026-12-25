@@ -18,8 +18,9 @@
 //! over live and one found in its folder are one.
 use super::resumed::{BoundAsk, OpenMark};
 use super::{
-    HARNESS, Hook, MACHINE, SESSION_FIELDS, harness_gone, harness_of, lineage, newest_room_args,
-    one_line, open_file, over_ssh, session_named, session_of, stream, this_machine, whole_text,
+    HARNESS, HarnessState, Hook, MACHINE, SESSION_FIELDS, harness_gone, harness_of,
+    harness_state_on, lineage, newest_room_args, one_line, open_file, over_ssh, session_named,
+    session_of, stream, this_machine, whole_text,
 };
 use crate::door;
 use core_base::fingerprint::file_hash;
@@ -595,7 +596,7 @@ pub(super) fn recover(hook: &Hook, session: Option<&str>, from_kit: bool) {
         .map(|own| own.runs);
     let due: Vec<Mark> = Mark::all(folder)
         .into_iter()
-        .filter_map(|mark| mark.due(folder, session, runs.as_deref()))
+        .filter_map(|mark| mark.due(folder, session, runs.as_deref(), from_kit))
         .collect();
     if due.is_empty() {
         return;
@@ -606,15 +607,15 @@ pub(super) fn recover(hook: &Hook, session: Option<&str>, from_kit: bool) {
     for mark in due {
         let carried_unsure = mark.path().is_none() && mark.unsure_version.is_some();
         let mut work = Work::of(mark).in_folder(folder);
-        if carried_unsure {
-            work.recover_unsure_carried(hook, from_kit);
-            if !from_kit && !work.mark.owes() && Some(work.mark.session.as_str()) != session {
+        let done = if carried_unsure {
+            work.recover_unsure_carried(hook)
+        } else {
+            work.finish(hook)
+        };
+        match done {
+            Ok(()) if !work.mark.owes() && Some(work.mark.session.as_str()) != session => {
                 work.over(folder);
             }
-            continue;
-        }
-        match work.finish(hook) {
-            Ok(()) if Some(work.mark.session.as_str()) != session => work.over(folder),
             Ok(()) | Err(Miss::NoLog(_)) => {}
             Err(miss) => {
                 work.missed(&miss);
@@ -644,6 +645,7 @@ fn share(limit: Duration) -> Duration {
 }
 
 /// Why the vault did not acknowledge a log.
+#[derive(Debug, PartialEq, Eq)]
 enum Miss {
     /// Its harness has written none yet.
     NoLog(String),
@@ -708,25 +710,6 @@ struct UnsureVersion {
 }
 
 impl UnsureVersion {
-    fn matches(&self, harness: Harness, native: &str, snapshot: &str, total: usize) -> bool {
-        self.harness == harness
-            && self.native == native
-            && self.snapshot == snapshot
-            && self.total == total
-    }
-}
-
-/// A version confirmed kept by A3 during a kit's `hook start`, so its immediate follow-up
-/// `hook end` piece asks and receives `session log kept:` without passing log bytes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct KeptVersionMark {
-    harness: Harness,
-    native: String,
-    snapshot: String,
-    total: usize,
-}
-
-impl KeptVersionMark {
     fn matches(&self, harness: Harness, native: &str, snapshot: &str, total: usize) -> bool {
         self.harness == harness
             && self.native == native
@@ -802,9 +785,6 @@ struct Mark {
     /// Carried version whose last piece was told with no answer (never printed; cleared once kept).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unsure_version: Option<UnsureVersion>,
-    /// Carried version confirmed kept during a kit start; cleared on the kit's follow-up piece.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    a3_kept: Option<KeptVersionMark>,
 }
 
 impl Mark {
@@ -917,7 +897,7 @@ impl Mark {
     }
 
     fn owes(&self) -> bool {
-        self.owed || !self.links.is_empty() || self.has_unsure()
+        self.owed || !self.links.is_empty() || self.has_unsure() || self.unsure_version.is_some()
     }
 
     /// How long ago a hook of the session wrote the mark, in seconds.
@@ -925,10 +905,25 @@ impl Mark {
         nanos(SystemTime::now()).saturating_sub(self.at) / 1_000_000_000
     }
 
-    /// Whether the harness that ran the session is gone, by the rule the open marks go by.
-    fn gone(&self) -> bool {
+    /// Whether the mark has waited past [`WAITED_DAYS`] without a hook of its session writing it.
+    fn expired(&self) -> bool {
+        self.age() > WAITED_DAYS * 86_400
+    }
+
+    /// State of the harness that ran the session, by the rule the open marks go by.
+    fn harness_state(&self) -> HarnessState {
         let open = format!("{}\n{}\n{}\n", self.name(), self.at, self.runs);
-        harness_gone(&open, Some(self.age())).is_some()
+        harness_state_on(&open, Some(self.age()), &this_machine())
+    }
+
+    /// Whether the harness that ran the session is confirmed gone on this machine.
+    fn gone(&self) -> bool {
+        matches!(self.harness_state(), HarnessState::Gone(_))
+    }
+
+    /// Whether the harness that ran the session is confirmed alive on this machine.
+    fn lives(&self) -> bool {
+        matches!(self.harness_state(), HarnessState::Lives)
     }
 
     /// The session's own log, where it lies on this machine now.
@@ -984,11 +979,29 @@ impl Mark {
 
     /// This mark as a start of `session`, which the harness `runs` runs, is to take it up now; none when there is nothing
     /// to do, or it is not this start's to do.
-    fn due(mut self, folder: &Path, session: Option<&str>, runs: Option<&str>) -> Option<Self> {
+    fn due(
+        mut self,
+        folder: &Path,
+        session: Option<&str>,
+        runs: Option<&str>,
+        from_kit: bool,
+    ) -> Option<Self> {
         let own = session == Some(self.session.as_str());
-        // A3: a carried mark whose last piece had no answer is asked at the seat's next start.
-        if self.path().is_none() && self.unsure_version.is_some() && !self.waits() {
-            return Some(self);
+        if self.path().is_none() {
+            // It lies with the seat, whose kit hands it over, or its harness wrote none.
+            // Expiry and settled cleanup run BEFORE A3 and regardless of back-off (`waits()`).
+            let closed = !open_file(folder, &self.name()).exists();
+            let can_let_go = self.gone()
+                || self.expired() && (self.log.is_none() || !self.lives())
+                || closed && self.log.is_none() && !self.owes() && !self.lives();
+            if !own && can_let_go && self.let_go(folder) {
+                return None;
+            }
+            // A3: at a start with no kit, ask whether a carried version whose last piece had no answer landed.
+            if !from_kit && self.unsure_version.is_some() && !self.waits() {
+                return Some(self);
+            }
+            return None;
         }
         if !own && let Some((open, gone)) = standing(folder, &self.name()) {
             self.link(&open);
@@ -998,22 +1011,16 @@ impl Mark {
             }
             self.owed = true;
         }
-        if self.path().is_none() {
-            // It lies with the seat, whose kit hands it over, or its harness wrote none.
-            if !own && self.gone() {
-                self.let_go(folder);
-            }
-            return None;
-        }
         if self.waits() {
             return None;
         }
         if own {
             // The turn this start has opened, or goes on with, is its own end's.
-            return (self.owed || self.has_unsure()).then_some(self);
+            return (self.owed || self.has_unsure() || self.unsure_version.is_some())
+                .then_some(self);
         }
         if !self.owes() {
-            if !self.gone() {
+            if !self.gone() && (self.lives() || !self.expired()) {
                 return None;
             }
             if self.stands_as_sent() && self.helpers().is_empty() {
@@ -1026,17 +1033,22 @@ impl Mark {
         Some(self)
     }
 
-    /// The harness is gone, and no log of the session lies on this machine: its mark goes when no hook named one, or
-    /// nothing is owed to the kit that carries it, and after [`WAITED_DAYS`] in any case.
-    fn let_go(&self, folder: &Path) {
-        if !self.named || self.log.is_none() && !self.owes() {
+    /// No log of the session lies on this machine: its mark goes when no hook named one, or nothing is owed to the kit
+    /// that carries it (and its turn is closed), and after [`WAITED_DAYS`] in any case. Returns `true` when removed.
+    fn let_go(&self, folder: &Path) -> bool {
+        let closed = !open_file(folder, &self.name()).exists();
+        if !self.named || closed && self.log.is_none() && !self.owes() {
             self.remove(folder);
-        } else if self.age() > WAITED_DAYS * 86_400 {
+            true
+        } else if self.expired() {
             self.remove(folder);
             eprintln!(
                 "oneiron hook: the log of session {} did not come in {WAITED_DAYS} days: its mark is let go",
                 one_line(&self.session, 200)
             );
+            true
+        } else {
+            false
         }
     }
 }
@@ -1096,10 +1108,13 @@ impl Work {
         miss.say(&self.mark, self.folder.is_some());
     }
 
-    /// Nothing is owed: a session whose harness is gone and whose turn is closed needs its mark no more.
+    /// Nothing is owed: a session whose turn is closed and whose harness is gone (or a carried/expired mark whose
+    /// harness is not live here) needs its mark no more.
     fn over(&self, folder: &Path) {
         let closed = !open_file(folder, &self.mark.name()).exists();
-        if closed && self.mark.gone() && self.stands(folder) {
+        let done = self.mark.gone()
+            || !self.mark.lives() && (self.mark.log.is_none() || self.mark.expired());
+        if closed && done && self.stands(folder) {
             self.mark.remove(folder);
         }
     }
@@ -1168,17 +1183,24 @@ impl Work {
         Log::read(&self.mark, &path)
     }
 
+    fn count_miss(&mut self, miss: &Miss) {
+        if matches!(miss, Miss::This(_) | Miss::NoAnswer(_)) {
+            self.mark.misses = self.mark.misses.saturating_add(1);
+            self.mark.tried = nanos(SystemTime::now());
+        }
+    }
+
     /// All that is owed. What is not acknowledged stays owed, for a start.
     fn finish(&mut self, hook: &Hook) -> Result<(), Miss> {
         let done = self.all(hook);
         self.mark.owed = done.is_err();
         match &done {
-            Ok(()) => (self.mark.misses, self.mark.missed) = (0, None),
-            Err(Miss::This(_) | Miss::NoAnswer(_)) => {
-                self.mark.misses += 1;
-                self.mark.tried = nanos(SystemTime::now());
+            Ok(()) => {
+                self.mark.unsure_version = None;
+                self.mark.misses = 0;
+                self.mark.missed = None;
             }
-            Err(Miss::NoLog(_) | Miss::NotInForce(_)) => {}
+            Err(miss) => self.count_miss(miss),
         }
         self.keep();
         done
@@ -1189,7 +1211,7 @@ impl Work {
         if self.mark.unsure_turns.iter().any(|u| u.digest.is_some()) {
             self.reconcile(hook)?;
         }
-        let owed = self.mark.owed || self.mark.has_unsure();
+        let owed = self.mark.owed || self.mark.has_unsure() || self.mark.unsure_version.is_some();
         if owed && (self.carried.is_some() || !self.mark.stands_as_sent()) {
             let link = self.mark.links.first().cloned();
             self.land(hook, link.as_ref())?;
@@ -1277,11 +1299,12 @@ impl Work {
         }
     }
 
-    /// A3: at the seat's next start, asks whether a carried version whose last piece went
-    /// unanswered already landed in the vault. Only `AskOutcome::Kept` clears the mark.
-    fn recover_unsure_carried(&mut self, hook: &Hook, from_kit: bool) {
+    /// A3: at a seat's start with no kit, asks whether a carried version whose last piece went
+    /// unanswered already landed in the vault. Only `AskOutcome::Kept` clears the mark; any
+    /// non-kept answer or door miss follows the same miss/back-off/stop rules as [`Work::finish`].
+    fn recover_unsure_carried(&mut self, hook: &Hook) -> Result<(), Miss> {
         let Some(unsure) = self.mark.unsure_version.clone() else {
-            return;
+            return Ok(());
         };
         let place = self.mark.place.clone().or_else(|| hook.place.clone());
         let ask_link = unsure
@@ -1289,7 +1312,7 @@ impl Work {
             .clone()
             .filter(|l| self.mark.links.contains(l))
             .or_else(|| self.mark.links.first().cloned());
-        match ask_session(
+        let done = match ask_session(
             hook,
             place.as_deref(),
             unsure.harness,
@@ -1298,54 +1321,70 @@ impl Work {
             unsure.total,
             ask_link.as_ref(),
         ) {
-            AskOutcome::Kept { session, actor } => {
+            Ok(AskOutcome::Kept { session, actor }) => {
                 self.mark.unsure_version = None;
-                if from_kit {
-                    self.mark.a3_kept = Some(KeptVersionMark {
-                        harness: unsure.harness,
-                        native: unsure.native.clone(),
-                        snapshot: unsure.snapshot.clone(),
-                        total: unsure.total,
-                    });
-                }
-                let mut next = self
-                    .finish_carried_piece(
+                self.finish_kept_links(hook, place.as_deref(), &unsure, (session, actor), ask_link)
+            }
+            Ok(AskOutcome::Next(offset)) => Err(Miss::This(format!(
+                "{SESSION_IMPORT}: version not kept yet (next {offset})"
+            ))),
+            Ok(AskOutcome::Unknown) => Err(Miss::This(format!(
+                "{SESSION_IMPORT}: ask answer not recognized"
+            ))),
+            Err(miss) => Err(miss),
+        };
+        if let Err(miss) = &done {
+            self.count_miss(miss);
+            self.keep();
+        }
+        done
+    }
+
+    /// Binds the kept version's first turn and asks for any further owed turns on the same version.
+    /// Propagates every door miss so none is hidden; on `NoAnswer`/`NotInForce`, keeps
+    /// `unsure_version` pointed at the remaining turn so a later start can ask again once the door
+    /// or `import` is back.
+    fn finish_kept_links(
+        &mut self,
+        hook: &Hook,
+        place: Option<&str>,
+        unsure: &UnsureVersion,
+        landed: (String, Option<String>),
+        ask_link: Option<Link>,
+    ) -> Result<(), Miss> {
+        let mut next =
+            self.finish_carried_piece(hook, unsure.harness, &unsure.native, landed, ask_link)?;
+        while let Some(more) = next {
+            match ask_session(
+                hook,
+                place,
+                unsure.harness,
+                &unsure.native,
+                &unsure.snapshot,
+                unsure.total,
+                Some(&more),
+            ) {
+                Ok(AskOutcome::Kept { session, actor }) => {
+                    next = self.finish_carried_piece(
                         hook,
                         unsure.harness,
                         &unsure.native,
                         (session, actor),
-                        ask_link,
-                    )
-                    .ok()
-                    .flatten();
-                while let Some(more) = next {
-                    match ask_session(
-                        hook,
-                        place.as_deref(),
-                        unsure.harness,
-                        &unsure.native,
-                        &unsure.snapshot,
-                        unsure.total,
-                        Some(&more),
-                    ) {
-                        AskOutcome::Kept { session, actor } => {
-                            next = self
-                                .finish_carried_piece(
-                                    hook,
-                                    unsure.harness,
-                                    &unsure.native,
-                                    (session, actor),
-                                    Some(more),
-                                )
-                                .ok()
-                                .flatten();
-                        }
-                        AskOutcome::Next(_) | AskOutcome::Unknown => break,
-                    }
+                        Some(more),
+                    )?;
                 }
+                Ok(AskOutcome::Next(_) | AskOutcome::Unknown) => break,
+                Err(miss @ (Miss::NoAnswer(_) | Miss::NotInForce(_))) => {
+                    self.mark.unsure_version = Some(UnsureVersion {
+                        link: Some(more),
+                        ..unsure.clone()
+                    });
+                    return Err(miss);
+                }
+                Err(miss) => return Err(miss),
             }
-            AskOutcome::Next(_) | AskOutcome::Unknown => {}
         }
+        Ok(())
     }
 
     /// Asks the door whether `(harness, native, piece.snapshot, piece.total)` already landed with
@@ -1374,12 +1413,11 @@ impl Work {
                 piece.total,
                 link.as_ref(),
             ) {
-                AskOutcome::Kept { session, actor } => {
+                Ok(AskOutcome::Kept { session, actor }) => {
                     if helper {
                         return Ok(Some(Settled::Kept));
                     }
                     self.mark.unsure_version = None;
-                    self.mark.a3_kept = None;
                     let next_link = self.finish_carried_piece(
                         hook,
                         harness,
@@ -1392,10 +1430,9 @@ impl Work {
                     }
                     *link = next_link;
                 }
-                AskOutcome::Next(next) => {
+                Ok(AskOutcome::Next(next)) => {
                     if !helper {
                         self.mark.unsure_version = None;
-                        self.mark.a3_kept = None;
                         self.keep();
                     }
                     if next < piece.offset || next >= piece.offset + piece_len {
@@ -1407,13 +1444,9 @@ impl Work {
                     *sub = next - piece.offset;
                     return Ok(None);
                 }
-                AskOutcome::Unknown => {
-                    if !helper && self.mark.a3_kept.is_some() {
-                        self.mark.a3_kept = None;
-                        self.keep();
-                    }
-                    return Ok(None);
-                }
+                Err(miss @ Miss::NotInForce(_)) => return Err(miss),
+                Ok(AskOutcome::Unknown)
+                | Err(Miss::This(_) | Miss::NoAnswer(_) | Miss::NoLog(_)) => return Ok(None),
             }
         }
     }
@@ -1439,18 +1472,14 @@ impl Work {
         let project = project_of(place.as_deref());
         let mut sub = 0_usize;
 
-        // A1: before passing on a piece of a version whose last piece was told with no answer
-        // (or confirmed kept at this kit's start), ask the door first.
-        let should_ask =
-            !file.helper
-                && (self
-                    .mark
-                    .unsure_version
-                    .as_ref()
-                    .is_some_and(|u| u.matches(harness, &native, &piece.snapshot, piece.total))
-                    || self.mark.a3_kept.as_ref().is_some_and(|k| {
-                        k.matches(harness, &native, &piece.snapshot, piece.total)
-                    }));
+        // A1: before passing on a piece of a version whose last piece was told with no answer,
+        // ask the door first.
+        let should_ask = !file.helper
+            && self
+                .mark
+                .unsure_version
+                .as_ref()
+                .is_some_and(|u| u.matches(harness, &native, &piece.snapshot, piece.total));
         if should_ask
             && let Some(settled) = self.ask_before_piece(
                 hook,
@@ -1479,7 +1508,6 @@ impl Work {
                     total: piece.total,
                     link: link.clone(),
                 });
-                self.mark.a3_kept = None;
                 self.keep();
             }
             let args = Args {
@@ -1518,6 +1546,12 @@ impl Work {
                         file.helper,
                     )? {
                         return Ok(settled);
+                    }
+                    if rewind_sub < sub {
+                        return Ok(Settled::Next {
+                            offset: piece.offset + rewind_sub,
+                            snapshot: piece.snapshot,
+                        });
                     }
                     // Staged chunks on the door are behind this offset, as when it let them go once they landed for
                     // the turn before: rewind the kit to byte 0.
@@ -1972,26 +2006,26 @@ enum AskOutcome {
     Unknown,
 }
 
-fn parse_ask_answer(answer: Result<Value, Miss>, total: usize) -> AskOutcome {
-    let Ok(done) = answer else {
-        return AskOutcome::Unknown;
-    };
+/// Parses a `done` door answer to a carried-log ask. Door misses (`NoAnswer`, `NotInForce`,
+/// `This`) propagate as `Err(Miss)` so no caller loses them inside `AskOutcome::Unknown`.
+fn parse_ask_answer(answer: Result<Value, Miss>, total: usize) -> Result<AskOutcome, Miss> {
+    let done = answer?;
     let Some(obj) = done["output"].as_object() else {
-        return AskOutcome::Unknown;
+        return Ok(AskOutcome::Unknown);
     };
     let has_session = obj.get("session").is_some_and(|v| !v.is_null());
     let has_added = obj.get("added").is_some_and(|v| !v.is_null());
     let has_next = obj.get("next").is_some_and(|v| !v.is_null());
     if has_next {
         if has_session || has_added {
-            return AskOutcome::Unknown;
+            return Ok(AskOutcome::Unknown);
         }
-        return obj
+        return Ok(obj
             .get("next")
             .and_then(Value::as_u64)
             .and_then(|n| usize::try_from(n).ok())
             .filter(|&n| n < total)
-            .map_or(AskOutcome::Unknown, AskOutcome::Next);
+            .map_or(AskOutcome::Unknown, AskOutcome::Next));
     }
     if has_session && has_added {
         let session = obj
@@ -2001,13 +2035,13 @@ fn parse_ask_answer(answer: Result<Value, Miss>, total: usize) -> AskOutcome {
             .filter(|id| !id.is_empty());
         let added = obj.get("added").and_then(Value::as_u64);
         if let (Some(session), Some(0)) = (session, added) {
-            return AskOutcome::Kept {
+            return Ok(AskOutcome::Kept {
                 session,
                 actor: text(&done, "/receipt/actor/id"),
-            };
+            });
         }
     }
-    AskOutcome::Unknown
+    Ok(AskOutcome::Unknown)
 }
 
 fn ask_session(
@@ -2018,7 +2052,7 @@ fn ask_session(
     snapshot: &str,
     total: usize,
     link: Option<&Link>,
-) -> AskOutcome {
+) -> Result<AskOutcome, Miss> {
     let args = AskArgs {
         harness,
         native,
