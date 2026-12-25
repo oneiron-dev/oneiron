@@ -626,7 +626,7 @@ impl Turn<'_> {
             self.lead.place,
             &self.route.pin,
             &step,
-            &self.delivery.permission,
+            self.delivery,
             &|| self.goes_on() != Some(false),
         );
         let delivered = match answered {

@@ -5,8 +5,10 @@
 //! vault, and the intent the Gate kept for the effect. An effect of the bound builder leaves only while that win
 //! stands, is asked again before its first byte and while it waits, and stops with it.
 //!
-//! The Gate keeps no output of an off-the-record model ask. The one hand-over of it is here too: the output of an ask
-//! whose request left through this host's own port, once, to the call that asked it.
+//! The Gate keeps no output of an off-the-record model ask. Its hand-over is here too: the output of an ask whose
+//! request left through this host's own port, to the call that asked it, the same output and the same receipt at every
+//! look, until that call says that it holds them. A made answer is let go at its taker's word and never because it was
+//! sent, for a reply can be lost on its way. With no word it stays in this host's memory until the bound takes it.
 
 use crate::native_job::{self, BoundJob};
 use crate::outside::local_scope::{self, LocalScope};
@@ -36,7 +38,7 @@ use zeroize::Zeroizing;
 /// How long an armed win stands after the clock last renewed it: a clock that died stops its builder's effects.
 pub const WIN_LEASE: Duration = Duration::from_secs(5);
 
-/// The most asks whose answer waits here for its one hand-over.
+/// The most asks kept here: those in flight, and those whose answer waits for its taker's word.
 const MOST_ASKS: usize = 64;
 
 /// Why an effect of a native builder does not leave.
@@ -129,6 +131,8 @@ struct Ask {
     fill: CallId,
     output: Option<Zeroizing<Vec<u8>>>,
     made: Option<Receipt>,
+    /// A look was handed both, and its taker has not said yet that it holds them.
+    handed: bool,
 }
 
 /// Whether an effect may leave, and how it is stopped.
@@ -303,20 +307,31 @@ impl NativeServing {
         };
         let admission = self.admission(person);
         if let (Admission::Native(_), Some(outer)) = (&admission, kept.outer) {
-            let mut asks = held(&self.asks);
-            while asks.len() >= MOST_ASKS {
-                asks.pop_first();
-            }
-            asks.insert(
-                outer.0,
-                Ask {
-                    fill,
-                    output: None,
-                    made: None,
-                },
-            );
+            self.keep_ask(outer, fill);
         }
         admission
+    }
+
+    /// Keeps the ask `call`, which waits for the send `fill`. Where the bound is reached, an answer that was handed
+    /// over goes before any that was not: a taker's word that was lost pushes out no ask in flight.
+    fn keep_ask(&self, call: CallId, fill: CallId) {
+        let mut asks = held(&self.asks);
+        while asks.len() >= MOST_ASKS {
+            let handed = asks.iter().find(|(_, ask)| ask.handed);
+            let goes = handed.or(asks.first_key_value()).map(|(id, _)| *id);
+            if let Some(goes) = goes {
+                asks.remove(&goes);
+            }
+        }
+        asks.insert(
+            call.0,
+            Ask {
+                fill,
+                output: None,
+                made: None,
+                handed: false,
+            },
+        );
     }
 
     /// What the home side asks of a limit for the native builder's send; nobody else's send has a quote here.
@@ -339,7 +354,7 @@ impl NativeServing {
         }
     }
 
-    /// The output of an ask that ended, kept for its one hand-over when its request left through this host's port.
+    /// The output of an ask that ended, kept for the call that asked it when its request left through this host's port.
     fn keep_output(&self, act: Id, output: &[u8]) {
         if let Some(ask) = held(&self.asks).get_mut(&act) {
             ask.output = Some(Zeroizing::new(output.to_vec()));
@@ -357,26 +372,36 @@ impl NativeServing {
     }
 
     /// What this host knows of the ask `call` beside the Gate's answer to its caller: the send it waits for, and,
-    /// once it ended, the tick's receipt with the output, handed over this one time.
+    /// once it ended, the tick's receipt with the output. Handing them over removes nothing: the reply may be lost.
     pub(crate) fn told(&self, call: CallId, ended: bool) -> Value {
         let mut asks = held(&self.asks);
-        let Some(ask) = asks.get(&call.0) else {
+        let Some(ask) = asks.get_mut(&call.0) else {
             return Value::Null;
         };
         let fill = json!(ask.fill);
-        if !ended || ask.output.is_none() || ask.made.is_none() {
+        let (true, Some(output), Some(made)) = (ended, &ask.output, &ask.made) else {
             return json!({"fill": fill});
-        }
-        let ask = asks.remove(&call.0).expect("the ask was just read");
-        json!({
+        };
+        let told = json!({
             "fill": fill,
-            "made": ask.made,
-            "output_raw": ask.output.map(|output| core_base::hex::encode(&output)),
-        })
+            "made": made,
+            "output_raw": core_base::hex::encode(output),
+        });
+        ask.handed = true;
+        told
+    }
+
+    /// The word of the caller of the ask `call` that it holds the answer it was handed: the answer is let go, its
+    /// output wiped. One that was never handed over stays.
+    pub(crate) fn let_go(&self, call: CallId) {
+        let mut asks = held(&self.asks);
+        if asks.get(&call.0).is_some_and(|ask| ask.handed) {
+            asks.remove(&call.0);
+        }
     }
 }
 
-/// The routing pack's own body, its answers to off-the-record asks kept for their one hand-over.
+/// The routing pack's own body, its answers to off-the-record asks kept for the calls that asked them.
 pub struct Tap {
     pub body: Arc<dyn CompiledBody + Send + Sync>,
     pub serving: Arc<NativeServing>,
@@ -564,6 +589,57 @@ mod tests {
             prop_assert_eq!(id_of_ask(&format!("{name}:more")), None);
             prop_assert_eq!(id_of_ask(&named(&format!("0{ordinal}"))), None);
         }
+    }
+
+    /// A bound that is full lets an answer that was handed over go before any that was not, whatever their ids: an ask
+    /// in flight, and an answer that is made and waits for its first look, stay.
+    #[test]
+    fn a_full_bound_lets_a_handed_answer_go_before_an_ask_in_flight() {
+        let id = |label: &str| Id::of(Purpose::new("test.native.bound"), &[label.as_bytes()]);
+        let nowhere = std::path::PathBuf::new;
+        let scope = LocalScope {
+            machine: id("machine"),
+            place: Place::whole_world(id("world")),
+            room: id("room"),
+            lead: id("lead"),
+            mirror: nowhere(),
+            state: nowhere(),
+            scratch: nowhere(),
+            account: "worker".into(),
+            line: id("line"),
+            unit: Name::new("second"),
+        };
+        let person = json!({"kind": "Person", "id": id("builder")});
+        let receipt = |ask: CallId| -> Receipt {
+            let made = json!({
+                "id": ask, "call": ask, "verb": ATTEMPT_FREE_UNKEPT, "actor": person,
+                "for_whom": person, "place": scope.place, "at": 1, "machine": scope.machine,
+                "under": [], "end": "Applied", "word": null, "changed": [], "acts": [], "outer": null,
+            });
+            serde_json::from_value(made).expect("a receipt")
+        };
+        let serving = NativeServing::new(scope.clone(), |_, _, _, _, _| unreachable!());
+        let mut asks: Vec<CallId> = (0..MOST_ASKS)
+            .map(|n| CallId(id(&format!("ask {n}"))))
+            .collect();
+        asks.sort();
+        for ask in &asks {
+            serving.keep_ask(*ask, *ask);
+        }
+        // The answers of the first and of the last are made, and a look is handed the last one's alone.
+        let handed = asks[MOST_ASKS - 1];
+        for ask in [asks[0], handed] {
+            serving.keep_output(ask.0, b"an answer");
+            serving.keep_receipts(&[receipt(ask)]);
+        }
+        let told = serving.told(handed, true);
+        assert_eq!(told["output_raw"], core_base::hex::encode(b"an answer"));
+
+        let one_more = CallId(id("one ask more"));
+        serving.keep_ask(one_more, one_more);
+        asks.push(one_more);
+        let gone = |ask: &&CallId| serving.told(**ask, false).is_null();
+        assert_eq!(asks.iter().filter(gone).collect::<Vec<_>>(), [&handed]);
     }
 
     /// A lead's sends are a native turn's from its win until that turn's time is over, and leave in between only while the

@@ -911,7 +911,7 @@ impl Open<'_> {
                 beside: &self.beside,
             },
             &step,
-            &self.delivery.permission,
+            self.delivery,
             &|| !matches!(self.unit_runs(), Ok(false)) && self.builder.unstopped() != Some(false),
         ) {
             Asked::Answered(delivered) => delivered,

@@ -1,6 +1,6 @@
 //! A stand-in between a program and the door it asks: [`Between`] hands each request on to the real door, unless a
 //! test answers a call itself (after a wait of its own, when it likes), and keeps what was asked. Or the call lands and
-//! the program hears nothing of it ([`Between::losing`]).
+//! the program hears nothing of it ([`Between::losing`]), or it never comes to the door ([`Between::stopping`]).
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -73,10 +73,30 @@ impl Between {
         })
     }
 
+    /// Before `real`, at a socket beside it. `stopped` sees each call (its `verb`, `call` and `args`) before the door
+    /// does, for as long as it likes, and one that it names never comes there: the program's path closes on it.
+    pub fn stopping(
+        real: &Path,
+        stopped: impl Fn(&Value) -> bool + Send + Sync + 'static,
+    ) -> Between {
+        let lands =
+            move |request: &Value| request["method"] != "call" || !stopped(&request["params"]);
+        Between::landing(real, lands, |_, answer| Some(answer))
+    }
+
     /// Before `real`, at a socket beside it. `heard` sees each request whole with the door's answer to it, and gives
     /// what the program hears in its place; `None`: nothing.
     fn hearing(
         real: &Path,
+        heard: impl Fn(&Value, Value) -> Option<Value> + Send + Sync + 'static,
+    ) -> Between {
+        Between::landing(real, |_| true, heard)
+    }
+
+    /// The same for the requests that `lands` lets come to the door; of any other the program hears nothing.
+    fn landing(
+        real: &Path,
+        lands: impl Fn(&Value) -> bool + Send + Sync + 'static,
         heard: impl Fn(&Value, Value) -> Option<Value> + Send + Sync + 'static,
     ) -> Between {
         let door = real.with_extension("between");
@@ -85,19 +105,19 @@ impl Between {
             Arc::new(Mutex::new(vec![])),
             Arc::new(AtomicBool::new(false)),
         );
-        let (keeps, stops, real, heard) = (
+        let (keeps, stops, real, way) = (
             asked.clone(),
             ended.clone(),
             real.to_path_buf(),
-            Arc::new(heard),
+            Arc::new((lands, heard)),
         );
         let listens = thread::spawn(move || {
             for program in listener.incoming().flatten() {
                 if stops.load(Ordering::SeqCst) {
                     return;
                 }
-                let (real, keeps, heard) = (real.clone(), keeps.clone(), heard.clone());
-                thread::spawn(move || handed_on(program, &real, &keeps, &*heard));
+                let (real, keeps, way) = (real.clone(), keeps.clone(), way.clone());
+                thread::spawn(move || handed_on(program, &real, &keeps, &way.0, &way.1));
             }
         });
         Between {
@@ -119,6 +139,7 @@ fn handed_on(
     mut program: UnixStream,
     real: &Path,
     keeps: &Mutex<Vec<Value>>,
+    lands: &dyn Fn(&Value) -> bool,
     heard: &dyn Fn(&Value, Value) -> Option<Value>,
 ) -> Option<()> {
     let mut line = String::new();
@@ -130,6 +151,7 @@ fn handed_on(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(request.clone());
+    lands(&request).then_some(())?;
     let mut door = UnixStream::connect(real).ok()?;
     door.write_all(line.as_bytes()).ok()?;
     line.clear();

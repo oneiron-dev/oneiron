@@ -660,7 +660,8 @@ impl Program {
             }
         }
         if let Some(native) = &native {
-            // The Gate keeps no output of an off-the-record ask: the routing pack's own answer is handed over once.
+            // The Gate keeps no output of an off-the-record ask: the serving host keeps the routing pack's own
+            // answer until its taker says that it holds it.
             let routing = pack_model_routing::declaration().name;
             for body in opening
                 .bodies

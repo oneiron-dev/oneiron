@@ -18,7 +18,7 @@ use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::outside::named::Frame;
 use core_pack_api::rows::scope::{Moment, Place};
 use host_native_tools::CallerPort;
-use host_node::clock::native::{NativeState, NativeStep, Permission, Steps};
+use host_node::clock::native::{Delivery, NativeState, NativeStep, Permission, Steps};
 use host_node::door::{self, OwnKey};
 use pack_code_mode::forms::Execute;
 use pack_code_mode::verbs::EXECUTE;
@@ -681,14 +681,31 @@ pub(crate) fn name_of(step: &attempt::Step) -> String {
     )
 }
 
-/// Asks the pinned model once and waits for that ask alone, under its first name and bytes, while the permission lives
-/// and the order `runs`. A model of this machine's own answers at once.
+/// Says that the attempt holds the answer of the ask `name`, which its serving host keeps until then: one look of it
+/// more, with `taken` beside the call. A thread of its own says it, under the turn's key opened once more: the turn
+/// goes on meanwhile, and a word that is lost costs that host's memory alone.
+fn says_taken(delivery: &Delivery, builder: Id, place: Place, name: String, args: &[u8]) {
+    let binding = delivery.binding.clone();
+    let look = json!({ "args_raw": hex::encode(args), "taken": true });
+    let says = move || {
+        let Ok(key) = OwnKey::open(&binding.key) else {
+            return;
+        };
+        let at = binding.seats.clone();
+        let verb = pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT;
+        Seats { at, key, builder }.told(place, &verb, look, &name, &mut Value::Null);
+    };
+    let _ = std::thread::Builder::new().spawn(says);
+}
+
+/// Asks the pinned model once and waits for that ask alone, under its first name and bytes, while the delivery's
+/// permission lives and the order `runs`. A model of this machine's own answers at once.
 pub(crate) fn ask<'a>(
     seats: &Seats,
     place: Place,
     asking: impl Into<attempt::Asking<'a>>,
     step: &attempt::Step,
-    permission: &Permission,
+    delivery: &Delivery,
     runs: &dyn Fn() -> bool,
 ) -> Asked {
     let asking = asking.into();
@@ -739,7 +756,7 @@ pub(crate) fn ask<'a>(
             return Asked::Failed(why(&told));
         };
         let due = proved.elapsed() >= ASKED_AGAIN;
-        if !permission.is_live() || (due && !runs()) {
+        if !delivery.permission.is_live() || (due && !runs()) {
             return Asked::Stopped(wait.0.to_hex());
         }
         if due {
@@ -760,8 +777,8 @@ pub(crate) fn ask<'a>(
             continue;
         };
         match &**answer {
-            // This look is the attempt's own wait seen again. Asking once more to say so could be told the answer,
-            // which is handed over one time only.
+            // This look is the attempt's own wait seen again. Asking once more to say so could be told that the act
+            // ended, and an attempt that is told so while it waits is closed.
             CallAnswer::Held { held, receipt } => {
                 let same = held == wait && receipt == first;
                 let fill = serde_json::from_value::<CallId>(native["fill"].clone());
@@ -794,10 +811,11 @@ pub(crate) fn ask<'a>(
                     |call, verb, bytes| tell(call, verb, bytes, &mut kept, &mut told),
                     evidence,
                 );
-                return delivered.map_or_else(
-                    || Asked::Failed(failed.unwrap_or_else(|| why(&seen))),
-                    |delivered| Asked::Answered(Box::new(delivered)),
-                );
+                let Some(delivered) = delivered else {
+                    return Asked::Failed(failed.unwrap_or_else(|| why(&seen)));
+                };
+                says_taken(delivery, seats.builder, place, name, &args);
+                return Asked::Answered(Box::new(delivered));
             }
             CallAnswer::Refused { .. } => return Asked::Failed(why(&seen)),
         }

@@ -31,6 +31,10 @@
 //!   an error whose `data` is the refusal. Arguments that are not the form are refused at the door
 //!   (`host.door_frame`, with the form's name, the field and serde's sentence without the value) and never reach the
 //!   Gate. No answer of the door quotes a value a line gave that it could not read ([`crate::forms::unquoted`]).
+//!   A native builder's ask of its model, told again, is answered with what the serving host keeps of it beside the
+//!   Gate's own answer (`native`: the send it waits for, then its receipt and output). With `taken` (`true`) beside its
+//!   `call`, that telling is its taker's word that it holds them, and the host lets them go
+//!   ([`crate::native_serving`]).
 //! - `calls` (`calls`: a list, each item the params of one `call`): each is one call through the Gate, told in the
 //!   order of the list; `answers` holds for each what `call` would have answered, as `{"result": ..}` or
 //!   `{"error": ..}`. One request and one answer carry them all: a hook's recall is one line at the door. With
@@ -2328,6 +2332,7 @@ impl Host {
         side: Side,
     ) -> Result<Value, (i64, String, Option<Value>)> {
         let model = params.model_view();
+        let taken = params.taken == Some(true);
         let (call, verb, input, place, presented) = self.call_parts(params, side)?;
         let called = verb.clone();
         let answer = self.with_report_intake(&called, |host| match presented {
@@ -2350,7 +2355,7 @@ impl Host {
                 }),
         })?;
         // What this host knows of a native builder's model ask beside the Gate's own answer to it: the Gate answered
-        // this caller for this very act, so it is told to nobody else.
+        // this caller for this very act, so it is told to nobody else, and nobody else's word lets it go.
         let told = match &answer {
             CallAnswer::Done { output, receipt } if output.is_empty() => Some((receipt.call, true)),
             CallAnswer::Held { receipt, .. } => Some((receipt.call, false)),
@@ -2360,6 +2365,9 @@ impl Host {
         let mut answered = self.answer_in_view(called, answer, model);
         if let (Ok(value), Some((call, ended)), Some(native)) = (&mut answered, told, &self.native)
         {
+            if taken {
+                native.let_go(call);
+            }
             value["native"] = native.told(call, ended);
         }
         answered
@@ -2449,6 +2457,8 @@ struct Params {
     args_raw: Option<String>,
     place: Option<Value>,
     call: Option<String>,
+    /// `call`, a native builder's ask of its model told again: its taker holds the answer that it was handed.
+    taken: Option<bool>,
     /// `challenge`: the names of several calls; `calls`: the params of several calls.
     calls: Option<Vec<Box<RawValue>>>,
     #[serde(rename = "as")]

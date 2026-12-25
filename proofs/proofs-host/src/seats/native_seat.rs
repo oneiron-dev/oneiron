@@ -42,6 +42,7 @@ use proofs_outside_service::{Answer, Route, Service};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -244,6 +245,8 @@ struct Making<'a> {
     reach: &'a [(&'a str, &'a Service)],
     /// `None`: its model is another machine's.
     here: Option<&'a TextServer>,
+    /// How many asks of the model the Owner lets it make.
+    asks: u64,
 }
 
 impl<'a> Making<'a> {
@@ -255,6 +258,7 @@ impl<'a> Making<'a> {
             dials,
             reach: &[],
             here,
+            asks: ASKS,
         }
     }
 }
@@ -275,6 +279,7 @@ impl NativeSeat {
             dials: &[MENU],
             reach,
             here: None,
+            asks: ASKS,
         };
         NativeSeat::made(serves, making)
     }
@@ -282,6 +287,15 @@ impl NativeSeat {
     /// The same resident, whose replies are programs; its definition turns these dials beside that, each to a word.
     pub fn by_programs(serves: Serves, dials: &[(&str, &str)]) -> NativeSeat {
         NativeSeat::made(serves, Making::of_programs(dials, None))
+    }
+
+    /// The same, whose Owner lets it ask its model `asks` times.
+    pub fn by_programs_asking(serves: Serves, asks: u64) -> NativeSeat {
+        let making = Making {
+            asks,
+            ..Making::of_programs(&[], None)
+        };
+        NativeSeat::made(serves, making)
     }
 
     /// The same on a model of this machine: `serves` serves [`text_server`] beside the packs of the program, with
@@ -301,7 +315,7 @@ impl NativeSeat {
             .collect();
         let mut home = Home::with(&packs);
         home.never_ask();
-        let (team, compute, credit) = ordering_world(&home);
+        let (team, compute, credit) = ordering_world(&home, making.asks);
         let model = match making.here {
             Some(server) => {
                 server.begins();
@@ -358,7 +372,7 @@ impl NativeSeat {
             check: CHECK.into(),
             host,
         };
-        let asks = json!({ (text(&credit)): ASKS });
+        let asks = json!({ (text(&credit)): making.asks });
         let here = making.here.is_some();
         seat.ordering(|seat| {
             if here {
@@ -639,11 +653,11 @@ fn until<T>(clock: &mut Clock, home: &Home, what: &str, mut there: impl FnMut() 
     })
 }
 
-/// The world of the lead that orders: its team, this machine's jobs, and the Owner's limits of them and of the asks of a
-/// model. The team, and the lines of the compute and of the asks.
-fn ordering_world(home: &Home) -> (Team, Value, Value) {
+/// The world of the lead that orders: its team, this machine's jobs, and the Owner's limits of them and of the `asks`
+/// of a model. The team, and the lines of the compute and of the asks.
+fn ordering_world(home: &Home, asks: u64) -> (Team, Value, Value) {
     let compute = home.opens_line("ComputeSeconds", "second", COMPUTE);
-    let credit = home.opens_line("Credit", "plan.ask", ASKS);
+    let credit = home.opens_line("Credit", "plan.ask", asks);
     let team = home.team("pine", json!({ (text(&compute)): COMPUTE }));
     home.carries(&team.room, &team.lead, &[]);
     home.plans();
@@ -655,7 +669,7 @@ fn ordering_world(home: &Home) -> (Team, Value, Value) {
 
     let limits = [
         (["linux-scope", "ComputeSeconds", "second"], COMPUTE),
-        (["prov-alpha", "Credit", "plan.ask"], ASKS),
+        (["prov-alpha", "Credit", "plan.ask"], asks),
     ];
     let limits = limits.map(|(line, cap)| home.limit_on(line, None, cap));
     home.sign("home-policy", limits.into());
@@ -722,8 +736,26 @@ fn resident(home: &Home, powers: &str, dials: &[(&str, &str)]) -> (Seat, Value) 
     home.resident("lead-cedar", fields)
 }
 
+/// What this process says on its standard error goes to `file` from now on. A host that runs in a test's process says
+/// its log there, as every other host does, and breaks no line that the test's run prints. A run that is to show all
+/// that is said (`--nocapture`) shows it.
+// The standard library puts no file in the place of an open one; one call of the C library's does.
+#[allow(unsafe_code)]
+fn says_into(file: &Path) {
+    unsafe extern "C" {
+        fn dup2(from: i32, to: i32) -> i32;
+    }
+    if std::env::args().any(|arg| arg == "--nocapture") {
+        return;
+    }
+    let file = fs::File::create(file).expect("a file for what it says");
+    // SAFETY: `file` is open, and takes the place of the standard error in one step.
+    assert_eq!(unsafe { dup2(file.as_raw_fd(), 2) }, 2);
+}
+
 /// `serves` on the home's vault behind its two doors, with its local scope, led to each name of `reach`.
 fn served(home: &Home, serves: Serves, reach: &[(&str, &Service)]) -> JoinHandle<ExitCode> {
+    says_into(&home.file("host.log"));
     let plain = |path: PathBuf| path.to_str().expect("a plain path").to_owned();
     let vault = [home.machine.data(), home.machine.keys()].map(plain);
     let (seats, scope) = (plain(home.seats.clone()), plain(home.file("scope.json")));
