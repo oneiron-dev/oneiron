@@ -397,8 +397,15 @@ impl NativeSeat {
     }
 
     /// The resident is woken for its one task, in an order that its lead approved.
-    pub fn begins(mut self) -> Turn {
-        let work = self.ordered();
+    pub fn begins(self) -> Turn {
+        let seats = self.home.seats.clone();
+        self.begins_at(&seats)
+    }
+
+    /// The same, with its clock told `door` for the seats' door: a stand-in before it ([`crate::between::Between`])
+    /// hears every call of the turn's.
+    pub fn begins_at(mut self, door: &Path) -> Turn {
+        let work = self.ordered(door);
         let order = native_job::order_id_for_ticket(&read(&work.ticket));
         let key = native_job::attempt_key_for(order, 1);
         let mut clock = Clock::start(&self.home, &work.profile);
@@ -420,8 +427,8 @@ impl NativeSeat {
     }
 
     /// One small piece of work of the resident's, in an order that its lead has approved, and the profile that binds the
-    /// resident's clock to it.
-    fn ordered(&mut self) -> Work {
+    /// resident's clock to it, at the seats' door `door`.
+    fn ordered(&mut self, door: &Path) -> Work {
         let (repo, base) = fixture(&folder(&self.home, "fixture"), &self.check);
         let (task, dispatch, ticket) = self.ordering(|seat| {
             let home = &seat.home;
@@ -478,7 +485,7 @@ impl NativeSeat {
             "name": "build", "when": "one task of the table", "args": ["--model", MODEL],
         });
         let profile = json!({
-            "seats": home.seats, "carrier_key": self.carrier.folder,
+            "seats": door, "carrier_key": self.carrier.folder,
             "lead_key": self.resident.folder, "new": folder(home, "new"), "entries": [entry],
             "native": {"ticket": bound, "resident": resident, "assignment": assignment},
         });
@@ -579,6 +586,18 @@ impl Turn {
     /// What was said in it last.
     pub fn said(&self) -> String {
         said_last(&self.in_the_room())
+    }
+
+    /// Waits until the clock says that the turn did not end whole: that line of what it says, with why.
+    pub fn did_not_end_whole(&mut self) -> String {
+        let log = self.seat.home.file("clock.log");
+        let what = "the turn's end, not whole";
+        self.clock
+            .until_within(Duration::from_secs(LONGEST), what, || {
+                let said = fs::read_to_string(&log).expect("what the clock says");
+                let line = said.lines().find(|line| line.contains("did not end whole"));
+                line.map(str::to_owned)
+            })
     }
 
     /// Waits until the turn handed its product over, which it does once it ended whole.
