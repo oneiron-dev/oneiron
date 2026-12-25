@@ -399,7 +399,7 @@ fn judge_entries<T: JudgedEntry>(
     mut judged: impl FnMut(T, bool),
 ) {
     let row_of = |entry: &T| narrowing.reads(entry.of()).then(|| entry.of().row.clone());
-    crate::read::read_back(view, 0, entries, row_of, |entry: T| {
+    crate::read::read_back(view, crate::read::HowFar::Whole, 0, entries, row_of, |entry: T| {
         let admitted = admitted_now(view, narrowing, entry.of());
         judged(entry, admitted);
         crate::read::HitRead::Kept

@@ -52,6 +52,13 @@ judgement is not asked ahead: the beam over the graph of vectors (`index::vector
 it reaches it, and whether it judges the next depends on what it judged before. Tests: the three after the line "The
 fix-hold of piece A2".
 
+Its second fix (row `a-turn-of-hits-is-read-while-the-act-has-time`), the pack unchanged. Each caller of `read_back` says
+which of two it is (`core_memory::read::HowFar`). The five that hand on hits (the walk's own giving, `narrow_hits`,
+`plain_search`, `search_each`, `find_each`) read while the act has time: the turn reader looks at the time before each
+hit, and once it is over reads and hands on none past the first 20, and the receipt says `partial`. The four that judge
+entries say whole, as they did (the count of the corpus keeps a look of its own). Tests: the two after the line "The
+second fix of piece A2".
+
 ## Piece A3: copies and the cold unit of a moved thing
 
 Row `copies-and-the-cold-unit-of-a-moved-thing`. The pack itself is as it was (no line of `src/` changed, PACK.md and

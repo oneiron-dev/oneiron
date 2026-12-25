@@ -34,7 +34,7 @@ use crate::marks::presence_of_given;
 use crate::moves::claim_row;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits};
-use crate::read::{Filter, Found, HitRead, Seen, in_order, read_back, row_of_hit};
+use crate::read::{Filter, Found, HitRead, HowFar, Seen, in_order, read_back, row_of_hit};
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
@@ -288,12 +288,7 @@ pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
     view.weighs(true);
     let hits = index::search_narrowed(view, &cut);
     let mut found = Vec::new();
-    let mut looked = 0;
-    read_back(view, query.limit, in_order(hits), row_of_hit, |hit: Hit| {
-        if !view.has_time_for(looked) {
-            return HitRead::Enough;
-        }
-        looked += 1;
+    read_back(view, HowFar::WhileTheActHasTime, query.limit, in_order(hits), row_of_hit, |hit: Hit| {
         let row = read_row(view, &hit.row).filter(|row| row.place.is_inside_one_of(&query.inside));
         let Some(row) = row else {
             return HitRead::Dropped;
@@ -315,14 +310,9 @@ pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
 pub fn search_each(view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
     let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
     let mut given = 0usize;
-    let mut looked = 0;
     view.weighs(true);
     let hits = index::search_narrowed(view, &cut);
-    read_back(view, query.limit, in_order(hits), row_of_hit, |hit: Hit| {
-        if !view.has_time_for(looked) {
-            return HitRead::Enough;
-        }
-        looked += 1;
+    read_back(view, HowFar::WhileTheActHasTime, query.limit, in_order(hits), row_of_hit, |hit: Hit| {
         let Some(row) = read_row(view, &hit.row) else { return HitRead::Dropped };
         if !row.place.is_inside_one_of(&query.inside) {
             return HitRead::Dropped;

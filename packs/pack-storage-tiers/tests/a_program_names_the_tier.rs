@@ -21,8 +21,9 @@ use pack_storage_tiers::tiers::{COOL, Tier, Tiers, WARM, zstd};
 use pack_storage_tiers::{keys, verbs, words};
 use proofs_host::large_files::{StopAfter, copies, filing};
 use proofs_host::texts::{SEEK, Seek, seeking};
-use proofs_host::{Build, Vault, decode, done, log_place};
+use proofs_host::{Build, MovedByHand, Vault, decode, done, log_place};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// The fuel of one step of a guest: a policy over a page of these tests ends in a few million units, and a program
 /// that never ends is stopped here.
@@ -1098,6 +1099,77 @@ fn every_reader_of_a_questions_bodies_asks_ahead_by_one_function() {
         assert_eq!(rows, keys, "{reader}");
         assert_eq!(pieces, 80, "{reader}");
         assert!(asks <= 11, "{reader}: 80 pieces in {asks} asks");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The second fix of piece A2: the hits a pack is handed one by one are read while its act has time, and no longer.
+
+/// The records of the two tests below, each a hit of their one question: two turns of the reader of a question's hits,
+/// each of the 64 it reads together at most.
+const HITS: usize = 128;
+
+/// The vault of [`vault_that_seeks()`] with [`HITS`] records, on a steady clock that moves by a millisecond as the
+/// pack's `each` handles a hit, and at no other time.
+fn vault_where_a_hit_takes_a_millisecond() -> Vault {
+    let clock = MovedByHand::default();
+    let steady = Arc::new(clock.clone());
+    let (seeking, seeking_body) = seeking();
+    let build = Build::default()
+        .with_pack(
+            seeking.clone(),
+            seeking_body.handling(move || clock.later(1)),
+        )
+        .opening_with(move |opening| opening.ports.steady = Some(steady.clone()));
+    let mut v = vault_with(build);
+    v.install(&seeking);
+    for n in 0..HITS {
+        v.keep_record(&format!("{COMMON} tale{n}"), log_place());
+    }
+    v
+}
+
+/// The hits the pack's `each` is handed of one question of `limit` (0: none), in their order, by an act that has
+/// `deadline_ms`; and whether its receipt says that the answer is of a part.
+fn handed(v: &mut Vault, limit: usize, deadline_ms: Option<u64>) -> (Vec<RowKey>, bool) {
+    let seek = Seek {
+        words: COMMON.to_owned(),
+        tables: vec![TABLE_RECORD],
+        limit: limit as u32,
+        by_vector: false,
+        hit_by_hit: true,
+    };
+    let frame = ActInput {
+        args: postcard::to_allocvec(&seek).expect("plain data"),
+        deadline_ms,
+        ..ActInput::default()
+    };
+    let (output, receipt) = done(v.owner_frame(SEEK, frame, log_place()), &SEEK);
+    (decode(&output), receipt.partial)
+}
+
+#[test]
+fn a_packs_find_each_stops_at_a_deadline_passed_inside_its_each() {
+    let mut v = vault_where_a_hit_takes_a_millisecond();
+    // The act's time is over as its `each` handles a hit of the first turn, and of the second: no hit after that one is
+    // read, and the receipt says that the answer is of a part.
+    for (limit, last) in [(40, 30), (0, 70)] {
+        let (whole, _) = handed(&mut v, limit, None);
+        let (given, partial) = handed(&mut v, limit, Some(last as u64));
+        assert_eq!((given.len(), partial), (last, true), "limit {limit}");
+        assert_eq!(given, whole[..last], "limit {limit}");
+    }
+}
+
+#[test]
+fn a_packs_find_each_with_the_deadline_passed_at_its_last_hit_is_whole_and_not_cut() {
+    let mut v = vault_where_a_hit_takes_a_millisecond();
+    for (limit, hits) in [(40, 40), (0, HITS)] {
+        let (whole, _) = handed(&mut v, limit, None);
+        assert_eq!(whole.len(), hits, "limit {limit}");
+        // The act's time is over as its `each` handles the last hit: nothing is left to read, so nothing was cut.
+        let given = handed(&mut v, limit, Some(hits as u64));
+        assert_eq!(given, (whole, false), "limit {limit}");
     }
 }
 

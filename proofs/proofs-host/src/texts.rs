@@ -148,8 +148,23 @@ pub struct Seek {
     pub hit_by_hit: bool,
 }
 
-/// The body of [`seeking`].
-pub struct SeekingPack(Declaration);
+/// The body of [`seeking`]. The deadline of a call's frame, where it names one, ends the reads of its question.
+pub struct SeekingPack {
+    declaration: Declaration,
+    /// What is done at each hit the body's `each` is handed ([`SeekingPack::handling`]).
+    handled: Box<dyn Fn() + Send + Sync>,
+}
+
+impl SeekingPack {
+    /// The same body, which does `handled` inside its `each` at every hit it is handed (a [`Seek`] asked hit by hit):
+    /// for a test in which time passes while a hit is handled ([`crate::MovedByHand`]).
+    pub fn handling(self, handled: impl Fn() + Send + Sync + 'static) -> SeekingPack {
+        SeekingPack {
+            handled: Box::new(handled),
+            ..self
+        }
+    }
+}
 
 /// The declaration and the body of a pack whose one verb [`SEEK`] asks Memory one question through the act's own
 /// view, and answers the keys of its hits: hand both to `Build::with_pack`, and the declaration to
@@ -165,12 +180,16 @@ pub fn seeking() -> (Declaration, SeekingPack) {
     d.grant_asked = GrantAsked {
         powers: [SEEK, powers::READ].into_iter().collect(),
     };
-    (d.clone(), SeekingPack(d))
+    let body = SeekingPack {
+        declaration: d.clone(),
+        handled: Box::new(|| {}),
+    };
+    (d, body)
 }
 
 impl CompiledBody for SeekingPack {
     fn pin(&self) -> Pin {
-        self.0.pin()
+        self.declaration.pin()
     }
 
     fn call(
@@ -183,6 +202,7 @@ impl CompiledBody for SeekingPack {
     ) -> Result<Answer, Refusal> {
         let frame = postcard::from_bytes::<ActInput>(input).expect("the frame of a call");
         let seek: Seek = postcard::from_bytes(&frame.args).expect("the arguments of a Seek");
+        core.reads_end_by(None);
         let query = Query {
             words: Some(seek.words),
             vector: seek.by_vector.then(|| vec![1.0]),
@@ -193,6 +213,7 @@ impl CompiledBody for SeekingPack {
         let found: Vec<RowKey> = if seek.hit_by_hit {
             let mut found = Vec::new();
             core.memory().search_each(view, &query, &mut |one| {
+                (self.handled)();
                 found.push(one.hit.row);
                 true
             });

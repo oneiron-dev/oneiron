@@ -18,7 +18,7 @@ mod shipped;
 use crate::view::{BodyOf, NarrowedView};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_memory::read::{Filter, Found, HitRead, Seen, read_back, row_of_hit};
+use core_memory::read::{Filter, Found, HitRead, HowFar, Seen, read_back, row_of_hit};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
@@ -1501,8 +1501,8 @@ impl MemoryCalls for ActMemory<'_> {
 
 impl ActMemory<'_> {
     /// The hits of a search by words over the counts kept beside the rows, each with its row, as the view gives both,
-    /// until `each` has enough or the query's limit (0: none) is reached. `None`: this view answers it otherwise. The
-    /// hits are read back in turns, the rows of each asked for ahead together ([`read_back`]).
+    /// until `each` has enough, the query's limit (0: none) is reached or the act's time is over. `None`: this view
+    /// answers it otherwise. The hits are read back in turns, the rows of each turn asked for ahead ([`read_back`]).
     fn find_each(&self, query: &Query, each: &mut dyn FnMut(Found) -> bool) -> Option<()> {
         let mut remaining = if query.limit == 0 {
             usize::MAX
@@ -1514,7 +1514,7 @@ impl ActMemory<'_> {
         // what `each` reads is its own read.
         self.0.weighs(true);
         let hits = |take: &mut dyn FnMut(Hit) -> bool| found = self.0.find_words(query, None, take);
-        read_back(self.0, query.limit, hits, row_of_hit, |hit: Hit| {
+        read_back(self.0, HowFar::WhileTheActHasTime, query.limit, hits, row_of_hit, |hit: Hit| {
             let Some(row) = narrowed::read_row(self.0, &hit.row) else {
                 return HitRead::Dropped;
             };

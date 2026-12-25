@@ -29,7 +29,7 @@ use crate::types::{ReadState, ServedRow};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_memory::index::{INDEX_PREFIX, INDEX_TABLES};
-use core_memory::read::{HitRead, in_order, read_back};
+use core_memory::read::{HitRead, HowFar, in_order, read_back};
 use core_memory::{ClaimBody, EdgeBody, SourceMark};
 use core_pack::Tables;
 use core_rows::memory::{EntityBody, EntityId, RecordBody};
@@ -1811,7 +1811,7 @@ impl NarrowedView {
     fn given(&self, table: &Name, rows: Vec<(Vec<u8>, Row)>) -> Vec<(Vec<u8>, Row)> {
         let mut out = Vec::new();
         let read_by = |(k, row): &(Vec<u8>, Row)| self.judged_by(table, k, row);
-        read_back(self, 0, in_order(rows), read_by, |(k, row): (Vec<u8>, Row)| {
+        read_back(self, HowFar::Whole, 0, in_order(rows), read_by, |(k, row): (Vec<u8>, Row)| {
             let key = RowKey::new(table.clone(), k.clone());
             if !self.in_kept_bound(table, &row) || !self.gives(&key, &row) {
                 return HitRead::Dropped;
@@ -2854,6 +2854,28 @@ mod tests {
             let a_part = |given: &Vec<RowKey>| !given.is_empty() && given.len() < ROWS;
             assert!(cut.iter().any(a_part), "{name}: some look finds a part");
         }
+    }
+
+    /// A scan and a range are read whole for a body whose act's time is over: it builds its writes on them. So of a
+    /// table of content, and of an index table, whose rows are judged by the rows they are entries of.
+    #[test]
+    fn a_scan_for_a_body_under_a_passed_deadline_hands_the_same_rows_as_with_none() {
+        const ROWS: usize = 100;
+        let mut v = vault();
+        for n in 0..ROWS {
+            let (origin, home) = (format!("origin {n}"), world("home"));
+            put(&mut v, owner(), home, level::PRIVATE, "a heron", &origin).expect("a note");
+        }
+        let (with_none, passed) = (view(&v, owner()), view(&v, owner()));
+        passed.end_reads_at(Arc::new(|| 1), 0);
+        for table in [core_rows::memory::TABLE_RECORD, ix::TABLE_DOCUMENT] {
+            let whole = with_none.scan(&table, b"");
+            assert_eq!(whole.len(), ROWS, "{table}");
+            assert_eq!(passed.scan(&table, b""), whole, "{table}: a scan");
+            let range = passed.scan_range(&table, b"", None, ROWS);
+            assert_eq!(range, whole, "{table}: a range");
+        }
+        assert!(!passed.reads_were_cut());
     }
 
     /// Row an-acts-deadline-cuts-the-cores-reads-fix-hold: a second search hitting `corpus` on an

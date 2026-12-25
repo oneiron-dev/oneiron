@@ -10,6 +10,7 @@ mod cursor_of_a_deleted_character;
 mod claim_about_record;
 mod claim_predicate_word;
 mod claims_from_a_body;
+mod deadline_in_the_sink;
 mod derived_again;
 mod document_read_back;
 mod edge_in_batch;

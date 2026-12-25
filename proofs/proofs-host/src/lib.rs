@@ -166,6 +166,26 @@ impl SteadyClock for MillisecondALook {
     }
 }
 
+/// A steady clock that stands still however often it is looked at, and moves when the test moves it
+/// ([`MovedByHand::later`]): the time of an act is then over at the very step of it the test moves the clock in. Its
+/// clones are one clock: the host reads its time from the one it is handed as the opening's `ports.steady`
+/// ([`Build::opening_with`]), and the test moves another.
+#[derive(Clone, Default)]
+pub struct MovedByHand(Arc<AtomicU64>);
+
+impl MovedByHand {
+    /// `ms` milliseconds pass.
+    pub fn later(&self, ms: u64) {
+        self.0.fetch_add(ms * 1_000, Ordering::SeqCst);
+    }
+}
+
+impl SteadyClock for MovedByHand {
+    fn micros(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// One machine: its two folders in a temporary directory, and its clock (1,000 ms at the start).
 pub struct Machine {
     dir: tempfile::TempDir,

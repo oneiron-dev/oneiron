@@ -14,7 +14,7 @@
 
 use super::words::{add_document, channel_terms, contribution, idf, means, term_id};
 use super::{Hit, Narrowing, Query, admitted_now, entry_of};
-use crate::read::{HitRead, in_order, read_back};
+use crate::read::{HitRead, HowFar, in_order, read_back};
 use core_base::fingerprint::Id;
 use core_rows::scope::{Moment, Place, ScopeValue, Window};
 use core_rows::store::{ReaderRule, RowKey, View};
@@ -151,7 +151,7 @@ impl Search<'_> {
         if unasked.is_empty() {
             return;
         }
-        read_back(self.view, 0, in_order(unasked), |document: &u32| self.row_of(*document), |document: u32| {
+        read_back(self.view, HowFar::Whole, 0, in_order(unasked), |document: &u32| self.row_of(*document), |document: u32| {
             self.gives(document);
             HitRead::Kept
         });
@@ -189,7 +189,7 @@ impl Search<'_> {
             };
             let documents = (0..self.pages.len() * PAGE).map(|document| document as u32);
             let one_by_one: Vec<u32> = documents.filter(counts_one_by_one).collect();
-            read_back(self.view, 0, in_order(one_by_one), |document: &u32| self.row_of(*document), |document: u32| {
+            read_back(self.view, HowFar::Whole, 0, in_order(one_by_one), |document: &u32| self.row_of(*document), |document: u32| {
                 if self.view.past_deadline() {
                     return HitRead::Enough;
                 }
@@ -264,18 +264,13 @@ impl Search<'_> {
 
     /// The hits best first ([`Self::rank`]), each asked of the view before it is handed: the rows of the next hits, which
     /// the view reads whole to say, are asked for ahead together, turn by turn, as many as `limit` expects (0: every
-    /// one; [`read_back`]). Past the act's deadline the first of them alone ([`View::has_time_for`]).
+    /// one; [`read_back`]). Past the act's deadline the first of them alone ([`HowFar::WhileTheActHasTime`]).
     fn give(&self, scores: &[f64], found: Vec<u32>, limit: usize, each: &mut dyn FnMut(Hit) -> bool) {
         // Positive finite scores have the same order as their bits.
         let ranked = found.into_iter().map(|document| ((scores[document as usize] as f32).to_bits(), document));
         let ranked: BinaryHeap<(u32, u32)> = ranked.collect();
-        let mut looked = 0;
         let row_of = |(hit, _): &(Hit, u32)| Some(hit.row.clone());
-        read_back(self.view, limit, |take| self.rank(ranked, take), row_of, |(hit, document): (Hit, u32)| {
-            if !self.view.has_time_for(looked) {
-                return HitRead::Enough;
-            }
-            looked += 1;
+        read_back(self.view, HowFar::WhileTheActHasTime, limit, |take| self.rank(ranked, take), row_of, |(hit, document): (Hit, u32)| {
             if !self.gives(document) {
                 return HitRead::Dropped;
             }
