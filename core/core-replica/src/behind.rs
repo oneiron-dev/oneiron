@@ -5,7 +5,7 @@
 
 use crate::bytes::{BytesHere, bind};
 use crate::copies::copy_state;
-use crate::holding::{Carriage, follows_of};
+use crate::holding::{Carriage, follows_of, vault_wide};
 use crate::life::{BEHIND_LIFE, BehindMove, BehindState};
 use crate::merge::{AnyMark, MergeRule, Merged, later, merge_rows, rule_for};
 use crate::reach::{
@@ -230,6 +230,12 @@ fn is_opened(want: &Wants, key: &RowKey) -> bool {
 /// `replica.thin_index`), and what it opened ("Every other machine holds the root document, a thin
 /// index and what it opened", CROSS-ARCH-0024 `#path-e-residence`); the other levels add to it.
 fn level_holds(level: Level, want: &Wants, key: &RowKey, row: &Row) -> bool {
+    if level == Level::Thin {
+        return false;
+    }
+    if vault_wide(&row.place) {
+        return true;
+    }
     let in_window = want.since.is_some_and(|s| row.stamp.when >= s);
     let base =
         !is_content(&key.table) || is_opened(want, key) || (key.table == TABLE_ENTITY && in_window);
@@ -554,7 +560,7 @@ fn both_stand_with(
     seen_fallback_stamp: core_rows::store::Stamp,
     raw_state: &KeyState,
 ) -> Vec<(RowKey, Row)> {
-    let filtered = filter_for_peer(raw_state, |p| peer.carriage.admits(p));
+    let filtered = filter_for_peer(raw_state, |p| peer.carriage.carries(p, false));
     let main_id = main_row.map(VersionId::of_row);
     let mut out: Vec<(RowKey, Row)> = Vec::new();
     let mut beside_keys: Vec<RowKey> = Vec::new();
@@ -596,7 +602,7 @@ fn both_stand_with(
         let sk = seen_key(target);
         let (seen_place, seen_stamp) = snapshot
             .get(&sk)
-            .filter(|r| peer.carriage.admits(&r.place))
+            .filter(|r| peer.carriage.carries(&r.place, false))
             .map(|r| (r.place, r.stamp))
             .unwrap_or((seen_fallback_place, seen_fallback_stamp));
         let d = seen_draft(target, seen_place, &vs);
@@ -666,16 +672,8 @@ fn unit_for_peer(
             row.clone(),
         )));
     }
-    if row.place == log_place() {
-        return Some(Unit::Row(CarriedRow::new(
-            key.clone(),
-            row.clone(),
-            MergeRule::LaterStamp,
-            Vec::new(),
-        )));
-    }
     if key.table == TABLE_MARK || key.table == TABLE_DELETE_MARK {
-        if !peer.carriage.admits_world(row.place.world) {
+        if !peer.carriage.carries(&row.place, true) {
             return None;
         }
         return Some(match AnyMark::read(row, &key.table) {
@@ -715,12 +713,12 @@ fn unit_for_peer(
     if kept_out(snapshot, key, row) {
         return None;
     }
-    if !peer.carriage.admits(&row.place) {
+    if !peer.carriage.carries(&row.place, false) {
         // For a BothStand row whose winning version sits in an unadmitted place, still send any
         // admitted versions beside (with unadmitted versions stripped from both unit and seen).
         if one_of_many() {
             let raw_state = read_local_state(snapshot, key);
-            let filtered = filter_for_peer(&raw_state, |p| peer.carriage.admits(p));
+            let filtered = filter_for_peer(&raw_state, |p| peer.carriage.carries(p, false));
             if let (Some((win_id, win_row)), _) = winner_and_beside(&filtered)
                 && level_holds(peer.level, want, key, win_row)
             {
@@ -1806,7 +1804,7 @@ fn replacement_taken(
             .kind(&r.kind)
             .or_else(|| kinds.and_then(|ks| ks.get(&r.kind)))
             .is_none_or(|k| k.travels())
-            && (r.place == log_place() || carriage.admits(&r.place))
+            && carriage.carries(&r.place, false)
     };
     let (mut unindexed, mut removed) = (Vec::new(), Vec::new());
     let mut removed_with_holders = Vec::new();
@@ -1984,7 +1982,7 @@ fn replacement_taken(
             fresh_state.deletes.insert(did);
         }
 
-        let direct_joined = join_states(&local_state, &fresh_state, |p| carriage.admits(p));
+        let direct_joined = join_states(&local_state, &fresh_state, |p| carriage.carries(p, false));
         if direct_joined.deletes.is_empty()
             && fresh
                 .get(&mem_mk)
@@ -2065,7 +2063,8 @@ fn replacement_taken(
             let did = VersionId::of_stamp(&mrow.stamp);
             fresh_state.record(did.machine, did.moment);
             fresh_state.deletes.insert(did);
-            let mut joined = join_states(&local_state, &fresh_state, |p| carriage.admits(p));
+            let mut joined =
+                join_states(&local_state, &fresh_state, |p| carriage.carries(p, false));
             // Phase 2's `chain.take` will unconditionally delete `key` and write `Mark::Deleted`
             // at `mark_key_of(&key)`, so `joined.deletes` must stay non-empty even if `local_state`
             // already observed `(did.machine, did.moment)` on `key`.

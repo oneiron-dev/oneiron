@@ -24,7 +24,7 @@ use crate::versions_beside::{
 };
 use crate::copies::copy_state;
 use crate::copies::pending::Pending;
-use crate::holding::{Carriage, EraseConfirmation, confirmation_draft, confirmation_key};
+use crate::holding::{Carriage, EraseConfirmation, confirmation_draft, confirmation_key, vault_wide};
 use crate::life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState};
 use crate::merge::{AnyMark, MergeRule, Merged, is_memory_table, merge_rows, rule_for};
 use crate::reach::{Removal, delete_mark_of, is_mark_table, kept_out_here, memory_mark_arrived, owes_sweep_here};
@@ -44,7 +44,7 @@ use core_rows::store::{
     Batch, BlobHash, Change, Draft, Expected, KindDecl, Op, ReaderRule, Row, RowKey, Stamp, View,
     Want, core_only_table,
 };
-use core_vault::log::{Appended, Arrival, TABLE_ACT, append, log_place, may_take_in, retry};
+use core_vault::log::{Appended, Arrival, TABLE_ACT, append, may_take_in, retry};
 use core_vault::{ActId, SignedAct};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -262,12 +262,6 @@ fn put_content_aside(view: &dyn View, mut batch: Batch, key: &RowKey, row: &Row)
 fn set_aside(view: &dyn View, key: &RowKey, row: &Row, why: Name) -> Result<Taken, Refusal> {
     ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::SetAside)?;
     Ok(Taken { outcome: Outcome::SetAside, carried: Vec::new(), batch: put_aside(view, Batch::new(), key, row, why), then: Vec::new() })
-}
-
-/// A row of the whole vault (the authority log's place, where Replica's own travelling rows sit
-/// too): every machine of the vault carries it.
-fn vault_wide(place: &Place) -> bool {
-    *place == log_place()
 }
 
 /// The checks of carriage and of the sender, shared by every unit that carries a row.
@@ -1885,7 +1879,7 @@ fn take_both_stand_row(
     let arriving = arriving_state_from_row(c);
     let arr_main_id = VersionId::of_row(&c.row);
 
-    let joined = join_states(&local, &arriving, |place| h.sender_carries.admits(place));
+    let joined = join_states(&local, &arriving, |place| h.sender_carries.carries(place, false));
     let (new_live, new_beside) = winner_and_beside(&joined);
 
     // 1. Check large bytes before writing anything.
@@ -2145,7 +2139,7 @@ fn take_both_stand_delete_mark(
     )?;
     let local = read_local_state(view, marked);
     let arriving = arriving_state_from_mark(m, marked);
-    let joined = join_states(&local, &arriving, |place| h.sender_carries.admits(place));
+    let joined = join_states(&local, &arriving, |place| h.sender_carries.carries(place, false));
     let (new_live, new_beside) = winner_and_beside(&joined);
 
     // Check large bytes for any surviving live or version beside before writing anything.

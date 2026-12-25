@@ -1,41 +1,34 @@
-//! Finding tests for row `a-row-that-left-without-its-lineage-is-found` (NO MEND).
+//! Proofs for row `a-row-at-the-logs-place-leaves-as-the-row-it-is` (turning the finding tests of
+//! `a-row-that-left-without-its-lineage-is-found`).
 //!
-//! pins a known fault; a mend changes these asserts.
-//!
-//! What this file proves on two in-memory machines (zero house data, zero network), using invented
-//! rows of the five lossy kinds from the house (`memory.document_edit`, `tasks.task`, `plan.plan`,
+//! What this file proves on in-memory machines (zero house data, zero network), using rows of the
+//! five lossy kinds from the house (`memory.document_edit`, `tasks.task`, `plan.plan`,
 //! `plan.mark`, `agentdef.form`) and of `codemode.call`:
 //!
-//! - At any ordinary world place (`row.place != log_place()`), EVERY path keeps a row's lineage:
-//!   the full pass (`units_for_peer`), the pass by changed keys (`units_for_rows`), the
-//!   versions-beside path (`BothStand` concurrent writes), a saved image restore
-//!   (`seal_image` -> `land_into_empty` / `restore_over_live`), a fresh-state replacement
-//!   (`fresh_state_for` -> `take_replacement`), single-row fetches (`row_unit_for_peer` /
-//!   `row_unit_if_admitted`), and the vault archive import (`take_out` -> `bring_in` /
-//!   `approve_retained`).
-//! - At `core_vault::log::log_place()` (the door's default place when `--place` is omitted,
-//!   `hosts/node/src/door.rs:2829-2836`), `unit_for_peer` (`core/core-replica/src/behind.rs:669-676`)
-//!   returns early with `MergeRule::LaterStamp` and `with: Vec::new()`, skipping `row_companions`
-//!   and `both_stand_with`. Because `memory.lineage` never travels as a unit of its own
-//!   (`behind.rs:654`), EVERY path routed through `unit_for_peer` — the full pass, the pass by
-//!   changed keys, the versions-beside sync path, fresh-state replacement, and single-row fetches —
-//!   ships the row WITHOUT its lineage (L1, L2), while `holding_digest` (`behind.rs:791-885`)
-//!   excludes lineage and declares both machines identical.
-//! - Saved images (`seal_image` -> `land_into_empty` / `restore_over_live`) and vault archive
-//!   imports (`take_out` -> `bring_in` / `approve_retained`) copy `view.every_row()` directly, so
-//!   they KEEP `memory.lineage` at BOTH world places and `log_place()`.
+//! - At both ordinary world places (`row.place != log_place()`) and `core_vault::log::log_place()`,
+//!   EVERY path keeps a row's lineage, kind rule, marks, and versions beside: the full pass
+//!   (`units_for_peer`), the pass by changed keys (`units_for_rows`), the versions-beside path
+//!   (`BothStand` concurrent writes), saved image restore (`seal_image` -> `land_into_empty` /
+//!   `restore_over_live`), fresh-state replacement (`fresh_state_for` -> `take_replacement`),
+//!   single-row fetches (`row_unit_for_peer` / `row_unit_if_admitted`), and vault archive import
+//!   (`take_out` -> `bring_in` / `approve_retained`).
+//! - On a receiving machine B, a reader who may not read a row's source does not read the row
+//!   (L1), and an erase statement of the source on B reaches the row (L2).
+//! - WHO is offered a row, its companions, and its marks at `log_place()` stays unchanged: every
+//!   machine that is sent anything (`sends_to`), including narrow-carriage and `Level::Shallow`
+//!   machines, while `Level::Thin` and revoked (`Carriage::nothing()`) machines are sent nothing.
 
 use crate::behind::{
-    fresh_state_for, holding_digest, move_copy, row_unit_for_peer, row_unit_if_admitted,
-    take_replacement, units_for_peer, units_for_rows,
+    Level, PeerWants, fresh_state_for, holding_digest, move_copy, row_unit_for_peer,
+    row_unit_if_admitted, take_replacement, units_for_peer, units_for_rows,
 };
 use crate::copies::{
     BringIn, BringInStep, Fullness, ImageForm, KeyCustody, NoOpenForms, RestoreFacts, TakeOut,
     approve_retained, bring_in, land_into_empty, restore_over_live, seal_image, take_out,
 };
-use crate::holding::Carriage;
+use crate::holding::{Carriage, EraseConfirmation, Holding, record_holding};
 use crate::life::{BehindMove, BehindState};
-use crate::merge::MergeRule;
+use crate::merge::{MergeRule, mark_delete};
 use crate::tests::{Copy, Vault, id, mid, pack_kinds, world};
 use crate::unit::Unit;
 use crate::versions_beside::{
@@ -44,9 +37,10 @@ use crate::versions_beside::{
 use core_base::register::{Name, Register, RegisterBuilder};
 use core_memory::shapes::{KIND_DOCUMENT_EDIT, KIND_RECORD, TABLE_DOCUMENT};
 use core_memory::{
-    Held, NewEntity, NewRecord, SideRows, Source, admits, document_rows, entity_key,
-    erase_statement, lineage_held, lineage_key, lineage_of, plain_row_shown_to,
-    put_entity_with_document, put_record, put_table_row, record_key, redact,
+    DeleteCause, Held, Mark, NewEntity, NewRecord, SideRows, Source, admits, delete, document_rows,
+    entity_key, erase_begin, erase_statement, holders_key, lineage_held, lineage_key, lineage_of,
+    mark_key_of, mark_of, plain_row_shown_to, purge, put_entity_with_document, put_record,
+    put_table_row, record_key, redact,
 };
 use core_rows::memory::{
     KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass,
@@ -66,6 +60,7 @@ const PLAN_PLAN: Name = Name::new("plan.plan");
 const PLAN_MARK: Name = Name::new("plan.mark");
 const AGENTDEF_FORM: Name = Name::new("agentdef.form");
 const CODEMODE_CALL: Name = Name::new("codemode.call");
+const HELD_NOTE: Name = Name::new("held.note");
 
 fn task_decl() -> KindDecl {
     let mut k = KindDecl::new(
@@ -105,6 +100,10 @@ fn codemode_call_decl() -> KindDecl {
     KindDecl::new(CODEMODE_CALL, CODEMODE_CALL, Shape::Table).read_by(ReaderRule::ReadersOfSources)
 }
 
+fn held_note_decl() -> KindDecl {
+    KindDecl::new(HELD_NOTE, TABLE_RECORD, Shape::Record).read_by(ReaderRule::Holders)
+}
+
 fn memory_record_decl() -> KindDecl {
     core_memory::kinds()
         .into_iter()
@@ -126,6 +125,7 @@ fn house_kind_list() -> Vec<KindDecl> {
     ks.push(plan_mark_decl());
     ks.push(agentdef_form_decl());
     ks.push(codemode_call_decl());
+    ks.push(held_note_decl());
     ks
 }
 
@@ -143,6 +143,7 @@ fn house_kinds_register() -> Register<KindDecl> {
         ("plan", vec![plan_decl(), plan_mark_decl()]),
         ("agentdef", vec![agentdef_form_decl()]),
         ("codemode", vec![codemode_call_decl()]),
+        ("held", vec![held_note_decl()]),
     ];
     for (owner, kinds) in lists {
         for k in kinds {
@@ -389,22 +390,6 @@ fn assert_all_kept(c: &Copy, rows: &SampleRows, where_said: &str) {
     }
 }
 
-fn assert_all_lost_fault(c: &Copy, rows: &SampleRows, where_said: &str) {
-    let view = c.view();
-    let reached = erase_statement(&view, &rows.source);
-    for (label, key) in rows.derived() {
-        assert!(view.get(key).is_some(), "{where_said}: row {label} arrived");
-        assert!(
-            lineage_of(&view, key).is_none(),
-            "{where_said}: PINNED FAULT (behind.rs:669-676) — {label} at log_place() arrived without lineage"
-        );
-        assert!(
-            !reached.keys().contains(key),
-            "{where_said}: PINNED FAULT (L2) — erase of source on B misses {label}"
-        );
-    }
-}
-
 #[test]
 fn the_full_pass_and_a_rows_lineage() {
     let v = Vault::of(&["a", "b"]);
@@ -424,19 +409,18 @@ fn the_full_pass_and_a_rows_lineage() {
             })
             .unwrap_or_else(|| panic!("full pass emitted unit for {label} at log_place()"));
         assert!(
-            unit.with.is_empty(),
-            "PINNED FAULT (behind.rs:669-676): unit_for_peer leaves `with` empty for {label} at log_place()"
+            unit.with.iter().any(|(k, _)| *k == lineage_key(key)),
+            "full pass carries lineage in `with` for {label} at log_place()"
         );
     }
 
     b.take_all(&v, mid("a"), &units);
 
-    // At a world place: every row and its lineage arrive.
+    // At both world(w1) and log_place(): every row and its lineage arrive.
     assert_all_kept(&b, &at_world, "full pass at world(w1)");
-    // At log_place(): every row arrives, every lineage is lost.
-    assert_all_lost_fault(&b, &at_log, "full pass at log_place()");
+    assert_all_kept(&b, &at_log, "full pass at log_place()");
 
-    // Both sides compute the exact same holding_digest despite 6 missing lineages on B.
+    // Both sides hold every row and every lineage and compute the same holding_digest.
     let a_digest = holding_digest(&units_for_peer(
         &a.view(),
         &v.machines,
@@ -451,7 +435,7 @@ fn the_full_pass_and_a_rows_lineage() {
     ));
     assert_eq!(
         a_digest, b_digest,
-        "PINNED FAULT: holding_digest ignores lineage, so A and B match over 6 missing lineages"
+        "A and B agree with all rows and lineages held on both sides"
     );
 }
 
@@ -499,8 +483,8 @@ fn the_pass_by_changed_keys_and_a_rows_lineage() {
         );
     }
 
-    // 2. log_place(): the feed names both each row and its memory.lineage key, yet units_for_rows
-    // delegates to units_at_keys -> unit_for_peer, which drops `with` at behind.rs:669-676.
+    // 2. log_place(): changed-keys pass carries every row and its lineage, and propagates a
+    // subsequent lineage-only change (redaction of its source) just as at a world place.
     let after_log = a.view().seq();
     let at_log = seed_six_kinds(&mut a, log_place(), "chg-log", 40);
     let changed = changed_since(&a, after_log);
@@ -510,9 +494,8 @@ fn the_pass_by_changed_keys_and_a_rows_lineage() {
     }
     let (units, _) = units_for_rows(&a.view(), &v.machines, &v.full(mid("b")), None, &changed);
     b.take_all(&v, mid("a"), &units);
-    assert_all_lost_fault(&b, &at_log, "changed-keys pass at log_place()");
+    assert_all_kept(&b, &at_log, "changed-keys pass at log_place()");
 
-    // Even a subsequent lineage-only change at log_place() sends empty `with` and leaves B empty.
     let after_log_redact = a.view().seq();
     let red_log = redact(
         &a.view(),
@@ -530,11 +513,13 @@ fn the_pass_by_changed_keys_and_a_rows_lineage() {
     );
     let (units, _) = units_for_rows(&a.view(), &v.machines, &v.full(mid("b")), None, &changed);
     b.take_all(&v, mid("a"), &units);
-    assert_all_lost_fault(
-        &b,
-        &at_log,
-        "changed-keys lineage-only update at log_place()",
-    );
+    for (label, key) in at_log.derived() {
+        let lin = lineage_of(&b.view(), key).expect("sealed lineage on B at log_place()");
+        assert!(
+            lin.sealed.is_some(),
+            "changed-keys pass at log_place() propagated sealed lineage for {label}"
+        );
+    }
 }
 
 /// Writes concurrent versions of the four `BothStand` house kinds (`tasks.task`,
@@ -692,15 +677,14 @@ fn the_versions_beside_way_and_a_rows_lineage() {
         }
     }
 
-    // 2. At log_place(): unit_for_peer returns early at behind.rs:669-676 with
-    // `MergeRule::LaterStamp` and `with: Vec::new()`, dropping BOTH `row_companions` AND
-    // `both_stand_with` (`versions_seen`, `version_beside`, and every companion lineage).
+    // 2. At log_place(): concurrent BothStand writes keep MergeRule::BothStand, BOTH the winning
+    // version's lineage and each version_beside's lineage, and versions_seen across A <-> B -> C.
     {
         let mut a = copy_with_house_kinds("a");
         let mut b = copy_with_house_kinds("b");
         let mut c = copy_with_house_kinds("c");
 
-        let (_src_a, keys_a) = seed_both_stand_side(&mut a, log_place(), "lp", "from-a", 10);
+        let (src_a, keys_a) = seed_both_stand_side(&mut a, log_place(), "lp", "from-a", 10);
         let (src_b, keys_b) = seed_both_stand_side(&mut b, log_place(), "lp", "from-b", 20);
         assert_eq!(keys_a, keys_b);
 
@@ -720,52 +704,47 @@ fn the_versions_beside_way_and_a_rows_lineage() {
                 .expect("unit for BothStand row at log_place()");
             assert_eq!(
                 unit.merge,
-                MergeRule::LaterStamp,
-                "PINNED FAULT (behind.rs:669-676): BothStand {label} at log_place() sent as LaterStamp"
+                MergeRule::BothStand,
+                "BothStand {label} at log_place() leaves with MergeRule::BothStand"
             );
             assert!(
-                unit.with.is_empty(),
-                "PINNED FAULT (behind.rs:669-676): BothStand {label} at log_place() sent with empty companions"
+                unit.with.iter().any(|(k, _)| *k == lineage_key(key)),
+                "BothStand {label} at log_place() carries its lineage"
             );
         }
 
-        // B receives A's unit via take_both_stand_row (using B's KindDecl): A's version lands in
-        // version_beside, but place_lineage receives arr_lin = None so A's version_beside has NO lineage.
         b.take_all(&v, mid("a"), &from_a);
-        let b_view = b.view();
-        for ((label, key), a_vid) in keys_a.iter().zip(&a_ids) {
-            assert!(
-                lineage_of(&b_view, key).is_some_and(|l| l.sources.contains_key(&src_b)),
-                "B kept its own local winning lineage for {label}"
-            );
-            assert_eq!(
-                read_beside(&b_view, key).len(),
-                1,
-                "B kept A's version beside"
-            );
-            let vb_key = version_beside_key(key, *a_vid);
-            assert!(
-                lineage_of(&b_view, &vb_key).is_none(),
-                "PINNED FAULT: version_beside for {label} at log_place() landed on B without lineage"
-            );
-        }
-
-        // Now B sends its live + version_beside state at log_place() to fresh copy C:
-        // unit_for_peer again returns early at behind.rs:669-676, dropping BOTH B's live lineage
-        // AND the version_beside / versions_seen companions.
+        let from_b = units_for_peer(&b.view(), &v.machines, &v.full(mid("a")), None);
+        a.take_all(&v, mid("b"), &from_b);
         let to_c = units_for_peer(&b.view(), &v.machines, &v.full(mid("c")), None);
         c.take_all(&v, mid("b"), &to_c);
-        let c_view = c.view();
-        for (label, key) in &keys_a {
-            assert!(c_view.get(key).is_some(), "C received winning {label}");
-            assert!(
-                lineage_of(&c_view, key).is_none(),
-                "PINNED FAULT: winning BothStand {label} at log_place() arrived on C without lineage"
-            );
-            assert!(
-                read_beside(&c_view, key).is_empty(),
-                "PINNED FAULT: version_beside for {label} at log_place() was dropped before leaving B"
-            );
+
+        for (machine_name, copy) in [("A", &a), ("B", &b), ("C", &c)] {
+            let view = copy.view();
+            for ((label, key), a_vid) in keys_a.iter().zip(&a_ids) {
+                let live_lin = lineage_of(&view, key).unwrap_or_else(|| {
+                    panic!("{machine_name} at log_place(): live winner {label} kept lineage")
+                });
+                assert!(
+                    live_lin.sources.contains_key(&src_b),
+                    "{machine_name} at log_place(): live winner {label} lineage names B's source"
+                );
+                let beside = read_beside(&view, key);
+                assert_eq!(
+                    beside.len(),
+                    1,
+                    "{machine_name} at log_place(): {label} keeps A's losing version beside"
+                );
+                let vb_key = version_beside_key(key, *a_vid);
+                let vb_lin = lineage_of(&view, &vb_key).unwrap_or_else(|| {
+                    panic!("{machine_name} at log_place(): version_beside {label} kept lineage")
+                });
+                assert!(
+                    vb_lin.sources.contains_key(&src_a),
+                    "{machine_name} at log_place(): version_beside {label} lineage names A's source"
+                );
+                assert!(read_seen(&view, key).is_some());
+            }
         }
     }
 }
@@ -830,8 +809,7 @@ fn a_copy_or_restore_of_a_store_and_a_rows_lineage() {
     assert_all_kept(&live, &at_log, "restore_over_live at log_place()");
 
     // 3. Fresh-state copy for a machine behind an erase (`fresh_state_for` -> `take_replacement`):
-    // `fresh_state_for` delegates to `units_for_peer` -> `unit_for_peer`, so it keeps lineage at
-    // world(w1) and LOSES lineage at log_place().
+    // keeps lineage at BOTH world(w1) and log_place().
     let mut v = Vault::of(&["a", "b"]);
     v.machines.set_home(mid("a"));
     let mut b_rep = copy_with_house_kinds("b");
@@ -858,10 +836,10 @@ fn a_copy_or_restore_of_a_store_and_a_rows_lineage() {
         .apply(taken.into_change(&stamp))
         .expect("replacement applies");
     assert_all_kept(&b_rep, &at_world, "take_replacement at world(w1)");
-    assert_all_lost_fault(&b_rep, &at_log, "take_replacement at log_place()");
+    assert_all_kept(&b_rep, &at_log, "take_replacement at log_place()");
 
-    // 4. Single-row on-demand fetches (`row_unit_for_peer` and `row_unit_if_admitted`): both call
-    // `unit_for_peer`, so both carry lineage at world(w1) and drop it at log_place().
+    // 4. Single-row on-demand fetches (`row_unit_for_peer` and `row_unit_if_admitted`): both carry
+    // lineage at BOTH world(w1) and log_place().
     for (label, key) in at_world.derived() {
         let u1 = row_unit_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None, key)
             .expect("row_unit_for_peer at world(w1)");
@@ -881,8 +859,8 @@ fn a_copy_or_restore_of_a_store_and_a_rows_lineage() {
             .expect("row_unit_if_admitted at log_place()");
         for (fn_name, u) in [("row_unit_for_peer", u1), ("row_unit_if_admitted", u2)] {
             assert!(
-                matches!(u, Unit::Row(c) if c.with.is_empty()),
-                "PINNED FAULT (behind.rs:669-676): {fn_name} drops lineage for {label} at log_place()"
+                matches!(u, Unit::Row(c) if c.with.iter().any(|(k, _)| *k == lineage_key(key))),
+                "{fn_name} at log_place() carries lineage for {label}"
             );
         }
     }
@@ -1101,10 +1079,12 @@ fn each_lossy_kind_of_the_house_and_its_lineage() {
         .apply(taken.into_change(&stamp))
         .expect("replacement applies");
 
-    // 3. Verify across all three losing ways:
-    // - All 6 rows at log_place() (the 5 lossy house kinds AND codemode.call) lost their lineage;
-    // - All 3 world-placed agentdef.form rows AND world-placed codemode.call kept their lineage;
-    // - L1 (ground-truth read bypass) and L2 (erase reach miss) hold on B for every lost row.
+    // 3. Verify across all three ways:
+    // - All 6 rows at log_place() (the 5 lossy house kinds AND codemode.call) KEEP their lineage;
+    // - All 4 agentdef.form rows (3 world-placed + 1 at log_place()) AND both codemode.call rows
+    //   keep their lineage;
+    // - L1 (reader who may not read source is denied) and L2 (erase_statement on B reaches each
+    //   derived row) hold on B for every row at log_place().
     let reader_at_log = ScopeValue {
         reader: id("member"),
         at: Moment(100),
@@ -1124,10 +1104,11 @@ fn each_lossy_kind_of_the_house_and_its_lineage() {
         ("changed-keys pass", &b_changed),
         ("fresh-state replacement", &b_fresh),
     ] {
-        assert_all_lost_fault(b, &at_log, way);
+        assert_all_kept(b, &at_log, way);
 
         let b_view = b.view();
-        // Exact 3-kept / 1-lost split on agentdef.form (4 rows total on both A and B):
+        let b_reached = erase_statement(&b_view, &at_log.source);
+        // All 4 agentdef.form rows (3 world-placed + 1 at log_place()) keep their lineage on B:
         let kept_forms = world_forms
             .iter()
             .filter(|(k, src)| {
@@ -1141,8 +1122,9 @@ fn each_lossy_kind_of_the_house_and_its_lineage() {
         );
         assert!(
             b_view.get(&at_log.agentdef_form).is_some()
-                && lineage_of(&b_view, &at_log.agentdef_form).is_none(),
-            "{way}: PINNED FAULT — the 1 log_place() agentdef.form row lost lineage"
+                && lineage_of(&b_view, &at_log.agentdef_form)
+                    .is_some_and(|l| l.sources.contains_key(&at_log.source)),
+            "{way}: log_place() agentdef.form row kept lineage"
         );
         assert!(
             lineage_of(&b_view, &world_call_key)
@@ -1150,7 +1132,7 @@ fn each_lossy_kind_of_the_house_and_its_lineage() {
             "{way}: world-placed codemode.call kept lineage"
         );
 
-        // L1 & L2 for every row lost at log_place():
+        // L1 & L2 for every row at log_place():
         for (label, key) in at_log.derived() {
             let row_a = a_view.get(key).expect("row on A");
             let row_b = b_view.get(key).expect("row on B");
@@ -1163,29 +1145,34 @@ fn each_lossy_kind_of_the_house_and_its_lineage() {
                 ),
                 "{way}: on A, restricted source lineage keeps SENSITIVE reader out of {label}"
             );
-            assert_eq!(
-                lineage_held(&b_view, key),
-                Held::Ground,
-                "{way}: PINNED FAULT (L1) — {label} reads as Held::Ground on B"
+            assert!(
+                matches!(
+                    lineage_held(&b_view, key),
+                    Held::Lineage(ref lin) if lin.sources.contains_key(&at_log.source)
+                ),
+                "{way}: L1 — {label} holds its source lineage on B"
             );
             assert!(
-                admits(
+                !admits(
                     &reader_at_log,
                     &row_b,
                     level::PRIVATE,
                     &lineage_held(&b_view, key)
                 ),
-                "{way}: PINNED FAULT (L1) — without lineage, SENSITIVE reader sees {label} on B"
+                "{way}: L1 — SENSITIVE reader who may not read source is denied {label} on B"
             );
             assert!(
                 a_reached.keys().contains(key),
                 "{way}: on A, erase of source reaches {label}"
             );
+            assert!(
+                b_reached.keys().contains(key),
+                "{way}: L2 — on B, erase_statement of source reaches {label}"
+            );
         }
 
         // Plain-table ReaderRule::ReadersOfSources check (plan.mark and codemode.call):
-        // On A, a RESTRICTED non-Owner reader is admitted by the source lineage; on B, missing
-        // lineage leaves Sources::Proved([]) so plain_row_readable falls back to level::SEALED.
+        // On both A and B, a SENSITIVE reader is denied and a RESTRICTED reader is admitted.
         let restricted_reader = ScopeValue {
             reader: id("member"),
             at: Moment(100),
@@ -1210,12 +1197,15 @@ fn each_lossy_kind_of_the_house_and_its_lineage() {
                 "{way}: on A, plain_row_shown_to admits RESTRICTED reader for {label}"
             );
             assert!(
-                !plain_row_shown_to(&b_view, decl, key, &row_b, [&restricted_reader]),
-                "{way}: PINNED FAULT — on B without lineage, ReadersOfSources falls back to SEALED for {label}"
+                !plain_row_shown_to(&b_view, decl, key, &row_b, [&reader_at_log]),
+                "{way}: on B, plain_row_shown_to refuses SENSITIVE reader for {label}"
+            );
+            assert!(
+                plain_row_shown_to(&b_view, decl, key, &row_b, [&restricted_reader]),
+                "{way}: on B, plain_row_shown_to admits RESTRICTED reader for {label}"
             );
         }
 
-        // holding_digest agrees despite the 6 missing lineages on B:
         let da = holding_digest(&units_for_peer(
             &a.view(),
             &v.machines,
@@ -1228,9 +1218,700 @@ fn each_lossy_kind_of_the_house_and_its_lineage() {
             &v.full(mid("a")),
             None,
         ));
-        assert_eq!(
-            da, db,
-            "{way}: holding_digest cannot see the 6 missing lineages"
+        assert_eq!(da, db, "{way}: A and B agree on holding_digest");
+    }
+}
+
+#[test]
+fn a_narrow_carriage_and_a_shallow_machine_still_get_a_row_at_the_logs_place_and_a_thin_machine_nothing()
+ {
+    let mut v = Vault::of(&[
+        "a",
+        "narrow",
+        "shallow",
+        "narrow_shallow",
+        "thin",
+        "revoked",
+    ]);
+    let narrow_carriage = Carriage::at(&[world("w1")]);
+    assert!(
+        !narrow_carriage.admits(&log_place()),
+        "narrow carriage must not admit log_place() directly"
+    );
+    v.carries.insert(mid("narrow"), narrow_carriage.clone());
+    v.carries
+        .insert(mid("narrow_shallow"), narrow_carriage.clone());
+    v.carries.insert(mid("revoked"), Carriage::nothing());
+
+    let mut a = copy_with_house_kinds("a");
+    let at_log = seed_six_kinds(&mut a, log_place(), "f1-log", 10);
+    let at_w2 = seed_six_kinds(&mut a, world("w2"), "f1-w2", 30);
+    let holding_batch = record_holding(
+        &a.view(),
+        &Holding {
+            machine: mid("a"),
+            level: core_machine::Residence(6),
+            carriage: Carriage::whole_vault(),
+            compared_at: Some(Moment(50)),
+        },
+    );
+    a.write(50, holding_batch);
+    let holding_key = RowKey::by_id(crate::TABLE_HOLDING, mid("a").0);
+
+    let wants_narrow = v.full(mid("narrow"));
+    let wants_shallow = PeerWants {
+        level: Level::Shallow,
+        ..v.full(mid("shallow"))
+    };
+    let wants_narrow_shallow = PeerWants {
+        level: Level::Shallow,
+        ..v.full(mid("narrow_shallow"))
+    };
+    let wants_thin = PeerWants {
+        level: Level::Thin,
+        ..v.full(mid("thin"))
+    };
+    let wants_revoked = v.full(mid("revoked"));
+
+    let all_changed = changed_since(&a, 0);
+
+    // Narrow carriage, Shallow, and Narrow+Shallow all receive every row at log_place() with its
+    // lineage (never dropped and never downgraded to thin_index), while respecting RP-6 & level for w2.
+    for (name, wants) in [
+        ("narrow", &wants_narrow),
+        ("shallow", &wants_shallow),
+        ("narrow_shallow", &wants_narrow_shallow),
+    ] {
+        let full = units_for_peer(&a.view(), &v.machines, wants, None);
+        let (chg, _) = units_for_rows(&a.view(), &v.machines, wants, None, &all_changed);
+
+        assert!(
+            full.iter()
+                .any(|u| matches!(u, Unit::Row(c) if c.key == holding_key)),
+            "{name}: receives vault-wide replica.holding at log_place()"
         );
+        assert!(
+            !full
+                .iter()
+                .any(|u| matches!(u, Unit::Row(c) if c.key == crate::thin_index_key(&at_log.task))),
+            "{name}: entity at log_place() is sent whole, not downgraded to thin_index"
+        );
+        assert!(
+            !full
+                .iter()
+                .any(|u| matches!(u, Unit::Row(c) if c.key == at_w2.source)),
+            "{name}: unopened/unadmitted world(w2) record is not sent"
+        );
+
+        for (label, key) in at_log.derived() {
+            for (pass_name, list) in [("full pass", &full), ("changed-keys", &chg)] {
+                let unit = list
+                    .iter()
+                    .find_map(|u| match u {
+                        Unit::Row(c) if &c.key == key => Some(c),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| {
+                        panic!("{name} ({pass_name}): missing {label} at log_place()")
+                    });
+                assert!(
+                    unit.with.iter().any(|(k, _)| *k == lineage_key(key)),
+                    "{name} ({pass_name}): {label} at log_place() carries its lineage"
+                );
+            }
+            let u1 = row_unit_for_peer(&a.view(), &v.machines, wants, None, key)
+                .unwrap_or_else(|| panic!("{name}: row_unit_for_peer missing {label}"));
+            let u2 = row_unit_if_admitted(&a.view(), &v.machines, wants, None, key)
+                .unwrap_or_else(|| panic!("{name}: row_unit_if_admitted missing {label}"));
+            for (fn_name, u) in [("row_unit_for_peer", u1), ("row_unit_if_admitted", u2)] {
+                assert!(
+                    matches!(u, Unit::Row(c) if c.with.iter().any(|(k, _)| *k == lineage_key(key))),
+                    "{name}: {fn_name} carries lineage for {label} at log_place()"
+                );
+            }
+        }
+
+        let mut peer_copy = copy_with_house_kinds(name);
+        peer_copy.take_all(&v, mid("a"), &full);
+        assert_all_kept(&peer_copy, &at_log, name);
+    }
+
+    // Thin and revoked machines are sent NOTHING at all (not even at log_place()).
+    for (name, wants) in [("thin", &wants_thin), ("revoked", &wants_revoked)] {
+        assert!(
+            units_for_peer(&a.view(), &v.machines, wants, None).is_empty(),
+            "{name}: units_for_peer sends nothing"
+        );
+        assert!(
+            units_for_rows(&a.view(), &v.machines, wants, None, &all_changed)
+                .0
+                .is_empty(),
+            "{name}: units_for_rows sends nothing"
+        );
+        for (_, key) in at_log.derived() {
+            assert!(
+                row_unit_for_peer(&a.view(), &v.machines, wants, None, key).is_none(),
+                "{name}: row_unit_for_peer sends nothing"
+            );
+            assert!(
+                row_unit_if_admitted(&a.view(), &v.machines, wants, None, key).is_none(),
+                "{name}: row_unit_if_admitted sends nothing"
+            );
+        }
+        assert!(
+            row_unit_for_peer(&a.view(), &v.machines, wants, None, &holding_key).is_none(),
+            "{name}: row_unit_for_peer sends nothing for replica.holding"
+        );
+    }
+}
+
+#[test]
+fn a_mark_at_the_logs_place_reaches_every_machine_its_row_reaches() {
+    let mut v = Vault::of(&["a", "narrow", "shallow", "narrow_shallow", "thin"]);
+    let narrow_carriage = Carriage::at(&[world("w1")]);
+    v.carries.insert(mid("narrow"), narrow_carriage.clone());
+    v.carries.insert(mid("narrow_shallow"), narrow_carriage);
+
+    let mut a = copy_with_house_kinds("a");
+    let rec_decl = memory_record_decl();
+
+    // 1. A row at log_place() with BOTH lineage and a holders list riding beside it.
+    let (src_id, src_batch) = put_record(
+        &a.view(),
+        &rec_decl,
+        &owner_cx(10),
+        NewRecord {
+            place: log_place(),
+            text: "source to redact".into(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            origin: b"f2/src".to_vec(),
+            occurred: None,
+        },
+    )
+    .expect("source");
+    write_local(&mut a, 10, src_batch);
+    let src_key = record_key(src_id);
+
+    let (derived_id, derived_batch) = put_record(
+        &a.view(),
+        &rec_decl,
+        &owner_cx(11),
+        NewRecord {
+            place: log_place(),
+            text: "derived at log".into(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            written_from: vec![src_key.clone()],
+            origin: b"f2/derived".to_vec(),
+            occurred: None,
+        },
+    )
+    .expect("derived");
+    write_local(&mut a, 11, derived_batch);
+    let derived_key = record_key(derived_id);
+
+    // Held row with a memory.holders companion at log_place():
+    let (held_id, held_batch) = put_record(
+        &a.view(),
+        &held_note_decl(),
+        &a.cx(12),
+        NewRecord {
+            place: log_place(),
+            text: "held at log".into(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            origin: b"f2/held".to_vec(),
+            occurred: None,
+        },
+    )
+    .expect("held record");
+    let held_key = record_key(held_id);
+    a.write(12, held_batch);
+
+    // 2. Rows at log_place() to delete (Memory delete + Replica delete) and to erase.
+    let (mem_del_id, mem_del_batch) = put_record(
+        &a.view(),
+        &rec_decl,
+        &owner_cx(13),
+        NewRecord {
+            place: log_place(),
+            text: "to delete via memory".into(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            origin: b"f2/mem-del".to_vec(),
+            occurred: None,
+        },
+    )
+    .expect("mem_del");
+    write_local(&mut a, 13, mem_del_batch);
+    let mem_del_key = record_key(mem_del_id);
+
+    let rep_del_key = crate::tests::note_key("rep-del-at-log");
+    a.write(
+        14,
+        Batch::new().put(Draft::of(
+            rep_del_key.clone(),
+            crate::tests::NOTE,
+            log_place(),
+            &"to delete via replica".to_string(),
+        )),
+    );
+
+    let (erased_id, erased_batch) = put_record(
+        &a.view(),
+        &rec_decl,
+        &owner_cx(15),
+        NewRecord {
+            place: log_place(),
+            text: "to erase at log".into(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            written_from: Vec::new(),
+            origin: b"f2/erased".to_vec(),
+            occurred: None,
+        },
+    )
+    .expect("erased");
+    write_local(&mut a, 15, erased_batch);
+    let erased_key = record_key(erased_id);
+
+    let mut peer_narrow = copy_with_house_kinds("narrow");
+    let mut peer_shallow = copy_with_house_kinds("shallow");
+    let mut peer_narrow_shallow = copy_with_house_kinds("narrow_shallow");
+    let wants_narrow = v.full(mid("narrow"));
+    let wants_shallow = PeerWants {
+        level: Level::Shallow,
+        ..v.full(mid("shallow"))
+    };
+    let wants_narrow_shallow = PeerWants {
+        level: Level::Shallow,
+        ..v.full(mid("narrow_shallow"))
+    };
+    let wants_thin = PeerWants {
+        level: Level::Thin,
+        ..v.full(mid("thin"))
+    };
+
+    // Initial sync: rows + companions (lineage & holders) reach narrow, shallow, and narrow_shallow.
+    for (name, peer, wants) in [
+        ("narrow", &mut peer_narrow, &wants_narrow),
+        ("shallow", &mut peer_shallow, &wants_shallow),
+        (
+            "narrow_shallow",
+            &mut peer_narrow_shallow,
+            &wants_narrow_shallow,
+        ),
+    ] {
+        let units = units_for_peer(&a.view(), &v.machines, wants, None);
+        let held_unit = units
+            .iter()
+            .find_map(|u| match u {
+                Unit::Row(c) if c.key == held_key => Some(c),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name}: missing held row at log_place()"));
+        assert!(
+            held_unit
+                .with
+                .iter()
+                .any(|(k, _)| *k == holders_key(&held_key)),
+            "{name}: holders list rides beside held row at log_place()"
+        );
+        peer.take_all(&v, mid("a"), &units);
+        assert!(peer.view().get(&derived_key).is_some());
+        assert!(lineage_of(&peer.view(), &derived_key).is_some());
+        assert!(peer.view().get(&holders_key(&held_key)).is_some());
+        assert!(peer.view().get(&mem_del_key).is_some());
+        assert!(peer.view().get(&rep_del_key).is_some());
+        assert!(peer.view().get(&erased_key).is_some());
+    }
+
+    // Now write all three mark kinds at log_place(): redaction, delete (Memory + Replica), and erase.
+    let red = redact(
+        &a.view(),
+        &rec_decl,
+        &owner_cx(20),
+        &src_key,
+        "[redacted]".into(),
+    )
+    .expect("redact");
+    write_local(&mut a, 20, red);
+
+    let mdel = delete(&a.view(), &owner_cx(21), &mem_del_key, DeleteCause::Asked).expect("delete");
+    write_local(&mut a, 21, mdel);
+
+    let rdel = mark_delete(&a.view(), &rep_del_key, Moment(22)).expect("mark_delete");
+    a.write(22, rdel);
+
+    let (_, eb) = erase_begin(&a.view(), &owner_cx(23), &erased_key).expect("erase_begin");
+    write_local(&mut a, 23, eb);
+
+    // Even before purge, erased_key is kept out (RP-4) and its erase mark leaves as Unit::EraseMark!
+    for (name, wants) in [
+        ("narrow", &wants_narrow),
+        ("shallow", &wants_shallow),
+        ("narrow_shallow", &wants_narrow_shallow),
+    ] {
+        let pre_purge = units_for_peer(&a.view(), &v.machines, wants, None);
+        assert!(
+            !pre_purge
+                .iter()
+                .any(|u| matches!(u, Unit::Row(c) if c.key == erased_key)),
+            "{name}: row in an erase does not leave at log_place() before purge"
+        );
+        assert!(
+            pre_purge.iter().any(
+                |u| matches!(u, Unit::EraseMark(m) if m.marked().as_ref() == Some(&erased_key))
+            ),
+            "{name}: erase mark at log_place() leaves as Unit::EraseMark"
+        );
+    }
+
+    let pg = purge(&a.view(), &owner_cx(24), &erased_key).expect("purge");
+    write_local(&mut a, 24, pg);
+
+    // Thin machine receives none of the marks or rows.
+    assert!(
+        units_for_peer(&a.view(), &v.machines, &wants_thin, None).is_empty(),
+        "thin machine receives no row and no mark at log_place()"
+    );
+
+    // Narrow, Shallow, and Narrow+Shallow receive every mark at log_place() as its mark unit.
+    let red_mark_key = mark_key_of(&src_key);
+    for (name, peer, wants) in [
+        ("narrow", &mut peer_narrow, &wants_narrow),
+        ("shallow", &mut peer_shallow, &wants_shallow),
+        (
+            "narrow_shallow",
+            &mut peer_narrow_shallow,
+            &wants_narrow_shallow,
+        ),
+    ] {
+        let units = units_for_peer(&a.view(), &v.machines, wants, None);
+        assert!(
+            units.iter().any(|u| matches!(
+                u,
+                Unit::Row(c) if c.key == red_mark_key && c.merge == MergeRule::StrongerMark
+            )),
+            "{name}: redaction mark at log_place() leaves with MergeRule::StrongerMark"
+        );
+        assert!(
+            units.iter().any(
+                |u| matches!(u, Unit::DeleteMark(m) if m.marked().as_ref() == Some(&mem_del_key))
+            ),
+            "{name}: Memory delete mark at log_place() leaves as Unit::DeleteMark"
+        );
+        assert!(
+            units.iter().any(
+                |u| matches!(u, Unit::DeleteMark(m) if m.marked().as_ref() == Some(&rep_del_key))
+            ),
+            "{name}: Replica delete mark at log_place() leaves as Unit::DeleteMark"
+        );
+        assert!(
+            units.iter().any(
+                |u| matches!(u, Unit::EraseMark(m) if m.marked().as_ref() == Some(&erased_key))
+            ),
+            "{name}: erase mark at log_place() leaves as Unit::EraseMark"
+        );
+
+        peer.take_all(&v, mid("a"), &units);
+        let view = peer.view();
+        assert!(
+            lineage_of(&view, &derived_key).is_some_and(|l| l.sealed.is_some()),
+            "{name}: redaction at log_place() sealed derived row"
+        );
+        assert!(
+            view.get(&mem_del_key).is_none()
+                && matches!(mark_of(&view, &mem_del_key), Some(Mark::Deleted { .. })),
+            "{name}: Memory delete mark removed row at log_place()"
+        );
+        assert!(
+            view.get(&rep_del_key).is_none(),
+            "{name}: Replica delete mark removed row at log_place()"
+        );
+        assert!(
+            view.get(&erased_key).is_none()
+                && matches!(mark_of(&view, &erased_key), Some(Mark::Erased { .. })),
+            "{name}: erase mark destroyed row at log_place()"
+        );
+    }
+}
+
+mod row_law_property {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn level_of(idx: u8) -> Level {
+        match idx % 6 {
+            0 => Level::Thin,
+            1 => Level::Shallow,
+            2 => Level::FollowWorlds,
+            3 => Level::RecentMonths,
+            4 => Level::Predicted,
+            _ => Level::FullCopy,
+        }
+    }
+
+    fn carriage_of(idx: u8) -> Carriage {
+        match idx % 3 {
+            0 => Carriage::nothing(),
+            1 => Carriage::at(&[world("w1")]),
+            _ => Carriage::whole_vault(),
+        }
+    }
+
+    /// Signature of WHAT a unit carries (unit variant, merge rule, and companion key set),
+    /// independent of the row's place.
+    fn unit_shape(u: &Unit) -> (&'static str, Option<MergeRule>, BTreeSet<RowKey>) {
+        match u {
+            Unit::Row(c) => (
+                "row",
+                Some(c.merge),
+                c.with.iter().map(|(k, _)| k.clone()).collect(),
+            ),
+            Unit::DeleteMark(m) => (
+                "delete_mark",
+                None,
+                m.with.iter().map(|(k, _)| k.clone()).collect(),
+            ),
+            Unit::EraseMark(_) => ("erase_mark", None, BTreeSet::new()),
+            Unit::Catalogue(_) => ("catalogue", None, BTreeSet::new()),
+            Unit::Act(_) => ("act", None, BTreeSet::new()),
+        }
+    }
+
+    fn seed_one(
+        kind_choice: u8,
+        place: Place,
+        with_lineage: bool,
+        mark_kind: u8,
+    ) -> (Copy, RowKey, Option<RowKey>) {
+        let mut c = copy_with_house_kinds("a");
+        let rec_decl = memory_record_decl();
+        let src_key = if with_lineage {
+            let (sid, sb) = put_record(
+                &c.view(),
+                &rec_decl,
+                &owner_cx(5),
+                NewRecord {
+                    place,
+                    text: "src".into(),
+                    fields: BTreeMap::new(),
+                    source: Source::UserStated,
+                    level: level::RESTRICTED,
+                    written_from: Vec::new(),
+                    origin: b"prop/src".to_vec(),
+                    occurred: None,
+                },
+            )
+            .unwrap();
+            write_local(&mut c, 5, sb);
+            Some(record_key(sid))
+        } else {
+            None
+        };
+        let wf: Vec<RowKey> = src_key.clone().into_iter().collect();
+
+        let key = match kind_choice % 5 {
+            0 => {
+                // memory.record (LaterStamp on TABLE_RECORD)
+                let (rid, rb) = put_record(
+                    &c.view(),
+                    &rec_decl,
+                    &owner_cx(10),
+                    NewRecord {
+                        place,
+                        text: "rec".into(),
+                        fields: BTreeMap::new(),
+                        source: Source::UserStated,
+                        level: level::PRIVATE,
+                        written_from: wf,
+                        origin: b"prop/rec".to_vec(),
+                        occurred: None,
+                    },
+                )
+                .unwrap();
+                write_local(&mut c, 10, rb);
+                record_key(rid)
+            }
+            1 => {
+                // agentdef.form (BothStand table)
+                let k = RowKey::new(AGENTDEF_FORM, b"prop/form".to_vec());
+                let view = c.view();
+                let batch = put_table_row(
+                    &view,
+                    SideRows(&view),
+                    &|_| true,
+                    &agentdef_form_decl(),
+                    &owner_cx(10),
+                    Draft::of(k.clone(), AGENTDEF_FORM, place, &"form".to_string()),
+                    &wf,
+                )
+                .unwrap();
+                write_local(&mut c, 10, batch);
+                k
+            }
+            2 => {
+                // replica.erase_confirmation (Shape::Record -> ByIdentity)
+                let conf = EraseConfirmation {
+                    asked: crate::tests::note_key("asked"),
+                    machine: mid("a"),
+                    at: Moment(10),
+                };
+                let k = crate::holding::confirmation_key(&conf.asked, conf.machine);
+                let mut d =
+                    crate::draft_in_form(k.clone(), crate::KIND_ERASE_CONFIRMATION, place, &conf);
+                d.place = place;
+                c.write(10, Batch::new().put(d));
+                k
+            }
+            3 => {
+                // replica.holding (Shape::Table -> LaterStamp)
+                let h = Holding {
+                    machine: mid("a"),
+                    level: core_machine::Residence(6),
+                    carriage: Carriage::whole_vault(),
+                    compared_at: None,
+                };
+                let k = RowKey::by_id(crate::TABLE_HOLDING, mid("a").0);
+                c.write(
+                    10,
+                    Batch::new().put(crate::draft_in_form(
+                        k.clone(),
+                        crate::KIND_HOLDING,
+                        place,
+                        &h,
+                    )),
+                );
+                k
+            }
+            _ => {
+                // Unknown / undeclared kind (CONDITION NOT READ)
+                let unk = Name::new("unknown.kind");
+                let k = RowKey::new(unk.clone(), b"prop/unk".to_vec());
+                c.write(
+                    10,
+                    Batch::new().put(Draft::of(k.clone(), unk, place, &"raw".to_string())),
+                );
+                k
+            }
+        };
+
+        // Apply optional mark (only on memory.record / agentdef.form which accept marks).
+        let mark_key = if (kind_choice % 5) <= 1 {
+            match mark_kind % 4 {
+                1 if (kind_choice % 5) == 0 => {
+                    let red = redact(
+                        &c.view(),
+                        &rec_decl,
+                        &owner_cx(20),
+                        &key,
+                        "[redacted]".into(),
+                    )
+                    .unwrap();
+                    write_local(&mut c, 20, red);
+                    Some(mark_key_of(&key))
+                }
+                2 => {
+                    if (kind_choice % 5) == 0 {
+                        let del =
+                            delete(&c.view(), &owner_cx(20), &key, DeleteCause::Asked).unwrap();
+                        write_local(&mut c, 20, del);
+                        Some(mark_key_of(&key))
+                    } else {
+                        let del = mark_delete(&c.view(), &key, Moment(20)).unwrap();
+                        c.write(20, del);
+                        Some(crate::unit::mark_key_in(crate::TABLE_DELETE_MARK, &key))
+                    }
+                }
+                3 => {
+                    let (_, eb) = erase_begin(&c.view(), &owner_cx(20), &key).unwrap();
+                    write_local(&mut c, 20, eb);
+                    Some(mark_key_of(&key))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+
+        (c, key, mark_key)
+    }
+
+    fn find_unit<'a>(units: &'a [Unit], k: &RowKey) -> Option<&'a Unit> {
+        units.iter().find(|u| match u {
+            Unit::Row(c) => &c.key == k,
+            Unit::DeleteMark(m) | Unit::EraseMark(m) => &m.key == k,
+            _ => false,
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        #[test]
+        fn place_decides_who_carries_and_kind_decides_what_leaves(
+            kind_choice in 0u8..5,
+            with_lineage in any::<bool>(),
+            mark_kind in 0u8..4,
+            level_idx in 0u8..6,
+            carriage_idx in 0u8..3,
+        ) {
+            let v = Vault::of(&["a", "b"]);
+            let (at_log, key_log, mk_log) =
+                seed_one(kind_choice, log_place(), with_lineage, mark_kind);
+            let (at_w1, key_w1, mk_w1) =
+                seed_one(kind_choice, world("w1"), with_lineage, mark_kind);
+
+            // Law 1 (WHAT): for an admitted full peer, log_place() and world("w1") emit the exact
+            // same unit shape, MergeRule, and companion key set for both the row and any mark.
+            let full_b = v.full(mid("b"));
+            let units_log = units_for_peer(&at_log.view(), &v.machines, &full_b, None);
+            let units_w1 = units_for_peer(&at_w1.view(), &v.machines, &full_b, None);
+            prop_assert_eq!(
+                find_unit(&units_log, &key_log).map(unit_shape),
+                find_unit(&units_w1, &key_w1).map(unit_shape)
+            );
+            if let (Some(ml), Some(mw)) = (&mk_log, &mk_w1) {
+                prop_assert_eq!(
+                    find_unit(&units_log, ml).map(unit_shape),
+                    find_unit(&units_w1, mw).map(unit_shape)
+                );
+            }
+
+            // Law 2 (WHO): at log_place(), a peer receives the row/mark iff level != Thin and
+            // !carriage.is_nothing(), with the exact same unit shape as a FullCopy whole-vault peer.
+            let level = level_of(level_idx);
+            let carriage = carriage_of(carriage_idx);
+            let wants = PeerWants {
+                level,
+                carriage: carriage.clone(),
+                ..v.full(mid("b"))
+            };
+            let peer_units = units_for_peer(&at_log.view(), &v.machines, &wants, None);
+            let expected_sends = level != Level::Thin && !carriage.is_nothing();
+            if expected_sends {
+                prop_assert_eq!(
+                    find_unit(&peer_units, &key_log).map(unit_shape),
+                    find_unit(&units_log, &key_log).map(unit_shape)
+                );
+                if let Some(ml) = &mk_log {
+                    prop_assert_eq!(
+                        find_unit(&peer_units, ml).map(unit_shape),
+                        find_unit(&units_log, ml).map(unit_shape)
+                    );
+                }
+            } else {
+                prop_assert!(peer_units.is_empty());
+            }
+        }
     }
 }

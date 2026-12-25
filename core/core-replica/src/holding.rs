@@ -83,6 +83,25 @@ impl Carriage {
         let chain = ParentChain::alone(*place);
         self.reaches.iter().any(|r| r.reaches(&target, &chain)) && !self.except.iter().any(|r| r.reaches(&target, &chain))
     }
+    /// True when a machine with this `Carriage` carries a row (or a mark, when `mark` is true) at
+    /// `place`: nothing when its Grant was taken back (`is_nothing`), every vault-wide place
+    /// (`vault_wide`) otherwise, and any other place only when its Grant admits it (`admits_world`
+    /// for a mark, `admits` for a row).
+    pub(crate) fn carries(&self, place: &Place, mark: bool) -> bool {
+        !self.is_nothing()
+            && (vault_wide(place)
+                || if mark {
+                    self.admits_world(place.world)
+                } else {
+                    self.admits(place)
+                })
+    }
+}
+
+/// A row of the whole vault (the authority log's place, where Replica's own travelling rows sit
+/// too): every machine of the vault carries it.
+pub(crate) fn vault_wide(place: &Place) -> bool {
+    *place == log_place()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -261,7 +280,12 @@ pub fn who_else_holds(
         let answer = match holding_of(view, m) {
             _ if !reachable.contains(&m) => HolderAnswer::Unknown,
             None => HolderAnswer::Unknown,
-            Some(h) if residence_level(h.level).level == Level::Thin || !h.carriage.admits(place) => HolderAnswer::DoesNotHold,
+            Some(h)
+                if residence_level(h.level).level == Level::Thin
+                    || !h.carriage.carries(place, false) =>
+            {
+                HolderAnswer::DoesNotHold
+            }
             Some(h) if residence_level(h.level).level == Level::FullCopy && h.compared_at.is_some() => HolderAnswer::Holds,
             Some(_) => HolderAnswer::Unknown,
         };

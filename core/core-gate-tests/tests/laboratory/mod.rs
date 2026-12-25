@@ -1132,6 +1132,12 @@ impl Lab {
     /// A second machine of the Owner's in its own folder, paired with a full copy and carrying
     /// `self.packs`, so it can be closed and reopened with another build (`reopen_with`).
     pub fn pair_in_folder(&mut self) -> Lab {
+        self.pair_in_folder_with_reach(Reach::Vault, ResidenceLevel::FullCopy)
+    }
+
+    /// A second machine of the Owner's in its own folder, paired with `reach` and `level` and
+    /// carrying `self.packs`, so it can be compacted, unpacked, closed and reopened.
+    pub fn pair_in_folder_with_reach(&mut self, reach: Reach, level: ResidenceLevel) -> Lab {
         let dir = tempfile::tempdir().unwrap();
         let keys = Keystore::open(&dir.path().join("keys")).unwrap();
         let mut peer = OpenArgs::new(StoreAt::Folder(dir.path().join("vault")), keys, self.next())
@@ -1142,7 +1148,7 @@ impl Lab {
             .open()
             .unwrap();
         let link = ShowLinkArgs {
-            reach: Reach::Vault,
+            reach,
             answer: Some(LinkAnswer {
                 owner: self.owner,
                 class: MachineClass::Yours,
@@ -1155,7 +1161,7 @@ impl Lab {
             .answer_pairing_as(&pin, DeviceClass::Computer, t)
             .unwrap();
         self.owner(REDEEM, &reply);
-        let (machine, level) = (MachineId(peer.machine()), ResidenceLevel::FullCopy);
+        let machine = MachineId(peer.machine());
         self.owner(SET_RESIDENCE, &ResidenceArgs { machine, level });
         self.exchange(&mut peer);
         Lab {
