@@ -1,5 +1,16 @@
 # pack-talk: notes of the first build, its mend runs and the keeper's run
 
+## A room's threads, and the project a thread became (Fri 25 Dec 2026, row a-room-lists-its-threads-with-their-state-and-counts)
+- `talk.read.threads` answers every thread of a room its reader is shown, by links and moments and with no word of a
+  turn: the root, the newest reply, the count of the replies (of one page's threads) and the project. The indexes of a
+  room (`room_index`) name the turns; a turn counts only where a point read gives it to this act, so a private thread is
+  in the answer of those who may read it and in nobody else's. It says no state: the rule for that is the pack `room`'s.
+- `talk.room.link_origin` IS BUILT. Its row is the kind `talk.room.origin`: one row of the home room, under its
+  conversation's key and gone with it, at the project's place and read by whoever is in that place. It holds the turn the
+  room was born from and the project of its place. That the turn stands is not checked at the link: the room it stands in
+  is no part of the input. A read takes the link by the turn's key in the room it reads, so a link to no turn is in no
+  answer.
+
 ## A post in a private thread lands (Wed 23 Dec 2026, row a-post-in-a-private-thread-lands, TALK-N10)
 - **TALK-N10 LANDED.** A member of a private thread now posts turns in it through the real Gate (the first post off its
   trunk anchor turn and every later post in the thread). The pack checks a thread post's anchor first with one point
@@ -595,7 +606,7 @@ Rules of the old stream code, case by case:
   no word of text. A refusal's text names rules and ids.
 
 ## What is NOT done, each with its reason
-- The keeper's run (talk-5) did NOT build: `talk.room.link_origin` (a row of its own; `talk.not_built`); `talk.session.seat` and a session's `seated` route (person's window line C: a session row is
+- The keeper's run (talk-5) did NOT build: `talk.room.link_origin` (built since: the section on a room's threads, at the top); `talk.session.seat` and a session's `seated` route (person's window line C: a session row is
   born once, so a seat opens a new seated session the plan must pick; its ask needs an honest class, TALK-N7, and
   the core's counts, C2); a sub-session's way back
   as a trunk reply plus a claim (line D; the core's page 50 says not to write a claim from a private thread's turns
@@ -690,7 +701,10 @@ Rules of the old stream code, case by case:
   (`StreamEndArgs { stream }` to `StreamEnded { posted: Option<Posted> }`).
 - The refusal `talk.already_answered` names the first answer: its hex id is the text after the last space.
 - `talk.session.close`: `SessionCloseArgs { room }` to `SessionClosed { session: Option<Id> }` (the open session it
-  ended). `talk.room.link_origin` refuses `talk.not_built`; `talk.keeper_missing` is gone.
+  ended). `talk.keeper_missing` is gone.
+- `talk.room.link_origin` (`LinkOriginArgs` to `Linked`), at the project's place: the first link of a room stands, the same
+  one again writes nothing, another is refused `talk.link_refused`.
+- `talk.read.threads` (`ReadThreadsArgs` to `ThreadsRead`, power `talk.read.room`): the pack `room` asks it.
 - `talk.read.span` on the trunk reads the main line.
 - A file part: `parts` of `talk.turn.post`, `turn_files` in every read of a turn, `talk.read.turn_file` (`ReadFileArgs` to
   `FileRead`) and `talk.turn.file.take_out` (`FileNamed` to the same). The kind `talk.turn.file` is this pack's to write.

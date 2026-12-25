@@ -8,8 +8,9 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::reaction_chain::Reactor;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 
 /// How a turn ends: on its last message. `Incomplete` is an interrupted reply that holds only what arrived.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -461,6 +462,75 @@ pub struct ReadSpanArgs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpanRead {
     pub turns: Vec<TurnSeen>,
+}
+
+/// One thread of a room: the trunk turn it hangs on and, of a private thread, the place of its own it stands at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ThreadName {
+    pub root: Id,
+    /// `None`: it stands at the place of the call.
+    pub place: Option<Place>,
+}
+
+/// Where a thread stands in a list of a room's threads, the newest activity first. A list goes on after it though the
+/// thread has moved since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadAfter {
+    pub at: Moment,
+    pub thread: ThreadName,
+}
+
+impl ThreadAfter {
+    /// The order of such a list: the newest first, and of one moment by the thread's name.
+    pub fn order(&self) -> (Reverse<Moment>, ThreadName) {
+        (Reverse(self.at), self.thread)
+    }
+}
+
+/// `talk.read.threads`: the threads of `room` this reader is shown, by their links and moments and with no word of a turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadThreadsArgs {
+    pub room: Id,
+    /// Turns and messages whose thread is asked for (what a task was made from). The thread of each is in the list
+    /// though nobody has replied in it.
+    pub of: Vec<Id>,
+    /// The replies of the `rows` threads after this one are counted.
+    pub after: Option<ThreadAfter>,
+    pub rows: u32,
+}
+
+/// One thread of the list: a trunk turn this reader is shown a reply to, one that `of` asks for, or one that was turned
+/// into a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadLinks {
+    pub thread: ThreadName,
+    /// `None`: this reader is not shown its root.
+    pub root_at: Option<Moment>,
+    pub last_reply_at: Option<Moment>,
+    /// How many replies this reader is shown, of a thread whose replies were counted.
+    pub replies: Option<u64>,
+    /// The project it was turned into (`talk.room.link_origin`), where this reader is shown that.
+    pub project: Option<Id>,
+}
+
+impl ThreadLinks {
+    /// Its place in the list: the moment of its newest activity, a reply's or its root's.
+    pub fn stands(&self) -> ThreadAfter {
+        ThreadAfter {
+            at: self.root_at.max(self.last_reply_at).unwrap_or_default(),
+            thread: self.thread,
+        }
+    }
+}
+
+/// What `talk.read.threads` answers: every thread, the newest activity first ([`ThreadAfter::order`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadsRead {
+    pub threads: Vec<ThreadLinks>,
+    /// Of `of`, each one whose thread this reader is shown.
+    pub of: Vec<(Id, ThreadName)>,
+    /// `talk.thread.fresh_for`, in seconds.
+    pub fresh_for: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

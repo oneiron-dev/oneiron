@@ -14,8 +14,9 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 pub use forms_tasks::{
-    AskArgs, AskArgsFirst, AskSeen, Asked, Brief, CreateArgs, Created, DispatchQuery, DispatchSeen,
-    ExpectedState, Judged, KeyedAskArgs, KeyedAsked, ListQuery, ListSeen, Moved, ResultRow,
+    AskArgs, AskArgsFirst, AskSeen, Asked, Brief, ByOriginArgs, ByOriginSeen, CreateArgs, Created,
+    DispatchQuery, DispatchSeen, ExpectedState, Judged, KeyedAskArgs, KeyedAsked, ListQuery,
+    ListSeen, Moved, OriginTask, ResultRow,
     ResultSeen, ReviewSeen, ReviewedCreateArgs, ReviseArgs, Revised, SettlementRow, TaskRef,
     TaskReview, TaskSeen, TaskWait, TrackerChanged, TrackerHow, TrackerTold, WaitSeen, WordSeen,
 };
@@ -72,6 +73,8 @@ pub mod names {
     pub const TRIES_SEEN: Name = Name::new("tasks.form.tries_seen");
     pub const QUESTIONS_ARGS: Name = Name::new("tasks.form.questions_args");
     pub const QUESTIONS_SEEN: Name = Name::new("tasks.form.questions_seen");
+    pub const BY_ORIGIN_ARGS: Name = Name::new("tasks.form.by_origin_args");
+    pub const BY_ORIGIN_SEEN: Name = Name::new("tasks.form.by_origin_seen");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1096,6 +1099,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<TriesWire>(names::TRIES_SEEN);
     w.form::<QuestionsArgs>(names::QUESTIONS_ARGS);
     w.form::<QuestionsSeen>(names::QUESTIONS_SEEN);
+    w.form::<ByOriginArgs>(names::BY_ORIGIN_ARGS);
+    w.form::<ByOriginSeen>(names::BY_ORIGIN_SEEN);
     w.form::<SectionRequest>(ports::BOARD_FORM_REQUEST);
     w.form::<SectionAnswer>(ports::BOARD_FORM_ANSWER);
 }

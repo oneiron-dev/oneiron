@@ -86,6 +86,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             kinds::SESSION_CLOSED,
             kinds::ROOM_INDEX,
             kinds::ROOM_BY_PLACE,
+            kinds::ROOM_ORIGIN,
             kinds::WAKE_MARK,
             kinds::WATCH_HIT,
             kinds::WAKE_SLOT,

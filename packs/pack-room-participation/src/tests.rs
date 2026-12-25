@@ -21,8 +21,8 @@ fn the_declaration_is_true_and_its_pin_is_stable() {
     assert!(d.kinds.iter().all(|kind| kind.readers == ReaderRule::ReadersOfSources && kind.reader_rule_fits()), "every row is read by the readers of the row it is written from");
     let card_rows = [kinds::OFFER, kinds::OFFER_ANSWER, kinds::VOTE];
     assert!(d.kinds.iter().filter(|kind| card_rows.contains(&kind.name)).all(|kind| kind.goes_with == vec![crate::declaration::PERSON]), "a card and its rows go with the erase of their agent");
-    assert_eq!(d.keys.len(), 5, "the five keys a verb or the hook reads");
-    assert!(d.keys.iter().all(|key| key.set_by == SetBy::default()), "the five keys are normal");
+    assert_eq!(d.keys.len(), 6, "the six keys a verb or the hook reads");
+    assert!(d.keys.iter().all(|key| key.set_by == SetBy::default()), "the six keys are normal");
     // Nothing is declared that no code reads: the three keys of the roster's run are not here yet.
     assert!(d.keys.iter().all(|key| !["room.unnamed_wake", "room.host", "room.nudge_after"].contains(&key.name.as_str())));
     let default = |name| d.keys.iter().find(|key| key.name == name).expect("declared").default.clone();

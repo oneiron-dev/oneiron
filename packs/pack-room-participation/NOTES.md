@@ -58,6 +58,23 @@ walk for unnamed turns (`host_walk::room_host`, line 3), the before-hook's `room
 takes no `CoreCalls`), a pack's close hook of a try (G89), seat-acted claims/cards (G34), and subject controls (payer,
 per-agent-in-room settings).
 
+A ROOM'S THREADS WITH THEIR STATE (the row `a-room-lists-its-threads-with-their-state-and-counts`, Design 25 Dec 2026).
+`room.threads` answers a room's threads, the newest activity first and a page at a time: each one's root turn, state,
+last message, replies, open tasks, waits and project, and over the whole room how many are not quiet. The state is
+`thread_liveness`'s and nobody else's. `body/threads.rs` gathers what it is told: the links and moments from `talk`, the
+tasks made from the threads (`CreateArgs::origin`) from `tasks`. A trunk turn is a thread once it has a reply, a task
+made from it or a project; a bare one is not listed, though the rule would call a fresh one active.
+- NO ROOM IS TOO LARGE: the rule reads one thread from its root, its newest reply and its own tasks, so `one_thread.rs`
+  asks it for one thread at a time and no room meets `LIVENESS_FOLD_CEILING`. Nothing is kept, so nothing is made again.
+  A proptest holds that reading to the fold of the whole room.
+- WHAT WAITS: a wait begins where `tasks` says so (an ask, a blocked or paused task, a review), and an open task with a
+  PERSON of the room waits since it was given. A person who is not of the room is not known here as one: a private
+  thread's task that such a one has counts as work.
+- WHAT A READER SEES: only what a point read of the turn gives them. A private thread is in the list and the count of
+  those who may read it alone. A reader who is not shown the project's home room sees its thread as not turned into one.
+- TIME ALONE PUSHES NOTHING: a subscription is told at the next commit that changes its answer, so a thread whose
+  freshness runs out reads quiet at the next read or push.
+
 ## The gate, sentence by sentence (the brief, section 6)
 
 | # | Sentence | State | Test, or the need |
@@ -221,10 +238,10 @@ turn of a room before ROOM-N3.
   hand by a holder of the power `room.offer.age`: no role preset gives it, so the Owner alone. A call by hand is
   cut to the call's place and ages nothing that is not due. (An armed job's entry declared for the core alone is
   refused at its firing: with the chief.)
-- PORTED MODULES NO VERB REACHES YET, waiting for ROSTER (kept; lines with their own tests): `thread_liveness.rs`
-  (579; the nudge and `talk.thread.fresh_for`), `host_walk.rs` (380; the host of a room), `speech_grounds.rs`
-  (440; `ground_to_speak`, `participants`, `claim_holder_released`), and of `claim_settle.rs` (239)
-  `answer_that_holds` and `settle_slot` (G50). `wake_rule.rs` (325) and `wake_plan.rs` (80) are reached by the
+- PORTED MODULES NO VERB REACHES YET, waiting for ROSTER (kept; lines with their own tests): `host_walk.rs` (380; the
+  host of a room), `speech_grounds.rs` (440; `ground_to_speak`, `participants`, `claim_holder_released`), and of
+  `claim_settle.rs` (239) `answer_that_holds` and `settle_slot` (G50). `thread_liveness.rs` is reached by
+  `room.threads`; the nudge of a waiting thread (`room.nudge`) is not built. `wake_rule.rs` (325) and `wake_plan.rs` (80) are reached by the
   entry that hears, which knows nobody of a room until ROSTER.
 - A Setting at a room, and for one agent in one room (`room.posture`, `room.host`): the plan's subject controls.
   The keys sit at the vault, a project and a person today.
@@ -268,7 +285,11 @@ turn of a room before ROOM-N3.
   turn's thread, or the turn's own id where it opens one; the caller needs `tasks.list` at the claim's place.
 - `Who` gained `cards_refused: Option<Name>` AT ITS END (third run): `Some(room.over_bound)` when the vault holds
   more cards than one read takes; `cards` is then empty. The pack's own Grant asks for `tasks.list` (third run).
-- `room.who`, the card's five verbs, the kinds, the five keys and every form: `src/forms.rs` and `src/lib.rs`.
+- `room.who`, the card's five verbs, the kinds, the six keys and every form: `src/forms.rs` and `src/lib.rs`.
+- `room.threads` (`ThreadsArgs { room, after, rows }` to `Threads { threads, not_quiet, next, tasks_unreadable }`), at
+  the room's place, under the power `room.who`. It asks `talk.read.threads` (power `talk.read.room`), `tasks.by_origin`
+  (power `tasks.list`) and, for an open task somebody has, `scope.read_roster` (power `memory.read`) inside its caller's
+  own act: the caller holds those powers too, and a refusal of one is this read's.
 - It leans on: `talk` (the turns it writes, rows of the core's kind `memory.turn`, which this pack hears directly: the core's `TurnBody` and in it `talk`'s
   `TurnKept`; `TurnPlacing`, which both posts begin with; the verbs
   `talk.turn.post`, `talk.stream.begin`) and
@@ -276,7 +297,8 @@ turn of a room before ROOM-N3.
   `forms-dispatch`; and on `tasks` (`tasks.list`, `ListArgs` with its cursor `after`; of
   `TasksSeen` the length of its list and, where it is empty, `next`), whose two forms the crate `forms-tasks` does not
   hold yet: they are spelt again in `src/forms.rs`, marked `NAMES[tasks]`, and the bytes of `ListArgs` and of an empty
-  `TasksSeen` are compared with `tasks`' own forms in the tests.
+  `TasksSeen` are compared with `tasks`' own forms in the tests. The forms of `talk.read.threads` and `tasks.by_origin`
+  are those crates' own types.
 
 ## Five-Loss Guard List (break-to-prove)
 

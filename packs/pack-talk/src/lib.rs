@@ -88,6 +88,10 @@ pub mod kinds {
     /// and one row naming each such place. A read at a private thread's place walks only the families of the places
     /// that hold it, so it costs what it returns, not the room's length. Keyed under the conversation's kept key.
     pub const ROOM_BY_PLACE: Name = Name::new("talk.room.by_place");
+    /// The turn a home room was born from and the project it is the home of, ids alone (`talk.room.link_origin`): one
+    /// row for each such room, at the project's place, read by whoever reads there. Keyed under the room's
+    /// conversation, so it goes with the conversation's erase.
+    pub const ROOM_ORIGIN: Name = Name::new("talk.room.origin");
     /// A turn that arrives in parts, on the machine that takes it: ids, counts and moments, and its saved text as
     /// large bytes that go with the row.
     pub const STREAM: Name = Name::new("talk.stream");
@@ -161,12 +165,14 @@ pub mod verbs {
     pub const READ_SESSION: Name = Name::new("talk.read.session");
     /// Write: ends the open session of a room; the next turn opens a new one.
     pub const SESSION_CLOSE: Name = Name::new("talk.session.close");
-    /// Write: a home room points at the turn it was born from.
+    /// Write: a home room, at its project's place, points at the turn of another room it was born from.
     pub const ROOM_LINK_ORIGIN: Name = Name::new("talk.room.link_origin");
     /// Read: a room by time and id, with visible answer links on its headers.
     pub const READ_ROOM: Name = Name::new("talk.read.room");
     /// Read: a thread from its root.
     pub const READ_THREAD: Name = Name::new("talk.read.thread");
+    /// Read: the threads of a room this reader is shown, the newest activity first: links, moments and counts, no text.
+    pub const READ_THREADS: Name = Name::new("talk.read.threads");
     /// Read: the answers to a turn and the strips of what they quote, paged.
     pub const READ_REPLIES: Name = Name::new("talk.read.replies");
     /// Read: one turn, with the same visible answer link as on its header.
@@ -361,8 +367,7 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("talk.input_unreadable");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("talk.no_such_entry");
-    /// The verb's write is not built in this build (`talk.session.close`, `talk.room.link_origin`): nothing was
-    /// written. It names the verb.
+    /// The verb's write is not built in this build: nothing was written. It names the verb. No verb refuses with it now.
     pub const NOT_BUILT: Name = Name::new("talk.not_built");
     /// `talk.turn.carry_answer` names no ask or request at the frame's place (an id that is no talk ask, such as a
     /// grant, a role, a permission, a consent or a Setting, or an ask at another place): nothing was written. A

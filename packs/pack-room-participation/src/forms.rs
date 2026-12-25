@@ -2,11 +2,12 @@
 //! its four kinds of row. The core never reads them; their names in the declaration are [`names`]. Another pack's
 //! builder spells a form again in its own crate (it cannot name this crate).
 
+pub use crate::thread_liveness::ThreadState;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 pub use forms_dispatch::{Cause, WakeArgs};
-pub use forms_talk::{OnceFor, OnceScope, TurnPlacing};
+pub use forms_talk::{OnceFor, OnceScope, ThreadAfter, TurnPlacing};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -25,6 +26,8 @@ pub mod names {
     pub const CARD_MOVED: Name = Name::new("room.form.card_moved");
     pub const WHO_ARGS: Name = Name::new("room.form.who_args");
     pub const WHO: Name = Name::new("room.form.who");
+    pub const THREADS_ARGS: Name = Name::new("room.form.threads_args");
+    pub const THREADS: Name = Name::new("room.form.threads");
     pub const HEARD: Name = Name::new("room.form.heard");
     pub const WAKES: Name = Name::new("room.form.wakes");
     pub const ARMED: Name = Name::new("room.form.armed");
@@ -274,6 +277,53 @@ pub struct Who {
     /// The refusal word of the cards part alone. `None` always since 23 Dec 2026: no count cuts or refuses the cards.
     /// (Added at the end.)
     pub cards_refused: Option<core_pack_api::base::register::Name>,
+}
+
+// ---- `room.threads` ----
+
+/// The threads a page of `room.threads` holds when its caller names no count and no Setting does.
+pub const THREADS_FIRST_PAGE: u32 = 256;
+
+/// `room.threads`: the threads of `room` the caller may read, the newest activity first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadsArgs {
+    pub room: Id,
+    /// The page goes on after this thread: the `next` of the page before it.
+    pub after: Option<ThreadAfter>,
+    /// How many threads the page holds, at most what `room.threads.page_max` lets one hold. `None`: as many as that
+    /// Setting says, else a first page of [`THREADS_FIRST_PAGE`].
+    pub rows: Option<u32>,
+}
+
+/// One thread: links, moments and counts, no text of a turn (ROOM-I1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadSeen {
+    /// The trunk turn the thread hangs on.
+    pub root: Id,
+    /// A private thread's own place; `None`: the thread stands where the room does.
+    pub place: Option<Place>,
+    /// As the one rule reads the thread now ([`crate::thread_liveness`]), and so are the moment and the two counts.
+    pub state: ThreadState,
+    pub last_message_at: Moment,
+    /// The replies this reader is shown; the root is none of them.
+    pub replies: u64,
+    pub open_tasks: u64,
+    /// Of the open tasks, those that wait: an ask, a task held or blocked, a task a person of the room has.
+    pub waits: u64,
+    /// The project the thread was turned into, where this reader is shown that.
+    pub project: Option<Id>,
+}
+
+/// The answer of `room.threads`. A thread the caller may not read is in none of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Threads {
+    pub threads: Vec<ThreadSeen>,
+    /// How many of ALL the room's threads are not quiet: the same on every page.
+    pub not_quiet: u64,
+    /// The last thread of this page, when more follow it.
+    pub next: Option<ThreadAfter>,
+    /// The tasks there that could not be read, and so count in no thread.
+    pub tasks_unreadable: u32,
 }
 
 /// The answer of the entry that hears: how many turns of the stretch it read, whether or not they wake anyone, and how

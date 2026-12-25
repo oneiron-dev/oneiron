@@ -21,6 +21,8 @@ pub(super) fn forms<W: FormWalker>(w: &mut W) {
     w.form::<CardMoved>(names::CARD_MOVED);
     w.form::<WhoArgs>(names::WHO_ARGS);
     w.form::<Who>(names::WHO);
+    w.form::<ThreadsArgs>(names::THREADS_ARGS);
+    w.form::<Threads>(names::THREADS);
     w.form::<HeardChanges>(names::HEARD);
     w.form::<Wakes>(names::WAKES);
     // The card whose age is due.

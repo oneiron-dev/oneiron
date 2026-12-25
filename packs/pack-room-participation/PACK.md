@@ -7,7 +7,9 @@ the offer card by which an agent asks to come into a thread.
 WHAT ITS OWN GRANT READS: the pack's own Grant reads every turn of the vault. Its entry hears the kind `memory.turn` in
 every room and every private thread, reads each new turn's stamped fields (who wrote it, whom it addresses, which
 turn it answers), and asks `scope.read_roster` for the standing members of that turn's room or private thread. It
-reads no text of a turn, shows nothing to anyone and sends nothing outside the vault.
+reads no text of a turn, shows nothing to anyone and sends nothing outside the vault. `room.threads` reads inside its
+caller's own act: it asks `talk` for the room's threads and `tasks` for the tasks made from them, and answers what that
+caller may read, with no text of a turn.
 
 What it gives: nothing. A wake, a claim and a card give no Scope and no power. A yes on a card adds nobody by
 itself: the person who said yes calls Scope's add as themselves.
@@ -23,6 +25,10 @@ For an agent that speaks in a room:
 - To come into a thread you are not part of, post a card with `room.offer.post`: one line of what you offer. People
   of the room answer it; a card nobody engages with ages out and can be reopened.
 - `room.who` says who holds the line of which turn, the open cards, and the recent human turns with no answer.
+- `room.threads` lists the threads of the room you may read, the newest activity first: each one's state (`Active`,
+  `Waiting`, `Quiet`), last message, replies, open tasks, waits and the project it was turned into, and how many threads
+  are not quiet.
 
 Settings (all normal): `room.posture` (`chime`, `asked_only`, `silent`), `room.bar`, `room.offer.idle_after`,
-`room.who.turns_max` (not set by default: no cut), `room.claim_before_speaking` (off by default).
+`room.who.turns_max` (not set by default: no cut), `room.claim_before_speaking` (off by default),
+`room.threads.page_max` (the most threads one page holds; not set by default).

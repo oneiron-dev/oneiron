@@ -2,6 +2,7 @@
 //! judges no permission (the Gate did) and starts nothing (a deadline is an armed job).
 
 mod ask;
+mod by_origin;
 mod exit;
 mod expected;
 mod moves;
@@ -260,6 +261,7 @@ impl TasksBody {
             v if v == &verbs::BRIEF => act.brief(args!()),
             v if v == &verbs::TRIES => act.exit_tries(&self.raw_args(name, cx, input)?),
             v if v == &verbs::QUESTIONS => act.questions(args!()),
+            v if v == &verbs::BY_ORIGIN => act.by_origin(args!()),
             v if v == &jobs::ASK_CUTOFF => act.cutoff(input),
             v if v == &jobs::WATCH => act.watch(input),
             v if v == &jobs::TRACKER_TELL => act.tracker_tell(input),

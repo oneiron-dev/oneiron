@@ -15,6 +15,7 @@ layer = "pack"
 core-pack-api = { workspace = true }
 forms-dispatch = { path = "../forms-dispatch" }
 forms-talk = { path = "../forms-talk" }
+forms-tasks = { path = "../forms-tasks" }
 serde = { workspace = true }
 postcard = { workspace = true }
 

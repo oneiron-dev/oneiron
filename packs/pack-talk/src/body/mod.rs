@@ -16,8 +16,8 @@ mod turn_files;
 mod watch;
 
 use crate::forms::{
-    AskAgainArgs, HeadMoveArgs, LinkOriginArgs, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs,
-    ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs,
+    AskAgainArgs, HeadMoveArgs, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs, ReadThreadArgs,
+    ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs,
 };
 use crate::turn_plan::Ceilings;
 use crate::{board_section, declaration, keys, verbs, words};
@@ -317,12 +317,7 @@ impl CompiledBody for TalkBody {
                 Ask::SessionClose(self.args::<SessionCloseArgs>(name, cx, input)?),
             )
         } else if is(&verbs::ROOM_LINK_ORIGIN) {
-            // NOT DONE in the keeper's run: a room's origin needs a row of its own. The input is read; nothing is written.
-            self.args::<LinkOriginArgs>(name, cx, input)?;
-            Err(refuse(
-                words::NOT_BUILT,
-                format!("{name} writes nothing in this build: its row is not built"),
-            ))
+            kept::room_threads::link_origin(&call, self.args(name, cx, input)?)
         } else if is(&verbs::READ_ROOM) {
             let args: ReadRoomInput = self.args(name, cx, input)?;
             // rows 0 stays refused in its own words; after them it names the read that gives headers alone.
@@ -343,6 +338,8 @@ impl CompiledBody for TalkBody {
             let args: ReadThreadArgs = self.args(name, cx, input)?;
             let rows = self.page_rows(cx, args.rows, &keys::READ_ROOM_PAGE_MAX)?;
             kept::keep(&call, Ask::Read(ReadAsk::Thread(args), rows))
+        } else if is(&verbs::READ_THREADS) {
+            kept::room_threads::read(&call, self.args(name, cx, input)?)
         } else if is(&verbs::READ_REPLIES) {
             let args: ReadRepliesArgs = self.args(name, cx, input)?;
             let rows = self.page_rows(cx, args.rows, &keys::REPLY_STRIPS_PAGE_MAX)?;

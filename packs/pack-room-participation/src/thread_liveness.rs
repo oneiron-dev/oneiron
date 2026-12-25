@@ -3,6 +3,7 @@
 //! When a thread is live: active, waiting or quiet, read from the room's turns, its open tasks, their waits and the
 //! time of the last message; nothing is stored. The moment and the freshness are arguments.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most turns and task ids together one fold reads; more is refused, naming this ceiling.
@@ -39,7 +40,7 @@ pub struct ThreadTask<K, T> {
     pub completed_at: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ThreadState {
     Active,
     Waiting,

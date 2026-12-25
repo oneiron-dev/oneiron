@@ -320,6 +320,59 @@ pub(super) fn complete_by_place(
         )))
 }
 
+/// The moment and the turn of a row in a family kept oldest first, from what follows the family's prefix in its key
+/// ([`time_suffix`]).
+fn of_time_suffix(suffix: &[u8]) -> Option<(Moment, Id)> {
+    let (at, turn) = suffix.split_first_chunk::<8>()?;
+    Some((Moment(u64::from_be_bytes(*at)), Id::from_stored(turn)?))
+}
+
+/// The replies that stand at the places that hold the act's place, by the family by thread: each one's thread, moment
+/// and id. Beside them the place of the room's marker, the trunk's. `None`: this act is shown no marker of the family.
+/// A row names a turn; whether this act is shown the turn is a point read's to say.
+pub(super) fn thread_replies(call: &Call<'_>, room: Id) -> Option<(Place, Vec<(Id, Moment, Id)>)> {
+    let trunk = call.view.get(&links_marker_key(room))?.place;
+    let prefix = family(room, THREAD);
+    let rows = call.view.scan(&kinds::ROOM_INDEX, &prefix);
+    let replies = rows
+        .iter()
+        .filter(|(_, row)| call.cx.place.is_inside(&row.place))
+        .filter_map(|(key, _)| {
+            let (thread, suffix) = key.get(prefix.len()..)?.split_first_chunk::<33>()?;
+            let (at, reply) = of_time_suffix(suffix)?;
+            Some((Id::from_stored(thread)?, at, reply))
+        });
+    Some((trunk, replies.collect()))
+}
+
+/// The turns of the room at each place of their own, a private thread's: every place the index names but the trunk's
+/// (where no marker says that one, but those that hold the act's place). Named alone, as [`thread_replies`] names its.
+pub(super) fn turns_apart(call: &Call<'_>, room: Id, trunk: Option<Place>) -> Vec<(Moment, Id)> {
+    let places = call.view.scan(&kinds::ROOM_BY_PLACE, &places_prefix(room));
+    let apart = places
+        .iter()
+        .filter_map(|(_, row)| postcard::from_bytes::<Place>(&row.body).ok())
+        .filter(|place| trunk.map_or(!call.cx.place.is_inside(place), |trunk| *place != trunk));
+    let families = apart.filter_map(|place| Some(place_families(room, &place_print(&place).ok()?)));
+    families
+        .flat_map(|families| {
+            let prefix = [families.as_slice(), &[OLDEST], b"/"].concat();
+            let rows = call.view.scan(&kinds::ROOM_BY_PLACE, &prefix);
+            let turns = rows
+                .iter()
+                .filter_map(|(key, _)| of_time_suffix(key.get(prefix.len()..)?));
+            turns.collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The turn a message of the room's trunk or of a thread there stands in, as the family by message names it.
+pub(super) fn turn_of_message(call: &Call<'_>, room: Id, message: Id) -> Option<Id> {
+    let key = [family(room, MESSAGE).as_slice(), &message.to_stored()].concat();
+    let row = call.view.get(&RowKey::new(kinds::ROOM_INDEX, key))?;
+    postcard::from_bytes(&row.body).ok()
+}
+
 /// The families a read walks: the room's one (an index written before the index by place), or one for each place
 /// that holds the act's place.
 struct Families {

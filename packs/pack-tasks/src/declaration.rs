@@ -70,7 +70,9 @@ pub fn declaration() -> Declaration {
     // the person's pick for its children (cascade or promote), and a leaf goes at once with no pick.
     d.parent_fields = vec![(kinds::TASK, "parent".to_string())];
     let lists = |verb| (verb, VerbMark::ListsRows);
-    d.verb_marks = [verbs::LIST, verbs::TREE, verbs::QUESTIONS].map(lists).to_vec();
+    d.verb_marks = [verbs::LIST, verbs::TREE, verbs::QUESTIONS, verbs::BY_ORIGIN]
+        .map(lists)
+        .to_vec();
     d.cited = vec![(kinds::TASK, Citation::As("tk".to_string()))];
     d
 }
@@ -161,6 +163,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::BRIEF, form::BRIEF_REF, form::BRIEF_SEEN),
         VerbDecl::read(verbs::TRIES, form::TASK_REF, form::TRIES_SEEN),
         VerbDecl::read(verbs::QUESTIONS, form::QUESTIONS_ARGS, form::QUESTIONS_SEEN),
+        VerbDecl { power: verbs::LIST, ..VerbDecl::read(verbs::BY_ORIGIN, form::BY_ORIGIN_ARGS, form::BY_ORIGIN_SEEN) },
         // A job is also a verb of its name. Each is armed for one row and settles it once; what it writes can be
         // set aside by a person (an ask asked again, a redo), and it names no verb for that.
         write(jobs::ASK_CUTOFF, form::ARMED, form::JOB_DONE, Undo::Unstated),

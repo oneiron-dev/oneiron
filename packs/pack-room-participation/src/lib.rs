@@ -9,7 +9,8 @@
 //!
 //! The pure rules (ported; `PORTED.md` says from where) take plain values and give plain values:
 //! [`wake_rule`], [`host_walk`], [`speech_grounds`], [`posture`], [`claim_settle`], [`turns_awaiting_answer`],
-//! [`thread_liveness`], [`claim_line`], [`card`], [`wake_plan`]. The body reads rows and hands them the values.
+//! [`thread_liveness`], [`one_thread`], [`claim_line`], [`card`], [`wake_plan`]. The body reads rows and hands them the
+//! values.
 
 mod body;
 pub mod card;
@@ -18,6 +19,7 @@ pub mod claim_settle;
 mod declaration;
 pub mod forms;
 pub mod host_walk;
+pub mod one_thread;
 pub mod posture;
 pub mod speech_grounds;
 pub mod thread_liveness;
@@ -51,7 +53,7 @@ pub mod kinds {
 
 /// Its verbs. A power is a verb's name: [`verbs::CLAIM`] is the power to hold and free the line ("speak"),
 /// [`verbs::OFFER_POST`] the power to post, vote on and withdraw a card, [`verbs::OFFER_ANSWER`] the power to answer
-/// and reopen one, [`verbs::WHO`] the power to read.
+/// and reopen one, [`verbs::WHO`] the power to read (`room.who` and `room.threads`).
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const CLAIM: Name = Name::new("room.claim");
@@ -62,6 +64,8 @@ pub mod verbs {
     pub const OFFER_REOPEN: Name = Name::new("room.offer.reopen");
     pub const OFFER_WITHDRAW: Name = Name::new("room.offer.withdraw");
     pub const WHO: Name = Name::new("room.who");
+    /// Read: the room's threads the caller may read, each with its state, its counts and the project it became.
+    pub const THREADS: Name = Name::new("room.threads");
     /// The entry that hears `memory.turn`; only the core calls it.
     pub const HEARD: Name = Name::new("room.heard");
     /// The job armed for one card: it writes "aged out".
@@ -71,7 +75,7 @@ pub mod verbs {
 /// Its one hook: before `talk`'s two post verbs, for agents only.
 pub const HOOK_GUARD_SPEECH: Name = Name::new("room.guard_speech");
 
-/// Its five Setting keys, all NORMAL. Three more of the brief (`room.unnamed_wake`, `room.host`, `room.nudge_after`)
+/// Its six Setting keys, all NORMAL. Three more of the brief (`room.unnamed_wake`, `room.host`, `room.nudge_after`)
 /// are declared by the run that reads them, with the roster's read: nothing is declared that no code reads.
 pub mod keys {
     use core_pack_api::base::register::Name;
@@ -83,6 +87,8 @@ pub mod keys {
     pub const OFFER_IDLE_AFTER: Name = Name::new("room.offer.idle_after");
     /// How many recent turns `room.who` reads for who holds the next answer (not set by default: every one asked).
     pub const WHO_TURNS_MAX: Name = Name::new("room.who.turns_max");
+    /// The most threads one page of `room.threads` holds (not set by default: as many as the caller asks for).
+    pub const THREADS_PAGE_MAX: Name = Name::new("room.threads.page_max");
     /// The guard of the hook. Off (the default): an agent's post is not skipped for the line.
     pub const CLAIM_BEFORE_SPEAKING: Name = Name::new("room.claim_before_speaking");
 }
@@ -124,8 +130,8 @@ pub mod words {
     pub const NO_SUCH_CARD: Name = Name::new("room.no_such_card");
     /// The card is not open at that epoch (answered, aged out, withdrawn, or a newer epoch stands).
     pub const CARD_NOT_OPEN: Name = Name::new("room.card_not_open");
-    /// A list or a number in the input is over the bound of the form, or a deadline is not a future moment on a
-    /// room-wide card; the text names the bound.
+    /// A list or a number in the input is over the bound of the form or, for the rows of a page, zero; or a deadline is
+    /// not a future moment on a room-wide card; the text names the bound.
     pub const OVER_BOUND: Name = Name::new("room.over_bound");
     /// The input's arguments do not decode as the verb's input form.
     pub const INPUT_UNREADABLE: Name = Name::new("room.input_unreadable");
@@ -140,10 +146,15 @@ pub mod leans_on {
     /// `talk`'s two post verbs the hook guards. NAMES[talk]
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");
     pub const TALK_STREAM_BEGIN: Name = Name::new("talk.stream.begin");
+    /// `talk`'s read of a room's threads (links and moments, no text), and the power it is under. NAMES[talk]
+    pub const TALK_READ_THREADS: Name = Name::new("talk.read.threads");
+    pub const TALK_READ_ROOM: Name = Name::new("talk.read.room");
     /// `talk`'s key of how long a thread stays fresh, read by its published name and never declared here. NAMES[talk]
     pub const TALK_THREAD_FRESH_FOR: Name = Name::new("talk.thread.fresh_for");
     /// `tasks`' read of the tasks at the call's place: who holds an open task of a thread. NAMES[tasks]
     pub const TASKS_LIST: Name = Name::new("tasks.list");
+    /// `tasks`' read of the tasks made from a thread or a message, under the power `tasks.list`. NAMES[tasks]
+    pub const TASKS_BY_ORIGIN: Name = Name::new("tasks.by_origin");
     /// `agent-dispatch`'s wake. NAMES[agent-dispatch]
     pub const DISPATCH_WAKE: Name = Name::new("dispatch.wake");
 }

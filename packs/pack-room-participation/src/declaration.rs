@@ -56,7 +56,8 @@ pub fn declaration() -> Declaration {
     // nothing of them and sends nothing. Beside those reads: the entry itself, the wake it asks of `agent-dispatch`,
     // the read of `tasks` the claim door asks inside a claimant's own act (who holds an open task of the turn's
     // thread: the claimant's limits and the pack's both hold), the age-out of its own cards, and the run of its hook
-    // before `talk`'s two post verbs.
+    // before `talk`'s two post verbs. `room.threads` asks two reads inside its caller's own act, whose limits hold
+    // too: `talk`'s of the room's threads (the power `talk.read.room`) and `tasks`' of the tasks made from them.
     d.grant_asked.powers = [
         verbs::HEARD,
         verbs::OFFER_AGE,
@@ -64,6 +65,7 @@ pub fn declaration() -> Declaration {
         READ_ROSTER,
         leans_on::DISPATCH_WAKE,
         leans_on::TASKS_LIST,
+        leans_on::TALK_READ_ROOM,
         run_before(&leans_on::TALK_TURN_POST),
         run_before(&leans_on::TALK_STREAM_BEGIN),
     ]
@@ -106,6 +108,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         at_the_input(VerbDecl::write(verbs::OFFER_REOPEN, form::OFFER_REOPEN_ARGS, form::CARD_MOVED, REVERSIBLE_WORK, Undo::Unstated, &fx), verbs::OFFER_ANSWER),
         at_the_input(VerbDecl::write(verbs::OFFER_WITHDRAW, form::CARD_REF, form::CARD_MOVED, REVERSIBLE_WORK, Undo::ByVerb { verb: verbs::OFFER_POST }, &fx), verbs::OFFER_POST),
         VerbDecl::read(verbs::WHO, form::WHO_ARGS, form::WHO),
+        VerbDecl { power: verbs::WHO, ..VerbDecl::read(verbs::THREADS, form::THREADS_ARGS, form::THREADS) },
         // The entry that hears `talk.turn`: only the core calls it; it asks `dispatch.wake` for each agent a turn wakes.
         core_only(VerbDecl::write(verbs::HEARD, form::HEARD, form::WAKES, STANDING_GRANT_WORK, Undo::Unstated, &fx)),
         // The firing of a card's age, as the pack's own act at the card's place; a reopen takes the "aged out" back.
@@ -130,6 +133,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         // Not set: every turn the reader names is read (the old `ROOM_SPEAKING_TURNS` cut at 16).
         KeyDecl::new(
             keys::WHO_TURNS_MAX,
+            Value::Absent,
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .absent(AbsentEnd::Loosest, ValueType::Int),
+        // Not set: a page holds the rows its caller asks for.
+        KeyDecl::new(
+            keys::THREADS_PAGE_MAX,
             Value::Absent,
             Value::Int(1),
             CompareRule::SmallerIsStricter,

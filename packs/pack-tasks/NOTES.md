@@ -279,6 +279,10 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   from sets its reach): ask those who are shown that person, as the Owners are (TASK-ABOUT-READ). `origin` (the
   thread a task was made from) stays an id that binds nothing: a caller that wants the task to go with its thread
   names the thread's row in `written_from` too.
+- `tasks.by_origin` (`ByOriginArgs` to `ByOriginSeen`; power `tasks.list`; row
+  a-room-lists-its-threads-with-their-state-and-counts) answers the tasks that name an `origin`, at the call's place and at
+  each further one it names: ids and moments, no word of a task (open or not, since when it waits, who it is with, when
+  it was done). The pack `room` reads the state of a room's threads from it.
 - The parent field (since the twelfth run): `parent_fields: [(tasks.task, "parent")]`, the parent's id in hex.
   A caller's delete or erase of a task that has children names a pick: `memory.delete_picked` or
   `memory.erase_picked` with `(RowKey, Option<ChildPick>)` (`Cascade` or `Promote`); a pack's body calls

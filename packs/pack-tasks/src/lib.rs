@@ -130,6 +130,10 @@ pub mod verbs {
     /// about, the question in full, its asker and its answer (the text, who answered and when). The steering one
     /// answers a question with `tasks.steer`'s Answer.
     pub const QUESTIONS: Name = Name::new("tasks.questions");
+    /// The tasks made from a thread or a message (`CreateArgs::origin`) at the call's place, and at each further place
+    /// the call names as its reader is shown it: ids and moments, no word of a task. Its power is `tasks.list`, whose
+    /// holder is told as much and more: no Grant and no role preset names it.
+    pub const BY_ORIGIN: Name = Name::new("tasks.by_origin");
     /// The entry that fills `board.section` with the TASKS section: a read only the core calls.
     pub const BOARD_SECTION: Name = Name::new("tasks.board_section");
 

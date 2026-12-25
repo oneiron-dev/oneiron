@@ -2101,6 +2101,11 @@ pub static UNITS: &[FormUnits] = &[
         ],
     ),
     (
+        "room.form.threads",
+        &[("next.at", UNIX_MS), ("threads.last_message_at", UNIX_MS)],
+    ),
+    ("room.form.threads_args", &[("after.at", UNIX_MS)]),
+    (
         "schedule.arming",
         &[
             ("trigger.At", UNIX_MS),
@@ -2231,6 +2236,7 @@ pub static UNITS: &[FormUnits] = &[
     ),
     ("talk.form.read_room_args", &[("after.at", UNIX_MS)]),
     ("talk.form.read_session_args", &[("offset", BYTES)]),
+    ("talk.form.read_threads_args", &[("after.at", UNIX_MS)]),
     (
         "talk.form.read_turn_file_args",
         &[("from", BYTES), ("len", BYTES)],
@@ -2299,6 +2305,14 @@ pub static UNITS: &[FormUnits] = &[
             ("turns.row.at", UNIX_MS),
         ],
     ),
+    (
+        "talk.form.threads_read",
+        &[
+            ("fresh_for", SECONDS),
+            ("threads.last_reply_at", UNIX_MS),
+            ("threads.root_at", UNIX_MS),
+        ],
+    ),
     ("talk.form.turn_file_read", &[("total", BYTES)]),
     (
         "talk.form.turn_read",
@@ -2332,6 +2346,14 @@ pub static UNITS: &[FormUnits] = &[
     ),
     ("talk.form.watch_sample", &[("cut", UNIX_MS)]),
     ("tasks.form.ask_args", &[("spec.until", UNIX_MS)]),
+    (
+        "tasks.form.by_origin_seen",
+        &[
+            ("tasks.completed_at", UNIX_MS),
+            ("tasks.wait_since", UNIX_MS),
+            ("tasks.with.1", UNIX_MS),
+        ],
+    ),
     (
         "tasks.form.checked_in",
         &[("streak.current", DAYS), ("streak.longest", DAYS)],

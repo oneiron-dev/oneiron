@@ -8,7 +8,7 @@ use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
-use core_pack_api::rows::store::{KindDecl, Shape, Travel};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape, Travel};
 use core_pack_api::{
     BodyForm, BoundVerbDecl, Declaration, EffectDecl, EventShape, PlaceFrom, PortDecl,
     PortOperation, Reach, RolePreset, RoomBindingDecl, ShownTo, Undo, VerbDecl, VerbMark, Version,
@@ -203,6 +203,10 @@ fn declared_kinds() -> Vec<KindDecl> {
         ]),
         KindDecl::new(kinds::ROOM_BY_PLACE, kinds::ROOM_BY_PLACE, Shape::Table)
             .goes_with(&conversation),
+        // Whoever reads at the project's place is told which thread the project came of, and nobody else.
+        KindDecl::new(kinds::ROOM_ORIGIN, kinds::ROOM_ORIGIN, Shape::Table)
+            .goes_with(&conversation)
+            .read_by(ReaderRule::AnyoneInThePlace),
         KindDecl::new(kinds::WAKE_MARK, kinds::WAKE_MARK, Shape::Table).goes_with(&conversation),
     ]
 }
@@ -440,6 +444,11 @@ fn declared_verbs() -> Vec<VerbDecl> {
             verbs::READ_THREAD,
             form::READ_THREAD_ARGS,
             form::THREAD_PAGE,
+        ),
+        read(
+            verbs::READ_THREADS,
+            form::READ_THREADS_ARGS,
+            form::THREADS_READ,
         ),
         read(
             verbs::READ_REPLIES,

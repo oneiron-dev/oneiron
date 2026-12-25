@@ -45,7 +45,7 @@ tests 0.55 s (0.51 to 0.59).
   order, their row and token budgets and the `threads <lane>:` lines (a drawing, `talk`'s or `context-board`'s); a
   delivered task's result header and its refusals (part of that drawing); the wait's kind, holder, next nudge and cutoff
   (only its start decides the state); the meter of the fold (beacon 4: no meter); the refusal of a turn of another room
-  (the caller reads one room's turns).
+  (the caller reads one room's turns). `room.threads` asks it for one thread at a time (`src/one_thread.rs`).
 - `claim_settle` | `crates/oneiron/src/workspace_roster/rooms/replica/claim_merge.rs` (117), `replica/shared.rs` (501,
   lines 352-501) | `claim_that_holds<'a, R: Ord, A: Ord>(claims: &'a [ClaimRow<R, A>], answerers: &BTreeSet<A>) ->
   Result<Option<&'a ClaimRow<R, A>>, SettleRefusal>`; `answer_that_holds<'a, T: Ord, A: Ord>(answers: &'a

@@ -9,10 +9,12 @@
 //!   (REWRITE of the old `rooms/witness.rs`).
 //! - [`who`]: `room.who` (REWRITE of the old `context_board/room_verbs/projection.rs`).
 //! - [`turn`]: the one reading of a turn as `talk` writes it, for the four above.
+//! - [`threads`]: `room.threads`, the room's threads by the rule of when a thread is live.
 
 pub(crate) mod claim;
 mod hear;
 mod offer;
+mod threads;
 mod turn;
 pub(crate) mod who;
 
@@ -114,6 +116,8 @@ impl CompiledBody for RoomBody {
             offer::age(self, cx, view, core, input)
         } else if name == &verbs::WHO {
             who::who(self, cx, view, self.args(name, cx, input)?)
+        } else if name == &verbs::THREADS {
+            threads::threads(self, cx, core, self.args(name, cx, input)?)
         } else if name == &verbs::HEARD {
             hear::heard(self, cx, view, core, input)
         } else {

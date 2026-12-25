@@ -11,8 +11,8 @@ use core_pack_api::{FieldDecl, FormDecl, FormShape};
 use forms_talk::RoomFromBytes;
 pub use forms_talk::{
     Addressed, AnsweredLink, AskAgain, AskHow, End, Message, OnceFor, OnceScope, PartArgs,
-    PostArgs, QuoteArgs, ReadSpanArgs, ReadTurnArgs, RelaySource, RoomAfter, RoomOrder, Turn,
-    TurnMark, TurnPlacing,
+    PostArgs, QuoteArgs, ReadSpanArgs, ReadThreadsArgs, ReadTurnArgs, RelaySource, RoomAfter,
+    RoomOrder, ThreadAfter, ThreadLinks, ThreadName, ThreadsRead, Turn, TurnMark, TurnPlacing,
 };
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,8 @@ pub mod names {
     pub const ROOM_PAGE: Name = Name::new("talk.form.room_page");
     pub const READ_THREAD_ARGS: Name = Name::new("talk.form.read_thread_args");
     pub const THREAD_PAGE: Name = Name::new("talk.form.thread_page");
+    pub const READ_THREADS_ARGS: Name = Name::new("talk.form.read_threads_args");
+    pub const THREADS_READ: Name = Name::new("talk.form.threads_read");
     pub const READ_REPLIES_ARGS: Name = Name::new("talk.form.read_replies_args");
     pub const REPLIES_PAGE: Name = Name::new("talk.form.replies_page");
     pub const READ_TURN_ARGS: Name = Name::new("talk.form.read_turn_args");
@@ -261,7 +263,8 @@ pub struct SessionClosed {
     pub session: Option<Id>,
 }
 
-/// `talk.room.link_origin`: the home room `room` was born from the turn `origin` (a turn of another room).
+/// `talk.room.link_origin`: the home room `room` was born from the turn `origin` (a turn of another room). It is called
+/// at the place of the project the room is the home of, and that is the project the origin's thread was turned into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinkOriginArgs {
     pub room: Id,
@@ -1916,6 +1919,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<RoomPageWithFiles>(names::ROOM_PAGE);
     w.form::<ReadThreadArgs>(names::READ_THREAD_ARGS);
     w.form::<ThreadPage>(names::THREAD_PAGE);
+    w.form::<ReadThreadsArgs>(names::READ_THREADS_ARGS);
+    w.form::<ThreadsRead>(names::THREADS_READ);
     w.form::<ReadRepliesArgs>(names::READ_REPLIES_ARGS);
     w.form::<RepliesPage>(names::REPLIES_PAGE);
     w.form::<ReadTurnArgs>(names::READ_TURN_ARGS);

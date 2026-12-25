@@ -49,6 +49,10 @@ pub(crate) use self::room_index::{
     AnsweringTurn, IndexedAsk, IndexedJobEnd, IndexedRoom, asks_by_index,
 };
 
+/// The threads of a room, and the turn a project's home room was born from.
+#[path = "room_threads.rs"]
+pub(super) mod room_threads;
+
 /// What a verb asks of the kept rows.
 pub(crate) enum Ask {
     /// A turn to write, or further messages of one. `stream`: the post hands over a stream's saved text. `files`: what

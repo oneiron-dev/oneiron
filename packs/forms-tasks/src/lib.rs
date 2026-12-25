@@ -787,6 +787,40 @@ pub struct TrackerTold {
     pub mirrored: bool,
 }
 
+/// `tasks.by_origin`: the tasks made from a thread or a message, at the call's place and at each of `also`, by their ids
+/// and moments and with no word of a task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByOriginArgs {
+    /// Further places to read (a private thread's own), each as the reader is shown it.
+    pub also: Vec<Place>,
+}
+
+/// One task that names what it was made from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginTask {
+    pub task: Id,
+    pub place: Place,
+    /// The thread or message it was made from, as its maker named it.
+    pub origin: Id,
+    /// It has not ended.
+    pub open: bool,
+    /// Since when an open task waits: an ask for its answer; a task for what its holder reported, for its reviewer, or
+    /// for its resume after a pause.
+    pub wait_since: Option<Moment>,
+    /// Who an open task is assigned to, and since when.
+    pub with: Option<(Id, Moment)>,
+    /// When it was done.
+    pub completed_at: Option<Moment>,
+}
+
+/// What `tasks.by_origin` answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByOriginSeen {
+    pub tasks: Vec<OriginTask>,
+    /// The rows there that do not read as a task.
+    pub unreadable: u32,
+}
+
 /// The state a task reads as. The last three are an ask's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum TaskState {
