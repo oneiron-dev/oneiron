@@ -38,10 +38,11 @@
 //!   With `--kit <file>` in its place, the call is proved by the vault's recovery kit that `make --recovery-kit` wrote
 //!   there (its two keys, made from the seed in memory): the way back in, e.g. `people.enrol_key` of a fresh key.
 //! - `<program> [--as <folder>] subscribe [--pace-secs <n>]`: holds one connection to the WebSocket door as the caller
-//!   whose key is in that folder, until the standard input ends or the door is gone. Each line of the standard input
-//!   opens or closes a live read there (`sub.open`, `sub.close`), and each answer is a JSON line on the standard output
-//!   ([`subscribe`]). While nothing changes a line comes every `--pace-secs`, 10 when none is named. When the door is
-//!   gone or silent, a last line says which and the exit code is 3.
+//!   whose key is in that folder, sealed at a network address and plain on a Unix socket, until the standard input
+//!   ends or the door is gone. Each line of the standard input opens or closes a live read there (`sub.open`,
+//!   `sub.close`), and each answer is a JSON line on the standard output ([`subscribe`]). While nothing changes a line
+//!   comes every `--pace-secs`, 10 when none is named. When the door is gone, silent or another machine's, a last line
+//!   says which and the exit code is 3.
 //! - `<program> --as <folder> prove <call>...`: for each call name, the key in that folder's proof over the challenge
 //!   the door gives for that call now, as `call` and `acts_to_sign` take it in `as`; one JSON line each, in their
 //!   order. A harness that speaks the door's lines itself (a readout of the frames waiting for a call) proves with it.

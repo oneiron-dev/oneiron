@@ -3,11 +3,12 @@
 //! and again.
 //!
 //! The connection is opened once, through the client crate's own opening, as the key in the folder proves, at the
-//! address the serving host wrote beside its door (`<keys>/ws-door`): plain on a Unix socket and on loopback, as the
-//! door serves it there, and sealed beyond, where the door first proves that it is the machine the host's own door
-//! names. The connection is held until the standard input ends or the door is gone, and never opened again: the holder
-//! starts the command once more and opens its reads anew, and the first line of each is the whole answer as it stands
-//! then.
+//! address the serving host wrote beside its door (`<keys>/ws-door`). At a network address it is opened sealed,
+//! whatever the address is, and only to the machine that the host's own door names (the `machine` of its `status`):
+//! to any other, nothing of the caller's proof is sent. On a Unix path, which reaches this machine alone, it is opened
+//! plain, as the door serves it there. The connection is held until the standard input ends or the door is gone, and
+//! never opened again: the holder starts the command once more and opens its reads anew, and the first line of each is
+//! the whole answer as it stands then.
 //!
 //! Each line in is one frame, as the door takes it. A new `id` for each opening keeps an answer that was still on its
 //! way for a closed read apart from it:
@@ -26,15 +27,16 @@
 //! {"type":"end","word":<word>,"why":<text>}                   the last line
 //! ```
 //!
-//! The last line's word is `host.door_gone` when the connection ended, and `door.path_silent` when the door answered
-//! nothing, no beat either, for a whole pace. The exit code behind it is 3. It is 0 when the standard input ended, 1
-//! when the door did not open (the standard error says why) or nobody takes the lines, and 2 when the command line
-//! does not read.
+//! The last line's word is `host.door_gone` when the connection ended, `door.path_silent` when the door answered
+//! nothing, no beat either, for a whole pace, and `host.ws_door_machine_mismatch` when what answers at a network
+//! address is not that machine. The exit code behind it is 3. It is 0 when the standard input ended, 1 when the door
+//! did not open for another reason (the standard error says why) or nobody takes the lines, and 2 when the command
+//! line does not read.
 
 use super::{bad, no_door};
 use crate::door::ws_client::sub::{Beat, Event};
-use crate::door::ws_client::{TimeoutStream, Wire};
-use crate::door::{self, OwnKey, PATH_SILENT, SILENT_AFTER};
+use crate::door::ws_client::{SealedStream, TimeoutStream, Wire};
+use crate::door::{self, OwnKey, PATH_SILENT, SILENT_AFTER, WS_DOOR_MACHINE_MISMATCH, WsRefusal};
 use crate::forms::DOOR_FRAME;
 use crate::outside::SteadyStd;
 use core_base::fingerprint::Id;
@@ -44,7 +46,7 @@ use serde_json::json;
 use serde_json::value::RawValue;
 use std::borrow::Cow;
 use std::io::{self, BufRead, ErrorKind, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -104,8 +106,10 @@ pub(super) fn main(as_folder: Option<&str>, rest: &[&str]) -> ExitCode {
     })
 }
 
-/// Opens the WebSocket door of the host whose own door is at `at`, and speaks through it until one side ends. The door
-/// serves a plain caller on a Unix socket and on loopback alone.
+/// Opens the WebSocket door of the host whose own door is at `at`, and speaks through it until one side ends. A
+/// network address is opened sealed, whatever it is (what the door calls loopback is the door's to judge), to the
+/// machine that the host's own door names. A Unix path reaches this machine alone and is opened plain, as the door
+/// serves it there.
 fn through(at: &Path, key: &OwnKey, pace: Duration) -> io::Result<ExitCode> {
     let address = door::read_ws_door(at.parent().unwrap_or(at))?;
     let (beat, wait) = (Some(Beat::new(pace)?), Some(OPENING));
@@ -113,38 +117,57 @@ fn through(at: &Path, key: &OwnKey, pace: Duration) -> io::Result<ExitCode> {
         let stream = UnixStream::connect(&address)?;
         stream.set_read_timeout(wait)?;
         stream.set_write_timeout(wait)?;
-        let wire = Wire::open_with_beat(stream, "ws://localhost/door", None, key, None, beat)?;
-        return Ok(speak(wire, key, pace));
+        let opened = Wire::open_with_beat(stream, "ws://localhost/door", None, key, None, beat);
+        return speak(opened, key, pace);
     };
-    if place.ip().is_loopback() {
-        let stream = TcpStream::connect(place)?;
-        stream.set_nodelay(true)?;
-        stream.set_read_timeout(wait)?;
-        stream.set_write_timeout(wait)?;
-        let uri = format!("ws://{place}/door");
-        let wire = Wire::open_with_beat(stream, &uri, None, key, None, beat)?;
-        return Ok(speak(wire, key, pace));
-    }
     let status = door::ask(at, "status", &json!({}))?;
     let machine: Id = serde_json::from_value(status["result"]["machine"].clone())?;
     let uri = format!("wss://{place}/door");
-    let wire =
-        Wire::connect_sealed_with_beat(&address, wait, &uri, None, machine, key, None, beat)?;
-    Ok(speak(wire, key, pace))
+    let opened =
+        Wire::connect_sealed_with_beat(&address, wait, &uri, None, machine, key, None, beat);
+    speak(opened, key, pace)
 }
 
-/// Holds an opened connection for whoever is at the standard streams, by this machine's steady clock.
-fn speak<S: TimeoutStream>(mut wire: Wire<S>, key: &OwnKey, pace: Duration) -> ExitCode {
-    let (out, clock) = (io::stdout().lock(), SteadyStd::started_now());
-    match hold(&mut wire, key, &lines_in(), out, pace, &clock) {
-        Ok(End::Input) => {
-            let _ = wire.close();
-            ExitCode::SUCCESS
+/// A stream the command speaks through: a sealed one, or a Unix socket's, which only a Unix path opens and which
+/// reaches this machine alone. A plain stream over TCP is neither, so a plain opening of a network address does not
+/// compile here.
+pub trait SealedOrUnix: TimeoutStream {}
+
+impl<S: TimeoutStream> SealedOrUnix for SealedStream<S> {}
+
+impl SealedOrUnix for UnixStream {}
+
+/// Holds the `opened` connection for whoever is at the standard streams, by this machine's steady clock. A door that is
+/// not the machine it was opened to ends in a last line, and nothing of the caller's proof has left; why another did
+/// not open is the error.
+fn speak<S: SealedOrUnix>(
+    opened: io::Result<Wire<S>>,
+    key: &OwnKey,
+    pace: Duration,
+) -> io::Result<ExitCode> {
+    let (to, clock) = (io::stdout().lock(), SteadyStd::started_now());
+    let ended = match opened {
+        Ok(mut wire) => {
+            let ended = hold(&mut wire, key, &lines_in(), to, pace, &clock);
+            if let Ok(End::Input) = ended {
+                let _ = wire.close();
+            }
+            ended
         }
+        Err(e) => match e.get_ref().and_then(|e| e.downcast_ref::<WsRefusal>()) {
+            Some(other) if other.word() == WS_DOOR_MACHINE_MISMATCH => {
+                let (clock, last) = (&clock, clock.micros());
+                Out { to, clock, last }.end(other.word(), other.why())
+            }
+            _ => return Err(e),
+        },
+    };
+    Ok(match ended {
+        Ok(End::Input) => ExitCode::SUCCESS,
         Ok(End::Door) => ExitCode::from(DOOR_ENDED),
         // Nobody takes the lines any more, so nobody is left to tell.
         Err(_) => ExitCode::from(1),
-    }
+    })
 }
 
 /// The standard input's lines, read beside the door: a read of it waits for as long as the holder says nothing.
@@ -213,7 +236,7 @@ pub enum End {
 /// Holds `wire`, opened as `key` proves, until the `lines` in end or the door is gone. A line in is sent or refused,
 /// an answer of the door is a line `out` as it came, and so is each whole `pace` by `clock` without another line. An
 /// error is one of `out` alone.
-pub fn hold<S: TimeoutStream>(
+pub fn hold<S: SealedOrUnix>(
     wire: &mut Wire<S>,
     key: &OwnKey,
     lines: &Receiver<Vec<u8>>,

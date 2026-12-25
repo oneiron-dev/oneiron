@@ -109,7 +109,7 @@ fn a_line_that_is_neither_frame_and_a_line_of_no_json_each_get_one_refusal_and_n
     let (home, _) = served();
     // A key of the Owner's: the write below would be done if it were sent.
     let ann = home.owner_key("ann");
-    let between = WsBetween::new(&home.ws_door(), &home.file("between"));
+    let between = WsBetween::new(&home.door, &home.ws_door(), &home.file("between"));
     let mut app = subscribe(&home, &between.door, &ann, &["--pace-secs", NEVER_QUIET]);
     app.tell(&open(&home, 1));
     app.hear();
@@ -189,7 +189,7 @@ fn the_host_stopped_gives_one_last_line_and_an_end_code_told_from_a_clean_end() 
 #[test]
 fn a_path_that_falls_silent_gives_its_own_last_line_and_the_same_end_code() {
     let (home, mia) = served();
-    let between = WsBetween::new(&home.ws_door(), &home.file("between"));
+    let between = WsBetween::new(&home.door, &home.ws_door(), &home.file("between"));
     let mut app = subscribe(&home, &between.door, &mia, &["--pace-secs", "1"]);
     // A line is taken once the door is open, and only the opening must come through.
     app.tell("no frame");
@@ -268,7 +268,7 @@ fn no_key_proof_or_secret_is_printed_on_either_stream() {
 fn a_quiet_line_comes_at_each_pace_in_which_no_other_line_came() {
     const PACE_MS: u64 = 10_000;
     let (home, mia) = served();
-    let mut wire = home.connect_ws(&mia, &home.ws_door(), None);
+    let mut wire = home.connect_ws_sealed(&mia, &home.ws_door(), None);
     let (tell, told) = mpsc::channel();
     let (hears, says) = UnixStream::pair().expect("two ends");
     hears

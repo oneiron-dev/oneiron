@@ -7,6 +7,7 @@ use host_node::door::{door_in, ws_door_in};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -165,9 +166,10 @@ fn handed_on(
     writeln!(program, "{answer}").ok()
 }
 
-/// A stand-in between a program and the WebSocket door: every byte is handed on as it came, those the program sends
-/// once they are counted, until it is told to stand still. The program finds it by itself, as it finds the host's own
-/// listener: its address stands beside [`WsBetween::door`].
+/// A stand-in between a program and the WebSocket door, for a program that speaks first, as one that opens it sealed
+/// does: every byte is handed on as it came, those the program sends once they are counted, until it is told to stand
+/// still. The program finds it by itself, as it finds the host's own listener: its address stands beside
+/// [`WsBetween::door`], which leads to the host's own door.
 pub struct WsBetween {
     /// What the program is told as its door.
     pub door: PathBuf,
@@ -177,12 +179,14 @@ pub struct WsBetween {
 }
 
 impl WsBetween {
-    /// Before the WebSocket door at the address `real`, named in the new folder `beside`.
-    pub fn new(real: &str, beside: &Path) -> WsBetween {
+    /// Before the WebSocket door at the address `real` of the host whose own door is `own`, both found in the new
+    /// folder `beside`.
+    pub fn new(own: &Path, real: &str, beside: &Path) -> WsBetween {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port of its own");
         let address = listener.local_addr().expect("its address").to_string();
         std::fs::create_dir(beside).expect("a folder of its own");
         std::fs::write(ws_door_in(beside), address).expect("its address is written");
+        symlink(own, door_in(beside)).expect("the host's own door is found beside it");
         let (came, sent, still) = (Arc::default(), Arc::default(), Arc::default());
         let between = WsBetween {
             door: door_in(beside),
@@ -194,12 +198,18 @@ impl WsBetween {
         thread::spawn(move || {
             for program in listener.incoming().flatten() {
                 came.fetch_add(1, Ordering::SeqCst);
-                let door = TcpStream::connect(&real).expect("the WebSocket door");
-                let back = [&door, &program].map(|end| end.try_clone().expect("the end once more"));
-                let (sent, stands) = (sent.clone(), still.clone());
-                thread::spawn(move || handed_over(program, door, &sent, &stands));
-                let ([door, program], stands) = (back, still.clone());
-                thread::spawn(move || handed_over(door, program, &AtomicUsize::new(0), &stands));
+                let (real, sent, stands) = (real.clone(), sent.clone(), still.clone());
+                thread::spawn(move || {
+                    // The door takes a caller that it does not hear at once for a plain one: it is reached when the
+                    // program's first bytes are here, and by the thread that hands them on.
+                    let _ = program.peek(&mut [0]);
+                    let door = TcpStream::connect(real).expect("the WebSocket door");
+                    let [back, to] =
+                        [&door, &program].map(|end| end.try_clone().expect("the end once more"));
+                    let still = stands.clone();
+                    thread::spawn(move || handed_over(back, to, &AtomicUsize::new(0), &still));
+                    handed_over(program, door, &sent, &stands);
+                });
             }
         });
         between
