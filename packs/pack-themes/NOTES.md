@@ -9,32 +9,38 @@ the line that links the pack (`hosts/home/src/linked.rs`).
 - `themes.layer`: one theme in one list. Everybody's list at a place is the layers keyed `<place>/`, a person's own the
   layers keyed `<person>/<place>/`; `<place>` is a fingerprint of the place. A layer names its theme as its source, so
   an erase of the theme takes it off every list, and a person's own layers go with the erase of that person.
-- `src/stock.rs`: the themes the pack ships, as data. Another one is one more entry there.
+- `themes.avatar`: one figure in a theme (`who`: person or `None` for a spare, `face`: `Face`, `label`, monotonic `seq`,
+  `on`). Keyed `<who>/<theme>/<avatar>` for a person (going with that person's erase via `goes_with`) and
+  `spare/<theme>/<avatar>` for a spare; names its registered theme as source (going with the theme's erase). Never names
+  a picture file as a source or pins it, so erasing the picture is never held back and a held picture never narrows who
+  reads any theme or avatar row.
+- `themes.pick`: one person's picked avatar in a theme at a place, keyed `<who>/<place>/<theme>`, going with both the
+  person's erase and the registered theme's erase.
+- `src/stock.rs`: the four themes the pack ships (`default`, `Tea paper`, `Harbour night`, `Winter`), as data.
 
 ## Choices
+- **One Face everywhere.** `Face` and `FaceSeen` live in `core-decls::people` and are re-exported by `core-people`,
+  `core-gate-bodies` and `pack-themes::forms`. A bare number is never read as anything but `Face::Number`.
+- **Picture file reads use the Gate's own rule.** `CoreCalls::artifact_file_place` checks `artifacts.file` and
+  `artifacts.version` (non-archived, bound bytes) through `artifacts`'s narrowed view and asks `judge::judge_power_under`
+  for `artifacts.read` at the file's place (including `packs_grants_count` and pause checks). Readers shown `FaceSeen::File`
+  pass its `place` to `artifacts.read`. On writes (`themes.avatar.add`, `themes.avatar.pick`) the probe does not add the
+  picture rows to the act's served floor, so a held picture never taints the written row.
+- **Who may act on avatars.** `CoreCalls::companion_of` and `CoreCalls::person_is_in` read People's folded roster without
+  requiring `people.read`, so an explicit Grant carrying `themes.avatar.*` works on its own.
+- **Deterministic "last added".** Each `AvatarRow` carries a monotonic `seq` within `(theme, place)` (kept monotonic by
+  marking removed avatars `on: false` with cleared face and label), so two avatars added in the same millisecond keep
+  their exact order.
+- **Stock theme avatars** live at the call's place, so readers of a place see only avatars at that place or containing
+  places, and outsiders at disjoint worlds see none.
 - **A list is its layers and no row of its own.** No write can replace a list, and two machines that each lay a theme on
   one list apart have both on it when they meet. A layer that is taken off stays as a row that says so.
-- **What contains a place** is told by the four axes of a place (`Place::is_inside`), and the vault's own place contains
-  every place, as in `storage`. A project under another project is not inside it: its place names itself alone, and the
-  chain of its parents is a read of `project` with a power of its own.
-- **A list takes a withdrawn theme as it takes any other**, and only the read passes over it. So putting on and taking
-  off undo each other whatever became of the theme, and a list is right on the day it is restored.
-- **The places are walked, not the lists**: a read asks for the lists of the few places that contain the asked one. A
-  held read is therefore reckoned again when one of those lists changes, and not for every list of the vault.
-- **The maker, and whose list is dressed, is the one an act is for** (`cx.for_whom`): an agent that acts for a person
-  registers and wears for them, and one that acts for itself for itself.
-- **An Admin is told by the power `themes.place.wear`**, which the presets give to no other role and the Owner has by
-  his own proof (`CoreCalls::person_has_own_power`). Somebody the Owner gives that power by name changes the themes of
-  that place too.
 - **A theme is changed at exactly its own place.** From a wider or a narrower one the change would be judged by other
   Grants and held to other sizes. It is read from any place by whoever may read its own.
-- **`themes.list` answers the withdrawn themes apart**, so that whoever closed the page they withdrew one on still finds
-  what to restore.
-- A theme that is erased is gone from the lists; one that is archived is passed over like a withdrawn one.
 
 ## For the hosts
 - `sub.open` holds `themes.worn` as it holds any plain read: the first answer comes at once, and a new one after each
-  change of what it is made of. `hosts/home/tests/a_vault_registers_themes_and_wears_them_in_layers.rs` holds it.
+  change of what it is made of (including avatar adds, picks, removes, and picture erases).
 - A program older than this pack opens a vault that holds its rows. The declaration stands in the vault, so the rows
   are carried and an erase reaches them; the verbs answer once a program links the pack again. `tests/themes.rs` opens
   one so.

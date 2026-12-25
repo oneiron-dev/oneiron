@@ -1,10 +1,14 @@
-//! The compiled body: one entry for each verb. A write changes one theme or one layer and nothing beside it, and what a
-//! caller sees is laid together from the rows whenever it is read.
+//! The compiled body: one entry for each verb. A write changes one theme, one layer, one avatar or one pick and
+//! nothing beside it, and what a caller sees is laid together from the rows whenever it is read.
 
 use crate::forms::{
-    Layer, Look, Nothing, RegisterArgs, ReviseArgs, ThemeList, ThemeRef, ThemeSeen, Worn,
+    AvatarAddArgs, AvatarPickArgs, AvatarRef, AvatarSeen, Face, FaceSeen, Layer, Look, Nothing,
+    RegisterArgs, ReviseArgs, ThemeList, ThemeRef, ThemeSeen, Worn, WornFace,
 };
-use crate::rows::{LayerRow, Sheet, containing, layer_key, list_prefix, sheet_key, theme_key};
+use crate::rows::{
+    AvatarRow, LayerRow, PickRow, Sheet, avatar_id, avatar_key, containing, layer_key, list_prefix,
+    narrowness, pick_key, sheet_key, theme_key,
+};
 use crate::{declaration, keys, kinds, stock, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -12,7 +16,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{
     EntityId, NewEntity, Source, WriteContext, Writer, WriterClass, read_entity,
 };
-use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, View, subject_of_key};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
@@ -101,6 +105,9 @@ impl CompiledBody for ThemesBody {
                 let Nothing {} = self.args(n, cx, input)?;
                 Ok(act.worn())
             }
+            n if *n == verbs::AVATAR_ADD => act.avatar_add(self.args(n, cx, input)?),
+            n if *n == verbs::AVATAR_REMOVE => act.avatar_remove(self.args(n, cx, input)?),
+            n if *n == verbs::AVATAR_PICK => act.avatar_pick(self.args(n, cx, input)?),
             other => Err(Refusal::new(
                 words::NO_SUCH_ENTRY,
                 format!("the themes pack has no verb {other}"),
@@ -116,6 +123,132 @@ impl CompiledBody for ThemesBody {
         _point: &HookPoint,
     ) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
+    }
+}
+
+/// Stored avatar rows and picks scanned once for a read act, plus memoized picture-file checks.
+struct CastCache {
+    avatars: BTreeMap<Id, Vec<(Place, Moment, AvatarRow)>>,
+    picks: BTreeMap<(Id, Place), Vec<PickRow>>,
+    files: BTreeMap<(Id, u64), Option<Place>>,
+}
+
+impl CastCache {
+    fn load(act: &Act<'_>, with_picks: bool) -> Self {
+        let mut avatars: BTreeMap<Id, Vec<(Place, Moment, AvatarRow)>> = BTreeMap::new();
+        for (_, row) in act.view.scan(&kinds::AVATAR, b"") {
+            let Ok(parsed) = row.read_in_form::<AvatarRow>() else {
+                continue;
+            };
+            if parsed.on {
+                avatars
+                    .entry(parsed.theme)
+                    .or_default()
+                    .push((row.place, row.stamp.when, parsed));
+            }
+        }
+        let mut picks: BTreeMap<(Id, Place), Vec<PickRow>> = BTreeMap::new();
+        if with_picks {
+            for (_, row) in act.view.scan(&kinds::PICK, b"") {
+                let Ok(parsed) = row.read_in_form::<PickRow>() else {
+                    continue;
+                };
+                picks
+                    .entry((parsed.theme, row.place))
+                    .or_default()
+                    .push(parsed);
+            }
+        }
+        Self {
+            avatars,
+            picks,
+            files: BTreeMap::new(),
+        }
+    }
+
+    fn face_seen(&mut self, act: &Act<'_>, face: Face) -> Option<FaceSeen> {
+        match face {
+            Face::Number(n) => Some(FaceSeen::Number(n)),
+            Face::File { file, version } => {
+                let place = *self
+                    .files
+                    .entry((file, version))
+                    .or_insert_with(|| act.core.artifact_file_place(file, version));
+                place.map(|place| FaceSeen::File {
+                    file,
+                    version,
+                    place,
+                })
+            }
+        }
+    }
+
+    /// Readable avatars of `theme` (at `theme_place` for a registered theme, or at any place in
+    /// `places` for a stock theme), ordered deterministically from oldest/widest to newest/narrowest.
+    fn avatars_for(
+        &mut self,
+        act: &Act<'_>,
+        theme: Id,
+        theme_place: Option<Place>,
+        places: &[Place],
+    ) -> Vec<AvatarSeen> {
+        let Some(entries) = self.avatars.get(&theme) else {
+            return Vec::new();
+        };
+        let mut kept: Vec<(Place, Moment, AvatarRow)> = entries
+            .iter()
+            .filter(|(place, _, _)| match theme_place {
+                Some(at) => *place == at,
+                None => places.contains(place),
+            })
+            .cloned()
+            .collect();
+        kept.sort_by_key(|(place, when, row)| (narrowness(place), row.seq, *when, row.avatar));
+        let mut seen = Vec::with_capacity(kept.len());
+        for (_, _, row) in kept {
+            if let Some(face) = self.face_seen(act, row.face) {
+                seen.push(AvatarSeen {
+                    avatar: row.avatar,
+                    theme: row.theme,
+                    who: row.who,
+                    face,
+                    label: row.label,
+                });
+            }
+        }
+        seen
+    }
+
+    /// Per-person ordered pick candidates (narrowest place first) for `theme`.
+    fn picks_for(
+        &self,
+        theme: Id,
+        theme_place: Option<Place>,
+        places: &[Place],
+    ) -> BTreeMap<Id, Vec<Id>> {
+        let mut out: BTreeMap<Id, Vec<Id>> = BTreeMap::new();
+        let mut cleared: std::collections::BTreeSet<Id> = std::collections::BTreeSet::new();
+        let search_places: Vec<Place> = match theme_place {
+            Some(at) => vec![at],
+            None => places.iter().rev().copied().collect(),
+        };
+        for place in search_places {
+            let Some(rows) = self.picks.get(&(theme, place)) else {
+                continue;
+            };
+            for pick in rows {
+                if cleared.contains(&pick.who) {
+                    continue;
+                }
+                match pick.avatar {
+                    Some(avatar) => out.entry(pick.who).or_default().push(avatar),
+                    None => {
+                        cleared.insert(pick.who);
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -176,22 +309,31 @@ impl Act<'_> {
 
     fn list(&self) -> Answer {
         let places = containing(&self.cx.place);
+        let mut cast = CastCache::load(self, false);
         let sheets = self.view.scan(&kinds::SHEET, b"").into_iter();
         let found = sheets
             .filter(|(_, row)| places.contains(&row.place))
-            .filter_map(|(key, _)| self.theme(subject_of_key(&key)?));
+            .filter_map(|(key, _)| self.theme_with_cast(subject_of_key(&key)?, &places, &mut cast));
         let mut found: Vec<ThemeSeen> = found.collect();
         let width = |place: Option<Place>| places.iter().position(|of| Some(*of) == place);
         found.sort_by_cached_key(|theme| (width(theme.place), theme.name.clone(), theme.theme));
         let (withdrawn, registered): (Vec<_>, Vec<_>) =
             found.into_iter().partition(|theme| theme.withdrawn);
-        let themes = stock::all().chain(registered).collect();
+        let stock_themes = stock::all().map(|mut theme| {
+            theme.avatars = cast.avatars_for(self, theme.theme, None, &places);
+            theme
+        });
+        let themes = stock_themes.chain(registered).collect();
         answer(&ThemeList { themes, withdrawn }, Batch::new())
     }
 
-    /// Whoever may read the theme's place reads the theme, from whichever place they ask.
+    /// Whoever may read the theme's place reads the theme and its readable avatars, from whichever place they ask.
     fn read(&self, about: ThemeRef) -> Result<Answer, Refusal> {
-        let theme = self.theme(about.theme).ok_or_else(no_such_theme)?;
+        let places = containing(&self.cx.place);
+        let mut cast = CastCache::load(self, false);
+        let theme = self
+            .theme_with_cast(about.theme, &places, &mut cast)
+            .ok_or_else(no_such_theme)?;
         Ok(answer(&theme, Batch::new()))
     }
 
@@ -205,7 +347,7 @@ impl Act<'_> {
                 .is_none_or(|stands| containing(place).contains(&stands))
         };
         let theme = self
-            .theme(about.theme)
+            .theme_meta(about.theme)
             .filter(found_here)
             .ok_or_else(no_such_theme)?;
         let top = self.layers(place, person).last().map(|top| top.rank);
@@ -240,8 +382,11 @@ impl Act<'_> {
 
     fn worn(&self) -> Answer {
         let places = containing(&self.cx.place);
+        let mut cast = CastCache::load(self, true);
+        let mut default = stock::DEFAULT.seen();
+        default.avatars = cast.avatars_for(self, default.theme, None, &places);
         let mut layers = vec![Layer {
-            theme: stock::DEFAULT.seen(),
+            theme: default,
             place: None,
             person: None,
         }];
@@ -249,7 +394,7 @@ impl Act<'_> {
             for place in &places {
                 let list = self.layers(place, person).into_iter();
                 let shown = list
-                    .filter_map(|layer| self.theme(layer.theme))
+                    .filter_map(|layer| self.theme_with_cast(layer.theme, &places, &mut cast))
                     .filter(|theme| !theme.withdrawn);
                 layers.extend(shown.map(|theme| Layer {
                     theme,
@@ -259,11 +404,203 @@ impl Act<'_> {
             }
         }
         let look = folded(layers.iter().map(|layer| &layer.theme.look));
-        answer(&Worn { layers, look }, Batch::new())
+        let layer_picks: Vec<BTreeMap<Id, Vec<Id>>> = layers
+            .iter()
+            .map(|layer| cast.picks_for(layer.theme.theme, layer.theme.place, &places))
+            .collect();
+        let layer_casts: Vec<LayerCast<'_>> = layers
+            .iter()
+            .zip(&layer_picks)
+            .map(|(layer, picks)| LayerCast {
+                avatars: &layer.theme.avatars,
+                picks,
+            })
+            .collect();
+        let (faces, spares) = resolve_cast(&layer_casts);
+        answer(
+            &Worn {
+                layers,
+                look,
+                faces,
+                spares,
+            },
+            Batch::new(),
+        )
     }
 
-    /// The theme `id`, when it is a stock one or the act's view shows it.
-    fn theme(&self, id: Id) -> Option<ThemeSeen> {
+    /// `themes.avatar.add`: adds an avatar for a person of the vault, or a spare figure (`who: None`),
+    /// to a registered or stock theme.
+    fn avatar_add(&self, args: AvatarAddArgs) -> Result<Answer, Refusal> {
+        let theme = self.theme_meta(args.theme).ok_or_else(no_such_theme)?;
+        if let Some(place) = theme.place
+            && place != self.cx.place
+        {
+            return Err(at_another_place());
+        }
+        self.fits_label(&args.label)?;
+        match args.who {
+            Some(target) => {
+                if !self.core.person_is_in(target) {
+                    return Err(no_such_person());
+                }
+                if !self.acts_for_person(target) && !self.manages_theme(&theme) {
+                    return Err(not_yours(
+                        "an avatar for another person is added by that person, the person behind an agent, the theme's maker, an Admin or the Owner",
+                    ));
+                }
+            }
+            None => {
+                if !self.manages_theme(&theme) {
+                    return Err(not_yours(
+                        "a spare figure is added by the theme's maker, an Admin of its place or the Owner",
+                    ));
+                }
+            }
+        }
+        if let Face::File { file, version } = args.face
+            && self.core.artifact_file_place(file, version).is_none()
+        {
+            return Err(no_such_picture());
+        }
+        let next_seq = self
+            .view
+            .scan(&kinds::AVATAR, b"")
+            .into_iter()
+            .filter(|(_, row)| row.place == self.cx.place)
+            .filter_map(|(_, row)| row.read_in_form::<AvatarRow>().ok())
+            .filter(|row| row.theme == args.theme)
+            .map(|row| row.seq)
+            .max()
+            .map_or(0, |top| top.saturating_add(1));
+        let avatar = avatar_id(self.cx.act);
+        let row = AvatarRow {
+            avatar,
+            theme: args.theme,
+            who: args.who,
+            face: args.face,
+            label: args.label,
+            seq: next_seq,
+            on: true,
+        };
+        let key = avatar_key(args.who, args.theme, avatar);
+        // Name the registered theme as source so erasing the theme erases its avatars. A picture file
+        // is never named as a source or pinned, so erasing the file is never held back and a held
+        // picture never narrows who reads any row here.
+        let source = (!theme.stock).then(|| theme_key(args.theme));
+        let batch = self.core.memory().put_table_row(
+            self.view,
+            self.kind(&kinds::AVATAR),
+            &self.writing(),
+            self.draft(key, &row),
+            source.as_slice(),
+        )?;
+        Ok(answer(&AvatarRef { avatar }, batch))
+    }
+
+    /// `themes.avatar.remove`: removes a standing avatar. A person can always remove an avatar of
+    /// itself that another added; the theme's maker, an Admin or the Owner may also remove avatars
+    /// (and spares) in the theme.
+    fn avatar_remove(&self, about: AvatarRef) -> Result<Answer, Refusal> {
+        let found = self
+            .view
+            .scan(&kinds::AVATAR, b"")
+            .into_iter()
+            .find_map(|(k, row)| {
+                let parsed: AvatarRow = row.read_in_form().ok()?;
+                (parsed.on && parsed.avatar == about.avatar).then_some((
+                    RowKey::new(kinds::AVATAR, k),
+                    row.place,
+                    parsed,
+                ))
+            });
+        let Some((key, place, avatar)) = found else {
+            return Err(no_such_avatar());
+        };
+        if place != self.cx.place {
+            return Err(at_another_place());
+        }
+        let theme = self.theme_meta(avatar.theme).ok_or_else(no_such_theme)?;
+        match avatar.who {
+            Some(target) => {
+                if !self.acts_for_person(target) && !self.manages_theme(&theme) {
+                    return Err(not_yours(
+                        "an avatar is removed by the person it is for, the person behind an agent, the theme's maker, an Admin or the Owner",
+                    ));
+                }
+            }
+            None => {
+                if !self.manages_theme(&theme) {
+                    return Err(not_yours(
+                        "a spare figure is removed by the theme's maker, an Admin of its place or the Owner",
+                    ));
+                }
+            }
+        }
+        let removed = AvatarRow {
+            on: false,
+            face: Face::Number(0),
+            label: String::new(),
+            ..avatar
+        };
+        let batch = self.written(key, &removed);
+        Ok(answer(&about, batch))
+    }
+
+    /// `themes.avatar.pick`: picks which of `who`'s avatars in `theme` shows (or `None` to clear).
+    /// Only the person itself, the person behind a bound companion agent, or a Grant acting for them.
+    fn avatar_pick(&self, args: AvatarPickArgs) -> Result<Answer, Refusal> {
+        let theme = self.theme_meta(args.theme).ok_or_else(no_such_theme)?;
+        if let Some(place) = theme.place
+            && place != self.cx.place
+        {
+            return Err(at_another_place());
+        }
+        if !self.core.person_is_in(args.who) {
+            return Err(no_such_person());
+        }
+        if !self.acts_for_person(args.who) {
+            return Err(not_yours(
+                "a person's avatar is picked by that person, the person behind a bound agent, or a Grant for them",
+            ));
+        }
+        if let Some(picked) = args.avatar {
+            let places = containing(&self.cx.place);
+            let mut cast = CastCache::load(self, false);
+            let avatars = cast.avatars_for(self, args.theme, theme.place, &places);
+            let stands = avatars
+                .iter()
+                .any(|avatar| avatar.avatar == picked && avatar.who == Some(args.who));
+            if !stands {
+                return Err(no_such_avatar());
+            }
+        }
+        let key = pick_key(args.who, &self.cx.place, args.theme);
+        let expected = self
+            .view
+            .get(&key)
+            .map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        let pick = PickRow {
+            theme: args.theme,
+            who: args.who,
+            avatar: args.avatar,
+        };
+        let source = (!theme.stock).then(|| theme_key(args.theme));
+        let batch = self
+            .core
+            .memory()
+            .put_table_row(
+                self.view,
+                self.kind(&kinds::PICK),
+                &self.writing(),
+                self.draft(key.clone(), &pick),
+                source.as_slice(),
+            )?
+            .expect(key, expected);
+        Ok(answer(&args, batch))
+    }
+
+    /// The theme `id` with its metadata alone (empty `avatars`), when it is stock or the act's view shows it.
+    fn theme_meta(&self, id: Id) -> Option<ThemeSeen> {
         if let Some(stock) = stock::all().find(|stock| stock.theme == id) {
             return Some(stock);
         }
@@ -278,7 +615,15 @@ impl Act<'_> {
             place: Some(row.place),
             stock: false,
             withdrawn: sheet.withdrawn,
+            avatars: Vec::new(),
         })
+    }
+
+    /// The theme `id` whole, with its readable avatars attached.
+    fn theme_with_cast(&self, id: Id, places: &[Place], cast: &mut CastCache) -> Option<ThemeSeen> {
+        let mut theme = self.theme_meta(id)?;
+        theme.avatars = cast.avatars_for(self, theme.theme, theme.place, places);
+        Some(theme)
     }
 
     fn sheet(&self, theme: Id) -> Option<Sheet> {
@@ -288,7 +633,7 @@ impl Act<'_> {
     /// The sheet of a theme this act may change: its maker's act, an Admin's or the Owner's, at exactly the place the
     /// theme stands at, by whose Grants and sizes the change is judged.
     fn to_change(&self, id: Id) -> Result<Sheet, Refusal> {
-        let theme = self.theme(id).ok_or_else(no_such_theme)?;
+        let theme = self.theme_meta(id).ok_or_else(no_such_theme)?;
         if theme.stock {
             return Err(Refusal::new(
                 words::IS_STOCK,
@@ -296,18 +641,31 @@ impl Act<'_> {
             ));
         }
         if theme.place != Some(self.cx.place) {
-            return Err(Refusal::new(
-                words::AT_ANOTHER_PLACE,
-                "the theme stands at another place, which themes.read shows: call there",
-            ));
+            return Err(at_another_place());
         }
-        if theme.maker != Some(self.cx.for_whom.id) && !self.dresses_the_place() {
-            return Err(Refusal::new(
-                words::NOT_YOURS,
+        if !self.manages_theme(&theme) {
+            return Err(not_yours(
                 "a theme is changed by its maker, an Admin of its place and the Owner",
             ));
         }
         self.sheet(id).ok_or_else(no_such_theme)
+    }
+
+    /// True when this act acts for `target` itself (including via a Grant carrying `for_whom`), or
+    /// for the person behind a bound companion agent `target`.
+    fn acts_for_person(&self, target: Id) -> bool {
+        self.cx
+            .for_whom
+            .person_id()
+            .is_some_and(|whom| whom == target || self.core.companion_of(target) == Some(whom))
+    }
+
+    /// True when this act is the theme's maker, an Admin of its place, or the Owner.
+    fn manages_theme(&self, theme: &ThemeSeen) -> bool {
+        let is_maker = theme
+            .maker
+            .is_some_and(|maker| self.cx.for_whom.person_id() == Some(maker));
+        is_maker || self.dresses_the_place()
     }
 
     /// Whether this is an Admin's act or the Owner's: of all roles only theirs dress a place for everybody. An act for
@@ -355,6 +713,27 @@ impl Act<'_> {
             (size > most).then(|| Refusal::new(words::TOO_LARGE, why()))
         });
         too_large.map_or(Ok(()), Err)
+    }
+
+    fn fits_label(&self, label: &str) -> Result<(), Refusal> {
+        if let Some(most) = self
+            .cx
+            .settings
+            .get(&keys::LABEL_MAX_BYTES)
+            .and_then(Value::as_int)
+        {
+            let size = i64::try_from(label.len()).unwrap_or(i64::MAX);
+            if size > most {
+                return Err(Refusal::new(
+                    words::TOO_LARGE,
+                    format!(
+                        "{size} bytes are given, and {} is {most} at this place",
+                        keys::LABEL_MAX_BYTES
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The theme's own row, with its name: put, or written again in place.
@@ -414,6 +793,65 @@ impl Act<'_> {
     }
 }
 
+/// One layer's readable avatars (addition order: oldest first) and per-person pick candidates
+/// (most preferred pick first).
+pub(crate) struct LayerCast<'a> {
+    pub avatars: &'a [AvatarSeen],
+    pub picks: &'a BTreeMap<Id, Vec<Id>>,
+}
+
+/// Resolves `(faces, spares)` for `themes.worn` from the ordered layers (lowest first).
+///
+/// - For each person who has a readable avatar in any layer, chooses the shown avatar of the
+///   top-most layer that has one for that person: the first picked avatar that stands and is
+///   readable in that layer, else the last-added readable avatar for that person in that layer.
+/// - For `spares`, chooses the readable spare figures (`who.is_none()`) of the top-most layer
+///   that has any.
+pub(crate) fn resolve_cast(layers: &[LayerCast<'_>]) -> (Vec<WornFace>, Vec<AvatarSeen>) {
+    let mut by_person: BTreeMap<Id, WornFace> = BTreeMap::new();
+    let mut spares: Vec<AvatarSeen> = Vec::new();
+    for layer in layers.iter().rev() {
+        if spares.is_empty() {
+            spares.extend(
+                layer
+                    .avatars
+                    .iter()
+                    .filter(|avatar| avatar.who.is_none())
+                    .cloned(),
+            );
+        }
+        let mut in_layer: BTreeMap<Id, Vec<&AvatarSeen>> = BTreeMap::new();
+        for avatar in layer.avatars {
+            if let Some(who) = avatar.who
+                && !by_person.contains_key(&who)
+            {
+                in_layer.entry(who).or_default().push(avatar);
+            }
+        }
+        for (who, candidates) in in_layer {
+            let picked = layer.picks.get(&who).and_then(|preferred| {
+                preferred
+                    .iter()
+                    .find_map(|id| candidates.iter().copied().find(|a| a.avatar == *id))
+            });
+            let chosen = picked
+                .or_else(|| candidates.last().copied())
+                .expect("non-empty candidate list");
+            by_person.insert(
+                who,
+                WornFace {
+                    who,
+                    avatar: chosen.avatar,
+                    theme: chosen.theme,
+                    face: chosen.face,
+                    label: chosen.label.clone(),
+                },
+            );
+        }
+    }
+    (by_person.into_values().collect(), spares)
+}
+
 /// Looks laid over each other, the lowest first: a key has the value of the top-most look that names it.
 pub(crate) fn folded<'a>(looks: impl Iterator<Item = &'a Look>) -> Look {
     let mut whole = Look::new();
@@ -428,6 +866,38 @@ fn no_such_theme() -> Refusal {
         words::NO_SUCH_THEME,
         "no such theme stands at this place or at one that contains it",
     )
+}
+
+fn no_such_avatar() -> Refusal {
+    Refusal::new(
+        words::NO_SUCH_AVATAR,
+        "no such avatar stands in this theme for this person",
+    )
+}
+
+fn no_such_person() -> Refusal {
+    Refusal::new(
+        words::NO_SUCH_PERSON,
+        "no such active person stands in the vault",
+    )
+}
+
+fn no_such_picture() -> Refusal {
+    Refusal::new(
+        words::NO_SUCH_PICTURE,
+        "no such readable picture file version stands for this caller",
+    )
+}
+
+fn at_another_place() -> Refusal {
+    Refusal::new(
+        words::AT_ANOTHER_PLACE,
+        "the theme or avatar stands at another place, which themes.read shows: call there",
+    )
+}
+
+fn not_yours(why: &str) -> Refusal {
+    Refusal::new(words::NOT_YOURS, why)
 }
 
 fn answer<T: Serialize>(output: &T, batch: Batch) -> Answer {

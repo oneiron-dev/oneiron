@@ -47,6 +47,28 @@ macro_rules! methods {
         let _ = (view, row, version);
         false
     }
+    /// True when `person` is an active person of the vault (`Standing::In`) as the Gate read the
+    /// roster for this act. Read-only fact; exposes no name, kind, key, or standing history.
+    fn person_is_in(&self, person: Id) -> bool {
+        let _ = person;
+        false
+    }
+    /// The person behind an agent bound as a companion (`PeoplePart::companion_of`), only while
+    /// both are active in the vault. `None` for any non-companion, inactive person, or by default.
+    fn companion_of(&self, agent: Id) -> Option<Id> {
+        let _ = agent;
+        None
+    }
+    /// The place where a standing, non-archived `artifacts.file` version with bound bytes stands,
+    /// ONLY when every reader of this act is shown that file and version through `artifacts`'s
+    /// narrowed view AND the Gate's own judge admits `artifacts.read` at that place for this act's
+    /// holders (including `packs_grants_count` and pause checks). `None` for absent, erased,
+    /// archived, withheld, or unreadable files, or when `artifacts` is not active. On a write verb,
+    /// does not taint the act's served floor with a held file's readers.
+    fn artifact_file_place(&self, file: Id, version: u64) -> Option<Place> {
+        let _ = (file, version);
+        None
+    }
     };
 }
 pub(super) use methods;

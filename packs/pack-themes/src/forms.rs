@@ -3,6 +3,7 @@
 
 use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
+pub use core_pack_api::decls::people::{Face, FaceSeen};
 use core_pack_api::rows::scope::Place;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -18,6 +19,9 @@ pub mod names {
     pub const THEME_SEEN: Name = Name::new("themes.form.theme_seen");
     pub const THEME_LIST: Name = Name::new("themes.form.theme_list");
     pub const WORN: Name = Name::new("themes.form.worn");
+    pub const AVATAR_ADD_ARGS: Name = Name::new("themes.form.avatar_add_args");
+    pub const AVATAR_REF: Name = Name::new("themes.form.avatar_ref");
+    pub const AVATAR_PICK_ARGS: Name = Name::new("themes.form.avatar_pick_args");
 }
 
 /// How a theme looks: text keys to text values. The Engine reads no key of it.
@@ -43,7 +47,7 @@ pub struct ReviseArgs {
     pub style: Option<String>,
 }
 
-/// One theme: the input of every verb about one but `themes.revise`, and what every write answers.
+/// One theme: the input of every verb about one but `themes.revise`, and what every theme write answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThemeRef {
@@ -54,6 +58,60 @@ pub struct ThemeRef {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Nothing {}
+
+/// The input of `themes.avatar.add`: one avatar added to a theme for a person of the vault, or as a
+/// spare figure (`who: None`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvatarAddArgs {
+    pub theme: Id,
+    /// A person of the vault, or `None` for a spare figure of the theme.
+    #[serde(default)]
+    pub who: Option<Id>,
+    pub face: Face,
+    #[serde(default)]
+    pub label: String,
+}
+
+/// One avatar: the output of `themes.avatar.add`, and the input and output of `themes.avatar.remove`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvatarRef {
+    pub avatar: Id,
+}
+
+/// The input and output of `themes.avatar.pick`: selects which avatar shows for `who` in `theme`
+/// (or `None` to clear the pick and fall back to the last-added avatar).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvatarPickArgs {
+    pub theme: Id,
+    pub who: Id,
+    #[serde(default)]
+    pub avatar: Option<Id>,
+}
+
+/// One readable avatar of a theme, as `themes.read` and `themes.worn` (`spares`) hand it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AvatarSeen {
+    pub avatar: Id,
+    pub theme: Id,
+    /// The person this avatar belongs to, or `None` for a spare figure of the theme.
+    pub who: Option<Id>,
+    pub face: FaceSeen,
+    pub label: String,
+}
+
+/// One person's shown avatar in `themes.worn`: from the top-most layer that has a readable avatar
+/// for `who`, with its theme.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WornFace {
+    pub who: Id,
+    pub avatar: Id,
+    pub theme: Id,
+    pub face: FaceSeen,
+    pub label: String,
+}
 
 /// One theme, whole.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +128,8 @@ pub struct ThemeSeen {
     pub stock: bool,
     /// No list shows it until it is restored.
     pub withdrawn: bool,
+    /// The theme's readable avatars (persons' and spares), in addition order.
+    pub avatars: Vec<AvatarSeen>,
 }
 
 /// The output of `themes.list`: the themes of the asked place and of the places that contain it, those of the widest
@@ -99,6 +159,11 @@ pub struct Worn {
     pub layers: Vec<Layer>,
     /// Their looks as one: each key has the value of the top-most layer that names it.
     pub look: Look,
+    /// For each person with a readable avatar in any layer, the shown avatar of the top-most layer
+    /// that has one for them, with its theme.
+    pub faces: Vec<WornFace>,
+    /// The readable spare figures of the top-most layer that has any.
+    pub spares: Vec<AvatarSeen>,
 }
 
 /// Walks every form the declaration names, once each.
@@ -110,4 +175,7 @@ pub fn walk<W: FormWalker>(w: &mut W) {
     w.form::<ThemeSeen>(names::THEME_SEEN);
     w.form::<ThemeList>(names::THEME_LIST);
     w.form::<Worn>(names::WORN);
+    w.form::<AvatarAddArgs>(names::AVATAR_ADD_ARGS);
+    w.form::<AvatarRef>(names::AVATAR_REF);
+    w.form::<AvatarPickArgs>(names::AVATAR_PICK_ARGS);
 }

@@ -6,6 +6,8 @@
 //! nested call is judged by the Gate like any call, under the limits of the first caller and of every pack on the way,
 //! and it is held where a call by hand would be held.
 
+use core_base::fingerprint::Id;
+use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
 
 core_base::typed_id!(
@@ -65,4 +67,235 @@ pub struct Invited {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InvitationArgs {
     pub invitation: InvitationId,
+}
+
+/// A person's face, as kept on a person or theme avatar row and handed to `people.set_own_face` or
+/// `themes.avatar.add`: either a number of the host's own set or one version of an uploaded picture
+/// file. One form for a face everywhere; a bare number is never read as anything but the number
+/// face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    Number(u32),
+    File { file: Id, version: u64 },
+}
+
+const FACE_SAYS: &str = "any of two values: a face number (non-negative whole number) \
+    or a picture file {\"file\": <file id>, \"version\": <version>}";
+
+#[derive(Serialize, Deserialize)]
+enum FaceBytes {
+    Number(u32),
+    File { file: Id, version: u64 },
+}
+
+#[derive(Serialize)]
+struct FaceFileOut {
+    file: Id,
+    version: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FaceFileIn {
+    version: u64,
+    file: Id,
+}
+
+impl Serialize for Face {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match (*self, serializer.is_human_readable()) {
+            (Face::Number(n), true) => serializer.serialize_u32(n),
+            (Face::File { file, version }, true) => {
+                FaceFileOut { file, version }.serialize(serializer)
+            }
+            (Face::Number(n), false) => FaceBytes::Number(n).serialize(serializer),
+            (Face::File { file, version }, false) => {
+                FaceBytes::File { file, version }.serialize(serializer)
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Face {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !deserializer.is_human_readable() {
+            return Ok(match FaceBytes::deserialize(deserializer)? {
+                FaceBytes::Number(n) => Face::Number(n),
+                FaceBytes::File { file, version } => Face::File { file, version },
+            });
+        }
+        struct Either;
+        impl<'de> serde::de::Visitor<'de> for Either {
+            type Value = Face;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(FACE_SAYS)
+            }
+            fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<Face, E> {
+                u32::try_from(n)
+                    .map(Face::Number)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Unsigned(n), &self))
+            }
+            fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<Face, E> {
+                u32::try_from(n)
+                    .map(Face::Number)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Signed(n), &self))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Face, A::Error> {
+                FaceFileIn::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(
+                    |f| Face::File {
+                        file: f.file,
+                        version: f.version,
+                    },
+                )
+            }
+        }
+        deserializer.deserialize_any(Either)
+    }
+}
+
+impl Face {
+    /// Stored text form on a `people.person` entity field.
+    pub fn to_field(self) -> String {
+        match self {
+            Face::Number(n) => n.to_string(),
+            Face::File { file, version } => format!("file:{}:{version}", file.to_hex()),
+        }
+    }
+
+    /// Reads back the text form written by [`Face::to_field`].
+    pub fn from_field(value: &str) -> Option<Face> {
+        if let Some(rest) = value.strip_prefix("file:") {
+            let (hex, ver) = rest.split_once(':')?;
+            let stored = core_base::hex::decode::<33>(hex)?;
+            let file = Id::from_stored(&stored)?;
+            let version = ver
+                .parse::<u64>()
+                .ok()
+                .filter(|&v| v >= 1 && v.to_string() == ver)?;
+            return Some(Face::File { file, version });
+        }
+        value.parse::<u32>().ok().map(Face::Number)
+    }
+}
+
+/// A face as handed to a reader (`people.read`, `themes.read`, `themes.worn`): either a number
+/// from the host's own set or one version of an uploaded picture file with the place where that
+/// file stands, so any reader shown the face can pass that place to `artifacts.read`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceSeen {
+    Number(u32),
+    File {
+        file: Id,
+        version: u64,
+        place: Place,
+    },
+}
+
+const FACE_SEEN_SAYS: &str = "any of two values: a face number (non-negative whole number) \
+    or a picture file {\"file\": <file id>, \"version\": <version>, \"place\": <place>}";
+
+#[derive(Serialize, Deserialize)]
+enum FaceSeenBytes {
+    Number(u32),
+    File {
+        file: Id,
+        version: u64,
+        place: Place,
+    },
+}
+
+#[derive(Serialize)]
+struct FaceFileSeenOut {
+    file: Id,
+    version: u64,
+    place: Place,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FaceFileSeenIn {
+    version: u64,
+    file: Id,
+    place: Place,
+}
+
+impl Serialize for FaceSeen {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match (*self, serializer.is_human_readable()) {
+            (FaceSeen::Number(n), true) => serializer.serialize_u32(n),
+            (
+                FaceSeen::File {
+                    file,
+                    version,
+                    place,
+                },
+                true,
+            ) => FaceFileSeenOut {
+                file,
+                version,
+                place,
+            }
+            .serialize(serializer),
+            (FaceSeen::Number(n), false) => FaceSeenBytes::Number(n).serialize(serializer),
+            (
+                FaceSeen::File {
+                    file,
+                    version,
+                    place,
+                },
+                false,
+            ) => FaceSeenBytes::File {
+                file,
+                version,
+                place,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FaceSeen {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !deserializer.is_human_readable() {
+            return Ok(match FaceSeenBytes::deserialize(deserializer)? {
+                FaceSeenBytes::Number(n) => FaceSeen::Number(n),
+                FaceSeenBytes::File {
+                    file,
+                    version,
+                    place,
+                } => FaceSeen::File {
+                    file,
+                    version,
+                    place,
+                },
+            });
+        }
+        struct Either;
+        impl<'de> serde::de::Visitor<'de> for Either {
+            type Value = FaceSeen;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(FACE_SEEN_SAYS)
+            }
+            fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<FaceSeen, E> {
+                u32::try_from(n)
+                    .map(FaceSeen::Number)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Unsigned(n), &self))
+            }
+            fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<FaceSeen, E> {
+                u32::try_from(n)
+                    .map(FaceSeen::Number)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Signed(n), &self))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<FaceSeen, A::Error> {
+                FaceFileSeenIn::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(
+                    |f| FaceSeen::File {
+                        file: f.file,
+                        version: f.version,
+                        place: f.place,
+                    },
+                )
+            }
+        }
+        deserializer.deserialize_any(Either)
+    }
 }

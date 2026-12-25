@@ -9,7 +9,10 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_themes::forms::{Nothing, RegisterArgs, ReviseArgs, ThemeList, ThemeRef, ThemeSeen, Worn};
+use pack_themes::forms::{
+    AvatarAddArgs, AvatarPickArgs, AvatarRef, Face, Nothing, RegisterArgs, ReviseArgs, ThemeList,
+    ThemeRef, ThemeSeen, Worn,
+};
 use pack_themes::{body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, KeyHandle, Vault, log_place, refused};
 
@@ -122,15 +125,23 @@ fn a_theme_is_changed_by_its_maker_an_admin_and_the_owner_and_a_place_dressed_by
     }
 }
 
-/// The pack ships one theme, and it is empty. It is worn as any other, and not even the Owner changes it.
+/// The pack ships four stock themes (`default`, `Tea paper`, `Harbour night`, `Winter`); `default` is empty, each is
+/// worn as any other, and not even the Owner changes any stock theme's name, look or style.
 #[test]
 fn the_stock_theme_is_empty_and_worn_and_changed_by_nobody() {
     let (mut vault, place) = (vault(), garden());
     let shipped: ThemeList = vault.owner(verbs::LIST, &Nothing {}, place);
-    let [default] = shipped.themes.as_slice() else {
-        panic!("one stock theme: {shipped:?}")
-    };
-    assert_eq!((default.name.as_str(), default.stock), ("default", true));
+    assert_eq!(
+        names(&shipped.themes),
+        ["default", "Tea paper", "Harbour night", "Winter"]
+    );
+    assert!(
+        shipped
+            .themes
+            .iter()
+            .all(|theme| theme.stock && theme.avatars.is_empty())
+    );
+    let default = &shipped.themes[0];
     assert!(default.look.is_empty() && default.style.is_empty());
 
     let stock = ThemeRef {
@@ -139,13 +150,18 @@ fn the_stock_theme_is_empty_and_worn_and_changed_by_nobody() {
     let _: ThemeRef = vault.owner(verbs::PLACE_WEAR, &stock, place);
     let twice = [default.clone(), default.clone()];
     assert_eq!(worn(&mut vault, place), twice, "under the lists and on one");
-    let refusals = [
-        vault.owner_answer(verbs::REVISE, &revision(stock), place),
-        vault.owner_answer(verbs::WITHDRAW, &stock, place),
-        vault.owner_answer(verbs::RESTORE, &stock, place),
-    ];
-    for answer in refusals {
-        assert_eq!(refused(answer).word, words::IS_STOCK);
+    for shipped_theme in &shipped.themes {
+        let target = ThemeRef {
+            theme: shipped_theme.theme,
+        };
+        let refusals = [
+            vault.owner_answer(verbs::REVISE, &revision(target), place),
+            vault.owner_answer(verbs::WITHDRAW, &target, place),
+            vault.owner_answer(verbs::RESTORE, &target, place),
+        ];
+        for answer in refusals {
+            assert_eq!(refused(answer).word, words::IS_STOCK);
+        }
     }
 }
 
@@ -166,11 +182,32 @@ fn a_theme_is_found_at_its_place_and_inside_it_and_changed_at_its_place_alone() 
         let list: ThemeList = vault.owner(verbs::LIST, &Nothing {}, place);
         list.themes
     });
-    assert_eq!(names(&listed[0]), ["default", "harbour"]);
-    assert_eq!(names(&listed[1]), ["default", "harbour", "orchard"]);
+    assert_eq!(
+        names(&listed[0]),
+        ["default", "Tea paper", "Harbour night", "Winter", "harbour"]
+    );
+    assert_eq!(
+        names(&listed[1]),
+        [
+            "default",
+            "Tea paper",
+            "Harbour night",
+            "Winter",
+            "harbour",
+            "orchard"
+        ]
+    );
     assert_eq!(
         names(&listed[2]),
-        ["default", "harbour", "orchard", "cellar"]
+        [
+            "default",
+            "Tea paper",
+            "Harbour night",
+            "Winter",
+            "harbour",
+            "orchard",
+            "cellar"
+        ]
     );
 
     let _: ThemeRef = vault.owner(verbs::WEAR, &harbour, shed);
@@ -183,7 +220,17 @@ fn a_theme_is_found_at_its_place_and_inside_it_and_changed_at_its_place_alone() 
 
     let _: ThemeRef = vault.owner(verbs::WITHDRAW, &orchard, garden());
     let list: ThemeList = vault.owner(verbs::LIST, &Nothing {}, shed);
-    assert_eq!(names(&list.themes), ["default", "harbour", "cellar"]);
+    assert_eq!(
+        names(&list.themes),
+        [
+            "default",
+            "Tea paper",
+            "Harbour night",
+            "Winter",
+            "harbour",
+            "cellar"
+        ]
+    );
     assert_eq!(names(&list.withdrawn), ["orchard"]);
 
     let _: ThemeRef = vault.owner(verbs::WEAR, &orchard, shed);
@@ -278,4 +325,125 @@ fn an_erase_of_a_theme_or_a_person_reaches_every_row_in_a_program_without_this_p
     vault.build = with_themes();
     vault.reopen();
     assert_eq!(names(&worn(&mut vault, place)), ["default", "orchard"]);
+}
+
+/// How many avatars and picks stand (non-empty body after any erase).
+fn standing_cast(vault: &mut Vault) -> [usize; 2] {
+    let rows = vault.rows_and_reopen();
+    [kinds::AVATAR, kinds::PICK].map(|table| {
+        let of_it = rows.iter().filter(|(key, _)| key.table == table);
+        of_it.filter(|(_, row)| !row.body.is_empty()).count()
+    })
+}
+
+/// Erasing a theme takes every avatar (personal and spare) and pick of it, and erasing a person takes that person's
+/// avatars and picks, even in a program without `pack-themes` linked. An avatar's label is bounded by `label_max_bytes`.
+#[test]
+fn an_erase_of_a_theme_or_a_person_takes_avatars_and_picks_in_a_program_without_this_pack() {
+    let (mut vault, place) = (vault(), garden());
+    let wren = vault.let_in("wren", Some(place));
+    let finch = vault.let_in("finch", Some(place));
+    let heronry = register(&mut vault, None, place, "heronry");
+    let orchard = register(&mut vault, None, place, "orchard");
+
+    // Bound check on avatar label via themes.label_max_bytes.
+    vault.put_setting(keys::LABEL_MAX_BYTES, Value::Int(5));
+    let too_long = vault.call_as(
+        &wren.key,
+        verbs::AVATAR_ADD,
+        &AvatarAddArgs {
+            theme: heronry.theme,
+            who: Some(wren.person.0),
+            face: Face::Number(1),
+            label: "toolong".to_owned(),
+        },
+        place,
+    );
+    assert_eq!(refused(too_long).word, words::TOO_LARGE);
+    vault.put_setting(keys::LABEL_MAX_BYTES, Value::Int(64));
+
+    let wren_heronry: AvatarRef = vault.done_by(
+        Some(wren.key),
+        verbs::AVATAR_ADD,
+        &AvatarAddArgs {
+            theme: heronry.theme,
+            who: Some(wren.person.0),
+            face: Face::Number(2),
+            label: "heronhat".to_owned(),
+        },
+        place,
+    );
+    let _spare_heronry: AvatarRef = vault.done_by(
+        None,
+        verbs::AVATAR_ADD,
+        &AvatarAddArgs {
+            theme: heronry.theme,
+            who: None,
+            face: Face::Number(9),
+            label: "heronspare".to_owned(),
+        },
+        place,
+    );
+    let _: AvatarPickArgs = vault.done_by(
+        Some(wren.key),
+        verbs::AVATAR_PICK,
+        &AvatarPickArgs {
+            theme: heronry.theme,
+            who: wren.person.0,
+            avatar: Some(wren_heronry.avatar),
+        },
+        place,
+    );
+
+    let wren_orchard: AvatarRef = vault.done_by(
+        Some(wren.key),
+        verbs::AVATAR_ADD,
+        &AvatarAddArgs {
+            theme: orchard.theme,
+            who: Some(wren.person.0),
+            face: Face::Number(3),
+            label: "wrenorchard".to_owned(),
+        },
+        place,
+    );
+    let _: AvatarPickArgs = vault.done_by(
+        Some(wren.key),
+        verbs::AVATAR_PICK,
+        &AvatarPickArgs {
+            theme: orchard.theme,
+            who: wren.person.0,
+            avatar: Some(wren_orchard.avatar),
+        },
+        place,
+    );
+    let _finch_orchard: AvatarRef = vault.done_by(
+        Some(finch.key),
+        verbs::AVATAR_ADD,
+        &AvatarAddArgs {
+            theme: orchard.theme,
+            who: Some(finch.person.0),
+            face: Face::Number(4),
+            label: "finchorchard".to_owned(),
+        },
+        place,
+    );
+
+    vault.build = Build::default();
+    vault.reopen();
+    // 4 avatars (wren/heronry, spare/heronry, wren/orchard, finch/orchard), 2 picks.
+    assert_eq!(standing_cast(&mut vault), [4, 2]);
+    // Erasing heronry takes both its avatars (including the spare) and wren's pick in heronry.
+    vault.erase(&RowKey::by_id(TABLE_ENTITY, heronry.theme), place);
+    assert_eq!(standing_cast(&mut vault), [2, 1]);
+    assert_eq!(vault.tables_holding(b"heronhat"), Vec::<String>::new());
+    assert_eq!(vault.tables_holding(b"heronspare"), Vec::<String>::new());
+    vault.reopen();
+    // Erasing wren takes wren's avatar and pick in orchard, leaving finch's avatar intact.
+    vault.erase(
+        &RowKey::by_id(TABLE_ENTITY, wren.person.into()),
+        log_place(),
+    );
+    assert_eq!(standing_cast(&mut vault), [1, 0]);
+    assert_eq!(vault.tables_holding(b"wrenorchard"), Vec::<String>::new());
+    assert_ne!(vault.tables_holding(b"finchorchard"), Vec::<String>::new());
 }

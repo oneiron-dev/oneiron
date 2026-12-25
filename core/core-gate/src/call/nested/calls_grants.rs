@@ -90,3 +90,53 @@ macro_rules! slot_version_made_by_owner_access {
     };
 }
 pub(super) use slot_version_made_by_owner_access;
+
+macro_rules! slot_person_is_in {
+    () => {
+        fn person_is_in(&self, person: core_base::fingerprint::Id) -> bool {
+            if self.stopped.borrow().is_some() {
+                return false;
+            }
+            let Ok(gate) = self.gate.try_borrow() else {
+                return false;
+            };
+            gate.folded.people.is_in(&core_people::PersonId(person))
+        }
+    };
+}
+pub(super) use slot_person_is_in;
+
+macro_rules! slot_companion_of {
+    () => {
+        fn companion_of(
+            &self,
+            agent: core_base::fingerprint::Id,
+        ) -> Option<core_base::fingerprint::Id> {
+            if self.stopped.borrow().is_some() {
+                return None;
+            }
+            let gate = self.gate.try_borrow().ok()?;
+            gate.folded
+                .people
+                .companion_of(&core_people::PersonId(agent))
+                .map(|p| p.0)
+        }
+    };
+}
+pub(super) use slot_companion_of;
+
+macro_rules! slot_artifact_file_place {
+    () => {
+        fn artifact_file_place(
+            &self,
+            file: core_base::fingerprint::Id,
+            version: u64,
+        ) -> Option<core_rows::scope::Place> {
+            if self.stopped.borrow().is_some() {
+                return None;
+            }
+            (self.header.artifact_file_place)(file, version)
+        }
+    };
+}
+pub(super) use slot_artifact_file_place;

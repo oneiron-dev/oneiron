@@ -4315,6 +4315,9 @@ fn run_body_with_input(
             {
                 audience.extend(carried.iter().copied());
             }
+            let artifact_reads: std::cell::RefCell<Vec<CheckedArtifactFile>> =
+                std::cell::RefCell::new(Vec::new());
+            let record_artifact_reads = !judged.verb.is_write();
             let ports = Box::new(nested::PortFacts {
                 act: f.header(judged.input.place, judged.under()),
                 clock_enrolled: wake_clock_enrolled(cx.place, &cx.settings),
@@ -4356,6 +4359,21 @@ fn run_body_with_input(
                     }) => cx.settings.get(key).map(|v| (key.clone(), v.clone())),
                     _ => None,
                 },
+                artifact_file_place: Box::new(|file, version| {
+                    let checked = readable_artifact_file_for_pack(
+                        &read,
+                        judged,
+                        f,
+                        active_cut.as_ref(),
+                        file,
+                        version,
+                    )?;
+                    let place = checked.place;
+                    if record_artifact_reads {
+                        artifact_reads.borrow_mut().push(checked);
+                    }
+                    Some(place)
+                }),
             });
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
@@ -4482,12 +4500,14 @@ fn run_body_with_input(
                     "a step that was handed a forward's answer writes no row, enqueues no work and answers nothing: the bridge keeps nothing of a carried answer",
                 ));
             }
+            let extra_artifacts = artifact_reads.into_inner();
             let own_floor = view.served_floor();
             let floor = crate::types::served_floor(
                 [],
                 inside
                     .iter()
                     .map(|inner| inner.floor.as_ref())
+                    .chain(extra_artifacts.iter().map(|checked| checked.floor.as_ref()))
                     .chain([own_floor.as_ref()]),
             );
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
@@ -4574,9 +4594,12 @@ fn run_body_with_input(
                 outside,
                 bound,
                 gate_ops: Vec::new(),
-                shown: view.shown(),
-                sources: InnerRead::joined(view.sources(), &inside),
-                served: view.served(),
+                shown: extend_artifact_shown(view.shown(), &extra_artifacts),
+                sources: join_artifact_sources(
+                    InnerRead::joined(view.sources(), &inside),
+                    &extra_artifacts,
+                ),
+                served: extend_artifact_served(view.served(), &extra_artifacts),
                 weighed: view.weighed(),
                 read_inside,
                 asked: answer.asked,
@@ -4651,6 +4674,125 @@ fn waiting_outer_view(
     .with_packs_on_the_way(&packs)
     .kept_rows_from(waiting.at);
     Some(run_cut::apply_sight(view, active_cut))
+}
+
+struct CheckedArtifactFile {
+    place: core_rows::scope::Place,
+    served: Vec<crate::types::ServedRow>,
+    shown: Vec<core_scope::audience::Shown>,
+    sources: core_scope::reader::Sources,
+    floor: Option<core_rows::readers::Readers>,
+}
+
+fn extend_artifact_shown(
+    mut shown: Vec<core_scope::audience::Shown>,
+    extra: &[CheckedArtifactFile],
+) -> Vec<core_scope::audience::Shown> {
+    for checked in extra {
+        shown.extend(checked.shown.iter().cloned());
+    }
+    shown
+}
+
+fn extend_artifact_served(
+    mut served: Vec<crate::types::ServedRow>,
+    extra: &[CheckedArtifactFile],
+) -> Vec<crate::types::ServedRow> {
+    for checked in extra {
+        served.extend(checked.served.iter().cloned());
+    }
+    served
+}
+
+fn join_artifact_sources(
+    base: core_scope::reader::Sources,
+    extra: &[CheckedArtifactFile],
+) -> core_scope::reader::Sources {
+    extra
+        .iter()
+        .fold(base, |all, checked| match (all, &checked.sources) {
+            (
+                core_scope::reader::Sources::Proved(mut a),
+                core_scope::reader::Sources::Proved(b),
+            ) => {
+                a.extend(b.iter().cloned());
+                core_scope::reader::Sources::Proved(a)
+            }
+            _ => core_scope::reader::Sources::Unproved,
+        })
+}
+
+/// Checks whether `(file, version)` is a standing, non-archived `artifacts.file` version with bound
+/// large bytes shown to every reader of this act through `artifacts`'s narrowed view AND admitted
+/// by the Gate's own judge (`judge::judge_power_under`, including `packs_grants_count` and pause
+/// checks) for `artifacts.read` at the file's place.
+fn readable_artifact_file_for_pack(
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    active_cut: Option<&run_cut::ActiveCut>,
+    file: core_base::fingerprint::Id,
+    version: u64,
+) -> Option<CheckedArtifactFile> {
+    if version == 0 {
+        return None;
+    }
+    let artifacts_view =
+        run_cut::apply_sight(judged.pack_view(read, Name::new("artifacts")), active_cut);
+    let file_key = RowKey::by_id(core_rows::memory::TABLE_ENTITY, file);
+    let version_key = RowKey::new(
+        Name::new("artifacts.version"),
+        [file.to_stored().as_slice(), b"/v/", &version.to_be_bytes()].concat(),
+    );
+    let file_row = artifacts_view
+        .get(&file_key)
+        .filter(|row| row.kind == Name::new("artifacts.file"))?;
+    let version_row = artifacts_view
+        .get(&version_key)
+        .filter(|row| row.kind == Name::new("artifacts.version"))?;
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct ArtifactVersionAsked {
+        #[allow(dead_code)]
+        artifact: RowKey,
+        #[allow(dead_code)]
+        version: u64,
+    }
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct ArtifactVersionRow {
+        number: u64,
+        hash: core_rows::store::BlobHash,
+        #[allow(dead_code)]
+        bytes: u64,
+        #[allow(dead_code)]
+        before: Option<u64>,
+        #[allow(dead_code)]
+        made_from: Option<ArtifactVersionAsked>,
+        #[allow(dead_code)]
+        name: String,
+        #[allow(dead_code)]
+        media_type: String,
+        archived: bool,
+    }
+    let parsed: ArtifactVersionRow = version_row.read_in_form().ok()?;
+    if parsed.number != version
+        || parsed.archived
+        || !read
+            .snapshot
+            .blobs_of_row(&version_key)
+            .contains(&parsed.hash)
+    {
+        return None;
+    }
+    if !may_read_artifact_for(read, judged, f, active_cut, file_row.place) {
+        return None;
+    }
+    Some(CheckedArtifactFile {
+        place: file_row.place,
+        served: artifacts_view.served(),
+        shown: artifacts_view.shown(),
+        sources: artifacts_view.sources(),
+        floor: artifacts_view.served_floor(),
+    })
 }
 
 /// One rule for `artifacts.read` on every picture-face read and write: the judge's own

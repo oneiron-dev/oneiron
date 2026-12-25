@@ -2,9 +2,11 @@
 //!
 //! A theme's name is the label of its own row, an entity of Memory's. Its SHEET holds the rest, keyed under it, so an
 //! erase of the theme takes both. A LAYER is one theme in one list. A list is no row of its own: it is the layers under
-//! one beginning of a key, so each is put on and taken off alone, and no write replaces a list.
+//! one beginning of a key, so each is put on and taken off alone, and no write replaces a list. An AVATAR is one row
+//! per figure in a theme (keyed under its person when for a person, or `spare/` for a spare), and a PICK is one row
+//! per `(person, place, theme)`.
 
-use crate::forms::Look;
+use crate::forms::{Face, Look};
 use crate::{kinds, purposes};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::TABLE_ENTITY;
@@ -34,6 +36,28 @@ pub(crate) struct LayerRow {
     pub on: bool,
 }
 
+/// One avatar figure in a theme, kept at the theme's own place (or the call's place for a stock theme).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct AvatarRow {
+    pub avatar: Id,
+    pub theme: Id,
+    pub who: Option<Id>,
+    pub face: Face,
+    pub label: String,
+    /// Monotonic order within `(theme, place)` so "added last" is deterministic even within one millisecond.
+    pub seq: u64,
+    /// False once removed by `themes.avatar.remove`: face and label are cleared, and `seq` stays monotonic.
+    pub on: bool,
+}
+
+/// One person's picked avatar in a theme at a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PickRow {
+    pub theme: Id,
+    pub who: Id,
+    pub avatar: Option<Id>,
+}
+
 pub(crate) fn theme_key(theme: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, theme)
 }
@@ -58,6 +82,32 @@ pub(crate) fn layer_key(place: &Place, person: Option<Id>, theme: Id) -> RowKey 
     let mut key = list_prefix(place, person);
     key.extend(theme.to_stored());
     RowKey::new(kinds::LAYER, key)
+}
+
+/// Deterministic id for an avatar row from the act that added it.
+pub(crate) fn avatar_id(act: Id) -> Id {
+    Id::of(purposes::AVATAR, &[&act.to_stored()])
+}
+
+/// The key of an avatar row: `<who>/<theme>/<avatar>` for a person (so an erase of that person takes
+/// their avatars via `KindDecl::goes_with`), and `spare/<theme>/<avatar>` for a spare figure.
+pub(crate) fn avatar_key(who: Option<Id>, theme: Id, avatar: Id) -> RowKey {
+    let mut key = match who {
+        Some(person) => [person.to_stored().as_slice(), b"/"].concat(),
+        None => b"spare/".to_vec(),
+    };
+    key.extend(theme.to_stored());
+    key.push(b'/');
+    key.extend(avatar.to_stored());
+    RowKey::new(kinds::AVATAR, key)
+}
+
+/// The key of a person's pick in a theme at a place: `<who>/<place>/<theme>`, so an erase of that
+/// person takes their picks via `KindDecl::goes_with`.
+pub(crate) fn pick_key(who: Id, place: &Place, theme: Id) -> RowKey {
+    let mut key = list_prefix(place, Some(who));
+    key.extend(theme.to_stored());
+    RowKey::new(kinds::PICK, key)
 }
 
 /// The vault's own place (`core_vault::log::log_place`), which contains every place.
@@ -87,7 +137,7 @@ pub(crate) fn containing(place: &Place) -> Vec<Place> {
 }
 
 /// 0 for the vault's own place, 1 for a whole World, and 1 more for each axis a place is narrowed on.
-fn narrowness(place: &Place) -> usize {
+pub(crate) fn narrowness(place: &Place) -> usize {
     if *place == vault_place() {
         return 0;
     }

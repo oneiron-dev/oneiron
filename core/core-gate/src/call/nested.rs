@@ -178,6 +178,9 @@ pub(crate) struct PortFacts<'g> {
     /// Pricing Setting snapshot in force when the body runs, persisted on a paid read so crash/retry
     /// recovery prices the original purchase identically even if Settings change before retry.
     pub pricing: Option<(Name, core_decls::setting::Value)>,
+    /// Read-only artifact file readability probe using `artifacts`'s narrowed view and the Gate's
+    /// own `judge::judge_power_under` for `artifacts.read` at the file's place (`CoreCalls::artifact_file_place`).
+    pub artifact_file_place: Box<dyn Fn(core_base::fingerprint::Id, u64) -> Option<Place> + 'g>,
 }
 
 /// Whether the sending pack, or the pack that offers the port, lists this operation in `Declaration::never_sent_again`
@@ -1783,6 +1786,12 @@ impl CoreCalls for GateCalls<'_> {
     calls_talk::slot_private_thread_has_member!();
 
     calls_grants::slot_person_has_own_power!();
+
+    calls_grants::slot_person_is_in!();
+
+    calls_grants::slot_companion_of!();
+
+    calls_grants::slot_artifact_file_place!();
 
     calls_models::slot_models_of_persons_acts!();
 
