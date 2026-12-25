@@ -584,15 +584,16 @@ impl Handed {
         // What its log holds last may be an earlier turn's, or the end of a longer one: the open turn's mark tells which
         // part is its own, and a differing end uses it to record the cut.
         end.transcript = field("transcript_path").and_then(Transcript::now);
+        let far_scan_only = died || end.unread.is_some();
         if died && let Some(path) = field("transcript_path") {
             end.transcript_scan = scan_transcript_file(path);
             if let (Some(t), Some(scan)) = (end.transcript.as_mut(), end.transcript_scan.as_ref()) {
                 t.set_bytes(scan.bytes);
             }
-        } else if died && let Some((name, bytes)) = &far_own {
+        } else if far_scan_only && let Some((name, bytes)) = &far_own {
             end.transcript = Transcript::far(name, bytes.len() as u64);
             end.transcript_scan = scan_transcript_bytes(bytes);
-        } else if died && let Some(stretch) = &far_stretch {
+        } else if far_scan_only && let Some(stretch) = &far_stretch {
             end.transcript = stretch.transcript_with_bytes();
             end.transcript_scan =
                 scan_transcript_bytes(&stretch.bytes).map(|scan| scan.from_offset(stretch.offset));
@@ -607,7 +608,7 @@ impl Handed {
             for part in parts {
                 end.work.block(part);
             }
-        } else if !died && !end.log.alone() {
+        } else if !far_scan_only && !end.log.alone() {
             if let Some((name, bytes)) = far_own {
                 end.carried_whole(&name, &bytes, said.is_some());
             } else if let Some(stretch) = far_stretch {

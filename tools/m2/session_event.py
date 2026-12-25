@@ -225,8 +225,10 @@ def start_place_and_stretch(mark, prior):
                         return own_name, size, None
             f.seek(begin)
             data = f.read(size - begin)
+            if not data:
+                return own_name, os.fstat(f.fileno()).st_size, None
             actual_size = begin + len(data)
-            if not data or len(data) > PIECE:
+            if len(data) > PIECE:
                 return own_name, actual_size, None
             return own_name, actual_size, (begin, data)
     except OSError:
@@ -438,22 +440,27 @@ def hand_end(mark, event, line):
     helpers_size = sum(p.stat().st_size for p, _ in changed_helpers)
     if own_size + helpers_size <= PIECE:
         code, said, kept = hand_whole(mark, event, [own] + changed_helpers, line)
-        if not log_only and (code == 0 or kept):
+        if not log_only and code == 0:
             mark.pop("open_from", None)
         return code, said, kept
     st_own = stamp(own_path)
     own_data = own_path.read_bytes()
     turn_event = dict(event, session_log={"deferred": True})
     # An event that names the log alone ends no turn: the vault makes none of it, and the log goes in its pieces only.
-    if not log_only and not any(event.get(k) is not None for k in SAID):
+    if not log_only:
         open_from = open_from_of(mark)
-        if open_from is not None and open_from <= len(own_data) and valid_name(own_name):
+        if (
+            open_from is not None
+            and open_from <= len(own_data)
+            and valid_name(own_name)
+            and event.get("exchange_parts") is None
+        ):
             begin = line_start(own_data, open_from)
             turn_event["session_exchange"] = base64.b64encode(own_data[begin:]).decode()
             turn_event["session_exchange_offset"] = begin
             turn_event["session_log_name"] = own_name
             turn_event["session_log_bytes"] = len(own_data)
-        else:
+        elif not any(event.get(k) is not None for k in SAID):
             turn_event["session_exchange"] = base64.b64encode(exchange_tail(own_data)).decode()
     code, said, _, _ = run_framed(turn_event, line)
     if not log_only and code == 0:
@@ -463,8 +470,6 @@ def hand_end(mark, event, line):
     try:
         if send_file_bytes(mark, st_own, own_data, own_name, False, line):
             mark["open"] = False
-            if not log_only:
-                mark.pop("open_from", None)
             keep_if_same(mark)
             kept = True
             for h_path, h_name in changed_helpers:
@@ -588,12 +593,17 @@ def main():
         return code
     keep(mark)
     event = {k: v for k, v in event.items() if k not in PATHS and k not in PLACE}
+    log_only = set(event) <= set(IDS)
     try:
         code, said, _ = hand_end(mark, event, run)
     except OSError as e:
         if not any(event.get(k) is not None for k in SAID):
             event["unread"] = "the transcript %s could not be read: %s" % (log, e.strerror)
-        return subprocess.run(run, input=frame(event)).returncode
+        code = subprocess.run(run, input=frame(event)).returncode
+        if not log_only and code == 0:
+            mark.pop("open_from", None)
+            keep_if_same(mark)
+        return code
     keep_if_same(mark)
     sys.stdout.buffer.write(said)
     return code

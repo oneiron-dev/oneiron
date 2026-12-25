@@ -328,7 +328,11 @@ fn walk_placed(
     event_asked: Option<&str>,
 ) -> PlacedWalk {
     let inputs = &scan.inputs;
-    if inputs.is_empty() {
+    // Only a whole-log scan starting at byte 0 can prove the log holds zero user ask rows; a
+    // stretch starting at `from > 0` with no asks at or after `from` never claims `NoInputs`
+    // (earlier asks before `from` give `BeforePlace`, and a non-ask-only prefix fails closed to
+    // `BeforePlace` as well).
+    if inputs.is_empty() && scan.from == 0 {
         return PlacedWalk::NoInputs {
             range: LogRange::new(begins, scan.bytes),
         };
@@ -518,14 +522,15 @@ pub(super) fn may_book_without_turn(
     handed: &Handed,
     room: Option<&str>,
 ) -> bool {
+    // A stretch starting past byte 0 with zero scanned inputs cannot confirm `asked` against an
+    // unseen latest ask before `scan.from`: fail closed.
     if let Some(scan) = handed.transcript_scan.as_ref()
-        && let Some(last) = scan.inputs.last()
         && let Some(asked) = typed_event_ask(handed.asked.as_deref())
+        && scan.inputs.last().map_or(scan.from > 0, |last| {
+            ask_contradicts(&BoundAsk::of(&asked), last)
+        })
     {
-        let expected = BoundAsk::of(&asked);
-        if ask_contradicts(&expected, last) {
-            return false;
-        }
+        return false;
     }
     if let (Some(mark), Some(log), Some(scan)) = (
         mark,
@@ -2103,6 +2108,341 @@ mod tests {
                 proptest::prop_assert_eq!(after_walk.end_tie(&open, &handed), expected_tie);
                 proptest::prop_assert_eq!(after_walk.first_input_row(&after), None);
                 proptest::prop_assert_eq!(after_walk.into_cut_range(), None);
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+
+        /// F2 property law: across every log shape — including `BeforePlace` (asks standing only
+        /// before `from`, asks in `[from, begins)`, and trailing assistant work), `AtPlace`,
+        /// `NoInputs` at byte 0, non-ask-only prefixes, no opening place, and stretches past
+        /// `begins` — a carried stretch never returns `NoInputs` when `from > 0`, agrees with its
+        /// whole log on every placed shape with asks (and on `from == 0`), fails closed to
+        /// `BeforePlace` on non-ask-only prefixes and to `false` on unmatched `may_book_without_turn`,
+        /// and yields `NoPlace` when it starts after `begins` or has no opening place.
+        #[test]
+        fn a_stretch_and_its_whole_log_are_judged_alike_in_every_shape(
+            begins_nonzero in proptest::bool::ANY,
+            begins_offset in 40u64..120u64,
+            before_count in 0usize..=2usize,
+            after_asks in proptest::collection::vec(0u8..3u8, 0..=3),
+            has_opening_place in proptest::bool::ANY,
+            promptless_opening in proptest::bool::ANY,
+            opening_matches in proptest::bool::ANY,
+            goes_on_specs in proptest::collection::vec(
+                (proptest::bool::ANY, 0u8..4u8, 0usize..6usize),
+                0..=3,
+            ),
+            event_asked_kind in 0u8..4u8,
+            stretch_kind in 0u8..4u8,
+            (trailing_work, cut_has_ts) in (proptest::bool::ANY, proptest::bool::ANY),
+            after_delta in 1u64..40u64,
+        ) {
+            let far_name = "stretch-all-shapes.jsonl";
+            let open_ask = "mend the gate";
+            let wrong_ask = "paint the fence";
+            let word_for = |kind: u8| match kind {
+                0 => "go on",
+                1 => "next",
+                _ => wrong_ask,
+            };
+
+            let begins = if begins_nonzero { 100 + begins_offset } else { 0 };
+            let mut inputs = Vec::new();
+            if begins_nonzero {
+                if before_count >= 1 {
+                    inputs.push(TranscriptInput {
+                        row: 0,
+                        end: 20,
+                        asked: Some("earlier".into()),
+                        image_only: false,
+                        timestamp_ms: Some(400),
+                    });
+                }
+                if before_count >= 2 {
+                    inputs.push(TranscriptInput {
+                        row: 60,
+                        end: 80,
+                        asked: Some(if opening_matches { open_ask } else { "earlier" }.into()),
+                        image_only: false,
+                        timestamp_ms: Some(700),
+                    });
+                }
+            }
+            for (k, &ask_kind) in after_asks.iter().enumerate() {
+                let row = begins + (k as u64) * 100;
+                let asked = if k == 0 {
+                    if opening_matches { open_ask } else { wrong_ask }
+                } else {
+                    word_for(ask_kind)
+                };
+                inputs.push(TranscriptInput {
+                    row,
+                    end: row + 20,
+                    asked: Some(asked.into()),
+                    image_only: false,
+                    timestamp_ms: (k == 0 || cut_has_ts).then_some(1_000 + (k as u64) * 1_000),
+                });
+            }
+            let mut work_rows: Vec<(u64, Option<u64>)> = inputs
+                .iter()
+                .enumerate()
+                .map(|(i, inp)| (inp.end, Some(500 + (i as u64) * 1_000)))
+                .collect();
+            if trailing_work && after_asks.is_empty() {
+                work_rows.push((begins + 20, Some(1_500)));
+            }
+            let scan_bytes = inputs.last().map_or(begins, |i| i.end).max(begins) + 100;
+            let whole = TranscriptScan {
+                from: 0,
+                bytes: scan_bytes,
+                inputs: inputs.clone(),
+                work_rows: work_rows.clone(),
+            };
+            let far_log = Transcript::far(far_name, scan_bytes).unwrap();
+
+            let mut prev_place = 0u64;
+            let mut went_on = Vec::with_capacity(goes_on_specs.len());
+            for &(is_placed, ask_kind, slot_seed) in &goes_on_specs {
+                let ask = match ask_kind {
+                    0 => BoundAsk::Promptless,
+                    1 => BoundAsk::of("go on"),
+                    2 => BoundAsk::of("next"),
+                    _ => BoundAsk::of("wrong"),
+                };
+                let w_log = if is_placed {
+                    let place = if inputs.is_empty() {
+                        begins.max(prev_place)
+                    } else {
+                        let slot = slot_seed % inputs.len();
+                        inputs[slot].row.max(prev_place)
+                    };
+                    prev_place = place;
+                    Some(Transcript::far(far_name, place).unwrap())
+                } else {
+                    None
+                };
+                went_on.push(WentOn { ask, log: w_log });
+            }
+
+            let open = OpenMark {
+                session: "s-shapes".into(),
+                place: None,
+                room: Some("r1".into()),
+                turn: Some("t1".into()),
+                asks: Some(if promptless_opening {
+                    BoundAsk::Promptless
+                } else {
+                    BoundAsk::of(open_ask)
+                }),
+                took: Vec::new(),
+                log: has_opening_place.then(|| Transcript::far(far_name, begins).unwrap()),
+                cut: None,
+                booked: BTreeSet::new(),
+                went_on,
+            };
+            let event_asked = match event_asked_kind {
+                0 => None,
+                1 => Some(open_ask.to_owned()),
+                2 => Some(wrong_ask.to_owned()),
+                _ => Some("earlier".to_owned()),
+            };
+            let stretch_from = if !begins_nonzero {
+                0
+            } else {
+                match stretch_kind {
+                    0 => 0,
+                    1 => 40,
+                    2 => 100,
+                    _ => begins,
+                }
+            };
+            let stretch = TranscriptScan {
+                from: stretch_from,
+                bytes: scan_bytes,
+                inputs: inputs
+                    .iter()
+                    .filter(|i| i.row >= stretch_from)
+                    .cloned()
+                    .collect(),
+                work_rows: work_rows
+                    .iter()
+                    .copied()
+                    .filter(|&(r, _)| r >= stretch_from)
+                    .collect(),
+            };
+            let handed_whole = Handed {
+                asked: event_asked.clone(),
+                session: Some("s-shapes".into()),
+                transcript: Some(far_log.clone()),
+                transcript_scan: Some(whole.clone()),
+                ..Handed::default()
+            };
+            let handed_stretch = Handed {
+                asked: event_asked.clone(),
+                session: Some("s-shapes".into()),
+                transcript: Some(far_log.clone()),
+                transcript_scan: Some(stretch.clone()),
+                ..Handed::default()
+            };
+
+            let whole_walk =
+                walk_turn_inputs(&open, &far_log, &whole, None, event_asked.as_deref());
+            let stretch_walk =
+                walk_turn_inputs(&open, &far_log, &stretch, None, event_asked.as_deref());
+
+            if stretch_from > 0 {
+                proptest::prop_assert!(
+                    !matches!(stretch_walk, TurnWalk::ByPlace(PlacedWalk::NoInputs { .. })),
+                    "stretch starting at from={} > 0 must never return NoInputs: {stretch_walk:?}",
+                    stretch_from
+                );
+            }
+
+            if has_opening_place {
+                if !whole.inputs.is_empty() || stretch_from == 0 {
+                    proptest::prop_assert_eq!(
+                        stretch_walk.end_tie(&open, &handed_stretch),
+                        whole_walk.end_tie(&open, &handed_whole)
+                    );
+                    proptest::prop_assert_eq!(
+                        stretch_walk.first_input_row(&stretch),
+                        whole_walk.first_input_row(&whole)
+                    );
+                    proptest::prop_assert_eq!(
+                        stretch_walk.clone().into_cut_range(),
+                        whole_walk.clone().into_cut_range()
+                    );
+                    if let (
+                        TurnWalk::ByPlace(PlacedWalk::AtPlace {
+                            cut: s_cut,
+                            contradicted_at: s_ca,
+                            range: s_range,
+                            ..
+                        }),
+                        TurnWalk::ByPlace(PlacedWalk::AtPlace {
+                            cut: w_cut,
+                            contradicted_at: w_ca,
+                            range: w_range,
+                            ..
+                        }),
+                    ) = (&stretch_walk, &whole_walk)
+                    {
+                        proptest::prop_assert_eq!(s_cut, w_cut);
+                        proptest::prop_assert_eq!(s_ca, w_ca);
+                        proptest::prop_assert_eq!(s_range, w_range);
+                    }
+                    proptest::prop_assert_eq!(
+                        may_book_without_turn(Some(&open), &handed_stretch, Some("r1")),
+                        may_book_without_turn(Some(&open), &handed_whole, Some("r1"))
+                    );
+                    if after_asks.is_empty() && !whole.inputs.is_empty() {
+                        proptest::prop_assert_eq!(
+                            stretch_walk.clone(),
+                            TurnWalk::ByPlace(PlacedWalk::BeforePlace {
+                                range: LogRange::new(begins, scan_bytes),
+                            })
+                        );
+                        proptest::prop_assert_eq!(
+                            stretch_walk.end_tie(&open, &handed_stretch),
+                            EndTie::OwnTurnOnly
+                        );
+                        proptest::prop_assert!(!may_book_without_turn(
+                            Some(&open),
+                            &handed_stretch,
+                            Some("r1")
+                        ));
+                        if !may_book_without_turn(None, &handed_whole, Some("r1")) {
+                            proptest::prop_assert!(!may_book_without_turn(
+                                None,
+                                &handed_stretch,
+                                Some("r1")
+                            ));
+                        }
+                    } else if !after_asks.is_empty() {
+                        proptest::prop_assert_eq!(
+                            may_book_without_turn(None, &handed_stretch, Some("r1")),
+                            may_book_without_turn(None, &handed_whole, Some("r1"))
+                        );
+                    }
+                } else {
+                    // Non-ask-only prefix before `stretch_from > 0` with zero asks in the stretch:
+                    // fails closed to `BeforePlace` (never `NoInputs`).
+                    proptest::prop_assert_eq!(
+                        stretch_walk.clone(),
+                        TurnWalk::ByPlace(PlacedWalk::BeforePlace {
+                            range: LogRange::new(begins, scan_bytes),
+                        })
+                    );
+                    proptest::prop_assert_eq!(
+                        stretch_walk.end_tie(&open, &handed_stretch),
+                        EndTie::OwnTurnOnly
+                    );
+                    proptest::prop_assert!(!may_book_without_turn(
+                        Some(&open),
+                        &handed_stretch,
+                        Some("r1")
+                    ));
+                    proptest::prop_assert_eq!(
+                        stretch_walk.first_input_row(&stretch),
+                        whole_walk.first_input_row(&whole)
+                    );
+                    proptest::prop_assert_eq!(
+                        stretch_walk.into_cut_range(),
+                        whole_walk.into_cut_range()
+                    );
+                }
+
+                // Stretch starting strictly after `begins` always yields `NoPlace`.
+                let after_from = (begins + after_delta).min(scan_bytes);
+                if after_from > begins {
+                    let after = TranscriptScan {
+                        from: after_from,
+                        bytes: scan_bytes,
+                        inputs: inputs
+                            .iter()
+                            .filter(|i| i.row >= after_from)
+                            .cloned()
+                            .collect(),
+                        work_rows: work_rows
+                            .iter()
+                            .copied()
+                            .filter(|&(r, _)| r >= after_from)
+                            .collect(),
+                    };
+                    let after_walk =
+                        walk_turn_inputs(&open, &far_log, &after, None, event_asked.as_deref());
+                    proptest::prop_assert_eq!(after_walk.clone(), TurnWalk::NoPlace);
+                    let expected_tie = if words_allow_plain(&open, &handed_stretch) {
+                        EndTie::CompletesOpen
+                    } else {
+                        EndTie::OwnTurnOnly
+                    };
+                    proptest::prop_assert_eq!(
+                        after_walk.end_tie(&open, &handed_stretch),
+                        expected_tie
+                    );
+                    proptest::prop_assert_eq!(after_walk.first_input_row(&after), None);
+                    proptest::prop_assert_eq!(after_walk.into_cut_range(), None);
+                }
+            } else if stretch_from == 0 {
+                proptest::prop_assert_eq!(stretch_walk, whole_walk);
+            } else {
+                // No opening place with `from > 0`: cannot scan backward, so `NoPlace`.
+                proptest::prop_assert_eq!(stretch_walk.clone(), TurnWalk::NoPlace);
+                let expected_tie = if words_allow_plain(&open, &handed_stretch) {
+                    EndTie::CompletesOpen
+                } else {
+                    EndTie::OwnTurnOnly
+                };
+                proptest::prop_assert_eq!(
+                    stretch_walk.end_tie(&open, &handed_stretch),
+                    expected_tie
+                );
+                proptest::prop_assert_eq!(stretch_walk.first_input_row(&stretch), None);
+                proptest::prop_assert_eq!(stretch_walk.into_cut_range(), None);
             }
         }
     }

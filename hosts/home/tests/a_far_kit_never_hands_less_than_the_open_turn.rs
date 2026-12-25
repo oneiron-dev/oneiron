@@ -7,8 +7,11 @@
 
 use core_pack_api::base::hex;
 use host_node::door::DOOR_VAR;
-use host_node::hook::{AS_VAR, CUT, OPEN_TURNS, PLACE_VAR, REPLY_VIEW_VAR, ROOM_VAR, SESSION_LOGS};
-use proofs_host::program::{Home, Seat, fed, text};
+use host_node::hook::{
+    AS_VAR, CUT, NO_WORDS, OPEN_TURNS, PLACE_VAR, REPLY_VIEW_VAR, ROOM_VAR, SESSION_LOGS,
+    SESSION_VAR, TRANSCRIPT_UNREAD, UNREAD, WROTE,
+};
+use proofs_host::program::{Home, Seat, fed, note, said, text, with};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -300,6 +303,7 @@ struct FarBox {
     far_home: PathBuf,
     vault_cwd: PathBuf,
     carries: String,
+    failure: String,
     ssh: String,
 }
 
@@ -324,8 +328,20 @@ impl FarBox {
             r#"#!/usr/bin/python3 -I
 import json, os, subprocess, sys
 event = sys.stdin.read()
-with open(os.environ["HOME"] + "/crossed_raw", "a") as raw:
+with open(os.environ["HOME"] + "/crossed_raw", "a+") as raw:
     raw.write(json.dumps([sys.argv, event]) + "\n")
+    raw.seek(0)
+    call_no = len(raw.readlines())
+fail_path = os.environ["HOME"] + "/ssh_fail"
+if os.path.exists(fail_path):
+    with open(fail_path) as f:
+        spec = f.read().strip()
+    if spec == "fail_first" and call_no == 1:
+        sys.exit(255)
+    if spec.startswith("drop_after_kept:") and call_no == 1:
+        sys.stdout.write("session log kept: " + spec.split(":", 1)[1] + "\n")
+        sys.stdout.flush()
+        sys.exit(255)
 line = ["sh", "-c", " ".join(sys.argv[sys.argv.index("vault-host") + 1:])]
 far = {{"HOME": "/", "PATH": "/usr/bin:/bin", "SSH_CONNECTION": "10.0.0.7 5 10.0.0.1 22"}}
 sys.exit(subprocess.run(line, input=event, env=far, cwd={:?}, text=True).returncode)
@@ -344,6 +360,7 @@ sys.exit(subprocess.run(line, input=event, env=far, cwd={:?}, text=True).returnc
             far_home,
             vault_cwd,
             carries: adapter("EVENT"),
+            failure: adapter("FAILURE"),
             ssh: adapter("SSH"),
         }
     }
@@ -427,13 +444,105 @@ sys.exit(subprocess.run(line, input=event, env=far, cwd={:?}, text=True).returnc
         self.hook("start", &event)
     }
 
+    /// Real Claude Code `Stop` carries `last_assistant_message` beside `transcript_path`.
     fn stop(&self, session: &str) -> Ran {
+        self.stop_with_words(session, "the last words alone")
+    }
+
+    fn stop_with_words(&self, session: &str, last_words: &str) -> Ran {
+        let event = json!({
+            "hook_event_name": "Stop",
+            "session_id": session,
+            "last_assistant_message": last_words,
+            "transcript_path": self.log(session),
+        });
+        self.hook("end", &event)
+    }
+
+    fn stop_without_words(&self, session: &str) -> Ran {
         let event = json!({
             "hook_event_name": "Stop",
             "session_id": session,
             "transcript_path": self.log(session),
         });
         self.hook("end", &event)
+    }
+
+    /// Real Claude Code `StopFailure` through `kits/claude/install.py`'s `FAILURE` adapter ->
+    /// `tools/m2/session_event.py` -> SSH -> vault.
+    fn stop_failure_with_script(&self, script: &str, session: &str) -> Ran {
+        let _ = fs::remove_file(self.far_home.join("crossed_raw"));
+        let path_env = format!("{}:/usr/bin:/bin", self.far_home.display());
+        let state_home = self.far_home.join(".local/state");
+        let bound = [
+            format!("{DOOR_VAR}={}", self.door.at.display()),
+            format!("{AS_VAR}={}", self.seat.folder.display()),
+            format!("{PLACE_VAR}={}", self.home.place),
+            format!("{ROOM_VAR}={}", text(&self.room)),
+            "ONEIRON_HARNESS=claude-code".to_owned(),
+        ];
+        let event = json!({
+            "hook_event_name": "StopFailure",
+            "session_id": session,
+            "transcript_path": self.log(session),
+            "error": "rate_limit_secret",
+            "last_assistant_message": "private_failure_words",
+        });
+        let mut cmd = Command::new("python3");
+        cmd.args([
+            "-I",
+            "-c",
+            &self.failure,
+            "python3",
+            "-I",
+            "-c",
+            script,
+            "python3",
+            "-I",
+            "-c",
+            &self.ssh,
+            "vault-host",
+        ])
+        .args(&bound)
+        .args([ONEIRON, "hook", "end"])
+        .env_clear()
+        .env("HOME", &self.far_home)
+        .env("XDG_STATE_HOME", &state_home)
+        .env("PATH", &path_env);
+        let out = fed(&mut cmd, event.to_string().as_bytes());
+        Ran {
+            ok: out.status.success(),
+            out: String::from_utf8_lossy(&out.stdout).into_owned(),
+            err: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+
+    fn stop_failure(&self, session: &str) -> Ran {
+        self.stop_failure_with_script(&self.carries, session)
+    }
+
+    fn set_ssh_fail(&self, spec: Option<&str>) {
+        let path = self.far_home.join("ssh_fail");
+        match spec {
+            Some(s) => fs::write(path, s).unwrap(),
+            None => {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+
+    fn note(&self, session: &str, title: &str) -> String {
+        let words = note("observation", title, "It is so", &[]);
+        let words = with(&words, json!({"source": "Observed"})).to_string();
+        let mut write = self.home.program();
+        write
+            .env(DOOR_VAR, &self.home.seats)
+            .env(SESSION_VAR, session);
+        write.arg("--as").arg(&self.seat.folder);
+        write.args(["call", "notes.create", &words, "--place"]);
+        write.arg(self.home.place.to_string());
+        let made: Value = serde_json::from_str(&said(write.output().unwrap())).unwrap();
+        format!("observation {}", text(&made["output"]["note"]))
     }
 
     fn direct_framed(&self, verb: &str, body: &Value) -> Ran {
@@ -962,7 +1071,7 @@ fn the_far_tail_searches_for_the_last_prompt_only_where_no_number_is_known() {
     let log2 = box_.log(s2);
     let whole2 = long_filler(s2) + &exchange(s2, "last ask", "last words only");
     fs::write(&log2, &whole2).unwrap();
-    let ran = box_.stop(s2);
+    let ran = box_.stop_without_words(s2);
     assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
     let crossed2 = box_.crossed();
     let ev2 = &crossed2[0].2;
@@ -1012,6 +1121,7 @@ fn the_far_tail_searches_for_the_last_prompt_only_where_no_number_is_known() {
         &json!({
             "hook_event_name": "Stop",
             "session_id": s1,
+            "last_assistant_message": "second words",
             "transcript_path": log1,
         }),
     );
@@ -1039,7 +1149,7 @@ fn the_far_tail_searches_for_the_last_prompt_only_where_no_number_is_known() {
     let turn_3 = box_.open_mark_turn(s3);
     // Shrink log (still > PIECE) so kit's `open_from` exceeds the log's length.
     fs::write(&log3, &whole3).unwrap();
-    let ran = box_.stop(s3);
+    let ran = box_.stop_without_words(s3);
     assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
     let crossed3 = box_.crossed();
     let ev3 = &crossed3[0].2;
@@ -1057,4 +1167,720 @@ fn the_far_tail_searches_for_the_last_prompt_only_where_no_number_is_known() {
     let (end_3, words_3) = box_.turn(&turn_3);
     assert_eq!(end_3, "Complete", "{words_3}");
     assert!(words_3.contains("final words beyond"), "{words_3}");
+}
+
+/// F1 (real Claude Code `Stop` carrying `last_assistant_message`): on a > 512 KiB far log with a
+/// known `open_from`, `hand_end` still hands the carried stretch back to `open_from` with its byte
+/// offset and log length, so (a) a went-on turn keeps every word since the first ask's place and
+/// (b) a dropped-start Stop of equal words ties by place and records `cut ` instead of completing
+/// the open turn via Rule C.
+#[test]
+fn a_real_stop_with_its_last_words_on_a_long_far_log_hands_the_stretch() {
+    let box_ = FarBox::new();
+
+    // Part A: went-on turn on a > 512 KiB far log ending with a real Claude Code Stop carrying
+    // `last_assistant_message` holds every word since the first ask's place.
+    let s = "far-real-stop-went-on";
+    let log = box_.log(s);
+    let prior = long_filler(s);
+    assert!(prior.len() > PIECE, "len={}", prior.len());
+    fs::write(&log, &prior).unwrap();
+
+    let ran = box_.start(s, "raise the mast");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_id = box_.open_mark_turn(s);
+
+    let mid = prior.clone() + &exchange(s, "raise the mast", "mast stepped into keel");
+    fs::write(&log, &mid).unwrap();
+    let ran = box_.resume(s);
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+
+    let whole = mid + &exchange(s, "tie the stays", "stays lashed tight");
+    fs::write(&log, &whole).unwrap();
+    let ran = box_.stop_with_words(s, "stays lashed tight");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+
+    let end_crossed = box_.crossed();
+    assert!(end_crossed.len() >= 2, "expected turn-first + pieces");
+    let turn_event = &end_crossed[0].2;
+    assert_eq!(turn_event["session_log"], json!({"deferred": true}));
+    assert_eq!(
+        turn_event["last_assistant_message"],
+        json!("stays lashed tight")
+    );
+    assert_eq!(turn_event["session_log_name"], json!(format!("{s}.jsonl")));
+    assert_eq!(turn_event["session_log_bytes"], json!(whole.len()));
+    assert_eq!(turn_event["session_exchange_offset"], json!(prior.len()));
+    assert_eq!(
+        b64_decode(turn_event["session_exchange"].as_str().unwrap()),
+        whole.as_bytes()[prior.len()..]
+    );
+    box_.assert_no_far_leak(&end_crossed, &["barley", "mast stepped", "stays lashed"]);
+
+    let (end_state, words) = box_.turn(&turn_id);
+    assert_eq!(end_state, "Complete", "{words}");
+    assert!(
+        words.contains("mast stepped into keel") && words.contains("stays lashed tight"),
+        "went-on turn must hold every word since the first ask's place:\n{words}"
+    );
+    assert!(
+        !words.contains("older filler reply"),
+        "older filler rows before open_from must not enter the turn:\n{words}"
+    );
+    assert!(!box_.open_mark_path(s).exists());
+    let (_, kit_mark) = box_.kit_mark_file(s).unwrap();
+    assert!(kit_mark.get("open_from").is_none(), "{kit_mark}");
+
+    // Part B: dropped-start Stop carrying `last_assistant_message` and equal ask words on a
+    // > 512 KiB far log must tie by place (`CutsOpen`) and record `cut `, never completing Turn 1.
+    let s2 = "far-real-stop-dropped-start";
+    let log2 = box_.log(s2);
+    let prior2 = long_filler(s2);
+    fs::write(&log2, &prior2).unwrap();
+
+    let ran = box_.start(s2, "mend the gate");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_2 = box_.open_mark_turn(s2);
+
+    let whole2 = prior2.clone()
+        + &exchange(s2, "mend the gate", "hinge oiled")
+        + &exchange(s2, "mend the gate", "dropped start reply");
+    fs::write(&log2, &whole2).unwrap();
+    let ran = box_.stop_with_words(s2, "dropped start reply");
+    assert!(
+        ran.ok && ran.err.contains("has no open turn of its own"),
+        "{ran:?}"
+    );
+
+    let (end_2, words_2) = box_.turn(&turn_2);
+    assert_eq!(
+        end_2, "Incomplete",
+        "dropped-start real Stop must not complete Turn 1:\n{words_2}"
+    );
+    assert!(!words_2.contains("dropped start reply"), "{words_2}");
+    let mark_2 = fs::read_to_string(box_.open_mark_path(s2)).unwrap();
+    assert!(
+        mark_2.lines().any(|l| l.starts_with("cut ")),
+        "dropped-start real Stop must record cut on Turn 1's mark:\n{mark_2}"
+    );
+}
+
+/// F1 (`StopFailure` carrying `unread` via `kits/claude/install.py`'s `FAILURE` adapter, plus raw
+/// `StopFailure` reaching `resumed.rs:1260-1267`): on a > 512 KiB far log with a known number, the
+/// carried stretch goes despite `unread` in `SAID`, and the vault ties by place across late
+/// (`BeforePlace`), dropped-start (`CutsOpen`), and own (`CompletesOpen`) failures.
+#[test]
+fn a_stop_failure_on_a_long_far_log_hands_the_stretch_and_ties_by_place() {
+    let box_ = FarBox::new();
+
+    // Arm 1: late `StopFailure` (asks only before `open_from`) ties by place (`BeforePlace` ->
+    // `OwnTurnOnly`), leaves Turn 1 open and untouched, and steals no note.
+    let s1 = "far-stop-failure-late";
+    let log1 = box_.log(s1);
+    let prior1 = long_filler(s1);
+    fs::write(&log1, &prior1).unwrap();
+    let ran = box_.start(s1, "check the sluice");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_1 = box_.open_mark_turn(s1);
+    let note_1 = box_.note(s1, "Sluice note");
+    let mark_1_before = fs::read_to_string(box_.open_mark_path(s1)).unwrap();
+
+    let ran = box_.stop_failure(s1);
+    assert!(
+        ran.ok
+            && ran.err.contains(TRANSCRIPT_UNREAD)
+            && ran.err.contains("has no open turn of its own"),
+        "{ran:?}"
+    );
+    let crossed1 = box_.crossed();
+    let ev1 = &crossed1[0].2;
+    assert_eq!(ev1["session_log"], json!({"deferred": true}));
+    assert_eq!(ev1["unread"], json!("Claude Code reported StopFailure"));
+    assert_eq!(ev1["session_log_name"], json!(format!("{s1}.jsonl")));
+    assert_eq!(ev1["session_log_bytes"], json!(prior1.len()));
+    assert_eq!(ev1["session_exchange_offset"], json!(prior1.len()));
+    assert!(ev1.get("session_exchange").is_some());
+    assert!(
+        !crossed1[0].1.contains("rate_limit_secret")
+            && !crossed1[0].1.contains("private_failure_words"),
+        "FAILURE adapter must strip private failure details"
+    );
+    box_.assert_no_far_leak(&crossed1, &["barley", "rate_limit_secret"]);
+
+    assert_eq!(box_.turn(&turn_1).0, "Incomplete");
+    assert_eq!(
+        fs::read_to_string(box_.open_mark_path(s1)).unwrap(),
+        mark_1_before,
+        "late StopFailure must leave open mark untouched"
+    );
+    let late_fail_turn = box_
+        .turns()
+        .into_iter()
+        .find(|t| {
+            t["turn"].as_str() != Some(turn_1.as_str())
+                && t["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|m| m["text"].as_str())
+                    .collect::<String>()
+                    .contains("Claude Code reported StopFailure")
+        })
+        .expect("late StopFailure must post its own turn");
+    let late_fail_words: String = late_fail_turn["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !late_fail_words.contains(&note_1) && !late_fail_words.contains(WROTE),
+        "late StopFailure must book no note of the open turn:\n{late_fail_words}"
+    );
+
+    // Arm 2: dropped-start `StopFailure` (second ask after `open_from`) cuts Turn 2 (`CutsOpen`),
+    // records `cut ` on its open mark, and does not close Turn 2.
+    let s2 = "far-stop-failure-cut";
+    let log2 = box_.log(s2);
+    let prior2 = long_filler(s2);
+    fs::write(&log2, &prior2).unwrap();
+    let ran = box_.start(s2, "check the sluice");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_2 = box_.open_mark_turn(s2);
+    let whole2 = prior2.clone()
+        + &exchange(s2, "check the sluice", "sluice half checked")
+        + &exchange(s2, "check the mill", "mill starting");
+    fs::write(&log2, &whole2).unwrap();
+
+    let ran = box_.stop_failure(s2);
+    assert!(
+        ran.ok
+            && ran.err.contains(TRANSCRIPT_UNREAD)
+            && ran.err.contains("has no open turn of its own"),
+        "{ran:?}"
+    );
+    assert_eq!(box_.turn(&turn_2).0, "Incomplete");
+    let mark_2_after = fs::read_to_string(box_.open_mark_path(s2)).unwrap();
+    assert!(
+        mark_2_after.lines().any(|l| l.starts_with("cut ")),
+        "dropped-start StopFailure must record cut:\n{mark_2_after}"
+    );
+    assert!(
+        !mark_2_after.lines().any(|l| l.starts_with("cut-log ")),
+        "far StopFailure cut must write no local cut-log path:\n{mark_2_after}"
+    );
+
+    // Arm 3: own `StopFailure` at place (even with a half-written JSON tail from a crash) closes
+    // Turn 3 as `Incomplete` with `UNREAD` and clears the open mark.
+    let s3 = "far-stop-failure-own";
+    let log3 = box_.log(s3);
+    let prior3 = long_filler(s3);
+    fs::write(&log3, &prior3).unwrap();
+    let ran = box_.start(s3, "check the dam");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_3 = box_.open_mark_turn(s3);
+    let whole3 = prior3.clone()
+        + &exchange(s3, "check the dam", "dam half checked")
+        + "{\"type\":\"assistant\",\"message\":";
+    fs::write(&log3, &whole3).unwrap();
+
+    let ran = box_.stop_failure(s3);
+    assert!(ran.ok && ran.err.contains(TRANSCRIPT_UNREAD), "{ran:?}");
+    let (end_3, words_3) = box_.turn(&turn_3);
+    assert_eq!(end_3, "Incomplete", "{words_3}");
+    assert!(
+        words_3.contains(UNREAD) && words_3.contains("Claude Code reported StopFailure"),
+        "{words_3}"
+    );
+    assert!(
+        !words_3.contains("rate_limit_secret") && !words_3.contains("private_failure_words"),
+        "{words_3}"
+    );
+    assert!(!box_.open_mark_path(s3).exists());
+    let (_, kit_mark_3) = box_.kit_mark_file(s3).unwrap();
+    assert!(kit_mark_3.get("open_from").is_none(), "{kit_mark_3}");
+    assert_eq!(box_.door.kept("claude-code", s3).bytes, whole3.as_bytes());
+
+    // Arm 4: raw `StopFailure` carrying `hook_event_name: "StopFailure"` + `unread` through
+    // `session_event.py` exercises `hosts/node/src/hook/resumed.rs:1260-1267` end-to-end.
+    let s4 = "far-stop-failure-raw";
+    let log4 = box_.log(s4);
+    let prior4 = long_filler(s4);
+    fs::write(&log4, &prior4).unwrap();
+    let ran = box_.start(s4, "check the weir");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_4 = box_.open_mark_turn(s4);
+    let whole4 = prior4.clone()
+        + &exchange(s4, "check the weir", "weir half checked")
+        + &exchange(s4, "check the lock", "lock starting");
+    fs::write(&log4, &whole4).unwrap();
+
+    let ran = box_.hook(
+        "end",
+        &json!({
+            "hook_event_name": "StopFailure",
+            "session_id": s4,
+            "error": "overloaded",
+            "unread": "StopFailure: overloaded",
+            "transcript_path": log4,
+        }),
+    );
+    assert!(
+        ran.ok
+            && ran.err.contains(TRANSCRIPT_UNREAD)
+            && ran.err.contains("has no open turn of its own"),
+        "{ran:?}"
+    );
+    assert_eq!(box_.turn(&turn_4).0, "Incomplete");
+    let mark_4_after = fs::read_to_string(box_.open_mark_path(s4)).unwrap();
+    assert!(
+        mark_4_after.lines().any(|l| l.starts_with("cut ")),
+        "raw StopFailure must reach resumed.rs CarriedStretch and record cut:\n{mark_4_after}"
+    );
+}
+
+/// F1's unknown-number `SAID` guard + F2' / F3': when no fitting `open_from` number is known
+/// (no prior start, or `open_from > len(own_data)`), an end carrying `last_assistant_message` or
+/// `unread` skips `exchange_tail` and emits no stretch/place keys; and when `exchange_parts` is
+/// present even with a known number, no stretch is added.
+#[test]
+fn a_far_end_with_words_and_no_number_ends_as_today() {
+    let box_ = FarBox::new();
+    let poisoned = box_.carries.replace(
+        "def exchange_tail(data):\n",
+        "def exchange_tail(data):\n    raise AssertionError('exchange_tail ran with SAID present')\n",
+    );
+    assert_ne!(poisoned, box_.carries);
+
+    // 1. No prior start (`open_from` unknown), real `Stop` with `last_assistant_message` on > 512 KiB log.
+    let s1 = "far-no-num-stop-words";
+    let log1 = box_.log(s1);
+    let whole1 = long_filler(s1) + &exchange(s1, "sweep the yard", "yard swept clean");
+    fs::write(&log1, &whole1).unwrap();
+    let ran = box_.hook_with_script(
+        &poisoned,
+        "end",
+        &json!({
+            "hook_event_name": "Stop",
+            "session_id": s1,
+            "last_assistant_message": "only the summary words",
+            "transcript_path": log1,
+        }),
+    );
+    assert!(
+        ran.ok && ran.err.is_empty(),
+        "unknown-number Stop with words must skip exchange_tail: {ran:?}"
+    );
+    let crossed1 = box_.crossed();
+    let ev1 = &crossed1[0].2;
+    assert_eq!(ev1["session_log"], json!({"deferred": true}));
+    assert_eq!(
+        ev1["last_assistant_message"],
+        json!("only the summary words")
+    );
+    assert!(
+        ev1.get("session_exchange").is_none()
+            && ev1.get("session_exchange_offset").is_none()
+            && ev1.get("session_log_name").is_none()
+            && ev1.get("session_log_bytes").is_none(),
+        "unknown number with SAID must emit no stretch/place keys: {ev1}"
+    );
+    assert!(box_.turns().iter().any(|t| {
+        t["end"] == "Complete"
+            && t["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|m| m["text"].as_str())
+                .collect::<String>()
+                .contains("only the summary words")
+    }));
+    assert_eq!(box_.door.kept("claude-code", s1).bytes, whole1.as_bytes());
+
+    // 2. No prior start (`open_from` unknown), `StopFailure` carrying `unread` via `FAILURE`.
+    let s2 = "far-no-num-stop-failure";
+    let log2 = box_.log(s2);
+    let whole2 = long_filler(s2) + &exchange(s2, "lock the shed", "partial");
+    fs::write(&log2, &whole2).unwrap();
+    let ran = box_.stop_failure_with_script(&poisoned, s2);
+    assert!(
+        ran.ok && ran.err.contains(TRANSCRIPT_UNREAD) && !ran.err.contains("AssertionError"),
+        "unknown-number StopFailure must skip exchange_tail: {ran:?}"
+    );
+    let crossed2 = box_.crossed();
+    let ev2 = &crossed2[0].2;
+    assert_eq!(ev2["session_log"], json!({"deferred": true}));
+    assert_eq!(ev2["unread"], json!("Claude Code reported StopFailure"));
+    assert!(
+        ev2.get("session_exchange").is_none()
+            && ev2.get("session_exchange_offset").is_none()
+            && ev2.get("session_log_name").is_none()
+            && ev2.get("session_log_bytes").is_none(),
+        "unknown number StopFailure must emit no stretch/place keys: {ev2}"
+    );
+    assert_eq!(box_.door.kept("claude-code", s2).bytes, whole2.as_bytes());
+
+    // 3. Number does not fit (`open_from > len(own_data)`) with `last_assistant_message` (F2').
+    let s3 = "far-beyond-stop-words";
+    let log3 = box_.log(s3);
+    let whole3 = long_filler(s3) + &exchange(s3, "latch the barn", "barn latched");
+    let larger3 = whole3.clone() + &"z".repeat(4096);
+    fs::write(&log3, &larger3).unwrap();
+    let ran = box_.start(s3, "latch the barn");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_3 = box_.open_mark_turn(s3);
+    fs::write(&log3, &whole3).unwrap();
+    let ran = box_.hook_with_script(
+        &poisoned,
+        "end",
+        &json!({
+            "hook_event_name": "Stop",
+            "session_id": s3,
+            "last_assistant_message": "barn latched summary",
+            "transcript_path": log3,
+        }),
+    );
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let crossed3 = box_.crossed();
+    let ev3 = &crossed3[0].2;
+    assert!(
+        ev3.get("session_exchange").is_none()
+            && ev3.get("session_exchange_offset").is_none()
+            && ev3.get("session_log_name").is_none()
+            && ev3.get("session_log_bytes").is_none(),
+        "out-of-range open_from with SAID must emit no stretch/place keys: {ev3}"
+    );
+    let (end_3, words_3) = box_.turn(&turn_3);
+    assert_eq!(end_3, "Complete", "{words_3}");
+    assert!(words_3.contains("barn latched summary"), "{words_3}");
+
+    // 4. `exchange_parts` present with a known number: stretch is not added, parts stand alone.
+    let s4 = "far-known-exchange-parts";
+    let log4 = box_.log(s4);
+    let prior4 = long_filler(s4);
+    fs::write(&log4, &prior4).unwrap();
+    let ran = box_.start(s4, "count the crates");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_4 = box_.open_mark_turn(s4);
+    let whole4 = prior4 + &exchange(s4, "count the crates", "from transcript");
+    fs::write(&log4, &whole4).unwrap();
+    let ran = box_.hook_with_script(
+        &poisoned,
+        "end",
+        &json!({
+            "hook_event_name": "Stop",
+            "session_id": s4,
+            "exchange_parts": [{"type": "text", "text": "twelve crates counted"}],
+            "transcript_path": log4,
+        }),
+    );
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let crossed4 = box_.crossed();
+    let ev4 = &crossed4[0].2;
+    assert!(
+        ev4.get("session_exchange").is_none()
+            && ev4.get("session_exchange_offset").is_none()
+            && ev4.get("session_log_name").is_none()
+            && ev4.get("session_log_bytes").is_none(),
+        "exchange_parts must not carry session_exchange: {ev4}"
+    );
+    let (end_4, words_4) = box_.turn(&turn_4);
+    assert_eq!(end_4, "Complete", "{words_4}");
+    assert!(words_4.contains("twelve crates counted"), "{words_4}");
+}
+
+/// F2: a carried stretch starting at `from > 0` whose log has asks only before `from` and none at
+/// or after `begins` is judged as `BeforePlace` (just like its whole log), never `NoInputs`: the
+/// new open turn is not completed, its open mark stays untouched, and the late end books no note.
+#[test]
+fn a_carried_stretch_with_asks_only_before_its_start_is_judged_as_its_whole_log() {
+    let box_ = FarBox::new();
+
+    // Case A: long far log (> 512 KiB) with asks only before `from`, a new open turn of EQUAL ask
+    // words opened at `prior.len()`, a trailing assistant row appended after `begins` (zero user
+    // asks in `[from, len)`), and a late real Stop carrying `last_assistant_message`.
+    let s1 = "far-before-place-long";
+    let log1 = box_.log(s1);
+    let prior1 = long_filler(s1);
+    assert!(prior1.len() > PIECE, "len={}", prior1.len());
+    fs::write(&log1, &prior1).unwrap();
+
+    let ran = box_.start(s1, "fill the sacks");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_1 = box_.open_mark_turn(s1);
+    let note_1 = box_.note(s1, "Open turn sack note");
+    let mark_1_before = fs::read_to_string(box_.open_mark_path(s1)).unwrap();
+
+    let trailing = json!({
+        "type": "assistant",
+        "sessionId": s1,
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "trailing from earlier turn"}]}
+    })
+    .to_string()
+        + "\n";
+    fs::write(&log1, prior1.clone() + &trailing).unwrap();
+
+    let ran = box_.stop_with_words(s1, "trailing from earlier turn");
+    assert!(
+        ran.ok && ran.err.contains("has no open turn of its own"),
+        "late Stop with asks only before stretch start must not complete the new open turn: {ran:?}"
+    );
+    let crossed1 = box_.crossed();
+    assert_eq!(
+        crossed1[0].2["session_exchange_offset"],
+        json!(prior1.len())
+    );
+    assert_eq!(
+        b64_decode(crossed1[0].2["session_exchange"].as_str().unwrap()),
+        trailing.as_bytes()
+    );
+
+    let (end_1, words_1) = box_.turn(&turn_1);
+    assert_eq!(
+        end_1, "Incomplete",
+        "new open turn must stay Incomplete:\n{words_1}"
+    );
+    assert!(!words_1.contains("trailing from earlier turn"), "{words_1}");
+    assert_eq!(
+        fs::read_to_string(box_.open_mark_path(s1)).unwrap(),
+        mark_1_before,
+        "open mark must stay untouched (BeforePlace, not Cut/Closed)"
+    );
+    let late_turn_1 = box_
+        .turns()
+        .into_iter()
+        .find(|t| {
+            t["turn"].as_str() != Some(turn_1.as_str())
+                && t["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|m| m["text"].as_str())
+                    .collect::<String>()
+                    .contains("trailing from earlier turn")
+        })
+        .expect("late Stop must post as its own turn");
+    let late_words_1: String = late_turn_1["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !late_words_1.contains(&note_1) && !late_words_1.contains(WROTE),
+        "BeforePlace late end must not book open turn's note (`may_book_without_turn == false`):\n{late_words_1}"
+    );
+
+    // Control: identical shape on a small far log (whole log, `from == 0`) produces the same result.
+    let s_ctrl = "far-before-place-whole-control";
+    let log_ctrl = box_.log(s_ctrl);
+    let prior_ctrl = exchange(s_ctrl, "fill the sacks", "earlier whole reply");
+    fs::write(&log_ctrl, &prior_ctrl).unwrap();
+    let ran = box_.start(s_ctrl, "fill the sacks");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_ctrl = box_.open_mark_turn(s_ctrl);
+    let note_ctrl = box_.note(s_ctrl, "Whole control sack note");
+    let mark_ctrl_before = fs::read_to_string(box_.open_mark_path(s_ctrl)).unwrap();
+    let trailing_ctrl = json!({
+        "type": "assistant",
+        "sessionId": s_ctrl,
+        "message": {"role": "assistant", "content": [{"type": "text", "text": "trailing whole control"}]}
+    })
+    .to_string()
+        + "\n";
+    fs::write(&log_ctrl, prior_ctrl + &trailing_ctrl).unwrap();
+    let ran = box_.stop_with_words(s_ctrl, "trailing whole control");
+    assert!(
+        ran.ok && ran.err.contains("has no open turn of its own"),
+        "{ran:?}"
+    );
+    assert_eq!(box_.turn(&turn_ctrl).0, "Incomplete");
+    assert_eq!(
+        fs::read_to_string(box_.open_mark_path(s_ctrl)).unwrap(),
+        mark_ctrl_before
+    );
+    let late_ctrl_words: String = box_
+        .turns()
+        .into_iter()
+        .find(|t| {
+            t["turn"].as_str() != Some(turn_ctrl.as_str())
+                && t["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|m| m["text"].as_str())
+                    .collect::<String>()
+                    .contains("trailing whole control")
+        })
+        .unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!late_ctrl_words.contains(&note_ctrl) && !late_ctrl_words.contains(WROTE));
+
+    // Case B: empty stretch `[begins, begins)` (`from == begins > 0`, `inputs.is_empty()`) with a
+    // late `no_words` end (not in `SAID`, isolating F2 directly from F1).
+    let s2 = "far-before-place-no-words";
+    let log2 = box_.log(s2);
+    let prior2 = long_filler(s2);
+    fs::write(&log2, &prior2).unwrap();
+    let ran = box_.start(s2, "weigh the grain");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_2 = box_.open_mark_turn(s2);
+    let note_2 = box_.note(s2, "Grain note");
+    let mark_2_before = fs::read_to_string(box_.open_mark_path(s2)).unwrap();
+
+    let ran = box_.hook(
+        "end",
+        &json!({
+            "hook_event_name": "Stop",
+            "session_id": s2,
+            "no_words": true,
+            "transcript_path": log2,
+        }),
+    );
+    assert!(
+        ran.ok && ran.err.contains("has no open turn of its own"),
+        "late no_words end on empty stretch at from > 0 must not complete Turn 2: {ran:?}"
+    );
+    let crossed2 = box_.crossed();
+    assert_eq!(
+        crossed2[0].2["session_exchange_offset"],
+        json!(prior2.len())
+    );
+    assert_eq!(crossed2[0].2["session_exchange"], json!(""));
+    assert_eq!(box_.turn(&turn_2).0, "Incomplete");
+    assert_eq!(
+        fs::read_to_string(box_.open_mark_path(s2)).unwrap(),
+        mark_2_before,
+        "empty stretch at from > 0 must yield BeforePlace, leaving Turn 2 open and untouched"
+    );
+    let late_turn_2 = box_
+        .turns()
+        .into_iter()
+        .find(|t| {
+            t["turn"].as_str() != Some(turn_2.as_str())
+                && t["messages"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|m| m["text"].as_str())
+                    .collect::<String>()
+                    .contains(NO_WORDS)
+        })
+        .expect("late no_words end must post as its own turn");
+    let late_words_2: String = late_turn_2["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(!late_words_2.contains(&note_2) && !late_words_2.contains(WROTE));
+}
+
+/// F3: `open_from` in the kit mark is cleared ONLY when an end call itself succeeded (`code == 0`,
+/// i.e. the vault took the end). A transient SSH drop on call 1 followed by log-only piece uploads
+/// succeeding on calls 2+ (long log), or a drop after `session log kept: ` (small log), must keep
+/// `open_from` intact so a subsequent end still hands the full stretch back to the earliest start.
+#[test]
+fn an_end_the_vault_did_not_take_keeps_the_earliest_starts_place() {
+    let box_ = FarBox::new();
+
+    // Part 1: long log (> 512 KiB), went-on turn; call 1 (turn-first Stop) fails with exit 255,
+    // calls 2+ (log-only pieces) succeed and settle the log -> `open_from` MUST stay `prior.len()`.
+    let s1 = "far-failed-end-long";
+    let log1 = box_.log(s1);
+    let prior1 = long_filler(s1);
+    assert!(prior1.len() > PIECE, "len={}", prior1.len());
+    fs::write(&log1, &prior1).unwrap();
+
+    let ran = box_.start(s1, "haul the timber");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_1 = box_.open_mark_turn(s1);
+    let mid1 = prior1.clone() + &exchange(s1, "haul the timber", "first log hauled");
+    fs::write(&log1, &mid1).unwrap();
+    let ran = box_.resume(s1);
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let whole1 = mid1 + &exchange(s1, "go on", "second log hauled");
+    fs::write(&log1, &whole1).unwrap();
+
+    // Call 1 fails (SSH drop), calls 2+ (log-only pieces) succeed!
+    box_.set_ssh_fail(Some("fail_first"));
+    let ran = box_.stop_with_words(s1, "second log hauled");
+    box_.set_ssh_fail(None);
+    assert!(!ran.ok, "call 1 SSH drop must return non-zero: {ran:?}");
+
+    // Vault never took the end: Turn 1 is still open, yet the log pieces succeeded!
+    assert_eq!(box_.turn(&turn_1).0, "Incomplete");
+    assert!(box_.open_mark_path(s1).exists());
+    assert_eq!(box_.door.kept("claude-code", s1).bytes, whole1.as_bytes());
+    let (_, kit_mark_after_fail) = box_.kit_mark_file(s1).unwrap();
+    assert_eq!(
+        kit_mark_after_fail["open_from"],
+        json!(prior1.len()),
+        "log-only piece upload after failed turn-first end must keep open_from: {kit_mark_after_fail}"
+    );
+
+    // Retry Stop now that SSH is back: still hands from `prior1.len()` and keeps every word!
+    let ran = box_.stop_with_words(s1, "second log hauled");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let retry_crossed = box_.crossed();
+    assert_eq!(
+        retry_crossed[0].2["session_exchange_offset"],
+        json!(prior1.len())
+    );
+    assert_eq!(
+        b64_decode(retry_crossed[0].2["session_exchange"].as_str().unwrap()),
+        whole1.as_bytes()[prior1.len()..]
+    );
+    let (end_1, words_1) = box_.turn(&turn_1);
+    assert_eq!(end_1, "Complete", "{words_1}");
+    assert!(
+        words_1.contains("first log hauled") && words_1.contains("second log hauled"),
+        "retried Stop must still hold every word since the earliest start:\n{words_1}"
+    );
+    assert!(!box_.open_mark_path(s1).exists());
+    let (_, kit_mark_after_ok) = box_.kit_mark_file(s1).unwrap();
+    assert!(
+        kit_mark_after_ok.get("open_from").is_none(),
+        "successful end must clear open_from: {kit_mark_after_ok}"
+    );
+
+    // Part 2: small log (<= 512 KiB): SSH prints `session log kept: ` then drops (`code == 255`)
+    // before the vault finishes taking the end -> `open_from` MUST stay until an end returns 0.
+    let s2 = "far-failed-end-small";
+    let log2 = box_.log(s2);
+    let prior2 = exchange(s2, "older small ask", "older small reply");
+    fs::write(&log2, &prior2).unwrap();
+    let ran = box_.start(s2, "trim the hedge");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let turn_2 = box_.open_mark_turn(s2);
+    let whole2 = prior2.clone() + &exchange(s2, "trim the hedge", "hedge trimmed");
+    fs::write(&log2, &whole2).unwrap();
+
+    box_.set_ssh_fail(Some(&format!("drop_after_kept:{s2}")));
+    let ran = box_.stop_with_words(s2, "hedge trimmed");
+    box_.set_ssh_fail(None);
+    assert!(!ran.ok, "{ran:?}");
+    assert_eq!(box_.turn(&turn_2).0, "Incomplete");
+    let (_, kit_mark_2_fail) = box_.kit_mark_file(s2).unwrap();
+    assert_eq!(
+        kit_mark_2_fail["open_from"],
+        json!(prior2.len()),
+        "small-log end with code != 0 must keep open_from even if kept was printed: {kit_mark_2_fail}"
+    );
+
+    let ran = box_.stop_with_words(s2, "hedge trimmed");
+    assert!(ran.ok && ran.err.is_empty(), "{ran:?}");
+    let (end_2, words_2) = box_.turn(&turn_2);
+    assert_eq!(end_2, "Complete", "{words_2}");
+    assert!(words_2.contains("hedge trimmed"), "{words_2}");
+    let (_, kit_mark_2_ok) = box_.kit_mark_file(s2).unwrap();
+    assert!(kit_mark_2_ok.get("open_from").is_none(), "{kit_mark_2_ok}");
 }
