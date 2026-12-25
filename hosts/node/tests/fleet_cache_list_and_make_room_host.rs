@@ -20,7 +20,8 @@ use pack_gpu_jobs::{body, declaration, keys, verbs};
 use proofs_host::{Build, Vault, decode, done, output_of};
 use std::cell::Cell;
 use std::fs::{self, File, Permissions};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::io::Write;
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt, symlink};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -79,7 +80,25 @@ fn write_tree(at: &Path, files: &[(&str, usize)]) {
     }
 }
 
+/// Puts a tree on the disk: what a folder holds, then the folder. A file system may place blocks no sooner: there is a
+/// btrfs where a new folder takes its block when it, or a folder above it, is synced, as [`Cache::init`] syncs the
+/// roots. A count made before that is short.
+fn settle(top: &Path) {
+    let meta = fs::symlink_metadata(top).unwrap();
+    if meta.is_dir() {
+        for entry in fs::read_dir(top).unwrap() {
+            settle(&entry.unwrap().path());
+        }
+    }
+    if !meta.is_symlink() {
+        File::open(top).unwrap().sync_all().unwrap();
+    }
+}
+
+/// The bytes a tree takes, counted once it is on the disk, and as the cache counts them: the blocks of each file, folder
+/// and link, an inode once.
 fn du(path: &Path) -> u64 {
+    settle(path);
     let said = output_of(Command::new("du").args(["-s", "-B1"]).arg(path));
     let said = String::from_utf8(said.stdout).unwrap();
     said.split_whitespace().next().unwrap().parse().unwrap()
@@ -359,6 +378,8 @@ fn adapter_round_trip() {
     let filled = cache.take(id("one"), "big", id("filler"), Hold::Fills, rig.now());
     let filled = filled.unwrap();
     write_tree(&filled, &[("a", 9_000), ("b", 9_000), ("c/d", 9_000)]);
+    // Its charge is compared below with what is left of it and with what its removal gives back.
+    settle(&filled);
     fs::set_permissions(&filled, Permissions::from_mode(0o500)).unwrap();
     assert!(!one.join("big").exists(), "no job finds it half full");
     cache
@@ -409,6 +430,34 @@ fn adapter_round_trip() {
 }
 
 #[test]
+fn a_trees_charge_equals_its_bytes_on_the_disk_once_written() {
+    let mut rig = Rig::open();
+    // Three files grow by turns, in pieces that are no whole block, and a fourth is one piece in the middle of a hole:
+    // a file system that places blocks late has placed next to none of them when the last piece is written.
+    let tree = rig.at("one/pieces");
+    fs::create_dir_all(tree.join("deep")).unwrap();
+    for _ in 0..100 {
+        for name in ["a", "b", "deep/c"] {
+            let at = tree.join(name);
+            let file = File::options().create(true).append(true).open(at);
+            file.unwrap().write_all(&[7; 700]).unwrap();
+        }
+    }
+    let sparse = File::create(tree.join("deep/sparse")).unwrap();
+    sparse.set_len(1 << 40).unwrap();
+    sparse.write_all_at(&[7; 5_000], 1 << 30).unwrap();
+    drop(sparse);
+    let size = du(&tree);
+
+    // The cache syncs the root as it maps it. That places no block which the count has not seen.
+    let cache = Cache::init(rig.config.clone()).unwrap();
+    let mut carrier = cache.carrier(rig.now()).unwrap();
+    rig.tick(&mut carrier, GO);
+    let charge = listed(&rig.list(), "pieces").tree.charge;
+    assert_eq!(charge, Some(size));
+}
+
+#[test]
 fn of_the_trees_a_job_fills_only_the_one_it_names_is_ready() {
     let mut rig = Rig::open();
     let cache = Cache::init(rig.config.clone()).unwrap();
@@ -454,6 +503,8 @@ fn asked() -> (Rig, Cache, Vec<Pick>) {
     let mut rig = Rig::open();
     for tree in ["one/tree", "two/other"] {
         write_tree(&rig.at(tree), &[("a", 9_000), ("b", 9_000), ("c/d", 9_000)]);
+        // What it is charged here is compared later with what its removal gives back.
+        settle(&rig.at(tree));
     }
     let cache = Cache::init(rig.config.clone()).unwrap();
     let mut carrier = cache.carrier(rig.now()).unwrap();
