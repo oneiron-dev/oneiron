@@ -114,7 +114,14 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
                 })
             })
             .collect()
-    } else if [project_verbs::DRAFT_REVISION, project_verbs::READ_PARENT_CHAIN, project_verbs::READ_SEATS, project_verbs::READ_CHILDREN].contains(name) {
+    } else if [
+        project_verbs::DRAFT_REVISION,
+        project_verbs::READ_PARENT_CHAIN,
+        project_verbs::READ_SEATS,
+        project_verbs::READ_CHILDREN,
+        project_verbs::READ,
+    ]
+    .contains(name) {
         // The project of the garden's world, the project that only the woven vault holds, and an id no project has.
         [encode(&scene.project)].into_iter().chain(scene.hidden_project.map(|project| encode(&project))).chain([encode(&id("no project of the bench"))]).collect()
     } else if *name == proofs_test_client::verbs::LIST {

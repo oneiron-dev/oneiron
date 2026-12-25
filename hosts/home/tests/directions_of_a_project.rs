@@ -37,7 +37,7 @@ fn held(project: &Project) -> Value {
     let card = &project.card;
     json!({
         "project": project.id, "name": card["name"], "goal": card["goal"], "lead": card["lead"],
-        "home_room": project.room,
+        "home_room": project.room, "status": "active",
     })
 }
 

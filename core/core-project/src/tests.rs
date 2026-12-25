@@ -1275,3 +1275,172 @@ mod rename_law_properties {
         }
     }
 }
+
+mod status_law_properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        /// Laws A1 and A3 across arbitrary actor seatings and transitions: `moves::archive` and
+        /// `moves::restore` admit an actor iff `moves::rename` admits them (refusing anyone else
+        /// with the exact same word, even when the target status already stands). On admission
+        /// only `EntityBody::fields["status"]` changes; an already-standing status writes nothing,
+        /// no Memory archive mark is written, and parent/child statuses stay independent.
+        #[test]
+        fn archive_and_restore_match_rename_authority_and_change_only_status(
+            is_in in any::<bool>(),
+            is_owner in any::<bool>(),
+            parent_lead in any::<bool>(),
+            parent_board in any::<bool>(),
+            own_lead in any::<bool>(),
+            own_board in any::<bool>(),
+            own_member in any::<bool>(),
+            initially_archived in any::<bool>(),
+            target_archived in any::<bool>(),
+        ) {
+            let mut m = Machine::new("p");
+            let mut people = PeoplePart::default();
+            let founder = person("founder");
+            let actor = person("actor");
+            let other = person("other");
+            people.admit(founder, PersonKind::Human);
+            people.admit(other, PersonKind::Human);
+            if is_in {
+                people.admit(actor, PersonKind::Agent);
+            }
+            let (root, batch) =
+                first_commit(&m.view(), founder, PersonKind::Human, vault_place(), Moment(1))
+                    .expect("first commit");
+            m.apply(batch);
+            let mut owners = vec![founder];
+            if is_owner && is_in {
+                owners.push(actor);
+            }
+            let handed = Handed::new(&people, owners.iter().copied(), false);
+            let p_id = ProjectId::of(&[b"status-parent"]);
+            let c_id = ProjectId::of(&[b"status-child"]);
+            let make_proj = |m: &mut Machine, pid: ProjectId, label: &str, seats: Seats| {
+                let place = place_of(pid, world());
+                let body = Revision {
+                    project: pid,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: normalized(&seats),
+                    goal: Some(GoalRecord { goal: "g".into(), why: None }),
+                    home_room: home_room_of(pid),
+                    place,
+                    slice: Slice::whole(),
+                    at: Moment(2),
+                };
+                let birth = SignedRevision::unsigned(body, founder);
+                let cx = WriteContext {
+                    writer: Writer { id: founder.0, class: WriterClass::Human },
+                    at: Moment(2),
+                };
+                let mut entity = core_rows::memory::EntityBody::new(KIND_PROJECT, label);
+                entity.fields.insert("custom".into(), "kept".into());
+                let ent = core_memory::put_entity(
+                    &m.view(),
+                    &project_kind(),
+                    &cx,
+                    EntityId(pid.0),
+                    place,
+                    &entity,
+                    &[],
+                )
+                .expect("put entity");
+                let rev_key = revision_key(pid, birth.id());
+                m.apply(ent.put(Draft::of(rev_key, KIND_REVISION, place, &birth)));
+                let folded = fold_unfolded(&m.view(), &handed);
+                m.apply(folded);
+            };
+            make_proj(
+                &mut m,
+                p_id,
+                "Parent",
+                Seats {
+                    lead: Some(if parent_lead { actor } else { other }),
+                    board: if parent_board { vec![founder, actor] } else { vec![founder] },
+                    members: vec![founder],
+                    parents: vec![root],
+                },
+            );
+            make_proj(
+                &mut m,
+                c_id,
+                "Child",
+                Seats {
+                    lead: Some(if own_lead { actor } else { other }),
+                    board: if own_board { vec![other, actor] } else { vec![other] },
+                    members: if own_member { vec![other, actor] } else { vec![other] },
+                    parents: vec![p_id],
+                },
+            );
+            if initially_archived {
+                let init = archive(&m.view(), c_id, founder, &handed, Moment(3))
+                    .expect("founder archives initially");
+                m.apply(init);
+            }
+            let before_in_force = read_in_force(&m.view(), c_id).expect("in force");
+            let before_history = history(&m.view(), c_id);
+            let before_roster = roster(&m.view(), c_id);
+            let before_chain = parent_chain(&m.view(), c_id).expect("chain");
+            let (before_row, before_body) =
+                core_rows::memory::read_entity(&m.view(), &EntityId(c_id.0)).expect("entity");
+
+            let allowed = is_in
+                && (is_owner || parent_lead || parent_board || own_lead || own_board);
+            let res = if target_archived {
+                archive(&m.view(), c_id, actor, &handed, Moment(5))
+            } else {
+                restore(&m.view(), c_id, actor, &handed, Moment(5))
+            };
+            if allowed {
+                let batch = res.expect("lead or board rank sets status");
+                let expected_status = if target_archived {
+                    ProjectStatus::Archived
+                } else {
+                    ProjectStatus::Active
+                };
+                prop_assert_eq!(batch.is_empty(), initially_archived == target_archived);
+                m.apply(batch);
+                let (after_row, after_body) =
+                    core_rows::memory::read_entity(&m.view(), &EntityId(c_id.0))
+                        .expect("entity after");
+                prop_assert_eq!(after_body.label, before_body.label);
+                prop_assert_eq!(after_body.kind, before_body.kind);
+                prop_assert_eq!(after_body.level, before_body.level);
+                prop_assert_eq!(after_body.fields.get("custom").map(String::as_str), Some("kept"));
+                prop_assert_eq!(ProjectStatus::from_fields(&after_body.fields), expected_status);
+                prop_assert_eq!(after_row.place, before_row.place);
+                prop_assert_eq!(read_in_force(&m.view(), c_id), Some(before_in_force));
+                prop_assert_eq!(history(&m.view(), c_id), before_history);
+                prop_assert_eq!(roster(&m.view(), c_id), before_roster);
+                prop_assert_eq!(parent_chain(&m.view(), c_id).expect("chain"), before_chain);
+                prop_assert!(!core_memory::is_archived(
+                    &m.view(),
+                    &RowKey::by_id(core_rows::memory::TABLE_ENTITY, c_id.0),
+                ));
+                let seen_one = read_project(&m.view(), c_id).expect("read_project");
+                prop_assert_eq!(seen_one.status, expected_status);
+                let kids = children(&m.view(), p_id);
+                let seen_child = kids.iter().find(|k| k.project == c_id).expect("in children");
+                prop_assert_eq!(seen_child.status, expected_status);
+                prop_assert_eq!(
+                    read_project(&m.view(), p_id).expect("parent").status,
+                    ProjectStatus::Active
+                );
+            } else {
+                let err = res.expect_err("must be refused");
+                let expected = if !is_in {
+                    words::NOT_IN_VAULT
+                } else {
+                    words::RENAME_LEAD_OR_BOARD_ONLY
+                };
+                prop_assert_eq!(err.word, expected);
+            }
+        }
+    }
+}

@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 
 /// The states of table 1.10. `Forked` is the table's "started, two revisions that did not see each
 /// other": a tie of the top rank that the fold met and nobody has settled yet.
-// CHOICE[C13]: a project has no pause state; archiving its row is Memory's archive.
+// CHOICE[C13]: a project has no pause state in ProjectState; archiving and restoring it set only
+// a status on its entity (`memory.entity` fields, not Memory's local archive mark), so an archived
+// project stays `Started` for every rule and travels to every machine of the vault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectState {
     /// No card and no project.
@@ -17,7 +19,7 @@ pub enum ProjectState {
     Erased,
 }
 
-/// The moves of table 1.10, and the four this build adds (each marked below).
+/// The moves of table 1.10, and the moves this build adds (each marked below).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectMove {
     Propose,
@@ -37,6 +39,10 @@ pub enum ProjectMove {
     Meet,
     /// A change of the project entity's shown name (label only; no signed revision).
     Rename,
+    /// Archives a started project (status only on its entity; no signed revision).
+    Archive,
+    /// Restores an archived project to active (status only on its entity; no signed revision).
+    Restore,
 }
 
 use ProjectMove as M;
@@ -66,6 +72,8 @@ pub static PROJECT_LIFE: Life<ProjectState, ProjectMove> = Life {
         // TRIAL[project-2]: the rooting seals every project whose history was unsigned, so a seal is also a move of a started project.
         Row { from: S::Started, by: M::Seal, to: S::Started, keeps: &[] },
         Row { from: S::Started, by: M::Rename, to: S::Started, keeps: &[] },
+        Row { from: S::Started, by: M::Archive, to: S::Started, keeps: &[] },
+        Row { from: S::Started, by: M::Restore, to: S::Started, keeps: &[] },
     ],
 };
 

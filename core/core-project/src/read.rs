@@ -9,7 +9,10 @@
 use crate::fold::InForce;
 use crate::graph::{Link, Links, ancestors, chain_from_links};
 use crate::revision::{GoalRecord, RevisionId, SignedRevision, Slice, folded_digest};
-use crate::{ProjectId, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles, words};
+use crate::{
+    KIND_PROJECT, ProjectId, ProjectStatus, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT,
+    roles, words,
+};
 use core_base::fingerprint::Id;
 use core_people::PersonId;
 use core_base::register::Refusal;
@@ -139,6 +142,46 @@ pub struct Child {
     pub lead: Option<PersonId>,
     /// The id of its home room.
     pub home_room: Id,
+    /// Whether the project is active or archived. No stored status means active.
+    pub status: ProjectStatus,
+}
+
+/// One project read by itself, with what the core holds of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSeen {
+    pub project: ProjectId,
+    /// The shown name: the label of its entity, `None` where the view shows none.
+    pub name: Option<String>,
+    pub goal: Option<GoalRecord>,
+    pub lead: Option<PersonId>,
+    /// The id of its home room.
+    pub home_room: Id,
+    /// Whether the project is active or archived. No stored status means active.
+    pub status: ProjectStatus,
+}
+
+fn entity_name_and_status(view: &dyn View, project: ProjectId) -> (Option<String>, ProjectStatus) {
+    match read_entity(view, &EntityId(project.0)).filter(|(_, body)| body.kind == KIND_PROJECT) {
+        Some((_, entity)) => {
+            let status = ProjectStatus::from_fields(&entity.fields);
+            (Some(entity.label), status)
+        }
+        None => (None, ProjectStatus::Active),
+    }
+}
+
+/// One project by its id, if this view can read its state in force. No stored status means active.
+pub fn read_project(view: &dyn View, project: ProjectId) -> Option<ProjectSeen> {
+    let held = read_in_force(view, project)?;
+    let (name, status) = entity_name_and_status(view, project);
+    Some(ProjectSeen {
+        project,
+        name,
+        goal: held.goal,
+        lead: held.seats.lead,
+        home_room: held.home_room,
+        status,
+    })
 }
 
 /// The direct children of `parent`, in the order of their ids: each project this view can read
@@ -148,9 +191,16 @@ pub fn children(view: &dyn View, parent: ProjectId) -> Vec<Child> {
     below
         .filter_map(|(project, _)| {
             let held = read_in_force(view, project)?;
-            let name = read_entity(view, &EntityId(project.0)).map(|(_, entity)| entity.label);
+            let (name, status) = entity_name_and_status(view, project);
             let lead = held.seats.lead;
-            Some(Child { project, name, goal: held.goal, lead, home_room: held.home_room })
+            Some(Child {
+                project,
+                name,
+                goal: held.goal,
+                lead,
+                home_room: held.home_room,
+                status,
+            })
         })
         .collect()
 }

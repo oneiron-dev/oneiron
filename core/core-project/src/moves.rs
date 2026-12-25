@@ -18,8 +18,8 @@ use crate::revision::{
     CardId, GoalRecord, Revision, RevisionId, RevisionKind, SignedRevision, Slice, folded_digest, home_room_of, place_of,
 };
 use crate::{
-    KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, ProjectId, Seats, TABLE_CARD,
-    normalized, powers, project_kind, words,
+    FIELD_STATUS, KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, ProjectId,
+    ProjectStatus, Seats, TABLE_CARD, normalized, powers, project_kind, words,
 };
 use core_base::fingerprint::Id;
 use core_decls::grant::Holder;
@@ -392,21 +392,20 @@ pub fn revise(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Resu
     Ok(put_revision(signed).and(refreshed_with_children(view, signed, handed)?.1))
 }
 
-/// Rename: changes the label of `project`'s entity (`memory.entity`, under `EntityId(project.0)`)
-/// and nothing else: its id, place, fields, level, home room, seats, goal, slice and signed
-/// revisions stay as they were. Who may: the actor who stands in the revision in force as the
-/// lead or at board rank (the board, the Owners, or anyone seated through a parent).
-pub fn rename(
+/// Checks that `project` is started (not forked), `by` is in the vault and stands as the
+/// project's lead or at board rank under the exact rule of [`ProjectMove::Rename`], and returns
+/// the project's entity row, body, and writer context.
+fn project_entity_for_edit(
     view: &dyn View,
     project: ProjectId,
-    name: impl Into<String>,
+    move_kind: ProjectMove,
     by: PersonId,
     handed: &Handed,
     at: Moment,
-) -> Result<Batch, Refusal> {
+) -> Result<(core_rows::store::Row, EntityBody, WriteContext), Refusal> {
     let f = read_in_force(view, project).ok_or_else(unknown_project)?;
     let head = started_head(&f)?;
-    PROJECT_LIFE.go(f.state, ProjectMove::Rename, ProjectState::Started)?;
+    PROJECT_LIFE.go(f.state, move_kind, ProjectState::Started)?;
     let in_force = read_revision(view, project, head).ok_or_else(unknown_project)?;
     let kind = handed
         .people
@@ -422,10 +421,9 @@ pub fn rename(
     at_head.through_parent = through_parent(view, in_force.body.seats.parents.iter().copied());
     let rank = rank_at(&in_force.body, by, &at_head);
     may(ProjectMove::Rename, rank, handed.owners.contains(&by))?;
-    let (row, mut entity) = read_entity(view, &EntityId(project.0))
+    let (row, entity) = read_entity(view, &EntityId(project.0))
         .filter(|(_, body)| body.kind == KIND_PROJECT)
         .ok_or_else(unknown_project)?;
-    entity.label = name.into();
     let class = match kind {
         PersonKind::Human => WriterClass::Human,
         PersonKind::Agent => WriterClass::Agent,
@@ -434,6 +432,24 @@ pub fn rename(
         writer: Writer { id: by.0, class },
         at,
     };
+    Ok((row, entity, cx))
+}
+
+/// Rename: changes the label of `project`'s entity (`memory.entity`, under `EntityId(project.0)`)
+/// and nothing else: its id, place, fields, level, home room, seats, goal, slice and signed
+/// revisions stay as they were. Who may: the actor who stands in the revision in force as the
+/// lead or at board rank (the board, the Owners, or anyone seated through a parent).
+pub fn rename(
+    view: &dyn View,
+    project: ProjectId,
+    name: impl Into<String>,
+    by: PersonId,
+    handed: &Handed,
+    at: Moment,
+) -> Result<Batch, Refusal> {
+    let (row, mut entity, cx) =
+        project_entity_for_edit(view, project, ProjectMove::Rename, by, handed, at)?;
+    entity.label = name.into();
     core_memory::put_entity(
         view,
         &project_kind(),
@@ -443,6 +459,71 @@ pub fn rename(
         &entity,
         &[],
     )
+}
+
+/// Sets the status of `project` on its entity (`memory.entity`, under `EntityId(project.0)`),
+/// changing nothing else: its id, label, other fields, level, place, home room, seats, goal,
+/// slice and signed revisions stay as they were. Who may: exactly who may rename `project`. When
+/// `project` already has `status`, writes nothing and refuses nothing.
+pub fn set_status(
+    view: &dyn View,
+    project: ProjectId,
+    status: ProjectStatus,
+    by: PersonId,
+    handed: &Handed,
+    at: Moment,
+) -> Result<Batch, Refusal> {
+    let move_kind = match status {
+        ProjectStatus::Archived => ProjectMove::Archive,
+        ProjectStatus::Active => ProjectMove::Restore,
+    };
+    let (row, mut entity, cx) =
+        project_entity_for_edit(view, project, move_kind, by, handed, at)?;
+    if ProjectStatus::from_fields(&entity.fields) == status {
+        return Ok(Batch::new());
+    }
+    match status {
+        ProjectStatus::Archived => {
+            entity.fields.insert(
+                FIELD_STATUS.to_string(),
+                ProjectStatus::ARCHIVED_VALUE.to_string(),
+            );
+        }
+        ProjectStatus::Active => {
+            entity.fields.remove(FIELD_STATUS);
+        }
+    }
+    core_memory::put_entity(
+        view,
+        &project_kind(),
+        &cx,
+        EntityId(project.0),
+        row.place,
+        &entity,
+        &[],
+    )
+}
+
+/// Archives a started project (status only; no signed revision, not Memory's local archive mark).
+pub fn archive(
+    view: &dyn View,
+    project: ProjectId,
+    by: PersonId,
+    handed: &Handed,
+    at: Moment,
+) -> Result<Batch, Refusal> {
+    set_status(view, project, ProjectStatus::Archived, by, handed, at)
+}
+
+/// Restores an archived project to active (status only; no signed revision).
+pub fn restore(
+    view: &dyn View,
+    project: ProjectId,
+    by: PersonId,
+    handed: &Handed,
+    at: Moment,
+) -> Result<Batch, Refusal> {
+    set_status(view, project, ProjectStatus::Active, by, handed, at)
 }
 
 /// Resolve: the board's signed resolution and the chosen state, in one batch; refused unless it

@@ -43,10 +43,14 @@ pub const START: Name = core_project::powers::START;
 pub const DRAFT_REVISION: Name = Name::new("project.draft_revision");
 pub const REVISE: Name = Name::new("project.revise");
 pub const RENAME: Name = Name::new("project.rename");
+pub const ARCHIVE: Name = Name::new("project.archive");
+pub const RESTORE: Name = Name::new("project.restore");
 pub const READ_SEATS: Name = Name::new("project.read_seats");
 pub const READ_PARENT_CHAIN: Name = Name::new("project.read_parent_chain");
 /// The projects directly below one: each whose parents in force hold it.
 pub const READ_CHILDREN: Name = Name::new("project.read_children");
+/// One project by its id: its name, goal, lead, home room and status.
+pub const READ: Name = Name::new("project.read");
 /// The standing lead of the vault's root project, read with no `ProjectId` in hand.
 pub const READ_ROOT_LEAD: Name = Name::new("project.read_root_lead");
 
@@ -62,6 +66,7 @@ const F_RENAME: Name = Name::new("project.rename_input");
 const F_SEATS: Name = Name::new("project.seats");
 const F_PARENT_CHAIN: Name = Name::new("project.parent_chain");
 const F_CHILDREN: Name = Name::new("project.children");
+const F_PROJECT_SEEN: Name = Name::new("project.seen");
 const F_NOTHING: Name = Name::new("project.nothing");
 const F_ROOT_LEAD: Name = Name::new("project.root_lead");
 
@@ -73,9 +78,12 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: draft_revision_decl(), run: draft_revision },
         CoreVerb { decl: revise_decl(), run: revise },
         CoreVerb { decl: rename_decl(), run: rename },
+        CoreVerb { decl: archive_decl(), run: archive },
+        CoreVerb { decl: restore_decl(), run: restore },
         CoreVerb { decl: read_seats_decl(), run: read_seats },
         CoreVerb { decl: read_parent_chain_decl(), run: read_parent_chain },
         CoreVerb { decl: read_children_decl(), run: read_children },
+        CoreVerb { decl: read_project_decl(), run: read_project },
         CoreVerb {
             decl: read_root_lead_decl(),
             run: read_root_lead,
@@ -137,6 +145,34 @@ fn rename_decl() -> VerbDecl {
         )
     }
 }
+fn archive_decl() -> VerbDecl {
+    VerbDecl {
+        place: PlaceFrom::Input,
+        power: powers::WORK,
+        ..VerbDecl::write(
+            ARCHIVE,
+            F_PROJECT_ID,
+            F_PROJECT_ID,
+            classes::REVERSIBLE_WORK,
+            Undo::ByVerb { verb: RESTORE },
+            &[super::memory::EFFECT_CONTENT],
+        )
+    }
+}
+fn restore_decl() -> VerbDecl {
+    VerbDecl {
+        place: PlaceFrom::Input,
+        power: powers::WORK,
+        ..VerbDecl::write(
+            RESTORE,
+            F_PROJECT_ID,
+            F_PROJECT_ID,
+            classes::REVERSIBLE_WORK,
+            Undo::ByVerb { verb: ARCHIVE },
+            &[super::memory::EFFECT_CONTENT],
+        )
+    }
+}
 fn read_seats_decl() -> VerbDecl {
     read(READ_SEATS, F_PROJECT_ID, F_SEATS)
 }
@@ -145,6 +181,9 @@ fn read_parent_chain_decl() -> VerbDecl {
 }
 fn read_children_decl() -> VerbDecl {
     read(READ_CHILDREN, F_PROJECT_ID, F_CHILDREN)
+}
+fn read_project_decl() -> VerbDecl {
+    read(READ, F_PROJECT_ID, F_PROJECT_SEEN)
 }
 fn read_root_lead_decl() -> VerbDecl {
     read(READ_ROOT_LEAD, F_NOTHING, F_ROOT_LEAD)
@@ -379,6 +418,65 @@ fn rename(
     Ok(answer(&a.project, batch))
 }
 
+fn set_status(
+    decl: &VerbDecl,
+    status: core_project::ProjectStatus,
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let project: ProjectId = args(decl, cx, input)?;
+    let (person, _) = person_of(cx, facts)?;
+    if let Some(in_force) = core_project::read_in_force(view, project) {
+        inside_act_place(cx, &in_force.place)?;
+        if let Some((row, _)) = read_entity(view, &EntityId(project.0)) {
+            inside_act_place(cx, &row.place)?;
+        }
+    }
+    let batch = core_project::moves::set_status(
+        view,
+        project,
+        status,
+        person,
+        &handed(facts),
+        cx.at,
+    )?;
+    Ok(answer(&project, batch))
+}
+
+fn archive(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    set_status(
+        &archive_decl(),
+        core_project::ProjectStatus::Archived,
+        cx,
+        view,
+        input,
+        facts,
+    )
+}
+
+fn restore(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    set_status(
+        &restore_decl(),
+        core_project::ProjectStatus::Active,
+        cx,
+        view,
+        input,
+        facts,
+    )
+}
+
 fn read_seats(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let project: ProjectId = args(&read_seats_decl(), cx, input)?;
     Ok(read_answer(&core_project::read_seats(&crate::core_body::within_reach(cx, view, facts, read_seats_decl().power), &project)))
@@ -402,6 +500,20 @@ fn read_children(
     let project: ProjectId = args(&read_children_decl(), cx, input)?;
     let reached = crate::core_body::within_reach(cx, view, facts, read_children_decl().power);
     Ok(read_answer(&core_project::read::children(&reached, project)))
+}
+
+/// One project by its id: its name, goal, lead, home room and status. Reads within the caller's
+/// reach: a project beyond it answers `None`, the same word and the same bytes as one that is not
+/// there, whether active or archived.
+fn read_project(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let project: ProjectId = args(&read_project_decl(), cx, input)?;
+    let reached = crate::core_body::within_reach(cx, view, facts, read_project_decl().power);
+    Ok(read_answer(&core_project::read::read_project(&reached, project)))
 }
 
 /// The standing lead of the vault's root project, for a caller who holds no `ProjectId`. As the
@@ -570,6 +682,53 @@ mod tests {
         let closed = b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap_err();
         assert_eq!(closed.word, core_project::words::CARD_CLOSED);
     }
+
+    /// Loss A2: a reader whose reach does not cover a project gets the exact same bytes as for a
+    /// non-existent project from both `project.read` and `project.read_children`, whether the
+    /// project is active or archived.
+    #[test]
+    fn project_read_and_children_never_leak_status_out_of_reach() {
+        let (mut b, ana, root) = with_root();
+        let person = ana.as_person().unwrap();
+        let proposal = CardProposal { card: card(root, person), shown_to: person };
+        let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &proposal).unwrap());
+        let started: Started = output(
+            &b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap(),
+        );
+        let elsewhere = core_rows::scope::Place::whole_world(id("another world"));
+        let no_such = ProjectId(id("no such project"));
+        let reader = b.person("reader", PersonKind::Human);
+
+        let missing_one = b.call(&READ, reader, elsewhere, &no_such).map(|a| a.output);
+        let missing_kids = b.call(&READ_CHILDREN, reader, elsewhere, &no_such).map(|a| a.output);
+        assert_eq!(
+            b.call(&READ, reader, elsewhere, &started.project).map(|a| a.output),
+            missing_one,
+        );
+        assert_eq!(
+            b.call(&READ_CHILDREN, reader, elsewhere, &root).map(|a| a.output),
+            missing_kids,
+        );
+
+        let seen: Option<core_project::ProjectSeen> =
+            output(&b.call(&READ, ana, world(), &started.project).unwrap());
+        assert_eq!(seen.unwrap().status, core_project::ProjectStatus::Active);
+
+        b.call(&ARCHIVE, ana, world(), &started.project).unwrap();
+        let seen_archived: Option<core_project::ProjectSeen> =
+            output(&b.call(&READ, ana, world(), &started.project).unwrap());
+        assert_eq!(seen_archived.unwrap().status, core_project::ProjectStatus::Archived);
+        assert_eq!(
+            b.call(&READ, reader, elsewhere, &started.project).map(|a| a.output),
+            missing_one,
+            "archiving leaks nothing through project.read",
+        );
+        assert_eq!(
+            b.call(&READ_CHILDREN, reader, elsewhere, &root).map(|a| a.output),
+            missing_kids,
+            "archiving leaks nothing through project.read_children",
+        );
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
@@ -587,6 +746,8 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<Option<core_project::Seats>>(F_SEATS);
     w.form::<core_scope::ParentChain>(F_PARENT_CHAIN);
     w.form::<Vec<core_project::read::Child>>(F_CHILDREN);
+    // A project beyond the caller's reach reads as none (`core_project::read_project`).
+    w.form::<Option<core_project::read::ProjectSeen>>(F_PROJECT_SEEN);
     w.form::<Nothing>(F_NOTHING);
     // The root's standing lead; none when it names no lead or is beyond the caller's reach.
     w.form::<Option<PersonId>>(F_ROOT_LEAD);

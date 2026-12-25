@@ -23,7 +23,7 @@ use core_project::moves::{Card, CardState, birth_of_with_home_room, root_id, sco
 use core_project::{CardId, Revision, SignedRevision, normalized};
 use core_secret::{KeyHandle, Keystore};
 use serde_json::{Map, Value, json};
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 
 /// A project as its card stated it and its start answered it.
 #[derive(Clone, Debug)]
@@ -47,6 +47,12 @@ impl Deref for Projects {
     type Target = Home;
     fn deref(&self) -> &Home {
         &self.home
+    }
+}
+
+impl DerefMut for Projects {
+    fn deref_mut(&mut self) -> &mut Home {
+        &mut self.home
     }
 }
 
@@ -159,6 +165,18 @@ impl Projects {
     pub fn wake_of(&self, project: &Project, lead: &Seat) -> Value {
         let asked = json!({"room": project.room, "lead": lead.id, "page": 64});
         self.owner_at(&project.place, "talk.wake.read", asked)
+    }
+
+    /// Every signed revision stored for `project`, read while the home is closed and reopened.
+    pub fn history(&mut self, project: &Project) -> Vec<SignedRevision> {
+        let id: core_project::ProjectId = read(&project.id);
+        self.home.stop();
+        let revisions = {
+            let store = self.home.machine.closed_store();
+            core_project::read::history(&store.snapshot(), id)
+        };
+        self.home.open();
+        revisions
     }
 }
 

@@ -46,7 +46,7 @@ mod tests;
 
 pub use fold::{Fork, Handed, InForce, MayRevise, Owners, Rank, WHO_MAY_REVISE, Who, in_force};
 pub use life::{INVARIANTS, PROJECT_LIFE, ProjectMove, ProjectState};
-pub use read::{parent_chain, read_in_force, read_seats, roster};
+pub use read::{ProjectSeen, parent_chain, read_in_force, read_project, read_seats, roster};
 pub use revision::{CardId, GoalRecord, Proof, Revision, RevisionId, RevisionKind, SignedRevision, Slice};
 
 core_base::typed_id!(
@@ -79,6 +79,34 @@ pub fn normalized(seats: &Seats) -> Seats {
         v
     }
     Seats { lead: seats.lead, board: sorted(&seats.board), members: sorted(&seats.members), parents: sorted(&seats.parents) }
+}
+
+/// The field of a project's entity body (`memory.entity`) that holds its status when archived.
+/// Absent means active.
+pub const FIELD_STATUS: &str = "status";
+
+/// A project's own status. It hides nothing and refuses nothing: an archived project stays
+/// `Started` for every rule (seats, revisions, home room, rooms, links, children, Grants and
+/// Scopes). No stored status means active.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectStatus {
+    #[default]
+    Active,
+    Archived,
+}
+
+impl ProjectStatus {
+    pub(crate) const ARCHIVED_VALUE: &'static str = "archived";
+
+    /// Reads the status from a project entity's `fields`. Absent (or any value other than
+    /// `"archived"`) means active.
+    pub fn from_fields(fields: &std::collections::BTreeMap<String, String>) -> Self {
+        match fields.get(FIELD_STATUS).map(String::as_str) {
+            Some(Self::ARCHIVED_VALUE) => Self::Archived,
+            _ => Self::Active,
+        }
+    }
 }
 
 /// The declared kind of a project's entity row (in Memory's table `memory.entity`).
