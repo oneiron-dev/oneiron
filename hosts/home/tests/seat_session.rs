@@ -1677,7 +1677,8 @@ sys.exit(subprocess.run(cmd, input=event, env=far, text=True).returncode)
         // > 3 * 512 KiB (~1.6 MiB): spans 4 pieces (0, 512 KiB, 1 MiB, 1.5 MiB).
         const PIECE: usize = 512 * 1024;
         let filler = exchange(A, "fill the sacks", &"barley ".repeat(2_000));
-        let mut whole = filler.repeat((3 * PIECE) / filler.len() + 1);
+        let prior = filler.repeat((3 * PIECE) / filler.len() + 1);
+        let mut whole = prior.clone();
         whole.push_str(&exchange(
             A,
             "weigh the heavy sacks",
@@ -1685,6 +1686,8 @@ sys.exit(subprocess.run(cmd, input=event, env=far, text=True).returncode)
         ));
         assert!(whole.len() > 3 * PIECE, "len={}", whole.len());
 
+        // Earlier turns already stand in the log before this ask starts.
+        fs::write(&log_a, &prior).unwrap();
         // Start A normally (no budget limit).
         let ran = far("start", A, "weigh the heavy sacks", &log_a);
         assert!(ran.err.is_empty(), "{ran:?}");
@@ -1875,8 +1878,10 @@ fn a_cut_far_log_is_bound_to_each_turn_it_owes(vault: &Vault, key: &Path) {
     (mark["bound"], mark["unsure"]) = (json!([]), json!(seat.room));
     fs::write(file, mark.to_string()).unwrap();
 
+    let prior = long(A);
+    fs::write(seat.log(A), &prior).unwrap();
     far.start(A, "reap the barley");
-    let whole = long(A) + &exchange(A, "reap the barley", "reaped");
+    let whole = prior + &exchange(A, "reap the barley", "reaped");
     fs::write(seat.log(A), &whole).unwrap();
     // The turn and the first piece cross, and the last piece is cut.
     far.stop(A, 2);

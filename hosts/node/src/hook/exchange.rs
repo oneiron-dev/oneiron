@@ -1,6 +1,6 @@
 //! The public subset shared by Claude Stop and the Antigravity adapter. Never keep
 //! a transcript row or the hook object itself, even when it has no recognized fields.
-use super::closing::{Broken, NO_WORDS, Transcript};
+use super::closing::{Broken, CarriedStretch, NO_WORDS, Transcript};
 use super::live_import::SessionLog;
 use super::resumed::OpenMark;
 use super::turn_walk::{self, InputRow, TranscriptInput, TranscriptScan};
@@ -567,6 +567,20 @@ impl Handed {
                 .map(|(name, bytes)| (name.to_owned(), bytes.to_vec()))
             })
             .flatten();
+        let far_stretch = field("transcript_path")
+            .is_none()
+            .then(|| {
+                (!end.log.alone()
+                    && !end.log.is_other_harness()
+                    && o.get("exchange_parts").is_none())
+                .then(|| {
+                    session_exchange
+                        .as_ref()
+                        .and_then(|bytes| CarriedStretch::from_event(&o, bytes.clone()))
+                })
+                .flatten()
+            })
+            .flatten();
         // What its log holds last may be an earlier turn's, or the end of a longer one: the open turn's mark tells which
         // part is its own, and a differing end uses it to record the cut.
         end.transcript = field("transcript_path").and_then(Transcript::now);
@@ -578,6 +592,10 @@ impl Handed {
         } else if died && let Some((name, bytes)) = &far_own {
             end.transcript = Transcript::far(name, bytes.len() as u64);
             end.transcript_scan = scan_transcript_bytes(bytes);
+        } else if died && let Some(stretch) = &far_stretch {
+            end.transcript = stretch.transcript_with_bytes();
+            end.transcript_scan =
+                scan_transcript_bytes(&stretch.bytes).map(|scan| scan.from_offset(stretch.offset));
         }
         if let Some(path) = field("transcript_path").filter(|_| !died) {
             end.transcript(path, said.is_some() || silent);
@@ -592,6 +610,8 @@ impl Handed {
         } else if !died && !end.log.alone() {
             if let Some((name, bytes)) = far_own {
                 end.carried_whole(&name, &bytes, said.is_some());
+            } else if let Some(stretch) = far_stretch {
+                end.carried_stretch(&stretch, said.is_some());
             } else if said.is_none() {
                 end.carried_exchange(session_exchange);
             }
@@ -616,6 +636,19 @@ impl Handed {
                 self.lines(log);
             }
             Err(_) if !fallback => self.lines(&String::from_utf8_lossy(bytes)),
+            Err(_) => {}
+        }
+    }
+
+    fn carried_stretch(&mut self, stretch: &CarriedStretch, fallback: bool) {
+        match std::str::from_utf8(&stretch.bytes) {
+            Ok(exchange) => {
+                self.transcript = stretch.transcript();
+                self.read_lines(exchange, false, stretch.offset);
+            }
+            Err(_) if !fallback => {
+                self.unread = Some("the transcript could not be read: it is not UTF-8".into());
+            }
             Err(_) => {}
         }
     }
@@ -651,22 +684,23 @@ impl Handed {
     }
 
     pub(super) fn lines(&mut self, log: &str) {
-        self.read_lines(log, false);
+        self.read_lines(log, false, 0);
     }
 
     /// Reads assistant work and tool results from a transcript stretch already bounded by the one
     /// walker (`turn_walk::walk_turn_inputs`): any user ask rows inside are this turn's own
     /// continuations, so no ask-ownership decision happens here.
     pub(super) fn lines_of_stretch(&mut self, log: &str) {
-        self.read_lines(log, true);
+        self.read_lines(log, true, 0);
     }
 
-    fn read_lines(&mut self, log: &str, bounded_stretch: bool) {
+    fn read_lines(&mut self, log: &str, bounded_stretch: bool, offset: u64) {
         let mut scan = TranscriptScan {
-            bytes: log.len() as u64,
+            from: offset,
+            bytes: offset.saturating_add(log.len() as u64),
             ..TranscriptScan::default()
         };
-        let mut next = 0u64;
+        let mut next = offset;
         for line in log.split_inclusive('\n') {
             let row = next;
             let end = next + line.len() as u64;

@@ -1257,7 +1257,14 @@ pub(super) fn handed_from_event(event: serde_json::Map<String, Value>) -> Handed
                     Transcript::far(name, bytes.len() as u64),
                     exchange::scan_transcript_bytes(bytes),
                 ),
-                None => (None, None),
+                None => match closing::CarriedStretch::from_event_field(&event) {
+                    Some(stretch) => (
+                        stretch.transcript(),
+                        exchange::scan_transcript_bytes(&stretch.bytes)
+                            .map(|scan| scan.from_offset(stretch.offset)),
+                    ),
+                    None => (None, None),
+                },
             },
             None => (None, None),
         };
@@ -1828,8 +1835,15 @@ fn reconcile_prior_opening(
     let cut_stretch = need_log
         .then(|| log.and_then(|log| log.stretch_and_cut_at(&old_mark, Some(&cut_by))))
         .flatten();
-    let said = recorded_said.or_else(|| cut_stretch.as_ref().map(|c| c.stretch.clone()));
-    let cut = Handed::cut(said.as_ref(), Some(cut_by.clone()));
+    let said = recorded_said.or_else(|| cut_stretch.as_ref().and_then(|c| c.stretch.clone()));
+    let cut = match (
+        said.as_ref(),
+        cut_stretch.as_ref().and_then(|c| c.bytes.as_deref()),
+    ) {
+        (Some(stretch), _) => Handed::cut(Some(stretch), Some(cut_by.clone())),
+        (None, Some(bytes)) => Handed::cut_bytes(bytes, Some(cut_by.clone())),
+        (None, None) => Handed::cut(None, Some(cut_by.clone())),
+    };
     let old_asks = match old_mark.asks {
         Some(BoundAsk::Named(asks)) => asks,
         _ => AskDigest::of(""),
@@ -2355,6 +2369,7 @@ mod tests {
                 transcript: has_log
                     .then(|| Transcript::marked(&format!("{end_bytes} {end_path}")).unwrap()),
                 transcript_scan: has_log.then(|| turn_walk::TranscriptScan {
+                    from: 0,
                     bytes: end_bytes,
                     inputs: inputs.clone(),
                     work_rows: Vec::new(),

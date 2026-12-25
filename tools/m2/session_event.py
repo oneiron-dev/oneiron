@@ -25,7 +25,7 @@ PIECE = 512 * 1024  # bytes per carried piece: bounded per ssh call, resumable a
 HEAD_LIMIT = 64 * 1024  # first-line cap carried with offset > 0 so identity matches piece 0
 IDS = ("session_id", "conversationId", "session", "rootConversationId")
 PATHS = ("session_log", "transcript_path", "transcriptPath")
-PLACE = ("session_log_name", "session_log_bytes")
+PLACE = ("session_log_name", "session_log_bytes", "session_exchange", "session_exchange_offset")
 SAID = ("said", "response", "last_assistant_message", "exchange_parts", "unread")
 SEAT = ("ONEIRON_AS", "ONEIRON_DOOR", "ONEIRON_PLACE", "ONEIRON_ROOM")
 RECOVERY = 10  # the seconds a start spends on the logs of other sessions
@@ -156,13 +156,31 @@ def logs(mark):
     return [(own_path, own_name)] + [(path, str(path.relative_to(own_path.parent))) for path in helpers]
 
 
-def start_place(mark):
-    """Where the session's own log stands at a start: (name, byte length), or None when not measurable."""
+def valid_name(name):
+    return bool(name) and name.strip() == name and not any(ord(c) < 32 or ord(c) == 127 for c in name)
+
+
+def open_from_of(mark):
+    """The byte length handed at the earliest start since the last handed-over end, or None."""
+    value = mark.get("open_from")
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def line_start(data, offset):
+    """Byte offset at or before `offset` that begins on a line boundary (pure byte scan)."""
+    if offset <= 0:
+        return 0
+    prev = data.rfind(b"\n", 0, offset)
+    return 0 if prev < 0 else prev + 1
+
+
+def start_place_and_stretch(mark, prior):
+    """Where the session's own log stands at a start: (name, byte length, optional (offset, bytes)), or None."""
     try:
         own_path, own_name = own_log(mark)
     except OSError:
         return None
-    if not own_name or own_name.strip() != own_name or any(ord(c) < 32 or ord(c) == 127 for c in own_name):
+    if not valid_name(own_name):
         return None
     try:
         facts = own_path.stat()
@@ -170,7 +188,7 @@ def start_place(mark):
         try:
             own_path.lstat()
         except FileNotFoundError:
-            return own_name, 0
+            return own_name, 0, None
         except OSError:
             return None
         return None
@@ -178,7 +196,41 @@ def start_place(mark):
         return None
     if not stat.S_ISREG(facts.st_mode):
         return None
-    return own_name, facts.st_size
+    if prior is None:
+        return own_name, facts.st_size, None
+    try:
+        with own_path.open("rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            size = st.st_size
+            if prior >= size or size - prior > PIECE:
+                return own_name, size, None
+            if prior == 0:
+                begin = 0
+            else:
+                f.seek(prior - 1)
+                if f.read(1) == b"\n":
+                    begin = prior
+                else:
+                    window_start = max(0, size - PIECE)
+                    f.seek(window_start)
+                    prefix = f.read(prior - window_start)
+                    prev = prefix.rfind(b"\n")
+                    if prev >= 0:
+                        begin = window_start + prev + 1
+                    elif window_start == 0:
+                        begin = 0
+                    else:
+                        return own_name, size, None
+            f.seek(begin)
+            data = f.read(size - begin)
+            actual_size = begin + len(data)
+            if not data or len(data) > PIECE:
+                return own_name, actual_size, None
+            return own_name, actual_size, (begin, data)
+    except OSError:
+        return own_name, facts.st_size, None
 
 
 def stamp(path):
@@ -378,25 +430,41 @@ def hand_whole(mark, event, files_to_send, line, within=None):
 
 def hand_end(mark, event, line):
     """Handles `hook end`: one framed call for small logs, or turn-first + resumable pieces for long logs."""
+    log_only = set(event) <= set(IDS)
     own, *helpers = logs(mark)
     own_path, own_name = own
     changed_helpers = changed(mark, helpers)
     own_size = own_path.stat().st_size
     helpers_size = sum(p.stat().st_size for p, _ in changed_helpers)
     if own_size + helpers_size <= PIECE:
-        return hand_whole(mark, event, [own] + changed_helpers, line)
+        code, said, kept = hand_whole(mark, event, [own] + changed_helpers, line)
+        if not log_only and (code == 0 or kept):
+            mark.pop("open_from", None)
+        return code, said, kept
     st_own = stamp(own_path)
     own_data = own_path.read_bytes()
     turn_event = dict(event, session_log={"deferred": True})
     # An event that names the log alone ends no turn: the vault makes none of it, and the log goes in its pieces only.
-    if not set(event) <= set(IDS) and not any(event.get(k) is not None for k in SAID):
-        turn_event["session_exchange"] = base64.b64encode(exchange_tail(own_data)).decode()
+    if not log_only and not any(event.get(k) is not None for k in SAID):
+        open_from = open_from_of(mark)
+        if open_from is not None and open_from <= len(own_data) and valid_name(own_name):
+            begin = line_start(own_data, open_from)
+            turn_event["session_exchange"] = base64.b64encode(own_data[begin:]).decode()
+            turn_event["session_exchange_offset"] = begin
+            turn_event["session_log_name"] = own_name
+            turn_event["session_log_bytes"] = len(own_data)
+        else:
+            turn_event["session_exchange"] = base64.b64encode(exchange_tail(own_data)).decode()
     code, said, _, _ = run_framed(turn_event, line)
+    if not log_only and code == 0:
+        mark.pop("open_from", None)
     keep_if_same(mark)
     kept = False
     try:
         if send_file_bytes(mark, st_own, own_data, own_name, False, line):
             mark["open"] = False
+            if not log_only:
+                mark.pop("open_from", None)
             keep_if_same(mark)
             kept = True
             for h_path, h_name in changed_helpers:
@@ -497,16 +565,29 @@ def main():
         ),
         key=lambda m: m["at"],
     )
-    keep(mark)
-    event = {k: v for k, v in event.items() if k not in PATHS and k not in PLACE}
+    prior_open_from = open_from_of(old) if old else None
+    if prior_open_from is None:
+        mark.pop("open_from", None)
     if verb == "start":
+        measured = start_place_and_stretch(mark, prior_open_from)
+        if measured is not None:
+            own_name, own_bytes, stretch = measured
+            mark["open_from"] = own_bytes if prior_open_from is None else min(prior_open_from, own_bytes)
+        else:
+            stretch = None
+        keep(mark)
+        event = {k: v for k, v in event.items() if k not in PATHS and k not in PLACE}
         start = dict(event, session_log=[])
-        place = start_place(mark)
-        if place is not None:
-            start["session_log_name"], start["session_log_bytes"] = place
+        if measured is not None:
+            start["session_log_name"], start["session_log_bytes"] = own_name, own_bytes
+        if stretch is not None:
+            start["session_exchange"] = base64.b64encode(stretch[1]).decode()
+            start["session_exchange_offset"] = stretch[0]
         code = subprocess.run(run, input=frame(start)).returncode
         recover([mark if m["session"] == session else m for m in due], session)
         return code
+    keep(mark)
+    event = {k: v for k, v in event.items() if k not in PATHS and k not in PLACE}
     try:
         code, said, _ = hand_end(mark, event, run)
     except OSError as e:

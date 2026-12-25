@@ -46,12 +46,34 @@ pub(super) struct TranscriptInput {
 /// Complete single-pass index of a readable transcript's ask inputs and work timestamps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct TranscriptScan {
-    /// Exact byte length of the scanned transcript.
+    /// Starting byte offset in the transcript of the scanned stretch (`0` for a whole log).
+    pub(super) from: u64,
+    /// Exact byte length of the full transcript (`from + stretch.len()`).
     pub(super) bytes: u64,
-    /// User ask rows in chronological order.
+    /// User ask rows in chronological order, at their byte offsets in the full transcript.
     pub(super) inputs: Vec<TranscriptInput>,
     /// Work rows (assistant output or tool results): `(row_start_byte, timestamp_ms)`.
     pub(super) work_rows: Vec<(u64, Option<u64>)>,
+}
+
+impl TranscriptScan {
+    /// Maps a scanned byte stretch starting at `offset` in the full transcript onto the
+    /// transcript's true byte coordinates.
+    pub(super) fn from_offset(mut self, offset: u64) -> Self {
+        if offset == 0 {
+            return self;
+        }
+        self.from = self.from.saturating_add(offset);
+        self.bytes = self.bytes.saturating_add(offset);
+        for inp in &mut self.inputs {
+            inp.row = inp.row.saturating_add(offset);
+            inp.end = inp.end.saturating_add(offset);
+        }
+        for (row, _) in &mut self.work_rows {
+            *row = row.saturating_add(offset);
+        }
+        self
+    }
 }
 
 /// Where a later non-own user ask row cuts the open turn in the transcript.
@@ -427,9 +449,15 @@ pub(super) fn walk_turn_inputs(
     event_asked: Option<&str>,
 ) -> TurnWalk {
     if let Some(begins) = open.begins_in(log).filter(|&b| b <= scan.bytes) {
-        TurnWalk::ByPlace(walk_placed(open, log, scan, begins, event_asked))
-    } else {
+        if scan.from <= begins {
+            TurnWalk::ByPlace(walk_placed(open, log, scan, begins, event_asked))
+        } else {
+            TurnWalk::NoPlace
+        }
+    } else if scan.from == 0 {
         walk_without_place(open, log, scan, next_ask, event_asked)
+    } else {
+        TurnWalk::NoPlace
     }
 }
 
@@ -1492,6 +1520,7 @@ mod tests {
                 .collect();
             let scan_bytes = inputs.last().unwrap().end + 100;
             let scan = TranscriptScan {
+                from: 0,
                 bytes: scan_bytes,
                 inputs,
                 work_rows,
@@ -1855,6 +1884,7 @@ mod tests {
                 pos += 100;
             }
             let scan = TranscriptScan {
+                from: 0,
                 bytes: pos,
                 inputs,
                 work_rows: Vec::new(),
@@ -1895,6 +1925,184 @@ mod tests {
                 proptest::prop_assert_eq!(tie, EndTie::OwnTurnOnly);
             } else {
                 proptest::prop_assert_eq!(tie, EndTie::CompletesOpen);
+            }
+        }
+
+        /// Row 5 law: a carried far stretch starting at or before the opening mark's place agrees
+        /// with walking the whole log (same tie, cut range, cut moment, and first input row); a
+        /// stretch starting strictly after the mark's place has no place (falls back to Rule C,
+        /// never cuts, yields no cut range or first input).
+        #[test]
+        fn walk_turn_inputs_stretch_agrees_with_whole_log_and_rejects_after_place(
+            begins_offset in 40u64..120u64,
+            opening_matches in proptest::bool::ANY,
+            goes_on_specs in proptest::collection::vec(
+                (proptest::bool::ANY, 0u8..4u8, 0usize..6usize),
+                0..=3,
+            ),
+            mid_asks in proptest::collection::vec(0u8..3u8, 0..=2),
+            tail_unclaimed in 0usize..=2usize,
+            stretch_at_exact_begins in proptest::bool::ANY,
+            after_delta in 1u64..40u64,
+        ) {
+            let far_name = "stretch-law.jsonl";
+            let open_ask = "mend the gate";
+            let wrong_ask = "paint the fence";
+            let word_for = |kind: u8| match kind {
+                0 => "go on",
+                1 => "next",
+                _ => wrong_ask,
+            };
+
+            let begins = 100 + begins_offset;
+            let mut inputs = vec![
+                TranscriptInput {
+                    row: 0,
+                    end: 20,
+                    asked: Some("earlier".into()),
+                    image_only: false,
+                    timestamp_ms: Some(500),
+                },
+                TranscriptInput {
+                    row: begins,
+                    end: begins + 20,
+                    asked: Some(if opening_matches { open_ask } else { wrong_ask }.into()),
+                    image_only: false,
+                    timestamp_ms: Some(1_000),
+                },
+            ];
+            for (k, &ask_kind) in mid_asks.iter().enumerate() {
+                let row = begins + 100 * (k as u64 + 1);
+                inputs.push(TranscriptInput {
+                    row,
+                    end: row + 20,
+                    asked: Some(word_for(ask_kind).into()),
+                    image_only: false,
+                    timestamp_ms: Some(2_000 + (k as u64) * 1_000),
+                });
+            }
+            for k in 0..tail_unclaimed {
+                let idx_after = mid_asks.len() + k;
+                let row = begins + 100 * (idx_after as u64 + 1);
+                inputs.push(TranscriptInput {
+                    row,
+                    end: row + 20,
+                    asked: Some(wrong_ask.into()),
+                    image_only: false,
+                    timestamp_ms: Some(2_000 + (idx_after as u64) * 1_000),
+                });
+            }
+            let work_rows: Vec<(u64, Option<u64>)> = inputs
+                .iter()
+                .map(|inp| (inp.end, inp.timestamp_ms.map(|t| t + 500)))
+                .collect();
+            let scan_bytes = inputs.last().unwrap().end + 100;
+            let whole = TranscriptScan {
+                from: 0,
+                bytes: scan_bytes,
+                inputs: inputs.clone(),
+                work_rows: work_rows.clone(),
+            };
+            let far_log = Transcript::far(far_name, scan_bytes).unwrap();
+
+            let mut prev_place = 0u64;
+            let mut went_on = Vec::with_capacity(goes_on_specs.len());
+            for &(is_placed, ask_kind, slot_seed) in &goes_on_specs {
+                let ask = match ask_kind {
+                    0 => BoundAsk::Promptless,
+                    1 => BoundAsk::of("go on"),
+                    2 => BoundAsk::of("next"),
+                    _ => BoundAsk::of("wrong"),
+                };
+                let w_log = if is_placed {
+                    let slot = slot_seed % inputs.len();
+                    let place = inputs[slot].row.max(prev_place);
+                    prev_place = place;
+                    Some(Transcript::far(far_name, place).unwrap())
+                } else {
+                    None
+                };
+                went_on.push(WentOn { ask, log: w_log });
+            }
+
+            let open = OpenMark {
+                session: "s-far".into(),
+                place: None,
+                room: Some("r1".into()),
+                turn: Some("t1".into()),
+                asks: Some(BoundAsk::of(open_ask)),
+                took: Vec::new(),
+                log: Some(Transcript::far(far_name, begins).unwrap()),
+                cut: None,
+                booked: BTreeSet::new(),
+                went_on,
+            };
+            let last_asked = inputs.last().and_then(|i| i.asked.clone());
+            let handed = Handed {
+                asked: last_asked.clone(),
+                session: Some("s-far".into()),
+                transcript: Some(far_log.clone()),
+                ..Handed::default()
+            };
+
+            let whole_walk = walk_turn_inputs(&open, &far_log, &whole, None, last_asked.as_deref());
+
+            // 1. Stretch starting at or before `begins` agrees identically with walking the whole log.
+            let stretch_from = if stretch_at_exact_begins { begins } else { begins - 20 };
+            let stretch = TranscriptScan {
+                from: stretch_from,
+                bytes: scan_bytes,
+                inputs: inputs
+                    .iter()
+                    .filter(|i| i.row >= stretch_from)
+                    .cloned()
+                    .collect(),
+                work_rows: work_rows
+                    .iter()
+                    .copied()
+                    .filter(|&(r, _)| r >= stretch_from)
+                    .collect(),
+            };
+            let stretch_walk =
+                walk_turn_inputs(&open, &far_log, &stretch, None, last_asked.as_deref());
+            proptest::prop_assert_eq!(
+                stretch_walk.end_tie(&open, &handed),
+                whole_walk.end_tie(&open, &handed)
+            );
+            proptest::prop_assert_eq!(
+                stretch_walk.first_input_row(&stretch),
+                whole_walk.first_input_row(&whole)
+            );
+            proptest::prop_assert_eq!(stretch_walk.into_cut_range(), whole_walk.into_cut_range());
+
+            // 2. Stretch starting strictly after `begins` yields `NoPlace`: Rule C tie, never cuts.
+            let after_from = (begins + after_delta).min(scan_bytes);
+            if after_from > begins {
+                let after = TranscriptScan {
+                    from: after_from,
+                    bytes: scan_bytes,
+                    inputs: inputs
+                        .iter()
+                        .filter(|i| i.row >= after_from)
+                        .cloned()
+                        .collect(),
+                    work_rows: work_rows
+                        .iter()
+                        .copied()
+                        .filter(|&(r, _)| r >= after_from)
+                        .collect(),
+                };
+                let after_walk =
+                    walk_turn_inputs(&open, &far_log, &after, None, last_asked.as_deref());
+                proptest::prop_assert_eq!(after_walk.clone(), TurnWalk::NoPlace);
+                let expected_tie = if words_allow_plain(&open, &handed) {
+                    EndTie::CompletesOpen
+                } else {
+                    EndTie::OwnTurnOnly
+                };
+                proptest::prop_assert_eq!(after_walk.end_tie(&open, &handed), expected_tie);
+                proptest::prop_assert_eq!(after_walk.first_input_row(&after), None);
+                proptest::prop_assert_eq!(after_walk.into_cut_range(), None);
             }
         }
     }

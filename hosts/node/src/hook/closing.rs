@@ -104,6 +104,12 @@ impl Broken {
 /// Older programs never read these keys and ignore them cleanly.
 pub(super) const FAR_LOG_NAME: &str = "session_log_name";
 pub(super) const FAR_LOG_BYTES: &str = "session_log_bytes";
+/// The JSON keys a far kit uses to carry a byte stretch `[offset, offset + bytes.len())` of its
+/// session's own log on a long end or on a start while an earlier start has no end yet.
+/// Older programs read `session_exchange` as base64 on end and ignore `session_exchange_offset`
+/// (and ignore both on start).
+pub(super) const FAR_EXCHANGE: &str = "session_exchange";
+pub(super) const FAR_EXCHANGE_OFFSET: &str = "session_exchange_offset";
 
 /// Byte range `[from, until)` inside a transcript, independent of whether the log lives on this
 /// machine or on a far seat's machine.
@@ -131,12 +137,80 @@ enum LogWhere {
     Far(String),
 }
 
-/// The transcript an event names, and how long it was when the event came: no bytes, before its session wrote any.
+/// A byte stretch `[offset, offset + bytes.len())` of a far transcript carried in memory on a
+/// framed start or long-end event. Invariant: `name` is valid for [`Transcript::far`] and
+/// `offset + bytes.len() == total`. Never touches this machine's filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CarriedStretch {
+    pub(super) name: String,
+    pub(super) offset: u64,
+    pub(super) bytes: Vec<u8>,
+}
+
+impl CarriedStretch {
+    pub(super) fn from_event(o: &Map<String, Value>, bytes: Vec<u8>) -> Option<Self> {
+        let name = o.get(FAR_LOG_NAME)?.as_str()?;
+        let total = o.get(FAR_LOG_BYTES)?.as_u64()?;
+        let offset = o.get(FAR_EXCHANGE_OFFSET)?.as_u64()?;
+        Transcript::far(name, total)?;
+        if offset.checked_add(bytes.len() as u64) != Some(total) {
+            return None;
+        }
+        Some(Self {
+            name: name.to_owned(),
+            offset,
+            bytes,
+        })
+    }
+
+    pub(super) fn from_event_field(o: &Map<String, Value>) -> Option<Self> {
+        use base64::Engine;
+        let encoded = o.get(FAR_EXCHANGE)?.as_str()?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?;
+        Self::from_event(o, bytes)
+    }
+
+    pub(super) fn total(&self) -> u64 {
+        self.offset + self.bytes.len() as u64
+    }
+
+    pub(super) fn transcript(&self) -> Option<Transcript> {
+        Transcript::far(&self.name, self.total())
+    }
+
+    pub(super) fn transcript_with_bytes(&self) -> Option<Transcript> {
+        let mut t = Transcript::far(&self.name, self.total())?;
+        t.carried = Some(self.clone());
+        Some(t)
+    }
+
+    pub(super) fn slice(&self, range: LogRange) -> Option<&[u8]> {
+        if range.from < self.offset || range.until > self.total() {
+            return None;
+        }
+        let start = usize::try_from(range.from - self.offset).ok()?;
+        let end = usize::try_from(range.until - self.offset).ok()?;
+        self.bytes.get(start..end)
+    }
+}
+
+/// The transcript an event names, and how long it was when the event came: no bytes, before its session wrote any.
+#[derive(Debug, Clone)]
 pub(super) struct Transcript {
     where_: LogWhere,
     bytes: u64,
+    carried: Option<CarriedStretch>,
 }
+
+impl PartialEq for Transcript {
+    fn eq(&self, other: &Self) -> bool {
+        self.where_ == other.where_ && self.bytes == other.bytes
+    }
+}
+
+impl Eq for Transcript {}
 
 impl Transcript {
     pub(super) fn now(path: &str) -> Option<Self> {
@@ -147,6 +221,7 @@ impl Transcript {
         (!path.contains(char::is_control)).then_some(Self {
             where_: LogWhere::Local(path),
             bytes,
+            carried: None,
         })
     }
 
@@ -157,12 +232,13 @@ impl Transcript {
             || Self {
                 where_: LogWhere::Far(name.to_owned()),
                 bytes,
+                carried: None,
             },
         )
     }
 
     /// The one a start's event names, when the start was given an event: a local `transcript_path`,
-    /// or a far start's `session_log_name` + `session_log_bytes`.
+    /// or a far start's `session_log_name` + `session_log_bytes` (with any valid carried stretch).
     pub(super) fn of(input: &str) -> Option<Self> {
         let event: Value = serde_json::from_str(input.trim()).ok()?;
         if let Some(path) = event["transcript_path"].as_str() {
@@ -170,7 +246,20 @@ impl Transcript {
         }
         let name = event.get(FAR_LOG_NAME)?.as_str()?;
         let bytes = event.get(FAR_LOG_BYTES)?.as_u64()?;
-        Self::far(name, bytes)
+        let mut transcript = Self::far(name, bytes)?;
+        if let Some(stretch) = event
+            .as_object()
+            .and_then(CarriedStretch::from_event_field)
+            .filter(|s| s.name == name && s.total() == bytes)
+        {
+            transcript.carried = Some(stretch);
+        }
+        Some(transcript)
+    }
+
+    /// Slices `[range.from, range.until)` from an in-memory carried stretch (never touches disk).
+    pub(super) fn carried_slice(&self, range: LogRange) -> Option<&[u8]> {
+        self.carried.as_ref()?.slice(range)
     }
 
     /// What an open mark's line says of it. Far lines carry `far ` before the byte length so an
@@ -217,12 +306,20 @@ impl Transcript {
         Some(Stretch::new(self.local_path()?, range.from, range.until))
     }
 
-    /// Scans the transcript bytes up to `self.bytes` into a [`TranscriptScan`]. Returns `None` for
-    /// a far transcript without touching the filesystem.
+    /// Scans the transcript bytes up to `self.bytes` into a [`TranscriptScan`]. For a far
+    /// transcript, scans only its in-memory carried stretch (never touching the filesystem).
     pub(super) fn scan(&self) -> Option<TranscriptScan> {
-        let path = self.local_path()?;
-        let whole = Stretch::new(path, 0, self.bytes).read()?;
-        exchange::scan_transcript_bytes(&whole)
+        match &self.where_ {
+            LogWhere::Local(path) => {
+                let whole = Stretch::new(path, 0, self.bytes).read()?;
+                exchange::scan_transcript_bytes(&whole)
+            }
+            LogWhere::Far(_) => {
+                let stretch = self.carried.as_ref()?;
+                exchange::scan_transcript_bytes(&stretch.bytes)
+                    .map(|scan| scan.from_offset(stretch.offset))
+            }
+        }
     }
 
     /// The one such a line is of.
@@ -237,11 +334,13 @@ impl Transcript {
         (!path.is_empty() && !path.contains(char::is_control)).then(|| Self {
             where_: LogWhere::Local(path.to_owned()),
             bytes,
+            carried: None,
         })
     }
 
     /// Like [`Self::stretch`], also yielding [`CutMoment`]: delegates directly to the one walker
-    /// (`turn_walk::walk_turn_inputs`). Returns `None` for a far transcript without touching disk.
+    /// (`turn_walk::walk_turn_inputs`). For a far transcript, slices only its in-memory carried
+    /// stretch (never touching disk).
     pub(super) fn stretch_and_cut_at(
         &self,
         open: &OpenMark,
@@ -250,10 +349,18 @@ impl Transcript {
         let scan = self.scan()?;
         let (range, cut_at) =
             turn_walk::walk_turn_inputs(open, self, &scan, next, None).into_cut_range()?;
-        Some(CutStretch {
-            stretch: self.local_stretch(range)?,
-            cut_at,
-        })
+        match &self.where_ {
+            LogWhere::Local(_) => Some(CutStretch {
+                stretch: Some(self.local_stretch(range)?),
+                bytes: None,
+                cut_at,
+            }),
+            LogWhere::Far(_) => Some(CutStretch {
+                stretch: None,
+                bytes: Some(self.carried.as_ref()?.slice(range)?.to_vec()),
+                cut_at,
+            }),
+        }
     }
 }
 
@@ -269,7 +376,8 @@ pub(super) enum CutMoment {
 
 /// The bounded transcript stretch of an open turn together with its [`CutMoment`].
 pub(super) struct CutStretch {
-    pub(super) stretch: Stretch,
+    pub(super) stretch: Option<Stretch>,
+    pub(super) bytes: Option<Vec<u8>>,
     pub(super) cut_at: CutMoment,
 }
 
@@ -334,6 +442,17 @@ impl Handed {
         cut
     }
 
+    /// Like [`Self::cut`], reading a far cut turn's already-bounded bytes from memory without
+    /// touching this machine's filesystem.
+    pub(super) fn cut_bytes(said: &[u8], by: Option<AskDigest>) -> Self {
+        let mut cut = Self {
+            broken: Some(Broken::Cut(by)),
+            ..Self::default()
+        };
+        cut.lines_of_stretch(&String::from_utf8_lossy(said));
+        cut
+    }
+
     /// Of a harness that died, whose end names its transcript and gives no word: what was said
     /// stands in the part of it that is the open turn of `session`, as the one walker gives it.
     pub(super) fn said_until_it_died(&mut self, folder: Option<&Path>, session: Option<&str>) {
@@ -359,6 +478,13 @@ impl Handed {
         if let Some((local, range)) = said {
             if let Some(stretch) = local {
                 self.takes(&stretch);
+            } else if let Some(bytes) = self
+                .transcript
+                .as_ref()
+                .and_then(|t| t.carried_slice(range))
+                .map(<[u8]>::to_vec)
+            {
+                self.lines_of_stretch(&String::from_utf8_lossy(&bytes));
             } else if let Some(bytes) = self.log.carried_slice(range.from, range.until) {
                 self.lines_of_stretch(&String::from_utf8_lossy(&bytes));
             }
