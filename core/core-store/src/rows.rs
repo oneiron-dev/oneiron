@@ -7,7 +7,7 @@
 //! one map it always was.
 
 use crate::kinds::KindDecl;
-use crate::pages::file::{Entry, Held, PageFile, Passed, Slot, Unread};
+use crate::pages::file::{BodyAt, Entry, Held, PageFile, Passed, Slot, Unread};
 use crate::pages::merge::{Merge, Run};
 use crate::pages::stand::Begin;
 use crate::pages::{PART_ROWS, PART_WORD_GUARD, PART_WORD_KINDS};
@@ -146,8 +146,85 @@ impl KeptRows {
         let all = under.fault.ending(self.over(under, files, start));
         Box::new(
             all.take_while(|(slot, _)| slot.part == PART_ROWS)
-                .filter_map(row_of),
+                .filter_map(move |(slot, entry)| {
+                    let kept = under.kept_of(&slot, entry)?;
+                    Some((key_of(&slot), kept))
+                }),
         )
+    }
+
+    /// The kept rows after `after` (from the first, with `None`) as whoever moves texts walks them, `most` at the
+    /// most: each without its body, with the bytes of that body and, where it left its page, what the page names
+    /// of it. No body that left its page is opened, and the walk counts as no use of a page.
+    pub fn light(
+        &self,
+        after: Option<&RowKey>,
+        most: usize,
+    ) -> Vec<(RowKey, Kept, u64, Option<BodyAt>)> {
+        let light = |key: RowKey, mut row: Row, seq: u64, away: Option<BodyAt>| {
+            let bytes = away.map_or(row.body.len() as u64, |at| at.bytes);
+            row.body = Vec::new();
+            (key, Kept { row, seq }, bytes, away)
+        };
+        let not_first = |key: &RowKey| Some(key) != after;
+        let Some(under) = self.below() else {
+            let here = from_in(&self.now, after).filter(|(key, _)| not_first(key));
+            return here
+                .take(most)
+                .map(|(key, kept)| light(key.clone(), kept.row.clone(), kept.seq, None))
+                .collect();
+        };
+        let from = after.map(row_slot);
+        let begin = from.as_ref().map_or(Begin::Part(PART_ROWS), Begin::At);
+        let files = under.stand.runs(PART_ROWS, begin, true);
+        let all = under.fault.ending(self.over(under, files, after));
+        all.take_while(|(slot, _)| slot.part == PART_ROWS)
+            .filter_map(|(slot, entry)| {
+                let left = entry.held.left(&slot);
+                match (entry.held, left) {
+                    (Held::Row(row), _) => Some(light(key_of(&slot), row, entry.seq, None)),
+                    (_, Some((row, at))) => Some(light(key_of(&slot), row, entry.seq, Some(at))),
+                    _ => None,
+                }
+            })
+            .filter(|(key, ..)| not_first(key))
+            .take(most)
+            .collect()
+    }
+
+    /// The rows at `keys` are about to be read: what of them lies in the files is asked of the disk together.
+    pub fn ahead(&self, keys: &[RowKey]) {
+        let Some(under) = self.below() else {
+            return;
+        };
+        let below: Vec<RowKey> = keys
+            .iter()
+            .filter(|key| !self.now.contains_key(key) && !self.gone.contains_key(key))
+            .cloned()
+            .collect();
+        under.ahead(&below);
+    }
+
+    /// How the row at `key` lies in the files below the newest changes, when it is the row of the moment: its
+    /// entry as its page holds it (without a body that left) and the commit of it.
+    pub fn lying(&self, key: &RowKey) -> Option<(u64, Option<BodyAt>, u64)> {
+        if self.now.contains_key(key) || self.gone.contains_key(key) {
+            return None;
+        }
+        let under = self.below()?;
+        if under.written.as_ref().is_some_and(|written| {
+            written.rows.contains_key(key) || written.rows_gone.contains_key(key)
+        }) {
+            return None;
+        }
+        let slot = row_slot(key);
+        let entry = under.in_files(&slot)?;
+        let left = entry.held.left(&slot);
+        match (entry.held, left) {
+            (Held::Row(row), _) => Some((entry.seq, None, row.body.len() as u64)),
+            (_, Some((_, at))) => Some((entry.seq, Some(at), at.bytes)),
+            _ => None,
+        }
     }
 
     /// Every kept row in key order, through every layer, for a pass that goes on past what a file of pages cannot
@@ -162,7 +239,13 @@ impl KeptRows {
             return Box::new(here.map(|(key, kept)| Ok((key.clone(), kept.clone()))));
         };
         let all = self.over(under, under.stand.runs_past(PART_ROWS, passed), None);
-        Box::new(all.filter_map(|next| next.map(row_of).transpose()))
+        Box::new(all.filter_map(move |next| {
+            let whole = next.and_then(|(slot, entry)| {
+                let entry = under.stand.whole(&slot, entry)?;
+                Ok((slot, entry))
+            });
+            whole.map(row_of).transpose()
+        }))
     }
 
     /// The three layers as one run of slots from `start` on, each slot once, what is gone left out: `files` are the
@@ -241,6 +324,25 @@ impl Rows {
 
     pub fn contains(&self, key: &RowKey) -> bool {
         self.kept.contains_key(key) || (is_word_table(&key.table) && self.words.get(key).is_some())
+    }
+
+    /// [`KeptRows::light`]: the rows kept as rows, for whoever moves texts.
+    pub fn light(
+        &self,
+        after: Option<&RowKey>,
+        most: usize,
+    ) -> Vec<(RowKey, Kept, u64, Option<BodyAt>)> {
+        self.kept.light(after, most)
+    }
+
+    /// [`KeptRows::ahead`].
+    pub fn ahead(&self, keys: &[RowKey]) {
+        self.kept.ahead(keys)
+    }
+
+    /// [`KeptRows::lying`].
+    pub fn lying(&self, key: &RowKey) -> Option<(u64, Option<BodyAt>, u64)> {
+        self.kept.lying(key)
     }
 
     /// The commit that last put the row at `key`.

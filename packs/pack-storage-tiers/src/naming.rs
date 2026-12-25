@@ -21,7 +21,9 @@ pub fn moves(
     let mut moves = Vec::new();
     for (n, thing) in page.things.iter().enumerate() {
         let from = tiers.at(&thing.kept, thing.made_from_rows);
-        let small = thing.bytes < smallest;
+        // A file below the smallest bytes is small; the body of a row is small at them too: a body ABOVE them
+        // leaves its page (piece A2).
+        let small = thing.bytes < smallest || (!thing.file && thing.bytes == smallest);
         let policy = named.get(&n).filter(|_| !small);
         let base = policy.or(from.as_ref()).map_or(WARM, String::as_str);
         let to = match pins::holding(pins, thing, small) {

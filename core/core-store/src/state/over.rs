@@ -464,13 +464,32 @@ impl Under {
 
     /// The row at `key` as the files hold it, whatever was changed since they were written.
     pub fn row_in_files(&self, key: &RowKey) -> Option<Kept> {
-        match self.in_files(&row_slot(key))? {
-            Entry {
+        let slot = row_slot(key);
+        let entry = self.in_files(&slot)?;
+        self.kept_of(&slot, entry)
+    }
+
+    /// The row an entry of the files holds, with its body where that left its page. A body that cannot be read is
+    /// noted like any read that fails, and answers `None`.
+    pub fn kept_of(&self, slot: &Slot, entry: Entry) -> Option<Kept> {
+        match self.stand.whole(slot, entry) {
+            Ok(Entry {
                 seq,
                 held: Held::Row(row),
-            } => Some(Kept { row, seq }),
-            _ => None,
+            }) => Some(Kept { row, seq }),
+            Ok(_) => None,
+            Err(unread) => {
+                self.fault.note(unread);
+                None
+            }
         }
+    }
+
+    /// The rows at `keys` are about to be read ([`Stand::ahead`]); what could not be asked ahead is told by the
+    /// read that follows.
+    pub fn ahead(&self, keys: &[RowKey]) {
+        let slots: Vec<Slot> = keys.iter().map(row_slot).collect();
+        let _ = self.stand.ahead(&slots);
     }
 
     /// False when nothing below the newest changes can hold the row at `key`, by the filters alone.

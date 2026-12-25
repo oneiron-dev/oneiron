@@ -151,6 +151,12 @@ pub enum Call {
     /// The move with the engine made to stop after step `step` of it; then the store is opened
     /// again, with the bytes at the pairs before the switch or at the new ones, whole.
     CrashMoveLarge { blob: usize, pairs: PairsPlan, step: usize },
+    /// Objective 52, piece A2: `WriteHandle::move_texts`, the body of row `key` kept from here on in
+    /// a file of bodies packed as `packing` says, or with `None` in the page of its row again.
+    MoveText { key: usize, packing: Option<PackingPlan> },
+    /// The move of a text with the engine made to stop after step `step` of it; then the store is
+    /// opened again, with the body where it lay before the switch or where the move put it, whole.
+    CrashMoveText { key: usize, packing: Option<PackingPlan>, step: usize },
     /// Objective 52, row 2 (S2): an erase of row `key` (delete the row, then `compact_erasing`
     /// from before the delete; once done, no file of the folder holds the bytes of an erased blob).
     Erase { key: usize },
@@ -264,6 +270,10 @@ pub fn call() -> BoxedStrategy<Call> {
         3 => (0usize..4).prop_map(|key| Call::Erase { key }),
         3 => (0usize..4, any::<bool>(), 1usize..=7)
             .prop_map(|(key, in_compaction, step)| Call::CrashErase { key, in_compaction, step }),
+        3 => (0usize..4, prop::option::of(packing()))
+            .prop_map(|(key, packing)| Call::MoveText { key, packing }),
+        3 => (0usize..4, prop::option::of(packing()), 1usize..=7)
+            .prop_map(|(key, packing, step)| Call::CrashMoveText { key, packing, step }),
     ]
     .boxed()
 }

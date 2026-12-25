@@ -13,7 +13,7 @@
 use core_base::fingerprint::Id;
 use core_base::register::{Name, WORD_NO_SUCH_MOVE};
 use core_rows::store::{BlobHash, Change, Expected, FeedEntry, Op, Row, RowKey, words};
-use core_store::{CopyPair, Cursor, FeedItem};
+use core_store::{CopyPacking, CopyPair, Cursor, FeedItem};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A marker's token in the model: one number per write of a marker. The pilot binds each one to
@@ -59,6 +59,11 @@ pub struct Model {
     /// (the file as staged); staging them again writes nothing ("Bytes already kept are not written
     /// again"). Each is in `blob_files`, and goes with its file.
     pub moved: BTreeMap<BlobHash, Vec<CopyPair>>,
+    /// The rows whose body left its page by a move of texts (objective 52, piece A2), each with the
+    /// packing of the file of bodies it lies in: "the bodies of the rows at `keys` are from here on
+    /// kept in the folder packed as `packing` says". "A row written again lies whole in its page",
+    /// and a row taken out is in no list.
+    pub texts: BTreeMap<RowKey, CopyPacking>,
     /// Large bytes staged by `stage_blob` and not bound since by a commit (need G3): no commit
     /// removes their file, also when they were staged while a row used them. An open forgets them.
     pub staged: BTreeSet<BlobHash>,
@@ -160,8 +165,36 @@ impl Model {
         Ok(next)
     }
 
+    /// A move of a text (objective 52, piece A2, `WriteHandle::move_texts`): "the bodies of the rows at
+    /// `keys` are from here on kept in the folder packed as `packing` says [...]; with `None` each lies
+    /// in the page of its row again"; "A key with no row, with an empty body, or kept so already is
+    /// passed over"; "No record is written and no commit number moves". "Refused, with nothing
+    /// changed: the engine keeps no files of pages (`store.stopped`)": `moves_here` is false there.
+    pub fn move_text(&self, key: &RowKey, packing: Option<CopyPacking>, moves_here: bool)
+    -> Result<Model, Refused> {
+        if !moves_here {
+            return Err(one(words::STOPPED));
+        }
+        let mut next = self.clone();
+        let has_a_body = self.rows.get(key).is_some_and(|row| !row.body.is_empty());
+        match packing {
+            Some(packing) if has_a_body => {
+                next.texts.insert(key.clone(), packing);
+            }
+            Some(_) => {}
+            None => {
+                next.texts.remove(key);
+            }
+        }
+        Ok(next)
+    }
+
     fn step(&mut self, op: &Op, last: u64, token_of: &dyn Fn(&Id) -> Option<Token>, dropped: &mut BTreeSet<BlobHash>) -> Result<(), Refused> {
         let seq = self.seq;
+        if let Op::Put { key, .. } | Op::Delete { key } = op {
+            // "A row written again lies whole in its page"; one taken out lies nowhere.
+            self.texts.remove(key);
+        }
         match op {
             Op::Put { key, row } => {
                 // Card T8: a reader of the old kind or place is told the row left, then the put.

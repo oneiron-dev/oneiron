@@ -9,9 +9,10 @@
 //! and the erase waits for nobody.
 
 use super::cache::Cache;
-use super::file::{Entry, Page, PageFile, Passed, Slot, TOGETHER, Unread};
+use super::file::{BodyAt, Entry, Held, Page, PageFile, Passed, Slot, TOGETHER, Unread};
 use super::merge::Run;
-use super::{Listed, PART_INDEX};
+use super::{Listed, PART_BODY, PART_INDEX};
+use crate::BlobHash;
 use crate::engine::hold;
 use crate::files::StoreFiles;
 use core_secret::FileKey;
@@ -166,6 +167,15 @@ impl Open {
     }
 }
 
+/// The slot the body of the row at `row` lies under in a file of bodies.
+pub(crate) fn body_slot(row: &Slot) -> Slot {
+    Slot {
+        part: PART_BODY,
+        table: row.table.clone(),
+        key: row.key.clone(),
+    }
+}
+
 /// Where a run of a file begins.
 #[derive(Clone, Copy)]
 pub(crate) enum Begin<'s> {
@@ -186,6 +196,9 @@ pub(crate) struct Stand {
     pub made: Vec<Arc<Open>>,
     /// The file of the words: read whole at open, written whole by each compaction.
     pub words: Option<Arc<Lying>>,
+    /// The files of bodies that left their pages, newest first, each packed as the pair of its tier says. A merge
+    /// takes none of them along: only a move of texts and an erase write one again.
+    pub bodies: Vec<Arc<Open>>,
 }
 
 impl Stand {
@@ -198,6 +211,7 @@ impl Stand {
             rows: Vec::new(),
             made: Vec::new(),
             words: None,
+            bodies: Vec::new(),
         }
     }
 
@@ -205,9 +219,128 @@ impl Stand {
     pub fn of(&self, part: u8) -> &[Arc<Open>] {
         if part == PART_INDEX {
             &self.made
+        } else if part == PART_BODY {
+            &self.bodies
         } else {
             &self.rows
         }
+    }
+
+    /// The pages `numbers` of a file of bodies through the cache: the pieces it does not hold are asked of the
+    /// disk together, and the ask is counted.
+    fn body_pages(&self, open: &Open, numbers: &[u32]) -> Result<Vec<Arc<Page>>, Unread> {
+        self.cache.pages(open.file.name(), numbers, |missing| {
+            self.cache.bodies_asked(missing.len());
+            open.file
+                .read_pages(self.files.as_ref(), &self.key, missing)
+        })
+    }
+
+    /// The body of the row at `row` that left its page at the commit `seq`, as the newest file of bodies that has
+    /// it holds it. A body no file gives with the length and the hash its row names is damage, never "no body".
+    pub fn body(&self, row: &Slot, seq: u64, at: &BodyAt) -> Result<Vec<u8>, Unread> {
+        let slot = body_slot(row);
+        for open in &self.bodies {
+            let Some(number) = open.file.page_of(&slot) else {
+                continue;
+            };
+            let pages = self.body_pages(open, &[number])?;
+            let Some(entry) = pages.first().and_then(|page| page.get(&slot)) else {
+                continue;
+            };
+            if let Held::Bytes(bytes) = &entry.held
+                && entry.seq == seq
+                && bytes.len() as u64 == at.bytes
+                && BlobHash::of(bytes).0 == at.hash
+            {
+                return Ok(bytes.clone());
+            }
+        }
+        let why = "the body of a row left its page, and no file of bodies the list names \
+                   holds it as the row names it";
+        Err(Unread::Damaged(why.to_string()))
+    }
+
+    /// An entry of a row as a reader takes it: with its body, also where that left its page.
+    pub fn whole(&self, slot: &Slot, entry: Entry) -> Result<Entry, Unread> {
+        if !entry.held.is_left(slot) {
+            return Ok(entry);
+        }
+        let Some((mut row, at)) = entry.held.left(slot) else {
+            let why = "the slot of a row holds bytes that are no row whose body left its page";
+            return Err(Unread::Damaged(why.to_string()));
+        };
+        row.body = self.body(slot, entry.seq, &at)?;
+        Ok(Entry {
+            seq: entry.seq,
+            held: Held::Row(row),
+        })
+    }
+
+    /// The file of bodies that holds the body of the row at `row`: the newest that has it.
+    pub fn body_file(&self, row: &Slot) -> Result<Option<&Arc<Open>>, Unread> {
+        let slot = body_slot(row);
+        let may = |open: &&Arc<Open>| open.file.page_of(&slot).is_some();
+        let may: Vec<&Arc<Open>> = self.bodies.iter().filter(may).collect();
+        if let [one] = may[..] {
+            // By the first keys and the filters alone: no piece is opened to say how a body is kept.
+            return Ok(Some(one));
+        }
+        for open in may {
+            let held = super::entry_at(
+                self.files.as_ref(),
+                &self.key,
+                &self.cache,
+                &open.file,
+                &slot,
+            )?;
+            if held.is_some() {
+                return Ok(Some(open));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The rows at `rows` are about to be read: the pages of the files of rows that hold them, and then the
+    /// packed pieces of the bodies that left their pages, are asked of the disk together where the cache does not
+    /// hold them, [`TOGETHER`] at a time.
+    pub fn ahead(&self, rows: &[Slot]) -> Result<(), Unread> {
+        let files = self.files.as_ref();
+        let (mut left, mut away) = (rows.to_vec(), Vec::new());
+        for open in &self.rows {
+            if left.is_empty() {
+                break;
+            }
+            let held = super::entries_at(files, &self.key, &self.cache, &open.file, &left)?;
+            let mut rest = Vec::new();
+            for (slot, entry) in left.into_iter().zip(held) {
+                match entry {
+                    Some(entry) if entry.held.is_left(&slot) => away.push(body_slot(&slot)),
+                    Some(_) => {}
+                    None => rest.push(slot),
+                }
+            }
+            left = rest;
+        }
+        for open in &self.bodies {
+            if away.is_empty() {
+                break;
+            }
+            let wanted: Vec<Option<u32>> =
+                away.iter().map(|slot| open.file.page_of(slot)).collect();
+            let mut numbers: Vec<u32> = wanted.iter().flatten().copied().collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            for together in numbers.chunks(TOGETHER) {
+                self.body_pages(open, together)?;
+            }
+            let rest = away.into_iter().zip(wanted);
+            away = rest
+                .filter(|(_, number)| number.is_none())
+                .map(|(slot, _)| slot)
+                .collect();
+        }
+        Ok(())
     }
 
     /// What the files hold under `slot`: the entry of the newest file that has one, which may

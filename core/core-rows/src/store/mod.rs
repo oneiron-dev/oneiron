@@ -64,6 +64,9 @@ pub mod words {
     pub const NO_ROOM: Name = Name::new("store.no_room");
     /// A reader kept a moment that an erase has let go since: it reads again at the newest moment.
     pub const MOMENT_GONE: Name = Name::new("store.moment_gone");
+    /// An ask needs the word index while the Store has let it go and makes it again, and the rows the words stand
+    /// for are too many to answer it from them one by one: the ask is asked again when the index is made.
+    pub const WORD_INDEX_BEING_MADE: Name = Name::new("store.word_index_being_made");
 }
 
 /// The refusals of a materialized folder (need G38; the Store's `folder.rs`).
@@ -98,6 +101,7 @@ pub fn words() -> Vec<Name> {
         RAW_VIEW_ONLY,
         NO_ROOM,
         MOMENT_GONE,
+        WORD_INDEX_BEING_MADE,
         folder_words::NO_DISK,
         folder_words::ERASE_OWED,
     ]
@@ -407,6 +411,13 @@ pub trait View {
     ) -> Option<()> {
         let _ = (query, scope, each);
         None
+    }
+
+    /// The rows at `keys` are about to be read (the hits of one question): a view over files asks the disk for the
+    /// pages and the packed pieces of their bodies it does not hold together, eight at a time, so the reads that
+    /// follow find them at hand. It answers nothing: a read that follows says what could not be given.
+    fn ahead(&self, keys: &[RowKey]) {
+        let _ = keys;
     }
 
     /// Whether the act this view reads for has spent its deadline (`core_pack_api::ActInput::deadline_ms`). A search, a

@@ -14,6 +14,24 @@ seal, copies, the merge, the erase through pieces) stacks on this one.
 | 5 | the core offers `store.tier_of` from its Store notion and asks it; told a list of pairs a thing; knows no pack and no tier; nobody answers: nothing moves | built (`core/core-pack-api/src/tier_of.rs`, `core/core-gate/src/tier_of.rs`, the Store's part in `tables.rs`) | every test through `Vault::ask_tier_of` and the stand-in mover `proofs_host::tier_of::Recorder` |
 | 6 | the port's entry (`storage.tier_for_the_core`) asks no second copy of a file whose header says "made from rows" | built (`Tiers::pairs`, and the core tells no memory-alone pair of any other thing) | `where_asks_no_second_copy_of_a_file_made_from_rows` |
 
+## Piece A2: a long text moves, and the word index is made again
+Row `a-long-text-leaves-its-page-and-the-word-index-is-made-again`. The pack changed in ONE line (`naming.rs`, `small`):
+the body of a row is small AT `storage.smallest_bytes` too, a file below them, because the row says a body ABOVE them
+leaves its page. The rest is the core's: the Store keeps a body that left in a file of bodies (`core-store`,
+`pages::PART_BODY`, `WriteHandle::move_texts`, format 10), the Gate's mover walks every row and asks this pack's entry
+(`core-gate/src/tick/tiers/texts.rs`), and a question's hits are asked for ahead, eight pieces together
+(`View::ahead`). The core tells the port a body in its page as kept at ONE pair, zstd 3 in pieces of 64 KiB in the
+folder (the shipped warm), so `Tiers::at` reads it as warm and a body told warm or hot lies in its page. An Owner's
+`storage.tiers` whose warm is another folder pair moves every body above the smallest bytes out of its page into a file
+packed so. The word index is asked as one thing of kind `memory.index.words.posting`, made from rows, kept at
+memory PLAIN while it is here and at the pairs last told while it is let go; `by_last_use.js` never names it and the
+shipped pin holds it hot. `storage.where` stays undeclared (row B). PACK.md is as it was: its bytes are part of
+the declaration, pinned under 0.3.0, and this piece changes no word of the declaration; what it would say of a body
+AT the smallest bytes, of a long text and of the word index is said here until the pack's next version. The bodies
+the walk is told to move wait until the round's last page (or 8 MiB, or 4096 of them) and move together, so one
+file of bodies holds those of one packing; files of bodies are not merged with each other. Tests: the eight named in
+`tests/a_program_names_the_tier.rs` after the line "Piece A2".
+
 ## Choices, each said once
 - CHOICE[STORAGE-1] `storage.early_share` defaults to 80 (percent): a place is near its end once its fill reaches
   four fifths of its size; the policy then lets go until the fill is under the share again.

@@ -20,6 +20,8 @@
 //! no use, and it is handed no row's body. What it tells the port of a thing's time since its last use is the
 //! core's own last use of it ([`crate::tier_of::last_use_of`]), which the acts that open the thing feed.
 
+pub mod texts;
+
 use super::Pass;
 use crate::Gate;
 use crate::tier_of::{Mover, copies_for, pair_kept, same_pairs};
@@ -46,6 +48,8 @@ pub(crate) struct Walk {
     next_round: Option<u64>,
     /// Why the last ask of the port moved nothing, when it was refused.
     refused: Option<Refusal>,
+    /// The second walk, over every row kept as a row: a long text moves, and the word index (piece A2).
+    texts: texts::TextWalk,
 }
 
 /// The files of one row that may move, in the order the mover takes them, each with the pairs it is kept at.
@@ -154,8 +158,15 @@ fn spaces(gate: &Gate) -> Vec<Space> {
     vec![space(Spot::Memory, size, held), space(Spot::Folder, 0, 0)]
 }
 
-/// The step: one page of the walk, when a round is due or under way.
+/// The step: one page of the walk over the rows that use large files, and one of the walk over every row
+/// ([`texts`]), each when its round is due or under way.
 pub(super) fn move_tiers(gate: &mut Gate, pass: &mut Pass<'_>) {
+    move_files(gate, pass);
+    texts::move_texts(gate, pass);
+}
+
+/// One page of the walk over the rows that use large files, when a round is due or under way.
+fn move_files(gate: &mut Gate, pass: &mut Pass<'_>) {
     let now = pass.times.recording;
     let next_round = *gate
         .tier_walk

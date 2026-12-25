@@ -7,29 +7,35 @@
 use super::{
     Frame, JOURNAL_FILE, JOURNAL_TMP, JournalEngine, NOT_THE_KEY, damaged, frame_at, frame_of,
 };
-use crate::BlobHash;
 use crate::engine::{CompactionStep, LogHead, hold};
 use crate::files::{BLOB_FOLDER, io};
 use crate::kinds::KindDecl;
 use crate::pages::cache::Memory;
+use crate::pages::file::BodyAt;
 use crate::pages::file::{
     Entry, FILE_PREFIX, FileName, Held, Packing, Slot, Unread, Written as FileWritten,
     put_in_place, write_run,
 };
 use crate::pages::merge::{Merge, Run};
+use crate::pages::packing::TextsMoved;
 use crate::pages::packing::{
     CopyKept, CopyPair, CopyPlace, LargeKept, LargeListCopy, LargeListEntry, LargeMoved,
     read_pieces, write_pieces,
 };
+use crate::pages::stand::body_slot;
 use crate::pages::stand::{Lying, Open, Stand};
 use crate::pages::{CopyAt, LargeListed};
 use crate::pages::{List, Listed, PART_FEED, PART_ROWS, entry_at};
 use crate::state::over::Written;
+use crate::state::over::row_slot;
 use crate::state::{Cursor, State};
 use crate::word_rows::Words;
 use crate::words;
+use crate::{BlobHash, RowKey};
 use core_base::register::{Name, Refusal};
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -317,6 +323,23 @@ pub(super) struct Wrote {
     words_new: Option<FileWritten>,
     rows_taken: usize,
     made_taken: usize,
+    /// True when the new file of rows holds a row, or a mark of one gone, whose older body lies in a file of bodies.
+    bodies_shadowed: bool,
+}
+
+/// One move of texts ([`crate::engine::Engine::move_texts`]), on a store whose newest changes are all in its
+/// files: the bodies of the rows at `keys` are from here on kept as `pair` says.
+pub(crate) struct MoveTexts<'a> {
+    pub keys: &'a [RowKey],
+    /// The pair of the tier; `None`: each body goes back into the page of its row.
+    pub pair: Option<CopyPair>,
+    /// The moment of the move as the mover's clock says it: when the new file of bodies was read back good.
+    pub at: u64,
+    pub stand: &'a Arc<Stand>,
+    pub facts: HeadFacts,
+    pub first_record: u64,
+    /// Draws the name of each file the move writes.
+    pub names: &'a mut dyn FnMut() -> Result<FileName, Refusal>,
 }
 
 /// What a compaction left.
@@ -543,6 +566,21 @@ impl JournalEngine {
         Ok(false)
     }
 
+    /// True when a file of `bodies` holds a body of the row at `slot`: one that left its page.
+    fn body_held(&self, bodies: &[Arc<Open>], slot: &Slot) -> Result<bool, Unread> {
+        if slot.part != PART_ROWS || bodies.is_empty() {
+            return Ok(false);
+        }
+        let body = body_slot(slot);
+        let files = self.files.as_ref();
+        for open in bodies {
+            if entry_at(files, &self.key, &self.cache, &open.file, &body)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Writes `newest` and the files of `listed` it takes along as ONE new file, whole under
     /// its temporary name: of each slot the newest entry, no entry "gone" that hides nothing
     /// below any more, and nothing of the feed at or before `pruned`. Gives the file (none,
@@ -554,6 +592,7 @@ impl JournalEngine {
         name: FileName,
         made_from_rows: bool,
         (pruned, all, already_along): (u64, bool, u64),
+        (bodies, shadowed): (&'a [Arc<Open>], &'a Cell<bool>),
     ) -> Result<(Option<FileWritten>, usize), Refusal> {
         let mut taken = match all {
             true => listed.len(),
@@ -580,7 +619,20 @@ impl JournalEngine {
             if slot.part == PART_FEED && entry.seq <= pruned {
                 return None;
             }
-            if entry.held == Held::Gone {
+            // A body that left its page stays in its file of bodies when its row is changed or taken out, until
+            // an erase or a scrub: a mark "gone" stays with it, and the list says a file may hold an older version.
+            let body_left = match entry.held.is_left(&slot) {
+                true => Ok(false),
+                false => self.body_held(bodies, &slot),
+            };
+            let body_left = match body_left {
+                Ok(left) => left,
+                Err(unread) => return Some(Err(refused(unread))),
+            };
+            if body_left {
+                shadowed.set(true);
+            }
+            if entry.held == Held::Gone && !body_left {
                 match self.held_below(below, &slot) {
                     Ok(true) => {}
                     Ok(false) => return None,
@@ -695,6 +747,9 @@ impl JournalEngine {
         };
         let list =
             |files: &[Arc<Open>]| List::of(files.iter().map(|open| open.lying.listed.clone()));
+        // The files of bodies are named by the list of the files of rows, after them: each says its packing.
+        let rows_and_bodies = stand.rows.iter().chain(&stand.bodies);
+        let rows = List::of(rows_and_bodies.map(|open| open.lying.listed.clone()));
         let name = |name: &Name| name.as_str().to_string();
         let (generation, large) = match &*hold(&self.head) {
             Head::List(list) => (list.generation + 1, list.large.clone()),
@@ -707,7 +762,7 @@ impl JournalEngine {
             pruned_through: facts.pruned_through,
             cursors: facts.cursors.clone(),
             kinds,
-            rows: list(&stand.rows),
+            rows,
             made: list(&stand.made),
             words: stand.words.as_ref().map(|words| words.listed.clone()),
             large,
@@ -756,6 +811,7 @@ impl JournalEngine {
         // Until the fresh journal takes the journal's name, an interrupted compaction leaves
         // the old journal and its list as they were, and the next open removes the rest.
         let again = |listed: &[Arc<Open>]| job.all && listed.len() > 1;
+        let shadowed = Cell::new(false);
         let (rows_new, rows_taken) = match job.written.holds_rows() || again(&old.rows) {
             true => self.write_one(
                 &old.rows,
@@ -763,6 +819,7 @@ impl JournalEngine {
                 rows_name,
                 false,
                 (job.facts.pruned_through, job.all, 0),
+                (&old.bodies, &shadowed),
             )?,
             false => (None, 0),
         };
@@ -777,6 +834,7 @@ impl JournalEngine {
                 made_name,
                 true,
                 (job.facts.pruned_through, job.all, rows_along),
+                (&[], &shadowed),
             )?,
             false => (None, 0),
         };
@@ -794,6 +852,7 @@ impl JournalEngine {
             words_new,
             rows_taken,
             made_taken,
+            bodies_shadowed: shadowed.get(),
         })
     }
 
@@ -808,6 +867,7 @@ impl JournalEngine {
             words_new,
             rows_taken,
             made_taken,
+            bodies_shadowed,
         } = wrote;
         let all_new = [&rows_new, &made_new, &words_new];
 
@@ -829,13 +889,16 @@ impl JournalEngine {
             rows: with_new(&rows_new, &old.rows[rows_taken..])?,
             made: with_new(&made_new, &old.made[made_taken..])?,
             words: words_new.as_ref().map(lying),
+            bodies: old.bodies.clone(),
         });
         let was = matches!(&before, Head::List(head) if head.superseded);
         let older = |new: &Option<FileWritten>, rest: &[Arc<Open>]| {
             !rest.is_empty() && (new.is_some() || (was && rest.len() > 1))
         };
-        let superseded =
-            older(&rows_new, &old.rows[rows_taken..]) || older(&made_new, &old.made[made_taken..]);
+        let superseded = older(&rows_new, &old.rows[rows_taken..])
+            || older(&made_new, &old.made[made_taken..])
+            || bodies_shadowed
+            || (was && !old.bodies.is_empty());
         let head = self.head_of(&job.facts, job.first_record, &stand, superseded)?;
         if beside {
             let frame = frame_of(&self.key.seal(0, &head.plain()));
@@ -920,7 +983,12 @@ impl JournalEngine {
     /// True when the file at `at` of `listed` (newest first) holds what an erase since the
     /// commit `since` takes out: an entry of a slot that a newer file changed after `since`, or
     /// a mark "gone" made after `since` that hides nothing in the files older than it.
-    fn holds_old(&self, listed: &[Arc<Open>], at: usize, since: u64) -> Result<bool, Unread> {
+    fn holds_old(
+        &self,
+        (listed, bodies): (&[Arc<Open>], &[Arc<Open>]),
+        at: usize,
+        since: u64,
+    ) -> Result<bool, Unread> {
         let files = self.files.as_ref();
         let file = &listed[at].file;
         for newer in listed[..at]
@@ -942,7 +1010,10 @@ impl JournalEngine {
         for next in file.ahead(files, &self.key, None) {
             let (slot, entry) = next?;
             let fresh_mark = entry.held == Held::Gone && entry.seq > since;
-            if fresh_mark && !self.held_below(&listed[at + 1..], &slot)? {
+            if fresh_mark
+                && !self.held_below(&listed[at + 1..], &slot)?
+                && !self.body_held(bodies, &slot)?
+            {
                 return Ok(true);
             }
         }
@@ -954,7 +1025,7 @@ impl JournalEngine {
     /// nothing in the files older than it, and without the feed at or before `pruned`.
     fn write_without(
         &self,
-        listed: &[Arc<Open>],
+        (listed, bodies): (&[Arc<Open>], &[Arc<Open>]),
         at: usize,
         name: FileName,
         pruned: u64,
@@ -970,7 +1041,9 @@ impl JournalEngine {
                     return Ok(false);
                 }
             }
-            Ok(entry.held != Held::Gone || self.held_below(older, slot)?)
+            Ok(entry.held != Held::Gone
+                || self.held_below(older, slot)?
+                || self.body_held(bodies, slot)?)
         };
         let mut entries = open.file.ahead(files, &self.key, None).filter_map(|next| {
             let kept = next.and_then(|(slot, entry)| Ok((stays(&slot, &entry)?, slot, entry)));
@@ -1003,6 +1076,50 @@ impl JournalEngine {
         let was = matches!(&*hold(&self.head), Head::List(head) if head.superseded);
         let mut stand = job.stand.clone();
         let (mut bytes, mut written_again) = (0, 0);
+        // After an erase from the first commit on no file of bodies holds a body its row does not name.
+        let whole = matches!(job.old, Old::Since(0));
+        let still = |after: &Stand| {
+            let older = after.rows.len() > 1 || after.made.len() > 1;
+            was && (older || (!whole && !after.bodies.is_empty()))
+        };
+        // The files of bodies first: a body whose row the erase looks at, and that the row no longer names, goes,
+        // so a mark "gone" that stayed for it hides nothing any more when the files of rows are looked at.
+        for (name_was, leaving) in self.dead_bodies(&stand, &job.old).map_err(refused)? {
+            let found = stand
+                .bodies
+                .iter()
+                .position(|open| open.lying.listed.name == name_was);
+            let Some(at) = found else { continue };
+            let open = stand.bodies[at].clone();
+            let written = self
+                .write_bodies_without(&open, (job.names)()?, &leaving)
+                .inspect_err(|_| self.seam.stop())?;
+            let mut bodies = stand.bodies.clone();
+            match &written {
+                Some(written) => {
+                    put_in_place(self.files.as_ref(), written).inspect_err(|_| self.seam.stop())?;
+                    bodies[at] = self.open_bodies_again(written, &open.lying.listed)?;
+                }
+                None => drop(bodies.remove(at)),
+            }
+            let after = Arc::new(Stand {
+                files: self.files.clone(),
+                key: self.key.clone(),
+                cache: self.cache.clone(),
+                rows: stand.rows.clone(),
+                made: stand.made.clone(),
+                words: stand.words.clone(),
+                bodies,
+            });
+            let head = self.head_of(&job.facts, job.first_record, &after, still(&after))?;
+            self.switch_to(head, true)?;
+            (job.publish)(after.clone());
+            self.wrote("remove a file of bodies", open.lying.remove_now())?;
+            self.wrote("flush the store's folder", self.files.flush_folder(""))?;
+            bytes += written.as_ref().map_or(0, |written| written.bytes);
+            written_again += 1;
+            stand = after;
+        }
         for made in [false, true] {
             let of = |stand: &Arc<Stand>| {
                 if made {
@@ -1015,8 +1132,9 @@ impl JournalEngine {
             while at > 0 {
                 at -= 1;
                 let listed = of(&stand);
+                let bodies: &[Arc<Open>] = if made { &[] } else { &stand.bodies };
                 let holds = match job.old {
-                    Old::Since(since) => self.holds_old(&listed, at, since),
+                    Old::Since(since) => self.holds_old((&listed, bodies), at, since),
                     Old::RowsOf(tables) => self.holds_old_rows_of(&listed, at, tables),
                 };
                 if !holds.map_err(refused)? {
@@ -1024,7 +1142,7 @@ impl JournalEngine {
                 }
                 let name = (job.names)()?;
                 let pruned = job.facts.pruned_through;
-                let written = self.write_without(&listed, at, name, pruned)?;
+                let written = self.write_without((&listed, bodies), at, name, pruned)?;
                 let mut next = listed.clone();
                 match &written {
                     Some(written) => {
@@ -1045,9 +1163,9 @@ impl JournalEngine {
                     rows,
                     made: made_files,
                     words: stand.words.clone(),
+                    bodies: stand.bodies.clone(),
                 });
-                let superseded = was && (after.rows.len() > 1 || after.made.len() > 1);
-                let head = self.head_of(&job.facts, job.first_record, &after, superseded)?;
+                let head = self.head_of(&job.facts, job.first_record, &after, still(&after))?;
                 self.switch_to(head, true)?;
                 (job.publish)(after.clone());
                 self.wrote("remove a file of pages", listed[at].lying.remove_now())?;
@@ -1057,6 +1175,13 @@ impl JournalEngine {
                 stand = after;
             }
         }
+        // Nothing was written again and the head still says a file of bodies may hold an older body: it holds
+        // none now, and the head says so.
+        let flagged = matches!(&*hold(&self.head), Head::List(head) if head.superseded);
+        if flagged && !stand.bodies.is_empty() && !still(&stand) {
+            let head = self.head_of(&job.facts, job.first_record, &stand, false)?;
+            self.switch_to(head, true)?;
+        }
         self.remove_doomed()?;
         self.wrote("flush the store's folder", self.files.flush_folder(""))?;
         Ok(Erased {
@@ -1064,6 +1189,400 @@ impl JournalEngine {
             bytes,
             files: written_again,
         })
+    }
+
+    /// The bodies an erase takes out, by the file of bodies that holds each: of a row the erase looks at (one
+    /// that a file of rows holds changed, or marked gone, after the commit of [`Old::Since`], or any row of the
+    /// tables of [`Old::RowsOf`]), every body but the one the row of the moment names (the newest that has the
+    /// row's commit).
+    fn dead_bodies(
+        &self,
+        stand: &Stand,
+        old: &Old<'_>,
+    ) -> Result<Vec<(FileName, BTreeSet<Slot>)>, Unread> {
+        let files = self.files.as_ref();
+        if stand.bodies.is_empty() {
+            return Ok(Vec::new());
+        }
+        // The rows looked at that a file of bodies may hold a body of.
+        let mut looked: BTreeSet<Slot> = BTreeSet::new();
+        let mut look = |slot: Slot| {
+            let body = body_slot(&slot);
+            if stand
+                .bodies
+                .iter()
+                .any(|open| open.file.page_of(&body).is_some())
+            {
+                looked.insert(slot);
+            }
+        };
+        match *old {
+            Old::Since(since) => {
+                let changed = stand
+                    .rows
+                    .iter()
+                    .filter(|open| open.lying.listed.newest > since);
+                for newer in changed {
+                    for next in newer.file.ahead(files, &self.key, None) {
+                        let (slot, entry) = next?;
+                        if slot.part == PART_ROWS && entry.seq > since {
+                            look(slot);
+                        }
+                    }
+                }
+            }
+            Old::RowsOf(tables) => {
+                let each = stand
+                    .rows
+                    .iter()
+                    .flat_map(|open| tables.iter().map(move |table| (open, table)));
+                for (open, table) in each {
+                    let first = Slot {
+                        part: PART_ROWS,
+                        table: table.clone(),
+                        key: Vec::new(),
+                    };
+                    for next in open.file.ahead(files, &self.key, Some(&first)) {
+                        let (slot, _) = next?;
+                        if (slot.part, &slot.table) != (PART_ROWS, table) {
+                            break;
+                        }
+                        look(slot);
+                    }
+                }
+            }
+        }
+        let mut dead: BTreeMap<usize, BTreeSet<Slot>> = BTreeMap::new();
+        for slot in looked {
+            let body = body_slot(&slot);
+            let live = match stand.get(&slot)? {
+                Some(entry) if entry.held.is_left(&slot) => Some(entry.seq),
+                _ => None,
+            };
+            let mut found = false;
+            for (at, open) in stand.bodies.iter().enumerate() {
+                let held = entry_at(files, &self.key, &self.cache, &open.file, &body)?;
+                let Some(held) = held else { continue };
+                if Some(held.seq) == live && !found {
+                    found = true;
+                } else {
+                    dead.entry(at).or_default().insert(body.clone());
+                }
+            }
+        }
+        let name =
+            |(at, slots): (usize, BTreeSet<Slot>)| (stand.bodies[at].lying.listed.name, slots);
+        Ok(dead.into_iter().map(name).collect())
+    }
+
+    /// Writes a file of bodies again, whole under its temporary name and packed as it was, without the bodies
+    /// at `leaving`. `None` when no body was left to hold.
+    fn write_bodies_without(
+        &self,
+        open: &Open,
+        name: FileName,
+        leaving: &BTreeSet<Slot>,
+    ) -> Result<Option<FileWritten>, Refusal> {
+        let files = self.files.as_ref();
+        let all = open.file.ahead(files, &self.key, None);
+        let mut entries = all.filter_map(|next| match next {
+            Ok((slot, _)) if leaving.contains(&slot) => None,
+            Ok(kept) => Some(Ok(kept)),
+            Err(unread) => Some(Err(refused(unread))),
+        });
+        let packing = open.file.head().packing;
+        let written = write_run(files, &self.key, name, packing, false, &mut entries)?;
+        if written.entries == 0 {
+            self.wrote(
+                "remove an empty file of bodies",
+                files.remove(&name.tmp_on_disk()),
+            )?;
+            return Ok(None);
+        }
+        Ok(Some(written))
+    }
+
+    fn open_listed(&self, listed: Listed) -> Result<Arc<Open>, Refusal> {
+        Open::open(&self.files, &self.key, &self.cache, listed).map_err(|unread| {
+            self.seam.stop();
+            refused(unread)
+        })
+    }
+
+    /// Opens a file of bodies written again from the one the list named as `was`: packed and read good as that.
+    fn open_bodies_again(&self, written: &FileWritten, was: &Listed) -> Result<Arc<Open>, Refusal> {
+        let mut listed = Listed::here(written);
+        if let (Some(copy), Some(before)) = (listed.copies.first_mut(), was.copies.first()) {
+            copy.packing = before.packing;
+            copy.last_read_good = before.last_read_good;
+        }
+        self.open_listed(listed)
+    }
+
+    /// One move of texts ([`crate::engine::Engine::move_texts`]). Every file is written whole under a fresh
+    /// name: each file of rows that holds a row whose body moves, with that row's entry as it lies from here on
+    /// (without its body, naming the body's hash and length; or with it again); each file of bodies a body
+    /// leaves, without it; and ONE new file of bodies, packed as the pair says, which is then read back and
+    /// every body in it hashed. Then the head of the journal is switched to name them, then the files they were
+    /// written from go. Stopped before the switch the store has all it had and the next open removes what was
+    /// written; stopped after it the next open removes the old files. No record is written and no commit moves.
+    pub(super) fn move_texts_now(
+        &self,
+        job: MoveTexts<'_>,
+    ) -> Result<(Arc<Stand>, TextsMoved), Refusal> {
+        self.seam.alive()?;
+        if hold(&self.tail).is_some() {
+            let why = "a text moves only while no compaction runs beside the writer";
+            return Err(Refusal::new(words::IO, why.to_string()));
+        }
+        let was = match &*hold(&self.head) {
+            Head::List(head) => head.superseded,
+            Head::Image(_) => {
+                let why = "a text moves once the journal's head names a list";
+                return Err(Refusal::new(words::IO, why.to_string()));
+            }
+        };
+        let (old, files) = (job.stand, self.files.as_ref());
+        let lost = || {
+            let why = "a row names a body that left its page, and no file of bodies holds it";
+            refused(Unread::Damaged(why.to_string()))
+        };
+        // What moves: of each key the entry of the newest file of rows that has one.
+        let mut in_rows: BTreeMap<usize, BTreeMap<Slot, Entry>> = BTreeMap::new();
+        let mut new_bodies: BTreeMap<Slot, Entry> = BTreeMap::new();
+        let mut named_by_rows: BTreeMap<Slot, [u8; 32]> = BTreeMap::new();
+        let mut out_of: BTreeMap<usize, BTreeSet<Slot>> = BTreeMap::new();
+        let mut moved = TextsMoved::default();
+        let mut seen: BTreeSet<Slot> = BTreeSet::new();
+        for key in job.keys {
+            let slot = row_slot(key);
+            if !seen.insert(slot.clone()) {
+                continue;
+            }
+            let mut found = None;
+            for (at, open) in old.rows.iter().enumerate() {
+                let held = entry_at(files, &self.key, &self.cache, &open.file, &slot);
+                if let Some(entry) = held.map_err(refused)? {
+                    found = Some((at, entry));
+                    break;
+                }
+            }
+            let Some((at, Entry { seq, held })) = found else {
+                continue;
+            };
+            let body = body_slot(&slot);
+            let left = held.left(&slot);
+            match (held, left, job.pair) {
+                (Held::Row(mut row), _, Some(_)) if !row.body.is_empty() => {
+                    let bytes = std::mem::take(&mut row.body);
+                    let named = BodyAt {
+                        hash: BlobHash::of(&bytes).0,
+                        bytes: bytes.len() as u64,
+                    };
+                    named_by_rows.insert(body.clone(), named.hash);
+                    let (there, here) = (Held::Bytes(bytes), Held::away(&row, named)?);
+                    new_bodies.insert(body, Entry { seq, held: there });
+                    let changed = in_rows.entry(at).or_default();
+                    changed.insert(slot, Entry { seq, held: here });
+                }
+                (_, Some((mut row, named)), target) => {
+                    let mut from = None;
+                    for (b, open) in old.bodies.iter().enumerate() {
+                        let held = entry_at(files, &self.key, &self.cache, &open.file, &body);
+                        if held.map_err(refused)?.is_some_and(|entry| entry.seq == seq) {
+                            from = Some(b);
+                            break;
+                        }
+                    }
+                    let from = from.ok_or_else(lost)?;
+                    let packed = old.bodies[from].lying.listed.packing_of_bodies();
+                    if target.is_some_and(|pair| Some(pair.packing) == packed) {
+                        continue;
+                    }
+                    let bytes = old.body(&slot, seq, &named).map_err(refused)?;
+                    out_of.entry(from).or_default().insert(body.clone());
+                    if target.is_some() {
+                        named_by_rows.insert(body.clone(), named.hash);
+                        let held = Held::Bytes(bytes);
+                        new_bodies.insert(body, Entry { seq, held });
+                    } else {
+                        row.body = bytes;
+                        let held = Held::Row(row);
+                        in_rows
+                            .entry(at)
+                            .or_default()
+                            .insert(slot, Entry { seq, held });
+                    }
+                }
+                _ => continue,
+            }
+            moved.moved += 1;
+        }
+        if moved.moved == 0 {
+            return Ok((old.clone(), moved));
+        }
+        let bytes_of = |open: &Arc<Open>| open.lying.listed.bytes;
+        moved.bytes_before = in_rows
+            .keys()
+            .map(|at| bytes_of(&old.rows[*at]))
+            .sum::<u64>()
+            + out_of
+                .keys()
+                .map(|at| bytes_of(&old.bodies[*at]))
+                .sum::<u64>();
+
+        self.seam.reached(CompactionStep::ImageSealed)?;
+        let packing_of_rows = Packing::of(self.compress.load(Ordering::SeqCst));
+        let mut written: Vec<FileWritten> = Vec::new();
+        let mut rows_new: Vec<(usize, FileWritten)> = Vec::new();
+        let mut bodies_again: Vec<(usize, Option<FileWritten>)> = Vec::new();
+        let mut body_new: Option<FileWritten> = None;
+        let names = job.names;
+        let mut write = || -> Result<(), Refusal> {
+            for (at, changed) in &in_rows {
+                let name = names()?;
+                let all = old.rows[*at].file.ahead(files, &self.key, None);
+                let mut entries = all.map(|next| {
+                    let (slot, entry) = next.map_err(refused)?;
+                    let entry = changed.get(&slot).cloned().unwrap_or(entry);
+                    Ok((slot, entry))
+                });
+                let one = write_run(files, &self.key, name, packing_of_rows, false, &mut entries)?;
+                written.push(one);
+                rows_new.push((*at, one));
+            }
+            for (at, leaving) in &out_of {
+                let one = self.write_bodies_without(&old.bodies[*at], names()?, leaving)?;
+                written.extend(one);
+                bodies_again.push((*at, one));
+            }
+            if let Some(pair) = job.pair.filter(|_| !new_bodies.is_empty()) {
+                let name = names()?;
+                let packing = pair.packing.of_pages();
+                let mut entries = std::mem::take(&mut new_bodies).into_iter().map(Ok);
+                let one = write_run(files, &self.key, name, packing, false, &mut entries)?;
+                written.push(one);
+                body_new = Some(one);
+            }
+            Ok(())
+        };
+        // What was written of a move that ends before its switch goes: no list names it.
+        let give_up = |written: &[FileWritten]| {
+            for one in written {
+                let _ = files.remove(&one.name.tmp_on_disk());
+                let _ = files.remove(&one.name.on_disk());
+            }
+        };
+        let wrote = write();
+        if let Err(refusal) = wrote {
+            give_up(&written);
+            return Err(refusal);
+        }
+        self.seam.reached(CompactionStep::ImagePartWritten)?;
+        self.seam.reached(CompactionStep::ImageWritten)?;
+        for one in &written {
+            put_in_place(files, one).inspect_err(|_| self.seam.stop())?;
+        }
+        let mut rows = old.rows.clone();
+        for (at, one) in &rows_new {
+            rows[*at] = self.open_written(one)?;
+        }
+        let mut bodies = Vec::with_capacity(old.bodies.len() + 1);
+        if let (Some(one), Some(pair)) = (&body_new, job.pair) {
+            let open = self.open_listed(Listed::of_bodies(one, pair.packing, job.at))?;
+            // Read back: every body the new file holds has the hash its row names, and none is missing.
+            let mut good = 0;
+            for next in open.file.ahead(files, &self.key, None) {
+                let same = next.as_ref().is_ok_and(|(slot, entry)| match &entry.held {
+                    Held::Bytes(bytes) => Some(&BlobHash::of(bytes).0) == named_by_rows.get(slot),
+                    _ => false,
+                });
+                if !same {
+                    break;
+                }
+                good += 1;
+            }
+            if good != named_by_rows.len() {
+                drop(open);
+                give_up(&written);
+                let why = "a file of bodies read back is not what was written; \
+                           nothing of the move stands";
+                return Err(refused(Unread::Damaged(why.to_string())));
+            }
+            bodies.push(open);
+        }
+        for (at, open) in old.bodies.iter().enumerate() {
+            match bodies_again.iter().find(|(again, _)| *again == at) {
+                Some((_, Some(one))) => {
+                    bodies.push(self.open_bodies_again(one, &open.lying.listed)?)
+                }
+                Some((_, None)) => {}
+                None => bodies.push(open.clone()),
+            }
+        }
+        self.seam.reached(CompactionStep::ImageInPlace)?;
+        let after = Arc::new(Stand {
+            files: self.files.clone(),
+            key: self.key.clone(),
+            cache: self.cache.clone(),
+            rows,
+            made: old.made.clone(),
+            words: old.words.clone(),
+            bodies,
+        });
+        let head = self.head_of(&job.facts, job.first_record, &after, was)?;
+        self.switch_to(head, false)?;
+        self.seam.reached(CompactionStep::LogInPlace)?;
+        // The files the new list no longer names go when the last moment that stands on them lets go.
+        for (at, _) in &rows_new {
+            self.doom_file(&old.rows[*at].lying);
+        }
+        for (at, _) in &bodies_again {
+            self.doom_file(&old.bodies[*at].lying);
+        }
+        self.wrote("flush the store's folder", self.files.flush_folder(""))?;
+        self.seam.reached(CompactionStep::OldImageRemoved)?;
+        moved.bytes = written.iter().map(|one| one.bytes).sum();
+        Ok((after, moved))
+    }
+
+    fn body_list_of(head: &Head) -> Vec<LargeListCopy> {
+        let Head::List(list) = head else {
+            return Vec::new();
+        };
+        let of_bodies = |listed: &&Listed| listed.packing_of_bodies().is_some();
+        let copies = list.rows.files().iter().filter(of_bodies);
+        copies
+            .flat_map(|listed| listed.copies.iter())
+            .map(|copy| LargeListCopy {
+                place: copy.place,
+                packing: copy.packing,
+                file: copy.file.map(|name| name.on_disk()),
+                bytes: copy.bytes,
+                last_read_good: copy.last_read_good,
+            })
+            .collect()
+    }
+
+    /// The files of bodies the list in memory names now, newest first.
+    pub(super) fn body_list_now(&self) -> Vec<LargeListCopy> {
+        Self::body_list_of(&hold(&self.head))
+    }
+
+    /// The files of bodies the journal's head on the disk names now, read directly from the journal file.
+    pub(super) fn read_body_list_on_disk(&self) -> Result<Vec<LargeListCopy>, Refusal> {
+        let read = self.files.read(JOURNAL_FILE);
+        let bytes = read
+            .map_err(|e| io("read the journal", e))?
+            .unwrap_or_default();
+        let Frame::Whole { sealed, .. } = frame_at(&bytes, 0) else {
+            return Err(damaged("the head of the journal cannot be read"));
+        };
+        let plain = self.key.open(0, sealed);
+        let plain = plain.ok_or_else(|| Refusal::new(words::KEY_MISMATCH, NOT_THE_KEY))?;
+        let head =
+            Head::read(&plain).ok_or_else(|| damaged("the head of the journal cannot be read"))?;
+        Ok(Self::body_list_of(&head))
     }
 }
 

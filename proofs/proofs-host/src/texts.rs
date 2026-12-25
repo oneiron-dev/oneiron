@@ -1,0 +1,81 @@
+//! Long texts in a test's vault (objective 52, piece A2: a long text moves, and the word index is made again): how
+//! the open vault's Store keeps the body of a row ([`Vault::text_kept`]), a round of the mover's walk over the rows
+//! ([`Vault::round_of_texts`]), the packed pieces of bodies the Store asked the disk for
+//! ([`Vault::body_pieces_asked`]), whether its word index is here ([`Vault::word_index_here`]), the one number of
+//! memory of this machine ([`Vault::memory_of`]), and the bytes the files of rows and of bodies take in the closed
+//! folder ([`FolderSeen::rows_bytes`]).
+
+use crate::large_files::FolderSeen;
+use crate::{SettingPlace, Vault};
+use core_gate::tier_of::pair_kept;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::store::RowKey;
+use core_pack_api::tier_of::Pair;
+
+const HOUR: u64 = 60 * 60 * 1000;
+/// The most ticks one round of the walk over the rows is given: a page of the walk a tick.
+const TICKS_MOST: usize = 400;
+
+impl FolderSeen {
+    /// The bytes on the disk of the files of rows the journal's head names, the files of bodies among them: not
+    /// the files made from rows, not the file of the words, not the files of large bytes.
+    pub fn rows_bytes(&self) -> u64 {
+        let listed = self.unpacked.listed.iter();
+        let rows = listed.filter(|file| !file.of_large && !file.of_words && !file.made_from_rows);
+        rows.map(|file| file.bytes).sum()
+    }
+}
+
+impl Vault {
+    /// How the open vault's Store keeps the body of the row at `key`, as the core knows it: the bytes of the body,
+    /// not packed, and the pair of the file of bodies it left its page for (`None`: it lies in the page of its
+    /// row). `None`: no such row.
+    pub fn text_kept(&mut self, key: &RowKey) -> Option<(u64, Option<Pair>)> {
+        let kept = self.host().gate().store.text_kept(key)?;
+        Some((
+            kept.plain_bytes,
+            kept.away.map(|copy| pair_kept(&copy.pair)),
+        ))
+    }
+
+    /// The mover's walk over the rows goes round once, and asks of the word index at its end: a round begins an
+    /// hour after the open and an hour after the round before it, on the vault's clock, and each tick walks one
+    /// page. No act of a tick may be refused.
+    pub fn round_of_texts(&mut self) {
+        let before = self.host().gate().text_rounds();
+        self.tick_after(HOUR);
+        self.tick_after(HOUR);
+        for _ in 0..TICKS_MOST {
+            if self.host().gate().text_rounds() > before {
+                return;
+            }
+            self.tick_after(1000);
+        }
+        panic!("the walk over the rows did not go round in {TICKS_MOST} ticks");
+    }
+
+    /// The packed pieces of bodies the open vault's Store read from the disk since its open, and how many times
+    /// it asked the disk for them: the pieces of one ask are read together.
+    pub fn body_pieces_asked(&mut self) -> (u64, u64) {
+        let held = self.host().gate().store.pages_held();
+        let held = held.expect("the Store keeps files of pages");
+        (held.body_pieces_opened, held.body_asks)
+    }
+
+    /// True while the open vault's Store has its word index; false while it is let go and not made again.
+    pub fn word_index_here(&mut self) -> bool {
+        self.host().gate().store.word_index_kept().here
+    }
+
+    /// The Owner sets the one number of memory of this machine (the Setting `store.memory_bytes`): `bytes`, or
+    /// "free" with `None`.
+    pub fn memory_of(&mut self, bytes: Option<u64>) {
+        let machine = self.host().gate().machine();
+        let text = bytes.map_or_else(|| "free".to_owned(), |bytes| bytes.to_string());
+        self.put_setting_at(
+            core_gate::tables::keys::MEMORY_BYTES,
+            SettingPlace::Machine(machine),
+            Value::Text(text),
+        );
+    }
+}

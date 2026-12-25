@@ -389,6 +389,10 @@ pub(crate) struct Words {
     kinds: SharedMap<(Name, Place, Name), u64>,
     /// Index rows that read as none: a search cannot go by these words while there is one.
     unusable: usize,
+    /// `Some`: the inverted index was let go ([`Words::let_go`]) and no segment is made until it is made again
+    /// ([`Words::make_again`]). A search reads the documents one by one meanwhile, while they are no more than
+    /// this many.
+    away: Option<u64>,
     /// How many rows it stands for: postings, then whole lists (each with its word document).
     postings: usize,
     lists: usize,
@@ -410,6 +414,7 @@ impl Clone for Words {
             next_facet: self.next_facet,
             kinds: self.kinds.clone(),
             unusable: self.unusable,
+            away: self.away,
             postings: self.postings,
             lists: self.lists,
             views: OnceLock::new(),
@@ -431,6 +436,7 @@ impl Default for Words {
             next_facet: 0,
             kinds: SharedMap::default(),
             unusable: 0,
+            away: None,
             postings: 0,
             lists: 0,
             views: OnceLock::new(),
@@ -742,7 +748,7 @@ impl Words {
     fn add_to(&mut self, doc: Doc, facet: Option<Facet>) {
         let facet = self.count(facet, &doc, true);
         self.place(doc, Some(facet));
-        if self.next - self.through >= RECENT {
+        if self.away.is_none() && self.next - self.through >= RECENT {
             self.make_segment();
         }
     }
@@ -976,6 +982,51 @@ impl Words {
             lots.push(Lot { documents: Cow::Owned(documents), frequency: Cow::Owned(frequency) });
         }
         lots
+    }
+
+    /// Lets the inverted index go (a full place, as the Owner's policy says): its segments leave memory, and
+    /// every document is read one by one from here on, as the newest always are, so an ask finds the same rows
+    /// with the same scores. `most`: how many documents an ask reads so before it is told that the index is
+    /// being made ([`Words::away_too_many`]). Gives the bytes the segments held.
+    pub fn let_go(&mut self, most: u64) -> u64 {
+        let bytes = self.segments.iter().map(|segment| segment.bytes()).sum::<usize>();
+        self.segments = Arc::default();
+        self.through = 0;
+        self.away = Some(most);
+        self.views = OnceLock::new();
+        bytes as u64
+    }
+
+    /// Makes the inverted index again from the documents, which the list rows gave: as an open makes it.
+    pub fn make_again(&mut self) {
+        if self.away.take().is_none() {
+            return;
+        }
+        let mut segments = Vec::new();
+        self.through = 0;
+        while self.next - self.through >= RECENT {
+            let end = self.next.min(self.through + Segment::widest());
+            let docs = (self.through..end).filter_map(|n| Some((n, self.doc(n)?.as_ref())));
+            segments.push(Arc::new(Segment::of(self.through, end, self.dictionary.len(), docs)));
+            self.through = end;
+        }
+        self.segments = Arc::new(segments);
+        self.views = OnceLock::new();
+    }
+
+    /// True while the inverted index is let go.
+    pub fn is_away(&self) -> bool {
+        self.away.is_some()
+    }
+
+    /// True while the inverted index is let go and the documents are more than an ask reads one by one.
+    pub fn away_too_many(&self) -> bool {
+        self.away.is_some_and(|most| u64::from(self.next) > most)
+    }
+
+    /// The bytes the segments of the inverted index hold now.
+    pub fn index_bytes(&self) -> u64 {
+        self.segments.iter().map(|segment| segment.bytes()).sum::<usize>() as u64
     }
 
     /// The word index of the moment; `None` while an index row reads as none.

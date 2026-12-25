@@ -347,3 +347,104 @@ fn an_erase_that_says_done_left_no_copy_under_a_stop_at_each_step() {
 fn the_large_file_mix_holds_the_model() {
     large_file_run("store pilot large files", LARGE_FILE_CASES_BEFORE_MERGE);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Objective 52, piece A2: a long text's move is a call of the pilot.
+// ---------------------------------------------------------------------------------------------
+
+/// `WriteHandle::move_texts` by hand, among the calls it must hold beside: the body of a row
+/// leaves its page, the store is opened, another row is written and moved, a body is packed
+/// another way, a compaction and a scrub pass over them, a body comes back into its page, a row
+/// whose body left is written again and another erased, and the store is opened once more. After
+/// every call every row reads as the model says, each body lies where the model says, the list of
+/// the files of bodies in memory is the one of the head on the disk, and no file it names is
+/// missing. And the weighted mix draws the two calls.
+#[test]
+fn a_long_texts_move_is_a_call_of_the_pilot() {
+    take_tally();
+    let (packed, whole) = (Some(PackingPlan::Packed), Some(PackingPlan::Whole));
+    let calls = [
+        Call::Apply(change(vec![put(0, 0, 1), put(1, 0, 2), put(2, 0, 3)])),
+        Call::MoveText { key: 0, packing: packed },
+        Call::Reopen { wrong_stamp_first: false },
+        Call::Apply(change(vec![put(1, 0, 4)])),
+        Call::MoveText { key: 1, packing: whole },
+        Call::MoveText { key: 2, packing: packed },
+        // Packed another way: out of the one file of bodies, into a new one.
+        Call::MoveText { key: 0, packing: whole },
+        // Kept so already, and a key with no row: passed over.
+        Call::MoveText { key: 0, packing: whole },
+        Call::MoveText { key: 3, packing: packed },
+        Call::Compact,
+        Call::Scrub,
+        // Back into the page of its row.
+        Call::MoveText { key: 1, packing: None },
+        // A row whose body left is written again: it lies whole in its page.
+        Call::Apply(change(vec![put(0, 0, 5)])),
+        // A row whose body left is erased.
+        Call::Erase { key: 2 },
+        Call::Scrub,
+        Call::Reopen { wrong_stamp_first: false },
+    ];
+    run(&calls).unwrap_or_else(|e| panic!("{e}"));
+    let t = take_tally();
+    report("a text moved by hand", &t, 0.0);
+    assert_eq!(t.text_move_calls, 7, "{t:?}");
+    // Where no files of pages are kept no text moves: each call is refused `store.stopped`.
+    let moved = if DiskEngine::chosen().keeps_pages() { 5 } else { 0 };
+    assert_eq!(t.text_moves, moved, "{t:?}");
+
+    // The mix of the main run draws both calls.
+    use proptest::strategy::{Strategy, ValueTree};
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let (mut whole_moves, mut stopped_moves) = (0, 0);
+    for _ in 0..2000 {
+        let drawn = crate::calls::call().new_tree(&mut runner).expect("a call is drawn");
+        match drawn.current() {
+            Call::MoveText { .. } => whole_moves += 1,
+            Call::CrashMoveText { .. } => stopped_moves += 1,
+            _ => {}
+        }
+    }
+    assert!(whole_moves > 0 && stopped_moves > 0, "{whole_moves} {stopped_moves}");
+}
+
+/// The move of a text with a stop after each of its seven steps, out of the page and back into
+/// it; then an open. The journal holds no record when a move begins, so each stop cuts the move
+/// itself: before step 6, "the fresh log in place" (the switch), the body lies where it lay, and
+/// from it where the move put it; every row reads the same bytes either way.
+#[test]
+fn a_text_move_stopped_after_each_of_its_steps_then_an_open_holds_the_model() {
+    take_tally();
+    let mut calls = vec![
+        Call::Apply(change(vec![put(0, 0, 1), put(1, 0, 2)])),
+        // A move writes no record: from this compaction on each stop cuts the move itself.
+        Call::Compact,
+    ];
+    let shapes = [PackingPlan::Packed, PackingPlan::Whole];
+    for step in 1..=7 {
+        let packing = Some(shapes[step % 2]);
+        calls.push(Call::CrashMoveText { key: 0, packing, step });
+        // Where the stop came before the switch the move is done now, not stopped.
+        calls.push(Call::MoveText { key: 0, packing });
+        calls.push(Call::CrashMoveText { key: 0, packing: None, step });
+        calls.push(Call::MoveText { key: 0, packing: None });
+    }
+    calls.push(Call::Reopen { wrong_stamp_first: false });
+    run(&calls).unwrap_or_else(|e| panic!("{e}"));
+    let t = take_tally();
+    report("text moves stopped by hand", &t, 0.0);
+    if !DiskEngine::chosen().keeps_pages() {
+        // No text moves where no files of pages are kept: refused before a first step.
+        assert_eq!((t.text_move_crashes, t.armed_not_reached), (0, 14), "{t:?}");
+        return;
+    }
+    assert_eq!(t.text_move_crashes, 14, "{t:?}");
+    for step in 1..=7 {
+        let after_the_switch = if step >= 6 { (2, 0) } else { (0, 2) };
+        let at = (t.text_switched[step], t.text_kept[step]);
+        assert_eq!(at, after_the_switch, "text moves cut at step {step}: where put, where it was");
+    }
+    // Each stop before the switch left the move to the call after it: seven out and seven back.
+    assert_eq!(t.text_moves, 10, "{t:?}");
+}

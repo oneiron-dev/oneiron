@@ -1,0 +1,313 @@
+//! The mover's second walk (objective 52, piece A2 of the cut: a long text moves, and the word index is made
+//! again). Beside the walk over the rows that use large files it walks EVERY row kept as a row, a page at a time,
+//! and asks the same port of each page: a thing here is the body of one row. The key, the place, the stamp and
+//! the kind of a row stay in its page whatever it is told; its body leaves the page for a file of bodies packed as
+//! the folder pair it is told (`WriteHandle::move_texts`, the Store's one way to move a text), or comes back.
+//!
+//! A body in the page of its row is told to the port as kept at ONE pair the core fixes for it ([`IN_PAGE`]): zstd
+//! at level 3 in pieces of 64 KiB, in the folder. It is the name the port and the mover share for "in its page"
+//! (the pages themselves are packed by the Store's own number); a thing told that pair lies in its page, and one
+//! told another folder pair lies in a file of bodies packed so. The pack that names the tiers decides which bodies
+//! are too small to move: the mover asks of every body that is not empty, and opens none to ask.
+//!
+//! When the walk over the rows has gone round, the port is asked ONE more thing: the Store's word index (the
+//! inverted index over the documents the list rows give), of a kind under `memory.index.words`, made from rows. Told a pair
+//! in memory it is kept, and made again where it was let go; told no pair in memory it is let go, and an ask that
+//! needs it is answered from the documents one by one (above [`ONE_BY_ONE_MOST`] of them it ends
+//! `store.word_index_being_made`). Only this one answer a round lets it go or makes it again, a round is an hour
+//! after the one before, and an index let go is told to the port as kept where it was last told: the same answer
+//! twice changes nothing, so the letting go and the making never chase each other.
+
+use super::{PAGE_THINGS, ROUND_MS, spaces};
+use crate::Gate;
+use crate::tick::Pass;
+use crate::tier_of::{Mover, copies_for, pair_kept};
+use core_base::register::Name;
+use core_pack_api::tier_of::{Asked, Codec, Packing, Pair, Spot, Thing};
+use core_rows::store::RowKey;
+use core_store::{CopyPacking, CopyPair, CopyPlace, PackCodec};
+use std::collections::BTreeMap;
+
+/// The pair a body in the page of its row is told to the port as kept at.
+pub const IN_PAGE: Pair = Pair {
+    packing: Packing {
+        codec: Codec::Zstd,
+        level: 3,
+        piece_bytes: 64 * 1024,
+        one_unit: false,
+    },
+    spot: Spot::Folder,
+};
+/// The pair the word index is told to the port as kept at while it is here: in memory, not packed.
+pub const IN_MEMORY: Pair = Pair {
+    packing: Packing {
+        codec: Codec::Plain,
+        level: 0,
+        piece_bytes: 0,
+        one_unit: false,
+    },
+    spot: Spot::Memory,
+};
+/// The kind the word index is told to the port with (the kind of its postings, under `memory.index.words`), and
+/// the table of its one thing.
+pub const WORD_INDEX: Name = Name::new("memory.index.words.posting");
+/// While the word index is let go, an ask reads at most this many documents one by one.
+pub const ONE_BY_ONE_MOST: u64 = 1 << 16;
+
+/// The bodies told to move wait until so many bytes of them wait, or so many bodies, or the round's last page
+/// is asked: then those told one packing move together, into one file of bodies.
+const TOGETHER_BYTES: u64 = 8 * 1024 * 1024;
+const TOGETHER_MOST: usize = 4096;
+
+/// Where the walk over the rows stands. Memory of this open Gate only.
+#[derive(Default)]
+pub(crate) struct TextWalk {
+    /// The last row of the page before this one; `None`: the next page is the first of a round.
+    after: Option<RowKey>,
+    /// True from the first page of a round until its last ask is answered.
+    under_way: bool,
+    /// No round begins before this moment; `None` until the first tick after the open.
+    next_round: Option<u64>,
+    /// How many rounds ended since the open.
+    rounds: u64,
+    /// The word index is let go: the pairs it was told last, and the bytes it held.
+    words_away: Option<(Vec<Pair>, u64)>,
+    /// True once the last page of this round was asked: what waits moves, then the word index is asked.
+    walked: bool,
+    /// The bodies told to move that wait, by the packing each was told (`None`: back into its page), and
+    /// the bytes of them.
+    waiting: BTreeMap<Option<CopyPacking>, Vec<RowKey>>,
+    waiting_bytes: u64,
+}
+
+/// What the port told of one page.
+#[derive(Default)]
+struct Told(Vec<(RowKey, Vec<Pair>)>);
+
+impl Mover for Told {
+    fn told(&mut self, thing: &RowKey, pairs: &[Pair]) {
+        self.0.push((thing.clone(), pairs.to_vec()));
+    }
+}
+
+impl Gate {
+    /// How many rounds of the mover's walk over the rows (and its ask of the word index) ended since the open.
+    pub fn text_rounds(&self) -> u64 {
+        self.tier_walk.texts.rounds
+    }
+}
+
+/// The key of the one thing the word index is for the port.
+pub fn word_index_thing() -> RowKey {
+    RowKey::new(WORD_INDEX, Vec::new())
+}
+
+fn in_page() -> Option<CopyPair> {
+    let packing = CopyPacking::new(
+        PackCodec::Zstd,
+        IN_PAGE.packing.level,
+        IN_PAGE.packing.piece_bytes,
+        false,
+    )?;
+    Some(CopyPair {
+        packing,
+        place: CopyPlace::Folder,
+    })
+}
+
+/// The step: one page of the walk over the rows, when a round is due or under way; after the last page, the ask
+/// of the word index.
+pub(super) fn move_texts(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let now = pass.times.recording;
+    let walk = &mut gate.tier_walk.texts;
+    let next_round = *walk
+        .next_round
+        .get_or_insert(now.0.saturating_add(ROUND_MS));
+    if !walk.under_way && now.0 < next_round {
+        return;
+    }
+    // Exactly one pack in force fills the port, or nobody is asked: then nothing is walked.
+    if !pass.has_budget() || crate::tier_of::fillers(gate) != 1 {
+        return;
+    }
+    let Some(in_page) = in_page() else {
+        return;
+    };
+    gate.tier_walk.texts.under_way = true;
+    if !gate.tier_walk.texts.walked {
+        ask_of_a_page(gate, pass, in_page);
+    }
+    let walk = &gate.tier_walk.texts;
+    let things: usize = walk.waiting.values().map(Vec::len).sum();
+    let due = walk.walked || walk.waiting_bytes >= TOGETHER_BYTES || things >= TOGETHER_MOST;
+    if (due && !move_waiting(gate, pass)) || !gate.tier_walk.texts.walked {
+        pass.report.more = true;
+        return;
+    }
+    ask_of_the_word_index(gate, pass);
+    let walk = &mut gate.tier_walk.texts;
+    walk.under_way = false;
+    walk.walked = false;
+    walk.next_round = Some(now.0.saturating_add(ROUND_MS));
+    walk.rounds += 1;
+}
+
+/// Moves what waits, the bodies told one packing together: one file of bodies holds them. False when the
+/// budget ran out or a line waits at the door: what was not moved waits for the next tick.
+fn move_waiting(gate: &mut Gate, pass: &mut Pass<'_>) -> bool {
+    let now = pass.times.recording;
+    while let Some((packing, keys)) = gate.tier_walk.texts.waiting.pop_first() {
+        if !pass.take() {
+            gate.tier_walk.texts.waiting.insert(packing, keys);
+            return false;
+        }
+        match gate.writer.handle.move_texts(&keys, packing, now) {
+            Ok(moved) => pass.drained(moved.moved as usize),
+            Err(refusal) => pass.refuse(refusal),
+        }
+    }
+    gate.tier_walk.texts.waiting_bytes = 0;
+    true
+}
+
+/// One page of the walk over the rows: the port is asked of the bodies of its rows, and those told another
+/// folder pair than the one they are kept at wait to be moved.
+fn ask_of_a_page(gate: &mut Gate, pass: &mut Pass<'_>, in_page: CopyPair) {
+    let now = pass.times.recording;
+    let view = gate.store.snapshot();
+    let rows = view.texts_after(gate.tier_walk.texts.after.as_ref(), PAGE_THINGS);
+    let mut kept_at: BTreeMap<RowKey, (CopyPair, u64)> = BTreeMap::new();
+    let mut things = Vec::new();
+    for (key, row, bytes, away) in &rows {
+        if *bytes == 0 || !crate::tier_of::is_a_thing(key) {
+            continue;
+        }
+        // How the body is kept, as the core knows it: no body is opened to say so.
+        let kept = match away {
+            true => view
+                .text_kept(key)
+                .and_then(|kept| kept.away)
+                .map(|copy| copy.pair),
+            false => Some(in_page),
+        };
+        let Some(kept) = kept else {
+            continue;
+        };
+        let age_ms = now.0.saturating_sub(row.stamp.when.0);
+        let used = crate::tier_of::last_use_of_row(gate, &view, key, row);
+        things.push(Thing {
+            key: key.clone(),
+            kind: row.kind.clone(),
+            bytes: *bytes,
+            age_ms,
+            unused_ms: now.0.saturating_sub(used.0),
+            place: row.place,
+            kept: vec![pair_kept(&kept)],
+            file: false,
+            made_from_rows: false,
+        });
+        kept_at.insert(key.clone(), (kept, *bytes));
+    }
+    drop(view);
+    let after = match rows.len() == PAGE_THINGS {
+        true => rows.last().map(|(key, ..)| key.clone()),
+        false => None,
+    };
+    if !things.is_empty() {
+        let asked = Asked {
+            things,
+            spaces: spaces(gate),
+        };
+        let mut told = Told::default();
+        match crate::tier_of::ask(gate, &asked, &mut told, pass.times) {
+            Ok(_) => gate.tier_walk.refused = None,
+            // Nothing moves and nothing is lost: the walk goes on, and the next round asks again.
+            Err(refusal) => gate.tier_walk.refused = Some(refusal),
+        }
+        for (key, pairs) in told.0 {
+            let Some(folder) = pairs.iter().find(|pair| pair.spot == Spot::Folder) else {
+                continue;
+            };
+            // A pair the Store keeps no copy as, or one unit with its World or project: the body stays as it is.
+            let Some(to) =
+                copies_for(std::slice::from_ref(folder)).and_then(|copies| copies.first().copied())
+            else {
+                continue;
+            };
+            let Some((kept, bytes)) = kept_at.get(&key).copied() else {
+                continue;
+            };
+            if kept == to {
+                continue;
+            }
+            let packing = (to != in_page).then_some(to.packing);
+            let walk = &mut gate.tier_walk.texts;
+            walk.waiting.entry(packing).or_default().push(key);
+            walk.waiting_bytes = walk.waiting_bytes.saturating_add(bytes);
+        }
+    }
+    let walk = &mut gate.tier_walk.texts;
+    walk.walked = after.is_none();
+    walk.after = after;
+}
+
+/// The last ask of a round: the word index, one thing made from rows.
+fn ask_of_the_word_index(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let index = gate.store.word_index_kept();
+    let (kept, bytes) = match (&gate.tier_walk.texts.words_away, index.here) {
+        (Some((pairs, bytes)), false) => (pairs.clone(), *bytes),
+        _ => (vec![IN_MEMORY], index.bytes),
+    };
+    if index.here {
+        gate.tier_walk.texts.words_away = None;
+    }
+    if bytes == 0 {
+        return;
+    }
+    let thing = Thing {
+        key: word_index_thing(),
+        kind: WORD_INDEX,
+        bytes,
+        age_ms: 0,
+        unused_ms: 0,
+        place: core_vault::log::log_place(),
+        kept,
+        file: false,
+        made_from_rows: true,
+    };
+    let asked = Asked {
+        things: vec![thing],
+        spaces: spaces(gate),
+    };
+    let mut told = Told::default();
+    match crate::tier_of::ask(gate, &asked, &mut told, pass.times) {
+        Ok(_) => gate.tier_walk.refused = None,
+        Err(refusal) => gate.tier_walk.refused = Some(refusal),
+    }
+    for (_, pairs) in told.0 {
+        let in_memory = pairs.iter().any(|pair| pair.spot == Spot::Memory);
+        let done = match (in_memory, index.here) {
+            // Told a pair in memory and let go: it is made again from the documents the list rows gave.
+            (true, false) => {
+                let made = gate.writer.handle.make_word_index_again();
+                made.map(|()| gate.tier_walk.texts.words_away = None)
+            }
+            // Told no pair in memory: it is let go, and kept from here on as it was told.
+            (false, true) => {
+                let let_go = gate.writer.handle.let_go_of_word_index(ONE_BY_ONE_MOST);
+                let_go.map(|bytes| gate.tier_walk.texts.words_away = Some((pairs, bytes)))
+            }
+            (false, false) => {
+                if let Some(away) = &mut gate.tier_walk.texts.words_away {
+                    away.0 = pairs;
+                }
+                Ok(())
+            }
+            (true, true) => Ok(()),
+        };
+        match done {
+            Ok(()) => pass.drained(1),
+            Err(refusal) => pass.refuse(refusal),
+        }
+    }
+}

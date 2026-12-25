@@ -8,8 +8,8 @@
 //! holds the crash seam of ST-2.
 
 use crate::files::StoreFiles;
-use crate::journal::paged::{Erase, Erased, Flush, Flushed, ListHead, MoveLarge};
-use crate::pages::packing::{LargeKept, LargeListEntry, LargeMoved};
+use crate::journal::paged::{Erase, Erased, Flush, Flushed, ListHead, MoveLarge, MoveTexts};
+use crate::pages::packing::{LargeKept, LargeListCopy, LargeListEntry, LargeMoved, TextsMoved};
 use crate::pages::cache::{Counted as PagesCounted, Memory};
 use crate::pages::file::FileName;
 use crate::pages::stand::{Fault, Stand};
@@ -126,6 +126,21 @@ pub(crate) trait Engine: Send + Sync {
     fn move_large(&self, job: MoveLarge<'_>) -> Result<LargeMoved, Refusal> {
         let _ = job;
         Err(Refusal::new(words::STOPPED, "this engine keeps no files of pages".to_string()))
+    }
+    /// The one way to move the bodies of rows: out of their pages into a file of bodies packed as a pair says,
+    /// into a file packed another way, or into their pages again. Gives the list of files the moment stands on
+    /// from here on.
+    fn move_texts(&self, job: MoveTexts<'_>) -> Result<(Arc<Stand>, TextsMoved), Refusal> {
+        let _ = job;
+        Err(Refusal::new(words::STOPPED, "this engine keeps no files of pages".to_string()))
+    }
+    /// The files of bodies the list in memory names now, for proofs that check it against the disk's head.
+    fn text_list_in_memory(&self) -> Option<Vec<LargeListCopy>> {
+        None
+    }
+    /// The files of bodies the journal's head on the disk names now.
+    fn text_list_on_disk(&self) -> Result<Option<Vec<LargeListCopy>>, Refusal> {
+        Ok(None)
     }
     /// The one number of memory: no more than this is held of the files of pages.
     fn hold_under(&self, memory: Memory) {

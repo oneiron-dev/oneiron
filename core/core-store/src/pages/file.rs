@@ -140,6 +140,79 @@ pub(crate) enum Held {
     Gone,
 }
 
+/// A row whose BODY LEFT ITS PAGE (objective 52, piece A2), as the slot of the row holds it: its kind,
+/// place, stamp and readers, and where the body is found again ([`BodyAt`]). The slot of a row holds
+/// no other bytes, so [`Held::Bytes`] under the part of the rows is this and nothing else.
+#[derive(Serialize, Deserialize)]
+struct Left {
+    kind: String,
+    place: Place,
+    stamp: Stamp,
+    readers: Option<Readers>,
+    hash: [u8; 32],
+    bytes: u64,
+}
+
+/// The row without its body, and where the body lies, when `bytes` under `slot` are of a row whose
+/// body left its page.
+fn left_in(slot: &Slot, bytes: &[u8]) -> Option<(Row, BodyAt)> {
+    if slot.part != super::PART_ROWS {
+        return None;
+    }
+    let left: Left = core_rows::form::decode(bytes).ok()?;
+    let kind = Name::parse(&left.kind).ok()?;
+    let row = Row::new(kind, left.place, left.stamp, Vec::new()).with_readers(left.readers);
+    let at = BodyAt {
+        hash: left.hash,
+        bytes: left.bytes,
+    };
+    Some((row, at))
+}
+
+impl Held {
+    /// What the slot of `row` holds when its body left its page for a file of bodies: the row's
+    /// kind, place, stamp and readers stay here, and the bytes lie there under the row's own key.
+    pub(crate) fn away(row: &Row, at: BodyAt) -> Result<Held, Refusal> {
+        let left = Left {
+            kind: row.kind.as_str().to_string(),
+            place: row.place.clone(),
+            stamp: row.stamp.clone(),
+            readers: row.readers.clone(),
+            hash: at.hash,
+            bytes: at.bytes,
+        };
+        match core_rows::form::encode(&left) {
+            Ok(bytes) => Ok(Held::Bytes(bytes)),
+            Err(_) => {
+                let why = "a row whose body left its page does not encode";
+                Err(Refusal::new(words::IO, why.to_string()))
+            }
+        }
+    }
+
+    /// True when `slot` is of a row and holds no row and no mark "gone": a row whose body left.
+    pub(crate) fn is_left(&self, slot: &Slot) -> bool {
+        slot.part == super::PART_ROWS && matches!(self, Held::Bytes(_))
+    }
+
+    /// The row without its body, and where the body lies, when this is a row whose body left its
+    /// page ([`Held::away`]).
+    pub(crate) fn left(&self, slot: &Slot) -> Option<(Row, BodyAt)> {
+        match self {
+            Held::Bytes(bytes) => left_in(slot, bytes),
+            _ => None,
+        }
+    }
+}
+
+/// Where the body of a row that left its page is found again: by the hash of its plain bytes and their length. The
+/// file of bodies holds it under the row's table and key, with the commit of the row's entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BodyAt {
+    pub hash: [u8; 32],
+    pub bytes: u64,
+}
+
 /// One entry of a file: what its slot holds, and the commit that put it there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {
@@ -158,6 +231,9 @@ pub(crate) enum Unread {
     Gone(FileName),
     /// The reader's moment is older than an erase that wrote files again: it was let go whole.
     LetGo,
+    /// The word index was let go and is not made again yet, and the rows it stands for are too many to answer
+    /// from one by one.
+    BeingMade,
 }
 
 /// What a pass that goes on past what it cannot read is handed for each such stretch of a file
@@ -178,6 +254,7 @@ impl Unread {
                 ),
             ),
             Unread::LetGo => Refusal::new(words::DAMAGED, "the moment was let go".to_string()),
+            Unread::BeingMade => being_made(),
         }
     }
 
@@ -192,8 +269,14 @@ impl Unread {
                 name.short()
             )),
             Unread::LetGo => gone("an erase let this moment go; read again".to_string()),
+            Unread::BeingMade => being_made(),
         }
     }
+}
+
+fn being_made() -> Refusal {
+    let why = "the word index was let go at a full place and is made again; ask again then";
+    Refusal::new(words::WORD_INDEX_BEING_MADE, why.to_string())
 }
 
 /// How a page is packed before it is sealed.
@@ -317,6 +400,15 @@ enum HeldPlain {
         stamp: u32,
         readers: Option<u32>,
         body: Vec<u8>,
+    },
+    /// A row whose body left its page: written last, so every page of before reads as it did.
+    Away {
+        kind: u32,
+        place: u32,
+        stamp: u32,
+        readers: Option<u32>,
+        hash: [u8; 32],
+        bytes: u64,
     },
 }
 
@@ -538,6 +630,18 @@ impl Building {
         number
     }
 
+    /// The numbers a row's kind, place, stamp and readers are named by in this page.
+    fn say_row(&mut self, row: &Row) -> Result<(u32, u32, u32, Option<u32>), Failed> {
+        let kind = self.say(row.kind.as_str().as_bytes());
+        let place = self.say(&stored(&row.place, "a place")?);
+        let stamp = self.say(&stored(&row.stamp, "a stamp")?);
+        let readers = match &row.readers {
+            Some(readers) => Some(self.say(&stored(readers, "a list of readers")?)),
+            None => None,
+        };
+        Ok((kind, place, stamp, readers))
+    }
+
     fn push(&mut self, slot: &Slot, entry: Entry) -> Result<(), Failed> {
         if self.first.is_none() {
             self.first = Some(slot.clone());
@@ -545,15 +649,22 @@ impl Building {
         let table = self.say(slot.table.as_str().as_bytes());
         let held = match entry.held {
             Held::Gone => HeldPlain::Gone,
-            Held::Bytes(bytes) => HeldPlain::Bytes(bytes),
+            Held::Bytes(bytes) => match left_in(slot, &bytes) {
+                Some((row, at)) => {
+                    let (kind, place, stamp, readers) = self.say_row(&row)?;
+                    HeldPlain::Away {
+                        kind,
+                        place,
+                        stamp,
+                        readers,
+                        hash: at.hash,
+                        bytes: at.bytes,
+                    }
+                }
+                None => HeldPlain::Bytes(bytes),
+            },
             Held::Row(row) => {
-                let kind = self.say(row.kind.as_str().as_bytes());
-                let place = self.say(&stored(&row.place, "a place")?);
-                let stamp = self.say(&stored(&row.stamp, "a stamp")?);
-                let readers = match &row.readers {
-                    Some(readers) => Some(self.say(&stored(readers, "a list of readers")?)),
-                    None => None,
-                };
+                let (kind, place, stamp, readers) = self.say_row(&row)?;
                 HeldPlain::Row {
                     kind,
                     place,
@@ -567,6 +678,7 @@ impl Building {
             HeldPlain::Gone => 0,
             HeldPlain::Bytes(bytes) => bytes.len(),
             HeldPlain::Row { body, .. } => body.len() + 4,
+            HeldPlain::Away { .. } => 32 + 8 + 4,
         };
         self.plain += slot.key.len() + held_len + 8;
         let key = slot.key.clone();
@@ -990,6 +1102,17 @@ fn page_of_plain(plain: PagePlain) -> Option<Page> {
                 let mut row = said.row(kind, place, stamp, readers)?;
                 row.body = body;
                 Held::Row(row)
+            }
+            HeldPlain::Away {
+                kind,
+                place,
+                stamp,
+                readers,
+                hash,
+                bytes,
+            } => {
+                let row = said.row(kind, place, stamp, readers)?;
+                Held::away(&row, BodyAt { hash, bytes }).ok()?
             }
         };
         let entry = Entry {

@@ -99,7 +99,7 @@ impl CopyPacking {
     }
 
     /// The packing of the file of pages that holds a copy packed so.
-    fn of_pages(&self) -> Packing {
+    pub(crate) fn of_pages(&self) -> Packing {
         let codec = match self.codec {
             PackCodec::Plain => Codec::Stored,
             PackCodec::Zstd => Codec::Zstd,
@@ -159,6 +159,29 @@ pub struct LargeKept {
     /// True once a move made it an entry of the list of the journal's head.
     pub listed: bool,
     pub copies: Vec<CopyKept>,
+}
+
+/// How the body of one row is kept (piece A2 of `a-program-names-the-tier-of-a-thing`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextKept {
+    /// The bytes of the body, not packed.
+    pub plain_bytes: u64,
+    /// `None`: the body lies in the page of its row. Else the file of bodies it left its page for: how that is
+    /// packed and where, the bytes of the whole file on the disk (it holds every body moved with this one), and
+    /// the moment it was read back good.
+    pub away: Option<CopyKept>,
+    /// The name of that file in the folder (`oneiron.pages.<hex>`).
+    pub file: Option<String>,
+}
+
+/// What a move of texts left.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextsMoved {
+    /// How many bodies moved: out of their pages, into them again, or into a file packed another way.
+    pub moved: u64,
+    /// The bytes on the disk of the files that held them before the move, and of the files written from those.
+    pub bytes_before: u64,
+    pub bytes: u64,
 }
 
 /// What a move of a large file left.

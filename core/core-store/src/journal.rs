@@ -29,7 +29,7 @@ use crate::files::{BlobFiles, LockTaken, StoreFiles, check_format_stamp, io, wri
 use crate::pages::cache::{Cache, Counted as PagesCounted, Memory};
 use crate::pages::carry_over;
 use crate::pages::file::FileName;
-use crate::pages::packing::{LargeKept, LargeListEntry, LargeMoved};
+use crate::pages::packing::{LargeKept, LargeListCopy, LargeListEntry, LargeMoved, TextsMoved};
 use crate::pages::stand::{Lying, Open, Stand};
 use crate::state::State;
 use crate::{BlobHash, words};
@@ -79,12 +79,19 @@ const JOURNAL_TMP: &str = "oneiron.journal.tmp";
 /// the head itself says, [`paged::ListHead::read`]; its large bytes lie sealed whole until a move), and is version 9
 /// from its first open on. A build of version 8 refuses it (`store.format_mismatch`): it would not read the head,
 /// and would remove the files of the large bytes as files no head names.
-pub(crate) const ENGINE_FORMAT: &str = "core-store journal 9";
+/// Version 10: the body of a row may leave its page for a file of bodies packed as the pair of its tier says
+/// (`crate::pages::PART_BODY`); the row's entry stays in its page and names the body's hash and length, and the
+/// list of the files of rows names the files of bodies after them, each with its packing. A folder of version 9
+/// opens as it lies (no body of it has left its page) and is version 10 from its first open on. A build of
+/// version 9 refuses it (`store.format_mismatch`): it would read a row whose body left as a page that cannot be
+/// read, and a file of bodies as a file of rows.
+pub(crate) const ENGINE_FORMAT: &str = "core-store journal 10";
 /// The versions a build opens and goes on in its own.
 const FORMATS_BEFORE: &[&str] = &[
     "core-store journal 6",
     "core-store journal 7",
     "core-store journal 8",
+    "core-store journal 9",
 ];
 /// The length (u32 LE), the first 4 bytes of the BLAKE3 hash of those 4 bytes, and the BLAKE3
 /// hash of the sealed bytes. The length has its own check, so a damaged length is never read as
@@ -371,7 +378,11 @@ impl Reading<'_> {
         let open = |listed: &crate::pages::Listed| {
             Open::open(self.files, self.key, self.cache, listed.clone()).map_err(|unread| unread.to_a_writer())
         };
-        stand.rows = head.rows.files().iter().map(open).collect::<Result<_, _>>()?;
+        // The list of the files of rows names the files of bodies too: each of those says its packing.
+        let of_bodies = |listed: &&crate::pages::Listed| listed.packing_of_bodies().is_some();
+        let (bodies, rows): (Vec<_>, Vec<_>) = head.rows.files().iter().partition(of_bodies);
+        stand.rows = rows.into_iter().map(open).collect::<Result<_, _>>()?;
+        stand.bodies = bodies.into_iter().map(open).collect::<Result<_, _>>()?;
         stand.made = head.made.files().iter().map(open).collect::<Result<_, _>>()?;
         stand.words = head
             .words
@@ -646,6 +657,18 @@ impl Engine for JournalEngine {
 
     fn large_list_on_disk(&self) -> Result<Option<Vec<LargeListEntry>>, Refusal> {
         self.read_large_list_on_disk().map(Some)
+    }
+
+    fn move_texts(&self, job: paged::MoveTexts<'_>) -> Result<(Arc<Stand>, TextsMoved), Refusal> {
+        self.move_texts_now(job)
+    }
+
+    fn text_list_in_memory(&self) -> Option<Vec<LargeListCopy>> {
+        Some(self.body_list_now())
+    }
+
+    fn text_list_on_disk(&self) -> Result<Option<Vec<LargeListCopy>>, Refusal> {
+        self.read_body_list_on_disk().map(Some)
     }
 
     /// The file as it was staged goes too where a copy the list names is there and reads good: a move cut after its

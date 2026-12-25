@@ -54,6 +54,10 @@ pub(crate) const PART_WORD_GUARD: u8 = 8;
 pub(crate) const PART_WORD_KINDS: u8 = 9;
 /// In the file of one copy of a large file: a piece of its plain bytes ([`packing`]).
 pub(crate) const PART_LARGE: u8 = 10;
+/// In a file of bodies: the body of a row of the vault that left its page (format 10, piece A2 of
+/// `a-program-names-the-tier-of-a-thing`). The row's entry stays in its page without the body and names the
+/// body's hash and length ([`file::Held::away`]); the body's entry has the commit of the row's.
+pub(crate) const PART_BODY: u8 = 11;
 
 /// One copy, an entry of the list: where it lies, how it is packed, its file and its bytes there, and when it was
 /// last read good. The list's head is laid out with all of them from format 9 on, also where only a later piece
@@ -116,6 +120,20 @@ pub(crate) struct Listed {
 }
 
 impl Listed {
+    /// A file of bodies just written, packed as `packing` says, with its one copy in the folder; `at`: the moment
+    /// it was read back good.
+    pub fn of_bodies(written: &Written, packing: CopyPacking, at: u64) -> Listed {
+        let mut listed = Listed::here(written);
+        listed.copies[0].packing = Some(packing);
+        listed.copies[0].last_read_good = at;
+        listed
+    }
+
+    /// The packing of a file of bodies; `None` for a file of rows.
+    pub fn packing_of_bodies(&self) -> Option<CopyPacking> {
+        self.copies.first().and_then(|copy| copy.packing)
+    }
+
     /// A file just written, with its one copy here.
     pub fn here(written: &Written) -> Listed {
         Listed {

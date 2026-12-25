@@ -247,6 +247,15 @@ pub struct Tally {
     pub move_kept: [u64; 8],
     /// A move cut whose new pairs are its old ones: both outcomes look alike.
     pub move_alike: u64,
+    /// Objective 52, piece A2: calls of `move_texts` (whole or with a stop armed), the bodies that
+    /// moved, the moves cut at a stop then an open, and by step where the body lay after the open:
+    /// where the move put it, or where it was.
+    pub text_move_calls: u64,
+    pub text_moves: u64,
+    pub text_move_crashes: u64,
+    pub text_switched: [u64; 8],
+    pub text_kept: [u64; 8],
+    pub text_alike: u64,
     /// Opens, scrubs and erases after which every piece of the folder was opened and looked through.
     pub folders_looked_through: u64,
     /// Objective 52, row 2: clean erases (S2), erases stopped in their delete commit or in their
@@ -625,6 +634,10 @@ impl Pilot {
             Call::Erase { key } => self.erase(*key),
             Call::CrashErase { key, in_compaction, step } => {
                 self.crash_erase(*key, *in_compaction, *step)
+            }
+            Call::MoveText { key, packing } => self.move_text(*key, packing.map(copy_packing)),
+            Call::CrashMoveText { key, packing, step } => {
+                self.crash_move_text(*key, packing.map(copy_packing), *step)
             }
         }
     }
@@ -1158,6 +1171,120 @@ impl Pilot {
         }
     }
 
+    /// A move of a text (objective 52, piece A2, `WriteHandle::move_texts`): the body of row `key` is
+    /// kept from here on packed as `packing` says, or in its page again; nothing a reader sees
+    /// changes, which the check after the call holds against the model's rows.
+    fn move_text(&mut self, key: usize, packing: Option<CopyPacking>) -> Result<(), String> {
+        count(|t| t.text_move_calls += 1);
+        let (key, at) = (row_key(key), Moment(self.clock));
+        let expected = self.model.move_text(&key, packing, self.engine.keeps_pages());
+        let got = self.handle().move_texts(std::slice::from_ref(&key), packing, at);
+        match (expected, got) {
+            (Ok(next), Ok(moved)) => {
+                let changed = next.texts.get(&key) != self.model.texts.get(&key);
+                if moved.moved != u64::from(changed) {
+                    let call = format!("move_texts of {key:?} to {packing:?}");
+                    let said = moved.moved;
+                    let model = format!("in the model it changes: {changed}");
+                    return Err(format!("{call} moved {said} bodies; {model}"));
+                }
+                count(|t| t.text_moves += moved.moved);
+                self.model = next;
+                Ok(())
+            }
+            (Err(words), Err(r)) if words.contains(&r.word) => {
+                count_refusal(&r);
+                Ok(())
+            }
+            (expected, got) => {
+                let expected = expected.map(|_| "moved");
+                let call = format!("move_texts of {key:?} to {packing:?}");
+                Err(format!("{call} answered {got:?}, the model {expected:?}"))
+            }
+        }
+    }
+
+    /// The move of a text with the engine made to stop after its step `step`, then an open:
+    /// "Stopped at any step before the switch the store has all it had, and the next open removes
+    /// what was written; stopped after it the next open removes the old files." Where the journal
+    /// holds a record, "the newest changes become a file first", a compaction with the same steps:
+    /// the stop then cuts that, and the body lies where it lay.
+    fn crash_move_text(
+        &mut self,
+        key: usize,
+        packing: Option<CopyPacking>,
+        step: usize,
+    ) -> Result<(), String> {
+        count(|t| t.text_move_calls += 1);
+        let (key, at) = (row_key(key), Moment(self.clock));
+        let before = self.model.clone();
+        let expected = before.move_text(&key, packing, self.engine.keeps_pages());
+        if !self.handle().stop_after_compaction_step(step) {
+            return Err(format!("the Store has no compaction step {step}"));
+        }
+        let got = self.handle().move_texts(std::slice::from_ref(&key), packing, at);
+        match (expected, got) {
+            (Err(words), Err(r)) if words.contains(&r.word) => {
+                count(|t| t.armed_not_reached += 1);
+                Ok(())
+            }
+            // Nothing to move and no record to write as a file first: no step is reached, and the
+            // point goes with the call.
+            (Ok(after), Ok(moved)) if moved.moved == 0 && after.texts == before.texts => {
+                count(|t| t.armed_not_reached += 1);
+                Ok(())
+            }
+            (Ok(after), Err(r)) if r.word == words::STOPPED => {
+                count(|t| t.text_move_crashes += 1);
+                self.check_one_list_and_copies("at text move stop")?;
+                self.dead_takes_nothing()?;
+                self.reopen(false)?;
+                self.settle_text_move(before, after, step)?;
+                self.what_the_cut_move_wrote_is_gone(step)?;
+                self.no_leftovers()
+            }
+            (expected, got) => {
+                let expected = expected.map(|_| "moved");
+                let cut = format!("stopped after step {step}");
+                let call = format!("a move of the text {key:?} to {packing:?} {cut}");
+                let stopped = words::STOPPED;
+                Err(format!("{call} answered {got:?}, not {stopped}: the model {expected:?}"))
+            }
+        }
+    }
+
+    /// After a move of a text cut at a stop and an open: the Store holds the model before the move
+    /// or after it, whole: every row reads as it did, and the body lies where it lay before the
+    /// switch, or where the move put it from the switch on.
+    fn settle_text_move(&mut self, before: Model, after: Model, step: usize) -> Result<(), String> {
+        let (before, after) = (before.at_open(), after.at_open());
+        let (kept, binds) = match (self.differences(&after), self.differences(&before)) {
+            (Ok(binds), Err(_)) => {
+                count(|t| t.text_switched[step] += 1);
+                (after, binds)
+            }
+            (Err(_), Ok(binds)) => {
+                count(|t| t.text_kept[step] += 1);
+                (before, binds)
+            }
+            (Ok(binds), Ok(_)) => {
+                count(|t| t.text_alike += 1);
+                (after, binds)
+            }
+            (Err(not_after), Err(not_before)) => {
+                let name = CompactionStep::ALL[step - 1].name();
+                return Err(format!(
+                    "after a move of a text cut at step {step} ({name}) the Store holds \
+                     neither the \
+                     model before the move ({not_before}) nor after it ({not_after})"
+                ));
+            }
+        };
+        self.bind(binds);
+        self.model = kept;
+        Ok(())
+    }
+
     /// After a move cut at a stop and the open after it: "the next open removes what was written"
     /// (stopped before the switch) or "the old bytes" (stopped after it), so no file of pages is
     /// left that the journal's head does not name.
@@ -1234,6 +1361,30 @@ impl Pilot {
                         &entry.hash.to_hex()[..12]
                     ));
                 }
+            }
+        }
+        // Piece A2: the same two for the files of bodies, which the list of the files of rows names.
+        let in_memory = store
+            .text_list_in_memory()
+            .ok_or_else(|| format!("{when}: no in-memory list of files of bodies"))?;
+        let on_disk = store
+            .text_list_on_disk()
+            .map_err(|r| format!("{when}: text_list_on_disk failed: {r}"))?
+            .ok_or_else(|| format!("{when}: no on-disk list of files of bodies"))?;
+        if in_memory != on_disk {
+            return Err(format!(
+                "{when}: ONE LIST violated for the files of bodies: in memory {in_memory:?}, \
+                 on disk {on_disk:?}"
+            ));
+        }
+        for copy in &on_disk {
+            if let Some(file) = &copy.file
+                && !self.folder.path().join(file).exists()
+            {
+                return Err(format!(
+                    "{when}: the file of bodies {file} named by the disk head is missing \
+                     from the folder"
+                ));
             }
         }
         count(|t| t.one_list_checks += 1);
@@ -1493,6 +1644,12 @@ impl Pilot {
         }
         let want_shown = m.shown_rows();
         for k in key_space() {
+            // Piece A2: where the body of each row lies, as the core knows it (`Store::text_kept`).
+            let kept = store.text_kept(&k).map(|kept| kept.away.map(|copy| copy.pair.packing));
+            let want = m.rows.get(&k).map(|_| m.texts.get(&k).copied());
+            if kept != want {
+                return Err(format!("the body of {k:?} is kept as {kept:?}, the model {want:?}"));
+            }
             if raw.get(&k) != m.rows.get(&k).cloned() {
                 return Err(format!("the raw view's get of {k:?} differs"));
             }

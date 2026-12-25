@@ -1018,6 +1018,9 @@ impl View for ClaimsShownToCaller<'_> {
     fn seq(&self) -> u64 {
         self.view.seq()
     }
+    fn ahead(&self, keys: &[RowKey]) {
+        self.view.ahead(keys)
+    }
     fn callers_value(&self, key: &RowKey) -> Option<core_rows::scope::ScopeValue> {
         self.view.callers_value(key)
     }

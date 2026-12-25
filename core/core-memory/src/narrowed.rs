@@ -286,7 +286,9 @@ pub fn read_document(view: &dyn View, entity: EntityId) -> Option<String> {
 pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
     let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
     view.weighs(true);
-    let hits = index::search_narrowed(view, &cut).into_iter().enumerate();
+    let hits = index::search_narrowed(view, &cut);
+    view.ahead(&crate::read::read_ahead(&hits, query.limit));
+    let hits = hits.into_iter().enumerate();
     let hits = hits.take_while(|(looked, _)| view.has_time_for(*looked));
     let found = hits.filter_map(|(_, hit)| {
         let row = read_row(view, &hit.row)?;

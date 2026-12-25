@@ -42,6 +42,10 @@ pub struct Counted {
     pub found: u64,
     /// Pages let go to stay under the number.
     pub let_go: u64,
+    /// Packed pieces of bodies that left their pages, read from the disk because the cache did not hold them,
+    /// and how many times the disk was asked for them: the pieces of one ask are read together.
+    pub body_pieces_opened: u64,
+    pub body_asks: u64,
 }
 
 impl Counted {
@@ -287,6 +291,13 @@ impl Cache {
             .pages
             .get(&(name, number))
             .map(|held| held.page.clone())
+    }
+
+    /// The disk is asked once for `pieces` packed pieces of bodies, together.
+    pub fn bodies_asked(&self, pieces: usize) {
+        let mut inner = hold(&self.inner);
+        inner.counted.body_pieces_opened += pieces as u64;
+        inner.counted.body_asks += 1;
     }
 
     /// What is held now and what was done, by part.

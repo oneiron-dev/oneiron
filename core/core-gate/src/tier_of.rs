@@ -317,7 +317,7 @@ fn last(kept: Moment, waiting: Option<Moment>) -> Moment {
 }
 
 /// A row of a table of the index is never a thing of its own: a search weighs it, and it is made again from rows.
-fn is_a_thing(key: &RowKey) -> bool {
+pub(crate) fn is_a_thing(key: &RowKey) -> bool {
     !key.table.is_under(&core_memory::index::INDEX_PREFIX) && key.table != TABLE_LAST_USE
 }
 
@@ -348,6 +348,18 @@ pub(crate) fn last_use_of(gate: &Gate, thing: &RowKey) -> Option<Moment> {
         .map(|(_, at)| *at);
     let waiting = gate.last_use.waiting(thing).into_iter().chain(due).max();
     Some(last(kept_use(&view, thing, &row), waiting))
+}
+
+/// [`last_use_of`] for a thing whose row is at hand, with or without its body: the mover's walk over the rows
+/// asks so, and opens no body to say when a thing was last used.
+pub(crate) fn last_use_of_row(gate: &Gate, view: &dyn View, thing: &RowKey, row: &Row) -> Moment {
+    let due = gate
+        .uses_due
+        .iter()
+        .filter(|(due, _)| due == thing)
+        .map(|(_, at)| *at);
+    let waiting = gate.last_use.waiting(thing).into_iter().chain(due).max();
+    last(kept_use(view, thing, row), waiting)
 }
 
 /// Writes the batches that filled ([`fed`]), at the end of an outermost act; a read that may write nothing (a

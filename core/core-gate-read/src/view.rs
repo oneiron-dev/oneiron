@@ -447,6 +447,9 @@ impl View for InTime<'_> {
     fn get(&self, key: &RowKey) -> Option<Row> {
         self.store.get(key)
     }
+    fn ahead(&self, keys: &[RowKey]) {
+        self.store.ahead(keys)
+    }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         self.store.scan(table, prefix)
     }
@@ -1882,6 +1885,11 @@ impl View for NarrowedView {
         if !self.weighed.borrow().is_empty() {
             self.weighed.borrow_mut().remove(key);
         }
+    }
+
+    /// The store reads ahead what it holds of these rows; what this view gives of them is as each read says.
+    fn ahead(&self, keys: &[RowKey]) {
+        self.base.borrow().ahead(keys)
     }
 
     fn get(&self, key: &RowKey) -> Option<Row> {

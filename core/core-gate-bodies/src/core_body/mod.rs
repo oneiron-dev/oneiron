@@ -134,6 +134,9 @@ impl core_rows::store::View for WithinReach<'_> {
     fn seq(&self) -> u64 {
         self.view.seq()
     }
+    fn ahead(&self, keys: &[core_rows::store::RowKey]) {
+        self.view.ahead(keys)
+    }
 }
 
 #[cfg(test)]

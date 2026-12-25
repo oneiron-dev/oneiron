@@ -86,6 +86,8 @@ enum Count {
 /// How many postings are counted or scored between two looks at the clock: a few microseconds of work, or some two
 /// hundred where the view is asked for the row of each.
 const POSTINGS_A_LOOK: usize = 128;
+/// The most hits of one walk whose rows are asked for ahead of their reads ([`View::ahead`]).
+const AHEAD_MOST: usize = 64;
 
 const UNASKED: u8 = 0;
 const GIVEN: u8 = 1;
@@ -215,15 +217,27 @@ impl Search<'_> {
                 }
             }
         }
-        self.give(&scores, found, each);
+        let ahead = if query.limit == 0 { AHEAD_MOST } else { query.limit.min(AHEAD_MOST) };
+        self.give(&scores, found, ahead, each);
     }
 
     /// The hits best first: by the score at the answer's precision, then the newest, then the smallest key. Past the
     /// act's deadline the first of them alone ([`View::has_time_for`]).
-    fn give(&self, scores: &[f64], found: Vec<u32>, each: &mut dyn FnMut(Hit) -> bool) {
+    fn give(&self, scores: &[f64], found: Vec<u32>, top: usize, each: &mut dyn FnMut(Hit) -> bool) {
         // Positive finite scores have the same order as their bits.
         let ranked = found.into_iter().map(|document| ((scores[document as usize] as f32).to_bits(), document));
         let mut ranked: BinaryHeap<(u32, u32)> = ranked.collect();
+        // The rows of the first hits are read next, each whole, to judge and to hand them: a view over files is
+        // asked for the best `top` of them together ([`View::ahead`]).
+        let mut first: Vec<(u32, u32)> = ranked.iter().copied().collect();
+        let most = top.min(first.len());
+        if 0 < most && most < first.len() {
+            first.select_nth_unstable_by(most - 1, |a, b| b.cmp(a));
+        }
+        first.truncate(most);
+        let named = first.iter().filter_map(|(_, document)| self.index.named(*document));
+        let rows: Vec<RowKey> = named.map(|(row, _)| row.clone()).collect();
+        self.view.ahead(&rows);
         let mut tied: Vec<(Moment, Reverse<&RowKey>, u32)> = Vec::new();
         let mut looked = 0;
         while let Some((bits, document)) = ranked.pop() {

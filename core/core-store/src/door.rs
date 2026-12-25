@@ -7,8 +7,11 @@ use crate::kinds::KindDecl;
 use crate::life::{CHANGE_LIFE, ChangeMove, ChangeState, STORE_LIFE, StoreMove, StoreState};
 use crate::rows::{Made, Rows};
 use crate::shared::SharedMap;
-use crate::journal::paged::{Erase, Flush, HeadFacts, MoveLarge, Old};
-use crate::pages::packing::{CopyPair, LargeKept, LargeListEntry, LargeMoved};
+use crate::journal::paged::{Erase, Flush, HeadFacts, MoveLarge, MoveTexts, Old};
+use crate::pages::packing::{
+    CopyKept, CopyPacking, CopyPair, CopyPlace, LargeKept, LargeListCopy, LargeListEntry,
+    LargeMoved, TextKept, TextsMoved,
+};
 use crate::pages::cache::{Counted as PagesHeld, Memory};
 use crate::pages::file::FileName;
 use crate::pages::stand::{Fault, Stand};
@@ -453,6 +456,51 @@ impl Snapshot {
             .collect()
     }
 
+    /// The rows kept as rows, in the order of their keys after `after` (from the first, with `None`), `most` at
+    /// the most: a page of the walk of whoever moves texts (objective 52, piece A2). Each comes without its body,
+    /// with the bytes of that body, and true where the body has left its page. No body that left is opened.
+    pub fn texts_after(
+        &self,
+        after: Option<&RowKey>,
+        most: usize,
+    ) -> Vec<(RowKey, Row, u64, bool)> {
+        self.note_whole();
+        let light = self.rows.light(after, most);
+        light
+            .into_iter()
+            .map(|(key, kept, bytes, away)| (key, kept.row, bytes, away.is_some()))
+            .collect()
+    }
+
+    /// How the body of the row at `key` is kept, as the core knows it: in the page of its row, or in a file of
+    /// bodies packed as the pair of a tier says, in the folder. `None`: no such row at this moment. The body is
+    /// not opened where one file of bodies alone can hold it.
+    pub fn text_kept(&self, key: &RowKey) -> Option<TextKept> {
+        if let Some((_, Some(_), plain_bytes)) = self.rows.lying(key) {
+            let under = self.lower.under.as_ref()?;
+            let slot = crate::state::over::row_slot(key);
+            let open = match under.stand.body_file(&slot) {
+                Ok(open) => open?,
+                Err(unread) => {
+                    under.fault.note(unread);
+                    return None;
+                }
+            };
+            let listed = &open.lying.listed;
+            let copy = listed.copies.first()?;
+            let pair = CopyPair { packing: copy.packing?, place: copy.place };
+            let away = CopyKept { pair, bytes: copy.bytes, last_read_good: copy.last_read_good };
+            let file = Some(listed.name.on_disk());
+            return Some(TextKept {
+                plain_bytes,
+                away: Some(away),
+                file,
+            });
+        }
+        let row = self.rows.get(key)?;
+        Some(TextKept { plain_bytes: row.body.len() as u64, away: None, file: None })
+    }
+
     pub fn mode(&self) -> SnapshotMode {
         self.mode
     }
@@ -706,7 +754,20 @@ impl View for Snapshot {
             return None;
         }
         self.note_whole();
+        if self.rows.words.away_too_many()
+            && let Some(under) = &self.lower.under
+        {
+            // Never "nothing found": the ask ends with the word, and is asked again when the index is made.
+            under.fault.note(crate::pages::file::Unread::BeingMade);
+            return None;
+        }
         self.rows.words.index()
+    }
+
+    fn ahead(&self, keys: &[RowKey]) {
+        if !self.let_go() {
+            self.rows.ahead(keys);
+        }
     }
 
     fn get(&self, key: &RowKey) -> Option<Row> {
@@ -1111,6 +1172,29 @@ impl Store {
     /// journal file. `None` on an engine that keeps no files of pages.
     pub fn large_list_on_disk(&self) -> Result<Option<Vec<LargeListEntry>>, Refusal> {
         self.inner.engine.large_list_on_disk()
+    }
+
+    /// The files of bodies the list in memory names now, newest first, for proofs that check it against the
+    /// journal's head on the disk ([`Store::text_list_on_disk`]). `None` on an engine that keeps no files of pages.
+    pub fn text_list_in_memory(&self) -> Option<Vec<LargeListCopy>> {
+        self.inner.engine.text_list_in_memory()
+    }
+
+    /// The files of bodies the journal's head on the disk names now, read directly from the journal file.
+    pub fn text_list_on_disk(&self) -> Result<Option<Vec<LargeListCopy>>, Refusal> {
+        self.inner.engine.text_list_on_disk()
+    }
+
+    /// How the body of the row at `key` is kept at the store's moment ([`Snapshot::text_kept`]).
+    pub fn text_kept(&self, key: &RowKey) -> Option<TextKept> {
+        self.snapshot().text_kept(key)
+    }
+
+    /// Whether the word index (the inverted index over the documents the list rows give) is here, and its bytes.
+    pub fn word_index_kept(&self) -> WordIndexKept {
+        let now = self.inner.now();
+        let words = &now.rows.words;
+        WordIndexKept { here: !words.is_away(), bytes: words.index_bytes() }
     }
 
     /// How many rows use the large bytes with this hash.
@@ -1556,6 +1640,12 @@ impl WriteHandle {
         STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
         let mut done = self.flush(Taking::FewAtOnce)?;
         self.inner.erased.fetch_max(done.seq, std::sync::atomic::Ordering::SeqCst);
+        self.erase_files(old, &mut done)?;
+        Ok(done)
+    }
+
+    /// The second half of an erase, on a store whose newest changes are all in its files ([`Engine::erase`]).
+    fn erase_files(&mut self, old: Old<'_>, done: &mut Compacted) -> Result<(), Refusal> {
         let inner = self.inner.clone();
         let tail = hold(&inner.tail);
         let current = inner.now();
@@ -1579,7 +1669,92 @@ impl WriteHandle {
         };
         let erased = inner.engine.erase(job)?;
         done.image_bytes += erased.bytes;
-        Ok(done)
+        Ok(())
+    }
+
+    /// THE ONE WAY TO MOVE a long text (objective 52, piece A2): the bodies of the rows at `keys` are from here on
+    /// kept in the folder packed as `packing` says, in one file of bodies beside the files of rows; with `None`
+    /// each lies in the page of its row again. The key, the place, the stamp and the kind of each row stay in
+    /// its page, and its words where they were; a read gives the same row. The newest changes become a file
+    /// first; then every file the move writes is written whole, the new file of bodies read back and hashed; then
+    /// the head of the journal is switched to name them; then the files they were written from go. Stopped at
+    /// any step before the switch the store has all it had, and the next open removes what was written; stopped
+    /// after it the next open removes the old files. No record is written and no commit number moves. A key with
+    /// no row, with an empty body, or kept so already is passed over. A row written again lies whole in its page:
+    /// the body that left belongs to the version before, and an erase or a scrub takes it out of its file.
+    /// `at`: the moment on the mover's clock, kept as the new file's last good read.
+    ///
+    /// Refused, with nothing changed: the engine keeps no files of pages ([`words::STOPPED`]).
+    pub fn move_texts(
+        &mut self,
+        keys: &[RowKey],
+        packing: Option<CopyPacking>,
+        at: Moment,
+    ) -> Result<TextsMoved, Refusal> {
+        // One switch of the journal at a time: a compaction written beside ends first.
+        self.finish_beside()?;
+        let _call = WritingCall(self.inner.clone());
+        self.inner.engine.seam().alive()?;
+        if !self.inner.engine.keeps_pages() {
+            let why = "this engine keeps no files of pages: no text of it moves";
+            return Err(Refusal::new(words::STOPPED, why.to_string()));
+        }
+        STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
+        // The head a move writes holds no record: where the journal holds one, or names no list yet, the newest
+        // changes become a file first (a compaction like any other, with its own steps).
+        let inner = self.inner.clone();
+        let waits = {
+            let mut tail = hold(&inner.tail);
+            inner.write_waiting(&mut tail)?;
+            inner.engine.log_bytes() > 0 || !inner.engine.lists_files()
+        };
+        if waits {
+            self.flush(Taking::Few)?;
+        }
+        let tail = hold(&inner.tail);
+        let current = inner.now();
+        let stand = current.stand().cloned().expect("a moment of the journal stands on files");
+        let mut names = || self.fresh_name();
+        let job = MoveTexts {
+            keys,
+            pair: packing.map(|packing| CopyPair { packing, place: CopyPlace::Folder }),
+            at: at.0,
+            stand: &stand,
+            facts: HeadFacts::of(&current),
+            first_record: tail.next_record,
+            names: &mut names,
+        };
+        let (after, moved) = inner.engine.move_texts(job)?;
+        let mut now = inner.now();
+        now.standing_on(after);
+        *hold(&inner.state) = now;
+        Ok(moved)
+    }
+
+    /// Lets the word index go: what a full place asks when the Owner's policy says so (the shipped policy stops
+    /// before it). Its segments leave memory; the list rows, and the documents they give, stay. An ask that
+    /// needs the index is answered from those documents one by one with the same rows and scores, while they are
+    /// no more than `one_by_one_most`; above that it ends [`words::WORD_INDEX_BEING_MADE`], never as "nothing
+    /// found". Gives the bytes let go. Nothing is written.
+    pub fn let_go_of_word_index(&mut self, one_by_one_most: u64) -> Result<u64, Refusal> {
+        self.finish_beside()?;
+        let _call = WritingCall(self.inner.clone());
+        self.inner.engine.seam().alive()?;
+        let mut now = self.inner.now();
+        let bytes = now.rows.words.let_go(one_by_one_most);
+        *hold(&self.inner.state) = now;
+        Ok(bytes)
+    }
+
+    /// Makes the word index again from the documents the list rows gave, as an open makes it. Nothing is written.
+    pub fn make_word_index_again(&mut self) -> Result<(), Refusal> {
+        self.finish_beside()?;
+        let _call = WritingCall(self.inner.clone());
+        self.inner.engine.seam().alive()?;
+        let mut now = self.inner.now();
+        now.rows.words.make_again();
+        *hold(&self.inner.state) = now;
+        Ok(())
     }
 
     /// THE ONE WAY TO MOVE a large file (objective 52, piece A1): the bytes of `hash`, which a row uses, are from
@@ -1686,9 +1861,15 @@ impl WriteHandle {
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::Compact, StoreState::Open)?;
-        let done = self.flush(Taking::All)?;
+        let mut done = self.flush(Taking::All)?;
         let seq = done.seq;
         self.inner.erased.fetch_max(seq, std::sync::atomic::Ordering::SeqCst);
+        // A file of bodies may hold a body its row no longer names: those go too, as in an erase from the first
+        // commit on, and with them the marks "gone" that stayed for them.
+        let bodies = self.inner.now().stand().is_some_and(|stand| !stand.bodies.is_empty());
+        if bodies {
+            self.erase_files(Old::Since(0), &mut done)?;
+        }
         Ok(Some(done))
     }
 
@@ -2108,6 +2289,15 @@ impl CommitProof for ProofOfCommit {
     fn witness(&self) -> Option<&CommitWitness> {
         self.witness.as_ref()
     }
+}
+
+/// Whether the Store's word index is here ([`Store::word_index_kept`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WordIndexKept {
+    /// False while it is let go ([`WriteHandle::let_go_of_word_index`]) and not made again.
+    pub here: bool,
+    /// The bytes its segments hold in memory now.
+    pub bytes: u64,
 }
 
 /// What a compaction did.

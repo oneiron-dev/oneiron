@@ -509,10 +509,21 @@ pub fn plain_search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<F
     found
 }
 
+/// The most hits of one question whose rows are asked for ahead of their reads ([`View::ahead`]).
+const AHEAD_MOST: usize = 64;
+
+/// The rows of the first hits of one question, which are read back next: a view over files asks for their pages
+/// and the packed pieces of their bodies together, eight at a time, where it does not hold them.
+pub(crate) fn read_ahead(hits: &[Hit], limit: usize) -> Vec<core_rows::store::RowKey> {
+    let first = if limit == 0 { hits.len() } else { limit.min(hits.len()) };
+    hits[..first.min(AHEAD_MOST)].iter().map(|hit| hit.row.clone()).collect()
+}
+
 /// Reads hits back through the reader's scope, then cuts at `limit` (0: no cut). Past the act's deadline the best of
 /// them alone ([`View::has_time_for`]).
 pub fn narrow_hits(view: &dyn View, scope: &ScopeValue, hits: Vec<Hit>, limit: usize) -> Vec<Found> {
     let rosters = Rosters::of(view, scope.reader);
+    view.ahead(&read_ahead(&hits, limit));
     let hits = hits.into_iter().enumerate().take_while(|(looked, _)| view.has_time_for(*looked));
     let found = hits.filter_map(|(_, hit)| {
         let row = view.get(&hit.row).filter(|row| shows(view, &rosters, scope, &hit.row, row))?;

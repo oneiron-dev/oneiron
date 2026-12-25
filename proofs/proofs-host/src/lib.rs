@@ -54,6 +54,7 @@ pub mod projects;
 pub mod running_pack;
 pub mod seats;
 pub mod large_files;
+pub mod texts;
 mod second_machine;
 pub mod sessions;
 mod signed_set_at;

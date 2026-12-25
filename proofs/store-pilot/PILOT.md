@@ -31,7 +31,7 @@ comes after it") and the bounded scan (a filter of the model's rows).
 **The calls** (`src/calls.rs`) draw from small spaces so that they collide: 4 keys in 2 tables, 3 kinds (the third declared only
 when a table names it), 2 kinds of work with 3 keys, 2 readers, 2 blobs, 2 places, and for a move 3 shapes of pairs (one copy
 in the folder, two, a copy in memory with one in the folder) of 2 packings (whole, zstd in pieces). A case is 1 to 60 calls,
-weighted (out of 138):
+weighted (out of 144):
 
 | Weight | Call | What it does |
 |---|---|---|
@@ -57,6 +57,8 @@ weighted (out of 138):
 | 3 | `CrashMoveLarge` (objective 52) | `move_large` with the engine stopped after step 1 to 7 of it, then an open |
 | 3 | `Erase` (objective 52, row 2) | delete a row then `compact_erasing(0)`; once done, `unpack` finds no erased blob bytes and no unlisted page file |
 | 3 | `CrashErase` (objective 52, row 2) | an erase stopped after step 1 to 7 of its delete commit or of `compact_erasing(0)`, then an open |
+| 3 | `MoveText` (objective 52, piece A2) | `move_texts`: the body of one of the four rows kept from here on in a file of bodies, whole and not packed or zstd at level 3 in pieces of 1 KiB, or in the page of its row again |
+| 3 | `CrashMoveText` (objective 52, piece A2) | `move_texts` with the engine stopped after step 1 to 7 of it, then an open |
 
 **The comparison after every call** (`Pilot::check`): the commit number; every row raw, and every row of the shown view through
 `get` and `scan` of both tables; the rows of unknown kinds; which kinds are known (store and snapshot); every marker with its
@@ -382,6 +384,23 @@ Row `a-large-files-move-is-a-call-of-the-stores-pilot` (Design's sheet of 25 Dec
 the act of piece A1, `WriteHandle::move_large`; its finding 1 of the hold on 8f43f7f8a0 (an open removes the only copy of a
 large file deleted and filed again before a new head) lies in the alphabet the pilot had, with a move among it. Test code
 only: no file of the Store changed.
+
+**A long text's move** (row `a-long-text-leaves-its-page-and-the-word-index-is-made-again`, piece A2). Two calls more,
+`MoveText { key, packing }` (3) and `CrashMoveText { key, packing, step }` (3), of `WriteHandle::move_texts` on one of the
+four rows: its body kept from here on in a file of bodies, whole and not packed or zstd at level 3 in pieces of 1 KiB, or
+(`None`) in the page of its row again. The weights of the calls before are as they were (total 144). The model
+(`Model::move_text`, `Model::texts`) is written from the doc comment of `WriteHandle::move_texts`, not from the code: the
+bodies of the rows named are kept as the packing says from here on; a key with no row, with an empty body, or kept so
+already is passed over; no record is written and no commit number moves; a row written again lies whole in its page;
+refused `store.stopped` where the engine keeps no files of pages. After every call the pilot compares, for each key of its
+key space, `Store::text_kept` with the model (in its page, or the packing of the file of bodies it lies in), beside the
+rows themselves, which every reader must see as before. The checks "one list" and "a copy the head names is never
+removed" hold for the files of bodies too (`Store::text_list_in_memory`, `Store::text_list_on_disk`): after every call,
+stop and open. A move stopped after a step, then an open, holds the model before the move or after it (`settle_text_move`),
+and nothing it wrote is left (`what_the_cut_move_wrote_is_gone`). Where the journal holds a record when a move begins, the
+newest changes become a file first, a compaction with the same seven steps: a stop then cuts that compaction and the
+body lies where it lay. Named cases: `a_long_texts_move_is_a_call_of_the_pilot`,
+`a_text_move_stopped_after_each_of_its_steps_then_an_open_holds_the_model`.
 
 **The calls.** `MoveLarge { blob, pairs }` (4) and `CrashMoveLarge { blob, pairs, step }` (3, a stop after step 1 to 7 of the
 move, then an open). The pairs come from a small space (`PairsPlan`): one copy in the folder, two copies in the folder, or a
