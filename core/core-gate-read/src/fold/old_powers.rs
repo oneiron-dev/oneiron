@@ -926,6 +926,7 @@ mod tests {
             called_by: None,
             parent_fields: &[],
             children_in_vault: &|_, _| Vec::new(),
+            live_held_of: &|_| Ok(std::collections::BTreeSet::new()),
             grant_basis: core_decls::grant::GrantBasis::None,
             heard_rows: None,
         };

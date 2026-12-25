@@ -74,6 +74,7 @@ fn one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) -> Result<bool, Re
         signer: None,
         large_bytes_of: &|key| read.snapshot.blobs_of_row(key),
         children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field),
+        live_held_of: &|row| core_pack::catalogue::live_held(&read.snapshot, row),
         called_by: None,
         parent_fields: &[],
         grant_basis: core_decls::grant::GrantBasis::None,

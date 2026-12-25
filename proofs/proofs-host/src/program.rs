@@ -863,6 +863,17 @@ impl Home {
         )
     }
 
+    /// One call of the Owner at `place` with postcard-encoded `args_raw`: the whole result, after his confirm by
+    /// hand when it was held. For verbs whose forms are not in the door's JSON table.
+    #[track_caller]
+    pub fn owner_raw<A: serde::Serialize>(&self, place: &Value, verb: &str, args: &A) -> Value {
+        let raw = hex::encode(&postcard::to_allocvec(args).expect("plain data"));
+        self.owner_told(
+            verb,
+            json!({"verb": verb, "args_raw": raw, "place": place, "call": door::fresh_name()}),
+        )
+    }
+
     /// The same with the parameters of the door's `call` as they stand.
     #[track_caller]
     fn owner_told(&self, verb: &str, params: Value) -> Value {

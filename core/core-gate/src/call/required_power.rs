@@ -717,6 +717,7 @@ fn select_core_power(
         signer: super::sign::acting_key(gate, read, &f.actor),
         large_bytes_of: &|key| read.snapshot.blobs_of_row(key),
         children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field),
+        live_held_of: &|row| core_pack::catalogue::live_held(&read.snapshot, row),
         called_by: f.from_outer.by_pack.as_ref(),
         parent_fields: &parent_fields,
         grant_basis: GrantBasis::None,

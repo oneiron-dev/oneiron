@@ -185,6 +185,16 @@ pub struct CoreFacts<'a> {
     /// `children_of` on the act's snapshot), so a child the act's view does not give still makes the entity a parent.
     /// Keys only: it can NOT read a child's body, and a pack's body is never handed it.
     pub children_in_vault: &'a dyn Fn(&core_rows::store::RowKey, &str) -> Vec<core_rows::store::RowKey>,
+    /// The held declarations of a pack's catalogue row with live rows of their kinds over the WHOLE vault
+    /// (`core_pack::catalogue::live_held` on the act's snapshot before narrowing, PK1). Declaration content
+    /// hashes only: it hands no row, key, body or readers field, so pack catalogue moves judge liveness
+    /// without serving held rows into the act's narrowed view. A pack's body is never handed `CoreFacts`.
+    pub live_held_of: &'a dyn Fn(
+        &core_pack::CatalogueRow,
+    ) -> Result<
+        std::collections::BTreeSet<core_pack::ContentHash>,
+        core_base::register::Refusal,
+    >,
     /// The single chosen Grant basis decided before execution (`Owner`, `Role`, `Explicit`,
     /// `LegacyOpening`, `Once`, or `None`). Read-only fact: no second authority decision, no
     /// tracker, and no `SettingOpen`.

@@ -4419,6 +4419,7 @@ fn room_has_lead(read: &ReadState, room: Id, place: Place, lead: Id) -> bool {
     .encode();
     let no_blobs = |_: &RowKey| Vec::new();
     let no_children = |_: &RowKey, _: &str| Vec::new();
+    let no_live_held = |_: &core_pack::CatalogueRow| Ok(std::collections::BTreeSet::new());
     let facts = core_gate::types::CoreFacts {
         folded: &read.folded,
         tables: &read.tables,
@@ -4430,6 +4431,7 @@ fn room_has_lead(read: &ReadState, room: Id, place: Place, lead: Id) -> bool {
         called_by: None,
         parent_fields: &[],
         children_in_vault: &no_children,
+        live_held_of: &no_live_held,
         grant_basis: GrantBasis::None,
         heard_rows: None,
     };

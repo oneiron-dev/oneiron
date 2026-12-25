@@ -594,6 +594,7 @@ pub(crate) mod testing {
                 parent_fields: &[],
                 called_by: None,
                 children_in_vault: &|_, _| Vec::new(),
+                live_held_of: &|_| Ok(std::collections::BTreeSet::new()),
                 grant_basis: core_decls::grant::GrantBasis::None,
                 heard_rows: None,
             }
@@ -645,11 +646,15 @@ pub(crate) mod testing {
                 .find(|v| &v.decl.name == verb)
                 .expect("the verb is one of part A");
             let (frame, cx) = self.framed(&v, actor, place, args);
+            let snap = self.store.snapshot();
+            let live_held_of =
+                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
             let facts = CoreFacts {
                 grant_basis: self.grant_basis(&actor),
+                live_held_of: &live_held_of,
                 ..self.facts()
             };
-            crate::core_body::reaches(verb, &cx, &self.store.snapshot(), &frame, &facts)
+            crate::core_body::reaches(verb, &cx, &snap, &frame, &facts)
                 .expect("the reach is answered")
                 .into_iter()
                 .collect()
@@ -671,11 +676,15 @@ pub(crate) mod testing {
                 .find(|v| &v.decl.name == verb)
                 .expect("the verb is one of the core's");
             let (frame, cx) = self.framed(&v, actor, place, args);
+            let snap = self.store.snapshot();
+            let live_held_of =
+                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
             let facts = CoreFacts {
                 grant_basis: self.grant_basis(&actor),
+                live_held_of: &live_held_of,
                 ..self.facts()
             };
-            let out = (v.run)(&cx, &self.store.snapshot(), &frame, &facts)?;
+            let out = (v.run)(&cx, &snap, &frame, &facts)?;
             if !v.decl.is_write() {
                 assert_eq!(
                     out.batch,

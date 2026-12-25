@@ -2139,3 +2139,207 @@ fn opening_a_held_row_under_a_roster_floor_is_refused() {
         "the holders row stands"
     );
 }
+
+#[test]
+fn pack_catalogue_moves_with_held_rows_keep_catalogue_shared_and_pk1() {
+    let mut b = Bench::open();
+    let owner = b.owner;
+
+    // Write a held entity in `memory.entity` and a held companion row in `vaultnotes.comp`.
+    let (held_entity, _): (RowKey, _) = Bench::done_as(b.call(
+        owner,
+        VERB_WRITE,
+        &WriteArgs {
+            origin: "held-catalogue-move".into(),
+            title: "Owner held note".into(),
+            text: "secret held body for catalogue move test".into(),
+            held: true,
+            source: Source::Observed,
+            fields: BTreeMap::new(),
+            written_from: Vec::new(),
+        },
+        home(),
+    ));
+    let (held_comp, _): (RowKey, _) = Bench::done_as(b.call(
+        owner,
+        VERB_PUT_COMP,
+        &PutCompArgs {
+            key: RowKey::new(TABLE_COMP, b"comp-held".to_vec()),
+            text: "secret companion derived from held note".into(),
+            written_from: vec![held_entity.clone()],
+        },
+        home(),
+    ));
+    let snap = b.gate.store.snapshot();
+    assert!(
+        snap.get(&held_entity)
+            .expect("held entity stands")
+            .readers
+            .is_some(),
+        "held entity carries a readers field"
+    );
+    assert!(
+        snap.get(&held_comp)
+            .expect("held companion stands")
+            .readers
+            .is_some(),
+        "held companion carries a readers field"
+    );
+
+    let decl_ver = |minor: u32| {
+        let mut d = test_pack_decl();
+        d.version = Version::new(1, minor, 0);
+        d
+    };
+    let assert_shared_catalogue = |gate: &Gate, expected_state: core_pack::PackState| {
+        let row = gate
+            .store
+            .snapshot()
+            .get(&core_pack::row_key(&PACK))
+            .expect("catalogue row stands");
+        assert!(
+            row.readers.is_none(),
+            "pack.catalogue row must stay shared (readers: None), got {:?}",
+            row.readers
+        );
+        let parsed: core_pack::CatalogueRow =
+            postcard::from_bytes(&row.body).expect("catalogue row decodes");
+        assert_eq!(parsed.state, expected_state);
+    };
+
+    // 1. `pack.upgrade` staging v1.1.0 then superseding with v1.2.0 (`upgrade_judged` -> `live_held_of`).
+    let v1_1 = decl_ver(1);
+    let ans = b.call_raw(
+        owner,
+        core_pack::verbs::UPGRADE,
+        v1_1.encode(),
+        vault_place(),
+    );
+    assert!(
+        matches!(ans, CallAnswer::Done { .. }),
+        "stage v1.1: {ans:?}"
+    );
+    let v1_2 = decl_ver(2);
+    let ans = b.call_raw(
+        owner,
+        core_pack::verbs::UPGRADE,
+        v1_2.encode(),
+        vault_place(),
+    );
+    assert!(
+        matches!(ans, CallAnswer::Done { .. }),
+        "supersede staged upgrade with held rows present: {ans:?}"
+    );
+    assert_shared_catalogue(&b.gate, core_pack::PackState::Active);
+
+    // 2. `pack.accept_upgrade` dropping staged v1.2.0 while taking v1.3.0 (`accept_declared_judged` -> `live_held_of`).
+    let v1_3 = decl_ver(3);
+    let ans = b.call_raw(
+        owner,
+        core_pack::verbs::ACCEPT_UPGRADE,
+        v1_3.encode(),
+        vault_place(),
+    );
+    assert!(
+        matches!(ans, CallAnswer::Done { .. }),
+        "accept_upgrade dropping staged upgrade with held rows present: {ans:?}"
+    );
+    assert_shared_catalogue(&b.gate, core_pack::PackState::Active);
+
+    // 3. `pack.accept_non_widening_upgrades` dropping staged v1.4.0 while landing compiled v1.5.0
+    //    (`accept_non_widening_judged` -> `live_held_of`).
+    let v1_4 = decl_ver(4);
+    let ans = b.call_raw(
+        owner,
+        core_pack::verbs::UPGRADE,
+        v1_4.encode(),
+        vault_place(),
+    );
+    assert!(
+        matches!(ans, CallAnswer::Done { .. }),
+        "stage v1.4: {ans:?}"
+    );
+    let v1_5 = decl_ver(5);
+    b.gate.compiled.push(v1_5.clone());
+    b.gate
+        .bodies
+        .push(Arc::new(TestPackBody { pin: v1_5.pin() }));
+    let ans = b.call(
+        owner,
+        core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES,
+        &crate::core_body::part_a::pack::AcceptNonWideningUpgradesArgs {
+            upgrades: vec![v1_5.pin()],
+        },
+        vault_place(),
+    );
+    assert!(
+        matches!(ans, CallAnswer::Done { .. }),
+        "accept_non_widening_upgrades dropping staged upgrade with held rows present: {ans:?}"
+    );
+    assert_shared_catalogue(&b.gate, core_pack::PackState::Active);
+
+    // 4. `pack.remove` of Active pack with held rows present.
+    let ans = b.call(owner, core_pack::verbs::REMOVE, &PACK, vault_place());
+    assert!(
+        matches!(ans, CallAnswer::Done { .. }),
+        "remove active pack with held rows present: {ans:?}"
+    );
+    assert_shared_catalogue(&b.gate, core_pack::PackState::Removed);
+
+    // 5. Turn `hold_code` on, reinstall as Candidate (no tick) -> `pack.replace` (`replace_judged` -> `live_held_of`).
+    let hold_on = b.call(
+        owner,
+        crate::core_body::part_a::setting::SET,
+        &core_decls::setting::SlotValue {
+            key: core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS,
+            place: core_setting::SettingPlace::Vault,
+            value: core_setting::Value::Bool(true),
+        },
+        vault_place(),
+    );
+    assert!(
+        matches!(hold_on, CallAnswer::Done { .. }),
+        "turn hold_code on: {hold_on:?}"
+    );
+    let v2_0 = {
+        let mut d = test_pack_decl();
+        d.version = Version::new(2, 0, 0);
+        d
+    };
+    let ans = b.call_raw(
+        owner,
+        core_pack::verbs::INSTALL,
+        v2_0.encode(),
+        vault_place(),
+    );
+    assert!(
+        matches!(ans, CallAnswer::Done { .. }),
+        "install candidate v2.0: {ans:?}"
+    );
+    assert_shared_catalogue(&b.gate, core_pack::PackState::Candidate);
+
+    let v2_1 = {
+        let mut d = test_pack_decl();
+        d.version = Version::new(2, 1, 0);
+        d
+    };
+    let ans = b.call_raw(
+        owner,
+        core_pack::verbs::REPLACE,
+        v2_1.encode(),
+        vault_place(),
+    );
+    assert!(
+        matches!(ans, CallAnswer::Done { .. }),
+        "replace candidate with held rows present: {ans:?}"
+    );
+    assert_shared_catalogue(&b.gate, core_pack::PackState::Candidate);
+
+    // 6. `pack.remove` of Candidate while held rows remain: PK1 keeps `Removed` row and `readers: None`.
+    let ans = b.call(owner, core_pack::verbs::REMOVE, &PACK, vault_place());
+    assert!(
+        matches!(ans, CallAnswer::Done { .. }),
+        "remove candidate holding held rows: {ans:?}"
+    );
+    assert_shared_catalogue(&b.gate, core_pack::PackState::Removed);
+}

@@ -1068,7 +1068,7 @@ fn moved(
         installs = Some(decl.clone());
         waits = check_install(view, facts, &decl)?;
         text_update::owners_bring(cx, view, facts, &decl)?;
-        let (row, batch) = core_pack::replace(view, &decl, cx.place)?;
+        let (row, batch) = core_pack::replace_judged(view, &decl, facts.live_held_of, cx.place)?;
         (
             decl.name.clone(),
             Some(row),
@@ -1080,7 +1080,8 @@ fn moved(
         installs = Some(decl.clone());
         waits = check_install(view, facts, &decl)?;
         text_update::owners_bring(cx, view, facts, &decl)?;
-        let (widening, batch) = core_pack::upgrade(view, &decl, cx.place)?;
+        let (widening, batch) =
+            core_pack::upgrade_judged(view, &decl, facts.live_held_of, cx.place)?;
         (
             decl.name.clone(),
             None,
@@ -1353,7 +1354,8 @@ fn accepted(
     }
     let waits = check_install(view, facts, &decl)?;
     text_update::owners_bring(cx, view, facts, &decl)?;
-    let (widening, batch) = core_pack::accept_declared(view, &decl, cx.place)?;
+    let (widening, batch) =
+        core_pack::accept_declared_judged(view, &decl, facts.live_held_of, cx.place)?;
     let mut batch = batch.and(first_due_rows(view, facts, &decl)?);
     batch = batch.and(text_update::staged(cx, view, facts, &decl));
     let carried = CarriedGive {
@@ -1652,6 +1654,7 @@ fn facts_with_tables<'a>(facts: &CoreFacts<'a>, tables: &'a core_pack::Tables) -
         called_by: facts.called_by,
         parent_fields: facts.parent_fields,
         children_in_vault: facts.children_in_vault,
+        live_held_of: facts.live_held_of,
         grant_basis: facts.grant_basis.clone(),
         heard_rows: facts.heard_rows,
     }
@@ -1801,7 +1804,8 @@ fn land_one_in_batch(
     pass_facts: &CoreFacts<'_>,
     linked: &Declaration,
 ) -> Result<(LandedUpgrade, Batch), Refusal> {
-    let (record, pack_batch) = core_pack::accept_non_widening(over, linked, cx.place)?;
+    let (record, pack_batch) =
+        core_pack::accept_non_widening_judged(over, linked, pass_facts.live_held_of, cx.place)?;
     let due = first_due_rows(over, pass_facts, linked)?;
     let staged = text_update::staged(cx, over, pass_facts, linked);
     let taken = over.take_in(pack_batch.and(due).and(staged));
@@ -2050,8 +2054,17 @@ fn remove(
             format!("{pack} is not installed"),
         )
     })?;
-    // The kinds the row still holds rows of, read in the act's view: Pack keeps a removed row for them.
-    let live = core_pack::catalogue::live_held(view, &row)?;
+    // The kinds the row still holds rows of, judged over the whole snapshot without serving row content into
+    // the act's view: `core_pack::removal` consults `live` only for candidates or a staged upgrade (PK1).
+    let live = if matches!(
+        row.state,
+        core_pack::PackState::Candidate | core_pack::PackState::RefusedCandidate
+    ) || row.upgrade.is_some()
+    {
+        (facts.live_held_of)(&row)?
+    } else {
+        BTreeSet::new()
+    };
     let core_pack::Removal { batch, halted } = core_pack::removal(&found, row, &live, cx.place)?;
     let out = answer(
         &CatalogueAnswer {

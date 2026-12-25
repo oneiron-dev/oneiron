@@ -1112,7 +1112,7 @@ pub fn replace_given(view: &dyn View, decl: &Declaration, live: &BTreeSet<Conten
 }
 
 /// The replace, with the liveness asked of `live` only after the cheap refusals and a replay have answered.
-fn replace_judged(view: &dyn View, decl: &Declaration, live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
+pub fn replace_judged(view: &dyn View, decl: &Declaration, live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
     validate(decl)?;
     let (found, old) = need_row(view, &decl.name)?;
     if old.choice.pin == decl.pin() {
@@ -1144,7 +1144,7 @@ pub fn upgrade_given(view: &dyn View, new: &Declaration, live: &BTreeSet<Content
 }
 
 /// The upgrade, with the liveness asked of `live` only when an upgrade beside the pin is superseded.
-fn upgrade_judged(view: &dyn View, new: &Declaration, live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>, place: Place) -> Result<(Widening, Batch), Refusal> {
+pub fn upgrade_judged(view: &dyn View, new: &Declaration, live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>, place: Place) -> Result<(Widening, Batch), Refusal> {
     validate(new)?;
     let (found, mut row) = need_row(view, &new.name)?;
     let old = row.declaration(&row.choice.pin.hash)?;
@@ -1208,6 +1208,16 @@ pub fn accept_upgrade_given(view: &dyn View, pack: &Name, ask_settled: bool, hol
 /// new one (PK-6); the test run of new code is owed and its verdict is recorded on the active row, as after a lifted
 /// hold. The answer says what the new declaration asks beyond the old.
 pub fn accept_declared(view: &dyn View, new: &Declaration, place: Place) -> Result<(Widening, Batch), Refusal> {
+    accept_declared_judged(view, new, |row| live_held(view, row), place)
+}
+
+/// [`accept_declared`], with the liveness asked of `live` only when an upgrade beside the pin is dropped.
+pub fn accept_declared_judged(
+    view: &dyn View,
+    new: &Declaration,
+    live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>,
+    place: Place,
+) -> Result<(Widening, Batch), Refusal> {
     validate(new)?;
     let (found, mut row) = need_row(view, &new.name)?;
     let old = row.declaration(&row.choice.pin.hash)?;
@@ -1221,7 +1231,7 @@ pub fn accept_declared(view: &dyn View, new: &Declaration, place: Place) -> Resu
     one_hash_per_version(view, Some(&row), new, row.upgrade.as_ref().map(|u| &u.pin))?;
     let wider = widening(&old, new);
     if let Some(up) = row.upgrade.clone() {
-        let live = live_held(view, &row)?;
+        let live = live(&row)?;
         row.upgrade = None;
         release_upgrade_bytes(&mut row, &up, &live);
     }
@@ -1245,7 +1255,7 @@ pub fn auto_land_upgrade(
     new: &Declaration,
     place: Place,
 ) -> Result<(AutoLanded, Batch), Refusal> {
-    land_non_widening(view, new, place, true)
+    land_non_widening(view, new, |row| live_held(view, row), place, true)
 }
 
 /// Moves an active pack's pin to a strictly newer, non-widening compiled declaration on the
@@ -1257,12 +1267,23 @@ pub fn accept_non_widening(
     new: &Declaration,
     place: Place,
 ) -> Result<(AutoLanded, Batch), Refusal> {
-    land_non_widening(view, new, place, false)
+    land_non_widening(view, new, |row| live_held(view, row), place, false)
+}
+
+/// [`accept_non_widening`], with the liveness asked of `live` only when an upgrade beside the pin is dropped.
+pub fn accept_non_widening_judged(
+    view: &dyn View,
+    new: &Declaration,
+    live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>,
+    place: Place,
+) -> Result<(AutoLanded, Batch), Refusal> {
+    land_non_widening(view, new, live, place, false)
 }
 
 fn land_non_widening(
     view: &dyn View,
     new: &Declaration,
+    live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>,
     place: Place,
     record_auto_landed: bool,
 ) -> Result<(AutoLanded, Batch), Refusal> {
@@ -1337,7 +1358,7 @@ fn land_non_widening(
             .flatten(),
     )?;
     if drop_upgrade && let Some(up) = row.upgrade.clone() {
-        let live = live_held(view, &row)?;
+        let live = live(&row)?;
         row.upgrade = None;
         release_upgrade_bytes(&mut row, &up, &live);
     }
@@ -1379,7 +1400,7 @@ pub fn drop_upgrade_given(view: &dyn View, pack: &Name, live: &BTreeSet<ContentH
 }
 
 /// The drop, with the liveness asked of `live` only once there is an upgrade to drop.
-fn drop_upgrade_judged(view: &dyn View, pack: &Name, live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>, place: Place) -> Result<Batch, Refusal> {
+pub fn drop_upgrade_judged(view: &dyn View, pack: &Name, live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     PACK_LIFE.go(row.state, M::DropUpgrade, S::Active)?;
     let up = row.upgrade.clone().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;

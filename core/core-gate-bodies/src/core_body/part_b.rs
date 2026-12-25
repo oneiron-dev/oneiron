@@ -488,6 +488,7 @@ pub(crate) mod testing {
                 called_by: None,
                 parent_fields: &[],
                 children_in_vault: &|_, _| Vec::new(),
+                live_held_of: &|_| Ok(std::collections::BTreeSet::new()),
                 grant_basis: core_decls::grant::GrantBasis::None,
                 heard_rows: None,
             }
@@ -530,8 +531,11 @@ pub(crate) mod testing {
             a: &T,
         ) -> Result<CoreAnswer, Refusal> {
             let snapshot = self.store.snapshot();
+            let live_held_of =
+                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snapshot, row);
             let facts = CoreFacts {
                 grant_basis: self.grant_basis(actor),
+                live_held_of: &live_held_of,
                 ..self.facts()
             };
             (verb.run)(&self.cx(actor, act), &snapshot, &frame(a), &facts)
