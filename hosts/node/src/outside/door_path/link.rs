@@ -21,7 +21,7 @@ use host_door_client::ws::{
 };
 use rustls::client::Resumption;
 use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls::{ClientConfig, ClientConnection, Connection, RootCertStore, StreamOwned};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -33,9 +33,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use tungstenite::client::{IntoClientRequest, client_with_config};
-use tungstenite::protocol::WebSocketConfig;
-use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket};
+use tungstenite::client::IntoClientRequest;
+use tungstenite::handshake::client::{Response as WsHandshakeResponse, generate_request};
+use tungstenite::handshake::derive_accept_key;
+use tungstenite::handshake::machine::{HandshakeMachine, RoundResult, StageResult};
+use tungstenite::http::StatusCode;
+use tungstenite::protocol::{Role, WebSocketConfig, WebSocketContext};
+use tungstenite::{Error as WsError, Message};
 
 /// Handshake and TCP connect timeout for one outbound peer-link dial attempt.
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -234,31 +238,199 @@ enum PeerWireMsg {
 
 /// Direction of one established peer WebSocket link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LinkDir {
+pub enum LinkDir {
     Outbound,
     Inbound,
 }
 
-/// Transport stream underneath an established sealed peer WebSocket.
-pub(crate) trait LinkStream: Read + Write {
+/// Nonblocking transport stream underneath a peer link's TLS layer(s).
+pub trait LinkIo: Read + Write {
     fn raw_fd(&self) -> RawFd;
     fn set_nonblocking(&self, on: bool) -> io::Result<()>;
     fn set_timeouts(&self, timeout: Option<Duration>) -> io::Result<()>;
-    fn try_clone_tcp(&self) -> io::Result<TcpStream>;
+    fn shutdown_handle(&self) -> io::Result<Arc<dyn Fn() + Send + Sync>>;
 }
 
-/// Client-side underlying transport inside [`SealedStream`]: either direct TCP to an outside door
-/// or an outer WebPKI TLS carrier (`wss://` behind a TLS terminator, carrier only).
-pub(crate) enum PeerTransport {
+impl LinkIo for TcpStream {
+    fn raw_fd(&self) -> RawFd {
+        self.as_raw_fd()
+    }
+
+    fn set_nonblocking(&self, on: bool) -> io::Result<()> {
+        TcpStream::set_nonblocking(self, on)
+    }
+
+    fn set_timeouts(&self, timeout: Option<Duration>) -> io::Result<()> {
+        self.set_read_timeout(timeout)?;
+        self.set_write_timeout(timeout)
+    }
+
+    fn shutdown_handle(&self) -> io::Result<Arc<dyn Fn() + Send + Sync>> {
+        let clone = self.try_clone()?;
+        Ok(Arc::new(move || {
+            let _ = clone.shutdown(Shutdown::Both);
+        }))
+    }
+}
+
+/// Snapshot of the link pump's state immediately before entering `poll(2)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PollSnapshot {
+    pub turns: u64,
+    pub inner_wants_write: bool,
+    pub outer_wants_write: bool,
+    pub ws_dirty: bool,
+    pub poll_out: bool,
+}
+
+/// Optional observer called once per pump turn immediately before `poll(2)`.
+pub type PollObserver = Arc<dyn Fn(PollSnapshot) + Send + Sync>;
+
+/// Explicit nonblocking I/O pump owning one established peer WebSocket link over one or two
+/// `rustls` TLS layers (`ws` -> `inner` -> optional `outer` -> `io`).
+///
+/// Never uses `rustls::StreamOwned` during nonblocking operation: reads and writes drive
+/// `read_tls` / `process_new_packets` / `reader` and `writer` / `write_tls` explicitly so
+/// inbound bytes are always drained regardless of outbound backpressure and `POLLOUT` tracks
+/// every layer's actual `wants_write()`.
+pub struct PeerLink<Io: LinkIo> {
+    ws: WebSocketContext,
+    inner: Connection,
+    outer: Option<ClientConnection>,
+    io: Io,
+    ws_dirty: bool,
+    read_eof: bool,
+    observer: Option<PollObserver>,
+}
+
+impl<Io: LinkIo> PeerLink<Io> {
+    pub fn new(
+        ws: WebSocketContext,
+        inner: Connection,
+        outer: Option<ClientConnection>,
+        io: Io,
+    ) -> Self {
+        Self {
+            ws,
+            inner,
+            outer,
+            io,
+            ws_dirty: false,
+            read_eof: false,
+            observer: None,
+        }
+    }
+
+    pub fn with_observer(mut self, observer: PollObserver) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    fn outer_wants_write(&self) -> bool {
+        self.outer.as_ref().is_some_and(|c| c.wants_write())
+    }
+
+    fn lowest_wants_write(&self) -> bool {
+        match &self.outer {
+            Some(outer) => outer.wants_write(),
+            None => self.inner.wants_write(),
+        }
+    }
+
+    fn wants_write(&self) -> bool {
+        self.outer_wants_write() || self.inner.wants_write() || self.ws_dirty
+    }
+
+    fn notify_poll(&self, turns: u64, poll_out: bool) {
+        if let Some(observer) = &self.observer {
+            observer(PollSnapshot {
+                turns,
+                inner_wants_write: self.inner.wants_write(),
+                outer_wants_write: self.outer_wants_write(),
+                ws_dirty: self.ws_dirty,
+                poll_out,
+            });
+        }
+    }
+}
+
+/// Pure in-memory plaintext adapter over the inner `rustls::Connection` (no socket I/O).
+struct TlsPlain<'a>(&'a mut Connection);
+
+impl Read for TlsPlain<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.reader().read(buf)
+    }
+}
+
+impl Write for TlsPlain<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = self.0.writer().write(buf)?;
+        if n == 0 {
+            let kind = if self.0.wants_write() {
+                io::ErrorKind::WouldBlock
+            } else {
+                io::ErrorKind::WriteZero
+            };
+            return Err(io::Error::from(kind));
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.writer().flush()
+    }
+}
+
+/// Pure in-memory plaintext adapter over the outer `ClientConnection` (`wss://`, no socket I/O).
+struct OuterTlsPlain<'a>(&'a mut ClientConnection);
+
+impl Read for OuterTlsPlain<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.reader().read(buf)
+    }
+}
+
+impl Write for OuterTlsPlain<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let n = self.0.writer().write(buf)?;
+        if n == 0 {
+            let kind = if self.0.wants_write() {
+                io::ErrorKind::WouldBlock
+            } else {
+                io::ErrorKind::WriteZero
+            };
+            return Err(io::Error::from(kind));
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.writer().flush()
+    }
+}
+
+/// Client-side blocking handshake transport inside [`SealedStream`]: dismantled via
+/// [`PeerTransport::into_parts`] before entering the nonblocking [`PeerLink`] pump.
+enum PeerTransport {
     Tcp(TcpStream),
     OuterTls(StreamOwned<ClientConnection, TcpStream>),
 }
 
 impl PeerTransport {
-    fn tcp_ref(&self) -> &TcpStream {
+    fn into_parts(self) -> (Option<ClientConnection>, TcpStream) {
         match self {
-            Self::Tcp(s) => s,
-            Self::OuterTls(s) => s.get_ref(),
+            Self::Tcp(tcp) => (None, tcp),
+            Self::OuterTls(outer) => {
+                let (conn, tcp) = outer.into_parts();
+                (Some(conn), tcp)
+            }
         }
     }
 }
@@ -288,46 +460,24 @@ impl Write for PeerTransport {
     }
 }
 
-impl AsRawFd for PeerTransport {
-    fn as_raw_fd(&self) -> RawFd {
-        self.tcp_ref().as_raw_fd()
-    }
-}
-
-impl LinkStream for SealedStream<PeerTransport> {
-    fn raw_fd(&self) -> RawFd {
-        self.get_ref().as_raw_fd()
-    }
-
-    fn set_nonblocking(&self, on: bool) -> io::Result<()> {
-        self.get_ref().tcp_ref().set_nonblocking(on)
-    }
-
-    fn set_timeouts(&self, timeout: Option<Duration>) -> io::Result<()> {
-        let tcp = self.get_ref().tcp_ref();
-        tcp.set_read_timeout(timeout)?;
-        tcp.set_write_timeout(timeout)
-    }
-
-    fn try_clone_tcp(&self) -> io::Result<TcpStream> {
-        self.get_ref().tcp_ref().try_clone()
-    }
-}
+/// Callback executed atomically on the door loop while holding the standing check.
+pub(crate) type PeerInstallAction = Box<dyn FnOnce() -> Option<u64> + Send>;
 
 /// Callback for completing an inbound `PeerFetch` request on the door loop.
 pub(crate) type PeerFetchReply = Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>;
 
-/// Callbacks wired by [`crate::Host::serve_with_sockets`] so peer links wake the door loop,
-/// register connected peers, serve `PeerFetch` requests, and check Gate peer membership.
+/// Callbacks wired by [`crate::Host::serve_with_sockets`] so peer links install only for standing
+/// machines atomically on the door loop, wake the loop, serve `PeerFetch`, and check membership.
 #[derive(Clone)]
 pub(crate) struct PeerDoorHook {
-    pub(crate) notify_linked: Arc<dyn Fn(MachineId) + Send + Sync>,
+    pub(crate) install_if_standing:
+        Arc<dyn Fn(MachineId, PublicKey, PeerInstallAction) -> Option<u64> + Send + Sync>,
     pub(crate) wake_loop: Arc<dyn Fn() + Send + Sync>,
     pub(crate) serve_fetch: Arc<dyn Fn(MachineId, Vec<u8>, PeerFetchReply) + Send + Sync>,
     pub(crate) verify_peer: Arc<dyn Fn(MachineId, PublicKey) -> Result<(), String> + Send + Sync>,
 }
 
-enum LinkOut {
+pub(crate) enum LinkOut {
     Units(Vec<Vec<u8>>),
     FetchReq {
         id: u64,
@@ -344,7 +494,7 @@ struct ActiveLink {
     dir: LinkDir,
     out_tx: mpsc::Sender<LinkOut>,
     waker: UnixStream,
-    shutdown: TcpStream,
+    shutdown: Arc<dyn Fn() + Send + Sync>,
     stop: Arc<AtomicBool>,
     pending_fetches: Arc<Mutex<BTreeMap<u64, mpsc::Sender<Result<Vec<u8>, String>>>>>,
     next_fetch_id: Arc<AtomicU64>,
@@ -365,7 +515,7 @@ impl ActiveLink {
     fn close(&self) {
         self.stop.store(true, Ordering::SeqCst);
         let _ = (&self.waker).write(&[1]);
-        let _ = self.shutdown.shutdown(Shutdown::Both);
+        (self.shutdown)();
     }
 }
 
@@ -374,6 +524,9 @@ struct DialerRuntime {
     wakers: Vec<UnixStream>,
     threads: Vec<JoinHandle<()>>,
 }
+
+type InstallHook = Box<dyn FnOnce(MachineId) + Send + 'static>;
+type PutObserver = Arc<dyn Fn(MachineId, usize) + Send + Sync>;
 
 /// Shared registry of configured network peers, live bidirectional peer links, the machine's
 /// outside-door signing key, and the live redial pace (`machine.peer_redial_ms`).
@@ -386,6 +539,10 @@ pub(crate) struct PeerLinks {
     ws_door_signer: Mutex<Option<Arc<PurposeSigner>>>,
     hook: Mutex<Option<PeerDoorHook>>,
     runtime: Mutex<Option<DialerRuntime>>,
+    has_install_hook: AtomicBool,
+    install_hook: Mutex<Option<InstallHook>>,
+    has_put_observer: AtomicBool,
+    put_observer: Mutex<Option<PutObserver>>,
     #[cfg(test)]
     extra_outer_roots: Mutex<Vec<Vec<u8>>>,
 }
@@ -401,6 +558,10 @@ impl Default for PeerLinks {
             ws_door_signer: Mutex::new(None),
             hook: Mutex::new(None),
             runtime: Mutex::new(None),
+            has_install_hook: AtomicBool::new(false),
+            install_hook: Mutex::new(None),
+            has_put_observer: AtomicBool::new(false),
+            put_observer: Mutex::new(None),
             #[cfg(test)]
             extra_outer_roots: Mutex::new(Vec::new()),
         }
@@ -663,32 +824,71 @@ impl PeerLinks {
         Some(resp)
     }
 
+    pub(crate) fn set_install_hook(&self, hook: InstallHook) {
+        *self
+            .install_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+        self.has_install_hook.store(true, Ordering::Release);
+    }
+
+    fn fire_install_hook(&self, peer: MachineId) {
+        if !self.has_install_hook.load(Ordering::Acquire) {
+            return;
+        }
+        let hook = {
+            let mut guard = self
+                .install_hook
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.has_install_hook.store(false, Ordering::Release);
+            guard.take()
+        };
+        if let Some(hook) = hook {
+            hook(peer);
+        }
+    }
+
+    pub(crate) fn set_put_observer(&self, observer: PutObserver) {
+        *self
+            .put_observer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(observer);
+        self.has_put_observer.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn notify_put(&self, from: MachineId, count: usize) {
+        if !self.has_put_observer.load(Ordering::Acquire) {
+            return;
+        }
+        let observer = self
+            .put_observer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(observer) = observer {
+            observer(from, count);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn install(
+    fn commit_install(
         &self,
         peer: MachineId,
         dir: LinkDir,
         me: Option<MachineId>,
         out_tx: mpsc::Sender<LinkOut>,
         waker: UnixStream,
-        shutdown: TcpStream,
+        shutdown: Arc<dyn Fn() + Send + Sync>,
         stop: Arc<AtomicBool>,
         pending_fetches: Arc<Mutex<BTreeMap<u64, mpsc::Sender<Result<Vec<u8>, String>>>>>,
         next_fetch_id: Arc<AtomicU64>,
     ) -> Option<u64> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let link = Arc::new(ActiveLink {
-            id,
-            dir,
-            out_tx,
-            waker,
-            shutdown,
-            stop,
-            pending_fetches,
-            next_fetch_id,
-        });
-        let replaced = {
+        let (id, replaced) = {
             let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.is_stopped() {
+                return None;
+            }
             if let Some(existing) = active.get(&peer)
                 && existing.dir != dir
                 && let Some(me) = me
@@ -705,20 +905,71 @@ impl PeerLinks {
                     return None;
                 }
             }
-            active.insert(peer, link)
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            let link = Arc::new(ActiveLink {
+                id,
+                dir,
+                out_tx,
+                waker,
+                shutdown,
+                stop,
+                pending_fetches,
+                next_fetch_id,
+            });
+            (id, active.insert(peer, link))
         };
         if let Some(old) = replaced {
             old.close();
         }
+        Some(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn install(
+        self: &Arc<Self>,
+        peer: MachineId,
+        peer_key: PublicKey,
+        dir: LinkDir,
+        me: Option<MachineId>,
+        out_tx: mpsc::Sender<LinkOut>,
+        waker: UnixStream,
+        shutdown: Arc<dyn Fn() + Send + Sync>,
+        stop: Arc<AtomicBool>,
+        pending_fetches: Arc<Mutex<BTreeMap<u64, mpsc::Sender<Result<Vec<u8>, String>>>>>,
+        next_fetch_id: Arc<AtomicU64>,
+    ) -> Option<u64> {
+        if self.is_stopped() {
+            return None;
+        }
+        let links = Arc::clone(self);
+        let commit: PeerInstallAction = Box::new(move || {
+            links.commit_install(
+                peer,
+                dir,
+                me,
+                out_tx,
+                waker,
+                shutdown,
+                stop,
+                pending_fetches,
+                next_fetch_id,
+            )
+        });
         let hook = self
             .hook
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        if let Some(hook) = hook {
-            (hook.notify_linked)(peer);
+        match hook {
+            Some(hook) => (hook.install_if_standing)(peer, peer_key, commit),
+            None => {
+                if self.is_stopped() {
+                    None
+                } else {
+                    commit()
+                }
+            }
         }
-        Some(id)
     }
 
     fn remove(&self, peer: MachineId, id: u64) {
@@ -852,13 +1103,122 @@ fn is_outer_tls_fallback_candidate(err: &io::Error) -> bool {
 /// the endpoint speaks standard WebPKI X.509 TLS (an outer TLS carrier), establishes outer WebPKI
 /// TLS verified against `webpki-roots` and runs the seal row's TLS 1.3 RPK + mutual proof inside
 /// it as a carrier only.
-fn upgrade_peer_ws<S: Read + Write>(
-    mut tls: SealedStream<S>,
+/// Retries `EINTR` during the blocking HTTP 101 WebSocket handshake so `HandshakeMachine`
+/// never drops its state on an interrupted syscall.
+struct RetryIntr<S>(S);
+
+impl<S: Read> Read for RetryIntr<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            match self.0.read(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                other => return other,
+            }
+        }
+    }
+}
+
+impl<S: Write> Write for RetryIntr<S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            match self.0.write(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                other => return other,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        loop {
+            match self.0.flush() {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                other => return other,
+            }
+        }
+    }
+}
+
+fn verify_ws_upgrade_response(
+    response: &WsHandshakeResponse,
+    expected_accept: &str,
+) -> io::Result<()> {
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        if let Some(word) = response
+            .headers()
+            .get(REFUSAL_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+        {
+            return Err(
+                WsRefusal::new(word, "the outside door refused the peer link").into_io_error(),
+            );
+        }
+        return Err(WsRefusal::new(
+            "people.bad_proof",
+            format!(
+                "the outside door refused the peer link (HTTP {})",
+                response.status().as_u16()
+            ),
+        )
+        .into_io_error());
+    }
+    let headers = response.headers();
+    let upgrade_ok = headers
+        .get("Upgrade")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    if !upgrade_ok {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing Upgrade: websocket header",
+        ));
+    }
+    let connection_ok = headers
+        .get("Connection")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
+        });
+    if !connection_ok {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing Connection: Upgrade header",
+        ));
+    }
+    let accept_ok = headers
+        .get("Sec-WebSocket-Accept")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == expected_accept);
+    if !accept_ok {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "mismatched Sec-WebSocket-Accept header",
+        ));
+    }
+    if headers.contains_key("Sec-WebSocket-Extensions") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unrequested WebSocket extension",
+        ));
+    }
+    if headers.contains_key("Sec-WebSocket-Protocol") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unrequested WebSocket subprotocol",
+        ));
+    }
+    Ok(())
+}
+
+fn upgrade_peer_ws(
+    mut tls: SealedStream<PeerTransport>,
     binding: ChannelBinding,
     uri: &str,
     expected_peer: MachineId,
     dialer_signer: &PurposeSigner,
-) -> io::Result<(WebSocket<SealedStream<S>>, ProvedDoor)> {
+) -> io::Result<(PeerLink<TcpStream>, ProvedDoor)> {
     let (proved, salt) = read_and_verify_peer_greeting(&mut tls, &binding, expected_peer)?;
     let proof = PeerLinkProof::sign(dialer_signer, &binding, &salt, &proved);
     let proof_json =
@@ -874,42 +1234,42 @@ fn upgrade_peer_ws<S: Read + Write>(
             .parse()
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid peer proof header"))?,
     );
+    let (req_bytes, key) = generate_request(request)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+    let expected_accept = derive_accept_key(key.as_bytes());
+    let mut mach = HandshakeMachine::start_write(RetryIntr(tls), req_bytes);
+    let (RetryIntr(tls), response, tail) = loop {
+        match mach.single_round::<WsHandshakeResponse>() {
+            Ok(RoundResult::Incomplete(m)) => mach = m,
+            Ok(RoundResult::WouldBlock(_)) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "peer WebSocket upgrade timed out",
+                ));
+            }
+            Ok(RoundResult::StageFinished(StageResult::DoneWriting(stream))) => {
+                mach = HandshakeMachine::start_read(stream);
+            }
+            Ok(RoundResult::StageFinished(StageResult::DoneReading {
+                stream,
+                result,
+                tail,
+            })) => break (stream, result, tail),
+            Err(WsError::Io(err)) => return Err(err),
+            Err(err) => return Err(io::Error::new(io::ErrorKind::InvalidData, err.to_string())),
+        }
+    };
+    verify_ws_upgrade_response(&response, &expected_accept)?;
     let config = WebSocketConfig::default()
         .max_frame_size(None)
         .max_message_size(None);
-    let (socket, response) = match client_with_config(request, tls, Some(config)) {
-        Ok(pair) => pair,
-        Err(HandshakeError::Failure(WsError::Http(resp))) => {
-            if let Some(word) = resp
-                .headers()
-                .get(REFUSAL_HEADER)
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|w| !w.is_empty())
-            {
-                return Err(
-                    WsRefusal::new(word, "the outside door refused the peer link").into_io_error(),
-                );
-            }
-            return Err(WsRefusal::new(
-                "people.bad_proof",
-                format!(
-                    "the outside door refused the peer link (HTTP {})",
-                    resp.status().as_u16()
-                ),
-            )
-            .into_io_error());
-        }
-        Err(HandshakeError::Failure(WsError::Io(err))) => return Err(err),
-        Err(err) => return Err(io::Error::new(io::ErrorKind::InvalidData, err.to_string())),
-    };
-    if response.headers().contains_key("Sec-WebSocket-Extensions") {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unrequested WebSocket extension",
-        ));
-    }
-    Ok((socket, proved))
+    let ws = WebSocketContext::from_partially_read(tail, Role::Client, Some(config));
+    let (inner_conn, transport) = tls.into_parts();
+    let (outer_conn, tcp) = transport.into_parts();
+    Ok((
+        PeerLink::new(ws, Connection::Client(inner_conn), outer_conn, tcp),
+        proved,
+    ))
 }
 
 pub(crate) fn dial_peer_link(
@@ -917,7 +1277,7 @@ pub(crate) fn dial_peer_link(
     expected_peer: MachineId,
     dialer_signer: &PurposeSigner,
     links: &PeerLinks,
-) -> io::Result<(WebSocket<SealedStream<PeerTransport>>, ProvedDoor)> {
+) -> io::Result<(PeerLink<TcpStream>, ProvedDoor)> {
     let tcp = connect_tcp(&target.connect)?;
     match SealedStream::connect(PeerTransport::Tcp(tcp)) {
         Ok((tls, binding)) => {
@@ -961,18 +1321,35 @@ fn run_dialer(
             wait_redial(&mut wake_rx, &given.links, &stop);
             continue;
         }
-        if let Ok((ws, proved)) = dial_peer_link(&target, peer, &signer, &given.links)
+        if let Ok((peer_link, proved)) = dial_peer_link(&target, peer, &signer, &given.links)
             && given
                 .links
                 .verify_peer_membership(peer, proved.door_key())
                 .is_ok()
         {
-            run_peer_link(ws, peer, LinkDir::Outbound, &given);
+            run_peer_link(
+                peer_link,
+                peer,
+                proved.door_key(),
+                LinkDir::Outbound,
+                &given,
+            );
         }
         if stop.load(Ordering::SeqCst) {
             break;
         }
         wait_redial(&mut wake_rx, &given.links, &stop);
+    }
+}
+
+fn drain_wake_bytes(wake_rx: &mut UnixStream) {
+    loop {
+        match wake_rx.read(&mut [0u8; 64]) {
+            Ok(0) => break,
+            Ok(_) => continue,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
     }
 }
 
@@ -991,7 +1368,7 @@ fn wait_redial(wake_rx: &mut UnixStream, links: &PeerLinks, stop: &Arc<AtomicBoo
         }
         match poll_wake(wake_rx.as_raw_fd(), remaining) {
             Ok(true) => {
-                while wake_rx.read(&mut [0u8; 64]).is_ok() {}
+                drain_wake_bytes(wake_rx);
                 if stop.load(Ordering::SeqCst) {
                     return;
                 }
@@ -1006,20 +1383,21 @@ fn wait_redial(wake_rx: &mut UnixStream, links: &PeerLinks, stop: &Arc<AtomicBoo
 
 /// Runs the symmetric full-duplex nonblocking WebSocket pump for one mutually authenticated peer
 /// link (used by BOTH the dialling side and the listening outside door).
-pub(crate) fn run_peer_link<S: LinkStream>(
-    mut ws: WebSocket<S>,
+pub(crate) fn run_peer_link<Io: LinkIo>(
+    link: PeerLink<Io>,
     peer: MachineId,
+    peer_key: PublicKey,
     dir: LinkDir,
     given: &Given,
 ) {
-    if ws.get_ref().set_timeouts(None).is_err() || ws.get_ref().set_nonblocking(true).is_err() {
+    if link.io.set_timeouts(None).is_err() || link.io.set_nonblocking(true).is_err() {
         return;
     }
-    let Ok(shutdown) = ws.get_ref().try_clone_tcp() else {
+    let Ok(shutdown) = link.io.shutdown_handle() else {
         return;
     };
     let (out_tx, out_rx) = mpsc::channel::<LinkOut>();
-    let Ok((mut wake_rx, waker)) = UnixStream::pair() else {
+    let Ok((wake_rx, waker)) = UnixStream::pair() else {
         return;
     };
     if wake_rx.set_nonblocking(true).is_err() || waker.set_nonblocking(true).is_err() {
@@ -1033,8 +1411,10 @@ pub(crate) fn run_peer_link<S: LinkStream>(
         Arc::new(Mutex::new(BTreeMap::new()));
     let next_fetch_id = Arc::new(AtomicU64::new(1));
 
+    given.links.fire_install_hook(peer);
     let Some(link_id) = given.links.install(
         peer,
+        peer_key,
         dir,
         given.links.ws_door_machine(),
         out_tx.clone(),
@@ -1069,55 +1449,336 @@ pub(crate) fn run_peer_link<S: LinkStream>(
         pending_fetches: Arc::clone(&pending_fetches),
     };
 
-    let mut want_write = false;
-    let mut pending_msg: Option<Message> = None;
-    let tcp_fd = ws.get_ref().raw_fd();
+    run_pump_loop(
+        link,
+        peer,
+        given,
+        &out_tx,
+        &out_rx,
+        wake_rx,
+        &waker,
+        &stop,
+        &pending_fetches,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pump_loop<Io: LinkIo>(
+    mut link: PeerLink<Io>,
+    peer: MachineId,
+    given: &Given,
+    out_tx: &mpsc::Sender<LinkOut>,
+    out_rx: &mpsc::Receiver<LinkOut>,
+    mut wake_rx: UnixStream,
+    waker: &UnixStream,
+    stop: &AtomicBool,
+    pending_fetches: &Mutex<BTreeMap<u64, mpsc::Sender<Result<Vec<u8>, String>>>>,
+) {
+    let tcp_fd = link.io.raw_fd();
     let wake_fd = wake_rx.as_raw_fd();
+    let mut turns: u64 = 0;
 
     while !stop.load(Ordering::SeqCst) && !given.links.is_stopped() {
-        if want_write && !flush_link(&mut ws, &mut want_write) {
+        turns += 1;
+        // 1. Always drain inbound bytes from the socket through every TLS layer first,
+        //    whatever is waiting to be written.
+        match link.pump_read(&mut |bytes| {
+            handle_inbound_msg(&bytes, peer, given, out_tx, waker, pending_fetches)
+        }) {
+            Ok(true) => {}
+            Ok(false) | Err(_) => break,
+        }
+        // 2. Push queued outbound messages and every TLS layer's ciphertext downward to `io`
+        //    until everything is empty or the socket returns `WouldBlock`.
+        match link.pump_write(out_rx) {
+            Ok(true) => {}
+            Ok(false) | Err(_) => break,
+        }
+        if stop.load(Ordering::SeqCst) || given.links.is_stopped() {
             break;
         }
-        if !want_write && !drain_outbound(&mut ws, &out_rx, &mut pending_msg, &mut want_write) {
-            break;
-        }
-        let Some(made_progress) = drain_inbound(
-            &mut ws,
-            peer,
-            given,
-            &out_tx,
-            &waker,
-            &pending_fetches,
-            &mut want_write,
-        ) else {
-            break;
-        };
-        if want_write && !flush_link(&mut ws, &mut want_write) {
-            break;
-        }
-        if made_progress {
-            continue;
-        }
+        let want_write = link.wants_write();
+        debug_assert!(
+            !want_write || link.lowest_wants_write(),
+            "PeerLink ended turn wanting write without lowest TLS layer holding bytes for POLLOUT"
+        );
+        link.notify_poll(turns, want_write);
         if poll_link(tcp_fd, wake_fd, want_write, &mut wake_rx).is_err() {
             break;
         }
     }
 }
 
-fn flush_link<S: LinkStream>(ws: &mut WebSocket<S>, want_write: &mut bool) -> bool {
-    loop {
-        match ws.flush() {
-            Ok(()) => {
-                *want_write = false;
-                return true;
+impl<Io: LinkIo> PeerLink<Io> {
+    fn drain_ws_inbound(&mut self, on_msg: &mut impl FnMut(Vec<u8>) -> bool) -> io::Result<bool> {
+        loop {
+            match self.ws.read(&mut TlsPlain(&mut self.inner)) {
+                Ok(Message::Binary(bytes)) => {
+                    if !on_msg(bytes.into()) {
+                        return Ok(false);
+                    }
+                }
+                Ok(Message::Ping(_)) => {
+                    self.ws_dirty = true;
+                }
+                Ok(Message::Pong(_)) => {}
+                Ok(Message::Close(_)) => {
+                    self.ws_dirty = true;
+                    let _ = self.flush_ws_to_inner();
+                    let _ = self.drain_tls_to_io();
+                    return Ok(false);
+                }
+                Ok(Message::Text(_) | Message::Frame(_)) => return Ok(false),
+                Err(WsError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+                Err(WsError::Io(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => return Ok(false),
+                Err(WsError::Io(e)) => return Err(e),
+                Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
             }
-            Err(WsError::Io(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(WsError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
-                *want_write = true;
-                return true;
-            }
-            Err(_) => return false,
         }
+    }
+
+    fn read_socket_into_tls(conn: &mut impl ReadTlsLayer, io: &mut Io) -> io::Result<SocketRead> {
+        loop {
+            match conn.read_tls_layer(io) {
+                Ok(0) => {
+                    conn.process_packets_layer()?;
+                    return Ok(SocketRead::Eof);
+                }
+                Ok(_) => {
+                    conn.process_packets_layer()?;
+                    return Ok(SocketRead::Read);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(SocketRead::Blocked),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Reads everything currently available on `self.io` upward through `outer` (if present),
+    /// `inner`, and `ws`, delivering each binary message to `on_msg`.
+    fn pump_read(&mut self, on_msg: &mut impl FnMut(Vec<u8>) -> bool) -> io::Result<bool> {
+        loop {
+            if !self.drain_ws_inbound(on_msg)? {
+                return Ok(false);
+            }
+            if let Some(outer) = self.outer.as_mut() {
+                let mut outer_eof = false;
+                let mut inner_ready = false;
+                while self.inner.wants_read() {
+                    match self.inner.read_tls(&mut OuterTlsPlain(outer)) {
+                        Ok(0) => {
+                            outer_eof = true;
+                            break;
+                        }
+                        Ok(_) => {
+                            let state = self
+                                .inner
+                                .process_new_packets()
+                                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                            if state.plaintext_bytes_to_read() > 0 || state.peer_has_closed() {
+                                inner_ready = true;
+                                break;
+                            }
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                if inner_ready {
+                    continue;
+                }
+                if outer_eof {
+                    self.read_eof = true;
+                    return Ok(false);
+                }
+                if !self.read_eof && outer.wants_read() {
+                    match Self::read_socket_into_tls(outer, &mut self.io)? {
+                        SocketRead::Read => continue,
+                        SocketRead::Eof => {
+                            self.read_eof = true;
+                            continue;
+                        }
+                        SocketRead::Blocked => return Ok(true),
+                    }
+                }
+                return Ok(!self.read_eof);
+            }
+            if !self.read_eof && self.inner.wants_read() {
+                match Self::read_socket_into_tls(&mut self.inner, &mut self.io)? {
+                    SocketRead::Read => continue,
+                    SocketRead::Eof => {
+                        self.read_eof = true;
+                        continue;
+                    }
+                    SocketRead::Blocked => return Ok(true),
+                }
+            }
+            return Ok(!self.read_eof);
+        }
+    }
+
+    fn drain_lowest_to_io(&mut self) -> io::Result<bool> {
+        if let Some(outer) = self.outer.as_mut() {
+            while outer.wants_write() {
+                match outer.write_tls(&mut self.io) {
+                    Ok(0) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "outer TLS write_tls returned 0 bytes",
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                    Err(e) => return Err(e),
+                }
+            }
+        } else {
+            while self.inner.wants_write() {
+                match self.inner.write_tls(&mut self.io) {
+                    Ok(0) => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "inner TLS write_tls returned 0 bytes",
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn drain_inner_to_outer(&mut self) -> io::Result<bool> {
+        let Some(outer) = self.outer.as_mut() else {
+            return Ok(true);
+        };
+        while self.inner.wants_write() {
+            match self.inner.write_tls(&mut OuterTlsPlain(outer)) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "inner-to-outer TLS transfer returned 0 bytes",
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(true)
+    }
+
+    fn flush_ws_to_inner(&mut self) -> io::Result<bool> {
+        loop {
+            match self.ws.flush(&mut TlsPlain(&mut self.inner)) {
+                Ok(()) => {
+                    self.ws_dirty = false;
+                    return Ok(true);
+                }
+                Err(WsError::Io(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(WsError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
+                    self.ws_dirty = true;
+                    return Ok(false);
+                }
+                Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "websocket closed",
+                    ));
+                }
+                Err(WsError::Io(e)) => return Err(e),
+                Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
+            }
+        }
+    }
+
+    fn drain_tls_to_io(&mut self) -> io::Result<bool> {
+        loop {
+            if !self.drain_lowest_to_io()? {
+                return Ok(false);
+            }
+            if self.outer.is_some() && self.inner.wants_write() {
+                let _ = self.drain_inner_to_outer()?;
+                continue;
+            }
+            return Ok(true);
+        }
+    }
+
+    /// Pumps queued outbound messages from `out_rx` downward through `ws -> inner -> (outer ->) io`
+    /// until either every layer and `out_rx` are empty or `self.io` returns `WouldBlock` (leaving
+    /// `self.lowest_wants_write() == true` so the caller polls `POLLOUT`).
+    fn pump_write(&mut self, out_rx: &mpsc::Receiver<LinkOut>) -> io::Result<bool> {
+        loop {
+            if !self.drain_tls_to_io()? {
+                return Ok(true);
+            }
+            if self.ws_dirty && (!self.flush_ws_to_inner()? || self.inner.wants_write()) {
+                continue;
+            }
+            let msg = match out_rx.try_recv() {
+                Ok(item) => match encode_outbound(item) {
+                    Some(msg) => msg,
+                    None => return Ok(false),
+                },
+                Err(mpsc::TryRecvError::Empty) => return Ok(true),
+                Err(mpsc::TryRecvError::Disconnected) => return Ok(false),
+            };
+            match self.ws.write(&mut TlsPlain(&mut self.inner), msg) {
+                Ok(()) => {
+                    self.ws_dirty = true;
+                }
+                Err(WsError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
+                    self.ws_dirty = true;
+                }
+                Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => return Ok(false),
+                Err(WsError::Io(e)) => return Err(e),
+                Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
+            }
+        }
+    }
+}
+
+enum SocketRead {
+    Read,
+    Eof,
+    Blocked,
+}
+
+trait ReadTlsLayer {
+    fn read_tls_layer(&mut self, rd: &mut dyn Read) -> io::Result<usize>;
+    fn process_packets_layer(&mut self) -> io::Result<()>;
+}
+
+impl ReadTlsLayer for Connection {
+    fn read_tls_layer(&mut self, rd: &mut dyn Read) -> io::Result<usize> {
+        self.read_tls(rd)
+    }
+
+    fn process_packets_layer(&mut self) -> io::Result<()> {
+        self.process_new_packets()
+            .map(|_| ())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+}
+
+impl ReadTlsLayer for ClientConnection {
+    fn read_tls_layer(&mut self, rd: &mut dyn Read) -> io::Result<usize> {
+        self.read_tls(rd)
+    }
+
+    fn process_packets_layer(&mut self) -> io::Result<()> {
+        self.process_new_packets()
+            .map(|_| ())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 }
 
@@ -1130,46 +1791,6 @@ fn encode_outbound(item: LinkOut) -> Option<Message> {
     postcard::to_allocvec(&wire_msg)
         .ok()
         .map(|bytes| Message::Binary(bytes.into()))
-}
-
-fn drain_outbound<S: LinkStream>(
-    ws: &mut WebSocket<S>,
-    out_rx: &mpsc::Receiver<LinkOut>,
-    pending_msg: &mut Option<Message>,
-    want_write: &mut bool,
-) -> bool {
-    loop {
-        let msg = match pending_msg.take() {
-            Some(msg) => msg,
-            None => match out_rx.try_recv() {
-                Ok(item) => match encode_outbound(item) {
-                    Some(msg) => msg,
-                    None => return false,
-                },
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => return false,
-            },
-        };
-        match ws.write(msg) {
-            Ok(()) => {}
-            Err(WsError::WriteBufferFull(unsent)) => {
-                *pending_msg = Some(*unsent);
-                *want_write = true;
-                break;
-            }
-            Err(WsError::Io(e))
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
-                ) =>
-            {
-                *want_write = true;
-                break;
-            }
-            Err(_) => return false,
-        }
-    }
-    flush_link(ws, want_write)
 }
 
 fn handle_inbound_msg(
@@ -1215,45 +1836,6 @@ fn handle_inbound_msg(
     true
 }
 
-fn drain_inbound<S: LinkStream>(
-    ws: &mut WebSocket<S>,
-    peer: MachineId,
-    given: &Given,
-    out_tx: &mpsc::Sender<LinkOut>,
-    waker: &UnixStream,
-    pending_fetches: &Mutex<BTreeMap<u64, mpsc::Sender<Result<Vec<u8>, String>>>>,
-    want_write: &mut bool,
-) -> Option<bool> {
-    let mut made_progress = false;
-    loop {
-        match ws.read() {
-            Ok(Message::Binary(bytes)) => {
-                made_progress = true;
-                if !handle_inbound_msg(&bytes, peer, given, out_tx, waker, pending_fetches) {
-                    return None;
-                }
-            }
-            Ok(Message::Ping(_)) => {
-                *want_write = true;
-                made_progress = true;
-            }
-            Ok(Message::Pong(_)) => {
-                made_progress = true;
-            }
-            Ok(Message::Close(_)) => {
-                let _ = ws.flush();
-                return None;
-            }
-            Ok(Message::Text(_) | Message::Frame(_)) => return None,
-            Err(WsError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {
-                return Some(made_progress);
-            }
-            Err(WsError::Io(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return None,
-        }
-    }
-}
-
 #[allow(unsafe_code)] // one libc::poll call on a stack-allocated two-element pollfd array
 fn poll_link(
     tcp_fd: RawFd,
@@ -1285,10 +1867,137 @@ fn poll_link(
             return Err(err);
         }
     }
+    if fds[0].revents & libc::POLLNVAL != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "peer socket descriptor closed",
+        ));
+    }
     if fds[1].revents != 0 {
-        while wake_rx.read(&mut [0u8; 64]).is_ok() {}
+        drain_wake_bytes(wake_rx);
     }
     Ok(())
+}
+
+/// Test-facing entry points for driving the production [`PeerLink`] pump directly in integration
+/// tests (bidirectional backpressure, write-blocked reads, outer-TLS `WouldBlock`, `EINTR`).
+#[doc(hidden)]
+pub mod pump_lab {
+    use super::*;
+
+    pub use super::{LinkDir, LinkIo, PeerLink, PollObserver, PollSnapshot};
+
+    /// Builds the outside door's TLS 1.3 RFC 7250 Raw Public Key server configuration.
+    pub fn rpk_server_config() -> Arc<rustls::ServerConfig> {
+        crate::door::ws_listener::build_tls_server_config()
+            .expect("build outside-door TLS 1.3 RPK server config")
+    }
+
+    /// Encodes one `PeerWireMsg::Units` binary WebSocket payload.
+    pub fn encode_units(frames: Vec<Vec<u8>>) -> Vec<u8> {
+        postcard::to_allocvec(&PeerWireMsg::Units { frames }).expect("PeerWireMsg::Units encodes")
+    }
+
+    /// Decodes one `PeerWireMsg::Units` binary WebSocket payload.
+    pub fn decode_units(bytes: &[u8]) -> Option<Vec<Vec<u8>>> {
+        match postcard::from_bytes::<PeerWireMsg>(bytes).ok()? {
+            PeerWireMsg::Units { frames } => Some(frames),
+            _ => None,
+        }
+    }
+
+    /// Sends `frames` to `peer` over an installed link in `given`.
+    pub fn send_units(given: &Given, peer: MachineId, frames: Vec<Vec<u8>>) -> Result<(), String> {
+        match given.links.try_send_units(peer, frames) {
+            Ok(res) => res,
+            Err(_) => Err("no active peer link".into()),
+        }
+    }
+
+    /// Disconnects `peer`'s active link in `given`.
+    pub fn disconnect(given: &Given, peer: MachineId) {
+        given.links.disconnect(peer);
+    }
+
+    /// Drives the production [`super::run_peer_link`] for one pre-established [`PeerLink`].
+    pub fn run_link<Io: LinkIo>(
+        link: PeerLink<Io>,
+        peer: MachineId,
+        peer_key: PublicKey,
+        dir: LinkDir,
+        given: &Given,
+    ) {
+        super::run_peer_link(link, peer, peer_key, dir, given);
+    }
+
+    /// Sender handle into a pre-wired pump loop (allows queueing messages before a single wake).
+    pub struct QueuedControl {
+        out_tx: mpsc::Sender<LinkOut>,
+        waker: UnixStream,
+        stop: Arc<AtomicBool>,
+        shutdown: Arc<dyn Fn() + Send + Sync>,
+    }
+
+    impl QueuedControl {
+        /// Pushes one `Units` message onto the pump's `out_rx` WITHOUT writing to `waker`.
+        pub fn push_units_silent(&self, frames: Vec<Vec<u8>>) -> Result<(), String> {
+            self.out_tx
+                .send(LinkOut::Units(frames))
+                .map_err(|_| "pump stopped".into())
+        }
+
+        /// Sends exactly one wake byte to the pump's `wake_rx`.
+        pub fn wake_once(&self) -> io::Result<()> {
+            (&self.waker).write_all(&[0])
+        }
+
+        /// Stops the pump cleanly.
+        pub fn stop(&self) {
+            self.stop.store(true, Ordering::SeqCst);
+            let _ = (&self.waker).write(&[1]);
+            (self.shutdown)();
+        }
+    }
+
+    /// Prepares a [`PeerLink`] and its [`QueuedControl`] to run the exact production pump loop.
+    pub fn prepare_queued<Io: LinkIo + Send + 'static>(
+        link: PeerLink<Io>,
+        peer: MachineId,
+        given: Given,
+    ) -> io::Result<(QueuedControl, JoinHandle<()>)> {
+        link.io.set_timeouts(None)?;
+        link.io.set_nonblocking(true)?;
+        let shutdown = link.io.shutdown_handle()?;
+        let (out_tx, out_rx) = mpsc::channel::<LinkOut>();
+        let (wake_rx, waker) = UnixStream::pair()?;
+        wake_rx.set_nonblocking(true)?;
+        waker.set_nonblocking(true)?;
+        let waker_for_loop = waker.try_clone()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let out_tx_bg = out_tx.clone();
+        let control = QueuedControl {
+            out_tx,
+            waker,
+            stop,
+            shutdown,
+        };
+        let handle = thread::spawn(move || {
+            let pending_fetches = Mutex::new(BTreeMap::new());
+            super::run_pump_loop(
+                link,
+                peer,
+                &given,
+                &out_tx_bg,
+                &out_rx,
+                wake_rx,
+                &waker_for_loop,
+                &stop_bg,
+                &pending_fetches,
+            );
+        });
+        Ok((control, handle))
+    }
 }
 
 #[allow(unsafe_code)] // one libc::poll call on a single stack-allocated pollfd

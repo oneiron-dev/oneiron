@@ -25,6 +25,8 @@ pub(crate) mod link;
 mod units;
 
 pub use link::{NetworkPeer, PeerTarget};
+#[doc(hidden)]
+pub use link::pump_lab;
 
 /// The longest a hand-over waits for the other door's answer.
 const GIVE_WAIT: Duration = Duration::from_secs(10);
@@ -76,12 +78,33 @@ impl Given {
         self.links.stop();
     }
     /// Serves one mutually authenticated inbound peer link accepted on the outside WebSocket door.
-    pub(crate) fn serve_accepted_peer<S: link::LinkStream>(
+    pub(crate) fn serve_accepted_peer(
         &self,
         peer: MachineId,
-        ws: tungstenite::WebSocket<S>,
+        key: PublicKey,
+        peer_link: link::PeerLink<std::net::TcpStream>,
     ) {
-        link::run_peer_link(ws, peer, link::LinkDir::Inbound, self);
+        link::run_peer_link(peer_link, peer, key, link::LinkDir::Inbound, self);
+    }
+    /// Drops any queued inbound frames from `from` (used when disconnecting a removed peer).
+    pub(crate) fn drop_from(&self, from: MachineId) {
+        self.held().retain(|(sender, _)| *sender != from);
+    }
+    /// Test synchronization hook: holds the next peer-link install right after proof/upgrade and
+    /// right before atomic installation on the door loop.
+    #[doc(hidden)]
+    pub fn on_next_peer_install(&self, hook: Box<dyn FnOnce(MachineId) + Send + 'static>) {
+        self.links.set_install_hook(hook);
+    }
+    /// True while a live network peer link is currently installed for `peer`.
+    #[doc(hidden)]
+    pub fn is_peer_connected(&self, peer: MachineId) -> bool {
+        self.links.is_connected(peer)
+    }
+    /// Registers a test observer notified whenever [`Given::put`] receives inbound frames.
+    #[doc(hidden)]
+    pub fn set_put_observer(&self, observer: Arc<dyn Fn(MachineId, usize) + Send + Sync>) {
+        self.links.set_put_observer(observer);
     }
     /// The public key of the signer this door proves with, when it is lent one.
     pub fn proves_key(&self) -> Option<PublicKey> {
@@ -102,7 +125,9 @@ impl Given {
     }
     /// Keeps the messages `from` handed in.
     pub fn put(&self, from: MachineId, messages: Vec<Vec<u8>>) {
+        let count = messages.len();
         self.held().extend(messages.into_iter().map(|message| (from, message)));
+        self.links.notify_put(from, count);
     }
     /// Everything handed in so far.
     pub fn take(&self) -> Vec<(MachineId, Vec<u8>)> {

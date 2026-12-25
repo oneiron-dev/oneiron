@@ -449,6 +449,11 @@ impl<S: Read + Write> SealedStream<S> {
     pub fn connection(&self) -> &ClientConnection {
         &self.0.conn
     }
+
+    /// Extracts the underlying TLS 1.3 client connection and transport stream.
+    pub fn into_parts(self) -> (ClientConnection, S) {
+        self.0.into_parts()
+    }
 }
 
 impl SealedStream<TcpStream> {

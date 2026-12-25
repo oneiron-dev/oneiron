@@ -116,7 +116,7 @@ pub mod inherited;
 mod vault_ids;
 mod whole_count;
 mod ws_invitee;
-mod ws_listener;
+pub(crate) mod ws_listener;
 pub(crate) mod ws_machine;
 pub mod ws_rpc;
 mod ws_sub;
@@ -420,9 +420,14 @@ enum What {
         from: core_machine::MachineId,
         req_bytes: Vec<u8>,
     },
-    /// A mutually authenticated network peer link connected (or reconnected): meet the peer and
-    /// clear its transport backoff so unacknowledged rows leave on the next turn.
-    PeerLinked(core_machine::MachineId),
+    /// Atomically checks that `peer` (with proved key `key`) is standing in the Gate right now,
+    /// installs its link into `PeerLinks::active`, and registers it with the door loop.
+    PeerLinkInstall {
+        peer: core_machine::MachineId,
+        key: core_secret::PublicKey,
+        commit: crate::outside::door_path::link::PeerInstallAction,
+        reply: mpsc::Sender<Option<u64>>,
+    },
     /// Coalesced wakeup from a network peer link after units arrived in `Given`.
     PeerWake,
     /// On-demand shallow/thin `peer_read` carried over an authenticated network peer link.
@@ -458,7 +463,7 @@ impl What {
             What::WsConnClosed(_) => ("ws.close".into(), "-".into()),
             What::WsAuth(_) => ("ws.auth".into(), "-".into()),
             What::PeerRead { .. } => ("peer_read".into(), String::new()),
-            What::PeerLinked(_) => ("peer.linked".into(), "-".into()),
+            What::PeerLinkInstall { .. } => ("peer.link_install".into(), "-".into()),
             What::PeerWake => ("peer.wake".into(), "-".into()),
             What::PeerFetch { .. } => ("peer.fetch".into(), "-".into()),
             What::Moment(_) => (whole_count::METHOD.into(), "-".into()),
@@ -729,9 +734,9 @@ impl Host {
         )?;
         let mut ws_sync: Option<WsListenerSync> = None;
         self.lend_peer_proof();
-        self.sync_ws_listener(&mut ws_manager, &mut ws_sync);
         let peer_wake_pending = Arc::new(AtomicBool::new(false));
         if let Some(given) = self.given.clone() {
+            given.set_peer_redial_ms(self.peer_redial_ms_setting());
             let hook = make_peer_door_hook(
                 send.clone(),
                 waiting.clone(),
@@ -739,6 +744,7 @@ impl Host {
             );
             given.start_peer_links(hook);
         }
+        self.sync_ws_listener(&mut ws_manager, &mut ws_sync);
         let listeners = listening(route)?;
         let abs_owner_door = std::fs::canonicalize(owner_door).unwrap_or_else(|_| {
             if owner_door.is_absolute() {
@@ -883,7 +889,7 @@ impl Host {
                     What::WsAuth(_)
                         | What::SubClose(_)
                         | What::WsConnClosed(_)
-                        | What::PeerLinked(_)
+                        | What::PeerLinkInstall { .. }
                         | What::PeerWake
                         | What::PeerFetch { .. }
                 );
@@ -1063,6 +1069,13 @@ impl Host {
             for peer in given.links.connected_peers() {
                 if !self.gate.is_peer_machine_standing(peer) {
                     given.links.disconnect(peer);
+                    given.drop_from(peer);
+                    self.met.remove(&peer);
+                    self.handed.remove(&peer);
+                    self.owed.remove(&peer);
+                    self.waiting.remove(&peer);
+                    self.pieces.remove(&peer);
+                    self.incoming.discard(peer);
                 }
             }
         }
@@ -1207,9 +1220,25 @@ impl Host {
                 }
                 return None;
             }
-            What::PeerLinked(peer) => {
-                self.meet(peer);
-                self.handed.entry(peer).or_default().reset_for_relink();
+            What::PeerLinkInstall {
+                peer,
+                key,
+                commit,
+                reply,
+            } => {
+                let installed = if self.gate.is_peer_machine_standing(peer)
+                    && self.gate.verify_peer_membership(peer, &key).is_ok()
+                {
+                    let id = commit();
+                    if id.is_some() {
+                        self.meet(peer);
+                        self.handed.entry(peer).or_default().reset_for_relink();
+                    }
+                    id
+                } else {
+                    None
+                };
+                let _ = reply.send(installed);
                 return None;
             }
             What::PeerWake => {
@@ -1271,7 +1300,7 @@ impl Host {
             | What::SubOpen(_)
             | What::SubClose(_)
             | What::WsConnClosed(_)
-            | What::PeerLinked(_)
+            | What::PeerLinkInstall { .. }
             | What::PeerWake
             | What::PeerFetch { .. }
             | What::Moment(_) => unreachable!(),
@@ -3151,18 +3180,29 @@ fn make_peer_door_hook(
     waiting: Arc<AtomicBool>,
     wake_pending: Arc<AtomicBool>,
 ) -> crate::outside::door_path::link::PeerDoorHook {
-    let send_linked = send.clone();
+    let send_install = send.clone();
+    let waiting_install = waiting.clone();
     let send_wake = send.clone();
     let send_fetch = send.clone();
     crate::outside::door_path::link::PeerDoorHook {
-        notify_linked: Arc::new(move |peer| {
-            let _ = send_linked.send(Asked {
-                what: What::PeerLinked(peer),
-                reply: Reply::None,
-                came: Instant::now(),
-                steps: None,
-                items: Vec::new(),
-            });
+        install_if_standing: Arc::new(move |peer, key, commit| {
+            let (tx, rx) = mpsc::channel();
+            send_install
+                .send(Asked {
+                    what: What::PeerLinkInstall {
+                        peer,
+                        key,
+                        commit,
+                        reply: tx,
+                    },
+                    reply: Reply::None,
+                    came: Instant::now(),
+                    steps: None,
+                    items: Vec::new(),
+                })
+                .ok()?;
+            waiting_install.store(true, Ordering::SeqCst);
+            rx.recv().ok().flatten()
         }),
         wake_loop: Arc::new(move || {
             if !wake_pending.swap(true, Ordering::SeqCst) {
@@ -3231,7 +3271,15 @@ fn may_change_ws_setting(what: &What) -> bool {
     match what {
         What::Rpc(call) => matches!(
             call.verb().as_str(),
-            "setting.set" | "setting.clear" | "checkin.answer" | "machine.remove" | "machine.redeem"
+            "setting.set"
+                | "setting.clear"
+                | "checkin.answer"
+                | "machine.remove"
+                | "machine.redeem"
+                | "vault.delete"
+                | "vault.erase"
+                | "vault.end"
+                | "vault.root"
         ),
         What::Line { line, .. } => {
             line.contains("setting.set")
@@ -3240,6 +3288,10 @@ fn may_change_ws_setting(what: &What) -> bool {
                 || line.contains("answer_pairing")
                 || line.contains("machine.remove")
                 || line.contains("machine.redeem")
+                || line.contains("vault.delete")
+                || line.contains("vault.erase")
+                || line.contains("vault.end")
+                || line.contains("vault.root")
         }
         What::WsAuth(_)
         | What::InviteePrepare(_)
@@ -3249,7 +3301,7 @@ fn may_change_ws_setting(what: &What) -> bool {
         | What::SubClose(_)
         | What::WsConnClosed(_)
         | What::PeerRead { .. }
-        | What::PeerLinked(_)
+        | What::PeerLinkInstall { .. }
         | What::PeerWake
         | What::PeerFetch { .. }
         | What::Moment(_) => false,

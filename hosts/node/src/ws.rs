@@ -117,15 +117,15 @@ impl<S: Read + Write> Wire<S> {
         self.tx.socket.get_ref()
     }
 
-    /// Converts a freshly upgraded server wire into a raw [`WebSocket`] preserving any pipelined
-    /// post-upgrade bytes (used for mutually authenticated peer-machine links).
-    pub(crate) fn into_peer_websocket(self) -> WebSocket<S> {
+    /// Extracts the underlying stream, any pipelined post-upgrade plaintext bytes, and the
+    /// WebSocket config for a freshly upgraded server peer link.
+    pub(crate) fn into_peer_parts(self) -> (S, Vec<u8>, WebSocketConfig) {
         let config = WebSocketConfig::default()
             .max_frame_size(self.limits.decoded)
             .max_message_size(self.limits.decoded);
         let buffered = self.rx.into_buffered();
         let stream = self.tx.socket.into_inner();
-        WebSocket::from_partially_read(stream, buffered, Role::Server, Some(config))
+        (stream, buffered, config)
     }
 
     /// Exchanges the initial `hello` envelopes on an upgraded socket: receives the peer's

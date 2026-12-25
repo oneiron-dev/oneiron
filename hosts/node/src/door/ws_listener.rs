@@ -12,7 +12,6 @@ use super::ws_invitee::AdmittedInvitee;
 use super::ws_machine::AdmittedMachineJoin;
 use super::{Asked, Reply, What, bind, ws_rpc};
 use crate::outside::Given;
-use crate::outside::door_path::link::LinkStream;
 use crate::ws::upgrade::{AuthDenied, UpgradeRequest};
 use crate::ws::{self, Limits, Socket};
 use core_base::register::{Name, Refusal};
@@ -75,11 +74,16 @@ static ADDR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// while joining). Private fields ensure it can only be constructed by [`bind_peer_connection`].
 pub(super) struct AdmittedPeer {
     peer: MachineId,
+    key: PublicKey,
 }
 
 impl AdmittedPeer {
     pub(super) fn peer(&self) -> MachineId {
         self.peer
+    }
+
+    pub(super) fn key(&self) -> PublicKey {
+        self.key
     }
 }
 
@@ -119,6 +123,7 @@ pub(super) fn bind_peer_connection(
         .verify_peer_membership(proved.machine(), &proved.key())?;
     Ok(AdmittedPeer {
         peer: proved.machine(),
+        key: proved.key(),
     })
 }
 
@@ -378,7 +383,7 @@ impl RawListener {
 
 /// Builds an ephemeral in-memory TLS 1.3 RFC 7250 Raw Public Key server config (X25519 key
 /// agreement, TLS 1.3 AEAD suites, resumption and session tickets disabled).
-fn build_tls_server_config() -> io::Result<Arc<ServerConfig>> {
+pub(crate) fn build_tls_server_config() -> io::Result<Arc<ServerConfig>> {
     let rng = ring::rand::SystemRandom::new();
     let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng)
         .map_err(|_| io::Error::other("failed to generate ephemeral outside-door TLS key"))?;
@@ -781,6 +786,12 @@ fn accept_loop(
 
 struct ServerTlsStream(StreamOwned<ServerConnection, TcpStream>);
 
+impl ServerTlsStream {
+    fn into_parts(self) -> (ServerConnection, TcpStream) {
+        self.0.into_parts()
+    }
+}
+
 impl Read for ServerTlsStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.0.read(buf)
@@ -809,30 +820,15 @@ impl Socket for ServerTlsStream {
     }
 }
 
-impl LinkStream for ServerTlsStream {
-    fn raw_fd(&self) -> RawFd {
-        self.0.get_ref().as_raw_fd()
-    }
-
-    fn set_nonblocking(&self, on: bool) -> io::Result<()> {
-        self.0.get_ref().set_nonblocking(on)
-    }
-
-    fn set_timeouts(&self, timeout: Option<Duration>) -> io::Result<()> {
-        self.0.get_ref().set_read_timeout(timeout)?;
-        self.0.get_ref().set_write_timeout(timeout)
-    }
-
-    fn try_clone_tcp(&self) -> io::Result<TcpStream> {
-        self.0.get_ref().try_clone()
-    }
-}
-
 trait WsStream: Socket + Send + 'static {
     fn set_timeouts(&self, timeout: Option<Duration>) -> io::Result<()>;
     fn shutdown_handle(&self) -> io::Result<ShutdownHandle>;
-    fn serve_peer_link(_wire: crate::ws::Wire<Self>, _peer: MachineId, _given: &Given)
-    where
+    fn serve_peer_link(
+        _wire: crate::ws::Wire<Self>,
+        _peer: MachineId,
+        _key: PublicKey,
+        _given: &Given,
+    ) where
         Self: Sized,
     {
     }
@@ -859,8 +855,29 @@ impl WsStream for ServerTlsStream {
         self.0.get_ref().try_clone().map(ShutdownHandle::Tcp)
     }
 
-    fn serve_peer_link(wire: crate::ws::Wire<Self>, peer: MachineId, given: &Given) {
-        given.serve_accepted_peer(peer, wire.into_peer_websocket());
+    fn serve_peer_link(
+        wire: crate::ws::Wire<Self>,
+        peer: MachineId,
+        key: PublicKey,
+        given: &Given,
+    ) {
+        let (stream, buffered, config) = wire.into_peer_parts();
+        let (conn, tcp) = stream.into_parts();
+        let ws = tungstenite::protocol::WebSocketContext::from_partially_read(
+            buffered,
+            tungstenite::protocol::Role::Server,
+            Some(config),
+        );
+        given.serve_accepted_peer(
+            peer,
+            key,
+            crate::outside::door_path::link::PeerLink::new(
+                ws,
+                rustls::Connection::Server(conn),
+                None,
+                tcp,
+            ),
+        );
     }
 }
 
@@ -1178,7 +1195,7 @@ fn finish_upgrade_and_serve<S: WsStream>(
         }
         DoorActor::Peer(admitted_peer) => {
             if let Some(given) = given {
-                S::serve_peer_link(wire, admitted_peer.peer(), given);
+                S::serve_peer_link(wire, admitted_peer.peer(), admitted_peer.key(), given);
             }
         }
         DoorActor::MachineJoin(admitted_machine) => {

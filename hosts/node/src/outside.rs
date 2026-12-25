@@ -27,6 +27,8 @@ pub mod weights;
 pub use beside::Beside;
 pub use confine::Confine;
 pub use door_path::{DoorPath, Given, NetworkPeer, PeerTarget, give};
+#[doc(hidden)]
+pub use door_path::pump_lab;
 pub use http::{ACT_HEADER, Address, CERTIFICATE_REFUSED, HttpPort, NAME_NOT_RESOLVED, NO_TLS_SESSION, Network, Reached, Resolver};
 pub use process::{ProcessPort, Speakers};
 
