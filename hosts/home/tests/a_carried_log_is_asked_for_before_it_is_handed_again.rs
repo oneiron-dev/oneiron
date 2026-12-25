@@ -1,8 +1,9 @@
-//! A carried log is asked for before it is handed again (objective 61 row 6, Design 25 Dec 08:11 and 08:53).
+//! A carried log is asked for before it is handed again (objective 61 row 6, Design 25 Dec 08:11, 08:53, and 15:00).
 //!
-//! Proofs (a) through (e) run on the vault's own `import.session` with `board.start.deadline_ms` set low in the test
-//! (never on a stand-in alone). The recording proxy door forwards every call to the real vault and records asks
-//! (`snapshot` + `total`, no `offset`, empty `bytes`) apart from byte-carrying `import.session` calls (`sent`).
+//! Every proof runs on the vault's own `import.session` and owns the order of the events its asserts rest on:
+//! the proxy door ends the caller's wait by keeping the vault's answer from the hook (either after or before the
+//! vault commits the last piece), holds/releases calls on explicit events, and the test goes on only after seeing
+//! the vault's own answer to the last piece (never a sleep or another call's side effect).
 
 use core_gate::kinds::{
     TABLE_HELD, TABLE_RECEIPT, TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE, TABLE_SESSION_BINDING,
@@ -13,14 +14,14 @@ use core_pack_api::base::hex;
 use core_pack_api::rows::conversation::{SessionBody, TABLE_SESSION};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use host_node::door;
 use host_node::hook::{AS_VAR, PLACE_VAR, ROOM_VAR, SESSION_LOGS};
 use proofs_host::kit::sha256;
 use proofs_host::program::{Home, Seat, program_is, read, text, world};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -28,13 +29,17 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ONEIRON: &str = env!("CARGO_BIN_EXE_oneiron");
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const KIT_PIECE: usize = 32 * 1024;
-const LONG_MS: u64 = 60_000;
-const LOW_MS: u64 = 80;
+// Out of the verdict: board.start.deadline_ms must hold while the vault answers and commits (not the proofs' subject).
+const LONG_MS: u64 = 180_000;
+// Out of the verdict: the far kit's RECOVERY wait (tools/m2/session_event.py) must hold while the vault answers and imports (not the proofs' subject).
+const KIT_RECOVERY_SECS: u64 = 180;
+// Failsafe: turns a hang into a red if an expected proxy or vault event never arrives; never decides an order.
+const FAILSAFE: Duration = Duration::from_secs(120);
 
 fn text_of(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
@@ -99,33 +104,117 @@ enum AskOverride {
     UnknownJson(Value),
 }
 
-struct ProxyState {
-    asks: Vec<SentImport>,
-    sent: Vec<SentImport>,
-    low_deadline: Option<(u64, usize, usize)>,
-    kill_on_last: Option<mpsc::Sender<()>>,
-    ask_override: Option<AskOverride>,
-    last_piece_forwarded: bool,
+#[derive(Clone, Debug)]
+struct RecordedAsk {
+    args: SentImport,
+    answer: Option<Value>,
 }
 
-impl Default for ProxyState {
-    fn default() -> Self {
-        Self {
-            asks: Vec::new(),
-            sent: Vec::new(),
-            low_deadline: None,
-            kill_on_last: None,
-            ask_override: None,
-            last_piece_forwarded: false,
+#[derive(Debug)]
+struct LastPieceOutcome {
+    answer: Value,
+    import_time: Duration,
+    hook_was_still_waiting: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LastPieceOrder {
+    /// Vault receives and commits the last piece while the hook is still waiting, then the proxy
+    /// keeps the vault's answer from the hook.
+    CommitBeforeHookGivesUp,
+    /// Proxy holds the last piece before forwarding it to the vault and closes the hook first so
+    /// the hook gives up before the vault sees the last piece; the test then releases the held
+    /// piece and waits for the vault's own answer event.
+    CommitAfterHookGivesUp,
+}
+
+enum LastPieceMatch {
+    /// Match the very next final piece (`offset + bytes.len() >= total`).
+    NextLast,
+    /// Match the final piece for `turn` only AFTER seeing `offset == 0` for that same `turn`
+    /// (skips Pass 1's commit and the immediate post-Pass-1 probe that rewinds to byte 0).
+    AfterZeroForTurn { turn: String, saw_zero: bool },
+}
+
+impl LastPieceMatch {
+    fn matches(&mut self, args: &SentImport, is_last: bool) -> bool {
+        match self {
+            LastPieceMatch::NextLast => is_last,
+            LastPieceMatch::AfterZeroForTurn { turn, saw_zero } => {
+                if args.turn.as_deref() != Some(turn.as_str()) {
+                    return false;
+                }
+                if args.offset == Some(0) {
+                    *saw_zero = true;
+                }
+                *saw_zero && is_last
+            }
         }
     }
+}
+
+enum LastPieceAction {
+    CommitBeforeHookGivesUp {
+        answered_tx: mpsc::Sender<LastPieceOutcome>,
+    },
+    CommitAfterHookGivesUp {
+        held_tx: mpsc::Sender<()>,
+        release_rx: mpsc::Receiver<()>,
+        answered_tx: mpsc::Sender<LastPieceOutcome>,
+    },
+    HoldForKill {
+        arrived_tx: mpsc::Sender<()>,
+        done_rx: mpsc::Receiver<()>,
+    },
+}
+
+struct LastPiecePlan {
+    matcher: LastPieceMatch,
+    action: LastPieceAction,
+}
+
+struct AskGate {
+    native: String,
+    answered_tx: mpsc::Sender<Value>,
+    reply_release_rx: mpsc::Receiver<()>,
+}
+
+struct HeldLastPiece {
+    held_rx: mpsc::Receiver<()>,
+    release_tx: mpsc::Sender<()>,
+    answered_rx: mpsc::Receiver<LastPieceOutcome>,
+}
+
+struct AskGateHandle {
+    answered_rx: mpsc::Receiver<Value>,
+    reply_release_tx: mpsc::Sender<()>,
+}
+
+#[derive(Default)]
+struct ProxyState {
+    asks: Vec<RecordedAsk>,
+    sent: Vec<SentImport>,
+    last_piece_plan: Option<LastPiecePlan>,
+    ask_gate: Option<AskGate>,
+    ask_override: Option<AskOverride>,
+}
+
+fn hook_is_still_waiting(hook: &mut UnixStream) -> bool {
+    if hook.set_nonblocking(true).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 1];
+    let still_open = matches!(
+        hook.read(&mut buf),
+        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
+    );
+    let _ = hook.set_nonblocking(false);
+    still_open
 }
 
 struct ProxyDoor {
     at: PathBuf,
     vault_seats: PathBuf,
-    vault_owner: PathBuf,
-    place: Value,
     state: Mutex<ProxyState>,
     over: AtomicBool,
 }
@@ -137,8 +226,6 @@ impl ProxyDoor {
         let door = Arc::new(ProxyDoor {
             at,
             vault_seats: home.seats.clone(),
-            vault_owner: home.door.clone(),
-            place: home.place.clone(),
             state: Mutex::default(),
             over: AtomicBool::new(false),
         });
@@ -158,22 +245,30 @@ impl ProxyDoor {
     }
 
     fn serve(&self, mut hook: UnixStream) -> Option<()> {
-        let reader = BufReader::new(hook.try_clone().ok()?);
-        for line in reader.lines().map_while(Result::ok) {
+        let mut lines = BufReader::new(hook.try_clone().ok()?).lines();
+        while let Some(Ok(line)) = lines.next() {
             let importing = line.contains(r#""verb":"import.session""#);
             let parsed = importing
                 .then(|| serde_json::from_str::<RpcImport>(&line).ok())
                 .flatten();
 
             if let Some(rpc) = &parsed {
-                let is_ask = rpc.params.args.is_ask();
-                if is_ask {
-                    let override_reply = {
+                if rpc.params.args.is_ask() {
+                    let (override_reply, ask_gate) = {
                         let mut st = self.state.lock().unwrap();
-                        st.asks.push(rpc.params.args.clone());
-                        st.ask_override.clone()
+                        let gate = if st
+                            .ask_gate
+                            .as_ref()
+                            .is_some_and(|g| g.native == rpc.params.args.native)
+                        {
+                            st.ask_gate.take()
+                        } else {
+                            None
+                        };
+                        (st.ask_override.clone(), gate)
                     };
                     if let Some(mode) = override_reply {
+                        self.record_ask(rpc.params.args.clone(), None);
                         match mode {
                             AskOverride::DropConnection => return None,
                             AskOverride::OlderRefusal => {
@@ -220,69 +315,112 @@ impl ProxyDoor {
                             }
                         }
                     }
-                } else {
-                    let kill_tx = {
-                        let mut st = self.state.lock().unwrap();
-                        st.sent.push(rpc.params.args.clone());
-                        let is_last = rpc
-                            .params
-                            .args
-                            .offset
-                            .zip(rpc.params.args.total)
-                            .is_some_and(|(o, t)| o + rpc.params.args.bytes.len() >= t);
-                        if is_last {
-                            st.last_piece_forwarded = true;
-                            st.kill_on_last.take()
-                        } else {
-                            None
+
+                    let answer = self.forward_to_vault(&line)?;
+                    let answer_json: Value =
+                        serde_json::from_str(answer.trim()).unwrap_or(Value::Null);
+                    self.record_ask(rpc.params.args.clone(), Some(answer_json.clone()));
+                    if let Some(gate) = ask_gate {
+                        let _ = gate.answered_tx.send(answer_json);
+                        let _ = gate.reply_release_rx.recv_timeout(FAILSAFE);
+                    }
+                    hook.write_all(answer.as_bytes()).ok()?;
+                    continue;
+                }
+
+                let is_last = rpc
+                    .params
+                    .args
+                    .offset
+                    .zip(rpc.params.args.total)
+                    .is_some_and(|(o, t)| o + rpc.params.args.bytes.len() >= t);
+                let action = {
+                    let mut st = self.state.lock().unwrap();
+                    st.sent.push(rpc.params.args.clone());
+                    let matched = st
+                        .last_piece_plan
+                        .as_mut()
+                        .is_some_and(|p| p.matcher.matches(&rpc.params.args, is_last));
+                    if matched {
+                        st.last_piece_plan.take().map(|p| p.action)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(action) = action {
+                    match action {
+                        LastPieceAction::CommitBeforeHookGivesUp { answered_tx } => {
+                            let began = Instant::now();
+                            let answer = self.forward_to_vault(&line)?;
+                            let import_time = began.elapsed();
+                            let hook_was_still_waiting = hook_is_still_waiting(&mut hook);
+                            // Keep the vault's answer from the hook after the vault has committed.
+                            let _ = hook.shutdown(Shutdown::Both);
+                            drop(lines);
+                            drop(hook);
+                            let answer_json: Value =
+                                serde_json::from_str(answer.trim()).unwrap_or(Value::Null);
+                            let _ = answered_tx.send(LastPieceOutcome {
+                                answer: answer_json,
+                                import_time,
+                                hook_was_still_waiting,
+                            });
+                            return None;
                         }
-                    };
-                    if let Some(tx) = kill_tx {
-                        let mut vault = UnixStream::connect(&self.vault_seats).ok()?;
-                        vault.write_all(format!("{line}\n").as_bytes()).ok()?;
-                        vault.flush().ok()?;
-                        // Let the host pull the request off the socket and enter `import.session`.
-                        thread::sleep(Duration::from_millis(25));
-                        let _ = tx.send(());
-                        let mut sink = Vec::new();
-                        let _ = BufReader::new(vault).read_until(b'\n', &mut sink);
-                        return None;
+                        LastPieceAction::CommitAfterHookGivesUp {
+                            held_tx,
+                            release_rx,
+                            answered_tx,
+                        } => {
+                            // Keep the answer from the hook BEFORE forwarding the last piece to the vault.
+                            let _ = hook.shutdown(Shutdown::Both);
+                            drop(lines);
+                            drop(hook);
+                            let _ = held_tx.send(());
+                            if release_rx.recv_timeout(FAILSAFE).is_err() {
+                                return None;
+                            }
+                            let began = Instant::now();
+                            let answer = self.forward_to_vault(&line)?;
+                            let import_time = began.elapsed();
+                            let answer_json: Value =
+                                serde_json::from_str(answer.trim()).unwrap_or(Value::Null);
+                            let _ = answered_tx.send(LastPieceOutcome {
+                                answer: answer_json,
+                                import_time,
+                                hook_was_still_waiting: false,
+                            });
+                            return None;
+                        }
+                        LastPieceAction::HoldForKill {
+                            arrived_tx,
+                            done_rx,
+                        } => {
+                            // Hold the last piece before forwarding to the vault so `home.lose()`
+                            // stops the host deterministically before the last call can commit.
+                            let _ = arrived_tx.send(());
+                            let _ = done_rx.recv_timeout(FAILSAFE);
+                            let _ = hook.shutdown(Shutdown::Both);
+                            drop(lines);
+                            drop(hook);
+                            return None;
+                        }
                     }
                 }
             }
 
             let answer = self.forward_to_vault(&line)?;
-
-            if let Some(rpc) = &parsed
-                && !rpc.params.args.is_ask()
-                && let Some((off, tot)) = rpc.params.args.offset.zip(rpc.params.args.total)
-            {
-                let end = off + rpc.params.args.bytes.len();
-                let arm = {
-                    let mut st = self.state.lock().unwrap();
-                    if let Some((low_ms, kit_piece, remaining)) = st.low_deadline
-                        && end < tot
-                        && end + kit_piece >= tot
-                    {
-                        if remaining <= 1 {
-                            st.low_deadline = None;
-                            Some(low_ms)
-                        } else {
-                            st.low_deadline = Some((low_ms, kit_piece, remaining - 1));
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                };
-                if let Some(low_ms) = arm {
-                    self.set_deadline_ms(low_ms);
-                }
-            }
-
             hook.write_all(answer.as_bytes()).ok()?;
         }
         Some(())
+    }
+
+    fn record_ask(&self, args: SentImport, answer: Option<Value>) {
+        self.state
+            .lock()
+            .unwrap()
+            .asks
+            .push(RecordedAsk { args, answer });
     }
 
     fn forward_to_vault(&self, line: &str) -> Option<String> {
@@ -294,22 +432,14 @@ impl ProxyDoor {
         (!answer.is_empty()).then(|| text_of(&answer))
     }
 
-    fn set_deadline_ms(&self, ms: u64) {
-        let params = json!({
-            "verb": "setting.set",
-            "place": self.place,
-            "args": {
-                "key": "board.start.deadline_ms",
-                "place": "Vault",
-                "value": {"Int": ms}
-            }
-        })
-        .to_string();
-        let ans = door::ask_raw(&self.vault_owner, "call", &params).expect("setting.set");
-        assert_eq!(ans["result"]["answer"], "done", "{ans}");
+    fn take_asks(&self) -> Vec<SentImport> {
+        self.take_ask_records()
+            .into_iter()
+            .map(|r| r.args)
+            .collect()
     }
 
-    fn take_asks(&self) -> Vec<SentImport> {
+    fn take_ask_records(&self) -> Vec<RecordedAsk> {
         std::mem::take(&mut self.state.lock().unwrap().asks)
     }
 
@@ -321,33 +451,68 @@ impl ProxyDoor {
         let mut st = self.state.lock().unwrap();
         st.asks.clear();
         st.sent.clear();
-        st.last_piece_forwarded = false;
     }
 
-    fn arm_low_deadline_before_last(&self, low_ms: u64, kit_piece: usize) {
-        self.arm_low_deadline_on_pass(low_ms, kit_piece, 1);
+    fn arm_commit_before_hook_gives_up(
+        &self,
+        matcher: LastPieceMatch,
+    ) -> mpsc::Receiver<LastPieceOutcome> {
+        let (answered_tx, answered_rx) = mpsc::channel();
+        self.state.lock().unwrap().last_piece_plan = Some(LastPiecePlan {
+            matcher,
+            action: LastPieceAction::CommitBeforeHookGivesUp { answered_tx },
+        });
+        answered_rx
     }
 
-    fn arm_low_deadline_on_pass(&self, low_ms: u64, kit_piece: usize, pass: usize) {
-        let mut st = self.state.lock().unwrap();
-        st.low_deadline = Some((low_ms, kit_piece, pass));
-        st.last_piece_forwarded = false;
+    fn arm_commit_after_hook_gives_up(&self, matcher: LastPieceMatch) -> HeldLastPiece {
+        let (held_tx, held_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (answered_tx, answered_rx) = mpsc::channel();
+        self.state.lock().unwrap().last_piece_plan = Some(LastPiecePlan {
+            matcher,
+            action: LastPieceAction::CommitAfterHookGivesUp {
+                held_tx,
+                release_rx,
+                answered_tx,
+            },
+        });
+        HeldLastPiece {
+            held_rx,
+            release_tx,
+            answered_rx,
+        }
     }
 
-    fn arm_kill_on_last(&self) -> mpsc::Receiver<()> {
-        let (tx, rx) = mpsc::channel();
-        let mut st = self.state.lock().unwrap();
-        st.kill_on_last = Some(tx);
-        st.last_piece_forwarded = false;
-        rx
+    fn arm_hold_for_kill(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (arrived_tx, arrived_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        self.state.lock().unwrap().last_piece_plan = Some(LastPiecePlan {
+            matcher: LastPieceMatch::NextLast,
+            action: LastPieceAction::HoldForKill {
+                arrived_tx,
+                done_rx,
+            },
+        });
+        (arrived_rx, done_tx)
+    }
+
+    fn arm_on_next_ask(&self, native: &str) -> AskGateHandle {
+        let (answered_tx, answered_rx) = mpsc::channel();
+        let (reply_release_tx, reply_release_rx) = mpsc::channel();
+        self.state.lock().unwrap().ask_gate = Some(AskGate {
+            native: native.to_owned(),
+            answered_tx,
+            reply_release_rx,
+        });
+        AskGateHandle {
+            answered_rx,
+            reply_release_tx,
+        }
     }
 
     fn set_ask_override(&self, mode: Option<AskOverride>) {
         self.state.lock().unwrap().ask_override = mode;
-    }
-
-    fn last_piece_forwarded(&self) -> bool {
-        self.state.lock().unwrap().last_piece_forwarded
     }
 }
 
@@ -406,8 +571,19 @@ sys.exit(ran.returncode)
         fs::write(&ssh, stand_in).unwrap();
         fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
 
-        let carries =
-            adapter("EVENT").replace("PIECE = 512 * 1024", &format!("PIECE = {piece_size}"));
+        let event_src = adapter("EVENT");
+        assert!(
+            event_src.contains("PIECE = 512 * 1024"),
+            "session_event.py PIECE constant changed"
+        );
+        assert!(
+            event_src.contains("RECOVERY = 10"),
+            "session_event.py RECOVERY constant changed"
+        );
+        // Out of the verdict: the far kit's RECOVERY wait must hold while the vault answers and imports on a busy machine.
+        let carries = event_src
+            .replace("PIECE = 512 * 1024", &format!("PIECE = {piece_size}"))
+            .replace("RECOVERY = 10", &format!("RECOVERY = {KIT_RECOVERY_SECS}"));
         let ssh_adapter = adapter("SSH");
         let run = ["python3", "-I", "-c"];
         let mut words: Vec<String> = [&run[..], &[&carries], &run, &[&ssh_adapter, "vault-host"]]
@@ -584,9 +760,7 @@ fn claude_exchange(session: &str, idx: usize, asked: &str, said: &str) -> String
     format!("{u}\n{a}\n")
 }
 
-/// Builds a multi-piece Claude log (~360 KiB, ~6 pieces at 64 KiB, 320 exchanges / 640 messages)
-/// whose final-piece import takes hundreds of milliseconds in debug mode so a low `board.start.deadline_ms`
-/// deterministically expires while the real vault finishes and commits it.
+/// Builds a multi-piece Claude log (> 3 * `KIT_PIECE` bytes) for piecewise `import.session` proofs.
 fn heavy_multi_piece_log(session: &str, prompt: &str, exchanges: usize) -> String {
     let mut out = String::new();
     let pad = "measured grain sack ".repeat(35);
@@ -644,29 +818,104 @@ fn home_with_import() -> Home {
     home
 }
 
-/// Starts a session, writes a heavy multi-piece log, and runs `far.stop` with `board.start.deadline_ms`
-/// lowered right before the last piece so the caller times out while the vault's own import finishes and commits.
-fn run_timed_out_last_piece(
+fn count_imported_sessions(home: &mut Home) -> usize {
+    home.stop();
+    home.machine
+        .stored_rows()
+        .into_iter()
+        .filter(|(k, r)| {
+            k.table == TABLE_SESSION
+                && r.read_in_form::<SessionBody>()
+                    .is_ok_and(|b| !b.kept.is_empty())
+        })
+        .count()
+}
+
+/// Starts a session, writes a multi-piece log, and runs `far.stop` with the proxy door holding
+/// the last piece BEFORE forwarding it to the vault and closing the hook socket first.
+/// Returns `(turn_id, held_last_piece)` once the hook has exited and the vault is confirmed not
+/// to have committed the last piece yet.
+fn stop_with_held_last_piece(
     home: &Home,
     far: &FarSeat,
     session: &str,
     prompt: &str,
     whole: &str,
-) -> (String, String) {
+) -> (String, HeldLastPiece) {
     fs::write(far.log(session), prior_exchanges(whole)).unwrap();
     far.start(session, prompt);
     fs::write(far.log(session), whole).unwrap();
-    far.door.arm_low_deadline_before_last(LOW_MS, KIT_PIECE);
+    let held = far
+        .door
+        .arm_commit_after_hook_gives_up(LastPieceMatch::NextLast);
     let ran = far.stop(session);
-    // Restore long deadline (also serializes behind the in-flight `import.session` on the door loop).
-    home.set("board.start.deadline_ms", json!({"Int": LONG_MS}));
-    assert!(
-        far.door.last_piece_forwarded(),
-        "last piece must have been forwarded to the vault: {ran:?}"
-    );
+    held.held_rx
+        .recv_timeout(FAILSAFE)
+        .expect("last piece reached proxy and was held");
     assert!(
         ran.err.contains("not all in the vault yet"),
-        "expected caller wait timeout on last piece, got: {ran:?}"
+        "expected unanswered last piece error, got: {ran:?}"
+    );
+    let (turn_id, started_before) = find_turn_by_text(home, &far.room, prompt);
+    assert!(
+        started_before.is_none(),
+        "L1: vault must NOT have committed while last piece is held: {started_before:?}"
+    );
+    (turn_id, held)
+}
+
+/// Starts a session, writes a heavy multi-piece log, and runs `far.stop` in the chosen owned order
+/// (`CommitBeforeHookGivesUp` or `CommitAfterHookGivesUp`). Returns only after seeing the vault's
+/// own `"done"` answer to the last piece.
+fn run_unanswered_last_piece(
+    home: &Home,
+    far: &FarSeat,
+    session: &str,
+    prompt: &str,
+    whole: &str,
+    order: LastPieceOrder,
+) -> (String, String) {
+    let outcome = match order {
+        LastPieceOrder::CommitBeforeHookGivesUp => {
+            fs::write(far.log(session), prior_exchanges(whole)).unwrap();
+            far.start(session, prompt);
+            fs::write(far.log(session), whole).unwrap();
+            let answered_rx = far
+                .door
+                .arm_commit_before_hook_gives_up(LastPieceMatch::NextLast);
+            let ran = far.stop(session);
+            assert!(
+                ran.err.contains("not all in the vault yet"),
+                "expected unanswered last piece error, got: {ran:?}"
+            );
+            let outcome = answered_rx
+                .recv_timeout(FAILSAFE)
+                .expect("vault answered last piece before hook gave up");
+            assert!(
+                outcome.hook_was_still_waiting,
+                "L1: vault must commit BEFORE the hook gives up"
+            );
+            outcome
+        }
+        LastPieceOrder::CommitAfterHookGivesUp => {
+            let (_, held) = stop_with_held_last_piece(home, far, session, prompt, whole);
+            held.release_tx
+                .send(())
+                .expect("release held last piece to vault");
+            held.answered_rx
+                .recv_timeout(FAILSAFE)
+                .expect("vault answered held last piece after hook gave up")
+        }
+    };
+    assert_eq!(
+        outcome.answer["result"]["answer"], "done",
+        "vault must commit last piece: {}",
+        outcome.answer
+    );
+    println!(
+        "last_piece_import_ms={} ({:?}) session={session}",
+        outcome.import_time.as_millis(),
+        outcome.import_time
     );
     let (turn_id, started_session) = find_turn_by_text(home, &far.room, prompt);
     let sid =
@@ -686,8 +935,14 @@ fn a_last_piece_that_outlives_its_callers_wait_still_stands() {
     let whole = heavy_multi_piece_log(session, "weigh the barley sacks", 140);
     assert!(whole.len() > 3 * KIT_PIECE);
 
-    let (turn_id, sid) =
-        run_timed_out_last_piece(&home, &far, session, "weigh the barley sacks", &whole);
+    let (turn_id, sid) = run_unanswered_last_piece(
+        &home,
+        &far,
+        session,
+        "weigh the barley sacks",
+        &whole,
+        LastPieceOrder::CommitAfterHookGivesUp,
+    );
 
     let mark = far.vault_mark(session).expect("vault mark still exists");
     assert_eq!(
@@ -710,18 +965,17 @@ fn a_last_piece_that_outlives_its_callers_wait_still_stands() {
     assert!(!sess["messages"].as_array().unwrap().is_empty());
 }
 
-#[test]
-fn a_seats_next_hand_over_of_a_kept_version_is_kept_with_no_byte() {
-    let home = home_with_import();
-    let far = FarSeat::new(&home, "seat-b", KIT_PIECE);
-    let session_a = "sess-proof-b-a1";
-    let whole = heavy_multi_piece_log(session_a, "mill the oats", 140);
+fn check_proof_b(home: &Home, seat_name: &str, order: LastPieceOrder) -> Value {
+    let far = FarSeat::new(home, seat_name, KIT_PIECE);
+    let session_a = format!("{seat_name}-a1");
+    let whole = heavy_multi_piece_log(&session_a, "mill the oats", 140);
     let snapshot = sha256(whole.as_bytes());
-    let (turn_a, sid_a) = run_timed_out_last_piece(&home, &far, session_a, "mill the oats", &whole);
+    let (turn_a, sid_a) =
+        run_unanswered_last_piece(home, &far, &session_a, "mill the oats", &whole, order);
 
     // Part 1 (A1): seat's next hand-over asks first, hears KEPT, clears both marks, sends 0 log bytes.
     far.door.clear_records();
-    let ran = far.start("sess-proof-b-next", "sweep the mill");
+    let ran = far.start(&format!("{seat_name}-next"), "sweep the mill");
     assert!(ran.err.is_empty(), "next hand-over failed: {ran:?}");
 
     let asks = far.door.take_asks();
@@ -740,7 +994,7 @@ fn a_seats_next_hand_over_of_a_kept_version_is_kept_with_no_byte() {
         sent.is_empty(),
         "0 bytes of the log may be received by the door on a kept version: sent={sent:?}"
     );
-    let mark = far.vault_mark(session_a);
+    let mark = far.vault_mark(&session_a);
     assert!(
         mark.as_ref().is_none_or(|m| m["owed"] == json!(false)
             && m["links"] == json!([])
@@ -748,10 +1002,10 @@ fn a_seats_next_hand_over_of_a_kept_version_is_kept_with_no_byte() {
         "vault mark must be cleared: {mark:?}"
     );
     assert!(
-        far.kit_mark(session_a).is_none(),
+        far.kit_mark(&session_a).is_none(),
         "kit mark must be cleared once kept"
     );
-    let sess = read_session(&home, &sid_a);
+    let sess = read_session(home, &sid_a);
     assert!(
         sess["links"]
             .as_array()
@@ -761,13 +1015,13 @@ fn a_seats_next_hand_over_of_a_kept_version_is_kept_with_no_byte() {
 
     // Part 2 (A2): even without `unsure_version` on the vault mark, when the door refuses offset > 0
     // (`input_unreadable`), the hook asks BEFORE telling the kit to rewind to byte 0 and settles KEPT.
-    let session_c = "sess-proof-b-a2";
-    let whole_c = heavy_multi_piece_log(session_c, "stack the flour", 120);
+    let session_c = format!("{seat_name}-a2");
+    let whole_c = heavy_multi_piece_log(&session_c, "stack the flour", 120);
     let snap_c = sha256(whole_c.as_bytes());
     let (turn_c, sid_c) =
-        run_timed_out_last_piece(&home, &far, session_c, "stack the flour", &whole_c);
+        run_unanswered_last_piece(home, &far, &session_c, "stack the flour", &whole_c, order);
     // Strip `unsure_version` from the vault mark so A1 does not fire and A2 is exercised.
-    let mark_path = far.vault_mark_path(session_c);
+    let mark_path = far.vault_mark_path(&session_c);
     let mut mark_c: Value = serde_json::from_slice(&fs::read(&mark_path).unwrap()).unwrap();
     if let Some(obj) = mark_c.as_object_mut() {
         obj.remove("unsure_version");
@@ -775,7 +1029,7 @@ fn a_seats_next_hand_over_of_a_kept_version_is_kept_with_no_byte() {
     fs::write(&mark_path, mark_c.to_string()).unwrap();
 
     far.door.clear_records();
-    let ran = far.start("sess-proof-b-after-a2", "lock the barn");
+    let ran = far.start(&format!("{seat_name}-after-a2"), "lock the barn");
     assert!(ran.err.is_empty(), "A2 hand-over failed: {ran:?}");
     let asks_c = far.door.take_asks();
     let sent_c = far.door.take_sent();
@@ -790,29 +1044,38 @@ fn a_seats_next_hand_over_of_a_kept_version_is_kept_with_no_byte() {
         "A2 must NOT rewind to byte 0 for a kept version: sent={sent_c:?}"
     );
     assert!(
-        far.kit_mark(session_c).is_none(),
+        far.kit_mark(&session_c).is_none(),
         "kit mark C cleared by A2"
     );
-    let sess_c = read_session(&home, &sid_c);
+    let sess_c = read_session(home, &sid_c);
     assert!(
         sess_c["links"]
             .as_array()
             .unwrap()
             .contains(&json!({"room": far.room, "turn": turn_c}))
     );
+    far.room
 }
 
 #[test]
-fn a_seat_start_with_no_kit_clears_the_mark_by_the_ask_alone() {
+fn a_seats_next_hand_over_of_a_kept_version_is_kept_with_no_byte() {
     let home = home_with_import();
-    let far = FarSeat::new(&home, "seat-c", KIT_PIECE);
-    let session = "sess-proof-c";
-    let whole = heavy_multi_piece_log(session, "mend the harness", 140);
+    check_proof_b(&home, "seat-b", LastPieceOrder::CommitAfterHookGivesUp);
+}
+
+fn check_proof_c(home: &Home, room: Option<Value>, seat_name: &str, order: LastPieceOrder) {
+    let far = match room {
+        Some(room) => FarSeat::in_room(home, room, seat_name, KIT_PIECE),
+        None => FarSeat::new(home, seat_name, KIT_PIECE),
+    };
+    let session = format!("{seat_name}-s");
+    let whole = heavy_multi_piece_log(&session, "mend the harness", 140);
     let snapshot = sha256(whole.as_bytes());
-    let (turn_id, sid) = run_timed_out_last_piece(&home, &far, session, "mend the harness", &whole);
+    let (turn_id, sid) =
+        run_unanswered_last_piece(home, &far, &session, "mend the harness", &whole, order);
 
     let before = far
-        .vault_mark(session)
+        .vault_mark(&session)
         .expect("vault mark stands before start");
     assert_eq!(before["owed"], json!(true), "{before}");
     assert!(
@@ -821,7 +1084,7 @@ fn a_seat_start_with_no_kit_clears_the_mark_by_the_ask_alone() {
     );
 
     far.door.clear_records();
-    let ran = far.start_without_kit("sess-proof-c-next", "start without kit");
+    let ran = far.start_without_kit(&format!("{seat_name}-next"), "start without kit");
     assert!(ran.err.is_empty(), "start without kit failed: {ran:?}");
 
     let asks = far.door.take_asks();
@@ -840,7 +1103,7 @@ fn a_seat_start_with_no_kit_clears_the_mark_by_the_ask_alone() {
         "0 bytes of the log may be sent: sent={sent:?}"
     );
 
-    let after = far.vault_mark(session);
+    let after = far.vault_mark(&session);
     assert!(
         after.as_ref().is_none_or(|m| m["owed"] == json!(false)
             && m["links"] == json!([])
@@ -848,12 +1111,23 @@ fn a_seat_start_with_no_kit_clears_the_mark_by_the_ask_alone() {
             && m["unsure_version"].is_null()),
         "A3 must clear the mark: {after:?}"
     );
-    let sess = read_session(&home, &sid);
+    let sess = read_session(home, &sid);
     assert!(
         sess["links"]
             .as_array()
             .unwrap()
             .contains(&json!({"room": far.room, "turn": turn_id}))
+    );
+}
+
+#[test]
+fn a_seat_start_with_no_kit_clears_the_mark_by_the_ask_alone() {
+    let home = home_with_import();
+    check_proof_c(
+        &home,
+        None,
+        "seat-c",
+        LastPieceOrder::CommitAfterHookGivesUp,
     );
 }
 
@@ -872,13 +1146,14 @@ fn a_host_stopped_inside_the_last_call_goes_on_from_next_and_keeps_one_session()
     let (turn_id, _) = find_turn_by_text(&home, &far.room, "haul the oak beams");
     fs::write(far.log(session), &whole).unwrap();
 
-    let kill_rx = far.door.arm_kill_on_last();
+    let (arrived_rx, done_tx) = far.door.arm_hold_for_kill();
     thread::scope(|s| {
         let stop_handle = s.spawn(|| far.stop(session));
-        kill_rx
-            .recv_timeout(Duration::from_secs(60))
-            .expect("last piece reached vault before kill");
+        arrived_rx
+            .recv_timeout(FAILSAFE)
+            .expect("last piece reached proxy before kill");
         home.lose();
+        let _ = done_tx.send(());
         let _ran = stop_handle.join().unwrap();
     });
 
@@ -934,36 +1209,181 @@ fn a_host_stopped_inside_the_last_call_goes_on_from_next_and_keeps_one_session()
             .contains(&json!({"room": far.room, "turn": turn_id}))
     );
 
-    home.stop();
-    let imported_sessions: Vec<_> = home
-        .machine
-        .stored_rows()
-        .into_iter()
-        .filter(|(k, r)| {
-            k.table == TABLE_SESSION
-                && r.read_in_form::<SessionBody>()
-                    .is_ok_and(|b| !b.kept.is_empty())
-        })
-        .collect();
+    let imported_sessions = count_imported_sessions(&mut home);
     assert_eq!(
-        imported_sessions.len(),
-        1,
-        "the log must be kept once as one session: {} imported rows",
-        imported_sessions.len()
+        imported_sessions, 1,
+        "the log must be kept once as one session: {imported_sessions} imported rows"
     );
 }
 
-#[test]
-fn a_second_owed_turn_crosses_again_and_the_next_ask_finds_it_kept() {
+fn check_proof_d_kept(order: LastPieceOrder) {
+    let mut home = home_with_import();
+    let far = FarSeat::new(&home, "seat-d-kept", KIT_PIECE);
+    let session = "sess-proof-d-kept";
+    let whole = heavy_multi_piece_log(session, "haul the oak beams", 200);
+    let snapshot = sha256(whole.as_bytes());
+    let last_offset = ((whole.len() - 1) / KIT_PIECE) * KIT_PIECE;
+    assert!(last_offset >= 2 * KIT_PIECE);
+
+    fs::write(far.log(session), prior_exchanges(&whole)).unwrap();
+    far.start(session, "haul the oak beams");
+    let (turn_id, _) = find_turn_by_text(&home, &far.room, "haul the oak beams");
+    fs::write(far.log(session), &whole).unwrap();
+
+    let (arrived_rx, done_tx) = far.door.arm_hold_for_kill();
+    thread::scope(|s| {
+        let stop_handle = s.spawn(|| far.stop(session));
+        arrived_rx
+            .recv_timeout(FAILSAFE)
+            .expect("last piece reached proxy before kill");
+        home.lose();
+        let _ = done_tx.send(());
+        let _ran = stop_handle.join().unwrap();
+    });
+
+    home.open();
+    let direct_ask = home.by(
+        &far.seat,
+        "import.session",
+        json!({
+            "harness": "claude-code",
+            "native": session,
+            "bytes": [],
+            "snapshot": snapshot,
+            "total": whole.len(),
+            "room": far.room,
+            "turn": turn_id,
+        }),
+    );
+    assert_eq!(
+        direct_ask["next"].as_u64(),
+        Some(last_offset as u64),
+        "ask after crash inside last call must answer NEXT {last_offset}: {direct_ask}"
+    );
+
+    // Resume from NEXT last_offset, keeping the vault's commit answer from the hook in `order`.
+    far.door.clear_records();
+    let outcome = match order {
+        LastPieceOrder::CommitBeforeHookGivesUp => {
+            let answered_rx = far
+                .door
+                .arm_commit_before_hook_gives_up(LastPieceMatch::NextLast);
+            let ran = far.start("sess-proof-d-resume", "stack the oak beams");
+            assert!(
+                ran.err.contains("not all in the vault yet"),
+                "expected unanswered resumed last piece: {ran:?}"
+            );
+            let outcome = answered_rx
+                .recv_timeout(FAILSAFE)
+                .expect("vault answered resumed last piece before hook gave up");
+            assert!(
+                outcome.hook_was_still_waiting,
+                "L1: vault must commit resumed last piece BEFORE hook gives up"
+            );
+            outcome
+        }
+        LastPieceOrder::CommitAfterHookGivesUp => {
+            let held = far
+                .door
+                .arm_commit_after_hook_gives_up(LastPieceMatch::NextLast);
+            let ran = far.start("sess-proof-d-resume", "stack the oak beams");
+            held.held_rx
+                .recv_timeout(FAILSAFE)
+                .expect("resumed last piece reached proxy and was held");
+            assert!(
+                ran.err.contains("not all in the vault yet"),
+                "expected unanswered resumed last piece: {ran:?}"
+            );
+            let (_, started_before) = find_turn_by_text(&home, &far.room, "haul the oak beams");
+            assert!(
+                started_before.is_none(),
+                "L1: vault must NOT have committed resumed last piece before hook gave up"
+            );
+            held.release_tx
+                .send(())
+                .expect("release held resumed last piece");
+            held.answered_rx
+                .recv_timeout(FAILSAFE)
+                .expect("vault answered held resumed last piece")
+        }
+    };
+    assert_eq!(
+        outcome.answer["result"]["answer"], "done",
+        "resumed last piece must commit: {}",
+        outcome.answer
+    );
+    let resume_asks = far.door.take_asks();
+    let resume_sent = far.door.take_sent();
+    assert!(
+        !resume_asks.is_empty(),
+        "expected ask before resuming: sent={resume_sent:?}"
+    );
+    assert!(
+        !resume_sent.iter().any(|s| s.offset == Some(0)),
+        "must resume from NEXT {last_offset}, not byte 0: sent={resume_sent:?}"
+    );
+    assert_eq!(
+        resume_sent.iter().map(|s| s.offset).collect::<Vec<_>>(),
+        vec![Some(last_offset)],
+        "only the last piece should be sent: sent={resume_sent:?}"
+    );
+
+    // Next start hears KEPT with 0 bytes, clears both marks, and keeps ONE session with turn linked.
+    far.door.clear_records();
+    let ran = far.start("sess-proof-d-kept-next", "seal the oak roof");
+    assert!(ran.err.is_empty(), "kept ask after resume failed: {ran:?}");
+    let asks = far.door.take_asks();
+    let sent = far.door.take_sent();
+    assert!(
+        asks.iter().any(|a| {
+            a.harness == "claude-code"
+                && a.native == session
+                && a.snapshot.as_deref() == Some(snapshot.as_str())
+                && a.total == Some(whole.len())
+        }),
+        "expected ask for resumed kept version: asks={asks:?} sent={sent:?}"
+    );
+    assert!(
+        sent.is_empty(),
+        "0 bytes may be sent once resumed version is kept: sent={sent:?}"
+    );
+    assert!(far.kit_mark(session).is_none());
+    let mark = far.vault_mark(session);
+    assert!(
+        mark.as_ref().is_none_or(|m| m["owed"] == json!(false)
+            && m["links"] == json!([])
+            && m["unsure_version"].is_null()),
+        "vault mark must be cleared: {mark:?}"
+    );
+
+    let (_, started_sid) = find_turn_by_text(&home, &far.room, "haul the oak beams");
+    let sid = started_sid.expect("turn linked after recovery");
+    let sess = read_session(&home, &sid);
+    assert!(
+        sess["links"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"room": far.room, "turn": turn_id}))
+    );
+
+    let imported_sessions = count_imported_sessions(&mut home);
+    assert_eq!(
+        imported_sessions, 1,
+        "the log must be kept once as one session: {imported_sessions} imported rows"
+    );
+}
+
+fn check_proof_e(order: LastPieceOrder) {
     let mut home = home_with_import();
     let far = FarSeat::new(&home, "seat-e", KIT_PIECE);
     let session = "sess-proof-e";
     let whole = heavy_multi_piece_log(session, "second owed turn of log", 140);
     let snapshot = sha256(whole.as_bytes());
+    let last_offset = ((whole.len() - 1) / KIT_PIECE) * KIT_PIECE;
 
     // Two turns owed by the same log (as `the_vaults_own_import_is_bound_to_each_turn`):
     // pass 1 lands the version with turn 1; pass 2 crosses again from byte 0 for turn 2,
-    // and its last call outlives the low wait while committing turn 2 in the vault.
+    // and its last piece's answer is kept from the hook in `order` while turn 2 commits in the vault.
     far.start(session, "first owed turn of log");
     // Drop the kit mark before writing prior exchanges so the second start opens cleanly at
     // `prior_exchanges(&whole).len()` without prematurely handing over the log before `far.stop`.
@@ -975,13 +1395,68 @@ fn a_second_owed_turn_crosses_again_and_the_next_ask_finds_it_kept() {
     let (turn2, _) = find_turn_by_text(&home, &far.room, "second owed turn of log");
 
     far.door.clear_records();
-    far.door.arm_low_deadline_on_pass(LOW_MS, KIT_PIECE, 2);
-    let ran = far.stop(session);
-    home.set("board.start.deadline_ms", json!({"Int": LONG_MS}));
-    assert!(far.door.last_piece_forwarded(), "last piece sent: {ran:?}");
-    assert!(
-        ran.err.contains("not all in the vault yet"),
-        "expected timeout on second turn's last piece: {ran:?}"
+    let matcher = LastPieceMatch::AfterZeroForTurn {
+        turn: turn2.clone(),
+        saw_zero: false,
+    };
+    let outcome = match order {
+        LastPieceOrder::CommitBeforeHookGivesUp => {
+            let answered_rx = far.door.arm_commit_before_hook_gives_up(matcher);
+            let ran = far.stop(session);
+            assert!(
+                ran.err.contains("not all in the vault yet"),
+                "expected unanswered second turn's last piece: {ran:?}"
+            );
+            let outcome = answered_rx
+                .recv_timeout(FAILSAFE)
+                .expect("vault answered pass 2 last piece before hook gave up");
+            assert!(
+                outcome.hook_was_still_waiting,
+                "L1: vault must commit turn 2 BEFORE hook gives up"
+            );
+            outcome
+        }
+        LastPieceOrder::CommitAfterHookGivesUp => {
+            let held = far.door.arm_commit_after_hook_gives_up(matcher);
+            let ran = far.stop(session);
+            held.held_rx
+                .recv_timeout(FAILSAFE)
+                .expect("pass 2 last piece reached proxy and was held");
+            assert!(
+                ran.err.contains("not all in the vault yet"),
+                "expected unanswered second turn's last piece: {ran:?}"
+            );
+            // L1 proof: turn 2 is NOT yet kept while pass 2's last piece is held.
+            let direct_ask = home.by(
+                &far.seat,
+                "import.session",
+                json!({
+                    "harness": "claude-code",
+                    "native": session,
+                    "bytes": [],
+                    "snapshot": snapshot,
+                    "total": whole.len(),
+                    "room": far.room,
+                    "turn": turn2,
+                }),
+            );
+            assert_eq!(
+                direct_ask["next"].as_u64(),
+                Some(last_offset as u64),
+                "L1: turn 2 must NOT be kept before held last piece is released: {direct_ask}"
+            );
+            held.release_tx
+                .send(())
+                .expect("release held pass 2 last piece");
+            held.answered_rx
+                .recv_timeout(FAILSAFE)
+                .expect("vault answered held pass 2 last piece")
+        }
+    };
+    assert_eq!(
+        outcome.answer["result"]["answer"], "done",
+        "vault must commit turn 2: {}",
+        outcome.answer
     );
     let sent_both = far.door.take_sent();
     assert!(
@@ -1026,18 +1501,316 @@ fn a_second_owed_turn_crosses_again_and_the_next_ask_finds_it_kept() {
             && links.contains(&json!({"room": far.room, "turn": turn2})),
         "both turns must be linked on the one session: {links:?}"
     );
-    home.stop();
-    let imported_sessions: Vec<_> = home
-        .machine
-        .stored_rows()
-        .into_iter()
-        .filter(|(k, r)| {
-            k.table == TABLE_SESSION
-                && r.read_in_form::<SessionBody>()
-                    .is_ok_and(|b| !b.kept.is_empty())
-        })
-        .collect();
-    assert_eq!(imported_sessions.len(), 1, "must stay one session");
+    let imported_sessions = count_imported_sessions(&mut home);
+    assert_eq!(imported_sessions, 1, "must stay one session");
+}
+
+#[test]
+fn a_second_owed_turn_crosses_again_and_the_next_ask_finds_it_kept() {
+    check_proof_e(LastPieceOrder::CommitAfterHookGivesUp);
+}
+
+#[test]
+fn the_kept_proofs_hold_when_the_vault_commits_before_the_hook_gives_up() {
+    let home = home_with_import();
+    let room = check_proof_b(
+        &home,
+        "seat-before-b",
+        LastPieceOrder::CommitBeforeHookGivesUp,
+    );
+    check_proof_c(
+        &home,
+        Some(room),
+        "seat-before-c",
+        LastPieceOrder::CommitBeforeHookGivesUp,
+    );
+    drop(home);
+    check_proof_d_kept(LastPieceOrder::CommitBeforeHookGivesUp);
+    check_proof_e(LastPieceOrder::CommitBeforeHookGivesUp);
+}
+
+#[test]
+fn the_kept_proofs_hold_when_the_vault_commits_after_the_hook_gives_up() {
+    let home = home_with_import();
+    let room = check_proof_b(
+        &home,
+        "seat-after-b",
+        LastPieceOrder::CommitAfterHookGivesUp,
+    );
+    check_proof_c(
+        &home,
+        Some(room),
+        "seat-after-c",
+        LastPieceOrder::CommitAfterHookGivesUp,
+    );
+    drop(home);
+    check_proof_d_kept(LastPieceOrder::CommitAfterHookGivesUp);
+    check_proof_e(LastPieceOrder::CommitAfterHookGivesUp);
+}
+
+#[test]
+fn an_ask_that_reaches_the_vault_before_the_last_piece_keeps_one_session_and_binds_the_turn() {
+    // Sub-case 1 (kit start): A1 ask reaches the vault BEFORE the held original last piece ->
+    // vault answers NEXT last_offset -> held original last piece commits -> retry hands last_offset
+    // (bytes go twice), gets input_unreadable -> A2 ask hears KEPT -> marks clear and ONE session stands.
+    {
+        let mut home = home_with_import();
+        let far = FarSeat::new(&home, "seat-ask-before-1", KIT_PIECE);
+        let session = "sess-ask-before-1";
+        let whole = heavy_multi_piece_log(session, "ask beats last piece one", 140);
+        let snapshot = sha256(whole.as_bytes());
+        let last_offset = ((whole.len() - 1) / KIT_PIECE) * KIT_PIECE;
+
+        let (turn_id, held) =
+            stop_with_held_last_piece(&home, &far, session, "ask beats last piece one", &whole);
+
+        far.door.clear_records();
+        let ask_gate = far.door.arm_on_next_ask(session);
+        let (ran, orig_outcome) = thread::scope(|s| {
+            let next_handle = s.spawn(|| far.start("sess-ask-before-1-next", "next after race"));
+            let ask_answer = ask_gate
+                .answered_rx
+                .recv_timeout(FAILSAFE)
+                .expect("A1 ask reached vault before held last piece");
+            assert_eq!(
+                ask_answer["result"]["output"],
+                json!({"next": last_offset}),
+                "L1: ask before last piece must receive NEXT {last_offset}, not KEPT: {ask_answer}"
+            );
+            held.release_tx
+                .send(())
+                .expect("release held original last piece after A1 ask");
+            let orig_outcome = held
+                .answered_rx
+                .recv_timeout(FAILSAFE)
+                .expect("vault answered held original last piece");
+            assert_eq!(
+                orig_outcome.answer["result"]["answer"], "done",
+                "original last piece must commit: {}",
+                orig_outcome.answer
+            );
+            ask_gate
+                .reply_release_tx
+                .send(())
+                .expect("deliver A1 ask answer to retry hook");
+            let ran = next_handle.join().unwrap();
+            (ran, orig_outcome)
+        });
+        assert!(ran.err.is_empty(), "retry hand-over failed: {ran:?}");
+
+        let orig_sid = orig_outcome.answer["result"]["output"]["session"]
+            .as_str()
+            .expect("original commit session id")
+            .to_owned();
+        let ask_records = far.door.take_ask_records();
+        let sent = far.door.take_sent();
+        assert!(
+            ask_records.iter().any(|r| {
+                r.args.native == session
+                    && r.args.snapshot.as_deref() == Some(snapshot.as_str())
+                    && r.answer.as_ref().and_then(|a| a.pointer("/result/output"))
+                        == Some(&json!({"next": last_offset}))
+            }),
+            "expected A1 ask answered NEXT {last_offset}: {ask_records:?}"
+        );
+        assert!(
+            ask_records.iter().any(|r| {
+                r.args.native == session
+                    && r.args.snapshot.as_deref() == Some(snapshot.as_str())
+                    && r.answer.as_ref().and_then(|a| a.pointer("/result/output"))
+                        == Some(&json!({"session": orig_sid, "added": 0}))
+            }),
+            "expected A2 ask answered KEPT after original commit: {ask_records:?}"
+        );
+        assert!(
+            !sent.is_empty(),
+            "the price: retry sends bytes after an ask that beat the last piece: sent={sent:?}"
+        );
+        assert!(
+            far.kit_mark(session).is_none(),
+            "kit mark must be cleared once settled"
+        );
+        let mark = far.vault_mark(session);
+        assert!(
+            mark.as_ref().is_none_or(|m| m["owed"] == json!(false)
+                && m["links"] == json!([])
+                && m["unsure_version"].is_null()
+                && m["misses"] == json!(0)
+                && m["missed"].is_null()),
+            "vault mark must be cleared per 65t rules: {mark:?}"
+        );
+        // 65t landed rule (state 6): settled carried mark is removed on the next non-own start.
+        let clean = far.start_without_kit("sess-ask-before-1-clean", "sweep settled mark");
+        assert!(clean.err.is_empty(), "{clean:?}");
+        assert!(
+            far.vault_mark(session).is_none(),
+            "settled carried mark must be removed on next non-own start"
+        );
+
+        let (_, started_sid) = find_turn_by_text(&home, &far.room, "ask beats last piece one");
+        let sid = started_sid.expect("turn must be bound to the kept session");
+        assert_eq!(sid, orig_sid, "turn must bind to the one kept session");
+        let sess = read_session(&home, &sid);
+        assert!(
+            sess["links"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"room": far.room, "turn": turn_id})),
+            "turn must appear in session links: {sess}"
+        );
+        assert_eq!(
+            count_imported_sessions(&mut home),
+            1,
+            "version must be kept once as ONE session"
+        );
+    }
+
+    // Sub-case 2 (kit start): A1 ask reaches the vault BEFORE the held original last piece ->
+    // retry hands last_offset and commits FIRST -> held original last piece arrives late ->
+    // still ONE session, turn bound, marks cleared and removed per 65t rules.
+    {
+        let mut home = home_with_import();
+        let far = FarSeat::new(&home, "seat-ask-before-2", KIT_PIECE);
+        let session = "sess-ask-before-2";
+        let whole = heavy_multi_piece_log(session, "ask beats last piece two", 140);
+        let last_offset = ((whole.len() - 1) / KIT_PIECE) * KIT_PIECE;
+
+        let (turn_id, held) =
+            stop_with_held_last_piece(&home, &far, session, "ask beats last piece two", &whole);
+
+        far.door.clear_records();
+        let ask_gate = far.door.arm_on_next_ask(session);
+        let (ran, late_orig) = thread::scope(|s| {
+            let next_handle =
+                s.spawn(|| far.start("sess-ask-before-2-next", "retry commits first"));
+            let ask_answer = ask_gate
+                .answered_rx
+                .recv_timeout(FAILSAFE)
+                .expect("A1 ask reached vault before held last piece");
+            assert_eq!(
+                ask_answer["result"]["output"],
+                json!({"next": last_offset}),
+                "L1: ask before last piece must receive NEXT {last_offset}: {ask_answer}"
+            );
+            ask_gate
+                .reply_release_tx
+                .send(())
+                .expect("let retry send last piece and commit first");
+            let ran = next_handle.join().unwrap();
+            held.release_tx
+                .send(())
+                .expect("release late original last piece after retry committed");
+            let late_orig = held
+                .answered_rx
+                .recv_timeout(FAILSAFE)
+                .expect("vault answered late original last piece");
+            (ran, late_orig)
+        });
+        assert!(ran.err.is_empty(), "retry commit failed: {ran:?}");
+        assert!(
+            late_orig.answer.is_object(),
+            "late original last piece got a vault answer: {}",
+            late_orig.answer
+        );
+        let sent = far.door.take_sent();
+        assert!(
+            sent.iter().any(|s| s.offset == Some(last_offset)),
+            "retry must have handed last_offset: sent={sent:?}"
+        );
+        assert!(far.kit_mark(session).is_none());
+        let mark = far.vault_mark(session);
+        assert!(
+            mark.as_ref().is_none_or(|m| m["owed"] == json!(false)
+                && m["links"] == json!([])
+                && m["unsure_version"].is_null()
+                && m["misses"] == json!(0)),
+            "vault mark must be cleared: {mark:?}"
+        );
+        let clean = far.start_without_kit("sess-ask-before-2-clean", "sweep settled mark");
+        assert!(clean.err.is_empty(), "{clean:?}");
+        assert!(far.vault_mark(session).is_none());
+
+        let (_, started_sid) = find_turn_by_text(&home, &far.room, "ask beats last piece two");
+        let sid = started_sid.expect("turn must be bound");
+        let sess = read_session(&home, &sid);
+        assert!(
+            sess["links"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"room": far.room, "turn": turn_id}))
+        );
+        assert_eq!(
+            count_imported_sessions(&mut home),
+            1,
+            "late original last piece must never create a second session"
+        );
+    }
+
+    // Sub-case 3 (no-kit A3 start): A3 ask reaches vault BEFORE held last piece -> gets NEXT ->
+    // 65t landed rules keep mark owed with misses=1 and unsure_version intact -> held last piece
+    // commits -> next A3 ask hears KEPT with 0 bytes and clears/removes the mark.
+    {
+        let mut home = home_with_import();
+        let far = FarSeat::new(&home, "seat-ask-before-3", KIT_PIECE);
+        let session = "sess-ask-before-3";
+        let whole = heavy_multi_piece_log(session, "no kit ask beats last piece", 140);
+        let snapshot = sha256(whole.as_bytes());
+        let last_offset = ((whole.len() - 1) / KIT_PIECE) * KIT_PIECE;
+
+        let (turn_id, held) =
+            stop_with_held_last_piece(&home, &far, session, "no kit ask beats last piece", &whole);
+
+        far.door.clear_records();
+        let _ = far.start_without_kit("sess-ask-before-3-early", "a3 before last piece");
+        let early_asks = far.door.take_ask_records();
+        assert!(
+            early_asks.iter().any(|r| {
+                r.args.native == session
+                    && r.args.snapshot.as_deref() == Some(snapshot.as_str())
+                    && r.answer.as_ref().and_then(|a| a.pointer("/result/output"))
+                        == Some(&json!({"next": last_offset}))
+            }),
+            "L1: A3 ask before last piece must hear NEXT {last_offset}: {early_asks:?}"
+        );
+        let mid_mark = far
+            .vault_mark(session)
+            .expect("65t: mark survives unkept A3 ask");
+        assert_eq!(mid_mark["owed"], json!(true), "{mid_mark}");
+        assert_eq!(mid_mark["misses"], json!(1), "{mid_mark}");
+        assert!(mid_mark["unsure_version"].is_object(), "{mid_mark}");
+        assert!(
+            !mid_mark["links"].as_array().unwrap().is_empty(),
+            "{mid_mark}"
+        );
+
+        held.release_tx
+            .send(())
+            .expect("release held last piece after early A3 ask");
+        let orig_outcome = held
+            .answered_rx
+            .recv_timeout(FAILSAFE)
+            .expect("vault committed held last piece");
+        assert_eq!(orig_outcome.answer["result"]["answer"], "done");
+
+        far.door.clear_records();
+        let ran = far.start_without_kit("sess-ask-before-3-kept", "a3 after commit");
+        assert!(ran.err.is_empty(), "{ran:?}");
+        assert!(far.door.take_sent().is_empty(), "0 bytes on KEPT A3");
+        assert!(
+            far.vault_mark(session).is_none(),
+            "65t: A3 KEPT clears and removes carried mark"
+        );
+        let (_, started_sid) = find_turn_by_text(&home, &far.room, "no kit ask beats last piece");
+        let sid = started_sid.expect("turn bound");
+        let sess = read_session(&home, &sid);
+        assert!(
+            sess["links"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"room": far.room, "turn": turn_id}))
+        );
+        assert_eq!(count_imported_sessions(&mut home), 1);
+    }
 }
 
 #[test]
@@ -1312,8 +2085,14 @@ fn an_answer_the_asker_does_not_know_is_not_kept() {
     for (label, mode) in cases {
         let session = format!("sess-r4-{label}");
         let whole = heavy_multi_piece_log(&session, &format!("prompt {label}"), 120);
-        let (turn_id, _) =
-            run_timed_out_last_piece(&home, &far, &session, &format!("prompt {label}"), &whole);
+        let (turn_id, _) = run_unanswered_last_piece(
+            &home,
+            &far,
+            &session,
+            &format!("prompt {label}"),
+            &whole,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
 
         // 1. At `hook start` without kit (A3): an unknown/non-kept answer MUST NOT clear the mark.
         far.door.clear_records();
@@ -1697,7 +2476,14 @@ fn an_unkept_carried_marks_ask_backs_off_as_a_missed_hand_over_does() {
         let session = "sess-bo-next";
         let whole = heavy_multi_piece_log(session, "backoff on next", 140);
         let snapshot = sha256(whole.as_bytes());
-        let (_, sid) = run_timed_out_last_piece(&home, &far, session, "backoff on next", &whole);
+        let (_, sid) = run_unanswered_last_piece(
+            &home,
+            &far,
+            session,
+            "backoff on next",
+            &whole,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
         erase_session(&mut home, &sid);
 
         for attempt in 1_u64..=3 {
@@ -1758,7 +2544,14 @@ fn an_unkept_carried_marks_ask_backs_off_as_a_missed_hand_over_does() {
         let far = FarSeat::in_room(&home, room.clone(), "seat-bo-unk", KIT_PIECE);
         let session = "sess-bo-unk";
         let whole = heavy_multi_piece_log(session, "backoff on unknown", 120);
-        let _ = run_timed_out_last_piece(&home, &far, session, "backoff on unknown", &whole);
+        let _ = run_unanswered_last_piece(
+            &home,
+            &far,
+            session,
+            "backoff on unknown",
+            &whole,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
 
         let modes = [
             AskOverride::OlderRefusal,
@@ -1789,7 +2582,14 @@ fn an_unkept_carried_marks_ask_backs_off_as_a_missed_hand_over_does() {
         let far = FarSeat::in_room(&home, room.clone(), "seat-bo-none", KIT_PIECE);
         let session = "sess-bo-none";
         let whole = heavy_multi_piece_log(session, "backoff on no answer", 120);
-        let _ = run_timed_out_last_piece(&home, &far, session, "backoff on no answer", &whole);
+        let _ = run_unanswered_last_piece(
+            &home,
+            &far,
+            session,
+            "backoff on no answer",
+            &whole,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
 
         far.door.set_ask_override(Some(AskOverride::DropConnection));
         for attempt in 1_u64..=3 {
@@ -1820,7 +2620,14 @@ fn an_unkept_carried_mark_is_let_go_after_the_waited_days() {
         let far = far_exp1;
         let session = "sess-exp-1";
         let whole = heavy_multi_piece_log(session, "expire unkept mark", 140);
-        let (_, sid) = run_timed_out_last_piece(&home, &far, session, "expire unkept mark", &whole);
+        let (_, sid) = run_unanswered_last_piece(
+            &home,
+            &far,
+            session,
+            "expire unkept mark",
+            &whole,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
         erase_session(&mut home, &sid);
 
         // Fresh: still asks and stays.
@@ -1856,7 +2663,14 @@ fn an_unkept_carried_mark_is_let_go_after_the_waited_days() {
         let far = FarSeat::in_room(&home, room.clone(), "seat-exp-2", KIT_PIECE);
         let session = "sess-exp-2";
         let whole = heavy_multi_piece_log(session, "expire backed off mark", 120);
-        let _ = run_timed_out_last_piece(&home, &far, session, "expire backed off mark", &whole);
+        let _ = run_unanswered_last_piece(
+            &home,
+            &far,
+            session,
+            "expire backed off mark",
+            &whole,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
         // Simulate far machine lost (no kit mark to retry).
         remove_kit_mark(&far, session);
 
@@ -1896,9 +2710,23 @@ fn a_recovery_ask_that_meets_no_door_or_no_import_stops_the_round_as_a_hand_over
         let s2 = "sess-stop-2";
         let w1 = heavy_multi_piece_log(s1, "stop round first", 120);
         let w2 = heavy_multi_piece_log(s2, "stop round second", 120);
-        let _ = run_timed_out_last_piece(&home, &far, s1, "stop round first", &w1);
+        let _ = run_unanswered_last_piece(
+            &home,
+            &far,
+            s1,
+            "stop round first",
+            &w1,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
         remove_kit_mark(&far, s1);
-        let _ = run_timed_out_last_piece(&home, &far, s2, "stop round second", &w2);
+        let _ = run_unanswered_last_piece(
+            &home,
+            &far,
+            s2,
+            "stop round second",
+            &w2,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
         remove_kit_mark(&far, s2);
         assert!(far.vault_mark(s1).unwrap()["unsure_version"].is_object());
         assert!(far.vault_mark(s2).unwrap()["unsure_version"].is_object());
@@ -2066,13 +2894,14 @@ fn an_unkept_carried_mark_is_handed_over_again_as_today() {
         let (turn_id, _) = find_turn_by_text(&home, &far.room, "resume from door offset");
         fs::write(far.log(session), &whole).unwrap();
 
-        let kill_rx = far.door.arm_kill_on_last();
+        let (arrived_rx, done_tx) = far.door.arm_hold_for_kill();
         thread::scope(|s| {
             let stop_handle = s.spawn(|| far.stop(session));
-            kill_rx
-                .recv_timeout(Duration::from_secs(60))
-                .expect("last piece reached vault before kill");
+            arrived_rx
+                .recv_timeout(FAILSAFE)
+                .expect("last piece reached proxy before kill");
             home.lose();
+            let _ = done_tx.send(());
             let _ = stop_handle.join().unwrap();
         });
         home.open();
@@ -2310,7 +3139,14 @@ fn every_kind_of_mark_has_a_way_out() {
     {
         let s = "sweep-1-carried-kept";
         let whole = heavy_multi_piece_log(s, "sweep kept", 120);
-        let _ = run_timed_out_last_piece(&home, &far, s, "sweep kept", &whole);
+        let _ = run_unanswered_last_piece(
+            &home,
+            &far,
+            s,
+            "sweep kept",
+            &whole,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
         remove_kit_mark(&far, s);
         let ran = far.start_without_kit("sweep-probe-1", "clear kept");
         assert!(ran.err.is_empty(), "{ran:?}");
@@ -2324,7 +3160,14 @@ fn every_kind_of_mark_has_a_way_out() {
     {
         let s = "sweep-2-carried-bo-exp";
         let whole = heavy_multi_piece_log(s, "sweep backoff expire", 120);
-        let (_, sid) = run_timed_out_last_piece(&home, &far, s, "sweep backoff expire", &whole);
+        let (_, sid) = run_unanswered_last_piece(
+            &home,
+            &far,
+            s,
+            "sweep backoff expire",
+            &whole,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
         erase_session(&mut home, &sid);
         remove_kit_mark(&far, s);
 
@@ -2347,7 +3190,14 @@ fn every_kind_of_mark_has_a_way_out() {
     {
         let s = "sweep-4-from-kit";
         let whole = heavy_multi_piece_log(s, "sweep from kit", 120);
-        let _ = run_timed_out_last_piece(&home, &far, s, "sweep from kit", &whole);
+        let _ = run_unanswered_last_piece(
+            &home,
+            &far,
+            s,
+            "sweep from kit",
+            &whole,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
         far.door.clear_records();
         let ran = far.start("sweep-4-next", "kit settles via A1");
         assert!(ran.err.is_empty(), "{ran:?}");
@@ -2753,7 +3603,14 @@ fn every_kind_of_mark_has_a_way_out() {
     {
         let s_own_a3 = "sweep-16a-own-a3";
         let whole_own = heavy_multi_piece_log(s_own_a3, "own a3 kept", 120);
-        let _ = run_timed_out_last_piece(&home, &far, s_own_a3, "own a3 kept", &whole_own);
+        let _ = run_unanswered_last_piece(
+            &home,
+            &far,
+            s_own_a3,
+            "own a3 kept",
+            &whole_own,
+            LastPieceOrder::CommitAfterHookGivesUp,
+        );
         remove_kit_mark(&far, s_own_a3);
         far.door.clear_records();
         let ran = far.start_without_kit(s_own_a3, "own start runs a3");
