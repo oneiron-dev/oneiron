@@ -7,6 +7,7 @@ use core_gate::core_body::part_b::machine::{self, MachineArgs, MachineSeen, Show
 use core_gate::open::Start;
 use core_grant::Reach;
 use core_line::{LineId, Unit, UnitClass};
+use core_machine::TemporaryUse;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::Holder;
@@ -16,7 +17,7 @@ use laboratory::*;
 use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{jobs, keys, verbs, words};
-use proofs_host::{Host, Machine, Vault, decode, done, refused};
+use proofs_host::{Host, Machine, Vault, done, refused};
 use std::process::Command;
 
 const ROLE: &str = "training";
@@ -43,11 +44,13 @@ impl Lane {
         opening.start = Start::Joining;
         let mut peer = proofs_host::open(opening);
         let at = core_vault::log::log_place();
-        let until = (id("lane"), Moment(v.now() + 3_600_000));
         let link = ShowLinkArgs {
             reach: Reach::At(world()),
             answer: None,
-            temporary: Some(decode(&bytes(&until))),
+            temporary: Some(TemporaryUse {
+                job: Some(id("lane")),
+                cutoff: Moment(v.now() + 3_600_000),
+            }),
         };
         let offer = v.owner(machine::SHOW_LINK, &link, at);
         let m: Id = v.owner(machine::REDEEM, &peer.answer_pairing(&offer).unwrap(), at);

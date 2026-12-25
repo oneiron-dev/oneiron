@@ -418,8 +418,7 @@ fn seven_scope_operations() {
     let asked: ScopeOutputAsk = decode(&b.sent("output")[0].body);
     assert_eq!((asked.name.as_str(), asked.len), (FILE, DATA.len() as u64));
     let last = b.journal();
-    let state: ScopeState = decode(&postcard::to_allocvec(&last.state).unwrap());
-    assert_eq!((last.pending, state), (None, ended()));
+    assert_eq!((last.pending, last.state), (None, ended()));
 }
 
 /// The real body, cut once it has its answer to a launch and before the Gate can commit it.

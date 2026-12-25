@@ -20,7 +20,7 @@ use pack_agent_dispatch::verbs::SPAWN;
 use pack_agent_loop::body::body_with_local_steps;
 use pack_agent_loop::body::carry::{LocalStepInput, LocalStepPlan};
 use pack_agent_loop::forms::SeatEnd;
-use proofs_host::{Build, Vault, decode, refused};
+use proofs_host::{Build, Vault, refused};
 
 /// The launch of an agent made from `own` by the template `template`.
 fn select(own: VersionRef, template: &str, one_shot: Option<Patch>) -> ResolveInput {
@@ -236,12 +236,10 @@ fn a_recorded_launch_is_kept_under_a_name_on_the_version_it_ran_on() {
         ..Patch::default()
     };
     let mut start = |change: Option<&Patch>, name: &str| {
-        let in_dispatch =
-            |change: &Patch| decode(&postcard::to_allocvec(change).expect("plain data"));
         let args = ForkArgs {
             kind: "solo".into(),
             template: None,
-            one_shot: change.map(in_dispatch),
+            one_shot: change.cloned(),
             need: Name::new("lines.need"),
             prompt: version_key(&first),
             narrowing: None,

@@ -375,9 +375,11 @@ fn sent_as_pinned(ask: &ComputeAsk, run: &RunSeen, saved: &Saved, program: &str)
     );
     assert_eq!(pinned.program, named(saved));
     assert_eq!(pinned.entry, pin_of(SCRIPT, program.as_bytes()));
-    let files: Vec<FilePart> = decode(&bytes(&sent.files));
-    assert_eq!(files, [script(program)]);
-    assert_eq!(pack_skills::content_hash(&sent.text, &files), saved.hash);
+    assert_eq!(sent.files, [script(program)]);
+    assert_eq!(
+        pack_skills::content_hash(&sent.text, &sent.files),
+        saved.hash
+    );
 }
 
 /// A run that differs in the training part or in one part of the plan alone has a spec of its own.
