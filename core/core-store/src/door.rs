@@ -486,19 +486,22 @@ impl Snapshot {
                     return None;
                 }
             };
-            let listed = &open.lying.listed;
-            let copy = listed.copies.first()?;
-            let pair = CopyPair { packing: copy.packing?, place: copy.place };
-            let away = CopyKept { pair, bytes: copy.bytes, last_read_good: copy.last_read_good };
-            let file = Some(listed.name.on_disk());
-            return Some(TextKept {
-                plain_bytes,
-                away: Some(away),
-                file,
-            });
+            let (listed, cache) = (&open.lying.listed, &under.stand.cache);
+            // Each copy as the list names it, with what the reads since the open marked: read good, or missing.
+            let kept = |copy: &crate::pages::CopyAt| -> Option<CopyKept> {
+                let pair = CopyPair { packing: copy.packing?, place: copy.place };
+                let name = copy.file?;
+                let last_read_good = copy.last_read_good.max(cache.last_read_good(&name));
+                Some(CopyKept { pair, bytes: copy.bytes, last_read_good, missing: cache.counts_missing(&name) })
+            };
+            let copies: Vec<CopyKept> = listed.copies.iter().filter_map(kept).collect();
+            let files: Vec<String> = listed.files().iter().map(|name| name.on_disk()).collect();
+            let away = copies.first().copied()?;
+            let file = files.first().cloned();
+            return Some(TextKept { plain_bytes, away: Some(away), file, copies, files });
         }
         let row = self.rows.get(key)?;
-        Some(TextKept { plain_bytes: row.body.len() as u64, away: None, file: None })
+        Some(TextKept { plain_bytes: row.body.len() as u64, away: None, file: None, copies: Vec::new(), files: Vec::new() })
     }
 
     pub fn mode(&self) -> SnapshotMode {
@@ -1190,6 +1193,29 @@ impl Store {
         self.snapshot().text_kept(key)
     }
 
+    /// THE MOMENT READS ARE READ AT from here on (objective 52, piece A3), as whoever drives the store tells it:
+    /// the store reads no clock. A read that hashes a copy good (of a large file, of a body that left its page)
+    /// marks that copy read good at this moment, in memory. [`Store::large_kept`] and [`Store::text_kept`] say it at
+    /// once, and [`WriteHandle::keep_good_reads`] writes the marks into the list's head, a batch at a time. It never
+    /// goes back, changes no answer and writes nothing.
+    pub fn reads_at(&self, at: Moment) {
+        self.inner.engine.reads_at(at.0);
+    }
+
+    /// THE WHOLE UNIT WAKES (objective 52, piece A3): of every file of bodies packed as one unit of which a thing was
+    /// opened from the disk since the last call, the pieces not held in memory are read, so the next thing opened
+    /// of that unit asks the disk for nothing. The first thing opened came at once, with its one piece: this is
+    /// what follows it when the caller has the time. Gives how many pieces were read. Held under the one number
+    /// of memory like every page: under a number too small for a piece the unit stays asleep and every thing of it
+    /// is still opened, each with its own piece. Nothing is written and no answer changes.
+    pub fn wake_units(&self) -> Result<u64, Refusal> {
+        let now = self.inner.now();
+        match now.stand() {
+            Some(stand) => stand.wake().map_err(|unread| unread.to_a_reader()),
+            None => Ok(0),
+        }
+    }
+
     /// Whether the word index (the inverted index over the documents the list rows give) is here, and its bytes.
     pub fn word_index_kept(&self) -> WordIndexKept {
         let now = self.inner.now();
@@ -1691,6 +1717,26 @@ impl WriteHandle {
         packing: Option<CopyPacking>,
         at: Moment,
     ) -> Result<TextsMoved, Refusal> {
+        self.move_texts_to(keys, packing.as_slice(), at)
+    }
+
+    /// [`WriteHandle::move_texts`] INTO SEVERAL COPIES (objective 52, piece A3): the bodies are from here on kept
+    /// as `packings` say, ONE COPY FOR EACH, in the order a read takes them, each copy a file of bodies of its own
+    /// in the folder under its own name, every one read back and hashed before the one switch that names them
+    /// all. With no packing each body lies in the page of its row again. A body kept so already, every copy good,
+    /// is passed over. A body one of whose copies counts as missing moves like any other, so the copy is written
+    /// again, and nothing is removed before the switch.
+    ///
+    /// Where the first packing says ONE UNIT, the bodies at `keys` are one unit (a project pinned cold): they are
+    /// passed over only when one file holds them all, packed as told. Else all of them move into one file, so the
+    /// caller gives the whole unit's keys in one call. The first thing opened of a unit is opened with its one
+    /// piece, and the rest of it wakes at [`Store::wake_units`].
+    pub fn move_texts_to(
+        &mut self,
+        keys: &[RowKey],
+        packings: &[CopyPacking],
+        at: Moment,
+    ) -> Result<TextsMoved, Refusal> {
         // One switch of the journal at a time: a compaction written beside ends first.
         self.finish_beside()?;
         let _call = WritingCall(self.inner.clone());
@@ -1715,9 +1761,12 @@ impl WriteHandle {
         let current = inner.now();
         let stand = current.stand().cloned().expect("a moment of the journal stands on files");
         let mut names = || self.fresh_name();
+        let place = CopyPlace::Folder;
+        let in_folder = |packing: &CopyPacking| CopyPair { packing: *packing, place };
+        let pairs: Vec<CopyPair> = packings.iter().map(in_folder).collect();
         let job = MoveTexts {
             keys,
-            pair: packing.map(|packing| CopyPair { packing, place: CopyPlace::Folder }),
+            pairs: &pairs,
             at: at.0,
             stand: &stand,
             facts: HeadFacts::of(&current),
@@ -1786,6 +1835,21 @@ impl WriteHandle {
         let mut names = || self.fresh_name();
         let job = MoveLarge { hash, pairs, at: at.0, names: &mut names };
         inner.engine.move_large(job)
+    }
+
+    /// THE BATCH OF LAST GOOD READS (objective 52, piece A3): where a read since the last batch hashed a copy good
+    /// ([`Store::reads_at`]), one switch of the journal's head writes when each copy was last read good, with every
+    /// record carried as it is. Whoever keeps the marks of last use in batches calls this with them. True when a
+    /// head was written. False, with nothing written, when no mark waits or the engine keeps no copies. Stopped
+    /// before the switch the marks are the older ones, which is all that is lost: no answer rests on them.
+    pub fn keep_good_reads(&mut self) -> Result<bool, Refusal> {
+        if !self.inner.engine.good_reads_wait() {
+            return Ok(false);
+        }
+        self.finish_beside()?;
+        let _call = WritingCall(self.inner.clone());
+        self.inner.engine.seam().alive()?;
+        self.inner.engine.keep_good_reads()
     }
 
     /// True when a copy of the large bytes `hash` may be kept by the engine: as they were staged, or as an entry of

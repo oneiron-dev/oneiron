@@ -62,8 +62,9 @@ pub struct Model {
     /// The rows whose body left its page by a move of texts (objective 52, piece A2), each with the
     /// packing of the file of bodies it lies in: "the bodies of the rows at `keys` are from here on
     /// kept in the folder packed as `packing` says". "A row written again lies whole in its page",
-    /// and a row taken out is in no list.
-    pub texts: BTreeMap<RowKey, CopyPacking>,
+    /// and a row taken out is in no list. From piece A3 the packings of its copies, "ONE COPY FOR
+    /// EACH, in the order a read takes them" (`WriteHandle::move_texts_to`).
+    pub texts: BTreeMap<RowKey, Vec<CopyPacking>>,
     /// Large bytes staged by `stage_blob` and not bound since by a commit (need G3): no commit
     /// removes their file, also when they were staged while a row used them. An open forgets them.
     pub staged: BTreeSet<BlobHash>,
@@ -179,11 +180,38 @@ impl Model {
         let has_a_body = self.rows.get(key).is_some_and(|row| !row.body.is_empty());
         match packing {
             Some(packing) if has_a_body => {
-                next.texts.insert(key.clone(), packing);
+                next.texts.insert(key.clone(), vec![packing]);
             }
             Some(_) => {}
             None => {
                 next.texts.remove(key);
+            }
+        }
+        Ok(next)
+    }
+
+    /// A move of texts into several copies or into one unit (objective 52, piece A3,
+    /// `WriteHandle::move_texts_to`): "the bodies are from here on kept as `packings` say, ONE COPY
+    /// FOR EACH, in the order a read takes them". "With no packing each body lies in the page of
+    /// its row again". A key with no row or with an empty body is passed over as in `move_texts`.
+    /// "Where the first packing says ONE UNIT, the bodies at `keys` are one unit: they are passed
+    /// over only when one file holds them all, packed as told; else all of them move into one
+    /// file": how each is kept is the same either way, so the model holds the packings alone, and
+    /// the pilot asks the Store that one file holds the unit. A damaged copy changes nothing here:
+    /// "a body one of whose copies counts as missing moves like any other, so the copy is written
+    /// again, and nothing is removed before the switch". `moves_here` as in [`Model::move_text`].
+    pub fn move_texts_to(&self, keys: &[RowKey], packings: &[CopyPacking], moves_here: bool)
+    -> Result<Model, Refused> {
+        if !moves_here {
+            return Err(one(words::STOPPED));
+        }
+        let mut next = self.clone();
+        for key in keys {
+            let has_a_body = self.rows.get(key).is_some_and(|row| !row.body.is_empty());
+            if packings.is_empty() {
+                next.texts.remove(key);
+            } else if has_a_body {
+                next.texts.insert(key.clone(), packings.to_vec());
             }
         }
         Ok(next)

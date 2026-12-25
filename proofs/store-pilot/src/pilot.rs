@@ -111,6 +111,12 @@ fn copy_packing(plan: PackingPlan) -> CopyPacking {
     };
     packing.expect("each packing of the pilot is one the Store keeps a copy in")
 }
+/// The packing of the pilot's cold unit: zstd at its hardest shipped level, in pieces of the smallest
+/// size, as ONE UNIT.
+fn unit_packing() -> CopyPacking {
+    let packing = CopyPacking::new(PackCodec::Zstd, 19, CopyPacking::SMALLEST_PIECE, true);
+    packing.expect("the packing of the pilot's unit is one the Store keeps a copy in")
+}
 /// The pairs of a move, in the order a read takes them.
 fn copy_pairs(plan: PairsPlan) -> Vec<CopyPair> {
     let pair = |packing, place| CopyPair { packing: copy_packing(packing), place };
@@ -256,6 +262,10 @@ pub struct Tally {
     pub text_switched: [u64; 8],
     pub text_kept: [u64; 8],
     pub text_alike: u64,
+    /// Objective 52, piece A3: the wakes of a unit after which no thing of it asked the disk for a
+    /// piece, and the pieces `Store::wake_units` read.
+    pub unit_wakes: u64,
+    pub unit_pieces_woken: u64,
     /// Opens, scrubs and erases after which every piece of the folder was opened and looked through.
     pub folders_looked_through: u64,
     /// Objective 52, row 2: clean erases (S2), erases stopped in their delete commit or in their
@@ -639,6 +649,13 @@ impl Pilot {
             Call::CrashMoveText { key, packing, step } => {
                 self.crash_move_text(*key, packing.map(copy_packing), *step)
             }
+            Call::MoveTextTwo { key, first, second, step } => {
+                let packings = [copy_packing(*first), copy_packing(*second)];
+                self.move_texts_to(&[*key], &packings, *step)
+            }
+            Call::ReadDamagedCopy { key, step } => self.read_damaged_copy(*key, *step),
+            Call::PackUnit { step } => self.move_texts_to(&[0, 1, 2, 3], &[unit_packing()], *step),
+            Call::WakeUnit { key, step } => self.wake_unit(*key, *step),
         }
     }
 
@@ -1173,7 +1190,10 @@ impl Pilot {
 
     /// A move of a text (objective 52, piece A2, `WriteHandle::move_texts`): the body of row `key` is
     /// kept from here on packed as `packing` says, or in its page again; nothing a reader sees
-    /// changes, which the check after the call holds against the model's rows.
+    /// changes, which the check after the call holds against the model's rows. The move writes
+    /// files of rows again ("the newest changes become a file first", then "the files they were
+    /// written from go"): a snapshot of an earlier open may then end `store.moment_gone`, as after
+    /// any compaction and any move of a large file.
     fn move_text(&mut self, key: usize, packing: Option<CopyPacking>) -> Result<(), String> {
         count(|t| t.text_move_calls += 1);
         let (key, at) = (row_key(key), Moment(self.clock));
@@ -1190,7 +1210,7 @@ impl Pilot {
                 }
                 count(|t| t.text_moves += moved.moved);
                 self.model = next;
-                Ok(())
+                self.held_let_go(true)
             }
             (Err(words), Err(r)) if words.contains(&r.word) => {
                 count_refusal(&r);
@@ -1251,6 +1271,258 @@ impl Pilot {
                 Err(format!("{call} answered {got:?}, not {stopped}: the model {expected:?}"))
             }
         }
+    }
+
+    /// Objective 52, piece A3: `WriteHandle::move_texts_to`, the bodies of the rows `keys` kept from
+    /// here on as `packings` say, one copy for each, or (a first packing of one unit) as one unit in
+    /// one file. With `step` the engine is made to stop after that step, then the store is opened:
+    /// "nothing is removed before the switch", so it holds the model before the move or after it.
+    fn move_texts_to(
+        &mut self,
+        keys: &[usize],
+        packings: &[CopyPacking],
+        step: Option<usize>,
+    ) -> Result<(), String> {
+        count(|t| t.text_move_calls += 1);
+        let keys: Vec<RowKey> = keys.iter().map(|key| row_key(*key)).collect();
+        let at = Moment(self.clock);
+        let before = self.model.clone();
+        let expected = before.move_texts_to(&keys, packings, self.engine.keeps_pages());
+        if let Some(step) = step
+            && !self.handle().stop_after_compaction_step(step)
+        {
+            return Err(format!("the Store has no compaction step {step}"));
+        }
+        let got = self.handle().move_texts_to(&keys, packings, at);
+        let call = format!("move_texts_to of {keys:?} to {packings:?} with the stop {step:?}");
+        match (expected, got, step) {
+            (Err(words), Err(r), step) if words.contains(&r.word) => {
+                match step {
+                    Some(_) => count(|t| t.armed_not_reached += 1),
+                    None => count_refusal(&r),
+                }
+                Ok(())
+            }
+            (Ok(after), Ok(moved), step) => {
+                let unit = packings.first().is_some_and(|packing| packing.one_unit());
+                let differs = |key: &&RowKey| after.texts.get(*key) != before.texts.get(*key);
+                let changed = keys.iter().filter(differs).count() as u64;
+                let of_the_unit = keys.iter().filter(|key| after.texts.contains_key(*key));
+                let of_the_unit = of_the_unit.count() as u64;
+                // A unit: "passed over only when one file holds them all, packed as told; else all
+                // of them move into one file".
+                let as_told = match unit {
+                    true => moved.moved == of_the_unit || (changed == 0 && moved.moved == 0),
+                    false => moved.moved == changed,
+                };
+                if !as_told {
+                    let said = moved.moved;
+                    let model = format!("in the model {changed} change, of {of_the_unit}");
+                    return Err(format!("{call} moved {said} bodies; {model}"));
+                }
+                if step.is_some() && moved.moved > 0 {
+                    return Err(format!("{call} moved {} bodies past its stop", moved.moved));
+                }
+                if step.is_some() {
+                    // Nothing to move: no step is reached, and the point goes with the call.
+                    count(|t| t.armed_not_reached += 1);
+                }
+                count(|t| t.text_moves += moved.moved);
+                self.model = after;
+                if unit {
+                    self.the_unit_is_one_file(&keys)?;
+                }
+                // As after any move of a text: the files it was written from went.
+                self.held_let_go(true)
+            }
+            (Ok(after), Err(r), Some(step)) if r.word == words::STOPPED => {
+                count(|t| t.text_move_crashes += 1);
+                self.check_one_list_and_copies("at the stop of a move into copies")?;
+                self.dead_takes_nothing()?;
+                self.reopen(false)?;
+                self.settle_text_move(before, after, step)?;
+                self.what_the_cut_move_wrote_is_gone(step)?;
+                self.no_leftovers()
+            }
+            (expected, got, _) => {
+                let expected = expected.map(|_| "moved");
+                Err(format!("{call} answered {got:?}, the model {expected:?}"))
+            }
+        }
+    }
+
+    /// "They are passed over only when one file holds them all": after a unit was packed, every
+    /// body of `keys` that left its page lies in the same file of bodies.
+    fn the_unit_is_one_file(&self, keys: &[RowKey]) -> Result<(), String> {
+        let store = self.store();
+        let kept = keys.iter().filter_map(|key| store.text_kept(key));
+        let files: BTreeSet<Vec<String>> = kept
+            .filter(|kept| kept.away.is_some())
+            .map(|kept| kept.files)
+            .collect();
+        if files.len() > 1 {
+            return Err(format!("a unit lies in more files than one: {files:?}"));
+        }
+        Ok(())
+    }
+
+    /// A DAMAGED FIRST COPY'S READ (objective 52, piece A3). `Stand::body` and `Open::open` by their
+    /// contract in `WriteHandle::move_texts_to` and `CopyKept::missing`: "A copy that could not give
+    /// its piece COUNTS AS MISSING [...] and the next one answers"; "The next good copy answers and
+    /// the mover writes this one again; nothing is removed for it". One byte of the first copy's
+    /// file is changed while the store is closed; after the open every row reads as the model has
+    /// it, the list names the copies it named, and their files lie in the folder. Then the copy is
+    /// written again by the one way to move, with `step` under a stop and an open, and every piece
+    /// of the folder opens again.
+    fn read_damaged_copy(&mut self, key: usize, step: Option<usize>) -> Result<(), String> {
+        let key = row_key(key);
+        let kept = self.store().text_kept(&key);
+        let Some(kept) = kept.filter(|kept| kept.files.len() >= 2) else {
+            // Not kept in two copies: there is no first copy to damage.
+            return Ok(());
+        };
+        let packings: Vec<CopyPacking> = kept.copies.iter().map(|copy| copy.pair.packing).collect();
+        self.open = None;
+        let first = self.folder.path().join(&kept.files[0]);
+        let read = std::fs::read(&first);
+        let mut bytes = read.map_err(|e| format!("the first copy cannot be read: {e}"))?;
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0x55;
+        std::fs::write(&first, &bytes).map_err(|e| format!("the first copy is not written: {e}"))?;
+        self.reopen(false)?;
+        self.model = self.model.at_open();
+        // The read: every row as the model has it. The second copy answers.
+        let binds = self.differences(&self.model)?;
+        self.bind(binds);
+        let now = self.store().text_kept(&key);
+        let now = now.ok_or_else(|| format!("{key:?} is gone after a read of a damaged copy"))?;
+        if now.files != kept.files {
+            let (was, is) = (&kept.files, &now.files);
+            return Err(format!("a damaged copy changed the list: it named {was:?}, now {is:?}"));
+        }
+        if let Some(gone) = now.files.iter().find(|file| !self.folder.path().join(file).exists()) {
+            return Err(format!("the copy {gone} was removed for a damaged copy"));
+        }
+        let missing: Vec<bool> = now.copies.iter().map(|copy| copy.missing).collect();
+        if missing.first() != Some(&true) || missing.iter().skip(1).any(|missing| *missing) {
+            let read = "after a read of a damaged first copy";
+            return Err(format!("{read} the copies count missing: {missing:?}"));
+        }
+        // The mover writes the missing copy again as it writes any other.
+        let at = Moment(self.clock);
+        if let Some(step) = step
+            && !self.handle().stop_after_compaction_step(step)
+        {
+            return Err(format!("the Store has no compaction step {step}"));
+        }
+        count(|t| t.text_move_calls += 1);
+        let mut written = self.handle().move_texts_to(std::slice::from_ref(&key), &packings, at);
+        if step.is_some() && written.as_ref().is_err_and(|r| r.word == words::STOPPED) {
+            count(|t| t.text_move_crashes += 1);
+            self.check_one_list_and_copies("at the stop of a copy written again")?;
+            self.reopen(false)?;
+            self.model = self.model.at_open();
+            let binds = self.differences(&self.model)?;
+            self.bind(binds);
+            self.no_leftovers()?;
+            // Where the stop came before the switch the copy is written again now.
+            written = self.handle().move_texts_to(std::slice::from_ref(&key), &packings, at);
+        }
+        let not_written = |r| format!("a missing copy of {key:?} was not written again: {r}");
+        let moved = written.map_err(not_written)?;
+        count(|t| t.text_moves += moved.moved);
+        let after = self.store().text_kept(&key);
+        let gone = || format!("{key:?} is gone after its copy was written again");
+        let after = after.ok_or_else(gone)?;
+        let good = after.copies.iter().filter(|copy| !copy.missing);
+        let good: Vec<CopyPacking> = good.map(|copy| copy.pair.packing).collect();
+        if good != packings {
+            let again = "after a copy was written again";
+            return Err(format!("{again} the good copies are {good:?}, not {packings:?}"));
+        }
+        let folder = unpack(&FolderFiles::new(self.folder.path()), &self.key)
+            .map_err(|r| format!("the folder does not unpack: {r}"))?;
+        if folder.unopened != 0 {
+            let unopened = folder.unopened;
+            let again = "after a copy was written again";
+            return Err(format!("{again} {unopened} pieces of the folder do not open"));
+        }
+        self.held_let_go(true)
+    }
+
+    /// A UNIT'S WAKE (objective 52, piece A3), `Store::wake_units`: "of every file of bodies packed
+    /// as one unit of which a thing was opened from the disk since the last call, the pieces not
+    /// held in memory are read, so the next thing opened of that unit asks the disk for nothing";
+    /// "Nothing is written and no answer changes". Then `WriteHandle::keep_good_reads`: "one switch
+    /// of the journal's head writes when each copy was last read good, with every record carried as
+    /// it is", after which the one list holds as after every call. With `step` a stop is armed that
+    /// no step of a wake reaches, and the store is opened: it holds the model.
+    ///
+    /// The pilot's store holds no page ([`TINY_MEMORY`]), and of that `Store::wake_units` says
+    /// "under a number too small for a piece the unit stays asleep and every thing of it is still
+    /// opened, each with its own piece", which every other call of a run reads by. For this one
+    /// call every page read stays (`hold_pages_under(None)`), and the number is the tiny one again
+    /// when it ends.
+    fn wake_unit(&mut self, key: usize, step: Option<usize>) -> Result<(), String> {
+        let key = row_key(key);
+        if let Some(step) = step
+            && !self.handle().stop_after_compaction_step(step)
+        {
+            return Err(format!("the Store has no compaction step {step}"));
+        }
+        self.handle().hold_pages_under(None);
+        let woken = self.the_unit_wakes(&key);
+        self.handle().hold_pages_under(Some(TINY_MEMORY));
+        woken?;
+        match step {
+            None => {
+                let kept = self.handle().keep_good_reads();
+                kept.map_err(|r| format!("the marks of good reads are not written: {r}"))?;
+                Ok(())
+            }
+            Some(_) => {
+                count(|t| t.armed_not_reached += 1);
+                self.reopen(false)?;
+                self.model = self.model.at_open();
+                Ok(())
+            }
+        }
+    }
+
+    /// The first thing of a unit opened, the unit's wake, and every thing of it opened after.
+    fn the_unit_wakes(&self, key: &RowKey) -> Result<(), String> {
+        let store = self.store();
+        store.reads_at(Moment(self.clock));
+        // The first thing opened.
+        if store.snapshot().get(key) != self.model.rows.get(key).cloned() {
+            let first = "the first thing opened of a unit";
+            return Err(format!("{first}, {key:?}, is not the model's row"));
+        }
+        let woke = store.wake_units().map_err(|r| format!("a unit does not wake: {r}"))?;
+        count(|t| t.unit_pieces_woken += woke);
+        let of_a_unit = |kept: &core_store::TextKept| {
+            let first = kept.copies.first();
+            first.is_some_and(|copy| copy.pair.packing.one_unit())
+        };
+        if let Some(unit) = store.text_kept(key).filter(of_a_unit) {
+            let asked = || store.pages_held().map_or(0, |held| held.body_pieces_opened);
+            let before = asked();
+            for other in key_space() {
+                if store.text_kept(&other).is_some_and(|kept| kept.files == unit.files)
+                    && store.snapshot().get(&other) != self.model.rows.get(&other).cloned()
+                {
+                    let woke = "a thing of a unit that woke";
+                    return Err(format!("{woke}, {other:?}, is not the model's row"));
+                }
+            }
+            if asked() != before {
+                let more = asked() - before;
+                let woke = "after a unit woke";
+                return Err(format!("{woke}, its things asked the disk for {more} pieces"));
+            }
+            count(|t| t.unit_wakes += 1);
+        }
+        Ok(())
     }
 
     /// After a move of a text cut at a stop and an open: the Store holds the model before the move
@@ -1645,8 +1917,12 @@ impl Pilot {
         let want_shown = m.shown_rows();
         for k in key_space() {
             // Piece A2: where the body of each row lies, as the core knows it (`Store::text_kept`).
-            let kept = store.text_kept(&k).map(|kept| kept.away.map(|copy| copy.pair.packing));
-            let want = m.rows.get(&k).map(|_| m.texts.get(&k).copied());
+            // From piece A3 every copy of it, in the order a read takes them.
+            let packings = |kept: core_store::TextKept| -> Vec<CopyPacking> {
+                kept.copies.iter().map(|copy| copy.pair.packing).collect()
+            };
+            let kept = store.text_kept(&k).map(packings);
+            let want = m.rows.get(&k).map(|_| m.texts.get(&k).cloned().unwrap_or_default());
             if kept != want {
                 return Err(format!("the body of {k:?} is kept as {kept:?}, the model {want:?}"));
             }

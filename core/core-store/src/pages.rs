@@ -120,18 +120,55 @@ pub(crate) struct Listed {
 }
 
 impl Listed {
-    /// A file of bodies just written, packed as `packing` says, with its one copy in the folder; `at`: the moment
-    /// it was read back good.
-    pub fn of_bodies(written: &Written, packing: CopyPacking, at: u64) -> Listed {
-        let mut listed = Listed::here(written);
-        listed.copies[0].packing = Some(packing);
-        listed.copies[0].last_read_good = at;
-        listed
+    /// ONE ENTRY OF SEVERAL COPIES: the same bodies written once for each copy, each a file of its own under its
+    /// own name and packed as its pair says, in the order a read takes them. The entry goes by the name of its
+    /// first copy and counts the bytes of all of them. `None` when no copy was written.
+    pub fn of_copies(written: &[(Written, CopyPacking, u64)]) -> Option<Listed> {
+        let (first, _, _) = written.first()?;
+        let mut listed = Listed::here(first);
+        listed.bytes = written.iter().map(|(copy, _, _)| copy.bytes).sum();
+        listed.copies = written
+            .iter()
+            .map(|(copy, packing, at)| CopyAt {
+                place: CopyPlace::Folder,
+                packing: Some(*packing),
+                file: Some(copy.name),
+                bytes: copy.bytes,
+                last_read_good: *at,
+            })
+            .collect();
+        Some(listed)
     }
 
-    /// The packing of a file of bodies; `None` for a file of rows.
+    /// The packing of a file of bodies (of its first copy); `None` for a file of rows.
     pub fn packing_of_bodies(&self) -> Option<CopyPacking> {
         self.copies.first().and_then(|copy| copy.packing)
+    }
+
+    /// The packings of the copies of a file of bodies, in the order a read takes them; empty for a file of rows.
+    pub fn packings_of_bodies(&self) -> Vec<CopyPacking> {
+        self.copies.iter().filter_map(|copy| copy.packing).collect()
+    }
+
+    /// True for a file of bodies packed as ONE UNIT: what a cold tier makes of a whole project.
+    pub fn one_unit(&self) -> bool {
+        self.copies
+            .iter()
+            .any(|copy| copy.packing.is_some_and(|packing| packing.one_unit()))
+    }
+
+    /// The files of the entry in the folder, one for each copy, in the order a read takes them.
+    pub fn files(&self) -> Vec<FileName> {
+        let files: Vec<FileName> = self.copies.iter().filter_map(|copy| copy.file).collect();
+        if files.is_empty() {
+            return vec![self.name];
+        }
+        files
+    }
+
+    /// True when the entry or one of its copies is the file `name`.
+    pub fn names(&self, name: &FileName) -> bool {
+        self.name == *name || self.copies.iter().any(|copy| copy.file == Some(*name))
     }
 
     /// A file just written, with its one copy here.
@@ -173,7 +210,14 @@ impl List {
     /// True when the list names the file `name`: a file of pages no list names is what a write
     /// cut short left behind.
     pub fn names(&self, name: &FileName) -> bool {
-        self.files.iter().any(|file| file.name == *name)
+        self.files.iter().any(|file| file.names(name))
+    }
+
+    /// Every copy of every file, to mark its last good read.
+    pub fn copies_mut(&mut self) -> impl Iterator<Item = &mut CopyAt> {
+        self.files
+            .iter_mut()
+            .flat_map(|file| file.copies.iter_mut())
     }
 
     /// The bytes of all its files on the disk.

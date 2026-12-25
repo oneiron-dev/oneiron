@@ -157,6 +157,23 @@ pub enum Call {
     /// The move of a text with the engine made to stop after step `step` of it; then the store is
     /// opened again, with the body where it lay before the switch or where the move put it, whole.
     CrashMoveText { key: usize, packing: Option<PackingPlan>, step: usize },
+    /// Objective 52, piece A3: `WriteHandle::move_texts_to`, the body of row `key` kept from here on in TWO
+    /// COPIES, each a file of bodies of its own, packed as `first` and as `second` say and read in that order.
+    /// With `step`: the engine made to stop after that step of the move, then an open.
+    MoveTextTwo { key: usize, first: PackingPlan, second: PackingPlan, step: Option<usize> },
+    /// A DAMAGED FIRST COPY'S READ: where the body of row `key` has two copies, the store is closed, one byte
+    /// of the first copy's file is changed, the store is opened and every row read: the second copy answers and
+    /// nothing is removed. Then the copy is written again by the one way to move (`move_texts_to` with the
+    /// packings it has). With `step` that move is stopped after its step, the store opened, and it is done again.
+    ReadDamagedCopy { key: usize, step: Option<usize> },
+    /// A COLD UNIT'S PACKING: `move_texts_to` of all four rows with a packing of one unit (zstd at level 19):
+    /// one file of bodies holds every body. With `step`: stopped after that step, then an open.
+    PackUnit { step: Option<usize> },
+    /// A UNIT'S WAKE: row `key` is opened (its one piece), then `Store::wake_units` reads the rest of its unit,
+    /// after which no thing of the unit asks the disk for a piece. The marks of the copies read good are written
+    /// (`WriteHandle::keep_good_reads`). With `step`: a stop is armed first, which no step of a wake reaches, and
+    /// then the store is opened.
+    WakeUnit { key: usize, step: Option<usize> },
     /// Objective 52, row 2 (S2): an erase of row `key` (delete the row, then `compact_erasing`
     /// from before the delete; once done, no file of the folder holds the bytes of an erased blob).
     Erase { key: usize },
@@ -225,6 +242,11 @@ fn compaction_limit() -> impl Strategy<Value = u64> {
     prop_oneof![Just(0u64), Just(512), Just(4_096), Just(32_768), Just(u64::MAX)]
 }
 
+/// Whole, or with a stop after one of the seven steps.
+fn stop() -> impl Strategy<Value = Option<usize>> {
+    prop::option::weighted(0.4, 1usize..=7)
+}
+
 fn packing() -> impl Strategy<Value = PackingPlan> {
     prop_oneof![Just(PackingPlan::Whole), Just(PackingPlan::Packed)]
 }
@@ -274,6 +296,11 @@ pub fn call() -> BoxedStrategy<Call> {
             .prop_map(|(key, packing)| Call::MoveText { key, packing }),
         3 => (0usize..4, prop::option::of(packing()), 1usize..=7)
             .prop_map(|(key, packing, step)| Call::CrashMoveText { key, packing, step }),
+        2 => (0usize..4, packing(), packing(), stop())
+            .prop_map(|(key, first, second, step)| Call::MoveTextTwo { key, first, second, step }),
+        2 => (0usize..4, stop()).prop_map(|(key, step)| Call::ReadDamagedCopy { key, step }),
+        2 => stop().prop_map(|step| Call::PackUnit { step }),
+        2 => (0usize..4, stop()).prop_map(|(key, step)| Call::WakeUnit { key, step }),
     ]
     .boxed()
 }

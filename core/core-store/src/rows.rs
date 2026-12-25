@@ -147,7 +147,10 @@ impl KeptRows {
         Box::new(
             all.take_while(|(slot, _)| slot.part == PART_ROWS)
                 .filter_map(move |(slot, entry)| {
-                    let kept = under.kept_of(&slot, entry)?;
+                    let kept = match passing {
+                        true => under.kept_in_a_pass(&slot, entry)?,
+                        false => under.kept_of(&slot, entry)?,
+                    };
                     Some((key_of(&slot), kept))
                 }),
         )
@@ -241,7 +244,7 @@ impl KeptRows {
         let all = self.over(under, under.stand.runs_past(PART_ROWS, passed), None);
         Box::new(all.filter_map(move |next| {
             let whole = next.and_then(|(slot, entry)| {
-                let entry = under.stand.whole(&slot, entry)?;
+                let entry = under.stand.whole_in_a_pass(&slot, entry)?;
                 Ok((slot, entry))
             });
             whole.map(row_of).transpose()

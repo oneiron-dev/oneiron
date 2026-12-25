@@ -117,7 +117,7 @@ impl Unpacked {
         let order = match head {
             Some(Head::List(head)) => {
                 let at = |list: &crate::pages::List| {
-                    list.files().iter().position(|listed| listed.name == file)
+                    list.files().iter().position(|listed| listed.names(&file))
                 };
                 let words = head.words.as_ref().is_some_and(|words| words.name == file);
                 let listed = at(&head.rows).map(|at| (0, at));

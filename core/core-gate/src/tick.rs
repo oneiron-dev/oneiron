@@ -297,6 +297,8 @@ pub fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &
         report.refused.push(r);
         return report;
     }
+    // A copy the tick's own work reads and hashes good (the mover's read back, a merge) is marked at its moment.
+    gate.store.reads_at(times.recording);
     let before_seq = gate.seq();
     let observing: Vec<_> = gate
         .ports

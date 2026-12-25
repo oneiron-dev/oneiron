@@ -25,16 +25,29 @@
 //! round's end as before, of an index that is here, and may let it go again. At or below [`ONE_BY_ONE_MOST`] nothing
 //! changes: the ask is answered, no mark is left and nothing is made. So a round sees at most one letting go and at
 //! most one making by need, and the two never chase each other.
+//!
+//! Piece A3, copies and the cold unit. A body is kept at EVERY folder pair it is told, one copy for each, in their
+//! order (`WriteHandle::move_texts_to`); a copy that counts as missing is not told as a pair the body is kept at,
+//! so the body is told its pairs again and moves like any other, and the copy is written again. Told a pair that
+//! packs as ONE UNIT, a body is gathered with every body of its unit told the same pairs: THE UNIT IS THE PROJECT
+//! of the row's place, and the World where the place names no project. A unit moves once the round's last page was
+//! asked, when a body of it is not kept as told or its bodies lie in more than one file: all of them then move
+//! into one file, packed as told. The port tells only a thing that is to be kept otherwise: a body it leaves where
+//! it is, kept packed as one unit, is a body of its unit still, so a body that comes to a unit later takes the
+//! whole unit into one file with it. A round in which the port refused a page moves no unit, and no body of a
+//! unit that lies in one file as told is opened.
 
 use super::{PAGE_THINGS, ROUND_MS, spaces};
 use crate::Gate;
 use crate::tick::Pass;
 use crate::tier_of::{Mover, copies_for, pair_kept};
+use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_pack_api::tier_of::{Asked, Codec, Packing, Pair, Spot, Thing};
+use core_rows::scope::Axis;
 use core_rows::store::RowKey;
 use core_store::{CopyPacking, CopyPair, CopyPlace, PackCodec};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The pair a body in the page of its row is told to the port as kept at.
 pub const IN_PAGE: Pair = Pair {
@@ -89,10 +102,36 @@ pub(crate) struct TextWalk {
     made_by_need: u64,
     /// True once the last page of this round was asked: what waits moves, then the word index is asked.
     walked: bool,
-    /// The bodies told to move that wait, by the packing each was told (`None`: back into its page), and
-    /// the bytes of them.
-    waiting: BTreeMap<Option<CopyPacking>, Vec<RowKey>>,
+    /// The bodies told to move that wait, by the packings each was told, one copy for each (none: back into
+    /// its page), and the bytes of them.
+    waiting: BTreeMap<Vec<CopyPacking>, Vec<RowKey>>,
     waiting_bytes: u64,
+    /// The units of this round: the bodies told packings of one unit, by their unit and those packings.
+    units: BTreeMap<(UnitOf, Vec<CopyPacking>), Unit>,
+    /// True when the port refused a page of this round: no unit moves on half an answer.
+    units_void: bool,
+}
+
+/// The unit a body told a packing of one unit belongs to: its World, and its project where its place names one.
+type UnitOf = (Id, Option<Id>);
+
+/// The bodies of one unit, as a round found them.
+#[derive(Default)]
+struct Unit {
+    keys: Vec<RowKey>,
+    /// The files of bodies they lie in (`None`: in the page of its row).
+    files: BTreeSet<Option<String>>,
+    /// True when a body of it is not kept as the unit is told.
+    unsettled: bool,
+}
+
+/// How one body of a page is kept, as the core knows it.
+struct Kept {
+    /// The pairs of its copies that do not count as missing, in the order a read takes them.
+    pairs: Vec<CopyPair>,
+    bytes: u64,
+    file: Option<String>,
+    unit: UnitOf,
 }
 
 /// What the port told of one page.
@@ -228,21 +267,43 @@ pub(super) fn move_texts(gate: &mut Gate, pass: &mut Pass<'_>) {
     walk.rounds += 1;
 }
 
-/// Moves what waits, the bodies told one packing together: one file of bodies holds them. False when the
-/// budget ran out or a line waits at the door: what was not moved waits for the next tick.
+/// Moves what waits, the bodies told the same packings together: one file of bodies for each copy holds them.
+/// Then, once the round's last page was asked, each unit that does not lie in one file as it is told: all its
+/// bodies into one. False when the budget ran out or a line waits at the door: what was not moved waits for the
+/// next tick.
 fn move_waiting(gate: &mut Gate, pass: &mut Pass<'_>) -> bool {
     let now = pass.times.recording;
-    while let Some((packing, keys)) = gate.tier_walk.texts.waiting.pop_first() {
+    while let Some((packings, keys)) = gate.tier_walk.texts.waiting.pop_first() {
         if !pass.take() {
-            gate.tier_walk.texts.waiting.insert(packing, keys);
+            gate.tier_walk.texts.waiting.insert(packings, keys);
             return false;
         }
-        match gate.writer.handle.move_texts(&keys, packing, now) {
+        match gate.writer.handle.move_texts_to(&keys, &packings, now) {
             Ok(moved) => pass.drained(moved.moved as usize),
             Err(refusal) => pass.refuse(refusal),
         }
     }
     gate.tier_walk.texts.waiting_bytes = 0;
+    if !gate.tier_walk.texts.walked {
+        // Only the round's last page says which bodies a unit has.
+        return true;
+    }
+    if std::mem::take(&mut gate.tier_walk.texts.units_void) {
+        gate.tier_walk.texts.units.clear();
+    }
+    while let Some((of, unit)) = gate.tier_walk.texts.units.pop_first() {
+        if !unit.unsettled && unit.files.len() <= 1 {
+            continue;
+        }
+        if !pass.take() {
+            gate.tier_walk.texts.units.insert(of, unit);
+            return false;
+        }
+        match gate.writer.handle.move_texts_to(&unit.keys, &of.1, now) {
+            Ok(moved) => pass.drained(moved.moved as usize),
+            Err(refusal) => pass.refuse(refusal),
+        }
+    }
     true
 }
 
@@ -252,22 +313,34 @@ fn ask_of_a_page(gate: &mut Gate, pass: &mut Pass<'_>, in_page: CopyPair) {
     let now = pass.times.recording;
     let view = gate.store.snapshot();
     let rows = view.texts_after(gate.tier_walk.texts.after.as_ref(), PAGE_THINGS);
-    let mut kept_at: BTreeMap<RowKey, (CopyPair, u64)> = BTreeMap::new();
+    let mut kept_at: BTreeMap<RowKey, Kept> = BTreeMap::new();
     let mut things = Vec::new();
     for (key, row, bytes, away) in &rows {
         if *bytes == 0 || !crate::tier_of::is_a_thing(key) {
             continue;
         }
-        // How the body is kept, as the core knows it: no body is opened to say so.
-        let kept = match away {
-            true => view
-                .text_kept(key)
-                .and_then(|kept| kept.away)
-                .map(|copy| copy.pair),
-            false => Some(in_page),
+        // How the body is kept, as the core knows it: no body is opened to say so. A copy that counts as missing
+        // is no pair the body is kept at, where another copy is good.
+        let (pairs, file) = match away {
+            true => {
+                let Some(kept) = view.text_kept(key) else {
+                    continue;
+                };
+                let good = kept.copies.iter().filter(|copy| !copy.missing);
+                let mut pairs: Vec<CopyPair> = good.map(|copy| copy.pair).collect();
+                if pairs.is_empty() {
+                    pairs = kept.copies.iter().map(|copy| copy.pair).collect();
+                }
+                (pairs, kept.file)
+            }
+            false => (vec![in_page], None),
         };
-        let Some(kept) = kept else {
+        if pairs.is_empty() {
             continue;
+        }
+        let project = match row.place.project {
+            Axis::One(project) => Some(project),
+            Axis::Whole => None,
         };
         let age_ms = now.0.saturating_sub(row.stamp.when.0);
         let used = crate::tier_of::last_use_of_row(gate, &view, key, row);
@@ -278,11 +351,17 @@ fn ask_of_a_page(gate: &mut Gate, pass: &mut Pass<'_>, in_page: CopyPair) {
             age_ms,
             unused_ms: now.0.saturating_sub(used.0),
             place: row.place,
-            kept: vec![pair_kept(&kept)],
+            kept: pairs.iter().map(pair_kept).collect(),
             file: false,
             made_from_rows: false,
         });
-        kept_at.insert(key.clone(), (kept, *bytes));
+        let kept = Kept {
+            pairs,
+            bytes: *bytes,
+            file,
+            unit: (row.place.world, project),
+        };
+        kept_at.insert(key.clone(), kept);
     }
     drop(view);
     let after = match rows.len() == PAGE_THINGS {
@@ -295,31 +374,49 @@ fn ask_of_a_page(gate: &mut Gate, pass: &mut Pass<'_>, in_page: CopyPair) {
             spaces: spaces(gate),
         };
         let mut told = Told::default();
-        match crate::tier_of::ask(gate, &asked, &mut told, pass.times) {
-            Ok(_) => gate.tier_walk.refused = None,
-            // Nothing moves and nothing is lost: the walk goes on, and the next round asks again.
-            Err(refusal) => gate.tier_walk.refused = Some(refusal),
-        }
+        let answered = crate::tier_of::ask(gate, &asked, &mut told, pass.times);
+        // Refused: nothing moves and nothing is lost. The walk goes on, and the next round asks again.
+        gate.tier_walk.texts.units_void |= answered.is_err();
+        gate.tier_walk.refused = answered.err();
         for (key, pairs) in told.0 {
-            let Some(folder) = pairs.iter().find(|pair| pair.spot == Spot::Folder) else {
+            let in_folder = pairs.iter().filter(|pair| pair.spot == Spot::Folder);
+            let folder: Vec<Pair> = in_folder.cloned().collect();
+            // A pair the Store keeps no copy as: the body stays as it is.
+            let Some(to) = copies_for(&folder).filter(|copies| !copies.is_empty()) else {
                 continue;
             };
-            // A pair the Store keeps no copy as, or one unit with its World or project: the body stays as it is.
-            let Some(to) =
-                copies_for(std::slice::from_ref(folder)).and_then(|copies| copies.first().copied())
-            else {
+            let Some(kept) = kept_at.remove(&key) else {
                 continue;
             };
-            let Some((kept, bytes)) = kept_at.get(&key).copied() else {
-                continue;
+            // One copy for each folder pair it is told; the one pair of "in its page": no copy, the page.
+            let packings: Vec<CopyPacking> = match to[..] == [in_page] {
+                true => Vec::new(),
+                false => to.iter().map(|copy| copy.packing).collect(),
             };
-            if kept == to {
+            let walk = &mut gate.tier_walk.texts;
+            if packings.first().is_some_and(|packing| packing.one_unit()) {
+                let unit = walk.units.entry((kept.unit, packings)).or_default();
+                unit.unsettled |= kept.pairs != to;
+                unit.files.insert(kept.file);
+                unit.keys.push(key);
                 continue;
             }
-            let packing = (to != in_page).then_some(to.packing);
+            if kept.pairs == to {
+                continue;
+            }
+            walk.waiting.entry(packings).or_default().push(key);
+            walk.waiting_bytes = walk.waiting_bytes.saturating_add(kept.bytes);
+        }
+        // A body the port leaves where it is, kept packed as one unit, is a body of its unit still.
+        for (key, kept) in kept_at {
+            let packings: Vec<CopyPacking> = kept.pairs.iter().map(|pair| pair.packing).collect();
+            if !packings.first().is_some_and(|packing| packing.one_unit()) {
+                continue;
+            }
             let walk = &mut gate.tier_walk.texts;
-            walk.waiting.entry(packing).or_default().push(key);
-            walk.waiting_bytes = walk.waiting_bytes.saturating_add(bytes);
+            let unit = walk.units.entry((kept.unit, packings)).or_default();
+            unit.files.insert(kept.file);
+            unit.keys.push(key);
         }
     }
     let walk = &mut gate.tier_walk.texts;

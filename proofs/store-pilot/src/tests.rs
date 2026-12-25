@@ -448,3 +448,160 @@ fn a_text_move_stopped_after_each_of_its_steps_then_an_open_holds_the_model() {
     // Each stop before the switch left the move to the call after it: seven out and seven back.
     assert_eq!(t.text_moves, 10, "{t:?}");
 }
+
+// Objective 52, piece A3 (row `copies-and-the-cold-unit-of-a-moved-thing`): the acts of the piece are
+// calls of the pilot, the model written from the doc comments of the Store's door.
+
+/// A move into two copies, a damaged first copy's read, a cold unit's packing and its wake, and an
+/// erase through a sleeping unit, each by hand among commits, opens and a scrub. After every call
+/// the Store holds the model, every copy of every body is told as the model has it, the list in
+/// memory is the one of the head on the disk, and no file it names is missing from the folder.
+#[test]
+fn two_copies_and_a_cold_unit_are_calls_of_the_pilot() {
+    take_tally();
+    let (packed, whole) = (PackingPlan::Packed, PackingPlan::Whole);
+    let two = |key, first, second| Call::MoveTextTwo { key, first, second, step: None };
+    let calls = [
+        Call::Apply(change(vec![put(0, 0, 1), put(1, 0, 2), put(2, 0, 3)])),
+        // A move into two copies, a light one read first and a heavy one.
+        two(0, whole, packed),
+        // Kept so already: passed over.
+        two(0, whole, packed),
+        Call::Reopen { wrong_stamp_first: false },
+        // One byte of the first copy is changed: the second answers, nothing is removed, and the
+        // copy is written again.
+        Call::ReadDamagedCopy { key: 0, step: None },
+        // A row with no second copy: there is no first copy to damage.
+        Call::ReadDamagedCopy { key: 2, step: None },
+        // An erase takes every copy.
+        two(1, packed, packed),
+        Call::Erase { key: 1 },
+        // The cold unit: one file holds every body, packed hardest. Then it is kept so already.
+        Call::PackUnit { step: None },
+        Call::PackUnit { step: None },
+        Call::Reopen { wrong_stamp_first: false },
+        // The first thing opened of the sleeping unit, and its wake.
+        Call::WakeUnit { key: 2, step: None },
+        // A row comes to the unit's rows: the unit is packed again, whole, into one file.
+        Call::Apply(change(vec![put(3, 0, 4)])),
+        Call::PackUnit { step: None },
+        Call::Reopen { wrong_stamp_first: false },
+        // An erase through a sleeping unit: its file is written again without the body.
+        Call::Erase { key: 0 },
+        Call::Scrub,
+        Call::WakeUnit { key: 2, step: None },
+        Call::Reopen { wrong_stamp_first: false },
+    ];
+    run(&calls).unwrap_or_else(|e| panic!("{e}"));
+    let t = take_tally();
+    report("two copies and a cold unit by hand", &t, 0.0);
+    if !DiskEngine::chosen().keeps_pages() {
+        // Where no files of pages are kept no text moves: each move is refused `store.stopped`.
+        assert_eq!((t.text_move_calls, t.text_moves), (6, 0), "{t:?}");
+        return;
+    }
+    // Three moves into two copies, three packings of the unit, one copy written again.
+    assert_eq!(t.text_move_calls, 7, "{t:?}");
+    // One body into two copies, its copy written again, one more into two copies, two bodies into
+    // the unit, and three when a row came to it.
+    assert_eq!(t.text_moves, 8, "{t:?}");
+    // The pilot's bodies are four bytes: its unit is one piece, which the first thing opened read.
+    assert_eq!((t.unit_wakes, t.unit_pieces_woken), (2, 0), "{t:?}");
+
+    // The mix of the main run draws the four calls, whole and with a stop.
+    use proptest::strategy::{Strategy, ValueTree};
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let mut drawn = [0u32; 8];
+    for _ in 0..4000 {
+        let call = crate::calls::call().new_tree(&mut runner).expect("a call is drawn");
+        match call.current() {
+            Call::MoveTextTwo { step, .. } => drawn[usize::from(step.is_some())] += 1,
+            Call::ReadDamagedCopy { step, .. } => drawn[2 + usize::from(step.is_some())] += 1,
+            Call::PackUnit { step } => drawn[4 + usize::from(step.is_some())] += 1,
+            Call::WakeUnit { step, .. } => drawn[6 + usize::from(step.is_some())] += 1,
+            _ => {}
+        }
+    }
+    assert!(drawn.iter().all(|times| *times > 0), "{drawn:?}");
+}
+
+/// A fault of the pilot this row found and mends (the main run, with the new calls drawn, showed
+/// it): a move of a text writes files of rows again and the files it was written from go, so a
+/// snapshot of an EARLIER open may end `store.moment_gone` after it, as after any compaction; the
+/// pilot held such a snapshot to its moment after `MoveText` and failed ST-5 on a Store that kept
+/// its word. Here a snapshot is taken, the store opened again, and a text of a file that snapshot
+/// read is moved, by each way to move a text: the run holds. A snapshot of the open the move
+/// runs in is held to its moment all the same.
+#[test]
+fn a_snapshot_of_an_earlier_open_holds_or_ends_moment_gone_after_a_move_of_texts() {
+    let (whole, packed) = (PackingPlan::Whole, PackingPlan::Packed);
+    let calls = [
+        Call::Apply(change(vec![put(1, 0, 2)])),
+        Call::Compact,
+        Call::TakeSnapshot { shown: false },
+        Call::Reopen { wrong_stamp_first: false },
+        Call::Apply(change(vec![put(0, 0, 2), put(3, 0, 3)])),
+        Call::PackUnit { step: None },
+        Call::TakeSnapshot { shown: false },
+        Call::Reopen { wrong_stamp_first: false },
+        Call::Apply(change(vec![put(2, 0, 1)])),
+        Call::MoveText { key: 1, packing: Some(packed) },
+        Call::TakeSnapshot { shown: false },
+        Call::Reopen { wrong_stamp_first: false },
+        Call::TakeSnapshot { shown: false },
+        Call::MoveTextTwo { key: 0, first: whole, second: packed, step: None },
+        Call::MoveText { key: 0, packing: None },
+    ];
+    run(&calls).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// The move into two copies and the packing of a unit with a stop after each of their seven steps,
+/// then an open; a damaged first copy's read with the copy written again under the same stop; a
+/// unit's wake under an armed stop, then an open; and an erase through the sleeping unit stopped
+/// in its compaction. The journal holds no record when a move begins, so each stop cuts the move
+/// itself: before step 6 (the switch) every body lies as it lay, from it as the move put it, and
+/// every row reads the same bytes either way.
+#[test]
+fn a_copy_move_and_a_units_wake_stopped_after_each_step_then_an_open_hold_the_model() {
+    take_tally();
+    let (packed, whole) = (PackingPlan::Packed, PackingPlan::Whole);
+    let two = |step| Call::MoveTextTwo { key: 0, first: whole, second: packed, step };
+    let mut calls = vec![Call::Apply(change(vec![put(0, 0, 1), put(1, 0, 2)]))];
+    for step in 1..=7 {
+        // A third row for the unit, which the round's erase takes out again. A move writes no
+        // record: from this compaction on each stop cuts the move itself.
+        calls.push(Call::Apply(change(vec![put(2, 0, step as u8)])));
+        calls.push(Call::Compact);
+        calls.push(two(Some(step)));
+        // Where the stop came before the switch the move is done now, not stopped.
+        calls.push(two(None));
+        calls.push(Call::ReadDamagedCopy { key: 0, step: Some(step) });
+        calls.push(Call::PackUnit { step: Some(step) });
+        calls.push(Call::PackUnit { step: None });
+        // The store is opened after the wake: the unit sleeps when the erase comes.
+        calls.push(Call::WakeUnit { key: 1, step: Some(step) });
+        calls.push(Call::CrashErase { key: 2, in_compaction: true, step });
+        calls.push(Call::WakeUnit { key: 0, step: None });
+        // Back into their pages, for the next step.
+        calls.push(Call::MoveText { key: 0, packing: None });
+        calls.push(Call::MoveText { key: 1, packing: None });
+        calls.push(Call::MoveText { key: 2, packing: None });
+    }
+    calls.push(Call::Reopen { wrong_stamp_first: false });
+    run(&calls).unwrap_or_else(|e| panic!("{e}"));
+    let t = take_tally();
+    report("copies and a unit stopped by hand", &t, 0.0);
+    if !DiskEngine::chosen().keeps_pages() {
+        assert_eq!(t.text_move_crashes, 0, "{t:?}");
+        return;
+    }
+    // By step: a move into two copies, a copy written again and a unit's packing, each cut once.
+    assert_eq!(t.text_move_crashes, 21, "{t:?}");
+    for step in 1..=7 {
+        let after_the_switch = if step >= 6 { (2, 0) } else { (0, 2) };
+        let at = (t.text_switched[step], t.text_kept[step]);
+        assert_eq!(at, after_the_switch, "moves cut at step {step}: where put, where it was");
+    }
+    assert_eq!(t.text_alike, 0, "{t:?}");
+    assert!(t.unit_wakes >= 7, "{t:?}");
+}

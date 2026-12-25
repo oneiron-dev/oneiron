@@ -36,6 +36,7 @@ mod archive;
 pub mod between;
 pub mod calling_pack;
 pub mod cards;
+pub mod copies;
 pub mod embedder;
 pub mod javascript;
 pub mod joined;

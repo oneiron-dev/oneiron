@@ -942,6 +942,8 @@ pub(crate) fn run_step(
     origin: Origin,
     times: Times,
 ) -> (CallAnswer, Vec<AskedToRead>) {
+    // A copy this act reads and hashes good is marked read good at the act's moment: the Store reads no clock.
+    gate.store.reads_at(times.recording);
     let mut asked = Vec::new();
     let answer = match origin {
         Origin::HeldResume(held) => return resume_held_step(gate, held, Vec::new(), times),

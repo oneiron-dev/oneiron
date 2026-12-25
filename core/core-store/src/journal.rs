@@ -85,13 +85,20 @@ const JOURNAL_TMP: &str = "oneiron.journal.tmp";
 /// opens as it lies (no body of it has left its page) and is version 10 from its first open on. A build of
 /// version 9 refuses it (`store.format_mismatch`): it would read a row whose body left as a page that cannot be
 /// read, and a file of bodies as a file of rows.
-pub(crate) const ENGINE_FORMAT: &str = "core-store journal 10";
+/// Version 11: a file of bodies may have SEVERAL COPIES, each a file of its own under its own name that the one
+/// entry of the list names (piece A3 of `a-program-names-the-tier-of-a-thing`), and a packing may say ONE UNIT.
+/// The head is laid out as in version 10 (it held the copies of every file from version 9 on). A folder of
+/// version 10 opens as it lies (each file of bodies of it has one copy) and is version 11 from its first open on.
+/// A build of version 10 refuses it (`store.format_mismatch`): it would know one file of each entry of the list
+/// and remove a second copy as a file no head names.
+pub(crate) const ENGINE_FORMAT: &str = "core-store journal 11";
 /// The versions a build opens and goes on in its own.
 const FORMATS_BEFORE: &[&str] = &[
     "core-store journal 6",
     "core-store journal 7",
     "core-store journal 8",
     "core-store journal 9",
+    "core-store journal 10",
 ];
 /// The length (u32 LE), the first 4 bytes of the BLAKE3 hash of those 4 bytes, and the BLAKE3
 /// hash of the sealed bytes. The length has its own check, so a damaged length is never read as
@@ -661,6 +668,18 @@ impl Engine for JournalEngine {
 
     fn move_texts(&self, job: paged::MoveTexts<'_>) -> Result<(Arc<Stand>, TextsMoved), Refusal> {
         self.move_texts_now(job)
+    }
+
+    fn reads_at(&self, at: u64) {
+        self.cache.reads_at(at);
+    }
+
+    fn good_reads_wait(&self) -> bool {
+        self.good_reads_wait_now()
+    }
+
+    fn keep_good_reads(&self) -> Result<bool, Refusal> {
+        self.keep_good_reads_now()
     }
 
     fn text_list_in_memory(&self) -> Option<Vec<LargeListCopy>> {

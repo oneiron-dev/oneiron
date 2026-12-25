@@ -147,8 +147,13 @@ pub struct CopyKept {
     pub pair: CopyPair,
     /// The bytes of the copy at its place (in the folder: of its file on the disk).
     pub bytes: u64,
-    /// The moment it was last read good (its content hashed), as whoever moved it said; 0: not since it was staged.
+    /// The moment it was last read good (its content hashed): at a move, as whoever moved it said, or at a read
+    /// since, at the moment last told the store; 0: not since it was staged. A read marks it in memory and the
+    /// marks reach the list's head in batches, so after a stop it may be older than the last good read.
     pub last_read_good: u64,
+    /// True while the copy COUNTS AS MISSING: it did not open, or a piece of it did not, at a read since the open.
+    /// The next good copy answers and the mover writes this one again; nothing is removed for it.
+    pub missing: bool,
 }
 
 /// How a large file is kept: its copies, in the order a read takes them.
@@ -172,6 +177,11 @@ pub struct TextKept {
     pub away: Option<CopyKept>,
     /// The name of that file in the folder (`oneiron.pages.<hex>`).
     pub file: Option<String>,
+    /// EVERY COPY of the file of bodies, in the order a read takes them (`away` is the first), each with the bytes
+    /// of its own file, its own last good read and whether it counts as missing; empty for a body in its page.
+    pub copies: Vec<CopyKept>,
+    /// The names of the copies' files in the folder, in that order.
+    pub files: Vec<String>,
 }
 
 /// What a move of texts left.

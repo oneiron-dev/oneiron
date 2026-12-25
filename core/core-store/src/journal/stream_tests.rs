@@ -412,3 +412,38 @@ fn a_folder_of_format_8_opens_as_it_lies_and_a_program_of_format_8_refuses_it_fr
     assert_eq!(pairs, [cool]);
     assert_eq!(store.blob(&hash).unwrap().as_deref(), Some(&bytes[..]));
 }
+
+/// Objective 52, piece A3: a file of bodies may have several copies, each a file of its own, and a build of
+/// format 10 knows one file of each entry of the list. It reads this build's stamp and refuses the folder.
+#[test]
+fn a_program_of_format_10_refuses_a_folder_this_build_wrote_and_its_own_folder_opens_here() {
+    let fk = Arc::new(FileKey::generate());
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+    crate::tests::commit(&mut w, crate::tests::put("d", "kept by this build"));
+    w.compact().unwrap();
+    let moment = store.now().image();
+    drop((store, w));
+    let stamp_file = dir.path().join(crate::files::FORMAT_FILE);
+    let of_this_build = format!("{ENGINE_FORMAT}\nbuild {BUILD}\n");
+    assert_eq!(std::fs::read(&stamp_file).unwrap(), of_this_build.as_bytes());
+    let files = FolderFiles::new(dir.path());
+    let of_before = (
+        "core-store journal 10",
+        [
+            "core-store journal 6",
+            "core-store journal 7",
+            "core-store journal 8",
+            "core-store journal 9",
+        ],
+    );
+    let refusal = check_format_stamp(&files, of_before.0, &of_before.1, BUILD, true, true);
+    assert_eq!(refusal.unwrap_err().word, words::FORMAT_MISMATCH);
+    assert_eq!(std::fs::read(&stamp_file).unwrap(), of_this_build.as_bytes());
+    // A folder of format 10 opens here as it lies, and is this build's from that open on.
+    let of_10 = format!("core-store journal 10\nbuild {BUILD}\n");
+    std::fs::write(&stamp_file, of_10).unwrap();
+    let (store, _w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
+    assert!(store.now().image() == moment);
+    assert_eq!(std::fs::read(&stamp_file).unwrap(), of_this_build.as_bytes());
+}

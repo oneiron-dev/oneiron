@@ -52,6 +52,56 @@ judgement is not asked ahead: the beam over the graph of vectors (`index::vector
 it reaches it, and whether it judges the next depends on what it judged before. Tests: the three after the line "The
 fix-hold of piece A2".
 
+## Piece A3: copies and the cold unit of a moved thing
+
+Row `copies-and-the-cold-unit-of-a-moved-thing`. The pack itself is as it was (no line of `src/` changed, PACK.md and
+the pin as `rebuild` has them): a tier was a list of pairs already and cold said one unit already. What was built lies
+in the Store (`core/core-store`), the Gate's mover (`core/core-gate/src/tick/tiers.rs`, `tiers/texts.rs`), the
+laboratory (`proofs/proofs-host/src/copies.rs`) and the Store's pilot; this pack holds the proofs
+(`tests/a_program_names_the_tier.rs`, the eleven tests after the line "piece A3").
+
+| What the row asks | Where it holds | Test |
+| --- | --- | --- |
+| a tier of TWO pairs, both on this disk, light and heavy, keeps two good copies | a large file had one file of pieces for each pair already (A1); a file of bodies now has one file for each pair too, the one entry of the list naming every copy (`Listed::of_copies`, format 11) | `a_tier_of_two_pairs_keeps_two_good_copies_of_each_thing` (each copy alone answers when the other is set aside) |
+| a move into two copies, stopped at any step | `move_large` as it was; `WriteHandle::move_texts_to`: every copy written and read back before the one switch | `a_move_into_two_copies_stopped_at_any_step_still_has_all_it_had_before_the_switch` |
+| one byte changed in the first copy | `read_large`, `Stand::body`, `Open::of_copies`: the copy counts as missing, the next good one answers | `one_byte_changed_in_the_first_copy_opens_the_thing_from_the_second` |
+| a copy that does not open is missing, the mover writes it again, nothing is removed | the mover does not tell the port a missing copy's pair as one the thing is kept at, so the thing is told its pairs and moved by the one way to move; the old files go only after the switch | `a_copy_that_does_not_open_counts_as_missing_and_the_mover_writes_it_again_and_removes_nothing` |
+| FOR EACH COPY when it was last read good, in batches with the marks of last use; a check is no use | the Gate tells the Store the moment of each act and tick (`Store::reads_at`); a read that hashed a copy marks it in memory; the marks ride with every head the Store writes and are written with the batch of last uses (`WriteHandle::keep_good_reads`, from `tier_of::write_due` and `write_waiting`) | `each_copy_keeps_when_it_was_last_read_good_and_a_check_of_a_copy_is_no_use` |
+| an erase takes every copy | `write_bodies_without` writes every copy of a file of bodies again; the large file's entry goes with all its copies (A1) | `an_erase_takes_every_copy` |
+| an Owner's change of a tier is carried out in the background | the Setting moves nothing; the mover's rounds do | `an_owners_change_of_a_tier_is_carried_out_in_the_background_and_no_answer_changes_meanwhile` |
+| taking out every shipped pin changes no answer | no code reads a shipped pin but as a pin | `taking_out_every_shipped_pin_changes_no_answer` |
+| a project pinned cold becomes one unit, hardest packed | the mover gathers the bodies told a packing of one unit by project (the World where the place names none) and gives the Store the whole unit; one file of bodies holds it | `a_project_pinned_cold_becomes_one_unit_hardest_packed_and_search_finds_its_things_as_before` |
+| the first thing opened comes at once, the whole unit wakes | the first read opens one piece; `Store::wake_units`, called by the tick's step of the tiers, reads the rest | `the_first_thing_opened_of_a_cold_unit_comes_at_once_and_the_whole_unit_wakes` |
+| a thing erased while cool or cold is in no file; a sleeping unit's erase reaches it | the erase writes the unit's file again without the body, read through whatever copy opens | `a_thing_erased_while_cool_or_cold_is_in_no_file_of_the_folder_and_a_sleeping_units_erase_reaches_it` |
+
+Choices of this piece, each said once:
+- THE UNIT OF A LARGE FILE IS THE FILE. A large file told a pair of one unit is kept as an entry of its own, packed as
+  the pair says (zstd 19): its pieces are its own already, and gathering the files of a project into one file of
+  pieces would make an erase of one of them write all of them again. The row leaves this open; said at hand-in.
+- THE UNIT OF A BODY IS THE PROJECT of its row's place, and the World where the place names no project. A unit moves
+  when a round's last page is asked and a body of it is not kept as told, or its bodies lie in more than one file:
+  then ALL of them are written into one new file (a unit is read into memory to be written: its size is a project's
+  texts). The pack tells the core only a thing that is to be kept otherwise (`naming::moves`), so a body the port
+  leaves where it is, kept packed as one unit, is a body of its unit still: a text that comes to a project later
+  takes the whole unit into one file with it. A unit that lies in one file as told is not opened, and a round in
+  which the port refused a page moves no unit.
+- A WAKE IS INTO MEMORY: the unit's pieces are read into the Store's pages, under the one number of memory
+  (`store.memory_bytes`). Nothing is written, the unit stays cold on the disk, and a number too small for a piece
+  leaves it asleep (every thing still opens, each with its one piece). A unit wakes when a READER opens a thing of
+  it from the disk (a read of a row, the bodies of a question's hits); a pass over the whole vault and the mover
+  open bodies and wake nothing. A pass over every row (`Snapshot::raw_rows`) opens every body, and after an open of
+  the vault with memory free the pieces of a unit were found at hand: that is the open as it landed, not changed
+  here, and the proof of the wake empties memory after its open as A2's proofs do.
+- A COPY COUNTS AS MISSING IN MEMORY, from the read that found it so until it is read good or written again; an open
+  finds it again at the first read. No row and no head says "missing": the list names the copy as before.
+- WHEN A COPY WAS LAST READ GOOD is the moment of the act or tick that read it, kept in the list's head beside the
+  copy. A stop without a close loses the marks since the last head, never a copy.
+- NOBODY GOES LOOKING for a bad copy: there is no walk that reads every copy to check it. The reads that hash a copy
+  are an act's opening, the mover's read back and the Store's merge and erase; `storage.where` (row B) is not
+  declared.
+- FORMAT 11 of the Store's folder: a build of before this piece (format 10) refuses a folder this build opened
+  (`store.format_mismatch`), because it would remove a second copy of a file of bodies as a file no head names.
+
 The word index is made again when an ask needs it (row `the-word-index-is-made-again-when-an-ask-needs-it`), the pack
 unchanged. `store.word_index_being_made` is a promise, and the ask that is told it makes the making due: with the word
 it leaves the mark "needed" (`TextWalk::needed` in `core_gate::tick::tiers::texts`, memory of the open Gate as the
@@ -159,7 +209,8 @@ search fed all its peer had read, and no test read a row it did not return. The 
 (`core/core-gate-tests/tests/the_last_use_of_what_a_read_was_handed.rs`), the third beside (S)'s own tests.
 
 ## Not done (the second half)
-- The move: packing, copies, the merge, large files in pieces, the erase through pieces, a sleeping unit.
+- Built since, by pieces A1 to A3: the move, packing, copies, large files in pieces, the erase through pieces, a
+  sleeping unit.
 - The walk that opens the seal of every page, and the page the Store builds (it reads `Gate::last_use_of` for each
   thing's `unused_ms`); a tier on another disk or on the home machine.
 - `storage.where`, the people's report (row `storage-where-tells-the-tiers-places-and-copies-of-a-thing`).

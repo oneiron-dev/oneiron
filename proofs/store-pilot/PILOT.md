@@ -31,7 +31,7 @@ comes after it") and the bounded scan (a filter of the model's rows).
 **The calls** (`src/calls.rs`) draw from small spaces so that they collide: 4 keys in 2 tables, 3 kinds (the third declared only
 when a table names it), 2 kinds of work with 3 keys, 2 readers, 2 blobs, 2 places, and for a move 3 shapes of pairs (one copy
 in the folder, two, a copy in memory with one in the folder) of 2 packings (whole, zstd in pieces). A case is 1 to 60 calls,
-weighted (out of 144):
+weighted (out of 152):
 
 | Weight | Call | What it does |
 |---|---|---|
@@ -59,6 +59,10 @@ weighted (out of 144):
 | 3 | `CrashErase` (objective 52, row 2) | an erase stopped after step 1 to 7 of its delete commit or of `compact_erasing(0)`, then an open |
 | 3 | `MoveText` (objective 52, piece A2) | `move_texts`: the body of one of the four rows kept from here on in a file of bodies, whole and not packed or zstd at level 3 in pieces of 1 KiB, or in the page of its row again |
 | 3 | `CrashMoveText` (objective 52, piece A2) | `move_texts` with the engine stopped after step 1 to 7 of it, then an open |
+| 2 | `MoveTextTwo` (objective 52, piece A3) | `move_texts_to`: the body of one of the four rows kept from here on in two copies, each a file of bodies of its own, each whole or zstd at level 3; whole, or (4 in 10) stopped after step 1 to 7, then an open |
+| 2 | `ReadDamagedCopy` (objective 52, piece A3) | where a body has two copies: the store closed, one byte of the first copy's file changed, the store opened and every row read (the second copy answers, nothing is removed); then the copy written again by `move_texts_to`, whole or stopped after step 1 to 7 and done after the open |
+| 2 | `PackUnit` (objective 52, piece A3) | `move_texts_to` of all four rows with a packing of one unit (zstd at level 19): one file holds every body; whole, or stopped after step 1 to 7, then an open |
+| 2 | `WakeUnit` (objective 52, piece A3) | one row opened, then `wake_units` (after it no thing of the row's unit asks the disk for a piece) and `keep_good_reads`; or under an armed stop, which no step of a wake reaches, then an open |
 
 **The comparison after every call** (`Pilot::check`): the commit number; every row raw, and every row of the shown view through
 `get` and `scan` of both tables; the rows of unknown kinds; which kinds are known (store and snapshot); every marker with its
@@ -401,6 +405,48 @@ and nothing it wrote is left (`what_the_cut_move_wrote_is_gone`). Where the jour
 newest changes become a file first, a compaction with the same seven steps: a stop then cuts that compaction and the
 body lies where it lay. Named cases: `a_long_texts_move_is_a_call_of_the_pilot`,
 `a_text_move_stopped_after_each_of_its_steps_then_an_open_holds_the_model`.
+
+**Copies and the cold unit** (row `copies-and-the-cold-unit-of-a-moved-thing`, piece A3). Four calls more, each whole or
+(`step`) with a stop after one of the seven steps and then an open: `MoveTextTwo { key, first, second, step }` (2),
+`ReadDamagedCopy { key, step }` (2), `PackUnit { step }` (2), `WakeUnit { key, step }` (2). The weights of the calls before
+are as they were (total 152). An erase through a sleeping unit is the `Erase` and the `CrashErase` the pilot had, on a row
+whose body lies in a unit after an open. The model (`Model::move_texts_to`; `Model::texts` holds the packings of every copy
+of a body from here on) is written from the doc comments of `WriteHandle::move_texts_to`, `CopyKept::missing`,
+`Store::wake_units` and `WriteHandle::keep_good_reads`, not from the code:
+- "the bodies are from here on kept as `packings` say, ONE COPY FOR EACH, in the order a read takes them, each copy a
+  file of bodies of its own"; "A body kept so already, every copy good, is passed over". After every call the pilot
+  compares, for each key, the packings of every copy `Store::text_kept` tells with the model's.
+- "Where the first packing says ONE UNIT, the bodies at `keys` are one unit: they are passed over only when one file
+  holds them all, packed as told; else all of them move into one file": a packing of the unit moves every body or none,
+  and after it the pilot asks that one file holds every body of the unit (`the_unit_is_one_file`).
+- "The next good copy answers and the mover writes this one again; nothing is removed for it": after one byte of the first
+  copy's file is changed and the store opened, every row reads as the model has it, `text_kept` names the files it named,
+  each lies in the folder, and the first copy alone counts as missing. Then `move_texts_to` with the same packings moves
+  the body ("a body one of whose copies counts as missing moves like any other"); every copy is good again and every piece
+  of the folder opens (`unpack`, `unopened == 0`). Stopped at a step and opened, the rows read the same and the call after
+  it writes the copy.
+- `Store::wake_units`: "the next thing opened of that unit asks the disk for nothing" and "Nothing is written and no answer
+  changes": after the first row of a unit was opened and the unit woke, every row of its file is read and the count of
+  pieces asked of the disk (`Store::pages_held`) stands still. The pilot's store holds no page (its one number of memory
+  is under any page), and of that the same contract says "under a number too small for a piece the unit stays asleep
+  and every thing of it is still opened, each with its own piece", which every other call reads by: for the one call
+  `WakeUnit` every page read stays (`hold_pages_under(None)`), and the number is the tiny one again when it ends.
+  `keep_good_reads`: "one switch of the journal's head [...] with every record carried as it is": the checks after the
+  call hold as after any other.
+- A move of a text writes files of rows again and "the files they were written from go": a snapshot of an EARLIER open
+  may end `store.moment_gone` after it, as after any compaction and any move of a large file (a snapshot of the open
+  the move runs in keeps its moment). The pilot let such snapshots go after a compaction and a move of a large file
+  and not after `MoveText` (piece A2); this row's calls, drawn in the main run, showed it, and all the ways to move a
+  text let them go now. Named case:
+  `a_snapshot_of_an_earlier_open_holds_or_ends_moment_gone_after_a_move_of_texts`.
+The checks "one list" and "a copy the head names is never removed" run after each of these calls, stops and opens as after
+every other: the lists they compare name every copy of every file of bodies. Named cases:
+`two_copies_and_a_cold_unit_are_calls_of_the_pilot`,
+`a_copy_move_and_a_units_wake_stopped_after_each_step_then_an_open_hold_the_model`. What the pilot does not hold of this
+piece: when a copy was last read good is compared between memory and the disk's head (one list) but not with a model of
+its own; the Gate's choice of a unit's rows (the project) is no call of the Store; and the pilot's bodies are four bytes,
+so its unit is one piece and its wake reads nothing more (the wake of a unit of many pieces is the pack's proof,
+`the_first_thing_opened_of_a_cold_unit_comes_at_once_and_the_whole_unit_wakes`).
 
 **The calls.** `MoveLarge { blob, pairs }` (4) and `CrashMoveLarge { blob, pairs, step }` (3, a stop after step 1 to 7 of the
 move, then an open). The pairs come from a small space (`PairsPlan`): one copy in the folder, two copies in the folder, or a

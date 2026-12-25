@@ -170,14 +170,12 @@ pub fn pair_kept(copy: &CopyPair) -> Pair {
     }
 }
 
-/// The copies the Store is to keep for `pairs`, in their order. `None`: one of them is a packing the Store keeps
-/// no copy as (`CopyPacking::new`), or packs the thing with its World or project as ONE UNIT, which a later piece
-/// of the cut builds: a thing told such a pair stays as it is kept.
+/// The copies the Store is to keep for `pairs`, in their order, one copy for each pair. `None`: one of them is a
+/// packing the Store keeps no copy as (`CopyPacking::new`): a thing told such a pair stays as it is kept. A pair
+/// that packs the thing with its World or project as ONE UNIT is a copy like any other here (piece A3): the mover
+/// gathers the unit ([`crate::tick::tiers::texts`]); a large file is a unit of its own.
 pub fn copies_for(pairs: &[Pair]) -> Option<Vec<CopyPair>> {
     let copy = |pair: &Pair| {
-        if pair.packing.one_unit {
-            return None;
-        }
         let codec = match pair.packing.codec {
             Codec::Plain => PackCodec::Plain,
             Codec::Zstd => PackCodec::Zstd,
@@ -186,7 +184,8 @@ pub fn copies_for(pairs: &[Pair]) -> Option<Vec<CopyPair>> {
             Spot::Memory => CopyPlace::Memory,
             Spot::Folder => CopyPlace::Folder,
         };
-        let packing = CopyPacking::new(codec, pair.packing.level, pair.packing.piece_bytes, false)?;
+        let (level, piece_bytes) = (pair.packing.level, pair.packing.piece_bytes);
+        let packing = CopyPacking::new(codec, level, piece_bytes, pair.packing.one_unit)?;
         Some(CopyPair { packing, place })
     };
     pairs.iter().map(copy).collect()
@@ -371,13 +370,17 @@ pub(crate) fn write_due(gate: &mut Gate, times: Times) {
     }
     let due = std::mem::take(&mut gate.uses_due);
     let _ = write(gate, due, times);
+    // The marks of the copies read good since the last batch go with the batch of last uses.
+    let _ = gate.writer.handle.keep_good_reads();
 }
 
 /// Writes every use that waits, in one batch, as the host closes the vault.
 pub(crate) fn write_waiting(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let mut uses = std::mem::take(&mut gate.uses_due);
     uses.extend(gate.last_use.take());
-    write(gate, uses, times)
+    write(gate, uses, times)?;
+    // With them, when each copy was last read good: one batch, by one switch of the list's head.
+    gate.writer.handle.keep_good_reads().map(|_| ())
 }
 
 /// Writes `uses` in one commit of the core's own, with its receipt: for each thing the Store still keeps, unless the

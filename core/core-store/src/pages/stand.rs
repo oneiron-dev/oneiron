@@ -9,7 +9,7 @@
 //! and the erase waits for nobody.
 
 use super::cache::Cache;
-use super::file::{BodyAt, Entry, Held, Page, PageFile, Passed, Slot, TOGETHER, Unread};
+use super::file::{BodyAt, Entry, FileName, Held, Page, PageFile, Passed, Slot, TOGETHER, Unread};
 use super::merge::Run;
 use super::{Listed, PART_BODY, PART_INDEX};
 use crate::BlobHash;
@@ -117,13 +117,23 @@ impl Lying {
         self.doomed.store(true, Ordering::SeqCst);
     }
 
-    /// Removes the file now, and what the cache holds of it: what an erase does.
+    /// True once no list names the file any more.
+    pub fn is_doomed(&self) -> bool {
+        self.doomed.load(Ordering::SeqCst)
+    }
+
+    /// Removes the file now, every copy of it, and what the cache holds of them: what an erase does.
     pub fn remove_now(&self) -> std::io::Result<()> {
         self.doomed.store(true, Ordering::SeqCst);
-        self.cache.forget(self.listed.name);
+        let copies = self.listed.files();
+        for name in &copies {
+            self.cache.forget(*name);
+        }
         let mut removed = hold(&self.removed);
         if !*removed {
-            self.files.remove(&self.listed.name.on_disk())?;
+            for name in &copies {
+                self.files.remove(&name.on_disk())?;
+            }
             *removed = true;
         }
         Ok(())
@@ -132,38 +142,130 @@ impl Lying {
 
 impl Drop for Lying {
     fn drop(&mut self) {
-        self.cache.forget(self.listed.name);
+        let copies = self.listed.files();
+        for name in &copies {
+            self.cache.forget(*name);
+        }
         if self.doomed.load(Ordering::SeqCst) {
             let mut removed = hold(&self.removed);
             // A file that cannot be removed now is removed by the next open: no list names it.
-            if !*removed && self.files.remove(&self.listed.name.on_disk()).is_ok() {
+            let gone = |name: &FileName| self.files.remove(&name.on_disk()).is_ok();
+            if !*removed && copies.iter().all(gone) {
                 *removed = true;
             }
         }
     }
 }
 
-/// One file of the list, held open.
+/// One file of the list, held open: every copy of it that opens.
 pub(crate) struct Open {
+    /// The first copy that opened. A file of rows has one copy.
     pub file: PageFile,
+    /// The other copies that opened, in the order of the list: each holds the same entries, packed its own way.
+    pub others: Vec<PageFile>,
     pub lying: Arc<Lying>,
 }
 
 impl Open {
-    /// Opens the file the list names: its front, its head and its index are read, and no page.
+    /// Opens the file the list names: its front, its head and its index are read, and no page. Of an entry of
+    /// several copies each copy is opened; one that does not open COUNTS AS MISSING and is no reason to refuse
+    /// while another opens, and never a reason to drop it from the list.
     pub fn open(
         files: &Arc<dyn StoreFiles>,
         key: &FileKey,
         cache: &Arc<Cache>,
         listed: Listed,
     ) -> Result<Arc<Open>, Unread> {
-        let file = PageFile::open(files.as_ref(), key, listed.name)?;
-        let (first_keys, filter) = file.held_bytes();
-        cache.hold_file(listed.name, [first_keys, filter, file.dictionary_bytes()]);
+        let (mut opened, mut unopened, mut first) = (Vec::new(), Vec::new(), None);
+        for name in listed.files() {
+            match PageFile::open(files.as_ref(), key, name) {
+                Ok(file) => opened.push(file),
+                Err(unread) => {
+                    unopened.push(name);
+                    first.get_or_insert(unread);
+                }
+            }
+        }
+        let mut opened = opened.into_iter();
+        let Some(file) = opened.next() else {
+            let none = || Unread::Damaged("the list names a file with no copy".to_string());
+            return Err(first.unwrap_or_else(none));
+        };
+        let others: Vec<PageFile> = opened.collect();
+        for copy in std::iter::once(&file).chain(&others) {
+            let (first_keys, filter) = copy.held_bytes();
+            cache.hold_file(copy.name(), [first_keys, filter, copy.dictionary_bytes()]);
+        }
+        for name in unopened {
+            cache.count_missing(name);
+        }
         Ok(Arc::new(Open {
             file,
+            others,
             lying: Arc::new(Lying::new(files, cache, listed)),
         }))
+    }
+
+    /// The copies that opened, in the order a read takes them: those that count as missing last.
+    pub fn readers(&self, cache: &Cache) -> Vec<&PageFile> {
+        let all = || std::iter::once(&self.file).chain(&self.others);
+        if self.others.is_empty() {
+            return vec![&self.file];
+        }
+        let good = all().filter(|copy| !cache.counts_missing(&copy.name()));
+        let missing = all().filter(|copy| cache.counts_missing(&copy.name()));
+        good.chain(missing).collect()
+    }
+
+    /// The copy a read takes first.
+    pub fn reader(&self, cache: &Cache) -> &PageFile {
+        let all = || std::iter::once(&self.file).chain(&self.others);
+        all()
+            .find(|copy| !cache.counts_missing(&copy.name()))
+            .unwrap_or(&self.file)
+    }
+
+    /// True when every copy the list names opened and none counts as missing.
+    pub fn every_copy_good(&self, cache: &Cache) -> bool {
+        let names = self.lying.listed.files();
+        names.len() == 1 + self.others.len() && names.iter().all(|name| !cache.counts_missing(name))
+    }
+
+    /// Asks the copies in turn, the good ones first, and gives the first answer. A copy that could not give its
+    /// piece COUNTS AS MISSING from here on and the next one answers; with no copy left the first reason is given,
+    /// so "could not be read" is a refusal at the read and never "not here". A file an erase took is gone whole.
+    pub fn of_copies<T>(
+        &self,
+        cache: &Cache,
+        mut ask: impl FnMut(&PageFile) -> Result<T, Unread>,
+    ) -> Result<T, Unread> {
+        let mut first = None;
+        for copy in self.readers(cache) {
+            match ask(copy) {
+                Ok(given) => return Ok(given),
+                Err(unread) => {
+                    let missing = matches!(unread, Unread::Damaged(_) | Unread::Gone(_));
+                    if !missing || self.lying.is_doomed() {
+                        return Err(unread);
+                    }
+                    cache.count_missing(copy.name());
+                    first.get_or_insert(unread);
+                }
+            }
+        }
+        let none = || Unread::Damaged("a file of the list has no copy that opens".to_string());
+        Err(first.unwrap_or_else(none))
+    }
+
+    /// What the file holds under `slot`, of the first copy that gives it ([`Open::of_copies`]).
+    pub fn entry_of(
+        &self,
+        files: &dyn StoreFiles,
+        key: &FileKey,
+        cache: &Cache,
+        slot: &Slot,
+    ) -> Result<Option<Entry>, Unread> {
+        self.of_copies(cache, |copy| super::entry_at(files, key, cache, copy, slot))
     }
 }
 
@@ -228,41 +330,108 @@ impl Stand {
 
     /// The pages `numbers` of a file of bodies through the cache: the pieces it does not hold are asked of the
     /// disk together, and the ask is counted.
-    fn body_pages(&self, open: &Open, numbers: &[u32]) -> Result<Vec<Arc<Page>>, Unread> {
-        self.cache.pages(open.file.name(), numbers, |missing| {
+    fn body_pages(&self, copy: &PageFile, numbers: &[u32]) -> Result<Vec<Arc<Page>>, Unread> {
+        self.cache.pages(copy.name(), numbers, |missing| {
             self.cache.bodies_asked(missing.len());
-            open.file
-                .read_pages(self.files.as_ref(), &self.key, missing)
+            copy.read_pages(self.files.as_ref(), &self.key, missing)
         })
     }
 
     /// The body of the row at `row` that left its page at the commit `seq`, as the newest file of bodies that has
-    /// it holds it. A body no file gives with the length and the hash its row names is damage, never "no body".
-    pub fn body(&self, row: &Slot, seq: u64, at: &BodyAt) -> Result<Vec<u8>, Unread> {
+    /// it holds it: of its FIRST GOOD COPY. A copy whose piece does not open counts as missing and the next one
+    /// answers; the copy that answers was hashed, so it is marked read good at the moment last told. A body no
+    /// copy gives with the length and the hash its row names is damage, a refusal at this read, never "no body".
+    /// A thing opened from the disk out of a file packed as one unit wakes the unit ([`Stand::wake`]) where `wakes`
+    /// says a reader opened it: a pass over the whole vault and the mover open bodies and wake nothing.
+    pub fn body(&self, row: &Slot, seq: u64, at: &BodyAt, wakes: bool) -> Result<Vec<u8>, Unread> {
         let slot = body_slot(row);
+        let mut unread = None;
         for open in &self.bodies {
-            let Some(number) = open.file.page_of(&slot) else {
-                continue;
-            };
-            let pages = self.body_pages(open, &[number])?;
-            let Some(entry) = pages.first().and_then(|page| page.get(&slot)) else {
-                continue;
-            };
-            if let Held::Bytes(bytes) = &entry.held
-                && entry.seq == seq
-                && bytes.len() as u64 == at.bytes
-                && BlobHash::of(bytes).0 == at.hash
-            {
-                return Ok(bytes.clone());
+            for copy in open.readers(&self.cache) {
+                let Some(number) = copy.page_of(&slot) else {
+                    continue;
+                };
+                let held = self.cache.holds(copy.name(), number);
+                let pages = match self.body_pages(copy, &[number]) {
+                    Ok(pages) => pages,
+                    Err(why) => {
+                        let missing = matches!(why, Unread::Damaged(_) | Unread::Gone(_));
+                        if !missing || open.lying.is_doomed() {
+                            return Err(why);
+                        }
+                        self.cache.count_missing(copy.name());
+                        // A file that is gone says more than a piece that does not open: the moment went.
+                        if unread.is_none() || matches!(why, Unread::Gone(_)) {
+                            unread = Some(why);
+                        }
+                        continue;
+                    }
+                };
+                let Some(entry) = pages.first().and_then(|page| page.get(&slot)) else {
+                    continue;
+                };
+                if let Held::Bytes(bytes) = &entry.held
+                    && entry.seq == seq
+                    && bytes.len() as u64 == at.bytes
+                    && BlobHash::of(bytes).0 == at.hash
+                {
+                    self.cache.read_good(copy.name());
+                    if wakes && !held && open.lying.listed.one_unit() {
+                        self.cache.opened_asleep(copy.name());
+                    }
+                    return Ok(bytes.clone());
+                }
             }
         }
         let why = "the body of a row left its page, and no file of bodies the list names \
                    holds it as the row names it";
-        Err(Unread::Damaged(why.to_string()))
+        Err(unread.unwrap_or_else(|| Unread::Damaged(why.to_string())))
+    }
+
+    /// THE WHOLE UNIT WAKES: of every file packed as one unit of which a thing was opened from the disk since the
+    /// last wake, the pieces the cache does not hold are read, [`TOGETHER`] at a time, so the next thing opened of
+    /// it asks the disk for nothing. The first thing came at once, with its one piece; this follows it, when
+    /// whoever drives the store has the time. Under a number too small to hold a piece the unit stays asleep.
+    /// Gives how many pieces were read. It changes no answer.
+    pub fn wake(&self) -> Result<u64, Unread> {
+        let mut read = 0;
+        for name in self.cache.waking() {
+            self.cache.woke(&name);
+            let copies = self
+                .bodies
+                .iter()
+                .flat_map(|open| open.readers(&self.cache));
+            let Some(copy) = copies.into_iter().find(|copy| copy.name() == name) else {
+                continue;
+            };
+            let numbers: Vec<u32> = (0..copy.pages())
+                .filter(|number| !self.cache.holds(name, *number))
+                .collect();
+            for together in numbers.chunks(TOGETHER) {
+                self.body_pages(copy, together)?;
+                read += together.len() as u64;
+                if !together
+                    .iter()
+                    .any(|number| self.cache.holds(name, *number))
+                {
+                    break;
+                }
+            }
+        }
+        Ok(read)
     }
 
     /// An entry of a row as a reader takes it: with its body, also where that left its page.
     pub fn whole(&self, slot: &Slot, entry: Entry) -> Result<Entry, Unread> {
+        self.whole_as(slot, entry, true)
+    }
+
+    /// [`Stand::whole`] for a pass over the whole vault: a body it opens out of a unit asleep wakes nothing.
+    pub fn whole_in_a_pass(&self, slot: &Slot, entry: Entry) -> Result<Entry, Unread> {
+        self.whole_as(slot, entry, false)
+    }
+
+    fn whole_as(&self, slot: &Slot, entry: Entry, wakes: bool) -> Result<Entry, Unread> {
         if !entry.held.is_left(slot) {
             return Ok(entry);
         }
@@ -270,7 +439,7 @@ impl Stand {
             let why = "the slot of a row holds bytes that are no row whose body left its page";
             return Err(Unread::Damaged(why.to_string()));
         };
-        row.body = self.body(slot, entry.seq, &at)?;
+        row.body = self.body(slot, entry.seq, &at, wakes)?;
         Ok(Entry {
             seq: entry.seq,
             held: Held::Row(row),
@@ -280,20 +449,14 @@ impl Stand {
     /// The file of bodies that holds the body of the row at `row`: the newest that has it.
     pub fn body_file(&self, row: &Slot) -> Result<Option<&Arc<Open>>, Unread> {
         let slot = body_slot(row);
-        let may = |open: &&Arc<Open>| open.file.page_of(&slot).is_some();
+        let may = |open: &&Arc<Open>| open.reader(&self.cache).page_of(&slot).is_some();
         let may: Vec<&Arc<Open>> = self.bodies.iter().filter(may).collect();
         if let [one] = may[..] {
             // By the first keys and the filters alone: no piece is opened to say how a body is kept.
             return Ok(Some(one));
         }
         for open in may {
-            let held = super::entry_at(
-                self.files.as_ref(),
-                &self.key,
-                &self.cache,
-                &open.file,
-                &slot,
-            )?;
+            let held = open.entry_of(self.files.as_ref(), &self.key, &self.cache, &slot)?;
             if held.is_some() {
                 return Ok(Some(open));
             }
@@ -326,13 +489,18 @@ impl Stand {
             if away.is_empty() {
                 break;
             }
-            let wanted: Vec<Option<u32>> =
-                away.iter().map(|slot| open.file.page_of(slot)).collect();
+            let copy = open.reader(&self.cache);
+            let wanted: Vec<Option<u32>> = away.iter().map(|slot| copy.page_of(slot)).collect();
             let mut numbers: Vec<u32> = wanted.iter().flatten().copied().collect();
             numbers.sort_unstable();
             numbers.dedup();
+            // Things about to be opened from the disk out of a unit asleep: the unit wakes.
+            let asleep = |number: &u32| !self.cache.holds(copy.name(), *number);
+            if open.lying.listed.one_unit() && numbers.iter().any(asleep) {
+                self.cache.opened_asleep(copy.name());
+            }
             for together in numbers.chunks(TOGETHER) {
-                self.body_pages(open, together)?;
+                self.body_pages(copy, together)?;
             }
             let rest = away.into_iter().zip(wanted);
             away = rest

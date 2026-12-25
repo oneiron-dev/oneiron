@@ -8,10 +8,16 @@
 //!
 //! The number refuses nothing and changes no answer. [`Memory::Free`] keeps every page read.
 //! Nothing here reads a clock: use is counted, one for each ask.
+//!
+//! The cache also holds THE MARKS OF THE COPIES, which the stands and the writer share: when a copy's file was
+//! last read with its content hashed good (at the moment whoever drives the store last told, [`Cache::reads_at`]),
+//! which copies count as missing (a piece of theirs did not open), and which files packed as one unit had a
+//! thing opened while they slept. A mark changes no answer and refuses nothing; the marks of good reads are
+//! written into the list's head in batches ([`Cache::good_reads_wait`]).
 
 use super::file::{FileName, Page, Unread};
 use crate::engine::hold;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 /// The one number of memory, as the Setting gives it.
@@ -73,6 +79,16 @@ struct Inner {
     /// The first key bytes, the filter bytes and the dictionary bytes of each file held open.
     files: HashMap<FileName, [u64; 3]>,
     counted: Counted,
+    /// The moment reads are read at, as it was last told; 0 before any was.
+    clock: u64,
+    /// When each copy's file was last read good since this store was opened.
+    good: HashMap<FileName, u64>,
+    /// True while a mark of `good` may be newer than what the list's head holds.
+    good_waits: bool,
+    /// The copies counted missing: a piece of theirs did not open, or they did not open at all.
+    missing: HashSet<FileName>,
+    /// The files packed as one unit of which a thing was opened from the disk: their other pieces follow.
+    waking: Vec<FileName>,
 }
 
 impl Inner {
@@ -165,6 +181,11 @@ impl Cache {
             asks: 0,
             files: HashMap::new(),
             counted: Counted::default(),
+            clock: 0,
+            good: HashMap::new(),
+            good_waits: false,
+            missing: HashSet::new(),
+            waking: Vec::new(),
         };
         Cache {
             inner: Mutex::new(inner),
@@ -223,6 +244,75 @@ impl Cache {
         for at in of_file {
             inner.let_go_of(&at);
         }
+        inner.good.remove(&name);
+        inner.missing.remove(&name);
+        inner.waking.retain(|waking| *waking != name);
+    }
+
+    /// The moment reads are read at from here on, as whoever drives the store tells it. It never goes back.
+    pub fn reads_at(&self, at: u64) {
+        let mut inner = hold(&self.inner);
+        inner.clock = inner.clock.max(at);
+    }
+
+    /// The copy in the file `name` was read and its content hashed good: it is marked at the moment last told,
+    /// and counts as missing no more.
+    pub fn read_good(&self, name: FileName) {
+        let mut inner = hold(&self.inner);
+        inner.missing.remove(&name);
+        let at = inner.clock;
+        if at > inner.good.get(&name).copied().unwrap_or(0) {
+            inner.good.insert(name, at);
+            inner.good_waits = true;
+        }
+    }
+
+    /// When the copy in the file `name` was last read good since the open; 0: not yet.
+    pub fn last_read_good(&self, name: &FileName) -> u64 {
+        hold(&self.inner).good.get(name).copied().unwrap_or(0)
+    }
+
+    /// True while a mark of a good read may be newer than the list's head holds: a batch is due.
+    pub fn good_reads_wait(&self) -> bool {
+        hold(&self.inner).good_waits
+    }
+
+    /// A head that holds every mark is in place.
+    pub fn good_reads_written(&self) {
+        hold(&self.inner).good_waits = false;
+    }
+
+    /// The copy in the file `name` did not open: it counts as missing until it is read good or written again.
+    pub fn count_missing(&self, name: FileName) {
+        hold(&self.inner).missing.insert(name);
+    }
+
+    /// True while the copy in the file `name` counts as missing.
+    pub fn counts_missing(&self, name: &FileName) -> bool {
+        hold(&self.inner).missing.contains(name)
+    }
+
+    /// A thing of the file `name`, packed as one unit, was opened from the disk: the unit wakes.
+    pub fn opened_asleep(&self, name: FileName) {
+        let mut inner = hold(&self.inner);
+        if !inner.waking.contains(&name) {
+            inner.waking.push(name);
+        }
+    }
+
+    /// The files packed as one unit that are waking, in the order their first thing was opened.
+    pub fn waking(&self) -> Vec<FileName> {
+        hold(&self.inner).waking.clone()
+    }
+
+    /// The unit in the file `name` wakes no more: its pieces were read, or it is gone.
+    pub fn woke(&self, name: &FileName) {
+        hold(&self.inner).waking.retain(|waking| waking != name);
+    }
+
+    /// True when the cache holds the page `number` of the file `name` now. Counts as no use.
+    pub fn holds(&self, name: FileName, number: u32) -> bool {
+        hold(&self.inner).pages.contains_key(&(name, number))
     }
 
     /// The pages `numbers` of the file `name`, in the order asked: those held, and the others

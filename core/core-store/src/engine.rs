@@ -134,6 +134,19 @@ pub(crate) trait Engine: Send + Sync {
         let _ = job;
         Err(Refusal::new(words::STOPPED, "this engine keeps no files of pages".to_string()))
     }
+    /// The moment reads are read at from here on, as whoever drives the store tells it: a copy read good is marked
+    /// with it. The store reads no clock; an engine that keeps no copies takes no note.
+    fn reads_at(&self, at: u64) {
+        let _ = at;
+    }
+    /// True while a copy was read good later than the list's head says: a batch of marks is due.
+    fn good_reads_wait(&self) -> bool {
+        false
+    }
+    /// Writes the batch of last good reads into the list's head, by one switch of it. True when a head was written.
+    fn keep_good_reads(&self) -> Result<bool, Refusal> {
+        Ok(false)
+    }
     /// The files of bodies the list in memory names now, for proofs that check it against the disk's head.
     fn text_list_in_memory(&self) -> Option<Vec<LargeListCopy>> {
         None

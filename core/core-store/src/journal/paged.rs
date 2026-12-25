@@ -19,8 +19,8 @@ use crate::pages::file::{
 use crate::pages::merge::{Merge, Run};
 use crate::pages::packing::TextsMoved;
 use crate::pages::packing::{
-    CopyKept, CopyPair, CopyPlace, LargeKept, LargeListCopy, LargeListEntry, LargeMoved,
-    read_pieces, write_pieces,
+    CopyKept, CopyPacking, CopyPair, CopyPlace, LargeKept, LargeListCopy, LargeListEntry,
+    LargeMoved, read_pieces, write_pieces,
 };
 use crate::pages::stand::body_slot;
 use crate::pages::stand::{Lying, Open, Stand};
@@ -56,7 +56,8 @@ const SLACK: u64 = 256 * 1024;
 /// A file of pages replaced by an ordinary compaction while a snapshot still stands on it.
 #[derive(Clone)]
 pub(super) struct Doomed {
-    name: FileName,
+    /// The file of each of its copies.
+    names: Vec<FileName>,
     bytes: u64,
     lying: Weak<Lying>,
     removed: Arc<Mutex<bool>>,
@@ -331,8 +332,9 @@ pub(super) struct Wrote {
 /// files: the bodies of the rows at `keys` are from here on kept as `pair` says.
 pub(crate) struct MoveTexts<'a> {
     pub keys: &'a [RowKey],
-    /// The pair of the tier; `None`: each body goes back into the page of its row.
-    pub pair: Option<CopyPair>,
+    /// The pairs of the tier, one copy each, in the order a read takes them; none: each body goes back into the
+    /// page of its row. Where the first packs as ONE UNIT, the bodies at `keys` are one unit: one file holds all.
+    pub pairs: &'a [CopyPair],
     /// The moment of the move as the mover's clock says it: when the new file of bodies was read back good.
     pub at: u64,
     pub stand: &'a Arc<Stand>,
@@ -435,7 +437,7 @@ impl JournalEngine {
     fn doom_file(&self, lying: &Arc<Lying>) {
         lying.doom();
         let entry = Doomed {
-            name: lying.listed.name,
+            names: lying.listed.files(),
             bytes: lying.listed.bytes,
             lying: Arc::downgrade(lying),
             removed: lying.removed_handle(),
@@ -473,11 +475,13 @@ impl JournalEngine {
             } else {
                 let mut removed = hold(&item.removed);
                 if !*removed {
-                    self.cache.forget(item.name);
-                    self.wrote(
-                        "remove a doomed file of pages",
-                        self.files.remove(&item.name.on_disk()),
-                    )?;
+                    for name in &item.names {
+                        self.cache.forget(*name);
+                        self.wrote(
+                            "remove a doomed file of pages",
+                            self.files.remove(&name.on_disk()),
+                        )?;
+                    }
                     *removed = true;
                 }
             }
@@ -574,7 +578,8 @@ impl JournalEngine {
         let body = body_slot(slot);
         let files = self.files.as_ref();
         for open in bodies {
-            if entry_at(files, &self.key, &self.cache, &open.file, &body)?.is_some() {
+            let held = open.entry_of(files, &self.key, &self.cache, &body)?;
+            if held.is_some() {
                 return Ok(true);
             }
         }
@@ -755,7 +760,7 @@ impl JournalEngine {
             Head::List(list) => (list.generation + 1, list.large.clone()),
             Head::Image(image) => (image.generation + 1, Vec::new()),
         };
-        Ok(ListHead {
+        let mut head = ListHead {
             generation,
             first_record,
             seq: facts.seq,
@@ -772,7 +777,53 @@ impl JournalEngine {
                 .map(|(index, table)| (name(index), name(table)))
                 .collect(),
             superseded,
-        })
+        };
+        // Every head carries the marks of good reads: a batch of them rides with whatever switches the list.
+        self.good_reads_into(&mut head);
+        Ok(head)
+    }
+
+    /// Writes into `head` when each copy was last read good, where a read since the open marked it later than
+    /// the list says. True when a mark changed.
+    fn good_reads_into(&self, head: &mut ListHead) -> bool {
+        let mut changed = false;
+        let large = head
+            .large
+            .iter_mut()
+            .flat_map(|large| large.copies.iter_mut());
+        for copy in head.rows.copies_mut().chain(large) {
+            let read = copy.file.map_or(0, |name| self.cache.last_read_good(&name));
+            if read > copy.last_read_good {
+                copy.last_read_good = read;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// True while a good read is marked later than the list's head holds ([`JournalEngine::keep_good_reads_now`]).
+    pub(super) fn good_reads_wait_now(&self) -> bool {
+        self.cache.good_reads_wait()
+    }
+
+    /// THE BATCH OF LAST GOOD READS: where a read marked a copy good later than the list says, one switch of the
+    /// journal's head writes every such mark, with every record carried as it is. Where a compaction runs beside
+    /// the writer, or the head names no list yet, the marks wait for the next head, which carries them anyway.
+    /// True when a head was written. No answer changes, and no file but the journal is written.
+    pub(super) fn keep_good_reads_now(&self) -> Result<bool, Refusal> {
+        if !self.cache.good_reads_wait() {
+            return Ok(false);
+        }
+        let waits = hold(&self.tail).is_some() || !matches!(&*hold(&self.head), Head::List(_));
+        if waits {
+            return Ok(false);
+        }
+        let kept = self.switch_head_with(None, |before| {
+            let mut head = before.clone();
+            self.good_reads_into(&mut head).then_some((head, ()))
+        })?;
+        self.cache.good_reads_written();
+        Ok(kept.is_some())
     }
 
     /// Puts a journal that holds `head` and no record in place of the journal, under the
@@ -1091,13 +1142,17 @@ impl JournalEngine {
                 .position(|open| open.lying.listed.name == name_was);
             let Some(at) = found else { continue };
             let open = stand.bodies[at].clone();
+            // Every copy of the file is written again without them: an erase takes every copy.
             let written = self
-                .write_bodies_without(&open, (job.names)()?, &leaving)
+                .write_bodies_without(&open, &mut *job.names, &leaving)
                 .inspect_err(|_| self.seam.stop())?;
             let mut bodies = stand.bodies.clone();
             match &written {
                 Some(written) => {
-                    put_in_place(self.files.as_ref(), written).inspect_err(|_| self.seam.stop())?;
+                    for copy in written {
+                        put_in_place(self.files.as_ref(), copy)
+                            .inspect_err(|_| self.seam.stop())?;
+                    }
                     bodies[at] = self.open_bodies_again(written, &open.lying.listed)?;
                 }
                 None => drop(bodies.remove(at)),
@@ -1116,7 +1171,8 @@ impl JournalEngine {
             (job.publish)(after.clone());
             self.wrote("remove a file of bodies", open.lying.remove_now())?;
             self.wrote("flush the store's folder", self.files.flush_folder(""))?;
-            bytes += written.as_ref().map_or(0, |written| written.bytes);
+            let copies = written.iter().flatten();
+            bytes += copies.map(|copy| copy.bytes).sum::<u64>();
             written_again += 1;
             stand = after;
         }
@@ -1208,11 +1264,8 @@ impl JournalEngine {
         let mut looked: BTreeSet<Slot> = BTreeSet::new();
         let mut look = |slot: Slot| {
             let body = body_slot(&slot);
-            if stand
-                .bodies
-                .iter()
-                .any(|open| open.file.page_of(&body).is_some())
-            {
+            let may = |open: &Arc<Open>| open.reader(&self.cache).page_of(&body).is_some();
+            if stand.bodies.iter().any(may) {
                 looked.insert(slot);
             }
         };
@@ -1261,7 +1314,7 @@ impl JournalEngine {
             };
             let mut found = false;
             for (at, open) in stand.bodies.iter().enumerate() {
-                let held = entry_at(files, &self.key, &self.cache, &open.file, &body)?;
+                let held = open.entry_of(files, &self.key, &self.cache, &body)?;
                 let Some(held) = held else { continue };
                 if Some(held.seq) == live && !found {
                     found = true;
@@ -1275,28 +1328,68 @@ impl JournalEngine {
         Ok(dead.into_iter().map(name).collect())
     }
 
-    /// Writes a file of bodies again, whole under its temporary name and packed as it was, without the bodies
-    /// at `leaving`. `None` when no body was left to hold.
+    /// Writes a file of bodies again, EVERY COPY of it whole under a temporary name of its own and packed as it
+    /// was, without the bodies at `leaving`. Each copy is written from the first copy that gives every piece: one
+    /// that does not counts as missing, and is written again here from a good one like any other. `None` when no
+    /// body was left to hold. Refused when no copy gives every piece: nothing is written from half a file.
     fn write_bodies_without(
         &self,
         open: &Open,
-        name: FileName,
+        names: &mut dyn FnMut() -> Result<FileName, Refusal>,
         leaving: &BTreeSet<Slot>,
-    ) -> Result<Option<FileWritten>, Refusal> {
+    ) -> Result<Option<Vec<FileWritten>>, Refusal> {
         let files = self.files.as_ref();
-        let all = open.file.ahead(files, &self.key, None);
-        let mut entries = all.filter_map(|next| match next {
-            Ok((slot, _)) if leaving.contains(&slot) => None,
-            Ok(kept) => Some(Ok(kept)),
-            Err(unread) => Some(Err(refused(unread))),
-        });
-        let packing = open.file.head().packing;
-        let written = write_run(files, &self.key, name, packing, false, &mut entries)?;
-        if written.entries == 0 {
-            self.wrote(
-                "remove an empty file of bodies",
-                files.remove(&name.tmp_on_disk()),
-            )?;
+        let mut packings: Vec<Packing> = Vec::new();
+        for packing in open.lying.listed.packings_of_bodies() {
+            packings.push(packing.of_pages());
+        }
+        if packings.is_empty() {
+            packings.push(open.file.head().packing);
+        }
+        let give_up = |written: &[FileWritten]| {
+            for copy in written {
+                let _ = files.remove(&copy.name.tmp_on_disk());
+            }
+        };
+        let mut written: Vec<FileWritten> = Vec::new();
+        for packing in packings {
+            let name = names().inspect_err(|_| give_up(&written))?;
+            let wrote = open.of_copies(&self.cache, |copy| {
+                let mut unread = None;
+                let all = copy.ahead(files, &self.key, None);
+                let mut entries = all.filter_map(|next| match next {
+                    Ok((slot, _)) if leaving.contains(&slot) => None,
+                    Ok(kept) => Some(Ok(kept)),
+                    Err(why) => {
+                        unread = Some(why.clone());
+                        Some(Err(refused(why)))
+                    }
+                });
+                let wrote = write_run(files, &self.key, name, packing, false, &mut entries);
+                drop(entries);
+                match (wrote, unread) {
+                    (Err(_), Some(why)) => {
+                        let _ = files.remove(&name.tmp_on_disk());
+                        Err(why)
+                    }
+                    (wrote, _) => Ok(wrote),
+                }
+            });
+            match wrote.map_err(refused).and_then(|wrote| wrote) {
+                Ok(copy) => written.push(copy),
+                Err(refusal) => {
+                    give_up(&written);
+                    return Err(refusal);
+                }
+            }
+        }
+        if written.iter().all(|copy| copy.entries == 0) {
+            for copy in &written {
+                self.wrote(
+                    "remove an empty file of bodies",
+                    files.remove(&copy.name.tmp_on_disk()),
+                )?;
+            }
             return Ok(None);
         }
         Ok(Some(written))
@@ -1309,21 +1402,38 @@ impl JournalEngine {
         })
     }
 
-    /// Opens a file of bodies written again from the one the list named as `was`: packed and read good as that.
-    fn open_bodies_again(&self, written: &FileWritten, was: &Listed) -> Result<Arc<Open>, Refusal> {
-        let mut listed = Listed::here(written);
-        if let (Some(copy), Some(before)) = (listed.copies.first_mut(), was.copies.first()) {
-            copy.packing = before.packing;
-            copy.last_read_good = before.last_read_good;
+    /// Opens a file of bodies written again, every copy of it, from the one the list named as `was`: each copy
+    /// packed as that copy was and read good when that was.
+    fn open_bodies_again(
+        &self,
+        written: &[FileWritten],
+        was: &Listed,
+    ) -> Result<Arc<Open>, Refusal> {
+        let mut copies: Vec<(FileWritten, CopyPacking, u64)> = Vec::new();
+        for (copy, before) in written.iter().zip(&was.copies) {
+            let Some(packing) = before.packing else {
+                continue;
+            };
+            let read = before
+                .file
+                .map_or(0, |name| self.cache.last_read_good(&name));
+            copies.push((*copy, packing, read.max(before.last_read_good)));
         }
+        let Some(listed) = Listed::of_copies(&copies) else {
+            self.seam.stop();
+            return Err(damaged("a file of bodies was written again with no copy"));
+        };
         self.open_listed(listed)
     }
 
     /// One move of texts ([`crate::engine::Engine::move_texts`]). Every file is written whole under a fresh
     /// name: each file of rows that holds a row whose body moves, with that row's entry as it lies from here on
     /// (without its body, naming the body's hash and length; or with it again); each file of bodies a body
-    /// leaves, without it; and ONE new file of bodies, packed as the pair says, which is then read back and
-    /// every body in it hashed. Then the head of the journal is switched to name them, then the files they were
+    /// leaves, every copy of it, without it; and ONE new file of bodies FOR EACH PAIR, a copy each, packed as its
+    /// pair says, which is then read back and every body in it hashed. A body kept as the pairs say already, every
+    /// copy good, is passed over; one of whose file a copy counts as missing moves like any other, so the missing
+    /// copy is written again. Where the first pair packs as ONE UNIT the bodies at the keys are one unit: they
+    /// are passed over only when one file holds them all, and else all of them move into one. Then the head of the journal is switched to name them, then the files they were
     /// written from go. Stopped before the switch the store has all it had and the next open removes what was
     /// written; stopped after it the next open removes the old files. No record is written and no commit moves.
     pub(super) fn move_texts_now(
@@ -1354,6 +1464,11 @@ impl JournalEngine {
         let mut out_of: BTreeMap<usize, BTreeSet<Slot>> = BTreeMap::new();
         let mut moved = TextsMoved::default();
         let mut seen: BTreeSet<Slot> = BTreeSet::new();
+        let target = job.pairs;
+        let told: Vec<CopyPacking> = target.iter().map(|pair| pair.packing).collect();
+        let unit = told.first().is_some_and(|packing| packing.one_unit());
+        // Of one unit: the files that hold its bodies as told already, and whether a body lies otherwise.
+        let (mut settled, mut unsettled): (BTreeSet<usize>, bool) = (BTreeSet::new(), false);
         for key in job.keys {
             let slot = row_slot(key);
             if !seen.insert(slot.clone()) {
@@ -1372,8 +1487,9 @@ impl JournalEngine {
             };
             let body = body_slot(&slot);
             let left = held.left(&slot);
-            match (held, left, job.pair) {
-                (Held::Row(mut row), _, Some(_)) if !row.body.is_empty() => {
+            match (held, left) {
+                (Held::Row(mut row), _) if !target.is_empty() && !row.body.is_empty() => {
+                    unsettled = true;
                     let bytes = std::mem::take(&mut row.body);
                     let named = BodyAt {
                         hash: BlobHash::of(&bytes).0,
@@ -1385,23 +1501,31 @@ impl JournalEngine {
                     let changed = in_rows.entry(at).or_default();
                     changed.insert(slot, Entry { seq, held: here });
                 }
-                (_, Some((mut row, named)), target) => {
+                (_, Some((mut row, named))) => {
                     let mut from = None;
                     for (b, open) in old.bodies.iter().enumerate() {
-                        let held = entry_at(files, &self.key, &self.cache, &open.file, &body);
+                        let held = open.entry_of(files, &self.key, &self.cache, &body);
                         if held.map_err(refused)?.is_some_and(|entry| entry.seq == seq) {
                             from = Some(b);
                             break;
                         }
                     }
                     let from = from.ok_or_else(lost)?;
-                    let packed = old.bodies[from].lying.listed.packing_of_bodies();
-                    if target.is_some_and(|pair| Some(pair.packing) == packed) {
+                    let lies = &old.bodies[from];
+                    let so_already = !told.is_empty()
+                        && lies.lying.listed.packings_of_bodies() == told
+                        && lies.every_copy_good(&self.cache);
+                    if so_already && !unit {
                         continue;
                     }
-                    let bytes = old.body(&slot, seq, &named).map_err(refused)?;
+                    if so_already {
+                        settled.insert(from);
+                    } else {
+                        unsettled = true;
+                    }
+                    let bytes = old.body(&slot, seq, &named, false).map_err(refused)?;
                     out_of.entry(from).or_default().insert(body.clone());
-                    if target.is_some() {
+                    if !target.is_empty() {
                         named_by_rows.insert(body.clone(), named.hash);
                         let held = Held::Bytes(bytes);
                         new_bodies.insert(body, Entry { seq, held });
@@ -1417,6 +1541,10 @@ impl JournalEngine {
                 _ => continue,
             }
             moved.moved += 1;
+        }
+        if unit && !unsettled && settled.len() <= 1 {
+            // The unit lies in one file, packed as told, every copy good: nothing moves.
+            return Ok((old.clone(), TextsMoved::default()));
         }
         if moved.moved == 0 {
             return Ok((old.clone(), moved));
@@ -1435,8 +1563,8 @@ impl JournalEngine {
         let packing_of_rows = Packing::of(self.compress.load(Ordering::SeqCst));
         let mut written: Vec<FileWritten> = Vec::new();
         let mut rows_new: Vec<(usize, FileWritten)> = Vec::new();
-        let mut bodies_again: Vec<(usize, Option<FileWritten>)> = Vec::new();
-        let mut body_new: Option<FileWritten> = None;
+        let mut bodies_again: Vec<(usize, Option<Vec<FileWritten>>)> = Vec::new();
+        let mut body_new: Vec<(FileWritten, CopyPacking, u64)> = Vec::new();
         let names = job.names;
         let mut write = || -> Result<(), Refusal> {
             for (at, changed) in &in_rows {
@@ -1452,17 +1580,22 @@ impl JournalEngine {
                 rows_new.push((*at, one));
             }
             for (at, leaving) in &out_of {
-                let one = self.write_bodies_without(&old.bodies[*at], names()?, leaving)?;
-                written.extend(one);
+                let one = self.write_bodies_without(&old.bodies[*at], &mut *names, leaving)?;
+                written.extend(one.iter().flatten().copied());
                 bodies_again.push((*at, one));
             }
-            if let Some(pair) = job.pair.filter(|_| !new_bodies.is_empty()) {
+            if new_bodies.is_empty() {
+                return Ok(());
+            }
+            // One copy for each pair: the same bodies, each file under its own name, packed its own way.
+            for pair in target {
                 let name = names()?;
                 let packing = pair.packing.of_pages();
-                let mut entries = std::mem::take(&mut new_bodies).into_iter().map(Ok);
+                let each = |(slot, entry): (&Slot, &Entry)| Ok((slot.clone(), entry.clone()));
+                let mut entries = new_bodies.iter().map(each);
                 let one = write_run(files, &self.key, name, packing, false, &mut entries)?;
                 written.push(one);
-                body_new = Some(one);
+                body_new.push((one, pair.packing, job.at));
             }
             Ok(())
         };
@@ -1488,21 +1621,27 @@ impl JournalEngine {
             rows[*at] = self.open_written(one)?;
         }
         let mut bodies = Vec::with_capacity(old.bodies.len() + 1);
-        if let (Some(one), Some(pair)) = (&body_new, job.pair) {
-            let open = self.open_listed(Listed::of_bodies(one, pair.packing, job.at))?;
-            // Read back: every body the new file holds has the hash its row names, and none is missing.
-            let mut good = 0;
-            for next in open.file.ahead(files, &self.key, None) {
-                let same = next.as_ref().is_ok_and(|(slot, entry)| match &entry.held {
-                    Held::Bytes(bytes) => Some(&BlobHash::of(bytes).0) == named_by_rows.get(slot),
-                    _ => false,
-                });
-                if !same {
-                    break;
+        if let Some(listed) = Listed::of_copies(&body_new) {
+            let open = self.open_listed(listed)?;
+            // Read back: every body each new copy holds has the hash its row names, and none is missing.
+            let mut good = 1 + open.others.len() == body_new.len();
+            for copy in std::iter::once(&open.file).chain(&open.others) {
+                let mut same_bodies = 0;
+                for next in copy.ahead(files, &self.key, None) {
+                    let same = next.as_ref().is_ok_and(|(slot, entry)| match &entry.held {
+                        Held::Bytes(bytes) => {
+                            Some(&BlobHash::of(bytes).0) == named_by_rows.get(slot)
+                        }
+                        _ => false,
+                    });
+                    if !same {
+                        break;
+                    }
+                    same_bodies += 1;
                 }
-                good += 1;
+                good &= same_bodies == named_by_rows.len();
             }
-            if good != named_by_rows.len() {
+            if !good {
                 drop(open);
                 give_up(&written);
                 let why = "a file of bodies read back is not what was written; \
@@ -1513,8 +1652,8 @@ impl JournalEngine {
         }
         for (at, open) in old.bodies.iter().enumerate() {
             match bodies_again.iter().find(|(again, _)| *again == at) {
-                Some((_, Some(one))) => {
-                    bodies.push(self.open_bodies_again(one, &open.lying.listed)?)
+                Some((_, Some(copies))) => {
+                    bodies.push(self.open_bodies_again(copies, &open.lying.listed)?)
                 }
                 Some((_, None)) => {}
                 None => bodies.push(open.clone()),
@@ -1690,13 +1829,17 @@ impl JournalEngine {
     pub(super) fn large_kept_now(&self, hash: &BlobHash) -> Option<LargeKept> {
         if let Some(entry) = self.large_entry(hash) {
             let kept = |copy: &CopyAt| {
+                let read = copy.file.map_or(0, |name| self.cache.last_read_good(&name));
                 Some(CopyKept {
                     pair: CopyPair {
                         packing: copy.packing?,
                         place: copy.place,
                     },
                     bytes: copy.bytes,
-                    last_read_good: copy.last_read_good,
+                    last_read_good: copy.last_read_good.max(read),
+                    missing: copy
+                        .file
+                        .is_some_and(|name| self.cache.counts_missing(&name)),
                 })
             };
             return Some(LargeKept {
@@ -1713,14 +1856,17 @@ impl JournalEngine {
                 pair: CopyPair::AS_STAGED,
                 bytes,
                 last_read_good: 0,
+                missing: false,
             }],
         })
     }
 
     /// The plain bytes of the large file `hash`: of its FIRST GOOD COPY in the order of its tier, when the list
     /// names it. A copy that does not open, or does not give the content of its hash, counts as missing, and the
-    /// next is read; nobody goes looking for bad ones. A file the list does not name is read as it was staged, and
-    /// is not there (`None`) only when the list still does not name it after that read.
+    /// next is read; nobody goes looking for bad ones. The copy that answers was hashed whole, so it is marked
+    /// read good at the moment last told the store; one that counts as missing is asked after the others. A file
+    /// the list does not name is read as it was staged, and is not there (`None`) only when the list still does
+    /// not name it after that read.
     pub(super) fn read_large(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, Refusal> {
         let mut unread = None;
         let mut listed = false;
@@ -1736,7 +1882,13 @@ impl JournalEngine {
             };
             listed = true;
             let in_memory = entry.copies.iter().any(|copy| copy.file.is_none());
-            for copy in &entry.copies {
+            let counted = |copy: &&CopyAt| {
+                copy.file
+                    .is_some_and(|name| self.cache.counts_missing(&name))
+            };
+            let mut copies: Vec<&CopyAt> = entry.copies.iter().collect();
+            copies.sort_by_key(counted);
+            for copy in copies {
                 let Some(name) = copy.file else {
                     if let Some(held) = hold(&self.held_large).get(&hash.0) {
                         return Ok(Some(held.to_vec()));
@@ -1745,12 +1897,16 @@ impl JournalEngine {
                 };
                 match read_pieces(self.files.as_ref(), &self.key, name, hash) {
                     Ok(plain) => {
+                        self.cache.read_good(name);
                         if in_memory {
                             hold(&self.held_large).insert(hash.0, Arc::new(plain.clone()));
                         }
                         return Ok(Some(plain));
                     }
-                    Err(why) => unread = Some(why),
+                    Err(why) => {
+                        self.cache.count_missing(name);
+                        unread = Some(why);
+                    }
                 }
             }
         }
@@ -1780,6 +1936,24 @@ impl JournalEngine {
         step: Option<CompactionStep>,
         next: impl FnOnce(&[LargeListed]) -> Option<(Vec<LargeListed>, T)>,
     ) -> Result<Option<T>, Refusal> {
+        self.switch_head_with(step, |before| {
+            let (large, carried) = next(&before.large)?;
+            let head = ListHead {
+                large,
+                ..before.clone()
+            };
+            Some((head, carried))
+        })
+    }
+
+    /// Puts a journal whose head is the next head (computed under `self.writing` from the current one), and
+    /// every record of the journal as it is, in place of the journal. The next head counts one generation up and
+    /// carries the marks of good reads. `Ok(None)` without writing when `next` signals no change.
+    fn switch_head_with<T>(
+        &self,
+        step: Option<CompactionStep>,
+        next: impl FnOnce(&ListHead) -> Option<(ListHead, T)>,
+    ) -> Result<Option<T>, Refusal> {
         let _writing = hold(&self.writing);
         self.seam.alive()?;
         if hold(&self.tail).is_some() {
@@ -1791,14 +1965,11 @@ impl JournalEngine {
             let why = "a large file moves once the journal's head names a list";
             return Err(Refusal::new(words::IO, why));
         };
-        let Some((large, carried)) = next(&before.large) else {
+        let Some((mut head, carried)) = next(&*before) else {
             return Ok(None);
         };
-        let head = ListHead {
-            generation: before.generation + 1,
-            large,
-            ..*before
-        };
+        head.generation = before.generation + 1;
+        self.good_reads_into(&mut head);
         let journal = self.files.read(JOURNAL_FILE);
         let journal = journal.map_err(|e| io("read the journal", e))?;
         let journal = journal.unwrap_or_default();
@@ -1938,6 +2109,7 @@ impl JournalEngine {
         )?;
         for copy in old.iter().flat_map(|old| &old.copies) {
             if let Some(name) = copy.file {
+                self.cache.forget(name);
                 let removed = self.files.remove(&name.on_disk());
                 self.wrote("remove an old copy of a large file", removed)?;
             }
@@ -1984,6 +2156,7 @@ impl JournalEngine {
         }
         for copy in dropped.iter().flat_map(|entry| &entry.copies) {
             if let Some(name) = copy.file {
+                self.cache.forget(name);
                 let removed = self.files.remove(&name.on_disk());
                 self.wrote("remove a copy of large bytes", removed)?;
             }

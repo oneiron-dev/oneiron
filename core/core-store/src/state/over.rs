@@ -472,7 +472,20 @@ impl Under {
     /// The row an entry of the files holds, with its body where that left its page. A body that cannot be read is
     /// noted like any read that fails, and answers `None`.
     pub fn kept_of(&self, slot: &Slot, entry: Entry) -> Option<Kept> {
-        match self.stand.whole(slot, entry) {
+        self.kept_as(slot, entry, false)
+    }
+
+    /// [`Under::kept_of`] for a pass over the whole vault: a body it opens out of a unit asleep wakes nothing.
+    pub fn kept_in_a_pass(&self, slot: &Slot, entry: Entry) -> Option<Kept> {
+        self.kept_as(slot, entry, true)
+    }
+
+    fn kept_as(&self, slot: &Slot, entry: Entry, passing: bool) -> Option<Kept> {
+        let whole = match passing {
+            true => self.stand.whole_in_a_pass(slot, entry),
+            false => self.stand.whole(slot, entry),
+        };
+        match whole {
             Ok(Entry {
                 seq,
                 held: Held::Row(row),

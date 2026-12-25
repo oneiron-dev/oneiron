@@ -13,9 +13,16 @@
 //! Nobody fills the port: nothing is walked and nothing moves (the word index an ask was told is being made is made
 //! all the same, [`texts::make_by_need`]). The ask refused (a policy that fails or never ends,
 //! a held act, an answer that does not read): nothing moves and nothing is lost, and [`Gate::tiers_last_refused`]
-//! says why. A thing told a pair the Store keeps no copy as, or packed as one unit with its World or project (the
-//! cold unit is a later piece of the cut), stays as it is kept. Large bytes that more than one use holds stay as
-//! they are kept: two things could name them two tiers.
+//! says why. A thing told a pair the Store keeps no copy as stays as it is kept. Large bytes that more than one
+//! use holds stay as they are kept: two things could name them two tiers.
+//!
+//! Piece A3, copies and the cold unit. A tier of several pairs keeps one copy for each pair, each a file of its
+//! own. A COPY THAT COUNTS AS MISSING (it did not open at a read, or a piece of it did not) is not told to the port
+//! as a pair the thing is kept at, so the thing is told its pairs again and moved by the one way to move like any
+//! other: every copy is written from the good one, read back and hashed, and only after the switch the old files
+//! go. A missing copy is never a reason to remove or drop anything. A large file told a pair of ONE UNIT is a unit
+//! of its own, packed as the pair says; the bodies of the rows of a project are gathered into one
+//! ([`texts`]). A unit of which a thing was opened wakes whole at the next tick (`Store::wake_units`).
 //!
 //! The mover's own reads are no use of a thing: it reads through the Store's door for large bytes, which marks
 //! no use, and it is handed no row's body. What it tells the port of a thing's time since its last use is the
@@ -83,7 +90,15 @@ impl Gate {
     }
 }
 
+/// The pairs a large file is kept at: of its copies that do not count as missing, where one is good. A copy that
+/// counts as missing is so written again by the mover; with no good copy there is nothing to write it from, and
+/// the file is told as the list names it.
 fn pairs_of(kept: &LargeKept) -> Vec<Pair> {
+    let good = kept.copies.iter().filter(|copy| !copy.missing);
+    let good: Vec<Pair> = good.map(|copy| pair_kept(&copy.pair)).collect();
+    if !good.is_empty() {
+        return good;
+    }
     let copies = kept.copies.iter();
     copies.map(|copy| pair_kept(&copy.pair)).collect()
 }
@@ -163,6 +178,12 @@ fn spaces(gate: &Gate) -> Vec<Space> {
 /// whoever fills the port), then one page of the walk over the rows that use large files, and one of the walk over
 /// every row ([`texts`]), each when its round is due or under way.
 pub(super) fn move_tiers(gate: &mut Gate, pass: &mut Pass<'_>) {
+    // THE WHOLE UNIT WAKES: the first thing opened of a unit came at once, with its one piece; here the rest of the
+    // unit is read, so the next thing of it asks the disk for nothing. A piece that does not open is told at the
+    // read of its thing, not here.
+    if pass.has_budget() {
+        let _ = gate.store.wake_units();
+    }
     texts::make_by_need(gate, pass);
     move_files(gate, pass);
     texts::move_texts(gate, pass);
