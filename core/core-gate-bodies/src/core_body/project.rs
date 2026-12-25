@@ -14,6 +14,7 @@
 use super::{answer, args, inside_act_place, person_of, read_answer, words};
 use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
+use core_rows::memory::{EntityId, read_entity};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, Expected, RowKey};
 use core_scope::roles::RoomRoles;
@@ -41,6 +42,7 @@ pub const DISMISS: Name = Name::new("project.dismiss");
 pub const START: Name = core_project::powers::START;
 pub const DRAFT_REVISION: Name = Name::new("project.draft_revision");
 pub const REVISE: Name = Name::new("project.revise");
+pub const RENAME: Name = Name::new("project.rename");
 pub const READ_SEATS: Name = Name::new("project.read_seats");
 pub const READ_PARENT_CHAIN: Name = Name::new("project.read_parent_chain");
 /// The projects directly below one: each whose parents in force hold it.
@@ -56,6 +58,7 @@ const F_PROJECT_ID: Name = Name::new("project.project_id");
 const F_REVISION: Name = Name::new("project.revision");
 const F_REVISED: Name = Name::new("project.revised");
 const F_REVISION_ID: Name = Name::new("project.revision_id");
+const F_RENAME: Name = Name::new("project.rename_input");
 const F_SEATS: Name = Name::new("project.seats");
 const F_PARENT_CHAIN: Name = Name::new("project.parent_chain");
 const F_CHILDREN: Name = Name::new("project.children");
@@ -69,6 +72,7 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: start_decl(), run: start },
         CoreVerb { decl: draft_revision_decl(), run: draft_revision },
         CoreVerb { decl: revise_decl(), run: revise },
+        CoreVerb { decl: rename_decl(), run: rename },
         CoreVerb { decl: read_seats_decl(), run: read_seats },
         CoreVerb { decl: read_parent_chain_decl(), run: read_parent_chain },
         CoreVerb { decl: read_children_decl(), run: read_children },
@@ -119,6 +123,20 @@ fn revise_decl() -> VerbDecl {
         ..VerbDecl::write(REVISE, F_REVISED, F_REVISION_ID, classes::MEMBER_ADD, Undo::ByVerb { verb: REVISE }, &[EFFECT_SEATS])
     }
 }
+fn rename_decl() -> VerbDecl {
+    VerbDecl {
+        place: PlaceFrom::Input,
+        power: powers::WORK,
+        ..VerbDecl::write(
+            RENAME,
+            F_RENAME,
+            F_PROJECT_ID,
+            classes::REVERSIBLE_WORK,
+            Undo::ByVerb { verb: RENAME },
+            &[super::memory::EFFECT_CONTENT],
+        )
+    }
+}
 fn read_seats_decl() -> VerbDecl {
     read(READ_SEATS, F_PROJECT_ID, F_SEATS)
 }
@@ -159,6 +177,13 @@ pub struct Started {
 pub enum Revised {
     Unsigned(Revision),
     Signed(SignedRevision),
+}
+
+/// The input of `project.rename`: the project and the name to show for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameInput {
+    pub project: ProjectId,
+    pub name: String,
 }
 
 /// The input of a verb that takes nothing but its frame.
@@ -327,6 +352,31 @@ fn revise(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
     let batch = core_project::moves::revise(view, &signed, &handed(facts))?;
     let id: RevisionId = signed.id();
     Ok(answer(&id, batch))
+}
+
+fn rename(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: RenameInput = args(&rename_decl(), cx, input)?;
+    let (person, _) = person_of(cx, facts)?;
+    if let Some(in_force) = core_project::read_in_force(view, a.project) {
+        inside_act_place(cx, &in_force.place)?;
+        if let Some((row, _)) = read_entity(view, &EntityId(a.project.0)) {
+            inside_act_place(cx, &row.place)?;
+        }
+    }
+    let batch = core_project::moves::rename(
+        view,
+        a.project,
+        a.name,
+        person,
+        &handed(facts),
+        cx.at,
+    )?;
+    Ok(answer(&a.project, batch))
 }
 
 fn read_seats(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -532,6 +582,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<Revision>(F_REVISION);
     w.form::<Revised>(F_REVISED);
     w.form::<RevisionId>(F_REVISION_ID);
+    w.form::<RenameInput>(F_RENAME);
     // A project beyond the caller's reach reads as none (`core_project::read_seats`).
     w.form::<Option<core_project::Seats>>(F_SEATS);
     w.form::<core_scope::ParentChain>(F_PARENT_CHAIN);

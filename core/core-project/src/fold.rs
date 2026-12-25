@@ -209,6 +209,12 @@ pub const WHO_MAY_REVISE: &[MayRevise] = &[
     MayRevise { by: ProjectMove::Revise, who: Who::Board, refused: words::LEAD_MAY_ONLY_REMOVE, why: "the lead may remove a member; every other change is the board's" },
     MayRevise { by: ProjectMove::Resolve, who: Who::Board, refused: words::RESOLUTION_BOARD_ONLY, why: "only the board resolves a fork" },
     MayRevise { by: ProjectMove::Seal, who: Who::Owner, refused: words::SEAL_OWNER_ONLY, why: "only an Owner seals a project's history" },
+    MayRevise {
+        by: ProjectMove::Rename,
+        who: Who::Lead,
+        refused: words::RENAME_LEAD_OR_BOARD_ONLY,
+        why: "only the project's lead or board may rename it",
+    },
 ];
 
 /// The row of [`WHO_MAY_REVISE`] for `by`; a move no row names is the board's.

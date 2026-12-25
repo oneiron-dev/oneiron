@@ -35,6 +35,8 @@ pub enum ProjectMove {
     Revise,
     /// The fold meets two revisions of the top rank that did not see each other.
     Meet,
+    /// A change of the project entity's shown name (label only; no signed revision).
+    Rename,
 }
 
 use ProjectMove as M;
@@ -63,6 +65,7 @@ pub static PROJECT_LIFE: Life<ProjectState, ProjectMove> = Life {
         Row { from: S::Started, by: M::Revise, to: S::Started, keeps: &["PJ-3"] },
         // TRIAL[project-2]: the rooting seals every project whose history was unsigned, so a seal is also a move of a started project.
         Row { from: S::Started, by: M::Seal, to: S::Started, keeps: &[] },
+        Row { from: S::Started, by: M::Rename, to: S::Started, keeps: &[] },
     ],
 };
 

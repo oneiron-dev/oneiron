@@ -3,8 +3,9 @@
 
 use crate::{NO_STARTED_PROCESS_RUNS, Vault, frame_of, keystore_again};
 use core_gate::core_body::part_a::project::{
-    self as project_verbs, CardProposal, Revised, StartInput, Started,
+    self as project_verbs, CardProposal, RenameInput, Revised, StartInput, Started,
 };
+use core_gate::types::CallAnswer;
 use core_gate::types::{CallId, Times};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
@@ -118,19 +119,48 @@ impl Vault {
         });
     }
 
-    fn revise_seats(&mut self, place: Place, change: impl FnOnce(&mut Seats)) {
+    /// Renames `project` to `name` through `project.rename` at `place`, returning the Gate's
+    /// answer as it is (never auto-confirming any ask).
+    pub fn rename_project(
+        &mut self,
+        who: Option<KeyHandle>,
+        project: ProjectId,
+        name: &str,
+        place: Place,
+    ) -> CallAnswer {
+        let input = RenameInput {
+            project,
+            name: name.to_string(),
+        };
+        let mut frame = frame_of(&input);
+        frame.place = Some(place);
+        self.call(who, project_verbs::RENAME, frame, place)
+    }
+
+    /// Revises a project's signed state (seats, goal, or slice) as the Owner.
+    pub fn revise_project(&mut self, place: Place, change: impl FnOnce(&mut Revision)) {
+        let Axis::One(id) = place.project else {
+            panic!("expected a project place")
+        };
+        self.revise_project_by_id(ProjectId(id), place, change);
+    }
+
+    /// Revises any project (including the root project) by id and place as the Owner.
+    pub fn revise_project_by_id(
+        &mut self,
+        project: ProjectId,
+        place: Place,
+        change: impl FnOnce(&mut Revision),
+    ) {
         assert!(
             !self.joining && !self.hosted,
             "the Owner's key is kept on the vault's first machine"
         );
-        let Axis::One(id) = place.project else {
-            panic!("expected a project place")
-        };
-        let mut revision: Revision =
-            self.owner(project_verbs::DRAFT_REVISION, &ProjectId(id), place);
-        let before = revision.seats.clone();
-        change(&mut revision.seats);
-        if revision.seats == before {
+        let mut revision: Revision = self.owner(project_verbs::DRAFT_REVISION, &project, place);
+        let before = revision.clone();
+        change(&mut revision);
+        revision.seats = core_project::normalized(&revision.seats);
+        if revision == before {
             return;
         }
 
@@ -154,5 +184,9 @@ impl Vault {
         frame.place = Some(place);
         let answer = self.owner_frame(project_verbs::REVISE, frame, place);
         self.done_or_confirmed(answer, &project_verbs::REVISE);
+    }
+
+    fn revise_seats(&mut self, place: Place, change: impl FnOnce(&mut Seats)) {
+        self.revise_project(place, |revision| change(&mut revision.seats));
     }
 }

@@ -359,6 +359,7 @@ fn store_only_core_write_countable(
             | "project.start"
             | "project.draft_revision"
             | "project.revise"
+            | "project.rename"
             | "schedule.arm"
             | "schedule.disarm"
             | "schedule.run_now"

@@ -5,7 +5,9 @@
 //! gives the body ([`draft_change`], [`draft_seal`], [`birth_of`]), the
 //! signer's device signs it ([`SignedRevision::sign`]), and the move checks and records it.
 
-use crate::fold::{Handed, InForce, counts_after, in_force, may, moves_between, signer_of};
+use crate::fold::{
+    Handed, InForce, counts_after, in_force, may, moves_between, rank_at, signer_of,
+};
 use crate::graph::{Link, check_no_cycle, chain_from_links};
 use crate::life::{PROJECT_LIFE, ProjectMove, ProjectState};
 use crate::read::{
@@ -22,7 +24,9 @@ use crate::{
 use core_base::fingerprint::Id;
 use core_decls::grant::Holder;
 use core_grant::{Reach, RoleTable};
-use core_rows::memory::{EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_rows::memory::{
+    EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass, read_entity,
+};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::Refusal;
 use core_rows::scope::{Moment, Place};
@@ -386,6 +390,59 @@ pub fn revise(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Resu
         check_links_and_slice(view, project, &signed.body)?;
     }
     Ok(put_revision(signed).and(refreshed_with_children(view, signed, handed)?.1))
+}
+
+/// Rename: changes the label of `project`'s entity (`memory.entity`, under `EntityId(project.0)`)
+/// and nothing else: its id, place, fields, level, home room, seats, goal, slice and signed
+/// revisions stay as they were. Who may: the actor who stands in the revision in force as the
+/// lead or at board rank (the board, the Owners, or anyone seated through a parent).
+pub fn rename(
+    view: &dyn View,
+    project: ProjectId,
+    name: impl Into<String>,
+    by: PersonId,
+    handed: &Handed,
+    at: Moment,
+) -> Result<Batch, Refusal> {
+    let f = read_in_force(view, project).ok_or_else(unknown_project)?;
+    let head = started_head(&f)?;
+    PROJECT_LIFE.go(f.state, ProjectMove::Rename, ProjectState::Started)?;
+    let in_force = read_revision(view, project, head).ok_or_else(unknown_project)?;
+    let kind = handed
+        .people
+        .kind(&by)
+        .filter(|_| handed.people.is_in(&by))
+        .ok_or_else(|| {
+            Refusal::new(
+                words::NOT_IN_VAULT,
+                "only a person in the vault may rename a project",
+            )
+        })?;
+    let mut at_head = handed.clone();
+    at_head.through_parent = through_parent(view, in_force.body.seats.parents.iter().copied());
+    let rank = rank_at(&in_force.body, by, &at_head);
+    may(ProjectMove::Rename, rank, handed.owners.contains(&by))?;
+    let (row, mut entity) = read_entity(view, &EntityId(project.0))
+        .filter(|(_, body)| body.kind == KIND_PROJECT)
+        .ok_or_else(unknown_project)?;
+    entity.label = name.into();
+    let class = match kind {
+        PersonKind::Human => WriterClass::Human,
+        PersonKind::Agent => WriterClass::Agent,
+    };
+    let cx = WriteContext {
+        writer: Writer { id: by.0, class },
+        at,
+    };
+    core_memory::put_entity(
+        view,
+        &project_kind(),
+        &cx,
+        EntityId(project.0),
+        row.place,
+        &entity,
+        &[],
+    )
 }
 
 /// Resolve: the board's signed resolution and the chosen state, in one batch; refused unless it

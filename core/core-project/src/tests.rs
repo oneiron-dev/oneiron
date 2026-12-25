@@ -977,3 +977,301 @@ fn a_seal_from_a_non_owner_arriving_by_receive_does_not_reroot_the_project() {
     assert_eq!(after.seats, before.seats, "the seats in force do not take the seal's seats");
     assert!(after.quarantined.contains(&(forged_seal.id(), words::SEAL_OWNER_ONLY)), "the seal is set aside as not an Owner's");
 }
+
+#[test]
+fn rename_refuses_unreadable_stale_forked_and_put_out_states_and_keeps_older_entity_rows() {
+    let mut v = Vault::new();
+    let mut m = Machine::new("a");
+    let root = rooted(&v, &mut [&mut m]);
+    let parent = start(
+        &v,
+        &mut [&mut m],
+        plan("parent", &[root], Some("cat"), &["bob"], &["mia"]),
+    );
+    let child = start(
+        &v,
+        &mut [&mut m],
+        plan("child", &[parent], Some("lou"), &["nia"], &["mia"]),
+    );
+    let label_of = |m: &Machine, p: ProjectId| {
+        core_rows::memory::read_entity(&m.view(), &EntityId(p.0)).map(|(_, b)| b.label)
+    };
+
+    // Unknown project: refused, nothing written.
+    let unknown = ProjectId::of(&[b"missing project"]);
+    let err = rename(&m.view(), unknown, "nope", person("ann"), &v.handed(), Moment(20))
+        .unwrap_err();
+    assert_eq!(err.word, words::UNKNOWN_PROJECT);
+
+    // Put-out person (still listed as lead): refused, nothing written.
+    let mut put_out_vault = Vault::new();
+    put_out_vault.people.put_out(&person("lou"));
+    let err = rename(
+        &m.view(),
+        child,
+        "after put out",
+        person("lou"),
+        &put_out_vault.handed(),
+        Moment(21),
+    )
+    .unwrap_err();
+    assert_eq!(err.word, words::NOT_IN_VAULT);
+    assert_eq!(label_of(&m, child).as_deref(), Some("child"));
+
+    // Parent lead sits on child board through parent; if parent state in force is stale,
+    // parent lead does NOT gain rank through the unreadable parent.
+    let mut stale_parent = Machine::new("stale");
+    let sr = rooted(&v, &mut [&mut stale_parent]);
+    let sp = start(
+        &v,
+        &mut [&mut stale_parent],
+        plan("parent", &[sr], Some("cat"), &["bob"], &["mia"]),
+    );
+    let sc = start(
+        &v,
+        &mut [&mut stale_parent],
+        plan("child", &[sp], Some("lou"), &["nia"], &["mia"]),
+    );
+    let extra_parent_rev = change(&v, &stale_parent, sp, "bob", |r| {
+        r.seats.members.push(person("dan"));
+    });
+    let stale_key = revision_key(sp, extra_parent_rev.id());
+    stale_parent.apply(Batch::new().put(Draft::of(
+        stale_key,
+        KIND_REVISION,
+        extra_parent_rev.body.place,
+        &extra_parent_rev,
+    )));
+    assert_eq!(read_in_force(&stale_parent.view(), sp), None);
+    let err = rename(
+        &stale_parent.view(),
+        sc,
+        "through stale parent",
+        person("cat"),
+        &v.handed(),
+        Moment(22),
+    )
+    .unwrap_err();
+    assert_eq!(err.word, words::RENAME_LEAD_OR_BOARD_ONLY);
+    assert_eq!(label_of(&stale_parent, sc).as_deref(), Some("child"));
+
+    // Project with stale state in force: refused, nothing written.
+    let err = rename(
+        &stale_parent.view(),
+        sp,
+        "stale own",
+        person("cat"),
+        &v.handed(),
+        Moment(23),
+    )
+    .unwrap_err();
+    assert_eq!(err.word, words::UNKNOWN_PROJECT);
+    assert_eq!(label_of(&stale_parent, sp).as_deref(), Some("parent"));
+
+    // Forked project: refused, nothing written.
+    let f1 = change(&v, &m, child, "nia", |r| r.seats.members.push(person("dan")));
+    let f2 = change(&v, &m, child, "bob", |r| r.seats.members.push(person("eve")));
+    m.apply(revise(&m.view(), &f1, &v.handed()).expect("first branch"));
+    m.apply(receive(&m.view(), &f2, &v.handed()).expect("second branch forks"));
+    assert_eq!(
+        read_in_force(&m.view(), child).expect("forked").state,
+        ProjectState::Forked
+    );
+    let err = rename(&m.view(), child, "on fork", person("ann"), &v.handed(), Moment(24))
+        .unwrap_err();
+    assert_eq!(err.word, words::FORKED);
+    assert_eq!(label_of(&m, child).as_deref(), Some("child"));
+
+    // Older-program entity row (positional bytes without trailing text_version, with extra
+    // fields and level) is renamed with no migration, preserving fields, level and place.
+    #[derive(serde::Serialize)]
+    struct OldEntityBody {
+        kind: Name,
+        label: String,
+        fields: BTreeMap<String, String>,
+        level: u8,
+    }
+    let old_entity = OldEntityBody {
+        kind: KIND_PROJECT,
+        label: "Legacy Name".to_string(),
+        fields: BTreeMap::from([("note".to_string(), "kept".to_string())]),
+        level: 2,
+    };
+    let parent_place = read_in_force(&m.view(), parent).expect("parent").place;
+    let entity_key = RowKey::by_id(TABLE_ENTITY, parent.0);
+    m.apply(Batch::new().put(Draft::of(
+        entity_key.clone(),
+        KIND_PROJECT,
+        parent_place,
+        &old_entity,
+    )));
+    let before_in_force = read_in_force(&m.view(), parent).expect("parent in force");
+    let before_history = history(&m.view(), parent);
+    let batch = rename(
+        &m.view(),
+        parent,
+        "Migrated Free",
+        person("cat"),
+        &v.handed(),
+        Moment(25),
+    )
+    .expect("lead renames legacy project entity");
+    m.apply(batch);
+    let (after_row, after_body) =
+        core_rows::memory::read_entity(&m.view(), &EntityId(parent.0)).expect("entity");
+    assert_eq!(after_row.place, parent_place);
+    assert_eq!(after_body.kind, KIND_PROJECT);
+    assert_eq!(after_body.label, "Migrated Free");
+    assert_eq!(after_body.fields, old_entity.fields);
+    assert_eq!(after_body.level, 2);
+    assert_eq!(read_in_force(&m.view(), parent), Some(before_in_force));
+    assert_eq!(history(&m.view(), parent), before_history);
+    assert_eq!(
+        children(&m.view(), root)
+            .into_iter()
+            .find(|c| c.project == parent)
+            .and_then(|c| c.name),
+        Some("Migrated Free".to_string())
+    );
+}
+
+mod rename_law_properties {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        /// Laws R1, R2, R3 across arbitrary actor seatings and names: `moves::rename` admits
+        /// an actor iff they are in the vault and stand as lead or at board rank (own board,
+        /// Owner, or seated through a readable ancestor); on admission only `EntityBody::label`
+        /// changes and every read still finds the project with the new label.
+        #[test]
+        fn rename_admits_iff_lead_or_board_rank_and_changes_only_label(
+            is_in in any::<bool>(),
+            is_owner in any::<bool>(),
+            parent_lead in any::<bool>(),
+            parent_board in any::<bool>(),
+            own_lead in any::<bool>(),
+            own_board in any::<bool>(),
+            own_member in any::<bool>(),
+            new_name in ".{0,48}",
+        ) {
+            let mut m = Machine::new("p");
+            let mut people = PeoplePart::default();
+            let founder = person("founder");
+            let actor = person("actor");
+            let other = person("other");
+            people.admit(founder, PersonKind::Human);
+            people.admit(other, PersonKind::Human);
+            if is_in {
+                people.admit(actor, PersonKind::Agent);
+            }
+            let (root, batch) =
+                first_commit(&m.view(), founder, PersonKind::Human, vault_place(), Moment(1))
+                    .expect("first commit");
+            m.apply(batch);
+            let mut owners = vec![founder];
+            if is_owner && is_in {
+                owners.push(actor);
+            }
+            let handed = Handed::new(&people, owners.iter().copied(), false);
+            let p_id = ProjectId::of(&[b"prop-parent"]);
+            let c_id = ProjectId::of(&[b"prop-child"]);
+            let make_proj = |m: &mut Machine, pid: ProjectId, label: &str, seats: Seats| {
+                let place = place_of(pid, world());
+                let body = Revision {
+                    project: pid,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: normalized(&seats),
+                    goal: Some(GoalRecord { goal: "g".into(), why: None }),
+                    home_room: home_room_of(pid),
+                    place,
+                    slice: Slice::whole(),
+                    at: Moment(2),
+                };
+                let birth = SignedRevision::unsigned(body, founder);
+                let cx = WriteContext {
+                    writer: Writer { id: founder.0, class: WriterClass::Human },
+                    at: Moment(2),
+                };
+                let ent = core_memory::put_entity(
+                    &m.view(),
+                    &project_kind(),
+                    &cx,
+                    EntityId(pid.0),
+                    place,
+                    &core_rows::memory::EntityBody::new(KIND_PROJECT, label),
+                    &[],
+                )
+                .expect("put entity");
+                let rev_key = revision_key(pid, birth.id());
+                m.apply(
+                    ent.put(Draft::of(rev_key, KIND_REVISION, place, &birth)),
+                );
+                let folded = fold_unfolded(&m.view(), &handed);
+                m.apply(folded);
+            };
+            make_proj(
+                &mut m,
+                p_id,
+                "Parent",
+                Seats {
+                    lead: Some(if parent_lead { actor } else { other }),
+                    board: if parent_board { vec![founder, actor] } else { vec![founder] },
+                    members: vec![founder],
+                    parents: vec![root],
+                },
+            );
+            make_proj(
+                &mut m,
+                c_id,
+                "Original",
+                Seats {
+                    lead: Some(if own_lead { actor } else { other }),
+                    board: if own_board { vec![other, actor] } else { vec![other] },
+                    members: if own_member { vec![other, actor] } else { vec![other] },
+                    parents: vec![p_id],
+                },
+            );
+            let before_in_force = read_in_force(&m.view(), c_id).expect("in force");
+            let before_history = history(&m.view(), c_id);
+            let before_roster = roster(&m.view(), c_id);
+            let before_chain = parent_chain(&m.view(), c_id).expect("chain");
+            let (before_row, before_body) =
+                core_rows::memory::read_entity(&m.view(), &EntityId(c_id.0)).expect("entity");
+
+            let allowed = is_in
+                && (is_owner || parent_lead || parent_board || own_lead || own_board);
+            let res = rename(&m.view(), c_id, new_name.clone(), actor, &handed, Moment(5));
+            if allowed {
+                let batch = res.expect("lead or board rank renames");
+                m.apply(batch);
+                let (after_row, after_body) =
+                    core_rows::memory::read_entity(&m.view(), &EntityId(c_id.0))
+                        .expect("entity after");
+                prop_assert_eq!(after_body.label, new_name.clone());
+                prop_assert_eq!(after_body.kind, before_body.kind);
+                prop_assert_eq!(after_body.fields, before_body.fields);
+                prop_assert_eq!(after_body.level, before_body.level);
+                prop_assert_eq!(after_row.place, before_row.place);
+                prop_assert_eq!(read_in_force(&m.view(), c_id), Some(before_in_force));
+                prop_assert_eq!(history(&m.view(), c_id), before_history);
+                prop_assert_eq!(roster(&m.view(), c_id), before_roster);
+                prop_assert_eq!(parent_chain(&m.view(), c_id).expect("chain"), before_chain);
+                let kids = children(&m.view(), p_id);
+                let seen = kids.iter().find(|k| k.project == c_id).expect("found in children");
+                prop_assert_eq!(seen.name.as_deref(), Some(new_name.as_str()));
+            } else {
+                let err = res.expect_err("must be refused");
+                let expected = if !is_in {
+                    words::NOT_IN_VAULT
+                } else {
+                    words::RENAME_LEAD_OR_BOARD_ONLY
+                };
+                prop_assert_eq!(err.word, expected);
+            }
+        }
+    }
+}

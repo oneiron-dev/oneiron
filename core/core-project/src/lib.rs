@@ -157,6 +157,8 @@ pub mod words {
     pub const LEAD_MAY_ONLY_REMOVE: Name = Name::new("project.lead_may_only_remove");
     pub const RESOLUTION_BOARD_ONLY: Name = Name::new("project.resolution_board_only");
     pub const SEAL_OWNER_ONLY: Name = Name::new("project.seal_owner_only");
+    pub const RENAME_LEAD_OR_BOARD_ONLY: Name =
+        Name::new("project.rename_lead_or_board_only");
     pub const CYCLE: Name = Name::new("project.cycle");
     pub const UNKNOWN_PROJECT: Name = Name::new("project.unknown_project");
     pub const NO_PARENT: Name = Name::new("project.no_parent");
@@ -188,6 +190,7 @@ pub mod words {
         CARD_CLOSED, NOT_SHOWN_TO, AGENT_NEVER_CONFIRMS, PROPOSER_NOT_ASKED, BIRTH_NOT_CARD, FORKED, NOT_FORKED,
         NOT_ON_HEAD, NO_CHANGE, RESOLUTION_MUST_SEE_EVERY_BRANCH, SEAL_NEEDED, SEAL_MUST_SEE_EVERY_SEAL, DID_NOT_INSTALL,
         ROW_UNREADABLE,
+        RENAME_LEAD_OR_BOARD_ONLY,
     ];
 }
 
