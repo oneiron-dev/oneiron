@@ -28,16 +28,20 @@
 #                  one for each order. `saw`: the cards its unit could open or was told of, by their ids. `report`: what
 #                  `train.read` says the run ran on (the card and its driver, the kernel, the tool its request names).
 #                  Both hold `view`: the unit's walk from `/` judged strictly against the printed `named` list alone
-#                  (`outside_count` must be 0, `empty_private` empty, and `planted` unseen). `named_the_card` also holds
-#                  `sockets`: `mounts` walked inside the unit, `seen` socket files in its view, and `reachable` host
-#                  sockets where AF_UNIX `connect()` answered (must be empty)
+#                  (`outside_count` must be 0, `empty_private` empty, and `planted` unseen), and `host_acts`: the
+#                  unit's service, its host recorder and cutoff acts (every host act exited 0; unknown recorder exit
+#                  counts as dead), and `<unit>.release` (66 lowercase hex matching the end's release id).
+#                  `named_the_card` also holds `sockets`: `mounts` walked inside the unit, `seen` socket files in its
+#                  view, and `reachable` host sockets where AF_UNIX `connect()` answered (must be empty)
 #   seconds        the command's own spans: `in_the_unit`, `by_hand`, five of each
 #   ratio          the sum of the first by the sum of the second; null when the command did not run in the unit
 #   failed         what did not hold, in words
 # Exit 0: `failed` is empty. Exit 1: it is not, for the unit that named no card saw one; or the unit that named the card
 # did not see that card alone; or a report does not name the card its unit was given; or either unit saw any path
 # outside its printed named list or saw the planted folder, file or socket; or the card unit connected to any host
-# socket; or a command failed in its unit; or the card command's five runs took over 1 per cent longer than by hand.
+# socket; or a host act (recorder, ExecStopPost, cutoff) failed or its exit was unknown; or `<unit>.release` was
+# missing, malformed or did not match the end's release id; or a command failed in its unit; or the card command's
+# five runs took over 1 per cent longer than by hand.
 # Exit 2: this did not run to its end; why stands on the standard error, and there is no object.
 #
 # It needs root; systemd, as hosts/job-unit/README.md says; python3, 3.9 or newer; nvidia-smi; a folder /home on a disk
@@ -104,10 +108,10 @@ clean() {
     [ -e "$claim" ] || continue
     unit=oneiron-job-$(basename "$claim" .claim)
     # One unit at a time: the manager stops none of the units of a call that names one it does not hold.
-    for one in "$unit-cutoff.timer" "$unit.path" "$unit.service" "$unit.slice"; do
+    for one in "$unit-cutoff.timer" "$unit.path" "$unit-record-ok.path" "$unit-record-fail.path" "$unit.service" "$unit-record-ok.service" "$unit-record-fail.service" "$unit.slice"; do
       systemctl stop "$one"
     done
-    systemctl reset-failed "$unit.service" "$unit-cutoff.service"
+    systemctl reset-failed "$unit.service" "$unit-record-ok.service" "$unit-record-fail.service" "$unit-cutoff.service"
   done
   # The manager keeps the slices that the units of all orders lie in: each goes too once no unit is left in it, the
   # inner one first.
@@ -550,6 +554,7 @@ cat > "$T/talk.py" <<'PY'
 import json
 import os
 import pwd
+import re
 import secrets
 import shutil
 import signal
@@ -681,6 +686,215 @@ def build_named_list(stage, scratch, machine_base, owner_readable=()):
         )
     )
     return by_source, flat
+
+
+
+def is_release_id(text):
+    """True iff `text` is a 66-lowercase-hex release id."""
+    return isinstance(text, str) and bool(re.fullmatch(r"[0-9a-f]{66}", text))
+
+
+def read_end_release(end_path):
+    """Read the `release` field from `<key>.end`, or None if missing/malformed."""
+    path = Path(end_path)
+    if not path.is_file():
+        return None
+    lines = path.read_text(errors="replace").splitlines()
+    if not lines or lines[0] != "oneiron-job-end 1":
+        return None
+    for line in lines[1:]:
+        tag, _, value = line.partition(" ")
+        if tag == "release":
+            return value
+    return None
+
+
+def read_recorded_release(release_path):
+    """Read the first line of `<unit>.release`, or None if missing."""
+    path = Path(release_path)
+    if not path.is_file():
+        return None
+    lines = path.read_text(errors="replace").splitlines()
+    return lines[0] if lines else ""
+
+
+def systemctl_show(unit, props):
+    """Query systemd properties for `unit`; returns None if systemctl fails (exit unknown)."""
+    try:
+        done = subprocess.run(
+            ["systemctl", "show", unit, f"--property={','.join(props)}"],
+            capture_output=True,
+            text=True,
+            env={"PATH": PATH},
+        )
+    except OSError:
+        return None
+    if done.returncode != 0:
+        return None
+    result = {}
+    for line in done.stdout.splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key == "ExecStopPost":
+            if value:
+                result[key] = f"{result[key]}\n{value}" if result.get(key) else value
+            else:
+                result.setdefault(key, "")
+        else:
+            result[key] = value
+    return result
+
+
+def check_exec_stop_post_blocks(raw):
+    """Return failure strings for any non-empty ExecStopPost block that did not exit 0."""
+    errors = []
+    for block in (raw or "").splitlines():
+        block = block.strip()
+        if not block:
+            continue
+        code_m = re.search(r"\bcode=([^;}\s]+)", block)
+        status_m = re.search(r"\bstatus=([^;}\s]+)", block)
+        code = code_m.group(1) if code_m else None
+        status = status_m.group(1) if status_m else None
+        if code != "exited" or not (status == "0" or (status is not None and status.startswith("0/"))):
+            errors.append(f"code={code!r} status={status!r} ({block})")
+    return errors
+
+
+def judge_unit_host_acts_and_release(unit, units_dir, whose, show_fn=systemctl_show):
+    """Judge a unit's host acts (ExecStopPost, host recorder, cutoff) and `<unit>.release`.
+
+    A recorder whose exit is not known counts as dead. Returns `(report_dict, failures)`.
+    """
+    units_dir = Path(units_dir)
+    key_hex = unit[len("oneiron-job-"):] if unit.startswith("oneiron-job-") else unit
+    failures = []
+
+    svc_props = [
+        "LoadState",
+        "ActiveState",
+        "Result",
+        "ExecMainCode",
+        "ExecMainStatus",
+        "ExecStopPost",
+        "InvocationID",
+    ]
+    svc = show_fn(f"{unit}.service", svc_props)
+    if not isinstance(svc, dict):
+        failures.append(f"{whose} service {unit}.service state is not known")
+    else:
+        if svc.get("LoadState") != "loaded":
+            failures.append(f"{whose} service {unit}.service is not loaded (LoadState={svc.get('LoadState')!r})")
+        if svc.get("ActiveState") != "inactive" or svc.get("Result") != "success":
+            failures.append(
+                f"{whose} service {unit}.service ended ActiveState={svc.get('ActiveState')!r} "
+                f"Result={svc.get('Result')!r}"
+            )
+        if svc.get("ExecMainCode") != "1" or svc.get("ExecMainStatus") != "0":
+            failures.append(
+                f"{whose} service {unit}.service main process did not exit 0 "
+                f"(ExecMainCode={svc.get('ExecMainCode')!r} ExecMainStatus={svc.get('ExecMainStatus')!r})"
+            )
+        for err in check_exec_stop_post_blocks(svc.get("ExecStopPost", "")):
+            failures.append(f"{whose} service {unit}.service ExecStopPost did not exit 0: {err}")
+
+    triggered_recorder = (
+        f"{unit}-record-fail.service"
+        if isinstance(svc, dict) and svc.get("ActiveState") == "failed"
+        else f"{unit}-record-ok.service"
+    )
+    other_recorder = (
+        f"{unit}-record-ok.service"
+        if triggered_recorder.endswith("-record-fail.service")
+        else f"{unit}-record-fail.service"
+    )
+    act_props = ["LoadState", "ActiveState", "Result", "ExecMainCode", "ExecMainStatus"]
+
+    rec = show_fn(triggered_recorder, act_props)
+    if not isinstance(rec, dict):
+        failures.append(f"{whose} host recorder {triggered_recorder} exit is not known (counts as dead)")
+    elif rec.get("LoadState") != "loaded":
+        failures.append(
+            f"{whose} host recorder {triggered_recorder} is not loaded "
+            f"(LoadState={rec.get('LoadState')!r}; counts as dead)"
+        )
+    elif (
+        rec.get("ActiveState") != "inactive"
+        or rec.get("Result") != "success"
+        or rec.get("ExecMainCode") != "1"
+        or rec.get("ExecMainStatus") != "0"
+    ):
+        failures.append(
+            f"{whose} host recorder {triggered_recorder} did not exit 0 "
+            f"(ActiveState={rec.get('ActiveState')!r} Result={rec.get('Result')!r} "
+            f"ExecMainCode={rec.get('ExecMainCode')!r} ExecMainStatus={rec.get('ExecMainStatus')!r})"
+        )
+
+    other_states = {}
+    for host_unit in (other_recorder, f"{unit}-cutoff.service"):
+        st = show_fn(host_unit, act_props)
+        other_states[host_unit] = st
+        if not isinstance(st, dict):
+            failures.append(f"{whose} host act {host_unit} state is not known")
+            continue
+        if st.get("ActiveState") == "failed" or st.get("Result") not in ("", "success"):
+            failures.append(
+                f"{whose} host act {host_unit} failed "
+                f"(ActiveState={st.get('ActiveState')!r} Result={st.get('Result')!r} "
+                f"ExecMainCode={st.get('ExecMainCode')!r} ExecMainStatus={st.get('ExecMainStatus')!r})"
+            )
+        elif st.get("ExecMainCode") not in ("", "0") and not (
+            st.get("ExecMainCode") == "1" and st.get("ExecMainStatus") == "0"
+        ):
+            failures.append(
+                f"{whose} host act {host_unit} did not exit 0 "
+                f"(ExecMainCode={st.get('ExecMainCode')!r} ExecMainStatus={st.get('ExecMainStatus')!r})"
+            )
+
+    end_path = units_dir / f"{key_hex}.end"
+    release_path = units_dir / f"{unit}.release"
+    end_release = read_end_release(end_path)
+    recorded_release = read_recorded_release(release_path)
+
+    if end_release is None:
+        failures.append(f"{whose} end record {end_path.name} is missing or malformed")
+    elif not is_release_id(end_release):
+        failures.append(f"{whose} end release id is not 66 lowercase hex: {end_release!r}")
+
+    if recorded_release is None:
+        failures.append(f"{whose} host recorder wrote no {release_path.name}")
+    elif not is_release_id(recorded_release):
+        failures.append(
+            f"{whose} {release_path.name} first line is not 66 lowercase hex: {recorded_release!r}"
+        )
+    elif end_release is not None and recorded_release != end_release:
+        failures.append(
+            f"{whose} {release_path.name} id {recorded_release} does not equal end release id {end_release}"
+        )
+
+    if isinstance(svc, dict):
+        inv = svc.get("InvocationID", "")
+        if inv:
+            if not re.fullmatch(r"[0-9a-f]{32}", inv):
+                failures.append(f"{whose} service InvocationID is malformed: {inv!r}")
+            elif end_release is not None and f"01{inv}{'0' * 32}" != end_release:
+                failures.append(
+                    f"{whose} service InvocationID {inv} does not match end release id {end_release}"
+                )
+
+    report = {
+        "unit": unit,
+        "end_release": end_release,
+        "recorded_release": recorded_release,
+        "service": svc,
+        "recorder": {"unit": triggered_recorder, "state": rec},
+        "other_recorder": {"unit": other_recorder, "state": other_states.get(other_recorder)},
+        "cutoff": {"unit": f"{unit}-cutoff.service", "state": other_states.get(f"{unit}-cutoff.service")},
+        "ok": not failures,
+        "failures": failures,
+    }
+    return report, failures
 
 
 def plant_under_root(root="/", record_file=None):
@@ -1050,12 +1264,20 @@ def orders(command):
 
     def run_and_find_scratch(run_spec):
         scratch_root = T / "disk/scratch"
+        units_dir = T / "state/units"
         before = set(os.listdir(scratch_root))
+        claims_before = {p.name for p in units_dir.glob("*.claim")} if units_dir.is_dir() else set()
         unit_out, unit_report = lab.ended(run_spec)
         added = sorted(set(os.listdir(scratch_root)) - before)
         if len(added) != 1:
             cannot(f"expected one scratch directory for {run_spec['label']}, saw {added!r}")
-        return unit_out, unit_report, str(scratch_root / added[0])
+        claims_added = sorted(
+            ({p.name for p in units_dir.glob("*.claim")} if units_dir.is_dir() else set()) - claims_before
+        )
+        if len(claims_added) != 1:
+            cannot(f"expected one unit claim for {run_spec['label']}, saw {claims_added!r}")
+        unit_name = "oneiron-job-" + claims_added[0][:-len(".claim")]
+        return unit_out, unit_report, str(scratch_root / added[0]), unit_name
 
     def judge_unit_view(unit_out, stage, host_scratch, whose):
         view = unit_out.get("view")
@@ -1108,11 +1330,16 @@ def orders(command):
         run = lab.started("names the card", [claim], card_settings)
         by_hand(run["stage"], card, 1)
         hand = by_hand(run["stage"], card, 3)["seconds"]
-        unit, report, card_scratch = run_and_find_scratch(run)
+        unit, report, card_scratch, card_unit = run_and_find_scratch(run)
         named_the_card = judged(unit, report, card["id"])
         named_the_card["view"] = judge_unit_view(
             unit, run["stage"], card_scratch, f"the unit that named {card['id']}"
         )
+        card_host_acts, card_host_failures = judge_unit_host_acts_and_release(
+            card_unit, T / "state/units", f"the unit that named {card['id']}"
+        )
+        named_the_card["host_acts"] = card_host_acts
+        failed.extend(card_host_failures)
         sockets = unit.get("sockets")
         if not isinstance(sockets, dict) or not sockets.get("mounts"):
             failed.append(f"the unit that named {card['id']} did not walk its mounts for host sockets")
@@ -1140,11 +1367,16 @@ def orders(command):
             "planted": planted,
         }
         plain_run = lab.started("names no card", [], plain_settings)
-        unit_of_none, plain_report, plain_scratch = run_and_find_scratch(plain_run)
+        unit_of_none, plain_report, plain_scratch, plain_unit = run_and_find_scratch(plain_run)
         named_no_card = judged(unit_of_none, plain_report, None)
         named_no_card["view"] = judge_unit_view(
             unit_of_none, plain_run["stage"], plain_scratch, "the unit that named no card"
         )
+        plain_host_acts, plain_host_failures = judge_unit_host_acts_and_release(
+            plain_unit, T / "state/units", "the unit that named no card"
+        )
+        named_no_card["host_acts"] = plain_host_acts
+        failed.extend(plain_host_failures)
         if unit_of_none["failed"]:
             failed.append(f"the CPU fixture fails in the unit that named no card: {unit_of_none['failed']}")
     finally:

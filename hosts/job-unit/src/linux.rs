@@ -9,12 +9,15 @@
 //!   the whole tree.
 //! - `arm`: the recorder and cutoff scripts in the recorder directory; the service
 //!   `<unit>.service` in that slice, defined but held (its path unit waits for a file nobody
-//!   writes), with every wall, its stop sequence and the recorder as its privileged stop-post
-//!   command; then the timer `<unit>-cutoff.timer`, whose service stops the unit before `term`.
+//!   writes), with every wall, its stop sequence, and `OnSuccess=`/`OnFailure=` wiring to two
+//!   separate host recorder services (`<unit>-record-ok.service` and `<unit>-record-fail.service`,
+//!   each held behind its own path unit and running outside the job unit's mount view and slice);
+//!   then the timer `<unit>-cutoff.timer`, whose separate host service stops the unit before `term`.
 //! - `exec`: starts the held service, so the entry's first instruction runs inside every wall.
-//! - `observe`: the manager's state of the service and of its cutoff, and the slice's cgroup.
-//! - `disarm`: stops the path unit, the timer, the held service and the slice, one call each,
-//!   then looks at each.
+//! - `observe`: the manager's state of the service, its triggered host recorder and its cutoff,
+//!   and the slice's cgroup.
+//! - `disarm`: stops the path units, the cutoff timer, the job and recorder services, and the
+//!   slice, one call each, then looks at each.
 //!
 //! A command that fails gives back what it said ([`Failed`]): its command line, but for the words
 //! of the job's own program, its exit status and its standard error, each bounded by
@@ -130,17 +133,149 @@ const KERNEL_CACHE_DIR: &str = "cuda-cache";
 /// Environment variable telling the CUDA driver where to keep compiled kernels.
 const KERNEL_CACHE_ENV: &str = "CUDA_CACHE_PATH";
 
-/// Run by the manager, privileged, after the unit's stop sequence: writes the release evidence
-/// once. Its first line is the unit's invocation id, padded to an id; then the facts it saw.
+/// Where an `Exec*` line or host act runs with respect to the job unit's mount-namespace view.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActPlacement {
+    InsideUnitView,
+    OutsideUnitView,
+}
+
+/// One `Exec*` line or host act written by `host-job-unit` into any systemd unit.
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UnitAct {
+    name: &'static str,
+    unit_suffix: &'static str,
+    directive: &'static str,
+    placement: ActPlacement,
+    needs: &'static str,
+}
+
+/// Complete sweep of every `Exec*` line and host act written by `host-job-unit`.
+///
+/// Only the job's own entry runs inside the job unit's mount view (`TemporaryFileSystem=/:ro` +
+/// `MountAPIVFS=yes` + named binds). Every host act (the recorder on success/failure and the
+/// cutoff) runs in its own separate transient host service outside the job unit's mount view and
+/// slice: in systemd 262, neither `+` nor `!` skips `TemporaryFileSystem=` or
+/// `BindPaths=`/`BindReadOnlyPaths=`, and `+` clears `MountAPIVFS=yes` while keeping
+/// `TemporaryFileSystem=/:ro`, causing `setup_namespace()` to fail with `226/NAMESPACE`.
+#[cfg_attr(not(test), allow(dead_code))]
+const UNIT_ACTS: &[UnitAct] = &[
+    UnitAct {
+        name: "job-entry",
+        unit_suffix: ".service",
+        directive: "ExecStart",
+        placement: ActPlacement::InsideUnitView,
+        needs: "order entry, pinned inputs, scratch, device/kernel views, MACHINE_BASE, and any Owner-named readable paths",
+    },
+    UnitAct {
+        name: "recorder-on-success",
+        unit_suffix: "-record-ok.service",
+        directive: "ExecStart (separate host oneshot unit triggered by OnSuccess= on <unit>.service)",
+        placement: ActPlacement::OutsideUnitView,
+        needs: "host /bin/sh, date, sync, ln, rm, private recorder directory, and systemd MONITOR_* env from single trigger OnSuccessOf=<unit>.service",
+    },
+    UnitAct {
+        name: "recorder-on-failure",
+        unit_suffix: "-record-fail.service",
+        directive: "ExecStart (separate host oneshot unit triggered by OnFailure= on <unit>.service)",
+        placement: ActPlacement::OutsideUnitView,
+        needs: "host /bin/sh, date, sync, ln, rm, private recorder directory, and systemd MONITOR_* env from single trigger OnFailureOf=<unit>.service",
+    },
+    UnitAct {
+        name: "cutoff",
+        unit_suffix: "-cutoff.service",
+        directive: "ExecStart (separate host oneshot unit triggered by <unit>-cutoff.timer)",
+        placement: ActPlacement::OutsideUnitView,
+        needs: "host /bin/sh, date, sync, ln, rm, systemctl, and private recorder directory",
+    },
+];
+
+/// Trigger kind for a separate host recorder service.
+///
+/// `<unit>.service` wires `OnSuccess=` and `OnFailure=` to two distinct transient services so each
+/// recorder service has exactly one termination trigger source (`OnSuccessOf=` or `OnFailureOf=`).
+/// Systemd 262 skips `MONITOR_*` environment propagation whenever a handler unit sees more than
+/// one entry across `OnSuccessOf` and `OnFailureOf`, even when both refer to the same unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecorderTrigger {
+    OnSuccess,
+    OnFailure,
+}
+
+impl RecorderTrigger {
+    const ALL: [Self; 2] = [Self::OnSuccess, Self::OnFailure];
+
+    const fn suffix(self) -> &'static str {
+        match self {
+            Self::OnSuccess => "record-ok",
+            Self::OnFailure => "record-fail",
+        }
+    }
+
+    const fn unit_property(self) -> &'static str {
+        match self {
+            Self::OnSuccess => "OnSuccess",
+            Self::OnFailure => "OnFailure",
+        }
+    }
+
+    fn unit_base(self, unit: &str) -> String {
+        format!("{unit}-{}", self.suffix())
+    }
+
+    fn service_name(self, unit: &str) -> String {
+        format!("{}.service", self.unit_base(unit))
+    }
+
+    fn trigger_property(self, unit: &str) -> String {
+        format!("{}={}", self.unit_property(), self.service_name(unit))
+    }
+}
+
+/// Builder for a separate transient host-act unit (`Type=oneshot`) that runs strictly outside the
+/// job unit's mount-namespace view and slice. By construction it carries no `TemporaryFileSystem=`,
+/// `BindPaths=`, `BindReadOnlyPaths=`, `MountAPIVFS=`, `--uid`, or `--slice`.
+struct HostActUnit {
+    unit_base: String,
+    trigger_args: Vec<String>,
+    script: String,
+    dir: String,
+    job_unit: String,
+}
+
+impl HostActUnit {
+    fn into_systemd_run_args(self) -> Vec<String> {
+        let mut args = vec![format!("--unit={}", self.unit_base)];
+        args.extend(self.trigger_args);
+        args.extend([
+            "--property=Type=oneshot".to_string(),
+            "--expand-environment=no".to_string(),
+            "--".to_string(),
+            "/bin/sh".to_string(),
+            self.script,
+            self.dir,
+            self.job_unit,
+        ]);
+        args
+    }
+}
+
+/// Run by the manager in its own host-view oneshot service (`<unit>-record-ok.service` on
+/// `OnSuccess=` or `<unit>-record-fail.service` on `OnFailure=`), after the job unit's whole
+/// cgroup is empty: writes the release evidence once. Its first line is the job unit's invocation
+/// id (`MONITOR_INVOCATION_ID`), padded to an id; then the facts systemd propagated.
 const RECORDER: &str = r#"set -eu
 dir=$1
 unit=$2
+inv=${MONITOR_INVOCATION_ID:?}
 next="$dir/.$unit.release.$$"
 umask 022
 {
-  printf '01%s00000000000000000000000000000000\n' "$INVOCATION_ID"
+  printf '01%s00000000000000000000000000000000\n' "$inv"
   printf 'result %s\ncode %s\nstatus %s\nrecorded_ms %s\n' \
-    "${SERVICE_RESULT-}" "${EXIT_CODE-}" "${EXIT_STATUS-}" "$(date +%s%3N)"
+    "${MONITOR_SERVICE_RESULT-}" "${MONITOR_EXIT_CODE-}" "${MONITOR_EXIT_STATUS-}" "$(date +%s%3N)"
 } >"$next"
 sync "$next"
 ln "$next" "$dir/$unit.release" 2>/dev/null || true
@@ -266,6 +401,13 @@ impl Backend for Linux {
         if !slice_empty(plan)? {
             return Ok(Observation::Live);
         }
+        let recorder_trigger = match field("ActiveState") {
+            "failed" => RecorderTrigger::OnFailure,
+            _ => RecorderTrigger::OnSuccess,
+        };
+        if recorder_busy(&recorder_trigger.service_name(&plan.unit))? {
+            return Ok(Observation::Live);
+        }
         let cutoff = micros(
             &format!("{}-cutoff.service", plan.unit),
             "InactiveExitTimestamp",
@@ -324,9 +466,19 @@ impl Backend for Linux {
     }
 }
 
-/// Every unit `isolate` and `arm` made, what could start the service before the service itself.
-fn armed_units(plan: &Plan) -> [String; 4] {
-    [".path", "-cutoff.timer", ".service", ".slice"].map(|kind| format!("{}{kind}", plan.unit))
+/// Every unit `isolate` and `arm` made: triggers before their services, services before the slice.
+fn armed_units(plan: &Plan) -> [String; 8] {
+    [
+        ".path",
+        "-cutoff.timer",
+        "-record-ok.path",
+        "-record-fail.path",
+        ".service",
+        "-record-ok.service",
+        "-record-fail.service",
+        ".slice",
+    ]
+    .map(|kind| format!("{}{kind}", plan.unit))
 }
 
 /// The last step of `isolate`: the manager starts the slice with the bounds of the whole tree.
@@ -358,6 +510,9 @@ fn arming(plan: &Plan, recorder: &Path, owner_readable: &[PathBuf]) -> Result<()
         file.write_all(script.as_bytes()).map_err(failed)?;
     }
     run("systemd-run", &service_args)?;
+    for trigger in RecorderTrigger::ALL {
+        run("systemd-run", &recorder_service(plan, recorder, trigger))?;
+    }
     let at = plan.term.0.saturating_sub(margin(plan));
     let now = now_ms().ok_or_else(|| step("arm", "the clock reads before 1970"))?;
     let Some(after) = at.checked_sub(now).filter(|ms| *ms > 0) else {
@@ -972,9 +1127,8 @@ fn unit_view_with_owner_readable(
     view
 }
 
-fn walls_with_sockets(plan: &Plan, recorder: &Path, sockets: SocketWall) -> Vec<String> {
+fn walls_with_sockets(plan: &Plan, _recorder: &Path, sockets: SocketWall) -> Vec<String> {
     let bounds = &plan.request.bounds;
-    let (dir, unit) = (recorder.display(), &plan.unit);
     let mut walls = words([
         "ExitType=cgroup",
         "KillMode=control-group",
@@ -994,7 +1148,8 @@ fn walls_with_sockets(plan: &Plan, recorder: &Path, sockets: SocketWall) -> Vec<
         format!("MemoryMax={}", bounds.memory_bytes),
         format!("TasksMax={}", bounds.tasks),
         format!("LimitFSIZE={}", bounds.disk_bytes),
-        format!("ExecStopPost=+/bin/sh {dir}/{unit}.record.sh {dir} {unit}"),
+        RecorderTrigger::OnSuccess.trigger_property(&plan.unit),
+        RecorderTrigger::OnFailure.trigger_property(&plan.unit),
     ]);
     walls
 }
@@ -1027,21 +1182,38 @@ fn device_walls(bounds: &Bounds) -> Vec<String> {
     walls
 }
 
-/// The `systemd-run` arguments of the cutoff timer, `after_ms` from now.
+/// The `systemd-run` arguments of one held host recorder service, triggered by `OnSuccess=` or
+/// `OnFailure=` on `<unit>.service` and running strictly outside the job unit's mount view.
+fn recorder_service(plan: &Plan, recorder: &Path, trigger: RecorderTrigger) -> Vec<String> {
+    let (dir, unit) = (recorder.display(), &plan.unit);
+    let suffix = trigger.suffix();
+    HostActUnit {
+        unit_base: trigger.unit_base(unit),
+        trigger_args: vec![format!(
+            "--path-property=PathExists={dir}/{unit}.{suffix}.exec"
+        )],
+        script: format!("{dir}/{unit}.record.sh"),
+        dir: dir.to_string(),
+        job_unit: unit.clone(),
+    }
+    .into_systemd_run_args()
+}
+
+/// The `systemd-run` arguments of the cutoff timer, `after_ms` from now, running strictly outside
+/// the job unit's mount view.
 fn cutoff_timer(plan: &Plan, recorder: &Path, after_ms: u64) -> Vec<String> {
     let (dir, unit) = (recorder.display(), &plan.unit);
-    vec![
-        format!("--unit={unit}-cutoff"),
-        format!("--on-active={after_ms}ms"),
-        "--timer-property=AccuracySec=1us".to_string(),
-        "--property=Type=oneshot".to_string(),
-        "--expand-environment=no".to_string(),
-        "--".to_string(),
-        "/bin/sh".to_string(),
-        format!("{dir}/{unit}.cutoff.sh"),
-        dir.to_string(),
-        unit.clone(),
-    ]
+    HostActUnit {
+        unit_base: format!("{unit}-cutoff"),
+        trigger_args: vec![
+            format!("--on-active={after_ms}ms"),
+            "--timer-property=AccuracySec=1us".to_string(),
+        ],
+        script: format!("{dir}/{unit}.cutoff.sh"),
+        dir: dir.to_string(),
+        job_unit: unit.clone(),
+    }
+    .into_systemd_run_args()
 }
 
 /// `systemctl show` of `unit`: the named properties by name.
@@ -1085,6 +1257,43 @@ fn object_path(unit: &str) -> String {
         }
     }
     path
+}
+
+/// True while the triggered host recorder service is still queued or running.
+fn recorder_busy(unit: &str) -> Result<bool, Error> {
+    let state = show(unit, "LoadState,ActiveState")?;
+    if state.get("LoadState").map(String::as_str) != Some("loaded") {
+        return Ok(false);
+    }
+    if !matches!(
+        state.get("ActiveState").map(String::as_str),
+        Some("inactive" | "failed")
+    ) {
+        return Ok(true);
+    }
+    Ok(unit_job_id(unit)? != 0)
+}
+
+/// The pending systemd job id from `org.freedesktop.systemd1.Unit.Job` (`(uo)`), or 0 when idle.
+fn unit_job_id(unit: &str) -> Result<u32, Error> {
+    let path = object_path(unit);
+    let interface = "org.freedesktop.systemd1.Unit";
+    let out = run(
+        "busctl",
+        &words(["get-property", SYSTEMD, &path, interface, "Job"]),
+    )
+    .map_err(|_| Error::Unknown)?;
+    parse_unit_job_id(&out).ok_or(Error::Unknown)
+}
+
+fn parse_unit_job_id(output: &str) -> Option<u32> {
+    output
+        .trim()
+        .strip_prefix("(uo) ")?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 /// Whether the slice's cgroup holds no process: the kernel's own `populated 0`.
@@ -1225,19 +1434,38 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let unit = "oneiron-job-recorded";
         let invocation = "0123456789abcdef0123456789abcdef";
+        let own_invocation = "fedcba9876543210fedcba9876543210";
         let folder = dir.path().to_str().unwrap();
+        // Without MONITOR_INVOCATION_ID (e.g. if systemd skipped propagation), the recorder must
+        // fail rather than write its own service's INVOCATION_ID.
+        let mut missing_monitor = Command::new("/bin/sh");
+        missing_monitor.args(["-c", RECORDER, "recorder", folder, unit]);
+        missing_monitor
+            .env_remove("MONITOR_INVOCATION_ID")
+            .env("INVOCATION_ID", own_invocation);
+        assert!(!missing_monitor.status().unwrap().success());
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "failed recorder leaves nothing staged or written"
+        );
         for result in ["timeout", "success"] {
             let mut recorder = Command::new("/bin/sh");
             recorder.args(["-c", RECORDER, "recorder", folder, unit]);
             recorder
-                .env("INVOCATION_ID", invocation)
-                .env("SERVICE_RESULT", result);
+                .env("INVOCATION_ID", own_invocation)
+                .env("MONITOR_INVOCATION_ID", invocation)
+                .env("MONITOR_SERVICE_RESULT", result)
+                .env("MONITOR_EXIT_CODE", "exited")
+                .env("MONITOR_EXIT_STATUS", "0");
             assert!(recorder.status().unwrap().success());
         }
         let text = fs::read_to_string(dir.path().join(format!("{unit}.release"))).unwrap();
         let first = text.lines().next().unwrap();
         assert_eq!(crate::journal::id_of(first).ok(), release_of(invocation));
         assert!(text.contains("result timeout\n"), "written once: {text}");
+        assert!(text.contains("code exited\n"), "records exit code: {text}");
+        assert!(text.contains("status 0\n"), "records exit status: {text}");
         assert_eq!(
             fs::read_dir(dir.path()).unwrap().count(),
             1,
@@ -1254,12 +1482,14 @@ mod tests {
         let workload = args.iter().position(|arg| arg == "--").unwrap();
         assert_eq!(args[workload + 1..], ["/mirror/bin/job", "--once"]);
         let unit = &plan.unit;
-        let recorder = format!("ExecStopPost=+/bin/sh /journal/{unit}.record.sh /journal {unit}");
+        let on_success = format!("OnSuccess={unit}-record-ok.service");
+        let on_failure = format!("OnFailure={unit}-record-fail.service");
         for property in [
             "TemporaryFileSystem=/:ro",
             "MountAPIVFS=yes",
             "BindLogSockets=no",
-            recorder.as_str(),
+            on_success.as_str(),
+            on_failure.as_str(),
             "BindReadOnlyPaths=/mirror/bin/job",
             "BindReadOnlyPaths=/mirror/input",
             "BindPaths=/scratch",
@@ -1275,6 +1505,12 @@ mod tests {
                 "{property}"
             );
         }
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.starts_with("--property=ExecStopPost=")),
+            "recorder must not run as ExecStopPost inside the job unit's mount view"
+        );
         let view = UnitMountView::parse(&args);
         assert!(!view.exposes_host_path(Path::new("/journal")));
         assert!(!view.exposes_host_path(Path::new("/mirror/other")));
@@ -1341,14 +1577,25 @@ mod tests {
         let plan = plan(2_000);
         let named = armed_units(&plan);
         let service = held_service(&plan, Path::new("/journal"));
-        assert!(service.contains(&format!("--slice={}", named[3])));
-        assert_eq!(format!("{}.service", plan.unit), named[2]);
-        assert!(slice_call(&plan).contains(&named[3]));
+        assert_eq!(named[0], format!("{}.path", plan.unit));
         let timer = cutoff_timer(&plan, Path::new("/journal"), 1).join(" ");
         assert!(
             named[1].ends_with("-cutoff.timer") && timer.contains(&format!("{}-cutoff", plan.unit))
         );
-        assert_eq!(named[0], format!("{}.path", plan.unit));
+        let rec_ok =
+            recorder_service(&plan, Path::new("/journal"), RecorderTrigger::OnSuccess).join(" ");
+        let rec_fail =
+            recorder_service(&plan, Path::new("/journal"), RecorderTrigger::OnFailure).join(" ");
+        assert_eq!(named[2], format!("{}-record-ok.path", plan.unit));
+        assert_eq!(named[3], format!("{}-record-fail.path", plan.unit));
+        assert_eq!(named[4], format!("{}.service", plan.unit));
+        assert_eq!(named[5], format!("{}-record-ok.service", plan.unit));
+        assert_eq!(named[6], format!("{}-record-fail.service", plan.unit));
+        assert_eq!(named[7], format!("{}.slice", plan.unit));
+        assert!(rec_ok.contains(&format!("--unit={}-record-ok", plan.unit)));
+        assert!(rec_fail.contains(&format!("--unit={}-record-fail", plan.unit)));
+        assert!(service.contains(&format!("--slice={}", named[7])));
+        assert!(slice_call(&plan).contains(&named[7]));
     }
 
     #[test]
@@ -3771,5 +4018,507 @@ print("ok")
             );
             assert_eq!(control.end(req.key).unwrap().unwrap().cause, Cause::Failed);
         }
+    }
+
+    #[test]
+    fn a_units_host_acts_are_not_set_up_inside_its_view() {
+        let plain = plan(2_000);
+        let mut card = plan(2_000);
+        card.request.bounds.device = Some("nvidia1".into());
+        let journal = Path::new("/journal");
+
+        // 1. Neither a plain unit nor a card unit puts any host act (recorder, cutoff, or any
+        //    Exec* property) inside `<unit>.service`'s mount namespace view; instead the service
+        //    wires `OnSuccess=` and `OnFailure=` to two distinct host recorder services, while the
+        //    job's mount view stays unchanged and never exposes `/journal`.
+        for (label, current) in [("plain", &plain), ("card", &card)] {
+            let service_args = held_service(current, journal);
+            let sep = service_args.iter().position(|a| a == "--").unwrap();
+            let props: Vec<&str> = service_args[..sep]
+                .iter()
+                .filter_map(|a| a.strip_prefix("--property="))
+                .collect();
+
+            for exec_prop in [
+                "ExecStartPre=",
+                "ExecStartPost=",
+                "ExecStop=",
+                "ExecStopPost=",
+                "ExecReload=",
+                "ExecCondition=",
+            ] {
+                assert!(
+                    !props.iter().any(|p| p.starts_with(exec_prop)),
+                    "{label}: job service must carry no {exec_prop} inside its mount view: {props:?}"
+                );
+            }
+            let expected_ok = format!("OnSuccess={}-record-ok.service", current.unit);
+            let expected_fail = format!("OnFailure={}-record-fail.service", current.unit);
+            assert!(
+                props.contains(&expected_ok.as_str()),
+                "{label}: missing {expected_ok} in {props:?}"
+            );
+            assert!(
+                props.contains(&expected_fail.as_str()),
+                "{label}: missing {expected_fail} in {props:?}"
+            );
+            assert_ne!(
+                RecorderTrigger::OnSuccess.service_name(&current.unit),
+                RecorderTrigger::OnFailure.service_name(&current.unit),
+                "OnSuccess and OnFailure must target distinct services so systemd propagates MONITOR_*"
+            );
+
+            // The job's own view is untouched and never exposes the recorder directory.
+            let view = UnitMountView::parse(&service_args);
+            assert!(view.private_mount_specs.contains(&EMPTY_ROOT.to_string()));
+            assert!(view.mount_apivfs);
+            assert_eq!(view.bind_log_sockets, Some(false));
+            assert!(!view.exposes_host_path(journal));
+            assert!(!view.exposes_host_path(&journal.join(format!("{}.record.sh", current.unit))));
+
+            // 2. Both host recorder units and the cutoff unit run as separate Type=oneshot host
+            //    services with NO mount-namespace walls, NO --uid, and NO --slice=<unit>.slice.
+            let host_units = [
+                (
+                    "recorder-ok",
+                    recorder_service(current, journal, RecorderTrigger::OnSuccess),
+                    format!("--unit={}-record-ok", current.unit),
+                    format!("/journal/{}.record.sh", current.unit),
+                ),
+                (
+                    "recorder-fail",
+                    recorder_service(current, journal, RecorderTrigger::OnFailure),
+                    format!("--unit={}-record-fail", current.unit),
+                    format!("/journal/{}.record.sh", current.unit),
+                ),
+                (
+                    "cutoff",
+                    cutoff_timer(current, journal, 5_000),
+                    format!("--unit={}-cutoff", current.unit),
+                    format!("/journal/{}.cutoff.sh", current.unit),
+                ),
+            ];
+            for (kind, args, expected_unit, expected_script) in host_units {
+                let sep = args.iter().position(|a| a == "--").unwrap();
+                let head = &args[..sep];
+                let cmd = &args[sep + 1..];
+                assert!(head.contains(&expected_unit), "{label}/{kind}: {head:?}");
+                assert!(
+                    head.contains(&"--property=Type=oneshot".to_string()),
+                    "{label}/{kind}: {head:?}"
+                );
+                assert_eq!(
+                    cmd,
+                    [
+                        "/bin/sh".to_string(),
+                        expected_script,
+                        "/journal".to_string(),
+                        current.unit.clone(),
+                    ],
+                    "{label}/{kind}: command"
+                );
+                for forbidden in [
+                    "--uid=",
+                    "--slice=",
+                    "--working-directory=",
+                    "--property=TemporaryFileSystem=",
+                    "--property=BindPaths=",
+                    "--property=BindReadOnlyPaths=",
+                    "--property=MountAPIVFS=",
+                    "--property=InaccessiblePaths=",
+                    "--property=PrivateDevices=",
+                    "--property=Protect",
+                    "--property=PrivateNetwork=",
+                    "--property=RestrictAddressFamilies=",
+                    "--property=DevicePolicy=",
+                ] {
+                    assert!(
+                        !head.iter().any(|a| a.starts_with(forbidden)),
+                        "{label}/{kind} must run outside the job unit's mount view and slice; found {forbidden} in {head:?}"
+                    );
+                }
+            }
+        }
+
+        // 3. `unit_job_id` parser used by `observe` while waiting for the triggered host recorder.
+        assert_eq!(parse_unit_job_id("(uo) 0 \"/\""), Some(0));
+        assert_eq!(
+            parse_unit_job_id("(uo) 42 \"/org/freedesktop/systemd1/job/42\"\n"),
+            Some(42)
+        );
+        assert_eq!(parse_unit_job_id("t 123"), None);
+
+        // 4. End-to-end `Linux::arm` invokes systemd-run for the job unit, both host recorders,
+        //    and the cutoff timer.
+        let place = tempfile::tempdir().unwrap();
+        let programs = succeeding_programs();
+        let now = Moment(now_ms().unwrap());
+        let mut req = plan(2_000).request;
+        req.bounds.maximum_ms = 60_000;
+        let live = crate::bind(req, now).unwrap();
+        let unit_journal = place.path().join("journal");
+        fs::create_dir(&unit_journal).unwrap();
+        Linux::new()
+            .arm(&live, &unit_journal)
+            .expect("arming job service, host recorders, and cutoff succeeds");
+        let log = fs::read_to_string(programs.path().join("log")).unwrap();
+        let calls: Vec<&str> = log
+            .lines()
+            .filter(|l| l.starts_with("systemd-run "))
+            .collect();
+        assert_eq!(calls.len(), 4, "expected 4 systemd-run calls: {log}");
+        assert!(calls[0].starts_with(&format!("systemd-run --unit={} ", live.unit)));
+        assert!(calls[1].starts_with(&format!("systemd-run --unit={}-record-ok ", live.unit)));
+        assert!(calls[2].starts_with(&format!("systemd-run --unit={}-record-fail ", live.unit)));
+        assert!(calls[3].starts_with(&format!("systemd-run --unit={}-cutoff ", live.unit)));
+    }
+
+    #[test]
+    fn every_host_act_a_unit_holds_is_listed_with_where_it_runs() {
+        let place = tempfile::tempdir().unwrap();
+        let programs = succeeding_programs();
+        let now = Moment(now_ms().unwrap());
+
+        // Validate the sweep table itself: every entry has a unique name, suffix, directive, and
+        // non-empty needs clause; only the job entry runs inside the unit's view.
+        let mut seen_names = std::collections::BTreeSet::new();
+        let mut seen_suffixes = std::collections::BTreeSet::new();
+        for act in UNIT_ACTS {
+            assert!(!act.name.is_empty(), "act name must be non-empty");
+            assert!(!act.unit_suffix.is_empty(), "act suffix must be non-empty");
+            assert!(!act.directive.is_empty(), "act directive must be non-empty");
+            assert!(!act.needs.is_empty(), "act needs must be non-empty");
+            assert!(
+                seen_names.insert(act.name),
+                "duplicate act name {}",
+                act.name
+            );
+            assert!(
+                seen_suffixes.insert(act.unit_suffix),
+                "duplicate unit suffix {}",
+                act.unit_suffix
+            );
+            if act.name == "job-entry" {
+                assert_eq!(act.placement, ActPlacement::InsideUnitView);
+            } else {
+                assert_eq!(
+                    act.placement,
+                    ActPlacement::OutsideUnitView,
+                    "host act {} must run outside the unit's view",
+                    act.name
+                );
+            }
+        }
+
+        // Sweep every unit written by `Linux::arm` for both a plain unit and a card unit, and
+        // assert a 1-to-1 correspondence with `UNIT_ACTS` and zero unlisted Exec* lines.
+        for (idx, device) in [None, Some("nvidia1".to_string())].into_iter().enumerate() {
+            let log_path = programs.path().join("log");
+            let _ = fs::remove_file(&log_path);
+
+            let mut req = plan(2_000).request;
+            req.key = Id::of(Purpose::new("test.host.job.unit.sweep"), &[&[idx as u8]]);
+            req.bounds.device = device;
+            req.bounds.maximum_ms = 60_000;
+            let live = crate::bind(req, now).unwrap();
+            let unit_journal = place.path().join(format!("j-sweep-{idx}"));
+            fs::create_dir(&unit_journal).unwrap();
+            Linux::new().arm(&live, &unit_journal).unwrap();
+
+            let log = fs::read_to_string(&log_path).unwrap();
+            let mut matched_suffixes = std::collections::BTreeSet::new();
+            for line in log.lines().filter(|l| l.starts_with("systemd-run ")) {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                let unit_flag = words
+                    .iter()
+                    .find_map(|w| w.strip_prefix("--unit="))
+                    .expect("systemd-run call must specify --unit=");
+                let suffix = unit_flag
+                    .strip_prefix(&live.unit)
+                    .map(|rest| format!("{rest}.service"))
+                    .expect("unit must start with plan.unit");
+                let act = UNIT_ACTS
+                    .iter()
+                    .find(|a| a.unit_suffix == suffix)
+                    .unwrap_or_else(|| {
+                        panic!("unlisted unit act {suffix} in systemd-run call: {line}")
+                    });
+                assert!(
+                    matched_suffixes.insert(act.unit_suffix),
+                    "duplicate invocation for {}",
+                    act.unit_suffix
+                );
+
+                let sep = words.iter().position(|w| *w == "--").unwrap();
+                let props = &words[..sep];
+                let cmd = &words[sep + 1..];
+                // No unit carries extra inline Exec* properties (ExecStartPre/Post, ExecStop*,
+                // ExecReload, ExecCondition): every act is accounted for by its unit's ExecStart.
+                for prop in props {
+                    if let Some(p) = prop.strip_prefix("--property=") {
+                        assert!(
+                            !p.starts_with("Exec"),
+                            "unexpected inline Exec* property {p} on {} ({line})",
+                            act.name
+                        );
+                    }
+                }
+                match act.placement {
+                    ActPlacement::InsideUnitView => {
+                        assert!(
+                            props.contains(&"--property=TemporaryFileSystem=/:ro"),
+                            "{} must run inside the empty-root mount view",
+                            act.name
+                        );
+                        assert!(
+                            !cmd.iter()
+                                .any(|w| w.contains(&unit_journal.display().to_string())),
+                            "inside-view command must never depend on recorder dir: {cmd:?}"
+                        );
+                    }
+                    ActPlacement::OutsideUnitView => {
+                        assert!(
+                            !props
+                                .iter()
+                                .any(|p| p.starts_with("--property=TemporaryFileSystem=")
+                                    || p.starts_with("--property=BindPaths=")
+                                    || p.starts_with("--property=BindReadOnlyPaths=")
+                                    || p.starts_with("--property=MountAPIVFS=")
+                                    || p.starts_with("--uid=")
+                                    || p.starts_with("--slice=")),
+                            "outside-view host act {} must carry no job-view walls: {line}",
+                            act.name
+                        );
+                    }
+                }
+            }
+            let expected: std::collections::BTreeSet<&str> =
+                UNIT_ACTS.iter().map(|a| a.unit_suffix).collect();
+            assert_eq!(
+                matched_suffixes, expected,
+                "every act in UNIT_ACTS must be armed (and nothing unlisted)"
+            );
+        }
+    }
+
+    #[test]
+    fn the_card_proof_judges_each_units_release_record_and_its_host_acts() {
+        let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../hosts/home/tests/train_order_on_a_card.sh");
+        let script = fs::read_to_string(&script_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", script_path.display()));
+
+        let extract = |marker: &str| -> String {
+            let start = script
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing {marker}"));
+            let body = &script[start + marker.len()..];
+            let end = body.find("\nPY\n").expect("missing closing PY heredoc");
+            body[..end].to_string()
+        };
+        let talk_py = extract("cat > \"$T/talk.py\" <<'PY'\n");
+
+        // Verify the script cleans up the new recorder units and calls the host-act/release judge
+        // for BOTH the card unit and the plain unit.
+        assert!(
+            script.contains("$unit-record-ok.path")
+                && script.contains("$unit-record-fail.path")
+                && script.contains("$unit-record-ok.service")
+                && script.contains("$unit-record-fail.service"),
+            "clean() must stop and reset the separate host recorder units"
+        );
+        assert!(
+            talk_py.matches("judge_unit_host_acts_and_release(").count() >= 3,
+            "talk.py must define and call judge_unit_host_acts_and_release for both card and plain units"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let talk_file = tmp.path().join("talk.py");
+        fs::write(&talk_file, &talk_py).unwrap();
+
+        let py_check = r#"
+import importlib.util, os, py_compile, sys
+from pathlib import Path
+
+talk_file, work = sys.argv[1:]
+py_compile.compile(talk_file, doraise=True)
+
+spec = importlib.util.spec_from_file_location("talk", talk_file)
+talk = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(talk)
+
+def hex66(byte_hex):
+    return "01" + (byte_hex * 16) + ("00" * 16)
+
+def setup_case(base_dir, name, key_hex, end_release, recorded_line):
+    d = Path(base_dir) / name
+    d.mkdir(parents=True, exist_ok=True)
+    unit = f"oneiron-job-{key_hex}"
+    if end_release is not None:
+        (d / f"{key_hex}.end").write_text(
+            f"oneiron-job-end 1\nkey {key_hex}\nunit {unit.encode().hex()}\n"
+            f"start 1000\nempty 2000\ncause exited\nexit 0\nrelease {end_release}\n"
+        )
+    if recorded_line is not None:
+        (d / f"{unit}.release").write_text(
+            f"{recorded_line}\nresult success\ncode exited\nstatus 0\nrecorded_ms 2001\n"
+        )
+    return unit, d
+
+for label, key_hex, inv in [
+    ("card", "01" + "aa" * 32, "1a" * 16),
+    ("plain", "01" + "bb" * 32, "2b" * 16),
+]:
+    rel = "01" + inv + "0" * 32
+    whose = f"the unit ({label})"
+
+    def healthy_show(unit_name, props):
+        if unit_name == f"oneiron-job-{key_hex}.service":
+            return {
+                "LoadState": "loaded",
+                "ActiveState": "inactive",
+                "Result": "success",
+                "ExecMainCode": "1",
+                "ExecMainStatus": "0",
+                "ExecStopPost": "",
+                "InvocationID": inv,
+            }
+        if unit_name == f"oneiron-job-{key_hex}-record-ok.service":
+            return {
+                "LoadState": "loaded",
+                "ActiveState": "inactive",
+                "Result": "success",
+                "ExecMainCode": "1",
+                "ExecMainStatus": "0",
+            }
+        if unit_name in (
+            f"oneiron-job-{key_hex}-record-fail.service",
+            f"oneiron-job-{key_hex}-cutoff.service",
+        ):
+            return {
+                "LoadState": "loaded",
+                "ActiveState": "inactive",
+                "Result": "success",
+                "ExecMainCode": "0",
+                "ExecMainStatus": "0",
+            }
+        return None
+
+    # 1. Healthy unit: recorder exited 0, other host acts clean, .release matches .end -> passes.
+    unit, d = setup_case(work, f"{label}-ok", key_hex, rel, rel)
+    info, fails = talk.judge_unit_host_acts_and_release(unit, d, whose, show_fn=healthy_show)
+    assert fails == [], f"{label} healthy case failed: {fails} ({info})"
+    assert info["ok"] is True
+
+    # 2. Exact 25 Dec 11:56 failure: ExecStopPost exited 226/NAMESPACE, Result=exit-code, no .release,
+    #    no host recorder unit loaded -> fails on every count.
+    unit, d = setup_case(work, f"{label}-226-old", key_hex, rel, None)
+    def old_226_show(unit_name, props):
+        if unit_name == f"{unit}.service":
+            return {
+                "LoadState": "loaded",
+                "ActiveState": "failed",
+                "Result": "exit-code",
+                "ExecMainCode": "1",
+                "ExecMainStatus": "0",
+                "ExecStopPost": "{ path=/bin/sh ; argv[]=/bin/sh /tmp/u.record.sh ; code=exited ; status=226/NAMESPACE }",
+                "InvocationID": inv,
+            }
+        return {"LoadState": "not-found", "ActiveState": "inactive", "Result": "", "ExecMainCode": "0", "ExecMainStatus": "0"}
+    info, fails = talk.judge_unit_host_acts_and_release(unit, d, whose, show_fn=old_226_show)
+    assert fails and info["ok"] is False, f"{label} old 226/NAMESPACE must fail"
+    assert any("226" in f or "ExecStopPost" in f for f in fails), fails
+    assert any(".release" in f for f in fails), fails
+
+    # 3. Dead recorder unit (exited 226 or 1), even if a .release file happened to exist -> fails.
+    unit, d = setup_case(work, f"{label}-dead-rec", key_hex, rel, rel)
+    def dead_rec_show(unit_name, props):
+        res = healthy_show(unit_name, props)
+        if unit_name == f"{unit}-record-ok.service":
+            res = {
+                "LoadState": "loaded",
+                "ActiveState": "failed",
+                "Result": "exit-code",
+                "ExecMainCode": "1",
+                "ExecMainStatus": "226",
+            }
+        return res
+    info, fails = talk.judge_unit_host_acts_and_release(unit, d, whose, show_fn=dead_rec_show)
+    assert fails and info["ok"] is False, f"{label} dead recorder must fail"
+
+    # 4. CONDITION NOT READ: recorder whose exit is unknown counts as dead (show returns None, or
+    #    not-found, or ExecMainCode=0 never ran).
+    for why, bad_rec in [
+        ("show-none", None),
+        ("not-found", {"LoadState": "not-found", "ActiveState": "inactive", "Result": "success", "ExecMainCode": "0", "ExecMainStatus": "0"}),
+        ("never-ran", {"LoadState": "loaded", "ActiveState": "inactive", "Result": "success", "ExecMainCode": "0", "ExecMainStatus": "0"}),
+        ("missing-status", {"LoadState": "loaded", "ActiveState": "inactive", "Result": "success", "ExecMainCode": "1", "ExecMainStatus": ""}),
+    ]:
+        unit, d = setup_case(work, f"{label}-unknown-{why}", key_hex, rel, rel)
+        def unknown_show(unit_name, props, _bad=bad_rec):
+            if unit_name == f"{unit}-record-ok.service":
+                return _bad
+            return healthy_show(unit_name, props)
+        info, fails = talk.judge_unit_host_acts_and_release(unit, d, whose, show_fn=unknown_show)
+        assert fails and info["ok"] is False, f"{label} unknown recorder ({why}) must count as dead"
+
+    # 5. Missing .release (even when recorder claims exit 0) -> fails.
+    unit, d = setup_case(work, f"{label}-missing-rel", key_hex, rel, None)
+    info, fails = talk.judge_unit_host_acts_and_release(unit, d, whose, show_fn=healthy_show)
+    assert fails and info["ok"] is False, f"{label} missing .release must fail"
+
+    # 6. Malformed .release first line (not 66 lowercase hex) -> fails.
+    for tag, bad_line in [("upper", rel.upper()), ("short", "01abcd"), ("empty", "")]:
+        unit, d = setup_case(work, f"{label}-bad-rel-{tag}", key_hex, rel, bad_line)
+        info, fails = talk.judge_unit_host_acts_and_release(unit, d, whose, show_fn=healthy_show)
+        assert fails and info["ok"] is False, f"{label} malformed .release ({tag}) must fail"
+
+    # 7. Wrong .release id (valid 66 lowercase hex, differs from .end) -> fails.
+    wrong_rel = "01" + ("ff" * 16) + "0" * 32
+    unit, d = setup_case(work, f"{label}-wrong-rel", key_hex, rel, wrong_rel)
+    info, fails = talk.judge_unit_host_acts_and_release(unit, d, whose, show_fn=healthy_show)
+    assert fails and info["ok"] is False, f"{label} mismatched .release id must fail"
+
+    # 8. Failed cutoff host act -> fails.
+    unit, d = setup_case(work, f"{label}-bad-cutoff", key_hex, rel, rel)
+    def bad_cutoff_show(unit_name, props):
+        res = healthy_show(unit_name, props)
+        if unit_name == f"{unit}-cutoff.service":
+            res = {
+                "LoadState": "loaded",
+                "ActiveState": "failed",
+                "Result": "exit-code",
+                "ExecMainCode": "1",
+                "ExecMainStatus": "1",
+            }
+        return res
+    info, fails = talk.judge_unit_host_acts_and_release(unit, d, whose, show_fn=bad_cutoff_show)
+    assert fails and info["ok"] is False, f"{label} failed cutoff host act must fail"
+
+    # 9. Missing .end record -> fails.
+    unit, d = setup_case(work, f"{label}-missing-end", key_hex, None, rel)
+    info, fails = talk.judge_unit_host_acts_and_release(unit, d, whose, show_fn=healthy_show)
+    assert fails and info["ok"] is False, f"{label} missing .end must fail"
+
+print("ok")
+"#;
+
+        let out = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                py_check,
+                talk_file.to_str().unwrap(),
+                tmp.path().to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "python host-acts/release proof check failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

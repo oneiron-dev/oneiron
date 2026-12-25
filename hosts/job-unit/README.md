@@ -62,23 +62,27 @@ systemd's system instance holds everything, driven by `systemd-run`, `systemctl`
   without an ignore-missing prefix so any unbindable path refuses the start and names the path),
   `LimitFSIZE=<disk_bytes>`, `PrivateDevices` for CPU only or the nodes of the named device alone
   (below), `Environment=CUDA_CACHE_PATH=<scratch>/cuda-cache` when a card is named and that
-  host-made private folder stands inside the scratch (below), and the recorder as its privileged
-  `ExecStopPost`; then the timer
-  `<unit>-cutoff.timer`, due one margin before `term`, whose service notes the moment in
-  `<journal>/<unit>.cutoff` and stops the service. A step that fails takes back what the steps
+  host-made private folder stands inside the scratch (below), and `OnSuccess=`/`OnFailure=` wired
+  to two separate transient host recorder services (`<unit>-record-ok.service` and
+  `<unit>-record-fail.service`, each held behind its own path unit and running `Type=oneshot` as
+  root outside the job unit's mount view and slice so systemd propagates `MONITOR_*` from a single
+  trigger source without entering `TemporaryFileSystem=/:ro`); then the timer
+  `<unit>-cutoff.timer`, due one margin before `term`, whose separate host service notes the moment
+  in `<journal>/<unit>.cutoff` and stops the service. A step that fails takes back what the steps
   before it made (`disarm`) and says why.
 - `exec`: `systemctl start <unit>.service`. A start that fails of a service the manager then shows
   `inactive` or `failed` never ran the entry: `Error::Failed` with what `systemctl` said. When the
   manager cannot say (no answer, another state), `Error::Unknown`, and `observe` decides.
 - `stop`: `systemctl stop --no-block <unit>.service`. `kill`: `systemctl kill --signal=SIGKILL
   <unit>.service`, which reaches every process of the unit.
-- `observe`: `systemctl show` and `busctl get-property` of the service and of its cutoff, and the
-  kernel's `cgroup.events` of the slice: `Empty` only when the service is inactive and the slice
-  holds no process.
-- `disarm`: `systemctl stop` of the path unit, the cutoff timer, the service and the slice, one call
-  each, then a look at each: `Ok` only when all four are inactive. One call for all four would stop
-  none of them when one was never made: systemd 262 refuses such a call whole ("Unit … not loaded.",
-  exit 5).
+- `observe`: `systemctl show` and `busctl get-property` of the service, its triggered host
+  recorder and its cutoff, and the kernel's `cgroup.events` of the slice: `Empty` only when the
+  service is inactive or failed, the slice holds no process, and the triggered host recorder is no
+  longer queued or running.
+- `disarm`: `systemctl stop` of the path units, the cutoff timer, the job and host recorder
+  services, and the slice, one call each, then a look at each: `Ok` only when all eight are
+  inactive or failed. One call for all of them would stop none when one was never made: systemd 262
+  refuses such a call whole ("Unit … not loaded.", exit 5).
 
 ### What a failed step says
 
@@ -261,10 +265,10 @@ end, the recorder's `<unit>.release` and the cutoff's `<unit>.cutoff`.
 Cleanup (the run's own units and folders only):
 
 ```sh
-for unit in oneiron-job-<hex>-cutoff.timer oneiron-job-<hex>.path oneiron-job-<hex>.service oneiron-job-<hex>.slice; do
+for unit in oneiron-job-<hex>-cutoff.timer oneiron-job-<hex>.path oneiron-job-<hex>-record-ok.path oneiron-job-<hex>-record-fail.path oneiron-job-<hex>.service oneiron-job-<hex>-record-ok.service oneiron-job-<hex>-record-fail.service oneiron-job-<hex>.slice; do
   systemctl stop "$unit"
 done
-systemctl reset-failed oneiron-job-<hex>.service oneiron-job-<hex>-cutoff.service
+systemctl reset-failed oneiron-job-<hex>.service oneiron-job-<hex>-record-ok.service oneiron-job-<hex>-record-fail.service oneiron-job-<hex>-cutoff.service
 rm -rf <journal> <scratch>
 ```
 
