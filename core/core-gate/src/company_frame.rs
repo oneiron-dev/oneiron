@@ -1,5 +1,5 @@
-//! Owner-side framing and signing for starting a child project with a real Scope home room and
-//! naming the root project's lead (row company-signed-seat-and-home).
+//! Owner-side framing and signing for starting a child project with a real Scope home room,
+//! naming the root project's lead, and changing a standing project's members or lead.
 //!
 //! Nothing here writes to the store or bypasses the Gate: this module only reads the vault's
 //! current snapshot, validates the requested frame, and signs Project's structured `Revision` with
@@ -18,11 +18,80 @@ use core_project::revision::place_of;
 pub use core_project::{CardId, ProjectId};
 use core_project::{RevisionKind, SignedRevision, normalized, words};
 use core_rows::scope::{Axis, Moment, Place};
+use core_rows::store::View;
 use core_secret::KeyHandle;
+use std::collections::BTreeSet;
+
+/// A closed change of a standing project's seats: members added, members removed, and/or the lead
+/// named. Closed by type: it cannot touch the board, parents, goal, slice, home room, or place,
+/// and cannot name nobody or both add and remove the same person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeatChange {
+    project: ProjectId,
+    add_members: BTreeSet<PersonId>,
+    remove_members: BTreeSet<PersonId>,
+    lead: Option<PersonId>,
+}
+
+impl SeatChange {
+    /// Builds a validated seat change for `project`. Refuses a change that names nobody
+    /// (`project.no_change`) or that both adds and removes the same person (`project.malformed`).
+    pub fn new(
+        project: ProjectId,
+        add_members: impl IntoIterator<Item = PersonId>,
+        remove_members: impl IntoIterator<Item = PersonId>,
+        lead: Option<PersonId>,
+    ) -> Result<Self, Refusal> {
+        let add_members: BTreeSet<PersonId> = add_members.into_iter().collect();
+        let remove_members: BTreeSet<PersonId> = remove_members.into_iter().collect();
+        if add_members.is_empty() && remove_members.is_empty() && lead.is_none() {
+            return Err(Refusal::new(
+                words::NO_CHANGE,
+                "a seat change must name at least one member to add, member to remove, or lead",
+            ));
+        }
+        if add_members.iter().any(|p| remove_members.contains(p)) {
+            return Err(Refusal::new(
+                words::MALFORMED,
+                "a person cannot be both added to and removed from members in one change",
+            ));
+        }
+        Ok(Self {
+            project,
+            add_members,
+            remove_members,
+            lead,
+        })
+    }
+
+    pub fn project(&self) -> ProjectId {
+        self.project
+    }
+
+    pub fn add_members(&self) -> &BTreeSet<PersonId> {
+        &self.add_members
+    }
+
+    pub fn remove_members(&self) -> &BTreeSet<PersonId> {
+        &self.remove_members
+    }
+
+    pub fn lead(&self) -> Option<PersonId> {
+        self.lead
+    }
+
+    fn named_people(&self) -> impl Iterator<Item = PersonId> + '_ {
+        self.add_members
+            .iter()
+            .copied()
+            .chain(self.remove_members.iter().copied())
+            .chain(self.lead)
+    }
+}
 
 /// What the Owner host command `project-frame` asks for.
 /// Closed by type: arbitrary bytes cannot be passed in for signing, and IDs cannot be swapped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompanyFrameRequest {
     /// Root project id and default vault place. No signing, no writes.
     Root,
@@ -30,6 +99,9 @@ pub enum CompanyFrameRequest {
     Card(CardId),
     /// Root project id, root place, and signed `project.revise` input naming `lead` on the root.
     Lead(PersonId),
+    /// Standing project id, its place in force, and signed `project.revise` input changing its
+    /// seats (members added, members removed, and/or lead named).
+    Seats(SeatChange),
 }
 
 /// Framed project identity, place, and (when signing) postcard-encoded input bytes for the named
@@ -42,8 +114,9 @@ pub struct CompanyFrame {
 }
 
 impl Gate {
-    /// Reads the root frame (`Root`), or frames and signs a child birth (`Card`) or root lead
-    /// revision (`Lead`) using this machine's local Owner signing key. Makes no writes.
+    /// Reads the root frame (`Root`), or frames and signs a child birth (`Card`), root lead
+    /// revision (`Lead`), or standing project seat change (`Seats`) using this machine's local
+    /// Owner signing key. Makes no writes.
     pub fn company_frame(
         &self,
         request: CompanyFrameRequest,
@@ -179,6 +252,71 @@ impl Gate {
                     args_raw: Some(args_raw),
                 })
             }
+            CompanyFrameRequest::Seats(change) => self.frame_seats(&view, change, at),
+        }
+    }
+
+    fn frame_seats(
+        &self,
+        view: &dyn View,
+        change: SeatChange,
+        at: Moment,
+    ) -> Result<CompanyFrame, Refusal> {
+        let (key, signer) = self.local_owner_signer()?;
+        self.require_all_in_vault(change.named_people(), "a named person is not in the vault")?;
+        let mut body = draft_change(view, change.project(), at)?;
+        let before_seats = normalized(&body.seats);
+        body.seats
+            .members
+            .retain(|member| !change.remove_members().contains(member));
+        body.seats
+            .members
+            .extend(change.add_members().iter().copied());
+        if let Some(lead) = change.lead() {
+            body.seats.lead = Some(lead);
+        }
+        body.seats = normalized(&body.seats);
+        if body.seats == before_seats {
+            return Err(Refusal::new(
+                words::NO_CHANGE,
+                "the requested seat change makes no difference to the project's seats",
+            ));
+        }
+        let seated = body
+            .seats
+            .lead
+            .iter()
+            .chain(body.seats.board.iter())
+            .chain(body.seats.members.iter())
+            .copied();
+        self.require_all_in_vault(seated, "a seat names someone who is not in the vault")?;
+        let place = body.place;
+        let signed = SignedRevision::sign(body, signer, &self.keystore, &key).ok_or_else(|| {
+            Refusal::new(
+                crate::words::NO_KEY_HERE,
+                "the local signing key could not sign the project revision",
+            )
+        })?;
+        let args_raw = postcard::to_allocvec(&Revised::Signed(signed)).expect("Revised encodes");
+        Ok(CompanyFrame {
+            project: change.project(),
+            place,
+            args_raw: Some(args_raw),
+        })
+    }
+
+    fn require_all_in_vault(
+        &self,
+        people: impl IntoIterator<Item = PersonId>,
+        why: &'static str,
+    ) -> Result<(), Refusal> {
+        if people
+            .into_iter()
+            .all(|person| self.folded.people.is_in(&person))
+        {
+            Ok(())
+        } else {
+            Err(Refusal::new(words::NOT_IN_VAULT, why))
         }
     }
 
@@ -243,7 +381,6 @@ mod tests {
     use core_people::Presented;
     use core_project::moves::NewCard;
     use core_project::{Seats, Slice};
-    use core_rows::store::View;
     use core_scope::room::RoomRoster;
     use core_secret::Keystore;
     use serde::Serialize;
@@ -703,5 +840,111 @@ mod tests {
         .expect("root seats");
         assert_eq!(root_seats.lead, Some(root_lead));
         assert!(root_seats.board.contains(&owner));
+    }
+
+    #[test]
+    fn seats_frame_requires_rooted_owner_signer_and_preserves_other_fields() {
+        let mut unrooted = open_at(StoreAt::InMemory, Keystore::in_memory(), Start::NoRootYet);
+        let unrooted_root = unrooted
+            .company_frame(CompanyFrameRequest::Root, Moment(2_000))
+            .expect("root frame");
+        let unrooted_agent = admit_agent(&mut unrooted, "unrooted-member", 2_100);
+        let unrooted_change = SeatChange::new(unrooted_root.project, [unrooted_agent], [], None)
+            .expect("valid seat change");
+        let err = unrooted
+            .company_frame(CompanyFrameRequest::Seats(unrooted_change), Moment(2_200))
+            .unwrap_err();
+        assert_eq!(err.word, crate::words::NO_KEY_HERE);
+
+        let mut gate = open_rooted();
+        let owner = gate.first_person().expect("owner");
+        let root_frame = gate
+            .company_frame(CompanyFrameRequest::Root, Moment(2_000))
+            .expect("root frame");
+        let lead = admit_agent(&mut gate, "child-lead", 2_100);
+        let board_mate = admit_agent(&mut gate, "board-mate", 2_150);
+        let newcomer = admit_agent(&mut gate, "newcomer", 2_200);
+        let goal = Some(core_project::GoalRecord {
+            goal: "tend the orchard".into(),
+            why: Some("keep the trees healthy".into()),
+        });
+        let proposal = CardProposal {
+            card: NewCard {
+                name: "orchard".into(),
+                goal: goal.clone(),
+                lead: Some(lead),
+                board: vec![owner, board_mate],
+                members: vec![owner, lead],
+                parents: vec![root_frame.project],
+                world: root_frame.place.world,
+                slice: Slice::default(),
+            },
+            shown_to: owner,
+        };
+        let card_id: CardId = call_owner(
+            &mut gate,
+            "propose-orchard",
+            "project.propose",
+            &proposal,
+            vault_place(),
+            at(2_250),
+        );
+        let birth_frame = gate
+            .company_frame(CompanyFrameRequest::Card(card_id), Moment(2_300))
+            .expect("card frame");
+        let started: Started = call_owner_raw(
+            &mut gate,
+            "start-orchard",
+            "project.start",
+            birth_frame.args_raw.expect("birth args"),
+            vault_place(),
+            at(2_350),
+        );
+
+        let change =
+            SeatChange::new(started.project, [newcomer], [], None).expect("valid seat change");
+
+        let saved_key = gate.signing_key;
+        gate.signing_key = None;
+        let err = gate
+            .company_frame(CompanyFrameRequest::Seats(change.clone()), Moment(2_400))
+            .unwrap_err();
+        assert_eq!(err.word, crate::words::NO_KEY_HERE);
+
+        let foreign_key = gate.keystore.generate();
+        gate.signing_key = Some(foreign_key);
+        let err = gate
+            .company_frame(CompanyFrameRequest::Seats(change.clone()), Moment(2_410))
+            .unwrap_err();
+        assert_eq!(err.word, words::KEY_NOT_SIGNERS);
+
+        gate.signing_key = saved_key;
+        let seq_before = gate.seq();
+        let framed = gate
+            .company_frame(CompanyFrameRequest::Seats(change), Moment(2_420))
+            .expect("owner frames seat change");
+        assert_eq!(gate.seq(), seq_before, "seats frame makes no writes");
+        assert_eq!(framed.project, started.project);
+        assert_eq!(framed.place, birth_frame.place);
+        let Revised::Signed(signed) =
+            postcard::from_bytes::<Revised>(&framed.args_raw.expect("args_raw"))
+                .expect("decodes Revised")
+        else {
+            panic!("expected signed revision");
+        };
+        assert_eq!(signed.signer, owner);
+        assert_eq!(signed.body.project, started.project);
+        assert_eq!(signed.body.goal, goal);
+        assert_eq!(signed.body.home_room, started.home_room);
+        assert_eq!(signed.body.place, birth_frame.place);
+        assert_eq!(signed.body.slice, Slice::default());
+        assert_eq!(signed.body.seats.lead, Some(lead));
+        assert_eq!(signed.body.seats.parents, vec![root_frame.project]);
+        let mut expected_board = vec![owner, board_mate];
+        expected_board.sort();
+        assert_eq!(signed.body.seats.board, expected_board);
+        let mut expected_members = vec![owner, lead, newcomer];
+        expected_members.sort();
+        assert_eq!(signed.body.seats.members, expected_members);
     }
 }

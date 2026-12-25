@@ -1,19 +1,87 @@
-//! Owner-side door method `project_frame` (row company-signed-seat-and-home).
+//! Owner-side door method `project_frame` (rows company-signed-seat-and-home and
+//! the-owners-door-signs-a-change-of-a-projects-members).
 //!
-//! Only reachable on `Side::Owners`. Accepts strictly `{}`, `{"card": ID}`, or `{"lead": PERSON}`
-//! and prints `{project, place}` plus `args_raw` (hex) when signing. Never signs arbitrary bytes
-//! and never returns key material.
+//! Only reachable on `Side::Owners`. Accepts strictly `{}`, `{"card": ID}`, `{"lead": PERSON}`, or
+//! `{"project": ID, "add_members"?: [PERSON], "remove_members"?: [PERSON], "lead"?: PERSON}` and
+//! prints `{project, place}` plus `args_raw` (hex) when signing. Never signs arbitrary bytes and
+//! never returns key material.
 
 use super::{refused, unquoted, unquoted_text};
 use crate::Host;
-use core_gate::company_frame::{CardId, CompanyFrameRequest};
+use core_gate::company_frame::{CardId, CompanyFrameRequest, ProjectId, SeatChange};
 use core_people::PersonId;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-fn parse_request(
-    raw: Option<&RawValue>,
-) -> Result<CompanyFrameRequest, (i64, String, Option<Value>)> {
+const EXPECTED_FORMS: &str = concat!(
+    "project_frame takes {}, {\"card\": ID}, {\"lead\": PERSON}, or ",
+    "{\"project\": ID, \"add_members\"?: [PERSON], ",
+    "\"remove_members\"?: [PERSON], \"lead\"?: PERSON}"
+);
+
+type ParseError = (i64, String, Option<Value>);
+
+fn parse_person_list(
+    map: &serde_json::Map<String, Value>,
+    field: &str,
+) -> Result<Vec<PersonId>, ParseError> {
+    let Some(val) = map.get(field) else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_value::<Vec<PersonId>>(val.clone()).map_err(|e| {
+        (
+            -32602,
+            format!(
+                "{field} is no list of person ids: {}",
+                unquoted(&e.to_string(), val)
+            ),
+            None,
+        )
+    })
+}
+
+fn parse_seats_request(
+    map: &serde_json::Map<String, Value>,
+    project_val: &Value,
+) -> Result<CompanyFrameRequest, ParseError> {
+    let project: ProjectId = serde_json::from_value(project_val.clone()).map_err(|e| {
+        (
+            -32602,
+            format!(
+                "project is no project id: {}",
+                unquoted(&e.to_string(), project_val)
+            ),
+            None,
+        )
+    })?;
+    let unknown_key = map.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "project" | "add_members" | "remove_members" | "lead"
+        )
+    });
+    if unknown_key {
+        return Err((-32602, EXPECTED_FORMS.to_string(), None));
+    }
+    let add_members = parse_person_list(map, "add_members")?;
+    let remove_members = parse_person_list(map, "remove_members")?;
+    let lead = match map.get("lead") {
+        Some(val) => Some(
+            serde_json::from_value::<PersonId>(val.clone()).map_err(|e| {
+                (
+                    -32602,
+                    format!("lead is no person id: {}", unquoted(&e.to_string(), val)),
+                    None,
+                )
+            })?,
+        ),
+        None => None,
+    };
+    let change = SeatChange::new(project, add_members, remove_members, lead).map_err(refused)?;
+    Ok(CompanyFrameRequest::Seats(change))
+}
+
+fn parse_request(raw: Option<&RawValue>) -> Result<CompanyFrameRequest, ParseError> {
     let Some(raw) = raw else {
         return Ok(CompanyFrameRequest::Root);
     };
@@ -59,11 +127,10 @@ fn parse_request(
             return Ok(CompanyFrameRequest::Lead(lead));
         }
     }
-    Err((
-        -32602,
-        "project_frame takes {}, {\"card\": ID}, or {\"lead\": PERSON}".to_string(),
-        None,
-    ))
+    if let Some(project_val) = map.get("project") {
+        return parse_seats_request(map, project_val);
+    }
+    Err((-32602, EXPECTED_FORMS.to_string(), None))
 }
 
 impl Host {
