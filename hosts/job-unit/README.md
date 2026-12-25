@@ -53,12 +53,16 @@ systemd's system instance holds everything, driven by `systemd-run`, `systemctl`
   (margin = min(grace/8, 50 ms)), no network (`PrivateNetwork`, `IPAddressDeny=any`, and
   `RestrictAddressFamilies=` with nothing after it for a unit with no card, or
   `RestrictAddressFamilies=AF_UNIX` paired with empty private mounts on `/run`, `/var/run` and
-  `/dev/shm` plus closed `/dev/log` and `/var/spool` when a card is named; below), a read-only
-  system, `ProtectHome=tmpfs`, the mirror hidden but
-  for the entry and the inputs (read-only), the scratch the one writable place, the journal
-  inaccessible, `LimitFSIZE=<disk_bytes>`, `PrivateDevices` for CPU only or the nodes of the named
-  device alone (below), `Environment=CUDA_CACHE_PATH=<scratch>/cuda-cache` when a card is named and
-  that host-made private folder stands inside the scratch (below), and the recorder as its privileged
+  `/dev/shm` plus closed `/dev/log` when a card is named; below), an allow-list mount view built
+  from nothing (`TemporaryFileSystem=/:ro`, `MountAPIVFS=yes`, `BindLogSockets=no`,
+  `ProtectProc=invisible`, `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`,
+  `ProtectControlGroups=yes`, `PrivateIPC=yes`) holding only the machine's read-only base
+  (`MACHINE_BASE`), the order's pinned entry and inputs read-only, the scratch as the one writable
+  order place, and the device's empty private `/run`, `/var/run` and `/dev/shm` (every named bind
+  without an ignore-missing prefix so any unbindable path refuses the start and names the path),
+  `LimitFSIZE=<disk_bytes>`, `PrivateDevices` for CPU only or the nodes of the named device alone
+  (below), `Environment=CUDA_CACHE_PATH=<scratch>/cuda-cache` when a card is named and that
+  host-made private folder stands inside the scratch (below), and the recorder as its privileged
   `ExecStopPost`; then the timer
   `<unit>-cutoff.timer`, due one margin before `term`, whose service notes the moment in
   `<journal>/<unit>.cutoff` and stops the service. A step that fails takes back what the steps
@@ -110,37 +114,49 @@ answered `CUDA_ERROR_OPERATING_SYSTEM (304)` from `cuInit`, because the empty al
 `RestrictAddressFamilies=AF_UNIX` passes every CUDA step (while `AF_NETLINK` alone fails), with
 `LimitFSIZE`, `DevicePolicy=closed` and the card's three `DeviceAllow` nodes still on.
 
-A unit that names no card keeps `RestrictAddressFamilies=` (the empty allow list, no family at all)
-and is unchanged byte for byte in its properties. A unit that names a card gets
-`RestrictAddressFamilies=AF_UNIX` and no other family. `PrivateNetwork=yes` and `IPAddressDeny=any`
-still close IP and isolate the host's abstract sockets.
+A unit that names no card keeps `RestrictAddressFamilies=` (the empty allow list, no family at all).
+A unit that names a card gets `RestrictAddressFamilies=AF_UNIX` and no other family.
+`PrivateNetwork=yes` and `IPAddressDeny=any` still close IP and isolate the host's abstract sockets.
 
-The third card proof (25 Dec 03:47, RTX 4090, systemd 262) passed every CUDA step with both
-`/run/nvidia-persistenced` and `/run/ssh-unix-local` closed, and showed that a deny list of names
-cannot close sockets added by a host, package or systemd release (such as
-`/run/ssh-unix-local/socket`). A card unit therefore hides host socket trees by construction (an
-allow-list mount view, `CardSocketView` in `hosts/job-unit/src/linux.rs`):
+### A unit's allow-list mount view (built from nothing)
 
-- `TemporaryFileSystem=/run:ro` and `TemporaryFileSystem=/var/run:ro` replace `/run` (and `/var/run`
-  where it is not a symlink to `/run`) with empty, read-only private `tmpfs` mounts. Nothing under
-  `/run` is given back (`CARD_DRIVER_RUN_PATHS` is empty) unless a future card proof shows the
-  driver needs a specific path by name.
-- `TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev` gives the card unit an empty private
-  `/dev/shm`, since `PrivateIPC=yes` does not isolate POSIX shared memory and card units do not set
-  `PrivateDevices=yes`.
-- `PrivateTmp=yes`, `ProtectHome=tmpfs`, `InaccessiblePaths=-/root -/srv -/opt -/mnt -/media -/var/lib`
-  and `InaccessiblePaths=-/dev/log -/var/spool` keep `/tmp`, `/var/tmp`, `/home`, `/root`,
-  `/run/user`, `/var/lib`, `/var/spool` and `/dev/log` out of the unit's host view without relying
-  on `HOST_SOCKET_PATHS`.
-- None of the `TemporaryFileSystem=` properties uses an ignore-missing prefix, and there is no
-  fallback: if the service manager refuses any of them, `systemd-run` fails, `arm` disarms the
-  slice, and the card unit never starts.
-- `HOST_SOCKET_PATHS` stays only as a secondary defense-in-depth `InaccessiblePaths=-...` wall; no
-  security guarantee or new test relies on it.
+One function (`unit_view` in `hosts/job-unit/src/linux.rs`) builds the mount namespace of every job
+unit — card or plain — from an empty root (`TemporaryFileSystem=/:ro`), so no unnamed host file,
+mount, or socket enters the unit's view:
+
+- `TemporaryFileSystem=/:ro` mounts a fresh empty `tmpfs` on systemd's staging root
+  (`/run/systemd/mount-rootfs`), unmounting host submounts before binding named entries from the
+  host `/` and remounting `/` read-only non-recursively. `ProtectSystem=strict` is omitted because
+  in systemd's `setup_namespace()`, `MountMode::READONLY` (13) sorts ahead of `MountMode::TMPFS`
+  (17) on `/` and would cause `drop_duplicates()` to discard `TemporaryFileSystem=/:ro`; instead
+  `/` itself and every base and order read-only entry are mounted read-only directly.
+- `MountAPIVFS=yes`, `BindLogSockets=no`, `ProtectProc=invisible`, `ProtectKernelTunables=yes`,
+  `ProtectKernelModules=yes`, `ProtectControlGroups=yes` and `PrivateIPC=yes` supply the kernel
+  views (`/proc` with `hidepid=invisible`, `/sys` read-only, `/dev`) without binding the host's
+  journal sockets into `/run`.
+- `TemporaryFileSystem=/run:ro` and `TemporaryFileSystem=/var/run:ro` (mode 17, taking precedence
+  over `MountAPIVFS`'s mode 18 on `/run`) give every unit empty read-only `/run` and `/var/run`.
+  Nothing under `/run` is given back (`CARD_DRIVER_RUN_PATHS` is empty).
+- `TemporaryFileSystem=/dev/shm:ro` (for a plain unit, overriding `PrivateDevices=yes`'s bind of
+  host `/dev/shm`) or `TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev` (for a card unit,
+  paired in `SocketWall`/`CardSocketView` with `RestrictAddressFamilies=AF_UNIX` and
+  `InaccessiblePaths=-/dev/log`) replaces `/dev/shm` with an empty private `tmpfs`.
+- `MACHINE_BASE` (one `const` in `hosts/job-unit/src/linux.rs`, each entry paired with a clause
+  saying what needs it) is bound read-only by `BindReadOnlyPaths=`: the system software trees
+  needed by the tools this host offers (`/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`) and the specific
+  `/etc` files they need by name (`/etc/ld.so.cache`, `/etc/localtime`, `/etc/nsswitch.conf`).
+- The order's pinned entry and inputs are bound read-only (`BindReadOnlyPaths=`), and its scratch
+  is the one writable order bind (`BindPaths=`).
+- Deny-list walls (`ProtectHome=tmpfs`, `PrivateTmp=yes`, the six customary `InaccessiblePaths`,
+  and `HOST_SOCKET_PATHS`) are gone: nothing outside the named entries stands in the empty root.
+- No `TemporaryFileSystem=`, `BindReadOnlyPaths=`, or `BindPaths=` property carries an
+  ignore-missing `-` prefix, and `isolate` checks every named host path beforehand: if any named
+  path cannot be bound, the start is refused, the failure names the path, `disarm` takes the slice
+  back, and the unit never runs.
 
 ### The compiled-kernel cache of a card unit
 
-A card unit runs as an unprivileged account with `ProtectHome=tmpfs` and `ProtectSystem=strict`, so
+A card unit runs as an unprivileged account inside an empty read-only root (`TemporaryFileSystem=/:ro`) with its scratch as its one writable order place, so
 without `CUDA_CACHE_PATH` the CUDA driver recompiles PTX kernels on every run. To keep compiled
 kernels without sharing state across orders, units or seats or adding any writable path outside the
 unit's own scratch (`KernelCache` in `hosts/job-unit/src/linux.rs`):
@@ -207,10 +223,10 @@ hierarchy; `systemd-run`, `systemctl`, `busctl`, `getent`, GNU coreutils (`stat`
 (not root, not the caller); a fresh scratch directory owned by that account, mode 0700 or 0770, on
 a filesystem no larger than `--disk-bytes` (for example its own small tmpfs); a journal directory
 of the caller, mode 0700; a mirror directory that holds the fixture entry, executable, readable by
-the job account. Keep the journal, the mirror and the scratch below `/home` and out of `/tmp`,
-`/var/tmp`, `/root`, `/srv`, `/opt`, `/mnt`, `/media` and `/var/lib`, which the unit hides or makes
-private; below `/home` the unit sees only the paths bound for it, with names of letters, digits,
-`/`, `.`, `_` and `-` alone. The fixture entry (no arguments, no inputs) leaves a descendant that
+the job account. Keep the journal, the mirror and the scratch at absolute paths disjoint from `MACHINE_BASE` and
+from `/proc`, `/sys`, `/dev`, `/run` and `/var/run` (for example below `/home`), with names of
+letters, digits, `/`, `.`, `_` and `-` alone; the unit starts from an empty root and sees only the
+paths bound for it. The fixture entry (no arguments, no inputs) leaves a descendant that
 ignores TERM:
 
 ```sh

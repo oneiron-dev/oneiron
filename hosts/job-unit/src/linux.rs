@@ -43,22 +43,80 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const SYSTEMD: &str = "org.freedesktop.systemd1";
 
+/// One read-only host path that every job unit receives from the machine's base, and a clause
+/// saying what needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseEntry {
+    pub path: &'static str,
+    pub needed_by: &'static str,
+}
+
+/// The machine's read-only base for every job unit: one value in one place.
+///
+/// Covers the system software the tools this host offers need (`cards.rs` `TOOLS`/`UNIT_PATH`,
+/// `/bin/sh`, `cp`, `python3`, `nvidia-smi`, and `libcuda.so.1`) and the specific `/etc` files
+/// they need, each by name and with a clause saying what needs it. Every entry is bound read-only
+/// without an ignore-missing prefix so a host upgrade that moves a needed path refuses the start
+/// and names the path. No folder of the house is ever named here.
+pub const MACHINE_BASE: &[BaseEntry] = &[
+    BaseEntry {
+        path: "/usr",
+        needed_by: "system executables, shared libraries, and runtimes offered on UNIT_PATH (/usr/bin, /usr/sbin, /usr/local, /usr/lib, including python3, coreutils, nvidia-smi, and libcuda.so.1)",
+    },
+    BaseEntry {
+        path: "/bin",
+        needed_by: "POSIX shell (/bin/sh) used by the staged entry wrapper and base executables on UNIT_PATH",
+    },
+    BaseEntry {
+        path: "/sbin",
+        needed_by: "system executables directory on UNIT_PATH",
+    },
+    BaseEntry {
+        path: "/lib",
+        needed_by: "core shared libraries required by dynamically linked tools on UNIT_PATH",
+    },
+    BaseEntry {
+        path: "/lib64",
+        needed_by: "ELF dynamic loader (/lib64/ld-linux-x86-64.so.2) required to exec dynamically linked binaries",
+    },
+    BaseEntry {
+        path: "/etc/ld.so.cache",
+        needed_by: "dynamic linker cache read by ld.so and dlopen to resolve shared libraries including libpython and libcuda.so.1",
+    },
+    BaseEntry {
+        path: "/etc/localtime",
+        needed_by: "system timezone file read by glibc time routines and Python's time module",
+    },
+    BaseEntry {
+        path: "/etc/nsswitch.conf",
+        needed_by: "glibc name-service switch configuration consulted by libc and Python runtime lookups",
+    },
+];
+
 /// The node of one of NVIDIA's cards is this and the card's minor number.
 const CARD: &str = "/dev/nvidia";
 /// The control nodes of their driver, one of each on a machine whatever the number of its cards.
 const CARD_CONTROL: [&str; 2] = ["/dev/nvidiactl", "/dev/nvidia-uvm"];
 
-/// Private tmpfs mounts replacing host runtime and shared-memory socket folders on a card unit by
-/// construction (an allow-list, never a list of names to hide). None carries an ignore-missing
-/// prefix: if the service manager refuses any of them, `systemd-run` fails and the unit does not
-/// start.
-const CARD_PRIVATE_MOUNTS: &[&str] = &["/run:ro", "/var/run:ro", "/dev/shm:mode=1777,nosuid,nodev"];
+/// The empty read-only root tmpfs every job unit starts from (`TemporaryFileSystem=/:ro`).
+const EMPTY_ROOT: &str = "/:ro";
 
-/// Host socket paths outside `/run`, `/tmp`, `/var/tmp`, `/home`, `/var/lib` and `/dev/shm` closed
-/// on a card unit independently of [`HOST_SOCKET_PATHS`]: `/dev/log` (when it is a real socket
-/// node rather than a symlink into the empty `/run`) and `/var/spool` (spool daemons such as
-/// Postfix).
-const CARD_CLOSED_OUTSIDE_RUN: &[&str] = &["/dev/log", "/var/spool"];
+/// Empty read-only private runtime directories on every job unit (plain or card). None carries an
+/// ignore-missing prefix: if the service manager refuses any of them, `systemd-run` fails and the
+/// unit does not start.
+const PRIVATE_RUN_MOUNTS: &[&str] = &["/run:ro", "/var/run:ro"];
+
+/// Empty private `/dev/shm` for a plain unit (read-only, overriding `PrivateDevices=yes`'s bind
+/// mount of host `/dev/shm` so scratch remains the one writable place).
+const PLAIN_SHM_MOUNT: &str = "/dev/shm:ro";
+
+/// Empty private `/dev/shm` for a card unit (`mode=1777,nosuid,nodev` for CUDA / POSIX shared
+/// memory, since card units do not set `PrivateDevices=yes`).
+const CARD_SHM_MOUNT: &str = "/dev/shm:mode=1777,nosuid,nodev";
+
+/// Host socket node inside `/dev` closed on a card unit (when `/dev/log` is a real socket node
+/// rather than a symlink into the empty `/run`).
+const CARD_CLOSED_IN_DEV: &[&str] = &["/dev/log"];
 
 /// Host paths under `/run` explicitly given back to a card unit by name, read-only, because the
 /// card proof showed the driver needs them. Empty: the third card proof (25 Dec 03:47, RTX 4090,
@@ -71,58 +129,6 @@ const KERNEL_CACHE_DIR: &str = "cuda-cache";
 
 /// Environment variable telling the CUDA driver where to keep compiled kernels.
 const KERNEL_CACHE_ENV: &str = "CUDA_CACHE_PATH";
-
-/// Secondary host socket deny list closed by `InaccessiblePaths=-<path>` when a unit names a card
-/// and therefore allows `AF_UNIX`. Kept as a second wall only: the primary wall is the allow-list
-/// mount view ([`CardSocketView`]), which hides `/run`, `/var/run` and `/dev/shm` by construction
-/// even if this list is empty.
-const HOST_SOCKET_PATHS: &[&str] = &[
-    "/run/dbus",
-    "/run/systemd",
-    "/run/user",
-    "/var/run/dbus",
-    "/dev/log",
-    "/run/udev/control",
-    "/run/uuidd",
-    "/run/nscd",
-    "/run/acpid.socket",
-    "/run/rpcbind.sock",
-    "/run/lvm",
-    "/run/avahi-daemon",
-    "/run/cups",
-    "/run/pcscd",
-    "/run/chrony",
-    "/run/dhcpcd",
-    "/run/dhcpcd.sock",
-    "/run/dhcpcd.unpriv.sock",
-    "/run/NetworkManager",
-    "/run/wpa_supplicant",
-    "/run/irqbalance",
-    "/run/seatd.sock",
-    "/run/gssproxy.sock",
-    "/run/mcelog-client",
-    "/run/docker.sock",
-    "/run/docker",
-    "/run/containerd",
-    "/run/podman",
-    "/run/libvirt",
-    "/run/snapd.socket",
-    "/run/snapd-snap.socket",
-    "/run/tailscale",
-    "/run/postgresql",
-    "/run/mysqld",
-    "/run/redis",
-    "/run/samba",
-    "/run/openldap",
-    "/run/slapd",
-    "/run/fail2ban",
-    "/run/dovecot",
-    "/run/clamav",
-    "/run/php",
-    "/run/php-fpm",
-    "/run/supervisord.sock",
-    "/run/supervisor.sock",
-];
 
 /// Run by the manager, privileged, after the unit's stop sequence: writes the release evidence
 /// once. Its first line is the unit's invocation id, padded to an id; then the facts it saw.
@@ -163,7 +169,8 @@ impl Backend for Linux {
             fs::symlink_metadata(&request.scratch).map_err(|_| Error::Isolation)?;
         let caller_uid = own_uid()?;
         let owned_by_caller = scratch_before.is_dir() && scratch_before.uid() == caller_uid;
-        let named = readable(request)
+        let named = base_paths()
+            .chain(readable(request))
             .chain([request.scratch.clone()])
             .chain(nodes(&request.bounds))
             .all(|path| safe(&path));
@@ -185,6 +192,12 @@ impl Backend for Linux {
         if !owned_by_caller {
             let _ = KernelCache::prepare(request, uid, false);
         }
+        check_bindable(
+            base_paths()
+                .chain(readable(request))
+                .chain([request.scratch.clone()]),
+        )
+        .map_err(Error::Failed)?;
         slice(plan)
     }
 
@@ -209,6 +222,21 @@ impl Backend for Linux {
         let state = show(&service, "ActiveState").unwrap_or_default();
         let still = state.get("ActiveState").map(String::as_str);
         if failed.status.is_some() && matches!(still, Some("inactive" | "failed")) {
+            let failed = match check_bindable(
+                base_paths()
+                    .chain(readable(&plan.request))
+                    .chain([plan.request.scratch.clone()]),
+            ) {
+                Err(bind_err) if !failed.stderr.contains(&bind_err.stderr) => {
+                    let detail = if failed.stderr.is_empty() {
+                        bind_err.stderr
+                    } else {
+                        format!("{}; {}", failed.stderr, bind_err.stderr)
+                    };
+                    Failed::new(&failed.command, failed.status, &detail)
+                }
+                _ => failed,
+            };
             Err(Error::Failed(failed))
         } else {
             Err(Error::Unknown)
@@ -370,6 +398,26 @@ fn safe(path: &Path) -> bool {
     path.to_str().is_some_and(|text| text.bytes().all(plain))
 }
 
+/// The host paths of [`MACHINE_BASE`], bound read-only into every job unit.
+fn base_paths() -> impl Iterator<Item = PathBuf> {
+    MACHINE_BASE.iter().map(|entry| PathBuf::from(entry.path))
+}
+
+/// Checks that every named host path to be bound exists and can be stat'd (following symlinks as
+/// systemd's `BindReadOnlyPaths=`/`BindPaths=` do). Any path that cannot be bound refuses the start
+/// and says the path.
+fn check_bindable(paths: impl IntoIterator<Item = PathBuf>) -> Result<(), Failed> {
+    for path in paths {
+        if let Err(error) = fs::metadata(&path) {
+            return Err(step(
+                &format!("bind {}", path.display()),
+                &format!("named path {} cannot be bound: {error}", path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The mirror's files the job may read: the entry and the inputs, nothing else.
 fn readable(request: &Request) -> impl Iterator<Item = PathBuf> + '_ {
     let inputs = request.inputs.iter().map(|(path, _)| path);
@@ -468,11 +516,6 @@ fn held_service(plan: &Plan, recorder: &Path) -> Vec<String> {
     )
 }
 
-#[cfg(test)]
-fn held_service_with_sockets(plan: &Plan, recorder: &Path, sockets: SocketWall) -> Vec<String> {
-    held_service_with(plan, recorder, sockets, &KernelCache::for_plan(plan))
-}
-
 fn held_service_with(
     plan: &Plan,
     recorder: &Path,
@@ -490,11 +533,9 @@ fn held_service_with(
         "--service-type=exec".to_string(),
         "--expand-environment=no".to_string(),
     ];
-    let properties = sockets
-        .view_walls()
+    let properties = walls_with_sockets(plan, recorder, sockets)
         .into_iter()
-        .chain(walls_with_sockets(plan, recorder, sockets))
-        .chain(device_walls(&request.bounds))
+        .chain(unit_view(plan, sockets))
         .chain(cache.property());
     args.extend(properties.map(|property| format!("--property={property}")));
     args.push("--".to_string());
@@ -662,65 +703,38 @@ impl KernelCache {
     }
 }
 
-/// Allow-list mount view paired with `AF_UNIX` on a card unit: `/run`, `/var/run` and `/dev/shm`
-/// are replaced by empty private tmpfs mounts, only driver paths proven needed are bound back
-/// read-only by name (currently none), and non-`/run` socket paths are closed independently of
-/// [`HOST_SOCKET_PATHS`].
+/// Device-side socket-file walls paired with `AF_UNIX` on a card unit: empty private `/run`,
+/// `/var/run` and `/dev/shm` (`mode=1777,nosuid,nodev`), closed `/dev/log` inside `/dev`, and only
+/// driver paths under `/run` proven needed (currently none).
 #[derive(Clone, Copy)]
 struct CardSocketView {
-    private_mounts: &'static [&'static str],
-    closed_outside_run: &'static [&'static str],
+    run_mounts: &'static [&'static str],
+    shm_mount: &'static str,
+    closed_in_dev: &'static [&'static str],
     allow_under_run: &'static [&'static str],
-    secondary_inaccessible: &'static [&'static str],
 }
 
 impl CardSocketView {
     const fn standard() -> Self {
         Self {
-            private_mounts: CARD_PRIVATE_MOUNTS,
-            closed_outside_run: CARD_CLOSED_OUTSIDE_RUN,
+            run_mounts: PRIVATE_RUN_MOUNTS,
+            shm_mount: CARD_SHM_MOUNT,
+            closed_in_dev: CARD_CLOSED_IN_DEV,
             allow_under_run: CARD_DRIVER_RUN_PATHS,
-            secondary_inaccessible: HOST_SOCKET_PATHS,
         }
-    }
-
-    #[cfg(test)]
-    const fn without_secondary() -> Self {
-        Self {
-            secondary_inaccessible: &[],
-            ..Self::standard()
-        }
-    }
-
-    fn properties(self) -> Vec<String> {
-        let mut properties =
-            Vec::with_capacity(self.private_mounts.len() + self.allow_under_run.len() + 1);
-        properties.extend(
-            self.private_mounts
-                .iter()
-                .map(|mount| format!("TemporaryFileSystem={mount}")),
-        );
-        if !self.closed_outside_run.is_empty() {
-            properties.push(inaccessible_paths(self.closed_outside_run));
-        }
-        properties.extend(
-            self.allow_under_run
-                .iter()
-                .map(|path| format!("BindReadOnlyPaths={path}")),
-        );
-        properties
     }
 }
 
 /// Socket family and socket-file policy of a unit: paired in one type so a unit never allows
-/// `AF_UNIX` without also replacing `/run`, `/var/run` and `/dev/shm` with empty private mounts.
+/// `AF_UNIX` without also pairing empty private `/run`, `/var/run`, `/dev/shm` and closed
+/// `/dev/log`.
 #[derive(Clone, Copy)]
 enum SocketWall {
-    /// No card: empty allow list (no family at all, `AF_UNIX` included) and no extra path wall.
+    /// No card: empty allow list (no family at all, `AF_UNIX` included), empty read-only `/run`,
+    /// `/var/run`, and `/dev/shm`.
     Closed,
-    /// A named card: `AF_UNIX` alone, paired with [`CardSocketView`] (empty private `/run`,
-    /// `/var/run`, `/dev/shm`, plus optional secondary `InaccessiblePaths=-...`). The second card
-    /// proof (24 Dec 22:26, RTX 4090, systemd 262) showed `libcuda.so.1`'s `cuInit` returns
+    /// A named card: `AF_UNIX` alone, paired with [`CardSocketView`]. The second card proof
+    /// (24 Dec 22:26, RTX 4090, systemd 262) showed `libcuda.so.1`'s `cuInit` returns
     /// `CUDA_ERROR_OPERATING_SYSTEM (304)` when `AF_UNIX` is blocked, and passes with
     /// `RestrictAddressFamilies=AF_UNIX` alone; the third card proof (25 Dec 03:47) showed CUDA
     /// needs neither `/run/nvidia-persistenced` nor `/run/ssh-unix-local`.
@@ -744,23 +758,37 @@ impl SocketWall {
             // `libcuda.so.1` needs `AF_UNIX` (`cuInit` answers `CUDA_ERROR_OPERATING_SYSTEM` (304)
             // without it on systemd 262); IP stays closed (`PrivateNetwork=yes`,
             // `IPAddressDeny=any`), abstract sockets stay isolated (`PrivateNetwork=yes`), and
-            // `view_walls` replaces host socket folders with empty private mounts.
+            // `unit_view` builds the root from nothing with empty private `/run`, `/var/run`, and
+            // `/dev/shm`.
             Self::LocalForCard(_) => "RestrictAddressFamilies=AF_UNIX",
         }
     }
 
-    fn inaccessible_sockets(self) -> Option<String> {
+    fn run_mounts(self) -> &'static [&'static str] {
         match self {
-            Self::Closed => None,
-            Self::LocalForCard(view) if view.secondary_inaccessible.is_empty() => None,
-            Self::LocalForCard(view) => Some(inaccessible_paths(view.secondary_inaccessible)),
+            Self::Closed => PRIVATE_RUN_MOUNTS,
+            Self::LocalForCard(view) => view.run_mounts,
         }
     }
 
-    fn view_walls(self) -> Vec<String> {
+    fn shm_mount(self) -> &'static str {
         match self {
-            Self::Closed => Vec::new(),
-            Self::LocalForCard(view) => view.properties(),
+            Self::Closed => PLAIN_SHM_MOUNT,
+            Self::LocalForCard(view) => view.shm_mount,
+        }
+    }
+
+    fn closed_in_dev(self) -> &'static [&'static str] {
+        match self {
+            Self::Closed => &[],
+            Self::LocalForCard(view) => view.closed_in_dev,
+        }
+    }
+
+    fn allow_under_run(self) -> &'static [&'static str] {
+        match self {
+            Self::Closed => &[],
+            Self::LocalForCard(view) => view.allow_under_run,
         }
     }
 }
@@ -777,17 +805,65 @@ fn inaccessible_paths(paths: &[&str]) -> String {
     property
 }
 
-fn closed_host_sockets() -> String {
-    inaccessible_paths(HOST_SOCKET_PATHS)
-}
-
-fn walls(plan: &Plan, recorder: &Path) -> Vec<String> {
-    walls_with_sockets(plan, recorder, SocketWall::for_bounds(&plan.request.bounds))
+/// Builds the complete mount-namespace view of EVERY job unit — card or plain — from nothing.
+///
+/// Nothing of the host stands in the unit unless named by one of three sources:
+/// - the empty root (`TemporaryFileSystem=/:ro`), kernel views (`MountAPIVFS=yes`,
+///   `BindLogSockets=no`, `ProtectProc=invisible`, `ProtectKernelTunables=yes`,
+///   `ProtectKernelModules=yes`, `ProtectControlGroups=yes`, `PrivateIPC=yes`), and empty private
+///   `/run`, `/var/run`, and `/dev/shm`;
+/// - the machine's read-only base ([`MACHINE_BASE`], bound by `BindReadOnlyPaths=`, no `-`);
+/// - the order (entry and inputs read-only by `BindReadOnlyPaths=`, scratch read-write by
+///   `BindPaths=`, no `-`, with any host-verified kernel cache inside scratch);
+/// - the device (`PrivateDevices=yes` when none, or `DevicePolicy=closed` with `DeviceAllow` for
+///   the named device's nodes, writable private `/dev/shm`, and closed `/dev/log`).
+///
+/// `ProtectSystem=strict` is intentionally omitted: in systemd's `setup_namespace()`,
+/// `ProtectSystem=strict` puts `MountMode::READONLY` (13) on `/`, which sorts before
+/// `MountMode::TMPFS` (17) and causes `drop_duplicates()` to drop `TemporaryFileSystem=/:ro`.
+/// With `TemporaryFileSystem=/:ro`, `/` is remounted read-only non-recursively while every base
+/// and order read-only entry uses `BindReadOnlyPaths=`.
+fn unit_view(plan: &Plan, sockets: SocketWall) -> Vec<String> {
+    let request = &plan.request;
+    let mut view = vec![format!("TemporaryFileSystem={EMPTY_ROOT}")];
+    view.extend(words([
+        "MountAPIVFS=yes",
+        "BindLogSockets=no",
+        "ProtectProc=invisible",
+        "ProtectKernelTunables=yes",
+        "ProtectKernelModules=yes",
+        "ProtectControlGroups=yes",
+        "PrivateIPC=yes",
+    ]));
+    view.extend(
+        sockets
+            .run_mounts()
+            .iter()
+            .map(|mount| format!("TemporaryFileSystem={mount}")),
+    );
+    view.push(format!("TemporaryFileSystem={}", sockets.shm_mount()));
+    view.extend(device_walls(&request.bounds));
+    if !sockets.closed_in_dev().is_empty() {
+        view.push(inaccessible_paths(sockets.closed_in_dev()));
+    }
+    view.extend(
+        sockets
+            .allow_under_run()
+            .iter()
+            .map(|path| format!("BindReadOnlyPaths={path}")),
+    );
+    view.extend(
+        MACHINE_BASE
+            .iter()
+            .map(|entry| format!("BindReadOnlyPaths={}", entry.path)),
+    );
+    view.push(format!("BindPaths={}", request.scratch.display()));
+    view.extend(readable(request).map(|path| format!("BindReadOnlyPaths={}", path.display())));
+    view
 }
 
 fn walls_with_sockets(plan: &Plan, recorder: &Path, sockets: SocketWall) -> Vec<String> {
-    let request = &plan.request;
-    let bounds = &request.bounds;
+    let bounds = &plan.request.bounds;
     let (dir, unit) = (recorder.display(), &plan.unit);
     let mut walls = words([
         "ExitType=cgroup",
@@ -798,34 +874,18 @@ fn walls_with_sockets(plan: &Plan, recorder: &Path, sockets: SocketWall) -> Vec<
         "PrivateNetwork=yes",
         "IPAddressDeny=any",
         sockets.address_families(),
-        "PrivateIPC=yes",
-        "ProtectSystem=strict",
-        "ProtectHome=tmpfs",
-        "PrivateTmp=yes",
-        "ProtectProc=invisible",
         "NoNewPrivileges=yes",
-        "ProtectKernelTunables=yes",
-        "ProtectKernelModules=yes",
-        "ProtectControlGroups=yes",
         "RestrictSUIDSGID=yes",
         "CapabilityBoundingSet=",
         "UMask=0077",
-        "InaccessiblePaths=-/root -/srv -/opt -/mnt -/media -/var/lib",
     ]);
-    if let Some(closed) = sockets.inaccessible_sockets() {
-        walls.push(closed);
-    }
     walls.extend([
         format!("TimeoutStopSec={}ms", stop_ms(plan)),
         format!("MemoryMax={}", bounds.memory_bytes),
         format!("TasksMax={}", bounds.tasks),
         format!("LimitFSIZE={}", bounds.disk_bytes),
-        format!("TemporaryFileSystem={}:ro", request.mirror.display()),
-        format!("BindPaths={}", request.scratch.display()),
-        format!("InaccessiblePaths=-{dir}"),
         format!("ExecStopPost=+/bin/sh {dir}/{unit}.record.sh {dir} {unit}"),
     ]);
-    walls.extend(readable(request).map(|path| format!("BindReadOnlyPaths={}", path.display())));
     walls
 }
 
@@ -1086,11 +1146,12 @@ mod tests {
         let unit = &plan.unit;
         let recorder = format!("ExecStopPost=+/bin/sh /journal/{unit}.record.sh /journal {unit}");
         for property in [
-            "InaccessiblePaths=-/journal",
+            "TemporaryFileSystem=/:ro",
+            "MountAPIVFS=yes",
+            "BindLogSockets=no",
             recorder.as_str(),
             "BindReadOnlyPaths=/mirror/bin/job",
             "BindReadOnlyPaths=/mirror/input",
-            "TemporaryFileSystem=/mirror:ro",
             "BindPaths=/scratch",
             "PrivateNetwork=yes",
             "PrivateDevices=yes",
@@ -1104,6 +1165,9 @@ mod tests {
                 "{property}"
             );
         }
+        let view = UnitMountView::parse(&args);
+        assert!(!view.exposes_host_path(Path::new("/journal")));
+        assert!(!view.exposes_host_path(Path::new("/mirror/other")));
         let call = slice_call(&plan);
         assert_eq!(
             call[6..9],
@@ -1322,13 +1386,19 @@ esac"#;
             .iter()
             .filter(|arg| arg.starts_with("--property=InaccessiblePaths="))
             .collect();
-        assert_eq!(
-            hidden,
-            [
-                "--property=InaccessiblePaths=-/root -/srv -/opt -/mnt -/media -/var/lib",
-                "--property=InaccessiblePaths=-/journal",
-            ]
+        assert!(
+            hidden.is_empty(),
+            "plain unit builds from an empty root, not a deny list: {hidden:?}"
         );
+        let view = UnitMountView::parse(&args);
+        for unexposed in [
+            "/root", "/srv", "/opt", "/mnt", "/media", "/var/lib", "/journal",
+        ] {
+            assert!(
+                !view.exposes_host_path(Path::new(unexposed)),
+                "plain unit must not expose {unexposed}"
+            );
+        }
     }
 
     #[test]
@@ -1336,57 +1406,54 @@ esac"#;
         let mut card = plan(2_000);
         card.request.bounds.device = Some("nvidia1".into());
         let args = held_service(&card, Path::new("/journal"));
-        let hidden: Vec<&str> = args
-            .iter()
-            .filter_map(|arg| arg.strip_prefix("--property=InaccessiblePaths="))
-            .flat_map(str::split_whitespace)
-            .collect();
-        for required in [
-            "/run/dbus",
-            "/run/systemd",
-            "/run/user",
-            "/var/run/dbus",
+        assert!(args.contains(&"--property=TemporaryFileSystem=/:ro".to_string()));
+        assert!(args.contains(&"--property=BindLogSockets=no".to_string()));
+        assert!(args.contains(&"--property=TemporaryFileSystem=/run:ro".to_string()));
+        assert!(args.contains(&"--property=TemporaryFileSystem=/var/run:ro".to_string()));
+        assert!(args.contains(
+            &"--property=TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev".to_string()
+        ));
+        assert!(args.contains(&"--property=InaccessiblePaths=-/dev/log".to_string()));
+        let view = UnitMountView::parse(&args);
+        for host_socket in [
+            "/run/dbus/system_bus_socket",
+            "/run/systemd/journal/socket",
+            "/run/systemd/private",
+            "/run/user/1000/bus",
+            "/var/run/dbus/system_bus_socket",
             "/dev/log",
-        ] {
-            let entry = format!("-{required}");
-            assert!(
-                hidden.contains(&entry.as_str()),
-                "missing required socket wall {required}: {hidden:?}"
-            );
-        }
-        for path in HOST_SOCKET_PATHS {
-            assert!(safe(Path::new(path)), "unsafe socket path: {path}");
-            let entry = format!("-{path}");
-            assert!(hidden.contains(&entry.as_str()), "not closed: {path}");
-        }
-        for left_open in [
-            "/run",
-            "/run/nvidia-persistenced",
+            "/run/udev/control",
+            "/run/docker.sock",
+            "/run/ssh-unix-local/socket",
             "/run/nvidia-persistenced/socket",
-            "/run/udev",
-            "/run/udev/data",
+            "/etc/pacman.d/gnupg/S.gpg-agent",
+            "/data/app/tmp/worker.sock",
+            "/var/spool/postfix/public/pickup",
         ] {
             assert!(
-                !hidden.iter().any(|entry| {
-                    let closed = entry.strip_prefix('-').unwrap_or(entry);
-                    Path::new(left_open).starts_with(closed)
-                }),
-                "{left_open} must stay open: {hidden:?}"
+                !view.exposes_host_path(Path::new(host_socket)),
+                "card unit must not expose host socket {host_socket}"
             );
         }
         let plain = plan(2_000);
-        let mut expected = walls(&plain, Path::new("/journal"));
+        let mut expected = walls_with_sockets(
+            &plain,
+            Path::new("/journal"),
+            SocketWall::for_bounds(&plain.request.bounds),
+        );
         let af = expected
             .iter()
             .position(|wall| wall == "RestrictAddressFamilies=")
             .unwrap();
         expected[af] = "RestrictAddressFamilies=AF_UNIX".to_string();
-        let after = expected
-            .iter()
-            .position(|wall| wall == "InaccessiblePaths=-/root -/srv -/opt -/mnt -/media -/var/lib")
-            .unwrap();
-        expected.insert(after + 1, closed_host_sockets());
-        assert_eq!(walls(&card, Path::new("/journal")), expected);
+        assert_eq!(
+            walls_with_sockets(
+                &card,
+                Path::new("/journal"),
+                SocketWall::for_bounds(&card.request.bounds),
+            ),
+            expected
+        );
     }
 
     /// The host's own `isolate` but for its account and its scratch, which a test cannot give
@@ -1461,8 +1528,16 @@ esac"#;
     /// Mount-namespace view read directly from `--property=...` arguments of `systemd-run`.
     struct UnitMountView {
         private_mounts: Vec<PathBuf>,
+        private_mount_specs: Vec<String>,
         inaccessible: Vec<PathBuf>,
+        rw_binds: Vec<PathBuf>,
+        ro_binds: Vec<PathBuf>,
         binds: Vec<PathBuf>,
+        mount_apivfs: bool,
+        bind_log_sockets: Option<bool>,
+        protect_proc_invisible: bool,
+        private_devices: bool,
+        protect_system: Option<String>,
         private_tmp: bool,
         protect_home_tmpfs: bool,
     }
@@ -1470,8 +1545,16 @@ esac"#;
     impl UnitMountView {
         fn parse(args: &[String]) -> Self {
             let mut private_mounts = Vec::new();
+            let mut private_mount_specs = Vec::new();
             let mut inaccessible = Vec::new();
+            let mut rw_binds = Vec::new();
+            let mut ro_binds = Vec::new();
             let mut binds = Vec::new();
+            let mut mount_apivfs = false;
+            let mut bind_log_sockets = None;
+            let mut protect_proc_invisible = false;
+            let mut private_devices = false;
+            let mut protect_system = None;
             let mut private_tmp = false;
             let mut protect_home_tmpfs = false;
             for arg in args {
@@ -1484,6 +1567,7 @@ esac"#;
                             !entry.starts_with('-'),
                             "TemporaryFileSystem must never ignore failures: {entry}"
                         );
+                        private_mount_specs.push(entry.to_string());
                         let target = entry.split(':').next().unwrap();
                         private_mounts.push(PathBuf::from(target));
                     }
@@ -1492,17 +1576,42 @@ esac"#;
                         let target = entry.strip_prefix('-').unwrap_or(entry);
                         inaccessible.push(PathBuf::from(target));
                     }
-                } else if let Some(value) = prop
-                    .strip_prefix("BindPaths=")
-                    .or_else(|| prop.strip_prefix("BindReadOnlyPaths="))
-                {
+                } else if let Some(value) = prop.strip_prefix("BindPaths=") {
                     for entry in value.split_whitespace() {
-                        let target = entry.strip_prefix('-').unwrap_or(entry);
-                        let mut parts = target.split(':');
+                        assert!(
+                            !entry.starts_with('-'),
+                            "BindPaths must never ignore failures: {entry}"
+                        );
+                        let mut parts = entry.split(':');
                         let first = parts.next().unwrap();
-                        let dest = parts.next().unwrap_or(first);
-                        binds.push(PathBuf::from(dest));
+                        let dest = PathBuf::from(parts.next().unwrap_or(first));
+                        rw_binds.push(dest.clone());
+                        binds.push(dest);
                     }
+                } else if let Some(value) = prop.strip_prefix("BindReadOnlyPaths=") {
+                    for entry in value.split_whitespace() {
+                        assert!(
+                            !entry.starts_with('-'),
+                            "BindReadOnlyPaths must never ignore failures: {entry}"
+                        );
+                        let mut parts = entry.split(':');
+                        let first = parts.next().unwrap();
+                        let dest = PathBuf::from(parts.next().unwrap_or(first));
+                        ro_binds.push(dest.clone());
+                        binds.push(dest);
+                    }
+                } else if prop == "MountAPIVFS=yes" {
+                    mount_apivfs = true;
+                } else if prop == "BindLogSockets=no" {
+                    bind_log_sockets = Some(false);
+                } else if prop == "BindLogSockets=yes" {
+                    bind_log_sockets = Some(true);
+                } else if prop == "ProtectProc=invisible" {
+                    protect_proc_invisible = true;
+                } else if prop == "PrivateDevices=yes" {
+                    private_devices = true;
+                } else if let Some(value) = prop.strip_prefix("ProtectSystem=") {
+                    protect_system = Some(value.to_string());
                 } else if prop == "PrivateTmp=yes" {
                     private_tmp = true;
                 } else if prop == "ProtectHome=tmpfs" {
@@ -1511,15 +1620,35 @@ esac"#;
             }
             Self {
                 private_mounts,
+                private_mount_specs,
                 inaccessible,
+                rw_binds,
+                ro_binds,
                 binds,
+                mount_apivfs,
+                bind_log_sockets,
+                protect_proc_invisible,
+                private_devices,
+                protect_system,
                 private_tmp,
                 protect_home_tmpfs,
             }
         }
 
         fn private_roots(&self) -> Vec<PathBuf> {
-            let mut roots = self.private_mounts.clone();
+            // In systemd's `setup_namespace()`, `ProtectSystem=strict` puts `READONLY` (mode 13)
+            // on `/`, which sorts ahead of `TMPFS` (mode 17) and causes `drop_duplicates()` to
+            // drop `TemporaryFileSystem=/:ro`.
+            let root_dropped = self.protect_system.as_deref() == Some("strict");
+            let mut roots: Vec<PathBuf> = self
+                .private_mounts
+                .iter()
+                .filter(|p| !(root_dropped && p.as_path() == Path::new("/")))
+                .cloned()
+                .collect();
+            if self.private_devices {
+                roots.push(PathBuf::from("/dev"));
+            }
             if self.private_tmp {
                 roots.push(PathBuf::from("/tmp"));
                 roots.push(PathBuf::from("/var/tmp"));
@@ -1532,8 +1661,25 @@ esac"#;
             roots
         }
 
+        fn effective_binds(&self) -> Vec<PathBuf> {
+            let mut effective = self.binds.clone();
+            if self.mount_apivfs && !self.private_devices {
+                effective.push(PathBuf::from("/dev"));
+            }
+            effective
+        }
+
+        fn leaks_journal_sockets(&self, host_path: &Path) -> bool {
+            self.mount_apivfs
+                && self.bind_log_sockets != Some(false)
+                && host_path.starts_with("/run/systemd/journal")
+        }
+
         /// Whether `host_path` from the host filesystem is visible inside this unit's mount view.
         fn exposes_host_path(&self, host_path: &Path) -> bool {
+            if self.leaks_journal_sockets(host_path) {
+                return true;
+            }
             let depth = |p: &Path| p.components().count();
             let deepest_hide = self
                 .private_roots()
@@ -1545,7 +1691,7 @@ esac"#;
             let Some(hidden_depth) = deepest_hide else {
                 return true;
             };
-            self.binds
+            self.effective_binds()
                 .iter()
                 .filter(|bind| host_path.starts_with(bind))
                 .map(|bind| depth(bind))
@@ -1556,6 +1702,9 @@ esac"#;
         /// Whether a path created later by the host under `host_path` is isolated by a private
         /// mount (not merely by an `InaccessiblePaths=-...` entry that `-` would skip if absent).
         fn hidden_by_private_mount_alone(&self, host_path: &Path) -> bool {
+            if self.leaks_journal_sockets(host_path) {
+                return false;
+            }
             let depth = |p: &Path| p.components().count();
             let Some(private_depth) = self
                 .private_roots()
@@ -1567,7 +1716,7 @@ esac"#;
                 return false;
             };
             !self
-                .binds
+                .effective_binds()
                 .iter()
                 .filter(|bind| host_path.starts_with(bind))
                 .map(|bind| depth(bind))
@@ -1582,93 +1731,76 @@ esac"#;
         card.request.bounds.device = Some("nvidia1".into());
         let plain = plan(2_000);
 
-        // Unlisted names: must not appear in HOST_SOCKET_PATHS.
-        for unlisted in [
+        let args = held_service(&card, Path::new("/journal"));
+        assert!(args.contains(&"--property=TemporaryFileSystem=/:ro".to_string()));
+        assert!(args.contains(&"--property=MountAPIVFS=yes".to_string()));
+        assert!(args.contains(&"--property=BindLogSockets=no".to_string()));
+        assert!(args.contains(&"--property=TemporaryFileSystem=/run:ro".to_string()));
+        assert!(args.contains(&"--property=TemporaryFileSystem=/var/run:ro".to_string()));
+        assert!(args.contains(
+            &"--property=TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev".to_string()
+        ));
+
+        let view = UnitMountView::parse(&args);
+        assert!(
+            !view
+                .binds
+                .iter()
+                .any(|p| p.starts_with("/run") || p.starts_with("/var/run")),
+            "nothing under /run or /var/run is given back: {:?}",
+            view.binds
+        );
+
+        for host_socket in [
             "/run/a-new-daemon/sock",
             "/run/ssh-unix-local/socket",
             "/run/nvidia-persistenced/socket",
+            "/run/dbus/system_bus_socket",
+            "/run/systemd/journal/socket",
+            "/run/user/1000/bus",
             "/var/run/a-new-daemon/sock",
+            "/var/run/ssh-unix-local/socket",
+            "/tmp/host-agent.sock",
+            "/var/tmp/host-daemon.sock",
+            "/dev/shm/host-ipc.sock",
+            "/dev/log",
+            "/var/lib/some-daemon/control.sock",
+            "/var/spool/postfix/public/pickup",
+            "/root/.ssh/agent.sock",
+            "/srv/app/sock",
+            "/opt/tool/sock",
+            "/mnt/share/sock",
+            "/media/usb/sock",
+            "/journal/oneiron.sock",
+            "/data/app/tmp/worker.sock",
+            "/etc/pacman.d/gnupg/S.gpg-agent",
+            "/a-random-root-folder/listen.sock",
         ] {
             assert!(
-                !HOST_SOCKET_PATHS
-                    .iter()
-                    .any(|listed| Path::new(unlisted).starts_with(listed)),
-                "{unlisted} must not rely on HOST_SOCKET_PATHS"
+                !view.exposes_host_path(Path::new(host_socket)),
+                "card unit must not see host socket {host_socket}"
             );
         }
+        let home_socket = Path::new("/home").join("user").join(".gnupg/S.gpg-agent");
+        assert!(
+            !view.exposes_host_path(&home_socket),
+            "card unit must not see host socket {}",
+            home_socket.display()
+        );
 
-        // Check both production properties and with HOST_SOCKET_PATHS completely emptied.
-        for args in [
-            held_service(&card, Path::new("/journal")),
-            held_service_with_sockets(
-                &card,
-                Path::new("/journal"),
-                SocketWall::LocalForCard(CardSocketView::without_secondary()),
-            ),
-        ] {
-            assert!(args.contains(&"--property=TemporaryFileSystem=/run:ro".to_string()));
-            assert!(args.contains(&"--property=TemporaryFileSystem=/var/run:ro".to_string()));
-            assert!(args.contains(
-                &"--property=TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev".to_string()
-            ));
-            assert!(args.contains(&"--property=PrivateTmp=yes".to_string()));
-            assert!(args.contains(&"--property=ProtectHome=tmpfs".to_string()));
+        // What was explicitly allowed stays visible.
+        assert!(view.exposes_host_path(Path::new("/mirror/bin/job")));
+        assert!(view.exposes_host_path(Path::new("/mirror/input")));
+        assert!(view.exposes_host_path(Path::new("/scratch/out")));
+        assert!(!view.exposes_host_path(Path::new("/mirror/other")));
 
-            let view = UnitMountView::parse(&args);
-            assert!(
-                !view
-                    .binds
-                    .iter()
-                    .any(|p| p.starts_with("/run") || p.starts_with("/var/run")),
-                "nothing under /run or /var/run is given back: {:?}",
-                view.binds
-            );
-
-            for host_socket in [
-                "/run/a-new-daemon/sock",
-                "/run/ssh-unix-local/socket",
-                "/run/nvidia-persistenced/socket",
-                "/run/dbus/system_bus_socket",
-                "/run/user/1000/bus",
-                "/var/run/a-new-daemon/sock",
-                "/var/run/ssh-unix-local/socket",
-                "/tmp/host-agent.sock",
-                "/var/tmp/host-daemon.sock",
-                "/dev/shm/host-ipc.sock",
-                "/dev/log",
-                "/var/lib/some-daemon/control.sock",
-                "/var/spool/postfix/public/pickup",
-                "/root/.ssh/agent.sock",
-                "/srv/app/sock",
-                "/opt/tool/sock",
-                "/mnt/share/sock",
-                "/media/usb/sock",
-                "/journal/oneiron.sock",
-            ] {
-                assert!(
-                    !view.exposes_host_path(Path::new(host_socket)),
-                    "card unit must not see host socket {host_socket}"
-                );
-            }
-            let home_socket = Path::new("/home").join("user").join(".gnupg/S.gpg-agent");
-            assert!(
-                !view.exposes_host_path(&home_socket),
-                "card unit must not see host socket {}",
-                home_socket.display()
-            );
-
-            // What was explicitly allowed stays visible.
-            assert!(view.exposes_host_path(Path::new("/mirror/bin/job")));
-            assert!(view.exposes_host_path(Path::new("/mirror/input")));
-            assert!(view.exposes_host_path(Path::new("/scratch/out")));
-            assert!(!view.exposes_host_path(Path::new("/mirror/other")));
-        }
-
-        // A unit that names no card stays unchanged: no extra private /run mount, empty AF list,
-        // PrivateDevices=yes.
+        // A plain unit shares the same empty-root allow-list view (including empty private /run,
+        // /var/run, /dev/shm:ro), with empty AF list and PrivateDevices=yes.
         let plain_args = held_service(&plain, Path::new("/journal"));
-        assert!(!plain_args.contains(&"--property=TemporaryFileSystem=/run:ro".to_string()));
-        assert!(!plain_args.contains(&"--property=TemporaryFileSystem=/var/run:ro".to_string()));
+        assert!(plain_args.contains(&"--property=TemporaryFileSystem=/:ro".to_string()));
+        assert!(plain_args.contains(&"--property=TemporaryFileSystem=/run:ro".to_string()));
+        assert!(plain_args.contains(&"--property=TemporaryFileSystem=/var/run:ro".to_string()));
+        assert!(plain_args.contains(&"--property=TemporaryFileSystem=/dev/shm:ro".to_string()));
         assert!(plain_args.contains(&"--property=RestrictAddressFamilies=".to_string()));
         assert!(plain_args.contains(&"--property=PrivateDevices=yes".to_string()));
     }
@@ -1678,48 +1810,41 @@ esac"#;
         let mut card = plan(2_000);
         card.request.bounds.device = Some("nvidia0".into());
 
-        // Emptying HOST_SOCKET_PATHS leaves zero InaccessiblePaths under /run or /var/run, proving
-        // isolation comes from private mount replacement rather than a deny list.
-        let no_list = held_service_with_sockets(
-            &card,
-            Path::new("/journal"),
-            SocketWall::LocalForCard(CardSocketView::without_secondary()),
-        );
-        let no_list_view = UnitMountView::parse(&no_list);
+        let args = held_service(&card, Path::new("/journal"));
+        let view = UnitMountView::parse(&args);
         assert!(
-            !no_list_view
+            !view
                 .inaccessible
                 .iter()
                 .any(|p| p.starts_with("/run") || p.starts_with("/var/run")),
-            "empty-list card view must not rely on InaccessiblePaths under /run: {:?}",
-            no_list_view.inaccessible
+            "card view must not rely on InaccessiblePaths under /run: {:?}",
+            view.inaccessible
         );
 
-        for args in [held_service(&card, Path::new("/journal")), no_list] {
-            let view = UnitMountView::parse(&args);
-            for created_later in [
-                "/run/created-after-start.sock",
-                "/run/future-daemon/nested/socket",
-                "/run/.hidden-daemon/sock",
-                "/run/docker.sock",
-                "/run/user/1000/late.sock",
-                "/var/run/created-after-start/sock",
-                "/tmp/late-host.sock",
-                "/var/tmp/late-host.sock",
-                "/dev/shm/late-host.sock",
-            ] {
-                assert!(
-                    view.hidden_by_private_mount_alone(Path::new(created_later)),
-                    "host path created later must be hidden by private mount alone: {created_later}"
-                );
-            }
-            let late_home = Path::new("/home").join("user").join("late.sock");
+        for created_later in [
+            "/run/created-after-start.sock",
+            "/run/future-daemon/nested/socket",
+            "/run/.hidden-daemon/sock",
+            "/run/docker.sock",
+            "/run/user/1000/late.sock",
+            "/var/run/created-after-start/sock",
+            "/tmp/late-host.sock",
+            "/var/tmp/late-host.sock",
+            "/dev/shm/late-host.sock",
+            "/created-later-under-root/listen.sock",
+            "/etc/late-daemon.sock",
+        ] {
             assert!(
-                view.hidden_by_private_mount_alone(&late_home),
-                "host path created later must be hidden by private mount alone: {}",
-                late_home.display()
+                view.hidden_by_private_mount_alone(Path::new(created_later)),
+                "host path created later must be hidden by private mount alone: {created_later}"
             );
         }
+        let late_home = Path::new("/home").join("user").join("late.sock");
+        assert!(
+            view.hidden_by_private_mount_alone(&late_home),
+            "host path created later must be hidden by private mount alone: {}",
+            late_home.display()
+        );
     }
 
     #[test]
@@ -1996,13 +2121,14 @@ print("ok")
         assert!(view.exposes_host_path(&expected_cache));
         assert!(!view.exposes_host_path(Path::new("/run/a-new-daemon/sock")));
         assert_eq!(
-            view.binds,
-            vec![
-                scratch.clone(),
-                PathBuf::from("/mirror/bin/job"),
-                PathBuf::from("/mirror/input"),
-            ]
+            view.rw_binds,
+            vec![scratch.clone()],
+            "scratch must remain the one writable order bind"
         );
+        let mut expected_ro: Vec<PathBuf> = base_paths().collect();
+        expected_ro.push(PathBuf::from("/mirror/bin/job"));
+        expected_ro.push(PathBuf::from("/mirror/input"));
+        assert_eq!(view.ro_binds, expected_ro);
         let without_cache: Vec<String> = args
             .iter()
             .filter(|arg| *arg != &env_prop)
@@ -2372,6 +2498,680 @@ print("ok")
                     .contains("--property=TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev")
                 && service_line.contains("--property=RestrictAddressFamilies=AF_UNIX"),
             "card socket walls must stay intact: {service_line}"
+        );
+    }
+
+    #[test]
+    fn a_job_units_view_is_built_from_nothing_and_holds_only_named_entries() {
+        let plain = plan(2_000);
+        let mut card = plan(2_000);
+        card.request.bounds.device = Some("nvidia1".into());
+
+        for (label, current, is_card) in [("plain", &plain, false), ("card", &card, true)] {
+            let args = held_service(current, Path::new("/journal"));
+            let view = UnitMountView::parse(&args);
+
+            // Starts from an empty read-only root tmpfs, never a deny-list over the host's root.
+            assert!(
+                view.private_mount_specs.contains(&"/:ro".to_string()),
+                "{label}: must mount empty read-only root"
+            );
+            assert_eq!(
+                view.protect_system, None,
+                "{label}: ProtectSystem=strict would drop TemporaryFileSystem=/:ro in systemd"
+            );
+            assert!(
+                !view.protect_home_tmpfs,
+                "{label}: no ProtectHome deny-list"
+            );
+            assert!(!view.private_tmp, "{label}: no PrivateTmp deny-list");
+            assert!(
+                view.mount_apivfs,
+                "{label}: kernel views mounted by manager"
+            );
+            assert_eq!(
+                view.bind_log_sockets,
+                Some(false),
+                "{label}: host journal sockets must not be bound into /run"
+            );
+            assert!(view.protect_proc_invisible, "{label}: ProtectProc stays");
+
+            // Every writable bind is the order's scratch alone.
+            assert_eq!(
+                view.rw_binds,
+                vec![PathBuf::from("/scratch")],
+                "{label}: only scratch is writable"
+            );
+
+            // Every read-only bind is either a machine base entry or an order entry/input.
+            let mut expected_ro: Vec<PathBuf> = base_paths().collect();
+            expected_ro.push(PathBuf::from("/mirror/bin/job"));
+            expected_ro.push(PathBuf::from("/mirror/input"));
+            assert_eq!(
+                view.ro_binds, expected_ro,
+                "{label}: read-only binds must be machine base + order entry/inputs alone"
+            );
+
+            // Every private mount is the empty root or the device's empty /run, /var/run, /dev/shm.
+            let expected_shm = if is_card {
+                CARD_SHM_MOUNT
+            } else {
+                PLAIN_SHM_MOUNT
+            };
+            assert_eq!(
+                view.private_mount_specs,
+                vec![
+                    EMPTY_ROOT.to_string(),
+                    "/run:ro".to_string(),
+                    "/var/run:ro".to_string(),
+                    expected_shm.to_string(),
+                ],
+                "{label}: private mounts must be root + /run + /var/run + /dev/shm only"
+            );
+
+            // Named base and order entries are exposed; every unnamed host path is hidden.
+            for entry in MACHINE_BASE {
+                assert!(
+                    view.exposes_host_path(Path::new(entry.path)),
+                    "{label}: base entry {} must be visible",
+                    entry.path
+                );
+            }
+            assert!(view.exposes_host_path(Path::new("/mirror/bin/job")));
+            assert!(view.exposes_host_path(Path::new("/mirror/input")));
+            assert!(view.exposes_host_path(Path::new("/scratch/out")));
+
+            for unnamed in [
+                "/data/app/tmp/sock",
+                "/data/other/tmp/sock",
+                "/.snapshots/1/snapshot",
+                "/boot/vmlinuz-linux",
+                "/var/log/journal",
+                "/var/cache/pacman/pkg/a.pkg",
+                "/var/lib/systemd/random-seed",
+                "/var/spool/postfix/public/pickup",
+                "/etc/shadow",
+                "/etc/passwd",
+                "/etc/pacman.d/gnupg/S.gpg-agent",
+                "/etc/ssh/ssh_host_ed25519_key",
+                "/root/.ssh/id_ed25519",
+                "/opt/secret/file",
+                "/srv/app/db",
+                "/mnt/nas/file",
+                "/media/usb/file",
+                "/tmp/host-file",
+                "/var/tmp/host-file",
+                "/run/dbus/system_bus_socket",
+                "/run/systemd/journal/socket",
+                "/var/run/dbus/system_bus_socket",
+                "/dev/shm/host-shm",
+                "/journal/claim",
+                "/mirror/unpinned",
+                "/random-planted-folder/file",
+            ] {
+                assert!(
+                    !view.exposes_host_path(Path::new(unnamed)),
+                    "{label}: unnamed host path {unnamed} must not be visible"
+                );
+            }
+            for (parent, child) in [("home", "someone/secret"), ("Users", "account/file")] {
+                let unnamed = Path::new("/").join(parent).join(child);
+                assert!(
+                    !view.exposes_host_path(&unnamed),
+                    "{label}: unnamed host path {} must not be visible",
+                    unnamed.display()
+                );
+            }
+
+            if is_card {
+                assert!(view.exposes_host_path(Path::new("/dev/nvidia1")));
+                assert!(!view.exposes_host_path(Path::new("/dev/log")));
+            } else {
+                assert!(!view.exposes_host_path(Path::new("/dev/nvidia1")));
+                assert!(!view.exposes_host_path(Path::new("/dev/log")));
+            }
+        }
+    }
+
+    #[test]
+    fn the_machine_base_is_one_value_and_each_entry_says_what_needs_it() {
+        assert!(!MACHINE_BASE.is_empty(), "machine base must not be empty");
+        let mut seen = std::collections::BTreeSet::new();
+        for entry in MACHINE_BASE {
+            let path = Path::new(entry.path);
+            assert!(
+                crate::check::is_absolute_plain(path),
+                "base path must be absolute and plain: {}",
+                entry.path
+            );
+            assert!(
+                safe(path),
+                "base path must be property-safe: {}",
+                entry.path
+            );
+            assert!(
+                !entry.path.starts_with('-'),
+                "base path must never carry ignore-missing prefix: {}",
+                entry.path
+            );
+            assert!(
+                seen.insert(entry.path),
+                "duplicate base path: {}",
+                entry.path
+            );
+            assert!(
+                !entry.needed_by.trim().is_empty(),
+                "base entry {} must carry a clause saying what needs it",
+                entry.path
+            );
+            assert_ne!(entry.path, "/", "base must never name /");
+            assert_ne!(
+                entry.path, "/etc",
+                "base must name individual /etc files, never /etc whole"
+            );
+            for forbidden in [
+                "/home", "/root", "/data", "/Users", "/tmp", "/var", "/run", "/opt", "/srv",
+                "/mnt", "/media",
+            ] {
+                assert!(
+                    !path.starts_with(forbidden),
+                    "base must never name a house/user/mutable folder ({forbidden}): {}",
+                    entry.path
+                );
+            }
+        }
+
+        // System software trees for UNIT_PATH / python3 / /bin/sh / dynamic loader are covered.
+        for required in [
+            "/usr",
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib64",
+            "/etc/ld.so.cache",
+        ] {
+            assert!(
+                seen.contains(required),
+                "machine base missing required system path {required}"
+            );
+        }
+
+        // Every unit binds the exact paths of MACHINE_BASE (no second copy, no omission).
+        let plain = plan(2_000);
+        let mut card = plan(2_000);
+        card.request.bounds.device = Some("nvidia0".into());
+        for current in [&plain, &card] {
+            let args = held_service(current, Path::new("/journal"));
+            let view = UnitMountView::parse(&args);
+            let non_order_ro: Vec<String> = view
+                .ro_binds
+                .iter()
+                .filter(|p| !p.starts_with(&current.request.mirror))
+                .map(|p| p.display().to_string())
+                .collect();
+            let base_list: Vec<String> = MACHINE_BASE
+                .iter()
+                .map(|entry| entry.path.to_string())
+                .collect();
+            assert_eq!(non_order_ro, base_list);
+        }
+    }
+
+    #[test]
+    fn a_plain_unit_and_a_card_unit_are_built_by_one_function() {
+        let plain = plan(2_000);
+        let mut card = plan(2_000);
+        card.request.bounds.device = Some("nvidia1".into());
+
+        let plain_view = unit_view(&plain, SocketWall::for_bounds(&plain.request.bounds));
+        let card_view = unit_view(&card, SocketWall::for_bounds(&card.request.bounds));
+
+        // Both views come from `unit_view` and match what `held_service` emits.
+        let plain_args = held_service(&plain, Path::new("/journal"));
+        let card_args = held_service(&card, Path::new("/journal"));
+        for prop in &plain_view {
+            assert!(plain_args.contains(&format!("--property={prop}")), "{prop}");
+        }
+        for prop in &card_view {
+            assert!(card_args.contains(&format!("--property={prop}")), "{prop}");
+        }
+
+        // Strip only the device-specific entries; the empty root, kernel views, private /run &
+        // /var/run, machine base, and order binds are identical between plain and card units.
+        let strip_device = |props: &[String]| -> Vec<String> {
+            props
+                .iter()
+                .filter(|p| {
+                    !p.starts_with("PrivateDevices=")
+                        && !p.starts_with("DevicePolicy=")
+                        && !p.starts_with("DeviceAllow=")
+                        && !p.starts_with("TemporaryFileSystem=/dev/shm:")
+                        && !p.starts_with("InaccessiblePaths=-/dev/log")
+                })
+                .cloned()
+                .collect()
+        };
+        assert_eq!(strip_device(&plain_view), strip_device(&card_view));
+
+        // Verify the exact device-specific difference.
+        assert!(plain_view.contains(&"PrivateDevices=yes".to_string()));
+        assert!(plain_view.contains(&format!("TemporaryFileSystem={PLAIN_SHM_MOUNT}")));
+        assert!(card_view.contains(&"DevicePolicy=closed".to_string()));
+        assert!(card_view.contains(&"DeviceAllow=/dev/nvidia1 rw".to_string()));
+        assert!(card_view.contains(&format!("TemporaryFileSystem={CARD_SHM_MOUNT}")));
+        assert!(card_view.contains(&"InaccessiblePaths=-/dev/log".to_string()));
+    }
+
+    #[test]
+    fn a_named_path_that_cannot_be_bound_refuses_the_start_and_says_the_path() {
+        // 1. Controlled backend (`Sliced`): manager refuses a named bind path and says the path.
+        for (label, device, missing) in [
+            ("plain", None, "/etc/ld.so.cache"),
+            ("card", Some("nvidia1".to_string()), "/etc/localtime"),
+        ] {
+            let refusal = format!("Failed to mount {missing}: No such file or directory");
+            let programs = programs(&refusal);
+            let place = tempfile::tempdir().unwrap();
+            let mut request = plan(2_000).request;
+            request.key = Id::of(
+                Purpose::new("test.host.job.unit.refused_bind"),
+                &[label.as_bytes()],
+            );
+            request.bounds.device = device;
+            request.mirror = place.path().join("mirror");
+            request.scratch = place.path().join("scratch");
+            fs::create_dir_all(request.mirror.join("bin")).unwrap();
+            fs::write(request.mirror.join("bin/job"), b"job").unwrap();
+            fs::write(request.mirror.join("input"), b"input").unwrap();
+            fs::create_dir(&request.scratch).unwrap();
+
+            let control = JobControl::open(&place.path().join("journal")).unwrap();
+            let failed = match control.launch(&request, Moment(1_000), &Sliced) {
+                Err(Error::Failed(failed)) => failed,
+                other => panic!("{label}: expected Error::Failed, got {other:?}"),
+            };
+            assert!(
+                failed.stderr.contains(missing) && failed.to_string().contains(missing),
+                "{label}: failure must name {missing}: {failed}"
+            );
+            let log = fs::read_to_string(programs.path().join("log")).unwrap();
+            let systemd_run_lines: Vec<_> = log
+                .lines()
+                .filter(|line| line.starts_with("systemd-run "))
+                .collect();
+            assert_eq!(
+                systemd_run_lines.len(),
+                1,
+                "{label}: must never retry with weaker walls: {log}"
+            );
+            assert!(
+                systemd_run_lines[0].contains(&format!("--property=BindReadOnlyPaths={missing}")),
+                "{label}: bind must carry no ignore-missing prefix: {}",
+                systemd_run_lines[0]
+            );
+            assert!(
+                !log.lines().any(|line| line.starts_with("systemctl start ")),
+                "{label}: refused unit must never start: {log}"
+            );
+            let slice = format!("oneiron-job-{}.slice", request.key.to_hex());
+            assert!(
+                log.contains(&format!("\nstopped {slice}\n")),
+                "{label}: disarm must stop the slice: {log}"
+            );
+            assert_eq!(
+                control.end(request.key).unwrap().unwrap().cause,
+                Cause::Failed
+            );
+            assert!(
+                control
+                    .failed(request.key)
+                    .unwrap()
+                    .unwrap()
+                    .contains(missing),
+                "{label}: kept failure must say {missing}"
+            );
+        }
+
+        // 2. Host-side pre-check (`check_bindable`) refuses a missing named path before arm/exec
+        //    and names the exact path.
+        let place = tempfile::tempdir().unwrap();
+        let absent = place.path().join("moved-after-upgrade/lib.so");
+        let err = check_bindable([absent.clone()]).unwrap_err();
+        let absent_str = absent.display().to_string();
+        assert!(err.command.contains(&absent_str), "{err}");
+        assert!(err.stderr.contains(&absent_str), "{err}");
+        assert!(err.to_string().contains(&absent_str), "{err}");
+
+        struct MissingBind(PathBuf);
+        impl Backend for MissingBind {
+            fn isolate(&self, _plan: &Plan) -> Result<(), Error> {
+                check_bindable([self.0.clone()]).map_err(Error::Failed)
+            }
+            fn arm(&self, _plan: &Plan, _recorder: &Path) -> Result<(), Error> {
+                panic!("arm must not run when a named path cannot be bound");
+            }
+            fn exec(&self, _plan: &Plan) -> Result<(), Error> {
+                panic!("exec must not run when a named path cannot be bound");
+            }
+            fn observe(&self, _plan: &Plan) -> Result<Observation, Error> {
+                Ok(Observation::Unknown)
+            }
+            fn stop(&self, _plan: &Plan) -> Result<(), Error> {
+                Ok(())
+            }
+            fn disarm(&self, _plan: &Plan) -> Result<(), Error> {
+                Ok(())
+            }
+        }
+
+        let mut request = plan(2_000).request;
+        request.key = Id::of(Purpose::new("test.host.job.unit.missing_bind"), &[]);
+        request.mirror = place.path().join("mirror");
+        request.scratch = place.path().join("scratch");
+        fs::create_dir_all(request.mirror.join("bin")).unwrap();
+        fs::write(request.mirror.join("bin/job"), b"job").unwrap();
+        fs::write(request.mirror.join("input"), b"input").unwrap();
+        fs::create_dir(&request.scratch).unwrap();
+        let control = JobControl::open(&place.path().join("journal")).unwrap();
+        let failed = match control.launch(&request, Moment(1_000), &MissingBind(absent)) {
+            Err(Error::Failed(failed)) => failed,
+            other => panic!("expected Error::Failed, got {other:?}"),
+        };
+        assert!(failed.to_string().contains(&absent_str), "{failed}");
+        assert_eq!(
+            control.end(request.key).unwrap().unwrap().cause,
+            Cause::Failed
+        );
+        assert!(
+            control
+                .failed(request.key)
+                .unwrap()
+                .unwrap()
+                .contains(&absent_str)
+        );
+    }
+
+    #[test]
+    fn the_proof_walks_the_whole_view_from_the_root_and_judges_it_by_the_printed_list_alone() {
+        let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../hosts/home/tests/train_order_on_a_card.sh");
+        let script = fs::read_to_string(&script_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", script_path.display()));
+
+        let extract = |marker: &str| -> String {
+            let start = script
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing {marker}"));
+            let body = &script[start + marker.len()..];
+            let end = body.find("\nPY\n").expect("missing closing PY heredoc");
+            body[..end].to_string()
+        };
+        let prove_py = extract("cat > \"$T/prove.py\" <<'PY'\n");
+        let talk_py = extract("cat > \"$T/talk.py\" <<'PY'\n");
+
+        // talk.py obtains MACHINE_BASE from `oneiron unit-base`, prints it, walks BOTH the card
+        // unit and the unit that names no card, and judges each by the printed list alone.
+        assert!(
+            talk_py.contains("oneiron(\"unit-base\")"),
+            "reads single base value"
+        );
+        assert!(
+            talk_py.contains("\"base\": machine_base"),
+            "prints judged base"
+        );
+        assert!(
+            talk_py.contains("card_settings")
+                && talk_py.contains("plain_settings")
+                && talk_py.matches("\"walk_view\": True").count() >= 2,
+            "must walk both the card unit and the plain unit"
+        );
+        assert!(
+            talk_py.contains("judge_view(view[\"seen\"], flat_named)"),
+            "judges walked paths against printed flat_named list alone"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let prove_file = tmp.path().join("prove.py");
+        let talk_file = tmp.path().join("talk.py");
+        fs::write(&prove_file, &prove_py).unwrap();
+        fs::write(&talk_file, &talk_py).unwrap();
+
+        // Pass the exact MACHINE_BASE value as JSON to Python — the judge takes only this printed
+        // list (plus order and device/kernel entries), never the view's Rust code.
+        let base_json = format!(
+            "[{}]",
+            MACHINE_BASE
+                .iter()
+                .map(|e| format!("{{\"path\":{:?},\"needed_by\":{:?}}}", e.path, e.needed_by))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+
+        let py_check = r#"
+import importlib.util, json, os, py_compile, sys
+
+prove_file, talk_file, work, base_json = sys.argv[1:]
+py_compile.compile(prove_file, doraise=True)
+py_compile.compile(talk_file, doraise=True)
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+prove = load("prove", prove_file)
+talk = load("talk", talk_file)
+machine_base = json.loads(base_json)
+
+# Build a synthetic unit root containing ONLY named entries (machine base, kernel/device dirs,
+# empty /run /var/run /dev/shm, one staged order, and one scratch).
+root = os.path.join(work, "unit-root")
+home_dir = "home"
+stage_rel = f"{home_dir}/oneiron-card.test/mirror/train/spec1"
+scratch_rel = f"{home_dir}/oneiron-card.test/disk/scratch/attempt1"
+for rel_dir in [
+    "usr/bin", "bin", "sbin", "lib", "lib64", "etc", "proc", "sys", "dev/shm",
+    "run", "var/run", f"{stage_rel}/run/scripts", f"{scratch_rel}/cuda-cache",
+]:
+    os.makedirs(os.path.join(root, rel_dir), exist_ok=True)
+for rel_file in [
+    "etc/ld.so.cache", "etc/localtime", "etc/nsswitch.conf",
+    f"{stage_rel}/start", f"{stage_rel}/run/rows.jsonl",
+    f"{stage_rel}/run/settings.json", f"{stage_rel}/run/scripts/prove.py",
+    f"{scratch_rel}/told.safetensors",
+]:
+    with open(os.path.join(root, rel_file), "w") as f:
+        f.write("ok\n")
+
+# Build the printed list from the host side (order + device + kernel + machine_base).
+host_stage = os.path.join(root, stage_rel)
+host_scratch = os.path.join(root, scratch_rel)
+logical_order = [
+    "/" + os.path.relpath(p, root)
+    for p in talk.order_named_entries(host_stage, host_scratch)
+]
+named = sorted(set(
+    logical_order
+    + ["/dev", "/run", "/var/run", "/dev/shm", "/proc", "/sys"]
+    + [e["path"] for e in machine_base]
+))
+stop_dirs = sorted({
+    e["path"] for e in machine_base if os.path.isdir(os.path.join(root, e["path"].lstrip("/")))
+} | {"/proc", "/sys", "/dev"})
+
+# 1. Clean unit (both card and plain): outside must be 0, empty_private empty.
+walked = prove.walk_view(root, stop_dirs=stop_dirs, mountinfo=None)
+outside = talk.judge_view(walked["seen"], named)
+assert outside == [], f"expected outside: 0 on clean view, got {outside}"
+assert walked["empty_private"] == {"/run": [], "/var/run": [], "/dev/shm": []}, walked["empty_private"]
+
+# 2. Unnamed sibling inside a parent folder (/etc/shadow, sibling user dir, /data/app, unpinned mirror file):
+#    the judge MUST report every one of them outside.
+for extra_dir, extra_file in [
+    ("etc", "shadow"),
+    (home_dir, "other-user"),
+    ("data/app/tmp", "worker.sock"),
+    (f"{home_dir}/oneiron-card.test/mirror", "unpinned.txt"),
+    (f"{home_dir}/oneiron-card.test/disk/scratch", "other-order"),
+]:
+    os.makedirs(os.path.join(root, extra_dir), exist_ok=True)
+    with open(os.path.join(root, extra_dir, extra_file), "w") as f:
+        f.write("leak\n")
+
+leaked = prove.walk_view(root, stop_dirs=stop_dirs, mountinfo=None)
+outside_leaked = talk.judge_view(leaked["seen"], named)
+for expected_bad in [
+    "/etc/shadow",
+    f"/{home_dir}/other-user",
+    "/data",
+    "/data/app/tmp/worker.sock",
+    f"/{home_dir}/oneiron-card.test/mirror/unpinned.txt",
+    f"/{home_dir}/oneiron-card.test/disk/scratch/other-order",
+]:
+    assert expected_bad in outside_leaked, f"missing expected leak {expected_bad} in {outside_leaked}"
+
+# 3. judge_view refuses '/' in the printed list so nothing can cheat by naming root.
+try:
+    talk.judge_view(["/anything"], ["/"])
+    raise AssertionError("judge_view must reject '/' in named list")
+except ValueError:
+    pass
+
+print("ok")
+"#;
+
+        let out = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                py_check,
+                prove_file.to_str().unwrap(),
+                talk_file.to_str().unwrap(),
+                tmp.path().to_str().unwrap(),
+                &base_json,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "python view walk check failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn the_proof_plants_a_name_under_the_root_that_the_unit_does_not_see() {
+        let script_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../hosts/home/tests/train_order_on_a_card.sh");
+        let script = fs::read_to_string(&script_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", script_path.display()));
+
+        let extract = |marker: &str| -> String {
+            let start = script
+                .find(marker)
+                .unwrap_or_else(|| panic!("missing {marker}"));
+            let body = &script[start + marker.len()..];
+            let end = body.find("\nPY\n").expect("missing closing PY heredoc");
+            body[..end].to_string()
+        };
+        let prove_py = extract("cat > \"$T/prove.py\" <<'PY'\n");
+        let talk_py = extract("cat > \"$T/talk.py\" <<'PY'\n");
+
+        // Verify the script plants under `/`, passes it to both units, and removes it on exit and
+        // in bash's clean() trap.
+        assert!(
+            talk_py.contains("plant_under_root(\"/\""),
+            "talk.py must plant a random folder under / before starting units"
+        );
+        assert!(
+            talk_py.contains("remove_planted(planted, planted_sock)"),
+            "talk.py must remove the planted folder after"
+        );
+        assert!(
+            script.contains("planted.path") && script.contains("/oneiron-planted-*"),
+            "bash clean() trap must also remove the planted folder"
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let prove_file = tmp.path().join("prove.py");
+        let talk_file = tmp.path().join("talk.py");
+        fs::write(&prove_file, &prove_py).unwrap();
+        fs::write(&talk_file, &talk_py).unwrap();
+
+        let py_check = r#"
+import importlib.util, os, stat, sys
+
+prove_file, talk_file, work = sys.argv[1:]
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+prove = load("prove", prove_file)
+talk = load("talk", talk_file)
+
+fake_root = os.path.join(work, "root")
+os.makedirs(fake_root)
+rec = os.path.join(work, "planted.path")
+
+planted, sock = talk.plant_under_root(fake_root, record_file=rec)
+try:
+    # Random name directly under root, world-r/w file and listening socket.
+    assert os.path.dirname(planted["dir"]) == fake_root
+    assert os.path.basename(planted["dir"]).startswith("oneiron-planted-")
+    assert open(rec).read().strip() == planted["dir"]
+    assert stat.S_IMODE(os.stat(planted["file"]).st_mode) == 0o666
+    sock_st = os.lstat(planted["socket"])
+    assert stat.S_ISSOCK(sock_st.st_mode)
+    assert stat.S_IMODE(sock_st.st_mode) == 0o666
+
+    # Unwalled probe sees folder, file, socket, and gets an answer from the listening socket.
+    unwalled = prove.probe_planted(planted)
+    assert unwalled["dir_seen"] is True, unwalled
+    assert unwalled["file_seen"] is True, unwalled
+    assert unwalled["socket_seen"] is True, unwalled
+    assert unwalled["socket_answered"] is True, unwalled
+
+    # Walled probe (paths absent from the unit's empty-root view) sees neither file nor socket.
+    absent = {
+        "dir": os.path.join(work, "nonexistent-planted"),
+        "file": os.path.join(work, "nonexistent-planted", "secret.txt"),
+        "socket": os.path.join(work, "nonexistent-planted", "listen.sock"),
+    }
+    walled = prove.probe_planted(absent)
+    assert walled["dir_seen"] is False, walled
+    assert walled["file_seen"] is False, walled
+    assert walled["socket_seen"] is False, walled
+    assert walled["socket_answered"] is False, walled
+finally:
+    talk.remove_planted(planted, sock)
+
+assert not os.path.exists(planted["dir"]), "planted folder must be removed after"
+print("ok")
+"#;
+
+        let out = Command::new("python3")
+            .args([
+                "-I",
+                "-B",
+                "-c",
+                py_check,
+                prove_file.to_str().unwrap(),
+                talk_file.to_str().unwrap(),
+                tmp.path().to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "python planted check failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 }

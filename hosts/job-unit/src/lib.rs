@@ -33,6 +33,8 @@ mod journal;
 mod linux;
 pub mod tail;
 
+pub use linux::{BaseEntry, MACHINE_BASE};
+
 /// The evidence id of a bar: this journal's own record that the key was never let go.
 const PURPOSE_BARRED: Purpose = Purpose::new("host.job_unit.barred");
 /// The evidence id of a failure: this journal's own record that the host never made or started

@@ -33,6 +33,7 @@ core-pack-api = { workspace = true }
 core-people = { workspace = true }
 core-project = { workspace = true }
 core-secret = { workspace = true }
+host-job-unit = { path = "../job-unit" }
 host-mcp = { path = "../mcp" }
 host-native-tools = { path = "../native-tools" }
 host-node = { workspace = true }
@@ -145,7 +146,6 @@ serde_json = { workspace = true }
 [dev-dependencies]
 core-memory = { workspace = true }
 core-pack = { workspace = true }
-host-job-unit = { path = "../job-unit" }
 proofs-host = { workspace = true }
 proofs-outside-service = { workspace = true }
 proptest = { workspace = true }

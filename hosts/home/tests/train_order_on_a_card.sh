@@ -18,29 +18,34 @@
 # slows both alike. Nothing else should use the card meanwhile.
 #
 # It prints one JSON object:
+#   base           the machine's read-only base (`oneiron unit-base`), each entry with `path` and `needed_by`
+#   planted        the random folder created under `/` before launch (with a world-r/w file and listening socket),
+#                  removed afterwards
 #   card           the card that was named: `id`, `name`
 #   command        `words`; `program`, where this machine has it; `says`, what its last run by hand printed before its
 #                  span
 #   named_the_card, named_no_card
 #                  one for each order. `saw`: the cards its unit could open or was told of, by their ids. `report`: what
 #                  `train.read` says the run ran on (the card and its driver, the kernel, the tool its request names).
-#                  `named_the_card` also holds `sockets`: `mounts` walked inside the unit, `seen` socket files in its
-#                  view, and `reachable` host sockets where AF_UNIX `connect()` answered (must be empty)
+#                  Both hold `view`: the unit's walk from `/` judged strictly against the printed `named` list alone
+#                  (`outside_count` must be 0, `empty_private` empty, and `planted` unseen). `named_the_card` also holds
+#                  `sockets`: `mounts` walked inside the unit, `seen` socket files in its view, and `reachable` host
+#                  sockets where AF_UNIX `connect()` answered (must be empty)
 #   seconds        the command's own spans: `in_the_unit`, `by_hand`, five of each
 #   ratio          the sum of the first by the sum of the second; null when the command did not run in the unit
 #   failed         what did not hold, in words
 # Exit 0: `failed` is empty. Exit 1: it is not, for the unit that named no card saw one; or the unit that named the card
-# did not see that card alone; or a report does not name the card its unit was given; or the card unit connected to any
-# host socket; or the command failed in the unit; or its five runs there took over 1 per cent longer than the five by
-# hand. Exit 2: this did not run to its end; why
-# stands on the standard error, and there is no object.
+# did not see that card alone; or a report does not name the card its unit was given; or either unit saw any path
+# outside its printed named list or saw the planted folder, file or socket; or the card unit connected to any host
+# socket; or a command failed in its unit; or the card command's five runs took over 1 per cent longer than by hand.
+# Exit 2: this did not run to its end; why stands on the standard error, and there is no object.
 #
 # It needs root; systemd, as hosts/job-unit/README.md says; python3, 3.9 or newer; nvidia-smi; a folder /home on a disk
 # of this machine; and the program:
 #   cargo build --release --locked -p host-home --bin oneiron
-# What a unit's software is, is not settled yet: a unit sees what this machine has installed below /usr, and nothing in
-# /home, /root, /srv, /opt, /mnt, /media or /var/lib. So the command and all it uses must be there; `command` and the
-# reports say what that was. These variables change the rest:
+# A unit starts from an empty read-only root and sees only its order, its device/kernel views, and the machine's base
+# (`oneiron unit-base`). So the command and all it uses must stand in the machine base or the order; `base`, `command`
+# and the reports say what that was. These variables change the rest:
 #   ONEIRON_PROGRAM  the program, when it is not target/release/oneiron of this tree
 #   JOB_ACCOUNT      the account the units run under (nobody); it must be let open the card
 #   JOB_MEMORY_MIB   the memory of a unit (half of this machine's)
@@ -112,6 +117,13 @@ clean() {
       systemctl stop "${slice##*/}"
     fi
   done
+  if [ -f "$T/planted.path" ]; then
+    local planted
+    planted=$(cat "$T/planted.path" 2>/dev/null || true)
+    case "$planted" in
+      /oneiron-planted-*) rm -rf --one-file-system "$planted" || true ;;
+    esac
+  fi
   if mountpoint -q "$T/disk"; then umount "$T/disk" || umount --lazy "$T/disk"; fi
   rm -rf --one-file-system "$T" || cannot "it leaves $T behind"
 }
@@ -288,6 +300,151 @@ def probe_socket(path):
     return False, last
 
 
+def normalize_path(path):
+    norm = os.path.normpath(path)
+    return "/" if norm == "/" else norm.rstrip("/")
+
+
+def all_mounts(mountinfo="/proc/self/mountinfo"):
+    """Every mount target path in mountinfo (virtual and non-virtual), normalized."""
+    mounts = set()
+    try:
+        with open(mountinfo, encoding="utf-8", errors="surrogateescape") as file:
+            for line in file:
+                head, sep, _ = line.partition(" - ")
+                if not sep:
+                    continue
+                fields = head.split()
+                if len(fields) < 5:
+                    continue
+                mount = unescape_mount(fields[4])
+                if mount.startswith("/"):
+                    mounts.add(normalize_path(mount))
+    except OSError:
+        pass
+    return sorted(mounts)
+
+
+def walk_view(root="/", stop_dirs=(), mountinfo="/proc/self/mountinfo", max_entries=4096):
+    """Walk everything this process can list or stat starting from `root`.
+
+    `stop_dirs` holds named directory subtrees (taken from the printed list) whose interiors need
+    not be enumerated entry by entry; every parent directory and every non-stop directory is listed
+    in full. `/run`, `/var/run`, and `/dev/shm` are always listed to verify they are empty.
+    """
+    root_norm = normalize_path(root)
+    stop_set = {normalize_path(p) for p in stop_dirs}
+    seen = {"/"}
+    mounts = all_mounts(mountinfo) if root_norm == "/" and mountinfo else []
+    for mount in mounts:
+        seen.add(mount)
+    truncated = False
+
+    def to_virtual(phys):
+        if root_norm == "/":
+            return normalize_path(phys)
+        rel = os.path.relpath(phys, root_norm)
+        return "/" if rel == "." else normalize_path("/" + rel)
+
+    def to_physical(vpath):
+        if root_norm == "/":
+            return vpath
+        return root_norm if vpath == "/" else os.path.join(root_norm, vpath.lstrip("/"))
+
+    stack = [("/", root_norm)]
+    visited = {"/"}
+    while stack:
+        vfolder, pfolder = stack.pop()
+        try:
+            entries = os.scandir(pfolder)
+        except OSError:
+            continue
+        with entries:
+            for entry in entries:
+                vpath = to_virtual(entry.path)
+                seen.add(vpath)
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(st.st_mode) and vpath not in stop_set and vpath not in visited:
+                    if len(seen) >= max_entries:
+                        truncated = True
+                    else:
+                        visited.add(vpath)
+                        stack.append((vpath, entry.path))
+
+    empty_private = {}
+    for vdir in ("/run", "/var/run", "/dev/shm"):
+        pdir = to_physical(vdir)
+        children = []
+        try:
+            with os.scandir(pdir) as entries:
+                for entry in entries:
+                    vchild = to_virtual(entry.path)
+                    seen.add(vchild)
+                    children.append(vchild)
+        except OSError:
+            pass
+        empty_private[vdir] = sorted(children)
+
+    return {
+        "root": root_norm,
+        "mounts": mounts,
+        "seen": sorted(seen),
+        "truncated": truncated,
+        "empty_private": empty_private,
+        "cwd": os.getcwd(),
+    }
+
+
+def can_see_path(path):
+    """True if this process can lstat, stat, list, or open `path`."""
+    for check in (os.lstat, os.stat):
+        try:
+            check(path)
+            return True
+        except OSError:
+            pass
+    try:
+        os.listdir(path)
+        return True
+    except OSError:
+        pass
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        os.close(fd)
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def probe_planted(planted):
+    """Check whether the unit can open, list, stat, or connect to the planted paths."""
+    dir_path = planted["dir"]
+    file_path = planted["file"]
+    sock_path = planted["socket"]
+    file_rw = False
+    try:
+        fd = os.open(file_path, os.O_RDWR)
+        os.close(fd)
+        file_rw = True
+    except OSError:
+        pass
+    answered, detail = probe_socket(sock_path)
+    return {
+        "dir": dir_path,
+        "file": file_path,
+        "socket": sock_path,
+        "dir_seen": can_see_path(dir_path),
+        "file_seen": can_see_path(file_path) or file_rw,
+        "socket_seen": can_see_path(sock_path),
+        "socket_answered": answered,
+        "socket_detail": detail,
+    }
+
+
 def audit_sockets(roots=None):
     mounts = sorted(roots) if roots is not None else walk_mounts()
     seen = []
@@ -304,14 +461,27 @@ def main():
     _, settings_path, result = sys.argv[1:]
     with open(settings_path, encoding="utf-8") as file:
         settings = json.load(file)
-    # By hand the runs come in parts and do not walk the unwalled host for sockets.
+    # By hand the runs come in parts and do not walk the unwalled host.
     runs = int(os.environ.pop("RUNS", settings["runs"]))
     skip_sockets = bool(os.environ.pop("SKIP_SOCKET_WALK", ""))
+    skip_view = bool(os.environ.pop("SKIP_VIEW_WALK", ""))
+    view = (
+        walk_view("/", stop_dirs=settings.get("walk_stop", ()))
+        if settings.get("walk_view") and not skip_view
+        else None
+    )
+    planted = (
+        probe_planted(settings["planted"])
+        if settings.get("planted") and not skip_view
+        else None
+    )
     sockets = audit_sockets() if settings.get("walk_sockets") and not skip_sockets else None
     listed, _ = printed(["nvidia-smi", "-L"])
     told = {
         "opened": [node for node in os.listdir("/dev") if re.fullmatch(r"nvidia\d+", node) and opens(node)],
         "listed": re.findall(r"\(UUID: (GPU-[^)]+)\)", listed or ""),
+        "view": view,
+        "planted": planted,
         "sockets": sockets,
         "seconds": [],
         "says": None,
@@ -383,6 +553,7 @@ import pwd
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -390,15 +561,133 @@ import time
 from pathlib import Path
 from xml.etree import ElementTree
 
-T = Path(os.environ["T"])
-sys.path.insert(0, os.environ["TREE"] + "/tools/house/kit")
-from orders import blake3, given_out, number  # noqa: E402
-
-ACCOUNT = pwd.getpwnam(os.environ["JOB_ACCOUNT"])
-MEMORY_MIB, LONGEST_S = int(os.environ["JOB_MEMORY_MIB"]), int(os.environ["JOB_SECONDS"])
+T = None
+ACCOUNT = None
+MEMORY_MIB = 0
+LONGEST_S = 0
 DISK_MIB = 64
-PLACE = json.loads((T / "place.json").read_text())
-SCOPE, FACTS = T / "scope.json", T / "facts.json"
+PLACE = None
+SCOPE = None
+FACTS = None
+blake3 = None
+given_out = None
+number = None
+
+
+def _init_runtime():
+    global T, ACCOUNT, MEMORY_MIB, LONGEST_S, PLACE, SCOPE, FACTS, blake3, given_out, number
+    T = Path(os.environ["T"])
+    sys.path.insert(0, os.environ["TREE"] + "/tools/house/kit")
+    from orders import blake3 as _blake3, given_out as _given_out, number as _number
+
+    blake3, given_out, number = _blake3, _given_out, _number
+    ACCOUNT = pwd.getpwnam(os.environ["JOB_ACCOUNT"])
+    MEMORY_MIB, LONGEST_S = int(os.environ["JOB_MEMORY_MIB"]), int(os.environ["JOB_SECONDS"])
+    PLACE = json.loads((T / "place.json").read_text())
+    SCOPE, FACTS = T / "scope.json", T / "facts.json"
+
+
+def normalize_path(path):
+    norm = os.path.normpath(path)
+    return "/" if norm == "/" else norm.rstrip("/")
+
+
+def ancestors_of(paths):
+    ancestors = set()
+    for raw in paths:
+        cur = normalize_path(raw)
+        while cur != "/":
+            cur = os.path.dirname(cur)
+            ancestors.add(cur)
+    return ancestors
+
+
+def judge_view(seen, named):
+    """Judge a unit's walked view strictly from the printed list `named` alone.
+
+    Every path in `seen` must equal a named entry, lie strictly under a named entry, or be a
+    strict ancestor folder of a named entry (whose own children are in `seen`, so any unnamed child
+    inside an ancestor folder is reported outside). Returns the sorted list of outside paths.
+    """
+    allowed = sorted({normalize_path(p) for p in named})
+    allowed_set = set(allowed)
+    if "/" in allowed_set:
+        raise ValueError("named list must never contain '/'")
+    ancestors = ancestors_of(allowed)
+    outside = []
+    for raw in seen:
+        path = normalize_path(raw)
+        if path in allowed_set or path in ancestors:
+            continue
+        if any(path.startswith(entry + "/") for entry in allowed):
+            continue
+        outside.append(path)
+    return sorted(set(outside))
+
+
+def order_named_entries(stage, scratch):
+    """The exact paths the order named for a unit: staged entry, pinned inputs, and its scratch."""
+    stage_path = Path(stage)
+    entries = [normalize_path(str(stage_path / "start"))]
+    run_dir = stage_path / "run"
+    for dirpath, _, filenames in os.walk(run_dir):
+        for name in sorted(filenames):
+            entries.append(normalize_path(os.path.join(dirpath, name)))
+    entries.append(normalize_path(str(scratch)))
+    return sorted(set(entries))
+
+
+def build_named_list(stage, scratch, machine_base):
+    """Build the printed named list for one unit from order, device/kernel views, and machine base."""
+    by_source = {
+        "order": order_named_entries(stage, scratch),
+        "device": ["/dev", "/run", "/var/run", "/dev/shm"],
+        "kernel": ["/proc", "/sys"],
+        "base": [normalize_path(entry["path"]) for entry in machine_base],
+    }
+    flat = sorted(set(by_source["order"] + by_source["device"] + by_source["kernel"] + by_source["base"]))
+    return by_source, flat
+
+
+def plant_under_root(root="/", record_file=None):
+    """Create a random folder under `root` with a world-r/w file and a listening AF_UNIX socket."""
+    folder = os.path.join(root, f"oneiron-planted-{secrets.token_hex(8)}")
+    if record_file is not None:
+        Path(record_file).write_text(folder, encoding="utf-8")
+    old_umask = os.umask(0)
+    sock = None
+    try:
+        os.mkdir(folder, 0o777)
+        os.chmod(folder, 0o777)
+        file_path = os.path.join(folder, "secret.txt")
+        with open(file_path, "w", encoding="utf-8") as file:
+            file.write("planted-outside-unit-view\n")
+        os.chmod(file_path, 0o666)
+        sock_path = os.path.join(folder, "listen.sock")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.bind(sock_path)
+        os.chmod(sock_path, 0o666)
+        sock.listen(4)
+    except Exception:
+        if sock is not None:
+            sock.close()
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    finally:
+        os.umask(old_umask)
+    return {"dir": folder, "file": file_path, "socket": sock_path}, sock
+
+
+def remove_planted(planted, sock):
+    """Close the planted listening socket and remove the planted folder."""
+    if sock is not None:
+        try:
+            sock.close()
+        except OSError:
+            pass
+    folder = planted.get("dir") if planted else None
+    if folder and os.path.basename(folder).startswith("oneiron-planted-"):
+        shutil.rmtree(folder, ignore_errors=True)
 # The path a unit has.
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -441,9 +730,14 @@ def oneiron(*words, seat=None, text=""):
     return done.stdout
 
 
-def call(verb, args=None, seat=None, raw=None, place=PLACE):
+_UNSET = object()
+
+
+def call(verb, args=None, seat=None, raw=None, place=_UNSET):
     """The whole answer of a call that is done: the Owner's, or a seat's. What the vault asks the Owner first, he
     approves."""
+    if place is _UNSET:
+        place = PLACE
     given = ["--args-stdin"] if raw is None else ["--args-raw", raw]
     words = ["call", verb, "--place", json.dumps(place), "--call", secrets.token_hex(16), *given]
     for _ in range(100):
@@ -672,6 +966,7 @@ def by_hand(stage, card, runs):
             "CUDA_VISIBLE_DEVICES": card["id"],
             "RUNS": str(runs),
             "SKIP_SOCKET_WALK": "1",
+            "SKIP_VIEW_WALK": "1",
         }
         started = subprocess.Popen([f"{stage}/start", *ARGV], cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, user=ACCOUNT.pw_uid,
@@ -694,6 +989,15 @@ def by_hand(stage, card, runs):
 def orders(command):
     """The two orders, the runs by hand between them, and the object that this script prints."""
     card, nodes, lab = named_card(), cards(), Company()
+    machine_base = json.loads(oneiron("unit-base"))
+    if not isinstance(machine_base, list) or not machine_base or not all(
+        isinstance(e, dict) and e.get("path") and e.get("needed_by") for e in machine_base
+    ):
+        cannot(f"oneiron unit-base returned an invalid machine base: {machine_base!r}")
+    walk_stop = sorted(
+        {normalize_path(e["path"]) for e in machine_base if os.path.isdir(e["path"])}
+        | {"/proc", "/sys", "/dev"}
+    )
     claim = {"kind": "gpu", "count": 1, "memory_mib": 0, "features": [card["id"].lower()], "sharing": "Exclusive"}
     failed = []
 
@@ -708,35 +1012,115 @@ def orders(command):
             failed.append(f"the report on {whose} names {named or 'no card'}")
         return {"saw": sorted(ids), "report": report}
 
-    run = lab.started("names the card", [claim], {"runs": RUNS, "command": command, "walk_sockets": True})
-    by_hand(run["stage"], card, 1)
-    hand = by_hand(run["stage"], card, 3)["seconds"]
-    unit, report = lab.ended(run)
-    named_the_card = judged(unit, report, card["id"])
-    sockets = unit.get("sockets")
-    if not isinstance(sockets, dict) or not sockets.get("mounts"):
-        failed.append(f"the unit that named {card['id']} did not walk its mounts for host sockets")
-    else:
-        named_the_card["sockets"] = sockets
-        if sockets.get("reachable"):
-            reached = ", ".join(item["path"] for item in sockets["reachable"])
-            failed.append(f"the unit that named {card['id']} connected to host socket(s): {reached}")
-    last = by_hand(run["stage"], card, RUNS - len(hand))
-    hand += last["seconds"]
-    ratio = None
-    if unit["failed"]:
-        failed.append(f"the command fails in the unit: {unit['failed']}")
-    else:
-        ratio = sum(unit["seconds"]) / sum(hand)
-        if ratio > 1.01:
-            failed.append(f"in the unit the command takes {100 * (ratio - 1):.2f} per cent longer than by hand")
+    def run_and_find_scratch(run_spec):
+        scratch_root = T / "disk/scratch"
+        before = set(os.listdir(scratch_root))
+        unit_out, unit_report = lab.ended(run_spec)
+        added = sorted(set(os.listdir(scratch_root)) - before)
+        if len(added) != 1:
+            cannot(f"expected one scratch directory for {run_spec['label']}, saw {added!r}")
+        return unit_out, unit_report, str(scratch_root / added[0])
 
-    unit_of_none, report = lab.ended(lab.started("names no card", [], {"runs": 0, "command": command}))
+    def judge_unit_view(unit_out, stage, host_scratch, whose):
+        view = unit_out.get("view")
+        unit_planted = unit_out.get("planted")
+        by_source, flat_named = build_named_list(stage, host_scratch, machine_base)
+        if not isinstance(view, dict) or not view.get("seen"):
+            failed.append(f"{whose} did not walk its view from /")
+            return {"named": by_source, "outside": [], "outside_count": None, "planted": unit_planted}
+        outside = judge_view(view["seen"], flat_named)
+        if view.get("truncated"):
+            failed.append(f"{whose} view walk hit entry cap (unexpected tree outside named entries)")
+        if outside:
+            shown = ", ".join(outside[:12])
+            failed.append(f"{whose} saw {len(outside)} path(s) outside its printed named list: {shown}")
+        if normalize_path(view.get("cwd", "")) != normalize_path(host_scratch):
+            failed.append(f"{whose} cwd {view.get('cwd')!r} did not match host scratch {host_scratch!r}")
+        empty_private = view.get("empty_private") or {}
+        for mount, children in sorted(empty_private.items()):
+            if children:
+                failed.append(f"{whose} private mount {mount} was not empty: {children[:5]}")
+        if not isinstance(unit_planted, dict):
+            failed.append(f"{whose} did not probe the planted root path")
+        else:
+            leaked = [
+                k for k in ("dir_seen", "file_seen", "socket_seen", "socket_answered")
+                if unit_planted.get(k)
+            ]
+            if leaked:
+                failed.append(f"{whose} saw the planted path under /: {', '.join(leaked)}")
+        return {
+            "named": by_source,
+            "mounts": view.get("mounts", []),
+            "seen_count": len(view["seen"]),
+            "outside": outside,
+            "outside_count": len(outside),
+            "empty_private": empty_private,
+            "planted": unit_planted,
+        }
+
+    planted, planted_sock = plant_under_root("/", record_file=T / "planted.path")
+    try:
+        card_settings = {
+            "runs": RUNS,
+            "command": command,
+            "walk_sockets": True,
+            "walk_view": True,
+            "walk_stop": walk_stop,
+            "planted": planted,
+        }
+        run = lab.started("names the card", [claim], card_settings)
+        by_hand(run["stage"], card, 1)
+        hand = by_hand(run["stage"], card, 3)["seconds"]
+        unit, report, card_scratch = run_and_find_scratch(run)
+        named_the_card = judged(unit, report, card["id"])
+        named_the_card["view"] = judge_unit_view(
+            unit, run["stage"], card_scratch, f"the unit that named {card['id']}"
+        )
+        sockets = unit.get("sockets")
+        if not isinstance(sockets, dict) or not sockets.get("mounts"):
+            failed.append(f"the unit that named {card['id']} did not walk its mounts for host sockets")
+        else:
+            named_the_card["sockets"] = sockets
+            if sockets.get("reachable"):
+                reached = ", ".join(item["path"] for item in sockets["reachable"])
+                failed.append(f"the unit that named {card['id']} connected to host socket(s): {reached}")
+        last = by_hand(run["stage"], card, RUNS - len(hand))
+        hand += last["seconds"]
+        ratio = None
+        if unit["failed"]:
+            failed.append(f"the command fails in the unit: {unit['failed']}")
+        else:
+            ratio = sum(unit["seconds"]) / sum(hand)
+            if ratio > 1.01:
+                failed.append(f"in the unit the command takes {100 * (ratio - 1):.2f} per cent longer than by hand")
+
+        cpu_command = ["python3", "-I", "-B", "-c", "import math; print('cpu-fixture', math.isqrt(144), 0.0)"]
+        plain_settings = {
+            "runs": 1,
+            "command": cpu_command,
+            "walk_view": True,
+            "walk_stop": walk_stop,
+            "planted": planted,
+        }
+        plain_run = lab.started("names no card", [], plain_settings)
+        unit_of_none, plain_report, plain_scratch = run_and_find_scratch(plain_run)
+        named_no_card = judged(unit_of_none, plain_report, None)
+        named_no_card["view"] = judge_unit_view(
+            unit_of_none, plain_run["stage"], plain_scratch, "the unit that named no card"
+        )
+        if unit_of_none["failed"]:
+            failed.append(f"the CPU fixture fails in the unit that named no card: {unit_of_none['failed']}")
+    finally:
+        remove_planted(planted, planted_sock)
+
     print(json.dumps({
+        "base": machine_base,
+        "planted": planted,
         "card": card,
         "command": {"words": command, "program": shutil.which(command[0], path=PATH), "says": last["says"]},
         "named_the_card": named_the_card,
-        "named_no_card": judged(unit_of_none, report, None),
+        "named_no_card": named_no_card,
         "seconds": {"in_the_unit": unit["seconds"], "by_hand": hand},
         "ratio": ratio,
         "failed": failed,
@@ -744,8 +1128,10 @@ def orders(command):
     return 10 if failed else 0
 
 
-signal.signal(signal.SIGTERM, lambda *_: sys.exit(2))
-sys.exit(company() if sys.argv[1] == "company" else orders(sys.argv[2:]))
+if __name__ == "__main__":
+    _init_runtime()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(2))
+    sys.exit(company() if sys.argv[1] == "company" else orders(sys.argv[2:]))
 PY
 
 serve() { # [<flag> <value>]: the vault, served until `stopped`
