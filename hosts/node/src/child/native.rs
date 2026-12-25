@@ -1117,6 +1117,17 @@ impl NativeSupervisor {
             })
             .count()
     }
+
+    /// How many children [`Self::revoke`] of `grant` would count now. It only looks: the laboratory's way to know that
+    /// a start under way has put its child on the live list.
+    #[doc(hidden)]
+    pub fn live(&self, grant: &Id) -> usize {
+        let children = self.children.lock().unwrap_or_else(PoisonError::into_inner);
+        let running = children.running.iter().filter_map(Weak::upgrade);
+        running
+            .filter(|r| r.grant == *grant && !r.revoked.load(Ordering::SeqCst))
+            .count()
+    }
 }
 
 /// Active lease on a confined `serve` native worker and its private `AF_UNIX` channel.

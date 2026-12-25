@@ -213,16 +213,31 @@ fn socket_mode_budget_overflow_and_reap_timeout_are_enforced_with_cleanup() {
     rig.clean(of_stays);
 }
 
+/// Whether a thread, by its folder in `/proc`, waits in the kernel: what it called is under way.
+fn waits(task: &Path) -> bool {
+    let stat = fs::read_to_string(task.join("stat")).unwrap_or_default();
+    stat.rsplit_once(") ")
+        .is_some_and(|(_, state)| state.starts_with('S'))
+}
+
 /// A revoke wins over whatever is under way: a start, a read, a write into a full socket.
 #[test]
 fn concurrent_revoke_precedence_during_in_flight_recv_and_send() {
     let revoked = |rig: &Rig, act: &mut (dyn FnMut() -> Option<Name> + Send)| {
+        let task = OnceLock::<PathBuf>::new();
         thread::scope(|scope| {
-            let act = scope.spawn(|| act());
-            wait_for("the run", || {
-                (fs::read_dir(rig.runs.path()).unwrap().count() > 0).then_some(())
+            let act = scope.spawn(|| {
+                task.set(fs::canonicalize("/proc/thread-self").unwrap())
+                    .unwrap();
+                act()
             });
-            thread::sleep(Duration::from_millis(60));
+            // Two orders: the child is on the live list, which the revoke counts (a start lists it some time after it made
+            // the run folder), and the act is under way, waiting on that child.
+            wait_for("the act to wait on its live child", || {
+                let live = rig.supervisor.live(&rig.grant()) == 1;
+                let under_way = live && task.get().is_some_and(|task| waits(task));
+                (under_way || act.is_finished()).then_some(())
+            });
             assert!(!act.is_finished());
             let asked = Instant::now();
             assert_eq!(rig.supervisor.revoke(&rig.grant()), 1);
