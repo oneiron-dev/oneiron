@@ -52,7 +52,7 @@ use crate::settings::{KEY_LEND_NEEDS_BASIS, KEY_REVEAL_NEEDS_BASIS, LeavingGuard
 use crate::envelope::wipe_vec;
 use crate::keystore::witness::CommitWitness;
 use crate::{Keystore, LendId, SecretId, WrapKeyHandle, words};
-use crate::broker::{Binding, Placement};
+use crate::broker::{Binding, Placement, PlacementKind};
 use crate::envelope::Envelope;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Life, Name, Refusal, Row};
@@ -303,6 +303,53 @@ impl CustodyRecord {
     }
     fn version_entry(&self, number: u32) -> Option<&KeptVersion> {
         self.versions.iter().find(|v| v.number == number)
+    }
+}
+
+/// The custody metadata of one kept secret, projected from a [`CustodyRecord`] with no value
+/// bytes, no version envelopes, no wrapping-key handles, no deposit handles, no lend ids, and no
+/// [`Placement`] members.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedSecret {
+    pub secret: SecretId,
+    /// The text `secret.put` handed (`[secret:<short id>]`).
+    pub handle: String,
+    pub state: ValueState,
+    pub place: Place,
+    pub bindings: Vec<Binding>,
+    pub placement: PlacementKind,
+    pub paid: bool,
+    /// The newest version's number (0 when there is none).
+    pub version: u32,
+    pub open_lends: u32,
+    pub reveals: u32,
+}
+
+impl From<&CustodyRecord> for ListedSecret {
+    fn from(record: &CustodyRecord) -> ListedSecret {
+        let CustodyRecord {
+            id,
+            state,
+            place,
+            bindings,
+            placement,
+            paid,
+            versions,
+            open_lends,
+            reveals,
+        } = record;
+        ListedSecret {
+            secret: *id,
+            handle: record.handle().text(),
+            state: *state,
+            place: *place,
+            bindings: bindings.clone(),
+            placement: placement.kind(),
+            paid: *paid,
+            version: versions.last().map_or(0, |v| v.number),
+            open_lends: u32::try_from(open_lends.len()).unwrap_or(u32::MAX),
+            reveals: *reveals,
+        }
     }
 }
 

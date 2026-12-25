@@ -25,7 +25,7 @@
 //!    If the commit is refused, the ticket is dropped and no byte leaves; an open lend whose bytes
 //!    never left ends at its cutoff (`tick`).
 
-use super::{args, effects, needs_handle, output, write, words};
+use super::{args, effects, needs_handle, output, read, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_base::fingerprint::Id;
@@ -39,7 +39,7 @@ use core_secret::custody::{
     RevealAsk, RevealBasis, TABLE_CUSTODY, TABLE_LEND, WORK_LEND_CLEANUP,
 };
 use core_secret::settings::LeavingGuards;
-use core_secret::{CustodyRecord, Keystore, LendId, LendRecord, SecretId};
+use core_secret::{CustodyRecord, Keystore, LendId, LendRecord, ListedSecret, SecretId};
 use core_decls::setting::Loss;
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -52,6 +52,7 @@ pub const REVEAL: Name = Name::new("secret.reveal");
 pub const ROTATE: Name = Name::new("secret.rotate");
 pub const TAKE_BACK: Name = Name::new("secret.take_back");
 pub const ERASE: Name = Name::new("secret.erase");
+pub const LIST: Name = Name::new("secret.list");
 
 // --- Input and output forms -------------------------------------------------------------------
 
@@ -151,6 +152,14 @@ pub struct SecretArgs {
     pub secret: SecretId,
 }
 
+/// What `secret.list` answers: custody metadata of every secret standing at or inside the asked
+/// place within the caller's reach, with no value bytes, version bytes, wrapping-key handle,
+/// deposit handle, lend id, or placement member.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretList {
+    pub secrets: Vec<ListedSecret>,
+}
+
 // --- Declarations -----------------------------------------------------------------------------
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
@@ -173,6 +182,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb {
             decl: write(ERASE, "secret.secret_args", "secret.custody_receipt", classes::ERASE, Undo::OneWay, &[effects::CUSTODY, guarded::ERASE], &[Loss::DataWithNoCopy], ERASE),
             run: erase,
+        },
+        CoreVerb {
+            decl: read(LIST, "secret.nothing", "secret.listed", LIST),
+            run: list,
         },
     ]
 }
@@ -433,6 +446,69 @@ fn take_back(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<
     Ok(CoreAnswer { output: receipt(&closed.receipt), batch: closed_rows(version, &closed, &lends), acts: Vec::new() })
 }
 
+/// True when every holder on this act holds `secret.list` at `place`. At `cx.place` itself the
+/// Gate already proved `secret.list`; at a sub-place strictly inside `cx.place`, a Grant standing
+/// at `cx.place` may have been narrowed away, so we judge again there.
+fn may_list_at(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, place: &Place) -> bool {
+    if *place == cx.place {
+        return true;
+    }
+    let chain = crate::core_body::chain_at(view, place)
+        .unwrap_or_else(|_| core_scope::ParentChain::alone(*place));
+    let f = facts.folded;
+    let reach = core_grant::Reach::At(*place);
+    let holds = |holder| {
+        core_grant::judge_with(
+            holder,
+            &LIST,
+            &reach,
+            &f.grant,
+            f.role_table(),
+            &f.people,
+            &chain,
+            facts.times.authority,
+        )
+        .into_result()
+        .is_ok()
+    };
+    holds(&cx.actor) && (cx.for_whom == cx.actor || holds(&cx.for_whom))
+}
+
+/// List custody metadata at and inside `cx.place` without opening the keystore, writing any row,
+/// or counting any reveal or lend.
+fn list(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let (): () = args(&LIST, input)?;
+    let mut secrets = Vec::new();
+    for (_, row) in view.scan(&TABLE_CUSTODY, b"") {
+        if !row.place.is_inside(&cx.place) {
+            continue;
+        }
+        let Some(record) = custody_record_of(&row) else {
+            continue;
+        };
+        if !record.place.is_inside(&cx.place) {
+            continue;
+        }
+        if !may_list_at(cx, view, facts, &row.place)
+            || (record.place != row.place && !may_list_at(cx, view, facts, &record.place))
+        {
+            continue;
+        }
+        secrets.push(ListedSecret::from(&record));
+    }
+    secrets.sort_by_key(|s| s.secret);
+    Ok(CoreAnswer {
+        output: output(&SecretList { secrets }),
+        batch: Batch::new(),
+        acts: Vec::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
@@ -642,6 +718,292 @@ mod tests {
         row.body = core_secret::custody::row_body(&record);
         assert_eq!(lend_record_of(&row), Some(record));
     }
+
+    #[test]
+    fn list_returns_records_at_and_under_asked_place_with_counts_and_skips_narrowed_or_corrupt() {
+        use core_decls::grant::Holder;
+        use core_grant::rows::{GrantRow, KIND_GRANT, TABLE_GRANT};
+        use core_grant::{Giver, Grant, GrantId, GrantKind, GrantState, Narrowing, Reach};
+        use core_rows::scope::Axis;
+        use core_secret::PlacementKind;
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let mut bed = Bed::with_owner("ann");
+        bed.folded
+            .people
+            .admit(person("bob"), core_people::PersonKind::Human);
+        let mut ks = Keystore::in_memory();
+
+        let world = place();
+        let sub_ok = Place {
+            facet: Axis::One(id("facet-ok")),
+            ..world
+        };
+        let sub_blocked = Place {
+            facet: Axis::One(id("facet-blocked")),
+            ..world
+        };
+        let other_world = Place::whole_world(id("other-world"));
+
+        let put_at = |bed: &mut Bed,
+                      ks: &mut Keystore,
+                      at: Place,
+                      placement: Placement,
+                      paid: bool,
+                      label: &str| {
+            let mut cx = bed.cx(person("ann"), label);
+            cx.place = at;
+            let pending = core_secret::custody::deposit(
+                ks,
+                SecretValue::new(format!("secret-bytes-{label}").into_bytes()),
+                None,
+            )
+            .expect("deposit");
+            let a = PutDepositedArgs {
+                bindings: vec![binding()],
+                placement,
+                paid,
+                pending,
+            };
+            let ans = put_deposited(ks, &cx, &bed.store.snapshot(), &frame(&a), &bed.facts())
+                .expect("put");
+            let done: PutDone = postcard::from_bytes(&ans.output).unwrap();
+            bed.apply(ans.batch);
+            done
+        };
+
+        let s_world = put_at(
+            &mut bed,
+            &mut ks,
+            world,
+            Placement::Header("x-never-shown-header".into()),
+            false,
+            "world",
+        );
+        // Rotate, reveal, and lend s_world so version=2, reveals=1, open_lends=1.
+        let next = core_secret::custody::deposit(
+            &mut ks,
+            SecretValue::new(b"rotated-secret-value-0002".to_vec()),
+            Some(s_world.secret),
+        )
+        .expect("next deposit");
+        let rot_cx = bed.cx(person("ann"), "rot");
+        let rot = rotate_deposited(
+            &ks,
+            &rot_cx,
+            &bed.store.snapshot(),
+            &frame(&RotateDepositedArgs {
+                secret: s_world.secret,
+                pending: next,
+            }),
+            &bed.facts(),
+        )
+        .expect("rotate");
+        bed.apply(rot.batch);
+        let rev = bed
+            .run(
+                &verb("secret.reveal"),
+                person("ann"),
+                "rev",
+                &RevealArgs {
+                    secret: s_world.secret,
+                    why: "check".into(),
+                    basis: Some(RevealBasis::OwnerYes(id("yes-rev"))),
+                },
+            )
+            .expect("reveal");
+        bed.apply(rev.batch);
+        let lent = bed
+            .run(
+                &verb("secret.lend"),
+                person("ann"),
+                "lend",
+                &LendArgs {
+                    secret: s_world.secret,
+                    holder: id("holder"),
+                    target: LendTarget::Sandbox(id("sb")),
+                    until: Moment(10_000),
+                    basis: Some(LendBasis::OwnerYes(id("yes-lend"))),
+                },
+            )
+            .expect("lend");
+        bed.apply(lent.batch);
+
+        let s_sub_ok = put_at(&mut bed, &mut ks, sub_ok, Placement::BearerHeader, true, "sub-ok");
+        let s_sub_blocked = put_at(
+            &mut bed,
+            &mut ks,
+            sub_blocked,
+            Placement::ClientSecret {
+                issuer: Destination {
+                    host: "issuer.example.test".into(),
+                    subdomains: false,
+                },
+            },
+            false,
+            "sub-blocked",
+        );
+        let _s_other = put_at(
+            &mut bed,
+            &mut ks,
+            other_world,
+            Placement::BearerHeader,
+            false,
+            "other-world",
+        );
+        let s_taken_back = put_at(
+            &mut bed,
+            &mut ks,
+            world,
+            Placement::BearerHeader,
+            false,
+            "taken-back",
+        );
+        let tb = bed
+            .run(
+                &verb("secret.take_back"),
+                person("ann"),
+                "tb",
+                &SecretArgs {
+                    secret: s_taken_back.secret,
+                },
+            )
+            .expect("take_back");
+        bed.apply(tb.batch);
+
+        let s_erased = put_at(
+            &mut bed,
+            &mut ks,
+            world,
+            Placement::BearerHeader,
+            false,
+            "erased",
+        );
+        let (erased_ans, _) = erase_rows(
+            &bed.store.snapshot(),
+            &frame(&SecretArgs {
+                secret: s_erased.secret,
+            }),
+        )
+        .expect("erase_rows");
+        bed.apply(erased_ans.batch);
+        // Rewrite the erased record in Secret's stored form to verify `list` reads both forms.
+        let (erased_rec, _) = read_record(&bed.store.snapshot(), s_erased.secret).unwrap();
+        bed.apply(Batch::new().put(Draft::new(
+            custody_key(s_erased.secret),
+            KIND_CUSTODY_RECORD,
+            world,
+            core_secret::custody::row_body(&erased_rec),
+        )));
+
+        // Plant a corrupt row in TABLE_CUSTODY at world; `list` skips it cleanly.
+        bed.apply(Batch::new().put(Draft::new(
+            RowKey::by_id(TABLE_CUSTODY, id("corrupt-custody-row")),
+            KIND_CUSTODY_RECORD,
+            world,
+            b"not-a-custody-record".to_vec(),
+        )));
+
+        // Give bob a Grant of `secret.list` at `world`, narrowed away at `sub_blocked`.
+        let mut bob_powers = BTreeSet::new();
+        bob_powers.insert(LIST);
+        let mut narrowed_out = BTreeSet::new();
+        narrowed_out.insert(LIST);
+        let bob_grant = Grant {
+            id: GrantId::of(&[b"bob-list-grant"]),
+            holder: Holder::person(person("bob")),
+            role: None,
+            powers: bob_powers,
+            reach: Reach::At(world),
+            giver: Giver::Root,
+            parent: None,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            narrowings: vec![Narrowing {
+                at: Reach::At(sub_blocked),
+                removes: narrowed_out,
+            }],
+        };
+        bed.apply(Batch::new().put(Draft::of(
+            RowKey::by_id(TABLE_GRANT, bob_grant.id.0),
+            KIND_GRANT,
+            world,
+            &GrantRow::vault(bob_grant, GrantState::Standing),
+        )));
+        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot())
+            .0
+            .into();
+
+        let run_list = |who: &str, at: Place| {
+            let mut cx = bed.cx(person(who), "list");
+            cx.place = at;
+            let ans = (verb("secret.list").run)(&cx, &bed.store.snapshot(), &frame(&()), &bed.facts())
+                .expect("secret.list");
+            assert!(ans.batch.is_empty(), "secret.list writes nothing");
+            assert!(ans.acts.is_empty(), "secret.list emits no acts");
+            postcard::from_bytes::<SecretList>(&ans.output).expect("decode SecretList")
+        };
+
+        // Owner at world sees world + sub_ok + sub_blocked + taken_back + erased (not other_world).
+        let owner_world = run_list("ann", world);
+        let owner_ids: BTreeSet<SecretId> = owner_world.secrets.iter().map(|s| s.secret).collect();
+        let expected_owner: BTreeSet<SecretId> = [
+            s_world.secret,
+            s_sub_ok.secret,
+            s_sub_blocked.secret,
+            s_taken_back.secret,
+            s_erased.secret,
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(owner_ids, expected_owner);
+
+        let w = owner_world
+            .secrets
+            .iter()
+            .find(|s| s.secret == s_world.secret)
+            .unwrap();
+        assert_eq!(w.handle, s_world.handle);
+        assert_eq!(w.state, ValueState::Kept);
+        assert_eq!(w.placement, PlacementKind::Header);
+        assert_eq!(w.version, 2);
+        assert_eq!(w.open_lends, 1);
+        assert_eq!(w.reveals, 1);
+
+        let tb_item = owner_world
+            .secrets
+            .iter()
+            .find(|s| s.secret == s_taken_back.secret)
+            .unwrap();
+        assert_eq!(tb_item.state, ValueState::TakenBack);
+
+        let er_item = owner_world
+            .secrets
+            .iter()
+            .find(|s| s.secret == s_erased.secret)
+            .unwrap();
+        assert_eq!(er_item.state, ValueState::Erased);
+
+        // Owner at sub_ok sees only s_sub_ok.
+        let owner_sub = run_list("ann", sub_ok);
+        assert_eq!(owner_sub.secrets.len(), 1);
+        assert_eq!(owner_sub.secrets[0].secret, s_sub_ok.secret);
+        assert_eq!(owner_sub.secrets[0].paid, true);
+
+        // Bob at world sees world + sub_ok + taken_back + erased, but NOT sub_blocked (narrowed).
+        let bob_world = run_list("bob", world);
+        let bob_ids: BTreeSet<SecretId> = bob_world.secrets.iter().map(|s| s.secret).collect();
+        assert!(!bob_ids.contains(&s_sub_blocked.secret));
+        let expected_bob: BTreeSet<SecretId> = [
+            s_world.secret,
+            s_sub_ok.secret,
+            s_taken_back.secret,
+            s_erased.secret,
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(bob_ids, expected_bob);
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
@@ -657,4 +1019,6 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<RevealArgs>(Name::new("secret.reveal_args"));
     w.form::<RotateArgs>(Name::new("secret.rotate_args"));
     w.form::<SecretArgs>(Name::new("secret.secret_args"));
+    w.form::<()>(Name::new("secret.nothing"));
+    w.form::<SecretList>(Name::new("secret.listed"));
 }

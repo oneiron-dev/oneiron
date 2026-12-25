@@ -993,6 +993,147 @@ fn the_rules_of_secrets_signed_acts() {
     assert_eq!(fold_act(&mut part, ActParts { kind: &Name::new("grant.mint"), payload: &[], signer: &owner }, &as_owner).unwrap_err().word, words::ACT_KIND_UNKNOWN);
     assert_eq!(fold_act(&mut part, ActParts { kind: &WORLD_KEY_WRAPS, payload: &[9, 9], signer: &machine }, &as_machine).unwrap_err().word, words::ACT_UNREADABLE);
 }
+#[test]
+fn listed_secret_projects_every_placement_kind_and_never_carries_value_or_key_bytes() {
+    use crate::renewal::RenewalClient;
+
+    let mut ks = Keystore::in_memory();
+    let other_secret = SecretId::of(&[b"confidential-client-secret"]);
+    let issuer = Destination {
+        host: "issuer.example.test".into(),
+        subdomains: false,
+    };
+    let cases = [
+        (Placement::BearerHeader, PlacementKind::BearerHeader),
+        (
+            Placement::Header("x-custom-secret-header".into()),
+            PlacementKind::Header,
+        ),
+        (
+            Placement::BearerRenewed {
+                issuer: issuer.clone(),
+                path: "/oauth/secret-token-path".into(),
+            },
+            PlacementKind::BearerRenewed,
+        ),
+        (
+            Placement::BearerRenewedByClient {
+                issuer: issuer.clone(),
+                path: "/oauth/client-token-path".into(),
+                client: RenewalClient::Confidential {
+                    id: "confidential-client-id-marker".into(),
+                    secret: Handle(other_secret),
+                },
+            },
+            PlacementKind::BearerRenewedByClient,
+        ),
+        (
+            Placement::ClientSecret {
+                issuer: issuer.clone(),
+            },
+            PlacementKind::ClientSecret,
+        ),
+    ];
+
+    for (idx, (placement, expected_kind)) in cases.into_iter().enumerate() {
+        let secret_bytes = Keystore::random(32);
+        let ask = PutAsk {
+            place: world_place(),
+            bindings: vec![binding()],
+            placement,
+            paid: idx % 2 == 1,
+            by: PutBy::Owner(id("owner")),
+            now: Moment(10 + idx as u64),
+        };
+        let kept = put(&mut ks, SecretValue::new(secret_bytes.clone()), ask).expect("put");
+        let rotated_bytes = Keystore::random(32);
+        let (record, _) = rotate(
+            &mut ks,
+            &kept.record,
+            SecretValue::new(rotated_bytes.clone()),
+            id("owner"),
+            Moment(20 + idx as u64),
+        )
+        .expect("rotate");
+        let revealed = reveal(
+            &record,
+            RevealAsk {
+                to: id("owner"),
+                why: "audit".into(),
+                basis: Some(RevealBasis::OwnerYes(id("yes"))),
+            },
+        )
+        .expect("reveal");
+        let lent = if !revealed.record.paid {
+            Some(lend(&revealed.record, lend_ask(10_000)).expect("lend"))
+        } else {
+            None
+        };
+        let current = lent.as_ref().map_or(&revealed.record, |l| &l.record);
+
+        let listed = ListedSecret::from(current);
+        assert_eq!(listed.secret, current.id);
+        assert_eq!(listed.handle, kept.handle.text());
+        assert_eq!(listed.state, ValueState::Kept);
+        assert_eq!(listed.place, world_place());
+        assert_eq!(listed.bindings, vec![binding()]);
+        assert_eq!(listed.placement, expected_kind);
+        assert_eq!(listed.paid, idx % 2 == 1);
+        assert_eq!(listed.version, 2);
+        assert_eq!(listed.open_lends, u32::from(lent.is_some()));
+        assert_eq!(listed.reveals, 1);
+
+        let encoded = postcard::to_allocvec(&listed).expect("encode listed");
+        let debug = format!("{listed:?}");
+        let other_stored = other_secret.0.to_stored();
+        let other_hex = other_secret.0.to_hex();
+        for forbidden in [
+            secret_bytes.as_slice(),
+            &secret_bytes[..8],
+            rotated_bytes.as_slice(),
+            &rotated_bytes[..8],
+            b"x-custom-secret-header".as_slice(),
+            b"/oauth/secret-token-path".as_slice(),
+            b"/oauth/client-token-path".as_slice(),
+            b"confidential-client-id-marker".as_slice(),
+            other_stored.as_slice(),
+            other_hex.as_bytes(),
+        ] {
+            assert!(!contains(&encoded, forbidden), "postcard leaked bytes");
+            assert!(!contains(debug.as_bytes(), forbidden), "Debug leaked bytes");
+        }
+        for version in &current.versions {
+            assert!(!contains(&encoded, &version.wrap.0.to_stored()));
+            assert!(!contains(
+                debug.as_bytes(),
+                version.wrap.0.to_hex().as_bytes()
+            ));
+            if let Some(env) = &version.sealed {
+                assert!(!contains(&encoded, env.as_bytes()));
+                assert!(!contains(&encoded, &env.as_bytes()[..8]));
+            }
+        }
+        for lend_id in &current.open_lends {
+            assert!(!contains(&encoded, &lend_id.0.to_stored()));
+            assert!(!contains(debug.as_bytes(), lend_id.0.to_hex().as_bytes()));
+        }
+    }
+
+    let mut record = keep(&mut ks, "state-check-value-0123456789abcd", false);
+    let closed = take_back(&record, &[], id("owner")).expect("take back");
+    let listed_tb = ListedSecret::from(&closed.record);
+    assert_eq!(listed_tb.state, ValueState::TakenBack);
+    assert_eq!(listed_tb.open_lends, 0);
+
+    let prepared = prepare_erase(&closed.record, &[]).expect("prepare erase");
+    let listed_erased = ListedSecret::from(&prepared.closed.record);
+    assert_eq!(listed_erased.state, ValueState::Erased);
+    assert_eq!(listed_erased.open_lends, 0);
+
+    record.versions.clear();
+    assert_eq!(ListedSecret::from(&record).version, 0);
+}
+
 /// The encryption switch, piece 6, the part that lives in Secret: the algorithm id, the split of the receiving key, key handles.
 mod part_keys;
 /// The small guards of the Five-Loss Guard List that stand nowhere else.

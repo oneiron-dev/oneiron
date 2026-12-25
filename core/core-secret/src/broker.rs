@@ -91,7 +91,29 @@ pub enum Placement {
     ClientSecret { issuer: Destination },
 }
 
+/// The kind of a kept value's [`Placement`], carrying none of its members: safe to list without
+/// disclosing a header name, a renewal issuer or path, or a confidential client's secret handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlacementKind {
+    BearerHeader,
+    Header,
+    BearerRenewed,
+    BearerRenewedByClient,
+    ClientSecret,
+}
+
 impl Placement {
+    /// The kind of this placement, with none of its members carried.
+    pub fn kind(&self) -> PlacementKind {
+        match self {
+            Placement::BearerHeader => PlacementKind::BearerHeader,
+            Placement::Header(_) => PlacementKind::Header,
+            Placement::BearerRenewed { .. } => PlacementKind::BearerRenewed,
+            Placement::BearerRenewedByClient { .. } => PlacementKind::BearerRenewedByClient,
+            Placement::ClientSecret { .. } => PlacementKind::ClientSecret,
+        }
+    }
+
     /// The issuer, the path and the client of a login that renews itself; `None` for a value that does not.
     pub fn renewal(&self) -> Option<(&Destination, &str, Option<&RenewalClient>)> {
         match self {

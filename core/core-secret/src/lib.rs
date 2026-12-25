@@ -78,9 +78,10 @@ pub mod settings;
 pub mod signing;
 pub mod world_key;
 
+pub use broker::PlacementKind;
 pub use custody::{
     CommitProof, CustodyRecord, Handle, KEPT_VALUE_LIFE, LEND_LIFE, LendRecord, LendState,
-    SecretValue, ValueState, committed_body_digest,
+    ListedSecret, SecretValue, ValueState, committed_body_digest,
 };
 pub use envelope::{
     ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for,
