@@ -118,6 +118,8 @@ mod lineage_of_two_writes_tests;
 #[cfg(test)]
 mod lineage_follows_its_row_tests;
 #[cfg(test)]
+mod a_row_that_left_without_its_lineage_tests;
+#[cfg(test)]
 mod sends_changes_tests;
 #[cfg(test)]
 mod versions_beside_hold_tests;
