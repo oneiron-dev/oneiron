@@ -1,16 +1,24 @@
 //! End-to-end tests of row `an-invited-person-comes-in-at-the-outside-door-by-one-line` over the
 //! live outside WebSocket door on loopback in a rooted vault.
 
-use core_people::InvitationId;
+use core_gate::call::HandedValue;
+use core_gate::core_body::part_b::people;
+use core_gate::open::Start;
+use core_gate::types::{CallAnswer, CallId, CallReq};
+use core_pack_api::ActInput;
+use core_people::{InvitationId, PersonId, PersonKind, Presented};
+use core_vault::ActBody;
 use host_node::door::{
-    INVITE_ADDRESS_MISSING, INVITE_LINE_PREFIX, INVITE_LINE_UNREADABLE, InviteLine, OwnKey,
+    self, INVITE_ADDRESS_MISSING, INVITE_LINE_PREFIX, INVITE_LINE_UNREADABLE, InviteLine, OwnKey,
     TURN_TRACE_VAR, join_by_invite_line, ws_client,
 };
-use proofs_host::program::{Home, fed, program_is};
+use host_node::{Host, Opening};
+use proofs_host::program::{Home, fed, program_is, wait_for};
+use proofs_host::{Machine, open as open_host};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_host-node");
@@ -527,7 +535,9 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
     {
         let host = home.machine.open();
         let snap = host.gate().store_snapshot();
+        let mut checked_rows = 0usize;
         for (key, row) in snap.raw_rows() {
+            checked_rows += 1;
             for blob in [&key.key[..], &row.body[..]] {
                 assert!(
                     !contains_bytes(blob, &secret),
@@ -546,11 +556,13 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
                 );
             }
         }
+        assert!(checked_rows > 0, "must scan stored rows before accept");
         host.close();
     }
     let mut files = Vec::new();
     scan_dir_files(&home.machine.data(), &mut files);
     scan_dir_files(&home.machine.keys(), &mut files);
+    assert!(!files.is_empty(), "must scan vault and key files");
     for (name, bytes) in &files {
         assert!(!contains_bytes(bytes, &secret), "{name} held raw secret");
         assert!(
@@ -595,6 +607,7 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
     let mut key_files = Vec::new();
     scan_dir_files(&home.machine.keys(), &mut key_files);
     scan_dir_files(&heidi_keys, &mut key_files);
+    assert!(!key_files.is_empty(), "must scan key files after accept");
     for (name, bytes) in &key_files {
         assert!(!contains_bytes(bytes, &secret), "{name} held raw secret");
         assert!(
@@ -609,6 +622,7 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
     {
         let host = home.machine.open();
         let snap = host.gate().store_snapshot();
+        let (mut saw_invitation, mut saw_call) = (false, false);
         for (key, row) in snap.raw_rows() {
             assert!(
                 !contains_bytes(&row.body, line.as_bytes()),
@@ -616,6 +630,8 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
                 key.table
             );
             if key.table.as_str() == "people.invitation" || key.table.as_str() == "gate.call" {
+                saw_invitation |= key.table.as_str() == "people.invitation";
+                saw_call |= key.table.as_str() == "gate.call";
                 assert!(
                     !contains_bytes(&row.body, &secret),
                     "row {} held raw secret after accept",
@@ -628,6 +644,10 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
                 );
             }
         }
+        assert!(
+            saw_invitation && saw_call,
+            "must check both people.invitation and gate.call rows after accept"
+        );
         host.close();
     }
 }
@@ -708,4 +728,328 @@ fn with_no_address_known_the_answer_says_so_and_the_join_with_an_address_beside_
         json!({"kind": "Person", "id": person})
     );
     let _ = wire.close();
+}
+
+struct ServedUnrooted {
+    machine: Machine,
+    owner_door: PathBuf,
+    ws_addr: String,
+    serving: Option<std::thread::JoinHandle<Host>>,
+}
+
+impl ServedUnrooted {
+    fn open_with_invite(label: &str) -> (Self, PersonId, String) {
+        let machine = Machine::new();
+        let mut opening = Opening::on_this_machine(machine.data(), machine.keys());
+        opening.first_person = "Ann".to_owned();
+        opening.start = Start::NoRootYet;
+        let mut host = open_host(opening);
+        assert!(
+            !host.gate().standing().rooted,
+            "unrooted vault must report rooted=false"
+        );
+        assert!(
+            host.gate().standing().vault.is_none(),
+            "unrooted vault must carry no vault id"
+        );
+
+        let args = people::InviteArgs {
+            kind: PersonKind::Human,
+            label: label.to_owned(),
+            lasts: 86_400_000,
+            by_link: true,
+            asks_account: false,
+        };
+        let input = ActInput {
+            args: postcard::to_allocvec(&args).expect("invite args encode"),
+            ..ActInput::default()
+        }
+        .encode();
+        let answer = host.call(CallReq {
+            call: CallId::of(&[b"unrooted-link-invite", label.as_bytes()]),
+            verb: people::INVITE,
+            input,
+            presented: Presented::OneMachine,
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        });
+        let CallAnswer::Done { output, .. } = answer else {
+            panic!("unrooted people.invite must succeed, got {answer:?}");
+        };
+        let handed: HandedValue =
+            postcard::from_bytes(&output).expect("invite link returns HandedValue");
+        let invited: people::Invited =
+            postcard::from_bytes(&handed.answer).expect("invite link answers Invited");
+        let secret: [u8; 32] = handed
+            .value
+            .try_into()
+            .expect("invite link secret is 32 bytes");
+        let line = InviteLine::new(
+            None,
+            None,
+            host.gate().machine(),
+            invited.invitation,
+            secret,
+        )
+        .encode();
+
+        let owner_door = door::door_in(&machine.keys());
+        let seats_door = machine.folder().join("seats");
+        let owner_for_thread = owner_door.clone();
+        let seats_for_thread = seats_door.clone();
+        let serving = std::thread::spawn(move || {
+            host.serve_with_seats(&owner_for_thread, Some(&seats_for_thread))
+                .expect("unrooted host serves its doors");
+            host
+        });
+        let status = wait_for("unrooted host status with ws_door", || {
+            assert!(!serving.is_finished(), "unrooted host ended early");
+            let reply = door::ask(&owner_door, "status", &json!({})).ok()?;
+            let result = reply.get("result")?;
+            result.get("ws_door")?.as_str()?;
+            Some(result.clone())
+        });
+        assert_eq!(
+            status["rooted"],
+            json!(false),
+            "served vault stays unrooted"
+        );
+        assert!(status["vault"].is_null(), "served vault has no vault id");
+        let ws_addr = status["ws_door"]
+            .as_str()
+            .expect("ws_door address")
+            .to_owned();
+
+        (
+            Self {
+                machine,
+                owner_door,
+                ws_addr,
+                serving: Some(serving),
+            },
+            invited.person,
+            line,
+        )
+    }
+
+    fn stop_and_count_roster(&mut self) -> usize {
+        let serving = self.serving.take().expect("unrooted host is still serving");
+        door::ask(&self.owner_door, "stop", &json!({})).expect("stop unrooted host");
+        let mut host = serving.join().expect("unrooted host thread joins");
+        let answer = host.call(CallReq {
+            call: CallId::of(&[b"unrooted-roster-read"]),
+            verb: people::READ,
+            input: ActInput::default().encode(),
+            presented: Presented::OneMachine,
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        });
+        let CallAnswer::Done { output, .. } = answer else {
+            panic!("unrooted people.read must succeed, got {answer:?}");
+        };
+        let who: people::WhoIsIn = postcard::from_bytes(&output).expect("WhoIsIn decodes");
+        let count = who.people.len();
+        host.close();
+        count
+    }
+}
+
+impl Drop for ServedUnrooted {
+    fn drop(&mut self) {
+        if let Some(serving) = self.serving.take() {
+            let _ = door::ask(&self.owner_door, "stop", &json!({}));
+            if let Ok(host) = serving.join() {
+                host.close();
+            }
+        }
+    }
+}
+
+fn assert_repeat_after_lost_answer_ends_closed(
+    ws_addr: &str,
+    line: &str,
+    keys_folder: &Path,
+    expected_person: PersonId,
+    expected_rooted: bool,
+) {
+    let parsed = InviteLine::parse(line).expect("parse invite line");
+    let bob_key = OwnKey::make(keys_folder).expect("make invitee key");
+
+    // Open two extra invitee wires BEFORE the first join lands, so their prepare and land steps
+    // deterministically execute AFTER the key is bound and the invitation is closed.
+    let mut wire_late_prepare = connect_as_invitee(ws_addr, &bob_key, &parsed);
+    let mut wire_late_land = connect_as_invitee(ws_addr, &bob_key, &parsed);
+    let prep_req = json!({
+        "verb": "people.accept_invite",
+        "step": "prepare",
+        "invitation": parsed.invitation(),
+    })
+    .to_string();
+    let prep_reply: Value = serde_json::from_slice(
+        &wire_late_land
+            .call_reply(&bob_key, 1, prep_req.as_bytes())
+            .expect("pre-land prepare reply"),
+    )
+    .expect("pre-land prepare json");
+    assert_eq!(prep_reply["result"]["answer"], "prepared", "{prep_reply}");
+    assert_eq!(
+        prep_reply["result"]["rooted"],
+        json!(expected_rooted),
+        "{prep_reply}"
+    );
+    let late_signed_act_raw = if expected_rooted {
+        let hex_body = prep_reply["result"]["act_body_raw"]
+            .as_str()
+            .expect("rooted prepare returns act_body_raw");
+        let raw_body = core_base::hex::decode_vec_any_case(hex_body).expect("act_body_raw hex");
+        let body: ActBody = postcard::from_bytes(&raw_body).expect("ActBody decodes");
+        let signed = bob_key
+            .sign_invitee_act(body, &parsed)
+            .expect("invitee signs prepared accept");
+        let raw_signed = postcard::to_allocvec(&signed).expect("signed act encodes");
+        Some(core_base::hex::encode(&raw_signed))
+    } else {
+        assert!(prep_reply["result"]["act_body_raw"].is_null());
+        None
+    };
+
+    // 1. First join completes (opening the existing key in `keys_folder`).
+    let joined = join_by_invite_line(line, keys_folder, Some(ws_addr))
+        .expect("first join succeeds over outside door");
+    assert_eq!(joined.person, expected_person);
+    assert_eq!(joined.key, bob_key.public());
+    assert!(!joined.created_key);
+
+    // Proved as the invited person over a standing outside-door connection.
+    let mut standing = connect_outside_door(ws_addr, &bob_key);
+    let face_req = json!({
+        "verb": "people.set_own_face",
+        "args": {"face": 3},
+        "call": "bob-own-face-repeat-test"
+    })
+    .to_string();
+    let face_reply: Value = serde_json::from_slice(
+        &standing
+            .call_reply(&bob_key, 1, face_req.as_bytes())
+            .expect("standing face reply"),
+    )
+    .expect("standing face json");
+    assert_eq!(face_reply["result"]["answer"], "done", "{face_reply}");
+    assert_eq!(
+        face_reply["result"]["receipt"]["actor"],
+        json!({"kind": "Person", "id": expected_person}),
+        "{face_reply}"
+    );
+    let _ = standing.close();
+
+    // 2. Repeat after a lost answer (same line + same keys folder) hitting bind_invitee_connection:
+    // must end by `people.invitation_closed`, never `people.bad_proof`.
+    let repeat_err = join_by_invite_line(line, keys_folder, Some(ws_addr))
+        .expect_err("repeat after lost answer must refuse");
+    assert_eq!(
+        repeat_err.word(),
+        "people.invitation_closed",
+        "repeat after lost answer must end by closed word, got {repeat_err}"
+    );
+    assert_eq!(
+        OwnKey::open(keys_folder)
+            .expect("keys folder intact after repeat")
+            .public(),
+        bob_key.public()
+    );
+
+    // 3. In-flight repeat reaching answer_invitee_prepare after key binding: also closed word.
+    let late_prep_reply: Value = serde_json::from_slice(
+        &wire_late_prepare
+            .call_reply(&bob_key, 1, prep_req.as_bytes())
+            .expect("late prepare reply"),
+    )
+    .expect("late prepare json");
+    assert_eq!(
+        late_prep_reply["error"]["data"]["word"], "people.invitation_closed",
+        "late prepare after key binding must end by closed word: {late_prep_reply}"
+    );
+    let _ = wire_late_prepare.close();
+
+    // 4. In-flight repeat reaching answer_invitee_land after key binding: also closed word.
+    let land_req = json!({
+        "verb": "people.accept_invite",
+        "step": "land",
+        "invitation": parsed.invitation(),
+        "signed_act_raw": late_signed_act_raw,
+    })
+    .to_string();
+    let late_land_reply: Value = serde_json::from_slice(
+        &wire_late_land
+            .call_reply(&bob_key, 2, land_req.as_bytes())
+            .expect("late land reply"),
+    )
+    .expect("late land json");
+    assert_eq!(
+        late_land_reply["error"]["data"]["word"], "people.invitation_closed",
+        "late land after key binding must end by closed word: {late_land_reply}"
+    );
+    let _ = wire_late_land.close();
+
+    // 5. Same bound key with a wrong secret must NOT map to `people.invitation_closed`.
+    let mut wrong_secret = *parsed.secret();
+    wrong_secret[0] ^= 0xff;
+    let wrong_line = InviteLine::new(
+        parsed.address().map(str::to_owned),
+        parsed.vault(),
+        parsed.machine(),
+        parsed.invitation(),
+        wrong_secret,
+    )
+    .encode();
+    let wrong_err = join_by_invite_line(&wrong_line, keys_folder, Some(ws_addr))
+        .expect_err("already-bound key with wrong secret must refuse");
+    assert_eq!(
+        wrong_err.word(),
+        "people.bad_proof",
+        "already-bound key with wrong secret must stay bad_proof, got {wrong_err}"
+    );
+}
+
+#[test]
+fn a_join_told_again_after_a_lost_answer_in_an_unrooted_vault_ends_by_the_closed_word() {
+    let (mut unrooted, expected_person, line) = ServedUnrooted::open_with_invite("Bob");
+    let bob_keys = unrooted.machine.folder().join("bob-keys");
+    assert_repeat_after_lost_answer_ends_closed(
+        &unrooted.ws_addr,
+        &line,
+        &bob_keys,
+        expected_person,
+        false,
+    );
+    assert_eq!(
+        unrooted.stop_and_count_roster(),
+        2,
+        "repeat after lost answer in an unrooted vault must never add a second person"
+    );
+}
+
+#[test]
+fn a_join_told_again_after_a_lost_answer_in_a_rooted_vault_ends_by_the_closed_word() {
+    let home = rooted_home();
+    let ws_addr = home.ws_door();
+    home.set_machine("machine.ws_address", json!({"Text": ws_addr}));
+    let initial_roster = roster_count(&home);
+
+    let invited = invite_by_link(&home, "Bob", 86_400_000);
+    assert_eq!(invited["answer"], "done");
+    let expected_person: PersonId =
+        serde_json::from_value(invited["output"]["person"].clone()).expect("invited PersonId");
+    let line = invited["invite_line"]
+        .as_str()
+        .expect("invite_line beside invite answer")
+        .to_owned();
+
+    let bob_keys = home.file("bob-keys");
+    assert_repeat_after_lost_answer_ends_closed(&ws_addr, &line, &bob_keys, expected_person, true);
+    assert_eq!(
+        roster_count(&home),
+        initial_roster + 1,
+        "repeat after lost answer in a rooted vault must never add a second person"
+    );
 }

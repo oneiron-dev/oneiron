@@ -14,15 +14,15 @@ use crate::Host;
 use crate::forms::Forms;
 use crate::ws::{Answer, Complete, DoorHandler, Sink, Socket, Wire};
 use core_base::register::{Name, Refusal};
-use core_gate::core_body::part_b::{people, words as body_words};
-use core_gate::types::{CallId, CallReq, Times};
+use core_gate::core_body::part_b::people;
+use core_gate::types::{CallAnswer, CallId, CallReq, Times};
 use core_people::acts::KeyClass;
 use core_people::invitee::{AcceptArgs, AcceptWith};
 use core_people::{InvitationId, Presented};
 use core_rows::scope::Place;
 use core_rows::store::View;
 use core_secret::{PublicKey, Signature};
-use core_vault::SignedAct;
+use core_vault::{ActBody, SignedAct};
 use host_door_client::invite::InviteeProof;
 use serde_json::{Value, json};
 use std::fmt;
@@ -84,11 +84,6 @@ pub(super) fn bind_invitee_connection(
         ));
     };
     let snap = host.gate.store_snapshot();
-    core_vault::end::serves(core_vault::end::read_end(&snap)?.as_ref())?;
-    let challenge = host.gate.challenge_for(call, asked);
-    let place = core_vault::log::log_place();
-    let rooted = host.gate.standing().rooted;
-
     let admitted = AdmittedInvitee {
         call,
         asked,
@@ -97,34 +92,57 @@ pub(super) fn bind_invitee_connection(
         key: proof.key,
         signature: proof.signature.clone(),
     };
-
-    let verify = if rooted {
-        let req = invitee_accept_req(host, &admitted, None, place);
-        host.gate.prepare_invitee_accept(&req, asked).map(|_| ())
-    } else {
-        check_key_unbound_unrooted(host, &snap, &proof.key)?;
-        let presented = core_people::PresentedInvitee {
-            invitation: proof.invitation,
-            secret: proof.secret,
-            key: proof.key,
-            signature: proof.signature.clone(),
-        };
-        core_people::invitee::prove_invitee(&snap, &presented, &challenge).map(|_| ())
-    };
-
-    if let Err(refusal) = verify {
-        // Repeat after a lost answer: the invitee's key is already bound to the person admitted by
-        // this now-closed invitation, and carries the valid secret and signature. End by the closed
-        // word rather than `people.bad_proof`.
-        if refusal.word == core_people::words::BAD_PROOF
-            && let Some(closed) = closed_for_already_bound_key(host, &snap, &proof, &challenge)
-        {
-            return Err(closed);
-        }
-        return Err(refusal);
-    }
-
+    verify_or_prepare_invitee(host, &snap, &admitted)?;
     Ok(admitted)
+}
+
+/// Verifies an invitee proof on the door's main loop for both bind and prepare steps, returning
+/// `Ok(Some(ActBody))` in a rooted vault and `Ok(None)` in an unrooted vault. Every verification
+/// refusal from either branch reaches [`map_invitee_refusal`].
+fn verify_or_prepare_invitee(
+    host: &Host,
+    snap: &dyn View,
+    admitted: &AdmittedInvitee,
+) -> Result<Option<ActBody>, Refusal> {
+    core_vault::end::serves(core_vault::end::read_end(snap)?.as_ref())?;
+    let challenge = host.gate.challenge_for(admitted.call, admitted.asked);
+    let place = core_vault::log::log_place();
+    let result = if host.gate.standing().rooted {
+        let req = invitee_accept_req(host, admitted, None, place);
+        host.gate
+            .prepare_invitee_accept(&req, admitted.asked)
+            .map(Some)
+    } else {
+        check_key_unbound_unrooted(host, snap, &admitted.key).and_then(|()| {
+            let presented = core_people::PresentedInvitee {
+                invitation: admitted.invitation,
+                secret: *admitted.secret,
+                key: admitted.key,
+                signature: admitted.signature.clone(),
+            };
+            core_people::invitee::prove_invitee(snap, &presented, &challenge).map(|_| None)
+        })
+    };
+    result.map_err(|refusal| map_invitee_refusal(host, snap, admitted, &challenge, refusal))
+}
+
+/// Maps a verification or accept refusal on the invitee's way in: a repeat after a lost answer
+/// (where the invitee's key is already bound to the person admitted by this now-closed invitation,
+/// carrying the valid secret and invitee signature) ends with `people.invitation_closed` rather
+/// than `people.bad_proof`. Every other refusal stands unchanged.
+fn map_invitee_refusal(
+    host: &Host,
+    snap: &dyn View,
+    admitted: &AdmittedInvitee,
+    challenge: &core_people::Challenge,
+    refusal: Refusal,
+) -> Refusal {
+    if refusal.word == core_people::words::BAD_PROOF
+        && let Some(closed) = closed_for_already_bound_key(host, snap, admitted, challenge)
+    {
+        return closed;
+    }
+    refusal
 }
 
 fn check_key_unbound_unrooted(
@@ -136,6 +154,12 @@ fn check_key_unbound_unrooted(
         return Err(Refusal::new(
             core_people::words::BAD_PROOF,
             "an already-bound key cannot authenticate as an invitee",
+        ));
+    }
+    if core_machine::MachineId::of_key(key).0 == host.gate.machine() {
+        return Err(Refusal::new(
+            core_people::words::BAD_PROOF,
+            "a machine key cannot authenticate as an invitee",
         ));
     }
     for (_, row) in snap.scan(&core_machine::rows::TABLE_MACHINE, b"") {
@@ -158,28 +182,28 @@ fn check_key_unbound_unrooted(
 fn closed_for_already_bound_key(
     host: &Host,
     snap: &dyn View,
-    proof: &InviteeProof,
+    admitted: &AdmittedInvitee,
     challenge: &core_people::Challenge,
 ) -> Option<Refusal> {
     let person = host
         .gate
         .speaking_keys()
         .into_iter()
-        .find_map(|(k, p)| (k == proof.key).then_some(p))?;
-    let (inv, _) = core_people::invitation::read_invitation(snap, &proof.invitation)?;
+        .find_map(|(k, p)| (k == admitted.key).then_some(p))?;
+    let (inv, _) = core_people::invitation::read_invitation(snap, &admitted.invitation)?;
     if inv.person != person || inv.state == core_people::InvitationState::Waiting {
         return None;
     }
     let inv_proof = inv.proof.as_ref()?;
-    if core_people::invitee::secret_commitment(&inv.id, &proof.secret) != inv_proof.secret {
+    if core_people::invitee::secret_commitment(&inv.id, &admitted.secret) != inv_proof.secret {
         return None;
     }
     let message = core_people::invitee::invitee_message(challenge, &inv.id);
     if !core_secret::verify(
-        &proof.key,
+        &admitted.key,
         core_people::invitee::PURPOSE_INVITEE_PROOF,
         &message,
-        &proof.signature,
+        &admitted.signature,
     ) {
         return None;
     }
@@ -434,15 +458,8 @@ impl Host {
     /// Answers the invitee's prepare step on the door's main loop.
     pub(super) fn answer_invitee_prepare(&mut self, prep: &InviteePrepare) -> (String, Ends) {
         let snap = self.gate.store_snapshot();
-        if let Err(r) =
-            core_vault::end::read_end(&snap).and_then(|end| core_vault::end::serves(end.as_ref()))
-        {
-            return (line(Err(refused(r))), Ends::Connection);
-        }
-        let place = core_vault::log::log_place();
-        let req = invitee_accept_req(self, &prep.admitted, None, place);
-        match self.gate.prepare_invitee_accept(&req, prep.admitted.asked) {
-            Ok(body) => {
+        match verify_or_prepare_invitee(self, &snap, &prep.admitted) {
+            Ok(Some(body)) => {
                 let raw = postcard::to_allocvec(&body).expect("act body encodes");
                 let hex = core_base::hex::encode(&raw);
                 (
@@ -454,31 +471,14 @@ impl Host {
                     Ends::Nothing,
                 )
             }
-            Err(r) if r.word == body_words::NEEDS_ROOT => {
-                if let Err(r) = check_key_unbound_unrooted(self, &snap, &prep.admitted.key) {
-                    return (line(Err(refused(r))), Ends::Connection);
-                }
-                let challenge = self
-                    .gate
-                    .challenge_for(prep.admitted.call, prep.admitted.asked);
-                let presented = core_people::PresentedInvitee {
-                    invitation: prep.admitted.invitation,
-                    secret: *prep.admitted.secret,
-                    key: prep.admitted.key,
-                    signature: prep.admitted.signature.clone(),
-                };
-                match core_people::invitee::prove_invitee(&snap, &presented, &challenge) {
-                    Ok(_) => (
-                        line(Ok(json!({
-                            "answer": "prepared",
-                            "rooted": false,
-                            "act_body_raw": Value::Null,
-                        }))),
-                        Ends::Nothing,
-                    ),
-                    Err(r) => (line(Err(refused(r))), Ends::Connection),
-                }
-            }
+            Ok(None) => (
+                line(Ok(json!({
+                    "answer": "prepared",
+                    "rooted": false,
+                    "act_body_raw": Value::Null,
+                }))),
+                Ends::Nothing,
+            ),
             Err(r) => (line(Err(refused(r))), Ends::Connection),
         }
     }
@@ -491,6 +491,17 @@ impl Host {
         let req = invitee_accept_req(self, &land.admitted, land.signed_act.clone(), place);
         let answer = self.gate.call_asked_at(req, land.admitted.asked, times);
         self.vault_ids.refresh(&self.gate);
+        let answer = match answer {
+            CallAnswer::Refused { refusal, receipt } => {
+                let snap = self.gate.store_snapshot();
+                let challenge = self
+                    .gate
+                    .challenge_for(land.admitted.call, land.admitted.asked);
+                let refusal = map_invitee_refusal(self, &snap, &land.admitted, &challenge, refusal);
+                CallAnswer::Refused { refusal, receipt }
+            }
+            other => other,
+        };
         let reply =
             line(self.call_answer_with(people::ACCEPT_INVITE, answer, Forms::rpc_result_value));
         (reply, Ends::Connection)
@@ -549,9 +560,13 @@ mod tests {
 
         #[test]
         fn random_text_is_never_read_as_an_invite_line(text in ".*") {
-            if let Err(err) = InviteLine::parse(&text) {
-                prop_assert_eq!(err.word(), INVITE_LINE_UNREADABLE);
-            }
+            let parsed = InviteLine::parse(&text);
+            prop_assert!(
+                parsed.is_err(),
+                "random text must not parse as an invite line: {parsed:?}"
+            );
+            let err = parsed.unwrap_err();
+            prop_assert_eq!(err.word(), INVITE_LINE_UNREADABLE);
         }
     }
 }
