@@ -1100,3 +1100,193 @@ fn every_reader_of_a_questions_bodies_asks_ahead_by_one_function() {
         assert!(asks <= 11, "{reader}: 80 pieces in {asks} asks");
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// The word index is made again when an ask needs it (objective 52, after piece A2 and its fix-hold): the ask that is
+// told `store.word_index_being_made` leaves the mark "needed" in the open Gate's memory, and the mover's next step
+// with budget makes the index again, with no round waited for and the port not asked.
+
+/// A policy that names nothing: a thing nobody names stays where it is.
+const NAMES_NOTHING: &str = "finish(JSON.stringify([]));";
+
+/// The Owner's search for `words`, every row it stands for: refused at once with `store.word_index_being_made`,
+/// never answered and never waited for.
+fn told_being_made(v: &mut Vault, words: &str) {
+    let query = SearchQuery {
+        words: Some(words.to_owned()),
+        vector: None,
+        tables: Vec::new(),
+        limit: 400,
+        inside: Vec::new(),
+    };
+    match v.owner_answer(SEARCH, &query, log_place()) {
+        CallAnswer::Refused { refusal, .. } => {
+            let being_made = core_pack_api::rows::store::words::WORD_INDEX_BEING_MADE;
+            assert_eq!(refusal.word, being_made, "{words}: {refusal:?}");
+        }
+        answer => panic!("{words}: answered while the index is being made: {answer:?}"),
+    }
+}
+
+/// The word index of [`vault_of_words`] let go at a full place by the round's end, and an ask then reads a hundred
+/// documents one by one at most: every ask that needs the index is above that bound.
+fn words_let_go_above_the_bound(v: &mut Vault) {
+    v.memory_of(Some(256 * KIB));
+    v.round_of_texts();
+    assert_eq!(v.tiers_last_refused(), None);
+    assert!(!v.word_index_here());
+    assert_eq!(v.let_go_of_word_index(100), 0);
+}
+
+#[test]
+fn an_ask_told_being_made_makes_the_word_index_again_at_the_movers_next_step() {
+    let mut v = vault_of_words();
+    // The program that names nothing is kept before the asks are answered, so every answer is over one set of
+    // documents.
+    let names_nothing = v.keep_record(NAMES_NOTHING, log_place());
+    let asked = found(&mut v, "marshwren", 400);
+    let one = found(&mut v, "tale123", 400);
+    assert_eq!((asked.len(), one.len()), (300, 1));
+
+    // Let go above the bound; then the Owner's policy names nothing, and no answer of the port makes it again.
+    words_let_go_above_the_bound(&mut v);
+    let record = Id::from_stored(&names_nothing.key).expect("a record's key is its id");
+    v.put_setting(keys::POLICY, Value::Text(record.to_hex()));
+    let rounds = v.host().gate().text_rounds();
+    let (let_go, made) = v.word_index_moves();
+
+    // The ask is told the word at once, and nothing is made while it is answered.
+    told_being_made(&mut v, "marshwren");
+    assert!(!v.word_index_here());
+
+    // The mover's next step makes it: no round ended, so the port was not asked again.
+    let step = std::time::Instant::now();
+    v.tick_after(1000);
+    let step = step.elapsed();
+    assert!(v.word_index_here());
+    assert_eq!(v.host().gate().text_rounds(), rounds);
+    assert_eq!(v.word_index_moves(), (let_go, made + 1));
+
+    // The same asks answer with the hits and scores of before the letting go.
+    assert_eq!(found(&mut v, "marshwren", 400), asked);
+    assert_eq!(found(&mut v, "tale123", 400), one);
+    // The measure of the hand-in, for whoever runs this test with its output shown.
+    println!(
+        "the word index over some three hundred documents stood again at the mover's next step after the refused ask: that step took {step:?}"
+    );
+}
+
+#[test]
+fn with_no_ask_above_the_bound_steps_pass_and_nothing_is_made() {
+    let mut v = vault_of_words();
+    words_let_go_above_the_bound(&mut v);
+    let moves = v.word_index_moves();
+    // Steps a second apart, then a whole round: no ask was told the word, so none of them makes the index.
+    for _ in 0..8 {
+        v.tick_after(1000);
+    }
+    v.round_of_texts();
+    assert_eq!(v.tiers_last_refused(), None);
+    assert!(!v.word_index_here());
+    assert_eq!(v.word_index_moves(), moves);
+}
+
+#[test]
+fn an_ask_at_or_below_the_bound_while_the_index_is_away_is_answered_from_the_documents_and_makes_nothing()
+ {
+    let mut v = vault_of_words();
+    let asked = found(&mut v, "marshwren", 400);
+    let one = found(&mut v, "tale123", 400);
+    // Let go at a full place with the mover's own bound, far above the three hundred documents.
+    v.memory_of(Some(256 * KIB));
+    v.round_of_texts();
+    assert!(!v.word_index_here());
+    let moves = v.word_index_moves();
+
+    // Each ask is answered from the documents one by one, with the hits and scores of the index: none is told the
+    // word, none leaves the mark, and the steps after them make nothing.
+    for _ in 0..3 {
+        assert_eq!(found(&mut v, "marshwren", 400), asked);
+        assert_eq!(found(&mut v, "tale123", 400), one);
+        v.tick_after(1000);
+    }
+    assert!(!v.word_index_here());
+    assert_eq!(v.word_index_moves(), moves);
+}
+
+#[test]
+fn a_policy_that_lets_the_index_go_every_round_meets_at_most_one_making_by_need_a_round() {
+    let mut v = vault_of_words();
+    let asked = found(&mut v, "marshwren", 400);
+    // A place that stays near its end: the Owner's policy lets the word index go at every round's end.
+    v.memory_of(Some(256 * KIB));
+    let (let_go, made) = v.word_index_moves();
+    for round in 1..=3 {
+        v.round_of_texts();
+        assert_eq!(v.tiers_last_refused(), None);
+        assert!(!v.word_index_here(), "round {round}");
+        assert_eq!(v.word_index_moves(), (let_go + round, made + round - 1));
+
+        // Every ask is above the bound: the first after the letting go is told the word, once, and the mover's next
+        // step makes the index again.
+        assert_eq!(v.let_go_of_word_index(100), 0);
+        told_being_made(&mut v, "marshwren");
+        v.tick_after(1000);
+        assert!(v.word_index_here(), "round {round}");
+        assert_eq!(v.word_index_moves(), (let_go + round, made + round));
+
+        // Between the making and the round's end every ask is answered by the index, and no step makes it again.
+        for _ in 0..3 {
+            assert_eq!(found(&mut v, "marshwren", 400), asked, "round {round}");
+            v.tick_after(1000);
+        }
+        assert!(v.word_index_here(), "round {round}");
+        assert_eq!(v.word_index_moves(), (let_go + round, made + round));
+    }
+}
+
+#[test]
+fn with_the_port_filler_out_of_force_an_ask_told_being_made_still_makes_the_index_again() {
+    let mut v = vault_of_words();
+    let asked = found(&mut v, "marshwren", 400);
+    words_let_go_above_the_bound(&mut v);
+    // The pack that fills the port is taken out of force: no answer of the port can make the index again.
+    v.remove_pack(&pack_storage_tiers::PACK);
+    let rounds = v.host().gate().text_rounds();
+    let (let_go, made) = v.word_index_moves();
+
+    told_being_made(&mut v, "marshwren");
+    v.tick_after(1000);
+    assert!(v.word_index_here());
+    assert_eq!(v.host().gate().text_rounds(), rounds);
+    assert_eq!(v.word_index_moves(), (let_go, made + 1));
+    assert_eq!(found(&mut v, "marshwren", 400), asked);
+}
+
+#[test]
+fn the_making_by_need_writes_no_row_and_no_file() {
+    let mut v = vault_of_words();
+    let asked = found(&mut v, "marshwren", 400);
+    words_let_go_above_the_bound(&mut v);
+    v.ticks(8);
+    told_being_made(&mut v, "marshwren");
+
+    // The store's last commit and its folder as it lies, before the mover's next step and after it.
+    let commit = v.host().gate().seq();
+    let files = v.files_now();
+    v.tick_after(1000);
+    assert!(v.word_index_here());
+    assert_eq!(v.host().gate().seq(), commit, "no row: no commit");
+    let after = v.files_now();
+    assert_eq!(
+        after.keys().collect::<Vec<_>>(),
+        files.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        after == files,
+        "no file: every file of the folder holds the bytes it held"
+    );
+
+    // The search finds the same.
+    assert_eq!(found(&mut v, "marshwren", 400), asked);
+}

@@ -52,6 +52,19 @@ judgement is not asked ahead: the beam over the graph of vectors (`index::vector
 it reaches it, and whether it judges the next depends on what it judged before. Tests: the three after the line "The
 fix-hold of piece A2".
 
+The word index is made again when an ask needs it (row `the-word-index-is-made-again-when-an-ask-needs-it`), the pack
+unchanged. `store.word_index_being_made` is a promise, and the ask that is told it makes the making due: with the word
+it leaves the mark "needed" (`TextWalk::needed` in `core_gate::tick::tiers::texts`, memory of the open Gate as the
+index let go is, set where a read that could not be given becomes the asker's refusal, `commit::nothing_unread`; a
+read writes nothing to the store). The mover's next step with budget makes the index again by the landed
+`make_word_index_again` before anything else it does (`texts::make_by_need`): no round is waited for, the port is not
+asked, and it holds when no pack fills the port. The port is asked at the round's end as before, of an index that is
+here, and may let it go again; only that answer lets it go, so a round sees at most one letting go and one making by
+need (`Gate::word_index_moves` counts both). At or below the bound nothing changes: no mark, no making. A mark lost
+with the Gate's memory leaves the next open to make the index, as before. Nothing is written and no format changes:
+an older program opens the folder as before. Tests: the six after the line "The word index is made again when an ask
+needs it".
+
 ## Choices, each said once
 - CHOICE[STORAGE-1] `storage.early_share` defaults to 80 (percent): a place is near its end once its fill reaches
   four fifths of its size; the policy then lets go until the fill is under the share again.

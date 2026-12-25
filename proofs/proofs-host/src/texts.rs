@@ -2,10 +2,12 @@
 //! the open vault's Store keeps the body of a row ([`Vault::text_kept`]), a round of the mover's walk over the rows
 //! ([`Vault::round_of_texts`]), the packed pieces of bodies the Store asked the disk for
 //! ([`Vault::body_pieces_asked`]), whether its word index is here ([`Vault::word_index_here`]), the word index let
-//! go with a limit of the test's own ([`Vault::let_go_of_word_index`]), the one number of memory of this machine
-//! ([`Vault::memory_of`]), and the bytes the files of rows and of bodies take in the closed folder
-//! ([`FolderSeen::rows_bytes`]). And a small pack whose one verb asks Memory one question through each door a
-//! pack's body has ([`seeking`]), so that every reader of a question's bodies is reached from a test.
+//! go with a limit of the test's own ([`Vault::let_go_of_word_index`]), how often the mover let it go and made it
+//! again because an ask needed it ([`Vault::word_index_moves`]), the files of the open vault's folder as they lie
+//! ([`Vault::files_now`]), the one number of memory of this machine ([`Vault::memory_of`]), and the bytes the files
+//! of rows and of bodies take in the closed folder ([`FolderSeen::rows_bytes`]). And a small pack whose one verb
+//! asks Memory one question through each door a pack's body has ([`seeking`]), so that every reader of a
+//! question's bodies is reached from a test.
 
 use crate::large_files::FolderSeen;
 use crate::{SettingPlace, Vault};
@@ -21,6 +23,7 @@ use core_pack_api::{
     HookOutcome, HookPoint, Pin, VerbDecl, Version,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 const HOUR: u64 = 60 * 60 * 1000;
 /// The most ticks one round of the walk over the rows is given: a page of the walk a tick.
@@ -83,6 +86,34 @@ impl Vault {
     pub fn let_go_of_word_index(&mut self, one_by_one_most: u64) -> u64 {
         let let_go = self.host().let_go_of_word_index(one_by_one_most);
         let_go.expect("the word index is let go")
+    }
+
+    /// How many times since the open the port's answer at a round's end let the word index go, and how many times
+    /// the mover made it again because an ask was told it is being made (`Gate::word_index_moves`).
+    pub fn word_index_moves(&mut self) -> (u64, u64) {
+        self.host().gate().word_index_moves()
+    }
+
+    /// Every file under the open vault's Store folder, by its path in that folder, with its bytes: what a test
+    /// compares before and after a step that is to write no file. The vault stays open, as its word index does (a
+    /// close and an open would make the index again). Nothing is written.
+    pub fn files_now(&mut self) -> BTreeMap<String, Vec<u8>> {
+        let top = self.machine.data();
+        let (mut files, mut folders) = (BTreeMap::new(), vec![top.clone()]);
+        while let Some(folder) = folders.pop() {
+            let entries = std::fs::read_dir(&folder).expect("a folder of the Store is read");
+            for entry in entries.map(|entry| entry.expect("an entry of the folder")) {
+                let (path, kind) = (entry.path(), entry.file_type().expect("its kind"));
+                if kind.is_dir() {
+                    folders.push(path);
+                } else if kind.is_file() {
+                    let name = path.strip_prefix(&top).expect("under the folder");
+                    let bytes = std::fs::read(&path).expect("a file of the Store is read");
+                    files.insert(name.to_string_lossy().into_owned(), bytes);
+                }
+            }
+        }
+        files
     }
 
     /// The Owner sets the one number of memory of this machine (the Setting `store.memory_bytes`): `bytes`, or

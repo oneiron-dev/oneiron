@@ -10,7 +10,8 @@
 //! other pairs has every file moved that is not at them, and a pass cut short (the budget, a line at the door) asks
 //! the page again: the files it left are then the least moved.
 //!
-//! Nobody fills the port: nothing is walked and nothing moves. The ask refused (a policy that fails or never ends,
+//! Nobody fills the port: nothing is walked and nothing moves (the word index an ask was told is being made is made
+//! all the same, [`texts::make_by_need`]). The ask refused (a policy that fails or never ends,
 //! a held act, an answer that does not read): nothing moves and nothing is lost, and [`Gate::tiers_last_refused`]
 //! says why. A thing told a pair the Store keeps no copy as, or packed as one unit with its World or project (the
 //! cold unit is a later piece of the cut), stays as it is kept. Large bytes that more than one use holds stay as
@@ -158,9 +159,11 @@ fn spaces(gate: &Gate) -> Vec<Space> {
     vec![space(Spot::Memory, size, held), space(Spot::Folder, 0, 0)]
 }
 
-/// The step: one page of the walk over the rows that use large files, and one of the walk over every row
-/// ([`texts`]), each when its round is due or under way.
+/// The step: first the word index made again where an ask was told it is being made ([`texts::make_by_need`],
+/// whoever fills the port), then one page of the walk over the rows that use large files, and one of the walk over
+/// every row ([`texts`]), each when its round is due or under way.
 pub(super) fn move_tiers(gate: &mut Gate, pass: &mut Pass<'_>) {
+    texts::make_by_need(gate, pass);
     move_files(gate, pass);
     texts::move_texts(gate, pass);
 }

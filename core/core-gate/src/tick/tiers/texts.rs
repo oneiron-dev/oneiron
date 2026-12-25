@@ -14,9 +14,17 @@
 //! inverted index over the documents the list rows give), of a kind under `memory.index.words`, made from rows. Told a pair
 //! in memory it is kept, and made again where it was let go; told no pair in memory it is let go, and an ask that
 //! needs it is answered from the documents one by one (above [`ONE_BY_ONE_MOST`] of them it ends
-//! `store.word_index_being_made`). Only this one answer a round lets it go or makes it again, a round is an hour
-//! after the one before, and an index let go is told to the port as kept where it was last told: the same answer
-//! twice changes nothing, so the letting go and the making never chase each other.
+//! `store.word_index_being_made`). Only this one answer a round lets it go, a round is an hour after the one before,
+//! and an index let go is told to the port as kept where it was last told: the same answer twice changes nothing.
+//!
+//! The word `store.word_index_being_made` is a promise, and the ask that is told it makes the making due (row
+//! `the-word-index-is-made-again-when-an-ask-needs-it`): with the word it leaves the mark "needed", memory of this
+//! open Gate as the index let go is (`commit::nothing_unread`; a read writes nothing to the store), and the mover's
+//! next step with budget makes the index again before anything else it does ([`make_by_need`]). No round is waited
+//! for and the port is not asked: it holds whoever fills the port, and when nobody does. The port is asked at the
+//! round's end as before, of an index that is here, and may let it go again. At or below [`ONE_BY_ONE_MOST`] nothing
+//! changes: the ask is answered, no mark is left and nothing is made. So a round sees at most one letting go and at
+//! most one making by need, and the two never chase each other.
 
 use super::{PAGE_THINGS, ROUND_MS, spaces};
 use crate::Gate;
@@ -72,6 +80,13 @@ pub(crate) struct TextWalk {
     rounds: u64,
     /// The word index is let go: the pairs it was told last, and the bytes it held.
     words_away: Option<(Vec<Pair>, u64)>,
+    /// The mark "needed": an ask was told `store.word_index_being_made` since the mover last looked, and its next
+    /// step with budget makes the word index again ([`make_by_need`]).
+    needed: bool,
+    /// How many times since the open the port's answer at a round's end let the word index go, and how many times
+    /// the mover made it again because an ask needed it ([`Gate::word_index_moves`]).
+    let_go: u64,
+    made_by_need: u64,
     /// True once the last page of this round was asked: what waits moves, then the word index is asked.
     walked: bool,
     /// The bodies told to move that wait, by the packing each was told (`None`: back into its page), and
@@ -94,6 +109,21 @@ impl Gate {
     /// How many rounds of the mover's walk over the rows (and its ask of the word index) ended since the open.
     pub fn text_rounds(&self) -> u64 {
         self.tier_walk.texts.rounds
+    }
+
+    /// How many times since the open the port's answer at a round's end let the word index go, and how many times
+    /// the mover made it again because an ask was told `store.word_index_being_made` ([`make_by_need`]): a round
+    /// sees at most one of each.
+    pub fn word_index_moves(&self) -> (u64, u64) {
+        let texts = &self.tier_walk.texts;
+        (texts.let_go, texts.made_by_need)
+    }
+
+    /// An ask is told `store.word_index_being_made` (`commit::nothing_unread`): with the word it leaves the mark
+    /// "needed", and the mover's next step with budget makes the word index again ([`make_by_need`]). Memory of
+    /// this open Gate: nothing is written.
+    pub(crate) fn word_index_needed(&mut self) {
+        self.tier_walk.texts.needed = true;
     }
 
     /// Lets the word index go as the mover does when the port tells it no pair in memory, with `one_by_one_most`
@@ -131,6 +161,34 @@ fn in_page() -> Option<CopyPair> {
         packing,
         place: CopyPlace::Folder,
     })
+}
+
+/// The making by need, the first thing of the mover's step: an ask was told `store.word_index_being_made` and left
+/// the mark "needed", so the word index is made again from the documents the list rows give, as an open makes it
+/// (the landed `WriteHandle::make_word_index_again`; nothing is written). No round is waited for and the port is
+/// not asked, so it holds whoever fills the port, and when nobody does. An index that is here takes the mark away
+/// and nothing is made; with no budget left, or a line waiting at the door, the mark waits for the next step.
+pub(super) fn make_by_need(gate: &mut Gate, pass: &mut Pass<'_>) {
+    if !gate.tier_walk.texts.needed {
+        return;
+    }
+    if gate.store.word_index_kept().here {
+        gate.tier_walk.texts.needed = false;
+        return;
+    }
+    if !pass.take() {
+        return;
+    }
+    gate.tier_walk.texts.needed = false;
+    match gate.writer.handle.make_word_index_again() {
+        Ok(()) => {
+            let walk = &mut gate.tier_walk.texts;
+            walk.words_away = None;
+            walk.made_by_need += 1;
+            pass.drained(1);
+        }
+        Err(refusal) => pass.refuse(refusal),
+    }
 }
 
 /// The step: one page of the walk over the rows, when a round is due or under way; after the last page, the ask
@@ -313,7 +371,11 @@ fn ask_of_the_word_index(gate: &mut Gate, pass: &mut Pass<'_>) {
             // Told no pair in memory: it is let go, and kept from here on as it was told.
             (false, true) => {
                 let let_go = gate.writer.handle.let_go_of_word_index(ONE_BY_ONE_MOST);
-                let_go.map(|bytes| gate.tier_walk.texts.words_away = Some((pairs, bytes)))
+                let_go.map(|bytes| {
+                    let walk = &mut gate.tier_walk.texts;
+                    walk.words_away = Some((pairs, bytes));
+                    walk.let_go += 1;
+                })
             }
             (false, false) => {
                 if let Some(away) = &mut gate.tier_walk.texts.words_away {

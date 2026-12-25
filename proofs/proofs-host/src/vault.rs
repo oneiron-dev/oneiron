@@ -623,6 +623,16 @@ impl Vault {
         self.tick_after(100)
     }
 
+    /// The Owner takes the pack `pack` out of force with the core's own verb (`pack.remove`), with his confirm where
+    /// it needs one; one tick builds the table of verbs again, without its verbs. Its rows stay, and its declaration
+    /// while rows of its kinds remain.
+    pub fn remove_pack(&mut self, pack: &Name) -> TickReport {
+        let (remove, place) = (core_pack::verbs::REMOVE, core_vault::log::log_place());
+        let removed = self.owner_answer(remove.clone(), pack, place);
+        self.done_or_confirmed(removed, &remove);
+        self.tick_after(100)
+    }
+
     /// The Owner's open asks.
     pub fn open_asks(&mut self) -> Vec<OpenAskSeen> {
         self.owner(checkin_verbs::OPEN_ASKS, &(), core_vault::log::log_place())

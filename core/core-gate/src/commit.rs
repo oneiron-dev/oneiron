@@ -1118,6 +1118,8 @@ pub(crate) fn name_store_files(gate: &mut Gate) {
 /// The ask before a commit and before an answer: a read of the Store's files that could not be given since the
 /// last ask (a page that does not open) answered its reader as if nothing were there, so what was planned or is
 /// about to be answered on it does not stand. Gives the Store's refusal (`store.damaged`) once for each such read.
+/// An ask told `store.word_index_being_made` leaves with the word the mark that the word index is needed: the
+/// mover's next step makes it again (`Gate::word_index_needed`).
 pub(crate) fn nothing_unread(gate: &mut Gate) -> Result<(), Refusal> {
     let so_far = gate.store.unread_so_far();
     if so_far == gate.unread_asked {
@@ -1125,6 +1127,10 @@ pub(crate) fn nothing_unread(gate: &mut Gate) -> Result<(), Refusal> {
     }
     let unread = gate.store.unread_since(gate.unread_asked);
     gate.unread_asked = so_far;
+    let being_made = core_rows::store::words::WORD_INDEX_BEING_MADE;
+    if unread.as_ref().is_some_and(|told| told.word == being_made) {
+        gate.word_index_needed();
+    }
     unread.map_or(Ok(()), Err)
 }
 
