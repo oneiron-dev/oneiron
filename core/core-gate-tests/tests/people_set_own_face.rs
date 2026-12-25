@@ -69,3 +69,88 @@ fn people_set_own_face() {
     lab.owner(LET_BACK_IN, &back);
     assert_eq!(faces(&mut lab, &vera), mikas);
 }
+
+#[test]
+fn face_authority_follows_rename_rule_for_companion_owner_and_non_owners() {
+    use core_decls::grant::{GrantKind, Reach};
+    use core_gate::core_body::part_b::grant::GIVE;
+    use core_gate::core_body::part_b::people::{
+        BIND_COMPANION, BindCompanionArgs, Face, FaceSeen, SetFaceArgs, UNBIND_COMPANION,
+        UnbindCompanionArgs, WhoIsInForm,
+    };
+    use core_grant::fold::Give;
+
+    let mut lab = Lab::rooted();
+    lab.people_move_without_an_ask();
+    let mika = lab.let_in("Mika", &[powers::READ]);
+    let vera = lab.let_in("Vera", &[powers::READ, SET_OWN_FACE]);
+    let pip = lab.let_in_agent("Pip", &[]);
+    // Even an Admin with an explicit `people.set_own_face` Grant cannot set another's face.
+    let admin = Give::new(
+        vera.holder(),
+        Some(roles::ADMIN),
+        [].into(),
+        Reach::Vault,
+        GrantKind::Ordinary,
+    );
+    lab.owner(GIVE, &admin);
+
+    // Bind Pip as Mika's companion.
+    done(lab.call(
+        OWNER,
+        BIND_COMPANION,
+        &BindCompanionArgs {
+            agent: pip.person,
+            behind: mika.person,
+        },
+    ));
+
+    // Mika (behind Pip) sets Pip's face standing on herself alone, and clears it.
+    let set_pip = |face: Option<Face>| SetFaceArgs {
+        person: Some(pip.person),
+        face,
+    };
+    let (_, by_behind) = done(lab.call(&mika, SET_OWN_FACE, &set_pip(Some(Face::Number(11)))));
+    assert!(by_behind.under.is_empty());
+    assert_eq!(faces(&mut lab, &vera), [(pip.person, 11)]);
+    assert_eq!(
+        lab.read::<_, WhoIsInForm>(&vera, READ, &()).faces,
+        [(pip.person, FaceSeen::Number(11))]
+    );
+
+    // Vera (neither behind Pip nor an Owner) is refused with the rename's word.
+    let r = refused(lab.call(&vera, SET_OWN_FACE, &set_pip(Some(Face::Number(99)))));
+    assert_eq!(r.word, core_grant::words::MISSING_POWER);
+    let r_mika = refused(lab.call(
+        &vera,
+        SET_OWN_FACE,
+        &SetFaceArgs {
+            person: Some(mika.person),
+            face: Some(Face::Number(99)),
+        },
+    ));
+    assert_eq!(r_mika.word, core_grant::words::MISSING_POWER);
+
+    // Owner acting directly sets another person's face under the Owner Grant, and clears Pip's.
+    let (_, by_owner) = done(lab.call(
+        OWNER,
+        SET_OWN_FACE,
+        &SetFaceArgs {
+            person: Some(mika.person),
+            face: Some(Face::Number(5)),
+        },
+    ));
+    assert_eq!(by_owner.under, [lab.owner_grant().0]);
+    let (_, cleared) = done(lab.call(OWNER, SET_OWN_FACE, &set_pip(None)));
+    assert_eq!(cleared.under, [lab.owner_grant().0]);
+    assert_eq!(faces(&mut lab, &vera), [(mika.person, 5)]);
+
+    // Once Pip is unbound, Mika can no longer set Pip's face.
+    done(lab.call(
+        OWNER,
+        UNBIND_COMPANION,
+        &UnbindCompanionArgs { agent: pip.person },
+    ));
+    let after_unbind = refused(lab.call(&mika, SET_OWN_FACE, &set_pip(Some(Face::Number(12)))));
+    assert_eq!(after_unbind.word, core_grant::words::MISSING_POWER);
+}

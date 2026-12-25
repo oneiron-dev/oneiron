@@ -1,20 +1,19 @@
-//! Direct-self and proved-Owner standing and write-time GA-2 recheck for core `people.rename`
-//! and `people.edit_aliases`.
+//! Direct-self and proved-Owner standing and write-time GA-2 recheck for core `people.rename`,
+//! `people.edit_aliases` and `people.set_own_face`.
 //!
-//! Only the exact core `people.rename` / `people.edit_aliases` entries with their own powers and
-//! canonically encoded [`RenameArgs`] / [`EditAliasesArgs`] are admitted:
-//! - Acting on oneself (`args.person == proved.person`) stands on `Basis::Itself` for any live
-//!   direct [`ProvedActor::Person`] (human or agent) acting directly for themself, matching
-//!   `people.set_own_face`.
+//! Only the exact core `people.rename` / `people.edit_aliases` / `people.set_own_face` entries
+//! with their own powers and canonically encoded [`RenameArgs`] / [`EditAliasesArgs`] /
+//! [`SetFaceArgs`] are admitted:
+//! - Acting on oneself (`target == proved.person`) stands on `Basis::Itself` for any live
+//!   direct [`ProvedActor::Person`] (human or agent) acting directly for themself.
 //! - Acting on an agent bound as somebody's companion (People's `companion_of`) stands on
 //!   `Basis::Itself` in the same way for the person behind it.
 //! - Acting on anybody else requires the real Owner path:
 //!   a live direct [`ProvedActor::Person`] proved at owner grade ([`super::proved_owner`])
 //!   holding a standing Owner Grant (`Basis::Owner`).
 //!
-//! Neither arbitrary `people.rename`/`people.edit_aliases` Grants, carried actors, machines,
-//! packs, invitees, mismatched `for_whom`, nor names/aliases can confer this authority, at call
-//! or at write.
+//! Neither arbitrary Grants for these verbs, carried actors, machines, packs, invitees,
+//! mismatched `for_whom`, nor names/aliases can confer this authority, at call or at write.
 
 use super::{Judged, Power, ProvedActor, proposal};
 use crate::types::ReadState;
@@ -25,13 +24,15 @@ use core_grant::{Allowed, Basis, HolderPerson, Reach, Under, Verdict, judge_all}
 use core_pack::CORE;
 use core_pack_api::{InputRead, VerbDecl};
 use core_people::PersonId;
-use core_people::person::{EDIT_ALIASES, EditAliasesArgs, RENAME, RenameArgs};
+use core_people::person::{
+    EDIT_ALIASES, EditAliasesArgs, RENAME, RenameArgs, SET_OWN_FACE, SetFaceArgs,
+};
 use core_scope::ParentChain;
 use serde::{Serialize, de::DeserializeOwned};
 
-/// True for the core person-naming verbs governed by the rename authority rule.
-pub(super) fn is_rename_or_aliases_verb(verb: &Name) -> bool {
-    *verb == RENAME || *verb == EDIT_ALIASES
+/// True for the core person-identity verbs governed by the rename authority rule.
+pub(super) fn is_rename_rule_verb(verb: &Name) -> bool {
+    *verb == RENAME || *verb == EDIT_ALIASES || *verb == SET_OWN_FACE
 }
 
 /// Validated witness that one `people.rename` or `people.edit_aliases` call satisfies either
@@ -52,7 +53,7 @@ impl RenameStanding {
         for_whom: Option<Holder>,
         args: &[u8],
     ) -> Result<Self, Refusal> {
-        if !is_rename_or_aliases_verb(&verb.name)
+        if !is_rename_rule_verb(&verb.name)
             || !proposal::is_core_verb(read, verb, verb.name.clone())
         {
             return Err(Refusal::new(
@@ -69,15 +70,15 @@ impl RenameStanding {
                 ),
             ));
         };
-        let Some(target) = decode_target_person(&verb.name, args) else {
+        let caller = holder
+            .as_person()
+            .expect("direct_self_person yields a person holder");
+        let Some(target) = decode_target_person(&verb.name, args, caller) else {
             return Err(Refusal::new(
                 super::words::INPUT_UNREADABLE,
                 format!("{} input must decode canonically", verb.name),
             ));
         };
-        let caller = holder
-            .as_person()
-            .expect("direct_self_person yields a person holder");
         let behind = read.folded.people.companion_of(&target);
         if target == caller || behind == Some(caller) {
             return Ok(Self::DirectSelf(holder));
@@ -218,11 +219,13 @@ fn is_direct_owner_power(power: &Power, holder: Holder, expected_power: &Name) -
         && is_direct_owner_allowed(&power.allowed, holder)
 }
 
-fn decode_target_person(verb: &Name, args: &[u8]) -> Option<PersonId> {
+fn decode_target_person(verb: &Name, args: &[u8], caller: PersonId) -> Option<PersonId> {
     if *verb == RENAME {
         decode_canonical::<RenameArgs>(args).map(|a| a.person)
     } else if *verb == EDIT_ALIASES {
         decode_canonical::<EditAliasesArgs>(args).map(|a| a.person)
+    } else if *verb == SET_OWN_FACE {
+        decode_canonical::<SetFaceArgs>(args).map(|a| a.person.unwrap_or(caller))
     } else {
         None
     }

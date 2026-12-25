@@ -57,7 +57,6 @@ use core_pack_api::{
     VerbDecl,
 };
 use core_people::acts::{BIND_COMPANION, BindCompanionArgs, UNBIND_COMPANION, UnbindCompanionArgs};
-use core_people::person::SET_OWN_FACE;
 use core_people::{Challenge, InvitationId, PersonId, PersonKind, Presented, Proved, Rooting};
 use core_project::ProjectId;
 use core_rows::scope::level;
@@ -901,8 +900,9 @@ pub fn judge_power(
 /// no power over anyone else's. [`judge_again`] asks the same at the write, and Grant's fold judges the act again
 /// (`may_restrict`: the holder restricts its own); the act is signed and recorded as every take-back is.
 /// An opening proposal may also stand on its holder, and so may a bind or an unbind of a companion that is the
-/// caller's own to make. Setting a face *must* stand on the caller alone: neither a Grant nor ownership can
-/// substitute for a direct call by that person.
+/// caller's own to make. Renaming, editing aliases and setting a face follow the rename rule alone
+/// (`rename::judge_call`): self, the person behind an agent, or a proved Owner acting directly; no
+/// arbitrary Grant substitutes for it.
 pub fn judge_power_of_call(
     read: &ReadState,
     verb: &VerbDecl,
@@ -910,16 +910,7 @@ pub fn judge_power_of_call(
     for_whom: Option<Holder>,
     input: &InputRead,
 ) -> Result<Power, Refusal> {
-    if verb.name == SET_OWN_FACE {
-        let holder = own_person_face_standing(read, verb, actor, for_whom).ok_or_else(|| {
-            Refusal::new(
-                core_grant::words::MISSING_POWER,
-                "people.set_own_face is only for an in-vault person acting directly for themself",
-            )
-        })?;
-        return own_grant_given_up(read, verb, holder, &input.place);
-    }
-    if rename::is_rename_or_aliases_verb(&verb.name) {
+    if rename::is_rename_rule_verb(&verb.name) {
         return rename::judge_call(read, verb, actor, for_whom, input);
     }
     if verb.name == settle_versions::SETTLE_VERSIONS {
@@ -940,18 +931,6 @@ pub fn judge_power_of_call(
     };
     proposal_grant::forbid_proposal_pass_on(read, verb, input, &power)?;
     Ok(power)
-}
-
-fn own_person_face_standing(
-    read: &ReadState,
-    verb: &VerbDecl,
-    actor: &ProvedActor,
-    for_whom: Option<Holder>,
-) -> Option<Holder> {
-    if !proposal::is_core_verb(read, verb, SET_OWN_FACE) {
-        return None;
-    }
-    proposal::direct_self_person(read, actor, for_whom)
 }
 
 fn holder_itself_standing(
@@ -1102,13 +1081,6 @@ fn recheck_holder_itself(
     judged: &Judged,
     ended: &dyn Fn(String) -> Refusal,
 ) -> Result<Allowed, Refusal> {
-    if judged.verb.name == SET_OWN_FACE {
-        return own_person_face_standing(read, &judged.verb, &judged.actor, Some(judged.for_whom))
-            .and_then(|holder| recheck_direct_power(judged, holder))
-            .ok_or_else(|| {
-                ended("the caller no longer stands directly for their own face at the write".into())
-            });
-    }
     if judged.verb.name == crate::opening::REQUEST_OPENING {
         return proposal::recheck_at_write(read, judged).ok_or_else(|| {
             ended("the opening proposal standing no longer holds at the write".into())
@@ -4230,6 +4202,12 @@ impl Judged {
         self.view_of(read, self.body_of(), &self.audience.readers)
     }
 
+    /// The narrowed view over `read` as the pack `pack` would see it for this act's exact readers
+    /// (every holder on the way and the audience).
+    pub fn pack_view(&self, read: &ReadState, pack: Name) -> NarrowedView {
+        self.view_of(read, BodyOf::Pack(pack), &self.audience.readers)
+    }
+
     /// The view of the act's CALLER over `read`: the view the body of `by_pack`, the pack whose body made the call,
     /// read in its own act: narrowed to every holder on the way (`readers`), with no audience: neither this verb's own
     /// nor an outer act's. With no such pack, the act's own view. It can NOT give a row the calling pack's body
@@ -4471,9 +4449,9 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         }
     }
     // A face or rename write can never fall back to Grants, even if the power is inconsistent.
-    let allowed = if rename::is_rename_or_aliases_verb(&judged.verb.name) {
+    let allowed = if rename::is_rename_rule_verb(&judged.verb.name) {
         rename::recheck_at_write(read, judged, &role_table, &chain, &ended)?
-    } else if judged.verb.name == SET_OWN_FACE || stands_on_its_holder(&judged.power) {
+    } else if stands_on_its_holder(&judged.power) {
         recheck_holder_itself(read, judged, &ended)?
     } else if let Some(ap_route) = &judged.power.act_power_route {
         let desc = read

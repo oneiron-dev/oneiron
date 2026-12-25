@@ -37,7 +37,7 @@ use core_people::acts as people_acts;
 use core_people::{PersonId, Power};
 use core_rows::act::{ActParts, FoldRule};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Expected, Row, RowKey, Stamp, View, Want};
+use core_rows::store::{Batch, Row, RowKey, Stamp, View, Want};
 use core_scope::ParentChain;
 use core_secret::PublicKey;
 use core_vault::life::RootState;
@@ -2955,19 +2955,11 @@ fn people_rows(view: &dyn View, before: &Folded, after: &Folded) -> Batch {
     persons.extend(after.people.everyone_in());
     let mut batch = Batch::new();
     for p in persons {
-        let key = RowKey::by_id(core_rows::memory::TABLE_ENTITY, p.0);
-        let (Some(found), Some(mut row), Some(want)) = (
-            view.get(&key),
-            core_people::person::read_person(view, &p),
-            after.people.standing(&p),
-        ) else {
+        let Some(want) = after.people.standing(&p) else {
             continue;
         };
-        if row.standing != want {
-            row.standing = want;
-            batch = batch
-                .expect(key, Expected::Version(found.version()))
-                .put(core_people::person::person_draft(&row, found.place));
+        if let Some(updated) = core_people::person::set_standing_batch(view, p, want) {
+            batch = batch.and(updated);
         }
     }
     batch

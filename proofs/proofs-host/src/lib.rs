@@ -275,11 +275,23 @@ impl Machine {
     /// The Store of the CLOSED vault: its folder opened again with the machine's keystore (no verb shows every
     /// row). The host must be closed first: the folder has one writer.
     pub fn closed_store(&self) -> Store {
-        let _no_started_process_runs = NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
+        self.closed_store_with_writer().0
+    }
+
+    /// Like [`Machine::closed_store`], keeping the [`core_store::WriteHandle`] for tests that
+    /// seed legacy on-disk rows before starting the host.
+    pub fn closed_store_with_writer(&self) -> (Store, core_store::WriteHandle) {
+        let _no_started_process_runs =
+            NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(PoisonError::into_inner);
         let mut keystore = keystore_again(&self.keys());
-        let (_, key) = keystore.file_key_for_folder(&self.data()).expect("the Store's file key, found by the folder");
+        let (_, key) = keystore
+            .file_key_for_folder(&self.data())
+            .expect("the Store's file key, found by the folder");
         let key: Arc<FileKey> = Arc::new(key);
-        once_a_started_copy_lets_go(core_store::words::WRITER_LOCKED, || Store::open(&self.data(), key.clone(), FORMAT_STAMP)).expect("the Store opens again").0
+        once_a_started_copy_lets_go(core_store::words::WRITER_LOCKED, || {
+            Store::open(&self.data(), key.clone(), FORMAT_STAMP)
+        })
+        .expect("the Store opens again")
     }
 
     /// Every row of the closed vault as it is stored: the scan behind "no token in any row" and "no content after

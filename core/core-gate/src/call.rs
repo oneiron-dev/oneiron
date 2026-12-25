@@ -2475,6 +2475,20 @@ fn body_would_answer(
         use core_gate_bodies::core_body::part_b::pack_tap::act_admission;
         return act_admission(&judged.context(), &view, &f.input, &core).map(|_| ());
     }
+    if judged.verb.name == crate::core_body::part_b::people::SET_OWN_FACE {
+        let artifacts_view = run_cut::apply_sight(
+            judged.pack_view(read, Name::new("artifacts")),
+            active_cut.as_ref(),
+        );
+        return crate::core_body::part_b::people::set_own_face_with_artifacts(
+            &judged.context(),
+            &view,
+            Some(&artifacts_view),
+            &f.input,
+            &core,
+        )
+        .map(|_| ());
+    }
     body(&judged.context(), &view, &f.input, &core).map(|_| ())
 }
 
@@ -4157,6 +4171,33 @@ fn run_body_with_input(
                     |pack| crate::open::read_proved_catalogue_record(&read.snapshot, pack),
                     |over| pack_batch_once::rebuild_tables_for_batch(gate, &read, over),
                 )?
+            } else if *verb == crate::core_body::part_b::people::READ {
+                let artifacts_view = run_cut::apply_sight(
+                    judged.pack_view(&read, Name::new("artifacts")),
+                    active_cut.as_ref(),
+                );
+                let may_read = |place| may_read_artifact_for(&read, judged, place);
+                crate::core_body::part_b::people::read_who_is_in_with_artifacts(
+                    &cx,
+                    &view,
+                    &read.snapshot,
+                    Some(&artifacts_view),
+                    &may_read,
+                    &f.input,
+                    &facts,
+                )?
+            } else if *verb == crate::core_body::part_b::people::SET_OWN_FACE {
+                let artifacts_view = run_cut::apply_sight(
+                    judged.pack_view(&read, Name::new("artifacts")),
+                    active_cut.as_ref(),
+                );
+                crate::core_body::part_b::people::set_own_face_with_artifacts(
+                    &cx,
+                    &view,
+                    Some(&artifacts_view),
+                    &f.input,
+                    &facts,
+                )?
             } else {
                 body(&cx, &view, &f.input, &facts)?
             };
@@ -4615,6 +4656,38 @@ fn waiting_outer_view(
     .with_packs_on_the_way(&packs)
     .kept_rows_from(waiting.at);
     Some(run_cut::apply_sight(view, active_cut))
+}
+
+fn may_read_artifact_for(
+    read: &ReadState,
+    judged: &Judged,
+    place: core_rows::scope::Place,
+) -> bool {
+    let Some(row) = read
+        .verbs
+        .get(&crate::core_body::part_b::people::ARTIFACTS_READ)
+    else {
+        return false;
+    };
+    let Ok(chain) = judge::parent_chain_of(read, &place) else {
+        return false;
+    };
+    let Ok(role_table) = judge::role_table_in_force(read, &chain) else {
+        return false;
+    };
+    let core_grant::Verdict::Yes(allowed) = core_grant::judge_all(
+        &judged.power.holders,
+        &row.entry.decl.power,
+        &core_grant::Reach::At(place),
+        &read.folded.grant,
+        &role_table,
+        &read.folded.people,
+        &chain,
+        read.times.authority,
+    ) else {
+        return false;
+    };
+    judge::not_paused(read, &allowed, &chain).is_ok()
 }
 
 /// The read state a body runs on, and the step profile's handle of the host's call when this act is that call (never an

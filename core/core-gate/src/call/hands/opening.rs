@@ -365,7 +365,6 @@ fn store_only_core_write_countable(
             | "schedule.run_now"
             | "people.decline"
             | "people.withdraw_invitation"
-            | "people.set_own_face"
             | "machine.show_link"
             | "secret.use"
             | "secret.use_paid"
@@ -388,6 +387,10 @@ fn store_only_core_write_countable(
     if *verb == part_b::people::EDIT_ALIASES {
         return decode_exact_args::<part_b::people::EditAliasesArgs>(args)
             .is_some_and(|a| a.person == requester);
+    }
+    if *verb == part_b::people::SET_OWN_FACE {
+        return decode_exact_args::<part_b::people::SetFaceArgs>(args)
+            .is_some_and(|a| a.person.is_none_or(|p| p == requester));
     }
     if *verb == part_a::setting::SET_AT_ROW {
         return decode_exact_args::<part_a::setting::RowSlotValue>(args).is_some_and(|a| {

@@ -3,7 +3,8 @@
 //!
 //! The row holds only what People needs to know who someone is in the vault: the kind (human or
 //! agent), the standing, the name shown and whether this is the first person. It also carries
-//! the person's optional face number, which has no bearing on standing. In a rooted vault the
+//! the person's optional face (a number or a picture file), which has no bearing on standing.
+//! In a rooted vault the
 //! standing follows People's signed acts (VA-10); with no root the row is the record itself
 //! (VA-12). Profiles and diaries are a pack's, in rows of their own (DESIGN.md 3.2).
 
@@ -14,6 +15,7 @@ use core_rows::memory::{EntityBody, EntityId, TABLE_ENTITY, entity_draft, read_e
 use core_base::register::{Life, Name, Refusal, Row as LifeRow};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Expected, KindDecl, OverLive, RowKey, Shape, View};
+use serde::{Deserialize, Serialize};
 
 pub mod names;
 pub use names::{
@@ -23,8 +25,181 @@ pub use names::{
 
 /// The declared kind of a person's entity row.
 pub const KIND_PERSON: Name = Name::new("people.person");
-/// A person sets or clears their own face number.
+/// Sets or clears a person's face (self, the person behind an agent, or a proved Owner directly).
 pub const SET_OWN_FACE: Name = Name::new("people.set_own_face");
+
+/// A person's face, as kept on their row and handed to `people.set_own_face`: either a number of
+/// the app's own set or one version of an uploaded picture file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    Number(u32),
+    File { file: Id, version: u64 },
+}
+
+const FACE_SAYS: &str = "any of two values: a face number (non-negative whole number) \
+    or a picture file {\"file\": <file id>, \"version\": <version>}";
+
+#[derive(Serialize, Deserialize)]
+enum FaceBytes {
+    Number(u32),
+    File { file: Id, version: u64 },
+}
+
+#[derive(Serialize)]
+struct FaceFileOut {
+    file: Id,
+    version: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FaceFileIn {
+    version: u64,
+    file: Id,
+}
+
+impl Serialize for Face {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match (*self, serializer.is_human_readable()) {
+            (Face::Number(n), true) => serializer.serialize_u32(n),
+            (Face::File { file, version }, true) => {
+                FaceFileOut { file, version }.serialize(serializer)
+            }
+            (Face::Number(n), false) => FaceBytes::Number(n).serialize(serializer),
+            (Face::File { file, version }, false) => {
+                FaceBytes::File { file, version }.serialize(serializer)
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Face {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !deserializer.is_human_readable() {
+            return Ok(match FaceBytes::deserialize(deserializer)? {
+                FaceBytes::Number(n) => Face::Number(n),
+                FaceBytes::File { file, version } => Face::File { file, version },
+            });
+        }
+        struct Either;
+        impl<'de> serde::de::Visitor<'de> for Either {
+            type Value = Face;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(FACE_SAYS)
+            }
+            fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<Face, E> {
+                u32::try_from(n)
+                    .map(Face::Number)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Unsigned(n), &self))
+            }
+            fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<Face, E> {
+                u32::try_from(n)
+                    .map(Face::Number)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Signed(n), &self))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Face, A::Error> {
+                FaceFileIn::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                    .map(|f| Face::File { file: f.file, version: f.version })
+            }
+        }
+        deserializer.deserialize_any(Either)
+    }
+}
+
+impl Face {
+    pub(crate) fn to_field(self) -> String {
+        match self {
+            Face::Number(n) => n.to_string(),
+            Face::File { file, version } => format!("file:{}:{version}", file.to_hex()),
+        }
+    }
+
+    pub(crate) fn from_field(value: &str) -> Option<Face> {
+        if let Some(rest) = value.strip_prefix("file:") {
+            let (hex, ver) = rest.split_once(':')?;
+            let stored = core_base::hex::decode::<33>(hex)?;
+            let file = Id::from_stored(&stored)?;
+            let version = ver
+                .parse::<u64>()
+                .ok()
+                .filter(|&v| v >= 1 && v.to_string() == ver)?;
+            return Some(Face::File { file, version });
+        }
+        value.parse::<u32>().ok().map(Face::Number)
+    }
+}
+
+/// `people.set_own_face`: set or clear a person's face (`person` omitted or `None`: the caller).
+///
+/// In human-readable text: `{"face": N}`, `{"face": {"file": "<id>", "version": V}}`, or
+/// `{"face": null}`, with optional `"person": "<person id>"`.
+/// In postcard bytes: when `person` is `None` and `face` is `None` or `Some(Face::Number(_))`,
+/// encodes identically to the landed `{ face: Option<u32> }` form (`0x00` or `0x01 <u32>`);
+/// any call naming `person` or a picture file uses tag `0x02` followed by `(person, face)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetFaceArgs {
+    pub person: Option<PersonId>,
+    pub face: Option<Face>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename = "SetOwnFaceArgs")]
+struct SetFaceText {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    person: Option<PersonId>,
+    #[serde(default)]
+    face: Option<Face>,
+}
+
+#[derive(Serialize, Deserialize)]
+enum SetFaceBytes {
+    ClearOwn,
+    SetOwnNumber(u32),
+    Extended {
+        person: Option<PersonId>,
+        face: Option<Face>,
+    },
+}
+
+impl Serialize for SetFaceArgs {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            return SetFaceText { person: self.person, face: self.face }.serialize(serializer);
+        }
+        match *self {
+            SetFaceArgs { person: None, face: None } => {
+                SetFaceBytes::ClearOwn.serialize(serializer)
+            }
+            SetFaceArgs { person: None, face: Some(Face::Number(n)) } => {
+                SetFaceBytes::SetOwnNumber(n).serialize(serializer)
+            }
+            SetFaceArgs { person, face } => {
+                SetFaceBytes::Extended { person, face }.serialize(serializer)
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SetFaceArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let text = SetFaceText::deserialize(deserializer)?;
+            return Ok(SetFaceArgs { person: text.person, face: text.face });
+        }
+        match SetFaceBytes::deserialize(deserializer)? {
+            SetFaceBytes::ClearOwn => Ok(SetFaceArgs { person: None, face: None }),
+            SetFaceBytes::SetOwnNumber(n) => {
+                Ok(SetFaceArgs { person: None, face: Some(Face::Number(n)) })
+            }
+            SetFaceBytes::Extended { person, face } => {
+                if person.is_none() && !matches!(face, Some(Face::File { .. })) {
+                    return Err(serde::de::Error::custom("non-canonical face arguments"));
+                }
+                Ok(SetFaceArgs { person, face })
+            }
+        }
+    }
+}
 
 const FIELD_KIND: &str = "kind";
 const FIELD_STANDING: &str = "standing";
@@ -103,7 +278,8 @@ pub fn state_in(part: &PeoplePart, person: &PersonId) -> PersonState {
     }
 }
 
-/// A person's row, as read back.
+/// A person's row, as read back. `face` keeps the numeric face when one is stored; use
+/// [`read_face`] or [`read_person_with_face_and_aliases`] to read either a number or picture face.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonRow {
     pub person: PersonId,
@@ -182,6 +358,13 @@ pub fn read_person(view: &dyn View, person: &PersonId) -> Option<PersonRow> {
     PersonRow::from_body(*person, &body)
 }
 
+/// Reads a person's stored face (number or picture file).
+pub fn read_face(view: &dyn View, person: &PersonId) -> Option<Face> {
+    let (_, body) = read_entity(view, &entity_of(person))?;
+    PersonRow::from_body(*person, &body)?;
+    body.fields.get(FIELD_FACE).and_then(|v| Face::from_field(v))
+}
+
 /// Reads a person's row together with their distinct former spellings from the stored entity.
 pub fn read_person_with_aliases(
     view: &dyn View,
@@ -190,6 +373,17 @@ pub fn read_person_with_aliases(
     let (_, body) = read_entity(view, &entity_of(person))?;
     let row = PersonRow::from_body(*person, &body)?;
     Some((row, names::aliases_of(&body)))
+}
+
+/// Reads a person's row, stored face (number or picture file), and distinct former spellings.
+pub fn read_person_with_face_and_aliases(
+    view: &dyn View,
+    person: &PersonId,
+) -> Option<(PersonRow, Option<Face>, Vec<String>)> {
+    let (_, body) = read_entity(view, &entity_of(person))?;
+    let row = PersonRow::from_body(*person, &body)?;
+    let face = body.fields.get(FIELD_FACE).and_then(|v| Face::from_field(v));
+    Some((row, face, names::aliases_of(&body)))
 }
 
 /// Update a person's stored entity row in place over its read version and stored place,
@@ -214,24 +408,62 @@ pub(crate) fn update_person_body(
         .put(entity_draft(entity_of(&person), found.place, &body)))
 }
 
-/// Change just the face at the row's stored place. Keep the original body, including any
+/// Rewrites only the standing field on a person's entity row when it differs from `standing`,
+/// keeping every other stored field (picture face, aliases, proof bindings) intact.
+pub fn set_standing_batch(view: &dyn View, person: PersonId, standing: Standing) -> Option<Batch> {
+    let (found, mut body) = read_entity(view, &entity_of(&person))?;
+    let row = PersonRow::from_body(person, &body)?;
+    if row.standing == standing {
+        return None;
+    }
+    let word = match standing {
+        Standing::In => "in",
+        Standing::Out => "out",
+    };
+    body.fields.insert(FIELD_STANDING.to_string(), word.to_string());
+    Some(
+        Batch::new()
+            .expect(row_key(&person), Expected::Version(found.version()))
+            .put(entity_draft(entity_of(&person), found.place, &body)),
+    )
+}
+
+/// Change just the numeric face at the row's stored place. Keep the original body, including any
 /// proof binding in a vault with no root, rather than rebuilding it from `PersonRow`.
 pub fn set_face(
     view: &dyn View,
     part: &PeoplePart,
     person: PersonId,
     face: Option<u32>,
+    place: Place,
+) -> Result<Batch, Refusal> {
+    set_person_face(view, part, person, face.map(Face::Number), place)
+}
+
+/// Change just the face (number or picture file) at the row's stored place, keeping every other
+/// field on the stored entity body intact.
+pub fn set_person_face(
+    view: &dyn View,
+    part: &PeoplePart,
+    person: PersonId,
+    face: Option<Face>,
     _place: Place,
 ) -> Result<Batch, Refusal> {
     if !part.is_in(&person) {
         return Err(Refusal::new(
             words::PERSON_NOT_IN,
-            "only a person who is in may set their own face",
+            "only a person who is in may have their face set",
+        ));
+    }
+    if matches!(face, Some(Face::File { version: 0, .. })) {
+        return Err(Refusal::new(
+            words::BAD_PAYLOAD,
+            "a face file version must be at least 1",
         ));
     }
     update_person_body(view, person, |body| {
-        if let Some(n) = face {
-            body.fields.insert(FIELD_FACE.to_string(), n.to_string());
+        if let Some(face) = face {
+            body.fields.insert(FIELD_FACE.to_string(), face.to_field());
         } else {
             body.fields.remove(FIELD_FACE);
         }
@@ -352,4 +584,168 @@ pub fn rooting_admissions(part: &PeoplePart) -> Vec<ActDraft> {
             ActDraft::of(KIND_PERSON_ADMITTED, &a)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::Purpose;
+    use core_rows::scope::Moment;
+    use core_rows::store::{Change, Stamp};
+    use core_store::Store;
+
+    fn place() -> Place {
+        Place::whole_world(Id::of(Purpose::new("test.people.face"), &[b"world"]))
+    }
+
+    fn apply(handle: &mut core_store::WriteHandle, batch: Batch, at: u64) {
+        let stamp = Stamp {
+            who: Id::of(Purpose::new("test.people.face"), &[b"writer"]),
+            when: Moment(at),
+            basis: Id::of(Purpose::new("test.people.face"), &[&at.to_le_bytes()]),
+            machine: Id::of(Purpose::new("test.people.face"), &[b"machine"]),
+        };
+        handle
+            .apply(Change::from_batch(batch, &stamp))
+            .expect("batch applies");
+    }
+
+    #[test]
+    fn face_field_reads_legacy_number_and_roundtrips_picture_file() {
+        let (store, mut handle) = Store::open_in_memory();
+        let person = PersonId::of(&[b"mika"]);
+        let file = Id::of(Purpose::new("test.people.face"), &[b"avatar.png"]);
+
+        // A row written before this change holds plain decimal digits in `fields["face"]`.
+        let legacy_body = EntityBody::new(KIND_PERSON, "Mika")
+            .with(FIELD_KIND, "human")
+            .with(FIELD_STANDING, "in")
+            .with(FIELD_FIRST, "yes")
+            .with(FIELD_FACE, "42");
+        apply(
+            &mut handle,
+            Batch::new().put(entity_draft(entity_of(&person), place(), &legacy_body)),
+            1,
+        );
+        let snap = store.snapshot();
+        assert_eq!(read_person(&snap, &person).unwrap().face, Some(42));
+        assert_eq!(read_face(&snap, &person), Some(Face::Number(42)));
+
+        // Switching to a picture file keeps the stored value non-numeric (so older builds still
+        // decode the person row with no face) and reads back as `Face::File`.
+        let part = part_from_rows(&snap);
+        let picture = Face::File { file, version: 3 };
+        assert!(picture.to_field().parse::<u32>().is_err());
+        apply(
+            &mut handle,
+            set_person_face(&snap, &part, person, Some(picture), place()).unwrap(),
+            2,
+        );
+        let snap = store.snapshot();
+        assert_eq!(read_person(&snap, &person).unwrap().face, None);
+        assert_eq!(read_face(&snap, &person), Some(picture));
+
+        // Standing updates preserve the stored picture face in place.
+        apply(
+            &mut handle,
+            set_standing_batch(&snap, person, Standing::Out).unwrap(),
+            3,
+        );
+        let snap = store.snapshot();
+        assert_eq!(read_person(&snap, &person).unwrap().standing, Standing::Out);
+        assert_eq!(read_face(&snap, &person), Some(picture));
+        apply(
+            &mut handle,
+            set_standing_batch(&snap, person, Standing::In).unwrap(),
+            4,
+        );
+        let snap = store.snapshot();
+        assert_eq!(read_face(&snap, &person), Some(picture));
+
+        // Version 0 is refused and clearing removes the field.
+        let bad = set_person_face(
+            &snap,
+            &part,
+            person,
+            Some(Face::File { file, version: 0 }),
+            place(),
+        );
+        assert_eq!(bad.unwrap_err().word, words::BAD_PAYLOAD);
+
+        apply(
+            &mut handle,
+            set_person_face(&snap, &part, person, None, place()).unwrap(),
+            5,
+        );
+        let snap = store.snapshot();
+        assert_eq!(read_face(&snap, &person), None);
+
+        // Malformed face text leaves the person row readable with no face.
+        let malformed = EntityBody::new(KIND_PERSON, "Mika")
+            .with(FIELD_KIND, "human")
+            .with(FIELD_STANDING, "in")
+            .with(FIELD_FACE, "file:not-hex:1");
+        assert_eq!(
+            PersonRow::from_body(person, &malformed).unwrap().face,
+            None
+        );
+        assert_eq!(Face::from_field("file:not-hex:1"), None);
+    }
+
+    #[test]
+    fn set_face_args_postcard_matches_legacy_and_rejects_non_canonical() {
+        #[derive(Serialize)]
+        struct Legacy {
+            face: Option<u32>,
+        }
+        let person = PersonId::of(&[b"pip"]);
+        let file = Id::of(Purpose::new("test.people.face"), &[b"pip.png"]);
+
+        for face in [None, Some(0), Some(7), Some(42), Some(u32::MAX)] {
+            let legacy = postcard::to_allocvec(&Legacy { face }).unwrap();
+            let args = SetFaceArgs {
+                person: None,
+                face: face.map(Face::Number),
+            };
+            let wire = postcard::to_allocvec(&args).unwrap();
+            assert_eq!(wire, legacy);
+            assert_eq!(postcard::from_bytes::<SetFaceArgs>(&legacy).unwrap(), args);
+        }
+
+        for extended in [
+            SetFaceArgs {
+                person: None,
+                face: Some(Face::File { file, version: 1 }),
+            },
+            SetFaceArgs {
+                person: Some(person),
+                face: None,
+            },
+            SetFaceArgs {
+                person: Some(person),
+                face: Some(Face::Number(11)),
+            },
+            SetFaceArgs {
+                person: Some(person),
+                face: Some(Face::File { file, version: 2 }),
+            },
+        ] {
+            let wire = postcard::to_allocvec(&extended).unwrap();
+            assert_eq!(postcard::from_bytes::<SetFaceArgs>(&wire).unwrap(), extended);
+        }
+
+        for non_canonical in [
+            SetFaceBytes::Extended {
+                person: None,
+                face: None,
+            },
+            SetFaceBytes::Extended {
+                person: None,
+                face: Some(Face::Number(5)),
+            },
+        ] {
+            let wire = postcard::to_allocvec(&non_canonical).unwrap();
+            assert!(postcard::from_bytes::<SetFaceArgs>(&wire).is_err());
+        }
+    }
 }

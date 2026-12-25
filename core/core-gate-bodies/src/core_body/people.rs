@@ -13,17 +13,18 @@
 use super::{act, args, draft, effects, needs_root, output, person_of, read, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
-use core_decls::grant::powers;
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use core_decls::grant::{Holder, powers};
+use core_decls::setting::Loss;
 use core_pack_api::{ActContext, Undo};
 use core_people::acts::{KeyClass, PutOutHow};
 use core_people::invitation::{InvitationId, InviteDraft};
 use core_people::{PersonId, PersonKind};
-use core_base::fingerprint::Id;
-use core_base::register::{Name, Refusal};
-use core_rows::scope::Moment;
+use core_rows::memory::TABLE_ENTITY;
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Batch, BlobHash, Expected, Row, RowKey, View};
 use core_secret::{PublicKey, Signature};
-use core_decls::setting::Loss;
-use core_rows::store::{Batch, View};
 use core_vault::ActId;
 use serde::{Deserialize, Serialize};
 
@@ -50,7 +51,7 @@ pub const READ_OWN: Name = Name::new("people.read_own");
 /// The invitations that wait now, with their public facts alone and never any proof.
 pub const READ_INVITATIONS: Name = Name::new("people.read_invitations");
 pub use core_people::person::{
-    EDIT_ALIASES, EditAliasesArgs, RENAME, RenameArgs, SET_OWN_FACE,
+    EDIT_ALIASES, EditAliasesArgs, Face, RENAME, RenameArgs, SET_OWN_FACE, SetFaceArgs,
 };
 /// An agent bound as the companion of one person, and unbound. People holds the names and the forms, which its fold and
 /// the judgement below the bodies read too.
@@ -157,13 +158,112 @@ pub struct HoldArgs {
     pub hold: ActId,
 }
 
+/// Landed Rust form of `people.set_own_face` for setting or clearing one's own numeric face.
+/// Its postcard bytes are identical to [`SetFaceArgs`] with `person: None` and a number/clear face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetOwnFaceArgs {
     pub face: Option<u32>,
 }
 
-/// `people.read`: who is in, with kind, label, known inviter, optional face, former names, and the
-/// person behind each agent bound as a companion.
+/// A person's face as `people.read` hands it: either a number from the app's own set or one
+/// version of a picture file `artifacts.upload` made, with the place where that file stands so any
+/// reader shown the face can pass that place to `artifacts.read`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceSeen {
+    Number(u32),
+    File {
+        file: Id,
+        version: u64,
+        place: Place,
+    },
+}
+
+const FACE_SEEN_SAYS: &str = "any of two values: a face number (non-negative whole number) \
+    or a picture file {\"file\": <file id>, \"version\": <version>, \"place\": <place>}";
+
+#[derive(Serialize, Deserialize)]
+enum FaceSeenBytes {
+    Number(u32),
+    File {
+        file: Id,
+        version: u64,
+        place: Place,
+    },
+}
+
+#[derive(Serialize)]
+struct FaceFileSeenOut {
+    file: Id,
+    version: u64,
+    place: Place,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FaceFileSeenIn {
+    version: u64,
+    file: Id,
+    place: Place,
+}
+
+impl Serialize for FaceSeen {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match (*self, serializer.is_human_readable()) {
+            (FaceSeen::Number(n), true) => serializer.serialize_u32(n),
+            (FaceSeen::File { file, version, place }, true) => {
+                FaceFileSeenOut { file, version, place }.serialize(serializer)
+            }
+            (FaceSeen::Number(n), false) => FaceSeenBytes::Number(n).serialize(serializer),
+            (FaceSeen::File { file, version, place }, false) => {
+                FaceSeenBytes::File { file, version, place }.serialize(serializer)
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FaceSeen {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if !deserializer.is_human_readable() {
+            return Ok(match FaceSeenBytes::deserialize(deserializer)? {
+                FaceSeenBytes::Number(n) => FaceSeen::Number(n),
+                FaceSeenBytes::File { file, version, place } => {
+                    FaceSeen::File { file, version, place }
+                }
+            });
+        }
+        struct Either;
+        impl<'de> serde::de::Visitor<'de> for Either {
+            type Value = FaceSeen;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(FACE_SEEN_SAYS)
+            }
+            fn visit_u64<E: serde::de::Error>(self, n: u64) -> Result<FaceSeen, E> {
+                u32::try_from(n)
+                    .map(FaceSeen::Number)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Unsigned(n), &self))
+            }
+            fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<FaceSeen, E> {
+                u32::try_from(n)
+                    .map(FaceSeen::Number)
+                    .map_err(|_| E::invalid_value(serde::de::Unexpected::Signed(n), &self))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<FaceSeen, A::Error> {
+                FaceFileSeenIn::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(
+                    |f| FaceSeen::File {
+                        file: f.file,
+                        version: f.version,
+                        place: f.place,
+                    },
+                )
+            }
+        }
+        deserializer.deserialize_any(Either)
+    }
+}
+
+/// `people.read`: who is in, with kind, label, known inviter, optional numeric face, former names,
+/// and the person behind each agent bound as a companion. For both number and picture faces, use
+/// [`WhoIsInForm`] (the wire and door form `people.who_is_in`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhoIsIn {
     pub people: Vec<(PersonId, PersonKind)>,
@@ -178,6 +278,185 @@ pub struct WhoIsIn {
     /// Each agent bound to somebody, and the person behind it.
     #[serde(default)]
     pub companion_of: Vec<(PersonId, PersonId)>,
+}
+
+/// The full wire and door form of `people.read` (`people.who_is_in`): identical to [`WhoIsIn`]
+/// with `faces` carrying [`FaceSeen`] (bare number or picture file with its place).
+///
+/// In postcard bytes, the first six fields match [`WhoIsIn`] (with numeric faces in `faces`).
+/// When no person holds a picture face no further bytes follow; otherwise tag `1u8` and
+/// `Vec<(PersonId, FaceFileSeenBytes)>` follow so existing [`WhoIsIn`] readers still decode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WhoIsInForm {
+    pub people: Vec<(PersonId, PersonKind)>,
+    pub labels: Vec<(PersonId, String)>,
+    pub brought_by: Vec<(PersonId, PersonId)>,
+    pub faces: Vec<(PersonId, FaceSeen)>,
+    pub aliases: Vec<(PersonId, String)>,
+    pub companion_of: Vec<(PersonId, PersonId)>,
+}
+
+const WHO_IS_IN_FACE_FILES_TAG: u8 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct FaceFileSeenBytes {
+    file: Id,
+    version: u64,
+    place: Place,
+}
+
+impl Serialize for WhoIsInForm {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            #[derive(Serialize)]
+            #[serde(rename = "WhoIsIn")]
+            struct TextOut<'a> {
+                people: &'a [(PersonId, PersonKind)],
+                labels: &'a [(PersonId, String)],
+                brought_by: &'a [(PersonId, PersonId)],
+                faces: &'a [(PersonId, FaceSeen)],
+                aliases: &'a [(PersonId, String)],
+                companion_of: &'a [(PersonId, PersonId)],
+            }
+            return TextOut {
+                people: &self.people,
+                labels: &self.labels,
+                brought_by: &self.brought_by,
+                faces: &self.faces,
+                aliases: &self.aliases,
+                companion_of: &self.companion_of,
+            }
+            .serialize(serializer);
+        }
+        let mut number_faces = Vec::new();
+        let mut file_faces = Vec::new();
+        for &(person, face) in &self.faces {
+            match face {
+                FaceSeen::Number(n) => number_faces.push((person, n)),
+                FaceSeen::File { file, version, place } => {
+                    file_faces.push((person, FaceFileSeenBytes { file, version, place }));
+                }
+            }
+        }
+        if file_faces.is_empty() {
+            (
+                &self.people,
+                &self.labels,
+                &self.brought_by,
+                &number_faces,
+                &self.aliases,
+                &self.companion_of,
+            )
+                .serialize(serializer)
+        } else {
+            (
+                &self.people,
+                &self.labels,
+                &self.brought_by,
+                &number_faces,
+                &self.aliases,
+                &self.companion_of,
+                WHO_IS_IN_FACE_FILES_TAG,
+                &file_faces,
+            )
+                .serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for WhoIsInForm {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(rename = "WhoIsIn")]
+            struct TextIn {
+                people: Vec<(PersonId, PersonKind)>,
+                #[serde(default)]
+                labels: Vec<(PersonId, String)>,
+                #[serde(default)]
+                brought_by: Vec<(PersonId, PersonId)>,
+                #[serde(default)]
+                faces: Vec<(PersonId, FaceSeen)>,
+                #[serde(default)]
+                aliases: Vec<(PersonId, String)>,
+                #[serde(default)]
+                companion_of: Vec<(PersonId, PersonId)>,
+            }
+            let text = TextIn::deserialize(deserializer)?;
+            return Ok(WhoIsInForm {
+                people: text.people,
+                labels: text.labels,
+                brought_by: text.brought_by,
+                faces: text.faces,
+                aliases: text.aliases,
+                companion_of: text.companion_of,
+            });
+        }
+        struct Bytes;
+        impl<'de> serde::de::Visitor<'de> for Bytes {
+            type Value = WhoIsInForm;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("the fields of people.who_is_in")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<WhoIsInForm, A::Error> {
+                use serde::de::Error;
+                let lacks = |n| A::Error::invalid_length(n, &"the fields of people.who_is_in");
+                let people = seq.next_element()?.ok_or_else(|| lacks(0))?;
+                let labels = seq.next_element()?.ok_or_else(|| lacks(1))?;
+                let brought_by = seq.next_element()?.ok_or_else(|| lacks(2))?;
+                let number_faces: Vec<(PersonId, u32)> =
+                    seq.next_element()?.ok_or_else(|| lacks(3))?;
+                let aliases = seq.next_element()?.ok_or_else(|| lacks(4))?;
+                let companion_of = seq.next_element()?.ok_or_else(|| lacks(5))?;
+                let file_faces: Vec<(PersonId, FaceFileSeenBytes)> =
+                    match seq.next_element::<u8>() {
+                        Ok(Some(WHO_IS_IN_FACE_FILES_TAG)) => {
+                            let files: Vec<(PersonId, FaceFileSeenBytes)> =
+                                seq.next_element()?.ok_or_else(|| lacks(7))?;
+                            if files.is_empty() {
+                                return Err(A::Error::custom("empty picture faces suffix"));
+                            }
+                            files
+                        }
+                        Ok(Some(other)) => {
+                            return Err(A::Error::custom(format!(
+                                "unknown people.who_is_in suffix tag {other}"
+                            )));
+                        }
+                        Ok(None) | Err(_) => Vec::new(),
+                    };
+                let mut faces: Vec<(PersonId, FaceSeen)> = number_faces
+                    .into_iter()
+                    .map(|(p, n)| (p, FaceSeen::Number(n)))
+                    .collect();
+                if !file_faces.is_empty() {
+                    faces.extend(file_faces.into_iter().map(|(p, f)| {
+                        (
+                            p,
+                            FaceSeen::File {
+                                file: f.file,
+                                version: f.version,
+                                place: f.place,
+                            },
+                        )
+                    }));
+                    faces.sort_by_key(|(p, _)| *p);
+                }
+                Ok(WhoIsInForm {
+                    people,
+                    labels,
+                    brought_by,
+                    faces,
+                    aliases,
+                    companion_of,
+                })
+            }
+        }
+        deserializer.deserialize_tuple(8, Bytes)
+    }
 }
 
 impl WhoIsIn {
@@ -698,14 +977,174 @@ fn cancel_way_back(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &Cor
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
 }
 
-fn set_own_face(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let a: SetOwnFaceArgs = args(&SET_OWN_FACE, input)?;
-    let me = person_of(cx)?;
-    if cx.actor != cx.for_whom || facts.called_by.is_some() {
-        return Err(Refusal::new(words::ACTOR_NOT_A_PERSON, "people.set_own_face is only for a person acting directly for themself"));
+const ARTIFACTS_FILE: Name = Name::new("artifacts.file");
+const ARTIFACTS_VERSION: Name = Name::new("artifacts.version");
+/// The artifacts pack's read verb power, checked before `people.read` hands out a picture face.
+pub const ARTIFACTS_READ: Name = Name::new("artifacts.read");
+
+fn artifact_file_key(file: Id) -> RowKey {
+    RowKey::by_id(TABLE_ENTITY, file)
+}
+
+fn artifact_version_key(file: Id, version: u64) -> RowKey {
+    RowKey::new(
+        ARTIFACTS_VERSION,
+        [file.to_stored().as_slice(), b"/v/", &version.to_be_bytes()].concat(),
+    )
+}
+
+#[derive(Serialize, Deserialize)]
+struct ArtifactVersionAsked {
+    artifact: RowKey,
+    version: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ArtifactVersionRow {
+    number: u64,
+    hash: BlobHash,
+    bytes: u64,
+    before: Option<u64>,
+    made_from: Option<ArtifactVersionAsked>,
+    name: String,
+    media_type: String,
+    archived: bool,
+}
+
+fn version_stands(facts: &CoreFacts<'_>, version_key: &RowKey, row: &Row, version: u64) -> bool {
+    let Ok(parsed) = row.read_in_form::<ArtifactVersionRow>() else {
+        return false;
+    };
+    parsed.number == version
+        && !parsed.archived
+        && (facts.large_bytes_of)(version_key).contains(&parsed.hash)
+}
+
+fn face_file_rows(
+    artifacts_view: Option<&dyn View>,
+    probe_view: &dyn View,
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+    file: Id,
+    version: u64,
+) -> Option<(Row, Row)> {
+    if version == 0 {
+        return None;
     }
-    let batch = core_people::person::set_face(view, &facts.folded.people, me, a.face, cx.place)?;
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    let file_key = artifact_file_key(file);
+    let version_key = artifact_version_key(file, version);
+    let (file_row, version_row) = match artifacts_view {
+        Some(av) => (
+            av.get(&file_key).filter(|row| row.kind == ARTIFACTS_FILE)?,
+            av.get(&version_key)
+                .filter(|row| row.kind == ARTIFACTS_VERSION)?,
+        ),
+        None => {
+            let scope = probe_view
+                .callers_value(&file_key)
+                .unwrap_or_else(|| cx.scope.clone());
+            let file_row = core_memory::read_row_by_one_reader(probe_view, &scope, &file_key)
+                .filter(|row| row.kind == ARTIFACTS_FILE)?;
+            let kind_decl = facts.tables.kinds.get(&ARTIFACTS_VERSION)?;
+            let version_row = probe_view
+                .get(&version_key)
+                .filter(|row| row.kind == ARTIFACTS_VERSION)?;
+            if !core_memory::plain_row_shown_to(
+                probe_view,
+                kind_decl,
+                &version_key,
+                &version_row,
+                [&scope],
+            ) {
+                return None;
+            }
+            (file_row, version_row)
+        }
+    };
+    version_stands(facts, &version_key, &version_row, version).then_some((file_row, version_row))
+}
+
+fn may_read_artifact_at(
+    probe_view: &dyn View,
+    facts: &CoreFacts<'_>,
+    holders: &[Holder],
+    place: Place,
+) -> bool {
+    if !facts.tables.verbs.contains(&ARTIFACTS_READ) {
+        return false;
+    }
+    let chain = super::super::chain_at(probe_view, &place)
+        .unwrap_or_else(|_| core_scope::ParentChain::alone(place));
+    core_grant::judge_all_with(
+        holders,
+        &ARTIFACTS_READ,
+        &core_grant::Reach::At(place),
+        &facts.folded.grant,
+        facts.folded.role_table(),
+        &facts.folded.people,
+        &chain,
+        facts.times.authority,
+    )
+    .is_yes()
+}
+
+fn default_holders(cx: &ActContext) -> Vec<Holder> {
+    if cx.actor == cx.for_whom {
+        vec![cx.actor]
+    } else {
+        vec![cx.actor, cx.for_whom]
+    }
+}
+
+/// `people.set_own_face` run with the Gate's narrowed `artifacts` view (`artifacts_view`) so a
+/// picture face is accepted only when its `artifacts.file` and standing non-archived version row
+/// with bound bytes are shown to the caller.
+pub fn set_own_face_with_artifacts(
+    cx: &ActContext,
+    view: &dyn View,
+    artifacts_view: Option<&dyn View>,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: SetFaceArgs = args(&SET_OWN_FACE, input)?;
+    let me = person_of(cx)?;
+    let target = a.person.unwrap_or(me);
+    check_rename_caller(cx, facts, target, &SET_OWN_FACE)?;
+    let mut pins = Batch::new();
+    if let Some(Face::File { file, version }) = a.face {
+        let Some((file_row, version_row)) =
+            face_file_rows(artifacts_view, view, cx, facts, file, version)
+        else {
+            return Err(Refusal::new(
+                core_memory::words::NO_SUCH_ROW,
+                "no such readable file version is shown to this caller",
+            ));
+        };
+        let file_key = artifact_file_key(file);
+        let version_key = artifact_version_key(file, version);
+        let _ = view.get(&file_key);
+        let _ = view.get(&version_key);
+        pins = pins
+            .expect(file_key, Expected::Version(file_row.version()))
+            .expect(version_key, Expected::Version(version_row.version()));
+    }
+    let batch =
+        core_people::person::set_person_face(view, &facts.folded.people, target, a.face, cx.place)?
+            .and(pins);
+    Ok(CoreAnswer {
+        output: Vec::new(),
+        batch,
+        acts: Vec::new(),
+    })
+}
+
+fn set_own_face(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    set_own_face_with_artifacts(cx, view, None, input, facts)
 }
 
 fn check_rename_caller(
@@ -832,9 +1271,44 @@ fn unbind_companion(
     })
 }
 
-fn read_who_is_in(
-    _cx: &ActContext,
+fn face_seen(
+    cx: &ActContext,
     view: &dyn View,
+    probe_view: &dyn View,
+    artifacts_view: Option<&dyn View>,
+    may_read_artifact: &dyn Fn(Place) -> bool,
+    facts: &CoreFacts<'_>,
+    face: Face,
+) -> Option<FaceSeen> {
+    match face {
+        Face::Number(n) => Some(FaceSeen::Number(n)),
+        Face::File { file, version } => {
+            let (file_row, _) =
+                face_file_rows(artifacts_view, probe_view, cx, facts, file, version)?;
+            if !may_read_artifact(file_row.place) {
+                return None;
+            }
+            let _ = view.get(&artifact_file_key(file));
+            let _ = view.get(&artifact_version_key(file, version));
+            Some(FaceSeen::File {
+                file,
+                version,
+                place: file_row.place,
+            })
+        }
+    }
+}
+
+/// `people.read` run with the Gate's narrowed `artifacts` view (`artifacts_view`) and the Gate's
+/// `artifacts.read` power predicate (`may_read_artifact`): a picture face is handed only when this
+/// caller can read that file version and holds `artifacts.read` at its place; an erased, archived,
+/// withheld or missing file hands no face and never fails the read.
+pub fn read_who_is_in_with_artifacts(
+    cx: &ActContext,
+    view: &dyn View,
+    probe_view: &dyn View,
+    artifacts_view: Option<&dyn View>,
+    may_read_artifact: &dyn Fn(Place) -> bool,
     _input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
@@ -845,9 +1319,21 @@ fn read_who_is_in(
     let mut faces = Vec::new();
     let mut aliases = Vec::new();
     for (p, _) in &people {
-        if let Some((row, former)) = core_people::person::read_person_with_aliases(view, p) {
-            if let Some(face) = row.face {
-                faces.push((*p, face));
+        if let Some((row, face, former)) =
+            core_people::person::read_person_with_face_and_aliases(view, p)
+        {
+            if let Some(face) = face
+                && let Some(seen) = face_seen(
+                    cx,
+                    view,
+                    probe_view,
+                    artifacts_view,
+                    may_read_artifact,
+                    facts,
+                    face,
+                )
+            {
+                faces.push((*p, seen));
             }
             labels.push((*p, row.label));
             for alias in former {
@@ -866,7 +1352,7 @@ fn read_who_is_in(
         .iter()
         .filter_map(|(p, _)| part.companion_of(p).map(|behind| (*p, behind)))
         .collect();
-    let answer = WhoIsIn {
+    let answer = WhoIsInForm {
         people,
         labels,
         brought_by,
@@ -879,6 +1365,17 @@ fn read_who_is_in(
         batch: Batch::new(),
         acts: Vec::new(),
     })
+}
+
+fn read_who_is_in(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let holders = default_holders(cx);
+    let may_read = |place| may_read_artifact_at(view, facts, &holders, place);
+    read_who_is_in_with_artifacts(cx, view, view, None, &may_read, input, facts)
 }
 
 /// `people.read_own`: the `PersonId` the Gate proved for this call, the person the key that
@@ -1065,6 +1562,288 @@ mod tests {
         assert_eq!(seen.invitations[0].id, invited.invitation);
         assert_eq!(seen.invitations[0].label, "bob");
     }
+
+    #[test]
+    fn picture_face_requires_standing_readable_version_and_omits_unreadable_in_people_read() {
+        use core_rows::memory::{EntityBody, EntityId, WriteContext, Writer, WriterClass};
+        use core_rows::scope::{Window, level};
+        use core_rows::store::{Draft, KindDecl, ReaderRule, Shape};
+        use core_scope::Sight;
+        use core_scope::reader::{Proved, reader_scope};
+
+        let mut bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        let bob = {
+            let a = bed
+                .run(
+                    &verb("people.invite"),
+                    ann,
+                    "inv-bob",
+                    &InviteArgs {
+                        kind: PersonKind::Human,
+                        label: "bob".into(),
+                        lasts: 1_000,
+                        by_link: false,
+                        asks_account: false,
+                    },
+                )
+                .unwrap();
+            let invited: Invited = decode(&a.output);
+            bed.apply(a.batch);
+            let acc = bed
+                .run(
+                    &verb("people.accept"),
+                    invited.person,
+                    "acc-bob",
+                    &InvitationArgs {
+                        invitation: invited.invitation,
+                    },
+                )
+                .unwrap();
+            bed.apply(acc.batch);
+            bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot()).into();
+            invited.person
+        };
+
+        // Declare artifacts.file, artifacts.version and artifacts.read in the bench tables.
+        let file_kind = KindDecl::new(
+            ARTIFACTS_FILE,
+            TABLE_ENTITY,
+            Shape::Entity { document: None },
+        );
+        let version_kind = KindDecl::new(ARTIFACTS_VERSION, ARTIFACTS_VERSION, Shape::Table)
+            .read_by(ReaderRule::ReadersOfSources);
+        let mut artifacts_decl = core_pack_api::Declaration::new(
+            Name::new("artifacts"),
+            core_pack_api::Version::new(0, 1, 0),
+        );
+        artifacts_decl.body = core_pack_api::BodyForm::Compiled;
+        artifacts_decl.kinds = vec![file_kind.clone(), version_kind.clone()];
+        artifacts_decl.verbs = vec![core_pack_api::VerbDecl::read(
+            ARTIFACTS_READ,
+            Name::new("artifacts.in"),
+            Name::new("artifacts.out"),
+        )];
+        let mut core_decl = declaration();
+        core_decl.keys = core_machine::settings::setting_keys();
+        bed.tables = core_pack::put_together(&core_decl, &[artifacts_decl])
+            .expect("core + artifacts declarations put together");
+
+        // Write an uploaded file and standing version 1 with bound bytes at `place()`.
+        let snap = bed.store.snapshot();
+        let wcx = WriteContext {
+            writer: Writer {
+                id: ann.0,
+                class: WriterClass::Human,
+            },
+            at: Moment(bed.at),
+        };
+        let file_id = id("avatar-upload");
+        let file_body = EntityBody::new(ARTIFACTS_FILE, "ann.png");
+        let file_batch = core_memory::put_entity(
+            &snap,
+            &file_kind,
+            &wcx,
+            EntityId(file_id),
+            place(),
+            &file_body,
+            &[],
+        )
+        .unwrap();
+        bed.apply(file_batch);
+        let snap = bed.store.snapshot();
+        let blob_hash = BlobHash::of(b"png-bytes");
+        let vkey = artifact_version_key(file_id, 1);
+        let vrow = ArtifactVersionRow {
+            number: 1,
+            hash: blob_hash,
+            bytes: 9,
+            before: None,
+            made_from: None,
+            name: "ann.png".into(),
+            media_type: "image/png".into(),
+            archived: false,
+        };
+        let vdraft = Draft::in_form(vkey.clone(), ARTIFACTS_VERSION, place(), &vrow).unwrap();
+        let vbatch = core_memory::put_table_row(
+            &snap,
+            core_memory::SideRows(&snap),
+            &|_| true,
+            &version_kind,
+            &wcx,
+            vdraft,
+            &[artifact_file_key(file_id)],
+        )
+        .unwrap();
+        bed.apply(vbatch);
+
+        let owner_scope = reader_scope(
+            ann.0,
+            Moment(bed.at),
+            Proved::Owner {
+                worlds: &[place().world],
+            },
+        );
+        let no_scope = core_rows::scope::ScopeValue::nothing(bob.0, Moment(bed.at));
+        let other_world = Place::whole_world(id("other-world"));
+        let bob_other_scope = reader_scope(
+            bob.0,
+            Moment(bed.at),
+            Proved::Sights(&[Sight {
+                place: other_world,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }]),
+        );
+
+        let run_set = |bed: &Bed,
+                       actor: PersonId,
+                       scope: core_rows::scope::ScopeValue,
+                       args: SetFaceArgs| {
+            let mut cx = bed.cx(actor, "set-face");
+            cx.scope = scope;
+            let snap = bed.store.snapshot();
+            let mut facts = bed.facts();
+            facts.grant_basis = bed.grant_basis(actor);
+            let blobs = |k: &RowKey| {
+                if *k == vkey {
+                    vec![blob_hash]
+                } else {
+                    Vec::new()
+                }
+            };
+            facts.large_bytes_of = &blobs;
+            let bytes = frame(&args);
+            set_own_face_with_artifacts(&cx, &snap, None, &bytes, &facts)
+        };
+
+        // Unreadable / missing file is refused with memory.no_such_row (no probing oracle).
+        let bogus = run_set(
+            &bed,
+            ann,
+            owner_scope.clone(),
+            SetFaceArgs {
+                person: None,
+                face: Some(Face::File {
+                    file: id("missing-file"),
+                    version: 1,
+                }),
+            },
+        );
+        assert_eq!(word(bogus), core_memory::words::NO_SUCH_ROW);
+
+        let withheld_set = run_set(
+            &bed,
+            bob,
+            bob_other_scope.clone(),
+            SetFaceArgs {
+                person: None,
+                face: Some(Face::File {
+                    file: file_id,
+                    version: 1,
+                }),
+            },
+        );
+        assert_eq!(word(withheld_set), core_memory::words::NO_SUCH_ROW);
+
+        // Owner sets her own picture face, and Bob keeps a numeric face beside it.
+        let set_ok = run_set(
+            &bed,
+            ann,
+            owner_scope.clone(),
+            SetFaceArgs {
+                person: None,
+                face: Some(Face::File {
+                    file: file_id,
+                    version: 1,
+                }),
+            },
+        )
+        .unwrap();
+        bed.apply(set_ok.batch);
+        let set_bob = run_set(
+            &bed,
+            bob,
+            owner_scope.clone(),
+            SetFaceArgs {
+                person: None,
+                face: Some(Face::Number(7)),
+            },
+        )
+        .unwrap();
+        bed.apply(set_bob.batch);
+
+        // Owner reads both faces (picture + number); legacy `WhoIsIn` still decodes Bob's face.
+        let read_output = |bed: &Bed,
+                           actor: PersonId,
+                           scope: core_rows::scope::ScopeValue,
+                           has_blob: bool| {
+            let mut cx = bed.cx(actor, "read-people");
+            cx.scope = scope;
+            let snap = bed.store.snapshot();
+            let mut facts = bed.facts();
+            facts.grant_basis = bed.grant_basis(actor);
+            let blobs = |k: &RowKey| {
+                if has_blob && *k == vkey {
+                    vec![blob_hash]
+                } else {
+                    Vec::new()
+                }
+            };
+            facts.large_bytes_of = &blobs;
+            read_who_is_in(&cx, &snap, &[], &facts).unwrap().output
+        };
+        let read_faces = |bed: &Bed,
+                          actor: PersonId,
+                          scope: core_rows::scope::ScopeValue,
+                          has_blob: bool| {
+            decode::<WhoIsInForm>(&read_output(bed, actor, scope, has_blob)).faces
+        };
+        let raw_ann = read_output(&bed, ann, owner_scope.clone(), true);
+        let legacy_ann: WhoIsIn = decode(&raw_ann);
+        assert_eq!(legacy_ann.faces, vec![(bob, 7)]);
+        let mut expected_both = vec![
+            (
+                ann,
+                FaceSeen::File {
+                    file: file_id,
+                    version: 1,
+                    place: place(),
+                },
+            ),
+            (bob, FaceSeen::Number(7)),
+        ];
+        expected_both.sort_by_key(|(p, _)| *p);
+        assert_eq!(decode::<WhoIsInForm>(&raw_ann).faces, expected_both);
+        assert_eq!(read_faces(&bed, bob, no_scope, true), vec![(bob, FaceSeen::Number(7))]);
+        assert_eq!(read_faces(&bed, bob, bob_other_scope, true), vec![(bob, FaceSeen::Number(7))]);
+        // Missing blob omits Ann's picture face while leaving Bob's numeric face intact.
+        assert_eq!(
+            read_faces(&bed, ann, owner_scope.clone(), false),
+            vec![(bob, FaceSeen::Number(7))]
+        );
+
+        // Archiving the version omits Ann's picture face without refusing people.read.
+        let snap = bed.store.snapshot();
+        let archived_row = ArtifactVersionRow {
+            archived: true,
+            ..vrow
+        };
+        let adraft =
+            Draft::in_form(vkey.clone(), ARTIFACTS_VERSION, place(), &archived_row).unwrap();
+        let abatch = core_memory::put_table_row(
+            &snap,
+            core_memory::SideRows(&snap),
+            &|_| true,
+            &version_kind,
+            &wcx,
+            adraft,
+            &[artifact_file_key(file_id)],
+        )
+        .unwrap();
+        bed.apply(abatch);
+        assert_eq!(read_faces(&bed, ann, owner_scope, true), vec![(bob, FaceSeen::Number(7))]);
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
@@ -1087,9 +1866,9 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<WayBackArgs>(Name::new("people.way_back_args"));
     w.form::<WayBackStarted>(Name::new("people.way_back_started"));
     w.form::<HoldArgs>(Name::new("people.hold_args"));
-    w.form::<WhoIsIn>(Name::new("people.who_is_in"));
+    w.form::<WhoIsInForm>(Name::new("people.who_is_in"));
     w.form::<WaitingInvitations>(Name::new("people.waiting_invitations"));
-    w.form::<SetOwnFaceArgs>(Name::new("people.set_own_face_args"));
+    w.form::<SetFaceArgs>(Name::new("people.set_own_face_args"));
     w.form::<RenameArgs>(Name::new("people.rename_args"));
     w.form::<EditAliasesArgs>(Name::new("people.edit_aliases_args"));
     w.form::<BindCompanionArgs>(Name::new("people.bind_companion_args"));
