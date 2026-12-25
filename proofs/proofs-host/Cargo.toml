@@ -13,6 +13,7 @@ layer = "proof"
 test = false
 
 [dependencies]
+host-built-from = { path = "../../hosts/built-from" }
 host-job-unit = { path = "../../hosts/job-unit" }
 host-node = { workspace = true }
 proofs-harness = { workspace = true }

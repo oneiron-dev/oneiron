@@ -1,0 +1,17 @@
+[package]
+name = "host-built-from"
+description = "What the program oneiron of a tree is built from, told as one stamp of the content: the program is stamped with it when it is built, and a proof holds the tree under test against it before it starts a program."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[package.metadata.order]
+layer = "host"
+
+# It holds no test of its own (its proof is proofs/proofs-host/tests/a_proof_starts_the_trees_program_or_refuses.rs).
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+ring = "0.17"

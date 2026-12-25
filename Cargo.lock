@@ -2707,6 +2707,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5286b48a73829e3541cd9f533359c01150f7879e2716796eda0631ad5fe7e668"
 
 [[package]]
+name = "host-built-from"
+version = "0.0.1"
+dependencies = [
+ "ring",
+]
+
+[[package]]
 name = "host-door-client"
 version = "0.0.1"
 dependencies = [
@@ -2737,6 +2744,7 @@ dependencies = [
  "core-people",
  "core-project",
  "core-secret",
+ "host-built-from",
  "host-job-unit",
  "host-mcp",
  "host-native-tools",
@@ -7018,6 +7026,7 @@ dependencies = [
  "core-vault",
  "forms-model-call",
  "forms-model-slot",
+ "host-built-from",
  "host-job-unit",
  "host-node",
  "postcard",

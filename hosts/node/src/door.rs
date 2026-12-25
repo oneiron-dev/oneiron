@@ -4,7 +4,8 @@
 //! The socket is `<keys folder>/door`; a client finds it by `ONEIRON_DOOR`. On it, one JSON object per line in the
 //! shape of JSON-RPC 2.0 (`{"jsonrpc":"2.0","id":..,"method":..,"params":{..}}`), one answer per line. Its methods:
 //!
-//! - `status`: the vault, this machine, the commit number and the first person.
+//! - `status`: the vault, this machine, the commit number and the first person; and `built_from`, the stamp of the
+//!   sources the program is built from, where the program told it ([`install_built_from`]).
 //! - `whole_count` (row the-store-tells-each-tables-whole-count-and-digest-when-asked): how many rows each table has,
 //!   counted by one walk over the whole store at one commit (`commit`), never by a number kept beside the rows.
 //!   `tables` holds for each table that has rows its name (`table`), its `rows`, how many of them are of a kind that
@@ -185,6 +186,13 @@ pub fn install_mcp_http(factory: McpHttpFactory) {
 
 fn mcp_http_factory() -> Option<McpHttpFactory> {
     MCP_HTTP_FACTORY.get().copied()
+}
+
+static BUILT_FROM: std::sync::OnceLock<&str> = std::sync::OnceLock::new();
+
+/// Installs the stamp of the sources the home program is built from, which `status` tells from then on.
+pub fn install_built_from(stamp: &'static str) {
+    BUILT_FROM.set(stamp).expect("one stamp per host");
 }
 
 /// What the home program has made once its door serves, on a thread of its own: work that the first call needing it
@@ -1290,7 +1298,7 @@ impl Host {
     fn door_status(&self) -> Value {
         let standing = self.gate.standing();
         let (heap_live, heap_peak) = crate::heap::live_and_peak();
-        json!({
+        let mut status = json!({
             "vault": standing.vault.map(|v| v.0.to_hex()),
             "machine": self.gate.machine().to_hex(),
             "commit": self.gate.seq(),
@@ -1312,7 +1320,11 @@ impl Host {
                 "asks": serde_json::to_value(&c.asks).unwrap_or(Value::Null),
                 "act": core_pack::verbs::ACCEPT_UPGRADE.as_str(),
             })).collect::<Vec<Value>>(),
-        })
+        });
+        if let Some(stamp) = BUILT_FROM.get() {
+            status["built_from"] = json!(stamp);
+        }
+        status
     }
 
     /// The turns of a room that came in from another machine after a commit (row m3-late-carried-answer-is-recalled):

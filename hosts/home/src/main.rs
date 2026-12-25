@@ -8,6 +8,8 @@
 //! takes it back ([`seat_choice`]). `oneiron --as <folder> companion (--name <name> | --agent <person-id>) [--behind
 //! <person-id>]` names the vault's companion, the agent that leads its root project, and binds it to the person behind
 //! it; `make` and `host init` with `--companion <name>` do so for the vault they make ([`companion`]).
+//! `oneiron built-from` prints the stamp of the sources this program is built from, and needs no vault for it; the
+//! door's `status` tells the same (`build.rs`).
 
 mod companion;
 mod inference;
@@ -31,16 +33,24 @@ use std::process::ExitCode;
 #[global_allocator]
 static HEAP: host_node::heap::Counting = host_node::heap::Counting;
 
+/// What this program is built from (`build.rs`).
+const BUILT_FROM: &str = env!("ONEIRON_BUILT_FROM");
+
 fn main() -> ExitCode {
     host_node::heap::hold_large_apart();
     host_node::hook::stream::install(start_rank::blend);
     host_node::hook::stream::install_judge(start_judgment::judge);
     host_node::door::install_mcp_http(mcp_http_door::start);
+    host_node::door::install_built_from(BUILT_FROM);
     // Recall's table of tokens is made beside the door once it serves, and not by the first ask after a start.
     host_node::door::install_warm_up(pack_recall_ranking::passage::make_the_token_table);
     #[cfg(target_os = "linux")]
     host_node::native_serving::install(native::ports::quote);
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.as_slice() == ["built-from"] {
+        println!("{BUILT_FROM}");
+        return ExitCode::SUCCESS;
+    }
     if args.as_slice() == ["unit-base"] {
         let entries: Vec<_> = host_job_unit::MACHINE_BASE
             .iter()

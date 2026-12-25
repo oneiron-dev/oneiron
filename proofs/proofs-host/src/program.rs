@@ -17,12 +17,14 @@ use core_checkin::{Author, Mode, Subject, Whom, classes, mode_row_id};
 use core_grant::Reach;
 use core_pack_api::ContentHash;
 use core_pack_api::base::hex;
+use core_pack_api::base::register::{Name, Refusal};
+use host_built_from::Sources;
 use host_node::door::{self, OwnKey};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -60,19 +62,108 @@ pub fn program_is(path: &str) {
     let _ = PROGRAM.set(path.into());
 }
 
-/// The program under test: [`program_is`]'s, or `M1_PROGRAM` when it is set, else the one cargo built beside this test.
+/// The word of a proof that starts no program: the one beside it is not built from the tree under test.
+pub const PROGRAM_OF_ANOTHER_TREE: Name = Name::new("proofs.program_of_another_tree");
+
+/// The program under test. One that is named ([`program_is`]'s, or `M1_PROGRAM` when it is set) is its caller's choice:
+/// the run says once, on its standard error, which it is and the stamp it tells. Else it is the one cargo built beside
+/// this test, and only while it tells the stamp of the tree under test: a program that tells another, or none, is
+/// refused ([`PROGRAM_OF_ANOTHER_TREE`]) and never started.
 pub fn program() -> PathBuf {
-    PROGRAM
-        .get()
-        .cloned()
-        .or_else(|| std::env::var_os("M1_PROGRAM").map(PathBuf::from))
-        .unwrap_or_else(|| {
-            let test = std::env::current_exe().expect("a test knows its program");
-            test.ancestors()
-                .nth(2)
-                .expect("target/debug/deps/test")
-                .join("oneiron")
-        })
+    static TOLD: Mutex<Option<PathBuf>> = Mutex::new(None);
+    static BESIDE: OnceLock<Result<PathBuf, Refusal>> = OnceLock::new();
+    let named = PROGRAM.get().map(|path| ("program_is", path.clone()));
+    let named = named.or_else(|| Some(("M1_PROGRAM", std::env::var_os("M1_PROGRAM")?.into())));
+    if let Some((by, path)) = named {
+        let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
+        if told.as_ref() != Some(&path) {
+            let of = built_from(&path).unwrap_or_else(|| NO_STAMP.into());
+            let line = format!(
+                "proofs.named_program: {by} names {}, which tells {of}\n",
+                path.display()
+            );
+            // Past the lines that a test's runner keeps to itself.
+            let _ = std::io::stderr().write_all(line.as_bytes());
+            *told = Some(path.clone());
+        }
+        return path;
+    }
+    let beside = BESIDE.get_or_init(|| {
+        let test = std::env::current_exe().expect("a test knows its program");
+        let folder = test.ancestors().nth(2).expect("target/debug/deps/test");
+        of_the_tree(folder.join("oneiron"))
+    });
+    beside.clone().unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+/// `program`, while it tells the stamp of the tree under test.
+fn of_the_tree(program: PathBuf) -> Result<PathBuf, Refusal> {
+    let own = tree_under_test().and_then(|tree| stamp_of(&tree));
+    let of = built_from(&program);
+    if matches!((&own, &of), (Ok(own), Some(of)) if own == of) {
+        return Ok(program);
+    }
+    let why = format!(
+        "{} tells {}, the tree under test has {}: `cargo build -p host-home --bin oneiron` builds its program",
+        program.display(),
+        of.as_deref().unwrap_or(NO_STAMP),
+        own.unwrap_or_else(|why| format!("{NO_STAMP} ({why})")),
+    );
+    Err(Refusal::new(PROGRAM_OF_ANOTHER_TREE, why))
+}
+
+/// Said in the place of a stamp.
+const NO_STAMP: &str = "no stamp";
+
+/// The stamp that a program tells of its sources (`oneiron built-from`): `None` when it tells none, or is not there.
+fn built_from(program: &Path) -> Option<String> {
+    let told = crate::while_none_opens(|| Command::new(program).arg("built-from").output()).ok()?;
+    let stamp = String::from_utf8(told.stdout).ok()?;
+    let stamp = stamp.trim_end();
+    (told.status.success() && stamp.len() == 64).then(|| stamp.to_string())
+}
+
+/// The stamp of the sources of the program of the tree at `tree`, as they stand now ([`host_built_from`]).
+pub fn stamp_of(tree: &Path) -> Result<String, String> {
+    Sources::of(tree, std::env::consts::OS).map(|sources| sources.stamp())
+}
+
+/// The tree under test: the one this test's package lies in. Cargo tells a test the package's folder and starts it
+/// there; the test program itself knows no tree, as one build folder serves several.
+pub fn tree_under_test() -> Result<PathBuf, String> {
+    let above = |folder: PathBuf| {
+        let mut above = folder.ancestors();
+        let tree = above.find(|folder| folder.join("hosts/home/Cargo.toml").is_file());
+        tree.map(Path::to_path_buf)
+    };
+    let package = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+    let tree = package.and_then(above);
+    let tree = tree.or_else(|| std::env::current_dir().ok().and_then(above));
+    tree.ok_or_else(|| "cargo names no package of a tree, and the test runs in none".into())
+}
+
+/// A tree that differs from the one at `tree` in one byte of `file`, its last; everything beside it is a link.
+pub fn one_byte_apart(tree: &Path, file: &str) -> tempfile::TempDir {
+    let apart = crate::a_folder();
+    let (mut from, mut to) = (tree.to_path_buf(), apart.path().to_path_buf());
+    for part in Path::new(file) {
+        for entry in std::fs::read_dir(&from).expect("a folder of the tree") {
+            let name = entry.expect("an entry").file_name();
+            if name != part {
+                symlink(from.join(&name), to.join(&name)).expect("a link");
+            }
+        }
+        from.push(part);
+        to.push(part);
+        if from.is_dir() {
+            std::fs::create_dir(&to).expect("a folder");
+        }
+    }
+    let mut bytes = std::fs::read(&from).expect("the file is read");
+    assert_eq!(bytes.pop(), Some(b'\n'), "{file} ends with a line");
+    bytes.push(b' ');
+    std::fs::write(&to, bytes).expect("the file is written");
+    apart
 }
 
 /// Runs this very test once more in a process of its own, whose home folder is a new empty one, and only there does

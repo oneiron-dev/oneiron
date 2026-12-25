@@ -112,3 +112,8 @@ opt-level = 3
 # packs/*, hosts/node, outside crates) keeps its opt-level above. Release builds are unchanged.
 [profile.dev.package.host-home]
 opt-level = 0
+
+# It reads every source of the program, in each build of the program and in each test process that starts one, so it is
+# built as the outside crates are.
+[profile.dev.package.host-built-from]
+opt-level = 3

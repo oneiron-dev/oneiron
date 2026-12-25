@@ -143,6 +143,9 @@ postcard = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[build-dependencies]
+host-built-from = { path = "../built-from" }
+
 [dev-dependencies]
 core-memory = { workspace = true }
 core-pack = { workspace = true }
