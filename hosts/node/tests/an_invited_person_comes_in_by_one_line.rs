@@ -156,7 +156,7 @@ fn an_invited_person_comes_in_by_the_line_over_the_outside_door_in_a_rooted_vaul
     let mut wire = connect_outside_door(&ws_addr, &bob_key);
 
     let read_req =
-        json!({"verb": "people.read_own", "args": null, "call": "bob-read-no-grant"}).to_string();
+        json!({"verb": "people.read", "args": null, "call": "bob-read-no-grant"}).to_string();
     let read_reply: Value = serde_json::from_slice(
         &wire
             .call_reply(&bob_key, 1, read_req.as_bytes())

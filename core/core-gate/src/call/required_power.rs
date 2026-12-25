@@ -254,7 +254,8 @@ pub(crate) fn judge_power_for_flight(
                 return JudgePowerOutcome::Power(power);
             }
             // Fall back to ordinary verb power for the masked/lesser operation (NO ask!).
-            match judge::judge_power_of_call(read, verb, &f.actor, f.for_whom, input) {
+            match judge::judge_power_of_call_at(read, verb, &f.actor, &f.origin, f.for_whom, input)
+            {
                 Ok(mut power) => {
                     power.grant_basis = GrantBasis::None;
                     power.bound_selection = bound;
@@ -283,7 +284,8 @@ pub(crate) fn judge_power_for_flight(
             }
         }
         PowerRequirement::Ordinary { bound } => {
-            match judge::judge_power_of_call(read, verb, &f.actor, f.for_whom, input) {
+            match judge::judge_power_of_call_at(read, verb, &f.actor, &f.origin, f.for_whom, input)
+            {
                 Ok(mut power) => {
                     power.grant_basis = direct_owner_basis(read, f, &power.holders);
                     power.bound_selection = bound;
@@ -342,20 +344,21 @@ fn judge_ordinary_verb(
     input: &InputRead,
     active_cut: Option<&run_cut::ActiveCut>,
 ) -> JudgePowerOutcome {
-    let mut power = match judge::judge_power_of_call(read, verb, &f.actor, f.for_whom, input) {
-        Ok(power) => power,
-        Err(r) if r.word == core_grant::words::MISSING_POWER => {
-            if let Some((held_row, _)) = &f.resumed {
-                match held::power::resumed_once_power(read, f, held_row, verb, input) {
-                    Ok(Some(once_power)) => return JudgePowerOutcome::Power(once_power),
-                    Ok(None) => return JudgePowerOutcome::Refused(r),
-                    Err(err) => return JudgePowerOutcome::Refused(err),
+    let mut power =
+        match judge::judge_power_of_call_at(read, verb, &f.actor, &f.origin, f.for_whom, input) {
+            Ok(power) => power,
+            Err(r) if r.word == core_grant::words::MISSING_POWER => {
+                if let Some((held_row, _)) = &f.resumed {
+                    match held::power::resumed_once_power(read, f, held_row, verb, input) {
+                        Ok(Some(once_power)) => return JudgePowerOutcome::Power(once_power),
+                        Ok(None) => return JudgePowerOutcome::Refused(r),
+                        Err(err) => return JudgePowerOutcome::Refused(err),
+                    }
                 }
+                return JudgePowerOutcome::Refused(r);
             }
-            return JudgePowerOutcome::Refused(r);
-        }
-        Err(r) => return JudgePowerOutcome::Refused(r),
-    };
+            Err(r) => return JudgePowerOutcome::Refused(r),
+        };
     if let Some((basis, pin)) = resumed_waiting_outer_basis(read, f, verb, input, active_cut) {
         power.grant_basis = basis;
         power.bound_selection.push(pin);

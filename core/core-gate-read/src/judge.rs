@@ -78,6 +78,7 @@ mod fork_choice;
 pub mod proposal;
 pub use proposal::resolve_requested_act_power;
 mod proposal_grant;
+mod read_own;
 mod rename;
 pub mod setting_proposal;
 mod settle_versions;
@@ -681,6 +682,8 @@ pub struct Power {
     pub bound_selection: Vec<(RowKey, Id)>,
     /// Validated claim-setting proposal standing when this call must wait as an independent ask.
     setting_proposal: Option<Box<setting_proposal::SettingProposalStanding>>,
+    /// Validated direct-self or own-program standing for core `people.read_own`.
+    read_own: Option<read_own::ReadOwnStanding>,
 }
 
 /// Route classification recorded when a call is judged via `Folded::act_power_at`.
@@ -730,6 +733,7 @@ impl Power {
             act_power_route: Some(act_power_route),
             bound_selection,
             setting_proposal: None,
+            read_own: None,
         }
     }
 
@@ -772,6 +776,7 @@ impl Power {
             act_power_route: None,
             bound_selection: Vec::new(),
             setting_proposal: None,
+            read_own: None,
         }
     }
 }
@@ -910,11 +915,38 @@ pub fn judge_power_of_call(
     for_whom: Option<Holder>,
     input: &InputRead,
 ) -> Result<Power, Refusal> {
+    judge_power_of_call_inner(read, verb, actor, None, for_whom, input)
+}
+
+/// [`judge_power_of_call`] with the call's [`Origin`], so core `people.read_own` can also stand
+/// on a live person calling from their own program while leaving carried sessions on Grants.
+pub fn judge_power_of_call_at(
+    read: &ReadState,
+    verb: &VerbDecl,
+    actor: &ProvedActor,
+    origin: &Origin,
+    for_whom: Option<Holder>,
+    input: &InputRead,
+) -> Result<Power, Refusal> {
+    judge_power_of_call_inner(read, verb, actor, Some(origin), for_whom, input)
+}
+
+fn judge_power_of_call_inner(
+    read: &ReadState,
+    verb: &VerbDecl,
+    actor: &ProvedActor,
+    origin: Option<&Origin>,
+    for_whom: Option<Holder>,
+    input: &InputRead,
+) -> Result<Power, Refusal> {
     if rename::is_rename_rule_verb(&verb.name) {
         return rename::judge_call(read, verb, actor, for_whom, input);
     }
     if verb.name == settle_versions::SETTLE_VERSIONS {
         return settle_versions::judge_call(read, verb, actor, for_whom, input);
+    }
+    if let Some(power) = read_own::judge_call(read, verb, actor, origin, for_whom, &input.place) {
+        return power;
     }
     let power = match holder_itself_standing(read, verb, actor, for_whom, &input.args) {
         Some(holder) => own_grant_given_up(read, verb, holder, &input.place)?,
@@ -1058,6 +1090,7 @@ fn own_grant_given_up(
         act_power_route: None,
         bound_selection: Vec::new(),
         setting_proposal: None,
+        read_own: None,
     })
 }
 
@@ -1081,6 +1114,11 @@ fn recheck_holder_itself(
     judged: &Judged,
     ended: &dyn Fn(String) -> Refusal,
 ) -> Result<Allowed, Refusal> {
+    if judged.verb.name == read_own::READ_OWN {
+        return read_own::recheck_at_write(read, judged).ok_or_else(|| {
+            ended("the caller no longer stands for their own people.read_own at the write".into())
+        });
+    }
     if judged.verb.name == crate::opening::REQUEST_OPENING {
         return proposal::recheck_at_write(read, judged).ok_or_else(|| {
             ended("the opening proposal standing no longer holds at the write".into())
@@ -1324,6 +1362,7 @@ fn judge_power_asking(
             act_power_route: None,
             bound_selection: Vec::new(),
             setting_proposal: None,
+            read_own: None,
         });
     }
     // TRIAL[gate-g3-9]: Grant offers no `judge_all_with`, so the role table is read once per act inside `judge_all` rather than kept per value in force.
@@ -1370,6 +1409,7 @@ fn judge_power_asking(
         act_power_route: None,
         bound_selection: Vec::new(),
         setting_proposal: None,
+        read_own: None,
     })
 }
 
@@ -4330,7 +4370,7 @@ pub(crate) fn judge_call(
     copy_may_act(read, &verb)?;
     let actor = prove_actor(read, req, origin, challenge)?;
     let input = read_input(&verb, req)?;
-    let power = judge_power_of_call(read, &verb, &actor, req.for_whom, &input)?;
+    let power = judge_power_of_call_at(read, &verb, &actor, origin, req.for_whom, &input)?;
     let for_whom = req.for_whom.unwrap_or_else(|| actor.holder());
     let person = Some(for_whom)
         .filter(|h| h.kind == HolderKind::Person)

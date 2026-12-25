@@ -336,12 +336,17 @@ fn check_receipt(
         && receipt.for_whom == expected
         && receipt.place == reference.place
         && receipt.machine == expected_machine;
+    let under_ok = if verb == "people.read_own" {
+        receipt.under.is_empty()
+    } else {
+        !receipt.under.is_empty()
+    };
     let read_ok = receipt.end == ReceiptEnd::Applied
         && receipt.acts.is_empty()
         && receipt.changed.is_empty()
         && receipt.outer.is_none()
         && receipt.proved.as_deref() == Some(OWN_KEY_PROVED)
-        && !receipt.under.is_empty();
+        && under_ok;
     if !identity_ok || !read_ok {
         return Err(format!("{verb}: receipt does not match proved read"));
     }

@@ -588,6 +588,7 @@ fn request_only_power(
             basis: SettingProposalBasis::RequestOnly,
             target,
         })),
+        read_own: None,
     })
 }
 
