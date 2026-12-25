@@ -88,6 +88,17 @@ impl Between {
         Between::landing(real, lands, |_, answer| Some(answer))
     }
 
+    /// Before `real`, at a socket beside it. `before` sees each request before it reaches the door (and may block, or
+    /// return `false` to drop it); `after` sees each request with the door's answer (and may block, alter it, or return
+    /// `None` to drop it).
+    pub fn gating(
+        real: &Path,
+        before: impl Fn(&Value) -> bool + Send + Sync + 'static,
+        after: impl Fn(&Value, Value) -> Option<Value> + Send + Sync + 'static,
+    ) -> Between {
+        Between::landing(real, before, after)
+    }
+
     /// Before `real`, at a socket beside it. `heard` sees each request whole with the door's answer to it, and gives
     /// what the program hears in its place; `None`: nothing.
     fn hearing(

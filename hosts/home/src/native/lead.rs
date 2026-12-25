@@ -25,7 +25,7 @@ use core_pack_api::document::{DocumentId, Version};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, Place};
 use host_node::clock::native::{
-    Delivery, Due, NativeBinding, NativeLead, NativeStep, Permission, Stage,
+    Delivery, Due, NativeBinding, NativeLead, NativeStep, Permission, Stage, Standing,
 };
 use host_node::native_job::{self, LeadWin};
 use host_node::outside::local_scope::LocalScope;
@@ -531,10 +531,18 @@ struct Turn<'a> {
 }
 
 impl Turn<'_> {
-    fn live(&self) -> Result<(), Stop> {
+    /// Waits while the permission is held, returning `Ok` once live or `Stop::Permission` once ended.
+    fn wait_live(&self) -> Result<(), Stop> {
         self.delivery
             .permission
-            .is_live()
+            .wait_live()
+            .then_some(())
+            .ok_or(Stop::Permission)
+    }
+
+    /// Fails with `Stop::Permission` only when the permission has ended (not during a hold).
+    fn not_ended(&self) -> Result<(), Stop> {
+        (!self.delivery.permission.is_ended())
             .then_some(())
             .ok_or(Stop::Permission)
     }
@@ -545,22 +553,39 @@ impl Turn<'_> {
     }
 
     /// The permission, the Owner's word, the resident, its powers and its route, read again before each ask and each
-    /// effect: what the turn was opened on still stands.
+    /// effect: what the turn was opened on still stands. Holds while the lease lapsed and proves afresh once live again.
     fn proved(&self) -> Result<(), Stop> {
-        self.live()?;
-        match self.goes_on() {
-            Some(true) => {}
-            Some(false) => return Err(Stop::Word),
-            None => return Err("nobody can tell whether the lead's wakes go on".into()),
+        loop {
+            self.wait_live()?;
+            match self.goes_on() {
+                Some(true) => {}
+                Some(false) => return Err(Stop::Word),
+                None if self.delivery.permission.is_held() => continue,
+                None => {
+                    self.not_ended()?;
+                    return Err("nobody can tell whether the lead's wakes go on".into());
+                }
+            }
+            let (resident, route) = match self.lead.prove(self.due) {
+                Ok(proved) => proved,
+                Err(_) if self.delivery.permission.is_held() => continue,
+                Err(why) => {
+                    self.not_ended()?;
+                    return Err(why.into());
+                }
+            };
+            if resident.powers != self.powers {
+                return Err("the lead's leave changed under its turn".into());
+            }
+            if route.rests_on != self.route.rests_on {
+                return Err("the route changed under the turn".into());
+            }
+            match self.delivery.permission.standing() {
+                Standing::Live => return Ok(()),
+                Standing::Held => continue,
+                Standing::Revoked | Standing::Deadline => return Err(Stop::Permission),
+            }
         }
-        let (resident, route) = self.lead.prove(self.due)?;
-        if resident.powers != self.powers {
-            return Err("the lead's leave changed under its turn".into());
-        }
-        if route.rests_on != self.route.rests_on {
-            return Err("the route changed under the turn".into());
-        }
-        self.live()
     }
 
     /// What the next ask is told, cut to what leaves room for more of it.
@@ -609,18 +634,27 @@ impl Turn<'_> {
 
     /// Asks the model once for the next thing to do. Only a whole answer is one.
     fn ask(&mut self) -> Result<String, Stop> {
-        self.proved()?;
-        self.asks += 1;
-        if self.asks > MOST_ASKS {
+        if self.asks >= MOST_ASKS {
             return Err("the turn asked its model too often".into());
         }
-        let asked = self.request()?;
-        let step = step_of(self.delivery, self.turn, self.asks, "lead", asked);
-        let name = ports::name_of(&step);
-        let begun = self
-            .journal
-            .begin("model", None, &step.digest.to_stored(), &name)
-            .ok_or("the ask is not this turn's to make")?;
+        self.asks += 1;
+        let (step, begun) = loop {
+            self.proved()?;
+            let asked = self.request()?;
+            let step = step_of(self.delivery, self.turn, self.asks, "lead", asked);
+            let name = ports::name_of(&step);
+            if let Some(begun) = self
+                .journal
+                .begin("model", None, &step.digest.to_stored(), &name)
+            {
+                break (step, begun);
+            }
+            if self.delivery.permission.is_held() {
+                continue;
+            }
+            self.not_ended()?;
+            return Err("the ask is not this turn's to make".into());
+        };
         let answered = ports::ask(
             &self.lead.seats,
             self.lead.place,
@@ -633,13 +667,13 @@ impl Turn<'_> {
             Asked::Answered(delivered) => delivered,
             Asked::Stopped(hold) => {
                 self.journal.held(&begun, &hold);
-                self.live()?;
+                self.not_ended()?;
                 return Err(Stop::Word);
             }
             Asked::Failed(why) => {
                 let parked = self.parked(&begun, &format!("no answer: {why}"));
                 // The serving host cuts an ask whose leave is gone: it failed for no other reason then.
-                self.live()?;
+                self.not_ended()?;
                 return match self.goes_on() {
                     Some(false) => Err(Stop::Word),
                     _ => parked,
@@ -654,8 +688,8 @@ impl Turn<'_> {
             return self.parked(&begun, &why);
         };
         self.applied(&begun, &format!("{receipt} {}", json!(terminal.usage)))?;
-        // An answer that comes after the permission went is nobody's to act on.
-        self.live()?;
+        // Take the in-flight answer above, then hold before acting on it until the permission is live.
+        self.wait_live()?;
         Ok(text.to_string())
     }
 
@@ -680,30 +714,35 @@ impl Turn<'_> {
         input: &[u8],
         of: &str,
     ) -> Result<Option<(NativeStep, String)>, Stop> {
-        self.proved()?;
         let asked = (operation, tool.map(Name::as_str), file_hash(input));
-        let made = self
-            .delivery
-            .steps
-            .fold()
-            .ok_or("the journal is not read")?;
-        let same = |step: &NativeStep| {
-            (step.operation.as_str(), step.tool.as_deref(), step.input) == asked
-        };
-        if made.iter().any(|(step, _)| same(step)) {
-            self.observe("the very same was done in this turn already: nothing was done");
-            return Ok(None);
+        loop {
+            self.proved()?;
+            let made = self
+                .delivery
+                .steps
+                .fold()
+                .ok_or("the journal is not read")?;
+            let same = |step: &NativeStep| {
+                (step.operation.as_str(), step.tool.as_deref(), step.input) == asked
+            };
+            if made.iter().any(|(step, _)| same(step)) {
+                self.observe("the very same was done in this turn already: nothing was done");
+                return Ok(None);
+            }
+            let name = format!(
+                "native/{}/{of}/{}",
+                self.delivery.session,
+                self.journal.next()
+            );
+            if let Some(step) = self.journal.begin(operation, tool, input, &name) {
+                return Ok(Some((step, name)));
+            }
+            if self.delivery.permission.is_held() {
+                continue;
+            }
+            self.not_ended()?;
+            return Err("the step is not this turn's to make".into());
         }
-        let name = format!(
-            "native/{}/{of}/{}",
-            self.delivery.session,
-            self.journal.next()
-        );
-        let step = self
-            .journal
-            .begin(operation, tool, input, &name)
-            .ok_or("the step is not this turn's to make")?;
-        Ok(Some((step, name)))
     }
 
     /// One call by its name, told again while nobody answers it, or while a read `waits` for its port.
@@ -726,7 +765,7 @@ impl Turn<'_> {
                 Some(CallAnswer::Held { .. }) => !waits,
                 other => other.is_some(),
             };
-            if settled || asked.elapsed() >= ANSWERED_WITHIN || self.live().is_err() {
+            if settled || asked.elapsed() >= ANSWERED_WITHIN || self.not_ended().is_err() {
                 return (answer, output);
             }
             thread::sleep(LOOK);
@@ -735,14 +774,24 @@ impl Turn<'_> {
 
     /// One read, and what it gave: a read changes nothing, so one that gets no answer is over too.
     fn read(&mut self, verb: &Name, args: &Value) -> Result<(), Stop> {
-        self.live()?;
         let operation = self.journal.next_read();
-        let next = self.journal.next();
-        let name = format!("native/{}/{next}", self.delivery.session);
-        let step = self
-            .journal
-            .begin(&operation, Some(verb), args.to_string().as_bytes(), &name)
-            .ok_or("the read is not this turn's to make")?;
+        let input = args.to_string();
+        let (step, name) = loop {
+            self.wait_live()?;
+            let next = self.journal.next();
+            let name = format!("native/{}/{next}", self.delivery.session);
+            if let Some(step) = self
+                .journal
+                .begin(&operation, Some(verb), input.as_bytes(), &name)
+            {
+                break (step, name);
+            }
+            if self.delivery.permission.is_held() {
+                continue;
+            }
+            self.not_ended()?;
+            return Err("the read is not this turn's to make".into());
+        };
         let (effect, seen) = match self.call(verb, args, &name, true) {
             (Some(CallAnswer::Done { receipt, .. }), output) => {
                 (receipt.id.0.to_hex(), format!("{verb} {args}: {output}"))
@@ -1029,6 +1078,9 @@ pub(super) fn turn(delivery: &Delivery, leave: &NativeLead) -> Result<String, St
         model: delivery.model.clone(),
         deadline: delivery.deadline,
     };
+    if !delivery.permission.wait_live() {
+        return Err(Stop::Permission);
+    }
     let word = lead
         .seats
         .last_word(lead.place)
@@ -1052,7 +1104,7 @@ pub(super) fn turn(delivery: &Delivery, leave: &NativeLead) -> Result<String, St
             rests = Some(lead.prove(&due)?);
             Ok(())
         },
-        || delivery.permission.is_live(),
+        || delivery.permission.wait_live(),
     )?;
     let (resident, route) = rests.ok_or("the lead was not proved")?;
     if resident.line.act == resident::Act::Program {

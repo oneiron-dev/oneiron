@@ -39,6 +39,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use host_native_tools::{NativeToolRunner, ToolAction, ToolOutcome};
 use host_node::clock::native::{
     Delivery, NativeBinding, NativeHost, NativeOrder, NativeStep, Outcome, Permission, Stage,
+    Standing,
 };
 use host_node::detached::{Completion, Selection};
 use host_node::door::OwnKey;
@@ -404,8 +405,9 @@ fn retire(folder: &Path, session: &str, turn: &str) -> bool {
     !hook::still_open(folder, session)
 }
 
-/// Writes a win again with `arm` while the clock's permission lives, until `over`, and takes it back with `disarm` when
-/// the permission goes.
+/// Writes a win again with `arm` while the clock's permission has not ended, until `over`, and takes it back with
+/// `disarm` when the permission ends. A hold keeps the win alive so in-flight asks and the unit survive until a fresh
+/// word arrives, while no new step begins.
 fn kept(
     permission: &Permission,
     over: &Arc<AtomicBool>,
@@ -418,7 +420,7 @@ fn kept(
         .spawn(move || {
             let mut written = Instant::now();
             while !over.load(Ordering::Acquire) {
-                if !permission.is_live() {
+                if permission.is_ended() {
                     disarm();
                     return;
                 }
@@ -484,7 +486,7 @@ impl Win {
     fn wait(&self, permission: &Permission, mut done: impl FnMut() -> bool) -> bool {
         let began = Instant::now();
         while !done() {
-            if !permission.is_live() || began.elapsed() >= UNIT_WAIT {
+            if permission.is_ended() || began.elapsed() >= UNIT_WAIT {
                 return false;
             }
             thread::sleep(LOOK);
@@ -548,10 +550,12 @@ fn deliver(delivery: Delivery) -> Outcome {
             let builder = Builder::of(&delivery.binding);
             let stopped =
                 || worded || builder.is_ok_and(|builder| builder.unstopped() == Some(false));
-            match permission {
-                _ if permission.revoked() || stopped() => Outcome::Stopped,
-                _ if !permission.is_live() => Outcome::Deadline,
-                _ => Outcome::Failed { code: None },
+            if permission.revoked() || stopped() {
+                Outcome::Stopped
+            } else if permission.standing() == Standing::Deadline {
+                Outcome::Deadline
+            } else {
+                Outcome::Failed { code: None }
             }
         }
     }
@@ -807,10 +811,18 @@ struct Open<'a> {
 }
 
 impl Open<'_> {
-    fn live(&self) -> Result<(), Stop> {
+    /// Waits while the permission is held, returning `Ok` once live or `Stop::Permission` once ended.
+    fn wait_live(&self) -> Result<(), Stop> {
         self.delivery
             .permission
-            .is_live()
+            .wait_live()
+            .then_some(())
+            .ok_or(Stop::Permission)
+    }
+
+    /// Fails with `Stop::Permission` only when the permission has ended (not during a hold).
+    fn not_ended(&self) -> Result<(), Stop> {
+        (!self.delivery.permission.is_ended())
             .then_some(())
             .ok_or(Stop::Permission)
     }
@@ -821,30 +833,51 @@ impl Open<'_> {
     }
 
     /// The order, both its stops, person, definition, task, try, brief, route and both principals' leave, read again
-    /// before an effect.
+    /// before an effect. Holds while the lease lapsed and proves afresh once live again.
     fn proved(&self) -> Result<(), Stop> {
-        self.live()?;
-        if !matches!(self.unit_runs(), Ok(true)) {
-            return Err("the order runs no more".into());
+        loop {
+            self.wait_live()?;
+            if !matches!(self.unit_runs(), Ok(true)) {
+                self.not_ended()?;
+                return Err("the order runs no more".into());
+            }
+            let (resident, _) = match self.builder.prove(self.claimed) {
+                Ok(proved) => proved,
+                Err(_) if self.delivery.permission.is_held() => continue,
+                Err(why) => {
+                    self.not_ended()?;
+                    return Err(why.into());
+                }
+            };
+            let (_, pin, window) = match self.route.pinned(self.builder, &resident) {
+                Ok(pinned) => pinned,
+                Err(_) if self.delivery.permission.is_held() => continue,
+                Err(why) => {
+                    self.not_ended()?;
+                    return Err(why.into());
+                }
+            };
+            if (
+                pin.offer.as_str(),
+                pin.model.as_str(),
+                pin.wire.as_str(),
+                pin.cap,
+                window,
+            ) != (
+                self.pin.offer.as_str(),
+                self.pin.model.as_str(),
+                self.pin.wire.as_str(),
+                self.pin.cap,
+                self.window,
+            ) {
+                return Err("the route changed under the turn".into());
+            }
+            match self.delivery.permission.standing() {
+                Standing::Live => return Ok(()),
+                Standing::Held => continue,
+                Standing::Revoked | Standing::Deadline => return Err(Stop::Permission),
+            }
         }
-        let (resident, _) = self.builder.prove(self.claimed)?;
-        let (_, pin, window) = self.route.pinned(self.builder, &resident)?;
-        if (
-            pin.offer.as_str(),
-            pin.model.as_str(),
-            pin.wire.as_str(),
-            pin.cap,
-            window,
-        ) != (
-            self.pin.offer.as_str(),
-            self.pin.model.as_str(),
-            self.pin.wire.as_str(),
-            self.pin.cap,
-            self.window,
-        ) {
-            return Err("the route changed under the turn".into());
-        }
-        self.live()
     }
 
     /// What one ask tells: what the turn opened with, the task as it was asked, what was observed from the `from`th on,
@@ -888,20 +921,36 @@ impl Open<'_> {
 
     /// Asks the model once, for `operation` and closing with `now`, and keeps the exchange for the order: its answer.
     fn answer(&mut self, operation: &str, now: &str) -> Result<String, Stop> {
-        self.proved()?;
-        self.asks += 1;
-        if self.asks > MOST_ASKS {
+        if self.asks >= MOST_ASKS {
             return Err("the turn asked its model too often".into());
         }
         let messages = self
             .request(now)
             .ok_or("the request does not fit the window")?;
-        let step = step_of(self.delivery, self.turn, self.asks, operation, messages);
-        let name = ports::name_of(&step);
-        let kept = self
-            .journal
-            .begin("model", None, &step.digest.to_stored(), &name)
-            .ok_or("the ask is not this turn's to make")?;
+        let ask_ordinal = self.asks + 1;
+        let (step, name, kept) = loop {
+            self.proved()?;
+            let step = step_of(
+                self.delivery,
+                self.turn,
+                ask_ordinal,
+                operation,
+                messages.clone(),
+            );
+            let name = ports::name_of(&step);
+            if let Some(kept) = self
+                .journal
+                .begin("model", None, &step.digest.to_stored(), &name)
+            {
+                self.asks = ask_ordinal;
+                break (step, name, kept);
+            }
+            if self.delivery.permission.is_held() {
+                continue;
+            }
+            self.not_ended()?;
+            return Err("the ask is not this turn's to make".into());
+        };
         let place = self.order.ticket.target.place;
         let delivered = match ports::ask(
             &self.builder.seats,
@@ -921,14 +970,15 @@ impl Open<'_> {
             }
             Asked::Failed(why) => {
                 self.journal.held(&kept, "no answer");
+                self.not_ended()?;
                 return Err(Stop::Failed(format!("{operation} was not answered: {why}")));
             }
         };
         if !self.journal.applied(&kept, &delivered.made.id.0.to_hex()) {
             return Err("the answer was not kept in the journal".into());
         }
-        // An answer that comes after the permission went is nobody's to act on.
-        self.live()?;
+        // Take the in-flight answer above, then hold before keeping the exchange or beginning the next step.
+        self.wait_live()?;
         let text = reply::whole(&delivered.answer.answer, &delivered.wire)
             .ok_or("the answer is not whole")?;
         let request = json!({"ask": name, "model": delivered.answer.model}).to_string();
@@ -963,7 +1013,7 @@ impl Open<'_> {
             proved: &mut proved,
         };
         let outcome = act(&mut hands);
-        self.live()?;
+        self.not_ended()?;
         match outcome {
             Ok(outcome) => Ok(Some(outcome)),
             Err(refusal) if refusal.word.as_str() == "native.stopped" => {
@@ -1035,21 +1085,27 @@ impl Open<'_> {
     /// Goes on with the turn: `evidence` ends it whole, none says a word in it. Words that the vault did not take park
     /// the turn with its reason; the step of words that nobody can tell of stays open.
     fn speak(&mut self, text: &str, evidence: Option<&speech::Evidence>) -> Result<(), Stop> {
-        self.proved()?;
         let (operation, end) = if evidence.is_some() {
             ("close", End::Complete)
         } else {
             ("say", End::Incomplete)
         };
-        let name = format!(
-            "native/{}/{operation}/{}",
-            self.delivery.session,
-            self.journal.next()
-        );
-        let step = self
-            .journal
-            .begin(operation, None, text.as_bytes(), &name)
-            .ok_or("the words are not this turn's to say")?;
+        let (step, name) = loop {
+            self.proved()?;
+            let name = format!(
+                "native/{}/{operation}/{}",
+                self.delivery.session,
+                self.journal.next()
+            );
+            if let Some(step) = self.journal.begin(operation, None, text.as_bytes(), &name) {
+                break (step, name);
+            }
+            if self.delivery.permission.is_held() {
+                continue;
+            }
+            self.not_ended()?;
+            return Err("the words are not this turn's to say".into());
+        };
         let mut speaker = Speaker::new(&self.builder.seats, name.clone());
         let posted = speech::continue_turn(
             &mut speaker,
@@ -1109,13 +1165,13 @@ fn at_a_prompt_door(
 ) -> Result<(), Stop> {
     let waited = Instant::now();
     loop {
+        if !live() {
+            return Err(Stop::Permission);
+        }
         let began = Instant::now();
         asked()?;
         if began.elapsed() < PROMPT || waited.elapsed() >= UNIT_WAIT {
-            return Ok(());
-        }
-        if !live() {
-            return Err(Stop::Permission);
+            return live().then_some(()).ok_or(Stop::Permission);
         }
     }
 }
@@ -1152,16 +1208,22 @@ fn turn(delivery: &Delivery) -> Result<String, Stop> {
     let file = file_at_base(order)?;
 
     // The order's unit starts under this win and under nothing else; with no unit there is no turn.
+    if !delivery.permission.wait_live() {
+        return Err(Stop::Permission);
+    }
     let win = Win::arm(&scope, &bound, id(&delivery.receipt)?, &delivery.permission)?;
     if !win.wait(&delivery.permission, || {
         win.folder().is_dir() && win.unit_runs()
     }) {
+        if delivery.permission.is_ended() {
+            return Err(Stop::Permission);
+        }
         return Err("the approved order's unit did not start".into());
     }
     // The wait was long enough for a stop or a change: the turn is opened on what stands now.
     at_a_prompt_door(
         || builder.prove(None).map(|_| ()),
-        || delivery.permission.is_live(),
+        || delivery.permission.wait_live(),
     )?;
 
     let program = std::env::current_exe().map_err(|e| e.to_string())?;

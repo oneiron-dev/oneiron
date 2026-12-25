@@ -88,6 +88,7 @@ impl Open<'_> {
         let (scope, builder) = (self.scope, self.builder);
         let (turn, ask, binding) = (self.turn, self.asks, self.binding());
         let who = builder.seats.builder;
+        self.wait_live()?;
         let input = json!({"room": binding.room, "turn": turn, "ask": ask});
         native_job::lay_acts(scope, who, &runner.lay(turn, ask))
             .map_err(|e| format!("the work was not laid down for the program: {e}"))?;

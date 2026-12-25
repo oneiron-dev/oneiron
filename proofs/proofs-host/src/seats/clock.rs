@@ -29,7 +29,16 @@ use std::time::Duration;
 impl Home {
     /// How often the clock may wake a lead of the home's world: the least gap in seconds, and the most in an hour.
     pub fn wake_limits(&self, gap_s: u64, per_hour: u64) {
-        let limits = json!({"gap_s": {"Int": gap_s}, "per_hour": {"Int": per_hour}, "deadline_s": {"Int": 120}});
+        self.wake_limits_with_deadline(gap_s, per_hour, 120);
+    }
+
+    /// The same, with a per-turn deadline in seconds (`deadline_s`).
+    pub fn wake_limits_with_deadline(&self, gap_s: u64, per_hour: u64, deadline_s: u64) {
+        let limits = json!({
+            "gap_s": {"Int": gap_s},
+            "per_hour": {"Int": per_hour},
+            "deadline_s": {"Int": deadline_s},
+        });
         self.set(
             "talk.wake.clock",
             json!({"Map": {(text(&self.place["world"])): {"Map": limits}}}),

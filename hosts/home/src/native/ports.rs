@@ -590,16 +590,20 @@ impl CallerPort for Hands<'_> {
             return Err(refused("a tool step is one program with one import"));
         };
         let reads = READS.contains(import);
-        if !self.permission.is_live() || (!reads && !(self.proved)()) {
-            return Err(refused("the turn's permission ended before the effect"));
-        }
         // An effect is one step under one name; a read or a look may be asked again.
         let operation = if reads || LOOKS.contains(import) {
             self.journal.next_read()
         } else {
             "tool".to_string()
         };
-        self.made(&operation, import, place, &args)
+        self.made(
+            !reads,
+            &operation,
+            import,
+            place,
+            &args,
+            "the turn's permission ended before the effect",
+        )
     }
 
     fn now(&self) -> Moment {
@@ -610,30 +614,66 @@ impl CallerPort for Hands<'_> {
 impl Hands<'_> {
     /// Runs a resident's own program: one effect under the word `program`, be it handed many verbs, one or none.
     pub(crate) fn run(&mut self, place: Place, program: &Execute) -> Result<Vec<u8>, Refusal> {
-        if !self.permission.is_live() || !(self.proved)() {
-            return Err(refused("the turn's permission ended before the program"));
-        }
         let args = pack_code_mode::forms::encode(program);
-        self.made("program", &EXECUTE, place, &args)
+        self.made(
+            true,
+            "program",
+            &EXECUTE,
+            place,
+            &args,
+            "the turn's permission ended before the program",
+        )
+    }
+
+    /// Holds while the permission is held, proves at the door when `prove` says so, and writes the step's intent once
+    /// the permission is live. If the lease lapses between proof and journal, waits and proves afresh.
+    fn begin_step(
+        &mut self,
+        prove: bool,
+        operation: &str,
+        tool: &Name,
+        args: &[u8],
+        why_ended: &str,
+    ) -> Result<(NativeStep, String), Refusal> {
+        loop {
+            if !self.permission.wait_live() {
+                return Err(refused(why_ended));
+            }
+            if prove && !(self.proved)() {
+                if self.permission.is_held() {
+                    continue;
+                }
+                return Err(refused(why_ended));
+            }
+            let call = format!(
+                "native/{}/{}",
+                self.journal.about.session,
+                self.journal.next()
+            );
+            if let Some(step) = self.journal.begin(operation, Some(tool), args, &call) {
+                return Ok((step, call));
+            }
+            if self.permission.is_held() {
+                continue;
+            }
+            if self.permission.is_ended() {
+                return Err(refused(why_ended));
+            }
+            return Err(refused("the step is not this turn's to make"));
+        }
     }
 
     /// Makes one call of code mode as the journal's next step: its intent before it, and what became of it after.
     fn made(
         &mut self,
+        prove: bool,
         operation: &str,
         tool: &Name,
         place: Place,
         args: &[u8],
+        why_ended: &str,
     ) -> Result<Vec<u8>, Refusal> {
-        let call = format!(
-            "native/{}/{}",
-            self.journal.about.session,
-            self.journal.next()
-        );
-        let step = self
-            .journal
-            .begin(operation, Some(tool), args, &call)
-            .ok_or_else(|| refused("the step is not this turn's to make"))?;
+        let (step, call) = self.begin_step(prove, operation, tool, args, why_ended)?;
         let Told::Answered(answer, _) = self.seats.call(place, &EXECUTE, args, &call) else {
             // Its step stays open: whoever comes next finds an effect nobody can tell of, and repeats nothing.
             return Err(refused("no answer came for the step"));
@@ -756,7 +796,8 @@ pub(crate) fn ask<'a>(
             return Asked::Failed(why(&told));
         };
         let due = proved.elapsed() >= ASKED_AGAIN;
-        if !delivery.permission.is_live() || (due && !runs()) {
+        // An ask already in flight waits through a hold; only an ended permission or a stop cuts it short.
+        if delivery.permission.is_ended() || (due && !runs()) {
             return Asked::Stopped(wait.0.to_hex());
         }
         if due {

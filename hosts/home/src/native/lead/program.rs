@@ -276,7 +276,7 @@ impl Turn<'_> {
         let (ran, waits) = match ran {
             Ok(ran) => ran,
             Err(stop) => {
-                self.live()?;
+                self.not_ended()?;
                 return Err(stop.why.into());
             }
         };
@@ -303,11 +303,22 @@ impl Turn<'_> {
     fn closed(&mut self, seen: &TurnSeen) -> Result<(), Stop> {
         let last = seen.messages.last().ok_or("the turn ended with no word")?;
         let words = last.text.as_deref().unwrap_or_default();
-        let (session, next) = (&self.delivery.session, self.journal.next());
-        let name = format!("native/{session}/close/{next}");
-        let step = self.journal.begin("close", None, words.as_bytes(), &name);
-        let kept = step.is_some_and(|step| self.journal.complete(&step, &last.message.to_hex()));
-        kept.then_some(())
+        let step = loop {
+            self.wait_live()?;
+            let (session, next) = (&self.delivery.session, self.journal.next());
+            let name = format!("native/{session}/close/{next}");
+            if let Some(step) = self.journal.begin("close", None, words.as_bytes(), &name) {
+                break step;
+            }
+            if self.delivery.permission.is_held() {
+                continue;
+            }
+            self.not_ended()?;
+            return Err("the end of the turn was not kept in the journal".into());
+        };
+        self.journal
+            .complete(&step, &last.message.to_hex())
+            .then_some(())
             .ok_or_else(|| "the end of the turn was not kept in the journal".into())
     }
 }

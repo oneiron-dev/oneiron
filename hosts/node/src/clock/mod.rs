@@ -17,8 +17,10 @@
 //! for one lease (`LEASE`) from the moment the door read it. It ended, by the
 //! Owner's pause or because the wake or the profile is not what was won: the turn
 //! stops at once. Or nothing, from a door that is slow or silent. That alone stops
-//! nothing: a wake not yet released waits for a word, and a turn that hears no
-//! other one stops at the end of its lease.
+//! nothing: a wake not yet released waits for a word; a house turn that hears no
+//! other one stops at the end of its lease, while a native turn holds at the end of
+//! its lease (beginning nothing new) until a fresh word read after the lapse, an
+//! ended wake, a stop, or its deadline.
 //!
 //! The profile's `harness_protocol` says how its lead's harness is driven:
 //! `claude-code` when it says nothing, or `antigravity`, the boxed lead kit
@@ -2046,9 +2048,10 @@ mod hold_defect_tests {
     }
 
     /// A host that is slow to answer is no stop: the native permission lives on while the host reads its wake once in a
-    /// lease. Where no answer comes it ends with its lease, and what is heard after that does not bring it back.
+    /// lease. Where no answer comes it holds past its lease without ending, and a fresh answer read after the lapse
+    /// brings it back to live.
     #[test]
-    fn a_native_permission_lives_on_slow_answers_and_ends_without_any() {
+    fn a_native_permission_lives_on_slow_answers_holds_in_silence_and_resumes() {
         let seat = Seat::new("nothing due");
         // Two such pieces of the host's own work outlast the lease: a question may wait for one of them, and what the
         // host read after it counts from there.
@@ -2078,12 +2081,19 @@ mod hold_defect_tests {
             *works.lock().unwrap() = None;
             let silent = Instant::now();
             while state.is_live() {
-                assert!(silent.elapsed() < 60 * SECOND, "no answer, no end");
+                assert!(silent.elapsed() < 60 * SECOND, "no answer, no hold");
                 thread::sleep(Duration::from_millis(50));
             }
+            assert_eq!(state.standing(), native::Standing::Held);
+            assert!(!state.revoked() && !state.is_ended());
             *works.lock().unwrap() = Some(Duration::from_millis(10));
+            assert!(
+                state.wait_live(),
+                "a fresh answer after the lapse did not resume it"
+            );
+            assert!(state.is_live());
+            drop(send);
             watching.join().unwrap().unwrap();
-            assert!(!state.is_live(), "a late answer brought it back");
         });
     }
 
